@@ -24,6 +24,9 @@ from src.application.services.office_plan_contract import (
 )
 
 PLAN_SCHEMA = "edit-plan-v1"
+# v2 (ADR-230 §15.1): the same operations, but every Word block number is a number of the
+# outline the planner read; the host works out the shifts. v1 numbers are sequential.
+PLAN_SCHEMA_V2 = "edit-plan-v2"
 MAX_OPS = 12
 MAX_REPLACE_CHARS = 8000
 MAX_LINES = 40
@@ -281,13 +284,19 @@ def _set_cell(op):
 
 
 def _insert_row(op):
-    """One new xlsx row at 1-based ``at`` (>= 2: a row needs a styled row above it)."""
+    """One new xlsx row at 1-based ``at`` (>= 2: a row needs a styled row above it).
+
+    ``values`` is required: a plan without them would insert a blank row while the user's
+    data is lost, so it refuses with its own code and the tool can ask for them by name.
+    """
     _sheet(op)
     at = op.get("at")
     if type(at) is not int or not 2 <= at <= 100000:
         refuse("plan_row_invalid")
     values = op.get("values", [])
-    if type(values) is not list or not 1 <= len(values) <= MAX_VALUES:
+    if type(values) is not list or not values:
+        refuse("plan_row_values_missing")
+    if len(values) > MAX_VALUES:
         refuse("plan_too_large")
     for value in values:
         if type(value) is str:
@@ -299,7 +308,6 @@ def _insert_row(op):
                     refuse()
         else:
             refuse()
-    return at
 
 
 def _slide_index(value, what="slide"):
@@ -344,14 +352,17 @@ _PLACEHOLDER = re.compile(r"^ph[0-9]{1,2}$")
 
 
 def _set_shape_text(op):
-    """One pptx placeholder shape (``ph0`` is the title, ``ph1`` the first body)."""
+    """One pptx placeholder shape (``ph0`` is the title, ``ph1`` the first body).
+
+    A missing ``text`` has its own refusal code so the retry can ask for it by name.
+    """
     slide = _slide_index(op.get("slide"))
     shape = op.get("shape")
     if type(shape) is not str or not _PLACEHOLDER.fullmatch(shape):
         refuse("plan_shape_invalid")
     text_value = op.get("text")
     if type(text_value) is not str:
-        refuse()
+        refuse("plan_shape_text_missing")
     _marker(text_value)
     _no_ellipsis(text_value)
     text(text_value, MAX_REPLACE_CHARS, empty=False)
@@ -392,11 +403,102 @@ def decode_edit_plan(raw):
         raise
     except (ValueError, UnicodeError, RecursionError):
         refuse()
-    if type(value) is not dict or value.get("schema") != PLAN_SCHEMA:
+    if type(value) is not dict or value.get("schema") not in (
+        PLAN_SCHEMA,
+        PLAN_SCHEMA_V2,
+    ):
         refuse()
     if set(value) - {"schema", "ops"}:
         refuse()
-    return validate_edit_plan({"ops": value["ops"]})
+    ops = validate_edit_plan({"ops": value["ops"]})
+    if value["schema"] != PLAN_SCHEMA_V2:
+        return ops
+    return outline_rows(sequential_blocks(ops))
+
+
+ROW_ADDING = frozenset({"insert_row", "append_row"})
+ROW_REFERRING = frozenset({"insert_row", "set_cell", "number_format"})
+
+
+def outline_rows(ops):
+    """Mark the xlsx operations whose rows are outline rows after the plan added a row.
+
+    Only the executor sees the cells, so it resolves the marked rows (``outline``: True).
+    Plans that never refer to a row after adding one are unchanged.
+    """
+    added, result = set(), []
+    for op in ops:
+        if op["op"] in ROW_REFERRING and op["sheet"] in added:
+            op = {**op, "outline": True}
+        if op["op"] in ROW_ADDING:
+            added.add(op["sheet"])
+        result.append(op)
+    return result
+
+
+BLOCK_OPS = frozenset({"set_text", "add_paragraph_like", "copy_block", "delete_block"})
+
+
+def sequential_blocks(ops):
+    """Rewrite outline block numbers as the running numbers the executor uses.
+
+    Deletions run last, from the end up, so no operation refers to a block that is already
+    gone. Additions at one anchor keep the plan's order. Other operations are unchanged.
+    """
+    if not any(op["op"] in BLOCK_OPS for op in ops):
+        return ops
+    top = 0
+    for op in ops:
+        name = op["op"]
+        if name == "set_text":
+            top = max(top, op["where"]["block"])
+        elif name == "add_paragraph_like":
+            top = max(top, op["src"]["block"], op.get("after") or 0)
+        elif name in ("copy_block", "delete_block"):
+            top = max(top, op["start"], op.get("end") or 0, op.get("after") or 0)
+    # The running document: outline numbers, and None for each block the plan added.
+    now = list(range(top + 1))
+    result, gone = [], set()
+
+    def insert(anchor, count):
+        """Add ``count`` blocks after ``anchor`` and what was added there; return the spot."""
+        spot = now.index(anchor)
+        while spot + 1 < len(now) and now[spot + 1] is None:
+            spot += 1
+        now[spot + 1 : spot + 1] = [None] * count
+        return spot
+
+    for op in ops:
+        name = op["op"]
+        if name == "set_text":
+            op = {**op, "where": {"block": now.index(op["where"]["block"])}}
+        elif name == "add_paragraph_like":
+            source, after = op["src"]["block"], op.get("after")
+            anchor = source if after is None or after < 0 else after
+            place = now.index(source)
+            op = {**op, "src": {"block": place}, "after": insert(anchor, 1)}
+        elif name == "copy_block":
+            start = op["start"]
+            end = start if op.get("end") is None else op["end"]
+            after = op.get("after")
+            after = end if after is None or after < 0 else after
+            first, last = now.index(start), now.index(end)
+            if None in now[first : last + 1]:
+                refuse("plan_block_invalid")
+            spot = insert(after, last - first + 1)
+            op = {**op, "start": first, "end": last, "after": spot}
+        elif name == "delete_block":
+            end = op["start"] if op.get("end") is None else op["end"]
+            gone.update(range(op["start"], end + 1))
+            continue
+        result.append(op)
+    places = [place for place, number in enumerate(now) if number in gone]
+    while places:
+        last = first = places.pop()
+        while places and places[-1] == first - 1:
+            first = places.pop()
+        result.append({"op": "delete_block", "start": first, "end": last})
+    return result
 
 
 # Response schema (structure only; the bounds live in the validators above). One op object
@@ -456,7 +558,7 @@ _REQUIRED = {
     "set_text": ("op", "where", "text"),
     "find_replace": ("op", "find"),
     "add_paragraph_like": ("op", "src", "text"),
-    "copy_block": ("op", "start"),
+    "copy_block": ("op", "start", "after"),
     "delete_block": ("op", "start"),
     "append_row": ("op", "sheet", "values"),
     "add_column": ("op", "sheet", "header"),
@@ -472,121 +574,79 @@ _REQUIRED = {
 }
 
 
-def _op_schema(name):
-    properties = dict(_OP_SCHEMAS[name])
-    properties["op"] = {"const": name}
-    schema = {
-        "type": "object",
-        "properties": properties,
-        "required": list(_REQUIRED[name]),
-        "additionalProperties": False,
-    }
-    if name == "set_cell":
-        # One op object: value XOR formula (the FX-05 lesson; the validator refuses both).
-        schema["oneOf"] = [
-            {"required": ["value"]},
-            {"required": ["formula"]},
-        ]
-    return schema
-
-
-# The flat response grammar (ADR-230 §14, the r7 lesson): llama.cpp's json_schema→GBNF
-# conversion produces garbage under the 16-branch oneOf (verified live: op names dropped,
-# shapes from no branch), so the grammar carries a flat op object — one enum choice and
-# every field optional, additionalProperties false. The strict decode_edit_plan validators
-# still enforce per-op required keys and refuse unknown ones (fail closed, unchanged).
-_FLAT_OP_FIELDS = (
-    "where",
-    "src",
-    "after",
-    "text",
-    "find",
-    "replace",
-    "limit",
-    "start",
-    "end",
-    "sheet",
-    "values",
-    "header",
-    "formula",
-    "like",
-    "area",
-    "format",
-    "cell",
-    "value",
-    "at",
-    "from",
-    "to",
-    "slide",
-    "first",
-    "second",
-    "lines",
-    "shape",
-)
-
-_FLAT_FIELD_TYPES = {
-    "where": {
-        "type": "object",
-        "properties": {"block": {"type": "integer"}},
-        "required": ["block"],
-    },
-    "src": {
-        "type": "object",
-        "properties": {"block": {"type": "integer"}},
-        "required": ["block"],
-    },
-    "text": {"type": "string"},
-    "find": {"type": "string"},
-    "replace": {"type": "string"},
-    "limit": {"type": "integer"},
-    "start": {"type": "integer"},
-    "end": {"type": "integer"},
-    "sheet": {"type": "string"},
-    "values": {"type": "array"},
-    "header": {"type": "string"},
-    "formula": {"type": "string"},
-    "like": {"type": "integer"},
-    "after": {"type": "integer"},
-    "area": {"type": "string"},
-    "format": {"type": "string"},
-    "cell": {"type": "string"},
-    "value": {"type": ["string", "number"]},
-    "at": {"type": "integer"},
-    "from": {"type": "integer"},
-    "to": {"type": "integer"},
-    "slide": {"type": "integer"},
-    "first": {"type": "integer"},
-    "second": {"type": "integer"},
-    "lines": {"type": "array"},
-    "shape": {"type": "string"},
-}
-
-_FLAT_OP = {
-    "type": "object",
-    "properties": {
-        "op": {"enum": list(OPS)},
-        **{name: _FLAT_FIELD_TYPES[name] for name in _FLAT_OP_FIELDS},
-    },
-    "required": ["op"],
-    "additionalProperties": False,
+# The operations each office file type can carry; the grammar offers no others.
+SUFFIX_OPS = {
+    "docx": (
+        "set_text",
+        "find_replace",
+        "add_paragraph_like",
+        "copy_block",
+        "delete_block",
+    ),
+    "xlsx": (
+        "find_replace",
+        "append_row",
+        "add_column",
+        "number_format",
+        "set_cell",
+        "insert_row",
+    ),
+    "pptx": (
+        "find_replace",
+        "duplicate_slide",
+        "delete_slide",
+        "swap_slides",
+        "move_slide",
+        "set_slide_text",
+        "set_shape_text",
+    ),
 }
 
 
-def response_schema():
-    """Return the response_format schema of one edit plan (ADR-230 §14: flat grammar).
+def _op_schemas(name):
+    """The closed grammar branches of one operation, ``op`` first.
 
-    The r7 run proved llama.cpp cannot convert the 16-branch oneOf into a working grammar
-    (plan_block_invalid ×13, zero block ops emitted, verified live with a probe). The
-    grammar now carries one flat op object; the strict validator in decode_edit_plan
-    remains the only per-op gate.
+    llama.cpp emits properties in declaration order and compiles a ``oneOf`` beside
+    ``properties`` as any object, so ``op`` leads, the fields keep the order the planner
+    prompt lists, and set_cell (value or formula) is two branches (ADR-230 §15.1).
     """
+    fields, required = _OP_SCHEMAS[name], _REQUIRED[name]
+    variants = [(fields, required)]
+    if name == "set_cell":
+        variants = [
+            (
+                {key: fields[key] for key in ("sheet", "cell", choice)},
+                (*required, choice),
+            )
+            for choice in ("value", "formula")
+        ]
+    return [
+        {
+            "type": "object",
+            "properties": {"op": {"const": name}, **properties},
+            "required": list(needed),
+            "additionalProperties": False,
+        }
+        for properties, needed in variants
+    ]
+
+
+def response_schema(suffix=None):
+    """Return the response_format schema of one edit plan for one office file type.
+
+    ``suffix`` limits the operations to the file's own (None: all of them). The grammar
+    requires every field an operation needs; decode_edit_plan stays the gate.
+    """
+    names = SUFFIX_OPS.get(suffix, OPS)
     return {
         "type": "object",
         "properties": {
-            "schema": {"const": PLAN_SCHEMA},
+            "schema": {"const": PLAN_SCHEMA_V2},
             "ops": {
                 "type": "array",
-                "items": _FLAT_OP,
+                "items": {
+                    "anyOf": [branch for name in names for branch in _op_schemas(name)]
+                },
                 "minItems": 1,
                 "maxItems": MAX_OPS,
             },
