@@ -654,13 +654,13 @@ def test_a_key_reaches_the_plain_model_whole_or_streamed_and_without_tools(
             ({"tools": [{"type": "function"}]}, "browser_tools_not_supported"),
             ({"max_tokens": 100000}, "invalid_output_budget"),
             ({"max_tokens": 511}, "invalid_output_budget"),
-            (
-                {"stream": False, "preset": "balanced", "max_tokens": 512},
-                "invalid_output_budget",
-            ),
-            (
-                {"stream": False, "preset": "deep", "max_tokens": 4096},
-                "invalid_output_budget",
+            *(
+                (
+                    {"stream": stream, "preset": preset, "max_tokens": tokens},
+                    "invalid_output_budget",
+                )
+                for stream in (False, True)
+                for preset, tokens in (("balanced", 1535), ("deep", 8703))
             ),
         ):
             response = client.post(
@@ -668,6 +668,13 @@ def test_a_key_reaches_the_plain_model_whole_or_streamed_and_without_tools(
             )
             assert response.status_code == 422
             assert response.json()["error"]["code"] == code
+        for stream in (False, True):
+            for preset, tokens in (("balanced", 1536), ("deep", 8704)):
+                change = {"stream": stream, "preset": preset, "max_tokens": tokens}
+                response = client.post(
+                    api_keys.LLM_PATH, headers=bearer(key), json={**LLM_BODY, **change}
+                )
+                assert response.status_code == 200, (change, response.text)
         for method in ("GET", "PUT"):
             response = client.request(method, api_keys.LLM_PATH, headers=bearer(key))
             assert detail_code(response) == "api_key_path_denied"

@@ -234,7 +234,8 @@ def description():
     return (
         "Sửa tệp Word, Excel, PowerPoint người dùng đã gửi: gọi tool này là việc sửa được làm "
         "ngay và một bản sao đã sửa được lưu để tải về. Edit the user's file: calling this "
-        "tool performs the edit and stores an edited copy. source là tên tệp. request nêu đủ "
+        "tool performs the edit and stores an edited copy. Sửa được chữ, ô, công thức; thêm, "
+        "xóa, sao chép đoạn, mục, dòng, cột; xóa, nhân đôi, chuyển chỗ slide. source là tên tệp. request nêu đủ "
         "nội dung cần sửa đúng như người dùng yêu cầu, không thêm việc khác, không nêu tên "
         "tệp kết quả (host tự đặt tên bản sao; tệp gốc giữ nguyên). Khi người dùng yêu cầu "
         "sửa tệp, hãy gọi tool ngay trong lượt: không viết code, không in kế hoạch hay JSON "
@@ -356,7 +357,7 @@ async def run_edit_plan(
                 second.code, 502 if second.code == "plan_too_large" else 422
             ) from None
     said = planner_task("", user_texts)
-    ops = await checked_plan(tools, task, resolved, raw, ops, said)
+    ops, corrected = await checked_plan(tools, task, resolved, raw, ops, said)
     content, program = await execute(runner, resolved, ops)
     return await keep(
         store,
@@ -370,6 +371,7 @@ async def run_edit_plan(
         known,
         outputs,
         ops,
+        corrected,
     )
 
 
@@ -379,27 +381,55 @@ async def checked_plan(tools, task, resolved, raw, ops, said=""):
     A plan that misses the text it should change, or leaves part of a section the user
     wants gone, goes back to the planner once with the places. A second plan that still
     writes over or deletes the wrong place is refused; the user's file and copy stay untouched.
+    Returns the operations and whether the first plan was sent back.
     """
     facts = await facts_of(resolved)
+    cleaned = checks.without_rewrites(raw, facts)
+    if cleaned is not raw:
+        LOGGER.info("edit_plan_rewrites_dropped")
+        raw, ops = cleaned, decode_edit_plan(cleaned)
     written = checks.plan_ops(raw)
     notes = checks.plan_notes(written, facts, task, said)
     if not notes:
-        return ops
+        return ops, False
     LOGGER.info("edit_plan_checked notes=%d", len(notes))
     again = (
         f"{task}\n\nHost đã đối chiếu kế hoạch trước của bạn với tệp:\n"
         + "\n".join(notes)
-        + "\nTrả lại TOÀN BỘ kế hoạch đã sửa, giữ nguyên các thao tác đã đúng."
+        + "\nỞ các điểm này, ghi chú của trợ lý (nếu có) sai: làm theo lời người dùng và "
+        "số của host. Trả lại TOÀN BỘ kế hoạch đã sửa, giữ nguyên các thao tác đã đúng."
     )
     try:
         second = await ask_plan(tools, again, resolved)
         better = decode_edit_plan(second)
     except (OfficePlanError, EditPlanError):
         second, better = raw, ops
+    settled = checks.settled(checks.without_rewrites(second, facts), facts, task, said)
+    if settled is not second:
+        LOGGER.info("edit_plan_settled")
+        second, better = settled, decode_edit_plan(settled)
     if checks.refused(checks.plan_ops(second), facts, task, said):
         LOGGER.warning("edit_plan_refused code=plan_target_mismatch")
         raise EditPlanError("plan_target_mismatch", 422)
-    return better
+    return better, True
+
+
+def done_text(ops, corrected):
+    """What ran, for the answer: the agent's own request may have said something else.
+
+    Cell addresses only, never text of the file or the plan.
+    """
+    text = ""
+    if all(op["op"] == "set_cell" for op in ops):
+        cells = ", ".join(str(op["cell"]).upper() for op in ops)
+        text = f" Chỉ các ô này được sửa: {cells}."
+    if corrected:
+        text += (
+            " Host đã sửa kế hoạch theo đúng lời người dùng vì yêu cầu bạn viết cho công cụ "
+            "lệch lời đó: khi trả lời, mô tả việc đã làm theo lời người dùng, không theo "
+            "yêu cầu bạn đã viết."
+        )
+    return text
 
 
 async def facts_of(resolved):
@@ -538,6 +568,7 @@ async def keep(
     known,
     outputs,
     ops,
+    corrected=False,
 ):
     """Name the copy with the host rule and keep it through the office checks.
 
@@ -571,7 +602,8 @@ async def keep(
     return ToolResult(
         f'Host đã áp dụng kế hoạch sửa trên "{resolved["name"]}" ({len(ops)} thao tác) và '
         f'lưu bản sao mới "{outcome["name"]}". Tệp gốc không thay đổi. Trả lời người dùng '
-        f'bằng đúng tên bản sao mới "{outcome["name"]}", không nói là đã sửa tệp gốc.',
+        f'bằng đúng tên bản sao mới "{outcome["name"]}", không nói là đã sửa tệp gốc.'
+        f"{done_text(ops, corrected)}",
         (row,),
         display={
             "tool": TOOL,
@@ -683,8 +715,8 @@ QUOTED_CHARS = 4
 MAX_SPELLINGS = 6
 
 
-def file_spellings(request, outline):
-    """Lines telling how the file spells the text the user quoted without diacritics.
+def spelling_notes(request, outline):
+    """One line for each text the user quoted without diacritics and the file spells with.
 
     Only a quoted span that is absent as written and matches exactly one spelling of the
     outline once diacritics and case are dropped (ADR-230 §16). The match equals the user's
@@ -709,13 +741,32 @@ def file_spellings(request, outline):
             note = f'- "{written}" trong tệp viết là "{spelled.pop()}"'
             if note not in found:
                 found.append(note)
+    return found[:MAX_SPELLINGS]
+
+
+def spelled_outline(outline, latest):
+    """The host outline with those lines first, so the agent also finds what was typed.
+
+    r9 FL-03: the model answered that a slide the user named without diacritics did not
+    exist. The lines stand inside the quoted data block, like the outline itself.
+    """
+    if outline is None or not isinstance(latest, str):
+        return outline
+    found = spelling_notes(latest, outline["text"])
+    if not found:
+        return outline
+    text = "\n".join(["Chữ người dùng gõ và cách viết trong tệp:", *found])
+    return {**outline, "text": text + "\n\n" + outline["text"]}
+
+
+def file_spellings(request, outline):
+    """The spelling lines as the planner reads them, or ""."""
+    found = spelling_notes(request, outline)
     if not found:
         return ""
     return (
         "Host đã đối chiếu chữ người dùng gõ với tệp (đúng chỗ cần sửa; nếu ghi chú của trợ "
-        "lý chỉ chỗ khác thì theo dòng này):\n"
-        + "\n".join(found[:MAX_SPELLINGS])
-        + "\n\n"
+        "lý chỉ chỗ khác thì theo dòng này):\n" + "\n".join(found) + "\n\n"
     )
 
 

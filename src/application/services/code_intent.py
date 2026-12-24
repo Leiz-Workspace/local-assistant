@@ -91,6 +91,8 @@ ANALYSIS = (
 CHART = (
     r"(?:vẽ|tạo|làm|xuất|plot|draw|make|create|render)\s+(?:\S+\s+){0,3}?"
     r"(?:biểu đồ|đồ thị|chart|graph|plot)"
+    # The same request typed without diacritics.
+    r"|(?:ve|tao|lam|xuat)\s+(?:\S+\s+){0,3}?(?:bieu do|do thi)"
 )
 # Questions about code or definitions are answered from knowledge.
 CODE_TOPIC = (
@@ -242,6 +244,16 @@ def code_intent(text, *, data_attachments=0, creating=False):
     if attached and (_ANALYSIS.search(normalized) or _CHART.search(normalized)):
         return True
     return beyond_calc(normalized)
+
+
+def chart_request(text):
+    """True when the user's own message asks for a chart to be drawn (ADR-230 §19)."""
+    if not isinstance(text, str):
+        return False
+    normalized = _normalize(text)
+    if _HOW_TO.search(normalized) or _DEFINITION.search(normalized):
+        return False
+    return _CHART.search(normalized) is not None
 
 
 # Attachment suffixes a program can analyse as data (ADR-209 §7.3). Tabular data only: a

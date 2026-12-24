@@ -235,7 +235,10 @@ def checked(monkeypatch, first, *answers):
     source = {"name": "a.pptx", "suffix": "pptx", "bytes": deck()}
     raw = plan(first)
     ops = edit_plan_tool.decode_edit_plan(raw)
-    result = asyncio.run(edit_plan_tool.checked_plan(None, CHANGE, source, raw, ops))
+    result, corrected = asyncio.run(
+        edit_plan_tool.checked_plan(None, CHANGE, source, raw, ops)
+    )
+    assert corrected is bool(asked)
     return result, asked
 
 

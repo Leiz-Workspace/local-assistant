@@ -676,8 +676,35 @@ OUTLINE_SUFFIXES = ("docx", "xlsx", "pptx")
 OUTLINE_BYTES = 6144
 OUTLINE_LINES = 120
 OUTLINE_PROGRAM = """import aevra_office as ao
+
+
+def data_rows(name):
+    # The outline counts every row; asked "how many rows", the model counted the header too.
+    for sheet in ao.load(name).worksheets:
+        rows = [
+            [value for value in row if value is not None]
+            for row in sheet.iter_rows(values_only=True)
+        ]
+        filled = [index for index, row in enumerate(rows, start=1) if row]
+        if len(filled) < 2 or filled[0] != 1 or len(rows[0]) < 2:
+            continue
+        if not all(isinstance(value, str) for value in rows[0]):
+            continue
+        body = filled[1:]
+        first = str(rows[body[-1] - 1][0]).strip().lower()
+        total = first.startswith(("tổng", "cộng", "total", "sum"))
+        count = len(body) - total
+        note = f"; row {{body[-1]}} is a total row" if total else ""
+        print(f"sheet {{sheet.title!r}}: row 1 is the header, {{count}} data rows{{note}}")
+
+
 for name in {names!r}:
     print("=== " + name)
+    try:
+        if name.lower().endswith(".xlsx"):
+            data_rows(name)
+    except Exception:
+        pass
     try:
         ao.inspect(name, rows="all", limit={limit})
     except Exception as error:
