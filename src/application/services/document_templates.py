@@ -1,0 +1,973 @@
+"""The library of Vietnamese document templates: pick one, ask for its fields, compose the page.
+
+A template (configs/document_templates/*.json, ADR-232) holds the fixed wording, the order of the
+parts, the fields to fill in and the legal basis of one kind of document. The model only writes
+field values. The host picks the template from the user's words, drops facts the user never gave,
+numbers the articles and lays the page out, so the form of the file never depends on the model.
+
+Body lines are short strings: ``kind: text`` with ``{field}``, ``**bold**`` and ``*italic*``;
+``?field `` in front keeps a line only when that field has a value (``!field `` when it has none).
+"""
+
+import functools
+import json
+import logging
+import re
+import unicodedata
+from datetime import date
+from pathlib import Path
+
+from src.application.services.vietnamese_money import amounts, money_text
+
+LOGGER = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parents[3] / "configs/document_templates"
+FIELD_KINDS = (
+    "line",
+    "text",
+    "date",
+    "money",
+    "choice",
+    "sections",
+    "articles",
+    "chapters",
+    "grid",
+)
+LIST_KINDS = ("text", "sections", "articles", "chapters", "grid")
+FRAMES = ("hanh_chinh", "qppl", "dang", "don", "tron")
+STATUSES = ("bat_buoc", "the_thuc", "thong_dung")
+LINE_KINDS = (
+    "dashes",
+    "clauses",
+    "to",
+    "rule",
+    "title",
+    "subtitle",
+    "center",
+    "p",
+    "line",
+    "item",
+    "heading",
+    "right",
+    "many",
+    "grounds",
+    "sections",
+    "articles",
+    "chapters",
+    "grid",
+    "sign",
+    "page_break",
+)
+# Body lines that name one text field instead of holding wording.
+TEXT_LINES = ("many", "to", "grounds", "dashes", "clauses")
+TEMPLATE_KEYS = {"id", "name", "group", "aliases", "frame", "status", "basis", "fields"}
+TEMPLATE_OPTIONAL = {
+    "body",
+    "sign",
+    "note",
+    "formal_only",
+    "symbol",
+    "options",
+    # The last day the legal basis is known to hold; later uses carry a warning.
+    "valid_until",
+    # Legal ceilings the host warns about: [{"field", "max", "text"}].
+    "limits",
+}
+OPTIONS = {
+    "without",
+    "undated",
+    "issuer",
+    "under_symbol",
+    "first_receiver",
+    "no_receivers",
+}
+DOTS = "………………………………"
+SHORT_DOTS = "……"
+LONG_DOTS = "…" * 52
+MAX_ITEMS = 120
+MAX_VALUE_CHARS = 6000
+MOTTO = (
+    "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
+    "Độc lập - Tự do - Hạnh phúc",
+)
+
+# Verbs and asking words that make what follows the document to write.
+ASK = re.compile(
+    r"(?<!\w)(?:tạo|soạn|viết|lập|làm|xuất|thảo|chuẩn bị|cho (?:tôi|mình|em|tớ|anh|chị)|cần|"
+    r"muốn|xin|giúp|mẫu|create|make|write|draft|prepare|generate|need)(?!\w)"
+)
+# A template name right after one of these is what the text is about, not the document asked for.
+ABOUT = re.compile(
+    r"(?<!\w)(?:về|theo|từ|của|dựa trên|dựa vào|căn cứ|tóm tắt|giải thích|phân tích|so sánh|"
+    r"đọc|dịch|trong|about|from|of)\s+(?:(?:các|những|một|cái|bản|file|tệp|mẫu)\s+)*$"
+)
+# One of these before the name asks for a text on such documents ("danh sách hợp đồng").
+OVERVIEW = re.compile(
+    r"(?<!\w)(?:tong hop|danh sach|danh muc|liet ke|thong ke|huong dan|cach|so sanh|gioi thieu|"
+    r"phan tich|tom tat|giai thich|tim hieu|bai giang|bai viet|bai van|thuyet trinh|"
+    r"thuyet minh|tieu luan|cac|nhung|summary|list|guide|compare)(?!\w)"
+)
+# Everyday words ("báo cáo", "kế hoạch") are official documents only with one of these.
+FORMAL = re.compile(
+    r"(?<!\w)(?:hành chính|công văn|thể thức|nghị định 30|nđ ?30|30/2020|đúng mẫu|theo mẫu|"
+    r"mẫu chuẩn|chuẩn mẫu|văn bản nhà nước|cơ quan nhà nước|quốc hiệu|tiêu ngữ|ubnd|"
+    r"ủy ban nhân dân|uỷ ban nhân dân|hđnd|hội đồng nhân dân|kính gửi|trích yếu|"
+    r"thông báo(?=.*\b(?:trường|công ty|trung tâm|bệnh viện|cơ quan|xí nghiệp|hợp tác xã))|"
+    r"(?:giám đốc|hiệu trưởng|chủ tịch|trưởng phòng|viện trưởng)(?: \S+){1,5} ký|"
+    r"chi bộ|đảng ủy|đảng uỷ|số hiệu|phòng ban|sở \w+|phường|xã \w+)(?!\w)"
+)
+
+
+class TemplateError(Exception):
+    """Report a broken template file or a value the page cannot hold."""
+
+
+def fold(value):
+    """Lower-case text without accents, punctuation or repeated spaces."""
+    plain = unicodedata.normalize("NFD", value.lower().replace("đ", "d"))
+    plain = "".join(c for c in plain if not unicodedata.combining(c))
+    return " ".join(re.findall(r"[a-z0-9]+", plain))
+
+
+def require(condition, message):
+    """Raise TemplateError with a readable reason when a template breaks a rule."""
+    if not condition:
+        raise TemplateError(message)
+
+
+# ---------------------------------------------------------------------------------------------
+# Loading.
+
+
+def check_field(field, where):
+    """Validate one field declaration."""
+    require(type(field) is dict, f"{where}: field")
+    allowed = {"key", "label", "kind", "hint", "write", "default", "options", "columns"}
+    allowed |= {"required", "numbered"}
+    require({"key", "label"} <= set(field) <= allowed, f"{where}: field keys {field}")
+    require(re.fullmatch(r"[a-z][a-z0-9_]{0,40}", field["key"]), f"{where}: key")
+    kind = field.get("kind", "line")
+    require(kind in FIELD_KINDS, f"{where}: kind {kind}")
+    if kind == "choice":
+        require(len(field.get("options", ())) > 1, f"{where}: options")
+    if kind == "grid":
+        columns = field.get("columns", ())
+        require(1 <= len(columns) <= 12, f"{where}: columns")
+        for column in columns:
+            require(
+                {"key", "label", "width"} == set(column),
+                f"{where}: column {column}",
+            )
+
+
+def field_names(text):
+    """The fields one body line names."""
+    return re.findall(r"\{([a-z][a-z0-9_]*)(?::upper|:long)?\}", text)
+
+
+def parse_line(line):
+    """Split ``?field kind: text`` into its condition, kind and text."""
+    condition = None
+    if line[:1] in "?!":
+        head, _, line = line.partition(" ")
+        condition = (head[1:], head[0] == "?")
+    kind, _, text = line.partition(":")
+    require(kind in LINE_KINDS, f"line kind: {line}")
+    return condition, kind, text.strip()
+
+
+def check_template(template, source):
+    """Validate one template: known keys, a dated legal basis, and no unknown field names."""
+    where = f"{source}:{template.get('id')}"
+    require(
+        TEMPLATE_KEYS <= set(template) <= TEMPLATE_KEYS | TEMPLATE_OPTIONAL,
+        f"{where}: keys {sorted(set(template) ^ TEMPLATE_KEYS)}",
+    )
+    require(re.fullmatch(r"[a-z0-9-]{2,60}", template["id"]), f"{where}: id")
+    require(template["frame"] in FRAMES, f"{where}: frame")
+    require(template["status"] in STATUSES, f"{where}: status")
+    require(template["aliases"], f"{where}: aliases")
+    for item in template["basis"]:
+        require({"text", "url", "checked"} == set(item), f"{where}: basis {item}")
+        require(item["url"].startswith("https://"), f"{where}: url")
+        date.fromisoformat(item["checked"])
+    for limit in template.get("limits", ()):
+        require({"field", "max", "text"} == set(limit), f"{where}: limit")
+        keys = {field["key"] for field in template["fields"]}
+        require(limit["field"] in keys, f"{where}: limit field")
+    if "valid_until" in template:
+        date.fromisoformat(template["valid_until"])
+    require(set(template.get("options", {})) <= OPTIONS, f"{where}: options")
+    # Only a practice form may stand without a legal basis.
+    require(template["basis"] or template["status"] == "thong_dung", f"{where}: basis")
+    fields = all_fields(template)
+    known = {field["key"] for field in fields}
+    require(len(known) == len(fields), f"{where}: duplicate field")
+    for field in fields:
+        check_field(field, where)
+    kinds = {field["key"]: field.get("kind", "line") for field in fields}
+    for line in template.get("body", ()):
+        condition, kind, text = parse_line(line)
+        names = field_names(text) + ([condition[0]] if condition else [])
+        if kind in TEXT_LINES or kind in LIST_KINDS[1:]:
+            require(text in known, f"{where}: {line}")
+            wanted = "text" if kind in TEXT_LINES else kind
+            require(kinds[text] == wanted, f"{where}: {line} is {kinds[text]}")
+        require(set(names) <= known, f"{where}: unknown field in {line}")
+    for cell in template.get("sign", ()):
+        require({"title"} <= set(cell) <= {"title", "note", "name"}, f"{where}: sign")
+        names = field_names(cell["title"]) + ([cell["name"]] if "name" in cell else [])
+        require(set(names) <= known, f"{where}: unknown field in sign")
+    return template
+
+
+@functools.lru_cache(maxsize=4)
+def library(root=ROOT):
+    """Load and check every template file once; the order is that of the files."""
+    templates = {}
+    for path in sorted(Path(root).glob("*.json")):
+        for template in json.loads(path.read_text(encoding="utf-8"))["templates"]:
+            check_template(template, path.name)
+            require(template["id"] not in templates, f"duplicate {template['id']}")
+            templates[template["id"]] = template
+    LOGGER.info("document_templates_loaded count=%d", len(templates))
+    return templates
+
+
+# ---------------------------------------------------------------------------------------------
+# Choosing a template from the user's words.
+
+
+@functools.lru_cache(maxsize=2048)
+def alias_pattern(alias):
+    """Compile one alias; `` ~ `` allows up to five words between its parts."""
+    parts = [
+        r"\s+".join(re.escape(word) for word in part.split())
+        for part in alias.split("~")
+    ]
+    return re.compile(r"(?<!\w)" + r"\s+(?:\S+\s+){0,5}?".join(parts) + r"(?!\w)")
+
+
+def choose_template(request, templates=None):
+    """Return the template whose name the user asks for, or None.
+
+    The earliest name after an asking verb wins ("soạn công văn về quyết định …" is a công văn),
+    then the longest one at that place. A request typed without accents is matched without them.
+    """
+    templates = library() if templates is None else templates
+    text = " ".join(unicodedata.normalize("NFC", request or "").lower().split())
+    bare = fold(text) == " ".join(re.findall(r"\w+", text))
+    formal = bool(FORMAL.search(text))
+    ask = (
+        ASK.search(text)
+        if not bare
+        else re.search(
+            r"(?<!\w)(?:tao|soan|viet|lap|lam|xuat|thao|can|muon|xin|giup|mau|cho|"
+            r"create|make|write|draft)(?!\w)",
+            fold(text),
+        )
+    )
+    if bare:
+        text = fold(text)
+    # A name before the verb is usually a source ("hợp đồng đính kèm, soạn biên bản …"), so
+    # it counts only when nothing follows; "đơn xin …" holds its own verb.
+    first = ask.start() if ask else 0
+    return best_name(templates, text, bare, formal, first) or best_name(
+        templates, text, bare, formal, 0
+    )
+
+
+def best_name(templates, text, bare, formal, first):
+    """The template named earliest at or over ``first``, the longest name winning a tie."""
+    best = None
+    for template in templates.values():
+        if template.get("formal_only") and not formal:
+            continue
+        for alias in template["aliases"]:
+            name = unicodedata.normalize("NFC", alias.lower())
+            if bare:
+                name = "~".join(fold(part) for part in name.split("~"))
+            for match in alias_pattern(name).finditer(text):
+                if match.end() <= first:
+                    continue
+                if not bare and ABOUT.search(text, 0, match.start()):
+                    continue
+                if OVERVIEW.search(fold(text[: match.start()])):
+                    continue
+                key = (match.start(), -len(name.replace("~", " ").split()))
+                if best is None or key < best[0]:
+                    best = (key, template)
+                break
+    return best[1] if best else None
+
+
+# ---------------------------------------------------------------------------------------------
+# Fields: the shared ones of each frame, the response schema and the checks on the values.
+
+NUMBER_FIELD = dict(
+    key="so_van_ban", label="Số văn bản", hint="chỉ phần số, ví dụ 15; thường để trống"
+)
+PLACE_FIELD = dict(
+    key="dia_danh",
+    label="Địa danh ghi trước ngày tháng",
+    hint="tên tỉnh, thành phố hoặc xã, phường nơi cơ quan đóng, ví dụ Hà Nội",
+)
+DATE_FIELD = dict(
+    key="ngay_van_ban", label="Ngày ghi trên văn bản", kind="date", hint="dd/mm/yyyy"
+)
+SIGNER_FIELDS = (
+    dict(
+        key="quyen_han",
+        label="Quyền hạn của người ký",
+        kind="choice",
+        options=["", "TM.", "KT.", "TL.", "TUQ.", "Q."],
+        hint="TM. thay mặt tập thể, KT. ký thay cấp trưởng, TL. thừa lệnh, TUQ. thừa ủy "
+        "quyền, Q. quyền; để trống khi người đứng đầu tự ký",
+    ),
+    dict(
+        key="chuc_vu_cap_tren",
+        label="Tập thể hoặc chức vụ đứng sau TM., KT., TL., TUQ.",
+        hint="ví dụ ỦY BAN NHÂN DÂN, GIÁM ĐỐC; chỉ điền khi có quyền hạn",
+    ),
+    dict(key="chuc_vu_ky", label="Chức vụ người ký", hint="ví dụ Giám đốc, Chủ tịch"),
+    dict(key="nguoi_ky", label="Họ và tên người ký"),
+)
+RECIPIENTS_FIELD = dict(
+    key="noi_nhan",
+    label="Nơi nhận",
+    kind="text",
+    write=True,
+    hint="mỗi nơi một dòng, không gạch đầu dòng; không ghi Như trên, Như Điều hay Lưu, "
+    "host tự ghi",
+)
+FRAME_FIELDS = {
+    "hanh_chinh": (
+        dict(
+            key="co_quan_chu_quan",
+            label="Cơ quan, tổ chức chủ quản trực tiếp",
+            hint="để trống nếu không có",
+        ),
+        dict(
+            key="co_quan",
+            label="Cơ quan, tổ chức ban hành",
+            required=True,
+            hint="tên cơ quan, công ty, trường hoặc phòng ra văn bản này như người dùng nêu",
+        ),
+        dict(
+            key="co_quan_viet_tat",
+            label="Chữ viết tắt tên cơ quan ban hành trong ký hiệu",
+            hint="chỉ điền khi người dùng nêu, ví dụ UBND, SNV",
+        ),
+        NUMBER_FIELD,
+        PLACE_FIELD,
+        DATE_FIELD,
+        *SIGNER_FIELDS,
+        RECIPIENTS_FIELD,
+    ),
+    "dang": (
+        dict(
+            key="co_quan_chu_quan",
+            label="Cấp ủy, tổ chức đảng cấp trên trực tiếp",
+            hint="ví dụ ĐẢNG BỘ PHƯỜNG …",
+        ),
+        dict(
+            key="co_quan",
+            label="Cấp ủy, tổ chức đảng ban hành",
+            required=True,
+            hint="tên chi bộ, đảng ủy ra văn bản này như người dùng nêu",
+        ),
+        dict(
+            key="co_quan_viet_tat",
+            label="Chữ viết tắt tên cơ quan ban hành trong ký hiệu",
+            hint="ví dụ CB, ĐU; chỉ điền khi người dùng nêu",
+        ),
+        NUMBER_FIELD,
+        PLACE_FIELD,
+        DATE_FIELD,
+        *SIGNER_FIELDS,
+        RECIPIENTS_FIELD,
+    ),
+    "don": (PLACE_FIELD, DATE_FIELD),
+    "tron": (),
+}
+FRAME_FIELDS["qppl"] = FRAME_FIELDS["hanh_chinh"]
+
+
+def all_fields(template):
+    """The template's own fields, then the ones its frame needs that it does not redefine."""
+    own = list(template["fields"])
+    present = {field["key"] for field in own}
+    skip = set(template.get("options", {}).get("without", ()))
+    shared = [
+        field
+        for field in FRAME_FIELDS.get(template["frame"], ())
+        if field["key"] not in present | skip
+    ]
+    return own + shared
+
+
+# The text keys of one part of a structured field, before its paragraphs.
+PART_KEYS = {
+    "sections": ("heading",),
+    "articles": ("heading",),
+    "chapters": ("chapter", "heading"),
+}
+
+
+def field_schema(field):
+    """The JSON schema of one field value; an empty string or list means "not given"."""
+    text = {"type": "string"}
+    texts = {"type": "array", "items": text}
+    kind = field.get("kind", "line")
+    if kind == "choice":
+        return {"enum": list(dict.fromkeys(["", *field["options"]]))}
+    if kind == "text":
+        return texts
+    if kind in PART_KEYS:
+        shape = {key: text for key in PART_KEYS[kind]}
+        return {"type": "array", "items": strict(dict(shape, paragraphs=texts))}
+    if kind == "grid":
+        return {
+            "type": "array",
+            "items": strict({column["key"]: text for column in field["columns"]}),
+        }
+    return text
+
+
+def strict(properties):
+    """An object schema with every key required and no others."""
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+def fields_schema(template):
+    """The response schema of a template: the file title and one property per field."""
+    properties = {"title": {"type": "string"}}
+    for field in all_fields(template):
+        properties[field["key"]] = field_schema(field)
+    return strict(properties)
+
+
+def instructions(template):
+    """Tell the planner what each field holds and which ones it may write itself."""
+    facts, prose = [], []
+    for field in all_fields(template):
+        kind = field.get("kind", "line")
+        line = f'- "{field["key"]}": {field["label"]}'
+        if kind == "sections":
+            line += " (danh sách mục, mỗi mục có heading và paragraphs)"
+        elif kind == "articles":
+            line += (
+                " (danh sách điều; heading là tên điều, để trống nếu điều không có tên; "
+                "paragraphs là các khoản, không tự ghi chữ Điều hay số thứ tự)"
+            )
+        elif kind == "chapters":
+            line += (
+                " (danh sách điều theo thứ tự; chapter là tên chương, chỉ ghi ở điều đầu của "
+                "mỗi chương, để trống ở mọi điều nếu văn bản không chia chương; heading là tên "
+                "điều; paragraphs là các khoản, mỗi điểm a) b) xuống dòng trong khoản của nó; "
+                "không tự ghi chữ Chương, Điều hay số thứ tự)"
+            )
+        elif kind == "grid":
+            columns = ", ".join(
+                f"{column['key']}: {column['label']}" for column in field["columns"]
+            )
+            line += f" (danh sách dòng của bảng; {columns})"
+        elif kind == "text":
+            line += " (danh sách đoạn văn)"
+        elif kind == "date":
+            line += " (dd/mm/yyyy)"
+        elif kind == "money":
+            line += (
+                " (chép số tiền đúng như người dùng nói, ví dụ 15 triệu; host tự đổi ra "
+                "chữ số và chữ viết)"
+            )
+        if field.get("hint"):
+            line += f". Gợi ý: {field['hint']}"
+        if field.get("write") and field.get("required"):
+            line += ". BẮT BUỘC soạn khi yêu cầu đã nêu chủ đề, không để rỗng"
+        (prose if field.get("write") else facts).append(line)
+    parts = [
+        f"Host task: điền các ô của mẫu “{template['name']}” cho yêu cầu của người dùng ở "
+        "dưới. Host đã có sẵn Quốc hiệu, câu chữ cố định, bố cục và số thứ tự; chỉ trả về một "
+        "đối tượng JSON gồm giá trị của từng ô, bằng tiếng Việt đủ dấu. Không ghi lại phần "
+        "cố định, không ghi dấu chấm lửng, không ghi chú thích trong ngoặc vuông. "
+        '"title" là tên tệp ngắn gọn.',
+    ]
+    if facts:
+        parts.append(
+            "Ô thông tin: chỉ ghi điều người dùng đã nêu. Điều chưa nêu thì để chuỗi rỗng "
+            '"" (hoặc danh sách rỗng); host sẽ để dòng chấm cho người dùng tự điền. Tuyệt đối '
+            "không tự nghĩ ra tên, số, ngày, địa chỉ:\n" + "\n".join(facts)
+        )
+    if prose:
+        parts.append(
+            "Ô nội dung: tự soạn đầy đủ, văn phong trang trọng, đúng ý người dùng, không "
+            "thêm số liệu, tên hay căn cứ pháp lý mà người dùng không nêu:\n"
+            + "\n".join(prose)
+        )
+    if template.get("note"):
+        parts.append("Lưu ý của mẫu: " + template["note"])
+    return "\n\n".join(parts)
+
+
+def clean_text(value, limit=MAX_VALUE_CHARS):
+    """One value as clean text; a value that only stands for "not given" becomes empty."""
+    if type(value) is not str:
+        raise TemplateError("value_type")
+    text = unicodedata.normalize("NFC", value).replace("\r", "")
+    text = "".join(c for c in text if c in "\n\t" or unicodedata.category(c)[0] != "C")
+    text = text.strip()
+    if len(text) > limit:
+        raise TemplateError("value_too_long")
+    if re.fullmatch(
+        r"[\s.…_\-–/]*|(?:null|none|n/a|không có|chưa có|chưa rõ)", text, re.I
+    ):
+        return ""
+    return "" if re.fullmatch(r"\[[^\]]*\]", text) else text
+
+
+def texts(value):
+    """A list of clean paragraphs without empty ones."""
+    if type(value) is not list or len(value) > MAX_ITEMS:
+        raise TemplateError("value_type")
+    return [item for item in (clean_text(item) for item in value) if item]
+
+
+def digit_groups(text):
+    """The numbers of a text without leading zeros or separators inside a long one."""
+    joined = re.sub(r"(?<=\d)[ .,](?=\d)", "", text)
+    found = re.findall(r"\d+", text) + re.findall(r"\d+", joined)
+    return {group.lstrip("0") for group in found}
+
+
+# "8h ngày 24/12" and "8 giờ ngày 24 tháng 12" say the same; the digits are what is checked.
+FILLER_WORDS = {"gio", "phut", "ngay", "thang", "nam", "tien", "dong"}
+SHORT_NAMES = {
+    "ubnd": "uy ban nhan dan",
+    "hdnd": "hoi dong nhan dan",
+    "tp": "thanh pho",
+    "cty": "cong ty",
+    "ctcp": "cong ty co phan",
+    "tnhh": "trach nhiem huu han",
+    "bgd": "ban giam doc",
+    "gd": "giam doc",
+    "cccd": "can cuoc cong dan",
+    "thpt": "trung hoc pho thong",
+    "thcs": "trung hoc co so",
+    "dh": "dai hoc",
+    "laptop": "may tinh xach tay",
+}
+
+
+def plain_words(text):
+    """The folded words of a text with the usual abbreviations written out."""
+    words = [SHORT_NAMES.get(word, word) for word in fold(text).split()]
+    return " ".join(words).split()
+
+
+def supported(value, source):
+    """Whether a fact stands in what the user gave: its digits all, and most of its words."""
+    joined = re.sub(r"(?<=\d)[ .,](?=\d)", "", value)
+    wanted = {group.lstrip("0") for group in re.findall(r"\d+", joined)}
+    if not wanted <= digit_groups(source) | {""}:
+        return False
+    words = [
+        word
+        for word in plain_words(value)
+        if not word.isdigit() and word not in FILLER_WORDS
+    ]
+    known = set(plain_words(source))
+    return not words or sum(word in known for word in words) * 3 >= len(words) * 2
+
+
+RELATIVE_DAY = re.compile(
+    # A lower-case "mai" is tomorrow; "phường Hoàng Mai" is a place.
+    r"(?<!\w)(?:hôm nay|ngày mai|(?-i:mai|mốt)|ngày kia|hôm qua|tuần (?:này|sau|tới|trước)|"
+    r"tháng (?:này|sau|tới)|thứ (?:hai|ba|tư|năm|sáu|bảy|[2-7])|chủ nhật|cuối tuần|"
+    r"hom nay|ngay mai|today|tomorrow|next week)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def supported_date(value, source, today):
+    """A date the user typed, or one near today when they named a day in words."""
+    if supported(value, source):
+        return True
+    day, month, year = (int(part) for part in value.split("/"))
+    # "10/2" without a year means the coming one the planner filled in.
+    if {str(day), str(month)} <= digit_groups(source) and year in (
+        today.year,
+        today.year + 1,
+    ):
+        return True
+    near = abs((date(year, month, day) - today).days) <= 62
+    return near and bool(RELATIVE_DAY.search(source))
+
+
+BOARD = re.compile(r"^ban (?:giám đốc|lãnh đạo)\s*", re.IGNORECASE)
+FIXED_PROSE = re.compile(
+    r"(?:tôi|chúng tôi)?\s*(?:xin )?(?:cam đoan|(?:trân trọng )?cảm ơn)", re.IGNORECASE
+)
+
+
+def clean_prose(items, template):
+    """Prose without lines the page already prints and without "[ngày sinh]" stand-ins."""
+    keys = {field["key"] for field in template["fields"]}
+    fixed = " ".join(template["body"]).lower()
+    kept = []
+    for item in items:
+        if "kinh_gui" in keys and re.match(r"kính gửi(?!\w)", item, re.IGNORECASE):
+            continue
+        if FIXED_PROSE.match(item) and ("cam đoan" in fixed or "cảm ơn" in fixed):
+            continue
+        kept.append(re.sub(r"\[[^\[\]]{1,60}\]", "……………", item))
+    return kept
+
+
+def file_title(template, value, source):
+    """The planner's file title when it only repeats known words, else the template's name."""
+    title = clean_text(value, 200).replace("\n", " ")[:110]
+    name = re.sub(r"\s*\([^)]*\)", "", template["name"])
+    known = set(f"{source} {name} {' '.join(template['aliases'])}".lower().split())
+    known = {word.strip(".,;:()\"'“”") for word in known}
+    words = [word.strip(".,;:()-–\"'“”") for word in title.lower().split()]
+    return title if title and set(words) <= known | {""} else name
+
+
+def clean_values(template, raw, source, today):
+    """Check the planner's values; return them with the labels left empty and those dropped.
+
+    A fact the user's words do not hold is emptied, never kept: an invented ID number or name
+    in an application form is worse than a dotted line.
+    """
+    if type(raw) is not dict:
+        raise TemplateError("value_type")
+    fields = all_fields(template)
+    if set(raw) - {field["key"] for field in fields} - {"title"}:
+        raise TemplateError("value_unknown")
+    values, missing, dropped = {}, [], []
+    for field in fields:
+        key, kind = field["key"], field.get("kind", "line")
+        value = raw.get(key, [] if kind in LIST_KINDS else "")
+        if kind == "text":
+            value = texts(value)
+            if not field.get("write"):
+                value = [LABEL_PREFIX.sub("", item) for item in value]
+                known = [
+                    item
+                    for item in value
+                    if supported(item, source)
+                    or (
+                        # "Ban Giám đốc" is the usual addressee inside a company.
+                        template["group"] == "Lao động, văn phòng"
+                        and key == "kinh_gui"
+                        and supported(BOARD.sub("", item), source)
+                    )
+                ]
+                if len(known) < len(value):
+                    dropped.append(field["label"])
+                value = known
+        elif kind in PART_KEYS:
+            value = clean_parts(value, PART_KEYS[kind])
+        elif kind == "grid":
+            value, unknown = clean_grid(field, value, source)
+            if unknown:
+                dropped.append(field["label"])
+        elif kind == "money":
+            stated = amounts(clean_text(value))
+            total = total_of(template, values) if key == "tong" else None
+            if total:
+                stated = {total}
+            known = stated if total else stated & amounts(source)
+            if stated and not known:
+                dropped.append(field["label"])
+            text = clean_text(value)
+            if known:
+                value = money_text(max(known))
+            else:
+                # Money said without a figure ("2 tháng tiền thuê") stays as the user said it.
+                wordy = not stated and re.search(r"\w", text)
+                value = text if wordy and supported(text, source) else ""
+        else:
+            value = clean_text(value)
+            if kind == "choice" and value not in ("", *field["options"]):
+                raise TemplateError("value_choice")
+            if kind == "date":
+                value = clean_date(value)
+            if value and not field.get("write") and kind != "choice":
+                known = (
+                    supported_date(value, source, today)
+                    if kind == "date"
+                    else supported(value, source)
+                )
+                if not known:
+                    dropped.append(field["label"])
+                    value = ""
+        if value and kind == "line":
+            value = LABEL_PREFIX.sub("", value)
+            if field.get("write"):
+                value = value.rstrip(" .;")
+        if field.get("write") and kind == "text":
+            value = clean_prose(value, template)
+        if field["key"] == "can_cu" and kind == "text":
+            value = [blank_references(item, source) for item in value]
+        if not value and "default" in field:
+            value = field["default"]
+        if not value and field.get("required"):
+            missing.append(field["label"])
+        values[key] = value
+    values["title"] = file_title(template, raw.get("title", ""), source)
+    sign_for_head(template, values)
+    return values, missing, dropped
+
+
+# The planner sometimes copies the label in front of the value.
+LABEL_PREFIX = re.compile(
+    r"^(?:(?:thẩm quyền|quyền hạn)(?: của)?:?|kính gửi:?)\s+(?=\S)", re.IGNORECASE
+)
+REFERENCE = re.compile(
+    r"(?P<date>ngày \d{1,2}(?: tháng \d{1,2} năm |/\d{1,2}/)\d{4})"
+    r"|(?P<dotted>ngày [\d.…X]+/[\d.…X]+/[\d.…X]+)"
+    r"|số (?P<number>[.…]*[\d/][\w/.…-]*)"
+    r"|(?P<year>năm \d{4})",
+    re.IGNORECASE,
+)
+
+
+def blank_references(text, source):
+    """Dot out dates and numbers of legal grounds that the user never gave.
+
+    The planner knows the names of laws but invents their dates and numbers.
+    """
+
+    def replace(match):
+        if supported(match[0], source):
+            return match[0]
+        if match["date"] or match["dotted"]:
+            return "ngày …… tháng …… năm ……"
+        return "số ……" if match["number"] else "năm ……"
+
+    return re.sub(r"\s+của[\s.…;]*$", "", REFERENCE.sub(replace, text))
+
+
+FIGURE = re.compile(r"(?<![\w])(\d+(?:[.,/]\d+)*)(?:\s*([^\W\d_]+))?")
+UNITS = {"h": "gio", "g": "gio", "tr": "trieu", "k": "nghin", "ngan": "nghin"}
+
+
+def unused_figures(request, page):
+    """Figures of the user's request that the finished page does not show.
+
+    A detail the planner leaves out must reach the user as a note, not disappear.
+    """
+    shown = digit_groups(page) | {str(item) for item in amounts(page)}
+    plain = re.sub(r"\b0+(?=\d)", "", fold(page))
+    # A table holds the number in a cell of its own, away from its unit.
+    alone = {cell.strip().lstrip("0") for cell in page.split("\n")}
+    pairs = {figure_key(match) for match in FIGURE.finditer(page)}
+    missed = []
+    for match in FIGURE.finditer(request):
+        stated = {str(item) for item in amounts(match[0])}
+        groups = {group.lstrip("0") for group in re.findall(r"\d+", match[1])}
+        long = len(groups) > 1 or any(len(group) > 2 for group in groups)
+        # "tháng 1 tập trung …": the word before the number names it, not the one after.
+        before = fold(request[: match.start()]).split()[-1:]
+        label = f"{before[0]} {match[1].lstrip('0')}" if before else ""
+        named = label and re.search(rf"\b{re.escape(label)}\b", plain)
+        if (
+            match[1].lstrip("0") in alone
+            or named
+            or stated & shown
+            or figure_key(match) in pairs
+        ):
+            continue
+        if long and groups <= shown:
+            continue
+        missed.append(match[0].strip(" .,/"))
+    return list(dict.fromkeys(missed))[:8]
+
+
+def figure_key(match):
+    """A number without leading zeros and the folded word right after it."""
+    unit = fold(match[2] or "")
+    return match[1].strip(".,/").lstrip("0"), UNITS.get(unit, unit)
+
+
+def sign_for_head(template, values):
+    """Write "KT." over a deputy's post when the planner left the power out.
+
+    Decree 30/2020 has a deputy sign for the head of the body; party bodies sign "T/M".
+    """
+    post = values.get("chuc_vu_ky", "")
+    match = re.match(r"phó\s+(\S.*)", post, re.IGNORECASE)
+    if template["frame"] not in ("hanh_chinh", "qppl"):
+        return
+    if not match:
+        if post and values.get("quyen_han") == "KT.":
+            # The head signs alone; "KT. GIÁM ĐỐC" over "GIÁM ĐỐC" is wrong.
+            values["quyen_han"] = values["chuc_vu_cap_tren"] = ""
+        return
+    if values.get("quyen_han", "") == "":
+        values["quyen_han"] = "KT."
+    if values["quyen_han"] == "KT." and not values.get("chuc_vu_cap_tren"):
+        head = match[1]
+        values["chuc_vu_cap_tren"] = "Trưởng phòng" if head == "phòng" else head
+
+
+def written_numbers(template, values, source):
+    """Figures in the prose the planner wrote that the user never gave, for a review note."""
+    known = digit_groups(source) | {""} | {str(item) for item in amounts(source)}
+    found = []
+    for field in all_fields(template):
+        if not field.get("write") or field["key"] == "noi_nhan":
+            continue
+        value = values.get(field["key"])
+        parts = value if isinstance(value, list) else [value or ""]
+        for part in parts:
+            texts_in = part.values() if isinstance(part, dict) else [part]
+            for text in texts_in:
+                for item in text if isinstance(text, list) else [text]:
+                    item = re.sub(r"(?m)^\s*(?:Điều\s+)?\d+[.)]\s", "", item)
+                    joined = re.sub(r"(?<=\d)[.,](?=\d{3}(?!\d))", "", item)
+                    found += re.findall(
+                        r"\d+ tháng \d+ năm \d+|năm \d{4}|\d+(?:/\d+)*\S*(?:\s+\S+)?",
+                        joined,
+                    )
+    unknown = [
+        item.strip(" .,;:()")
+        for item in found
+        if not {group.lstrip("0") for group in re.findall(r"\d+", item)} <= known
+    ]
+    return list(dict.fromkeys(unknown))[:8]
+
+
+def clean_date(value):
+    """Normalize dd/mm/yyyy; anything else is treated as not given."""
+    match = re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})", value)
+    if not match:
+        return ""
+    day, month, year = (int(part) for part in match.groups())
+    try:
+        date(year, month, day)
+    except ValueError:
+        return ""
+    return f"{day}/{month}/{year}"
+
+
+HEADED = re.compile(
+    r"^\s*(?:điều\s+\d+\s*[.:]?|chương\s+[\divx]+\s*[.:]?|mục\s+[\divx]+\s*[.:]|[ivx]+\s*[.)]|\d+\s*[.)]|[a-zđ]\))\s*",
+    re.IGNORECASE,
+)
+
+
+def clean_parts(value, names):
+    """Sections or articles: drop numbers the model wrote, since the host numbers them."""
+    if type(value) is not list or len(value) > MAX_ITEMS:
+        raise TemplateError("value_type")
+    parts = []
+    for item in value:
+        if type(item) is not dict or set(item) != {*names, "paragraphs"}:
+            raise TemplateError("value_type")
+        part = {
+            name: HEADED.sub("", clean_text(item[name], 600).replace("\n", " ")).rstrip(
+                " .:;"
+            )
+            for name in names
+        }
+        part["paragraphs"] = texts(item["paragraphs"])
+        if part["heading"] or part["paragraphs"]:
+            parts.append(part)
+    return parts
+
+
+def over_limits(template, values):
+    """The warnings for values above a legal ceiling; a monthly rate counts for a year."""
+    found = []
+    for limit in template.get("limits", ()):
+        value = values.get(limit["field"], "")
+        match = re.search(r"\d+(?:[.,]\d+)?", value)
+        if not match:
+            continue
+        number = float(match[0].replace(",", "."))
+        if "%" in value and "tháng" in value.lower():
+            number *= 12
+        if number > limit["max"]:
+            found.append(limit["text"])
+    return found
+
+
+def priced(field, known, cells, source, alone):
+    """Work out one row of a price table: the host multiplies, the planner never does.
+
+    A quantity or unit price the planner left out of a one-row table is read from the request
+    ("20 bộ", "1,2 triệu một bộ").
+    """
+    at = {column["key"]: index for index, column in enumerate(field["columns"])}
+    if not {"dv", "sl", "gia", "tien"} <= set(at):
+        return known, cells
+    known, cells = list(known), list(cells)
+    unit = re.escape(known[at["dv"]].lower())
+    if alone and unit:
+        counts = set(re.findall(rf"(?<![\w.,])(\d+)\s+{unit}(?!\w)", source.lower()))
+        if not known[at["sl"]] and len(counts) == 1:
+            known[at["sl"]] = cells[at["sl"]] = counts.pop()
+        each = re.search(
+            rf"(\d[\d.,]*(?:\s*[^\W\d]+){{0,2}}?)\s*(?:/|một|mỗi|1)\s*{unit}(?!\w)",
+            source.lower(),
+        )
+        if not known[at["gia"]] and each:
+            known[at["gia"]] = cells[at["gia"]] = each[1]
+    price = amounts(known[at["gia"]])
+    if price:
+        known[at["gia"]] = cells[at["gia"]] = figures(max(price))
+    count = re.fullmatch(r"0*(\d{1,9})", known[at["sl"]])
+    if price and count:
+        known[at["tien"]] = cells[at["tien"]] = figures(max(price) * int(count[1]))
+    return known, cells
+
+
+def total_of(template, values):
+    """The sum of a fully priced table, or None."""
+    for field in template["fields"]:
+        keys = [column["key"] for column in field.get("columns", ())]
+        rows = values.get(field["key"])
+        if "gia" in keys and "tien" in keys and rows:
+            sums = [amounts(row[keys.index("tien")]) for row in rows]
+            return sum(max(item) for item in sums) if all(sums) else None
+    return None
+
+
+def figures(number):
+    """A whole number with a dot between groups of three digits."""
+    return f"{number:,}".replace(",", ".")
+
+
+def clean_grid(field, value, source):
+    """Grid rows as lists of cells in column order, and whether a cell was not the user's.
+
+    Empty rows are dropped. Unless the planner may write the table, a cell the user's words do
+    not hold is emptied like any other fact.
+    """
+    if type(value) is not list or len(value) > MAX_ITEMS:
+        raise TemplateError("value_type")
+    rows, unknown = [], False
+    for row in value:
+        if type(row) is not dict or set(row) != {c["key"] for c in field["columns"]}:
+            raise TemplateError("value_type")
+        cells = [clean_text(row[column["key"]], 600) for column in field["columns"]]
+        if not field.get("write"):
+            known = [
+                cell
+                if supported(cell, source) or amounts(cell) & amounts(source)
+                else ""
+                for cell in cells
+            ]
+            known, cells = priced(field, known, cells, source, len(value) == 1)
+            unknown = unknown or known != cells
+            cells = known
+        if any(cells):
+            rows.append(cells)
+    return rows, unknown

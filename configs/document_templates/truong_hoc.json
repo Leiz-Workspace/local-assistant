@@ -1,0 +1,564 @@
+{
+ "about": "Đơn từ trong trường học",
+ "templates": [
+  {
+   "id": "don-nghi-hoc",
+   "name": "Đơn xin nghỉ học",
+   "group": "Trường học",
+   "aliases": [
+    "đơn xin nghỉ học",
+    "đơn xin phép nghỉ học",
+    "đơn nghỉ học",
+    "đơn xin bảo lưu",
+    "đơn xin thôi học"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "ten_don",
+     "label": "Tên đơn",
+     "kind": "choice",
+     "options": [
+      "Đơn xin nghỉ học",
+      "Đơn xin bảo lưu kết quả học tập",
+      "Đơn xin thôi học"
+     ],
+     "default": "Đơn xin nghỉ học"
+    },
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "hoc_sinh",
+     "label": "Họ và tên học sinh, sinh viên",
+     "required": true
+    },
+    {
+     "key": "lop",
+     "label": "Lớp",
+     "required": true
+    },
+    {
+     "key": "truong",
+     "label": "Trường",
+     "required": true
+    },
+    {
+     "key": "phu_huynh",
+     "label": "Họ tên phụ huynh"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "loai",
+     "label": "Hình thức",
+     "kind": "choice",
+     "options": [
+      "nghỉ học",
+      "tạm dừng, bảo lưu kết quả học tập",
+      "thôi học"
+     ],
+     "default": "nghỉ học"
+    },
+    {
+     "key": "tu_ngay",
+     "label": "Từ ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "den_ngay",
+     "label": "Đến hết ngày",
+     "kind": "date"
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do",
+     "write": true,
+     "required": true
+    }
+   ],
+   "body": [
+    "title: {ten_don:upper}",
+    "to: kinh_gui",
+    "line: Họ và tên học sinh, sinh viên: {hoc_sinh}",
+    "line: Lớp: {lop}",
+    "line: Trường: {truong}",
+    "?phu_huynh line: Phụ huynh: {phu_huynh}. Điện thoại: {dien_thoai}",
+    "p: Tôi xin phép cho học sinh có tên trên {loai}, từ ngày {tu_ngay} đến hết ngày {den_ngay}.",
+    "p: Lý do: {ly_do}",
+    "p: Tôi cam kết việc chép bài và hoàn thành bài tập đầy đủ. Kính mong nhà trường xem xét, chấp thuận. Tôi xin trân trọng cảm ơn."
+   ],
+   "sign": [
+    {
+     "title": "HỌC SINH",
+     "name": "hoc_sinh"
+    },
+    {
+     "title": "PHỤ HUYNH",
+     "name": "phu_huynh"
+    }
+   ]
+  },
+  {
+   "id": "don-chuyen-truong",
+   "name": "Đơn xin chuyển trường",
+   "group": "Trường học",
+   "aliases": [
+    "đơn xin chuyển trường",
+    "đơn chuyển trường",
+    "đơn xin chuyển lớp"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Khoản 2 Điều 34 Điều lệ trường kèm Thông tư 15/2026/TT-BGDĐT (hồ sơ chuyển trường)",
+     "url": "https://luatvietnam.vn/hanh-chinh/thu-tuc-chuyen-truong-570-93179-article.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "phu_huynh",
+     "label": "Họ tên phụ huynh",
+     "required": true
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "hoc_sinh",
+     "label": "Họ và tên học sinh, sinh viên",
+     "required": true
+    },
+    {
+     "key": "lop",
+     "label": "Lớp",
+     "required": true
+    },
+    {
+     "key": "truong",
+     "label": "Trường",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh học sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true
+    },
+    {
+     "key": "lop_moi",
+     "label": "Lớp xin vào",
+     "required": true
+    },
+    {
+     "key": "truong_moi",
+     "label": "Trường chuyển đến",
+     "required": true
+    },
+    {
+     "key": "nam_hoc",
+     "label": "Năm học",
+     "required": true
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "ho_so",
+     "label": "Hồ sơ kèm theo",
+     "kind": "text",
+     "write": true,
+     "hint": "mặc định: bảng tổng hợp kết quả rèn luyện, học tập"
+    }
+   ],
+   "body": [
+    "title: ĐƠN XIN CHUYỂN TRƯỜNG",
+    "to: kinh_gui",
+    "line: Người làm đơn: {phu_huynh}. Điện thoại: {dien_thoai}",
+    "line: Họ và tên học sinh, sinh viên: {hoc_sinh}",
+    "line: Lớp: {lop}",
+    "line: Trường: {truong}",
+    "line: Ngày sinh: {ngay_sinh}",
+    "line: Nơi cư trú: {noi_cu_tru}",
+    "p: Tôi đề nghị nhà trường tiếp nhận học sinh có tên trên vào học lớp {lop_moi}, {truong_moi}, năm học {nam_hoc}.",
+    "p: Lý do: {ly_do}",
+    "p: Hồ sơ kèm theo:",
+    "dashes: ho_so",
+    "p: Tôi xin trân trọng cảm ơn."
+   ],
+   "sign": [
+    {
+     "title": "Ý KIẾN TRƯỜNG CHUYỂN ĐẾN",
+     "note": "(Ký, đóng dấu)"
+    },
+    {
+     "title": "NGƯỜI LÀM ĐƠN",
+     "name": "phu_huynh"
+    }
+   ],
+   "note": "Sở giáo dục có thể có mẫu riêng; nếu có thì dùng mẫu đó. Nộp tại trường chuyển đến."
+  },
+  {
+   "id": "don-xin-hoc",
+   "name": "Đơn xin học, nhập học",
+   "group": "Trường học",
+   "aliases": [
+    "đơn xin học",
+    "đơn xin nhập học",
+    "đơn đăng ký nhập học",
+    "đơn dự tuyển"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "phu_huynh",
+     "label": "Họ tên phụ huynh",
+     "required": true
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "hoc_sinh",
+     "label": "Họ tên học sinh",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "lop",
+     "label": "Lớp xin vào",
+     "required": true
+    },
+    {
+     "key": "nam_hoc",
+     "label": "Năm học",
+     "required": true
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true
+    },
+    {
+     "key": "truong_cu",
+     "label": "Trường đã học"
+    },
+    {
+     "key": "ho_so",
+     "label": "Hồ sơ kèm theo",
+     "kind": "text"
+    }
+   ],
+   "body": [
+    "title: ĐƠN XIN NHẬP HỌC",
+    "to: kinh_gui",
+    "line: Người làm đơn: {phu_huynh}. Điện thoại: {dien_thoai}",
+    "p: Tôi đề nghị nhà trường xét nhận con tôi là {hoc_sinh}, sinh ngày {ngay_sinh}, vào học lớp {lop} năm học {nam_hoc}.",
+    "p: Nơi cư trú: {noi_cu_tru}",
+    "?truong_cu p: Trường đã học: {truong_cu}",
+    "p: Hồ sơ kèm theo:",
+    "dashes: ho_so",
+    "p: Gia đình cam kết thực hiện đúng nội quy của nhà trường. Tôi xin trân trọng cảm ơn."
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI LÀM ĐƠN",
+     "name": "phu_huynh"
+    }
+   ],
+   "note": "Nhiều địa phương tuyển sinh trực tuyến hoặc có mẫu riêng."
+  },
+  {
+   "id": "don-mien-giam-hoc-phi",
+   "name": "Đơn đề nghị miễn, giảm học phí",
+   "group": "Trường học",
+   "aliases": [
+    "đơn đề nghị miễn giảm học phí",
+    "đơn xin miễn giảm học phí",
+    "đơn đề nghị miễn, giảm học phí",
+    "đơn xin miễn học phí",
+    "đơn xin giảm học phí"
+   ],
+   "frame": "don",
+   "status": "bat_buoc",
+   "basis": [
+    {
+     "text": "Nghị định 238/2025/NĐ-CP (một phần đã hết hiệu lực, phần nào chưa xác minh)",
+     "url": "https://luatvietnam.vn/bieu-mau/mau-don-de-nghi-mien-giam-hoc-phi-theo-nghi-dinh-238-571-104092-article.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước/căn cước công dân",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày, tháng, năm sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "noi_sinh",
+     "label": "Nơi sinh",
+     "required": true
+    },
+    {
+     "key": "lop",
+     "label": "Lớp, khóa, khoa",
+     "required": true
+    },
+    {
+     "key": "ma_sv",
+     "label": "Mã số sinh viên",
+     "required": true
+    },
+    {
+     "key": "doi_tuong",
+     "label": "Thuộc đối tượng",
+     "required": true
+    },
+    {
+     "key": "tai_lieu",
+     "label": "Tài liệu kèm theo",
+     "kind": "text"
+    }
+   ],
+   "body": [
+    "title: ĐƠN ĐỀ NGHỊ MIỄN, GIẢM HỌC PHÍ",
+    "center: *(Dùng cho học sinh, sinh viên tại cơ sở giáo dục nghề nghiệp, giáo dục đại học công lập)*",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Số căn cước/căn cước công dân: {so_dinh_danh}",
+    "line: Ngày, tháng, năm sinh: {ngay_sinh}",
+    "line: Nơi sinh: {noi_sinh}",
+    "line: Lớp, khóa, khoa: {lop}",
+    "line: Mã số sinh viên: {ma_sv}",
+    "line: Thuộc đối tượng: {doi_tuong}",
+    "p: Căn cứ Nghị định số 238/2025/NĐ-CP của Chính phủ, tôi làm đơn này đề nghị được nhà trường xem xét để được miễn, giảm học phí theo quy định.",
+    "?tai_lieu p: Tài liệu kèm theo:",
+    "?tai_lieu dashes: tai_lieu"
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI LÀM ĐƠN",
+     "name": "ho_ten"
+    }
+   ],
+   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Trường tư thục dùng Phụ lục IV. Học sinh mầm non, phổ thông không cần đơn."
+  },
+  {
+   "id": "don-ho-tro-hoc-tap",
+   "name": "Đơn đề nghị hỗ trợ chi phí học tập",
+   "group": "Trường học",
+   "aliases": [
+    "đơn đề nghị hỗ trợ chi phí học tập",
+    "đơn xin hỗ trợ chi phí học tập"
+   ],
+   "frame": "don",
+   "status": "bat_buoc",
+   "basis": [
+    {
+     "text": "Nghị định 238/2025/NĐ-CP (một phần đã hết hiệu lực, phần nào chưa xác minh)",
+     "url": "https://luatvietnam.vn/bieu-mau/mau-don-de-nghi-mien-giam-hoc-phi-theo-nghi-dinh-238-571-104092-article.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên cha, mẹ hoặc người giám hộ",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước",
+     "required": true
+    },
+    {
+     "key": "hoc_sinh",
+     "label": "Họ và tên học sinh, sinh viên",
+     "required": true
+    },
+    {
+     "key": "lop",
+     "label": "Lớp",
+     "required": true
+    },
+    {
+     "key": "truong",
+     "label": "Trường",
+     "required": true
+    },
+    {
+     "key": "doi_tuong",
+     "label": "Thuộc đối tượng",
+     "required": true
+    },
+    {
+     "key": "tai_lieu",
+     "label": "Tài liệu kèm theo",
+     "kind": "text"
+    }
+   ],
+   "body": [
+    "title: ĐƠN ĐỀ NGHỊ HỖ TRỢ CHI PHÍ HỌC TẬP",
+    "to: kinh_gui",
+    "line: Họ và tên cha, mẹ hoặc người giám hộ: {ho_ten}",
+    "line: Số căn cước: {so_dinh_danh}",
+    "line: Là cha/mẹ (hoặc người giám hộ) của em: {hoc_sinh}",
+    "line: Hiện đang học tại lớp: {lop}. Trường: {truong}",
+    "line: Thuộc đối tượng: {doi_tuong}",
+    "p: Tôi làm đơn này đề nghị được xem xét, giải quyết hỗ trợ chi phí học tập theo quy định và chế độ hiện hành.",
+    "?tai_lieu p: Tài liệu kèm theo:",
+    "?tai_lieu dashes: tai_lieu"
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI LÀM ĐƠN",
+     "name": "ho_ten"
+    }
+   ],
+   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp."
+  },
+  {
+   "id": "ban-kiem-diem",
+   "name": "Bản tự kiểm điểm",
+   "group": "Trường học",
+   "aliases": [
+    "bản kiểm điểm",
+    "bản tự kiểm điểm",
+    "đơn kiểm điểm"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "don_vi",
+     "label": "Lớp, trường hoặc đơn vị",
+     "required": true
+    },
+    {
+     "key": "su_viec",
+     "label": "Sự việc",
+     "kind": "text",
+     "write": true,
+     "required": true,
+     "hint": "chỉ theo điều người dùng nêu"
+    },
+    {
+     "key": "nhan_thuc",
+     "label": "Nhận thức",
+     "kind": "text",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "cam_ket",
+     "label": "Cam kết, khắc phục",
+     "kind": "text",
+     "write": true,
+     "required": true
+    }
+   ],
+   "body": [
+    "title: BẢN TỰ KIỂM ĐIỂM",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Lớp, trường (hoặc đơn vị): {don_vi}",
+    "p: Sự việc:",
+    "many: su_viec",
+    "p: Nhận thức về sự việc:",
+    "many: nhan_thuc",
+    "p: Cam kết và biện pháp khắc phục:",
+    "many: cam_ket"
+   ],
+   "sign": [
+    {
+     "title": "Ý KIẾN PHỤ HUYNH (NẾU CÓ)"
+    },
+    {
+     "title": "NGƯỜI VIẾT",
+     "name": "ho_ten"
+    }
+   ],
+   "note": "Kiểm điểm cuối năm của đảng viên, công chức có mẫu riêng."
+  }
+ ]
+}

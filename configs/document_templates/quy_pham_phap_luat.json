@@ -1,0 +1,672 @@
+{
+ "about": "Văn bản quy phạm pháp luật (dự thảo) theo Nghị định 78/2025 và 187/2025; hết hạn tra cứu 28/02/2027",
+ "templates": [
+  {
+   "id": "nghi-dinh",
+   "name": "Nghị định của Chính phủ (dự thảo)",
+   "group": "Văn bản quy phạm pháp luật",
+   "aliases": [
+    "nghị định",
+    "dự thảo nghị định"
+   ],
+   "frame": "qppl",
+   "status": "the_thuc",
+   "symbol": "{so}/{nam}/NĐ-CP",
+   "basis": [
+    {
+     "text": "Nghị định 78/2025/NĐ-CP, các phụ lục thể thức được thay bằng Nghị định 187/2025/NĐ-CP: mẫu 01 Phụ lục III",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-187-2025-nd-cp-405615-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "valid_until": "2027-02-28",
+   "fields": [
+    {
+     "key": "ten",
+     "label": "Tên văn bản",
+     "write": true,
+     "required": true,
+     "hint": "phần sau tên loại, ví dụ Quy định về quản lý …"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "phạm vi điều chỉnh; đối tượng áp dụng; các quy định; điều khoản thi hành (hiệu lực, trách nhiệm)"
+    }
+   ],
+   "body": [
+    "title: NGHỊ ĐỊNH",
+    "subtitle: {ten}",
+    "grounds: can_cu",
+    "p: *Chính phủ ban hành Nghị định {ten}.*",
+    "chapters: noi_dung"
+   ],
+   "options": {
+    "issuer": "Chính phủ",
+    "without": [
+     "co_quan_chu_quan",
+     "co_quan_viet_tat",
+     "co_quan"
+    ]
+   },
+   "note": "Đây là dự thảo để soạn thảo, không phải văn bản đã ban hành. Luật Ban hành văn bản quy phạm pháp luật mới (32/2026/QH16) có hiệu lực từ 01/3/2027; sau ngày đó phải kiểm tra lại thể thức."
+  },
+  {
+   "id": "nghi-dinh-sua-doi",
+   "name": "Nghị định sửa đổi, bổ sung (dự thảo)",
+   "group": "Văn bản quy phạm pháp luật",
+   "aliases": [
+    "nghị định sửa đổi",
+    "nghị định sửa đổi bổ sung"
+   ],
+   "frame": "qppl",
+   "status": "the_thuc",
+   "symbol": "{so}/{nam}/NĐ-CP",
+   "basis": [
+    {
+     "text": "Nghị định 78/2025/NĐ-CP, các phụ lục thể thức được thay bằng Nghị định 187/2025/NĐ-CP: mẫu 23 Phụ lục III (sửa đổi, bổ sung một văn bản)",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-187-2025-nd-cp-405615-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "valid_until": "2027-02-28",
+   "fields": [
+    {
+     "key": "ten",
+     "label": "Tên văn bản được sửa đổi",
+     "required": true,
+     "hint": "đủ tên loại, số, ký hiệu, ngày và tên, ví dụ Nghị định số …/…/NĐ-CP ngày … quy định …"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung sửa đổi",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "mỗi điều sửa một điều cũ, heading dạng Sửa đổi, bổ sung Điều …; nội dung mới đặt trong ngoặc kép; điều cuối là Điều khoản thi hành; không chia chương"
+    }
+   ],
+   "body": [
+    "title: NGHỊ ĐỊNH",
+    "subtitle: Sửa đổi, bổ sung một số điều của {ten}",
+    "grounds: can_cu",
+    "p: *Chính phủ ban hành Nghị định sửa đổi, bổ sung một số điều của {ten}.*",
+    "chapters: noi_dung"
+   ],
+   "options": {
+    "issuer": "Chính phủ",
+    "without": [
+     "co_quan_chu_quan",
+     "co_quan_viet_tat",
+     "co_quan"
+    ]
+   },
+   "note": "Đây là dự thảo để soạn thảo, không phải văn bản đã ban hành. Luật Ban hành văn bản quy phạm pháp luật mới (32/2026/QH16) có hiệu lực từ 01/3/2027; sau ngày đó phải kiểm tra lại thể thức."
+  },
+  {
+   "id": "nghi-quyet-chinh-phu",
+   "name": "Nghị quyết của Chính phủ (dự thảo)",
+   "group": "Văn bản quy phạm pháp luật",
+   "aliases": [
+    "nghị quyết của chính phủ",
+    "nghị quyết chính phủ"
+   ],
+   "frame": "qppl",
+   "status": "the_thuc",
+   "symbol": "{so}/{nam}/NQ-CP",
+   "basis": [
+    {
+     "text": "Nghị định 78/2025/NĐ-CP, các phụ lục thể thức được thay bằng Nghị định 187/2025/NĐ-CP: mẫu 03 Phụ lục III",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-187-2025-nd-cp-405615-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "valid_until": "2027-02-28",
+   "fields": [
+    {
+     "key": "ten",
+     "label": "Tên văn bản",
+     "write": true,
+     "required": true,
+     "hint": "phần sau tên loại, ví dụ Quy định về quản lý …"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "phạm vi điều chỉnh; đối tượng áp dụng; các quy định; điều khoản thi hành (hiệu lực, trách nhiệm)"
+    }
+   ],
+   "body": [
+    "title: NGHỊ QUYẾT",
+    "subtitle: {ten}",
+    "grounds: can_cu",
+    "p: *Chính phủ ban hành Nghị quyết {ten}.*",
+    "chapters: noi_dung"
+   ],
+   "options": {
+    "issuer": "Chính phủ",
+    "without": [
+     "co_quan_chu_quan",
+     "co_quan_viet_tat",
+     "co_quan"
+    ]
+   },
+   "note": "Đây là dự thảo để soạn thảo, không phải văn bản đã ban hành. Luật Ban hành văn bản quy phạm pháp luật mới (32/2026/QH16) có hiệu lực từ 01/3/2027; sau ngày đó phải kiểm tra lại thể thức."
+  },
+  {
+   "id": "quyet-dinh-thu-tuong",
+   "name": "Quyết định quy phạm của Thủ tướng Chính phủ (dự thảo)",
+   "group": "Văn bản quy phạm pháp luật",
+   "aliases": [
+    "quyết định của thủ tướng",
+    "quyết định thủ tướng"
+   ],
+   "frame": "qppl",
+   "status": "the_thuc",
+   "symbol": "{so}/{nam}/QĐ-TTg",
+   "basis": [
+    {
+     "text": "Nghị định 78/2025/NĐ-CP, các phụ lục thể thức được thay bằng Nghị định 187/2025/NĐ-CP: mẫu 05 Phụ lục III",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-187-2025-nd-cp-405615-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "valid_until": "2027-02-28",
+   "fields": [
+    {
+     "key": "ten",
+     "label": "Tên văn bản",
+     "write": true,
+     "required": true,
+     "hint": "phần sau tên loại, ví dụ Quy định về quản lý …"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "phạm vi điều chỉnh; đối tượng áp dụng; các quy định; điều khoản thi hành (hiệu lực, trách nhiệm)"
+    }
+   ],
+   "body": [
+    "title: QUYẾT ĐỊNH",
+    "subtitle: {ten}",
+    "grounds: can_cu",
+    "p: *Thủ tướng Chính phủ ban hành Quyết định {ten}.*",
+    "chapters: noi_dung"
+   ],
+   "options": {
+    "issuer": "Thủ tướng Chính phủ",
+    "without": [
+     "co_quan_chu_quan",
+     "co_quan_viet_tat",
+     "co_quan"
+    ]
+   },
+   "note": "Đây là dự thảo để soạn thảo, không phải văn bản đã ban hành. Luật Ban hành văn bản quy phạm pháp luật mới (32/2026/QH16) có hiệu lực từ 01/3/2027; sau ngày đó phải kiểm tra lại thể thức."
+  },
+  {
+   "id": "thong-tu",
+   "name": "Thông tư (dự thảo)",
+   "group": "Văn bản quy phạm pháp luật",
+   "aliases": [
+    "thông tư",
+    "dự thảo thông tư"
+   ],
+   "frame": "qppl",
+   "status": "the_thuc",
+   "symbol": "{so}/{nam}/TT-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 78/2025/NĐ-CP, các phụ lục thể thức được thay bằng Nghị định 187/2025/NĐ-CP: mẫu 14 Phụ lục III",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-187-2025-nd-cp-405615-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "valid_until": "2027-02-28",
+   "fields": [
+    {
+     "key": "ten",
+     "label": "Tên văn bản",
+     "write": true,
+     "required": true,
+     "hint": "phần sau tên loại, ví dụ Quy định về quản lý …"
+    },
+    {
+     "key": "co_quan",
+     "label": "Bộ, cơ quan ngang bộ ban hành",
+     "required": true,
+     "hint": "ví dụ Bộ Nội vụ"
+    },
+    {
+     "key": "nguoi_ban_hanh",
+     "label": "Người ban hành",
+     "required": true,
+     "hint": "ví dụ Bộ trưởng Bộ Nội vụ"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "phạm vi điều chỉnh; đối tượng áp dụng; các quy định; điều khoản thi hành (hiệu lực, trách nhiệm)"
+    }
+   ],
+   "body": [
+    "title: THÔNG TƯ",
+    "subtitle: {ten}",
+    "grounds: can_cu",
+    "p: *{nguoi_ban_hanh} ban hành Thông tư {ten}.*",
+    "chapters: noi_dung"
+   ],
+   "options": {
+    "without": [
+     "co_quan_chu_quan"
+    ]
+   },
+   "note": "Đây là dự thảo để soạn thảo, không phải văn bản đã ban hành. Luật Ban hành văn bản quy phạm pháp luật mới (32/2026/QH16) có hiệu lực từ 01/3/2027; sau ngày đó phải kiểm tra lại thể thức."
+  },
+  {
+   "id": "thong-tu-sua-doi",
+   "name": "Thông tư sửa đổi, bổ sung (dự thảo)",
+   "group": "Văn bản quy phạm pháp luật",
+   "aliases": [
+    "thông tư sửa đổi",
+    "thông tư sửa đổi bổ sung"
+   ],
+   "frame": "qppl",
+   "status": "the_thuc",
+   "symbol": "{so}/{nam}/TT-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 78/2025/NĐ-CP, các phụ lục thể thức được thay bằng Nghị định 187/2025/NĐ-CP: mẫu 23 Phụ lục III (sửa đổi, bổ sung một văn bản)",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-187-2025-nd-cp-405615-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "valid_until": "2027-02-28",
+   "fields": [
+    {
+     "key": "ten",
+     "label": "Tên văn bản được sửa đổi",
+     "required": true,
+     "hint": "đủ tên loại, số, ký hiệu, ngày và tên, ví dụ Nghị định số …/…/NĐ-CP ngày … quy định …"
+    },
+    {
+     "key": "co_quan",
+     "label": "Bộ, cơ quan ngang bộ ban hành",
+     "required": true,
+     "hint": "ví dụ Bộ Nội vụ"
+    },
+    {
+     "key": "nguoi_ban_hanh",
+     "label": "Người ban hành",
+     "required": true,
+     "hint": "ví dụ Bộ trưởng Bộ Nội vụ"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung sửa đổi",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "mỗi điều sửa một điều cũ, heading dạng Sửa đổi, bổ sung Điều …; nội dung mới đặt trong ngoặc kép; điều cuối là Điều khoản thi hành; không chia chương"
+    }
+   ],
+   "body": [
+    "title: THÔNG TƯ",
+    "subtitle: Sửa đổi, bổ sung một số điều của {ten}",
+    "grounds: can_cu",
+    "p: *{nguoi_ban_hanh} ban hành Thông tư sửa đổi, bổ sung một số điều của {ten}.*",
+    "chapters: noi_dung"
+   ],
+   "options": {
+    "without": [
+     "co_quan_chu_quan"
+    ]
+   },
+   "note": "Đây là dự thảo để soạn thảo, không phải văn bản đã ban hành. Luật Ban hành văn bản quy phạm pháp luật mới (32/2026/QH16) có hiệu lực từ 01/3/2027; sau ngày đó phải kiểm tra lại thể thức."
+  },
+  {
+   "id": "nghi-quyet-hdnd",
+   "name": "Nghị quyết quy phạm của Hội đồng nhân dân (dự thảo)",
+   "group": "Văn bản quy phạm pháp luật",
+   "aliases": [
+    "nghị quyết của hội đồng nhân dân",
+    "nghị quyết hội đồng nhân dân",
+    "nghị quyết hđnd",
+    "nghị quyết của hđnd"
+   ],
+   "frame": "qppl",
+   "status": "the_thuc",
+   "symbol": "{so}/{nam}/NQ-HĐND",
+   "basis": [
+    {
+     "text": "Nghị định 78/2025/NĐ-CP, các phụ lục thể thức được thay bằng Nghị định 187/2025/NĐ-CP: mẫu 17 Phụ lục III",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-187-2025-nd-cp-405615-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "valid_until": "2027-02-28",
+   "fields": [
+    {
+     "key": "ten",
+     "label": "Tên văn bản",
+     "write": true,
+     "required": true,
+     "hint": "phần sau tên loại, ví dụ Quy định về quản lý …"
+    },
+    {
+     "key": "co_quan",
+     "label": "Hội đồng nhân dân ban hành",
+     "required": true,
+     "hint": "ví dụ Hội đồng nhân dân tỉnh …"
+    },
+    {
+     "key": "khoa",
+     "label": "Khóa của Hội đồng nhân dân",
+     "hint": "số La Mã"
+    },
+    {
+     "key": "ky_hop",
+     "label": "Kỳ họp thứ"
+    },
+    {
+     "key": "ngay_thong_qua",
+     "label": "Ngày thông qua",
+     "kind": "date"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "phạm vi điều chỉnh; đối tượng áp dụng; các quy định; điều khoản thi hành (hiệu lực, trách nhiệm)"
+    }
+   ],
+   "body": [
+    "title: NGHỊ QUYẾT",
+    "subtitle: {ten}",
+    "grounds: can_cu",
+    "p: *{co_quan} ban hành Nghị quyết {ten}.*",
+    "chapters: noi_dung",
+    "p: *Nghị quyết này đã được {co_quan} khóa {khoa}, Kỳ họp thứ {ky_hop} thông qua ngày {ngay_thong_qua}*"
+   ],
+   "options": {
+    "without": [
+     "co_quan_chu_quan",
+     "co_quan_viet_tat"
+    ]
+   },
+   "note": "Đây là dự thảo để soạn thảo, không phải văn bản đã ban hành. Luật Ban hành văn bản quy phạm pháp luật mới (32/2026/QH16) có hiệu lực từ 01/3/2027; sau ngày đó phải kiểm tra lại thể thức."
+  },
+  {
+   "id": "quyet-dinh-ubnd",
+   "name": "Quyết định quy phạm của Ủy ban nhân dân (dự thảo)",
+   "group": "Văn bản quy phạm pháp luật",
+   "aliases": [
+    "quyết định quy phạm ~ ubnd",
+    "quyết định quy phạm ~ ủy ban nhân dân",
+    "quyết định quy phạm pháp luật"
+   ],
+   "frame": "qppl",
+   "status": "the_thuc",
+   "symbol": "{so}/{nam}/QĐ-UBND",
+   "basis": [
+    {
+     "text": "Nghị định 78/2025/NĐ-CP, các phụ lục thể thức được thay bằng Nghị định 187/2025/NĐ-CP: mẫu 19 Phụ lục III",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-187-2025-nd-cp-405615-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "valid_until": "2027-02-28",
+   "fields": [
+    {
+     "key": "ten",
+     "label": "Tên văn bản",
+     "write": true,
+     "required": true,
+     "hint": "phần sau tên loại, ví dụ Quy định về quản lý …"
+    },
+    {
+     "key": "co_quan",
+     "label": "Ủy ban nhân dân ban hành",
+     "required": true,
+     "hint": "ví dụ Ủy ban nhân dân tỉnh …"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "phạm vi điều chỉnh; đối tượng áp dụng; các quy định; điều khoản thi hành (hiệu lực, trách nhiệm)"
+    }
+   ],
+   "body": [
+    "title: QUYẾT ĐỊNH",
+    "subtitle: {ten}",
+    "grounds: can_cu",
+    "p: *{co_quan} ban hành Quyết định {ten}.*",
+    "chapters: noi_dung"
+   ],
+   "options": {
+    "without": [
+     "co_quan_chu_quan",
+     "co_quan_viet_tat"
+    ]
+   },
+   "note": "Đây là dự thảo để soạn thảo, không phải văn bản đã ban hành. Luật Ban hành văn bản quy phạm pháp luật mới (32/2026/QH16) có hiệu lực từ 01/3/2027; sau ngày đó phải kiểm tra lại thể thức."
+  },
+  {
+   "id": "luat",
+   "name": "Luật (dự thảo)",
+   "group": "Văn bản quy phạm pháp luật",
+   "aliases": [
+    "dự thảo luật",
+    "dự án luật",
+    "văn bản luật"
+   ],
+   "frame": "qppl",
+   "status": "the_thuc",
+   "symbol": "Luật số: {so}/{nam}/QH……",
+   "basis": [
+    {
+     "text": "Nghị định 78/2025/NĐ-CP, các phụ lục thể thức được thay bằng Nghị định 187/2025/NĐ-CP: mẫu 02 Phụ lục II",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-187-2025-nd-cp-405615-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "valid_until": "2027-02-28",
+   "fields": [
+    {
+     "key": "ten",
+     "label": "Tên văn bản",
+     "write": true,
+     "required": true,
+     "hint": "phần sau tên loại, ví dụ Quy định về quản lý …"
+    },
+    {
+     "key": "khoa",
+     "label": "Khóa Quốc hội",
+     "hint": "số La Mã"
+    },
+    {
+     "key": "ky_hop",
+     "label": "Kỳ họp thứ"
+    },
+    {
+     "key": "ngay_thong_qua",
+     "label": "Ngày thông qua",
+     "kind": "date"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "phạm vi điều chỉnh; đối tượng áp dụng; các quy định; điều khoản thi hành (hiệu lực, trách nhiệm)"
+    }
+   ],
+   "body": [
+    "title: LUẬT",
+    "subtitle: {ten:upper}",
+    "grounds: can_cu",
+    "p: *Quốc hội ban hành Luật {ten}.*",
+    "chapters: noi_dung",
+    "rule:",
+    "p: *Luật này được Quốc hội nước Cộng hòa xã hội chủ nghĩa Việt Nam khóa {khoa}, Kỳ họp thứ {ky_hop} thông qua ngày {ngay_thong_qua}*"
+   ],
+   "options": {
+    "undated": true,
+    "no_receivers": true,
+    "without": [
+     "noi_nhan",
+     "dia_danh",
+     "co_quan_chu_quan",
+     "co_quan_viet_tat",
+     "co_quan"
+    ],
+    "issuer": "Quốc hội"
+   },
+   "note": "Đây là dự thảo để soạn thảo, không phải văn bản đã ban hành. Luật Ban hành văn bản quy phạm pháp luật mới (32/2026/QH16) có hiệu lực từ 01/3/2027; sau ngày đó phải kiểm tra lại thể thức."
+  },
+  {
+   "id": "phap-lenh",
+   "name": "Pháp lệnh (dự thảo)",
+   "group": "Văn bản quy phạm pháp luật",
+   "aliases": [
+    "pháp lệnh",
+    "dự thảo pháp lệnh"
+   ],
+   "frame": "qppl",
+   "status": "the_thuc",
+   "symbol": "Pháp lệnh số: {so}/{nam}/UBTVQH……",
+   "basis": [
+    {
+     "text": "Nghị định 78/2025/NĐ-CP, các phụ lục thể thức được thay bằng Nghị định 187/2025/NĐ-CP: mẫu 09 Phụ lục II",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-187-2025-nd-cp-405615-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "valid_until": "2027-02-28",
+   "fields": [
+    {
+     "key": "ten",
+     "label": "Tên văn bản",
+     "write": true,
+     "required": true,
+     "hint": "phần sau tên loại, ví dụ Quy định về quản lý …"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "phạm vi điều chỉnh; đối tượng áp dụng; các quy định; điều khoản thi hành (hiệu lực, trách nhiệm)"
+    }
+   ],
+   "body": [
+    "title: PHÁP LỆNH",
+    "subtitle: {ten:upper}",
+    "grounds: can_cu",
+    "p: *Ủy ban Thường vụ Quốc hội ban hành Pháp lệnh {ten}.*",
+    "chapters: noi_dung"
+   ],
+   "options": {
+    "undated": true,
+    "no_receivers": true,
+    "without": [
+     "noi_nhan",
+     "dia_danh",
+     "co_quan_chu_quan",
+     "co_quan_viet_tat",
+     "co_quan"
+    ],
+    "issuer": "Ủy ban Thường vụ Quốc hội"
+   },
+   "note": "Đây là dự thảo để soạn thảo, không phải văn bản đã ban hành. Luật Ban hành văn bản quy phạm pháp luật mới (32/2026/QH16) có hiệu lực từ 01/3/2027; sau ngày đó phải kiểm tra lại thể thức."
+  }
+ ]
+}

@@ -26,6 +26,7 @@ import threading
 import time
 
 from src.application.services.office_plan_contract import (
+    SUFFIX,
     OfficePlanError,
     reject_constant,
     unique_pairs,
@@ -106,7 +107,7 @@ def ready(kind):
     """Report whether this process can run the worker for one output kind or for conversion."""
     if not (os.path.isfile(BWRAP) and os.access(BWRAP, os.X_OK)):
         return False
-    if kind == "docx":
+    if kind in ("docx", "form"):
         return importlib.util.find_spec("docx") is not None
     if kind == "xlsx":
         return importlib.util.find_spec("openpyxl") is not None
@@ -383,7 +384,7 @@ class OfficeWorker:
             source.write(payload)
             source.seek(0)
             content, checks = await self.run(
-                ["create"], source, CREATE_SECONDS, kind, "create_timeout"
+                ["create"], source, CREATE_SECONDS, SUFFIX[kind], "create_timeout"
             )
         LOGGER.info("office_create_completed kind=%s bytes=%d", kind, len(content))
         return content, checks

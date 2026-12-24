@@ -1,0 +1,1754 @@
+{
+ "about": "Văn bản hành chính theo Nghị định 30/2020/NĐ-CP",
+ "templates": [
+  {
+   "id": "cong-van",
+   "name": "Công văn",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "công văn"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.5 Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "không ghi V/v, ví dụ đề nghị cung cấp số liệu"
+    },
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "mỗi cơ quan hoặc người nhận một dòng"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung công văn",
+     "kind": "text",
+     "write": true,
+     "required": true,
+     "hint": "đoạn mở đầu nêu lý do, các đoạn nội dung, đoạn cuối đề nghị hoặc cảm ơn"
+    },
+    {
+     "key": "co_quan_viet_tat",
+     "label": "Chữ viết tắt cơ quan và đơn vị soạn thảo trong ký hiệu",
+     "hint": "ví dụ UBND-VX, SNV-VP; chỉ điền khi người dùng nêu"
+    }
+   ],
+   "body": [
+    "to: kinh_gui",
+    "many: noi_dung"
+   ],
+   "options": {
+    "under_symbol": "V/v {trich_yeu}",
+    "first_receiver": "Như trên"
+   }
+  },
+  {
+   "id": "quyet-dinh",
+   "name": "Quyết định (cá biệt)",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "quyết định"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/QĐ-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.2 Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "tham_quyen",
+     "label": "Thẩm quyền ban hành",
+     "required": true,
+     "hint": "chức vụ người đứng đầu kèm cơ quan, ví dụ Giám đốc Sở Nội vụ; hoặc tên tập thể"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu văn bản khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Các điều của quyết định",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "Điều 1 là nội dung quyết định chính; điều cuối nêu hiệu lực và trách nhiệm thi hành"
+    }
+   ],
+   "body": [
+    "title: QUYẾT ĐỊNH",
+    "subtitle: {trich_yeu}",
+    "center: **{tham_quyen:upper}**",
+    "grounds: can_cu",
+    "center: **QUYẾT ĐỊNH:**",
+    "articles: noi_dung"
+   ],
+   "options": {
+    "first_receiver": "Như Điều {n}"
+   }
+  },
+  {
+   "id": "quyet-dinh-ban-hanh",
+   "name": "Quyết định ban hành kèm theo quy chế, quy định",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "quyết định ban hành quy chế",
+    "quyết định ban hành quy định",
+    "quyết định ban hành nội quy",
+    "quyết định ban hành quy trình",
+    "quy chế ~ kèm quyết định"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/QĐ-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.3 và mẫu văn bản kèm theo, Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "ten_kem_theo",
+     "label": "Tên văn bản kèm theo",
+     "write": true,
+     "required": true,
+     "hint": "ví dụ Quy chế làm việc của Công ty …; viết đủ cả tên loại"
+    },
+    {
+     "key": "loai_kem_theo",
+     "label": "Tên loại văn bản kèm theo",
+     "kind": "choice",
+     "options": [
+      "Quy chế",
+      "Quy định",
+      "Nội quy",
+      "Quy trình"
+     ],
+     "default": "Quy chế"
+    },
+    {
+     "key": "noi_dung_ten",
+     "label": "Trích yếu của văn bản kèm theo",
+     "write": true,
+     "hint": "phần sau tên loại, ví dụ Làm việc của Công ty …"
+    },
+    {
+     "key": "tham_quyen",
+     "label": "Thẩm quyền ban hành",
+     "required": true,
+     "hint": "chức vụ người đứng đầu kèm cơ quan; hoặc tên tập thể"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu văn bản khi người dùng nêu"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều sau Điều 1 của quyết định",
+     "kind": "text",
+     "write": true,
+     "hint": "hiệu lực; trách nhiệm thi hành; mỗi điều một đoạn, không ghi chữ Điều"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung văn bản kèm theo",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "chương đầu là Quy định chung (phạm vi, đối tượng áp dụng, nguyên tắc), chương cuối là Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: QUYẾT ĐỊNH",
+    "subtitle: Ban hành {ten_kem_theo}",
+    "center: **{tham_quyen:upper}**",
+    "grounds: can_cu",
+    "center: **QUYẾT ĐỊNH:**",
+    "p: **Điều 1.** Ban hành kèm theo Quyết định này {ten_kem_theo}.",
+    "clauses: dieu_khoan",
+    "sign:",
+    "page_break:",
+    "title: {loai_kem_theo:upper}",
+    "subtitle: {noi_dung_ten}",
+    "center: *(Kèm theo Quyết định số {so_van_ban}/QĐ-{co_quan_viet_tat} {ngay_van_ban:long} của {tham_quyen})*",
+    "chapters: noi_dung"
+   ],
+   "options": {
+    "first_receiver": "Như Điều cuối của Quyết định"
+   }
+  },
+  {
+   "id": "nghi-quyet",
+   "name": "Nghị quyết (cá biệt)",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "nghị quyết",
+    "nghị quyết hội đồng quản trị",
+    "nghị quyết đại hội cổ đông",
+    "nghị quyết hội đồng thành viên"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/NQ-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.1 Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "tham_quyen",
+     "label": "Tập thể ban hành",
+     "required": true,
+     "hint": "ví dụ Hội đồng quản trị Công ty …"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Theo đề nghị của; chỉ ghi số hiệu văn bản khi người dùng nêu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Các điều của nghị quyết",
+     "kind": "articles",
+     "write": true,
+     "required": true
+    }
+   ],
+   "body": [
+    "title: NGHỊ QUYẾT",
+    "subtitle: {trich_yeu}",
+    "center: **{tham_quyen:upper}**",
+    "grounds: can_cu",
+    "center: **QUYẾT NGHỊ:**",
+    "articles: noi_dung"
+   ],
+   "options": {
+    "first_receiver": "Như Điều {n}"
+   }
+  },
+  {
+   "id": "to-trinh",
+   "name": "Tờ trình",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "tờ trình"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/TTr-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "mỗi cơ quan hoặc người nhận một dòng"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: Lý do, sự cần thiết; Nội dung đề xuất; Kiến nghị"
+    }
+   ],
+   "body": [
+    "title: TỜ TRÌNH",
+    "subtitle: {trich_yeu}",
+    "to: kinh_gui",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "options": {
+    "first_receiver": "Như trên"
+   }
+  },
+  {
+   "id": "bao-cao",
+   "name": "Báo cáo",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "báo cáo"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/BC-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: Tình hình, kết quả thực hiện; Tồn tại, hạn chế và nguyên nhân; Phương hướng, nhiệm vụ; Kiến nghị, đề xuất"
+    }
+   ],
+   "body": [
+    "title: BÁO CÁO",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "formal_only": true,
+   "note": "Nhiều ngành có mẫu báo cáo bắt buộc riêng; nếu cấp trên đã gửi mẫu thì dùng mẫu đó."
+  },
+  {
+   "id": "ke-hoach",
+   "name": "Kế hoạch",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "kế hoạch"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/KH-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: Mục đích, yêu cầu; Nội dung; Kinh phí; Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: KẾ HOẠCH",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "formal_only": true
+  },
+  {
+   "id": "thong-bao",
+   "name": "Thông báo",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "thông báo"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/TB-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: nêu thẳng việc cần thông báo; thời gian, đối tượng; yêu cầu thực hiện. Thông báo ngắn thì chỉ cần một mục không có tên"
+    }
+   ],
+   "body": [
+    "title: THÔNG BÁO",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "formal_only": true
+  },
+  {
+   "id": "huong-dan",
+   "name": "Hướng dẫn",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "văn bản hướng dẫn",
+    "hướng dẫn thực hiện",
+    "hướng dẫn"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/HD-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: Mục đích, yêu cầu; Nội dung hướng dẫn; Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: HƯỚNG DẪN",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "formal_only": true
+  },
+  {
+   "id": "chuong-trinh",
+   "name": "Chương trình",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "chương trình hành động",
+    "chương trình công tác",
+    "chương trình"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/CTr-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: Mục tiêu, yêu cầu; Nhiệm vụ trọng tâm; Giải pháp; Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: CHƯƠNG TRÌNH",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "formal_only": true
+  },
+  {
+   "id": "phuong-an",
+   "name": "Phương án",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "phương án"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/PA-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: Căn cứ, sự cần thiết; Hiện trạng; Mục tiêu; Nội dung phương án; Nguồn lực, kinh phí; Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: PHƯƠNG ÁN",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "formal_only": true
+  },
+  {
+   "id": "de-an",
+   "name": "Đề án",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "đề án"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/ĐA-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: Sự cần thiết, căn cứ; Thực trạng; Quan điểm, mục tiêu; Nhiệm vụ, giải pháp; Kinh phí; Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: ĐỀ ÁN",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "formal_only": true
+  },
+  {
+   "id": "du-an",
+   "name": "Dự án",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "văn bản dự án",
+    "hồ sơ dự án"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/DA-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: Căn cứ, sự cần thiết; Mục tiêu, quy mô; Nội dung; Tổng mức đầu tư, nguồn vốn; Tiến độ; Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: DỰ ÁN",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "formal_only": true,
+   "note": "Dự án đầu tư công, xây dựng phải theo mẫu của pháp luật chuyên ngành; mẫu này chỉ là khung chung."
+  },
+  {
+   "id": "chi-thi",
+   "name": "Chỉ thị",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "chỉ thị"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/CT-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: đánh giá tình hình ở đoạn mở đầu; rồi từng nhiệm vụ giao cho từng đơn vị; tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: CHỈ THỊ",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ]
+  },
+  {
+   "id": "thong-cao",
+   "name": "Thông cáo",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "thông cáo báo chí",
+    "thông cáo"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/TC-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: Sự kiện; Nội dung chính; Thông tin liên hệ"
+    }
+   ],
+   "body": [
+    "title: THÔNG CÁO",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ]
+  },
+  {
+   "id": "phieu-bao",
+   "name": "Phiếu báo",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "phiếu báo"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/PB-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "mỗi cơ quan hoặc người nhận một dòng"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn nêu lý do, chủ trương hoặc nhiệm vụ được giao"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: nội dung báo; thời gian, địa điểm; yêu cầu"
+    }
+   ],
+   "body": [
+    "title: PHIẾU BÁO",
+    "subtitle: {trich_yeu}",
+    "to: kinh_gui",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "options": {
+    "first_receiver": "Như trên"
+   }
+  },
+  {
+   "id": "giay-uy-quyen-co-quan",
+   "name": "Giấy ủy quyền của cơ quan, tổ chức",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "giấy ủy quyền của công ty",
+    "giấy ủy quyền của cơ quan",
+    "giấy ủy quyền của giám đốc",
+    "giấy uỷ quyền của công ty"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/GUQ-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; dàn ý nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý thường dùng: Người ủy quyền; Người được ủy quyền; Nội dung, phạm vi ủy quyền; Thời hạn ủy quyền; Trách nhiệm"
+    }
+   ],
+   "body": [
+    "title: GIẤY ỦY QUYỀN CỦA CƠ QUAN, TỔ CHỨC",
+    "subtitle: {trich_yeu}",
+    "sections: noi_dung"
+   ],
+   "note": "Nên ghi rõ thời hạn: nếu không thỏa thuận và luật không quy định thì ủy quyền có hiệu lực 01 năm (Điều 563 Bộ luật Dân sự 2015). Người được ủy quyền ký thừa ủy quyền không được ủy quyền lại."
+  },
+  {
+   "id": "quy-che",
+   "name": "Quy chế",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "quy chế"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/QC-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung quy chế",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "chương đầu: Quy định chung; các chương nội dung; chương cuối: Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: QUY CHẾ",
+    "subtitle: {trich_yeu}",
+    "chapters: noi_dung"
+   ],
+   "note": "Quy chế thường được ban hành kèm theo một quyết định; khi đó hãy yêu cầu “quyết định ban hành quy chế”."
+  },
+  {
+   "id": "quy-dinh",
+   "name": "Quy định",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "quy định",
+    "văn bản quy định"
+   ],
+   "formal_only": true,
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/QyĐ-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung quy định",
+     "kind": "chapters",
+     "write": true,
+     "required": true,
+     "hint": "phạm vi, đối tượng áp dụng; nội dung; tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: QUY ĐỊNH",
+    "subtitle: {trich_yeu}",
+    "chapters: noi_dung"
+   ]
+  },
+  {
+   "id": "cong-dien",
+   "name": "Công điện",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "công điện"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/CĐ-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.6 Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "nguoi_dien",
+     "label": "Cơ quan hoặc chức danh gửi điện",
+     "required": true
+    },
+    {
+     "key": "noi_nhan_dien",
+     "label": "Cơ quan nhận điện",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung điện",
+     "kind": "text",
+     "write": true,
+     "required": true
+    }
+   ],
+   "body": [
+    "title: CÔNG ĐIỆN",
+    "subtitle: {trich_yeu}",
+    "center: **{nguoi_dien:upper} điện:**",
+    "dashes: noi_nhan_dien",
+    "many: noi_dung"
+   ],
+   "options": {
+    "first_receiver": "Như trên"
+   }
+  },
+  {
+   "id": "giay-moi",
+   "name": "Giấy mời",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "giấy mời",
+    "giấy mời họp",
+    "thư mời họp"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/GM-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.7 Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Tên cuộc họp, sự kiện",
+     "write": true,
+     "required": true,
+     "hint": "ví dụ Dự họp tổng kết năm 2026"
+    },
+    {
+     "key": "nguoi_duoc_moi",
+     "label": "Người hoặc cơ quan được mời",
+     "required": true
+    },
+    {
+     "key": "toi_du",
+     "label": "Tới dự cuộc họp, hội nghị gì",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "chu_tri",
+     "label": "Chủ trì"
+    },
+    {
+     "key": "thoi_gian",
+     "label": "Thời gian",
+     "required": true
+    },
+    {
+     "key": "dia_diem",
+     "label": "Địa điểm",
+     "required": true
+    },
+    {
+     "key": "luu_y",
+     "label": "Vấn đề cần lưu ý",
+     "kind": "text",
+     "write": true,
+     "hint": "chuẩn bị tài liệu, xác nhận tham dự; chỉ ghi khi người dùng nêu"
+    }
+   ],
+   "body": [
+    "title: GIẤY MỜI",
+    "subtitle: {trich_yeu}",
+    "p: {co_quan} trân trọng kính mời: {nguoi_duoc_moi}",
+    "p: Tới dự: {toi_du}",
+    "p: Chủ trì: {chu_tri}",
+    "p: Thời gian: {thoi_gian}",
+    "p: Địa điểm: {dia_diem}",
+    "?luu_y many: luu_y"
+   ],
+   "options": {
+    "first_receiver": "Như trên"
+   }
+  },
+  {
+   "id": "giay-gioi-thieu",
+   "name": "Giấy giới thiệu",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "giấy giới thiệu"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/GGT-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.8 Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "ho_ten",
+     "label": "Họ tên người được giới thiệu",
+     "required": true
+    },
+    {
+     "key": "chuc_vu",
+     "label": "Chức vụ của người được giới thiệu"
+    },
+    {
+     "key": "noi_den",
+     "label": "Nơi được cử đến",
+     "required": true
+    },
+    {
+     "key": "ve_viec",
+     "label": "Về việc",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "het_han",
+     "label": "Có giá trị đến hết ngày",
+     "kind": "date",
+     "required": true
+    }
+   ],
+   "body": [
+    "title: GIẤY GIỚI THIỆU",
+    "p: {co_quan} trân trọng giới thiệu:",
+    "p: Ông (bà): {ho_ten}",
+    "p: Chức vụ: {chuc_vu}",
+    "p: Được cử đến: {noi_den}",
+    "p: Về việc: {ve_viec}",
+    "p: Đề nghị Quý cơ quan tạo điều kiện để ông (bà) có tên ở trên hoàn thành nhiệm vụ.",
+    "p: Giấy này có giá trị đến hết ngày {het_han}"
+   ],
+   "options": {
+    "first_receiver": "Như trên"
+   }
+  },
+  {
+   "id": "bien-ban",
+   "name": "Biên bản họp, hội nghị",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "biên bản họp",
+    "biên bản cuộc họp",
+    "biên bản hội nghị",
+    "biên bản hội thảo",
+    "biên bản"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/BB-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.9 Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Tên cuộc họp",
+     "write": true,
+     "required": true,
+     "hint": "ví dụ Họp giao ban tháng 12"
+    },
+    {
+     "key": "bat_dau",
+     "label": "Thời gian bắt đầu",
+     "required": true
+    },
+    {
+     "key": "dia_diem",
+     "label": "Địa điểm",
+     "required": true
+    },
+    {
+     "key": "thanh_phan",
+     "label": "Thành phần tham dự",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "chu_toa",
+     "label": "Chủ trì (chủ tọa)",
+     "required": true
+    },
+    {
+     "key": "thu_ky",
+     "label": "Thư ký (người ghi biên bản)",
+     "required": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung theo diễn biến cuộc họp",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "ý kiến trình bày; thảo luận; kết luận; phân công. Không bịa ý kiến hay tên người"
+    },
+    {
+     "key": "ket_thuc",
+     "label": "Thời điểm kết thúc",
+     "hint": "ví dụ 16 giờ 30, ngày 05 tháng 01 năm 2027"
+    }
+   ],
+   "body": [
+    "title: BIÊN BẢN",
+    "subtitle: {trich_yeu}",
+    "p: Thời gian bắt đầu: {bat_dau}",
+    "p: Địa điểm: {dia_diem}",
+    "p: Thành phần tham dự:",
+    "dashes: thanh_phan",
+    "p: Chủ trì (chủ tọa): {chu_toa}",
+    "p: Thư ký (người ghi biên bản): {thu_ky}",
+    "p: Nội dung (theo diễn biến cuộc họp):",
+    "sections: noi_dung",
+    "p: Cuộc họp kết thúc vào {ket_thuc}./."
+   ],
+   "sign": [
+    {
+     "title": "THƯ KÝ",
+     "name": "thu_ky",
+     "note": "(Chữ ký)"
+    },
+    {
+     "title": "CHỦ TỌA",
+     "name": "chu_toa",
+     "note": "(Chữ ký, dấu nếu có)"
+    }
+   ],
+   "options": {
+    "undated": true,
+    "without": [
+     "quyen_han",
+     "chuc_vu_cap_tren",
+     "chuc_vu_ky",
+     "nguoi_ky",
+     "dia_danh",
+     "ngay_van_ban"
+    ]
+   }
+  },
+  {
+   "id": "giay-nghi-phep",
+   "name": "Giấy nghỉ phép",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "giấy nghỉ phép",
+    "giấy cho nghỉ phép"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/GNP-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.10 Phụ lục III",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "ho_ten",
+     "label": "Họ tên người được nghỉ",
+     "required": true
+    },
+    {
+     "key": "ngay_don",
+     "label": "Ngày của đơn đề nghị nghỉ phép",
+     "kind": "date"
+    },
+    {
+     "key": "chuc_vu",
+     "label": "Chức vụ"
+    },
+    {
+     "key": "so_ngay",
+     "label": "Thời gian nghỉ",
+     "write": true,
+     "hint": "ví dụ 03 ngày; tính từ ngày bắt đầu và kết thúc"
+    },
+    {
+     "key": "tu_ngay",
+     "label": "Nghỉ từ ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "den_ngay",
+     "label": "Đến hết ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "noi_nghi",
+     "label": "Nơi nghỉ phép"
+    },
+    {
+     "key": "loai_nghi",
+     "label": "Tính vào thời gian",
+     "kind": "choice",
+     "options": [
+      "nghỉ hằng năm có lương",
+      "nghỉ không hưởng lương",
+      "nghỉ việc riêng hưởng nguyên lương"
+     ],
+     "default": "nghỉ hằng năm có lương"
+    }
+   ],
+   "body": [
+    "title: GIẤY NGHỈ PHÉP",
+    "p: Xét Đơn đề nghị nghỉ phép ngày {ngay_don} của ông (bà) {ho_ten},",
+    "p: {co_quan} cấp cho:",
+    "p: Ông (bà): {ho_ten}",
+    "p: Chức vụ: {chuc_vu}",
+    "p: Được nghỉ phép trong thời gian {so_ngay} kể từ ngày {tu_ngay} đến hết ngày {den_ngay} tại {noi_nghi}.",
+    "p: Số ngày nghỉ phép nêu trên được tính vào thời gian {loai_nghi}."
+   ],
+   "note": "Đây là giấy do cơ quan cấp. Nếu người dùng muốn xin nghỉ thì dùng “đơn xin nghỉ phép”."
+  },
+  {
+   "id": "phieu-gui",
+   "name": "Phiếu gửi",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "phiếu gửi",
+    "phiếu gửi tài liệu"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/PG-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; bảng danh mục là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "mỗi cơ quan hoặc người nhận một dòng"
+    },
+    {
+     "key": "danh_muc",
+     "label": "Danh mục tài liệu gửi",
+     "kind": "grid",
+     "required": true,
+     "numbered": true,
+     "columns": [
+      {
+       "key": "so_hieu",
+       "label": "Số, ký hiệu",
+       "width": 35
+      },
+      {
+       "key": "trich_yeu",
+       "label": "Tên loại, trích yếu",
+       "width": 80
+      },
+      {
+       "key": "so_ban",
+       "label": "Số bản",
+       "width": 20
+      },
+      {
+       "key": "ghi_chu",
+       "label": "Ghi chú",
+       "width": 25
+      }
+     ]
+    }
+   ],
+   "body": [
+    "title: PHIẾU GỬI",
+    "to: kinh_gui",
+    "p: {co_quan} gửi kèm theo phiếu này các tài liệu sau:",
+    "grid: danh_muc",
+    "p: Đề nghị nơi nhận ký xác nhận vào phiếu và gửi trả lại {co_quan}."
+   ],
+   "options": {
+    "first_receiver": "Như trên"
+   }
+  },
+  {
+   "id": "phieu-chuyen",
+   "name": "Phiếu chuyển",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "phiếu chuyển",
+    "phiếu chuyển đơn"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/PC-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP về công tác văn thư: thể thức theo Phụ lục I, mẫu 1.4 Phụ lục III; câu chữ nội dung là thông lệ",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ Về việc triển khai chuyển đổi số"
+    },
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "mỗi cơ quan hoặc người nhận một dòng"
+    },
+    {
+     "key": "ngay_nhan",
+     "label": "Ngày nhận hồ sơ, đơn",
+     "kind": "date"
+    },
+    {
+     "key": "nguoi_gui",
+     "label": "Người hoặc cơ quan gửi hồ sơ, đơn"
+    },
+    {
+     "key": "ve_viec",
+     "label": "Về việc",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do, căn cứ chuyển",
+     "kind": "text",
+     "write": true
+    }
+   ],
+   "body": [
+    "title: PHIẾU CHUYỂN",
+    "subtitle: {trich_yeu}",
+    "to: kinh_gui",
+    "p: Ngày {ngay_nhan}, {co_quan} nhận được hồ sơ (đơn) của {nguoi_gui} về việc {ve_viec}",
+    "?ly_do many: ly_do",
+    "p: {co_quan} chuyển hồ sơ (đơn) nêu trên đến quý cơ quan để xem xét, giải quyết theo thẩm quyền và thông báo kết quả cho người gửi, {co_quan} biết."
+   ],
+   "note": "Phiếu chuyển đơn khiếu nại, tố cáo có mẫu riêng của ngành thanh tra; hãy kiểm tra mẫu hiện hành.",
+   "options": {
+    "first_receiver": "Như trên"
+   }
+  },
+  {
+   "id": "thu-cong",
+   "name": "Thư công",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "thư công",
+    "thư cảm ơn của cơ quan",
+    "thư chúc mừng của cơ quan"
+   ],
+   "frame": "hanh_chinh",
+   "status": "thong_dung",
+   "symbol": "{so}/{vt}",
+   "basis": [],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "mỗi cơ quan hoặc người nhận một dòng"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung thư",
+     "kind": "text",
+     "write": true,
+     "required": true,
+     "hint": "lời chào, nội dung, lời kết"
+    }
+   ],
+   "body": [
+    "to: kinh_gui",
+    "many: noi_dung"
+   ],
+   "options": {
+    "no_receivers": true,
+    "without": [
+     "noi_nhan"
+    ]
+   },
+   "note": "Nghị định 30/2020/NĐ-CP không có mẫu riêng cho thư công; số, ký hiệu theo quy định nội bộ."
+  },
+  {
+   "id": "ban-ghi-nho",
+   "name": "Bản ghi nhớ",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "bản ghi nhớ",
+    "biên bản ghi nhớ",
+    "mou"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Về việc",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "ben_a",
+     "label": "Tên Bên A",
+     "required": true
+    },
+    {
+     "key": "dia_chi_a",
+     "label": "Địa chỉ Bên A"
+    },
+    {
+     "key": "dai_dien_a",
+     "label": "Người đại diện Bên A",
+     "required": true
+    },
+    {
+     "key": "chuc_vu_a",
+     "label": "Chức vụ người đại diện Bên A"
+    },
+    {
+     "key": "ben_b",
+     "label": "Tên Bên B",
+     "required": true
+    },
+    {
+     "key": "dia_chi_b",
+     "label": "Địa chỉ Bên B"
+    },
+    {
+     "key": "dai_dien_b",
+     "label": "Người đại diện Bên B",
+     "required": true
+    },
+    {
+     "key": "chuc_vu_b",
+     "label": "Chức vụ người đại diện Bên B"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "mục đích; nội dung hợp tác; trách nhiệm mỗi bên; bảo mật; hiệu lực và chấm dứt; giá trị pháp lý"
+    }
+   ],
+   "body": [
+    "title: BẢN GHI NHỚ",
+    "subtitle: {trich_yeu}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "p: **BÊN A: {ben_a:upper}**",
+    "p: Địa chỉ: {dia_chi_a}",
+    "p: Đại diện: {dai_dien_a}. Chức vụ: {chuc_vu_a}",
+    "p: **BÊN B: {ben_b:upper}**",
+    "p: Địa chỉ: {dia_chi_b}",
+    "p: Đại diện: {dai_dien_b}. Chức vụ: {chuc_vu_b}",
+    "p: Hai bên thống nhất các nội dung sau:",
+    "articles: noi_dung"
+   ],
+   "sign": [
+    {
+     "title": "ĐẠI DIỆN BÊN A",
+     "name": "dai_dien_a",
+     "note": "(Ký, đóng dấu nếu có)"
+    },
+    {
+     "title": "ĐẠI DIỆN BÊN B",
+     "name": "dai_dien_b",
+     "note": "(Ký, đóng dấu nếu có)"
+    }
+   ],
+   "options": {
+    "undated": true
+   },
+   "note": "Nên ghi rõ bản ghi nhớ có ràng buộc pháp lý hay không."
+  },
+  {
+   "id": "ban-thoa-thuan",
+   "name": "Bản thỏa thuận",
+   "group": "Văn bản hành chính",
+   "aliases": [
+    "bản thỏa thuận",
+    "bản thoả thuận",
+    "văn bản thỏa thuận",
+    "thỏa thuận hợp tác"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Về việc",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "ben_a",
+     "label": "Tên Bên A",
+     "required": true
+    },
+    {
+     "key": "dia_chi_a",
+     "label": "Địa chỉ Bên A"
+    },
+    {
+     "key": "dai_dien_a",
+     "label": "Người đại diện Bên A",
+     "required": true
+    },
+    {
+     "key": "chuc_vu_a",
+     "label": "Chức vụ người đại diện Bên A"
+    },
+    {
+     "key": "ben_b",
+     "label": "Tên Bên B",
+     "required": true
+    },
+    {
+     "key": "dia_chi_b",
+     "label": "Địa chỉ Bên B"
+    },
+    {
+     "key": "dai_dien_b",
+     "label": "Người đại diện Bên B",
+     "required": true
+    },
+    {
+     "key": "chuc_vu_b",
+     "label": "Chức vụ người đại diện Bên B"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "mục đích; nội dung thỏa thuận; quyền, nghĩa vụ của mỗi bên; hiệu lực, sửa đổi; giải quyết tranh chấp"
+    }
+   ],
+   "body": [
+    "title: BẢN THỎA THUẬN",
+    "subtitle: {trich_yeu}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "p: **BÊN A: {ben_a:upper}**",
+    "p: Địa chỉ: {dia_chi_a}",
+    "p: Đại diện: {dai_dien_a}. Chức vụ: {chuc_vu_a}",
+    "p: **BÊN B: {ben_b:upper}**",
+    "p: Địa chỉ: {dia_chi_b}",
+    "p: Đại diện: {dai_dien_b}. Chức vụ: {chuc_vu_b}",
+    "p: Hai bên thống nhất các nội dung sau:",
+    "articles: noi_dung"
+   ],
+   "sign": [
+    {
+     "title": "ĐẠI DIỆN BÊN A",
+     "name": "dai_dien_a",
+     "note": "(Ký, đóng dấu nếu có)"
+    },
+    {
+     "title": "ĐẠI DIỆN BÊN B",
+     "name": "dai_dien_b",
+     "note": "(Ký, đóng dấu nếu có)"
+    }
+   ],
+   "options": {
+    "undated": true
+   },
+   "note": "Một số thỏa thuận (nhà đất, tài sản vợ chồng) phải công chứng hoặc chứng thực mới có hiệu lực."
+  }
+ ]
+}

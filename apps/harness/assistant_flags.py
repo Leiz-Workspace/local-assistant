@@ -17,12 +17,13 @@ DECISION_LAYER_ENV = "ASSISTANT_DECISION_LAYER"
 AGENT_FILE_CODE_ENV = "ASSISTANT_AGENT_FILE_CODE"
 AGENT_EDIT_PLAN_ENV = "ASSISTANT_AGENT_EDIT_PLAN"
 GPU_TELEMETRY_ENV = "ASSISTANT_GPU_TELEMETRY"
+DOC_TEMPLATES_ENV = "ASSISTANT_DOC_TEMPLATES"
 # ADR-227 §7 (owner decision O5, 2026-12-18): the AI label of generated media is a three-mode
 # setting, not an on/off flag; unset or empty is off.
 MEDIA_AI_LABEL_ENV = "ASSISTANT_MEDIA_AI_LABEL"
 MEDIA_AI_LABEL_MODES = ("off", "metadata", "visible")
 
-# (reader name, variable) in the order of ADR-210 §17, then ADR-211 §17, ADR-222, ADR-223.
+# (reader name, variable) in the order of ADR-210 §17, then ADR-211 §17, ADR-222, ADR-223, ADR-232.
 FLAGS = (
     ("skills_claude_dir", SKILLS_CLAUDE_DIR_ENV),
     ("skill_catalog", SKILL_CATALOG_ENV),
@@ -32,6 +33,7 @@ FLAGS = (
     ("agent_file_code", AGENT_FILE_CODE_ENV),
     ("agent_edit_plan", AGENT_EDIT_PLAN_ENV),
     ("gpu_telemetry", GPU_TELEMETRY_ENV),
+    ("doc_templates", DOC_TEMPLATES_ENV),
 )
 FLAG_VALUES = frozenset({"", "0", "1"})
 
@@ -83,6 +85,11 @@ def agent_edit_plan(environ=None):
 def gpu_telemetry(environ=None):
     """Read ASSISTANT_GPU_TELEMETRY: the read-only NVML ``gpu`` block on /status (ADR-223)."""
     return _flag("gpu_telemetry", GPU_TELEMETRY_ENV, environ)
+
+
+def doc_templates(environ=None):
+    """Read ASSISTANT_DOC_TEMPLATES: Word files from the document template library (ADR-232)."""
+    return _flag("doc_templates", DOC_TEMPLATES_ENV, environ)
 
 
 def read_all(environ=None):

@@ -1877,6 +1877,11 @@ class ToolRegistry:
             )
         return specs
 
+    def _owner_text(self):
+        """The owner's current message as they typed it, or an empty string."""
+        texts = getattr(self.memory_turn, "user_texts", ()) or ()
+        return texts[0] if texts and isinstance(texts[0], str) else ""
+
     def _creation_handler(self, name):
         """Run one creation tool through the explicit chat tool and keep its new artifacts."""
         explicit = CREATE_TOOLS[name]
@@ -1905,6 +1910,7 @@ class ToolRegistry:
                 attachments=self.attachments,
                 attachment_ids=self.attachment_ids,
                 sources=None if name == "image.generate" else self.sources,
+                owner_text=self._owner_text(),
             )
             outcome = await self.tools.run(self.owner, call, run_id=self.run_id)
             if outcome.failed:

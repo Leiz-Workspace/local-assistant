@@ -986,6 +986,12 @@ def create(kind, plan, images):
         data, expected, tables = build_docx(plan, images)
         data = checks.normalize_targets(data)
         return data, verify_docx(data, expected, tables)
+    if kind == "form":
+        from src.infrastructure.form_docx import build_form
+
+        data, expected, tables = build_form(plan)
+        data = checks.normalize_targets(data)
+        return data, verify_docx(data, expected, tables)
     if kind == "xlsx":
         data, formulas, charts = build_xlsx(plan)
         data = checks.normalize_targets(data)

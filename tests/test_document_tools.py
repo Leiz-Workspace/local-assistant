@@ -22,6 +22,7 @@ from apps.harness import chat_tools, document_tools
 from apps.harness.chat_tools import ChatTools, parse_command, stream_code
 from apps.harness.inference import IncompleteCompletion, ProductInference
 from src.application.ports.inference import InferenceFailure
+from src.application.services import document_templates
 from src.application.services.office_plan_contract import response_schema
 from src.infrastructure import office_create
 from src.infrastructure.artifact_store import ArtifactStore
@@ -836,3 +837,105 @@ def test_table_planners_are_told_how_to_read_vietnamese_figures():
     assert "'8.855.946' is 8855946" in NUMBER_NOTE
     for kind in ("xlsx", "csv"):
         assert NUMBER_NOTE in INSTRUCTIONS[kind]
+
+
+# --- document templates (ADR-232) -----------------------------------------------------------------
+
+LOAN = "giấy vay tiền: vay anh Hoàng Minh 50 triệu, lãi 2%/tháng"
+
+
+def template_answer(identifier, **given):
+    """A planner answer for one template: the given values, every other field empty."""
+    template = next(
+        item
+        for item in document_templates.library().values()
+        if item["id"] == identifier
+    )
+    schema = document_templates.fields_schema(template)["properties"]
+    empty = {
+        key: [] if shape.get("type") == "array" else "" for key, shape in schema.items()
+    }
+    return dict(empty, **given)
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_a_named_document_is_drawn_from_its_template(store, monkeypatch):
+    """The planner only fills fields; invented facts are emptied and every gap is reported."""
+    monkeypatch.setenv("ASSISTANT_DOC_TEMPLATES", "1")
+    owner = uuid4()
+    planner = Planner(
+        template_answer(
+            "giay-vay-tien",
+            a_ten="Hoàng Minh",
+            b_ten="Nguyễn Bịa Đặt",
+            so_tien="50 triệu",
+            lai_suat="2%/tháng",
+        )
+    )
+    outcome = await run_turn(tools_for(store, planner), f"/docx {LOAN}", owner=owner)
+    assert outcome.state == "done"
+    evidence = outcome.evidence.decode()
+    assert "kho mẫu văn bản" in evidence and "Nguyễn Bịa Đặt" not in evidence
+    assert "CẢNH BÁO: Lãi suất vượt 20%/năm" in evidence
+    assert outcome.public(0)["result"]["template"] == "giay-vay-tien"
+    (sent,) = planner.calls
+    assert sent["messages"][-1]["content"].endswith(f"User request:\n{LOAN}")
+    (row,) = artifacts(store, owner)
+    _, stream = store.open(owner, UUID(row["id"]))
+    with stream:
+        document = Document(io.BytesIO(stream.read()))
+    text = "\n".join(item.text for item in document.paragraphs)
+    assert "50.000.000 đồng (bằng chữ: Năm mươi triệu đồng)" in text
+    assert "Nguyễn Bịa Đặt" not in text.replace("NGUYỄN BỊA ĐẶT", "Nguyễn Bịa Đặt")
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "flag, request_text", [("0", LOAN), ("1", "Viết kế hoạch dự án Atlas")]
+)
+async def test_other_requests_keep_the_free_plan(
+    store, monkeypatch, flag, request_text
+):
+    """Flag off, or no document named: the same schema and task as before the library."""
+    monkeypatch.setenv("ASSISTANT_DOC_TEMPLATES", flag)
+    planner = Planner(DOCUMENT_PLAN)
+    outcome = await run_turn(tools_for(store, planner), f"/docx {request_text}")
+    assert outcome.state == "done"
+    assert planner.calls[0]["schema"] == response_schema("docx", allow_images=False)
+    assert "template" not in outcome.public(0)["result"]
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_template_answer_stores_nothing(store, monkeypatch):
+    """A value of the wrong shape is refused like any other invalid plan."""
+    monkeypatch.setenv("ASSISTANT_DOC_TEMPLATES", "1")
+    owner = uuid4()
+    planner = Planner(dict(template_answer("giay-vay-tien"), la="x"))
+    outcome = await run_turn(tools_for(store, planner), f"/docx {LOAN}", owner=owner)
+    assert (outcome.state, outcome.code) == ("failed", "plan_invalid")
+    assert artifacts(store, owner) == []
+
+
+def test_a_rule_past_its_date_is_reported():
+    """After ``valid_until`` the observation says the basis may have changed."""
+    template = document_templates.library()["nghi-dinh"]
+    form = dict(
+        template=template,
+        missing=[],
+        dropped=[],
+        over=[],
+        written=[],
+        unused=[],
+        expired=True,
+    )
+    row = dict(id="x", name="a.docx", media_type="m", size=1, sha256="0")
+    text, _, _ = document_tools.form_text("docx", row, form)
+    assert "chỉ chắc chắn đến ngày 2027-02-28" in text
+
+
+def test_an_agent_step_picks_the_template_from_the_owners_own_words():
+    """The agent's summary may drop the document's name; the owner's words still hold it."""
+    call = SimpleNamespace(owner_text=LOAN, argument="tệp Word cho khoản vay")
+    assert document_tools.owner_request(call) == LOAN

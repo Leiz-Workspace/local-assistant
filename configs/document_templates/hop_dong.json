@@ -1,0 +1,1559 @@
+{
+ "about": "Hợp đồng và giấy tờ giao dịch",
+ "templates": [
+  {
+   "id": "hop-dong-chung",
+   "name": "Hợp đồng (khung chung)",
+   "group": "Hợp đồng, giao dịch",
+   "aliases": [
+    "hợp đồng",
+    "hợp đồng kinh tế",
+    "hợp đồng hợp tác"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 398",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-398",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng"
+    },
+    {
+     "key": "ve_viec",
+     "label": "Về việc",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "a_ten",
+     "label": "Bên A",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên A)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên A)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên A)"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên A)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên B",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên B)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên B)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên B)"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên B)"
+    },
+    {
+     "key": "doi_tuong",
+     "label": "Đối tượng hợp đồng",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "gia_tri",
+     "label": "Giá trị hợp đồng",
+     "kind": "money"
+    },
+    {
+     "key": "thoi_han",
+     "label": "Thời hạn thực hiện",
+     "required": true
+    },
+    {
+     "key": "thanh_toan",
+     "label": "Phương thức thanh toán"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "đủ các điều: Chất lượng, tiêu chuẩn; Quyền, nghĩa vụ Bên A; Quyền, nghĩa vụ Bên B; Trách nhiệm do vi phạm; Bất khả kháng; Giải quyết tranh chấp; Điều khoản chung. Không thêm số liệu người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG",
+    "subtitle: {ve_viec}",
+    "center: Số: {so_hd}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN A: {a_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN B: {b_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên thống nhất ký kết với các nội dung sau:",
+    "heading: A. NỘI DUNG CHÍNH",
+    "p: Đối tượng hợp đồng: {doi_tuong}",
+    "p: Giá trị hợp đồng: {gia_tri}",
+    "p: Thời hạn thực hiện: {thoi_han}",
+    "p: Phương thức thanh toán: {thanh_toan}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Hợp đồng lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản, có hiệu lực từ ngày ký."
+   ],
+   "sign": [
+    {
+     "title": "BÊN A",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    },
+    {
+     "title": "BÊN B",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    }
+   ],
+   "note": "Mẫu thông dụng, không thay tư vấn pháp lý; hợp đồng giá trị lớn nên nhờ luật sư xem lại.",
+   "options": {
+    "undated": true
+   }
+  },
+  {
+   "id": "hop-dong-mua-ban",
+   "name": "Hợp đồng mua bán hàng hóa",
+   "group": "Hợp đồng, giao dịch",
+   "aliases": [
+    "hợp đồng mua bán",
+    "hợp đồng mua bán hàng hóa",
+    "hợp đồng mua bán hàng hoá",
+    "hợp đồng cung cấp hàng hóa"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Luật Thương mại 2005, Điều 24",
+     "url": "https://hethongphapluat.com/luat-thuong-mai-2005/dieu-24",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Luật Thương mại 2005, Điều 301",
+     "url": "https://hethongphapluat.com/luat-thuong-mai-2005/dieu-301",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng"
+    },
+    {
+     "key": "a_ten",
+     "label": "Bên bán",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên bán)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên bán)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên bán)"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên bán)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên mua",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên mua)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên mua)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên mua)"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên mua)"
+    },
+    {
+     "key": "hang_hoa",
+     "label": "Hàng hóa",
+     "kind": "grid",
+     "required": true,
+     "numbered": true,
+     "columns": [
+      {
+       "key": "ten",
+       "label": "Tên hàng, quy cách",
+       "width": 55
+      },
+      {
+       "key": "dv",
+       "label": "Đơn vị",
+       "width": 17
+      },
+      {
+       "key": "sl",
+       "label": "Số lượng",
+       "width": 20
+      },
+      {
+       "key": "gia",
+       "label": "Đơn giá (đồng)",
+       "width": 30
+      },
+      {
+       "key": "tien",
+       "label": "Thành tiền (đồng)",
+       "width": 32
+      }
+     ],
+     "hint": "mỗi mặt hàng một dòng; chép số lượng và đơn giá người dùng nêu, thành tiền để trống vì host tự nhân"
+    },
+    {
+     "key": "tong",
+     "label": "Tổng giá trị",
+     "kind": "money",
+     "required": true,
+     "hint": "chỉ điền khi người dùng nêu tổng cả hợp đồng, không ghi đơn giá vào đây; host tự cộng từ bảng"
+    },
+    {
+     "key": "giao",
+     "label": "Thời gian, địa điểm giao hàng",
+     "required": true
+    },
+    {
+     "key": "thanh_toan",
+     "label": "Phương thức, thời hạn thanh toán",
+     "required": true
+    },
+    {
+     "key": "phat",
+     "label": "Mức phạt vi phạm"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "đủ các điều: Chất lượng, bao bì; Giao nhận; Bảo hành; Quyền, nghĩa vụ các bên; Chuyển rủi ro và quyền sở hữu; Phạt vi phạm và bồi thường; Bất khả kháng; Giải quyết tranh chấp; Hiệu lực. Không thêm số liệu người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG MUA BÁN HÀNG HÓA",
+    "center: Số: {so_hd}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN BÁN: {a_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN MUA: {b_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên thống nhất ký kết với các nội dung sau:",
+    "heading: A. NỘI DUNG CHÍNH",
+    "p: Hàng hóa:",
+    "grid: hang_hoa",
+    "p: Tổng giá trị: {tong}",
+    "p: Thời gian, địa điểm giao hàng: {giao}",
+    "p: Phương thức, thời hạn thanh toán: {thanh_toan}",
+    "p: Mức phạt vi phạm: {phat}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Hợp đồng lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản, có hiệu lực từ ngày ký."
+   ],
+   "sign": [
+    {
+     "title": "BÊN BÁN",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    },
+    {
+     "title": "BÊN MUA",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    }
+   ],
+   "note": "Mẫu thông dụng, không thay tư vấn pháp lý; hợp đồng giá trị lớn nên nhờ luật sư xem lại. Mua bán nhà đất, xe cộ có thủ tục riêng, không dùng mẫu này.",
+   "options": {
+    "undated": true
+   },
+   "limits": [
+    {
+     "field": "phat",
+     "max": 8,
+     "text": "Mức phạt vượt 8% giá trị phần nghĩa vụ bị vi phạm; hợp đồng thương mại ký trước 01/01/2028 không được vượt mức này (Điều 301 Luật Thương mại 2005)."
+    }
+   ]
+  },
+  {
+   "id": "hop-dong-dich-vu",
+   "name": "Hợp đồng dịch vụ",
+   "group": "Hợp đồng, giao dịch",
+   "aliases": [
+    "hợp đồng dịch vụ",
+    "hợp đồng cung cấp dịch vụ",
+    "hợp đồng thuê dịch vụ"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Luật Thương mại 2005, Điều 74",
+     "url": "https://hethongphapluat.com/luat-thuong-mai-2005/dieu-74",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Luật Thương mại 2005, Điều 301",
+     "url": "https://hethongphapluat.com/luat-thuong-mai-2005/dieu-301",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng"
+    },
+    {
+     "key": "a_ten",
+     "label": "Bên sử dụng dịch vụ",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên sử dụng dịch vụ)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên sử dụng dịch vụ)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên sử dụng dịch vụ)"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên sử dụng dịch vụ)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên cung ứng dịch vụ",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên cung ứng dịch vụ)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên cung ứng dịch vụ)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên cung ứng dịch vụ)"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên cung ứng dịch vụ)"
+    },
+    {
+     "key": "cong_viec",
+     "label": "Công việc, sản phẩm bàn giao",
+     "kind": "text",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "phi",
+     "label": "Phí dịch vụ",
+     "kind": "money",
+     "required": true
+    },
+    {
+     "key": "thoi_han",
+     "label": "Thời gian thực hiện",
+     "required": true
+    },
+    {
+     "key": "thanh_toan",
+     "label": "Phương thức, thời hạn thanh toán",
+     "required": true
+    },
+    {
+     "key": "phat",
+     "label": "Mức phạt vi phạm"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "đủ các điều: Nghiệm thu; Quyền, nghĩa vụ bên sử dụng; Quyền, nghĩa vụ bên cung ứng; Bảo mật và sở hữu kết quả; Phạt vi phạm và bồi thường; Chấm dứt; Giải quyết tranh chấp; Hiệu lực. Không thêm số liệu người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG DỊCH VỤ",
+    "center: Số: {so_hd}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN SỬ DỤNG DỊCH VỤ: {a_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN CUNG ỨNG DỊCH VỤ: {b_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên thống nhất ký kết với các nội dung sau:",
+    "heading: A. NỘI DUNG CHÍNH",
+    "p: Công việc, sản phẩm bàn giao:",
+    "many: cong_viec",
+    "p: Phí dịch vụ: {phi}",
+    "p: Thời gian thực hiện: {thoi_han}",
+    "p: Phương thức, thời hạn thanh toán: {thanh_toan}",
+    "p: Mức phạt vi phạm: {phat}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Hợp đồng lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản, có hiệu lực từ ngày ký."
+   ],
+   "sign": [
+    {
+     "title": "BÊN SỬ DỤNG DỊCH VỤ",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    },
+    {
+     "title": "BÊN CUNG ỨNG DỊCH VỤ",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    }
+   ],
+   "note": "Mẫu thông dụng, không thay tư vấn pháp lý; hợp đồng giá trị lớn nên nhờ luật sư xem lại. Thuê cá nhân làm việc có trả lương và chịu quản lý thì phải dùng hợp đồng lao động.",
+   "options": {
+    "undated": true
+   },
+   "limits": [
+    {
+     "field": "phat",
+     "max": 8,
+     "text": "Mức phạt vượt 8% giá trị phần nghĩa vụ bị vi phạm; hợp đồng thương mại ký trước 01/01/2028 không được vượt mức này (Điều 301 Luật Thương mại 2005)."
+    }
+   ]
+  },
+  {
+   "id": "hop-dong-thue-nha",
+   "name": "Hợp đồng thuê nhà ở",
+   "group": "Hợp đồng, giao dịch",
+   "aliases": [
+    "hợp đồng thuê nhà",
+    "hợp đồng thuê nhà ở",
+    "hợp đồng thuê phòng",
+    "hợp đồng thuê phòng trọ",
+    "hợp đồng thuê trọ",
+    "hợp đồng cho thuê nhà",
+    "hợp đồng thuê căn hộ"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Điều 163, 164 Luật Nhà ở 27/2023/QH15 (áp dụng đến hết 30/6/2027)",
+     "url": "https://luatvietnam.vn/dat-dai-nha-o/thue-nha-bat-buoc-phai-lap-hop-dong-567-25947-article.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng"
+    },
+    {
+     "key": "a_ten",
+     "label": "Bên cho thuê",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên cho thuê)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên cho thuê)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên cho thuê)"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên cho thuê)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên thuê",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên thuê)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên thuê)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên thuê)"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên thuê)"
+    },
+    {
+     "key": "nha",
+     "label": "Địa chỉ, đặc điểm nhà và thửa đất",
+     "required": true
+    },
+    {
+     "key": "giay_to_nha",
+     "label": "Giấy tờ chứng minh quyền sở hữu, quyền cho thuê",
+     "required": true
+    },
+    {
+     "key": "thoi_han",
+     "label": "Thời hạn thuê",
+     "required": true
+    },
+    {
+     "key": "ngay_giao",
+     "label": "Ngày giao nhà",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "gia",
+     "label": "Giá thuê mỗi tháng",
+     "kind": "money",
+     "required": true
+    },
+    {
+     "key": "thanh_toan",
+     "label": "Phương thức, thời hạn thanh toán",
+     "required": true
+    },
+    {
+     "key": "coc",
+     "label": "Tiền đặt cọc",
+     "kind": "money",
+     "hint": "người dùng nói theo tháng thì chép nguyên, ví dụ 2 tháng tiền thuê, không tự nhân ra"
+    },
+    {
+     "key": "dien_nuoc",
+     "label": "Tiền điện, nước, dịch vụ"
+    },
+    {
+     "key": "bao_truoc",
+     "label": "Thời hạn báo trước khi chấm dứt"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "đủ các điều: Quyền, nghĩa vụ bên cho thuê; Quyền, nghĩa vụ bên thuê; Sửa chữa, bảo trì; Đăng ký tạm trú; Chấm dứt hợp đồng; Cam kết của các bên (nhà hợp pháp, không tranh chấp); Giải quyết tranh chấp; Hiệu lực. Không thêm số liệu người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG THUÊ NHÀ Ở",
+    "center: Số: {so_hd}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN CHO THUÊ: {a_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN THUÊ: {b_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên thống nhất ký kết với các nội dung sau:",
+    "heading: A. NỘI DUNG CHÍNH",
+    "p: Địa chỉ, đặc điểm nhà và thửa đất: {nha}",
+    "p: Giấy tờ chứng minh quyền sở hữu, quyền cho thuê: {giay_to_nha}",
+    "p: Thời hạn thuê: {thoi_han}",
+    "p: Ngày giao nhà: {ngay_giao}",
+    "p: Giá thuê mỗi tháng: {gia}",
+    "p: Phương thức, thời hạn thanh toán: {thanh_toan}",
+    "p: Tiền đặt cọc: {coc}",
+    "p: Tiền điện, nước, dịch vụ: {dien_nuoc}",
+    "p: Thời hạn báo trước khi chấm dứt: {bao_truoc}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Hợp đồng lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản, có hiệu lực từ ngày ký."
+   ],
+   "sign": [
+    {
+     "title": "BÊN CHO THUÊ",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    },
+    {
+     "title": "BÊN THUÊ",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    }
+   ],
+   "note": "Mẫu thông dụng, không thay tư vấn pháp lý; hợp đồng giá trị lớn nên nhờ luật sư xem lại. Thuê nhà ở phải lập thành văn bản, không bắt buộc công chứng.",
+   "options": {
+    "undated": true
+   },
+   "valid_until": "2027-06-30"
+  },
+  {
+   "id": "hop-dong-dat-coc",
+   "name": "Hợp đồng đặt cọc",
+   "group": "Hợp đồng, giao dịch",
+   "aliases": [
+    "hợp đồng đặt cọc",
+    "giấy đặt cọc",
+    "thỏa thuận đặt cọc",
+    "hợp đồng cọc"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 328",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-328",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng"
+    },
+    {
+     "key": "a_ten",
+     "label": "Bên đặt cọc",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên đặt cọc)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên đặt cọc)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên đặt cọc)"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên đặt cọc)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên nhận đặt cọc",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên nhận đặt cọc)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên nhận đặt cọc)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên nhận đặt cọc)"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên nhận đặt cọc)"
+    },
+    {
+     "key": "muc_dich",
+     "label": "Mục đích đặt cọc (hợp đồng sẽ ký)",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "tai_san",
+     "label": "Tài sản giao dịch",
+     "required": true
+    },
+    {
+     "key": "gia",
+     "label": "Giá giao dịch",
+     "kind": "money",
+     "required": true
+    },
+    {
+     "key": "coc",
+     "label": "Số tiền đặt cọc",
+     "kind": "money",
+     "required": true
+    },
+    {
+     "key": "ngay_coc",
+     "label": "Ngày giao tiền cọc",
+     "kind": "date"
+    },
+    {
+     "key": "han_ky",
+     "label": "Hạn ký hợp đồng chính",
+     "required": true
+    },
+    {
+     "key": "thue_phi",
+     "label": "Bên chịu thuế, phí"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "đủ các điều: Xử lý tiền cọc (được trả lại hoặc trừ vào giá; bên đặt cọc từ chối thì mất cọc; bên nhận cọc từ chối thì trả cọc và một khoản tương đương); Quyền, nghĩa vụ các bên; Cam kết về tài sản không tranh chấp, kê biên, thế chấp; Giải quyết tranh chấp; Hiệu lực. Không thêm số liệu người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG ĐẶT CỌC",
+    "center: Số: {so_hd}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN ĐẶT CỌC: {a_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN NHẬN ĐẶT CỌC: {b_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên thống nhất ký kết với các nội dung sau:",
+    "heading: A. NỘI DUNG CHÍNH",
+    "p: Mục đích đặt cọc (hợp đồng sẽ ký): {muc_dich}",
+    "p: Tài sản giao dịch: {tai_san}",
+    "p: Giá giao dịch: {gia}",
+    "p: Số tiền đặt cọc: {coc}",
+    "p: Ngày giao tiền cọc: {ngay_coc}",
+    "p: Hạn ký hợp đồng chính: {han_ky}",
+    "p: Bên chịu thuế, phí: {thue_phi}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Hợp đồng lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản, có hiệu lực từ ngày ký."
+   ],
+   "sign": [
+    {
+     "title": "BÊN ĐẶT CỌC",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    },
+    {
+     "title": "BÊN NHẬN ĐẶT CỌC",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    }
+   ],
+   "note": "Mẫu thông dụng, không thay tư vấn pháp lý; hợp đồng giá trị lớn nên nhờ luật sư xem lại. Không dùng cho chủ đầu tư nhận cọc nhà hình thành trong tương lai.",
+   "options": {
+    "undated": true
+   }
+  },
+  {
+   "id": "giay-vay-tien",
+   "name": "Giấy vay tiền, hợp đồng vay tiền",
+   "group": "Hợp đồng, giao dịch",
+   "aliases": [
+    "giấy vay tiền",
+    "hợp đồng vay tiền",
+    "hợp đồng vay",
+    "giấy mượn tiền",
+    "giấy vay nợ",
+    "giấy cho vay tiền"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 466",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-466",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 468",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-468",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng"
+    },
+    {
+     "key": "a_ten",
+     "label": "Bên cho vay",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên cho vay)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên cho vay)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên cho vay)"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên cho vay)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên vay",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên vay)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên vay)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên vay)"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên vay)"
+    },
+    {
+     "key": "so_tien",
+     "label": "Số tiền vay",
+     "kind": "money",
+     "required": true
+    },
+    {
+     "key": "ngay_vay",
+     "label": "Ngày giao tiền",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "hinh_thuc",
+     "label": "Hình thức giao tiền"
+    },
+    {
+     "key": "han_tra",
+     "label": "Hạn trả",
+     "required": true
+    },
+    {
+     "key": "lai_suat",
+     "label": "Lãi suất",
+     "required": true,
+     "hint": "ghi kèm kỳ, ví dụ 10%/năm hoặc không tính lãi"
+    },
+    {
+     "key": "muc_dich",
+     "label": "Mục đích vay"
+    },
+    {
+     "key": "bao_dam",
+     "label": "Tài sản bảo đảm"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "đủ các điều: Trả nợ gốc và lãi; Trách nhiệm khi chậm trả; Quyền, nghĩa vụ các bên; Cam kết; Giải quyết tranh chấp. Không thêm số liệu người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG VAY TIỀN",
+    "center: Số: {so_hd}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN CHO VAY: {a_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN VAY: {b_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên thống nhất ký kết với các nội dung sau:",
+    "heading: A. NỘI DUNG CHÍNH",
+    "p: Số tiền vay: {so_tien}",
+    "p: Ngày giao tiền: {ngay_vay}",
+    "p: Hình thức giao tiền: {hinh_thuc}",
+    "p: Hạn trả: {han_tra}",
+    "p: Lãi suất: {lai_suat}",
+    "p: Mục đích vay: {muc_dich}",
+    "p: Tài sản bảo đảm: {bao_dam}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Hợp đồng lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản, có hiệu lực từ ngày ký."
+   ],
+   "sign": [
+    {
+     "title": "BÊN CHO VAY",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    },
+    {
+     "title": "BÊN VAY",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    }
+   ],
+   "note": "Lãi suất thỏa thuận không quá 20%/năm.",
+   "options": {
+    "undated": true
+   },
+   "limits": [
+    {
+     "field": "lai_suat",
+     "max": 20,
+     "text": "Lãi suất vượt 20%/năm; phần vượt không có hiệu lực (Điều 468 Bộ luật Dân sự 2015)."
+    }
+   ]
+  },
+  {
+   "id": "hop-dong-uy-quyen",
+   "name": "Hợp đồng ủy quyền",
+   "group": "Hợp đồng, giao dịch",
+   "aliases": [
+    "hợp đồng ủy quyền",
+    "hợp đồng uỷ quyền"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 562",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-562",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 563",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-563",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng"
+    },
+    {
+     "key": "a_ten",
+     "label": "Bên ủy quyền",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên ủy quyền)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên ủy quyền)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên ủy quyền)"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên ủy quyền)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên được ủy quyền",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên được ủy quyền)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên được ủy quyền)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên được ủy quyền)"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên được ủy quyền)"
+    },
+    {
+     "key": "pham_vi",
+     "label": "Nội dung, phạm vi ủy quyền",
+     "kind": "text",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "thoi_han",
+     "label": "Thời hạn ủy quyền",
+     "required": true
+    },
+    {
+     "key": "thu_lao",
+     "label": "Thù lao",
+     "kind": "money"
+    },
+    {
+     "key": "chi_phi",
+     "label": "Bên chịu chi phí"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "đủ các điều: Quyền, nghĩa vụ bên ủy quyền; Quyền, nghĩa vụ bên được ủy quyền; Ủy quyền lại; Chấm dứt ủy quyền; Giải quyết tranh chấp; Hiệu lực. Không thêm số liệu người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG ỦY QUYỀN",
+    "center: Số: {so_hd}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN ỦY QUYỀN: {a_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN ĐƯỢC ỦY QUYỀN: {b_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên thống nhất ký kết với các nội dung sau:",
+    "heading: A. NỘI DUNG CHÍNH",
+    "p: Nội dung, phạm vi ủy quyền:",
+    "many: pham_vi",
+    "p: Thời hạn ủy quyền: {thoi_han}",
+    "p: Thù lao: {thu_lao}",
+    "p: Bên chịu chi phí: {chi_phi}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Hợp đồng lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản, có hiệu lực từ ngày ký."
+   ],
+   "sign": [
+    {
+     "title": "BÊN ỦY QUYỀN",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    },
+    {
+     "title": "BÊN ĐƯỢC ỦY QUYỀN",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    }
+   ],
+   "note": "Mẫu thông dụng, không thay tư vấn pháp lý; hợp đồng giá trị lớn nên nhờ luật sư xem lại. Ủy quyền gắn với nhà đất hoặc có thù lao nên công chứng.",
+   "options": {
+    "undated": true
+   }
+  },
+  {
+   "id": "thanh-ly-hop-dong",
+   "name": "Biên bản thanh lý hợp đồng",
+   "group": "Hợp đồng, giao dịch",
+   "aliases": [
+    "biên bản thanh lý",
+    "biên bản thanh lý hợp đồng",
+    "thanh lý hợp đồng"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 422",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-422",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "so_hd",
+     "label": "Số biên bản"
+    },
+    {
+     "key": "a_ten",
+     "label": "Bên A",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên A)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên A)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên A)"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên A)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên B",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên B)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên B)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên B)"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên B)"
+    },
+    {
+     "key": "hd_goc",
+     "label": "Hợp đồng được thanh lý (số, ngày, về việc)",
+     "required": true
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do thanh lý",
+     "required": true
+    },
+    {
+     "key": "gia_tri",
+     "label": "Giá trị hợp đồng",
+     "kind": "money",
+     "required": true
+    },
+    {
+     "key": "da_tra",
+     "label": "Đã thanh toán",
+     "kind": "money"
+    },
+    {
+     "key": "con_lai",
+     "label": "Còn phải thanh toán",
+     "kind": "money"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "đủ các điều: Tình hình thực hiện; Thanh toán, công nợ; Nghĩa vụ còn lại (bảo hành, bảo mật); Kết luận: trừ nghĩa vụ còn lại, hai bên không còn quyền, nghĩa vụ phát sinh từ hợp đồng. Không thêm số liệu người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: BIÊN BẢN THANH LÝ HỢP ĐỒNG",
+    "center: Số: {so_hd}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN A: {a_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN B: {b_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên thống nhất ký kết với các nội dung sau:",
+    "heading: A. NỘI DUNG CHÍNH",
+    "p: Hợp đồng được thanh lý (số, ngày, về việc): {hd_goc}",
+    "p: Lý do thanh lý: {ly_do}",
+    "p: Giá trị hợp đồng: {gia_tri}",
+    "p: Đã thanh toán: {da_tra}",
+    "p: Còn phải thanh toán: {con_lai}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Biên bản lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản."
+   ],
+   "sign": [
+    {
+     "title": "BÊN A",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    },
+    {
+     "title": "BÊN B",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu nếu có)"
+    }
+   ],
+   "options": {
+    "undated": true
+   }
+  },
+  {
+   "id": "bien-ban-nghiem-thu",
+   "name": "Biên bản nghiệm thu",
+   "group": "Hợp đồng, giao dịch",
+   "aliases": [
+    "biên bản nghiệm thu",
+    "biên bản nghiệm thu công việc",
+    "biên bản nghiệm thu công trình",
+    "biên bản nghiệm thu bàn giao"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Điều 22 Nghị định 207/2026/NĐ-CP (nội dung bắt buộc với công việc xây dựng)",
+     "url": "https://luatvietnam.vn/xay-dung/nghi-dinh-207-2026-nd-cp-quy-dinh-chi-tiet-luat-xay-dung-ve-quan-ly-chat-luong-va-bao-tri-cong-trinh-437635-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "ve_viec",
+     "label": "Về việc",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "a_ten",
+     "label": "Bên giao",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên giao)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên giao)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên giao)"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên giao)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên nhận",
+     "required": true,
+     "hint": "họ tên hoặc tên tổ chức"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên nhận)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên nhận)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên nhận)"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên nhận)"
+    },
+    {
+     "key": "hd_goc",
+     "label": "Hợp đồng (số, ngày)",
+     "required": true
+    },
+    {
+     "key": "dia_diem",
+     "label": "Địa điểm nghiệm thu",
+     "required": true
+    },
+    {
+     "key": "hang_muc",
+     "label": "Hạng mục nghiệm thu",
+     "kind": "grid",
+     "required": true,
+     "numbered": true,
+     "columns": [
+      {
+       "key": "ten",
+       "label": "Hạng mục, công việc",
+       "width": 60
+      },
+      {
+       "key": "yc",
+       "label": "Yêu cầu",
+       "width": 35
+      },
+      {
+       "key": "tt",
+       "label": "Thực tế",
+       "width": 35
+      },
+      {
+       "key": "kq",
+       "label": "Đánh giá",
+       "width": 25
+      }
+     ]
+    },
+    {
+     "key": "ket_luan",
+     "label": "Kết luận",
+     "kind": "choice",
+     "required": true,
+     "options": [
+      "chấp nhận nghiệm thu",
+      "không chấp nhận nghiệm thu"
+     ]
+    },
+    {
+     "key": "sua_chua",
+     "label": "Yêu cầu sửa chữa",
+     "kind": "text"
+    }
+   ],
+   "body": [
+    "title: BIÊN BẢN NGHIỆM THU",
+    "subtitle: {ve_viec}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN GIAO: {a_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN NHẬN: {b_ten:upper}**",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Căn cứ hợp đồng: {hd_goc}. Địa điểm nghiệm thu: {dia_diem}",
+    "p: Hai bên tiến hành nghiệm thu các nội dung sau:",
+    "grid: hang_muc",
+    "p: Kết luận: {ket_luan}",
+    "?sua_chua p: Yêu cầu sửa chữa, hoàn thiện:",
+    "?sua_chua many: sua_chua",
+    "p: Biên bản này là căn cứ để thanh toán và thanh lý hợp đồng, lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản."
+   ],
+   "sign": [
+    {
+     "title": "BÊN GIAO",
+     "name": "a_ten"
+    },
+    {
+     "title": "BÊN NHẬN",
+     "name": "b_ten"
+    }
+   ],
+   "options": {
+    "undated": true
+   }
+  },
+  {
+   "id": "giay-bien-nhan",
+   "name": "Giấy biên nhận",
+   "group": "Hợp đồng, giao dịch",
+   "aliases": [
+    "giấy biên nhận",
+    "giấy biên nhận tiền",
+    "biên nhận tiền",
+    "giấy nhận tiền",
+    "giấy giao nhận tiền"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "a_ten",
+     "label": "Bên giao (họ tên, địa chỉ)",
+     "required": true
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên nhận (họ tên)",
+     "required": true
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước bên nhận",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ bên nhận",
+     "required": true
+    },
+    {
+     "key": "so_tien",
+     "label": "Số tiền",
+     "kind": "money"
+    },
+    {
+     "key": "tai_san",
+     "label": "Tài sản, hồ sơ nhận (tên, số lượng, tình trạng)",
+     "kind": "text"
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do giao nhận",
+     "write": true,
+     "required": true
+    }
+   ],
+   "body": [
+    "title: GIẤY BIÊN NHẬN",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}:",
+    "line: Bên giao (họ tên, địa chỉ): {a_ten}",
+    "line: Bên nhận (họ tên): {b_ten}",
+    "line: Số căn cước bên nhận: {b_giay_to}",
+    "line: Địa chỉ bên nhận: {b_dia_chi}",
+    "p: Bên nhận xác nhận đã nhận đủ từ bên giao:",
+    "?so_tien p: Số tiền: {so_tien}",
+    "?tai_san p: Tài sản, hồ sơ:",
+    "?tai_san dashes: tai_san",
+    "p: Lý do: {ly_do}",
+    "p: Giấy lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản."
+   ],
+   "sign": [
+    {
+     "title": "BÊN GIAO",
+     "name": "a_ten"
+    },
+    {
+     "title": "BÊN NHẬN",
+     "name": "b_ten"
+    }
+   ],
+   "options": {
+    "undated": true
+   }
+  }
+ ]
+}
