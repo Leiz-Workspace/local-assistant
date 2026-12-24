@@ -3384,7 +3384,9 @@ async def run_agent_registry(
                 file_inputs,
             )
             if outline is not None:
-                options["host_outline"] = outline
+                from apps.harness.edit_plan_tool import spelled_outline
+
+                options["host_outline"] = spelled_outline(outline, latest)
 
     # The loop only decides (ADR-203 §15): the reply is written afterwards on the normal
     # answer path, so any answer variant means "no tool", and a decision call that did not

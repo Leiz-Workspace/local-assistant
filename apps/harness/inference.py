@@ -558,6 +558,21 @@ CODE_RUN_RULE = (
 )
 
 
+# Shown after CODE_RUN_RULE when the user asks for a chart (ADR-230 §19). In 5 of 18 charts
+# the value labels stood on the wrong bars: the program placed them by row number.
+CHART_RULE = (
+    "[Host: chart]\n"
+    "Draw with matplotlib and save one PNG in /work/out. Import only numpy, pandas and "
+    "matplotlib (scipy and seaborn are not installed); add no trend line or statistics the "
+    "user did not ask for. Value labels: for bars call "
+    "ax.bar_label(bars) on what ax.bar or ax.barh returned; for lines call ax.annotate at "
+    "the plotted x and y. Never place a label at a row number from enumerate or an index. "
+    "Convert the x values to text (astype(str)) so every value has its own tick. Call "
+    "ax.margins(y=0.15) so labels stay below the title. Name a unit only when the user or "
+    "the data gives it."
+)
+
+
 # One host line on every step that offers code.run with this turn's code inputs (ADR-209
 # §7.5): the ids "files" admits, each input's /work/in name and size. Live 2026-12-09: a kept
 # CSV whose attachment evidence the composer left out (evidence=0) had no visible id, and the
@@ -626,6 +641,17 @@ COMPUTE_FIRST_RULE = (
     "call calc now with an expression built from the exact numbers in the message."
 )
 DIGIT = re.compile(r"\d")
+
+
+CHART_WORDS = re.compile(
+    r"\b(?:biểu đồ|đồ thị|bieu do|do thi|charts?|graphs?|plots?)\b", re.IGNORECASE
+)
+
+
+def asks_chart(messages):
+    """Whether the user's own latest message speaks of a chart."""
+    text = unicodedata.normalize("NFC", latest_user_text(messages) or "")
+    return CHART_WORDS.search(text) is not None
 
 
 def compute_first_step(messages, catalog, action_history):
@@ -1390,6 +1416,8 @@ def append_host_blocks(
         pass
     elif code_step(catalog, action_history):
         blocks.append(CODE_RUN_RULE)
+        if asks_chart(messages):
+            blocks.append(CHART_RULE)
     elif compute_step(catalog, action_history):
         blocks.append(COMPUTE_RULE)
     elif compute_first_step(messages, catalog, action_history):
