@@ -612,3 +612,62 @@ def test_a_decimal_is_not_cut_to_its_whole_part():
 )
 def test_two_shared_texts_name_one_row(said, op, wrong):
     assert bool(checks.unnamed_rows([op], staff_facts(), said)) is wrong
+
+
+@pytest.mark.parametrize(
+    ("said", "ops", "cells"),
+    [
+        # Live after #319: refused twice, because the planner stayed on row 4.
+        ("Giảm ca của Hạnh xuống 5\ntổ Bếp", [cell("C4", 5)], ["C2"]),
+        ("Giảm ca của Hạnh xuống 5\nsửa dòng 2", [cell("C4", 5)], ["C2"]),
+        ("Giảm ca của Hạnh xuống 5\ntổ Bếp", [cell("C2", 5)], ["C2"]),
+        # Several rows, another row on purpose, or no stated number: left as planned.
+        (
+            "Giảm ca của Hạnh xuống 5\ncả hai",
+            [cell("C2", 5), cell("C4", 5)],
+            ["C2", "C4"],
+        ),
+        ("Đổi ca của người dưới Hạnh tổ Bếp thành 5", [cell("C3", 5)], ["C3"]),
+        (
+            "Đổi ca của Phúc và tổ Phục vụ thành 5",
+            [cell("C3", 5), cell("C4", 5)],
+            ["C3", "C4"],
+        ),
+        ("Tăng ca của Hạnh tổ Bếp thêm 5", [cell("C4", 23)], ["C4"]),
+    ],
+)
+def test_a_stated_number_goes_to_the_named_row(said, ops, cells):
+    raw = json.dumps({"schema": "edit-plan-v2", "ops": ops})
+    done = checks.plan_ops(checks.tidied(raw, staff_facts(), said))
+    assert [op["cell"] for op in done] == cells
+
+
+@pytest.mark.parametrize(
+    ("said", "op", "place"),
+    [
+        # Development: "lương" was planned in "Ca làm".
+        ("Hạ lương của Bảo xuống 3", cell("C5", 3), "D5"),
+        ("Hạ lương của Hạnh xuống 3\ntổ Bếp", cell("C4", 3), "D2"),
+        ("Hạ lương của Bảo xuống 3", cell("D5", 3), "D5"),
+        # The planned header is spoken in part, no header is named, or a cell is given.
+        ("Hạ ca của Bảo xuống 3", cell("C5", 3), "C5"),
+        ("Hạ số tiền của Bảo xuống 3", cell("C5", 3), "C5"),
+        ("Hạ ô C5 ở bảng lương xuống 3", cell("C5", 3), "C5"),
+        ("Hạ lượng của Bảo xuống 3", cell("C5", 3), "C5"),
+    ],
+)
+def test_a_stated_number_goes_to_the_named_column(said, op, place):
+    book = openpyxl.Workbook()
+    book.active.title = "Kho"
+    for row in (
+        ["Nhân viên", "Tổ", "Ca làm", "Lương"],
+        ["Hạnh", "Bếp", 20, 7],
+        ["Phúc", "Phục vụ", 24, 6],
+        ["Hạnh", "Phục vụ", 18, 6],
+        ["Bảo", "Bếp", 22, 8],
+    ):
+        book.active.append(row)
+    facts = checks.read_facts("xlsx", saved(book))
+    raw = json.dumps({"schema": "edit-plan-v2", "ops": [op]})
+    done = checks.plan_ops(checks.tidied(raw, facts, said))
+    assert [item["cell"] for item in done] == [place]
