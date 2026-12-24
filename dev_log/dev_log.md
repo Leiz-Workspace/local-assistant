@@ -9877,3 +9877,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Lý do:** cờ edit-plan cần cờ file-code; bật cả hai thì `file.edit_plan` thay hẳn `code.run` trên mọi lượt có tệp, mất phần tính toán và biểu đồ đang chạy. Thêm `file_turn_route.py`; chi tiết ở ADR-230 §17.
 - **Test:** bộ định tuyến, agent_file_code, sóng 5, contract và các suite code.run, agent loop, guard, harness, tool registry, runner r9–r10: 265 + 1.544 + 235 + 86 pass; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
 - **Lượt dev với model thật** (đề đã lộ, không đăng ký), chỉ FQ: r10 8/8, r9 7/8, r8 6/8. Mười câu đổi đường: chín câu trả lời đúng, trong đó một câu bộ chấm r8 không đọc được số in đậm; r8 FQ-08 cộng sót một dòng. Lặp lại FQ-08 bốn lần trên mỗi đường thì cả tám lần đều đúng. Model không gọi `code.run` ở câu nào, dù tool đã được đưa ra.
+
+## 2026-12-24 — ADR-230 §18 sóng 6: host đối chiếu kế hoạch, giữ chữ đậm, giữ ảnh biểu đồ
+
+- PR #312 merge `86f49d8a`; hai cờ `ASSISTANT_AGENT_FILE_CODE` và `ASSISTANT_AGENT_EDIT_PLAN` đã bật trên bản chạy. Kiểm tra trên bản chạy: Word 1/1, Excel 1/1, PowerPoint 8/9 (một lần ghi đè nhầm slide), tệp gốc nguyên vẹn. Biểu đồ không ra ảnh, lỗi có từ trước khi bật cờ.
+- **Đã làm:** host so kế hoạch với tệp và lời người dùng, hỏi lại planner một lần, từ chối nếu vẫn ghi đè hoặc xóa sai chỗ; `replace_text` giữ định dạng từng phần; `code.run` giữ ảnh và tệp lưu bằng tên thường. Chi tiết và số đo dev ở ADR-230 §18.
+- **Ngoài đề xuất đã duyệt:** kiểm slide cần xóa, kiểm dòng thêm trên dòng tổng, chuyển công thức viết nhầm trường, đổi id tệp trong mã. Cả bốn là lỗi gặp khi chạy dev của sóng này.
+- **Test:** agent, tệp, edit-plan 1.385 pass; code.run, sandbox, thư viện office và các suite liên quan 734 pass; runner r4–r10 216 pass; oracle r5–r10 407 pass/12 skip; ruff sạch. Không chạy full suite cục bộ, để CI chạy.
+- **Còn lại:** r8 FD-03 (dòng rời sau mục cuối) và r9 FL-06 (lệch một bullet). Chưa chạy trên bản live; cần merge và restart CORE.

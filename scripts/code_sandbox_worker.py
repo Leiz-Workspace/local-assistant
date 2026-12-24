@@ -17,6 +17,10 @@ MAIN = "/work/main.py"
 # ADR-222 §10: the host binds the office helper library here in the files layout only.
 LIB = "/opt/aevra/lib"
 OUT = "/work/out"
+WORK = "/work"
+IN = "/work/in"
+# The name of a chart the program drew but never saved (ADR-230 §18).
+CHART = "bieu-do"
 MAX_OUT_ENTRIES = 64
 MAX_OUTPUT_FILES = 4
 MAX_OUTPUT_FILE_BYTES = 20 * 1024 * 1024
@@ -112,6 +116,48 @@ def collect(results):
     write_all(results, json.dumps({"end": True, "skipped": skipped}).encode() + b"\n")
 
 
+def link_inputs():
+    """Let the program open an input by its plain name in the data layout's working directory."""
+    for name in os.listdir(IN):
+        try:
+            os.symlink(os.path.join(IN, name), os.path.join(WORK, name))
+        except OSError:
+            continue
+
+
+def keep_work_files():
+    """Move files the program saved by plain name from its working directory to OUT."""
+    device = os.lstat(OUT).st_dev
+    for name in sorted(os.listdir(WORK))[:MAX_OUT_ENTRIES]:
+        path, target = os.path.join(WORK, name), os.path.join(OUT, name)
+        info = os.lstat(path)
+        # The program itself is a read-only mount on another device.
+        if not stat.S_ISREG(info.st_mode) or info.st_dev != device:
+            continue
+        if not os.path.lexists(target):
+            os.rename(path, target)
+
+
+def keep_figures():
+    """Save the figures still open when a program drew charts and saved no file at all."""
+    pyplot = sys.modules.get("matplotlib.pyplot")
+    if pyplot is None or os.listdir(OUT):
+        return
+    for position, number in enumerate(pyplot.get_fignums()[:MAX_OUTPUT_FILES], start=1):
+        name = CHART if position == 1 else f"{CHART}-{position}"
+        pyplot.figure(number).savefig(
+            os.path.join(OUT, name + ".png"), dpi=150, bbox_inches="tight"
+        )
+
+
+def quietly(step):
+    """Run one convenience step; a failure never changes the program's own result."""
+    try:
+        step()
+    except BaseException:
+        pass
+
+
 def main(argv):
     """Run the program, then collect its output files; return the worker exit code."""
     os.umask(0o077)
@@ -128,6 +174,10 @@ def main(argv):
         pass
     if os.path.isdir(LIB):
         sys.path.append(LIB)
+    # The files layout starts in OUT and already has its inputs and outputs there.
+    data_layout = os.getcwd() == WORK
+    if data_layout:
+        quietly(link_inputs)
     status = 0
     try:
         try:
@@ -153,6 +203,10 @@ def main(argv):
             sys.stderr.flush()
         except BaseException:
             pass
+        if data_layout:
+            quietly(keep_work_files)
+            if status == 0:
+                quietly(keep_figures)
         try:
             collect(results)
         except BaseException:
