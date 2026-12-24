@@ -1071,3 +1071,20 @@ Lỗi và điểm yếu còn lại:
 - **FX-04, FX-07, FI-01:** model viết như thể sửa thẳng vào tệp gốc nên host thay câu trả lời bằng thông báo chuẩn. Đúng thiết kế và đúng luật chấm đã khai, nhưng gate 8 đạt ở ba case này là nhờ host. Thông báo thay thế còn khô và lộ tên tool.
 
 Theo §16.5: đề xuất bật `ASSISTANT_AGENT_EDIT_PLAN`. Cờ vẫn tắt đến khi chủ dự án duyệt.
+
+## 17. Bật trên bản chạy: lượt tính toán và biểu đồ giữ `code.run`
+
+Chủ dự án duyệt ngày 2026-12-24: sửa điểm dưới đây trước, rồi bật cả `ASSISTANT_AGENT_FILE_CODE=1` và `ASSISTANT_AGENT_EDIT_PLAN=1`. Cờ edit-plan chỉ có tác dụng khi cờ file-code bật, và r10 đo với cả hai cờ. Cách bật này đi kèm `file.edit_plan`; nó không bật đường `code.run` trên tệp mà ADR-222 đã STOP, trừ khi cờ edit-plan bị tắt riêng.
+
+**Vấn đề.** Với cả hai cờ bật, mọi lượt có tệp trong cuộc trò chuyện (kể cả CSV) nhận `file.edit_plan` thay cho `code.run`. `file.edit_plan` không tính toán và không vẽ biểu đồ, nên phần đang chạy từ ADR-209 sẽ mất. Corpus r4–r10 không có case biểu đồ nên các gate không thấy điều này.
+
+**Sửa.** `file_turn_route.keeps_data_path` đọc lời của chính người dùng. Lượt cần `code.run` theo `code_intent` và không yêu cầu sửa tệp thì dựng registry như khi cờ tắt. Lượt đính kèm tệp dữ liệu và đòi vẽ biểu đồ hoặc chạy Python cũng vậy, kể cả khi có từ "thêm" hay "chèn", vì bảng op không có biểu đồ. Lệnh `/edit` luôn đi đường sửa. Trên lượt dữ liệu, bộ chặn báo khống giữ cách đọc của cờ tắt (chỉ xét khi có đầu ra bị từ chối), vì ADR-222 đã ghi nhận nó báo nhầm câu trả lời tính toán.
+
+**Phạm vi so với r10.** Trên corpus r4–r10, không case sửa, case không được sửa hay case FI nào đổi đường. Một số câu hỏi FQ dạng tổng hoặc đếm (r10: FQ-05, FQ-08) chuyển từ đường tệp sang `code.run`, nên kết quả FQ của r10 không còn nói về đúng các câu đó.
+
+**Giới hạn còn lại:**
+
+- Tệp dữ liệu gửi ở lượt trước vẫn không vào `code.run`, như khi cờ tắt.
+- Trong cuộc trò chuyện đã có tệp, `web.search`, `web.fetch` và `memory.remember` chỉ được đưa ra khi tin nhắn yêu cầu rõ (ADR-222 §12.6). Đây là thiết kế chống chèn lệnh, giữ nguyên.
+
+**Gỡ:** đặt cả hai cờ về `0` rồi restart CORE. Không có migration.
