@@ -60,6 +60,8 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REF: ${{ github.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BEFORE_SHA: ${{ github.event.before }}
@@ -70,13 +72,15 @@ jobs:
           else
             echo "quarantine=false" >> "$GITHUB_OUTPUT"
           fi
-          # Lint guards changes entering develop. Promotions to staging/production carry
-          # code already linted there; linting their whole diff would only re-report the
-          # pre-existing debt in hash-protected historical files. Promotions, tags and manual
-          # runs always run every test job.
-          if [[ "$EVENT" == "pull_request" && "$BASE_REF" =~ ^(staging|production)$ ]] ||
+          # Lint guards every pull request that brings new changes, whichever branch it targets.
+          # Promotions (develop, staging or promote-* of this repository into staging/production)
+          # and pushes to those branches carry code already linted in its own pull request; linting
+          # their whole diff would only re-report the pre-existing debt in hash-protected
+          # historical files. Promotions, tags and manual runs always run every test job.
+          if [[ "$EVENT" == "pull_request" && "$BASE_REF" =~ ^(staging|production)$ &&
+                "$HEAD_REPO" == "$GITHUB_REPOSITORY" && "$HEAD_REF" =~ ^(develop$|staging$|promote-) ]] ||
              [[ "$EVENT" == "push" && "$REF" =~ ^refs/(heads/(staging|production)|tags/) ]]; then
-            echo "Promotion ($EVENT ${BASE_REF:-$REF}): lint is enforced on changes into develop."
+            echo "Promotion ($EVENT ${BASE_REF:-$REF}): its changes were linted in their own pull requests."
             echo "python_files=" >> "$GITHUB_OUTPUT"
             echo "run_tests=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -96,9 +100,11 @@ jobs:
           # voice trial read those) whose exact path appears in no non-Markdown file of tests,
           # benchmarks, src, apps, scripts, configs or .github. A rename lists its old and new paths,
           # so moving a file out of code into docs/ runs every test. Every push (develop after a
-          # merge, where an earlier run may have been cancelled) and every manual run tests all.
+          # merge, where an earlier run may have been cancelled), every manual run and every pull
+          # request into staging/production tests all.
           run_tests=false
           [ "$EVENT" = pull_request ] || run_tests=true
+          [[ "$BASE_REF" =~ ^(staging|production)$ ]] && run_tests=true
           changed="$(git diff --no-renames --name-only "$base" HEAD)"
           [ -n "$changed" ] || run_tests=true
           while IFS= read -r path; do
@@ -120,15 +126,18 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.python_files != ''
     runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
+    env:
+      # Through the environment, so a file name in a pull request is never read as shell code.
+      PYTHON_FILES: ${{ needs.prepare.outputs.python_files }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         with:
           version: ${{ env.UV_VERSION }}
       - name: Ruff check (changed files)
-        run: uv tool run "ruff@${RUFF_VERSION}" check --isolated --select E4,E7,E9,F ${{ needs.prepare.outputs.python_files }}
+        run: uv tool run "ruff@${RUFF_VERSION}" check --isolated --select E4,E7,E9,F -- $PYTHON_FILES
       - name: Ruff format check (changed files)
-        run: uv tool run "ruff@${RUFF_VERSION}" format --check ${{ needs.prepare.outputs.python_files }}
+        run: uv tool run "ruff@${RUFF_VERSION}" format --check -- $PYTHON_FILES
 
   test-python:
     needs: prepare

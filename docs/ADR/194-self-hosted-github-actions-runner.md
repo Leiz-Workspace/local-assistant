@@ -174,7 +174,7 @@
   - `test-js`: 27 of 27 passed;
   - `ci-gate`.
 
-  `lint`, `package`, `deploy-staging` and `release` were skipped by their own conditions. `lint` runs only when a pull request into `develop` changes Python files, so it is exercised on the next such pull request.
+  `lint`, `package`, `deploy-staging` and `release` were skipped by their own conditions. `lint` runs only when a pull request into `develop` changes Python files, so it is exercised on the next such pull request. (Changed 2026-12-25: `lint` now runs on every pull request that changes Python files, except promotions from `develop`, `staging` or `promote-*`, because changes go straight into `production`.)
   - **Preflight.** Inside the unit the self-hosted preflight printed `Runner gh-runner on 7.0.0-43-generic: Home Server layout and sandbox verified.` That shows, on the real service:
     - `DevicePolicy=closed`: no GPU node is accessible;
     - the `/run/tailscale` mask: the LocalAPI socket connect fails;
