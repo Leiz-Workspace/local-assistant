@@ -1,0 +1,898 @@
+{
+ "about": "Văn bản của Đảng theo Quy định 399-QĐ/TW và Hướng dẫn 05-HD/VPTW (2026)",
+ "templates": [
+  {
+   "id": "nghi-quyet-dang",
+   "name": "Nghị quyết của cấp ủy, chi bộ",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "nghị quyết chi bộ",
+    "nghị quyết đảng ủy",
+    "nghị quyết đảng bộ",
+    "nghị quyết tỉnh ủy",
+    "nghị quyết thành ủy",
+    "nghị quyết ban thường vụ",
+    "nghị quyết cấp ủy",
+    "nghị quyết ~ chi bộ",
+    "nghị quyết ~ đảng ủy",
+    "nghị quyết ~ đảng bộ",
+    "nghị quyết ~ tỉnh ủy",
+    "nghị quyết ~ thành ủy",
+    "nghị quyết ~ ban thường vụ",
+    "nghị quyết ~ cấp ủy",
+    "nghị quyết của đảng",
+    "nghị quyết sinh hoạt chi bộ",
+    "nghị quyết đảng"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-NQ/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ về công tác phát triển đảng viên năm 2027"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý gợi ý: Đánh giá kết quả (ưu điểm, hạn chế, nguyên nhân); Nhiệm vụ (người phụ trách, thời hạn); Tổ chức thực hiện; kết quả biểu quyết nếu người dùng nêu"
+    }
+   ],
+   "body": [
+    "title: NGHỊ QUYẾT",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "note": "Hướng dẫn 05-HD/VPTW quy định thể thức, không có mẫu nội dung; dàn ý trong mẫu này là gợi ý."
+  },
+  {
+   "id": "bao-cao-dang",
+   "name": "Báo cáo của cấp ủy, chi bộ",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "báo cáo chi bộ",
+    "báo cáo đảng ủy",
+    "báo cáo đảng bộ",
+    "báo cáo tỉnh ủy",
+    "báo cáo thành ủy",
+    "báo cáo ban thường vụ",
+    "báo cáo cấp ủy",
+    "báo cáo ~ chi bộ",
+    "báo cáo ~ đảng ủy",
+    "báo cáo ~ đảng bộ",
+    "báo cáo ~ tỉnh ủy",
+    "báo cáo ~ thành ủy",
+    "báo cáo ~ ban thường vụ",
+    "báo cáo ~ cấp ủy",
+    "báo cáo của đảng",
+    "báo cáo công tác đảng"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-BC/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ về công tác phát triển đảng viên năm 2027"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý gợi ý: Tình hình, kết quả; Đánh giá chung; Phương hướng, nhiệm vụ; Kiến nghị, đề xuất"
+    }
+   ],
+   "body": [
+    "title: BÁO CÁO",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "note": "Hướng dẫn 05-HD/VPTW quy định thể thức, không có mẫu nội dung; dàn ý trong mẫu này là gợi ý."
+  },
+  {
+   "id": "ke-hoach-dang",
+   "name": "Kế hoạch của cấp ủy, chi bộ",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "kế hoạch chi bộ",
+    "kế hoạch đảng ủy",
+    "kế hoạch đảng bộ",
+    "kế hoạch tỉnh ủy",
+    "kế hoạch thành ủy",
+    "kế hoạch ban thường vụ",
+    "kế hoạch cấp ủy",
+    "kế hoạch ~ chi bộ",
+    "kế hoạch ~ đảng ủy",
+    "kế hoạch ~ đảng bộ",
+    "kế hoạch ~ tỉnh ủy",
+    "kế hoạch ~ thành ủy",
+    "kế hoạch ~ ban thường vụ",
+    "kế hoạch ~ cấp ủy",
+    "kế hoạch của đảng"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-KH/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ về công tác phát triển đảng viên năm 2027"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý gợi ý: Mục đích, yêu cầu; Nội dung; Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: KẾ HOẠCH",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "note": "Hướng dẫn 05-HD/VPTW quy định thể thức, không có mẫu nội dung; dàn ý trong mẫu này là gợi ý."
+  },
+  {
+   "id": "chuong-trinh-dang",
+   "name": "Chương trình của cấp ủy, chi bộ",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "chương trình chi bộ",
+    "chương trình đảng ủy",
+    "chương trình đảng bộ",
+    "chương trình tỉnh ủy",
+    "chương trình thành ủy",
+    "chương trình ban thường vụ",
+    "chương trình cấp ủy",
+    "chương trình ~ chi bộ",
+    "chương trình ~ đảng ủy",
+    "chương trình ~ đảng bộ",
+    "chương trình ~ tỉnh ủy",
+    "chương trình ~ thành ủy",
+    "chương trình ~ ban thường vụ",
+    "chương trình ~ cấp ủy",
+    "chương trình của đảng"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-CTr/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ về công tác phát triển đảng viên năm 2027"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý gợi ý: Mục đích, yêu cầu; Nhiệm vụ, giải pháp; Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: CHƯƠNG TRÌNH",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "note": "Hướng dẫn 05-HD/VPTW quy định thể thức, không có mẫu nội dung; dàn ý trong mẫu này là gợi ý."
+  },
+  {
+   "id": "thong-bao-dang",
+   "name": "Thông báo của cấp ủy, chi bộ",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "thông báo chi bộ",
+    "thông báo đảng ủy",
+    "thông báo đảng bộ",
+    "thông báo tỉnh ủy",
+    "thông báo thành ủy",
+    "thông báo ban thường vụ",
+    "thông báo cấp ủy",
+    "thông báo ~ chi bộ",
+    "thông báo ~ đảng ủy",
+    "thông báo ~ đảng bộ",
+    "thông báo ~ tỉnh ủy",
+    "thông báo ~ thành ủy",
+    "thông báo ~ ban thường vụ",
+    "thông báo ~ cấp ủy",
+    "thông báo của đảng"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-TB/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ về công tác phát triển đảng viên năm 2027"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý gợi ý: nội dung thông báo; yêu cầu thực hiện"
+    }
+   ],
+   "body": [
+    "title: THÔNG BÁO",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "note": "Hướng dẫn 05-HD/VPTW quy định thể thức, không có mẫu nội dung; dàn ý trong mẫu này là gợi ý."
+  },
+  {
+   "id": "ket-luan-dang",
+   "name": "Kết luận của cấp ủy, chi bộ",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "kết luận chi bộ",
+    "kết luận đảng ủy",
+    "kết luận đảng bộ",
+    "kết luận tỉnh ủy",
+    "kết luận thành ủy",
+    "kết luận ban thường vụ",
+    "kết luận cấp ủy",
+    "kết luận ~ chi bộ",
+    "kết luận ~ đảng ủy",
+    "kết luận ~ đảng bộ",
+    "kết luận ~ tỉnh ủy",
+    "kết luận ~ thành ủy",
+    "kết luận ~ ban thường vụ",
+    "kết luận ~ cấp ủy",
+    "kết luận của đảng"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-KL/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ về công tác phát triển đảng viên năm 2027"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý gợi ý: Đánh giá; Nội dung kết luận; Phân công thực hiện"
+    }
+   ],
+   "body": [
+    "title: KẾT LUẬN",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "note": "Hướng dẫn 05-HD/VPTW quy định thể thức, không có mẫu nội dung; dàn ý trong mẫu này là gợi ý."
+  },
+  {
+   "id": "huong-dan-dang",
+   "name": "Hướng dẫn của cấp ủy",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "hướng dẫn chi bộ",
+    "hướng dẫn đảng ủy",
+    "hướng dẫn đảng bộ",
+    "hướng dẫn tỉnh ủy",
+    "hướng dẫn thành ủy",
+    "hướng dẫn ban thường vụ",
+    "hướng dẫn cấp ủy",
+    "hướng dẫn ~ chi bộ",
+    "hướng dẫn ~ đảng ủy",
+    "hướng dẫn ~ đảng bộ",
+    "hướng dẫn ~ tỉnh ủy",
+    "hướng dẫn ~ thành ủy",
+    "hướng dẫn ~ ban thường vụ",
+    "hướng dẫn ~ cấp ủy",
+    "hướng dẫn của đảng"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-HD/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ về công tác phát triển đảng viên năm 2027"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý gợi ý: Mục đích, yêu cầu; Nội dung; Tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: HƯỚNG DẪN",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "note": "Hướng dẫn 05-HD/VPTW quy định thể thức, không có mẫu nội dung; dàn ý trong mẫu này là gợi ý. Chi bộ không có thẩm quyền ban hành hướng dẫn, chỉ thị, quy định (Quy định 399-QĐ/TW)."
+  },
+  {
+   "id": "chi-thi-dang",
+   "name": "Chỉ thị của cấp ủy",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "chỉ thị chi bộ",
+    "chỉ thị đảng ủy",
+    "chỉ thị đảng bộ",
+    "chỉ thị tỉnh ủy",
+    "chỉ thị thành ủy",
+    "chỉ thị ban thường vụ",
+    "chỉ thị cấp ủy",
+    "chỉ thị ~ chi bộ",
+    "chỉ thị ~ đảng ủy",
+    "chỉ thị ~ đảng bộ",
+    "chỉ thị ~ tỉnh ủy",
+    "chỉ thị ~ thành ủy",
+    "chỉ thị ~ ban thường vụ",
+    "chỉ thị ~ cấp ủy",
+    "chỉ thị của đảng"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-CT/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ về công tác phát triển đảng viên năm 2027"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý gợi ý: đánh giá tình hình; các nhiệm vụ; tổ chức thực hiện"
+    }
+   ],
+   "body": [
+    "title: CHỈ THỊ",
+    "subtitle: {trich_yeu}",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "note": "Hướng dẫn 05-HD/VPTW quy định thể thức, không có mẫu nội dung; dàn ý trong mẫu này là gợi ý. Chỉ cấp ủy từ cấp trên cơ sở trở lên được ban hành chỉ thị."
+  },
+  {
+   "id": "to-trinh-dang",
+   "name": "Tờ trình của cấp ủy, chi bộ",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "tờ trình chi bộ",
+    "tờ trình đảng ủy",
+    "tờ trình đảng bộ",
+    "tờ trình tỉnh ủy",
+    "tờ trình thành ủy",
+    "tờ trình ban thường vụ",
+    "tờ trình cấp ủy",
+    "tờ trình ~ chi bộ",
+    "tờ trình ~ đảng ủy",
+    "tờ trình ~ đảng bộ",
+    "tờ trình ~ tỉnh ủy",
+    "tờ trình ~ thành ủy",
+    "tờ trình ~ ban thường vụ",
+    "tờ trình ~ cấp ủy",
+    "tờ trình của đảng"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-TTr/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ về công tác phát triển đảng viên năm 2027"
+    },
+    {
+     "key": "kinh_gui",
+     "label": "Nơi nhận",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "mo_dau",
+     "label": "Đoạn mở đầu",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "dàn ý gợi ý: Sự cần thiết; Căn cứ; Nội dung trình; Đề nghị"
+    }
+   ],
+   "body": [
+    "title: TỜ TRÌNH",
+    "subtitle: {trich_yeu}",
+    "to: kinh_gui",
+    "?mo_dau many: mo_dau",
+    "sections: noi_dung"
+   ],
+   "note": "Hướng dẫn 05-HD/VPTW quy định thể thức, không có mẫu nội dung; dàn ý trong mẫu này là gợi ý.",
+   "options": {
+    "first_receiver": "Như trên"
+   }
+  },
+  {
+   "id": "cong-van-dang",
+   "name": "Công văn của cấp ủy, chi bộ",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "công văn chi bộ",
+    "công văn đảng ủy",
+    "công văn đảng bộ",
+    "công văn tỉnh ủy",
+    "công văn thành ủy",
+    "công văn ban thường vụ",
+    "công văn cấp ủy",
+    "công văn ~ chi bộ",
+    "công văn ~ đảng ủy",
+    "công văn ~ đảng bộ",
+    "công văn ~ tỉnh ủy",
+    "công văn ~ thành ủy",
+    "công văn ~ ban thường vụ",
+    "công văn ~ cấp ủy",
+    "công văn của đảng"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-CV/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "phần sau chữ “về việc”"
+    },
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "text",
+     "write": true,
+     "required": true
+    }
+   ],
+   "body": [
+    "to: kinh_gui",
+    "many: noi_dung"
+   ],
+   "options": {
+    "under_symbol": "về việc {trich_yeu}",
+    "first_receiver": "Như trên"
+   }
+  },
+  {
+   "id": "quyet-dinh-dang",
+   "name": "Quyết định của cấp ủy, chi bộ",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "quyết định chi bộ",
+    "quyết định đảng ủy",
+    "quyết định đảng bộ",
+    "quyết định tỉnh ủy",
+    "quyết định thành ủy",
+    "quyết định ban thường vụ",
+    "quyết định cấp ủy",
+    "quyết định ~ chi bộ",
+    "quyết định ~ đảng ủy",
+    "quyết định ~ đảng bộ",
+    "quyết định ~ tỉnh ủy",
+    "quyết định ~ thành ủy",
+    "quyết định ~ ban thường vụ",
+    "quyết định ~ cấp ủy",
+    "quyết định của đảng",
+    "quyết định kết nạp đảng viên",
+    "quyết định chuẩn y"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-QĐ/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "một cụm ngắn, ví dụ về công tác phát triển đảng viên năm 2027"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ",
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi căn cứ một dòng, bắt đầu bằng Căn cứ hoặc Xét; chỉ ghi số hiệu khi người dùng nêu"
+    },
+    {
+     "key": "tham_quyen",
+     "label": "Tập thể quyết định",
+     "required": true,
+     "hint": "ví dụ Ban Thường vụ, Ban Chấp hành, Chi bộ"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Các điều",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "Điều 1 nội dung; Điều 2 giao thực hiện; Điều 3 trách nhiệm thi hành"
+    }
+   ],
+   "body": [
+    "title: QUYẾT ĐỊNH",
+    "subtitle: {trich_yeu}",
+    "grounds: can_cu",
+    "center: **{tham_quyen:upper} QUYẾT ĐỊNH**",
+    "articles: noi_dung"
+   ],
+   "options": {
+    "first_receiver": "Như Điều {n}"
+   },
+   "note": "Hướng dẫn 05-HD/VPTW quy định thể thức, không có mẫu nội dung; dàn ý trong mẫu này là gợi ý. Quyết định kết nạp, chuyển đảng chính thức dùng mẫu in sẵn của Ban Tổ chức Trung ương."
+  },
+  {
+   "id": "bien-ban-chi-bo",
+   "name": "Biên bản họp chi bộ, hội nghị cấp ủy",
+   "group": "Văn bản của Đảng",
+   "aliases": [
+    "biên bản chi bộ",
+    "biên bản đảng ủy",
+    "biên bản đảng bộ",
+    "biên bản tỉnh ủy",
+    "biên bản thành ủy",
+    "biên bản ban thường vụ",
+    "biên bản cấp ủy",
+    "biên bản ~ chi bộ",
+    "biên bản ~ đảng ủy",
+    "biên bản ~ đảng bộ",
+    "biên bản ~ tỉnh ủy",
+    "biên bản ~ thành ủy",
+    "biên bản ~ ban thường vụ",
+    "biên bản ~ cấp ủy",
+    "biên bản của đảng",
+    "biên bản họp chi bộ",
+    "biên bản sinh hoạt chi bộ",
+    "biên bản hội nghị chi bộ",
+    "biên bản họp đảng ủy"
+   ],
+   "frame": "dang",
+   "status": "the_thuc",
+   "symbol": "{so}-BB/{vt}",
+   "basis": [
+    {
+     "text": "Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng",
+     "url": "https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng",
+     "url": "https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "trich_yeu",
+     "label": "Trích yếu nội dung",
+     "write": true,
+     "required": true,
+     "hint": "ví dụ họp chi bộ thường kỳ tháng 12 năm 2026"
+    },
+    {
+     "key": "bat_dau",
+     "label": "Thời gian bắt đầu",
+     "required": true
+    },
+    {
+     "key": "dia_diem",
+     "label": "Địa điểm",
+     "required": true
+    },
+    {
+     "key": "tong_so",
+     "label": "Tổng số đảng viên (chính thức, dự bị)"
+    },
+    {
+     "key": "co_mat",
+     "label": "Số đảng viên có mặt"
+    },
+    {
+     "key": "vang",
+     "label": "Vắng mặt và lý do"
+    },
+    {
+     "key": "chu_tri",
+     "label": "Chủ trì",
+     "required": true
+    },
+    {
+     "key": "thu_ky",
+     "label": "Người ghi biên bản",
+     "required": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "kind": "sections",
+     "write": true,
+     "required": true,
+     "hint": "đánh giá tháng trước; nhiệm vụ tháng tới; ý kiến thảo luận; kết luận. Không bịa ý kiến hay tên người"
+    },
+    {
+     "key": "bieu_quyet",
+     "label": "Kết quả biểu quyết"
+    },
+    {
+     "key": "ket_thuc",
+     "label": "Kết thúc lúc"
+    }
+   ],
+   "body": [
+    "title: BIÊN BẢN",
+    "subtitle: {trich_yeu}",
+    "p: Thời gian: {bat_dau}",
+    "p: Địa điểm: {dia_diem}",
+    "p: Tổng số đảng viên: {tong_so}. Có mặt: {co_mat}. Vắng mặt: {vang}",
+    "p: Chủ trì: {chu_tri}",
+    "p: Người ghi biên bản: {thu_ky}",
+    "sections: noi_dung",
+    "p: Biểu quyết: {bieu_quyet}",
+    "p: Hội nghị kết thúc lúc {ket_thuc}. Biên bản đã được thông qua trước hội nghị."
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI GHI BIÊN BẢN",
+     "name": "thu_ky",
+     "note": "(Chữ ký)"
+    },
+    {
+     "title": "CHỦ TRÌ HỘI NGHỊ",
+     "name": "chu_tri",
+     "note": "(Chữ ký)"
+    }
+   ],
+   "options": {
+    "without": [
+     "quyen_han",
+     "chuc_vu_cap_tren",
+     "chuc_vu_ky",
+     "nguoi_ky"
+    ]
+   }
+  }
+ ]
+}

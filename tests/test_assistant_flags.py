@@ -8,6 +8,7 @@ from apps.harness.assistant_flags import (
     AGENT_FILE_CODE_ENV,
     AGENT_ROUTER_ENV,
     DECISION_LAYER_ENV,
+    DOC_TEMPLATES_ENV,
     FLAGS,
     GPU_TELEMETRY_ENV,
     SKILL_CATALOG_ENV,
@@ -29,6 +30,7 @@ def test_flag_names_follow_the_adr_table():
         ("agent_file_code", AGENT_FILE_CODE_ENV),
         ("agent_edit_plan", AGENT_EDIT_PLAN_ENV),
         ("gpu_telemetry", GPU_TELEMETRY_ENV),
+        ("doc_templates", DOC_TEMPLATES_ENV),
     )
     assert [variable for _, variable in FLAGS] == [
         "ASSISTANT_SKILLS_CLAUDE_DIR",
@@ -39,6 +41,7 @@ def test_flag_names_follow_the_adr_table():
         "ASSISTANT_AGENT_FILE_CODE",
         "ASSISTANT_AGENT_EDIT_PLAN",
         "ASSISTANT_GPU_TELEMETRY",
+        "ASSISTANT_DOC_TEMPLATES",
     ]
 
 
@@ -85,6 +88,7 @@ def test_read_all_defaults_off_and_reports_each_flag():
         "agent_file_code": False,
         "agent_edit_plan": False,
         "gpu_telemetry": False,
+        "doc_templates": False,
     }
     assert read_all({SKILL_CATALOG_ENV: "1", AGENT_ROUTER_ENV: "0"}) == {
         "skills_claude_dir": False,
@@ -95,6 +99,7 @@ def test_read_all_defaults_off_and_reports_each_flag():
         "agent_file_code": False,
         "agent_edit_plan": False,
         "gpu_telemetry": False,
+        "doc_templates": False,
     }
     assert read_all({DECISION_LAYER_ENV: "1"})["decision_layer"] is True
     with pytest.raises(RuntimeError, match="^decision_layer_flag_invalid$"):

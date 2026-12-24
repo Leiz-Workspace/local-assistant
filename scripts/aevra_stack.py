@@ -284,6 +284,8 @@ P5_FLAGS = {
     "ASSISTANT_AGENT_EDIT_PLAN": "agent_edit_plan_flag_invalid",
     # ADR-223: the read-only GPU telemetry block on /status.
     "ASSISTANT_GPU_TELEMETRY": "gpu_telemetry_flag_invalid",
+    # ADR-232: Word files from the Vietnamese document template library.
+    "ASSISTANT_DOC_TEMPLATES": "doc_templates_flag_invalid",
 }
 P5_FLAG_VALUES = frozenset({"", "0", "1"})
 # ADR-220 tailnet browser access, off unless exactly "1". The app stops at start on an invalid

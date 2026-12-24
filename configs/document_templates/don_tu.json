@@ -1,0 +1,2784 @@
+{
+ "about": "Đơn từ cá nhân và biểu mẫu lao động, văn phòng",
+ "templates": [
+  {
+   "id": "don-de-nghi",
+   "name": "Đơn đề nghị (dùng chung)",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "đơn đề nghị",
+    "đơn kiến nghị",
+    "đơn xin",
+    "đơn trình bày",
+    "đơn yêu cầu",
+    "lá đơn",
+    "mẫu đơn"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "ngay_cap",
+     "label": "Ngày cấp, nơi cấp"
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "ten_don",
+     "label": "Tên đơn",
+     "write": true,
+     "required": true,
+     "hint": "ví dụ Đơn đề nghị cấp nước sinh hoạt; luôn bắt đầu bằng chữ Đơn"
+    },
+    {
+     "key": "su_viec",
+     "label": "Sự việc và lý do",
+     "kind": "text",
+     "write": true,
+     "required": true,
+     "hint": "thời gian, địa điểm, diễn biến, lý do, chỉ theo điều người dùng nêu"
+    },
+    {
+     "key": "de_nghi",
+     "label": "Việc đề nghị giải quyết",
+     "kind": "text",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "tai_lieu",
+     "label": "Tài liệu kèm theo",
+     "kind": "text"
+    }
+   ],
+   "body": [
+    "title: {ten_don:upper}",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Ngày sinh: {ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {ngay_cap}",
+    "line: Nơi cư trú: {noi_cu_tru}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Tôi làm đơn này trình bày và đề nghị Quý cơ quan xem xét việc sau:",
+    "many: su_viec",
+    "p: Từ những lý do trên, tôi đề nghị:",
+    "many: de_nghi",
+    "p: Tôi cam đoan nội dung trình bày trên là đúng sự thật và chịu trách nhiệm về nội dung đó. Trân trọng cảm ơn.",
+    "?tai_lieu p: Tài liệu kèm theo:",
+    "?tai_lieu dashes: tai_lieu"
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI LÀM ĐƠN",
+     "name": "ho_ten"
+    }
+   ],
+   "note": "Trước khi nộp cơ quan nhà nước, hãy kiểm tra thủ tục đó có mẫu riêng hay không."
+  },
+  {
+   "id": "don-xin-xac-nhan",
+   "name": "Đơn xin xác nhận",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "đơn xin xác nhận",
+    "đơn đề nghị xác nhận",
+    "giấy xin xác nhận"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "ngay_cap",
+     "label": "Ngày cấp, nơi cấp"
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung cần xác nhận",
+     "kind": "text",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "muc_dich",
+     "label": "Mục đích sử dụng",
+     "write": true,
+     "required": true
+    }
+   ],
+   "body": [
+    "title: ĐƠN XIN XÁC NHẬN",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Ngày sinh: {ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {ngay_cap}",
+    "line: Nơi cư trú: {noi_cu_tru}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Kính đề nghị Quý cơ quan xác nhận cho tôi nội dung sau:",
+    "many: noi_dung",
+    "p: Mục đích sử dụng: {muc_dich}.",
+    "p: Tôi cam đoan nội dung trình bày trên là đúng sự thật và chịu trách nhiệm về nội dung đó. Trân trọng cảm ơn."
+   ],
+   "sign": [
+    {
+     "title": "XÁC NHẬN CỦA CƠ QUAN",
+     "note": "(Ký, ghi rõ họ tên, chức vụ, đóng dấu)"
+    },
+    {
+     "title": "NGƯỜI LÀM ĐƠN",
+     "name": "ho_ten"
+    }
+   ],
+   "note": "Xác nhận cư trú dùng mẫu CT01; xác nhận tình trạng hôn nhân dùng tờ khai riêng."
+  },
+  {
+   "id": "don-khieu-nai",
+   "name": "Đơn khiếu nại (Mẫu số 01)",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "đơn khiếu nại",
+    "đơn khiếu nại lần đầu",
+    "đơn khiếu nại lần hai"
+   ],
+   "frame": "don",
+   "status": "bat_buoc",
+   "basis": [
+    {
+     "text": "Mẫu số 01, Nghị định 155/2026/NĐ-CP (hiệu lực 01/7/2026)",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-155-2026-nd-cp-sua-doi-nghi-dinh-124-2020-nd-cp-ve-luat-khieu-nai-434847-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "ngay_cap",
+     "label": "Ngày cấp, nơi cấp"
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "bi_khieu_nai",
+     "label": "Cơ quan, tổ chức, cá nhân bị khiếu nại",
+     "required": true
+    },
+    {
+     "key": "bi_dia_chi",
+     "label": "Địa chỉ người bị khiếu nại",
+     "required": true
+    },
+    {
+     "key": "ve_viec",
+     "label": "Khiếu nại về việc",
+     "write": true,
+     "required": true,
+     "hint": "quyết định hoặc hành vi hành chính nào"
+    },
+    {
+     "key": "lan",
+     "label": "Lần khiếu nại",
+     "kind": "choice",
+     "options": [
+      "khiếu nại lần đầu",
+      "khiếu nại lần hai"
+     ],
+     "default": "khiếu nại lần đầu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung, cơ sở",
+     "kind": "text",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "yeu_cau",
+     "label": "Yêu cầu giải quyết",
+     "kind": "text",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "tai_lieu",
+     "label": "Tài liệu kèm theo",
+     "kind": "text"
+    }
+   ],
+   "body": [
+    "title: ĐƠN KHIẾU NẠI",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Ngày sinh: {ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {ngay_cap}",
+    "line: Nơi cư trú: {noi_cu_tru}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Cơ quan, tổ chức, cá nhân bị khiếu nại: {bi_khieu_nai}",
+    "p: Địa chỉ: {bi_dia_chi}",
+    "p: Khiếu nại về việc: {ve_viec} ({lan})",
+    "p: Nội dung khiếu nại:",
+    "many: noi_dung",
+    "p: Yêu cầu giải quyết khiếu nại:",
+    "many: yeu_cau",
+    "p: Tài liệu, chứng cứ kèm theo (nếu có):",
+    "dashes: tai_lieu"
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI KHIẾU NẠI",
+     "name": "ho_ten",
+     "note": "(Chữ ký hoặc điểm chỉ)"
+    }
+   ],
+   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Thời hiệu khiếu nại là 90 ngày kể từ ngày nhận hoặc biết quyết định, hành vi."
+  },
+  {
+   "id": "don-to-cao",
+   "name": "Đơn tố cáo",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "đơn tố cáo",
+    "đơn tố giác"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Điều 23 Luật Tố cáo (văn bản hợp nhất 29/VBHN-VPQH năm 2026): nội dung bắt buộc của đơn",
+     "url": "https://luatvietnam.vn/hanh-chinh/van-ban-hop-nhat-29-vbhn-vpqh-2026-luat-to-cao-428651-d5.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "ngay_cap",
+     "label": "Ngày cấp, nơi cấp"
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "bi_to_cao",
+     "label": "Người bị tố cáo (họ tên, chức vụ, địa chỉ)",
+     "required": true
+    },
+    {
+     "key": "hanh_vi",
+     "label": "Hành vi vi phạm",
+     "kind": "text",
+     "write": true,
+     "required": true,
+     "hint": "ai, việc gì, khi nào, ở đâu; chỉ theo điều người dùng nêu"
+    },
+    {
+     "key": "yeu_cau",
+     "label": "Yêu cầu khác",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "tai_lieu",
+     "label": "Tài liệu kèm theo",
+     "kind": "text"
+    }
+   ],
+   "body": [
+    "title: ĐƠN TỐ CÁO",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Ngày sinh: {ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {ngay_cap}",
+    "line: Nơi cư trú: {noi_cu_tru}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Tôi tố cáo {bi_to_cao} đã có hành vi vi phạm pháp luật sau:",
+    "many: hanh_vi",
+    "p: Tôi đề nghị Quý cơ quan thụ lý, xác minh và xử lý theo quy định của pháp luật.",
+    "?yeu_cau many: yeu_cau",
+    "p: Tôi đề nghị giữ bí mật họ tên, địa chỉ của tôi theo quy định.",
+    "p: Tôi cam đoan nội dung tố cáo là đúng sự thật và chịu trách nhiệm trước pháp luật nếu cố ý tố cáo sai sự thật.",
+    "?tai_lieu p: Tài liệu kèm theo:",
+    "?tai_lieu dashes: tai_lieu"
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI TỐ CÁO",
+     "name": "ho_ten",
+     "note": "(Ký hoặc điểm chỉ)"
+    }
+   ],
+   "note": "Đơn phải có họ tên, địa chỉ người tố cáo; thiếu thì có thể không được thụ lý."
+  },
+  {
+   "id": "don-mat-giay-to",
+   "name": "Đơn trình báo mất giấy tờ",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "đơn trình báo mất giấy tờ",
+    "đơn báo mất",
+    "đơn cớ mất",
+    "đơn trình báo mất",
+    "đơn xin xác nhận mất giấy tờ"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "ngay_cap",
+     "label": "Ngày cấp, nơi cấp"
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "thoi_gian",
+     "label": "Thời gian mất",
+     "required": true
+    },
+    {
+     "key": "noi_mat",
+     "label": "Nơi mất",
+     "required": true
+    },
+    {
+     "key": "giay_to",
+     "label": "Giấy tờ bị mất",
+     "kind": "grid",
+     "required": true,
+     "numbered": true,
+     "columns": [
+      {
+       "key": "loai",
+       "label": "Loại giấy tờ",
+       "width": 50
+      },
+      {
+       "key": "so",
+       "label": "Số",
+       "width": 40
+      },
+      {
+       "key": "cap",
+       "label": "Ngày cấp, nơi cấp",
+       "width": 55
+      }
+     ]
+    },
+    {
+     "key": "hoan_canh",
+     "label": "Hoàn cảnh mất",
+     "kind": "text",
+     "write": true,
+     "required": true,
+     "hint": "chỉ theo điều người dùng nêu"
+    }
+   ],
+   "body": [
+    "title: ĐƠN TRÌNH BÁO MẤT GIẤY TỜ",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Ngày sinh: {ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {ngay_cap}",
+    "line: Nơi cư trú: {noi_cu_tru}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Vào khoảng {thoi_gian}, tại {noi_mat}, tôi phát hiện bị mất các giấy tờ sau:",
+    "grid: giay_to",
+    "p: Hoàn cảnh mất:",
+    "many: hoan_canh",
+    "p: Tôi đề nghị Quý cơ quan xác nhận việc trình báo để tôi làm thủ tục cấp lại. Tôi cam đoan các giấy tờ trên không bị cầm cố, thế chấp hoặc bị cơ quan nào thu giữ."
+   ],
+   "sign": [
+    {
+     "title": "XÁC NHẬN CỦA CÔNG AN",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu)"
+    },
+    {
+     "title": "NGƯỜI TRÌNH BÁO",
+     "name": "ho_ten"
+    }
+   ],
+   "note": "Mất hộ chiếu dùng mẫu TK05 riêng."
+  },
+  {
+   "id": "don-mat-ho-chieu",
+   "name": "Đơn trình báo mất hộ chiếu phổ thông (TK05)",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "đơn trình báo mất hộ chiếu",
+    "đơn báo mất hộ chiếu",
+    "mẫu tk05",
+    "tk05"
+   ],
+   "frame": "don",
+   "status": "bat_buoc",
+   "basis": [
+    {
+     "text": "Mẫu TK05, Thông tư 69/2026/TT-BCA (hiệu lực 01/7/2026)",
+     "url": "https://luatvietnam.vn/bieu-mau/mau-don-trinh-bao-mat-ho-chieu-mau-x08-571-25752-article.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "1. Họ, chữ đệm và tên",
+     "required": true
+    },
+    {
+     "key": "gioi_tinh",
+     "label": "2. Giới tính",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "3. Ngày, tháng, năm sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "noi_sinh",
+     "label": "Nơi sinh",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "4. Số định danh cá nhân",
+     "required": true
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "5. Nơi cư trú hiện tại",
+     "required": true
+    },
+    {
+     "key": "dien_thoai",
+     "label": "6. Số điện thoại",
+     "required": true
+    },
+    {
+     "key": "ho_chieu",
+     "label": "7. Hộ chiếu bị mất (số, ngày cấp, cơ quan cấp)",
+     "required": true
+    },
+    {
+     "key": "thoi_diem",
+     "label": "8. Thời điểm mất",
+     "required": true
+    },
+    {
+     "key": "hoan_canh",
+     "label": "9. Hoàn cảnh và lý do cụ thể",
+     "kind": "text",
+     "write": true,
+     "required": true
+    }
+   ],
+   "body": [
+    "title: ĐƠN TRÌNH BÁO MẤT HỘ CHIẾU PHỔ THÔNG",
+    "to: kinh_gui",
+    "line: 1. Họ, chữ đệm và tên: {ho_ten}",
+    "line: 2. Giới tính: {gioi_tinh}",
+    "line: 3. Ngày, tháng, năm sinh: {ngay_sinh}",
+    "line: Nơi sinh: {noi_sinh}",
+    "line: 4. Số định danh cá nhân: {so_dinh_danh}",
+    "line: 5. Nơi cư trú hiện tại: {noi_cu_tru}",
+    "line: 6. Số điện thoại: {dien_thoai}",
+    "line: 7. Hộ chiếu bị mất (số, ngày cấp, cơ quan cấp): {ho_chieu}",
+    "line: 8. Thời điểm mất: {thoi_diem}",
+    "line: 9. Hoàn cảnh và lý do cụ thể:",
+    "many: hoan_canh",
+    "p: Tôi xin cam đoan những thông tin trên là đúng sự thật."
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI TRÌNH BÁO",
+     "name": "ho_ten"
+    }
+   ],
+   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Trình báo trong 02 ngày làm việc từ khi phát hiện mất."
+  },
+  {
+   "id": "giay-uy-quyen",
+   "name": "Giấy ủy quyền (cá nhân)",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "giấy ủy quyền",
+    "giấy uỷ quyền"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 562",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-562",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 563",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-563",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "a_ho_ten",
+     "label": "Họ và tên (bên ủy quyền)",
+     "required": true
+    },
+    {
+     "key": "a_ngay_sinh",
+     "label": "Ngày sinh (bên ủy quyền)",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "a_so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân (bên ủy quyền)",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "a_noi_cu_tru",
+     "label": "Nơi cư trú (bên ủy quyền)",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (bên ủy quyền)"
+    },
+    {
+     "key": "b_ho_ten",
+     "label": "Họ và tên (bên được ủy quyền)",
+     "required": true
+    },
+    {
+     "key": "b_ngay_sinh",
+     "label": "Ngày sinh (bên được ủy quyền)",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "b_so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân (bên được ủy quyền)",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "b_noi_cu_tru",
+     "label": "Nơi cư trú (bên được ủy quyền)",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (bên được ủy quyền)"
+    },
+    {
+     "key": "pham_vi",
+     "label": "Công việc được ủy quyền",
+     "kind": "text",
+     "write": true,
+     "required": true,
+     "hint": "động từ và đối tượng cụ thể, mỗi việc một dòng"
+    },
+    {
+     "key": "tu_ngay",
+     "label": "Từ ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "den_ngay",
+     "label": "Đến ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "thu_lao",
+     "label": "Thù lao",
+     "kind": "choice",
+     "options": [
+      "không có thù lao",
+      "có thù lao theo thỏa thuận riêng"
+     ],
+     "default": "không có thù lao"
+    }
+   ],
+   "body": [
+    "title: GIẤY ỦY QUYỀN",
+    "line: **BÊN ỦY QUYỀN (BÊN A)**",
+    "line: Họ và tên: {a_ho_ten}",
+    "line: Ngày sinh: {a_ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {a_so_dinh_danh}",
+    "line: Nơi cư trú: {a_noi_cu_tru}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN ĐƯỢC ỦY QUYỀN (BÊN B)**",
+    "line: Họ và tên: {b_ho_ten}",
+    "line: Ngày sinh: {b_ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {b_so_dinh_danh}",
+    "line: Nơi cư trú: {b_noi_cu_tru}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Bên A ủy quyền cho Bên B thay mặt Bên A thực hiện các công việc sau:",
+    "dashes: pham_vi",
+    "p: Thời hạn ủy quyền: từ ngày {tu_ngay} đến hết ngày {den_ngay}.",
+    "p: Việc ủy quyền này {thu_lao}. Bên B chỉ thực hiện trong phạm vi được ủy quyền và báo kết quả cho Bên A.",
+    "p: Hai bên cam kết chịu trách nhiệm về nội dung ủy quyền trên."
+   ],
+   "sign": [
+    {
+     "title": "BÊN ĐƯỢC ỦY QUYỀN",
+     "name": "b_ho_ten"
+    },
+    {
+     "title": "BÊN ỦY QUYỀN",
+     "name": "a_ho_ten"
+    }
+   ],
+   "note": "Ủy quyền có thù lao hoặc gắn với nhà đất nên lập hợp đồng ủy quyền và công chứng. Không ghi thời hạn thì mặc định 01 năm. Muốn chứng thực chữ ký thì không ký trước."
+  },
+  {
+   "id": "uy-quyen-khieu-nai",
+   "name": "Giấy ủy quyền khiếu nại (Mẫu số 02)",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "giấy ủy quyền khiếu nại"
+   ],
+   "frame": "don",
+   "status": "bat_buoc",
+   "basis": [
+    {
+     "text": "Mẫu số 02, Nghị định 155/2026/NĐ-CP (hiệu lực 01/7/2026)",
+     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-155-2026-nd-cp-sua-doi-nghi-dinh-124-2020-nd-cp-ve-luat-khieu-nai-434847-d1.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "a_ho_ten",
+     "label": "Họ và tên (bên ủy quyền)",
+     "required": true
+    },
+    {
+     "key": "a_ngay_sinh",
+     "label": "Ngày sinh (bên ủy quyền)",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "a_so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân (bên ủy quyền)",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "a_noi_cu_tru",
+     "label": "Nơi cư trú (bên ủy quyền)",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (bên ủy quyền)"
+    },
+    {
+     "key": "b_ho_ten",
+     "label": "Họ và tên (bên được ủy quyền)",
+     "required": true
+    },
+    {
+     "key": "b_ngay_sinh",
+     "label": "Ngày sinh (bên được ủy quyền)",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "b_so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân (bên được ủy quyền)",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "b_noi_cu_tru",
+     "label": "Nơi cư trú (bên được ủy quyền)",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (bên được ủy quyền)"
+    },
+    {
+     "key": "pham_vi",
+     "label": "Nội dung ủy quyền",
+     "kind": "text",
+     "write": true,
+     "required": true
+    }
+   ],
+   "body": [
+    "title: GIẤY ỦY QUYỀN KHIẾU NẠI",
+    "line: **Người khiếu nại (người ủy quyền)**",
+    "line: Họ và tên: {a_ho_ten}",
+    "line: Ngày sinh: {a_ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {a_so_dinh_danh}",
+    "line: Nơi cư trú: {a_noi_cu_tru}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **Người được ủy quyền khiếu nại**",
+    "line: Họ và tên: {b_ho_ten}",
+    "line: Ngày sinh: {b_ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {b_so_dinh_danh}",
+    "line: Nơi cư trú: {b_noi_cu_tru}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Nội dung ủy quyền khiếu nại:",
+    "many: pham_vi",
+    "p: Người được ủy quyền có trách nhiệm thực hiện đúng nội dung ủy quyền này."
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI ĐƯỢC ỦY QUYỀN",
+     "name": "b_ho_ten"
+    },
+    {
+     "title": "NGƯỜI ỦY QUYỀN",
+     "name": "a_ho_ten"
+    }
+   ],
+   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Đến hết 31/12/2026 giấy của cá nhân còn phải công chứng hoặc chứng thực."
+  },
+  {
+   "id": "so-yeu-ly-lich",
+   "name": "Sơ yếu lý lịch (tự thuật)",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "sơ yếu lý lịch",
+    "sơ yếu lí lịch",
+    "lý lịch tự thuật",
+    "tự thuật"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "ngay_cap",
+     "label": "Ngày cấp, nơi cấp"
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "gioi_tinh",
+     "label": "Giới tính",
+     "required": true
+    },
+    {
+     "key": "que_quan",
+     "label": "Quê quán",
+     "required": true
+    },
+    {
+     "key": "dan_toc",
+     "label": "Dân tộc"
+    },
+    {
+     "key": "ton_giao",
+     "label": "Tôn giáo"
+    },
+    {
+     "key": "trinh_do",
+     "label": "Trình độ",
+     "required": true
+    },
+    {
+     "key": "gia_dinh",
+     "label": "Quan hệ gia đình",
+     "kind": "grid",
+     "columns": [
+      {
+       "key": "quan_he",
+       "label": "Quan hệ",
+       "width": 25
+      },
+      {
+       "key": "ho_ten",
+       "label": "Họ và tên",
+       "width": 45
+      },
+      {
+       "key": "nam_sinh",
+       "label": "Năm sinh",
+       "width": 20
+      },
+      {
+       "key": "nghe",
+       "label": "Nghề nghiệp, nơi ở",
+       "width": 70
+      }
+     ]
+    },
+    {
+     "key": "hoc_tap",
+     "label": "Quá trình học tập",
+     "kind": "grid",
+     "columns": [
+      {
+       "key": "tu",
+       "label": "Từ",
+       "width": 22
+      },
+      {
+       "key": "den",
+       "label": "Đến",
+       "width": 22
+      },
+      {
+       "key": "noi",
+       "label": "Nơi học",
+       "width": 60
+      },
+      {
+       "key": "nd",
+       "label": "Ngành, bằng cấp",
+       "width": 56
+      }
+     ]
+    },
+    {
+     "key": "lam_viec",
+     "label": "Quá trình làm việc",
+     "kind": "grid",
+     "columns": [
+      {
+       "key": "tu",
+       "label": "Từ",
+       "width": 22
+      },
+      {
+       "key": "den",
+       "label": "Đến",
+       "width": 22
+      },
+      {
+       "key": "noi",
+       "label": "Nơi làm việc",
+       "width": 60
+      },
+      {
+       "key": "nd",
+       "label": "Công việc, chức vụ",
+       "width": 56
+      }
+     ]
+    },
+    {
+     "key": "khen_thuong",
+     "label": "Khen thưởng, kỷ luật"
+    }
+   ],
+   "body": [
+    "title: SƠ YẾU LÝ LỊCH",
+    "line: Họ và tên: {ho_ten}",
+    "line: Ngày sinh: {ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {ngay_cap}",
+    "line: Nơi cư trú: {noi_cu_tru}",
+    "line: Điện thoại: {dien_thoai}",
+    "heading: I. BẢN THÂN",
+    "line: Giới tính: {gioi_tinh}",
+    "line: Quê quán: {que_quan}",
+    "line: Dân tộc: {dan_toc}",
+    "line: Tôn giáo: {ton_giao}",
+    "line: Trình độ: {trinh_do}",
+    "heading: II. QUAN HỆ GIA ĐÌNH",
+    "grid: gia_dinh",
+    "heading: III. QUÁ TRÌNH HỌC TẬP",
+    "grid: hoc_tap",
+    "heading: IV. QUÁ TRÌNH LÀM VIỆC",
+    "grid: lam_viec",
+    "heading: V. KHEN THƯỞNG, KỶ LUẬT",
+    "p: {khen_thuong}",
+    "p: Tôi cam đoan những lời khai trên là đúng sự thật và chịu trách nhiệm trước pháp luật về lời khai của mình."
+   ],
+   "sign": [
+    {
+     "title": "XÁC NHẬN (NẾU CẦN)",
+     "note": "(Ký, đóng dấu)"
+    },
+    {
+     "title": "NGƯỜI KHAI",
+     "name": "ho_ten"
+    }
+   ],
+   "note": "Cán bộ, công chức, viên chức dùng mẫu riêng của Bộ Nội vụ. Nếu cần chứng thực chữ ký thì chưa ký trước."
+  },
+  {
+   "id": "giay-cam-ket",
+   "name": "Giấy cam kết",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "giấy cam kết",
+    "bản cam kết",
+    "đơn cam kết"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "ngay_cap",
+     "label": "Ngày cấp, nơi cấp"
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "ben_nhan",
+     "label": "Bên nhận cam kết",
+     "required": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung cam kết",
+     "kind": "text",
+     "write": true,
+     "required": true,
+     "hint": "mỗi cam kết một dòng"
+    },
+    {
+     "key": "thoi_han",
+     "label": "Thời hạn"
+    },
+    {
+     "key": "hau_qua",
+     "label": "Trách nhiệm khi vi phạm",
+     "kind": "text",
+     "write": true
+    }
+   ],
+   "body": [
+    "title: GIẤY CAM KẾT",
+    "line: Họ và tên: {ho_ten}",
+    "line: Ngày sinh: {ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {ngay_cap}",
+    "line: Nơi cư trú: {noi_cu_tru}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Tôi tự nguyện cam kết với {ben_nhan} các nội dung sau:",
+    "dashes: noi_dung",
+    "?thoi_han p: Thời hạn thực hiện: {thoi_han}.",
+    "p: Nếu vi phạm, tôi hoàn toàn chịu trách nhiệm theo quy định của pháp luật.",
+    "?hau_qua many: hau_qua"
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI CAM KẾT",
+     "name": "ho_ten"
+    }
+   ]
+  },
+  {
+   "id": "ban-tuong-trinh",
+   "name": "Bản tường trình",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "bản tường trình",
+    "đơn tường trình",
+    "tường trình sự việc"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "ve_viec",
+     "label": "Về việc",
+     "write": true,
+     "required": true,
+     "hint": "bắt đầu bằng Về việc"
+    },
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "don_vi",
+     "label": "Chức vụ, đơn vị hoặc lớp",
+     "required": true
+    },
+    {
+     "key": "thoi_gian",
+     "label": "Thời gian",
+     "required": true
+    },
+    {
+     "key": "dia_diem",
+     "label": "Địa điểm",
+     "required": true
+    },
+    {
+     "key": "dien_bien",
+     "label": "Diễn biến",
+     "kind": "text",
+     "write": true,
+     "required": true,
+     "hint": "chỉ thuật lại điều người dùng nêu, không tự nhận lỗi thay"
+    },
+    {
+     "key": "de_nghi",
+     "label": "Đề nghị",
+     "kind": "text",
+     "write": true
+    }
+   ],
+   "body": [
+    "title: BẢN TƯỜNG TRÌNH",
+    "subtitle: {ve_viec}",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Chức vụ, đơn vị (hoặc lớp): {don_vi}",
+    "p: Tôi xin tường trình sự việc như sau:",
+    "p: Thời gian: {thoi_gian}. Địa điểm: {dia_diem}",
+    "many: dien_bien",
+    "?de_nghi p: Đề nghị:",
+    "?de_nghi many: de_nghi",
+    "p: Tôi cam đoan nội dung trên đúng với những gì tôi biết và chứng kiến."
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI TƯỜNG TRÌNH",
+     "name": "ho_ten"
+    }
+   ]
+  },
+  {
+   "id": "di-chuc",
+   "name": "Di chúc",
+   "group": "Đơn từ cá nhân",
+   "aliases": [
+    "di chúc"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 631",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-631",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 633",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-633",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 634",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-634",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 632",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-632",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "ngay_cap",
+     "label": "Ngày cấp, nơi cấp"
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "di_san",
+     "label": "Di sản",
+     "kind": "grid",
+     "required": true,
+     "numbered": true,
+     "columns": [
+      {
+       "key": "tai_san",
+       "label": "Tài sản",
+       "width": 60
+      },
+      {
+       "key": "giay_to",
+       "label": "Giấy tờ",
+       "width": 45
+      },
+      {
+       "key": "noi_co",
+       "label": "Nơi có di sản",
+       "width": 45
+      }
+     ]
+    },
+    {
+     "key": "nguoi_huong",
+     "label": "Người hưởng",
+     "kind": "grid",
+     "required": true,
+     "numbered": true,
+     "columns": [
+      {
+       "key": "ho_ten",
+       "label": "Họ và tên, năm sinh",
+       "width": 50
+      },
+      {
+       "key": "quan_he",
+       "label": "Quan hệ",
+       "width": 30
+      },
+      {
+       "key": "phan",
+       "label": "Phần được hưởng",
+       "width": 70
+      }
+     ]
+    },
+    {
+     "key": "nguyen_vong",
+     "label": "Nguyện vọng khác",
+     "kind": "text",
+     "write": true
+    },
+    {
+     "key": "chung_1",
+     "label": "Người làm chứng thứ nhất"
+    },
+    {
+     "key": "chung_2",
+     "label": "Người làm chứng thứ hai"
+    }
+   ],
+   "body": [
+    "title: DI CHÚC",
+    "line: Họ và tên: {ho_ten}",
+    "line: Ngày sinh: {ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {ngay_cap}",
+    "line: Nơi cư trú: {noi_cu_tru}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Trong trạng thái minh mẫn, sáng suốt, không bị lừa dối, đe dọa hoặc cưỡng ép, tôi tự nguyện lập di chúc này để định đoạt tài sản của tôi như sau:",
+    "heading: I. DI SẢN",
+    "grid: di_san",
+    "heading: II. NGƯỜI HƯỞNG VÀ PHẦN HƯỞNG",
+    "grid: nguoi_huong",
+    "heading: III. NGUYỆN VỌNG KHÁC",
+    "many: nguyen_vong",
+    "p: Di chúc này thay thế mọi di chúc tôi đã lập trước đây.",
+    "heading: LỜI CHỨNG CỦA NGƯỜI LÀM CHỨNG",
+    "p: Chúng tôi chứng kiến ông/bà {ho_ten} tự nguyện lập di chúc, ký hoặc điểm chỉ trước mặt chúng tôi, và xác nhận chữ ký, điểm chỉ đó là của ông/bà {ho_ten}. Chúng tôi không thuộc trường hợp không được làm chứng."
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI LÀM CHỨNG 1",
+     "name": "chung_1"
+    },
+    {
+     "title": "NGƯỜI LÀM CHỨNG 2",
+     "name": "chung_2"
+    },
+    {
+     "title": "NGƯỜI LẬP DI CHÚC",
+     "name": "ho_ten",
+     "note": "(Ký hoặc điểm chỉ)"
+    }
+   ],
+   "note": "Bản đánh máy phải có ít nhất hai người làm chứng (không phải người thừa kế) hoặc phải công chứng, chứng thực; không có người làm chứng thì phải tự viết tay toàn bộ. Không viết tắt; nhiều trang thì đánh số và ký từng trang. Nên hỏi luật sư hoặc công chứng viên."
+  },
+  {
+   "id": "don-xin-viec",
+   "name": "Đơn xin việc",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "đơn xin việc",
+    "đơn xin việc làm",
+    "đơn ứng tuyển",
+    "thư ứng tuyển"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "ngay_cap",
+     "label": "Ngày cấp, nơi cấp"
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "vi_tri",
+     "label": "Vị trí ứng tuyển",
+     "required": true
+    },
+    {
+     "key": "trinh_do",
+     "label": "Trình độ",
+     "required": true
+    },
+    {
+     "key": "kinh_nghiem",
+     "label": "Kinh nghiệm, kỹ năng",
+     "kind": "text",
+     "write": true,
+     "hint": "chỉ theo điều người dùng nêu"
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do phù hợp",
+     "kind": "text",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "tai_lieu",
+     "label": "Tài liệu kèm theo",
+     "kind": "text"
+    }
+   ],
+   "body": [
+    "title: ĐƠN XIN VIỆC",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Ngày sinh: {ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {ngay_cap}",
+    "line: Nơi cư trú: {noi_cu_tru}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Tôi được biết Quý đơn vị đang tuyển vị trí {vi_tri}. Tôi nhận thấy mình phù hợp và mong được ứng tuyển.",
+    "p: Trình độ: {trinh_do}",
+    "?kinh_nghiem p: Kinh nghiệm và kỹ năng:",
+    "?kinh_nghiem many: kinh_nghiem",
+    "many: ly_do",
+    "p: Tôi cam đoan thông tin trên là đúng và mong có cơ hội phỏng vấn. Trân trọng cảm ơn.",
+    "?tai_lieu p: Tài liệu kèm theo:",
+    "?tai_lieu dashes: tai_lieu"
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI LÀM ĐƠN",
+     "name": "ho_ten"
+    }
+   ]
+  },
+  {
+   "id": "don-nghi-phep",
+   "name": "Đơn xin nghỉ phép",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "đơn xin nghỉ phép",
+    "đơn nghỉ phép",
+    "đơn xin phép nghỉ",
+    "đơn xin nghỉ làm",
+    "đơn xin nghỉ ốm",
+    "đơn xin nghỉ"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Lao động 2019, Điều 113",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-113",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 115",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-115",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "chuc_vu",
+     "label": "Chức vụ, vị trí",
+     "required": true
+    },
+    {
+     "key": "bo_phan",
+     "label": "Bộ phận",
+     "required": true
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "loai",
+     "label": "Loại nghỉ",
+     "kind": "choice",
+     "options": [
+      "phép năm",
+      "việc riêng có hưởng lương",
+      "ốm"
+     ],
+     "default": "phép năm"
+    },
+    {
+     "key": "so_ngay",
+     "label": "Số ngày nghỉ",
+     "write": true,
+     "hint": "ví dụ 03 ngày; tính từ hai ngày đã nêu"
+    },
+    {
+     "key": "tu_ngay",
+     "label": "Từ ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "den_ngay",
+     "label": "Đến hết ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "nguoi_nhan",
+     "label": "Người nhận bàn giao"
+    }
+   ],
+   "body": [
+    "title: ĐƠN XIN NGHỈ PHÉP",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Chức vụ, vị trí: {chuc_vu}",
+    "line: Bộ phận: {bo_phan}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Tôi xin nghỉ {loai} {so_ngay}, từ ngày {tu_ngay} đến hết ngày {den_ngay}.",
+    "p: Lý do: {ly_do}",
+    "p: Trong thời gian nghỉ, công việc của tôi được bàn giao cho: {nguoi_nhan}.",
+    "p: Kính mong Quý lãnh đạo xem xét, chấp thuận. Tôi xin trân trọng cảm ơn."
+   ],
+   "sign": [
+    {
+     "title": "Ý KIẾN CỦA NGƯỜI DUYỆT",
+     "note": "(Ký, ghi rõ họ tên)"
+    },
+    {
+     "title": "NGƯỜI LÀM ĐƠN",
+     "name": "ho_ten"
+    }
+   ]
+  },
+  {
+   "id": "don-nghi-khong-luong",
+   "name": "Đơn xin nghỉ không hưởng lương",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "đơn xin nghỉ không lương",
+    "đơn xin nghỉ không hưởng lương",
+    "đơn nghỉ không lương"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Lao động 2019, Điều 115",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-115",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "chuc_vu",
+     "label": "Chức vụ, vị trí",
+     "required": true
+    },
+    {
+     "key": "bo_phan",
+     "label": "Bộ phận",
+     "required": true
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "tu_ngay",
+     "label": "Từ ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "den_ngay",
+     "label": "Đến hết ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "tro_lai",
+     "label": "Ngày trở lại làm việc",
+     "kind": "date"
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "nguoi_nhan",
+     "label": "Người nhận bàn giao"
+    }
+   ],
+   "body": [
+    "title: ĐƠN XIN NGHỈ KHÔNG HƯỞNG LƯƠNG",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Chức vụ, vị trí: {chuc_vu}",
+    "line: Bộ phận: {bo_phan}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Tôi đề nghị được nghỉ không hưởng lương từ ngày {tu_ngay} đến hết ngày {den_ngay} và cam kết trở lại làm việc ngày {tro_lai}.",
+    "p: Lý do: {ly_do}",
+    "p: Người nhận bàn giao công việc: {nguoi_nhan}.",
+    "p: Kính mong Quý lãnh đạo xem xét, chấp thuận. Tôi xin trân trọng cảm ơn."
+   ],
+   "sign": [
+    {
+     "title": "Ý KIẾN CỦA NGƯỜI DUYỆT",
+     "note": "(Ký, ghi rõ họ tên)"
+    },
+    {
+     "title": "NGƯỜI LÀM ĐƠN",
+     "name": "ho_ten"
+    }
+   ]
+  },
+  {
+   "id": "don-thoi-viec",
+   "name": "Đơn xin thôi việc",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "đơn xin thôi việc",
+    "đơn xin nghỉ việc",
+    "đơn nghỉ việc",
+    "đơn thôi việc",
+    "đơn xin từ chức"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Lao động 2019, Điều 35",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-35",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 48",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-48",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "chuc_vu",
+     "label": "Chức vụ, vị trí",
+     "required": true
+    },
+    {
+     "key": "bo_phan",
+     "label": "Bộ phận",
+     "required": true
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại"
+    },
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng lao động"
+    },
+    {
+     "key": "ngay_nghi",
+     "label": "Ngày thôi việc",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do",
+     "write": true
+    }
+   ],
+   "body": [
+    "title: ĐƠN XIN THÔI VIỆC",
+    "to: kinh_gui",
+    "line: Họ và tên: {ho_ten}",
+    "line: Chức vụ, vị trí: {chuc_vu}",
+    "line: Bộ phận: {bo_phan}",
+    "line: Điện thoại: {dien_thoai}",
+    "p: Tôi thông báo chấm dứt hợp đồng lao động số {so_hd} kể từ ngày {ngay_nghi}.",
+    "p: Lý do: {ly_do}",
+    "p: Tôi sẽ bàn giao đầy đủ công việc, tài sản, hồ sơ trước ngày nghỉ.",
+    "p: Đề nghị đơn vị thanh toán các khoản liên quan và hoàn tất thủ tục xác nhận thời gian đóng bảo hiểm theo Điều 48 Bộ luật Lao động. Tôi xin trân trọng cảm ơn."
+   ],
+   "sign": [
+    {
+     "title": "Ý KIẾN CỦA NGƯỜI DUYỆT",
+     "note": "(Ký, ghi rõ họ tên)"
+    },
+    {
+     "title": "NGƯỜI LÀM ĐƠN",
+     "name": "ho_ten"
+    }
+   ],
+   "note": "Thời hạn báo trước tối thiểu: 45 ngày (hợp đồng không xác định thời hạn), 30 ngày (12 đến 36 tháng), 03 ngày làm việc (dưới 12 tháng)."
+  },
+  {
+   "id": "hop-dong-lao-dong",
+   "name": "Hợp đồng lao động",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "hợp đồng lao động",
+    "hợp đồng làm việc"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Lao động 2019, Điều 21",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-21",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 20",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-20",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 14",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-14",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng"
+    },
+    {
+     "key": "a_ten",
+     "label": "Tên đơn vị (người sử dụng lao động)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (người sử dụng lao động)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Đại diện (người sử dụng lao động)",
+     "required": true
+    },
+    {
+     "key": "a_chuc_vu",
+     "label": "Chức vụ (người sử dụng lao động)",
+     "required": true
+    },
+    {
+     "key": "b_ho_ten",
+     "label": "Họ và tên (người lao động)",
+     "required": true
+    },
+    {
+     "key": "b_ngay_sinh",
+     "label": "Ngày sinh (người lao động)",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "b_so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân (người lao động)",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "b_ngay_cap",
+     "label": "Ngày cấp, nơi cấp (người lao động)"
+    },
+    {
+     "key": "b_noi_cu_tru",
+     "label": "Nơi cư trú (người lao động)",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (người lao động)"
+    },
+    {
+     "key": "b_gioi_tinh",
+     "label": "Giới tính (người lao động)",
+     "required": true
+    },
+    {
+     "key": "loai_hd",
+     "label": "Loại hợp đồng",
+     "kind": "choice",
+     "required": true,
+     "options": [
+      "xác định thời hạn",
+      "không xác định thời hạn"
+     ]
+    },
+    {
+     "key": "tu_ngay",
+     "label": "Từ ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "den_ngay",
+     "label": "Đến ngày (hợp đồng xác định thời hạn)",
+     "kind": "date"
+    },
+    {
+     "key": "chuc_danh",
+     "label": "Chức danh, công việc",
+     "required": true
+    },
+    {
+     "key": "noi_lam",
+     "label": "Địa điểm làm việc",
+     "required": true
+    },
+    {
+     "key": "gio_lam",
+     "label": "Thời giờ làm việc, nghỉ ngơi",
+     "required": true
+    },
+    {
+     "key": "luong",
+     "label": "Mức lương",
+     "kind": "money",
+     "required": true
+    },
+    {
+     "key": "tra_luong",
+     "label": "Hình thức, kỳ hạn trả lương",
+     "required": true
+    },
+    {
+     "key": "phu_cap",
+     "label": "Phụ cấp, khoản bổ sung"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "đủ các điều: Chế độ nâng bậc, nâng lương; Trang bị bảo hộ lao động; Bảo hiểm xã hội, y tế, thất nghiệp; Đào tạo, bồi dưỡng; Quyền, nghĩa vụ người lao động; Quyền, nghĩa vụ người sử dụng lao động; Chấm dứt hợp đồng; Giải quyết tranh chấp"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG LAO ĐỘNG",
+    "center: Số: {so_hd}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN A: NGƯỜI SỬ DỤNG LAO ĐỘNG**",
+    "line: Tên đơn vị: {a_ten}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "line: Đại diện: {a_dai_dien}",
+    "line: Chức vụ: {a_chuc_vu}",
+    "line: **BÊN B: NGƯỜI LAO ĐỘNG**",
+    "line: Họ và tên: {b_ho_ten}",
+    "line: Ngày sinh: {b_ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {b_so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {b_ngay_cap}",
+    "line: Nơi cư trú: {b_noi_cu_tru}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "line: Giới tính: {b_gioi_tinh}",
+    "p: Hai bên thỏa thuận ký kết hợp đồng lao động và cam kết thực hiện các điều khoản sau:",
+    "heading: A. THỎA THUẬN CHÍNH",
+    "p: Loại hợp đồng: {loai_hd}",
+    "p: Thời hạn: từ ngày {tu_ngay} đến ngày {den_ngay}",
+    "p: Chức danh, công việc: {chuc_danh}",
+    "p: Địa điểm làm việc: {noi_lam}",
+    "p: Thời giờ làm việc, nghỉ ngơi: {gio_lam}",
+    "p: Mức lương: {luong}",
+    "p: Hình thức, kỳ hạn trả lương: {tra_luong}",
+    "p: Phụ cấp, khoản bổ sung: {phu_cap}",
+    "heading: B. ĐIỀU KHOẢN CHI TIẾT",
+    "articles: dieu_khoan",
+    "p: Những nội dung không ghi trong hợp đồng này thực hiện theo nội quy lao động, thỏa ước lao động tập thể (nếu có) và pháp luật lao động.",
+    "p: Hợp đồng lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản, có hiệu lực từ ngày ký."
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI LAO ĐỘNG",
+     "name": "b_ho_ten"
+    },
+    {
+     "title": "NGƯỜI SỬ DỤNG LAO ĐỘNG",
+     "name": "a_dai_dien",
+     "note": "(Ký, đóng dấu nếu có)"
+    }
+   ],
+   "note": "Hợp đồng xác định thời hạn không quá 36 tháng. Mức lương không thấp hơn lương tối thiểu vùng hiện hành; người dùng phải tự tra.",
+   "options": {
+    "undated": true
+   }
+  },
+  {
+   "id": "hop-dong-thu-viec",
+   "name": "Hợp đồng thử việc",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "hợp đồng thử việc",
+    "thỏa thuận thử việc"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Lao động 2019, Điều 24",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-24",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 25",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-25",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng"
+    },
+    {
+     "key": "a_ten",
+     "label": "Tên đơn vị (người sử dụng lao động)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (người sử dụng lao động)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Đại diện (người sử dụng lao động)",
+     "required": true
+    },
+    {
+     "key": "a_chuc_vu",
+     "label": "Chức vụ (người sử dụng lao động)",
+     "required": true
+    },
+    {
+     "key": "b_ho_ten",
+     "label": "Họ và tên (người lao động)",
+     "required": true
+    },
+    {
+     "key": "b_ngay_sinh",
+     "label": "Ngày sinh (người lao động)",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "b_so_dinh_danh",
+     "label": "Số căn cước/định danh cá nhân (người lao động)",
+     "required": true,
+     "hint": "12 số"
+    },
+    {
+     "key": "b_ngay_cap",
+     "label": "Ngày cấp, nơi cấp (người lao động)"
+    },
+    {
+     "key": "b_noi_cu_tru",
+     "label": "Nơi cư trú (người lao động)",
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (người lao động)"
+    },
+    {
+     "key": "b_gioi_tinh",
+     "label": "Giới tính (người lao động)",
+     "required": true
+    },
+    {
+     "key": "so_ngay",
+     "label": "Thời gian thử việc",
+     "required": true
+    },
+    {
+     "key": "tu_ngay",
+     "label": "Từ ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "den_ngay",
+     "label": "Đến ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "chuc_danh",
+     "label": "Chức danh, công việc",
+     "required": true
+    },
+    {
+     "key": "noi_lam",
+     "label": "Địa điểm làm việc",
+     "required": true
+    },
+    {
+     "key": "gio_lam",
+     "label": "Thời giờ làm việc, nghỉ ngơi",
+     "required": true
+    },
+    {
+     "key": "luong",
+     "label": "Mức lương",
+     "kind": "money",
+     "required": true
+    },
+    {
+     "key": "tra_luong",
+     "label": "Hình thức, kỳ hạn trả lương",
+     "required": true
+    },
+    {
+     "key": "phu_cap",
+     "label": "Phụ cấp, khoản bổ sung"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "kind": "articles",
+     "write": true,
+     "required": true,
+     "hint": "Trang bị bảo hộ lao động; Quyền, nghĩa vụ mỗi bên; Đánh giá kết quả thử việc; Chấm dứt thử việc"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG THỬ VIỆC",
+    "center: Số: {so_hd}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN A: NGƯỜI SỬ DỤNG LAO ĐỘNG**",
+    "line: Tên đơn vị: {a_ten}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "line: Đại diện: {a_dai_dien}",
+    "line: Chức vụ: {a_chuc_vu}",
+    "line: **BÊN B: NGƯỜI LAO ĐỘNG**",
+    "line: Họ và tên: {b_ho_ten}",
+    "line: Ngày sinh: {b_ngay_sinh}",
+    "line: Số căn cước/định danh cá nhân: {b_so_dinh_danh}",
+    "line: Ngày cấp, nơi cấp: {b_ngay_cap}",
+    "line: Nơi cư trú: {b_noi_cu_tru}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "line: Giới tính: {b_gioi_tinh}",
+    "p: Thời gian thử việc: {so_ngay}, từ ngày {tu_ngay} đến ngày {den_ngay}.",
+    "p: Chức danh, công việc: {chuc_danh}",
+    "p: Địa điểm làm việc: {noi_lam}",
+    "p: Thời giờ làm việc, nghỉ ngơi: {gio_lam}",
+    "p: Mức lương: {luong}",
+    "p: Hình thức, kỳ hạn trả lương: {tra_luong}",
+    "p: Phụ cấp, khoản bổ sung: {phu_cap}",
+    "articles: dieu_khoan",
+    "p: Kết thúc thử việc, nếu đạt yêu cầu, hai bên ký hợp đồng lao động.",
+    "p: Hợp đồng lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản, có hiệu lực từ ngày ký."
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI LAO ĐỘNG",
+     "name": "b_ho_ten"
+    },
+    {
+     "title": "NGƯỜI SỬ DỤNG LAO ĐỘNG",
+     "name": "a_dai_dien",
+     "note": "(Ký, đóng dấu nếu có)"
+    }
+   ],
+   "note": "Thử việc tối đa 180 ngày (quản lý doanh nghiệp), 60 ngày (cao đẳng trở lên), 30 ngày (trung cấp, nhân viên nghiệp vụ), 06 ngày làm việc (việc khác).",
+   "options": {
+    "undated": true
+   }
+  },
+  {
+   "id": "quyet-dinh-tuyen-dung",
+   "name": "Quyết định tuyển dụng",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "quyết định tuyển dụng",
+    "quyết định tiếp nhận nhân viên",
+    "quyết định tiếp nhận nhân sự"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/QĐ-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP, mẫu 1.2 Phụ lục III (trình bày quyết định)",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "ve_viec",
+     "label": "Về việc",
+     "write": true,
+     "required": true,
+     "hint": "bắt đầu bằng Về việc"
+    },
+    {
+     "key": "tham_quyen",
+     "label": "Thẩm quyền ban hành",
+     "required": true,
+     "hint": "chức vụ người đứng đầu kèm tên đơn vị"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "điều lệ, quy chế, đề nghị của bộ phận nhân sự; không tự ghi số hiệu"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ tên người được tuyển",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh",
+     "kind": "date"
+    },
+    {
+     "key": "bo_phan",
+     "label": "Bộ phận",
+     "required": true
+    },
+    {
+     "key": "chuc_danh",
+     "label": "Chức danh",
+     "required": true
+    },
+    {
+     "key": "tu_ngay",
+     "label": "Kể từ ngày",
+     "kind": "date",
+     "required": true
+    }
+   ],
+   "body": [
+    "title: QUYẾT ĐỊNH",
+    "subtitle: {ve_viec}",
+    "center: **{tham_quyen:upper}**",
+    "grounds: can_cu",
+    "center: **QUYẾT ĐỊNH:**",
+    "p: **Điều 1.** Tuyển dụng ông/bà {ho_ten}, sinh ngày {ngay_sinh}, vào làm việc tại {bo_phan}, chức danh {chuc_danh}, kể từ ngày {tu_ngay}.",
+    "p: **Điều 2.** Tiền lương và chế độ thực hiện theo hợp đồng lao động.",
+    "p: **Điều 3.** Các bộ phận liên quan và ông/bà {ho_ten} chịu trách nhiệm thi hành Quyết định này."
+   ],
+   "options": {
+    "first_receiver": "Như Điều 3"
+   },
+   "note": "Quyết định tuyển dụng không thay hợp đồng lao động."
+  },
+  {
+   "id": "quyet-dinh-bo-nhiem",
+   "name": "Quyết định bổ nhiệm",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "quyết định bổ nhiệm",
+    "quyết định thăng chức"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/QĐ-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP, mẫu 1.2 Phụ lục III (trình bày quyết định)",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "ve_viec",
+     "label": "Về việc",
+     "write": true,
+     "required": true,
+     "hint": "bắt đầu bằng Về việc"
+    },
+    {
+     "key": "tham_quyen",
+     "label": "Thẩm quyền ban hành",
+     "required": true,
+     "hint": "chức vụ người đứng đầu kèm tên đơn vị"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "điều lệ, quy chế, đề nghị của bộ phận nhân sự; không tự ghi số hiệu"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ tên người được bổ nhiệm",
+     "required": true
+    },
+    {
+     "key": "chuc_vu_moi",
+     "label": "Chức vụ được bổ nhiệm",
+     "required": true
+    },
+    {
+     "key": "tu_ngay",
+     "label": "Kể từ ngày",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "thoi_han",
+     "label": "Thời hạn bổ nhiệm"
+    },
+    {
+     "key": "nhiem_vu",
+     "label": "Nhiệm vụ cụ thể",
+     "kind": "text",
+     "write": true
+    }
+   ],
+   "body": [
+    "title: QUYẾT ĐỊNH",
+    "subtitle: {ve_viec}",
+    "center: **{tham_quyen:upper}**",
+    "grounds: can_cu",
+    "center: **QUYẾT ĐỊNH:**",
+    "p: **Điều 1.** Bổ nhiệm ông/bà {ho_ten} giữ chức vụ {chuc_vu_moi}, kể từ ngày {tu_ngay}.",
+    "?thoi_han p: Thời hạn bổ nhiệm: {thoi_han}.",
+    "p: **Điều 2.** Ông/bà {ho_ten} thực hiện quyền, nhiệm vụ của chức vụ được bổ nhiệm và hưởng lương, phụ cấp theo quy định của đơn vị.",
+    "?nhiem_vu many: nhiem_vu",
+    "p: **Điều 3.** Các bộ phận liên quan và ông/bà {ho_ten} chịu trách nhiệm thi hành Quyết định này."
+   ],
+   "options": {
+    "first_receiver": "Như Điều 3"
+   },
+   "note": "Bổ nhiệm cán bộ, công chức theo quy trình riêng."
+  },
+  {
+   "id": "quyet-dinh-cham-dut-hop-dong",
+   "name": "Quyết định chấm dứt hợp đồng lao động",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "quyết định chấm dứt hợp đồng lao động",
+    "quyết định chấm dứt hợp đồng",
+    "quyết định thôi việc",
+    "quyết định cho thôi việc",
+    "quyết định nghỉ việc",
+    "thông báo chấm dứt hợp đồng lao động"
+   ],
+   "frame": "hanh_chinh",
+   "status": "the_thuc",
+   "symbol": "{so}/QĐ-{vt}",
+   "basis": [
+    {
+     "text": "Nghị định 30/2020/NĐ-CP, mẫu 1.2 Phụ lục III (trình bày quyết định)",
+     "url": "https://phapluat.gov.vn/van-ban/chi-tiet/141142",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 45",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-45",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 48",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-48",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "ve_viec",
+     "label": "Về việc",
+     "write": true,
+     "required": true,
+     "hint": "bắt đầu bằng Về việc"
+    },
+    {
+     "key": "tham_quyen",
+     "label": "Thẩm quyền ban hành",
+     "required": true,
+     "hint": "chức vụ người đứng đầu kèm tên đơn vị"
+    },
+    {
+     "key": "can_cu",
+     "label": "Căn cứ ban hành",
+     "kind": "text",
+     "write": true,
+     "hint": "điều lệ, quy chế, đề nghị của bộ phận nhân sự; không tự ghi số hiệu"
+    },
+    {
+     "key": "so_hd",
+     "label": "Số hợp đồng lao động"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ tên người lao động",
+     "required": true
+    },
+    {
+     "key": "chuc_danh",
+     "label": "Chức danh",
+     "required": true
+    },
+    {
+     "key": "ngay",
+     "label": "Ngày chấm dứt",
+     "kind": "date",
+     "required": true
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do và căn cứ",
+     "required": true,
+     "hint": "chỉ ghi điều người dùng nêu, không tự chọn căn cứ pháp lý"
+    }
+   ],
+   "body": [
+    "title: QUYẾT ĐỊNH",
+    "subtitle: {ve_viec}",
+    "center: **{tham_quyen:upper}**",
+    "grounds: can_cu",
+    "center: **QUYẾT ĐỊNH:**",
+    "p: **Điều 1.** Chấm dứt hợp đồng lao động số {so_hd} với ông/bà {ho_ten}, chức danh {chuc_danh}, kể từ ngày {ngay}. Lý do: {ly_do}.",
+    "p: **Điều 2.** Đơn vị thanh toán các khoản liên quan trong thời hạn 14 ngày làm việc và hoàn tất thủ tục xác nhận thời gian đóng bảo hiểm. Ông/bà {ho_ten} bàn giao công việc, tài sản trước ngày nghỉ.",
+    "p: **Điều 3.** Các bộ phận liên quan và ông/bà {ho_ten} chịu trách nhiệm thi hành Quyết định này."
+   ],
+   "options": {
+    "first_receiver": "Như Điều 3"
+   },
+   "note": "Đơn phương chấm dứt và sa thải có điều kiện chặt (Điều 36, 125 Bộ luật Lao động); người dùng phải tự chọn căn cứ."
+  },
+  {
+   "id": "bien-ban-ban-giao",
+   "name": "Biên bản bàn giao",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "biên bản bàn giao",
+    "biên bản bàn giao công việc",
+    "biên bản bàn giao tài sản",
+    "biên bản giao nhận"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [],
+   "fields": [
+    {
+     "key": "ve_viec",
+     "label": "Về việc",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "a_ho_ten",
+     "label": "Họ tên bên giao",
+     "required": true
+    },
+    {
+     "key": "a_don_vi",
+     "label": "Chức vụ, đơn vị bên giao"
+    },
+    {
+     "key": "b_ho_ten",
+     "label": "Họ tên bên nhận",
+     "required": true
+    },
+    {
+     "key": "b_don_vi",
+     "label": "Chức vụ, đơn vị bên nhận"
+    },
+    {
+     "key": "danh_muc",
+     "label": "Danh mục bàn giao",
+     "kind": "grid",
+     "required": true,
+     "numbered": true,
+     "columns": [
+      {
+       "key": "ten",
+       "label": "Công việc, tài sản, hồ sơ",
+       "width": 65
+      },
+      {
+       "key": "sl",
+       "label": "Số lượng",
+       "width": 22
+      },
+      {
+       "key": "tt",
+       "label": "Tình trạng, tiến độ",
+       "width": 40
+      },
+      {
+       "key": "gc",
+       "label": "Ghi chú",
+       "width": 30
+      }
+     ]
+    },
+    {
+     "key": "ton_tai",
+     "label": "Tồn tại",
+     "kind": "text",
+     "hint": "việc còn dở hoặc hư hỏng người dùng nêu; không có thì để danh sách rỗng"
+    }
+   ],
+   "body": [
+    "title: BIÊN BẢN BÀN GIAO",
+    "subtitle: {ve_viec}",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: Bên giao: {a_ho_ten}. Chức vụ, đơn vị: {a_don_vi}",
+    "line: Bên nhận: {b_ho_ten}. Chức vụ, đơn vị: {b_don_vi}",
+    "p: Hai bên đã kiểm tra và thống nhất bàn giao các nội dung sau:",
+    "grid: danh_muc",
+    "?ton_tai p: Tồn tại, việc cần xử lý tiếp:",
+    "?ton_tai many: ton_tai",
+    "p: Kể từ thời điểm ký, bên nhận chịu trách nhiệm quản lý, sử dụng và thực hiện nội dung đã nhận. Biên bản lập thành 02 bản có giá trị như nhau, mỗi bên giữ 01 bản."
+   ],
+   "sign": [
+    {
+     "title": "BÊN GIAO",
+     "name": "a_ho_ten"
+    },
+    {
+     "title": "BÊN NHẬN",
+     "name": "b_ho_ten"
+    }
+   ],
+   "options": {
+    "undated": true
+   }
+  },
+  {
+   "id": "de-nghi-thanh-toan",
+   "name": "Giấy đề nghị thanh toán",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "giấy đề nghị thanh toán",
+    "đơn đề nghị thanh toán",
+    "phiếu đề nghị thanh toán"
+   ],
+   "frame": "tron",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Mẫu hướng dẫn kèm Thông tư 99/2025/TT-BTC (doanh nghiệp được tự thiết kế chứng từ)",
+     "url": "https://kpmg.com/vn/vi/insights/2025/11/key-changes-in-vietnamese-accounting-system-for-enterprises.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "don_vi",
+     "label": "Đơn vị",
+     "required": true
+    },
+    {
+     "key": "bo_phan",
+     "label": "Bộ phận",
+     "required": true
+    },
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên người đề nghị",
+     "required": true
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung thanh toán",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "so_tien",
+     "label": "Số tiền",
+     "kind": "money",
+     "required": true
+    },
+    {
+     "key": "chung_tu",
+     "label": "Số chứng từ gốc"
+    },
+    {
+     "key": "tai_khoan",
+     "label": "Tài khoản nhận"
+    },
+    {
+     "key": "ngay_van_ban",
+     "label": "Ngày lập",
+     "kind": "date"
+    }
+   ],
+   "body": [
+    "line: Đơn vị: {don_vi}",
+    "line: Bộ phận: {bo_phan}",
+    "right: *Mẫu số 05-TT (tham khảo)*",
+    "title: GIẤY ĐỀ NGHỊ THANH TOÁN",
+    "to: kinh_gui",
+    "p: Họ và tên người đề nghị: {ho_ten}",
+    "p: Nội dung thanh toán: {noi_dung}",
+    "p: Số tiền: {so_tien}",
+    "p: Kèm theo: {chung_tu} chứng từ gốc.",
+    "?tai_khoan p: Tài khoản nhận: {tai_khoan}",
+    "right: *{ngay_van_ban:long}*"
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI ĐỀ NGHỊ",
+     "name": "ho_ten",
+     "note": "(Ký, họ tên)"
+    },
+    {
+     "title": "KẾ TOÁN TRƯỞNG",
+     "note": "(Ký, họ tên)"
+    },
+    {
+     "title": "NGƯỜI DUYỆT",
+     "note": "(Ký, họ tên)"
+    }
+   ]
+  },
+  {
+   "id": "de-nghi-tam-ung",
+   "name": "Giấy đề nghị tạm ứng",
+   "group": "Lao động, văn phòng",
+   "aliases": [
+    "giấy đề nghị tạm ứng",
+    "đơn đề nghị tạm ứng",
+    "đơn xin tạm ứng",
+    "phiếu tạm ứng",
+    "giấy tạm ứng"
+   ],
+   "frame": "tron",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Mẫu hướng dẫn kèm Thông tư 99/2025/TT-BTC (doanh nghiệp được tự thiết kế chứng từ)",
+     "url": "https://kpmg.com/vn/vi/insights/2025/11/key-changes-in-vietnamese-accounting-system-for-enterprises.html",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "don_vi",
+     "label": "Đơn vị",
+     "required": true
+    },
+    {
+     "key": "bo_phan",
+     "label": "Bộ phận",
+     "required": true
+    },
+    {
+     "key": "kinh_gui",
+     "label": "Kính gửi",
+     "kind": "text",
+     "required": true,
+     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+    },
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên người đề nghị",
+     "required": true
+    },
+    {
+     "key": "so_tien",
+     "label": "Số tiền",
+     "kind": "money",
+     "required": true
+    },
+    {
+     "key": "ly_do",
+     "label": "Lý do tạm ứng",
+     "write": true,
+     "required": true
+    },
+    {
+     "key": "han",
+     "label": "Thời hạn thanh toán",
+     "required": true
+    },
+    {
+     "key": "ngay_van_ban",
+     "label": "Ngày lập",
+     "kind": "date"
+    }
+   ],
+   "body": [
+    "line: Đơn vị: {don_vi}",
+    "line: Bộ phận: {bo_phan}",
+    "right: *Mẫu số 03-TT (tham khảo)*",
+    "title: GIẤY ĐỀ NGHỊ TẠM ỨNG",
+    "to: kinh_gui",
+    "p: Họ và tên người đề nghị: {ho_ten}",
+    "p: Đề nghị cho tạm ứng số tiền: {so_tien}",
+    "p: Lý do tạm ứng: {ly_do}",
+    "p: Thời hạn thanh toán: {han}",
+    "right: *{ngay_van_ban:long}*"
+   ],
+   "sign": [
+    {
+     "title": "GIÁM ĐỐC",
+     "note": "(Ký, họ tên)"
+    },
+    {
+     "title": "KẾ TOÁN TRƯỞNG",
+     "note": "(Ký, họ tên)"
+    },
+    {
+     "title": "NGƯỜI ĐỀ NGHỊ",
+     "name": "ho_ten",
+     "note": "(Ký, họ tên)"
+    }
+   ]
+  }
+ ]
+}

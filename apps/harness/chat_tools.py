@@ -247,6 +247,9 @@ class ToolCall:
     # owner's own words (agent_loop.turn_sources); None outside an agent turn that read
     # anything. The host checks the created file's person names against it (source_check).
     sources: tuple | None = None
+    # The owner's own current message in an agent turn, where ``argument`` is the model's
+    # wording of it; the document templates trust only this text for facts (ADR-232).
+    owner_text: str = ""
 
 
 @dataclass

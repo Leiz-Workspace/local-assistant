@@ -62,8 +62,9 @@ SLIDE_CONTENT = {
     "image": ("image",),
 }
 MAX_ROW = 1048576
-KINDS = ("docx", "xlsx", "md", "csv", "json", "html", "svg", "pptx")
-SUFFIX = {kind: kind for kind in KINDS}
+# "form" is a Word file whose layout a document template composed (ADR-232).
+KINDS = ("docx", "xlsx", "md", "csv", "json", "html", "svg", "pptx", "form")
+SUFFIX = {kind: "docx" if kind == "form" else kind for kind in KINDS}
 NUMBER_FORMATS = (
     "General",
     "0",
@@ -1413,6 +1414,10 @@ def validate_plan(kind, value, *, allow_images=False):
         return validate_svg_plan(value)
     if kind == "pptx":
         return validate_deck_plan(value, allow_images=allow_images)
+    if kind == "form":
+        from src.application.services.form_layout import validate_layout
+
+        return validate_layout(value)
     refuse("plan_kind_unsupported")
 
 
