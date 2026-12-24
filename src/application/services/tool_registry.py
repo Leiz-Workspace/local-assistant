@@ -852,6 +852,7 @@ class ToolRegistry:
         file_code=False,
         file_edit=False,
         file_user_texts=(),
+        code_user_texts=(),
         file_known=(),
         file_latest=None,
         file_memory_requested=False,
@@ -910,6 +911,10 @@ class ToolRegistry:
         self.file_output_names = []
         # ADR-222 §12.2: the raw user messages and the names the conversation holds, for
         # the host's output names (files layout only).
+        # The user's own messages on a data turn: a unit they typed stays on the chart.
+        self.code_user_texts = tuple(
+            text for text in code_user_texts or () if isinstance(text, str)
+        )
         self.file_user_texts = tuple(
             text for text in file_user_texts or () if isinstance(text, str)
         )
@@ -1954,6 +1959,7 @@ class ToolRegistry:
                 args,
                 office=self._office(),
                 inputs=self.code_inputs,
+                user_texts=self.code_user_texts,
             )
 
         if self.file_code:
