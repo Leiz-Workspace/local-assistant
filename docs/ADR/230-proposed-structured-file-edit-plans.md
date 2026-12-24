@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-21
 
-**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§22 (PR #319, CORE restart 2026-12-24 20:05), trừ mục "Đúng dòng, đúng cột" của §22.
+**Trạng thái:** Đã duyệt và bật trên bản chạy từ 2026-12-24 (`ASSISTANT_AGENT_FILE_CODE=1`, `ASSISTANT_AGENT_EDIT_PLAN=1`), sau khi vòng r10 PASS (§16.7). Phần đang chạy là §17–§22 (PR #320, CORE restart 2026-12-24 20:43), trừ mục "Link do model bịa" của §22.
 
 **Gốc:** `production` `4add18f3` (kết quả r3: STOP).
 
@@ -1322,3 +1322,12 @@ Model thật (dev, không đăng ký): hội thoại hai lượt 24/24 (trước
 **Đúng dòng, đúng cột:** thử trên bản chạy của PR #319, không số nào ghi sai, nhưng câu trả lời "tổ Bếp" bị báo lỗi 2/3 lần: planner vẫn chọn dòng 4 khi được nhắc lại nên kế hoạch bị từ chối. Khi kế hoạch chỉ ghi một số do người dùng nêu, harness giờ tự ghi vào dòng và cột người dùng gọi tên, miễn là ô đó đang chứa số. Phần cột sửa một lần dev ghi "lương" vào cột "Ca làm". Câu nêu nhiều dòng, "dưới", "còn lại", hoặc đưa thẳng địa chỉ ô vẫn theo kế hoạch.
 
 Model thật (dev, không đăng ký): hội thoại hai lượt 24/24 trước khi thêm phần cột, 12/12 trên mã cuối; bộ câu về số 30/30.
+
+**Link do model bịa:** 162 trong 900 câu trả lời dev đã lưu có link hoặc ảnh không mở được: `sandbox:/mnt/data/…`, `attachment://…`, tên tệp trơ, hoặc địa chỉ web không có thật. Trên lượt có chạy chương trình hoặc sửa tệp, harness (`apps/harness/answer_links.py`) bỏ địa chỉ và giữ lại chữ:
+
+- link web chỉ bị bỏ khi nó giả làm tệp hoặc ảnh và tên miền không có trong lời người dùng hay kết quả công cụ;
+- nội dung trong khối mã giữ nguyên; lượt không có tệp giữ mọi link;
+- khi không có tệp nào được lưu, tên tệp trong địa chỉ được giữ lại để cảnh báo "không có tệp" vẫn nhận ra;
+- câu trả lời ở lượt gọi thứ hai (sau khi chương trình lỗi) đi theo luồng, nên harness giữ lại phần cuối dòng tới khi biết đó có phải link không.
+
+Chạy lại trên 900 câu đã lưu: không còn link giả, và dọn theo luồng cho kết quả giống dọn cả câu. Model thật (dev, không đăng ký): 24/24 câu về biểu đồ và tính toán không còn link giả; không lượt nào trong số này có chương trình lỗi, nên đường luồng mới được kiểm bằng test và câu đã lưu.

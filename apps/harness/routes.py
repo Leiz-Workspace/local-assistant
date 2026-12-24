@@ -30,6 +30,7 @@ from apps.api.core.conversation_auth import authenticate_principal
 from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
 from apps.harness import assistant_flags, chat_tools, edit_choices, stack_switch
+from apps.harness.answer_links import LinkStream, without_made_up_links
 from apps.harness.chart_units import without_answer_units
 from apps.harness.inference import (
     EVIDENCE_SLOTS,
@@ -2221,6 +2222,31 @@ def answer_without_units(result):
     return answer
 
 
+def link_sources(agent, messages):
+    """What tells a real address from an invented one, or None when links are not cleaned.
+
+    (text the user wrote and the tools returned, whether a file was stored), only on a turn
+    that ran a program or an edit; other answers keep every link (ADR-230 §22).
+    """
+    seen = getattr(agent, "observations", None) or ()
+    if not any(item.tool in ("code.run", "file.edit_plan") for item in seen):
+        return None
+    known = "\n".join((*raw_user_texts(messages), *(item.text or "" for item in seen)))
+    return known, bool(getattr(agent, "artifacts", None))
+
+
+def answer_without_made_up_links(result, messages):
+    """The answer without links the model invented for the turn's file, or None as it is."""
+    sources = link_sources(result, messages)
+    if sources is None:
+        return None
+    answer = without_made_up_links(result.answer, *sources)
+    if answer == result.answer or not answer.strip():
+        return None
+    LOGGER.info("answer_link_removed")
+    return answer
+
+
 def file_turn_plan(agent):
     """(facts, fixed) of a flag-on files-layout turn the host answers or guards, else None.
 
@@ -3530,6 +3556,9 @@ async def run_agent_registry(
         plain_answer = answer_without_units(result)
         if plain_answer is not None:
             result.answer = plain_answer
+        linkless = answer_without_made_up_links(result, messages)
+        if linkless is not None:
+            result.answer = linkless
         # Skills skill.load loaded on this turn: the answer gets them as policy blocks
         # (ADR-210 §6.4, agent_answer_options), never a second copy in the evidence.
         result.loaded_skills = tuple(getattr(registry, "loaded_skills", ()) or ())
@@ -4103,6 +4132,16 @@ async def answer_chat(
                             [message.model_dump() for message in body.messages],
                             **final,
                         )
+                        sources = link_sources(
+                            agent, [message.model_dump() for message in body.messages]
+                        )
+                        if sources is not None:
+                            result = with_completion_text(
+                                result,
+                                without_made_up_links(
+                                    completion_text(result), *sources
+                                ),
+                            )
                     host_event = None
                     if fixed is not None:
                         notice = None
@@ -4544,10 +4583,14 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             # once the host checked it.
             async with contextlib.aclosing(
                 buffered_answer_frames(
-                    service.inference.stream(
+                    linkless_frames(
+                        service.inference.stream(
+                            [message.model_dump() for message in body.messages],
+                            product=True,
+                            **final,
+                        ),
+                        agent,
                         [message.model_dump() for message in body.messages],
-                        product=True,
-                        **final,
                     ),
                     agent,
                     plan[0],
@@ -4572,10 +4615,14 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
         guarded = turn_files(getattr(agent, "observations", ())).ran
         written = []
         async with contextlib.aclosing(
-            service.inference.stream(
+            linkless_frames(
+                service.inference.stream(
+                    [message.model_dump() for message in body.messages],
+                    product=True,
+                    **final,
+                ),
+                agent,
                 [message.model_dump() for message in body.messages],
-                product=True,
-                **final,
             )
         ) as chunks:
             async for chunk in chunks:
@@ -4614,6 +4661,51 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
 
 
 ERROR_FRAME = b"event: error\n"
+
+
+async def linkless_frames(stream, agent, messages):
+    """The answer stream without the links the model invented for the turn's file.
+
+    The loop's own answer is cleaned in ``run_agent_registry``; this is the second call that
+    writes the answer, for example after a program failed. Other frames pass unchanged, and
+    held text goes out before the finish, an error or [DONE].
+    """
+    sources = link_sources(agent, messages)
+    links = LinkStream(*sources) if sources is not None else None
+
+    def delta(text):
+        return chat_tools.sse({"choices": [{"delta": {"content": text}}]})
+
+    async with contextlib.aclosing(stream) as chunks:
+        async for chunk in chunks:
+            if links is None:
+                yield chunk
+                continue
+            text = stream_delta_text(chunk)
+            ends = isinstance(chunk, (bytes, bytearray)) and (
+                b"data: [DONE]" in chunk
+                or bytes(chunk).startswith(ERROR_FRAME)
+                or re.search(rb'"finish_reason":\s*"', chunk) is not None
+            )
+            if text or ends:
+                shown = links.feed(text, last=ends)
+                if shown == text:
+                    yield chunk
+                    continue
+                if text and ends:
+                    # The last text and the finish came in one frame: keep its reason.
+                    payload = json.loads(bytes(chunk).split(b"\n\n")[0][6:])
+                    payload["choices"][0]["delta"]["content"] = shown
+                    yield chat_tools.sse(payload)
+                    continue
+                if shown:
+                    yield delta(shown)
+                if not text:
+                    yield chunk
+                continue
+            yield chunk
+        if links is not None and (rest := links.feed("", last=True)):
+            yield delta(rest)
 
 
 async def buffered_answer_frames(stream, agent, facts, meter):
