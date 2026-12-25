@@ -25,7 +25,11 @@ from apps.harness import assistant_flags
 from apps.harness.inference import IncompleteCompletion
 from src.application.ports.inference import InferenceFailure
 from src.application.services.agent_loop import COMPACT_EVIDENCE_BYTES
-from src.application.services import dictated_content, document_templates
+from src.application.services import (
+    dictated_content,
+    document_templates,
+    plan_review,
+)
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.form_compose import compose, layout_text
 from src.application.services.office_plan_contract import (
@@ -53,6 +57,7 @@ from src.application.services.source_check import (
     reply_names_text,
     unsourced_names,
 )
+from src.application.services.stated_details import right_weekdays
 from src.application.services.special_literals import SpecialLiteralsStale
 from src.infrastructure import office_create
 from src.infrastructure.artifact_store import ArtifactStoreError
@@ -258,7 +263,10 @@ def planner_messages(call, kind, images):
             task += "\nNo stored images are available: do not use image " + (
                 "blocks." if kind == "docx" else "slides."
             )
-    task += "\n\nUser request:\n" + request_text(call)
+    task += "\n\nUser request:\n" + plan_review.right_accents(request_text(call))
+    task += plan_review.request_note(
+        getattr(call, "owner_text", ""), request_text(call)
+    )
     if kind in DICTATED_KINDS and dictated_content.dictated(owner_request(call)):
         task += dictated_content.reminder(owner_request(call))
     history = [
@@ -292,16 +300,20 @@ FORMULA_PLAN_NOTE = (
 )
 
 
+def noted_messages(messages, note):
+    """Return the planner messages with a host note added to the final task."""
+    *history, task = messages
+    return history + [dict(task, content=task["content"] + note)]
+
+
 def formula_messages(messages):
     """Return the planner messages with FORMULA_PLAN_NOTE added to the final task."""
-    *history, task = messages
-    return history + [dict(task, content=task["content"] + FORMULA_PLAN_NOTE)]
+    return noted_messages(messages, FORMULA_PLAN_NOTE)
 
 
 def compact_messages(messages):
     """Return the planner messages with COMPACT_PLAN_NOTE added to the final task."""
-    *history, task = messages
-    return history + [dict(task, content=task["content"] + COMPACT_PLAN_NOTE)]
+    return noted_messages(messages, COMPACT_PLAN_NOTE)
 
 
 @contextlib.contextmanager
@@ -383,6 +395,8 @@ async def write_plan(tools, owner, call, kind, images):
         return decoded, validate_plan(kind, decoded, allow_images=bool(images))
 
     retried = False
+    clock = asyncio.get_running_loop().time
+    started = clock()
     with plan_failures(call, kind):
         # One bound covers both attempts, so a retry never extends the tool's time. A plan
         # is asked for at most twice, whichever reason the second request has.
@@ -406,6 +420,7 @@ async def write_plan(tools, owner, call, kind, images):
             except OfficePlanError as error:
                 if retried or error.code != "formula_refused":
                     raise
+                retried = True
                 # Live 2026-12-05: one workbook of a six-step turn failed on a formula with
                 # text outside the formula grammar. The second plan is checked in full.
                 LOGGER.warning(
@@ -423,7 +438,96 @@ async def write_plan(tools, owner, call, kind, images):
         kind,
         len(raw.encode("utf-8")),
     )
+    decoded, plan = mend_plan(call, kind, decoded, plan, images)
+    note, count = plan_faults(call, kind, decoded, plan)
+    left = PLAN_SECONDS - (clock() - started)
+    if not note or retried or left <= 0:
+        return decoded, plan
+    # The first plan is a valid file, so a second one is only taken when it has fewer faults;
+    # a failure or the end of the time bound keeps the first.
+    outcome = "failed"
+    with contextlib.suppress(CreationFailure), plan_failures(call, kind):
+        async with asyncio.timeout(left):
+            second = check(await ask(noted_messages(messages, note)))
+        second = mend_plan(call, kind, *second, images)
+        outcome = "kept_first"
+        if plan_faults(call, kind, *second)[1] < count:
+            decoded, plan = second
+            outcome = "replaced"
+    LOGGER.info(
+        "chat_tool_plan_review tool_call_id=%s kind=%s faults=%d outcome=%s",
+        call.identifier,
+        kind,
+        count,
+        outcome,
+    )
     return decoded, plan
+
+
+def mend_plan(call, kind, decoded, plan, images):
+    """Mend what the host can without the model.
+
+    That is a line total, a closing remark, misread accents and a day that is not its date's.
+    """
+    request = owner_request(call)
+    mended = map_content(
+        kind,
+        decoded,
+        lambda text: right_weekdays(plan_review.right_accents(text), request),
+    )
+    mended["title"] = plan_review.right_accents(decoded["title"])
+    if kind == "xlsx":
+        mended = (
+            plan_review.mend_products(mended, plan, plan_review.formula_faults(plan))
+            or mended
+        )
+    elif kind in ("docx", "md"):
+        mended = plan_review.without_remark(mended) or mended
+    if mended == decoded:
+        return decoded, plan
+    try:
+        checked = validate_plan(kind, mended, allow_images=bool(images))
+    except OfficePlanError:
+        return decoded, plan
+    LOGGER.info("chat_tool_plan_mended tool_call_id=%s kind=%s", call.identifier, kind)
+    return mended, checked
+
+
+def missing_details(call, kind, decoded):
+    """Details of the owner's request that a document or a deck does not hold."""
+    if kind not in ("docx", "md", "pptx"):
+        return []
+    texts = [str(decoded.get("title", "")), *content_texts(kind, decoded)]
+    if kind == "pptx":
+        texts += [str(slide.get("title", "")) for slide in decoded["slides"]]
+    return plan_review.missing_details(owner_request(call), texts)
+
+
+def plan_faults(call, kind, decoded, plan):
+    """The note for a second plan and how many faults the first one has."""
+    if kind == "xlsx":
+        faults = plan_review.formula_faults(plan)
+        return (plan_review.fault_note(plan, faults) if faults else ""), len(faults)
+    if kind in DICTATED_KINDS:
+        content = dictated_content.dictated(owner_request(call))
+        if content is not None and content.lines:
+            # keep_dictated writes the user's own lines.
+            return "", 0
+    missing = missing_details(call, kind, decoded)
+    return (plan_review.missing_note(missing) if missing else ""), len(missing)
+
+
+def reviewed(call, kind, decoded, plan):
+    """The plan with the lines the answer needs about faults that stay in the file."""
+    lines = plan_review.review_lines(
+        plan,
+        plan_review.formula_faults(plan) if kind == "xlsx" else (),
+        missing_details(call, kind, decoded),
+        plan_review.placeholders(content_texts(kind, decoded))
+        if kind in ("docx", "md", "pptx")
+        else (),
+    )
+    return {**plan, "review": lines} if lines else plan
 
 
 def keep_dictated(call, kind, decoded, plan, images):
@@ -1069,6 +1173,7 @@ async def planned_file(tools, owner, call, kind):
     decoded, plan = await write_plan(tools, owner, call, kind, images)
     decoded, plan = keep_dictated(call, kind, decoded, plan, images)
     decoded, plan, unsourced = check_sources(call, kind, decoded, plan, images)
+    plan = reviewed(call, kind, decoded, plan)
     blobs = []
     if kind in ("docx", "pptx"):
         allowed = {
@@ -1333,6 +1438,7 @@ def summary_text(
     ]
     summary, stats = describe_plan(kind, plan, preview_bytes, chart_bytes, facts)
     lines.extend(summary)
+    lines.extend(plan.get("review", ()))
     names, marked = unsourced
     if names:
         shown = [name[:60] for name in names[:SUMMARY_NAMES]]
