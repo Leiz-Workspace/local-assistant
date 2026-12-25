@@ -17,6 +17,12 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
+from src.application.services.stated_details import (
+    missing_details,
+    only_moment,
+    stated_moment,
+    weekdays,
+)
 from src.application.services.vietnamese_money import amounts, in_words, money_text
 
 LOGGER = logging.getLogger(__name__)
@@ -787,8 +793,20 @@ def clean_values(template, raw, source, today):
                     if kind == "date"
                     else supported(value, source)
                 )
+                if not known and kind == "line":
+                    # The same moment in another form: "19 giờ 30, thứ Sáu ngày 08/01/2027".
+                    rest = stated_moment(value, source, today)
+                    known = rest is not None and supported(rest, source)
+                if key == "thoi_gian" and known:
+                    # Most words match, but the day is not the one the user named, or
+                    # "tối" is gone from the time.
+                    days, moment = weekdays(source), only_moment(source)
+                    known = not days or set(weekdays(value)) <= set(days)
+                    known = known and not (moment and missing_details(moment, [value]))
                 if not known:
                     value = own_paper(value, source) if key.endswith("giay_to") else ""
+                    if key == "thoi_gian":
+                        value = only_moment(source)
                     if not value:
                         dropped.append(field["label"])
         if "unless" in field and values.get(field["unless"][0]) == field["unless"][1]:

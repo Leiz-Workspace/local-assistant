@@ -1,0 +1,363 @@
+"""Check a valid file plan against the user's words and its own table (ADR-203 §30).
+
+A plan can pass every contract check and still be wrong. Live 2026-12-25 a new workbook
+multiplied the quantity by an empty column, and a Word notice kept "[Giờ]" although the user
+said "19 giờ thứ bảy"; both answers said the file was right. This module finds such faults, so
+the host can mend the formula, ask once more, or tell the user.
+
+Pure functions: no store, no logging, no I/O.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from dataclasses import dataclass
+
+from src.application.services.file_claim_guard import fold
+from src.application.services.office_plan_contract import (
+    OfficePlanError,
+    column_letters,
+    column_number,
+    content_texts,
+    formula_tokens,
+)
+from src.application.services.stated_details import SHOWN, flat, missing_details
+from src.application.services.unaccented_request import is_unaccented, with_accents
+
+LABEL_CHARS = 40
+
+# ---------------------------------------------------------------------------------------------
+# Formulas that read the wrong column.
+
+
+@dataclass(frozen=True)
+class FormulaFault:
+    """One formula cell that cannot give a result: where it is and what it reads."""
+
+    sheet: int
+    row: int
+    column: int
+    reads: str
+    why: str
+
+    @property
+    def cell(self):
+        """The A1 name of the formula cell."""
+        return f"{column_letters(self.column + 1)}{self.row + 1}"
+
+
+def formula_of(cell):
+    """The formula text of a checked cell, from either slot, or None."""
+    if cell["formula"] is not None:
+        return cell["formula"]
+    value = cell["value"]
+    return value if type(value) is str and value.startswith("=") else None
+
+
+def label_of(cell):
+    """The text of a cell that holds plain text, or an empty string."""
+    value = cell["value"]
+    if formula_of(cell) is not None or type(value) is not str:
+        return ""
+    return " ".join(value.split())
+
+
+def is_blank(cell):
+    """True for a cell without a formula and without content."""
+    return formula_of(cell) is None and cell["value"] in (None, "")
+
+
+def cell_at(rows, row, column):
+    """The checked cell at 0-based coordinates, or None outside the planned rows."""
+    if 0 <= row < len(rows) and 0 <= column < len(rows[row]):
+        return rows[row][column]
+    return None
+
+
+def title_row(rows, row, column):
+    """The nearest row above that holds a text in this column: the row of column titles."""
+    for index in range(row - 1, -1, -1):
+        cell = cell_at(rows, index, column)
+        if cell is not None and label_of(cell):
+            return rows[index]
+    return None
+
+
+PRICE = re.compile(r"^(?:don gia|gia(?: ban| tien| mua)?|unit price|price)\b")
+QUANTITY = re.compile(r"^(?:so luong|sl|quantity|qty)\b")
+LINE_TOTAL = re.compile(r"^(?:thanh tien|line total|amount)\b")
+# With one of these columns the line total is not a plain product.
+ADJUSTED = re.compile(
+    r"\b(?:giam|chiet khau|khuyen mai|thue|vat|he so|phu thu|discount|tax|fee|"
+    r"phi (?:ship|van chuyen|giao hang|dich vu|phat sinh))\b"
+)
+
+
+def product_columns(rows, row, column):
+    """The price and quantity columns behind a line total cell, or None when unclear."""
+    titles = title_row(rows, row, column)
+    if titles is None:
+        return None
+    names = [fold(label_of(cell)) for cell in titles]
+    if not LINE_TOTAL.search(names[column]):
+        return None
+    prices = [index for index, name in enumerate(names) if PRICE.search(name)]
+    counts = [index for index, name in enumerate(names) if QUANTITY.search(name)]
+    if len(prices) != 1 or len(counts) != 1:
+        return None
+    if any(ADJUSTED.search(name) for name in names):
+        return None
+    return prices[0], counts[0]
+
+
+def reference_bounds(token):
+    """0-based (row1, column1, row2, column2) of an A1 cell or range; None for A:A or 1:1."""
+    parts = token.replace("$", "").upper().split(":")
+    cells = [re.fullmatch(r"([A-Z]{1,3})([0-9]{1,7})", part) for part in parts]
+    if None in cells:
+        return None
+    rows = sorted(int(cell[2]) - 1 for cell in cells)
+    columns = sorted(column_number(cell[1]) - 1 for cell in cells)
+    return rows[0], columns[0], rows[-1], columns[-1]
+
+
+def formula_fault(sheets, names, sheet, row, column, formula):
+    """The first fault of one formula as (reference, reason), or None."""
+    try:
+        tokens = [
+            item
+            for item in formula_tokens(formula.removeprefix("="))
+            if item[0] != "space"
+        ]
+    except OfficePlanError:
+        # Text that is no formula is reported by the text-formula note.
+        return None
+    own = sheets[sheet]["rows"]
+    singles = set()
+    for index, (kind, token) in enumerate(tokens):
+        if kind != "range":
+            continue
+        rows, target = own, sheet
+        if index and tokens[index - 1][0] == "sheet":
+            name = tokens[index - 1][1][:-1].strip("'").replace("''", "'").casefold()
+            target = names.get(name)
+            if target is None:
+                continue
+            rows = sheets[target]["rows"]
+        bounds = reference_bounds(token)
+        if bounds is None:
+            continue
+        top, left, bottom, right = bounds
+        if target == sheet and top <= row <= bottom and left <= column <= right:
+            return token, "self"
+        if not any(
+            not is_blank(cell) for line in rows for cell in line[left : right + 1]
+        ):
+            return token, "empty"
+        if (top, left) != (bottom, right):
+            continue
+        if target == sheet and top == row:
+            singles.add(left)
+        cell = cell_at(rows, top, left)
+        around = {
+            tokens[place][1]
+            for place in (index - 1, index + 1)
+            if 0 <= place < len(tokens) and tokens[place][0] == "operator"
+        }
+        if cell is not None and label_of(cell) and around & set("*/+-^"):
+            return token, "text"
+    wanted = product_columns(own, row, column)
+    if wanted and any(item == ("operator", "*") for item in tokens):
+        if singles and not set(wanted) <= singles:
+            return " × ".join(column_letters(c + 1) for c in sorted(singles)), "product"
+    return None
+
+
+def formula_faults(plan):
+    """Every formula of a checked workbook plan that reads the wrong cells."""
+    sheets = plan["sheets"]
+    names = {sheet["name"].casefold(): index for index, sheet in enumerate(sheets)}
+    faults = []
+    for number, sheet in enumerate(sheets):
+        for row, cells in enumerate(sheet["rows"]):
+            for column, cell in enumerate(cells):
+                formula = formula_of(cell)
+                if formula is None:
+                    continue
+                found = formula_fault(sheets, names, number, row, column, formula)
+                if found:
+                    faults.append(FormulaFault(number, row, column, *found))
+    return faults
+
+
+def mend_products(decoded, plan, faults):
+    """A copy of the decoded plan with each faulty line total as price times quantity.
+
+    Only a cell whose column titles name exactly one price and one quantity is changed; the
+    other faults are left for a new plan. Returns None when nothing can be mended.
+    """
+    mended = None
+    for fault in faults:
+        rows = plan["sheets"][fault.sheet]["rows"]
+        wanted = product_columns(rows, fault.row, fault.column)
+        if wanted is None or "SUM" in formula_of(rows[fault.row][fault.column]).upper():
+            continue
+        mended = copy.deepcopy(decoded) if mended is None else mended
+        line = mended["sheets"][fault.sheet]["rows"][fault.row]
+        cell = line[fault.column]
+        style = dict(cell) if type(cell) is dict else {}
+        style.pop("value", None)
+        first, second = (f"{column_letters(c + 1)}{fault.row + 1}" for c in wanted)
+        line[fault.column] = {**style, "formula": f"={first}*{second}"}
+    return mended
+
+
+FAULT_REASONS = {
+    "self": "reads its own cell",
+    "empty": "reads a column that holds nothing",
+    "text": "calculates with a text cell",
+    "product": "does not multiply the price by the quantity",
+}
+FAULT_REASONS_VI = {
+    "self": "đọc chính ô đó",
+    "empty": "đọc cột trống",
+    "text": "tính với ô chữ",
+    "product": "không nhân đơn giá với số lượng",
+}
+
+
+def fault_note(plan, faults):
+    """What the planner is told about its faulty formulas."""
+    lines = []
+    for fault in faults[:SHOWN]:
+        sheet = plan["sheets"][fault.sheet]
+        lines.append(
+            f"- {sheet['name']}!{fault.cell} = {formula_of(sheet['rows'][fault.row][fault.column])[:80]}: "
+            f"{fault.reads} {FAULT_REASONS[fault.why]}"
+        )
+    return (
+        "\n\nHost note: formulas of the previous plan read the wrong cells:\n"
+        + "\n".join(lines)
+        + "\nWrite the whole plan again with the same content and correct formulas. A formula "
+        "may name a cell of its own row as [@Header], with the header text exactly as in the "
+        "first row."
+    )
+
+
+# ---------------------------------------------------------------------------------------------
+# Details the user gave that the file does not hold.
+
+
+def missing_note(missing):
+    """What the planner is told about the details it left out."""
+    return (
+        "\n\nHost note: the previous plan left out details the user gave: "
+        + "; ".join(missing)
+        + ". Write the whole plan again with the same content and put each of them where it "
+        "belongs, instead of a placeholder."
+    )
+
+
+def request_note(request, argument):
+    """The user's own words for the planner when its request lost something, else "".
+
+    The planner reads the model's wording of the request. That wording can drop a time or
+    guess the accents of a request typed without them ("to dân phố" for "tổ dân phố").
+    """
+    line = flat(request)
+    if not line or line == flat(argument):
+        return ""
+    note = ""
+    lost = missing_details(line, [argument])
+    if lost:
+        note += (
+            "\n\nDetails the user gave, to keep in the file: " + "; ".join(lost) + "."
+        )
+    if is_unaccented(line) and with_accents(line.lower()) != line.lower():
+        note += (
+            f"\n\nThe user typed without Vietnamese accents: “{line[:400]}”. Read it by its "
+            "meaning and write every word with its right accents, such as “tổ dân phố” for "
+            "“to dan pho”."
+        )
+    return note
+
+
+# Words CORE writes when it guesses the accents of "to dan pho"; they mean nothing in Vietnamese.
+MISREAD = (
+    (
+        re.compile(r"(?<!\w)(t)o(?= dân phố(?!\w))", re.IGNORECASE),
+        {"t": "tổ", "T": "Tổ"},
+    ),
+)
+
+
+def right_accents(text):
+    """``text`` with "to dân phố" written as "tổ dân phố", its case kept."""
+    for pattern, words in MISREAD:
+        text = pattern.sub(lambda m: "TỔ" if m[0].isupper() else words[m[1]], text)
+    return text
+
+
+# ---------------------------------------------------------------------------------------------
+# Places left open and the planner's own closing remark.
+
+PLACEHOLDER = re.compile(r"\[(?=[^\[\]\n]*[^\W\d_]{2})[^\[\]\n]{2,40}\](?!\()")
+# "Các thông tin về ngày, giờ cần được điền trước khi in": a remark to the user, not content.
+REMARK = re.compile(
+    r"^(?=.*\b(?:thong tin|noi dung|cho trong|muc|phan)\b)"
+    r".*\b(?:can|phai|vui long|hay)\b.*\b(?:dien|bo sung|thay|cap nhat|chinh sua)\b"
+    r".*\btruoc khi (?:in|gui|phat hanh|ban hanh|su dung|dung|pho bien|nop|ky)\b"
+)
+
+
+def placeholders(texts):
+    """The bracketed places a file leaves open, each once."""
+    found = dict.fromkeys(m[0] for text in texts for m in PLACEHOLDER.finditer(text))
+    return list(found)
+
+
+def without_remark(decoded):
+    """The decoded document without a closing remark about its own open places, or None."""
+    blocks = decoded.get("blocks") if type(decoded) is dict else None
+    if type(blocks) is not list or len(blocks) < 3:
+        return None
+    last = blocks[-1]
+    if type(last) is not dict or last.get("type") != "paragraph":
+        return None
+    if not REMARK.search(fold(last.get("text", ""))):
+        return None
+    if not placeholders(content_texts("docx", {"blocks": blocks[:-1]})):
+        return None
+    return {**decoded, "blocks": blocks[:-1]}
+
+
+def review_lines(plan, faults=(), missing=(), open_places=()):
+    """What the answer is told about the faults that stay in the stored file."""
+    lines = []
+    if faults:
+        shown = "; ".join(
+            f"{plan['sheets'][fault.sheet]['name']}!{fault.cell} "
+            f"({fault.reads} {FAULT_REASONS_VI[fault.why]})"
+            for fault in faults[:SHOWN]
+        )
+        more = f" và {len(faults) - SHOWN} ô khác" if len(faults) > SHOWN else ""
+        lines.append(
+            f"CẢNH BÁO: {len(faults)} công thức có thể cho kết quả sai: {shown}{more}. Hãy "
+            "nói rõ điều này; không nói công thức đã đúng."
+        )
+    if missing:
+        lines.append(
+            "Chi tiết người dùng đã cho nhưng tệp chưa có: "
+            + "; ".join(missing)
+            + ". Hãy nói rõ là chưa có; không nói tệp đã ghi các chi tiết này."
+        )
+    if open_places:
+        shown = "; ".join(place[:LABEL_CHARS] for place in open_places[: SHOWN * 2])
+        more = len(open_places) - SHOWN * 2
+        lines.append(
+            f"Chỗ còn để trống trong tệp: {shown}"
+            + (f" và {more} chỗ khác" if more > 0 else "")
+            + ". Hãy nêu ngắn gọn để người dùng điền."
+        )
+    return lines

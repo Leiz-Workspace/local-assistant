@@ -905,3 +905,21 @@ Rollback: revert the commit. No flag and no migration.
 - A title that CORE writes as in a URL ("Chi_Ph%C3%AD") is read back before it names the file (`title_of`).
 
 Development measurement with the real model after these changes: 9 of 9 unaccented requests gave a file; "Tạo file word báo cáo" without a topic was still answered with a question.
+
+## 30. The host reviews a new file's plan (2026-12-25)
+
+**Defect.** A plan can pass every contract check and still be wrong. On the live app a new workbook computed "Thành tiền" as quantity times an empty column, and a Word notice kept "[Giờ]" although the user had written "19 giờ thứ bảy". Both answers told the user that the file was right. An invitation from the template library (ADR-232) left its time dotted for a related reason: the planner wrote the user's "7 gio 30 toi ... 8/1" as "7 giờ 30 phút tối ... 8/1/2027", and the fact check refused the added year.
+
+**Decision.** After the contract check the host reviews the plan (`plan_review.py`, `stated_details.py`, called from `write_plan`):
+
+- *Mended by the host, without the model.* A faulty line total whose column titles name exactly one price and one quantity becomes price times quantity. "to dân phố" becomes "tổ dân phố". A day of the week next to a whole date becomes the right one, unless the user named that day. A closing remark such as "các thông tin cần được điền trước khi in" goes when the document has open places; the answer lists them instead.
+- *Asked again, once.* A formula that reads its own cell, an empty column or a text cell, and a document or deck that lacks a time, day, date, telephone number or amount of the user's message. Both plans share `PLAN_SECONDS`, and a plan that was already asked for twice is not asked for again. The second plan is used only when it has fewer faults, so the review never turns a valid file into a failure.
+- *Told.* Faults that stay, and bracketed places such as "[Địa điểm]", go to the answer step with the instruction not to call them done.
+
+The planner reads the model's wording of the request. It now also gets the details that wording dropped, and the user's own line when it was typed without accents. When nothing was lost its task is unchanged. A template fact is kept when it states the same moment as the user in another form; when the time line of a template cannot be kept and the user gave one clear time, the host writes the user's own.
+
+**Checks.** Development measurement with the real model on a separate app, not a registered one: 21 of 22 Word files kept the given time. The one left dotted and one with the wrong day were invitations, and led to the last rule above; with the final code 5 of 5 invitations had the right time and day. The review left no formula fault in 11 workbooks; it mended one and had one planned again. One of the 11 still had an empty total row and an empty "Còn lại" column.
+
+**Limits.** CORE still guesses accents: "hop to dan pho" was once read as cooperation ("hợp tác") and "thu moi" as "thu mới". An empty total row, or a formula that reads a plausible but wrong column, is not found. A second plan adds about 10 to 30 seconds to such a turn.
+
+Rollback: revert the commit. No flag and no migration.
