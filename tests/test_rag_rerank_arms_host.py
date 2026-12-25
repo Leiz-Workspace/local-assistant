@@ -266,10 +266,9 @@ async def test_lease_is_held_while_the_gpu_worker_lives_and_returned_at_idle(tmp
     await reranker.score("gamma", DOCS)
     assert admission.taken == 1
     pid = reranker.pid
-    assert await wait_for(lambda: reranker.pid is None, seconds=15.0)
-    assert (
-        admission.released == 1 and admission.short is None and reranker.lease is None
-    )
+    # The pid clears before the killed worker is reaped; the lease returns only after that.
+    assert await wait_for(lambda: admission.released == 1, seconds=15.0)
+    assert reranker.pid is None and admission.short is None and reranker.lease is None
     # The worker scored, so no cooldown: the next batch begins a new start and lease.
     await warm(reranker)
     assert admission.taken == 2 and reranker.pid != pid and reranker.cooldowns == 0
