@@ -618,6 +618,10 @@ Ba yêu cầu `/image` tiếng Việt liên tiếp, 1024×1024, 4 bước, `cuda
 
 Menu web và trợ giúp CLI đổi từ "Stable Diffusion 1.5" sang "mô hình ảnh", đúng với cả ba backend. Các bộ identity TPE-2 (p4, p5, p51, passive) xanh mà không tạo lại digest, nên byte request không đổi và không cần đo lại bằng model thật. Golden capabilities cập nhật đúng hai chuỗi này.
 
+### 14.4 Nhắn tự nhiên, không cần `/image` (2026-12-26)
+
+Tool `image.generate` chỉ được đưa cho model khi `creation_intent` thấy tin nhắn xin ảnh. Trước khi sửa, 15 trong 20 câu xin ảnh tự soạn được nhận. Nay nhận thêm: câu không dấu ("tao cho toi 1 buc anh…", "ve cho toi…"), hình nền, wallpaper, poster, áp phích và "minh họa cảnh…". Biểu đồ, sơ đồ, poster làm bằng tài liệu hoặc HTML, "anh" chỉ người và "về" gõ không dấu vẫn không bật tool. Ca kiểm ở `tests/test_image_request_phrases.py`. Đây là test luật, chưa phải phép đo model có gọi tool hay không.
+
 **Rollback:** bỏ dòng `ASSISTANT_IMAGE_MODEL` rồi `aevra-stack down core`, `aevra-stack up core`.
 
 ## Kiểm thử phần mềm
