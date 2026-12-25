@@ -1167,7 +1167,8 @@ def form_text(kind, row, form):
         lines.append("Lưu ý của mẫu, hãy nhắc người dùng nếu cần: " + template["note"])
     lines.append(
         "Hãy báo ngắn gọn rằng tệp đã được tạo theo mẫu nào và còn ô nào cần điền; không "
-        "viết thêm liên kết và không khẳng định tệp đã được cơ quan nào duyệt."
+        "viết thêm liên kết và không khẳng định tệp đã được cơ quan nào duyệt. Không tự nêu "
+        "mã ngành, mã số, mức tiền, thời hạn hay quy định nào không có ở trên."
     )
     result = dict(
         artifact_id=row["id"],

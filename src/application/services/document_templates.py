@@ -145,7 +145,7 @@ def require(condition, message):
 
 
 # "mark" is a column of X marks, "blank" one that is filled by hand, such as a signature.
-COLUMN_KEYS = {"key", "label", "width", "mark", "blank"}
+COLUMN_KEYS = {"key", "label", "width", "mark", "blank", "stated"}
 
 
 def asked(field):
@@ -157,12 +157,17 @@ def check_field(field, where):
     """Validate one field declaration."""
     require(type(field) is dict, f"{where}: field")
     allowed = {"key", "label", "kind", "hint", "write", "default", "options", "columns"}
-    # "stated" maps a choice to the words the user must have used for it to be ticked.
-    allowed |= {"required", "numbered", "stated"}
+    # "stated" is the wording the user must have used for the value to stand; a choice maps
+    # each option to its own. "differs" names a field whose value must not be repeated here,
+    # "unless" a field and the value of it that leaves this one empty.
+    allowed |= {"required", "numbered", "stated", "differs", "unless"}
     require({"key", "label"} <= set(field) <= allowed, f"{where}: field keys {field}")
     require(re.fullmatch(r"[a-z][a-z0-9_]{0,40}", field["key"]), f"{where}: key")
     kind = field.get("kind", "line")
     require(kind in FIELD_KINDS, f"{where}: kind {kind}")
+    require(
+        type(field.get("stated", "")) is str or kind == "choice", f"{where}: stated"
+    )
     if kind == "choice":
         # A single option is a box that is ticked or left empty.
         require(field.get("options"), f"{where}: options")
@@ -568,7 +573,7 @@ def digit_groups(text):
 
 
 # "8h ngày 24/12" and "8 giờ ngày 24 tháng 12" say the same; the digits are what is checked.
-FILLER_WORDS = {"gio", "phut", "ngay", "thang", "nam", "tien", "dong"}
+FILLER_WORDS = {"gio", "phut", "ngay", "thang", "nam", "tien", "dong", "nguoi"}
 SHORT_NAMES = {
     "ubnd": "uy ban nhan dan",
     "hdnd": "hoi dong nhan dan",
@@ -631,16 +636,23 @@ RELATIVE_DAY = re.compile(
 )
 
 
-def supported_date(value, source, today):
-    """A date the user typed, or one near today when they named a day in words."""
-    if supported(value, source):
+def supported_date(value, source, today, signing=False):
+    """A date the user typed, or one near today when they named a day in words.
+
+    The planner likes to sign a document today, so a ``signing`` date must stand in the
+    request as a date; its numbers scattered over the text are not enough.
+    """
+    if not signing and supported(value, source):
         return True
     day, month, year = (int(part) for part in value.split("/"))
     # "10/2" without a year means the coming one the planner filled in.
-    if {str(day), str(month)} <= digit_groups(source) and year in (
-        today.year,
-        today.year + 1,
-    ):
+    typed = re.search(
+        rf"(?<![\d/.-])0?{day}(?:\s*[/.-]\s*|\s+(?:tháng|thang)\s+)0?{month}(?!\d)"
+        r"(?:(?:\s*[/.-]\s*|,?\s+(?:năm|nam)\s+)(\d{4}))?",
+        source,
+        re.IGNORECASE,
+    )
+    if typed and (int(typed[1]) == year if typed[1] else year - today.year in (0, 1)):
         return True
     near = abs((date(year, month, day) - today).days) <= 62
     return near and bool(RELATIVE_DAY.search(source))
@@ -687,6 +699,7 @@ def clean_values(template, raw, source, today):
     fields = all_fields(template)
     if set(raw) - {field["key"] for field in fields} - {"title"}:
         raise TemplateError("value_unknown")
+    raw = arrange_places(raw)
     values, missing, dropped = {}, [], []
     for field in fields:
         key, kind = field["key"], field.get("kind", "line")
@@ -709,6 +722,11 @@ def clean_values(template, raw, source, today):
                 if len(known) < len(value):
                     dropped.append(field["label"])
                 value = known
+                if key == "kinh_gui" and len(value) > 1:
+                    # "Thành phố Đà Nẵng" belongs to the office above it.
+                    value = [
+                        item for item in value if not BARE_PLACE.match(item)
+                    ] or value
         elif kind in PART_KEYS:
             value = clean_parts(value, PART_KEYS[kind])
         elif kind == "grid":
@@ -741,15 +759,31 @@ def clean_values(template, raw, source, today):
                 value = YEAR_FIRST.sub(r"\3/\2/\1", value)
             if kind == "choice" and value not in ("", *field["options"]):
                 raise TemplateError("value_choice")
-            wanted = field.get("stated", {}).get(value)
-            if wanted and not re.search(wanted, source, re.IGNORECASE):
+            value = own_place(key, value, source)
+            label, colon, rest = value.partition(":")
+            if colon and kind == "line" and not supported(value, source):
+                # "Lao động dự kiến: 3 người" repeats the label of the field.
+                names = set(plain_words(field["label"]))
+                if names.issuperset(plain_words(label)):
+                    value = rest.strip()
+            wanted = field.get("stated")
+            if type(wanted) is dict:
+                wanted = wanted.get(value)
+            other = values.get(field.get("differs"))
+            # A shop named after its owner is one the user names apart from the owner.
+            copied = (
+                other
+                and fold(value).endswith(fold(other))
+                and fold(source).count(fold(other)) < 2
+            )
+            if value and (copied or not was_stated(wanted, source)):
                 dropped.append(field["label"])
                 value = ""
             if kind == "date":
                 value = clean_date(value)
             if value and not field.get("write") and kind != "choice":
                 known = (
-                    supported_date(value, source, today)
+                    supported_date(value, source, today, key == "ngay_van_ban")
                     if kind == "date"
                     else supported(value, source)
                 )
@@ -757,6 +791,8 @@ def clean_values(template, raw, source, today):
                     value = own_paper(value, source) if key.endswith("giay_to") else ""
                     if not value:
                         dropped.append(field["label"])
+        if "unless" in field and values.get(field["unless"][0]) == field["unless"][1]:
+            value = [] if kind in LIST_KINDS else ""
         if value and kind == "line":
             value = LABEL_PREFIX.sub("", value)
             if field.get("write"):
@@ -820,6 +856,12 @@ def unused_figures(request, page):
     # A table holds the number in a cell of its own, away from its unit.
     alone = {cell.strip().lstrip("0") for cell in page.split("\n")}
     pairs = {figure_key(match) for match in FIGURE.finditer(page)}
+    # "Tổng số lao động (dự kiến): 5" shows the "5 lao động" of the request.
+    for row in page.split("\n"):
+        label, _, value = row.rpartition(":")
+        if value.strip().isdigit():
+            number = value.strip().lstrip("0")
+            pairs |= {(number, word) for word in fold(label).split()}
     missed = []
     for match in FIGURE.finditer(request):
         stated = {str(item) for item in amounts(match[0])}
@@ -1037,6 +1079,63 @@ def figures(number):
     return f"{number:,}".replace(",", ".")
 
 
+def was_stated(rule, source):
+    """Whether the wording a field or column asks for stands in the request."""
+    return not rule or bool(re.search(rule, source, re.IGNORECASE))
+
+
+ADDRESS_TAIL = re.compile(
+    r",\s*(?:phường|xã|đặc khu|thị trấn|quận|huyện|thị xã|thành phố|tp\.?|tỉnh)\s.*$",
+    re.IGNORECASE | re.DOTALL,
+)
+LEVEL = re.compile(r"^(?:thành phố|tp\.?|tỉnh)\s+(?=\S)", re.IGNORECASE)
+BARE_PLACE = re.compile(
+    r"^(?:thành phố|tp\.?|tỉnh|phường|xã)\s+\S+(?:\s\S+){0,3}$", re.IGNORECASE
+)
+
+
+HAMLET = re.compile(
+    r"^(.+?),\s*((?:phường|xã|đặc khu|thị trấn)\s.+)$", re.IGNORECASE | re.DOTALL
+)
+
+
+def arrange_places(raw):
+    """Put each part of a three-line address on its own line.
+
+    "xóm 5, xã Nghi Lộc" fills the street line too, and the address for tax notices is only
+    wanted where it differs from the head office.
+    """
+    raw = dict(raw)
+    for key in [key for key in raw if key.endswith("_xa")]:
+        street, found = key[:-2] + "nha", HAMLET.match(str(raw[key]))
+        if found and not raw.get(street):
+            raw[street], raw[key] = found[1], found[2]
+    parts = ("nha", "xa", "tinh")
+    if all(
+        raw.get(f"thue_{part}") in ("", raw.get(f"tru_so_{part}")) for part in parts
+    ):
+        raw |= {f"thue_{part}": "" for part in parts if f"thue_{part}" in raw}
+    return raw
+
+
+def own_place(key, value, source):
+    """A part of an address without what the planner added around the user's words."""
+    if key.endswith("_nha"):
+        value = ADDRESS_TAIL.sub("", value)
+        if value.isdigit():
+            # "14" of "14 Lê Thanh Nghị, phường …": the street follows the number.
+            street = (
+                r"((?:(?:ngõ|ngách|hẻm|đường|phố)\s|[^\W\d_a-zà-ỹ])[^,;.\n]{1,60}),"
+            )
+            found = re.findall(rf"(?<![\w/]){value}\s+{street}", source)
+            if len(set(found)) == 1:
+                return f"{value} {found[0]}"
+        return value
+    if key.endswith("_tinh") and not supported(value, source):
+        return LEVEL.sub("", value)
+    return value
+
+
 def clean_grid(field, value, source):
     """Grid rows as lists of cells in column order, and whether a cell was not the user's.
 
@@ -1050,7 +1149,9 @@ def clean_grid(field, value, source):
         if type(row) is not dict or set(row) != {c["key"] for c in asked(field)}:
             raise TemplateError("value_type")
         cells = [
-            "" if column.get("blank") else clean_text(row[column["key"]], 600)
+            clean_text(row[column["key"]], 600)
+            if not column.get("blank") and was_stated(column.get("stated"), source)
+            else ""
             for column in field["columns"]
         ]
         marks = [index for index, c in enumerate(field["columns"]) if c.get("mark")]

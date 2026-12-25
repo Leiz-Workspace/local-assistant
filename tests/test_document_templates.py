@@ -100,7 +100,8 @@ def page_text(layout):
 def test_every_template_draws_a_valid_page_empty_and_full(identifier):
     template = TEMPLATES[identifier]
     for answer in (empty_answer(template), full_answer(template)):
-        source = json.dumps(answer, ensure_ascii=False)
+        # The words that let the home addresses of the business form stand.
+        source = json.dumps(answer, ensure_ascii=False) + " thường trú, nơi ở"
         values, _, dropped = clean_values(template, answer, source, TODAY)
         assert dropped == []
         layout = compose(template, values, 2026)
@@ -576,6 +577,8 @@ def test_an_article_with_a_line_break_becomes_two_paragraphs():
         ("tháng 1 tập trung khách cũ, căn 45m2 số 9", "tháng 01; 45m2, số 9", []),
         ("mua 20 bộ bàn ghế", "Bàn ghế\nbộ\n20\n1.200.000", []),
         ("số nhà 14, vay 50 triệu", "số nhà 14, hạn 1/1/2027", ["50 triệu"]),
+        ("vốn 9 triệu, 5 lao động", "9.000.000\n5.3. Tổng số lao động: 5", []),
+        ("thuê 5 xe, 7 lao động", "5.3. Tổng số lao động: 5", ["5 xe", "7 lao"]),
     ],
 )
 def test_a_detail_left_out_of_the_page_is_reported(request_text, page, missed):
@@ -1111,3 +1114,113 @@ def test_a_row_of_boxes_stays_with_the_line_above_it():
             break
     else:
         pytest.fail("no box line")
+
+
+@pytest.mark.parametrize(
+    "said, kept",
+    [
+        ("ở số 25 ngõ 82, sinh 12/3/1990", ""),
+        ("ở số 25, sinh 12/3/1990, từ tháng 6/2026", ""),
+        ("ghi ngày 25/12", "25/12/2026"),
+        ("đơn ngày 25 tháng 12 năm 2026", "25/12/2026"),
+        ("đơn ngày 25/12/2025", ""),
+        ("ghi ngày hôm nay", "25/12/2026"),
+    ],
+)
+def test_the_signing_date_is_never_put_together_from_loose_numbers(said, kept):
+    _, values, _, _ = filled("ho-kinh-doanh", said, ngay_van_ban="25/12/2026")
+    assert values["ngay_van_ban"] == kept
+
+
+SHOP = "tôi Trần Quốc Bảo cùng vợ tôi Lê Thị Hoa mở tiệm tại 14 Lê Thanh Nghị, phường Hòa Cường"
+
+
+@pytest.mark.parametrize("home", ["", ", nhà ở ngay tại tiệm"])
+def test_the_shop_address_is_not_declared_as_a_home(home):
+    member = dict.fromkeys(("ngay_sinh", "dd", "gioi_tinh", "quoc_tich", "dan_toc"), "")
+    street = "14 Lê Thanh Nghị"
+    member |= dict(ho_ten="Lê Thị Hoa", thuong_tru=street, noi_o=street)
+    given = dict(thuong_tru_nha=street, noi_o_nha=street, tru_so_nha=street)
+    _, values, _, _ = filled("ho-kinh-doanh", SHOP + home, thanh_vien=[member], **given)
+    kept = street if home else ""
+    assert values["tru_so_nha"] == street
+    assert values["thuong_tru_nha"] == values["thanh_vien"][0][6] == ""
+    assert values["noi_o_nha"] == values["thanh_vien"][0][7] == kept
+
+
+@pytest.mark.parametrize(
+    "said, name, kept",
+    [
+        ("cho tôi, Phạm Gia Hân", "Phạm Gia Hân", ""),
+        ("cho tôi, Phạm Gia Hân", "Hộ kinh doanh Phạm Gia Hân", ""),
+        ("tôi là Phạm Gia Hân, tên hộ Phạm Gia Hân", "Phạm Gia Hân", "Phạm Gia Hân"),
+        ("tôi là Phạm Gia Hân, tiệm Gia Hân", "Tiệm Gia Hân", "Tiệm Gia Hân"),
+    ],
+)
+def test_the_owner_name_is_not_taken_for_the_shop_name(said, name, kept):
+    given = dict(ho_ten="Phạm Gia Hân", ten_hkd=name)
+    _, values, missing, _ = filled("ho-kinh-doanh", said, **given)
+    assert values["ten_hkd"] == kept
+    assert ("1. Tên hộ kinh doanh bằng tiếng Việt" in missing) is (not kept)
+
+
+def test_an_address_is_split_over_its_three_lines():
+    said = "nhà ở số 7 đường Trần Hưng Đạo, phường Ninh Kiều, Cần Thơ"
+    given = dict(
+        noi_o_nha="Số 7 đường Trần Hưng Đạo, phường Ninh Kiều, thành phố Cần Thơ",
+        noi_o_xa="phường Ninh Kiều",
+        noi_o_tinh="thành phố Cần Thơ",
+    )
+    _, values, _, _ = filled("ho-kinh-doanh", said, **given)
+    assert values["noi_o_nha"] == "Số 7 đường Trần Hưng Đạo"
+    assert values["noi_o_tinh"] == "Cần Thơ"
+
+
+def test_a_place_alone_is_not_a_second_addressee():
+    said = "gửi UBND phường Hòa Cường, thành phố Đà Nẵng"
+    sent = ["Ủy ban nhân dân phường Hòa Cường", "Thành phố Đà Nẵng"]
+    _, values, _, _ = filled("ho-kinh-doanh", said, kinh_gui=sent)
+    assert values["kinh_gui"] == sent[:1]
+
+
+def test_a_bare_house_number_takes_the_street_after_it():
+    said = "sinh 14/2/1985, mở tiệm tại 14 Lê Thanh Nghị, phường Hòa Cường, 14 ngày nữa"
+    _, values, _, _ = filled("ho-kinh-doanh", said, tru_so_nha="14")
+    assert values["tru_so_nha"] == "14 Lê Thanh Nghị"
+    _, values, _, _ = filled("ho-kinh-doanh", "số 14, sau 14 ngày", tru_so_nha="14")
+    assert values["tru_so_nha"] == "14"
+
+
+def test_a_value_loses_the_label_copied_in_front_of_it():
+    given = dict(lao_dong="Lao động dự kiến: 3 người")
+    _, values, _, dropped = filled("ho-kinh-doanh", "vốn 9 triệu, 3 lao động", **given)
+    assert values["lao_dong"] == "3 người" and dropped == []
+
+
+@pytest.mark.parametrize(
+    "said, owner, rows",
+    [("một cá nhân", "Cá nhân", 0), ("cả gia đình", "Các thành viên hộ gia đình", 1)],
+)
+def test_a_single_owner_lists_no_household_members(said, owner, rows):
+    columns = TEMPLATES["ho-kinh-doanh"]["fields"][-1]
+    member = {column["key"]: "" for column in asked(columns)} | {"ho_ten": "Lê Thị Hoa"}
+    given = dict(chu_the=owner, thanh_vien=[member])
+    _, values, _, dropped = filled("ho-kinh-doanh", said + " Lê Thị Hoa", **given)
+    assert len(values["thanh_vien"]) == rows and dropped == []
+
+
+def test_a_hamlet_goes_on_the_street_line():
+    said = "trụ sở xóm 3, xã Nghi Lộc, Nghệ An"
+    given = dict(tru_so_xa="xóm 3, xã Nghi Lộc", tru_so_tinh="Nghệ An")
+    _, values, missing, _ = filled("ho-kinh-doanh", said, **given)
+    assert values["tru_so_nha"] == "xóm 3" and values["tru_so_xa"] == "xã Nghi Lộc"
+    assert not any("trụ sở hộ kinh doanh" in label for label in missing)
+
+
+@pytest.mark.parametrize("street, kept", [("xóm 3", ""), ("xóm 9", "Nghệ An")])
+def test_the_tax_address_is_kept_only_when_it_differs(street, kept):
+    said = "trụ sở xóm 3, Nghệ An, nhận thông báo thuế ở xóm 9, Nghệ An"
+    given = dict(tru_so_nha="xóm 3", tru_so_tinh="Nghệ An")
+    given |= dict(thue_nha=street, thue_tinh="Nghệ An")
+    _, values, _, _ = filled("ho-kinh-doanh", said, **given)
+    assert values["thue_tinh"] == kept
