@@ -3565,7 +3565,9 @@ async def run_agent_registry(
         linkless = answer_without_made_up_links(result, messages)
         if linkless is not None:
             result.answer = linkless
-        if result.final_text and script_closed(messages, options, result.observations):
+        if getattr(result, "final_text", False) and script_closed(
+            messages, options, getattr(result, "observations", ())
+        ):
             clean = await without_stray_words(service.inference, result.answer)
             if clean is not None:
                 result.answer = clean

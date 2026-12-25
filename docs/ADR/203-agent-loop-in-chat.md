@@ -857,7 +857,7 @@ Rollback: revert the commit. No flag and no migration.
 
 ## 27. Amendment 2026-12-25: chat answers and file edits
 
-**File edits.** The plans of `file.edit_plan` and `/edit-docx` use the schema rule of §26. It is lifted when the request or the part of the file the planner sees holds such characters. The rare ideographs beyond the basic plane are now refused too; CORE used one of them once the common ones were closed.
+**File edits.** The plans of `file.edit_plan` and `/edit-docx` use the schema rule of §26. It is lifted when the request or the part of the file the planner sees holds such characters. The rare ideographs beyond the basic plane are now refused too; CORE used one of them once the common ones were closed. The digest of `edit_plan_tool.py` in the ADR-230 registration tables is updated as in earlier changes to that file; the measured runs stay bound to their own commits and are not repeated here.
 
 **Chat answers** are not limited while they are written. A development run forced that rule on questions that did need Chinese: 2 of 6 answers repeated one word until the output limit, about 55 s each. llama.cpp also refuses a grammar beside native tools, which the O3 loop needs. Instead, `apps/harness/stray_script.py` rewrites the affected lines:
 
