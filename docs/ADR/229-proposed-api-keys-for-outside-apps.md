@@ -178,3 +178,10 @@ Khi viết hướng dẫn cho app ngoài mạng, mỗi endpoint đã được g�
   - Lượt hỏng ở chế độ này trả một lỗi duy nhất, không kèm phần câu dở: 502 `incomplete_completion`, 503 `inference_unavailable` hoặc mã binding, 504 `inference_timeout`. Lỗi 5xx có `type: server_error`.
   - Chat agent: `ChatInput` thêm `stream` (StrictBool, tùy chọn). `/chat/stream` nhận `false` thì trả JSON của `/chat`; `/chat` nhận `true` thì trả stream. Bỏ trống thì mỗi route giữ dạng của mình.
   - Web UI không đổi, vì UI luôn gửi `stream: true`.
+
+## Phụ lục 5: phiên web khi bật khóa (2026-12-21, sửa 2026-12-25)
+
+- Trình duyệt đi qua proxy (tailnet hoặc tunnel) đăng nhập bằng khóa ở `POST /ui/session/key`. Phiên gắn với digest của khóa, nên thu hồi hoặc đổi khóa là phiên đó hết hiệu lực.
+- Web mở trên chính máy này (loopback) dùng phiên riêng, gắn với digest trong `ASSISTANT_AUTH_FILE`.
+- **Lỗi đã sửa:** từ #284, khi bật khóa thì mọi phiên đều bị đối chiếu với kho khóa. Phiên loopback không có trong kho khóa nên bị 401 `ui_session_required`: tạo phiên trả 200 nhưng web vẫn báo "Chưa có phiên". Nay chỉ request qua proxy mới đối chiếu với kho khóa; request loopback đối chiếu với tệp xác thực như trước #284.
+- Cookie loopback mang qua proxy vẫn bị từ chối. Test: `test_the_loopback_ui_keeps_its_session_with_keys_on`.

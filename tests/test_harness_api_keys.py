@@ -901,3 +901,34 @@ def test_preflight_mirrors_the_app_rules(case, key_file, tmp_path):
     assert guard.API_KEYS_KEY == api_keys.ACCESS_ENV
     assert guard.API_KEYS_FILE_KEY == api_keys.FILE_ENV
     assert guard.API_KEYS_DOCS_KEY == api_keys.DOCS_ENV
+
+
+# --- the loopback web UI -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flag", ["0", "1"])
+def test_the_loopback_ui_keeps_its_session_with_keys_on(
+    auth_settings, tmp_path, monkeypatch, key_file, flag
+):
+    """The bootstrap session binds the auth file; the key store only judges proxied browsers."""
+    auth = auth_settings["path"]
+    data = json.loads(auth.read_text())
+    auth.write_text(json.dumps({"principals": data["principals"][:1]}))
+    mint(key_file)
+    enable(monkeypatch, key_file, flag)
+    monkeypatch.setenv("ASSISTANT_WEB_AUTO_SESSION", "1")
+    ui = {"Origin": LOCAL, "X-Harness-UI": "1"}
+    with client_for(build(tmp_path)) as client:
+        assert client.get(PREFIX + "/status", headers=ui).status_code == 401
+        assert client.post("/ui/session/bootstrap", headers=ui).status_code == 200
+        assert client.get(PREFIX + "/status", headers=ui).status_code == 200
+        chat = client.post(PREFIX + "/chat", headers=ui, json=CHAT)
+        assert chat.status_code == 200
+        # The same cookie through a tunnel or proxy is not a key session.
+        proxied = {**ui, "X-Forwarded-For": "203.0.113.5"}
+        assert client.get(PREFIX + "/status", headers=proxied).status_code != 200
+        # Removing the owner from the auth file ends the session.
+        auth.write_text(json.dumps({"principals": data["principals"][1:]}))
+        gone = client.get(PREFIX + "/status", headers=ui)
+        assert gone.status_code == 401
+        assert detail_code(gone) == "ui_session_required"

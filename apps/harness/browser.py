@@ -148,9 +148,11 @@ class BrowserSessions:
         self.prune()
         value = request.cookies.get(COOKIE, "")
         row = self.sessions.get(hashlib.sha256(value.encode()).hexdigest())
-        if row is not None and key_access is not None:
+        if row is not None and key_access is not None and tailnet.proxied(request):
             # ADR-229 appendix 5: a key session binds the key's digest; it stays valid only
             # while the key file still holds an active record with that digest and principal.
+            # Only a proxied browser logs in with a key: the loopback UI keeps its own
+            # pairing, which binds the auth file's digest and is checked below.
             try:
                 active = any(
                     entry.digest == row[1]
