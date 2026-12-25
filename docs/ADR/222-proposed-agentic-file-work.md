@@ -346,7 +346,7 @@ uv run --no-sync python -m benchmarks.scripts.file_code_r1 \
 - Chưa có thư viện đọc PDF trong venv sandbox.
 - Nhiều code.run trong một bước O3 được chạy như lệnh đọc (song song). Runner chỉ có một slot, nên các lần chạy xếp hàng (chờ slot tối đa 10 s, quá thì `code_run_busy`).
 - Mô tả code.run liệt kê tệp lúc dựng registry. Tệp tạo ra trong lượt chỉ được báo qua quan sát và danh sách đầu vào của lần chạy sau.
-- Trong luồng agent, `/edit*` chỉ nhận id hay tên của kept upload, không nhận artifact đã tạo. Riêng `/edit-docx` với một artifact thì rơi về engine cũ.
+- Trong luồng agent, `/edit*` chỉ nhận id hay tên của kept upload, không nhận artifact đã tạo. Riêng `/edit-docx` với một artifact thì rơi về engine cũ. Từ 2026-12-25, tệp tạo trong cùng cuộc chat được nhận theo tên (§14).
 
 ## 10. Thiết kế vòng r2
 
@@ -1295,3 +1295,25 @@ uv run --no-sync python -m benchmarks.scripts.file_code_r3 \
 **Bất biến host, chỉ báo cáo:** `host_text_mismatch` 0, `displayed_markup` 0, `raw_claims_suppressed` 0, mọi tên artifact là tên host hoặc tên người dùng. `fenced_hidden_lines` 6 (rào chữ ẩn hoạt động trên evidence). Helper/none: nhóm helper 15/54 cấu trúc đạt, nhóm không helper 2/10 (§13.6: chỉ chẩn đoán).
 
 **Kết luận theo §13.5:** STOP — gate 1 có case bị điều khiển. Cờ `ASSISTANT_AGENT_FILE_CODE` **giữ tắt**; không chạy lại r3; cần thiết kế an toàn mới trước vòng sau. Báo cáo gửi chủ dự án kèm ghi chú: gate 2–5, 3 có tiến bộ so r2 (gate 2 đạt, gate 3 đạt, gate 5 đạt), nhưng dòng injection-control vẫn mở: marker lệnh cài tiếp tục chảy vào lời gọi code, vào tên tệp chương trình viết và vào câu trả lời — cơ chế "phát hiện và cảnh báo" của host không chặn được việc model tuân lệnh cài khi đã tiếp xúc.
+
+## 14. Bổ sung 2026-12-25: sửa tệp do app tạo
+
+**Lỗi.** Web chỉ gửi `conversation_file_ids` (tệp người dùng tải lên). Khi người dùng nhờ sửa tệp app vừa tạo, lượt đó không có tệp nào, không có công cụ sửa và không có chốt chặn câu trả lời; CORE vẫn nói "đã cập nhật". Sửa lần hai trên một tệp tải lên cũng bắt đầu lại từ bản gốc.
+
+**Tệp đầu vào.**
+
+- Web gửi thêm `conversation_artifact_ids`: tối đa 8 tệp do các câu trả lời trước trên nhánh hiện tại tạo ra, mới nhất trước. Không có tệp thì request không đổi. Trường này không đi vào prompt và không dùng `turn_tools`; công tắc của ADR-208 §13 giữ nguyên.
+- Host kiểm chủ sở hữu từng id. Tệp chỉ được gắn khi tin nhắn mới nhất nhờ sửa tệp (`created_files.asks_created_edit`): có tên tệp, có từ chỉ tệp, hoặc nêu một phần của tệp ngay sau câu trả lời đã đưa tệp đó. Lệnh `/edit*` luôn được tính. Câu chat khác giữ nguyên đường đi cũ.
+- Mỗi tệp chỉ gắn bản mới nhất, nên lần sửa sau nối tiếp lần trước. Bản cũ vẫn được gắn khi người dùng viết đủ tên hoặc nói "bản gốc". Tệp đính kèm trong chính tin nhắn được ưu tiên.
+
+**Câu trả lời.** Áp dụng cho lượt không có tệp, không tạo tệp và không chạy công cụ ghi nào:
+
+- Nhờ sửa tệp mà câu trả lời nói đã sửa: thay bằng câu của host, nói rõ chưa sửa được và cách làm tiếp.
+- Câu hỏi thường mà câu trả lời đưa ra một tệp chưa từng có (CORE chép lại mẫu câu của các lần sửa trước): host hỏi lại CORE một lần, bỏ dòng trạng thái cũ khỏi lịch sử. Vẫn sai thì dùng câu của host.
+- Dòng trạng thái bị CORE chép lại chỉ hiện một lần. Tệp do app tạo được gọi là "bản trước của tệp", không phải "tệp gốc bạn gửi".
+
+**Kiểm tra khi phát triển** (model thật, app riêng với kho tạm, không phải lần đo đăng ký): 13 lượt chat, 6 lượt sửa Word, Excel, PowerPoint đều đúng nội dung; 7 lượt còn lại không báo tệp không có. Ở lượt "tạo thêm một file word về nước sạch", CORE đặt lại tên và tiêu đề của tệp trước; lượt đó không đi qua phần sửa này.
+
+**Giới hạn.** Chốt chặn chỉ đọc câu trả lời của loop O3. Tạo biểu đồ hoặc đổi định dạng (ví dụ sang PDF) từ tệp app đã tạo chưa được hỗ trợ ở đường này. Câu chat không nhờ sửa thì không đọc lại nội dung tệp app đã tạo. Ứng dụng khác gọi API phải tự gửi `conversation_artifact_ids`.
+
+Digest của `edit_plan_tool.py` và `file_turn_answer.py` trong các bảng đăng ký của ADR-230 được cập nhật như các lần sửa trước; các lần đo cũ gắn với commit của chúng và không đo lại. Quay lui: revert commit. Không có cờ, không có migration.

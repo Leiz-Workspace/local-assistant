@@ -4,7 +4,7 @@ import test from "node:test";
 import "./aevra_ui_fake_dom.mjs";
 
 const AEVRA = "../apps/harness/static/aevra";
-const { MAX_CONVERSATION_FILES, chatBody, conversationFileIds } = await import(`${AEVRA}/context.js`);
+const { MAX_CONVERSATION_FILES, chatBody, conversationArtifactIds, conversationFileIds } = await import(`${AEVRA}/context.js`);
 
 const A = "00000000-0000-4000-8000-0000000000a1";
 const B = "00000000-0000-4000-8000-0000000000b1";
@@ -52,4 +52,16 @@ test("chatBody sends conversation_file_ids only when non-empty", () => {
   assert.equal("conversation_file_ids" in plain, false);
   assert.deepEqual(chatBody(request, { preset: "balanced", strategy: "evidence-first", conversationFileIds: [] }), plain);
   assert.deepEqual(chatBody(request, { preset: "balanced", strategy: "evidence-first", conversationFileIds: [A, B] }).conversation_file_ids, [A, B]);
+});
+
+test("files earlier answers created are sent newest first, only when there are any", () => {
+  const made = (artifacts) => ({ role: "assistant", content: "y", artifacts });
+  const path = [user([]), made([{ name: "a.docx", id: A }, { name: "anh.png", id: C }]), user([]), made([{ name: "b.XLSX", id: B.toUpperCase() }, { name: "a.docx", id: A }, { name: "x.docx", id: "nope" }]), user([])];
+  assert.deepEqual(conversationArtifactIds(path), [A, B]);
+  assert.deepEqual(conversationArtifactIds([user([]), assistant, user([])]), []);
+  assert.deepEqual(conversationArtifactIds(null), []);
+  const request = { messages: [{ role: "user", content: "x" }] };
+  const plain = chatBody(request, { preset: "balanced", strategy: "evidence-first" });
+  assert.equal("conversation_artifact_ids" in plain, false);
+  assert.deepEqual(chatBody(request, { preset: "balanced", strategy: "evidence-first", conversationArtifactIds: [A] }).conversation_artifact_ids, [A]);
 });

@@ -460,7 +460,8 @@ def file_code_inputs(attachments, conversation_ids=(), kept=None):
 
     ``conversation_ids`` are kept file ids from earlier turns, newest first. ``kept`` maps a
     file id to the store's ``(name, size)`` of the owner's kept file, or None when it is not
-    the owner's (unknown, foreign or deleted): such an id is refused and counted. Without
+    the owner's (unknown, foreign or deleted): such an id is refused and counted. A third
+    value is the store kind of a file the assistant created ("artifacts"). Without
     ``kept`` no kept file is listed. Duplicates, unsupported suffixes and files over the
     per-file cap are skipped; a file that would pass the total byte cap is skipped and a
     smaller later one may still fit. At most MAX_FILE_CODE_INPUTS are listed, under names
@@ -480,7 +481,7 @@ def file_code_inputs(attachments, conversation_ids=(), kept=None):
             content = getattr(item, "content", None)
         else:
             name, file_id, content = None, item, None
-        data = None
+        data, kind = None, "files"
         if file_id is not None:
             if not isinstance(file_id, UUID):
                 try:
@@ -495,7 +496,8 @@ def file_code_inputs(attachments, conversation_ids=(), kept=None):
             if found is None:
                 refused += 1
                 continue
-            name, size = found
+            name, size, *stored = found
+            kind = stored[0] if stored else "files"
             suffix = file_suffix(name)
             if suffix is None or type(size) is not int or size <= 0:
                 skipped += 1
@@ -531,7 +533,9 @@ def file_code_inputs(attachments, conversation_ids=(), kept=None):
         )
         taken.add(label)
         inputs.append(
-            CodeInput(identifier, label, int(size), file_id, data, earlier=not current)
+            CodeInput(
+                identifier, label, int(size), file_id, data, kind, earlier=not current
+            )
         )
         if current:
             turn += 1

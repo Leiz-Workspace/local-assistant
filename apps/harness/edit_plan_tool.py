@@ -575,7 +575,12 @@ async def resolve_source(store, owner, chosen):
 
     try:
         content = await in_thread(
-            read_input, store, owner, chosen.file_id, CodePolicy()
+            read_input,
+            store,
+            owner,
+            chosen.file_id,
+            CodePolicy(),
+            getattr(chosen, "kind", "files"),
         )
     except CodeRunError as error:
         raise EditPlanError(

@@ -3,7 +3,7 @@ import { isConnectorAction } from "./connector_tools.js";
 import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
 import { HOST_NOTICES, memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
 import { planCommand as parsePlanCommand, planRunView } from "./plan_command.js";
-import { chatBody, contextController, conversationFileIds, droppedPairs, fallbackText, ragFileIds } from "./context.js";
+import { chatBody, contextController, conversationArtifactIds, conversationFileIds, droppedPairs, fallbackText, ragFileIds } from "./context.js";
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
 import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, utf8Bytes, workspaceGate } from "./memory.js";
 import { classifyOmitted, composeSystemPrompt, evidenceLayout, MAX_PROJECT_INSTRUCTIONS_BYTES, requestAttachment } from "./limits.js";
@@ -850,6 +850,8 @@ async function generate(active, assistantId) {
       projectFileIds: projectFileIdsFor(conversation),
       // Earlier kept uploads on this branch, for code.run's working directory (ADR-222).
       conversationFileIds: conversationFileIds(pathTo(nodes, user.id)),
+      // Files earlier answers created on this branch, for a follow-up edit (ADR-222 §14).
+      conversationArtifactIds: conversationArtifactIds(pathTo(nodes, user.id)),
     });
     // Learn the feed cursor before the turn runs, so its extraction event is never behind it.
     if (shouldFollowFeed(state.memoryStatus, user.content)) feed.prime();
