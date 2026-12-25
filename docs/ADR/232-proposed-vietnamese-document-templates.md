@@ -48,7 +48,8 @@ Danh mục đầy đủ có đường dẫn: `docs/DOCUMENT_TEMPLATES.md`. Mọi
 
 ## 5. Giới hạn
 
-- **16 biểu mẫu bắt buộc** (khiếu nại, khởi kiện, hộ tịch, CT01, đất đai, hộ kinh doanh…) lấy từ nguồn thứ cấp, **chưa so từng chữ với bản gốc**. Tờ khai kết hôn gốc có hai cột và CT01 gốc có bốn khối ký; bản dựng khác ở hai điểm này. Tệp luôn kèm lời nhắc đối chiếu trước khi nộp. Riêng đất đai, mỗi tỉnh có mẫu riêng từ 31/01/2026.
+- **Biểu mẫu bắt buộc (16):** 15 mẫu đã so nhãn mục, thứ tự và câu cam đoan với bản gốc do cơ quan nhà nước đăng (§8). `bien-dong-dat-dai` không có bản gốc chung vì mỗi tỉnh có mẫu riêng từ 31/01/2026. Tệp luôn kèm lời nhắc kiểm tra trước khi nộp.
+- Bản dựng không in lại phần chú thích cuối biểu mẫu và 12 ô vuông của số định danh trong CT01.
 - Nội dung điều khoản do model soạn. Đây là bản nháp, không thay tư vấn pháp lý.
 - Harness kiểm được số, tên và ngày, không kiểm được một câu có đúng luật hay không.
 - Agent chỉ được đưa công cụ tạo Word khi lời người dùng nhắc tới Word/docx, như trước đây.
@@ -66,3 +67,19 @@ Danh mục đầy đủ có đường dẫn: `docs/DOCUMENT_TEMPLATES.md`. Mọi
 
 - **Bật:** `ASSISTANT_DOC_TEMPLATES=1` trong `common.env`, rồi stop/start CORE.
 - **Quay lui:** đặt `0`, rồi stop/start CORE. Không có migration, không đổi dữ liệu. Khi cờ tắt, schema và yêu cầu gửi model giữ nguyên như trước (có test).
+
+## 8. So với bản gốc (2026-12-25)
+
+Chi tiết từng mẫu và nguồn: `docs/DOCUMENT_TEMPLATE_REVIEW.md`. Bộ dựng trang có thêm bảy khả năng để giữ đúng hình thức gốc:
+
+| Khả năng | Cú pháp trong JSON | Mẫu dùng |
+|---|---|---|
+| Ngày tháng dưới Quốc hiệu, hoặc "Làm tại: …" trên khối ký | `options.date_line`: `head`, `head_right`, `made_at` | khiếu nại, 23-DS; hộ tịch, TK05 |
+| Bảng cố định nhiều cột | các dòng `row: A \| B \| C` liền nhau, dòng đầu là tiêu đề | kết hôn, cải chính hộ tịch |
+| Bốn khối ký, tên ký nằm chung một hàng | `sign` tối đa bốn khối, thêm `below` | CT01 |
+| Nhiều ô chung một dòng, chữ in hoa, ngày đọc bằng chữ | `{ô:short}`, `{ô:caps}`, `{ô:words}` | hộ tịch, TK05, khai sinh |
+| Tên ký ghép từ nhiều ô | `name`: `"ho ten"` | TK05 |
+| Ô đánh dấu; ô chỉ được tích khi lời người dùng có từ khớp `stated` | `{ô:boxes}`, `stated` | hộ kinh doanh |
+| Cột đánh dấu X, cột để ký tay (không hỏi model) | cột bảng có `mark`, `blank` | hộ kinh doanh |
+
+Harness cũng nhận ngày model viết năm trước (`1994/04/03`), và giữ lại số giấy tờ theo đúng lời người dùng khi model viết thêm chữ quanh số đó. Số tiền model viết bằng chữ được khớp lại với con số người dùng nêu.

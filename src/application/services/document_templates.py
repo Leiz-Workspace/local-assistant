@@ -17,7 +17,7 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
-from src.application.services.vietnamese_money import amounts, money_text
+from src.application.services.vietnamese_money import amounts, in_words, money_text
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[3] / "configs/document_templates"
@@ -54,6 +54,7 @@ LINE_KINDS = (
     "articles",
     "chapters",
     "grid",
+    "row",
     "sign",
     "page_break",
 )
@@ -79,9 +80,14 @@ OPTIONS = {
     "under_symbol",
     "first_receiver",
     "no_receivers",
+    # "head" and "head_right" put the place and date under the motto, "made_at" writes
+    # "Làm tại: …" above the signature.
+    "date_line",
 }
 DOTS = "………………………………"
 SHORT_DOTS = "……"
+# Blanks that share a line with other labels of a form.
+HALF_DOTS = "…" * 6
 LONG_DOTS = "…" * 52
 MAX_ITEMS = 120
 MAX_VALUE_CHARS = 6000
@@ -138,30 +144,45 @@ def require(condition, message):
 # Loading.
 
 
+# "mark" is a column of X marks, "blank" one that is filled by hand, such as a signature.
+COLUMN_KEYS = {"key", "label", "width", "mark", "blank"}
+
+
+def asked(field):
+    """The columns of a table the planner fills in."""
+    return [column for column in field["columns"] if not column.get("blank")]
+
+
 def check_field(field, where):
     """Validate one field declaration."""
     require(type(field) is dict, f"{where}: field")
     allowed = {"key", "label", "kind", "hint", "write", "default", "options", "columns"}
-    allowed |= {"required", "numbered"}
+    # "stated" maps a choice to the words the user must have used for it to be ticked.
+    allowed |= {"required", "numbered", "stated"}
     require({"key", "label"} <= set(field) <= allowed, f"{where}: field keys {field}")
     require(re.fullmatch(r"[a-z][a-z0-9_]{0,40}", field["key"]), f"{where}: key")
     kind = field.get("kind", "line")
     require(kind in FIELD_KINDS, f"{where}: kind {kind}")
     if kind == "choice":
-        require(len(field.get("options", ())) > 1, f"{where}: options")
+        # A single option is a box that is ticked or left empty.
+        require(field.get("options"), f"{where}: options")
+        stated = field.get("stated", {})
+        require(set(stated) <= set(field["options"]), f"{where}: stated")
+        for pattern in stated.values():
+            re.compile(pattern)
     if kind == "grid":
         columns = field.get("columns", ())
         require(1 <= len(columns) <= 12, f"{where}: columns")
         for column in columns:
             require(
-                {"key", "label", "width"} == set(column),
+                {"key", "label", "width"} <= set(column) <= COLUMN_KEYS,
                 f"{where}: column {column}",
             )
 
 
 def field_names(text):
     """The fields one body line names."""
-    return re.findall(r"\{([a-z][a-z0-9_]*)(?::upper|:long)?\}", text)
+    return re.findall(r"\{([a-z][a-z0-9_]*)(?::[a-z]+)?\}", text)
 
 
 def parse_line(line):
@@ -212,10 +233,12 @@ def check_template(template, source):
             require(text in known, f"{where}: {line}")
             wanted = "text" if kind in TEXT_LINES else kind
             require(kinds[text] == wanted, f"{where}: {line} is {kinds[text]}")
+        require(kind != "row" or " | " in text, f"{where}: {line}")
         require(set(names) <= known, f"{where}: unknown field in {line}")
     for cell in template.get("sign", ()):
-        require({"title"} <= set(cell) <= {"title", "note", "name"}, f"{where}: sign")
-        names = field_names(cell["title"]) + ([cell["name"]] if "name" in cell else [])
+        optional = {"title", "note", "name", "below"}
+        require({"title"} <= set(cell) <= optional, f"{where}: sign")
+        names = field_names(cell["title"]) + cell.get("name", "").split()
         require(set(names) <= known, f"{where}: unknown field in sign")
     return template
 
@@ -428,7 +451,7 @@ def field_schema(field):
     if kind == "grid":
         return {
             "type": "array",
-            "items": strict({column["key"]: text for column in field["columns"]}),
+            "items": strict({column["key"]: text for column in asked(field)}),
         }
     return text
 
@@ -473,7 +496,7 @@ def instructions(template):
             )
         elif kind == "grid":
             columns = ", ".join(
-                f"{column['key']}: {column['label']}" for column in field["columns"]
+                f"{column['key']}: {column['label']}" for column in asked(field)
             )
             line += f" (danh sách dòng của bảng; {columns})"
         elif kind == "text":
@@ -584,6 +607,21 @@ def supported(value, source):
     return not words or sum(word in known for word in words) * 3 >= len(words) * 2
 
 
+PAPER = (
+    r"(?:(?:thẻ )?căn cước(?: công dân)?|cccd|cmnd|chứng minh(?: thư)?(?: nhân dân)?|"
+    r"hộ chiếu|số định danh(?: cá nhân)?)[^\w]*(?:số[^\w]*)?"
+)
+
+
+def own_paper(value, source):
+    """The user's own words for the identity paper whose number the planner dressed up."""
+    for number in re.findall(r"(?<!\w)[A-Z]?\d{7,12}(?!\w)", value):
+        found = re.search(rf"(?:{PAPER})?(?<!\w){number}(?!\w)", source, re.IGNORECASE)
+        if found:
+            return found[0].strip()
+    return ""
+
+
 RELATIVE_DAY = re.compile(
     # A lower-case "mai" is tomorrow; "phường Hoàng Mai" is a place.
     r"(?<!\w)(?:hôm nay|ngày mai|(?-i:mai|mốt)|ngày kia|hôm qua|tuần (?:này|sau|tới|trước)|"
@@ -683,6 +721,10 @@ def clean_values(template, raw, source, today):
             if total:
                 stated = {total}
             known = stated if total else stated & amounts(source)
+            if not stated:
+                # "Năm mươi triệu đồng" is the "50 triệu" of the user, spelled out.
+                spelled = re.sub(r" dong(?: chan)?$", "", fold(clean_text(value)))
+                known = {n for n in amounts(source) if fold(in_words(n)) == spelled}
             if stated and not known:
                 dropped.append(field["label"])
             text = clean_text(value)
@@ -694,8 +736,15 @@ def clean_values(template, raw, source, today):
                 value = text if wordy and supported(text, source) else ""
         else:
             value = clean_text(value)
+            if kind == "line":
+                # A year of birth given as a whole date, which the planner may turn around.
+                value = YEAR_FIRST.sub(r"\3/\2/\1", value)
             if kind == "choice" and value not in ("", *field["options"]):
                 raise TemplateError("value_choice")
+            wanted = field.get("stated", {}).get(value)
+            if wanted and not re.search(wanted, source, re.IGNORECASE):
+                dropped.append(field["label"])
+                value = ""
             if kind == "date":
                 value = clean_date(value)
             if value and not field.get("write") and kind != "choice":
@@ -705,8 +754,9 @@ def clean_values(template, raw, source, today):
                     else supported(value, source)
                 )
                 if not known:
-                    dropped.append(field["label"])
-                    value = ""
+                    value = own_paper(value, source) if key.endswith("giay_to") else ""
+                    if not value:
+                        dropped.append(field["label"])
         if value and kind == "line":
             value = LABEL_PREFIX.sub("", value)
             if field.get("write"):
@@ -728,7 +778,8 @@ def clean_values(template, raw, source, today):
 
 # The planner sometimes copies the label in front of the value.
 LABEL_PREFIX = re.compile(
-    r"^(?:(?:thẩm quyền|quyền hạn)(?: của)?:?|kính gửi:?)\s+(?=\S)", re.IGNORECASE
+    r"^(?:(?:thẩm quyền|quyền hạn)(?: của)?:?|kính gửi:?|tôi (?:tên )?là:?)\s+(?=\S)",
+    re.IGNORECASE,
 )
 REFERENCE = re.compile(
     r"(?P<date>ngày \d{1,2}(?: tháng \d{1,2} năm |/\d{1,2}/)\d{4})"
@@ -881,8 +932,12 @@ def written_numbers(template, values, source):
     return list(dict.fromkeys(unknown))[:8]
 
 
+YEAR_FIRST = re.compile(r"^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$")
+
+
 def clean_date(value):
-    """Normalize dd/mm/yyyy; anything else is treated as not given."""
+    """Normalize dd/mm/yyyy, also written year first; anything else counts as not given."""
+    value = YEAR_FIRST.sub(r"\3/\2/\1", value)
     match = re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})", value)
     if not match:
         return ""
@@ -992,9 +1047,16 @@ def clean_grid(field, value, source):
         raise TemplateError("value_type")
     rows, unknown = [], False
     for row in value:
-        if type(row) is not dict or set(row) != {c["key"] for c in field["columns"]}:
+        if type(row) is not dict or set(row) != {c["key"] for c in asked(field)}:
             raise TemplateError("value_type")
-        cells = [clean_text(row[column["key"]], 600) for column in field["columns"]]
+        cells = [
+            "" if column.get("blank") else clean_text(row[column["key"]], 600)
+            for column in field["columns"]
+        ]
+        marks = [index for index, c in enumerate(field["columns"]) if c.get("mark")]
+        marked = [index for index in marks if cells[index]]
+        for index in marks:
+            cells[index] = ""
         if not field.get("write"):
             known = [
                 cell
@@ -1006,5 +1068,13 @@ def clean_grid(field, value, source):
             unknown = unknown or known != cells
             cells = known
         if any(cells):
+            for index in marked:
+                cells[index] = "X"
             rows.append(cells)
+    for index, column in enumerate(field["columns"]):
+        if column.get("mark"):
+            # The only row is the marked one; two marks would contradict each other.
+            alone = len(rows) == 1 or sum(bool(row[index]) for row in rows) > 1
+            for row in rows if alone else ():
+                row[index] = "X" if len(rows) == 1 else ""
     return rows, unknown
