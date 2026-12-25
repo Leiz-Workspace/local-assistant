@@ -870,3 +870,18 @@ Rollback: revert the commit. No flag and no migration.
 **Limits.** The plain model endpoint `/v1/chat/completions`, thinking text and files written by a `code.run` program are not covered. After a stray word the rest of that answer appears only when the model has finished.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 28. Files whose text the user dictates (2026-12-25)
+
+**Problem.** "Tạo file word gồm đúng ba câu: A. B. C." came back with an opening sentence nobody asked for, and the answer still said "đúng ba câu". In a development run before the change, 5 of 5 such requests gave a wrong file: added text, reworded lines, and once a full page, because the agent's own request to the tool had lost "không thêm gì khác".
+
+**Decision.** For DOCX, Markdown and PDF the host reads the dictated lines from the user's own message (`src/application/services/dictated_content.py`):
+
+- The lines are read only when the message says how many sentences or lines there are and the text after the colon splits into that number, or says "chỉ ghi:" / "chỉ viết:". Items ("mục", "món") count only for a list, since "báo cáo gồm 3 mục: …" names sections to write.
+- The planner's blocks stay when they hold exactly these lines in this order; everything else goes. Otherwise the host writes the lines itself, word for word. The first heading stays as the title, except when the message says "chỉ" or "không thêm gì khác" and names no title.
+- When the message also asks for another part (an opening, a signature, a table), a translation or a rewrite, or several files, the host changes nothing and the planner only gets the user's words with a reminder.
+- The answer step is told how many lines the file holds. For a file without tables whose text is at most 800 bytes it also gets the whole text, because one answer listed three sentences the file did not hold.
+
+**Limits.** Document templates (ADR-232), workbooks and slides are not covered. A request that names an opening text without giving it still depends on the model.
+
+Rollback: revert the commit. No flag and no migration.
