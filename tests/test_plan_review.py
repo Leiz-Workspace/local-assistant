@@ -1,0 +1,377 @@
+"""Check the host review of valid plans: wrong formulas, lost details, open places (ADR-203 §30)."""
+
+import json
+from datetime import date
+from uuid import uuid4
+
+import pytest
+
+from apps.harness import document_tools
+from src.application.services import (
+    document_templates,
+    plan_review,
+    stated_details,
+)
+from src.application.services.office_plan_contract import validate_plan
+from src.infrastructure.artifact_store import ArtifactStore
+from tests.test_document_tools import (
+    FakeOffice,
+    Planner,
+    conversation,
+    needs_sandbox,
+    tools_for,
+)
+from apps.harness.chat_tools import ToolCall
+
+TITLES = ["STT", "Mục chi phí", "Đơn giá", "Số lượng", "Thành tiền"]
+ASK = "viet file word thong bao hop to dan pho luc 19 gio thu bay"
+
+
+def workbook(*formulas, titles=TITLES, total="=SUM(E2:E3)"):
+    """A decoded workbook plan with one line total formula per row."""
+    rows = [titles]
+    for number, formula in enumerate(formulas, 1):
+        rows.append([number, "Hoa tươi", None, None, formula])
+    rows.append(["Tổng", None, None, None, total])
+    return {
+        "title": "Chi phí",
+        "sheets": [{"name": "Chi", "header": True, "rows": rows}],
+    }
+
+
+def faults(plan):
+    """The faults of a decoded workbook plan as (cell, reads, why)."""
+    found = plan_review.formula_faults(validate_plan("xlsx", plan))
+    return [(fault.cell, fault.reads, fault.why) for fault in found]
+
+
+@pytest.mark.parametrize(
+    "formula,expected",
+    [
+        # Live 2026-12-25: quantity times an empty column, wrapped so it always shows 0.
+        ("=IFERROR(D2*F2, 0)", [("E2", "F2", "empty")]),
+        ({"formula": "=D2*F2"}, [("E2", "F2", "empty")]),
+        ("=B2*C2", [("E2", "B2", "text")]),
+        ("=E2*C2", [("E2", "E2", "self")]),
+        ("=A2*C2", [("E2", "A × C", "product")]),
+        ("=C2*D2", []),
+        ("=ROUND($D2*$C2, 0)", []),
+        ('=IF(B2="", 0, C2*D2)', []),
+        ("=Chi!C2*Chi!D2", []),
+        (None, []),
+        ("= ghi chú", []),
+    ],
+)
+def test_a_formula_that_reads_the_wrong_cells_is_found(formula, expected):
+    assert faults(workbook(formula, "=C3*D3")) == expected
+
+
+def test_a_total_over_its_own_cell_or_an_empty_column_is_found():
+    assert faults(workbook("=C2*D2", "=C3*D3", total="=SUM(E2:E4)")) == [
+        ("E4", "E2:E4", "self")
+    ]
+    assert faults(workbook("=C2*D2", "=C3*D3", total="=SUM(G2:G3)")) == [
+        ("E4", "G2:G3", "empty")
+    ]
+
+
+def test_a_formula_on_another_sheet_is_checked_against_that_sheet():
+    plan = workbook("=C2*D2", "=C3*D3")
+    plan["sheets"].append(
+        {"name": "Tổng hợp", "rows": [["Tổng", "='Chi'!E4"], ["Khác", "=Chi!H2"]]}
+    )
+    assert faults(plan) == [("B2", "H2", "empty")]
+
+
+def test_a_line_total_is_mended_and_keeps_its_style():
+    decoded = workbook({"formula": "=D2*F2", "bold": True}, "=D3*F3")
+    plan = validate_plan("xlsx", decoded)
+    mended = plan_review.mend_products(decoded, plan, plan_review.formula_faults(plan))
+    rows = mended["sheets"][0]["rows"]
+    assert rows[1][4] == {"formula": "=C2*D2", "bold": True}
+    assert rows[2][4] == {"formula": "=C3*D3"}
+    assert rows[3][4] == "=SUM(E2:E3)" and faults(mended) == []
+    assert decoded["sheets"][0]["rows"][1][4]["formula"] == "=D2*F2"
+
+
+@pytest.mark.parametrize(
+    "titles",
+    [
+        ["STT", "Mục", "Đơn giá", "Giảm giá", "Thành tiền"],
+        ["STT", "Đơn giá nhập", "Đơn giá bán", "Số lượng", "Thành tiền"],
+        ["STT", "Mục", "Đơn giá", "Số lượng", "Tỷ lệ"],
+    ],
+)
+def test_an_unclear_table_is_not_mended(titles):
+    decoded = workbook("=D2*F2", titles=titles)
+    plan = validate_plan("xlsx", decoded)
+    found = plan_review.formula_faults(plan)
+    assert found and plan_review.mend_products(decoded, plan, found) is None
+
+
+@pytest.mark.parametrize(
+    "request_text,missing",
+    [
+        (ASK, ["19 giờ", "thứ bảy"]),
+        (
+            "Thông báo họp lúc 19h30 thứ Bảy ngày 27/12, gọi 0912 345 678, phí 200.000 đồng",
+            ["19 giờ 30", "thứ bảy", "ngày 27/12", "0912 345 678", "200.000"],
+        ),
+        ("Họp 7 giờ tối chủ nhật", ["7 giờ tối", "chủ nhật"]),
+        ("Nghỉ từ 25/12/2026 đến ngày 3 tháng 1", ["ngày 25/12/2026", "ngày 3/1"]),
+        ("hop luc 19 gio 25/12", ["19 giờ", "ngày 25/12"]),
+        # Not details of the file: a year, a size, a length of time, a phrase, an order.
+        ("bao cao doanh thu nam 2026 gom 3 dong", []),
+        ("Báo cáo năm 2026 dài 2 trang", []),
+        ("Nội quy: làm 8 giờ mỗi ngày, mở 24/7, nghỉ 1/2 ngày, lần thứ ba", []),
+        ("Tóm tắt trong 2 giờ học", []),
+        ("Biên bản số KH-73915 ở phòng 1204", []),
+    ],
+)
+def test_details_the_file_lacks_are_named(request_text, missing):
+    assert plan_review.missing_details(request_text, ["Bắt đầu lúc [Giờ]."]) == missing
+    assert plan_review.missing_details(request_text, [request_text]) == []
+
+
+@pytest.mark.parametrize(
+    "ask,page",
+    [
+        ("họp 7 giờ tối", "Thời gian: 19:00"),
+        ("họp 19h", "19 giờ 00 phút"),
+        ("hop thu bay", "Thứ Bảy"),
+        ("hop thu bay", "Thứ: Bảy tuần này"),
+        ("nộp ngày 5/1", "ngày 05 tháng 01 năm 2027"),
+        ("phí 2 triệu", "2.000.000 đồng"),
+        ("gọi 0912345678", "ĐT: 0912.345.678"),
+    ],
+)
+def test_the_same_detail_in_another_form_is_not_missing(ask, page):
+    assert plan_review.missing_details(ask, [page]) == []
+
+
+def test_a_time_in_the_other_half_of_the_day_is_missing():
+    assert plan_review.missing_details("họp 7 giờ tối", ["7 giờ sáng"]) == ["7 giờ tối"]
+    assert plan_review.missing_details("họp 7 giờ tối", ["lúc 7 giờ"]) == ["7 giờ tối"]
+    assert plan_review.missing_details("họp 7 giờ", ["7 giờ sáng"]) == []
+    assert plan_review.missing_details("họp 7 giờ sáng", ["lúc 07:00"]) == []
+    assert plan_review.missing_details("họp 7 giờ", ["19 giờ"]) == []
+
+
+MEETING = "soan file word thu moi hop phu huynh 7 gio 30 toi thu sau ngay 8/1"
+
+
+@pytest.mark.parametrize(
+    "value,rest",
+    [
+        ("7 giờ 30 phút tối, thứ Sáu, ngày 8/1/2027", ""),
+        ("19 giờ 30, ngày 08 tháng 01 năm 2027", ""),
+        ("19h30 thứ Sáu ngày 8/1 tại hội trường", "tai hoi truong"),
+        ("7 giờ 30 sáng ngày 8/1/2027", None),
+        ("19 giờ 45 ngày 8/1/2027", None),
+        ("19 giờ 30 ngày 9/1/2027", None),
+        ("19 giờ 30 ngày 8/1/2029", None),
+        ("19 giờ 30 thứ Bảy ngày 8/1/2027", None),
+        ("Hội trường A", None),
+    ],
+)
+def test_a_moment_the_user_gave_is_known_in_another_form(value, rest):
+    today = date(2026, 12, 25)
+    assert stated_details.stated_moment(value, MEETING, today) == rest
+
+
+def test_a_template_keeps_the_given_time():
+    """Live 2026-12-25: "Thời gian" of an invitation stayed dotted because of the year."""
+    template = document_templates.choose_template(MEETING)
+    raw = {"thoi_gian": "19 giờ 30 phút, thứ Sáu ngày 08/01/2027"}
+    values, _, dropped = document_templates.clean_values(
+        template, raw, MEETING, date(2026, 12, 25)
+    )
+    assert values["thoi_gian"] == raw["thoi_gian"] and dropped == []
+    # Invented words around the moment, or another day: the host writes the user's own.
+    for wrong in (
+        "7 giờ 30 phút tối, thứ Bảy, ngày 8 tháng 1",
+        "7 giờ 30 phút, thứ Sáu, ngày 8 tháng 1 năm 2027",
+        "19 giờ 30 phút ngày 08/01/2027, phòng 204",
+    ):
+        raw = {"thoi_gian": wrong}
+        values, _, dropped = document_templates.clean_values(
+            template, raw, MEETING, date(2026, 12, 25)
+        )
+        assert values["thoi_gian"] == "7 giờ 30 tối, thứ sáu, ngày 8/1"
+        assert dropped == []
+    # Without one clear time in the request the line stays dotted.
+    for asked in ("soạn giấy mời họp", "giấy mời họp 8 giờ hoặc 14 giờ ngày 8/1"):
+        values, _, dropped = document_templates.clean_values(
+            template, raw, asked, date(2026, 12, 25)
+        )
+        assert values["thoi_gian"] == "" and dropped
+
+
+def test_misread_accents_are_mended_with_their_case():
+    text = "THÔNG BÁO HỌP TO DÂN PHỐ. To dân phố 5, họp to dân phố; tổ dân phố"
+    assert plan_review.right_accents(text) == (
+        "THÔNG BÁO HỌP TỔ DÂN PHỐ. Tổ dân phố 5, họp tổ dân phố; tổ dân phố"
+    )
+
+
+@pytest.mark.parametrize(
+    "text,right",
+    [
+        ("Ngày 28 tháng 12 năm 2026 (Thứ Bảy)", "Ngày 28 tháng 12 năm 2026 (Thứ Hai)"),
+        ("Thứ bảy, ngày 28/12/2026", "Thứ hai, ngày 28/12/2026"),
+        ("vào chủ nhật 28/12/2026.", "vào thứ hai 28/12/2026."),
+        ("THỨ BẢY, NGÀY 27/12/2026", "CHỦ NHẬT, NGÀY 27/12/2026"),
+        ("Thứ Hai, ngày 28/12/2026", "Thứ Hai, ngày 28/12/2026"),
+        ("Thứ Bảy, ngày 28/12", "Thứ Bảy, ngày 28/12"),
+        ("Thứ Bảy, ngày 31/02/2026", "Thứ Bảy, ngày 31/02/2026"),
+    ],
+)
+def test_the_day_of_a_whole_date_is_right(text, right):
+    assert stated_details.right_weekdays(text, "cắt điện ngày 28/12") == right
+    # The user's own day is never changed.
+    said = "họp thứ bảy, chủ nhật"
+    assert "ứ bảy" not in text.lower() or (
+        stated_details.right_weekdays(text, said) == text
+    )
+
+
+def test_the_planner_gets_what_the_models_wording_lost():
+    note = plan_review.request_note(ASK, "Thông báo họp to dân phố")
+    assert "19 giờ; thứ bảy" in note and ASK in note
+    # Nothing was lost, so the measured planner task stays as it is.
+    same = "Tạo file word thông báo họp lúc 19 giờ"
+    assert plan_review.request_note(same, "Thông báo họp lúc 19 giờ") == ""
+    assert plan_review.request_note("", "x") == ""
+    assert plan_review.request_note("Write a word file about tea", "Tea") == ""
+
+
+def test_only_a_closing_remark_about_open_places_is_dropped():
+    remark = "Các thông tin về ngày, giờ cần được điền chính xác trước khi in ấn."
+
+    def document(*texts):
+        return {
+            "title": "x",
+            "blocks": [{"type": "paragraph", "text": text} for text in texts],
+        }
+
+    kept = plan_review.without_remark(document("Kính gửi", "Tại [Địa điểm]", remark))
+    assert [block["text"] for block in kept["blocks"]] == ["Kính gửi", "Tại [Địa điểm]"]
+    other = "Lưu ý: Vui lòng điền đầy đủ thông tin về địa điểm trước khi in hoặc gửi."
+    assert plan_review.without_remark(document("a", "[Địa điểm]", other))
+    guide = "Người nộp phải điền đủ thông tin trước khi đến quầy."
+    assert plan_review.without_remark(document("a", "[Địa điểm]", guide)) is None
+    assert plan_review.without_remark(document("Kính gửi", "Tại nhà", remark)) is None
+    assert plan_review.without_remark(document("Tại [Địa điểm]", remark)) is None
+    assert plan_review.without_remark(document("a", "[Địa điểm]", "Trân trọng")) is None
+
+
+def test_open_places_are_listed_once_and_citations_are_not():
+    texts = ["Ngày [Ngày], tại [Tên phố]", "[Ngày] theo [1], [x] và [mục](https://a.b)"]
+    assert plan_review.placeholders(texts) == ["[Ngày]", "[Tên phố]"]
+
+
+class Plans(Planner):
+    """Answer each plan call with the next reply; an exception is raised."""
+
+    def __init__(self, *replies):
+        super().__init__()
+        self.replies = list(replies)
+
+    async def plan(self, messages, **options):
+        self.reply = self.replies.pop(0)
+        self.error = self.reply if isinstance(self.reply, Exception) else None
+        return await super().plan(messages, **options)
+
+
+def notice(time):
+    """A decoded notice with this text as its time."""
+    return {
+        "title": "Thông báo họp",
+        "blocks": [{"type": "paragraph", "text": f"Bắt đầu lúc {time}."}],
+    }
+
+
+async def create(tmp_path, planner, kind, ask, argument):
+    """Run one agent creation step and return its outcome."""
+    store = ArtifactStore(tmp_path)
+    call = ToolCall(
+        kind,
+        argument,
+        messages=tuple(conversation("")),
+        owner_text=ask,
+    )
+    return await tools_for(store, planner).run(uuid4(), call, run_id=uuid4())
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "replies,calls,said",
+    [
+        ([notice("19 giờ thứ Bảy")], 1, None),
+        ([notice("[Giờ]"), notice("19 giờ thứ Bảy")], 2, None),
+        # The second plan is no better, broken, or never comes: the first file stays.
+        ([notice("[Giờ]"), notice("[Giờ]")], 2, "19 giờ; thứ bảy"),
+        ([notice("[Giờ]"), "not json"], 2, "19 giờ; thứ bảy"),
+        ([notice("[Giờ]"), TimeoutError()], 2, "19 giờ; thứ bảy"),
+    ],
+)
+async def test_a_notice_without_the_given_time_is_planned_again(
+    tmp_path, replies, calls, said
+):
+    planner = Plans(*replies)
+    outcome = await create(tmp_path, planner, "docx", ASK, "Thông báo họp")
+    assert outcome.state == "done" and len(planner.calls) == calls
+    evidence = outcome.evidence.decode()
+    if said:
+        assert f"tệp chưa có: {said}." in evidence
+        assert "Chỗ còn để trống trong tệp: [Giờ]" in evidence
+    else:
+        assert "tệp chưa có" not in evidence and "để trống" not in evidence
+    if calls == 2:
+        assert "19 giờ; thứ bảy" in planner.calls[1]["messages"][-1]["content"]
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_a_wrong_line_total_is_mended_without_a_second_plan(tmp_path):
+    planner = Plans(workbook("=IFERROR(D2*F2, 0)", "=D3*F3"))
+    outcome = await create(tmp_path, planner, "xlsx", "", "bảng chi phí")
+    evidence = outcome.evidence.decode()
+    assert outcome.state == "done" and len(planner.calls) == 1
+    assert "=C2*D2" in evidence or "CẢNH BÁO" not in evidence
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_a_formula_the_host_cannot_mend_is_planned_again_or_told(tmp_path):
+    titles = ["STT", "Mục", "Thu", "Chi", "Còn lại"]
+    bad = workbook("=C2-F2", titles=titles, total=None)
+    good = workbook("=C2-D2", titles=titles, total=None)
+    planner = Plans(bad, good)
+    outcome = await create(tmp_path, planner, "xlsx", "", "bảng thu chi")
+    assert outcome.state == "done" and len(planner.calls) == 2
+    assert "Chi!E2 = =C2-F2" in planner.calls[1]["messages"][-1]["content"]
+    assert "CẢNH BÁO" not in outcome.evidence.decode()
+    second = tmp_path / "second"
+    second.mkdir(mode=0o700)
+    outcome = await create(second, Plans(bad, bad), "xlsx", "", "bảng thu chi")
+    assert outcome.state == "done"
+    assert "Chi!E2 (F2 đọc cột trống)" in outcome.evidence.decode()
+
+
+@pytest.mark.asyncio
+async def test_the_second_plan_never_passes_the_time_bound(tmp_path, monkeypatch):
+    """The review shares PLAN_SECONDS with the first plan and keeps a valid file."""
+    monkeypatch.setattr(document_tools, "PLAN_SECONDS", 0.3)
+    planner = Planner(notice("[Giờ]"), delay=0.2)
+    call = ToolCall("docx", "Thông báo", messages=(), owner_text=ASK)
+    decoded, _ = await document_tools.write_plan(
+        tools_for(ArtifactStore(tmp_path), planner, FakeOffice(b"x")),
+        uuid4(),
+        call,
+        "docx",
+        [],
+    )
+    assert json.dumps(decoded) == json.dumps(notice("[Giờ]"))
+    assert len(planner.calls) == 2
