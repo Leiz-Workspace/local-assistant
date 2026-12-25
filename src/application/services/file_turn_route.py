@@ -61,7 +61,7 @@ def _words(text: str) -> str:
     return " ".join(text.split())
 
 
-def _asks_edit(text: str) -> bool:
+def wants_edit(text: str) -> bool:
     """``asks_edit`` without the data idioms, plus the requests it has no verb for."""
     typed = _words(text)
     plain = fold(typed) == typed
@@ -82,4 +82,4 @@ def keeps_data_path(text, *, data_attachments=0, creating=False) -> bool:
         return False
     if data_attachments > 0 and (_CHART.search(_words(text)) or explicit_run(text)):
         return True
-    return not _asks_edit(text)
+    return not wants_edit(text)

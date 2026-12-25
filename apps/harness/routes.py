@@ -105,6 +105,16 @@ from src.application.services.creation_intent import (
 )
 from src.application.services.arithmetic_intent import arithmetic_expression
 from src.application.services.code_intent import code_inputs, code_intent, file_suffix
+from src.application.services.created_files import (
+    NO_FILE_ANSWER,
+    NO_NEW_FILE_ANSWER,
+    asks_created_edit,
+    claims_file_edit,
+    names_file,
+    newest_versions,
+    offers_unknown_file,
+    plain_messages,
+)
 from src.application.services.file_claim_guard import (
     append_notice,
     file_claim_notice,
@@ -648,6 +658,9 @@ class ChatInput(Contract):
     # read with ASSISTANT_AGENT_FILE_CODE=1 (owner-checked, deduplicated); an empty list
     # changes nothing.
     conversation_file_ids: list[UUID] = Field(default_factory=list, max_length=8)
+    # ADR-222 §14: files the assistant created on the active branch, newest first. Mounted
+    # only when the message asks to edit one; an empty list changes nothing.
+    conversation_artifact_ids: list[UUID] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
     def bound_attachments(self):
@@ -1000,17 +1013,23 @@ def turn_file_code_inputs(request, owner, body):
     named = getattr(getattr(request, "state", None), "file_edit_ids", ()) or ()
     conversation = [*named, *(getattr(body, "conversation_file_ids", ()) or ())]
     attachments = getattr(body, "attachments", ()) or ()
+    created = {}
+    if store is not None and getattr(body, "conversation_artifact_ids", None):
+        conversation, created = with_created_files(
+            request, store, owner, body, conversation
+        )
     if not attachments and not conversation:
         return ()
 
     def kept(file_id):
         if store is None:
             return None
+        kind = created.get(file_id, "files")
         try:
-            row = store.get(owner, file_id, "files")
+            row = store.get(owner, file_id, kind)
         except Exception:
             return None
-        return row["name"], row["size"]
+        return row["name"], row["size"], kind
 
     found = file_code_inputs(attachments, conversation, kept)
     if found.inputs or found.refused or found.skipped:
@@ -1024,6 +1043,68 @@ def turn_file_code_inputs(request, owner, body):
             found.skipped,
         )
     return found.inputs
+
+
+def with_created_files(request, store, owner, body, uploads):
+    """(conversation ids, kinds of the created ones) of a turn that may edit a created file.
+
+    The ids stay ``uploads`` and the kinds empty unless the user asks to edit a file the
+    assistant created earlier (ADR-222 §14). Then the created files join them, newest first,
+    and only the newest version of each file stays, so a second edit builds on the first.
+    """
+    created = []
+    for identifier in body.conversation_artifact_ids:
+        try:
+            row = store.get(owner, identifier, "artifacts")
+        except Exception:
+            continue
+        if file_suffix(row["name"]) is not None:
+            created.append((identifier, "artifacts", row["name"], row["created_at"]))
+    messages = [item.model_dump() for item in body.messages]
+    command = getattr(getattr(request, "state", None), "file_edit_ids", None)
+    # "khu B" after the host's question completes the request before it (ADR-230 §22).
+    settled = edit_choices.answered(messages)
+    if settled is not None:
+        messages = messages[:-2]
+    text = messages[-1]["content"] if messages else ""
+    names = [row[2] for row in created]
+    if command is None:
+        previous = next(
+            (
+                row["content"]
+                for row in reversed(messages)
+                if row["role"] == "assistant"
+            ),
+            "",
+        )
+        creating = creation_flags().for_request(text, previous_offer(messages))
+        if not asks_created_edit(text, names, previous, bool(creating.requested)):
+            return uploads, {}
+        # A file attached to this message is the one meant, unless a created one is named.
+        if getattr(body, "attachments", None) and not any(
+            names_file(text, name) for name in names
+        ):
+            return uploads, {}
+    elif command or not created:
+        return uploads, {}
+    kept = []
+    for identifier in uploads:
+        try:
+            row = store.get(owner, identifier, "files")
+        except Exception:
+            continue
+        kept.append((identifier, "files", row["name"], row["created_at"]))
+    rows = sorted([*created, *kept], key=lambda row: row[3], reverse=True)
+    rows = newest_versions([row[:3] for row in rows], text)
+    kinds = {row[0]: row[1] for row in rows if row[1] == "artifacts"}
+    # Audit: counts only, never names or ids.
+    LOGGER.info(
+        "created_files_listed owner_id=%s created=%d uploads=%d",
+        owner,
+        len(kinds),
+        len(rows) - len(kinds),
+    )
+    return [row[0] for row in rows], kinds
 
 
 def turn_transform_sources(request, owner, body):
@@ -2275,6 +2356,7 @@ def file_turn_plan(agent):
         known=getattr(agent, "file_known", ()),
         edit_asked=getattr(agent, "edit_expected", False),
         dropped=getattr(agent, "edit_dropped", False),
+        created=getattr(agent, "file_created", False),
     )
     policy = answer_policy(facts, True)
     if policy == "pass":
@@ -3253,6 +3335,7 @@ async def run_agent_registry(
     # ADR-222: with ASSISTANT_AGENT_FILE_CODE=1 and at least one of the user's files on the
     # turn or earlier in the conversation, code.run works on those files; otherwise (the
     # flag off, or no file) the measured data inputs are built exactly as before.
+    turn_options = dict(options)
     file_inputs = turn_file_code_inputs(request, owner, body)
     # ADR-230 §22: "khu B" after the host's question means the edit asked for before it.
     resumed = (
@@ -3565,6 +3648,12 @@ async def run_agent_registry(
         linkless = answer_without_made_up_links(result, messages)
         if linkless is not None:
             result.answer = linkless
+        if fileless_turn(body, inputs, registry, result):
+            honest = await answer_without_unmade_file(
+                service, messages, latest, turn_options, result
+            )
+            if honest is not None:
+                result.answer = honest
         if getattr(result, "final_text", False) and script_closed(
             messages, options, getattr(result, "observations", ())
         ):
@@ -3588,6 +3677,9 @@ async def run_agent_registry(
                 LOGGER.warning("file_claim_known_failed")
         # ADR-222 §12.3: the files-layout facts the host's answer policy reads.
         result.file_layout = bool(file_inputs)
+        result.file_created = bool(file_inputs) and all(
+            getattr(item, "kind", "files") == "artifacts" for item in file_inputs
+        )
         # ADR-230 §16: an asked edit that never ran is never shown as done.
         result.edit_expected = getattr(registry, "edit_expected", False) is True
         result.edit_dropped = (
@@ -3647,8 +3739,52 @@ def turn_side_effects(registry, observations):
     return tuple(effects)
 
 
+def fileless_turn(body, inputs, registry, result):
+    """True when the loop's own answer closes a turn that had, made and changed no file.
+
+    A connector write or an attachment may be what the answer speaks of (ADR-222 §14).
+    """
+    if (
+        not getattr(result, "final_text", False)
+        or not assistant_flags.agent_edit_plan()
+        or inputs
+        or getattr(body, "attachments", None)
+        or getattr(result, "artifacts", None)
+    ):
+        return False
+    effects = turn_side_effects(registry, getattr(result, "observations", ()))
+    return not any(effect != "R" for _, _, effect in effects)
+
+
+async def answer_without_unmade_file(service, messages, latest, options, result):
+    """The answer of a fileless turn that claims a file, put right; None as it is.
+
+    An asked edit gets the host's text. On any other question the model only copied the
+    pattern of earlier edits, so it is asked once more without that pattern.
+    """
+    if claims_file_edit(latest, result.answer):
+        LOGGER.info("answer_unmade_file outcome=edit")
+        return NO_FILE_ANSWER
+    texts = [item["content"] for item in messages]
+    if not offers_unknown_file(result.answer, texts):
+        return None
+    answer = ""
+    # The usage meter counts the turn's stream; ``complete`` does not take it.
+    turn = {name: value for name, value in options.items() if name != "usage_meter"}
+    try:
+        completion, _ = await service.inference.complete(
+            plain_messages(messages), **agent_answer_options(turn, result)
+        )
+        answer = completion_text(completion)
+    except Exception as error:
+        LOGGER.warning("answer_unmade_file_retry_failed type=%s", type(error).__name__)
+    clean = bool(answer.strip()) and not offers_unknown_file(answer, texts)
+    LOGGER.info("answer_unmade_file outcome=%s", "asked_again" if clean else "host")
+    return answer if clean else NO_NEW_FILE_ANSWER
+
+
 def uploads_unchanged(store, owner, inputs):
-    """True when every kept upload of the turn still hashes to its recorded SHA-256.
+    """True when every kept file of the turn still hashes to its recorded SHA-256.
 
     Any read failure counts as changed, so the host never says the original is kept on a
     guess. Inline attachments live only in the request and cannot change.
@@ -3656,10 +3792,12 @@ def uploads_unchanged(store, owner, inputs):
     if store is None:
         return False
     for item in inputs or ():
-        if getattr(item, "kind", "files") != "files" or item.file_id is None:
+        if item.file_id is None:
             continue
         try:
-            row, stream = store.open(owner, item.file_id, "files")
+            row, stream = store.open(
+                owner, item.file_id, getattr(item, "kind", "files")
+            )
             digest = hashlib.sha256()
             with stream:
                 for block in iter(lambda: stream.read(1 << 20), b""):
@@ -3871,9 +4009,9 @@ def file_edit_source(request, owner, body, reference, kind):
     """Return the owner's kept upload id an edit command names, or None when none matches.
 
     A name of this turn's attachment needs no id (the attachment is mounted already) and
-    returns "attached". Otherwise only the owner's kept uploads count, never another
-    owner's file or a tool-made artifact: an id through ``store.get``, a name exactly and
-    then case-insensitively, newest first.
+    returns "attached". Otherwise the owner's kept uploads count, never another owner's
+    file: an id through ``store.get``, a name exactly and then case-insensitively, newest
+    first. The name of a file created in this conversation returns "created" (ADR-222 §14).
     """
     wanted = unicodedata.normalize("NFC", reference)
     if kind != "id":
@@ -3904,6 +4042,13 @@ def file_edit_source(request, owner, body, reference, kind):
         for row in rows:
             if isinstance(row.get("name"), str) and matcher(row["name"]):
                 return UUID(str(row["id"]))
+    for identifier in getattr(body, "conversation_artifact_ids", ()) or ():
+        try:
+            name = store.get(owner, identifier, "artifacts")["name"]
+        except Exception:
+            continue
+        if name.casefold() == wanted.casefold():
+            return "created"
     return None
 
 

@@ -88,8 +88,13 @@ ORIGINAL_TARGET = re.compile(
 ORIGINAL_UNTOUCHED = re.compile(
     r"\b(?:giu nguyen|khong (?:bi )?(?:thay doi|doi|sua)|unchanged|untouched)\b"
 )
+# The opening of the status block, and the names it shows as ``code_name`` writes them.
+STATUS_LINE = re.compile(r"\s*(?:\(trích\)\s*)?>?\s*Tệp mới:")
+CODE_NAME = re.compile(r'`"([^`"]+)"`')
 ANSWER_CLAUSE = re.compile(r"[\r\n]+|[.;:!?](?=\s|$)")
 ORIGINAL_KEPT = "Tệp gốc bạn gửi giữ nguyên."
+# The edited file was one the assistant created earlier (ADR-222 §14), not an upload.
+CREATED_KEPT = "Bản trước của tệp giữ nguyên."
 EDIT_DROPPED = "Được, tôi không sửa gì. Tệp gốc bạn gửi giữ nguyên."
 RETRY = "Bạn có thể yêu cầu thử lại, hoặc nói rõ hơn cần thay đổi gì."
 # A clause saying the edit was made or saved. "Bạn đã yêu cầu sửa" reports the request.
@@ -125,6 +130,12 @@ class TurnFacts:
     edit_asked: bool = False  # the edit tool was offered and the user asked for an edit
     question: str = ""  # what the edit tool asks before it may edit (ADR-230 §22)
     dropped: bool = False  # the user called the asked edit off
+    created: bool = False  # every file of the turn is one the assistant created
+
+    @property
+    def kept_text(self):
+        """What the answer says about the file the edit started from."""
+        return CREATED_KEPT if self.created else ORIGINAL_KEPT
 
     @property
     def original_kept(self):
@@ -174,6 +185,7 @@ def turn_facts(
     approval=False,
     edit_asked=False,
     dropped=False,
+    created=False,
 ):
     """Collect the host's file facts of a turn from its observations.
 
@@ -244,6 +256,7 @@ def turn_facts(
         edit_asked=edit_asked is True,
         question="" if stored else question,
         dropped=dropped is True and not stored,
+        created=created is True,
     )
 
 
@@ -353,7 +366,7 @@ def host_answer(facts):
     if other:
         lines.append(f"- {other}")
     if facts.original_kept:
-        lines.append(f"- {ORIGINAL_KEPT}")
+        lines.append(f"- {facts.kept_text}")
     if not facts.stored:
         lines.append(f"- {RETRY}")
     return "\n".join(lines)
@@ -363,7 +376,7 @@ def status_line(facts):
     """The status block a guarded answer always ends with."""
     if facts.stored:
         line = f"> Tệp mới: {stored_list(facts)} (tải ở thẻ code.run)."
-        return f"{line} {ORIGINAL_KEPT}" if facts.original_kept else line
+        return f"{line} {facts.kept_text}" if facts.original_kept else line
     return "> Lượt này không tạo tệp mới nào."
 
 
@@ -502,6 +515,13 @@ def repair_names(body, facts):
     return "".join(pieces) + text[position:] if pieces else body
 
 
+def repeats_status(line, stored) -> bool:
+    """True when a model line is the status block again and names only stored files."""
+    match = STATUS_LINE.match(line)
+    names = CODE_NAME.findall(line)
+    return match is not None and bool(names) and set(names) <= set(stored)
+
+
 def decide_guarded(text, facts):
     """Apply the guarded rules (§12.3) to the model's answer text.
 
@@ -536,8 +556,13 @@ def decide_guarded(text, facts):
             or (facts.original_kept and claims_original_edited(body, facts))
         ):
             return GuardedAnswer(host_answer(facts), "replaced")
-        kept = neutralise_notice_lines(body).rstrip()
-        return GuardedAnswer(f"{kept}\n\n{status_line(facts)}", "appended")
+        # The model copies the status block of an earlier answer; one true copy is enough.
+        status = status_line(facts)
+        lines = [
+            line for line in body.split("\n") if not repeats_status(line, facts.stored)
+        ]
+        kept = neutralise_notice_lines("\n".join(lines)).rstrip()
+        return GuardedAnswer(f"{kept}\n\n{status}" if kept else status, "appended")
     kept = neutralise_notice_lines(body).rstrip()
     answer = f"{kept}\n\n{status_line(facts)}" if kept else status_line(facts)
     notice = file_claim_notice(body, facts.files, strict=True)

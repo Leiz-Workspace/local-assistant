@@ -113,7 +113,7 @@ export function requestFor(path, { record = null, threshold, system, maxBytes })
  * The /chat/stream (or /context/usage) body for one request. A history policy is sent only on the legacy
  * path; the server refuses it together with a summary (compact_policy_conflict).
  */
-export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [] }) {
+export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [], conversationArtifactIds = [] }) {
   const body = { messages: request.messages, preset, context_strategy: strategy };
   if (request.compact) body.compact = request.compact;
   else if (history) body.history_policy = { mode: history };
@@ -130,6 +130,8 @@ export function chatBody(request, { preset, strategy, history, threshold, attach
   if (projectFileIds?.length) body.project_file_ids = projectFileIds;
   // Kept uploads of earlier turns, which code.run may open when the server enables it (ADR-222).
   if (conversationFileIds?.length) body.conversation_file_ids = conversationFileIds;
+  // Files earlier answers created; the server opens one only on an edit request (ADR-222 §14).
+  if (conversationArtifactIds?.length) body.conversation_artifact_ids = conversationArtifactIds;
   return body;
 }
 
@@ -158,6 +160,21 @@ export function conversationFileIds(path) {
       const id = typeof file?.fileId === "string" ? file.fileId.toLowerCase() : "";
       if (!mountable(file?.name)) continue;
       if (KEPT_FILE.test(id) && !ids.includes(id) && ids.length < MAX_CONVERSATION_FILES) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * The ids of the files earlier answers on the path created, newest first, with the same cap and
+ * suffixes. Empty means the request carries no conversation_artifact_ids and is unchanged.
+ */
+export function conversationArtifactIds(path) {
+  const ids = [];
+  for (const message of (path || []).slice(0, -1).filter((item) => item?.role === "assistant").reverse()) {
+    for (const file of [...(message.artifacts || [])].reverse()) {
+      const id = typeof file?.id === "string" ? file.id.toLowerCase() : "";
+      if (mountable(file?.name) && KEPT_FILE.test(id) && !ids.includes(id) && ids.length < MAX_CONVERSATION_FILES) ids.push(id);
     }
   }
   return ids;
