@@ -9956,3 +9956,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Lời kể, tên tệp và chữ không dấu** (nhánh `fix/edit-answer-name-unaccented`): sau khi sửa Excel, câu trả lời được xem bảng vừa lưu; bản sao sau không lấy lại tên bản trước (ADR-230 §24); yêu cầu tạo tệp gõ không dấu bật đúng công cụ (ADR-203 §29). PR #334 LIVE 20:58. Thử trên giao diện web: 4/4 lần sửa Excel liên tiếp đúng lời kể và tên ("bản sửa" đến "bản sửa 4"), Word không dấu đúng; "lap bang excel…" không ra tệp vì model không gọi công cụ (sửa ở mục dưới).
 - **Model bỏ qua công cụ** (nhánh `fix/host-runs-skipped-edit`): sau một lần nhắc mà model vẫn chỉ nói đã sửa thì harness tự chạy bước sửa (ADR-230 §25); yêu cầu tạo tệp cũng được nhắc một lần, "viet file…" được nhận, tên tệp không còn dạng URL (ADR-203 §29). Đo khi phát triển: sửa 18/18, tạo 9/9. Chưa thử trên app production.
 - **Còn lại:** `bien-dong-dat-dai` không có bản gốc chung; hạn rà soát 01/01, 01/3 và 01/7/2027 ở ADR-232 §6.
+
+## 2026-12-25 — ADR-226 §14: FLUX.2 chạy live cho tạo ảnh
+
+- **Bật:** `ASSISTANT_IMAGE_MODEL=flux2-klein-4b` theo danh sách model chủ dự án chốt; app lên lại 23:12. Ba ảnh thử tiếng Việt qua web đều ra ảnh; "mèo tam thể" ra mèo vằn.
+- **Chậm:** 137,5, 81,0 và 59,8 s, so với tối đa 19,5 s lúc đo ngày 2026-12-18; timeout là 147 s. Nhiều khả năng do weights 16 GB phải đọc lại từ SSD SATA khi RAM thiếu. Chưa sửa.
+- **Chữ "Stable Diffusion 1.5"** trong menu và trợ giúp CLI (nhánh `fix/image-model-neutral-text`) đổi thành "mô hình ảnh". Hai chuỗi này không gửi cho model: identity TPE-2 p4, p5, p51, passive 19 pass, digest không tạo lại. TPE-2 policy, runner và strata 210 pass; menu, router, artifact và `/image` với FLUX 68 pass; capabilities, golden, CLI, media 291 pass, 2 skip. Không chạy full suite cục bộ.
+- **Lip sync** tạm bỏ theo chủ dự án: LatentSync 1.6 bị đánh giá chưa đạt (miệng mờ, nhấp nháy, sai khẩu hình).

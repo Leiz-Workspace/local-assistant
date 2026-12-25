@@ -6,6 +6,8 @@
 
 **Bổ sung 2026-12-18:** §13 thêm FLUX 3 Image Klein (`ASSISTANT_IMAGE_MODEL=flux3-klein`, giấy phép FLUX Kommunity đã được chủ dự án chấp nhận) làm backend tạo và sửa ảnh, envelope `unmeasured`; §10.5 đăng ký arm đo của nó (chưa chạy).
 
+**Cập nhật 2026-12-25:** chủ dự án duyệt và FLUX.2 đã chạy live cho tạo ảnh từ 23:12 (§14). Đoạn Trạng thái ở trên là lịch sử; mặc định trong mã vẫn là `sd15`.
+
 **Gốc:** `production` `d193eb0`, nhánh `feat/image-flux2-klein` (gói IMG-1 của kế hoạch nâng cấp model 2026-12-17).
 
 **Liên quan:** ADR-204 (SD 1.5, worker uv cô lập, bộ lọc an toàn fail-closed, lease GPU với voice), ADR-201 (`common.env`), gói INFRA-2/INFRA-4 (lease GPU độc quyền, broker tạm dừng CORE; chưa có), `docs/GENERATION_CANDIDATE_SCREENING.md`.
@@ -564,6 +566,8 @@ Hệ quả khi đã ghép, cờ vẫn tắt:
   - `apps/harness/static/aevra/tool_capabilities.js`.
 
   Đoạn chữ đó đi vào request gửi model, nên chưa đổi; mục đích là giữ nguyên byte của TPE-2. Khi bật FLUX, cần đổi cả hai chỗ và đo lại TPE-2 identity.
+
+  **Đã đóng 2026-12-25 (§14.3).** Đính chính: hai đoạn chữ này chỉ dùng cho menu web và trợ giúp CLI, không đi vào request gửi model.
 - O6 (2026-12-18, sau khi gộp O5) — **đã đóng 2026-12-18**: ~~điều kiện gate đã đăng ký của arm `flux3-klein` (§10.5) đòi mọi ảnh được giữ có nhãn AI khi đi qua app; quyết định O5 để `ASSISTANT_MEDIA_AI_LABEL=off` mặc định, nên với cấu hình mặc định ảnh FLUX 3 không có nhãn. Điều kiện vẫn được kiểm ở chế độ `visible`. Chủ dự án cần quyết: (a) bật `flux3-klein` chỉ cùng `visible`, hoặc (b) nới điều kiện đã đăng ký cho `off` trong một commit `bench:` riêng có ghi duyệt.~~ Chủ dự án chọn (b) ngày 2026-12-18 ("làm 2 cái này đi"). Điều kiện nhãn của gate giờ theo chế độ (`visible`: nhãn vẽ cộng XMP; `metadata`: chỉ XMP, không vẽ; `off`: không ghi gì và không trượt gate). Sửa đổi nằm ở §10.5, trong commit `bench:` riêng trước mọi lần chạy; câu gốc giữ lại dạng gạch.
 - O7 (2026-12-18, sau khi gộp O5) — **đã đóng 2026-12-18**: ~~trường `license` của manifest ghim `configs/image-model-flux3-klein.json` (SHA-256 `ed6ee6ba…`) vẫn ghi "content filter and visible AI label mandatory", trong khi từ O5 code không ép nhãn cho đầu ra FLUX 3 (`off` mặc định). Manifest không được sửa hay ghim lại âm thầm; chủ dự án quyết có đăng ký lại manifest với câu chữ mới (đổi SHA trong §10.5, §13 và test ghim) hay giữ nguyên.~~ Chủ dự án chọn đăng ký lại ngày 2026-12-18 ("làm 2 cái này đi"), trong commit `bench:` riêng, trước mọi lần chạy IMG-001 và EDIT-001. Chỉ trường `license` đổi; mọi trường khác và 22 mục `files` giữ nguyên byte. Câu mới: "content filtering per Section 2.e(i) mandatory; AI disclosure per Section 2.e(ii) only to the extent required by applicable law, implemented as the ASSISTANT_MEDIA_AI_LABEL flag (off default, owner enables when sharing)". Lý do: câu cũ nói nhãn AI hiển thị là bắt buộc, không đúng với §2.e(ii) (dòng 33 của `LICENSE.md`): lọc nội dung là bắt buộc, còn công bố AI chỉ bắt buộc trong phạm vi luật áp dụng đòi; code theo cờ từ O5. *Đính chính (2026-12-18, sau review; chỉ ghi chú ADR, manifest không đổi byte, SHA-256 `bdd88097…` giữ nguyên):* §2.e(i) của giấy phép **không** bắt buộc riêng bộ lọc: nó cho chọn (A) duy trì bộ lọc nội dung, hoặc (B) bảo đảm đầu ra được duyệt nội dung trái luật hay vi phạm trước khi phân phối. Bản triển khai này chọn (A), bộ lọc của app, nên với bản triển khai này lọc nội dung là bắt buộc; cụm "content filtering per Section 2.e(i) mandatory" trong trường `license` phải đọc theo nghĩa đó, không phải là giấy phép cấm cách (B). Đăng ký lại manifest với câu chữ khác chỉ làm khi chủ dự án yêu cầu. SHA-256 cũ `ed6ee6ba8a2bb64fc55d52201c0efe8e016a095cd023cdd697083c3773f5d501` → mới `bdd88097741f099faeb5a461ba5751d3cbff2a60ac7fed4ede2ca21962487406`; đã đổi ở §10.5 và trong test ghim. Không loader nào đọc hay so SHA-256 của chính manifest, và không mã nào phân tích chuỗi `license`.
 
@@ -585,6 +589,36 @@ Hệ quả khi đã ghép, cờ vẫn tắt:
 **Kiểm môi trường worker (không nạp trọng số):** `CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=4 nice -n 10 uv run --offline --frozen --script scripts/image_generation_worker_flux3.py --help` chạy được offline. Một kiểm cấu trúc chỉ đọc header và config (không tensor nào) trong cùng môi trường: `model_type` `flux-3-image-distilled`; 359 khóa sau chuyển đổi của checkpoint fp8r khớp 359 khóa của `Flux3Transformer2DModel` (thiếu 0, thừa 0); VAE `AutoencoderKLFlux2` 32 kênh latent; pipeline có `image_processor`, `scheduler` (shift 6,93), `transformer`, `vae`; chat template của tokenizer khớp processor; `Qwen3VLForConditionalGeneration` import được. Mọi tệp ≤ 8 MiB của snapshot khớp sha256 trong manifest.
 
 **Rollback:** bỏ `ASSISTANT_IMAGE_MODEL` (hoặc đặt `sd15`/`flux2-klein-4b`) rồi `aevra-stack down/up`. Gỡ hẳn: xóa thư mục snapshot và môi trường uv `image-generation-worker-flux3-*` trong `~/.cache/uv/environments-v2`.
+
+## 14. Bật FLUX.2 cho tạo ảnh trên bản chạy (2026-12-25)
+
+### 14.1 Quyết định và cách bật
+
+- Chủ dự án xem ảnh ngày 2026-12-21 ("Tôi đã check kết quả của Flux, tốt hơn SD1.5 rất rất nhiều") và chốt danh sách model ngày 2026-12-25. Phép so cặp mù ở §10.4 bước 3 không được chạy; quyết định dựa trên lần xem trực tiếp này.
+- Cấu hình live thêm `ASSISTANT_IMAGE_MODEL=flux2-klein-4b`; 18/18 tệp weights khớp SHA-256 của manifest; restart CORE và app lúc 23:12. Không đổi mã.
+- Sửa ảnh vẫn tắt: envelope chưa có `edit_max_references` (ADR-227 §9.2.1).
+- Phải giữ snapshot SD 1.5, vì bộ lọc an toàn của nó là bộ lọc bắt buộc của FLUX.2.
+
+### 14.2 Thử trên giao diện web
+
+Ba yêu cầu `/image` tiếng Việt liên tiếp, 1024×1024, 4 bước, `cuda-sequential`, cạnh CORE. Đây là lần thử sau khi bật, không phải lần đo đã đăng ký.
+
+| Ảnh | Thời gian | Nội dung |
+|---|---:|---|
+| Ruộng bậc thang | 137,5 s | đúng yêu cầu |
+| Mèo tam thể | 81,0 s | ra mèo vằn, không phải tam thể |
+| Cà phê sữa đá | 59,8 s | đúng yêu cầu |
+
+- Chậm hơn nhiều so với §10.6.3 (1024 px: p50 15,6 s, tối đa 19,5 s). Lần 137,5 s cách `timeout_seconds` 147 chưa tới 10 s.
+- Quan sát: ổ chứa weights là SSD SATA, đọc khoảng 270 MB/s lúc chạy; `workingset_refault_file` của app tăng khoảng 41 GB sau hai ảnh; swap 8 GiB đã đầy; RAM khả dụng trước job khoảng 20 GB (lần đo 2026-12-18 thấp nhất trong job 1024 px là 21,5 GB).
+- Suy luận, chưa đo tách riêng: page cache không giữ đủ khoảng 16 GB weights nên mỗi job đọc lại từ đĩa.
+- Việc mở: đọc weights từ ổ nhanh hơn hoặc giảm RAM nền; chưa nới `timeout_seconds` khi chưa có số đo mới.
+
+### 14.3 Chữ hiển thị
+
+Menu web và trợ giúp CLI đổi từ "Stable Diffusion 1.5" sang "mô hình ảnh", đúng với cả ba backend. Các bộ identity TPE-2 (p4, p5, p51, passive) xanh mà không tạo lại digest, nên byte request không đổi và không cần đo lại bằng model thật. Golden capabilities cập nhật đúng hai chuỗi này.
+
+**Rollback:** bỏ dòng `ASSISTANT_IMAGE_MODEL` rồi `aevra-stack down core`, `aevra-stack up core`.
 
 ## Kiểm thử phần mềm
 
