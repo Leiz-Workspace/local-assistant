@@ -1331,3 +1331,16 @@ Model thật (dev, không đăng ký): hội thoại hai lượt 24/24 trước 
 - câu trả lời ở lượt gọi thứ hai (sau khi chương trình lỗi) đi theo luồng, nên harness giữ lại phần cuối dòng tới khi biết đó có phải link không.
 
 Chạy lại trên 900 câu đã lưu: không còn link giả, và dọn theo luồng cho kết quả giống dọn cả câu. Model thật (dev, không đăng ký): 24/24 câu về biểu đồ và tính toán không còn link giả; không lượt nào trong số này có chương trình lỗi, nên đường luồng mới được kiểm bằng test và câu đã lưu.
+
+## 23. Chỗ đặt dòng mới trong Excel (2026-12-25)
+
+**Lỗi.** Khi thử trên giao diện web, "Thêm hàng Cà phê 70" có một lần nằm trên dòng cuối, còn câu trả lời ghi là ở cuối. Khi đo lại còn gặp lỗi thứ hai, 2/2 lần: "Thêm hai hàng Phở 60 và Bún 55" để một dòng trống ở giữa. Planner ghi `at` 4 và 5 cho danh sách dừng ở dòng 3, mà số dòng của v2 là số trước khi sửa.
+
+**Cách sửa** (`rows_in_place` trong `edit_plan_checks.py`, chạy cùng `tidied`):
+
+- Người dùng không nêu chỗ đặt thì dòng mới vào cuối danh sách, trên dòng tổng nếu có. Chỉ làm khi sheet là một danh sách liền: không có dòng trống, dòng tên nhóm hay ghi chú, và kế hoạch không sửa ô nào khác trong sheet đó.
+- Dòng chèn quá dòng cuối, khi không có dòng tổng, luôn thành thêm vào cuối, nên không còn dòng trống.
+- Nhiều dòng cùng một chỗ người dùng nêu ("ngay sau hàng Trà") thì đứng liền nhau. Nêu hai chỗ thì giữ như kế hoạch.
+- Chỗ người dùng nêu ("đầu danh sách", "trước", "hàng 3", "theo thứ tự") được giữ nguyên.
+
+**Giới hạn.** Sheet có nhóm, ghi chú cuối bảng hoặc kế hoạch kèm sửa ô khác thì vẫn theo kế hoạch của planner. Các vòng đo có đăng ký giữ nguyên, không chạy lại.

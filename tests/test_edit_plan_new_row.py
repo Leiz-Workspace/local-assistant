@@ -671,3 +671,100 @@ def test_a_stated_number_goes_to_the_named_column(said, op, place):
     raw = json.dumps({"schema": "edit-plan-v2", "ops": [op]})
     done = checks.plan_ops(checks.tidied(raw, facts, said))
     assert [item["cell"] for item in done] == [place]
+
+
+# --- where a new row goes ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("total", [True, False])
+@pytest.mark.parametrize("at", [2, 4, 5])
+@pytest.mark.parametrize(
+    "said",
+    [
+        PLAIN,
+        "them mat hang Gang tay, so luong 30",
+        "Thêm hàng sau vào bảng: Găng tay 30",
+        "Thêm Găng tay 30 vào file ở trên",
+    ],
+)
+def test_a_row_without_a_place_goes_to_the_end(monkeypatch, tmp_path, said, at, total):
+    rows = edited(monkeypatch, tmp_path, said, [insert(at, "Găng tay", 30)], total)
+    assert rows[:5] == [*GOODS, ["Găng tay", 30]]
+    assert rows[5:] == ([["Tổng", "=SUM(B2:B6)"]] if total else [])
+
+
+@pytest.mark.parametrize(
+    ("said", "at"),
+    [
+        ("Thêm hàng Găng tay 30 vào đầu danh sách", 2),
+        ("Chèn hàng Găng tay 30 ngay sau hàng Xẻng", 4),
+        ("Chèn Găng tay 30 trước Bình tưới", 4),
+        ("chen Gang tay 30 truoc Binh tuoi", 4),
+        ("Thêm Găng tay 30 vào hàng 3", 3),
+        ("Insert Găng tay 30 below Xẻng", 4),
+        ("Thêm Găng tay 30, giữ danh sách theo thứ tự chữ cái", 4),
+    ],
+)
+def test_a_place_the_message_names_is_kept(monkeypatch, tmp_path, said, at):
+    rows = edited(monkeypatch, tmp_path, said, [insert(at, "Găng tay", 30)])
+    assert rows[at - 2] == ["Găng tay", 30]
+    assert [row for row in rows if row[0] != "Găng tay"][:4] == GOODS
+
+
+@pytest.mark.parametrize("total", [True, False])
+@pytest.mark.parametrize("first", [3, 6, 7])
+def test_two_plain_rows_leave_no_gap(monkeypatch, tmp_path, first, total):
+    ops = [insert(first, "Găng tay", 30), insert(first + 1, "Kéo", 4)]
+    said = "Thêm hai hàng Găng tay 30 và Kéo 4"
+    rows = edited(monkeypatch, tmp_path, said, ops, total)
+    assert rows[:6] == [*GOODS, ["Găng tay", 30], ["Kéo", 4]]
+    assert rows[6:] == ([["Tổng", "=SUM(B2:B7)"]] if total else [])
+
+
+@pytest.mark.parametrize("second", [4, 5])
+def test_two_rows_at_one_named_place_stay_together(monkeypatch, tmp_path, second):
+    ops = [insert(4, "Găng tay", 30), insert(second, "Kéo", 4)]
+    said = "Chèn hai hàng Găng tay 30 và Kéo 4 ngay sau hàng Xẻng"
+    rows = edited(monkeypatch, tmp_path, said, ops)
+    new = [["Găng tay", 30], ["Kéo", 4]]
+    assert rows == [*GOODS[:2], *new, *GOODS[2:], ["Tổng", "=SUM(B2:B7)"]]
+
+
+def test_two_named_places_are_kept(monkeypatch, tmp_path):
+    ops = [insert(4, "Găng tay", 30), insert(5, "Kéo", 4)]
+    said = "Chèn Găng tay 30 sau Xẻng và chèn Kéo 4 sau Bình tưới"
+    rows = edited(monkeypatch, tmp_path, said, ops)
+    assert [row[0] for row in rows[:6]] == [
+        "Chậu đất",
+        "Xẻng",
+        "Găng tay",
+        "Bình tưới",
+        "Kéo",
+        "Phân bón",
+    ]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [["Rau", None], ["Cải", 5], ["Thịt", None], ["Bò", 9]],
+        [["Cải", 5], [None, None], ["Bò", 9], ["Gà", 7]],
+        [["Cải", 5], ["Bò", 9], ["Gà", 7], ["Ghi chú: giá tháng 5", None]],
+    ],
+    ids=["groups", "gap", "note"],
+)
+def test_a_sheet_that_is_not_one_plain_list_keeps_the_planned_row(rows):
+    book = openpyxl.Workbook()
+    book.active.title = "Kho"
+    for row in [["Tên", "Giá"], *rows]:
+        book.active.append(row)
+    facts = checks.read_facts("xlsx", saved(book))
+    ops = [insert(4, "Cà rốt", 3)]
+    assert checks.rows_in_place(ops, facts, "Thêm Cà rốt 3 vào file") == ops
+
+
+def test_a_row_beside_another_change_keeps_its_place():
+    facts = checks.read_facts("xlsx", store_book(total=False))
+    ops = [insert(5, "Găng tay", 30), cell("B6", 22)]
+    said = "Thêm Găng tay 30 và tính lại số Phân bón"
+    assert checks.rows_in_place(ops, facts, said) == ops

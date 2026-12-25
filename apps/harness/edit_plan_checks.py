@@ -73,6 +73,20 @@ SCALES = {"nghin": 3, "ngan": 3, "k": 3, "thousand": 3, "ty": 9, "ti": 9}
 BELOW_TOTAL = re.compile(
     r"\b(?:duoi|sau|below|under|after)\s+(?:the\s+)?(?:(?:dong|hang)\s+)?\W?(?:tong|total)"
 )
+# Where in the list a new row should go. Accents count when the message has them: "dầu" is
+# not "đầu". "các hàng sau:" and "file ở trên" name no place in the list.
+ROW_PLACE = re.compile(
+    r"\b(?:trước|sau|trên|dưới|giữa|đầu|kề|cạnh|xen|thứ tự|vị trí|"
+    r"(?:vào|trong|thuộc|của|ở) (?:nhóm|mục|phần|khu)|(?:hàng|dòng|row|line) (?:số |thứ )?\d+|"
+    r"before|after|above|below|under|between|top|first|next|order|sorted|group|section)\b"
+)
+ROW_PLACE_PLAIN = re.compile(fold(ROW_PLACE.pattern))
+NO_ROW_PLACE = re.compile(
+    r"\bsau(?: (?:đây|day))?(?= *(?:[:,.]|$| (?:vào|vao)\b))|"
+    r"\b(?:file|tệp|tep|bảng(?: tính)?|bang(?: tinh)?|excel|sheet) (?:(?:ở|o|bên|ben|phía|phia) )?"
+    r"(?:trên|tren|trước|truoc)(?= *(?:[:,.;!?]|$))|"
+    r"\b(?:trước|truoc) (?:đó|do)\b"
+)
 # Rows given by a neighbour or as "all the others", on folded words.
 OTHER_ROWS = re.compile(
     r"\b(?:duoi|tren|sau|truoc|canh|ke|giua|khac|con lai|tru|giu|kia|moi (?:dong|hang)|"
@@ -981,6 +995,65 @@ def above_total(op, facts, said):
     return {"op": "append_row", "sheet": op["sheet"], "values": op.get("values")}
 
 
+def row_places(said):
+    """How many places in a list the message names for its new rows, outside quoted texts."""
+    spoken = ANY_QUOTED.sub(" ", unicodedata.normalize("NFC", said or "")).casefold()
+    spoken = NO_ROW_PLACE.sub(" ", " ".join(spoken.split()))
+    pattern = ROW_PLACE_PLAIN if spoken.isascii() else ROW_PLACE
+    return len(pattern.findall(spoken))
+
+
+def one_plain_list(facts, sheet):
+    """Whether the sheet is one list: no gap, group heading or note between its rows."""
+    last, total = facts.last_rows.get(sheet, 0), facts.totals.get(sheet)
+    if total is not None and total != last:
+        return False
+    filled = {
+        row: cells for (name, row), cells in data_rows(facts).items() if name == sheet
+    }
+    end = last if total is None else total - 1
+    return set(filled) == set(range(2, end + 1)) and all(
+        len(cells) > 1 for cells in filled.values()
+    )
+
+
+def rows_in_place(ops, facts, said):
+    """The plan with its new rows at the end of the list, or together, as the message asks.
+
+    Live 2026-12-25: "Thêm hàng Cà phê 70" went above the last row in one run, and two new
+    rows numbered 4 and 5 under a list that ends at row 3 left row 5 empty: the numbers are
+    rows of the file before the change. A place the message names is kept.
+    """
+    added = [op for op in ops if op.get("op") in ("insert_row", "append_row")]
+    inserts = [op for op in added if op.get("op") == "insert_row"]
+    sheets = {op.get("sheet") for op in added}
+    if not inserts or len(sheets) != 1:
+        return ops
+    (sheet,) = sheets
+    spots = [op.get("at") for op in inserts]
+    if sheet not in facts.last_rows or not all(isinstance(at, int) for at in spots):
+        return ops
+    places, total = row_places(said), facts.totals.get(sheet)
+    # Another change in the sheet may count its rows from the planned place.
+    alone = all(
+        op in added or str(op.get("value", op.get("formula", ""))).startswith("=")
+        for op in ops
+        if op.get("sheet") == sheet
+    )
+    past = total is None and min(spots) > facts.last_rows[sheet]
+    if past or (not places and alone and one_plain_list(facts, sheet)):
+        return [
+            {"op": "append_row", "sheet": sheet, "values": op.get("values")}
+            if op in inserts
+            else op
+            for op in ops
+        ]
+    first = spots[0]
+    if places == 1 and alone and spots == list(range(first, first + len(spots))):
+        return [{**op, "at": first} if op in inserts else op for op in ops]
+    return ops
+
+
 def only_adds(said):
     """Whether the message asks for new content and for no change of what is there."""
     spoken = fold(ANY_QUOTED.sub(" ", unicodedata.normalize("NFC", said or "")))
@@ -1312,8 +1385,8 @@ def tidied(raw, facts, said):
     """The plan without what the host can settle alone, or ``raw`` when it is fine.
 
     Texts written over themselves go; a change the message spells out is written where it
-    belongs, before any row is added; a new row carries its own values and stays above the
-    totals row; and the part of a request that only adds never writes over a value.
+    belongs, before any row is added; a new row carries its own values, goes to the end of
+    the list unless the message names a place and stays above the totals row; and the part of a request that only adds never writes over a value.
     """
     ops = slide_order(plan_ops(raw), facts, said)
     left = [op for op in ops if not writes_same_text(op, ops, facts)]
@@ -1322,6 +1395,7 @@ def tidied(raw, facts, said):
         left = apart_from(left, changes)
     left = [above_total(op, facts, said) for op in whole_rows(left)]
     left = own_cells_only(left, facts, rest)
+    left = rows_in_place(left, facts, said)
     if not changes:
         left = with_stated_value(left, facts, said)
     return with_ops(raw, changes + with_numbers(left, facts, rest))
