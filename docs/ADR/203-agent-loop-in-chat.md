@@ -885,3 +885,15 @@ Rollback: revert the commit. No flag and no migration.
 **Limits.** Document templates (ADR-232), workbooks and slides are not covered. A request that names an opening text without giving it still depends on the model.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 29. File requests typed without accents (2026-12-25)
+
+**Defect.** "tao file word noi quy chung cu" got manual steps instead of a file. The creation rules (§13) match accented words, so the turn offered no creation tool. Edit requests already read unaccented text.
+
+**Fix** (`unaccented_request.py`, called by `creation_intent`). A line that holds no accent and reads as Vietnamese gets the accents back on the words the rules need, and then goes through the same rules. The guards (negation, how-to questions, existing files, reading or translating a file) therefore still apply. A word with several readings is decided by its neighbours: "dung tao" is "đừng tạo", while "gom dung" is not. English lines stay as they are. A short unaccented yes ("co, lam di") accepts the offer of the turn before it; "da" and "chan" are not a yes. The user's own text is never changed, so dictated sentences enter the file as typed.
+
+"Dịch vụ" (service) is also no longer read as "dịch" (translate): "Tạo báo giá dịch vụ ra file excel" offered no tool before.
+
+**Checks.** 642 accented strings from the test files, compared with their unaccented form: 3 differ, all artificial English-Vietnamese mixes. Development measurement with the real model: 5 of 5 unaccented requests gave the right kind of file; "dung tao file word…" and "lam sao de tao file word…" gave none.
+
+**Limit.** An unaccented image request ("tao anh…") is still not read, because "anh" is also a pronoun.

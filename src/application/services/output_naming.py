@@ -26,6 +26,9 @@ KEEP_TOKENS = 2
 KEEP_CHARS = 6
 # A label an earlier host name already carries, with its collision number.
 HOST_LABEL = re.compile(r"(?: - (?:bản sửa|kết quả)(?: \d+)?)+$")
+# The collision number of a host copy, and the most earlier copies worth naming.
+COPY_NUMBER = re.compile(r"(?<= - bản sửa) (?P<number>[2-9]|[1-9]\d{1,2})$")
+COPIES = 100
 # Invisible and bidi characters (assistant_prompt.INVISIBLE covers U+202A–202E, U+2066–2069).
 HIDDEN = re.compile("[" + INVISIBLE + "]")
 # Characters a download name may not carry (artifact_store.display_name) and controls.
@@ -157,6 +160,24 @@ def kept_stem(stem):
     )
     text = " ".join(UNSAFE.sub(" ", text).split())
     return text.strip(" .")
+
+
+def earlier_copies(name):
+    """The names of the copies that came before the host copy ``name``.
+
+    "A - bản sửa 3.xlsx" follows "A - bản sửa.xlsx" and "A - bản sửa 2.xlsx". A long
+    conversation may no longer name them, and a new copy must not take their names.
+    """
+    stem, suffix = split_suffix(unicodedata.normalize("NFC", str(name)))
+    match = COPY_NUMBER.search(stem)
+    if match is None:
+        return ()
+    last = min(int(match["number"]), COPIES)
+    base, dot_suffix = stem[: match.start()], f".{suffix}" if suffix else ""
+    return tuple(
+        f"{base}{'' if number == 1 else f' {number}'}{dot_suffix}"
+        for number in range(1, last)
+    )
 
 
 def host_output_name(program_name, inputs, user_texts, taken, outputs=()):
