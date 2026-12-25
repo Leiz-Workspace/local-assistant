@@ -2113,6 +2113,15 @@ class ToolRegistry:
             and asks_edit(self.file_latest)
         )
 
+    def edit_source(self):
+        """The one file an edit request can mean: the only one, or the only one it names."""
+        from src.application.services.created_files import names_file
+
+        names = [item.name for item in self.file_inputs_now()]
+        if len(names) != 1:
+            names = [name for name in names if names_file(self.file_latest, name)]
+        return names[0] if len(names) == 1 else None
+
     def creation_seconds(self):
         """Return the longest bound of the creation tools in this catalog, or 0.
 

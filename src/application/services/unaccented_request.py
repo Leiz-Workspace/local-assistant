@@ -18,6 +18,7 @@ from src.application.services.file_claim_guard import fold
 # Words that no English sentence holds by chance: one is enough to read the line as Vietnamese.
 STRONG = re.compile(
     r"\b(?:tao|soan|xuat|chuan bi|luu|lam|khong|cho (?:toi|minh|em|anh|chi)|"
+    r"viet (?:mot|file|tep|don|bao cao|thong bao|van ban|noi dung|cho|giup)|"
     r"lap (?:mot|file|tep|bang|bao cao|danh sach|ke hoach|cho|giup)|"
     r"(?:^|(?:toi|minh|em|anh|chi) )can (?:mot|1|file|tep|cai) (?:\S+ )?(?:word|excel|pdf|slide)|"
     r"(?:chuyen|doi|bien)\b.*\b(?:sang|thanh))\b"

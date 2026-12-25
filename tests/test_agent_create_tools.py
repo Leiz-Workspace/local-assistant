@@ -1440,3 +1440,42 @@ def test_stream_agent_failure_before_any_step_is_one_error_frame(
     events = frames(response.text)
     assert [kind for kind, _ in events] == ["error"]
     assert json.loads(events[0][1])["code"] == "agent_invalid_action"
+
+
+class ScriptedO3:
+    """An O3 model that replays (text, calls) steps and keeps each conversation it saw."""
+
+    def __init__(self, *steps):
+        self.steps, self.seen = list(steps), []
+
+    async def agent_call(self, conversation, **options):
+        self.seen.append([dict(item) for item in conversation])
+        return *self.steps.pop(0), {}
+
+
+@pytest.mark.parametrize(
+    ("ask", "ready", "steps", "ran"),
+    [
+        # Live 2026-12-25: the model wrote the table in the chat and made no file.
+        ("Lập bảng excel chi phí", "sheet", [("Nội dung bảng: ...", []), "call"], 1),
+        # A real question is asked again and stands.
+        ("Lập bảng excel chi phí", "sheet", [("Gồm gì?", []), ("Gồm gì?", [])], 0),
+        ("Thủ đô của Việt Nam là gì?", "sheet", [("Hà Nội.", [])], 0),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_skipped_creation_is_asked_for_once(ask, ready, steps, ran):
+    make = [{"name": "sheet.create_xlsx", "arguments": {"request": ask}}]
+    steps = [("", make) if step == "call" else step for step in steps]
+    if ran:
+        steps.append(("Đã tạo tệp.", []))
+    tools = ReadyTools([CREATE_TOOLS["sheet.create_xlsx"]])
+    registry = full_registry(tools, creation=ALL_ON.for_request(ask))
+    model = ScriptedO3(*steps)
+    loop = AgentLoop(model, registry, mode="auto", engine="o3", decision_only=True)
+    result = await loop.run([{"role": "user", "content": ask}])
+    assert len(tools.calls) == ran and not model.steps
+    assert result.answer == steps[-1][0]
+    if len(steps) > 1:
+        reminder = model.seen[1][-1]
+        assert reminder["role"] == "user" and "sheet.create_xlsx" in reminder["content"]

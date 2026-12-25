@@ -14,7 +14,12 @@ import pytest
 from openpyxl import Workbook, load_workbook
 
 from apps.harness import edit_plan_tool
-from src.application.services.agent_loop import EDIT_NUDGE, AgentLoop
+from src.application.services.agent_loop import (
+    EDIT_NUDGE,
+    EDIT_TOOL,
+    AgentLoop,
+    documents_due,
+)
 from src.application.services.edit_plan_contract import decode_edit_plan
 from src.application.services.file_claim_guard import NOTICE_HEAD
 from src.application.services.file_edit_intent import asks_edit
@@ -229,12 +234,93 @@ async def test_an_answer_without_the_call_is_asked_once_more(store, monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_the_second_answer_without_a_call_stands(store, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize(
+    "second",
+    ["Có 3 loại trà, bạn muốn sửa loại nào?", "Chưa sửa được tệp.", "Tệp trống."],
+)
+async def test_a_second_answer_that_claims_no_edit_stands(store, monkeypatch, second):  # noqa: F811
     loop, model, ran, messages = edit_loop(
-        store, monkeypatch, [("Đã sửa.", []), ("Đã sửa xong.", [])]
+        store, monkeypatch, [("Đã sửa.", []), (second, [])]
+    )
+    result = await loop.run(messages)
+    assert (model.calls, ran, result.answer) == (2, [], second)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "second",
+    [
+        "Đã sửa xong.",
+        "Bạn muốn tôi sửa tệp nào?",
+        "Tôi cần biết tên của tệp. Là tệp gì?",
+    ],
+)
+async def test_the_host_runs_an_edit_the_model_skips(store, monkeypatch, second):  # noqa: F811
+    """Reminded once, the model still said "Đã sửa" and no file was edited (ADR-230 §25)."""
+    loop, model, ran, messages = edit_loop(
+        store,
+        monkeypatch,
+        [("Đã sửa.", []), (second, []), ("Đã lưu bản sao.", [])],
+    )
+    result = await loop.run(messages)
+    assert ran == [{"source": "kho.xlsx"}]
+    assert (model.calls, result.answer) == (3, "Đã lưu bản sao.")
+    assert second not in json.dumps(model.seen[2], ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_the_host_runs_no_edit_on_the_last_step(store, monkeypatch):  # noqa: F811
+    loop, model, ran, messages = edit_loop(
+        store, monkeypatch, [("Đã sửa.", []), ("Đã sửa xong.", [])], max_steps=2
     )
     result = await loop.run(messages)
     assert (model.calls, ran, result.answer) == (2, [], "Đã sửa xong.")
+
+
+@pytest.mark.parametrize(
+    ("names", "ask", "source"),
+    [
+        (("kho.xlsx",), "Đổi giá thành 9", "kho.xlsx"),
+        (
+            ("Kho 1.xlsx", "Kho 2.xlsx"),
+            "Đổi giá trong Kho 2.xlsx thành 9",
+            "Kho 2.xlsx",
+        ),
+        (("Kho 1.xlsx", "Kho 2.xlsx"), "Đổi giá thành 9", None),
+        (("Kho 1.xlsx", "Kho 2.xlsx"), "Sửa Kho 1.xlsx và Kho 2.xlsx", None),
+    ],
+)
+def test_the_host_edits_only_a_file_the_request_can_mean(store, names, ask, source):  # noqa: F811
+    owner = uuid4()
+    kept = [upload(store, owner, name, name.encode()) for name in names]
+    inputs = file_code_inputs(
+        [], [UUID(row["id"]) for row in kept], kept_of(store, owner)
+    ).inputs
+    registry = registry_for(
+        FakeRunner(), store, owner, inputs, file_edit=True, file_latest=ask
+    )
+    assert registry.edit_source() == source
+
+
+# --- the reminder to create a file --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("requested", "offered", "previous", "due"),
+    [
+        (["doc.create_docx"], {"calc", "doc.create_docx"}, set(), ["doc.create_docx"]),
+        (["doc.create_docx"], {"doc.create_docx"}, {"web.search"}, ["doc.create_docx"]),
+        (["doc.create_docx"], {"doc.create_docx"}, {"doc.create_docx"}, []),
+        (["doc.create_docx"], {"calc"}, set(), []),
+        # The edit or the program already stored a file (r9 dry run, FP-02).
+        (["deck.create_pptx"], {"deck.create_pptx"}, {EDIT_TOOL}, []),
+        (["deck.create_pptx"], {"deck.create_pptx"}, {"code.run"}, []),
+        (["image.generate"], {"image.generate"}, set(), []),
+        ([], {"calc"}, set(), []),
+    ],
+)
+def test_a_document_is_due_until_one_was_tried(requested, offered, previous, due):
+    assert documents_due(requested, offered, previous) == due
 
 
 @pytest.mark.asyncio

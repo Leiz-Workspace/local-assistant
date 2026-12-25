@@ -16,6 +16,7 @@ OFFER = "Bạn có muốn mình tạo file Word không?"
         ("tao file word noi quy chung cu gom dung ba cau: Giu yen lang.", WORD),
         ("viet cho toi mot file word don xin nghi phep", WORD),
         ("Soan thong bao cup nuoc ra word", WORD),
+        ("viet file word thong bao hop to dan pho", WORD),
         ("minh can mot file word", WORD),
         ("can file word don xin viec", WORD),
         ("lam file word ke hoach lam viec", WORD),

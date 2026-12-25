@@ -897,3 +897,11 @@ Rollback: revert the commit. No flag and no migration.
 **Checks.** 642 accented strings from the test files, compared with their unaccented form: 3 differ, all artificial English-Vietnamese mixes. Development measurement with the real model: 5 of 5 unaccented requests gave the right kind of file; "dung tao file word…" and "lam sao de tao file word…" gave none.
 
 **Limit.** An unaccented image request ("tao anh…") is still not read, because "anh" is also a pronoun.
+
+**Follow-up the same day.** On the live app "lap bang excel chi phi dam cuoi gom 3 dong" was offered the tool, but the model wrote the table in the chat. Three changes:
+
+- When the user's message asks for a document and the model answers without calling the offered tool, the host reminds it once, like the edit reminder of ADR-230 §16 (`CREATE_NUDGE`, `documents_due`). The model may still answer with a question, and that answer stands. The reminder is sent only while the turn has done nothing but read, so never after an edit or a program that may have stored the file. An image is never asked for this way.
+- "viet file ...", "viet don ..." now read as Vietnamese; "viet" alone still does not, because it is also a name in English.
+- A title that CORE writes as in a URL ("Chi_Ph%C3%AD") is read back before it names the file (`title_of`).
+
+Development measurement with the real model after these changes: 9 of 9 unaccented requests gave a file; "Tạo file word báo cáo" without a topic was still answered with a question.
