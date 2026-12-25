@@ -1677,34 +1677,45 @@
     {
      "key": "thuong_tru_nha",
      "label": "Số nhà, đường, thôn (nơi thường trú)",
-     "hint": "chỉ điền khi người dùng nêu"
+     "hint": "chỉ điền khi người dùng nói rõ, không lấy từ địa chỉ cửa hàng",
+     "stated": "thường trú|hộ khẩu"
     },
     {
      "key": "thuong_tru_xa",
-     "label": "Xã, phường, đặc khu (nơi thường trú)"
+     "label": "Xã, phường, đặc khu (nơi thường trú)",
+     "stated": "thường trú|hộ khẩu",
+     "hint": "chỉ điền khi người dùng nói rõ, không lấy từ địa chỉ cửa hàng"
     },
     {
      "key": "thuong_tru_tinh",
-     "label": "Tỉnh, thành phố (nơi thường trú)"
+     "label": "Tỉnh, thành phố (nơi thường trú)",
+     "stated": "thường trú|hộ khẩu",
+     "hint": "chỉ điền khi người dùng nói rõ, không lấy từ địa chỉ cửa hàng"
     },
     {
      "key": "noi_o_nha",
      "label": "Số nhà, đường, thôn (nơi ở hiện tại)",
-     "hint": "chỉ điền khi người dùng nêu"
+     "hint": "chỉ điền khi người dùng nói rõ, không lấy từ địa chỉ cửa hàng",
+     "stated": "thường trú|hộ khẩu|tạm trú|cư trú|nơi ở|chỗ ở|nhà ở|nhà (?:tôi|mình|em|riêng)|(?<!\\w)sống|(?:tôi|mình|em|đang|hiện|cùng) ở"
     },
     {
      "key": "noi_o_xa",
-     "label": "Xã, phường, đặc khu (nơi ở hiện tại)"
+     "label": "Xã, phường, đặc khu (nơi ở hiện tại)",
+     "stated": "thường trú|hộ khẩu|tạm trú|cư trú|nơi ở|chỗ ở|nhà ở|nhà (?:tôi|mình|em|riêng)|(?<!\\w)sống|(?:tôi|mình|em|đang|hiện|cùng) ở",
+     "hint": "chỉ điền khi người dùng nói rõ, không lấy từ địa chỉ cửa hàng"
     },
     {
      "key": "noi_o_tinh",
-     "label": "Tỉnh, thành phố (nơi ở hiện tại)"
+     "label": "Tỉnh, thành phố (nơi ở hiện tại)",
+     "stated": "thường trú|hộ khẩu|tạm trú|cư trú|nơi ở|chỗ ở|nhà ở|nhà (?:tôi|mình|em|riêng)|(?<!\\w)sống|(?:tôi|mình|em|đang|hiện|cùng) ở",
+     "hint": "chỉ điền khi người dùng nói rõ, không lấy từ địa chỉ cửa hàng"
     },
     {
      "key": "ten_hkd",
      "label": "1. Tên hộ kinh doanh bằng tiếng Việt",
      "required": true,
-     "hint": "tên người dùng đặt cho hộ, cửa hàng; chưa đặt tên thì để trống, không lấy tên người thay vào"
+     "hint": "tên người dùng đặt cho hộ, cửa hàng; chưa đặt tên thì để trống, không lấy tên người thay vào",
+     "differs": "ho_ten"
     },
     {
      "key": "ten_nn",
@@ -1719,7 +1730,8 @@
     {
      "key": "tru_so_nha",
      "label": "Số nhà, đường, thôn (trụ sở hộ kinh doanh)",
-     "required": true
+     "required": true,
+     "hint": "cả số nhà và tên đường, ví dụ 14 Lê Thanh Nghị; phường, tỉnh ghi ở ô riêng"
     },
     {
      "key": "tru_so_xa",
@@ -1863,7 +1875,7 @@
      "key": "thanh_vien",
      "label": "7. Thành viên hộ gia đình đăng ký hộ kinh doanh",
      "kind": "grid",
-     "hint": "chỉ điền khi các thành viên hộ gia đình cùng đăng ký, gồm cả chủ hộ",
+     "hint": "chỉ điền khi các thành viên hộ gia đình cùng đăng ký, gồm cả chủ hộ; đã có số định danh thì để trống quốc tịch, dân tộc, nơi thường trú, nơi ở hiện tại",
      "numbered": true,
      "columns": [
       {
@@ -1899,12 +1911,14 @@
       {
        "key": "thuong_tru",
        "label": "Nơi thường trú",
-       "width": 16
+       "width": 16,
+       "stated": "thường trú|hộ khẩu"
       },
       {
        "key": "noi_o",
        "label": "Nơi ở hiện tại",
-       "width": 14
+       "width": 14,
+       "stated": "thường trú|hộ khẩu|tạm trú|cư trú|nơi ở|chỗ ở|nhà ở|nhà (?:tôi|mình|em|riêng)|(?<!\\w)sống|(?:tôi|mình|em|đang|hiện|cùng) ở"
       },
       {
        "key": "chu_ky",
@@ -1912,6 +1926,10 @@
        "width": 11,
        "blank": true
       }
+     ],
+     "unless": [
+      "chu_the",
+      "Cá nhân"
      ]
     }
    ],
@@ -1976,7 +1994,7 @@
      "note": "(Ký và ghi họ tên)"
     }
    ],
-   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Mẫu số 1 Phụ lục II Thông tư 68/2025/TT-BTC ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Ngành chính phải ghi tên và mã ngành cấp bốn. Thuế khoán đã bỏ từ 01/01/2026 nhưng biểu mẫu vẫn còn ô này; không tự chọn phương pháp tính thuế, để người dùng hỏi cơ quan thuế.",
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Mẫu số 1 Phụ lục II Thông tư 68/2025/TT-BTC ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Ngành chính phải ghi tên và mã ngành cấp bốn; người dùng tự tra mã, không đoán mã thay họ. Thuế khoán đã bỏ từ 01/01/2026 nhưng biểu mẫu vẫn còn ô này; nếu ô phương pháp tính thuế còn trống thì nhắc người dùng hỏi cơ quan thuế.",
    "options": {
     "date_line": "head_right"
    }

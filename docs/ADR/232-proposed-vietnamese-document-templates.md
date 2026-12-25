@@ -70,7 +70,7 @@ Danh mục đầy đủ có đường dẫn: `docs/DOCUMENT_TEMPLATES.md`. Mọi
 
 ## 8. So với bản gốc (2026-12-25)
 
-Chi tiết từng mẫu và nguồn: `docs/DOCUMENT_TEMPLATE_REVIEW.md`. Bộ dựng trang có thêm bảy khả năng để giữ đúng hình thức gốc:
+Chi tiết từng mẫu và nguồn: `docs/DOCUMENT_TEMPLATE_REVIEW.md`. Bộ dựng trang có thêm các khả năng sau để giữ đúng hình thức gốc:
 
 | Khả năng | Cú pháp trong JSON | Mẫu dùng |
 |---|---|---|
@@ -80,6 +80,9 @@ Chi tiết từng mẫu và nguồn: `docs/DOCUMENT_TEMPLATE_REVIEW.md`. Bộ d�
 | Nhiều ô chung một dòng, chữ in hoa, ngày đọc bằng chữ | `{ô:short}`, `{ô:caps}`, `{ô:words}` | hộ tịch, TK05, khai sinh |
 | Tên ký ghép từ nhiều ô | `name`: `"ho ten"` | TK05 |
 | Ô đánh dấu; ô chỉ được tích khi lời người dùng có từ khớp `stated` | `{ô:boxes}`, `stated` | hộ kinh doanh |
+| Ô chỉ giữ khi lời người dùng có cách nói tương ứng (nơi thường trú, nơi ở) | `stated` ở ô hoặc cột bảng | hộ kinh doanh |
+| Ô không được lặp lại giá trị của ô khác (tên hộ và tên chủ) | `differs` | hộ kinh doanh |
+| Ô để trống theo lựa chọn ở ô khác (hộ một cá nhân không khai thành viên) | `unless` | hộ kinh doanh |
 | Cột đánh dấu X, cột để ký tay (không hỏi model) | cột bảng có `mark`, `blank` | hộ kinh doanh |
 
-Harness cũng nhận ngày model viết năm trước (`1994/04/03`), và giữ lại số giấy tờ theo đúng lời người dùng khi model viết thêm chữ quanh số đó. Số tiền model viết bằng chữ được khớp lại với con số người dùng nêu.
+Harness cũng nhận ngày model viết năm trước (`1994/04/03`), và giữ lại số giấy tờ theo đúng lời người dùng khi model viết thêm chữ quanh số đó. Số tiền model viết bằng chữ được khớp lại với con số người dùng nêu. Ngày ký văn bản chỉ được giữ khi người dùng viết đúng ngày đó hoặc nói "hôm nay", "ngày mai"; các con số rời trong câu không đủ.
