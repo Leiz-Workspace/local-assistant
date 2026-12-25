@@ -24,6 +24,7 @@ from apps.harness.inference import IncompleteCompletion, ProductInference
 from src.application.ports.inference import InferenceFailure
 from src.application.services import document_templates
 from src.application.services.office_plan_contract import response_schema
+from src.application.services.plan_script import without_east_asian
 from src.infrastructure import office_create
 from src.infrastructure.artifact_store import ArtifactStore
 from src.infrastructure.office_create import OfficeWorkerError
@@ -186,7 +187,9 @@ async def test_docx_turn_plans_once_builds_and_stores_a_new_artifact(store, capl
     assert document_tools.UNTRUSTED in evidence and "Tool result: /docx" in evidence
     # One plan call: history kept, host task and the whole request in the last turn.
     (call,) = planner.calls
-    assert call["schema"] == response_schema("docx", allow_images=False)
+    assert call["schema"] == without_east_asian(
+        response_schema("docx", allow_images=False)
+    )
     assert call["messages"][:2] == history and call["evidence"] == (b"attached notes",)
     task = call["messages"][-1]["content"]
     assert task.startswith("Host task: write the plan of a Word document")
@@ -260,7 +263,9 @@ async def test_docx_places_only_offered_images(store):
     assert image["id"] in planner.calls[0]["messages"][-1]["content"]
     # The image block names only the offered stored images (live 2026-12-05: an invented
     # id failed the whole file with create_image_not_found).
-    schema = response_schema("docx", allow_images=True, image_ids=(image["id"],))
+    schema = without_east_asian(
+        response_schema("docx", allow_images=True, image_ids=(image["id"],))
+    )
     assert planner.calls[0]["schema"] == schema
     image_block = [
         block
@@ -621,7 +626,9 @@ async def test_docx_without_image_wording_offers_no_images(store):
         tools_for(store, planner), "/docx đơn xin nghỉ phép", owner=owner
     )
     assert outcome.state == "done"
-    assert planner.calls[0]["schema"] == response_schema("docx", allow_images=False)
+    assert planner.calls[0]["schema"] == without_east_asian(
+        response_schema("docx", allow_images=False)
+    )
     assert (
         "No stored images are available" in planner.calls[0]["messages"][-1]["content"]
     )
@@ -903,7 +910,9 @@ async def test_other_requests_keep_the_free_plan(
     planner = Planner(DOCUMENT_PLAN)
     outcome = await run_turn(tools_for(store, planner), f"/docx {request_text}")
     assert outcome.state == "done"
-    assert planner.calls[0]["schema"] == response_schema("docx", allow_images=False)
+    assert planner.calls[0]["schema"] == without_east_asian(
+        response_schema("docx", allow_images=False)
+    )
     assert "template" not in outcome.public(0)["result"]
 
 

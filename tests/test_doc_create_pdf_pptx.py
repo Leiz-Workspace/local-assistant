@@ -26,6 +26,7 @@ from src.application.services.office_plan_contract import (
     validate_plan,
     worker_payload,
 )
+from src.application.services.plan_script import without_east_asian
 from src.infrastructure import office_create
 from src.infrastructure.artifact_store import ArtifactStore
 from src.infrastructure.office_create import OfficeWorker, OfficeWorkerError
@@ -185,7 +186,9 @@ async def test_pdf_plans_a_word_document_converts_it_and_keeps_only_the_pdf(
     ]
     assert office.calls[1][3] == document
     (call,) = planner.calls
-    assert call["schema"] == response_schema("docx", allow_images=False)
+    assert call["schema"] == without_east_asian(
+        response_schema("docx", allow_images=False)
+    )
     assert call["messages"][-1]["content"].startswith(
         "Host task: write the plan of a Word document"
     )
@@ -293,7 +296,9 @@ async def test_pptx_plans_a_deck_and_stores_a_verified_artifact(store, caplog):
     assert outcome.result["notes"] == 1 and outcome.result["tool"] == "deck.create_pptx"
     assert office.calls == [("create", "pptx", ())]
     (call,) = planner.calls
-    assert call["schema"] == response_schema("pptx", allow_images=False)
+    assert call["schema"] == without_east_asian(
+        response_schema("pptx", allow_images=False)
+    )
     task = call["messages"][-1]["content"]
     assert task.startswith("Host task: write the plan of a PowerPoint slide deck")
     assert "do not use image slides" in task
@@ -338,8 +343,8 @@ async def test_pptx_places_only_offered_images(store, monkeypatch):
     assert outcome.code == "create_failed"
     assert office.calls == [("create", "pptx", (image["id"],))]
     schema = planner.calls[0]["schema"]
-    assert schema == response_schema(
-        "pptx", allow_images=True, image_ids=(image["id"],)
+    assert schema == without_east_asian(
+        response_schema("pptx", allow_images=True, image_ids=(image["id"],))
     )
     foreign = dict(plan, slides=[dict(plan["slides"][0], image=str(uuid4()))])
     outcome = await run_turn(

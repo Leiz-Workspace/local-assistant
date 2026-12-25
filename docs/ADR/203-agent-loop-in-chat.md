@@ -842,3 +842,15 @@ The table in §5 gains class **C**: "Runs model-written code in the ADR-209 sand
 - `file.convert` and `doc.edit_docx` are promoted effect-A transform tools offered only with a kept source and a transform intent. They write new files, end the turn like creation tools, and come with `TRANSFORM_RULE`.
 - A step-0 router (`ASSISTANT_AGENT_ROUTER`) may add exactly one capability group that the regex heuristics missed. It never removes or reorders anything.
 - The measured policies and the cap of 8 are unchanged.
+
+## 26. Amendment 2026-12-25: file plans refuse stray East Asian characters
+
+CORE sometimes puts a Chinese word into a Vietnamese file. In a development run, 2 of 30 ordinary `/docx` requests had one. `COMMON` already asks for the language of the request, and a stronger Vietnamese instruction did not help on the replayed case, so the rule is in the response schema instead.
+
+- `src/application/services/plan_script.py` gives every free string of the plan a `pattern` that excludes Han, kana, Hangul and full-width characters. llama.cpp compiles it into the sampling grammar, so those characters cannot be generated.
+- It covers every created file kind (`docx`, `md`, `xlsx`, `csv`, `pptx`, `pdf`) and the ADR-232 templates.
+- The rule is lifted when the owner's words ask for such a language or hold such characters, when an attachment holds them, or when more than 5% of a read result is written in them.
+
+**Limits.** Chat replies and edits of existing files are not covered. A foreign word in Latin letters still passes.
+
+Rollback: revert the commit. No flag and no migration.
