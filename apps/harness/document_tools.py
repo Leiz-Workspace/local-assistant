@@ -1108,8 +1108,8 @@ SUMMARY_BYTES = COMPACT_EVIDENCE_BYTES - 256
 
 
 STATUS_WORDS = {
-    "bat_buoc": "dựng theo thứ tự mục của mẫu do pháp luật ban hành, chưa so từng chữ với bản gốc; "
-    "phải nói người dùng đối chiếu bản gốc trước khi nộp",
+    "bat_buoc": "dựng theo mẫu do pháp luật ban hành; phải nói người dùng kiểm tra lại với cơ "
+    "quan tiếp nhận trước khi nộp",
     "the_thuc": "đúng thể thức do văn bản pháp luật quy định",
     "thong_dung": "theo mẫu thông dụng, pháp luật không bắt buộc một mẫu riêng",
 }

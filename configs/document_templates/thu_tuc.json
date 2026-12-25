@@ -16,7 +16,7 @@
    "basis": [
     {
      "text": "Mẫu số 23-DS, Nghị quyết 01/2017/NQ-HĐTP",
-     "url": "https://luatlongphan.vn/mau-don-khoi-kien-dan-su-23-ds",
+     "url": "https://langson.toaan.gov.vn/webcenter/portal/langson/chitietbieumau?dDocName=TAND279888",
      "checked": "2026-12-25"
     },
     {
@@ -45,10 +45,18 @@
     },
     {
      "key": "dien_thoai",
-     "label": "Điện thoại người khởi kiện"
+     "label": "Số điện thoại người khởi kiện"
     },
     {
-     "key": "bi_kien",
+     "key": "fax",
+     "label": "Số fax người khởi kiện"
+    },
+    {
+     "key": "email",
+     "label": "Địa chỉ thư điện tử người khởi kiện"
+    },
+    {
+     "key": "bi_ten",
      "label": "Người bị kiện",
      "required": true
     },
@@ -58,12 +66,56 @@
      "required": true
     },
     {
-     "key": "duoc_bao_ve",
+     "key": "bi_dien_thoai",
+     "label": "Số điện thoại người bị kiện"
+    },
+    {
+     "key": "bi_fax",
+     "label": "Số fax người bị kiện"
+    },
+    {
+     "key": "bi_email",
+     "label": "Địa chỉ thư điện tử người bị kiện"
+    },
+    {
+     "key": "bv_ten",
      "label": "Người có quyền, lợi ích được bảo vệ"
     },
     {
-     "key": "lien_quan",
+     "key": "bv_dia_chi",
+     "label": "Địa chỉ người có quyền, lợi ích được bảo vệ"
+    },
+    {
+     "key": "bv_dien_thoai",
+     "label": "Số điện thoại người có quyền, lợi ích được bảo vệ"
+    },
+    {
+     "key": "bv_fax",
+     "label": "Số fax người có quyền, lợi ích được bảo vệ"
+    },
+    {
+     "key": "bv_email",
+     "label": "Địa chỉ thư điện tử người có quyền, lợi ích được bảo vệ"
+    },
+    {
+     "key": "lq_ten",
      "label": "Người có quyền lợi, nghĩa vụ liên quan"
+    },
+    {
+     "key": "lq_dia_chi",
+     "label": "Địa chỉ người có quyền lợi, nghĩa vụ liên quan"
+    },
+    {
+     "key": "lq_dien_thoai",
+     "label": "Số điện thoại người có quyền lợi, nghĩa vụ liên quan"
+    },
+    {
+     "key": "lq_fax",
+     "label": "Số fax người có quyền lợi, nghĩa vụ liên quan"
+    },
+    {
+     "key": "lq_email",
+     "label": "Địa chỉ thư điện tử người có quyền lợi, nghĩa vụ liên quan"
     },
     {
      "key": "yeu_cau",
@@ -74,45 +126,76 @@
      "hint": "chỉ theo điều người dùng nêu, không tự viện dẫn điều luật"
     },
     {
-     "key": "lam_chung",
+     "key": "lc_ten",
      "label": "Người làm chứng"
     },
     {
+     "key": "lc_dia_chi",
+     "label": "Địa chỉ người làm chứng"
+    },
+    {
+     "key": "lc_dien_thoai",
+     "label": "Số điện thoại người làm chứng"
+    },
+    {
+     "key": "lc_fax",
+     "label": "Số fax người làm chứng"
+    },
+    {
+     "key": "lc_email",
+     "label": "Địa chỉ thư điện tử người làm chứng"
+    },
+    {
      "key": "tai_lieu",
-     "label": "Tài liệu, chứng cứ",
+     "label": "Tài liệu, chứng cứ kèm theo",
      "kind": "text",
      "required": true
     },
     {
      "key": "khac",
-     "label": "Thông tin khác"
+     "label": "Thông tin khác cần thiết cho việc giải quyết vụ án"
     }
    ],
    "body": [
     "title: ĐƠN KHỞI KIỆN",
     "to: kinh_gui",
-    "p: Người khởi kiện: {ho_ten}",
-    "p: Địa chỉ: {dia_chi}",
-    "p: Số điện thoại: {dien_thoai}",
-    "p: Người bị kiện: {bi_kien}",
-    "p: Địa chỉ: {bi_dia_chi}",
-    "p: Người có quyền, lợi ích được bảo vệ (nếu có): {duoc_bao_ve}",
-    "p: Người có quyền lợi, nghĩa vụ liên quan (nếu có): {lien_quan}",
-    "p: Yêu cầu Tòa án giải quyết những vấn đề sau:",
+    "line: **Người khởi kiện:** {ho_ten}",
+    "line: Địa chỉ: {dia_chi}",
+    "line: Số điện thoại (nếu có): {dien_thoai:short}; số fax (nếu có): {fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {email}",
+    "line: **Người bị kiện:** {bi_ten}",
+    "line: Địa chỉ: {bi_dia_chi}",
+    "line: Số điện thoại (nếu có): {bi_dien_thoai:short}; số fax (nếu có): {bi_fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {bi_email}",
+    "line: **Người có quyền, lợi ích được bảo vệ (nếu có):** {bv_ten}",
+    "line: Địa chỉ: {bv_dia_chi}",
+    "line: Số điện thoại (nếu có): {bv_dien_thoai:short}; số fax (nếu có): {bv_fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {bv_email}",
+    "line: **Người có quyền lợi, nghĩa vụ liên quan (nếu có):** {lq_ten}",
+    "line: Địa chỉ: {lq_dia_chi}",
+    "line: Số điện thoại (nếu có): {lq_dien_thoai:short}; số fax (nếu có): {lq_fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {lq_email}",
+    "line: **Yêu cầu Tòa án giải quyết những vấn đề sau đây:**",
     "many: yeu_cau",
-    "p: Người làm chứng (nếu có): {lam_chung}",
-    "p: Danh mục tài liệu, chứng cứ kèm theo đơn khởi kiện gồm có:",
+    "line: Người làm chứng (nếu có): {lc_ten}",
+    "line: Địa chỉ: {lc_dia_chi}",
+    "line: Số điện thoại (nếu có): {lc_dien_thoai:short}; số fax (nếu có): {lc_fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {lc_email}",
+    "line: **Danh mục tài liệu, chứng cứ kèm theo đơn khởi kiện gồm có:**",
     "dashes: tai_lieu",
-    "p: Các thông tin khác mà người khởi kiện xét thấy cần thiết cho việc giải quyết vụ án: {khac}"
+    "line: Các thông tin khác mà người khởi kiện xét thấy cần thiết cho việc giải quyết vụ án: {khac}"
    ],
    "sign": [
     {
-     "title": "NGƯỜI KHỞI KIỆN",
+     "title": "Người khởi kiện",
      "name": "ho_ten",
      "note": "(Ký tên hoặc điểm chỉ)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Kính gửi Tòa án nhân dân khu vực có thẩm quyền; từ 01/7/2025 không còn tòa án cấp huyện."
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Mẫu số 23-DS Nghị quyết 01/2017/NQ-HĐTP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Kính gửi Tòa án nhân dân khu vực có thẩm quyền; từ 01/7/2025 không còn tòa án cấp huyện.",
+   "options": {
+    "date_line": "head"
+   }
   },
   {
    "id": "don-ly-hon",
@@ -130,7 +213,7 @@
    "basis": [
     {
      "text": "Mẫu số 23-DS, Nghị quyết 01/2017/NQ-HĐTP",
-     "url": "https://luatlongphan.vn/mau-don-khoi-kien-dan-su-23-ds",
+     "url": "https://langson.toaan.gov.vn/webcenter/portal/langson/chitietbieumau?dDocName=TAND279888",
      "checked": "2026-12-25"
     },
     {
@@ -159,10 +242,18 @@
     },
     {
      "key": "dien_thoai",
-     "label": "Điện thoại người khởi kiện"
+     "label": "Số điện thoại người khởi kiện"
     },
     {
-     "key": "bi_kien",
+     "key": "fax",
+     "label": "Số fax người khởi kiện"
+    },
+    {
+     "key": "email",
+     "label": "Địa chỉ thư điện tử người khởi kiện"
+    },
+    {
+     "key": "bi_ten",
      "label": "Người bị kiện",
      "required": true
     },
@@ -172,12 +263,56 @@
      "required": true
     },
     {
-     "key": "duoc_bao_ve",
+     "key": "bi_dien_thoai",
+     "label": "Số điện thoại người bị kiện"
+    },
+    {
+     "key": "bi_fax",
+     "label": "Số fax người bị kiện"
+    },
+    {
+     "key": "bi_email",
+     "label": "Địa chỉ thư điện tử người bị kiện"
+    },
+    {
+     "key": "bv_ten",
      "label": "Người có quyền, lợi ích được bảo vệ"
     },
     {
-     "key": "lien_quan",
+     "key": "bv_dia_chi",
+     "label": "Địa chỉ người có quyền, lợi ích được bảo vệ"
+    },
+    {
+     "key": "bv_dien_thoai",
+     "label": "Số điện thoại người có quyền, lợi ích được bảo vệ"
+    },
+    {
+     "key": "bv_fax",
+     "label": "Số fax người có quyền, lợi ích được bảo vệ"
+    },
+    {
+     "key": "bv_email",
+     "label": "Địa chỉ thư điện tử người có quyền, lợi ích được bảo vệ"
+    },
+    {
+     "key": "lq_ten",
      "label": "Người có quyền lợi, nghĩa vụ liên quan"
+    },
+    {
+     "key": "lq_dia_chi",
+     "label": "Địa chỉ người có quyền lợi, nghĩa vụ liên quan"
+    },
+    {
+     "key": "lq_dien_thoai",
+     "label": "Số điện thoại người có quyền lợi, nghĩa vụ liên quan"
+    },
+    {
+     "key": "lq_fax",
+     "label": "Số fax người có quyền lợi, nghĩa vụ liên quan"
+    },
+    {
+     "key": "lq_email",
+     "label": "Địa chỉ thư điện tử người có quyền lợi, nghĩa vụ liên quan"
     },
     {
      "key": "ngay_kh",
@@ -214,51 +349,81 @@
      "required": true
     },
     {
-     "key": "lam_chung",
+     "key": "lc_ten",
      "label": "Người làm chứng"
     },
     {
+     "key": "lc_dia_chi",
+     "label": "Địa chỉ người làm chứng"
+    },
+    {
+     "key": "lc_dien_thoai",
+     "label": "Số điện thoại người làm chứng"
+    },
+    {
+     "key": "lc_fax",
+     "label": "Số fax người làm chứng"
+    },
+    {
+     "key": "lc_email",
+     "label": "Địa chỉ thư điện tử người làm chứng"
+    },
+    {
      "key": "tai_lieu",
-     "label": "Tài liệu, chứng cứ",
+     "label": "Tài liệu, chứng cứ kèm theo",
      "kind": "text",
      "required": true
     },
     {
      "key": "khac",
-     "label": "Thông tin khác"
+     "label": "Thông tin khác cần thiết cho việc giải quyết vụ án"
     }
    ],
    "body": [
     "title: ĐƠN KHỞI KIỆN",
-    "center: *(V/v: Ly hôn)*",
     "to: kinh_gui",
-    "p: Người khởi kiện: {ho_ten}",
-    "p: Địa chỉ: {dia_chi}",
-    "p: Số điện thoại: {dien_thoai}",
-    "p: Người bị kiện: {bi_kien}",
-    "p: Địa chỉ: {bi_dia_chi}",
-    "p: Người có quyền, lợi ích được bảo vệ (nếu có): {duoc_bao_ve}",
-    "p: Người có quyền lợi, nghĩa vụ liên quan (nếu có): {lien_quan}",
-    "p: Yêu cầu Tòa án giải quyết những vấn đề sau:",
-    "p: Về quan hệ hôn nhân: đăng ký kết hôn ngày {ngay_kh} tại {noi_dk}. Nguyên nhân:",
+    "line: **Người khởi kiện:** {ho_ten}",
+    "line: Địa chỉ: {dia_chi}",
+    "line: Số điện thoại (nếu có): {dien_thoai:short}; số fax (nếu có): {fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {email}",
+    "line: **Người bị kiện:** {bi_ten}",
+    "line: Địa chỉ: {bi_dia_chi}",
+    "line: Số điện thoại (nếu có): {bi_dien_thoai:short}; số fax (nếu có): {bi_fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {bi_email}",
+    "line: **Người có quyền, lợi ích được bảo vệ (nếu có):** {bv_ten}",
+    "line: Địa chỉ: {bv_dia_chi}",
+    "line: Số điện thoại (nếu có): {bv_dien_thoai:short}; số fax (nếu có): {bv_fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {bv_email}",
+    "line: **Người có quyền lợi, nghĩa vụ liên quan (nếu có):** {lq_ten}",
+    "line: Địa chỉ: {lq_dia_chi}",
+    "line: Số điện thoại (nếu có): {lq_dien_thoai:short}; số fax (nếu có): {lq_fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {lq_email}",
+    "line: **Yêu cầu Tòa án giải quyết những vấn đề sau đây:**",
+    "p: Về quan hệ hôn nhân: đăng ký kết hôn ngày {ngay_kh:short} tại {noi_dk}. Nguyên nhân:",
     "many: nguyen_nhan",
-    "p: Tôi đề nghị Tòa án giải quyết cho tôi được ly hôn với {bi_kien}.",
+    "p: Tôi đề nghị Tòa án giải quyết cho tôi được ly hôn với {bi_ten}.",
     "p: Về con chung: {con_chung}",
     "p: Về tài sản chung: {tai_san}",
     "p: Về nợ chung: {no_chung}",
-    "p: Người làm chứng (nếu có): {lam_chung}",
-    "p: Danh mục tài liệu, chứng cứ kèm theo đơn khởi kiện gồm có:",
+    "line: Người làm chứng (nếu có): {lc_ten}",
+    "line: Địa chỉ: {lc_dia_chi}",
+    "line: Số điện thoại (nếu có): {lc_dien_thoai:short}; số fax (nếu có): {lc_fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {lc_email}",
+    "line: **Danh mục tài liệu, chứng cứ kèm theo đơn khởi kiện gồm có:**",
     "dashes: tai_lieu",
-    "p: Các thông tin khác mà người khởi kiện xét thấy cần thiết cho việc giải quyết vụ án: {khac}"
+    "line: Các thông tin khác mà người khởi kiện xét thấy cần thiết cho việc giải quyết vụ án: {khac}"
    ],
    "sign": [
     {
-     "title": "NGƯỜI KHỞI KIỆN",
+     "title": "Người khởi kiện",
      "name": "ho_ten",
      "note": "(Ký tên hoặc điểm chỉ)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Kính gửi Tòa án nhân dân khu vực có thẩm quyền; từ 01/7/2025 không còn tòa án cấp huyện. Chồng không được yêu cầu ly hôn khi vợ có thai, sinh con hoặc nuôi con dưới 12 tháng tuổi."
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Mẫu số 23-DS Nghị quyết 01/2017/NQ-HĐTP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Các đoạn về hôn nhân, con, tài sản, nợ là phần gợi ý, mẫu gốc để trống. Kính gửi Tòa án nhân dân khu vực có thẩm quyền; từ 01/7/2025 không còn tòa án cấp huyện. Chồng không được yêu cầu ly hôn khi vợ có thai, sinh con hoặc nuôi con dưới 12 tháng tuổi.",
+   "options": {
+    "date_line": "head"
+   }
   },
   {
    "id": "ly-hon-thuan-tinh",
@@ -276,7 +441,7 @@
    "basis": [
     {
      "text": "Mẫu số 01-VDS, Nghị quyết 04/2018/NQ-HĐTP",
-     "url": "https://luatvietnam.vn/bieu-mau/mau-don-ly-hon-571-23882-article.html",
+     "url": "https://vinhlong.toaan.gov.vn/webcenter/portal/vinhlong/chitietbieumau?dDocName=TAND359030",
      "checked": "2026-12-25"
     },
     {
@@ -312,13 +477,21 @@
     },
     {
      "key": "a_noi_cu_tru",
-     "label": "Nơi cư trú (chồng)",
+     "label": "Địa chỉ (chồng)",
      "required": true,
      "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
     },
     {
      "key": "a_dien_thoai",
-     "label": "Điện thoại (chồng)"
+     "label": "Số điện thoại (chồng)"
+    },
+    {
+     "key": "a_fax",
+     "label": "Fax (chồng)"
+    },
+    {
+     "key": "a_email",
+     "label": "Địa chỉ thư điện tử (chồng)"
     },
     {
      "key": "b_ho_ten",
@@ -339,13 +512,21 @@
     },
     {
      "key": "b_noi_cu_tru",
-     "label": "Nơi cư trú (vợ)",
+     "label": "Địa chỉ (vợ)",
      "required": true,
      "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
     },
     {
      "key": "b_dien_thoai",
-     "label": "Điện thoại (vợ)"
+     "label": "Số điện thoại (vợ)"
+    },
+    {
+     "key": "b_fax",
+     "label": "Fax (vợ)"
+    },
+    {
+     "key": "b_email",
+     "label": "Địa chỉ thư điện tử (vợ)"
     },
     {
      "key": "ngay_kh",
@@ -375,66 +556,64 @@
     },
     {
      "key": "ly_do",
-     "label": "Lý do",
+     "label": "Lý do, mục đích, căn cứ của việc yêu cầu",
      "kind": "text",
      "write": true,
      "required": true
     },
     {
      "key": "lien_quan",
-     "label": "Người có liên quan"
+     "label": "Tên và địa chỉ của những người có liên quan"
     },
     {
      "key": "khac",
-     "label": "Thông tin khác"
+     "label": "Các thông tin khác"
     },
     {
      "key": "tai_lieu",
-     "label": "Tài liệu kèm theo",
+     "label": "Tài liệu, chứng cứ kèm theo đơn yêu cầu",
      "kind": "text",
      "required": true
     }
    ],
    "body": [
     "title: ĐƠN YÊU CẦU GIẢI QUYẾT VIỆC DÂN SỰ",
-    "center: *(V/v: Công nhận thuận tình ly hôn, thỏa thuận nuôi con, chia tài sản khi ly hôn)*",
+    "center: (V/v: Công nhận thuận tình ly hôn, thỏa thuận nuôi con, chia tài sản khi ly hôn)",
     "to: kinh_gui",
-    "line: **Người yêu cầu - Chồng**",
-    "line: Họ và tên: {a_ho_ten}",
-    "line: Ngày sinh: {a_ngay_sinh}",
-    "line: Số căn cước/định danh cá nhân: {a_so_dinh_danh}",
-    "line: Nơi cư trú: {a_noi_cu_tru}",
-    "line: Điện thoại: {a_dien_thoai}",
-    "line: **Người yêu cầu - Vợ**",
-    "line: Họ và tên: {b_ho_ten}",
-    "line: Ngày sinh: {b_ngay_sinh}",
-    "line: Số căn cước/định danh cá nhân: {b_so_dinh_danh}",
-    "line: Nơi cư trú: {b_noi_cu_tru}",
-    "line: Điện thoại: {b_dien_thoai}",
-    "p: **1. Những vấn đề yêu cầu Tòa án giải quyết:**",
-    "p: Về hôn nhân: đăng ký kết hôn ngày {ngay_kh} tại {noi_dk}; hai bên thuận tình ly hôn.",
+    "line: **Người yêu cầu giải quyết việc dân sự:**",
+    "line: Chồng: {a_ho_ten}, sinh ngày {a_ngay_sinh:short}, số căn cước/định danh cá nhân: {a_so_dinh_danh:short}",
+    "line: Địa chỉ: {a_noi_cu_tru}",
+    "line: Số điện thoại (nếu có): {a_dien_thoai:short}; Fax (nếu có): {a_fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {a_email}",
+    "line: Vợ: {b_ho_ten}, sinh ngày {b_ngay_sinh:short}, số căn cước/định danh cá nhân: {b_so_dinh_danh:short}",
+    "line: Địa chỉ: {b_noi_cu_tru}",
+    "line: Số điện thoại (nếu có): {b_dien_thoai:short}; Fax (nếu có): {b_fax:short}",
+    "line: Địa chỉ thư điện tử (nếu có): {b_email}",
+    "p: Chúng tôi xin trình bày với {kinh_gui} việc như sau:",
+    "p: - Những vấn đề yêu cầu Tòa án giải quyết:",
+    "p: Về hôn nhân: đăng ký kết hôn ngày {ngay_kh:short} tại {noi_dk}; hai bên thuận tình ly hôn.",
     "p: Về con chung: {con_chung}",
     "p: Về tài sản chung: {tai_san}",
     "p: Về công nợ: {no_chung}",
-    "p: **2. Lý do, mục đích, căn cứ của việc yêu cầu:**",
+    "p: - Lý do, mục đích, căn cứ của việc yêu cầu Tòa án giải quyết đối với những vấn đề nêu trên:",
     "many: ly_do",
-    "p: **3. Người có liên quan:** {lien_quan}",
-    "p: **4. Các thông tin khác:** {khac}",
-    "p: Tài liệu, chứng cứ kèm theo:",
+    "p: - Tên và địa chỉ của những người có liên quan đến những vấn đề yêu cầu Tòa án giải quyết: {lien_quan}",
+    "p: - Các thông tin khác (nếu có): {khac}",
+    "p: Tài liệu, chứng cứ kèm theo đơn yêu cầu:",
     "dashes: tai_lieu",
-    "p: Chúng tôi cam kết những lời khai trong đơn là hoàn toàn đúng sự thật."
+    "p: Chúng tôi cam kết những lời khai trong đơn là đúng sự thật."
    ],
    "sign": [
     {
-     "title": "VỢ",
+     "title": "NGƯỜI YÊU CẦU (VỢ)",
      "name": "b_ho_ten"
     },
     {
-     "title": "CHỒNG",
+     "title": "NGƯỜI YÊU CẦU (CHỒNG)",
      "name": "a_ho_ten"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Kính gửi Tòa án nhân dân khu vực có thẩm quyền; từ 01/7/2025 không còn tòa án cấp huyện. Cả hai vợ chồng phải ký; chưa thống nhất đủ con, tài sản thì dùng đơn ly hôn đơn phương."
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Mẫu số 01-VDS Nghị quyết 04/2018/NQ-HĐTP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Các đoạn về hôn nhân, con, tài sản, nợ là phần gợi ý, mẫu gốc để trống. Kính gửi Tòa án nhân dân khu vực có thẩm quyền; từ 01/7/2025 không còn tòa án cấp huyện. Cả hai vợ chồng phải ký; chưa thống nhất đủ con, tài sản thì dùng đơn ly hôn đơn phương."
   },
   {
    "id": "ct01",
@@ -455,7 +634,7 @@
    "basis": [
     {
      "text": "Mẫu CT01, Thông tư 116/2026/TT-BCA (hiệu lực 01/7/2026)",
-     "url": "https://luatvietnam.vn/bieu-mau/mau-to-khai-thay-doi-thong-tin-cu-tru-571-30874-article.html",
+     "url": "https://vanban.bocongan.gov.vn/co-so-du-lieu-van-ban/thong-tu-quy-dinh-chi-tiet-mot-so-dieu-va-bien-phap-thi-hanh-luat-cu-tru-1784261073",
      "checked": "2026-12-25"
     }
    ],
@@ -517,13 +696,13 @@
      "label": "10. Nội dung đề nghị",
      "write": true,
      "required": true,
-     "hint": "ví dụ Đăng ký tạm trú tại …, từ … đến …"
+     "hint": "chỉ ghi điều đề nghị, không nhắc lại họ tên, ngày sinh, số giấy tờ; ví dụ Đăng ký tạm trú tại …, thời hạn 12 tháng; giữ thời hạn như người dùng nói, không tự tính ngày"
     },
     {
      "key": "thanh_vien",
      "label": "Thành viên cùng thay đổi",
      "kind": "grid",
-     "numbered": true,
+     "numbered": "TT",
      "columns": [
       {
        "key": "ho_ten",
@@ -532,7 +711,7 @@
       },
       {
        "key": "ngay_sinh",
-       "label": "Ngày sinh",
+       "label": "Ngày, tháng, năm sinh",
        "width": 25
       },
       {
@@ -547,7 +726,7 @@
       },
       {
        "key": "qh",
-       "label": "Quan hệ với chủ hộ",
+       "label": "Mối quan hệ với chủ hộ",
        "width": 28
       }
      ]
@@ -557,11 +736,9 @@
     "title: TỜ KHAI THAY ĐỔI THÔNG TIN CƯ TRÚ",
     "to: kinh_gui",
     "line: 1. Họ, chữ đệm và tên khai sinh: {ho_ten}",
-    "line: 2. Ngày, tháng, năm sinh: {ngay_sinh}",
-    "line: 3. Giới tính: {gioi_tinh}",
+    "line: 2. Ngày, tháng, năm sinh: {ngay_sinh:short}     3. Giới tính: {gioi_tinh:short}",
     "line: 4. Số định danh cá nhân: {so_dinh_danh}",
-    "line: 5. Số điện thoại liên hệ: {dien_thoai}",
-    "line: 6. Email: {email}",
+    "line: 5. Số điện thoại liên hệ: {dien_thoai:short}     6. Email: {email:short}",
     "line: 7. Họ, chữ đệm và tên chủ hộ: {chu_ho}",
     "line: 8. Mối quan hệ với chủ hộ: {quan_he}",
     "line: 9. Số định danh cá nhân của chủ hộ: {chu_ho_dd}",
@@ -574,14 +751,25 @@
      "title": "Ý KIẾN CỦA CHỦ HỘ"
     },
     {
-     "title": "CHỦ SỞ HỮU CHỖ Ở / CHA, MẸ, GIÁM HỘ"
+     "title": "Ý KIẾN CỦA CHỦ SỞ HỮU CHỖ Ở HỢP PHÁP",
+     "below": [
+      "Họ và tên: ……………",
+      "Số định danh cá nhân: ……"
+     ]
+    },
+    {
+     "title": "Ý KIẾN CỦA CHA HOẶC MẸ HOẶC NGƯỜI GIÁM HỘ",
+     "below": [
+      "Họ và tên: ……………",
+      "Số định danh cá nhân: ……"
+     ]
     },
     {
      "title": "NGƯỜI KÊ KHAI",
      "name": "ho_ten"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Bản gốc có bốn khối ký riêng. Có thể nộp trực tuyến qua VNeID."
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Mẫu CT01 Thông tư 116/2026/TT-BCA ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu và 12 ô vuông của số định danh. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Đăng ký thường trú, tạm trú, tách hộ thì ghi thông tin chủ hộ mới. Họ tên và số định danh dưới ô ý kiến chỉ ghi khi xác nhận đồng ý qua VNeID. Có thể nộp trực tuyến qua VNeID."
   },
   {
    "id": "khai-sinh",
@@ -597,12 +785,7 @@
    "basis": [
     {
      "text": "Phụ lục 5 Thông tư 04/2024/TT-BTP (một phần đã hết hiệu lực)",
-     "url": "https://luatvietnam.vn/tin-van-ban-moi/sua-doi-bo-sung-quy-dinh-ve-thu-tuc-dang-ky-ho-tich-186-98001-article.html",
-     "checked": "2026-12-25"
-    },
-    {
-     "text": "Nội dung tờ khai (nguồn thứ cấp)",
-     "url": "https://luatvietnam.vn/bieu-mau/mau-to-khai-dang-ky-khai-sinh-571-26974-article.html",
+     "url": "https://vanban.chinhphu.vn/?pageid=27160&docid=210403",
      "checked": "2026-12-25"
     }
    ],
@@ -620,18 +803,25 @@
      "required": true
     },
     {
-     "key": "noi_cu_tru",
-     "label": "Nơi cư trú",
+     "key": "ngay_sinh",
+     "label": "Ngày, tháng, năm sinh người yêu cầu",
+     "kind": "date",
      "required": true
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú người yêu cầu",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "giay_to",
-     "label": "Giấy tờ tùy thân",
-     "required": true
+     "label": "Giấy tờ tùy thân người yêu cầu",
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
     },
     {
      "key": "quan_he",
-     "label": "Quan hệ với người được đăng ký",
+     "label": "Quan hệ với người được khai sinh",
      "required": true
     },
     {
@@ -647,7 +837,8 @@
     },
     {
      "key": "con_gioi_tinh",
-     "label": "Giới tính người được khai sinh"
+     "label": "Giới tính người được khai sinh",
+     "required": true
     },
     {
      "key": "con_dan_toc",
@@ -662,7 +853,8 @@
     {
      "key": "con_noi_sinh",
      "label": "Nơi sinh",
-     "required": true
+     "required": true,
+     "hint": "tên và địa chỉ cơ sở y tế; sinh ngoài cơ sở y tế thì ghi xã, tỉnh nơi sinh"
     },
     {
      "key": "con_que_quan",
@@ -675,19 +867,28 @@
     },
     {
      "key": "me_nam_sinh",
-     "label": "Năm sinh người mẹ"
+     "label": "Năm sinh người mẹ",
+     "hint": "ghi đầy đủ ngày, tháng sinh nếu có"
     },
     {
      "key": "me_dan_toc",
-     "label": "Dân tộc người mẹ"
+     "label": "Dân tộc người mẹ",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "me_quoc_tich",
-     "label": "Quốc tịch người mẹ"
+     "label": "Quốc tịch người mẹ",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "me_cu_tru",
-     "label": "Nơi cư trú người mẹ"
+     "label": "Nơi cư trú người mẹ",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
+    },
+    {
+     "key": "me_giay_to",
+     "label": "Giấy tờ tùy thân người mẹ",
+     "hint": "chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
     },
     {
      "key": "cha_ten",
@@ -695,69 +896,95 @@
     },
     {
      "key": "cha_nam_sinh",
-     "label": "Năm sinh người cha"
+     "label": "Năm sinh người cha",
+     "hint": "ghi đầy đủ ngày, tháng sinh nếu có"
     },
     {
      "key": "cha_dan_toc",
-     "label": "Dân tộc người cha"
+     "label": "Dân tộc người cha",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "cha_quoc_tich",
-     "label": "Quốc tịch người cha"
+     "label": "Quốc tịch người cha",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "cha_cu_tru",
-     "label": "Nơi cư trú người cha"
+     "label": "Nơi cư trú người cha",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
-     "key": "ket_hon",
-     "label": "Giấy chứng nhận kết hôn (số, ngày, nơi cấp)"
+     "key": "cha_giay_to",
+     "label": "Giấy tờ tùy thân người cha",
+     "hint": "chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
+    },
+    {
+     "key": "kh_so",
+     "label": "Số Giấy chứng nhận kết hôn của cha, mẹ"
+    },
+    {
+     "key": "kh_quyen",
+     "label": "Quyển số đăng ký kết hôn"
+    },
+    {
+     "key": "kh_ngay",
+     "label": "Ngày đăng ký kết hôn của cha, mẹ",
+     "kind": "date"
+    },
+    {
+     "key": "kh_noi",
+     "label": "Nơi đăng ký kết hôn của cha, mẹ"
     },
     {
      "key": "ban_sao",
-     "label": "Đề nghị cấp bản sao (số lượng)"
+     "label": "Số bản sao đề nghị cấp",
+     "hint": "chỉ ghi con số; để trống nếu người dùng không nói tới bản sao"
     }
    ],
    "body": [
     "title: TỜ KHAI ĐĂNG KÝ KHAI SINH",
     "to: kinh_gui",
     "line: Họ, chữ đệm, tên người yêu cầu: {ho_ten}",
+    "line: Ngày, tháng, năm sinh: {ngay_sinh}",
     "line: Nơi cư trú: {noi_cu_tru}",
     "line: Giấy tờ tùy thân: {giay_to}",
-    "line: Quan hệ với người được đăng ký: {quan_he}",
+    "line: Quan hệ với người được khai sinh: {quan_he}",
     "line: **Đề nghị cơ quan đăng ký khai sinh cho người dưới đây:**",
-    "line: Họ, chữ đệm, tên người được khai sinh: {con_ten}",
-    "line: Ngày, tháng, năm sinh người được khai sinh: {con_ngay_sinh}",
-    "line: Giới tính người được khai sinh: {con_gioi_tinh}",
-    "line: Dân tộc người được khai sinh: {con_dan_toc}",
-    "line: Quốc tịch người được khai sinh: {con_quoc_tich}",
+    "line: **Họ, chữ đệm, tên:** {con_ten}",
+    "line: Ngày, tháng, năm sinh: {con_ngay_sinh:short}     ghi bằng chữ: {con_ngay_sinh:words}",
+    "line: Giới tính: {con_gioi_tinh:short}     Dân tộc: {con_dan_toc:short}     Quốc tịch: {con_quoc_tich:short}",
     "line: Nơi sinh: {con_noi_sinh}",
     "line: Quê quán: {con_que_quan}",
-    "line: **Người mẹ**",
-    "line: Họ, chữ đệm, tên người mẹ: {me_ten}",
-    "line: Năm sinh người mẹ: {me_nam_sinh}",
-    "line: Dân tộc người mẹ: {me_dan_toc}",
-    "line: Quốc tịch người mẹ: {me_quoc_tich}",
-    "line: Nơi cư trú người mẹ: {me_cu_tru}",
-    "line: **Người cha**",
-    "line: Họ, chữ đệm, tên người cha: {cha_ten}",
-    "line: Năm sinh người cha: {cha_nam_sinh}",
-    "line: Dân tộc người cha: {cha_dan_toc}",
-    "line: Quốc tịch người cha: {cha_quoc_tich}",
-    "line: Nơi cư trú người cha: {cha_cu_tru}",
-    "line: Giấy chứng nhận kết hôn (số, ngày, nơi cấp): {ket_hon}",
-    "line: Đề nghị cấp bản sao (số lượng): {ban_sao}",
-    "p: Tôi cam đoan nội dung khai trên đây là đúng sự thật và chịu trách nhiệm trước pháp luật về cam đoan của mình."
+    "line: **Họ, chữ đệm, tên người mẹ:** {me_ten}",
+    "line: Năm sinh: {me_nam_sinh:short}     Dân tộc: {me_dan_toc:short}     Quốc tịch: {me_quoc_tich:short}",
+    "line: Nơi cư trú: {me_cu_tru}",
+    "line: Giấy tờ tùy thân: {me_giay_to}",
+    "line: **Họ, chữ đệm, tên người cha:** {cha_ten}",
+    "line: Năm sinh: {cha_nam_sinh:short}     Dân tộc: {cha_dan_toc:short}     Quốc tịch: {cha_quoc_tich:short}",
+    "line: Nơi cư trú: {cha_cu_tru}",
+    "line: Giấy tờ tùy thân: {cha_giay_to}",
+    "line: Thông tin về Giấy chứng nhận kết hôn của cha, mẹ trẻ (nếu cha, mẹ trẻ đã ĐKKH):",
+    "line: Số: {kh_so:short}, Quyển số: {kh_quyen:short}, đăng ký ngày {kh_ngay:short} tại {kh_noi}",
+    "p: Tôi cam đoan nội dung đề nghị đăng ký khai sinh trên đây là đúng sự thật, được sự thỏa thuận nhất trí của các bên liên quan theo quy định pháp luật.",
+    "p: Tôi chịu hoàn toàn trách nhiệm trước pháp luật về nội dung cam đoan của mình.",
+    "sign:",
+    "?ban_sao line: Đề nghị cấp bản sao: Có ☒, Không ☐",
+    "!ban_sao line: Đề nghị cấp bản sao: Có ☐, Không ☐",
+    "line: Số lượng: {ban_sao:short} bản"
    ],
    "sign": [
     {
-     "title": "NGƯỜI YÊU CẦU",
+     "title": "Người yêu cầu",
      "name": "ho_ten",
      "note": "(Ký, ghi rõ họ, chữ đệm, tên)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Trẻ dưới 6 tuổi thường làm liên thông điện tử theo Nghị định 301/2026/NĐ-CP.",
-   "valid_until": "2027-02-28"
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Phụ lục 5 Thông tư 04/2024/TT-BTP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Nơi cư trú, dân tộc, quốc tịch chỉ phải ghi khi không cung cấp số định danh cá nhân hoặc căn cước. Trẻ dưới 6 tuổi thường làm liên thông điện tử theo Nghị định 301/2026/NĐ-CP.",
+   "valid_until": "2027-02-28",
+   "options": {
+    "date_line": "made_at"
+   }
   },
   {
    "id": "ket-hon",
@@ -773,12 +1000,7 @@
    "basis": [
     {
      "text": "Phụ lục 5 Thông tư 04/2024/TT-BTP (một phần đã hết hiệu lực)",
-     "url": "https://luatvietnam.vn/tin-van-ban-moi/sua-doi-bo-sung-quy-dinh-ve-thu-tuc-dang-ky-ho-tich-186-98001-article.html",
-     "checked": "2026-12-25"
-    },
-    {
-     "text": "Nội dung tờ khai (nguồn thứ cấp)",
-     "url": "https://hoatieu.vn/bieu-mau/to-khai-dang-ky-ket-hon-53908",
+     "url": "https://vanban.chinhphu.vn/?pageid=27160&docid=210403",
      "checked": "2026-12-25"
     }
    ],
@@ -804,27 +1026,29 @@
     {
      "key": "nu_dan_toc",
      "label": "Dân tộc bên nữ",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "nu_quoc_tich",
      "label": "Quốc tịch bên nữ",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "nu_cu_tru",
      "label": "Nơi cư trú bên nữ",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "nu_giay_to",
      "label": "Giấy tờ tùy thân bên nữ",
-     "required": true
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
     },
     {
      "key": "nu_lan",
-     "label": "Kết hôn lần thứ mấy (bên nữ)",
-     "required": true
+     "label": "Kết hôn lần thứ mấy bên nữ",
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ lần đầu"
     },
     {
      "key": "nam_ten",
@@ -840,66 +1064,68 @@
     {
      "key": "nam_dan_toc",
      "label": "Dân tộc bên nam",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "nam_quoc_tich",
      "label": "Quốc tịch bên nam",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "nam_cu_tru",
      "label": "Nơi cư trú bên nam",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "nam_giay_to",
      "label": "Giấy tờ tùy thân bên nam",
-     "required": true
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
     },
     {
      "key": "nam_lan",
-     "label": "Kết hôn lần thứ mấy (bên nam)",
-     "required": true
+     "label": "Kết hôn lần thứ mấy bên nam",
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ lần đầu"
     },
     {
      "key": "ban_sao",
-     "label": "Đề nghị cấp bản sao (số lượng)"
+     "label": "Số bản sao đề nghị cấp",
+     "hint": "chỉ ghi con số; để trống nếu người dùng không nói tới bản sao"
     }
    ],
    "body": [
     "title: TỜ KHAI ĐĂNG KÝ KẾT HÔN",
     "to: kinh_gui",
-    "line: **BÊN NỮ**",
-    "line: Họ, chữ đệm, tên bên nữ: {nu_ten}",
-    "line: Ngày, tháng, năm sinh bên nữ: {nu_ngay_sinh}",
-    "line: Dân tộc bên nữ: {nu_dan_toc}",
-    "line: Quốc tịch bên nữ: {nu_quoc_tich}",
-    "line: Nơi cư trú bên nữ: {nu_cu_tru}",
-    "line: Giấy tờ tùy thân bên nữ: {nu_giay_to}",
-    "line: Kết hôn lần thứ mấy (bên nữ): {nu_lan}",
-    "line: **BÊN NAM**",
-    "line: Họ, chữ đệm, tên bên nam: {nam_ten}",
-    "line: Ngày, tháng, năm sinh bên nam: {nam_ngay_sinh}",
-    "line: Dân tộc bên nam: {nam_dan_toc}",
-    "line: Quốc tịch bên nam: {nam_quoc_tich}",
-    "line: Nơi cư trú bên nam: {nam_cu_tru}",
-    "line: Giấy tờ tùy thân bên nam: {nam_giay_to}",
-    "line: Kết hôn lần thứ mấy (bên nam): {nam_lan}",
-    "line: Đề nghị cấp bản sao (số lượng): {ban_sao}",
-    "p: Tôi cam đoan nội dung khai trên đây là đúng sự thật và chịu trách nhiệm trước pháp luật về cam đoan của mình."
+    "row: Thông tin | Bên nữ | Bên nam",
+    "row: Họ, chữ đệm, tên | {nu_ten} | {nam_ten}",
+    "row: Ngày, tháng, năm sinh | {nu_ngay_sinh} | {nam_ngay_sinh}",
+    "row: Dân tộc | {nu_dan_toc} | {nam_dan_toc}",
+    "row: Quốc tịch | {nu_quoc_tich} | {nam_quoc_tich}",
+    "row: Nơi cư trú | {nu_cu_tru} | {nam_cu_tru}",
+    "row: Giấy tờ tùy thân | {nu_giay_to} | {nam_giay_to}",
+    "row: Kết hôn lần thứ mấy | {nu_lan} | {nam_lan}",
+    "p: Chúng tôi cam đoan những lời khai trên đây là đúng sự thật, việc kết hôn của chúng tôi là tự nguyện, không vi phạm quy định của Luật hôn nhân và gia đình Việt Nam.",
+    "p: Chúng tôi chịu hoàn toàn trách nhiệm trước pháp luật về nội dung cam đoan của mình.",
+    "p: Đề nghị Quý cơ quan đăng ký.",
+    "sign:",
+    "?ban_sao line: Đề nghị cấp bản sao: Có ☒, Không ☐",
+    "!ban_sao line: Đề nghị cấp bản sao: Có ☐, Không ☐",
+    "line: Số lượng: {ban_sao:short} bản"
    ],
    "sign": [
     {
-     "title": "BÊN NỮ",
-     "name": "nu_ten"
+     "title": "Bên nữ",
+     "name": "nu_ten",
+     "note": "(Ký, ghi rõ họ, chữ đệm, tên)"
     },
     {
-     "title": "BÊN NAM",
-     "name": "nam_ten"
+     "title": "Bên nam",
+     "name": "nam_ten",
+     "note": "(Ký, ghi rõ họ, chữ đệm, tên)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Hai bên tự ký, không ủy quyền. Bản gốc trình bày hai cột Bên nữ, Bên nam.",
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Phụ lục 5 Thông tư 04/2024/TT-BTP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Nơi cư trú, dân tộc, quốc tịch chỉ phải ghi khi không cung cấp số định danh cá nhân hoặc căn cước. Hai bên tự ký, không ủy quyền. Kết hôn có yếu tố nước ngoài thì phải dán ảnh của hai bên vào tờ khai.",
    "valid_until": "2027-02-28"
   },
   {
@@ -918,12 +1144,7 @@
    "basis": [
     {
      "text": "Phụ lục 5 Thông tư 04/2024/TT-BTP (một phần đã hết hiệu lực)",
-     "url": "https://luatvietnam.vn/tin-van-ban-moi/sua-doi-bo-sung-quy-dinh-ve-thu-tuc-dang-ky-ho-tich-186-98001-article.html",
-     "checked": "2026-12-25"
-    },
-    {
-     "text": "Nội dung tờ khai (nguồn thứ cấp)",
-     "url": "https://hoatieu.vn/bieu-mau/mau-to-khai-cap-giay-xac-nhan-tinh-trang-hon-nhan-5601",
+     "url": "https://vanban.chinhphu.vn/?pageid=27160&docid=210403",
      "checked": "2026-12-25"
     }
    ],
@@ -941,18 +1162,25 @@
      "required": true
     },
     {
-     "key": "noi_cu_tru",
-     "label": "Nơi cư trú",
+     "key": "ngay_sinh",
+     "label": "Ngày, tháng, năm sinh người yêu cầu",
+     "kind": "date",
      "required": true
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú người yêu cầu",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "giay_to",
-     "label": "Giấy tờ tùy thân",
-     "required": true
+     "label": "Giấy tờ tùy thân người yêu cầu",
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
     },
     {
      "key": "quan_he",
-     "label": "Quan hệ với người được đăng ký",
+     "label": "Quan hệ với người được cấp Giấy xác nhận tình trạng hôn nhân",
      "required": true
     },
     {
@@ -968,55 +1196,72 @@
     },
     {
      "key": "nguoi_gioi_tinh",
-     "label": "Giới tính người được cấp"
+     "label": "Giới tính người được cấp",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "nguoi_dan_toc",
      "label": "Dân tộc người được cấp",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "nguoi_quoc_tich",
      "label": "Quốc tịch người được cấp",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
+    },
+    {
+     "key": "nguoi_cu_tru",
+     "label": "Nơi cư trú người được cấp",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
+    },
+    {
+     "key": "nguoi_giay_to",
+     "label": "Giấy tờ tùy thân người được cấp",
+     "required": true,
+     "hint": "xin cho bản thân thì chép lại giấy tờ của người yêu cầu; chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
     },
     {
      "key": "tinh_trang",
      "label": "Tình trạng hôn nhân",
-     "required": true
+     "hint": "ví dụ: hiện tại chưa đăng ký kết hôn với ai; chỉ theo điều người dùng nêu; chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "muc_dich",
-     "label": "Mục đích sử dụng",
-     "required": true
+     "label": "Mục đích sử dụng Giấy xác nhận tình trạng hôn nhân",
+     "required": true,
+     "hint": "để kết hôn thì ghi rõ kết hôn với ai và nơi dự định đăng ký"
     }
    ],
    "body": [
     "title: TỜ KHAI CẤP GIẤY XÁC NHẬN TÌNH TRẠNG HÔN NHÂN",
     "to: kinh_gui",
     "line: Họ, chữ đệm, tên người yêu cầu: {ho_ten}",
+    "line: Ngày, tháng, năm sinh: {ngay_sinh}",
     "line: Nơi cư trú: {noi_cu_tru}",
     "line: Giấy tờ tùy thân: {giay_to}",
-    "line: Quan hệ với người được đăng ký: {quan_he}",
+    "line: Quan hệ với người được cấp Giấy xác nhận tình trạng hôn nhân: {quan_he}",
     "line: **Đề nghị cấp Giấy xác nhận tình trạng hôn nhân cho người có tên dưới đây:**",
-    "line: Họ, chữ đệm, tên người được cấp: {nguoi_ten}",
-    "line: Ngày, tháng, năm sinh người được cấp: {nguoi_ngay_sinh}",
-    "line: Giới tính người được cấp: {nguoi_gioi_tinh}",
-    "line: Dân tộc người được cấp: {nguoi_dan_toc}",
-    "line: Quốc tịch người được cấp: {nguoi_quoc_tich}",
+    "line: Họ, chữ đệm, tên: {nguoi_ten}",
+    "line: Ngày, tháng, năm sinh: {nguoi_ngay_sinh}",
+    "line: Giới tính: {nguoi_gioi_tinh:short}     Dân tộc: {nguoi_dan_toc:short}     Quốc tịch: {nguoi_quoc_tich:short}",
+    "line: Nơi cư trú: {nguoi_cu_tru}",
+    "line: Giấy tờ tùy thân: {nguoi_giay_to}",
     "line: Tình trạng hôn nhân: {tinh_trang}",
-    "line: Mục đích sử dụng: {muc_dich}",
-    "p: Tôi cam đoan nội dung khai trên đây là đúng sự thật và chịu trách nhiệm trước pháp luật về cam đoan của mình."
+    "line: Mục đích sử dụng Giấy xác nhận tình trạng hôn nhân: {muc_dich}",
+    "p: Tôi cam đoan những nội dung khai trên đây là đúng sự thật và chịu trách nhiệm trước pháp luật về cam đoan của mình."
    ],
    "sign": [
     {
-     "title": "NGƯỜI YÊU CẦU",
+     "title": "Người yêu cầu",
      "name": "ho_ten",
      "note": "(Ký, ghi rõ họ, chữ đệm, tên)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. ",
-   "valid_until": "2027-02-28"
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Phụ lục 5 Thông tư 04/2024/TT-BTP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Nơi cư trú, dân tộc, quốc tịch chỉ phải ghi khi không cung cấp số định danh cá nhân hoặc căn cước. Dùng để kết hôn thì phải ghi rõ kết hôn với ai (họ tên, ngày sinh, quốc tịch, giấy tờ tùy thân, nơi cư trú) và nơi dự định đăng ký.",
+   "valid_until": "2027-02-28",
+   "options": {
+    "date_line": "made_at"
+   }
   },
   {
    "id": "khai-tu",
@@ -1032,12 +1277,7 @@
    "basis": [
     {
      "text": "Phụ lục 5 Thông tư 04/2024/TT-BTP (một phần đã hết hiệu lực)",
-     "url": "https://luatvietnam.vn/tin-van-ban-moi/sua-doi-bo-sung-quy-dinh-ve-thu-tuc-dang-ky-ho-tich-186-98001-article.html",
-     "checked": "2026-12-25"
-    },
-    {
-     "text": "Nội dung tờ khai (nguồn thứ cấp)",
-     "url": "https://luatvietnam.vn/bieu-mau/mau-to-khai-dang-ky-khai-tu-571-19558-article.html",
+     "url": "https://vanban.chinhphu.vn/?pageid=27160&docid=210403",
      "checked": "2026-12-25"
     }
    ],
@@ -1055,18 +1295,25 @@
      "required": true
     },
     {
-     "key": "noi_cu_tru",
-     "label": "Nơi cư trú",
+     "key": "ngay_sinh",
+     "label": "Ngày, tháng, năm sinh người yêu cầu",
+     "kind": "date",
      "required": true
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú người yêu cầu",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "giay_to",
-     "label": "Giấy tờ tùy thân",
-     "required": true
+     "label": "Giấy tờ tùy thân người yêu cầu",
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
     },
     {
      "key": "quan_he",
-     "label": "Quan hệ với người được đăng ký",
+     "label": "Quan hệ với người đã chết",
      "required": true
     },
     {
@@ -1082,30 +1329,33 @@
     },
     {
      "key": "mat_gioi_tinh",
-     "label": "Giới tính người đã chết"
+     "label": "Giới tính người đã chết",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "mat_dan_toc",
      "label": "Dân tộc người đã chết",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "mat_quoc_tich",
      "label": "Quốc tịch người đã chết",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "mat_cu_tru",
      "label": "Nơi cư trú cuối cùng",
-     "required": true
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "mat_giay_to",
-     "label": "Giấy tờ tùy thân của người đã chết"
+     "label": "Giấy tờ tùy thân của người đã chết",
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
     },
     {
      "key": "mat_luc",
-     "label": "Đã chết vào lúc",
+     "label": "Đã chết vào lúc (giờ, phút, ngày)",
      "required": true
     },
     {
@@ -1120,39 +1370,59 @@
     },
     {
      "key": "bao_tu",
-     "label": "Số Giấy báo tử, giấy tờ thay thế"
+     "label": "Số Giấy báo tử hoặc giấy tờ thay thế"
+    },
+    {
+     "key": "bao_tu_noi",
+     "label": "Nơi cấp Giấy báo tử"
+    },
+    {
+     "key": "bao_tu_ngay",
+     "label": "Ngày cấp Giấy báo tử",
+     "kind": "date"
+    },
+    {
+     "key": "ban_sao",
+     "label": "Số bản sao đề nghị cấp",
+     "hint": "chỉ ghi con số; để trống nếu người dùng không nói tới bản sao"
     }
    ],
    "body": [
     "title: TỜ KHAI ĐĂNG KÝ KHAI TỬ",
     "to: kinh_gui",
     "line: Họ, chữ đệm, tên người yêu cầu: {ho_ten}",
+    "line: Ngày, tháng, năm sinh: {ngay_sinh}",
     "line: Nơi cư trú: {noi_cu_tru}",
     "line: Giấy tờ tùy thân: {giay_to}",
-    "line: Quan hệ với người được đăng ký: {quan_he}",
+    "line: Quan hệ với người đã chết: {quan_he}",
     "line: **Đề nghị cơ quan đăng ký khai tử cho người có tên dưới đây:**",
-    "line: Họ, chữ đệm, tên người đã chết: {mat_ten}",
-    "line: Ngày, tháng, năm sinh người đã chết: {mat_ngay_sinh}",
-    "line: Giới tính người đã chết: {mat_gioi_tinh}",
-    "line: Dân tộc người đã chết: {mat_dan_toc}",
-    "line: Quốc tịch người đã chết: {mat_quoc_tich}",
+    "line: Họ, chữ đệm, tên: {mat_ten}",
+    "line: Ngày, tháng, năm sinh: {mat_ngay_sinh}",
+    "line: Giới tính: {mat_gioi_tinh:short}     Dân tộc: {mat_dan_toc:short}     Quốc tịch: {mat_quoc_tich:short}",
     "line: Nơi cư trú cuối cùng: {mat_cu_tru}",
-    "line: Giấy tờ tùy thân của người đã chết: {mat_giay_to}",
+    "line: Giấy tờ tùy thân: {mat_giay_to}",
     "line: Đã chết vào lúc: {mat_luc}",
     "line: Nơi chết: {mat_noi}",
     "line: Nguyên nhân chết: {mat_nguyen_nhan}",
-    "line: Số Giấy báo tử, giấy tờ thay thế: {bao_tu}",
-    "p: Tôi cam đoan nội dung khai trên đây là đúng sự thật và chịu trách nhiệm trước pháp luật về cam đoan của mình."
+    "line: Số Giấy báo tử/Giấy tờ thay thế Giấy báo tử: {bao_tu:short} do {bao_tu_noi} cấp ngày {bao_tu_ngay:short}",
+    "p: Tôi cam đoan những nội dung khai trên đây là đúng sự thật và chịu trách nhiệm trước pháp luật về cam đoan của mình.",
+    "sign:",
+    "?ban_sao line: Đề nghị cấp bản sao: Có ☒, Không ☐",
+    "!ban_sao line: Đề nghị cấp bản sao: Có ☐, Không ☐",
+    "line: Số lượng: {ban_sao:short} bản"
    ],
    "sign": [
     {
-     "title": "NGƯỜI YÊU CẦU",
+     "title": "Người yêu cầu",
      "name": "ho_ten",
      "note": "(Ký, ghi rõ họ, chữ đệm, tên)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. ",
-   "valid_until": "2027-02-28"
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Phụ lục 5 Thông tư 04/2024/TT-BTP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Nơi cư trú, dân tộc, quốc tịch chỉ phải ghi khi không cung cấp số định danh cá nhân hoặc căn cước. Ghi theo Giấy báo tử thì gạch cụm từ “Giấy tờ thay thế Giấy báo tử” và ngược lại; không có thì để trống.",
+   "valid_until": "2027-02-28",
+   "options": {
+    "date_line": "made_at"
+   }
   },
   {
    "id": "cai-chinh-ho-tich",
@@ -1171,12 +1441,7 @@
    "basis": [
     {
      "text": "Phụ lục 5 Thông tư 04/2024/TT-BTP (một phần đã hết hiệu lực)",
-     "url": "https://luatvietnam.vn/tin-van-ban-moi/sua-doi-bo-sung-quy-dinh-ve-thu-tuc-dang-ky-ho-tich-186-98001-article.html",
-     "checked": "2026-12-25"
-    },
-    {
-     "text": "Nội dung tờ khai (nguồn thứ cấp)",
-     "url": "https://hoatieu.vn/bieu-mau/mau-to-khai-dang-ky-viec-thay-doi-cai-chinh-bo-sung-ho-tich-xac-dinh-lai-dan-toc-xac-dinh-lai-gioi-53955",
+     "url": "https://vanban.chinhphu.vn/?pageid=27160&docid=210403",
      "checked": "2026-12-25"
     }
    ],
@@ -1194,54 +1459,93 @@
      "required": true
     },
     {
-     "key": "noi_cu_tru",
-     "label": "Nơi cư trú",
+     "key": "ngay_sinh",
+     "label": "Ngày, tháng, năm sinh người yêu cầu",
+     "kind": "date",
      "required": true
+    },
+    {
+     "key": "noi_cu_tru",
+     "label": "Nơi cư trú người yêu cầu",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "giay_to",
-     "label": "Giấy tờ tùy thân",
-     "required": true
+     "label": "Giấy tờ tùy thân người yêu cầu",
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
     },
     {
      "key": "quan_he",
-     "label": "Quan hệ với người được đăng ký",
+     "label": "Quan hệ với người được thay đổi, cải chính, xác định lại dân tộc, bổ sung thông tin hộ tịch",
      "required": true
     },
     {
      "key": "viec",
      "label": "Đề nghị cơ quan đăng ký việc",
-     "required": true
+     "required": true,
+     "hint": "ví dụ: thay đổi họ, tên; cải chính phần khai về năm sinh của người cha"
     },
     {
      "key": "nguoi_ten",
-     "label": "Họ, chữ đệm, tên người có tên",
+     "label": "Họ, chữ đệm, tên người được thay đổi, cải chính",
      "required": true
     },
     {
      "key": "nguoi_ngay_sinh",
-     "label": "Ngày, tháng, năm sinh người có tên",
+     "label": "Ngày, tháng, năm sinh người được thay đổi, cải chính",
      "kind": "date",
      "required": true
     },
     {
      "key": "nguoi_gioi_tinh",
-     "label": "Giới tính người có tên"
+     "label": "Giới tính người được thay đổi, cải chính",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "nguoi_dan_toc",
-     "label": "Dân tộc người có tên",
-     "required": true
+     "label": "Dân tộc người được thay đổi, cải chính",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
     },
     {
      "key": "nguoi_quoc_tich",
-     "label": "Quốc tịch người có tên",
+     "label": "Quốc tịch người được thay đổi, cải chính",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
+    },
+    {
+     "key": "nguoi_cu_tru",
+     "label": "Nơi cư trú người được thay đổi, cải chính",
+     "hint": "chỉ cần khi không có số định danh cá nhân hoặc căn cước"
+    },
+    {
+     "key": "nguoi_giay_to",
+     "label": "Giấy tờ tùy thân người được thay đổi, cải chính",
+     "required": true,
+     "hint": "làm cho bản thân thì chép lại giấy tờ của người yêu cầu; chép đúng như người dùng nói, ví dụ căn cước 001099012345; không thêm nơi cấp, ngày cấp người dùng chưa nêu"
+    },
+    {
+     "key": "dk_viec",
+     "label": "Việc hộ tịch đã đăng ký trước đây",
+     "required": true,
+     "hint": "ví dụ khai sinh, kết hôn"
+    },
+    {
+     "key": "dk_noi",
+     "label": "Nơi đã đăng ký",
      "required": true
     },
     {
-     "key": "da_dk",
-     "label": "Đã đăng ký tại, ngày, số, quyển số",
-     "required": true
+     "key": "dk_ngay",
+     "label": "Ngày đã đăng ký",
+     "kind": "date"
+    },
+    {
+     "key": "dk_so",
+     "label": "Số đăng ký"
+    },
+    {
+     "key": "dk_quyen",
+     "label": "Quyển số"
     },
     {
      "key": "noi_dung",
@@ -1255,38 +1559,48 @@
     },
     {
      "key": "ban_sao",
-     "label": "Đề nghị cấp bản sao (số lượng)"
+     "label": "Số bản sao đề nghị cấp",
+     "hint": "chỉ ghi con số; để trống nếu người dùng không nói tới bản sao"
     }
    ],
    "body": [
     "title: TỜ KHAI ĐĂNG KÝ VIỆC THAY ĐỔI, CẢI CHÍNH, BỔ SUNG THÔNG TIN HỘ TỊCH, XÁC ĐỊNH LẠI DÂN TỘC",
     "to: kinh_gui",
     "line: Họ, chữ đệm, tên người yêu cầu: {ho_ten}",
+    "line: Ngày, tháng, năm sinh: {ngay_sinh}",
     "line: Nơi cư trú: {noi_cu_tru}",
     "line: Giấy tờ tùy thân: {giay_to}",
-    "line: Quan hệ với người được đăng ký: {quan_he}",
-    "line: Đề nghị cơ quan đăng ký việc: {viec}",
-    "line: **Cho người có tên dưới đây:**",
-    "line: Họ, chữ đệm, tên người có tên: {nguoi_ten}",
-    "line: Ngày, tháng, năm sinh người có tên: {nguoi_ngay_sinh}",
-    "line: Giới tính người có tên: {nguoi_gioi_tinh}",
-    "line: Dân tộc người có tên: {nguoi_dan_toc}",
-    "line: Quốc tịch người có tên: {nguoi_quoc_tich}",
-    "line: Đã đăng ký tại, ngày, số, quyển số: {da_dk}",
-    "line: Nội dung (từ … thành …): {noi_dung}",
+    "line: Quan hệ với người được thay đổi, cải chính, xác định lại dân tộc, bổ sung thông tin hộ tịch: {quan_he}",
+    "line: Đề nghị cơ quan đăng ký việc {viec}",
+    "line: **cho người có tên dưới đây:**",
+    "line: Họ, chữ đệm, tên: {nguoi_ten}",
+    "line: Ngày, tháng, năm sinh: {nguoi_ngay_sinh}",
+    "line: Giới tính: {nguoi_gioi_tinh:short}     Dân tộc: {nguoi_dan_toc:short}     Quốc tịch: {nguoi_quoc_tich:short}",
+    "line: Nơi cư trú: {nguoi_cu_tru}",
+    "line: Giấy tờ tùy thân: {nguoi_giay_to}",
+    "line: Đã đăng ký {dk_viec} tại {dk_noi}",
+    "line: ngày {dk_ngay:short}     số: {dk_so:short}     Quyển số: {dk_quyen:short}",
+    "line: Nội dung: {noi_dung}",
     "line: Lý do: {ly_do}",
-    "line: Đề nghị cấp bản sao (số lượng): {ban_sao}",
-    "p: Tôi cam đoan nội dung khai trên đây là đúng sự thật và chịu trách nhiệm trước pháp luật về cam đoan của mình."
+    "p: Tôi cam đoan những nội dung khai trên đây là đúng sự thật và chịu trách nhiệm trước pháp luật về cam đoan của mình.",
+    "?ban_sao line: Đề nghị cấp bản sao: Có ☒, Không ☐; số lượng: {ban_sao:short} bản",
+    "!ban_sao line: Đề nghị cấp bản sao: Có ☐, Không ☐; số lượng: {ban_sao:short} bản",
+    "sign:",
+    "row: Ý kiến của người được thay đổi họ, chữ đệm, tên (nếu người đó từ đủ 9 tuổi trở lên); xác định lại dân tộc (nếu người đó từ đủ 15 tuổi đến dưới 18 tuổi) | Ý kiến của cha và mẹ (nếu thay đổi họ, chữ đệm, tên cho người dưới 18 tuổi)",
+    "row: ………………………………\n………………………………\n……………………………… | ………………………………\n………………………………\n………………………………"
    ],
    "sign": [
     {
-     "title": "NGƯỜI YÊU CẦU",
+     "title": "Người yêu cầu",
      "name": "ho_ten",
      "note": "(Ký, ghi rõ họ, chữ đệm, tên)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. ",
-   "valid_until": "2027-02-28"
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Phụ lục 5 Thông tư 04/2024/TT-BTP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Nơi cư trú, dân tộc, quốc tịch chỉ phải ghi khi không cung cấp số định danh cá nhân hoặc căn cước.",
+   "valid_until": "2027-02-28",
+   "options": {
+    "date_line": "made_at"
+   }
   },
   {
    "id": "ho-kinh-doanh",
@@ -1302,8 +1616,13 @@
    "status": "bat_buoc",
    "basis": [
     {
-     "text": "Mẫu số 1 Phụ lục II Thông tư 68/2025/TT-BTC",
-     "url": "https://hoatieu.vn/don-dang-ky-kinh-doanh-ho-kinh-doanh-ca-the-54152",
+     "text": "Mẫu số 1 Phụ lục II Thông tư 68/2025/TT-BTC, Công báo số 991 + 992 (27/7/2025)",
+     "url": "https://congbao.chinhphu.vn/van-ban/thong-tu-so-68-2025-tt-btc-45617/57818.htm",
+     "checked": "2026-12-25"
+    },
+    {
+     "text": "Nghị quyết 198/2025/QH15: bỏ thuế khoán với hộ kinh doanh từ 01/01/2026",
+     "url": "https://www.vietnamplus.vn/bo-ap-dung-thue-khoan-ho-kinh-doanh-buoc-vao-cuoc-choi-moi-post1042297.vnp",
      "checked": "2026-12-25"
     }
    ],
@@ -1313,11 +1632,11 @@
      "label": "Kính gửi",
      "kind": "text",
      "required": true,
-     "hint": "cơ quan đăng ký kinh doanh cấp xã"
+     "hint": "cơ quan đăng ký kinh doanh cấp xã nơi đặt trụ sở"
     },
     {
      "key": "ho_ten",
-     "label": "Tôi là",
+     "label": "Họ và tên chủ hộ kinh doanh",
      "required": true
     },
     {
@@ -1334,64 +1653,140 @@
     {
      "key": "so_dinh_danh",
      "label": "Số định danh cá nhân",
-     "required": true
+     "required": true,
+     "hint": "số căn cước 12 chữ số"
     },
     {
      "key": "dien_thoai",
-     "label": "Điện thoại",
-     "required": true
+     "label": "Điện thoại của chủ hộ"
+    },
+    {
+     "key": "email",
+     "label": "Thư điện tử của chủ hộ"
     },
     {
      "key": "dan_toc",
      "label": "Dân tộc",
-     "required": true
+     "hint": "chỉ điền khi người dùng nêu"
     },
     {
      "key": "quoc_tich",
      "label": "Quốc tịch",
-     "required": true
+     "hint": "chỉ điền khi người dùng nêu"
     },
     {
-     "key": "thuong_tru",
-     "label": "Nơi thường trú",
-     "required": true
+     "key": "thuong_tru_nha",
+     "label": "Số nhà, đường, thôn (nơi thường trú)",
+     "hint": "chỉ điền khi người dùng nêu"
     },
     {
-     "key": "noi_o",
-     "label": "Nơi ở hiện tại",
-     "required": true
+     "key": "thuong_tru_xa",
+     "label": "Xã, phường, đặc khu (nơi thường trú)"
+    },
+    {
+     "key": "thuong_tru_tinh",
+     "label": "Tỉnh, thành phố (nơi thường trú)"
+    },
+    {
+     "key": "noi_o_nha",
+     "label": "Số nhà, đường, thôn (nơi ở hiện tại)",
+     "hint": "chỉ điền khi người dùng nêu"
+    },
+    {
+     "key": "noi_o_xa",
+     "label": "Xã, phường, đặc khu (nơi ở hiện tại)"
+    },
+    {
+     "key": "noi_o_tinh",
+     "label": "Tỉnh, thành phố (nơi ở hiện tại)"
     },
     {
      "key": "ten_hkd",
-     "label": "1. Tên hộ kinh doanh",
+     "label": "1. Tên hộ kinh doanh bằng tiếng Việt",
+     "required": true,
+     "hint": "tên người dùng đặt cho hộ, cửa hàng; chưa đặt tên thì để trống, không lấy tên người thay vào"
+    },
+    {
+     "key": "ten_nn",
+     "label": "Tên hộ kinh doanh bằng tiếng nước ngoài",
+     "hint": "chỉ điền khi người dùng nêu"
+    },
+    {
+     "key": "ten_tat",
+     "label": "Tên hộ kinh doanh viết tắt",
+     "hint": "chỉ điền khi người dùng nêu"
+    },
+    {
+     "key": "tru_so_nha",
+     "label": "Số nhà, đường, thôn (trụ sở hộ kinh doanh)",
      "required": true
     },
     {
-     "key": "tru_so",
-     "label": "2. Địa chỉ trụ sở",
+     "key": "tru_so_xa",
+     "label": "Xã, phường, đặc khu (trụ sở hộ kinh doanh)",
      "required": true
+    },
+    {
+     "key": "tru_so_tinh",
+     "label": "Tỉnh, thành phố (trụ sở hộ kinh doanh)",
+     "required": true
+    },
+    {
+     "key": "hkd_dt",
+     "label": "Điện thoại của hộ kinh doanh",
+     "required": true,
+     "hint": "người dùng chỉ cho một số điện thoại thì dùng số đó"
+    },
+    {
+     "key": "hkd_fax",
+     "label": "Fax của hộ kinh doanh",
+     "hint": "chỉ điền khi người dùng nêu"
+    },
+    {
+     "key": "hkd_email",
+     "label": "Thư điện tử của hộ kinh doanh",
+     "hint": "chỉ điền khi người dùng nêu"
+    },
+    {
+     "key": "hkd_web",
+     "label": "Website của hộ kinh doanh",
+     "hint": "chỉ điền khi người dùng nêu"
+    },
+    {
+     "key": "khong_tru_so",
+     "label": "Không kinh doanh tại trụ sở",
+     "kind": "choice",
+     "hint": "chỉ chọn khi người dùng nói không có địa điểm kinh doanh cố định",
+     "options": [
+      "Không kinh doanh tại trụ sở"
+     ],
+     "stated": {
+      "Không kinh doanh tại trụ sở": "không (?:có |kinh doanh (?:tại|ở) )(?:địa điểm|cửa hàng|mặt bằng|trụ sở|chỗ)|lưu động|online|trực tuyến|qua mạng"
+     }
     },
     {
      "key": "nganh",
-     "label": "Ngành, nghề kinh doanh",
+     "label": "3. Ngành, nghề kinh doanh",
      "kind": "grid",
      "required": true,
+     "hint": "mỗi ngành một dòng; tên ngành chép đúng lời người dùng, ví dụ sửa xe máy, không đổi sang tên trong hệ thống ngành; mã ngành để trống nếu người dùng không nêu; ghi X ở ngành người dùng nói là ngành chính",
      "numbered": true,
      "columns": [
       {
        "key": "ten",
        "label": "Tên ngành",
-       "width": 80
+       "width": 70
       },
       {
        "key": "ma",
        "label": "Mã ngành",
-       "width": 30
+       "width": 32
       },
       {
        "key": "chinh",
-       "label": "Ngành chính",
-       "width": 30
+       "label": "Ngành, nghề kinh doanh chính",
+       "width": 46,
+       "mark": true
       }
      ]
     },
@@ -1402,52 +1797,120 @@
      "required": true
     },
     {
-     "key": "thue_dc",
-     "label": "5. Địa chỉ nhận thông báo thuế"
+     "key": "thue_nha",
+     "label": "Số nhà, đường, thôn (nhận thông báo thuế)",
+     "hint": "chỉ điền khi khác địa chỉ trụ sở"
+    },
+    {
+     "key": "thue_xa",
+     "label": "Xã, phường, đặc khu (nhận thông báo thuế)"
+    },
+    {
+     "key": "thue_tinh",
+     "label": "Tỉnh, thành phố (nhận thông báo thuế)"
+    },
+    {
+     "key": "thue_dt",
+     "label": "Điện thoại nhận thông báo thuế",
+     "hint": "chỉ điền khi người dùng nêu"
+    },
+    {
+     "key": "thue_email",
+     "label": "Thư điện tử nhận thông báo thuế",
+     "hint": "chỉ điền khi người dùng nêu"
     },
     {
      "key": "bat_dau",
-     "label": "Ngày bắt đầu hoạt động",
+     "label": "5.2. Ngày bắt đầu hoạt động",
      "kind": "date"
     },
     {
      "key": "lao_dong",
-     "label": "Tổng số lao động dự kiến"
-    },
-    {
-     "key": "thue_pp",
-     "label": "Phương pháp tính thuế giá trị gia tăng"
-    },
-    {
-     "key": "chu_the",
-     "label": "6. Chủ thể thành lập (cá nhân hoặc các thành viên hộ gia đình)",
+     "label": "5.3. Tổng số lao động (dự kiến)",
      "required": true
     },
     {
+     "key": "thue_pp",
+     "label": "5.4. Phương pháp tính thuế GTGT",
+     "kind": "choice",
+     "required": true,
+     "hint": "chỉ chọn khi người dùng nói rõ phương pháp",
+     "options": [
+      "Phương pháp kê khai",
+      "Phương pháp khoán"
+     ],
+     "stated": {
+      "Phương pháp kê khai": "kê khai",
+      "Phương pháp khoán": "khoán"
+     }
+    },
+    {
+     "key": "chu_the",
+     "label": "6. Chủ thể thành lập hộ kinh doanh",
+     "kind": "choice",
+     "required": true,
+     "hint": "có vợ, chồng, con hoặc người nhà cùng đăng ký thì chọn Các thành viên hộ gia đình; chỉ chọn Cá nhân khi người dùng nói rõ",
+     "options": [
+      "Cá nhân",
+      "Các thành viên hộ gia đình"
+     ],
+     "stated": {
+      "Cá nhân": "(?<!định danh )cá nhân|(?:một|1) mình",
+      "Các thành viên hộ gia đình": "gia đình|thành viên|(?<!\\w)(?:vợ|chồng|bố|mẹ|cha|con|anh|chị|em) (?:tôi|em|mình)"
+     }
+    },
+    {
      "key": "thanh_vien",
-     "label": "Thành viên hộ gia đình",
+     "label": "7. Thành viên hộ gia đình đăng ký hộ kinh doanh",
      "kind": "grid",
+     "hint": "chỉ điền khi các thành viên hộ gia đình cùng đăng ký, gồm cả chủ hộ",
      "numbered": true,
      "columns": [
       {
        "key": "ho_ten",
-       "label": "Họ và tên",
-       "width": 45
+       "label": "Họ tên",
+       "width": 23
       },
       {
        "key": "ngay_sinh",
-       "label": "Ngày sinh",
-       "width": 25
+       "label": "Ngày, tháng, năm sinh",
+       "width": 22
       },
       {
        "key": "dd",
-       "label": "Số định danh",
-       "width": 35
+       "label": "Số định danh cá nhân",
+       "width": 26
+      },
+      {
+       "key": "gioi_tinh",
+       "label": "Giới tính",
+       "width": 12
+      },
+      {
+       "key": "quoc_tich",
+       "label": "Quốc tịch",
+       "width": 13
+      },
+      {
+       "key": "dan_toc",
+       "label": "Dân tộc",
+       "width": 12
+      },
+      {
+       "key": "thuong_tru",
+       "label": "Nơi thường trú",
+       "width": 16
       },
       {
        "key": "noi_o",
        "label": "Nơi ở hiện tại",
-       "width": 45
+       "width": 14
+      },
+      {
+       "key": "chu_ky",
+       "label": "Chữ ký",
+       "width": 11,
+       "blank": true
       }
      ]
     }
@@ -1455,37 +1918,68 @@
    "body": [
     "title: GIẤY ĐỀ NGHỊ ĐĂNG KÝ HỘ KINH DOANH",
     "to: kinh_gui",
-    "line: Tôi là: {ho_ten}",
+    "line: Tôi là *(ghi họ tên bằng chữ in hoa)*: {ho_ten:upper}",
     "line: Sinh ngày: {ngay_sinh}",
     "line: Giới tính: {gioi_tinh}",
     "line: Số định danh cá nhân: {so_dinh_danh}",
-    "line: Điện thoại: {dien_thoai}",
-    "line: Dân tộc: {dan_toc}",
-    "line: Quốc tịch: {quoc_tich}",
-    "line: Nơi thường trú: {thuong_tru}",
-    "line: Nơi ở hiện tại: {noi_o}",
-    "line: **Đăng ký hộ kinh doanh với các nội dung sau:**",
-    "line: 1. Tên hộ kinh doanh: {ten_hkd}",
-    "line: 2. Địa chỉ trụ sở: {tru_so}",
-    "line: 3. Ngành, nghề kinh doanh:",
+    "line: Điện thoại *(nếu có)*: {dien_thoai:short}     Thư điện tử *(nếu có)*: {email:short}",
+    "p: *Trường hợp việc kết nối giữa Cơ sở dữ liệu về đăng ký hộ kinh doanh với Cơ sở dữ liệu quốc gia về dân cư bị gián đoạn thì đề nghị kê khai thêm các thông tin cá nhân dưới đây:*",
+    "line: Dân tộc: {dan_toc:short}     Quốc tịch: {quoc_tich:short}",
+    "line: Nơi thường trú:",
+    "line: Số nhà/phòng, ngách/hẻm, ngõ/kiệt, đường/phố/đại lộ, tổ/xóm/ấp/thôn: {thuong_tru_nha}",
+    "line: Xã/Phường/Đặc khu: {thuong_tru_xa}",
+    "line: Tỉnh/Thành phố trực thuộc Trung ương: {thuong_tru_tinh}",
+    "line: Nơi ở hiện tại:",
+    "line: Số nhà/phòng, ngách/hẻm, ngõ/kiệt, đường/phố/đại lộ, tổ/xóm/ấp/thôn: {noi_o_nha}",
+    "line: Xã/Phường/Đặc khu: {noi_o_xa}",
+    "line: Tỉnh/Thành phố trực thuộc Trung ương: {noi_o_tinh}",
+    "center: **Đăng ký hộ kinh doanh do tôi là chủ hộ với các nội dung sau:**",
+    "heading: 1. Tên hộ kinh doanh:",
+    "line: Tên hộ kinh doanh viết bằng tiếng Việt *(ghi bằng chữ in hoa)*: {ten_hkd:upper}",
+    "line: Tên hộ kinh doanh viết bằng tiếng nước ngoài *(nếu có)*: {ten_nn}",
+    "line: Tên hộ kinh doanh viết tắt *(nếu có)*: {ten_tat}",
+    "heading: 2. Trụ sở của hộ kinh doanh:",
+    "line: Số nhà/phòng, ngách/hẻm, ngõ/kiệt, đường/phố/đại lộ, tổ/xóm/ấp/thôn: {tru_so_nha}",
+    "line: Xã/Phường/Đặc khu: {tru_so_xa}",
+    "line: Tỉnh/Thành phố trực thuộc Trung ương: {tru_so_tinh}",
+    "line: Điện thoại: {hkd_dt:short}     Fax *(nếu có)*: {hkd_fax:short}",
+    "line: Thư điện tử *(nếu có)*: {hkd_email:short}     Website *(nếu có)*: {hkd_web:short}",
+    "line: {khong_tru_so:boxes} *(đánh dấu X vào ô này nếu hộ kinh doanh không có địa điểm kinh doanh cố định)*",
+    "heading: 3. Ngành, nghề kinh doanh:",
     "grid: nganh",
-    "line: 4. Vốn kinh doanh: {von}",
-    "line: 5. Địa chỉ nhận thông báo thuế: {thue_dc}",
-    "line: Ngày bắt đầu hoạt động: {bat_dau}",
-    "line: Tổng số lao động dự kiến: {lao_dong}",
-    "line: Phương pháp tính thuế giá trị gia tăng: {thue_pp}",
-    "line: 6. Chủ thể thành lập (cá nhân hoặc các thành viên hộ gia đình): {chu_the}",
-    "line: 7. Thành viên hộ gia đình tham gia thành lập (nếu có):",
+    "heading: 4. Vốn kinh doanh:",
+    "line: Tổng số *(bằng số, bằng chữ, VNĐ)*: {von}",
+    "heading: 5. Thông tin đăng ký thuế:",
+    "line: 5.1. Địa chỉ nhận thông báo thuế *(chỉ kê khai nếu địa chỉ nhận thông báo thuế khác địa chỉ trụ sở)*:",
+    "line: Số nhà/phòng, ngách/hẻm, ngõ/kiệt, đường/phố/đại lộ, tổ/xóm/ấp/thôn: {thue_nha}",
+    "line: Xã/Phường/Đặc khu: {thue_xa}",
+    "line: Tỉnh/Thành phố trực thuộc Trung ương: {thue_tinh}",
+    "line: Điện thoại *(nếu có)*: {thue_dt:short}     Thư điện tử *(nếu có)*: {thue_email:short}",
+    "line: 5.2. Ngày bắt đầu hoạt động *(trường hợp hộ kinh doanh dự kiến bắt đầu hoạt động kể từ ngày được cấp Giấy chứng nhận đăng ký hộ kinh doanh thì không cần kê khai nội dung này)*: {bat_dau:short}",
+    "line: 5.3. Tổng số lao động *(dự kiến)*: {lao_dong}",
+    "line: *5.4. Phương pháp tính thuế GTGT* (chọn 1 trong 2 phương pháp):",
+    "line: {thue_pp:boxes}",
+    "line: **6. Chủ thể thành lập hộ kinh doanh:** *(đánh dấu X vào ô thích hợp)*",
+    "line: {chu_the:boxes}",
+    "heading: 7. Thông tin về các thành viên hộ gia đình đăng ký hộ kinh doanh:",
     "grid: thanh_vien",
-    "p: Tôi cam kết bản thân không thuộc diện pháp luật cấm kinh doanh, trụ sở thuộc quyền sử dụng hợp pháp và chịu trách nhiệm về tính hợp pháp, chính xác, trung thực của nội dung đăng ký trên."
+    "p: Tôi xin cam kết:",
+    "item: Bản thân *(trường hợp hộ kinh doanh do một cá nhân đăng ký thành lập)*/Bản thân và các thành viên hộ gia đình đăng ký hộ kinh doanh *(trường hợp hộ kinh doanh do các thành viên hộ gia đình đăng ký thành lập)* đồng ý chia sẻ thông tin cá nhân được lưu giữ tại Cơ sở dữ liệu quốc gia về dân cư cho Cơ quan đăng ký kinh doanh cấp xã, Cơ quan quản lý nhà nước về đăng ký kinh doanh để phục vụ công tác quản lý nhà nước về đăng ký hộ kinh doanh theo quy định;",
+    "item: Bản thân *(trường hợp hộ kinh doanh do một cá nhân đăng ký thành lập)*/Bản thân và các thành viên hộ gia đình đăng ký hộ kinh doanh *(trường hợp hộ kinh doanh do các thành viên hộ gia đình đăng ký thành lập)* không thuộc diện pháp luật cấm kinh doanh; không đồng thời là chủ hộ kinh doanh, thành viên hộ gia đình đăng ký hộ kinh doanh khác; không là chủ doanh nghiệp tư nhân;",
+    "item: Trụ sở thuộc quyền sử dụng hợp pháp của hộ kinh doanh và được sử dụng đúng mục đích theo quy định của pháp luật *(hộ kinh doanh chỉ cam kết trong trường hợp kinh doanh tại trụ sở)*;",
+    "item: Hoàn toàn chịu trách nhiệm trước pháp luật về tính hợp pháp, chính xác và trung thực của nội dung đăng ký trên."
    ],
    "sign": [
     {
      "title": "CHỦ HỘ KINH DOANH",
-     "name": "ho_ten"
+     "name": "ho_ten",
+     "note": "(Ký và ghi họ tên)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Không tự chọn phương pháp tính thuế thay người dùng."
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Mẫu số 1 Phụ lục II Thông tư 68/2025/TT-BTC ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Ngành chính phải ghi tên và mã ngành cấp bốn. Thuế khoán đã bỏ từ 01/01/2026 nhưng biểu mẫu vẫn còn ô này; không tự chọn phương pháp tính thuế, để người dùng hỏi cơ quan thuế.",
+   "options": {
+    "date_line": "head_right"
+   }
   },
   {
    "id": "bien-dong-dat-dai",

@@ -41,8 +41,11 @@ def catalog():
             )
             if item.get("valid_until"):
                 basis += f"<br>Chắc chắn đến {item['valid_until']}"
+            status = STATUS[item["status"]]
+            if "đã so với bản gốc" in item.get("note", ""):
+                status = "biểu mẫu bắt buộc, đã so với bản gốc"
             lines.append(
-                f"| {item['name']} | `{item['id']}` | {STATUS[item['status']]} | "
+                f"| {item['name']} | `{item['id']}` | {status} | "
                 f"{basis or 'không có quy định riêng'} |"
             )
     return "\n".join(lines) + "\n"

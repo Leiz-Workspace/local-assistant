@@ -156,7 +156,7 @@ def layout_block(block):
         for row in rows:
             if type(row) is not list or len(row) != len(rows[0]):
                 refuse()
-            if not 2 <= len(row) <= 3:
+            if not 2 <= len(row) <= 4:
                 refuse()
             for cell in row:
                 if type(cell) is not list or not 1 <= len(cell) <= MAX_CELL_LINES:

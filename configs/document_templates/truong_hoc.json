@@ -325,8 +325,8 @@
    "status": "bat_buoc",
    "basis": [
     {
-     "text": "Nghị định 238/2025/NĐ-CP (một phần đã hết hiệu lực, phần nào chưa xác minh)",
-     "url": "https://luatvietnam.vn/bieu-mau/mau-don-de-nghi-mien-giam-hoc-phi-theo-nghi-dinh-238-571-104092-article.html",
+     "text": "Phụ lục III Nghị định 238/2025/NĐ-CP",
+     "url": "https://vanban.chinhphu.vn/?pageid=27160&docid=215169",
      "checked": "2026-12-25"
     }
    ],
@@ -336,7 +336,7 @@
      "label": "Kính gửi",
      "kind": "text",
      "required": true,
-     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+     "hint": "tên cơ sở giáo dục nghề nghiệp hoặc giáo dục đại học công lập"
     },
     {
      "key": "ho_ten",
@@ -361,7 +361,17 @@
     },
     {
      "key": "lop",
-     "label": "Lớp, khóa, khoa",
+     "label": "Lớp",
+     "required": true
+    },
+    {
+     "key": "khoa_hoc",
+     "label": "Khóa",
+     "required": true
+    },
+    {
+     "key": "khoa",
+     "label": "Khoa",
      "required": true
     },
     {
@@ -372,7 +382,8 @@
     {
      "key": "doi_tuong",
      "label": "Thuộc đối tượng",
-     "required": true
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ hộ nghèo"
     },
     {
      "key": "tai_lieu",
@@ -382,26 +393,27 @@
    ],
    "body": [
     "title: ĐƠN ĐỀ NGHỊ MIỄN, GIẢM HỌC PHÍ",
-    "center: *(Dùng cho học sinh, sinh viên tại cơ sở giáo dục nghề nghiệp, giáo dục đại học công lập)*",
+    "center: (Dùng cho học sinh, sinh viên đang học tại các cơ sở giáo dục nghề nghiệp và giáo dục đại học công lập)",
     "to: kinh_gui",
     "line: Họ và tên: {ho_ten}",
     "line: Số căn cước/căn cước công dân: {so_dinh_danh}",
     "line: Ngày, tháng, năm sinh: {ngay_sinh}",
     "line: Nơi sinh: {noi_sinh}",
-    "line: Lớp, khóa, khoa: {lop}",
+    "line: Lớp: {lop:short}     Khóa: {khoa_hoc:short}     Khoa: {khoa:short}",
     "line: Mã số sinh viên: {ma_sv}",
     "line: Thuộc đối tượng: {doi_tuong}",
-    "p: Căn cứ Nghị định số 238/2025/NĐ-CP của Chính phủ, tôi làm đơn này đề nghị được nhà trường xem xét để được miễn, giảm học phí theo quy định.",
+    "p: Căn cứ vào Nghị định số 238/2025/NĐ-CP, tôi làm đơn này đề nghị được Nhà trường xem xét để được miễn, giảm học phí theo quy định hiện hành.",
     "?tai_lieu p: Tài liệu kèm theo:",
     "?tai_lieu dashes: tai_lieu"
    ],
    "sign": [
     {
      "title": "NGƯỜI LÀM ĐƠN",
-     "name": "ho_ten"
+     "name": "ho_ten",
+     "note": "(Ký tên và ghi rõ họ tên)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Trường tư thục dùng Phụ lục IV. Học sinh mầm non, phổ thông không cần đơn."
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Phụ lục III Nghị định 238/2025/NĐ-CP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Nộp trong 45 ngày làm việc kể từ ngày nhập học, kèm giấy tờ chứng minh đối tượng. Trường tư thục, trường thuộc doanh nghiệp nhà nước dùng Phụ lục IV. Học sinh mầm non, phổ thông không cần đơn."
   },
   {
    "id": "don-ho-tro-hoc-tap",
@@ -415,8 +427,8 @@
    "status": "bat_buoc",
    "basis": [
     {
-     "text": "Nghị định 238/2025/NĐ-CP (một phần đã hết hiệu lực, phần nào chưa xác minh)",
-     "url": "https://luatvietnam.vn/bieu-mau/mau-don-de-nghi-mien-giam-hoc-phi-theo-nghi-dinh-238-571-104092-article.html",
+     "text": "Phụ lục II Nghị định 238/2025/NĐ-CP",
+     "url": "https://vanban.chinhphu.vn/?pageid=27160&docid=215169",
      "checked": "2026-12-25"
     }
    ],
@@ -426,26 +438,27 @@
      "label": "Kính gửi",
      "kind": "text",
      "required": true,
-     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+     "hint": "tên cơ sở giáo dục mầm non hoặc phổ thông"
     },
     {
      "key": "ho_ten",
-     "label": "Họ và tên cha, mẹ hoặc người giám hộ",
-     "required": true
+     "label": "Họ và tên người làm đơn",
+     "required": true,
+     "hint": "cha, mẹ, người giám hộ hoặc chính học sinh phổ thông"
     },
     {
      "key": "so_dinh_danh",
-     "label": "Số căn cước",
+     "label": "Số căn cước/căn cước công dân",
      "required": true
     },
     {
      "key": "hoc_sinh",
-     "label": "Họ và tên học sinh, sinh viên",
-     "required": true
+     "label": "Là cha/mẹ (hoặc người giám hộ) của em",
+     "hint": "họ tên học sinh; để trống khi học sinh tự viết đơn"
     },
     {
      "key": "lop",
-     "label": "Lớp",
+     "label": "Hiện đang học tại lớp",
      "required": true
     },
     {
@@ -456,7 +469,8 @@
     {
      "key": "doi_tuong",
      "label": "Thuộc đối tượng",
-     "required": true
+     "required": true,
+     "hint": "chép đúng như người dùng nói, ví dụ hộ nghèo"
     },
     {
      "key": "tai_lieu",
@@ -466,23 +480,26 @@
    ],
    "body": [
     "title: ĐƠN ĐỀ NGHỊ HỖ TRỢ CHI PHÍ HỌC TẬP",
+    "center: (Dùng cho các đối tượng được hỗ trợ chi phí học tập theo quy định tại Nghị định số 238/2025/NĐ-CP ngày 03 tháng 9 năm 2025 của Chính phủ)",
     "to: kinh_gui",
-    "line: Họ và tên cha, mẹ hoặc người giám hộ: {ho_ten}",
-    "line: Số căn cước: {so_dinh_danh}",
+    "line: Họ và tên: {ho_ten}",
+    "line: Số căn cước/căn cước công dân: {so_dinh_danh}",
     "line: Là cha/mẹ (hoặc người giám hộ) của em: {hoc_sinh}",
-    "line: Hiện đang học tại lớp: {lop}. Trường: {truong}",
+    "line: Hiện đang học tại lớp: {lop}",
+    "line: Trường: {truong}",
     "line: Thuộc đối tượng: {doi_tuong}",
-    "p: Tôi làm đơn này đề nghị được xem xét, giải quyết hỗ trợ chi phí học tập theo quy định và chế độ hiện hành.",
+    "p: Căn cứ quy định tại Nghị định số 238/2025/NĐ-CP, tôi làm đơn này đề nghị được xem xét để được cấp tiền hỗ trợ chi phí học tập theo quy định hiện hành.",
     "?tai_lieu p: Tài liệu kèm theo:",
     "?tai_lieu dashes: tai_lieu"
    ],
    "sign": [
     {
      "title": "NGƯỜI LÀM ĐƠN",
-     "name": "ho_ten"
+     "name": "ho_ten",
+     "note": "(Ký tên và ghi rõ họ tên)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp."
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Phụ lục II Nghị định 238/2025/NĐ-CP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Nộp trong 45 ngày làm việc kể từ ngày khai giảng, kèm giấy tờ chứng minh đối tượng."
   },
   {
    "id": "ban-kiem-diem",

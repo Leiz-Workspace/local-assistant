@@ -11,6 +11,7 @@ from src.application.services import document_templates as library_module
 from src.application.services.document_templates import (
     TemplateError,
     all_fields,
+    asked,
     check_template,
     choose_template,
     clean_values,
@@ -22,7 +23,7 @@ from src.application.services.document_templates import (
     unused_figures,
     written_numbers,
 )
-from src.application.services.form_compose import compose, date_text
+from src.application.services.form_compose import compose, date_text, date_words
 from src.application.services.office_plan_contract import (
     OfficePlanError,
     validate_plan,
@@ -70,7 +71,7 @@ def full_answer(template):
                 dict(chapter="Tổ chức", heading="Thi hành", paragraphs=[]),
             ]
         elif kind == "grid":
-            value = [{column["key"]: "ô" for column in field["columns"]}]
+            value = [{column["key"]: "ô" for column in asked(field)}]
         answer[field["key"]] = value
     return answer
 
@@ -780,3 +781,333 @@ def test_side_by_side_blocks_say_they_have_no_borders():
     for table in document.tables:
         borders = table._tbl.tblPr.find(qn("w:tblBorders"))
         assert {side.get(qn("w:val")) for side in borders} == {"nil"}
+
+
+# Wording read from the issued forms themselves on 25/12/2026, in the order they print it.
+ISSUED_FORMS = {
+    # Decree 155/2026, forms 01 and 02.
+    "don-khieu-nai": [
+        "1. Thông tin người khiếu nại:",
+        "2. Thông tin người được ủy quyền khiếu nại (nếu có):",
+        "3. Thông tin cơ quan, tổ chức, cá nhân bị khiếu nại:",
+        "4. Khiếu nại về việc:",
+        "5. Nội dung khiếu nại:",
+        "(Tài liệu, chứng cứ kèm theo - nếu có).",
+        "NGƯỜI KHIẾU NẠI",
+    ],
+    "uy-quyen-khieu-nai": [
+        "GIẤY ỦY QUYỀN KHIẾU NẠI",
+        "Họ và tên người khiếu nại:",
+        "Họ và tên người được ủy quyền khiếu nại:",
+        "có trách nhiệm thực hiện đúng nội dung ủy quyền).",
+        "NGƯỜI ĐƯỢC ỦY QUYỀN",
+        "NGƯỜI ỦY QUYỀN",
+        "LỜI CHỨNG CÔNG CHỨNG/CHỨNG THỰC",
+    ],
+    # Circular 69/2026/TT-BCA, form TK05.
+    "don-mat-ho-chieu": [
+        "1. Họ: ",
+        "2. Giới tính:",
+        "3. Sinh ngày:",
+        "7. Thông tin về hộ chiếu bị mất:",
+        "8. Hộ chiếu trên đã bị mất vào hồi:",
+        "9. Hoàn cảnh và lý do cụ thể bị mất hộ chiếu:",
+        "Tôi xin cam đoan những thông tin trên là đúng sự thật.",
+        "Làm tại: ",
+        "Người trình báo",
+    ],
+    # Circular 116/2026/TT-BCA, form CT01.
+    "ct01": [
+        "7. Họ, chữ đệm và tên chủ hộ:",
+        "11. Những thành viên trong hộ gia đình cùng thay đổi:",
+        "TT",
+        "Mối quan hệ với chủ hộ",
+        "Ý KIẾN CỦA CHỦ HỘ",
+        "Ý KIẾN CỦA CHỦ SỞ HỮU CHỖ Ở HỢP PHÁP",
+        "Ý KIẾN CỦA CHA HOẶC MẸ HOẶC NGƯỜI GIÁM HỘ",
+        "NGƯỜI KÊ KHAI",
+    ],
+    # Circular 04/2024/TT-BTP, appendix 5.
+    "khai-sinh": [
+        "Quan hệ với người được khai sinh:",
+        "ghi bằng chữ:",
+        "Họ, chữ đệm, tên người mẹ:",
+        "Họ, chữ đệm, tên người cha:",
+        "Thông tin về Giấy chứng nhận kết hôn của cha, mẹ trẻ",
+        "được sự thỏa thuận nhất trí của các bên liên quan",
+        "Người yêu cầu",
+        "Đề nghị cấp bản sao: Có ☐, Không ☐",
+    ],
+    "ket-hon": [
+        "Thông tin\nBên nữ\nBên nam",
+        "Kết hôn lần thứ mấy",
+        "việc kết hôn của chúng tôi là tự nguyện",
+        "Đề nghị Quý cơ quan đăng ký.",
+        "Đề nghị cấp bản sao: Có ☐, Không ☐",
+    ],
+    "tinh-trang-hon-nhan": [
+        "Quan hệ với người được cấp Giấy xác nhận tình trạng hôn nhân:",
+        "Tình trạng hôn nhân:",
+        "Mục đích sử dụng Giấy xác nhận tình trạng hôn nhân:",
+    ],
+    "khai-tu": [
+        "Quan hệ với người đã chết:",
+        "Nơi cư trú cuối cùng:",
+        "Đã chết vào lúc:",
+        "Số Giấy báo tử/Giấy tờ thay thế Giấy báo tử:",
+        "Đề nghị cấp bản sao: Có ☐, Không ☐",
+    ],
+    "cai-chinh-ho-tich": [
+        "Đề nghị cơ quan đăng ký việc",
+        "cho người có tên dưới đây:",
+        "Đã đăng ký",
+        "Đề nghị cấp bản sao: Có ☐, Không ☐; số lượng:",
+        "Người yêu cầu",
+        "Ý kiến của cha và mẹ (nếu thay đổi họ, chữ đệm, tên cho người dưới 18 tuổi)",
+    ],
+    # Resolutions 01/2017 and 04/2018 of the Council of Justices.
+    "don-khoi-kien": [
+        "Người khởi kiện:",
+        "Người bị kiện:",
+        "Người có quyền, lợi ích được bảo vệ (nếu có):",
+        "Người có quyền lợi, nghĩa vụ liên quan (nếu có):",
+        "Yêu cầu Tòa án giải quyết những vấn đề sau đây:",
+        "Người làm chứng (nếu có):",
+        "Danh mục tài liệu, chứng cứ kèm theo đơn khởi kiện gồm có:",
+    ],
+    "ly-hon-thuan-tinh": [
+        "Người yêu cầu giải quyết việc dân sự:",
+        "Chúng tôi xin trình bày với",
+        "- Những vấn đề yêu cầu Tòa án giải quyết:",
+        "- Lý do, mục đích, căn cứ của việc yêu cầu Tòa án giải quyết đối với",
+        "- Tên và địa chỉ của những người có liên quan đến những vấn đề",
+        "- Các thông tin khác (nếu có):",
+        "Chúng tôi cam kết những lời khai trong đơn là đúng sự thật.",
+    ],
+    # Decree 238/2025, appendices III and II.
+    "don-mien-giam-hoc-phi": [
+        "giáo dục nghề nghiệp và giáo dục đại học công lập)",
+        "Mã số sinh viên:",
+        "đề nghị được Nhà trường xem xét để được miễn, giảm học phí",
+    ],
+    "don-ho-tro-hoc-tap": [
+        "Là cha/mẹ (hoặc người giám hộ) của em:",
+        "Hiện đang học tại lớp:",
+        "được cấp tiền hỗ trợ chi phí học tập theo quy định hiện hành.",
+    ],
+}
+ISSUED_FORMS["don-ly-hon"] = ISSUED_FORMS["don-khoi-kien"]
+# Circular 68/2025/TT-BTC, appendix II, form 1.
+ISSUED_FORMS["ho-kinh-doanh"] = [
+    "GIẤY ĐỀ NGHỊ ĐĂNG KÝ HỘ KINH DOANH",
+    "Tôi là (ghi họ tên bằng chữ in hoa):",
+    "bị gián đoạn thì đề nghị kê khai thêm các thông tin cá nhân dưới đây:",
+    "Đăng ký hộ kinh doanh do tôi là chủ hộ với các nội dung sau:",
+    "1. Tên hộ kinh doanh:",
+    "2. Trụ sở của hộ kinh doanh:",
+    "☐ Không kinh doanh tại trụ sở (đánh dấu X vào ô này",
+    "3. Ngành, nghề kinh doanh:",
+    "Ngành, nghề kinh doanh chính",
+    "4. Vốn kinh doanh:",
+    "5.1. Địa chỉ nhận thông báo thuế",
+    "5.2. Ngày bắt đầu hoạt động",
+    "5.3. Tổng số lao động (dự kiến):",
+    "☐ Phương pháp kê khai          ☐ Phương pháp khoán",
+    "6. Chủ thể thành lập hộ kinh doanh:",
+    "☐ Cá nhân          ☐ Các thành viên hộ gia đình",
+    "7. Thông tin về các thành viên hộ gia đình đăng ký hộ kinh doanh:",
+    "Nơi ở hiện tại",
+    "Chữ ký",
+    "Tôi xin cam kết:",
+    "không là chủ doanh nghiệp tư nhân;",
+    "CHỦ HỘ KINH DOANH",
+]
+
+
+@pytest.mark.parametrize("identifier", sorted(ISSUED_FORMS))
+def test_a_compulsory_form_keeps_the_wording_and_order_of_the_issued_one(identifier):
+    template, values, _, _ = filled(identifier, "")
+    text = page_text(compose(template, values, 2026))
+    position = 0
+    for wording in ISSUED_FORMS[identifier]:
+        found = text.find(wording, position)
+        assert found >= 0, wording
+        position = found + len(wording)
+    assert "đã so với bản gốc" in template["note"]
+
+
+def test_only_forms_read_in_the_original_say_so():
+    pending = {
+        key
+        for key, item in TEMPLATES.items()
+        if item["status"] == "bat_buoc" and key not in ISSUED_FORMS
+    }
+    # Each province issues its own land form, so that one has no single original.
+    assert pending == {"bien-dong-dat-dai"}
+    assert "mỗi tỉnh ban hành mẫu riêng" in TEMPLATES["bien-dong-dat-dai"]["note"]
+
+
+@pytest.mark.parametrize(
+    "value, words",
+    [
+        (
+            "15/11/2027",
+            "ngày mười lăm tháng mười một năm hai nghìn không trăm hai mươi bảy",
+        ),
+        ("1/4/2005", "ngày một tháng tư năm hai nghìn không trăm lẻ năm"),
+        ("", ""),
+    ],
+)
+def test_a_date_is_read_out_for_the_birth_form(value, words):
+    assert date_words(value) == words
+
+
+def test_the_copy_box_is_ticked_only_when_copies_are_asked_for():
+    template, values, _, _ = filled("khai-tu", "xin 3 bản sao", ban_sao="3")
+    text = page_text(compose(template, values, 2026))
+    assert "Có ☒, Không ☐" in text and "Số lượng: 3 bản" in text
+
+
+def test_a_name_kept_in_two_fields_is_whole_under_the_signature():
+    template, values, _, _ = filled(
+        "don-mat-ho-chieu", "tôi là Nguyễn Thị Hà", ho="Nguyễn", ten="Thị Hà"
+    )
+    lines = page_text(compose(template, values, 2026)).split("\n")
+    assert "1. Họ: NGUYỄN     Chữ đệm và tên: THỊ HÀ" in lines
+    assert "Nguyễn Thị Hà" in lines
+
+
+@pytest.mark.parametrize("identifier", ["ket-hon", "ct01", "uy-quyen-khieu-nai"])
+def test_names_under_signatures_share_one_row(identifier):
+    template, values, _, _ = filled(identifier, "")
+    blocks = compose(template, values, 2026)["blocks"]
+    rows = [b for b in blocks if b["type"] == "columns"][-1]["rows"]
+    assert all(line["keep_next"] for cell in rows[-2] for line in cell)
+    assert all(cell[0]["before_pt"] == 60 for cell in rows[-1])
+
+
+def test_the_date_stands_where_the_issued_form_puts_it():
+    given = dict(dia_danh="Hà Nội", ngay_van_ban="5/2/2027")
+    source = "Hà Nội 5/2/2027"
+    template, values, _, _ = filled("don-khoi-kien", source, **given)
+    lines = page_text(compose(template, values, 2026)).split("\n")
+    assert lines.count("Hà Nội, ngày 05 tháng 02 năm 2027") == 1
+    assert lines.index("Hà Nội, ngày 05 tháng 02 năm 2027") < lines.index(
+        "ĐƠN KHỞI KIỆN"
+    )
+    template, values, _, _ = filled("khai-tu", source, **given)
+    text = page_text(compose(template, values, 2026))
+    assert "Làm tại: Hà Nội, ngày 05 tháng 02 năm 2027" in text
+
+
+@pytest.mark.parametrize(
+    "said, written, kept",
+    [
+        (
+            "căn cước 036094001234",
+            "Căn cước công dân số 036094001234 do Cục Cảnh sát cấp",
+            "căn cước 036094001234",
+        ),
+        ("hộ chiếu C1234567", "Hộ chiếu phổ thông Việt Nam C1234567", None),
+        ("số 036094001234", "Thẻ do Bộ Công an cấp số 036094001234", "036094001234"),
+        ("căn cước 036094001234", "Căn cước công dân số 036094009999", ""),
+    ],
+)
+def test_an_identity_paper_keeps_the_words_of_the_user(said, written, kept):
+    _, values, missing, _ = filled("khai-sinh", said, giay_to=written)
+    if kept is None:
+        assert "C1234567" in values["giay_to"]
+    else:
+        assert values["giay_to"] == kept
+    assert ("Giấy tờ tùy thân người yêu cầu" in missing) is (kept == "")
+
+
+def test_a_date_written_year_first_is_still_the_date_the_user_gave():
+    _, values, _, dropped = filled(
+        "khai-sinh",
+        "sinh 3/4/1994",
+        ngay_sinh="1994/04/03",
+        cha_nam_sinh="1994-04-03",
+    )
+    assert values["ngay_sinh"] == "3/4/1994" and dropped == []
+    assert values["cha_nam_sinh"] == "03/04/1994"
+
+
+@pytest.mark.parametrize(
+    "said, chosen, ticked",
+    [
+        ("nộp thuế theo kê khai", "Phương pháp kê khai", True),
+        ("số tài khoản 123", "Phương pháp khoán", False),
+        ("đăng ký hộ kinh doanh", "Phương pháp kê khai", False),
+    ],
+)
+def test_a_tax_method_is_ticked_only_when_the_user_named_it(said, chosen, ticked):
+    template, values, missing, dropped = filled("ho-kinh-doanh", said, thue_pp=chosen)
+    text = page_text(compose(template, values, 2026))
+    assert (f"☒ {chosen}" in text) is ticked
+    label = "5.4. Phương pháp tính thuế GTGT"
+    assert (label in missing) is (label in dropped) is (not ticked)
+
+
+def test_an_identity_number_does_not_tick_the_single_owner_box():
+    said = "số định danh cá nhân 001099012345"
+    _, values, _, _ = filled("ho-kinh-doanh", said, chu_the="Cá nhân")
+    assert values["chu_the"] == ""
+
+
+@pytest.mark.parametrize(
+    "marks, kept",
+    [
+        ([""], ["X"]),
+        (["", "x"], ["", "X"]),
+        (["X", "X"], ["", ""]),
+        (["", ""], ["", ""]),
+    ],
+)
+def test_one_trade_at_most_is_marked_as_the_main_one(marks, kept):
+    names = ["bán cà phê", "bán bánh"][: len(marks)]
+    rows = [dict(ten=n, ma="", chinh=m) for n, m in zip(names, marks, strict=True)]
+    _, values, _, dropped = filled("ho-kinh-doanh", "bán cà phê, bán bánh", nganh=rows)
+    assert [row[2] for row in values["nganh"]] == kept
+    assert dropped == []
+
+
+def test_the_signature_column_is_never_asked_of_the_planner():
+    template = TEMPLATES["ho-kinh-doanh"]
+    items = fields_schema(template)["properties"]["thanh_vien"]["items"]
+    assert "chu_ky" not in items["properties"]
+    member = dict.fromkeys(items["properties"], "") | {"ho_ten": "Lê Thị Hoa"}
+    _, values, _, _ = filled("ho-kinh-doanh", "vợ tôi Lê Thị Hoa", thanh_vien=[member])
+    assert values["thanh_vien"] == [["Lê Thị Hoa"] + [""] * 8]
+
+
+@pytest.mark.parametrize(
+    "written, kept",
+    [
+        ("Năm mươi triệu đồng", "50.000.000 đồng"),
+        ("Một trăm năm mươi triệu đồng", ""),
+        ("50 triệu", "50.000.000 đồng"),
+    ],
+)
+def test_an_amount_spelled_out_is_matched_to_the_figure_given(written, kept):
+    _, values, _, _ = filled("ho-kinh-doanh", "vốn 50 triệu", von=written)
+    assert values["von"].startswith(kept) and bool(values["von"]) is bool(kept)
+
+
+def test_the_owner_name_and_the_date_stand_once_on_the_business_form():
+    said = "tôi là Phạm Gia Hân"
+    template, values, _, _ = filled("ho-kinh-doanh", said, ho_ten="Tôi là Phạm Gia Hân")
+    text = page_text(compose(template, values, 2026))
+    assert values["ho_ten"] == "Phạm Gia Hân"
+    assert text.count("tháng …… năm 2026") == 1
+
+
+def test_a_row_of_boxes_stays_with_the_line_above_it():
+    template, values, _, _ = filled("ho-kinh-doanh", "")
+    blocks = compose(template, values, 2026)["blocks"]
+    for index, block in enumerate(blocks):
+        if block["type"] == "text" and block["runs"][0]["text"].startswith("☐ Cá nhân"):
+            assert blocks[index - 1]["keep_next"]
+            break
+    else:
+        pytest.fail("no box line")

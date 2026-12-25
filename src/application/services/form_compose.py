@@ -8,6 +8,7 @@ import re
 
 from src.application.services.document_templates import (
     DOTS,
+    HALF_DOTS,
     LONG_DOTS,
     MOTTO,
     SHORT_DOTS,
@@ -15,8 +16,11 @@ from src.application.services.document_templates import (
     all_fields,
     parse_line,
 )
+from src.application.services.vietnamese_money import in_words
 
-INLINE = re.compile(r"\{([a-z][a-z0-9_]*)(:upper|:long)?\}|(\*\*)|(\*)")
+INLINE = re.compile(
+    r"\{([a-z][a-z0-9_]*)(:upper|:long|:short|:caps|:words|:boxes)?\}|(\*\*)|(\*)"
+)
 # top, bottom, left, right in millimetres; within 20-25, 20-25, 30-35 and 15-20.
 MARGINS = {
     "hanh_chinh": [20, 20, 30, 20],
@@ -67,6 +71,15 @@ def date_text(value, year):
     return f"ngày {day:02d} tháng {month if month > 2 else f'0{month}'} năm {year}"
 
 
+def date_words(value):
+    """A date read out in words, as the birth form asks; empty when no date is given."""
+    if not value:
+        return ""
+    day, month, year = (int(part) for part in value.split("/"))
+    named = "tư" if month == 4 else in_words(month)
+    return f"ngày {in_words(day)} tháng {named} năm {in_words(year)}"
+
+
 def bare_name(name):
     """A name as it stands under a signature, without "anh", "chị", "ông" or "bà"."""
     return re.sub(r"^(?:anh|chị|ông|bà)\s+(?=\S)", "", name or "", flags=re.IGNORECASE)
@@ -82,6 +95,9 @@ class Page:
         self.kinds = {field["key"]: field for field in all_fields(template)}
         self.blocks = []
         self.signed = False
+        # The table that consecutive "row" lines are filling.
+        self.table = None
+        self.date_line = template.get("options", {}).get("date_line")
 
     # -- text ------------------------------------------------------------------------------
 
@@ -98,6 +114,14 @@ class Page:
             return SHORT_DOTS
         return value or dots
 
+    def boxes(self, key):
+        """Every option of a choice behind its box, the chosen one ticked."""
+        chosen = self.values.get(key)
+        return "          ".join(
+            ("☒ " if option == chosen else "☐ ") + option
+            for option in self.kinds[key]["options"]
+        )
+
     def runs(self, text, bold=False, italic=False):
         """Turn inline markup and fields into runs; a value is never read as markup."""
         result, position = [], 0
@@ -111,10 +135,15 @@ class Page:
             add(text[position : match.start()])
             position = match.end()
             if match[1]:
-                value = self.value(match[1])
+                short = match[2] in (":short", ":caps")
+                value = self.value(match[1], HALF_DOTS if short else DOTS)
                 if match[2] == ":long":
                     value = date_text(self.values.get(match[1]), self.year)
-                add(value.upper() if match[2] == ":upper" else value)
+                elif match[2] == ":words":
+                    value = date_words(self.values.get(match[1])) or DOTS
+                elif match[2] == ":boxes":
+                    value = self.boxes(match[1])
+                add(value.upper() if match[2] in (":upper", ":caps") else value)
             elif match[3]:
                 strong = not strong
             else:
@@ -156,7 +185,8 @@ class Page:
     def place_date(self):
         """The place and date line."""
         place = self.values.get("dia_danh") or DOTS[:6]
-        return f"{place}, {date_text(self.values.get('ngay_van_ban'), self.year)}"
+        made = "Làm tại: " if self.date_line == "made_at" else ""
+        return f"{made}{place}, {date_text(self.values.get('ngay_van_ban'), self.year)}"
 
     def symbol(self):
         """The number and symbol line of the document."""
@@ -179,6 +209,11 @@ class Page:
             return
         if frame == "don":
             self.blocks.extend(self.motto())
+            if self.date_line in ("head", "head_right"):
+                shape = dict(italic=True, before_pt=6)
+                if self.date_line == "head_right":
+                    shape["align"] = "right"
+                self.blocks.append(cell(self.place_date(), 14, **shape))
             return
         options = self.template.get("options", {})
         parent = self.values.get("co_quan_chu_quan", "")
@@ -212,6 +247,9 @@ class Page:
             condition, kind, text = parse_line(raw)
             if condition and bool(self.values.get(condition[0])) is not condition[1]:
                 continue
+            if self.table and kind != "row":
+                self.table = None
+                self.paragraph("", size=6, after_pt=0, first_line_mm=0)
             getattr(self, "add_" + kind)(text)
 
     def add_title(self, text):
@@ -235,6 +273,12 @@ class Page:
             return self.paragraph("-----", **shape)
         self.paragraph("", size=6, first_line_mm=0, spacing=1, after_pt=4)
 
+    def hold(self):
+        """Keep the line above on the page of what follows it."""
+        for block in self.blocks[-1:]:
+            if block["type"] == "text":
+                block["keep_next"] = True
+
     def add_center(self, text):
         """A centred line."""
         self.paragraph(self.runs(text), align="center", first_line_mm=0)
@@ -249,6 +293,8 @@ class Page:
 
     def add_line(self, text):
         """A line of a form without a first-line indent."""
+        if re.match(r"\{\w+:boxes\}$", text):
+            self.hold()
         self.paragraph(self.runs(text), first_line_mm=0, align="left")
 
     def add_item(self, text):
@@ -261,6 +307,7 @@ class Page:
 
     def add_many(self, key):
         """Every paragraph of a text field; two dotted lines when it is empty."""
+        self.hold()
         for item in self.values.get(key) or [LONG_DOTS, LONG_DOTS]:
             for part in item.split("\n"):
                 if part.strip():
@@ -301,6 +348,7 @@ class Page:
             for part in item.split("\n")
             if part.strip(" -–•;.,")
         ]
+        self.hold()
         for index, item in enumerate(items, 1):
             self.paragraph(f"- {item}" + ("." if index == len(items) else ";"))
 
@@ -399,16 +447,17 @@ class Page:
 
     def add_grid(self, key):
         """A bordered table with its header row; three empty rows when nothing is given."""
-        for block in self.blocks[-1:]:
-            if block["type"] == "text":
-                block["keep_next"] = True
+        self.hold()
         field = self.kinds[key]
         columns = field["columns"]
         rows = [list(row) for row in self.values.get(key) or [[""] * len(columns)] * 3]
         header = [column["label"] for column in columns]
         widths = [column["width"] for column in columns]
         if field.get("numbered"):
-            header, widths = ["STT", *header], [12, *widths]
+            # "numbered" may name the counting column as the official form does.
+            count = field["numbered"]
+            header = [count if type(count) is str else "STT", *header]
+            widths = [12, *widths]
             rows = [[str(number), *row] for number, row in enumerate(rows, 1)]
         scale = 160 / sum(widths)
         self.blocks.append(
@@ -417,10 +466,24 @@ class Page:
                 widths=[round(width * scale, 1) for width in widths],
                 rows=[header, *rows],
                 header=True,
-                size=12,
+                # Ten columns only fit the page in smaller type.
+                size=12 if len(header) < 9 else 10,
             )
         )
         self.paragraph("", size=6, after_pt=0, first_line_mm=0)
+
+    def add_row(self, text):
+        """One row of a fixed table; the first row of a run of them is its header."""
+        cells = [
+            INLINE.sub(lambda match: self.value(match[1], ""), part.strip())
+            for part in text.split(" | ")
+        ]
+        if self.table:
+            return self.table["rows"].append(cells)
+        widths = [44, 58, 58] if len(cells) == 3 else [160 / len(cells)] * len(cells)
+        self.table = dict(type="grid", widths=widths, rows=[cells], header=True)
+        self.table["size"] = 12
+        self.blocks.append(self.table)
 
     def add_page_break(self, _):
         """Start a new page."""
@@ -432,7 +495,9 @@ class Page:
         """The signature block of the frame."""
         self.signed = True
         if self.template.get("sign"):
-            return self.sign_parties()
+            self.sign_parties()
+            # Some forms go on under the signature.
+            return self.paragraph("", size=6, after_pt=2, first_line_mm=0)
         if self.template["frame"] not in ("hanh_chinh", "qppl", "dang"):
             return
         party = self.template["frame"] == "dang"
@@ -441,7 +506,7 @@ class Page:
         left = self.receivers(party)
         if self.template.get("options", {}).get("no_receivers"):
             left = [cell("", 13)]
-        self.sign_block([left, self.signer(party)], SIGN_WIDTHS)
+        self.sign_block([[left, self.signer(party)]], SIGN_WIDTHS)
 
     def close_text(self):
         """End the text with "./." as the sample layouts do."""
@@ -529,42 +594,54 @@ class Page:
         return right
 
     def sign_parties(self):
-        """One to three signature cells side by side, each with its title and note."""
+        """Up to four signature cells side by side, each with its title and note."""
         parties = self.template["sign"]
-        dots = DOTS[:9] if len(parties) == 3 else DOTS[:24]
-        cells = []
+        dots = DOTS[:9] if len(parties) > 2 else DOTS[:24]
+        size = 11 if len(parties) == 4 else 13
+        cells, names = [], []
         for index, party in enumerate(parties):
             lines = []
             title = "".join(item["text"] for item in self.runs(party["title"]))
             dated = self.template["frame"] == "don" and not self.template.get(
                 "options", {}
             ).get("undated")
-            if dated and len(parties) < 3:
+            if (
+                dated
+                and self.date_line not in ("head", "head_right")
+                and len(parties) < 3
+            ):
                 last = index == len(parties) - 1
                 lines.append(cell(self.place_date() if last else "", 13, italic=True))
-            lines.append(cell(title, 13, bold=True))
-            lines.append(
-                cell(party.get("note", "(Ký, ghi rõ họ tên)"), 12, italic=True)
-            )
-            name = bare_name(self.values.get(party.get("name", ""), ""))
-            lines.append(cell(name or dots, 13, bold=bool(name), before_pt=60))
-            cells.append(lines)
+            lines.append(cell(title, size, bold=True))
+            note = party.get("note", "(Ký, ghi rõ họ tên)")
+            lines.append(cell(note, min(size, 12), italic=True))
+            cells.append([dict(item, keep_next=True) for item in lines])
+            parts = [self.values.get(key, "") for key in party.get("name", "").split()]
+            name = bare_name(" ".join(parts).strip()) if all(parts) else ""
+            under = [cell(name or dots, size, bold=bool(name), before_pt=60)]
+            under += [cell(text, 9, align="left") for text in party.get("below", ())]
+            names.append(under)
+        # The names have a row of their own, so a long title never pushes one name down.
+        rows = [cells, names]
+        widths = {2: [70, 90], 3: [round(160 / 3, 1)] * 3, 4: [37, 43, 43, 37]}
         if len(cells) == 1:
-            cells.insert(0, [cell("", 13)])
-            return self.sign_block(cells, [70, 90])
-        # The right cell also holds the place and date, which need 90 mm on one line.
-        widths = [70, 90] if len(cells) == 2 else [round(160 / 3, 1)] * 3
-        self.sign_block(cells, widths)
+            rows = [[[cell("", 13)], *row] for row in rows]
+            # The right cell also holds the place and date, which need 90 mm on one line.
+            widths = [50, 110] if self.date_line == "made_at" else widths[2]
+            return self.sign_block(rows, widths)
+        if len(cells) == 4:
+            # Each of the four signs on a day of their own, so the dates stay dotted.
+            blank = cell("…, ngày … tháng … năm …", 9, italic=True, keep_next=True)
+            rows.insert(0, [[blank]] * 4)
+        self.sign_block(rows, widths[len(cells)])
         if self.template["frame"] in ("hanh_chinh", "dang"):
             self.blocks.extend(self.receivers(self.template["frame"] == "dang"))
 
-    def sign_block(self, cells, widths):
+    def sign_block(self, rows, widths):
         """Place a signature block a little below the text and keep it with it."""
-        for block in self.blocks[-1:]:
-            if block["type"] == "text":
-                block["keep_next"] = True
+        self.hold()
         self.paragraph("", size=6, after_pt=2, first_line_mm=0, keep_next=True)
-        self.blocks.append(dict(type="columns", widths=widths, rows=[cells]))
+        self.blocks.append(dict(type="columns", widths=widths, rows=rows))
 
     def layout(self):
         """The finished page layout."""

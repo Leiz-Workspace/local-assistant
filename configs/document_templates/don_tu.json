@@ -214,7 +214,7 @@
    "basis": [
     {
      "text": "Mẫu số 01, Nghị định 155/2026/NĐ-CP (hiệu lực 01/7/2026)",
-     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-155-2026-nd-cp-sua-doi-nghi-dinh-124-2020-nd-cp-ve-luat-khieu-nai-434847-d1.html",
+     "url": "https://vanban.chinhphu.vn/?docid=218102&pageid=27160",
      "checked": "2026-12-25"
     }
    ],
@@ -224,42 +224,58 @@
      "label": "Kính gửi",
      "kind": "text",
      "required": true,
-     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+     "hint": "cơ quan, tổ chức hoặc người có thẩm quyền giải quyết, mỗi nơi một dòng"
     },
     {
      "key": "ho_ten",
-     "label": "Họ và tên",
+     "label": "Họ và tên người khiếu nại",
      "required": true
     },
     {
-     "key": "ngay_sinh",
-     "label": "Ngày sinh",
-     "kind": "date",
-     "required": true
-    },
-    {
-     "key": "so_dinh_danh",
-     "label": "Số căn cước/định danh cá nhân",
-     "required": true,
-     "hint": "12 số"
-    },
-    {
-     "key": "ngay_cap",
-     "label": "Ngày cấp, nơi cấp"
-    },
-    {
-     "key": "noi_cu_tru",
-     "label": "Nơi cư trú",
+     "key": "dia_chi",
+     "label": "Địa chỉ người khiếu nại",
      "required": true,
      "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
     },
     {
-     "key": "dien_thoai",
-     "label": "Điện thoại"
+     "key": "giay_to",
+     "label": "Số căn cước/định danh cá nhân/giấy chứng nhận căn cước/hộ chiếu người khiếu nại",
+     "required": true
+    },
+    {
+     "key": "ngay_cap",
+     "label": "Ngày cấp giấy tờ người khiếu nại",
+     "kind": "date"
+    },
+    {
+     "key": "noi_cap",
+     "label": "Nơi cấp giấy tờ người khiếu nại"
+    },
+    {
+     "key": "uq_ho_ten",
+     "label": "Họ và tên người được ủy quyền khiếu nại"
+    },
+    {
+     "key": "uq_dia_chi",
+     "label": "Địa chỉ người được ủy quyền khiếu nại",
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
+    },
+    {
+     "key": "uq_giay_to",
+     "label": "Số căn cước/định danh cá nhân/giấy chứng nhận căn cước/hộ chiếu người được ủy quyền khiếu nại"
+    },
+    {
+     "key": "uq_ngay_cap",
+     "label": "Ngày cấp giấy tờ người được ủy quyền khiếu nại",
+     "kind": "date"
+    },
+    {
+     "key": "uq_noi_cap",
+     "label": "Nơi cấp giấy tờ người được ủy quyền khiếu nại"
     },
     {
      "key": "bi_khieu_nai",
-     "label": "Cơ quan, tổ chức, cá nhân bị khiếu nại",
+     "label": "Tên cơ quan, tổ chức, cá nhân bị khiếu nại",
      "required": true
     },
     {
@@ -286,42 +302,45 @@
     },
     {
      "key": "noi_dung",
-     "label": "Nội dung, cơ sở",
+     "label": "Nội dung, cơ sở của việc khiếu nại",
      "kind": "text",
      "write": true,
      "required": true
     },
     {
      "key": "yeu_cau",
-     "label": "Yêu cầu giải quyết",
+     "label": "Yêu cầu giải quyết khiếu nại",
      "kind": "text",
      "write": true,
      "required": true
     },
     {
      "key": "tai_lieu",
-     "label": "Tài liệu kèm theo",
+     "label": "Tài liệu, chứng cứ kèm theo",
      "kind": "text"
     }
    ],
    "body": [
     "title: ĐƠN KHIẾU NẠI",
     "to: kinh_gui",
-    "line: Họ và tên: {ho_ten}",
-    "line: Ngày sinh: {ngay_sinh}",
-    "line: Số căn cước/định danh cá nhân: {so_dinh_danh}",
-    "line: Ngày cấp, nơi cấp: {ngay_cap}",
-    "line: Nơi cư trú: {noi_cu_tru}",
-    "line: Điện thoại: {dien_thoai}",
-    "p: Cơ quan, tổ chức, cá nhân bị khiếu nại: {bi_khieu_nai}",
-    "p: Địa chỉ: {bi_dia_chi}",
-    "p: Khiếu nại về việc: {ve_viec} ({lan})",
-    "p: Nội dung khiếu nại:",
+    "line: **1. Thông tin người khiếu nại:**",
+    "line: - Họ và tên: {ho_ten}",
+    "line: - Địa chỉ: {dia_chi}",
+    "line: - Số căn cước/định danh cá nhân/giấy chứng nhận căn cước/hộ chiếu: {giay_to:short}, ngày cấp: {ngay_cap:short}, nơi cấp: {noi_cap}",
+    "line: **2. Thông tin người được ủy quyền khiếu nại (nếu có):**",
+    "line: - Họ và tên: {uq_ho_ten}",
+    "line: - Địa chỉ: {uq_dia_chi}",
+    "line: - Số căn cước/định danh cá nhân/giấy chứng nhận căn cước/hộ chiếu: {uq_giay_to:short}, ngày cấp: {uq_ngay_cap:short}, nơi cấp: {uq_noi_cap}",
+    "line: **3. Thông tin cơ quan, tổ chức, cá nhân bị khiếu nại:**",
+    "line: - Tên cơ quan, tổ chức, cá nhân: {bi_khieu_nai}",
+    "line: - Địa chỉ: {bi_dia_chi}",
+    "line: **4. Khiếu nại về việc:** {ve_viec} ({lan})",
+    "line: **5. Nội dung khiếu nại:**",
     "many: noi_dung",
     "p: Yêu cầu giải quyết khiếu nại:",
     "many: yeu_cau",
-    "p: Tài liệu, chứng cứ kèm theo (nếu có):",
-    "dashes: tai_lieu"
+    "line: *(Tài liệu, chứng cứ kèm theo - nếu có).*",
+    "?tai_lieu dashes: tai_lieu"
    ],
    "sign": [
     {
@@ -330,7 +349,10 @@
      "note": "(Chữ ký hoặc điểm chỉ)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Thời hiệu khiếu nại là 90 ngày kể từ ngày nhận hoặc biết quyết định, hành vi."
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Mẫu số 01 Nghị định 155/2026/NĐ-CP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Nhiều người cùng khiếu nại một nội dung thì ghi thông tin và ký tên từng người. Thời hiệu khiếu nại là 90 ngày kể từ ngày nhận hoặc biết quyết định, hành vi.",
+   "options": {
+    "date_line": "head"
+   }
   },
   {
    "id": "don-to-cao",
@@ -578,7 +600,7 @@
    "basis": [
     {
      "text": "Mẫu TK05, Thông tư 69/2026/TT-BCA (hiệu lực 01/7/2026)",
-     "url": "https://luatvietnam.vn/bieu-mau/mau-don-trinh-bao-mat-ho-chieu-mau-x08-571-25752-article.html",
+     "url": "https://congbao.chinhphu.vn/van-ban/thong-tu-so-69-2026-tt-bca-469711/65703.htm",
      "checked": "2026-12-25"
     }
    ],
@@ -588,12 +610,19 @@
      "label": "Kính gửi",
      "kind": "text",
      "required": true,
-     "hint": "cơ quan, tổ chức hoặc người nhận, mỗi nơi một dòng"
+     "hint": "Cơ quan Quản lý xuất nhập cảnh, Công an cấp xã, cơ quan đại diện Việt Nam ở nước ngoài hoặc đơn vị kiểm soát xuất nhập cảnh tại cửa khẩu"
     },
     {
-     "key": "ho_ten",
-     "label": "1. Họ, chữ đệm và tên",
-     "required": true
+     "key": "ho",
+     "label": "1. Họ",
+     "required": true,
+     "hint": "chỉ họ, ví dụ Nguyễn"
+    },
+    {
+     "key": "ten",
+     "label": "Chữ đệm và tên",
+     "required": true,
+     "hint": "phần còn lại của họ tên, không ghi lại họ"
     },
     {
      "key": "gioi_tinh",
@@ -602,14 +631,15 @@
     },
     {
      "key": "ngay_sinh",
-     "label": "3. Ngày, tháng, năm sinh",
+     "label": "3. Sinh ngày",
      "kind": "date",
      "required": true
     },
     {
      "key": "noi_sinh",
-     "label": "Nơi sinh",
-     "required": true
+     "label": "Nơi sinh (tỉnh, thành phố)",
+     "required": true,
+     "hint": "sinh ở nước ngoài thì ghi tên quốc gia"
     },
     {
      "key": "so_dinh_danh",
@@ -619,7 +649,8 @@
     {
      "key": "noi_cu_tru",
      "label": "5. Nơi cư trú hiện tại",
-     "required": true
+     "required": true,
+     "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
     },
     {
      "key": "dien_thoai",
@@ -627,18 +658,28 @@
      "required": true
     },
     {
-     "key": "ho_chieu",
-     "label": "7. Hộ chiếu bị mất (số, ngày cấp, cơ quan cấp)",
-     "required": true
+     "key": "hc_so",
+     "label": "7. Số hộ chiếu bị mất",
+     "required": true,
+     "hint": "không nhớ thì ghi không nhớ"
+    },
+    {
+     "key": "hc_ngay",
+     "label": "Ngày cấp hộ chiếu",
+     "kind": "date"
+    },
+    {
+     "key": "hc_noi",
+     "label": "Cơ quan cấp hộ chiếu"
     },
     {
      "key": "thoi_diem",
-     "label": "8. Thời điểm mất",
+     "label": "8. Thời điểm mất (giờ, phút, ngày)",
      "required": true
     },
     {
      "key": "hoan_canh",
-     "label": "9. Hoàn cảnh và lý do cụ thể",
+     "label": "9. Hoàn cảnh và lý do cụ thể bị mất hộ chiếu",
      "kind": "text",
      "write": true,
      "required": true
@@ -647,26 +688,31 @@
    "body": [
     "title: ĐƠN TRÌNH BÁO MẤT HỘ CHIẾU PHỔ THÔNG",
     "to: kinh_gui",
-    "line: 1. Họ, chữ đệm và tên: {ho_ten}",
-    "line: 2. Giới tính: {gioi_tinh}",
-    "line: 3. Ngày, tháng, năm sinh: {ngay_sinh}",
-    "line: Nơi sinh: {noi_sinh}",
+    "line: 1. Họ: {ho:caps}     Chữ đệm và tên: {ten:caps}",
+    "line: 2. Giới tính: {gioi_tinh:short}",
+    "line: 3. Sinh ngày: {ngay_sinh:short}; Nơi sinh (tỉnh, thành phố): {noi_sinh:short}",
     "line: 4. Số định danh cá nhân: {so_dinh_danh}",
     "line: 5. Nơi cư trú hiện tại: {noi_cu_tru}",
     "line: 6. Số điện thoại: {dien_thoai}",
-    "line: 7. Hộ chiếu bị mất (số, ngày cấp, cơ quan cấp): {ho_chieu}",
-    "line: 8. Thời điểm mất: {thoi_diem}",
-    "line: 9. Hoàn cảnh và lý do cụ thể:",
+    "line: 7. Thông tin về hộ chiếu bị mất:",
+    "line: Số hộ chiếu: {hc_so:short}     ngày cấp: {hc_ngay:short}",
+    "line: Cơ quan cấp: {hc_noi}",
+    "line: 8. Hộ chiếu trên đã bị mất vào hồi: {thoi_diem}",
+    "line: 9. Hoàn cảnh và lý do cụ thể bị mất hộ chiếu:",
     "many: hoan_canh",
     "p: Tôi xin cam đoan những thông tin trên là đúng sự thật."
    ],
    "sign": [
     {
-     "title": "NGƯỜI TRÌNH BÁO",
-     "name": "ho_ten"
+     "title": "Người trình báo",
+     "name": "ho ten",
+     "note": "(Ký, ghi rõ họ, chữ đệm và tên)"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Trình báo trong 02 ngày làm việc từ khi phát hiện mất."
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Mẫu TK05 Thông tư 69/2026/TT-BCA ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Người chưa đủ 14 tuổi hoặc mất năng lực hành vi thì người đại diện hợp pháp khai và ký thay. Trình báo trong 02 ngày làm việc từ khi phát hiện mất.",
+   "options": {
+    "date_line": "made_at"
+   }
   },
   {
    "id": "giay-uy-quyen",
@@ -820,102 +866,99 @@
    "basis": [
     {
      "text": "Mẫu số 02, Nghị định 155/2026/NĐ-CP (hiệu lực 01/7/2026)",
-     "url": "https://luatvietnam.vn/hanh-chinh/nghi-dinh-155-2026-nd-cp-sua-doi-nghi-dinh-124-2020-nd-cp-ve-luat-khieu-nai-434847-d1.html",
+     "url": "https://vanban.chinhphu.vn/?docid=218102&pageid=27160",
      "checked": "2026-12-25"
     }
    ],
    "fields": [
     {
      "key": "a_ho_ten",
-     "label": "Họ và tên (bên ủy quyền)",
+     "label": "Họ và tên người khiếu nại (người ủy quyền)",
      "required": true
     },
     {
-     "key": "a_ngay_sinh",
-     "label": "Ngày sinh (bên ủy quyền)",
-     "kind": "date",
-     "required": true
-    },
-    {
-     "key": "a_so_dinh_danh",
-     "label": "Số căn cước/định danh cá nhân (bên ủy quyền)",
-     "required": true,
-     "hint": "12 số"
-    },
-    {
-     "key": "a_noi_cu_tru",
-     "label": "Nơi cư trú (bên ủy quyền)",
+     "key": "a_dia_chi",
+     "label": "Địa chỉ người khiếu nại (người ủy quyền)",
      "required": true,
      "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
     },
     {
-     "key": "a_dien_thoai",
-     "label": "Điện thoại (bên ủy quyền)"
+     "key": "a_giay_to",
+     "label": "Số căn cước/định danh cá nhân/giấy chứng nhận căn cước/hộ chiếu người khiếu nại (người ủy quyền)",
+     "required": true
+    },
+    {
+     "key": "a_ngay_cap",
+     "label": "Ngày cấp giấy tờ người khiếu nại (người ủy quyền)",
+     "kind": "date"
+    },
+    {
+     "key": "a_noi_cap",
+     "label": "Nơi cấp giấy tờ người khiếu nại (người ủy quyền)"
     },
     {
      "key": "b_ho_ten",
-     "label": "Họ và tên (bên được ủy quyền)",
+     "label": "Họ và tên người được ủy quyền khiếu nại",
      "required": true
     },
     {
-     "key": "b_ngay_sinh",
-     "label": "Ngày sinh (bên được ủy quyền)",
-     "kind": "date",
-     "required": true
-    },
-    {
-     "key": "b_so_dinh_danh",
-     "label": "Số căn cước/định danh cá nhân (bên được ủy quyền)",
-     "required": true,
-     "hint": "12 số"
-    },
-    {
-     "key": "b_noi_cu_tru",
-     "label": "Nơi cư trú (bên được ủy quyền)",
+     "key": "b_dia_chi",
+     "label": "Địa chỉ người được ủy quyền khiếu nại",
      "required": true,
      "hint": "thôn hoặc số nhà, xã/phường/đặc khu, tỉnh/thành phố; không còn cấp huyện"
     },
     {
-     "key": "b_dien_thoai",
-     "label": "Điện thoại (bên được ủy quyền)"
+     "key": "b_giay_to",
+     "label": "Số căn cước/định danh cá nhân/giấy chứng nhận căn cước/hộ chiếu người được ủy quyền khiếu nại",
+     "required": true
+    },
+    {
+     "key": "b_ngay_cap",
+     "label": "Ngày cấp giấy tờ người được ủy quyền khiếu nại",
+     "kind": "date"
+    },
+    {
+     "key": "b_noi_cap",
+     "label": "Nơi cấp giấy tờ người được ủy quyền khiếu nại"
     },
     {
      "key": "pham_vi",
-     "label": "Nội dung ủy quyền",
+     "label": "Nội dung ủy quyền khiếu nại",
      "kind": "text",
-     "write": true,
-     "required": true
+     "required": true,
+     "hint": "toàn bộ hay một số nội dung khiếu nại; nếu một số thì ghi rõ"
     }
    ],
    "body": [
     "title: GIẤY ỦY QUYỀN KHIẾU NẠI",
-    "line: **Người khiếu nại (người ủy quyền)**",
-    "line: Họ và tên: {a_ho_ten}",
-    "line: Ngày sinh: {a_ngay_sinh}",
-    "line: Số căn cước/định danh cá nhân: {a_so_dinh_danh}",
-    "line: Nơi cư trú: {a_noi_cu_tru}",
-    "line: Điện thoại: {a_dien_thoai}",
-    "line: **Người được ủy quyền khiếu nại**",
-    "line: Họ và tên: {b_ho_ten}",
-    "line: Ngày sinh: {b_ngay_sinh}",
-    "line: Số căn cước/định danh cá nhân: {b_so_dinh_danh}",
-    "line: Nơi cư trú: {b_noi_cu_tru}",
-    "line: Điện thoại: {b_dien_thoai}",
-    "p: Nội dung ủy quyền khiếu nại:",
+    "line: Họ và tên người khiếu nại: {a_ho_ten}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "line: Số căn cước/định danh cá nhân/giấy chứng nhận căn cước/hộ chiếu: {a_giay_to:short}, ngày cấp: {a_ngay_cap:short}, nơi cấp: {a_noi_cap}",
+    "line: Họ và tên người được ủy quyền khiếu nại: {b_ho_ten}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "line: Số căn cước/định danh cá nhân/giấy chứng nhận căn cước/hộ chiếu: {b_giay_to:short}, ngày cấp: {b_ngay_cap:short}, nơi cấp: {b_noi_cap}",
+    "line: Nội dung ủy quyền khiếu nại:",
     "many: pham_vi",
-    "p: Người được ủy quyền có trách nhiệm thực hiện đúng nội dung ủy quyền này."
+    "p: (Trong quá trình thực hiện việc khiếu nại, người được ủy quyền có trách nhiệm thực hiện đúng nội dung ủy quyền).",
+    "sign:",
+    "center: **LỜI CHỨNG CÔNG CHỨNG/CHỨNG THỰC**"
    ],
    "sign": [
     {
      "title": "NGƯỜI ĐƯỢC ỦY QUYỀN",
-     "name": "b_ho_ten"
+     "name": "b_ho_ten",
+     "note": "(Chữ ký hoặc điểm chỉ)"
     },
     {
      "title": "NGƯỜI ỦY QUYỀN",
-     "name": "a_ho_ten"
+     "name": "a_ho_ten",
+     "note": "(Chữ ký hoặc điểm chỉ/Trường hợp ủy quyền của tổ chức phải do người có thẩm quyền của tổ chức ký và đóng dấu (nếu có))"
     }
    ],
-   "note": "Mẫu do pháp luật ban hành: thứ tự mục lấy từ nguồn thứ cấp, chưa so từng chữ với bản gốc trên Công báo; phải đối chiếu bản gốc trước khi nộp. Đến hết 31/12/2026 giấy của cá nhân còn phải công chứng hoặc chứng thực."
+   "note": "Nhãn mục, thứ tự và câu cam đoan đã so với bản gốc Mẫu số 02 Nghị định 155/2026/NĐ-CP ngày 25/12/2026; không in lại phần chú thích cuối biểu mẫu. Trước khi nộp hãy kiểm tra cơ quan tiếp nhận có đang dùng mẫu mới hơn không. Giấy ủy quyền khiếu nại của cá nhân phải công chứng hoặc chứng thực; riêng quy định về công chứng hết hiệu lực từ 01/01/2027 (Điều 21 Nghị định 155/2026/NĐ-CP).",
+   "options": {
+    "date_line": "head"
+   }
   },
   {
    "id": "so-yeu-ly-lich",
@@ -1876,6 +1919,11 @@
      "text": "Bộ luật Lao động 2019, Điều 14",
      "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-14",
      "checked": "2026-12-25"
+    },
+    {
+     "text": "Nghị định 399/2026/NĐ-CP về lương tối thiểu (từ 01/01/2027)",
+     "url": "https://luatvietnam.vn/tin-van-ban-moi/da-co-nghi-dinh-399-2026-nd-cp-quy-dinh-muc-luong-toi-thieu-ap-dung-tu-nam-2027-186-115035-article.html",
+     "checked": "2026-12-25"
     }
    ],
    "fields": [
@@ -2042,7 +2090,7 @@
      "note": "(Ký, đóng dấu nếu có)"
     }
    ],
-   "note": "Hợp đồng xác định thời hạn không quá 36 tháng. Mức lương không thấp hơn lương tối thiểu vùng hiện hành; người dùng phải tự tra.",
+   "note": "Hợp đồng xác định thời hạn không quá 36 tháng. Mức lương không thấp hơn lương tối thiểu vùng; từ 01/01/2027 lương tối thiểu tháng là vùng I 5.700.000 đồng, vùng II 5.080.000 đồng, vùng III 4.450.000 đồng, vùng IV 4.040.000 đồng. Người dùng phải tự tra nơi làm việc thuộc vùng nào.",
    "options": {
     "undated": true
    }
