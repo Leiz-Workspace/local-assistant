@@ -10,6 +10,7 @@ import pytest
 from apps.harness.chat_tools import parse_command
 from apps.harness.document_tools import plan_schema, write_plan
 from src.application.services.document_templates import fields_schema, library
+from src.application.services.edit_plan_contract import response_schema as edit_schema
 from src.application.services.office_plan_contract import response_schema
 from src.application.services.plan_script import (
     PATTERN,
@@ -54,10 +55,24 @@ def test_the_pattern_accepts_other_text_as_json(text):
 
 
 @pytest.mark.parametrize(
-    "text", ["độ 弹性 của da", "カタカナ", "ひらがな", "한국어", "，", "\\u5f39"]
+    "text", ["độ 弹性 của da", "カタカナ", "ひらがな", "한국어", "，", "\\u5f39", "𣲵"]
 )
 def test_the_pattern_refuses_east_asian_text(text):
     assert not re.fullmatch(PATTERN, text)
+
+
+def test_a_union_with_text_is_closed_too():
+    closed = without_east_asian({"type": ["string", "number"]})
+    assert closed == {
+        "anyOf": [{"type": "string", "pattern": PATTERN}, {"type": "number"}]
+    }
+
+
+@pytest.mark.parametrize("suffix", ["docx", "xlsx", "pptx"])
+def test_every_free_string_of_a_file_edit_is_closed(suffix):
+    text = json.dumps(without_east_asian(edit_schema(suffix)))
+    assert text.count('"type": "string"') == text.count('"pattern"') > 0
+    assert '["string"' not in text
 
 
 @pytest.mark.parametrize("kind", ["docx", "md", "xlsx", "csv", "pptx"])
@@ -102,6 +117,7 @@ def test_a_request_for_the_script_lifts_the_rule(words):
         "báo cáo thị trường Trung Quốc và Nhật Bản",
         "hợp đồng có thời hạn, bản nhất",
         "phòng trung tâm - anh Nam",
+        "viết bài về da, tuyệt đối không chèn chữ Hán",
         "",
     ],
 )

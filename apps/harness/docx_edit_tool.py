@@ -39,6 +39,10 @@ from src.application.services.file_storage_policy import (
     StoragePolicyError,
 )
 from src.application.services.office_plan_contract import OfficePlanError, decode_plan
+from src.application.services.plan_script import (
+    wants_east_asian,
+    without_east_asian,
+)
 from src.application.services.special_literals import SpecialLiteralsStale
 from src.infrastructure.artifact_store import ArtifactStoreError, canonical_uuid
 from src.infrastructure.docx_processor import process_docx
@@ -285,11 +289,15 @@ async def write_plan(tools, owner, call, request, evidence):
     inference = getattr(service, "inference", None)
     if inference is None or not hasattr(inference, "plan"):
         raise CreationFailure("plan_unavailable")
+    schema = response_schema()
+    known = [item.decode("utf-8", "replace") for item in evidence]
+    if not wants_east_asian((request, document_tools.user_text(call.messages), *known)):
+        schema = without_east_asian(schema)
     try:
         async with asyncio.timeout(PLAN_SECONDS):
             raw, report = await inference.plan(
                 planner_messages(call, request),
-                schema=response_schema(),
+                schema=schema,
                 evidence=evidence,
                 now=tools.clock(),
             )

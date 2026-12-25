@@ -40,6 +40,12 @@ from apps.harness.inference import (
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import CorePausedError, HarnessError
+from apps.harness.stray_script import (
+    answer_stream,
+    clean_completion_text,
+    script_closed,
+    without_stray_words,
+)
 from src.application.services.agent_loop import (
     EXECUTED,
     AgentError,
@@ -3559,6 +3565,10 @@ async def run_agent_registry(
         linkless = answer_without_made_up_links(result, messages)
         if linkless is not None:
             result.answer = linkless
+        if result.final_text and script_closed(messages, options, result.observations):
+            clean = await without_stray_words(service.inference, result.answer)
+            if clean is not None:
+                result.answer = clean
         # Skills skill.load loaded on this turn: the answer gets them as policy blocks
         # (ADR-210 §6.4, agent_answer_options), never a second copy in the evidence.
         result.loaded_skills = tuple(getattr(registry, "loaded_skills", ()) or ())
@@ -4132,6 +4142,7 @@ async def answer_chat(
                             [message.model_dump() for message in body.messages],
                             **final,
                         )
+                        result = await clean_completion(service, body, final, result)
                         sources = link_sources(
                             agent, [message.model_dump() for message in body.messages]
                         )
@@ -4201,6 +4212,7 @@ async def answer_chat(
                     [message.model_dump() for message in body.messages],
                     **turn,
                 )
+                result = await clean_completion(service, body, turn, result)
                 authorize_skill(service, owner, body, installed)
             finally:
                 service.admission.release()
@@ -4279,6 +4291,18 @@ def with_completion_text(result, text):
     message["content"] = text
     choice["message"] = message
     return {**result, "choices": [choice, *result["choices"][1:]]}
+
+
+async def clean_completion(service, body, options, result):
+    """The /chat completion with its stray East Asian words rewritten."""
+    text = completion_text(result)
+    clean = await clean_completion_text(
+        service.inference,
+        [message.model_dump() for message in body.messages],
+        options,
+        text,
+    )
+    return result if clean == text else with_completion_text(result, clean)
 
 
 def with_completion_notice(result, notice):
@@ -4584,10 +4608,10 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             async with contextlib.aclosing(
                 buffered_answer_frames(
                     linkless_frames(
-                        service.inference.stream(
+                        answer_stream(
+                            service.inference,
                             [message.model_dump() for message in body.messages],
-                            product=True,
-                            **final,
+                            final,
                         ),
                         agent,
                         [message.model_dump() for message in body.messages],
@@ -4616,10 +4640,10 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
         written = []
         async with contextlib.aclosing(
             linkless_frames(
-                service.inference.stream(
+                answer_stream(
+                    service.inference,
                     [message.model_dump() for message in body.messages],
-                    product=True,
-                    **final,
+                    final,
                 ),
                 agent,
                 [message.model_dump() for message in body.messages],
@@ -4821,9 +4845,7 @@ async def chat_stream(body: ChatInput, request: Request):
                 request, owner, body, turn, searched=call_searched(call)
             )
             async with contextlib.aclosing(
-                service.inference.stream(
-                    messages, product=True, **with_summary_deadline(turn)
-                )
+                answer_stream(service.inference, messages, with_summary_deadline(turn))
             ) as chunks:
                 async for chunk in chunks:
                     started = True

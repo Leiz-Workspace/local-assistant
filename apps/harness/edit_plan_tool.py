@@ -29,6 +29,10 @@ from src.application.services.edit_plan_contract import (
     response_schema,
 )
 from src.application.services.output_naming import host_output_name
+from src.application.services.plan_script import (
+    wants_east_asian,
+    without_east_asian,
+)
 from src.application.services.tool_registry import ToolResult
 from src.infrastructure.code_sandbox import FILES_LAYOUT, CodePolicy
 
@@ -601,6 +605,9 @@ async def ask_plan(tools, request, resolved):
     if inference is None or not hasattr(inference, "plan"):
         raise EditPlanError("plan_unavailable", 503)
     outline = await outline_of(resolved)
+    schema = response_schema(resolved["suffix"])
+    if not wants_east_asian((request, outline)):
+        schema = without_east_asian(schema)
     messages = [
         {
             "role": "user",
@@ -611,7 +618,7 @@ async def ask_plan(tools, request, resolved):
         async with asyncio.timeout(PLAN_SECONDS):
             raw, report = await inference.plan(
                 messages,
-                schema=response_schema(resolved["suffix"]),
+                schema=schema,
                 evidence=(outline_evidence(resolved, outline),),
             )
     except TimeoutError:
