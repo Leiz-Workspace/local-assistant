@@ -851,6 +851,22 @@ CORE sometimes puts a Chinese word into a Vietnamese file. In a development run,
 - It covers every created file kind (`docx`, `md`, `xlsx`, `csv`, `pptx`, `pdf`) and the ADR-232 templates.
 - The rule is lifted when the owner's words ask for such a language or hold such characters, when an attachment holds them, or when more than 5% of a read result is written in them.
 
-**Limits.** Chat replies and edits of existing files are not covered. A foreign word in Latin letters still passes.
+**Limits.** Chat replies and edits of existing files follow in §27. A foreign word in Latin letters still passes.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 27. Amendment 2026-12-25: chat answers and file edits
+
+**File edits.** The plans of `file.edit_plan` and `/edit-docx` use the schema rule of §26. It is lifted when the request or the part of the file the planner sees holds such characters. The rare ideographs beyond the basic plane are now refused too; CORE used one of them once the common ones were closed. The digest of `edit_plan_tool.py` in the ADR-230 registration tables is updated as in earlier changes to that file; the measured runs stay bound to their own commits and are not repeated here.
+
+**Chat answers** are not limited while they are written. A development run forced that rule on questions that did need Chinese: 2 of 6 answers repeated one word until the output limit, about 55 s each. llama.cpp also refuses a grammar beside native tools, which the O3 loop needs. Instead, `apps/harness/stray_script.py` rewrites the affected lines:
+
+- The stream flows as before until a line holds such a word. The rest is kept back until that line proves deliberate, or until the model has finished, because CORE has one slot.
+- Only the affected lines go back to CORE, under a schema with the §26 pattern. A rewrite that changes a number, a link, a table mark or text already shown is dropped, and the original line stays.
+- A word set apart on both sides (quoted, in brackets, bold, a table cell), a line about the language and a code block are left alone.
+- The rule is lifted as in §26, and also when the conversation is about China, Taiwan, Hong Kong, Japan or Korea, or when the standing instructions or the selected skill name such a language. "Đừng chèn chữ Hán" does not lift it.
+- It covers `/chat/stream`, `/chat` and the O3 loop's own answer.
+
+**Limits.** The plain model endpoint `/v1/chat/completions`, thinking text and files written by a `code.run` program are not covered. After a stray word the rest of that answer appears only when the model has finished.
 
 Rollback: revert the commit. No flag and no migration.

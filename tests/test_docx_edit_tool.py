@@ -24,6 +24,7 @@ from apps.harness.inference import IncompleteCompletion
 from src.application.ports.inference import InferenceFailure
 from src.application.services import docx_edit_contract
 from src.application.services.docx_edit_contract import response_schema
+from src.application.services.plan_script import without_east_asian
 from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
 from src.infrastructure.docx_processor import process_docx
 from tests.office_builders import docx_bytes
@@ -209,7 +210,10 @@ async def test_edit_writes_a_new_artifact_and_never_touches_the_original(store, 
     ]
     # One plan call: schema, history, the request, and the listing as evidence, not in the task.
     (call,) = planner.calls
-    assert call["schema"] == response_schema() and call["now"] is not None
+    assert (
+        call["schema"] == without_east_asian(response_schema())
+        and call["now"] is not None
+    )
     assert call["messages"][:2] == history
     task = call["messages"][-1]["content"]
     assert task.startswith("Host task: propose text replacements")

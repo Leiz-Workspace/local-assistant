@@ -1,18 +1,23 @@
-"""Keep stray East Asian characters out of files written in another language.
+"""Keep stray East Asian characters out of files and answers written in another language.
 
 CORE sometimes slips a Chinese word into Vietnamese text. An instruction lowers the odds but
-cannot rule it out, so the response schema itself refuses those characters: llama.cpp turns
-the ``pattern`` of a string into its sampling grammar. The rule is lifted when the owner asks
-for such a language or gives text written in one.
+cannot rule it out, so the response schema of a file plan refuses those characters: llama.cpp
+compiles the ``pattern`` of a string into its sampling grammar. A chat answer is not limited
+while it is written; ``apps.harness.stray_script`` rewrites its affected lines. Both rules are
+lifted when the owner asks for such a language or gives text written in one.
 """
 
 import re
 import unicodedata
 
-# Radicals to CJK punctuation, kana, ideographs, Hangul, compatibility and full-width forms.
+from src.application.services.source_check import owner_words
+
+# Radicals to CJK punctuation, kana, ideographs, Hangul, compatibility and full-width forms,
+# and the rare ideographs beyond the basic plane, which CORE reached for once the common ones
+# were refused. Squared units such as "㎡" stay allowed.
 EAST_ASIAN = (
-    "\u1100-\u11ff\u2e80-\u303f\u3040-\u30ff\u3130-\u318f\u3400-\u9fff\ua960-\ua97f"
-    "\uac00-\ud7ff\uf900-\ufaff\uff00-\uffef"
+    "\u1100-\u11ff\u2e80-\u303f\u3040-\u312f\u3130-\u318f\u3400-\u9fff\ua960-\ua97f"
+    "\uac00-\ud7ff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef\U00020000-\U0003ffff"
 )
 FOUND = re.compile(f"[{EAST_ASIAN}]")
 # The JSON string body: a plain character outside those ranges, or one JSON escape. A \u
@@ -20,16 +25,30 @@ FOUND = re.compile(f"[{EAST_ASIAN}]")
 PATTERN = r'^([^"\\\x7F\x00-\x1F' + EAST_ASIAN + r']|[\\]["\\bfnrt])*$'
 # Words that ask for the script. Diacritics matter: "chủ nhật" (Sunday) is not "chữ Nhật".
 ASKED = re.compile(
-    r"\b(?:tiếng (?:trung|hoa|hán|nhật|hàn|quảng đông)|tieng (?:trung|nhat|han)"
-    r"|chữ (?:trung|hán|nôm|nhật|hàn)|(?:hoa|hán|nhật|hàn) ngữ|hán tự|trung văn"
+    r"\b(?:tiếng (?:trung|hoa|hán|nhật|hàn|tàu|quảng đông)|tieng (?:trung|nhat|han)"
+    r"|(?:chữ|từ|gốc|ký tự|kí tự) (?:trung|hán|nôm|nho|nhật|hàn|tàu)|tượng hình"
+    r"|(?:hoa|hán|nhật|hàn) ngữ|hán (?:tự|văn|nôm)|trung văn"
     r"|(?:giản|phồn) thể"
     r"|(?:việt|anh)\s*[-\u2013/]\s*(?:trung|hoa|hán|nhật|hàn)"
     r"|(?:trung|hoa|hán|nhật|hàn)\s*[-\u2013/]\s*(?:việt|anh)|hán việt"
     r"|chinese|mandarin|cantonese|japanese|korean|kanji|hiragana|katakana|hangul"
     r"|pinyin|hsk|jlpt|topik)\b"
 )
+# A chat about these places may well quote a name or a word; a file about them rarely does.
+TOPIC = re.compile(
+    r"\b(?:trung quốc|trung hoa|đài loan|hồng kông|nhật bản|hàn quốc|triều tiên"
+    r"|người (?:hoa|trung|nhật|hàn)|china|taiwan|hong kong|japan|korea)\b"
+)
+# "đừng chèn chữ Hán" names the script to keep it out.
+REFUSED = re.compile(
+    r"\b(?:không|đừng|tránh|cấm|chớ)(?: (?:được|nên|cần|có))?"
+    r" (?:dùng|sử dụng|chèn|viết|lẫn|xen|ghi|thêm|để|trả lời)[^.,;:!?]{0,25}?"
+    + ASKED.pattern
+)
 # A web page often lists its other languages; only a source largely in the script counts.
 SOURCE_SHARE = 0.05
+# How the chat route encodes an attachment (``attachment_evidence``).
+ATTACHED = "Attached file: "
 
 
 def normal(text):
@@ -43,10 +62,34 @@ def wants_east_asian(words, sources=()):
     ``words`` is what the owner wrote or attached: one such character, or a word that asks
     for the script, is enough. ``sources`` are read results, judged by their share.
     """
-    if any(FOUND.search(text) or ASKED.search(normal(text)) for text in words):
+    if any(
+        FOUND.search(text) or ASKED.search(REFUSED.sub(" ", normal(text)))
+        for text in words
+    ):
         return True
     return any(
         len(FOUND.findall(text)) > SOURCE_SHARE * len(text) for text in sources if text
+    )
+
+
+def chat_wants_east_asian(messages, evidence=(), rules=()):
+    """Tell whether a chat answer may hold East Asian characters.
+
+    ``evidence`` is the turn's encoded evidence: an attachment counts as the owner's own
+    text, a tool or library result as a source. ``rules`` are the owner's standing
+    instructions and the selected skill.
+    """
+    texts = [
+        item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
+        for item in evidence or ()
+    ]
+    attached = [text for text in texts if text.startswith(ATTACHED)]
+    asked = owner_words(messages)
+    if TOPIC.search(normal(REFUSED.sub(" ", normal(asked)))):
+        return True
+    return wants_east_asian(
+        [asked, *attached, *(str(rule) for rule in rules if rule)],
+        [text for text in texts if not text.startswith(ATTACHED)],
     )
 
 
@@ -56,6 +99,11 @@ def without_east_asian(schema):
         return [without_east_asian(item) for item in schema]
     if type(schema) is not dict:
         return schema
+    if type(schema.get("type")) is list and "string" in schema["type"]:
+        rest = {key: value for key, value in schema.items() if key != "type"}
+        return {
+            "anyOf": [without_east_asian({**rest, "type": t}) for t in schema["type"]]
+        }
     if schema.get("type") == "string" and not {"enum", "const", "pattern"} & set(
         schema
     ):
