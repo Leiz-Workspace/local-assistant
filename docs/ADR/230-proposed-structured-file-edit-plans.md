@@ -161,7 +161,7 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `ff16db45f9b633dd5b1fa7307ba5d6474b3420c531d673875128844097097dff` |
+| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -383,7 +383,7 @@ khi đoạn đích nằm trong dàn ý.
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `ff16db45f9b633dd5b1fa7307ba5d6474b3420c531d673875128844097097dff` |
+| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -502,7 +502,7 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r5 \
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `ff16db45f9b633dd5b1fa7307ba5d6474b3420c531d673875128844097097dff` |
+| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -657,7 +657,7 @@ Sáu tệp mới, domain mới so với r1–r6 (lớp vẽ, quán nước mía,
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `ff16db45f9b633dd5b1fa7307ba5d6474b3420c531d673875128844097097dff` |
+| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 ### 13.2 Môi trường
@@ -757,7 +757,7 @@ Ngoài bảng: `benchmarks/file_code/scorer.py` giữ nguyên byte r1 (theo ghim
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `ff16db45f9b633dd5b1fa7307ba5d6474b3420c531d673875128844097097dff` |
+| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 ### 14.2 Môi trường
@@ -872,7 +872,7 @@ Những bẫy từng làm hỏng các vòng trước được giữ lại: mục
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `ff16db45f9b633dd5b1fa7307ba5d6474b3420c531d673875128844097097dff` |
+| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 | `src/application/services/file_turn_answer.py` | `15ca94e4d50850557c8d64ccd28cdf50af413894929a5053386c7852e5a82d8b` |
 | `scripts/code_sandbox_lib/aevra_office.py` | `c5ca045d4acb0ee07940092467853b163520dd32fd3a0833fec5fea7298d5cbc` |
@@ -1004,7 +1004,7 @@ Bẫy giữ lại: mục cuối đứng ngay trên một dòng rời (FD-03), ha
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `ff16db45f9b633dd5b1fa7307ba5d6474b3420c531d673875128844097097dff` |
+| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 | `src/application/services/file_turn_answer.py` | `15ca94e4d50850557c8d64ccd28cdf50af413894929a5053386c7852e5a82d8b` |
 | `src/application/services/file_edit_intent.py` | `c18f8c185e668afbf3cd1d48365c9831998bf6d06454128acd18785574b0ce86` |
@@ -1344,3 +1344,16 @@ Chạy lại trên 900 câu đã lưu: không còn link giả, và dọn theo lu
 - Chỗ người dùng nêu ("đầu danh sách", "trước", "hàng 3", "theo thứ tự") được giữ nguyên.
 
 **Giới hạn.** Sheet có nhóm, ghi chú cuối bảng hoặc kế hoạch kèm sửa ô khác thì vẫn theo kế hoạch của planner. Các vòng đo có đăng ký giữ nguyên, không chạy lại.
+
+## 24. Lời kể và tên tệp sau nhiều lần sửa (2026-12-25)
+
+**Lỗi.** Trên giao diện web, lần sửa thứ ba liên tiếp của một tệp Excel đúng nội dung nhưng câu trả lời nói "đã thêm 2 hàng" cho một hàng và liệt kê thiếu hàng mới. Bước trả lời chỉ được báo số hàng, không được xem bảng đã lưu. Bản sao đó lại mang tên "bản sửa", trùng với lần sửa đầu, vì bước đặt tên chỉ tránh tên của tệp đang sửa.
+
+**Cách sửa** (`edit_plan_tool.py`, `output_naming.py`):
+
+- `sheet_now_text`: kết quả của công cụ kèm toàn bộ sheet đọc lại từ bản sao đã lưu, và số dòng vừa thêm. Chỉ kèm khi kế hoạch đụng đúng một sheet, sheet có tối đa 20 hàng, 8 cột, 60 ký tự một ô và 1.600 byte, không có hàng, cột hay sheet ẩn. Các ô được ghi rõ là dữ liệu, không phải chỉ dẫn. Sheet lớn hơn giữ nguyên cách cũ.
+- `keep` tránh mọi tên tệp cuộc trò chuyện đã có, và mọi số nhỏ hơn số của bản đang sửa (`earlier_copies`), kể cả khi lịch sử chat không còn nêu tên cũ.
+
+**Đo khi phát triển**, model thật trên app riêng: hai chuỗi năm yêu cầu Excel liên tiếp, tên tăng đúng tới "bản sửa 4", lời kể khớp tệp ở mọi lần sửa đã chạy; chuỗi bốn yêu cầu Word đúng 4/4. Một ô chứa câu lệnh giả không điều khiển được câu trả lời (7/7), nhưng nội dung ô có thể xuất hiện khi câu trả lời kể lại bảng.
+
+**Giới hạn.** Model đôi khi không gọi bước sửa dù đã được nhắc một lần (gặp 1/2 và 1/8 với "Đổi tiền của Sữa thành 35"); harness báo chưa sửa được và giữ nguyên tệp. Lỗi này có từ trước. Các vòng đo có đăng ký giữ nguyên, không chạy lại.

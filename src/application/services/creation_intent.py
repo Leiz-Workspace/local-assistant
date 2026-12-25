@@ -17,6 +17,8 @@ import functools
 import re
 import unicodedata
 
+from src.application.services.unaccented_request import says_yes, with_accents
+
 LETTER = r"[^\W_]"
 # Verbs that ask for a new artifact. "ghi đè" (overwrite), "sửa" (edit) are deliberately absent.
 # "làm" is not a request in "làm ơn" (please), "làm sao/gì/thế nào" (how/what) or "làm cho ảnh…"
@@ -60,9 +62,9 @@ CONVERT_SOURCE = (
     r"above|uploaded|word|docx|excel|xlsx|markdown|csv|pptx|powerpoint|slides?"
 )
 # Between the verb and the kind these words mean the file is read or explained, not created:
-# "Viết giải thích về file Word", "Write a review of …".
+# "Viết giải thích về file Word", "Write a review of …". "dịch vụ" (service) is no translation.
 READ_WORDS = (
-    r"đọc|giải thích|phân tích|dịch|nhận xét|caption|mô tả|read|explain|analy[sz]e|analysis|"
+    r"đọc|giải thích|phân tích|dịch(?!\s+(?:vụ|bệnh))|nhận xét|caption|mô tả|read|explain|analy[sz]e|analysis|"
     r"translate|review|describe|description"
 )
 # A kind right after "of / về / từ / for …" is what the text is about, not the output:
@@ -514,14 +516,16 @@ def creation_intent(text, previous=None):
 
     ``previous`` is the text of the assistant turn right before this message, when there is
     one; only a short agreeing reply uses it, and only for kinds that turn offered to create.
+    A line typed without accents is read as its accented form (ADR-203 §29).
     """
     if not isinstance(text, str) or not text.strip():
         return frozenset()
     normalized = _normalize(text)
     found = set()
     for line in normalized.splitlines():
-        found |= _line_kinds(line)
-    if not found and isinstance(previous, str) and _agrees(normalized):
+        found |= _line_kinds(with_accents(line))
+    agrees = _agrees(normalized) or says_yes(normalized)
+    if not found and isinstance(previous, str) and agrees:
         found = _offered(previous)
     return frozenset(found)
 

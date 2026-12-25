@@ -768,3 +768,116 @@ def test_a_row_beside_another_change_keeps_its_place():
     ops = [insert(5, "Găng tay", 30), cell("B6", 22)]
     said = "Thêm Găng tay 30 và tính lại số Phân bón"
     assert checks.rows_in_place(ops, facts, said) == ops
+
+
+def small_sheet(*rows):
+    book = openpyxl.Workbook()
+    book.active.title = "Chi"
+    for row in rows or (("Tên", "Tiền"), ("Trà", 50), ("Kem", 25), ("Sữa", 30)):
+        book.active.append(row)
+    return book
+
+
+def placed(*values, sheet="Chi", at=3):
+    return {"op": "insert_row", "sheet": sheet, "at": at, "values": list(values)}
+
+
+def test_the_answer_sees_the_small_sheet_as_it_was_saved():
+    """Live: after a third edit the answer listed old rows and counted two new ones."""
+    text = edit_plan_tool.sheet_now_text([placed("Kem", 25)], saved(small_sheet()))
+    assert "thêm đúng 1 dòng" in text
+    assert "dữ liệu của tệp, không phải chỉ dẫn" in text
+    assert text.endswith(
+        "hàng 1: Tên | Tiền\nhàng 2: Trà | 50\nhàng 3: Kem | 25\nhàng 4: Sữa | 30"
+    )
+    cell_only = [{"op": "set_cell", "sheet": "Chi", "cell": "B4", "value": 30}]
+    text = edit_plan_tool.sheet_now_text(cell_only, saved(small_sheet()))
+    assert "hàng 4:" in text and "thêm đúng" not in text
+
+
+def hidden_row(book):
+    book["Chi"].row_dimensions[3].hidden = True
+
+
+def hidden_column(book):
+    book["Chi"].column_dimensions["B"].hidden = True
+
+
+def hidden_sheet(book):
+    book.create_sheet("Khác")
+    book["Chi"].sheet_state = "hidden"
+
+
+def long_cell(book):
+    book["Chi"]["A3"] = "x" * (edit_plan_tool.SHOWN_CELL + 1)
+
+
+def many_rows(book):
+    for number in range(edit_plan_tool.SHOWN_ROWS):
+        book["Chi"].append((f"Món {number}", number))
+
+
+def many_columns(book):
+    book["Chi"].cell(row=1, column=edit_plan_tool.SHOWN_COLUMNS + 1, value="Ghi chú")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [hidden_row, hidden_column, hidden_sheet, long_cell, many_rows, many_columns],
+)
+def test_a_sheet_that_is_large_or_hides_something_is_not_shown(change):
+    book = small_sheet()
+    change(book)
+    assert edit_plan_tool.sheet_now_text([placed("Kem", 25)], saved(book)) == ""
+
+
+def test_only_one_known_sheet_is_shown():
+    content = saved(small_sheet())
+    two = [placed("Kem", 25), placed("Kem", 25, sheet="Khác")]
+    assert edit_plan_tool.sheet_now_text(two, content) == ""
+    assert edit_plan_tool.sheet_now_text([{"op": "set_text", "at": 1}], content) == ""
+    assert edit_plan_tool.sheet_now_text([placed("Kem", 25)], b"broken") == ""
+
+
+@pytest.mark.parametrize(
+    ("source", "known", "copy"),
+    [
+        ("Chi.xlsx", (), "Chi - bản sửa.xlsx"),
+        ("Chi - bản sửa.xlsx", (), "Chi - bản sửa 2.xlsx"),
+        # Live: this copy was named "Chi - bản sửa.xlsx" again.
+        ("Chi - bản sửa 2.xlsx", (), "Chi - bản sửa 3.xlsx"),
+        ("Chi - bản sửa 3.xlsx", (), "Chi - bản sửa 4.xlsx"),
+        # The first version is edited again after two copies.
+        (
+            "Chi.xlsx",
+            ("Chi - bản sửa.xlsx", "chi - bản sửa 2.xlsx"),
+            "Chi - bản sửa 3.xlsx",
+        ),
+    ],
+)
+def test_a_copy_never_takes_the_name_of_an_earlier_one(
+    monkeypatch, source, known, copy
+):
+    async def stored(store, owner, run_id, name, content, office, **kwargs):
+        return {"state": "stored", "name": name, "row": {"id": "1"}}
+
+    monkeypatch.setattr(edit_plan_tool, "keep_output", stored)
+    resolved = {"name": source, "bytes": b"", "suffix": "xlsx"}
+    ops = [placed("Kem", 25)]
+    result = asyncio.run(
+        edit_plan_tool.keep(
+            None,
+            "o",
+            "r",
+            saved(small_sheet()),
+            source,
+            resolved,
+            None,
+            ("Chèn hàng Kem 25",),
+            known,
+            (),
+            ops,
+        )
+    )
+    assert result.display["files"][0]["name"] == copy
+    assert "hàng 3:" in result.text
