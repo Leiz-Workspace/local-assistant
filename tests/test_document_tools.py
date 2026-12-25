@@ -950,3 +950,20 @@ def test_an_agent_step_picks_the_template_from_the_owners_own_words():
     """The agent's summary may drop the document's name; the owner's words still hold it."""
     call = SimpleNamespace(owner_text=LOAN, argument="tệp Word cho khoản vay")
     assert document_tools.owner_request(call) == LOAN
+
+
+@pytest.mark.parametrize(
+    ("written", "title"),
+    [
+        ("Chi_Ph%C3%AD_%C4%90%C3%A1m", "Chi_Phí_Đám"),
+        ("Giảm 100%", "Giảm 100%"),
+        ("T%C4%83ng 50% gi%C3%A1", "Tăng 50% giá"),
+        ("Mã %C3%28 và %FF%FE", "Mã %C3%28 và %FF%FE"),
+        ("A%20B", "A%20B"),
+        ("Phí%0A%C3%AD", "Phí%0A%C3%AD"),
+    ],
+)
+def test_a_title_written_as_in_a_url_is_read_back(written, title):
+    from src.application.services.office_plan_contract import title_of
+
+    assert title_of(written) == title

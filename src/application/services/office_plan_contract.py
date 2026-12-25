@@ -13,6 +13,7 @@ import math
 import re
 import sys
 import unicodedata
+from urllib.parse import unquote
 from uuid import UUID
 
 LOGGER = logging.getLogger(__name__)
@@ -215,6 +216,8 @@ TITLE_EXTENSION = re.compile(
     r"\.(?:docx?|xlsx?|xlsm|csv|tsv|md|markdown|txt|pdf|pptx?|html?|json|odt|ods)$",
     re.IGNORECASE,
 )
+# Two or more escaped bytes above ASCII in a row: one accented letter of a URL.
+URL_LETTERS = re.compile(r"(?:%[89A-Fa-f][0-9A-Fa-f]){2,}")
 COLOR = re.compile(r"[0-9A-Fa-f]{6}")
 CELL = re.compile(r"\$?([A-Za-z]{1,3})\$?([0-9]{1,7})")
 PLAIN_CELL = re.compile(r"([A-Z]{1,3})([0-9]{1,7})")
@@ -345,8 +348,23 @@ def choice(value, options, default=None):
 
 
 def title_of(value):
-    """Validate the plan title used for the file name and document properties."""
-    return text(value, TITLE_CHARS, empty=False, single_line=True).strip()
+    """Validate the plan title used for the file name and document properties.
+
+    CORE sometimes writes the title as in a URL ("Chi_Ph%C3%AD"); accented letters written
+    that way are read back, while "100%" and an escape that is not text stay as they are.
+    """
+    title = text(value, TITLE_CHARS, empty=False, single_line=True)
+    if URL_LETTERS.search(title):
+        try:
+            title = text(
+                unquote(title, errors="strict"),
+                TITLE_CHARS,
+                empty=False,
+                single_line=True,
+            )
+        except (UnicodeDecodeError, OfficePlanError):
+            pass
+    return title.strip()
 
 
 def file_name(title, suffix):

@@ -55,6 +55,11 @@ SHOWN_NAME = re.compile(
 OFFERS_FILE = re.compile(r"\b(?:tai|the ben duoi|download)\b")
 # The host's own status line of an earlier turn, which a model may copy.
 STATUS_COPY = re.compile(r"^\W*(?:trich\W+)?tep moi: *[`\"]")
+# "Bạn muốn sửa tệp nào?", "tôi cần biết tên của tệp": the answer asks for the file itself.
+WHICH_FILE = re.compile(
+    r"\b(?:tep|file)\b(?: \S+){0,3}? (?:nao|gi)\b|\bten (?:\S+ ){0,2}?(?:tep|file)\b|"
+    r"\b(?:which|what) file\b|\b(?:dinh kem|gui|tai) (?:\S+ ){0,3}?(?:tep|file)\b"
+)
 PLAIN_NOTE = (
     "[Host] Lượt này không tạo và không sửa tệp nào. Trả lời thẳng câu hỏi ngay trong khung "
     "chat; không nói đã thêm vào tệp hay có tệp để tải."
@@ -170,6 +175,11 @@ def offers_unknown_file(answer, texts) -> bool:
             if any(folded(name) not in known for name in SHOWN_NAME.findall(clause)):
                 return True
     return False
+
+
+def asks_which_file(answer) -> bool:
+    """True when an answer asks the user which file to edit, or to send it."""
+    return "?" in str(answer or "") and WHICH_FILE.search(fold(answer)) is not None
 
 
 def plain_messages(messages):

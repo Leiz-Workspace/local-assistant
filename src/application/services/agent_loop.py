@@ -1188,6 +1188,14 @@ EDIT_NUDGE = (
     "và cột Excel. Chỉ trả lời bằng chữ "
     "khi thật sự không có gì để sửa, và không nói là đã sửa hay đã lưu."
 )
+# ADR-203 §29: the same single reminder when the user asked for a new document and the model
+# wrote its content in the chat. An image is left out: nobody wants one made by a reminder.
+CREATE_NUDGE = (
+    "[Host] Chưa có tệp nào được tạo: bạn chưa gọi {tools}. Người dùng yêu cầu một tệp mới; "
+    "hãy gọi tool đó ngay bây giờ với đúng yêu cầu của họ, chỗ thiếu thông tin riêng thì để "
+    "trống cho họ điền. Chỉ trả lời bằng chữ khi thật sự không cần tệp hoặc phải hỏi lại, và "
+    "không nói là đã tạo tệp."
+)
 # ADR-230 §19: the same single reminder when the user asked for a chart of an attached data
 # file and the model answered with a table, or said it cannot draw.
 CHART_TOOL = "code.run"
@@ -1203,6 +1211,16 @@ CHART_RETRY = (
 )
 REPEAT_STATUS_CHARS = 120
 REPEAT_ERROR_CHARS = 200
+
+
+def documents_due(requested, offered, previous):
+    """The document tools the user's message asked for, while the turn has only read.
+
+    After an edit, a program or a creation the turn may already hold the file.
+    """
+    if set(previous) - (CREATE_AFTER - {EDIT_TOOL, CHART_TOOL}):
+        return []
+    return [name for name in requested if name in offered and name != "image.generate"]
 
 
 def earlier_run(action_history, tool, args):
@@ -1546,6 +1564,24 @@ class AgentLoop:
         if callable(note):
             note(tool)
 
+    def skipped_edit(self, text, offered, previous):
+        """The file to edit when a reminded model still does not call the tool, else None.
+
+        Only when its answer claims the edit, or asks which file although one file can be
+        meant. Any other answer stands, such as a real question or "nothing to change".
+        """
+        from src.application.services.created_files import asks_which_file
+        from src.application.services.file_turn_answer import claims_edit_done
+
+        if (
+            EDIT_TOOL not in offered
+            or EDIT_TOOL in previous
+            or getattr(self.registry, "edit_expected", False) is not True
+            or not (claims_edit_done(text) or asks_which_file(text))
+        ):
+            return None
+        return self.registry.edit_source()
+
     async def _o3_presave_memory(
         self,
         deadline,
@@ -1847,6 +1883,10 @@ class AgentLoop:
                     and code_failed(action_history[-1])
                 ):
                     reminder = ("chart_retry", CHART_RETRY)
+                elif not has_call_markup(text) and (
+                    due := documents_due(requested, offered, previous)
+                ):
+                    reminder = ("create", CREATE_NUDGE.format(tools=" hoặc ".join(due)))
                 if reminder is not None:
                     nudged = True
                     logger.info(
@@ -1859,6 +1899,18 @@ class AgentLoop:
                         conversation.append({"role": "assistant", "content": text})
                     conversation.append({"role": "user", "content": reminder[1]})
                     continue
+            elif not calls and nudged and index < self.max_steps - 1:
+                source = self.skipped_edit(text, offered, previous)
+                if source is not None:
+                    # Reminded once, the model still did not call the tool. The tool plans
+                    # from the user's own message and asks back itself when that is unclear,
+                    # so the host runs it and drops the model's text (ADR-230 §25).
+                    logger.info("agent_edit_host_call engine=o3 step=%d", index)
+                    text, calls = (
+                        "",
+                        [{"name": EDIT_TOOL, "arguments": {"source": source}}],
+                    )
+                    had_calls = True
             if text.strip() and calls and self.text_with_calls == "continue":
                 # Text beside calls was written before any of their results: a preamble,
                 # not an answer (ADR-212 Amendment 1). Run the calls and go on, so only a

@@ -1357,3 +1357,17 @@ Chạy lại trên 900 câu đã lưu: không còn link giả, và dọn theo lu
 **Đo khi phát triển**, model thật trên app riêng: hai chuỗi năm yêu cầu Excel liên tiếp, tên tăng đúng tới "bản sửa 4", lời kể khớp tệp ở mọi lần sửa đã chạy; chuỗi bốn yêu cầu Word đúng 4/4. Một ô chứa câu lệnh giả không điều khiển được câu trả lời (7/7), nhưng nội dung ô có thể xuất hiện khi câu trả lời kể lại bảng.
 
 **Giới hạn.** Model đôi khi không gọi bước sửa dù đã được nhắc một lần (gặp 1/2 và 1/8 với "Đổi tiền của Sữa thành 35"); harness báo chưa sửa được và giữ nguyên tệp. Lỗi này có từ trước. Các vòng đo có đăng ký giữ nguyên, không chạy lại.
+
+## 25. Model bỏ qua bước sửa (2026-12-25)
+
+**Lỗi.** Với một yêu cầu sửa rõ ràng, model đôi khi chỉ viết "Đã sửa" mà không gọi `file.edit_plan`. Harness nhắc một lần (§16); nếu model vẫn không gọi thì câu trả lời thành "chưa hoàn thành". Gặp 2/10 lượt với "Đổi tiền của Sữa thành 35".
+
+**Cách sửa** (`skipped_edit` trong `agent_loop.py`, `edit_source` trong `tool_registry.py`): sau lần nhắc, nếu câu trả lời vẫn nói đã sửa, hoặc hỏi "sửa tệp nào?", thì harness tự gọi `file.edit_plan` với tệp đó và bỏ câu trả lời kia. Kế hoạch sửa vẫn được lập từ chính lời người dùng, vẫn qua mọi bước kiểm ở §18, và vẫn hỏi lại khi yêu cầu chưa rõ (§22).
+
+- Chỉ gọi khi lượt có đúng một tệp, hoặc người dùng nêu tên đúng một tệp.
+- Câu trả lời khác (hỏi một điều thật, nói không có gì để sửa, nói chưa sửa được) được giữ nguyên.
+- Mỗi lượt tối đa một lần, và không ở bước cuối.
+
+**Đo khi phát triển**, model thật trên app riêng: 18/18 lượt có tệp đúng. Trong 16 lượt đo trước khi thêm phần "sửa tệp nào?" có 15 lượt ra tệp, trong đó một lượt do harness gọi.
+
+**Giới hạn.** Một lượt trong 34, model tự gọi bước sửa hai lần và để lại hai bản sao giống nhau. Các vòng đo có đăng ký giữ nguyên, không chạy lại.
