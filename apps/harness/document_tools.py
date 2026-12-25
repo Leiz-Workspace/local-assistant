@@ -42,6 +42,10 @@ from src.application.services.office_plan_contract import (
     response_schema,
     validate_plan,
 )
+from src.application.services.plan_script import (
+    wants_east_asian,
+    without_east_asian,
+)
 from src.application.services.source_check import (
     folded,
     mark_names,
@@ -333,6 +337,26 @@ def planner(tools):
     return inference
 
 
+def plan_schema(call, schema):
+    """Close the plan's schema to East Asian characters unless this file needs them.
+
+    Live 2026-12-25: a Vietnamese Word file got a Chinese word in the middle of a sentence.
+    """
+    attached = [
+        item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
+        for item in getattr(call, "evidence", ()) or ()
+    ]
+    words = [
+        request_text(call),
+        getattr(call, "owner_text", "") or "",
+        user_text(call.messages),
+        *attached,
+    ]
+    if wants_east_asian(words, getattr(call, "sources", None) or ()):
+        return schema
+    return without_east_asian(schema)
+
+
 async def write_plan(tools, owner, call, kind, images):
     """Ask CORE once for the typed plan and validate it; every failure is a finite code."""
     inference = planner(tools)
@@ -341,6 +365,7 @@ async def write_plan(tools, owner, call, kind, images):
         allow_images=bool(images),
         image_ids=tuple(row["id"] for row in images or ()),
     )
+    schema = plan_schema(call, schema)
     messages = planner_messages(call, kind, images)
 
     async def ask(task):
@@ -911,7 +936,7 @@ async def templated_file(tools, owner, call, template):
         async with asyncio.timeout(PLAN_SECONDS):
             raw, _ = await inference.plan(
                 messages,
-                schema=document_templates.fields_schema(template),
+                schema=plan_schema(call, document_templates.fields_schema(template)),
                 evidence=tuple(call.evidence),
                 now=now,
             )
