@@ -643,7 +643,16 @@ Theo chủ dự án, `sd15` không còn là giá trị hợp lệ của `ASSISTA
 - Tám ảnh giống nhau từng byte, nên đổi ổ không đổi kết quả. VRAM đỉnh 2 612 MiB ở cả tám lần.
 - Lần lặp SATA 66,9 s chỉ có 12,3 GB trong 15,9 GB weights còn trong RAM và phải đọc lại 9,7 GB; lần 20,0 s còn 14,7 GB. Khi weights nằm đủ trong RAM, hai ổ gần bằng nhau.
 - RAM khả dụng lúc đo là 22–25 GB, nhiều hơn tối 2026-12-25 (khoảng 20 GB). Chưa đo NVMe trong điều kiện thiếu RAM như tối đó.
-- App vẫn đọc từ SATA. Chuyển hẳn cần thêm cấu hình đường dẫn và lùi về bản SATA khi Games chưa được gắn.
+- Cách app chọn ổ: §16.
+
+## 16. Kho model trên ổ nhanh (chủ dự án duyệt 2026-12-26)
+
+- **Cấu hình:** `ASSISTANT_MODEL_STORE=<đường dẫn tuyệt đối>`, trên máy này là thư mục `Aevra-models` của ổ Games. Bên trong xếp như `models/`: `image/`, `video/`, `music/`.
+- **Chọn ổ theo từng job:** backend ảnh (FLUX.2, FLUX 3) và video tìm trong kho trước, rồi mới tới `models/`; cả hai nơi đều phải khớp manifest đã ghim. Kho không có, chưa gắn hoặc bị đổi tệp thì dùng bản ở `models/`, không cần khởi động lại. Games do phiên đăng nhập gắn, nên app có thể lên trước ổ này. Log: `image_weights_found source=store|local`, không ghi đường dẫn.
+- **Không dùng kho:** chat, embedding, giọng nói và hai bộ lọc an toàn, vì các phần này phải chạy được khi Games vắng mặt.
+- **Đã chép:** FLUX.2 (15,2 GB), Wan2.2 I2V A14B gồm GGUF, diffusers và LoRA (31,1 GB), ACE Music V1 Flash (6,5 GB); SHA-256 khớp. Video chưa bật và nhạc chưa có mã, nên hai model này mới chỉ nằm sẵn. Bản gốc ở `models/` giữ nguyên.
+- **Giới hạn:** ổ biến mất giữa một job thì job đó hỏng (`image_worker_failed`), job sau dùng bản dự phòng.
+- **Rollback:** bỏ dòng `ASSISTANT_MODEL_STORE` rồi `aevra-stack down core`, `aevra-stack up core`.
 
 ## Kiểm thử phần mềm
 

@@ -4418,6 +4418,13 @@ def test_features_accept_each_image_model(layout, value):
     assert feature_lines(layout) == []
 
 
+@pytest.mark.parametrize("value", ["", "/run/media/owner/Games/Aevra-models"])
+def test_features_accept_a_model_store_that_is_not_mounted(layout, value):
+    """ADR-226 §16: the store may be away; the app then reads models/."""
+    set_common(layout, f"ASSISTANT_MODEL_STORE={value}")
+    assert feature_lines(layout) == []
+
+
 @pytest.mark.parametrize("value", ["", "consent", "off"])
 def test_features_accept_each_edit_people_policy(layout, value):
     """ADR-227 WP14: the real-person policy of edits accepts only its known values."""
@@ -4432,6 +4439,8 @@ def test_features_accept_each_edit_people_policy(layout, value):
         "ASSISTANT_IMAGE_MODEL=flux3",
         "ASSISTANT_IMAGE_MODEL=sd15",
         "ASSISTANT_LIPSYNC_ENABLED=1",
+        "ASSISTANT_MODEL_STORE=Games/Aevra-models",
+        "ASSISTANT_MODEL_STORE=/mnt/../Aevra-models",
         "ASSISTANT_LIPSYNC_MODEL=latentsync-1.6",
     ],
 )
@@ -4521,6 +4530,7 @@ def test_runbook_and_template_document_the_app_only_keys_and_image_numbers():
     assert "never `0`" in runbook and "ASSISTANT_AGENT_LOOP=auto" in template
     for key in guard.APP_FLAGS:
         assert f"`{key}" in runbook and key in template, key
+    assert guard.MODEL_STORE_KEY in runbook and guard.MODEL_STORE_KEY in template
     assert "| `ASSISTANT_WEB_FETCH_ENABLED=0` |" in runbook
     assert "| `ASSISTANT_KEEP_UPLOADS=0` |" in runbook
     assert (

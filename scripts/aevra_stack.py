@@ -237,6 +237,7 @@ MEDIA_AI_LABEL_KEY = "ASSISTANT_MEDIA_AI_LABEL"
 MEDIA_AI_LABEL_MODES = frozenset({"", "off", "metadata", "visible"})
 MEDIA_SAFETY_KEY = "ASSISTANT_MEDIA_SAFETY"
 API_DOCS_VALUES = frozenset({"", "0", "1"})
+MODEL_STORE_KEY = "ASSISTANT_MODEL_STORE"
 # App-only switches the guard does not otherwise check. All but the last two are on only for
 # exactly "1"; the last two default on and treat any value but "0" or "1" as off with only a log
 # warning. The four media generation v2 kinds (ADR-227) are read by apps/harness/media_flags.py.
@@ -794,11 +795,17 @@ def tailnet_refusals(common):
 
 def app_flag_refusals(common):
     """Refuse app-only switches whose value the app would silently read as off (--features)."""
-    return [
+    refusals = [
         Refusal("feature_flag_invalid", {"key": key})
         for key, allowed in APP_FLAGS.items()
         if common.get(key) is not None and common[key] not in allowed
     ]
+    # ADR-226 §16: the app ignores a store that is not an absolute path. Whether the drive is
+    # mounted is not checked: the app falls back to models/.
+    store = common.get(MODEL_STORE_KEY) or ""
+    if store and (not Path(store).is_absolute() or ".." in Path(store).parts):
+        refusals.append(Refusal("feature_flag_invalid", {"key": MODEL_STORE_KEY}))
+    return refusals
 
 
 def private_config(path, code, *, max_bytes, exact_mode):

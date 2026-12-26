@@ -64,6 +64,7 @@ class Flux3ImageBackend(FluxImageBackend):
     model_revision = MODEL_REVISION
     model_repository = MODEL_REPOSITORY
     model_label = "FLUX 3 Image Klein"
+    store_subdir = "image/flux3-image-klein-fp8r"
     # The Qwen3-VL text encoder is multilingual; CORE may still upsample to English (§6).
     prompt_language = "any"
     required_files = REQUIRED_FILES
