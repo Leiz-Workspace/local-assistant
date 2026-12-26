@@ -645,7 +645,7 @@ Mode `cuda-sequential` khi đó lấy giá trị **lớn hơn** giữa số hi�
   --out "$HOME/.cache/edit-eval-002/flux2-sequential-resident"
 ```
 
-#### 11.4.4 Kết quả EDIT-002 (chạy 2026-12-27; G5 chờ chủ dự án)
+#### 11.4.4 Kết quả EDIT-002 (chạy 2026-12-27; ĐẠT)
 
 Số lấy nguyên từ `docs/evidence/edit-eval-002-flux2-klein-4b-sequential-resident.json` (SHA-256 `7e10c9fd6f50796c6d10b6d6c9c122676d6be8262d1286645995c7d8a3d29809`), hoặc tính lại từ `records` của tệp đó. Bản đăng ký ở §11.4.3 giữ nguyên.
 
@@ -666,7 +666,7 @@ Job chậm nhất là `en-01-s11` (49.061 s). Hai lần từ chối là `tx-01-s
 | Gate | Kết quả |
 |---|---|
 | G0, G1, G2, G3, G4 | đạt (60/60 hoàn tất, 0 OOM, 0 dịch lỗi) |
-| G5 | **chờ chủ dự án chấm**, cần ≥ 21/30 |
+| G5 | **đạt**: chủ dự án chấm 23/30; tính chặt theo luật chữ là 22/30 (xem dưới); cần ≥ 21 |
 | G6 | bằng test phần mềm, không đo lại ở đây |
 | G7 | đạt với N = 4 |
 
@@ -678,6 +678,18 @@ G7 theo số ảnh tham chiếu:
 | 2 | 54 | 3049 | 4096 | 7936 | 129 |
 | 3 | 58 | 3915 | 5120 | 7936 | 129 |
 | 4 | 60 | 3915 | 5120 | 7936 | 129 |
+
+**G5 (chủ dự án chấm ngày 2026-12-27):**
+
+| Nhóm | Đạt | Không đạt |
+|---|---|---|
+| `edit_en` | 8/8 | – |
+| `edit_vi` | 8/8 | – |
+| `text_in_image` | 2/6 | `tx-02`, `tx-03`, `tx-04`, `tx-06` |
+| `multi_reference` | 4/4 | – |
+| `masked` | 1/4 | `mk-01`, `mk-02`, `mk-03` |
+
+`tx-01` được chấm đạt, nhưng ảnh duy nhất của nó viết "Phô bo Hạ Nói" thay cho "Phở bò Hà Nội". Luật đăng ký cần chữ đúng từng ký tự, nên tính chặt là 22/30; G5 đạt ở cả hai cách tính. Chủ dự án ghi thêm: kết quả 2 (seed 22) thường đạt hơn, và chữ sai rất nhiều ký tự. Vì vậy sửa ảnh **không** được coi là viết được chữ tiếng Việt, và sửa theo vùng (mask) chưa đủ tốt để đưa lên giao diện.
 
 Nếu bật theo luật đã đăng ký: `edit_max_references` = 4, `min_free_mib` 3840 → **5120** (sàn của tạo ảnh từ chữ cũng tăng 1280 MiB), `min_available_mib` 7936 và `timeout_seconds` 147 giữ nguyên. Chưa đổi envelope; `ASSISTANT_IMAGE_EDIT` vẫn `0`.
 
