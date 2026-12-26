@@ -74,7 +74,7 @@ def test_explicit_vision_keeps_confidence_unknown_and_raster_private(
         client.put(route + "/content", headers=headers, content=data).status_code == 200
     )
 
-    async def vision(image):
+    async def vision(image, *, max_tokens):
         """Inspect the normalized raster and return structured untrusted synthetic table data."""
         assert base64.b64decode(image).startswith(b"\x89PNG\r\n\x1a\n")
         return {
@@ -226,7 +226,7 @@ async def test_cancelled_vision_joins_before_releasing_source_and_slot(
     row = await ready_image(service, owners[0])
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def vision(image):
+    async def vision(image, *, max_tokens):
         """Emulate an already admitted local model request with explicit completion ownership."""
         entered.set()
         await release.wait()

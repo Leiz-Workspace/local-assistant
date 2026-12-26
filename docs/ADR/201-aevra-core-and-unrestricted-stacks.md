@@ -467,7 +467,7 @@ Touching `src/infrastructure/voice/*` changes `source_sha256` entries. This is e
 | ASR resident | peak about 3.94 GiB; cap 4.5 GiB; floor 1.25 GiB free | `D74_RESIDENT_CUDA_LATENCY_RESULT.md:63` |
 | Host RAM pre-load | MemAvailable ≥14 GiB; `/dev/shm` tempdir | `native.py:217,226` |
 | Per-stage latency (native, reference only) | ASR 0.36–1.06 s, TTS 1.35–2.07 s, buffered turn 2.000–3.334 s | `D74_RESIDENT_CUDA_LATENCY_RESULT.md:50-55` |
-| VLM page | ≤45 s timeout, 1024 tokens; 4 pages ≈3 min worst case | `vision_ocr.py:16,82` |
+| VLM page | ≤100 s timeout, 4096 tokens since 2026-12-27 (ADR-225 §14; was 45 s, 1024); 4 pages ≤400 s of model time | `vision_ocr.py:16,82` |
 
 **Core stack.** llama with the B4 flags is expected to stay near 8.8 GiB. That leaves about 6.9 GiB after foreign use, enough to pass the 6 GiB gate, and about 3 GiB free with ASR resident. A vision request or a long context can push free memory toward the 1.25 GiB floor, at which point voice retires. Expected, not yet measured in the container (S8).
 

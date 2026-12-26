@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from apps.api.services.vision_ocr import transcribe_image
+from apps.api.services.vision_ocr import PAGE_MAX_TOKENS, transcribe_image
 from src.application.services.file_storage_policy import StoragePolicyError
 
 
@@ -256,7 +256,7 @@ async def test_max_tokens_keyword_reaches_the_request_and_prompt_is_unchanged():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value", [0, 1025, True, 1.5, "1024"])
+@pytest.mark.parametrize("value", [0, PAGE_MAX_TOKENS + 1, True, 1.5, "1024"])
 async def test_invalid_max_tokens_is_refused_before_any_request(value):
     """An out-of-range or non-integer budget fails before the model is contacted."""
     seen = []

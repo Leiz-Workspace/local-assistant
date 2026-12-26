@@ -23,7 +23,7 @@ from apps.api.core.deployment import vision_allowed
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.api.routes.conversations import require_local_client
 from apps.api.services.files import file_io
-from apps.api.services.vision_ocr import transcribe_image
+from apps.api.services.vision_ocr import PAGE_MAX_TOKENS, transcribe_image
 from apps.harness import assistant_flags, office_text, routes
 from apps.harness.routes import (
     ATTACHMENT_BYTES,
@@ -74,7 +74,8 @@ UPLOAD_SECONDS = 60
 # How long an upload waits for the extraction before it.
 SLOT_SECONDS = 15
 MAX_VLM_PAGES = 4
-VLM_MAX_TOKENS = 1024
+# The page itself was the problem: cut at the token budget, or a table past the contract limits.
+UNREAD_PAGE_CODES = frozenset({"vision_incomplete_result", "vision_invalid_result"})
 ADMISSION_SECONDS = routes.ADMISSION_SECONDS
 SANDBOX_TOOLS = ("/usr/bin/bwrap", "/usr/bin/pdftoppm")
 KINDS = {
@@ -527,7 +528,7 @@ async def read_with_vision(service, image_base64):
             image_base64,
             transport=getattr(service.inference, "transport", None),
             profile=service.profile,
-            max_tokens=VLM_MAX_TOKENS,
+            max_tokens=PAGE_MAX_TOKENS,
         )
     finally:
         service.admission.release()
@@ -603,15 +604,19 @@ def header(document):
             + page_list(document["vlm_pages"])
             + "."
         )
-    if document["omitted_pages"]:
+    unfinished = document.get("unfinished_pages", [])
+    over_limit = [n for n in document["omitted_pages"] if n not in unfinished]
+    if over_limit:
         reason = (
             f"vượt giới hạn {MAX_VLM_PAGES} trang quét mỗi tệp"
             if document["vision"]
             else "profile đang chạy chưa bật đọc ảnh"
         )
+        lines.append(f"Trang quét chưa đọc ({reason}): " + page_list(over_limit) + ".")
+    if unfinished:
         lines.append(
-            f"Trang quét chưa đọc ({reason}): "
-            + page_list(document["omitted_pages"])
+            "Trang quét chưa đọc được trọn vẹn (quá nhiều chữ hoặc bảng quá lớn): "
+            + page_list(unfinished)
             + "."
         )
     if document["truncated"]:
@@ -780,6 +785,7 @@ async def extract_document(service, source, name, suffix, declared, held):
         included_pages=[],
         vlm_pages=[],
         omitted_pages=[],
+        unfinished_pages=[],
         truncated=False,
         source=source,
         name=name,
@@ -820,7 +826,15 @@ async def extract_document(service, source, name, suffix, declared, held):
             raster = await file_io(
                 prepare_page, source, "pdf", number, "vlm", SOURCE_POLICY.max_file_bytes
             )
-            result = await read_with_vision(service, raster["image_base64"])
+            try:
+                result = await read_with_vision(service, raster["image_base64"])
+            except StoragePolicyError as error:
+                if error.code not in UNREAD_PAGE_CODES:
+                    raise
+                # One page too dense to read whole must not refuse the pages that were read.
+                document["omitted_pages"].append(number)
+                document["unfinished_pages"].append(number)
+                continue
             method, body = "local_vlm", vision_text(result)
         block = section(number, method, body)
         size = len(block.encode("utf-8")) + 2
@@ -833,6 +847,8 @@ async def extract_document(service, source, name, suffix, declared, held):
         if method == "local_vlm":
             document["vlm_pages"].append(number)
     if not sections:
+        if document["unfinished_pages"]:
+            raise HarnessError("vision_incomplete_result", 502)
         if document["omitted_pages"] and not document["truncated"]:
             raise HarnessError("vision_unavailable", 503)
         raise HarnessError("attachment_text_limit", 413)

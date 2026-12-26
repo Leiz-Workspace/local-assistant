@@ -9983,3 +9983,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Bench ổ đĩa cho FLUX.2** (ADR-226 §15.2): lạnh SATA 60,2 và 56,6 s, NVMe 30,3 và 23,8 s; chạy lại ngay SATA 66,9 và 20,0 s, NVMe 17,0 và 15,3 s.
 - **Kho model trên Games** (ADR-226 §16): `ASSISTANT_MODEL_STORE` cho backend ảnh và video đọc weights từ ổ NVMe, tự lùi về `models/` khi ổ vắng mặt hoặc tệp không khớp manifest. Đã chép FLUX.2, Wan2.2 và ACE Music. Chưa thử trên app production.
 - **Lip sync** tạm bỏ theo chủ dự án: LatentSync 1.6 bị đánh giá chưa đạt (miệng mờ, nhấp nháy, sai khẩu hình).
+
+## 2026-12-27 — ADR-225 §12–§13: đo PaddleOCR-VL-1.8 trên trang tạo sẵn, ảnh chụp thật và chữ viết tay
+
+- Vòng r1c (23 trang tạo sẵn): bản đầy đủ `fail` vì G1, G2, G6; lỗi chữ chủ yếu do một trang hai cột bị nhận là bảng.
+- Vòng r2 (56 ảnh chụp thật, 201 dòng viết tay): PaddleOCR-VL-1.8 tốt hơn cấu hình đọc ảnh hiện tại của app trên ảnh chụp (word F1 0.937 so với 0.881), kém hơn trên chữ viết tay (CER 17.5 % so với 9.9 %).
+- Phần hơn về chữ đến từ giới hạn 1024 token của app: 17/56 ảnh bị cắt. Cùng Qwen3.5-9B với lời nhắc cũ và 2048 token đạt 0.931. Theo code, app từ chối cả tệp khi câu trả lời bị cắt; chưa tái hiện trên app.
+- Chủ dự án duyệt sửa giới hạn (ADR-225 §14): 4096 token và 100 s mỗi trang; một trang quét không đọc trọn không còn làm hỏng cả PDF. Đọc lại 17 ảnh từng bị cắt: 17/17 trọn vẹn, F1 0.778 lên 0.949, p50 20 s.
+- Sau khi sửa, Qwen3.5-9B ngang PaddleOCR-VL-1.8 về chữ và bảng trên ảnh chụp, nên chưa đề xuất thêm model. Engine không đổi.

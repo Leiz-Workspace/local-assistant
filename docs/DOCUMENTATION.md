@@ -869,7 +869,7 @@ command -v bwrap pdftoppm tesseract
 tesseract --list-langs
 ```
 
-Không có isolation thì verifier/processor từ chối, không fallback sang parse file không cô lập trong API. Sandbox nhận nguồn readonly và runtime/code cần thiết, không nhận credential API/database, mạng hoặc toàn bộ host filesystem. Worker native có cap address space 512 MiB; đó không phải RAM RSS đo được hay VRAM. Wall timeout theo giai đoạn: verifier/PDF/DOCX/XLSX 10 s, OCR preparation 25 s; gọi CORE VLM có timeout riêng 45 s, không phải SLO cho toàn request.
+Không có isolation thì verifier/processor từ chối, không fallback sang parse file không cô lập trong API. Sandbox nhận nguồn readonly và runtime/code cần thiết, không nhận credential API/database, mạng hoặc toàn bộ host filesystem. Worker native có cap address space 512 MiB; đó không phải RAM RSS đo được hay VRAM. Wall timeout theo giai đoạn: verifier/PDF/DOCX/XLSX 10 s, OCR preparation 25 s; gọi CORE VLM có timeout riêng 100 s mỗi trang (ADR-225 §14), không phải SLO cho toàn request.
 
 Chuẩn bị thư mục cha `data/` rồi chạy từ repository, sau khi `DATABASE_URL` đã được cấp kín:
 
