@@ -7,8 +7,9 @@ import pytest
 from docx import Document
 
 from src.application.services.office_plan_contract import validate_plan
-from src.infrastructure.docx_style import BODY_SIZE, FONT
+from src.infrastructure.docx_style import BODY_SIZE
 from src.infrastructure.office_create_worker import create
+from src.infrastructure.office_theme import FONT
 
 BLOCKS = [
     {"type": "heading", "level": 1, "text": "THÔNG BÁO"},

@@ -1114,10 +1114,11 @@ Rollback: revert the commit. No flag and no migration.
 **Decision** (`src/infrastructure/deck_style.py`).
 
 - *Page.* The placeholders of the master and of every layout are widened to 16:9, and titles, bullets, columns, tables and pictures share one margin.
-- *Text fit.* The host estimates the lines of a text from Calibri's character widths and takes the largest size that fits its box, from 28 to 9 points for bullets and from 18 to 8 for tables. Two columns share one size. Text that fits at the layout's own size stays unformatted.
+- *Text fit.* The host estimates the lines of a text from the character widths of Times New Roman and takes the largest size that fits its box, from 28 to 9 points for bullets and from 18 to 8 for tables. Two columns share one size. Text that fits at the layout's own size stays unformatted.
 - *Colors.* One theme: dark blue cover with a white title, dark blue titles with an orange bar, blue bullets and table headers. It is set in the theme, the master and the layouts, so a slide the user adds later, or a changed theme, follows it.
+- *Font.* Times New Roman, set in the theme, as the owner asked after §41.
 
-**Checks.** `tests/test_deck_style.py`. 196 slides with random text within the contract's limits were converted with LibreOffice and the position of every word was read from the PDF. One table was 2% below its box because a URL is broken at its slashes; after an allowance for that, its set and two new ones had no text outside. Sample decks were also looked at as pictures. Not yet tried on the production app or in PowerPoint.
+**Checks.** `tests/test_deck_style.py`. 196 slides with random text within the contract's limits were converted with LibreOffice and the position of every word was read from the PDF. In a first version, in Calibri, one table was 2% below its box because a URL is broken at its slashes. With an allowance for that and the widths of Times New Roman, none of the 196 had text outside. Sample decks were also looked at as pictures. Not yet tried on the production app or in PowerPoint.
 
 **Limits.** Sizes are estimates; another font would change them. A table with the most text the contract allows (10 rows of 8 cells of 200 characters) is still too full at 8 points. Table columns have equal widths. There is one theme and no choice of colors. Decks made for Google Slides use their own builder and are unchanged.
 
@@ -1131,6 +1132,6 @@ Rollback: revert the commit. No flag and no migration. Decks already made are no
 
 **Checks.** `tests/test_docx_style.py`, and a sample converted with LibreOffice, whose PDF embeds Times New Roman and a symbol font for the bullets only.
 
-**Limits.** An edit of an existing file keeps that file's fonts. Slides stay in Calibri. A text or Markdown file converted to Word gets LibreOffice's fonts, and the export of a research report keeps its own fixed format in Noto Sans.
+**Limits.** An edit of an existing file keeps that file's fonts. A text or Markdown file converted to Word gets LibreOffice's fonts, and the export of a research report keeps its own fixed format in Noto Sans.
 
 Rollback: revert the commit. No flag and no migration. Files already made are not changed.

@@ -11,6 +11,8 @@ import unicodedata
 
 from lxml import etree
 
+from src.infrastructure.office_theme import edit_theme, name_theme_font
+
 # 16:9 slides, in EMU (13.333 x 7.5 inches).
 SLIDE_WIDTH, SLIDE_HEIGHT = 12192000, 6858000
 TEMPLATE_WIDTH = 9144000
@@ -45,17 +47,17 @@ TABLE_SIZES = (18, 16, 14, 12, 11, 10, 9, 8)
 # Insets of a text box and of a table cell, both sides together, in points.
 SIDE_INSET, TOP_INSET = 14.4, 7.2
 BULLET_INDENT = 27
-LINE_HEIGHT, PARAGRAPH_GAP = 1.22, 0.2
-BOLD_WIDTH = 1.05
-# Hundredths of the font size taken by the characters from space to "~" in Calibri's metrics.
+LINE_HEIGHT, PARAGRAPH_GAP = 1.17, 0.2
+BOLD_WIDTH = 1.09
+# Hundredths of the font size taken by the characters from space to "~" in Times New Roman.
 WIDTHS = (
-    23, 33, 40, 50, 51, 71, 68, 22, 30, 30, 50, 50, 25, 31, 25, 39, 51, 51, 51, 51, 51, 51,
-    51, 51, 51, 51, 27, 27, 50, 50, 50, 46, 89, 58, 54, 53, 62, 49, 46, 63, 62, 25, 32, 52,
-    42, 85, 65, 66, 52, 67, 54, 46, 49, 64, 57, 89, 52, 49, 47, 31, 39, 31, 50, 50, 29, 48,
-    53, 42, 53, 50, 31, 47, 53, 23, 24, 45, 23, 80, 53, 53, 53, 53, 35, 39, 33, 53, 45, 71,
-    43, 45, 40, 31, 46, 31, 50,
+    25, 33, 41, 50, 50, 83, 78, 18, 33, 33, 50, 56, 25, 33, 25, 28, 50, 50, 50, 50, 50, 50,
+    50, 50, 50, 50, 28, 28, 56, 56, 56, 44, 92, 72, 67, 67, 72, 61, 56, 72, 72, 33, 39, 72,
+    61, 89, 72, 72, 56, 72, 67, 56, 61, 72, 72, 94, 72, 72, 61, 33, 28, 33, 47, 50, 33, 44,
+    50, 44, 50, 44, 33, 50, 50, 28, 28, 50, 28, 78, 50, 50, 50, 50, 33, 39, 28, 50, 50, 72,
+    50, 50, 44, 48, 20, 48, 54,
 )  # fmt: skip
-OTHER_WIDTHS = {"đ": 55, "Đ": 63, "ơ": 58, "ư": 60, "Ơ": 70, "Ư": 70, "…": 69, "–": 50}
+OTHER_WIDTHS = {"đ": 50, "Đ": 72, "ơ": 53, "ư": 54, "Ơ": 72, "Ư": 78, "–": 50}
 WIDE = 100
 
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -175,21 +177,14 @@ def recolor(properties, color, *changes):
     properties.insert(0, fill(color, *changes))
 
 
-def color_theme(master):
-    """Put the deck's colors in the theme part, which python-pptx keeps as plain bytes."""
-    for relation in master.part.rels.values():
-        if not relation.reltype.endswith("/theme"):
-            continue
-        part = relation.target_part
-        root = etree.fromstring(part.blob)
-        for name, value in THEME_COLORS.items():
-            entry = root.find(f".//{{{A}}}clrScheme/{{{A}}}{name}")
-            for child in list(entry):
-                entry.remove(child)
-            etree.SubElement(entry, f"{{{A}}}srgbClr", val=value)
-        part._blob = etree.tostring(
-            root, xml_declaration=True, encoding="UTF-8", standalone=True
-        )
+def color_theme(root):
+    """Put the deck's colors and font in a parsed theme."""
+    for name, value in THEME_COLORS.items():
+        entry = root.find(f".//{{{A}}}clrScheme/{{{A}}}{name}")
+        for child in list(entry):
+            entry.remove(child)
+        etree.SubElement(entry, f"{{{A}}}srgbClr", val=value)
+    name_theme_font(root)
 
 
 def style_master(master):
@@ -250,7 +245,7 @@ def style_deck(deck):
             for node, name in ((offset, "x"), (extent, "cx")):
                 value = int(node.get(name))
                 node.set(name, str(value * SLIDE_WIDTH // TEMPLATE_WIDTH))
-    color_theme(master)
+    edit_theme(master.part, color_theme)
     style_master(master)
     title, body = master.placeholders[0], master.placeholders[1]
     place(title, MARGIN, TITLE_TOP, CONTENT_WIDTH, TITLE_HEIGHT)

@@ -88,6 +88,8 @@ def test_the_colors_are_in_the_theme_and_the_layouts():
         if relation.reltype.endswith("/theme")
     )
     assert all(value in theme for value in THEME_COLORS.values())
+    assert theme.count('latin typeface="Times New Roman"') == 2
+    assert "Calibri" not in theme
     cover, single = deck.slides
     assert cover.slide_layout.background.fill.fore_color.theme_color == 15
     names = [shape.name for shape in single.slide_layout.shapes]

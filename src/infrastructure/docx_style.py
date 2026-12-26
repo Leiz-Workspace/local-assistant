@@ -7,15 +7,14 @@ are changed, not the single texts, so text the user adds later looks the same.
 
 from docx.oxml.ns import qn
 from docx.shared import Pt
-from lxml import etree
 
-FONT = "Times New Roman"
+from src.infrastructure.office_theme import FONT, edit_theme, name_theme_font
+
 BODY_SIZE = 13
 HEADING_SIZES = {"Heading 1": 14, "Heading 2": 13, "Heading 3": 13}
 # The parts of a font setting that Latin text, Vietnamese included, is drawn with.
 SCRIPTS = ("ascii", "hAnsi", "cs")
 THEME = {"ascii": "asciiTheme", "hAnsi": "hAnsiTheme", "cs": "cstheme"}
-A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 
 
 def set_font(fonts):
@@ -23,24 +22,6 @@ def set_font(fonts):
     for script in SCRIPTS:
         fonts.attrib.pop(qn(f"w:{THEME[script]}"), None)
         fonts.set(qn(f"w:{script}"), FONT)
-
-
-def set_theme_font(document):
-    """Make it the theme's font too, which Word offers as the font of headings and body."""
-    for relation in document.part.rels.values():
-        if not relation.reltype.endswith("/theme"):
-            continue
-        part = relation.target_part
-        root = etree.fromstring(part.blob)
-        for kind in ("majorFont", "minorFont"):
-            group = root.find(f".//{A}fontScheme/{A}{kind}")
-            group.find(f"{A}latin").set("typeface", FONT)
-            for font in group.findall(f"{A}font"):
-                if font.get("script") == "Viet":
-                    font.set("typeface", FONT)
-        part._blob = etree.tostring(
-            root, xml_declaration=True, encoding="UTF-8", standalone=True
-        )
 
 
 def style_document(document):
@@ -55,7 +36,8 @@ def style_document(document):
             continue
         for color in list(style.iter(qn("w:color"))):
             color.getparent().remove(color)
-    set_theme_font(document)
+    # Word offers the theme's font as the font of headings and body.
+    edit_theme(document.part, name_theme_font)
     normal = styles["Normal"]
     normal.font.name = FONT
     normal.font.size = Pt(BODY_SIZE)
