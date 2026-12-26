@@ -1004,3 +1004,27 @@ Rollback: revert the commit. No flag and no migration.
 **Limits.** A misread word outside the list is still not seen. Times and places that the planner proposes stay in the file.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 35. A draft past the limit, pictures nobody asked for, and a past date of issue (2026-12-26)
+
+**Defect.** The web check of §34 made five turns. The three lines that had failed before gave right files. "viet file word ke hoach phong chay chua chay" was run twice and showed two other faults. Once there was no file: "Model gửi tham số công cụ không hợp lệ", and the answer told the user to copy the text from "câu trả lời trước", which did not exist. Once the file was about fire safety and held the user's old photo of a coffee and an old revenue chart. A cleaning notice was dated "Ngày 20 tháng 12 năm 2026", six days back.
+
+**Cause.**
+
+- *No file.* The model first wrote the document in the chat, was reminded to call the tool, and sent a whole draft as the request. The host refuses a request of more than 4000 characters, before it looks at the user's own line.
+- *The answer.* The draft and the reminder stayed in the conversation that the answer step reads. The user never saw them.
+- *Pictures.* Stored images are offered to the planner only when the request speaks of a picture, but the host read the model's wording, not the user's. A run on the new code had such a wording: the old rule offered the images, the new one did not.
+
+**Decision.**
+
+- *Cut, do not refuse.* For a Word, Markdown or PDF file, when the user's line asks for one file, a longer request is cut after a line or a word and says that it was cut (`cut_request`). An unaccented line is then planned from the user's own words, as in §34. A workbook or a deck is still refused, since its lines are its data, and so is any request the user's line does not ask for.
+- *The unseen draft* and its reminder leave the conversation once the creation step has run.
+- *Pictures* are offered only when the user's own line asks for one, with or without accents (`wants_image`). A reply that asks for no file itself, such as "đúng rồi, làm đi", is read with the user's message before it. A typed command keeps its own words.
+- *Date of issue.* In a Word or Markdown file, one line that is only a place and a date before today becomes dots when no source gives that date (`open_past_date`). Two such lines, or a line with a day of the week, stay.
+- *A table is dropped as a note to the author* (§32) only when its header or its heading says that something "cần kiểm tra" or "cần bổ sung". The rule had removed the risk table of the fire safety plan, with its section III, because the remarks said "Cần kiểm tra số lượng bình chữa cháy".
+
+**Checks.** Development runs of whole chat turns with the real model on a separate app, not a registered measurement. The fire safety line gave a right file in 7 of 7 runs, and three other lines in 3 of 3. No draft passed 4000 characters in those runs, so the limit was lowered to 700 for three more: two were cut, all three gave a whole file, and none held the note about the cut. One date of issue was opened. Two more runs, after the table rule was narrowed, kept every section. Not yet tried on the production app.
+
+**Limits.** A cut draft for an accented line loses the end of what the model wrote; the planner writes that part anew. Times and places that the planner proposes stay in the file.
+
+Rollback: revert the commit. No flag and no migration.
