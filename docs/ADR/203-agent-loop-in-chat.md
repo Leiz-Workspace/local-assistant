@@ -1135,3 +1135,21 @@ Rollback: revert the commit. No flag and no migration. Decks already made are no
 **Limits.** An edit of an existing file keeps that file's fonts. A text or Markdown file converted to Word is still copied as plain text, so Markdown marks stay visible; the same file converted to PDF keeps LibreOffice's fixed-width font.
 
 Rollback: revert the commit. No flag and no migration. Files already made are not changed.
+
+## 42. The answer counts points right and names who was put in charge; Word titles stand out (2026-12-26)
+
+**Defect.** The web check of §40 and §41 made one deck and two Word files with the right font and layout. Three small things were wrong. The answer said that a slide of eight points had nine. The cleaning notice gave its tasks to "Ban văn hóa khu phố" and "Nhóm tình nguyện viên", whom the user had not named, and the answer did not say so. The title of a Word file stood at the left, one point larger than the headings below it, and the text after a table touched it.
+
+**Cause.** The summary of a new file listed the points of a slide without their number, so the model counted them. §37 to §39 name made-up times, places and figures, not people in charge. The builder gave the title no format of its own.
+
+**Decision.**
+
+- *Counts.* The summary gives the number of list items of each slide and section, and names the slide by its number. When a line of the answer about "Slide N" states more points than the slide has, the host puts the right number (`with_right_counts`). A smaller number may count a part and stays, and so does a number that the slide itself states.
+- *People in charge.* In a Word, Markdown or PDF file, the cells of a column such as "Người phụ trách" are compared with the sources of the turn (`proposed_duties`). Those that no source gives are listed for the answer, and the host adds a line when the answer does not say that they are proposed. The file keeps them.
+- *Word layout.* The document's title is centered in 16 points. It is the first heading, when it opens the file and no other heading has its level, or when it has the words of the file's title. The text after a table starts 10 points below it. An empty paragraph parts two tables that touch, since Word joins them.
+
+**Checks.** `tests/test_answer_duties_and_counts.py`, `tests/test_docx_style.py`, and a sample file looked at as a picture. Development runs of three whole chat turns with the real model on a separate app, not a registered measurement: the answer about the cleaning notice said that the people in charge were filled in by the model, the answer about the deck gave 8 and 16 points as in the file, and a fire safety plan with nobody in such a column got no line. The model did this itself, so the host's own correction was seen in tests only. Not yet tried on the production app.
+
+**Limits.** Fewer points than the slide has are not corrected. An answer about two new decks is not counted. People in charge named in running text or in a slide table are not found. A title between other headings of its level, with other words than the file's title, keeps the format of a heading.
+
+Rollback: revert the commit. No flag and no migration.

@@ -91,7 +91,12 @@ def build_docx(plan, images):
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Cm, Pt
 
-    from src.infrastructure.docx_style import style_document
+    from src.infrastructure.docx_style import (
+        space_tables,
+        style_document,
+        style_title,
+        title_index,
+    )
 
     alignment = {
         "left": WD_ALIGN_PARAGRAPH.LEFT,
@@ -106,11 +111,13 @@ def build_docx(plan, images):
     section.left_margin = section.right_margin = Cm(2.2)
     section.top_margin = section.bottom_margin = Cm(2.2)
     styles = {style.name for style in document.styles}
-    expected, tables = [], 0
-    for block in plan["blocks"]:
+    expected, tables, title = [], 0, title_index(plan)
+    for index, block in enumerate(plan["blocks"]):
         kind = block["type"]
         if kind == "heading":
-            document.add_heading(block["text"], level=block["level"])
+            heading = document.add_heading(block["text"], level=block["level"])
+            if index == title:
+                style_title(heading)
             expected.append(block["text"])
         elif kind == "paragraph":
             style = "Quote" if block["style"] == "quote" and "Quote" in styles else None
@@ -157,6 +164,7 @@ def build_docx(plan, images):
                 if style is None:
                     run.italic = True
                 expected.append(block["caption"])
+    space_tables(document)
     properties = document.core_properties
     properties.title = plan["title"]
     properties.author = properties.last_modified_by = ""

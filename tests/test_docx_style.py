@@ -5,10 +5,11 @@ import zipfile
 
 import pytest
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt
 
 from src.application.services.office_plan_contract import validate_plan
-from src.infrastructure.docx_style import BODY_SIZE, restyle_text
+from src.infrastructure.docx_style import BODY_SIZE, restyle_text, title_index
 from src.infrastructure.office_create_worker import create
 from src.infrastructure.office_theme import FONT
 
@@ -106,3 +107,55 @@ def test_a_research_report_names_no_other_font(tmp_path):
     assert len(document.paragraphs) == len(styles) and fonts == {FONT}
     # A theme font on a heading would win over the name in Word.
     assert "asciiTheme" not in document.styles.element.xml
+
+
+def built(title, blocks):
+    plan = validate_plan("docx", {"title": title, "blocks": blocks})
+    return Document(io.BytesIO(create("docx", plan, {})[0]))
+
+
+def heading(level, text):
+    return {"type": "heading", "level": level, "text": text}
+
+
+TABLE = {"type": "table", "header": ["Việc"], "rows": [["Quét sân"]]}
+
+
+def test_the_title_is_centered_and_larger_than_the_headings_below_it():
+    document = built("Tệp", [heading(1, "THÔNG BÁO"), heading(2, "Thời gian")])
+    title, below = document.paragraphs
+    assert title.style.name == "Heading 1"
+    assert title.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert title.runs[0].font.size.pt == 16
+    assert below.alignment is None and below.runs[0].font.size is None
+
+
+@pytest.mark.parametrize(
+    "title,blocks,index",
+    [
+        # Sections of one level: only the words of the file's title tell the first apart.
+        ("Kế hoạch", [heading(1, "Mục đích"), heading(1, "Nội dung")], None),
+        ("Kế hoạch", [heading(1, "KẾ  HOẠCH"), heading(1, "Nội dung")], 0),
+        ("Kế hoạch", [heading(2, "Mục đích"), heading(1, "Nội dung")], None),
+        ("Kế hoạch", [{"type": "paragraph", "text": "a"}, heading(1, "Ghi chú")], None),
+        (
+            "Kế hoạch",
+            [{"type": "paragraph", "text": "a"}, heading(1, "Kế hoạch")],
+            1,
+        ),
+        ("Kế hoạch", [TABLE], None),
+    ],
+)
+def test_only_the_title_of_the_whole_document_counts(title, blocks, index):
+    plan = validate_plan("docx", {"title": title, "blocks": blocks})
+    assert title_index(plan) == index
+
+
+def test_a_table_has_a_gap_below_it():
+    text = {"type": "paragraph", "text": "Trân trọng"}
+    document = built("Tệp", [TABLE, text, TABLE, TABLE, heading(2, "Ghi chú"), TABLE])
+    assert len(document.tables) == 4
+    after, between, note = document.paragraphs
+    assert after.paragraph_format.space_before.pt == 10
+    # Word joins two tables with nothing between them.
+    assert between.text == "" and note.paragraph_format.space_before is None
