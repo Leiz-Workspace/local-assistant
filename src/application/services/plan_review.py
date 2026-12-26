@@ -660,21 +660,24 @@ def one_line_titles(decoded):
 
 PROPOSED = "Trong đó, phần này do bạn tự đề xuất, người dùng chưa cho: "
 PROPOSED_END = ". Hãy nói rõ để người dùng kiểm tra lại trước khi dùng."
-PROPOSED_LINE = re.compile(
-    rf"^{re.escape(PROPOSED)}(.+){re.escape(PROPOSED_END)}$", re.MULTILINE
-)
+PROPOSED_PLACES = "Địa điểm do bạn tự đề xuất, người dùng chưa cho: "
 
 
-def proposed_in(observation):
-    """The times and dates an observation of ``event_lines`` calls proposed, in order."""
-    found = PROPOSED_LINE.findall(observation)
+def proposed_in(observation, lead=PROPOSED):
+    """What the ``event_lines`` of an observation call proposed under ``lead``, in order."""
+    found = re.findall(
+        rf"^{re.escape(lead)}(.+){re.escape(PROPOSED_END)}$", observation, re.MULTILINE
+    )
     return list(dict.fromkeys(item for line in found for item in line.split("; ")))
 
 
-def event_lines(lines, made_up):
+def event_lines(lines, made_up, places=()):
     """What the answer is told about the time and place a notice gives."""
+    named = (
+        [PROPOSED_PLACES + "; ".join(places[:SHOWN]) + PROPOSED_END] if places else []
+    )
     if not lines:
-        return []
+        return named
     told = [
         "Tệp ĐÃ ghi thời gian, địa điểm: "
         + "; ".join(f"“{line}”" for line in lines)
@@ -682,7 +685,7 @@ def event_lines(lines, made_up):
     ]
     if made_up:
         told.append(PROPOSED + "; ".join(made_up[:SHOWN]) + PROPOSED_END)
-    return told
+    return told + named
 
 
 def review_lines(

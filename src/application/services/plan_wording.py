@@ -258,7 +258,12 @@ def _invented(source, today):
     """Return the two tests for a deadline's time and for its date."""
     words = fold(source)
     counted, relative = COUNTED.search(words), RELATIVE.search(words)
-    given, days, named = times(source), dates(source), set(weekdays(source))
+    # The user's unaccented line stays readable beside accented text: live 2026-12-26 "chu
+    # nhat" was lost when read together with it, and the Sunday's date was called invented.
+    lines = [source, *source.splitlines()]
+    given = [time for line in lines for time in times(line)]
+    days = [day for line in lines for day in dates(line)]
+    named = {day for line in lines for day in weekdays(line)}
 
     def by_time(match):
         before, after = match.string[: match.start()], match.string[match.end() :]
@@ -330,7 +335,7 @@ def event_facts(texts, source, today):
     a time the user had not given. ``made up`` names each time and date no source gives.
     """
     by_time, by_day = _invented(source, today)
-    lines, made_up = {}, {}
+    lines, made_up, seen = {}, [], []
     for text in texts:
         for line in text.splitlines():
             clocks = times(line, stated=True)
@@ -341,11 +346,70 @@ def event_facts(texts, source, today):
             for match in EVENT_TIME.finditer(line):
                 said = times(match["said"])
                 if said and said[0] in clocks and by_time(match):
-                    made_up[match["said"].strip()] = None
+                    if not any(same_time(said[0], one) for one in seen):
+                        made_up.append(match["said"].strip())
+                    seen.append(said[0])
             for match in EVENT_DAY.finditer(line):
-                if by_day(match):
-                    made_up[match[0].strip()] = None
-    return list(lines)[:EVENT_LINES], list(made_up)
+                if by_day(match) and match[0].strip() not in made_up:
+                    made_up.append(match[0].strip())
+    return list(lines)[:EVENT_LINES], made_up
+
+
+PLACE_LABEL = re.compile(
+    r"^\W*(?:địa điểm|nơi)(?: (?:tập trung|tập kết|tổ chức|thực hiện|họp|diễn ra))?[\s*_]*:"
+    r"[\s*_]*(?P<said>.+)$",
+    re.IGNORECASE,
+)
+# "tại …" counts only in a line that also states a time: that line says where people meet.
+PLACE_AT = re.compile(r"\btại (?P<said>[^\n]+)", re.IGNORECASE)
+PLACE_END = re.compile(
+    r"[.,;:()\[\]*“”\"]| (?:lúc|từ|vào|để|đến|trước|sau|nhằm|và sẽ)\b| - ",
+    re.IGNORECASE,
+)
+# The whole area the user named, or a word that names no place.
+NO_PLACE = re.compile(
+    r"^(?:toan|khap|tat ca|cac|moi|trong|day|cho|noi|dia diem|diem|nha rieng|muc|phan|thoi diem)\b"
+)
+NUMBERED_PLACE = re.compile(
+    r"(?<!\w)(?:hẻm|ngõ|ngách|tòa|tầng|phòng|lô|block)(?: số)? \d+\w*", re.IGNORECASE
+)
+PLACE_CHARS = 80
+
+
+def proposed_places(texts, source):
+    """The places of a notice that no source gives, each once.
+
+    Live 2026-12-26 a notice met at "sân tập thể dục khu phố" and listed "hẻm 1, hẻm 3"; the
+    user had named neither. A place is given when at least half of its words are.
+    """
+    known = fold(source)
+    words = set(re.findall(r"\w+", known))
+    found = {}
+    for text in texts:
+        for line in text.splitlines():
+            label = PLACE_LABEL.search(line)
+            named = (
+                [label]
+                if label
+                else PLACE_AT.finditer(line)
+                if times(line, stated=True)
+                else ()
+            )
+            for match in named:
+                said = PLACE_END.split(match["said"], maxsplit=1)[0].strip()
+                parts = re.findall(r"\w+", fold(said))
+                if (
+                    parts
+                    and not OPEN.search(match["said"])
+                    and not NO_PLACE.search(fold(said))
+                    and 2 * sum(part in words for part in parts) < len(parts)
+                ):
+                    found.setdefault(fold(said), said[:PLACE_CHARS])
+            for match in NUMBERED_PLACE.finditer(line):
+                name = fold(match[0])
+                if not re.search(rf"\b{re.escape(name)}\b", known):
+                    found.setdefault(name, match[0])
+    return list(found.values())
 
 
 # A line that is only a place and a date: the date of issue above or below the text.

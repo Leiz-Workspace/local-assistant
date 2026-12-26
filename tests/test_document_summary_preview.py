@@ -364,7 +364,8 @@ def test_a_word_or_markdown_table_shows_its_titles_and_empty_columns():
     ]
     for kind in ("docx", "md"):
         lines, stats = describe_plan(kind, document(kind, blocks))
-        assert lines[1:] == [
+        assert lines[-1] == "  - Bảng so sánh 5 mẫu điện thoại."
+        assert lines[1:-3] == [
             "Bảng:",
             "- Bảng 1: 2 dòng nội dung × 4 cột (cột A–D), chưa kể dòng tiêu đề cột",
             "  Tiêu đề cột (bảng rộng 4 cột): A: Tên mẫu | "

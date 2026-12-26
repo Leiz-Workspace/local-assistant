@@ -6,7 +6,7 @@ import pytest
 
 from apps.harness.answer_denials import with_proposal_note
 from apps.harness.document_tools import describe_plan
-from apps.harness.routes import answer_with_proposed_times
+from apps.harness.routes import answer_with_proposed_details
 from src.application.services.plan_review import event_lines, proposed_in
 
 HOURS = ["7 giờ 00", "10 giờ 00"]
@@ -68,7 +68,7 @@ def test_only_a_new_document_adds_the_line(tool, state, stored, added):
             )
         ],
     )
-    assert answer_with_proposed_times(result) == (
+    assert answer_with_proposed_details(result) == (
         f"{SILENT}\n\n{NOTE}" if added else None
     )
 

@@ -50,24 +50,47 @@ def without_denial(answer, request):
 
 PROPOSAL = re.compile(
     r"\b(?:de xuat|goi y|mac dinh|gia dinh|uoc tinh|tam dat|tu (?:dong )?(?:dat|dien|them|chon)|"
-    r"(?:chua|khong) (?:cho|cung cap|neu|noi))\b"
+    r"(?:chua|khong) (?:cho|cung cap|neu|noi)|(?:la|du lieu) mau|(?:dien|ghi) tu dong|tam ghi)\b"
 )
-WHEN = re.compile(r"\b(?:gio|thoi gian|khung|ngay|lich)\b|\d ?h\b|\d:\d\d")
+HOUR = re.compile(r"\b(?:gio|thoi gian|khung|lich)\b|\d ?h(?:\d\d)?\b|\d:\d\d")
+DAY = re.compile(r"\b(?:ngay|thoi gian|lich)\b")
+WHERE = re.compile(r"\b(?:dia diem|noi (?:tap trung|to chuc|hop)|vi tri)\b")
+DATE_ITEM = re.compile(r"\bthang\b|\d[/-]\d")
+NAME_WORDS = 3
 
 
-def with_proposal_note(answer, proposed):
-    """The answer with a line on the times the user never gave, or None when it says so.
+def _names(place):
+    """A pattern for a place as an answer may shorten it: its first words."""
+    words = re.findall(r"\w+", fold(place))[:NAME_WORDS]
+    return re.compile(r"\b" + r"\W+".join(map(re.escape, words)) + r"\b")
+
+
+def with_proposal_note(answer, proposed, places=()):
+    """The answer with a line on the times and places the user never gave, or None.
 
     The model is told to say it and does so in most answers, not in all: live 2026-12-26 one
-    of two only asked the user to check the hours.
+    of two only asked the user to check the hours. None: nothing to add.
     """
-    if not proposed or not answer.strip():
+    if not answer.strip():
         return None
+    names = {place: _names(place) for place in places}
+    said = set()
     for text in SENTENCE.split(answer):
         words = fold(text or "")
-        if PROPOSAL.search(words) and WHEN.search(words):
-            return None
-    shown = ", ".join(f"“{item}”" for item in proposed)
+        if not PROPOSAL.search(words):
+            continue
+        said.update(
+            item
+            for item in proposed
+            if (DAY if DATE_ITEM.search(fold(item)) else HOUR).search(words)
+        )
+        # "địa điểm (hẻm 1) là do tôi đề xuất" is about that place, not about every one.
+        named = {place for place, name in names.items() if name.search(words)}
+        said.update(named or (places if WHERE.search(words) else ()))
+    left = [item for item in (*proposed, *places) if item not in said]
+    if not left:
+        return None
+    shown = ", ".join(f"“{item}”" for item in left)
     return (
         f"{answer.rstrip()}\n\nLưu ý: {shown} trong tệp là do tôi đề xuất, bạn chưa cho chi "
         "tiết này. Hãy kiểm tra lại trước khi dùng."
