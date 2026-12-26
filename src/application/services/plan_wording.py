@@ -316,6 +316,38 @@ def invented_deadlines(texts, source, today):
     return list(found)
 
 
+EVENT_TIME = re.compile(rf"(?<![\d:/.,])(?P<said>{CLOCK})", re.IGNORECASE)
+EVENT_DAY = re.compile(rf"(?<![\d/])(?P<lead>(?:ngày )?)(?P<said>{DAY})", re.IGNORECASE)
+EVENT_LABEL = re.compile(r"^\W*(?:thoi gian|dia diem|ngay gio)\b[^:\n]{0,40}:\s*\S")
+EVENT_LINES, EVENT_CHARS = 3, 200
+
+
+def event_facts(texts, source, today):
+    """When and where a notice says things happen, for the answer: (lines, made up).
+
+    The answer reads the headings and tables of a file, not its paragraphs. Live 2026-12-26 it
+    said twice that the time was "chưa điền" while the file said "từ 7 giờ 00 đến 10 giờ 00",
+    a time the user had not given. ``made up`` names each time and date no source gives.
+    """
+    by_time, by_day = _invented(source, today)
+    lines, made_up = {}, {}
+    for text in texts:
+        for line in text.splitlines():
+            clocks = times(line, stated=True)
+            # An open place is named by the note about what is left to fill.
+            if not clocks and (OPEN.search(line) or not EVENT_LABEL.search(fold(line))):
+                continue
+            lines[" ".join(line.split())[:EVENT_CHARS]] = None
+            for match in EVENT_TIME.finditer(line):
+                said = times(match["said"])
+                if said and said[0] in clocks and by_time(match):
+                    made_up[match["said"].strip()] = None
+            for match in EVENT_DAY.finditer(line):
+                if by_day(match):
+                    made_up[match[0].strip()] = None
+    return list(lines)[:EVENT_LINES], list(made_up)
+
+
 # A line that is only a place and a date: the date of issue above or below the text.
 DATE_LINE = re.compile(
     r"(?m)^(?P<head>[ \t*_(]*(?:[^\W\d_][^\d:;.!?\n]{0,60}, ?)?ngày )(?P<day>[0-3]?\d)"

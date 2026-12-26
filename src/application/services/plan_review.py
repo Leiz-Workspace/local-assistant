@@ -658,6 +658,24 @@ def one_line_titles(decoded):
     return mended
 
 
+def event_lines(lines, made_up):
+    """What the answer is told about the time and place a notice gives."""
+    if not lines:
+        return []
+    told = [
+        "Tệp ĐÃ ghi thời gian, địa điểm: "
+        + "; ".join(f"“{line}”" for line in lines)
+        + ". Nếu nhắc đến thì nêu đúng như vậy; không nói là chưa điền."
+    ]
+    if made_up:
+        told.append(
+            "Trong đó, phần này do bạn tự đề xuất, người dùng chưa cho: "
+            + "; ".join(made_up[:SHOWN])
+            + ". Hãy nói rõ để người dùng kiểm tra lại trước khi dùng."
+        )
+    return told
+
+
 def review_lines(
     plan, faults=(), missing=(), open_places=(), deadlines=(), sums=(), people=()
 ):
