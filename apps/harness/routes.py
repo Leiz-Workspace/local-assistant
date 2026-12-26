@@ -30,7 +30,11 @@ from apps.api.core.conversation_auth import authenticate_principal
 from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
 from apps.harness import assistant_flags, chat_tools, edit_choices, stack_switch
-from apps.harness.answer_denials import with_proposal_note, without_denial
+from apps.harness.answer_denials import (
+    with_proposal_note,
+    with_right_counts,
+    without_denial,
+)
 from apps.harness.answer_links import LinkStream, without_made_up_links
 from apps.harness.chart_units import without_answer_units
 from apps.harness.inference import (
@@ -160,6 +164,7 @@ from src.infrastructure.summary_cache import BoundSummaryCache
 from src.infrastructure.artifact_store import canonical_uuid
 from src.application.services.plan_review import (
     PROPOSED,
+    PROPOSED_DUTIES,
     PROPOSED_FIGURES,
     PROPOSED_PLACES,
     proposed_in,
@@ -2367,7 +2372,7 @@ def answer_for_unaccented(result, messages):
 
 
 def answer_with_proposed_details(result):
-    """The answer that also says which times and places nobody gave, or None as it is."""
+    """The answer with right counts that also says what nobody gave, or None as it is."""
     if not getattr(result, "artifacts", None):
         return None
     told = "\n".join(
@@ -2378,15 +2383,25 @@ def answer_with_proposed_details(result):
     )
     proposed, places = proposed_in(told, PROPOSED), proposed_in(told, PROPOSED_PLACES)
     figures = proposed_in(told, PROPOSED_FIGURES)
-    answer = with_proposal_note(result.answer, proposed, places, figures)
+    duties = proposed_in(told, PROPOSED_DUTIES)
+    # Two new decks both have a slide 2: only the answer about one deck is counted.
+    counted = (
+        with_right_counts(result.answer, told) if len(result.artifacts) == 1 else None
+    )
+    if counted is not None:
+        LOGGER.info("answer_slide_count_corrected")
+    answer = with_proposal_note(
+        counted or result.answer, proposed, places, figures, duties
+    )
     if answer is not None:
         LOGGER.info(
-            "answer_proposal_note_added times=%d places=%d figures=%d",
+            "answer_proposal_note_added times=%d places=%d figures=%d duties=%d",
             len(proposed),
             len(places),
             len(figures),
+            len(duties),
         )
-    return answer
+    return answer or counted
 
 
 def file_turn_plan(agent):

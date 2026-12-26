@@ -8,12 +8,18 @@ are changed, not the single texts, so text the user adds later looks the same.
 import io
 
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt
+from docx.text.paragraph import Paragraph
 
 from src.infrastructure.office_theme import FONT, edit_theme, name_theme_font
 
 BODY_SIZE = 13
+TITLE_SIZE = 16
+# Below a table and below the title.
+GAP = 10
 HEADING_SIZES = {"Heading 1": 14, "Heading 2": 13, "Heading 3": 13}
 # The parts of a font setting that Latin text, Vietnamese included, is drawn with.
 SCRIPTS = ("ascii", "hAnsi", "cs")
@@ -44,6 +50,46 @@ def restyle_text(data):
     output = io.BytesIO()
     document.save(output)
     return output.getvalue()
+
+
+def title_index(plan):
+    """The index of the block that is the document's own title, or None.
+
+    It is the first heading: at the top with no other heading of its level or above, or with
+    the words of the file's title.
+    """
+    blocks = plan["blocks"]
+    headings = [i for i, block in enumerate(blocks) if block["type"] == "heading"]
+    if not headings:
+        return None
+    first, *rest = headings
+    if " ".join(blocks[first]["text"].split()).casefold() == (
+        " ".join(plan["title"].split()).casefold()
+    ):
+        return first
+    alone = all(blocks[i]["level"] > blocks[first]["level"] for i in rest)
+    return first if first == 0 and alone else None
+
+
+def style_title(paragraph):
+    """Center the document's title and make it larger than the headings below it."""
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    paragraph.paragraph_format.space_after = Pt(GAP)
+    for run in paragraph.runs:
+        run.font.size = Pt(TITLE_SIZE)
+
+
+def space_tables(document):
+    """Leave a gap below every table; Word would join two tables that touch."""
+    for table in document.element.body.findall(qn("w:tbl")):
+        following = table.getnext()
+        if following.tag == qn("w:tbl"):
+            table.addnext(OxmlElement("w:p"))
+        elif following.tag == qn("w:p"):
+            paragraph = Paragraph(following, document)
+            # A heading has its own space above.
+            if not paragraph.style.name.startswith("Heading"):
+                paragraph.paragraph_format.space_before = Pt(GAP)
 
 
 def style_document(document):

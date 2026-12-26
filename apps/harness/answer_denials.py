@@ -1,4 +1,4 @@
-"""Put right what an answer says about a new file (ADR-203 §34, §37).
+"""Put right what an answer says about a new file (ADR-203 §34, §37, §42).
 
 A request typed without accents is read by the harness, and the file follows the user's own
 line. Live 2026-12-26 the file was right and the answer still said that the tool had
@@ -69,8 +69,51 @@ def _names(place):
 FIGURES = re.compile(r"\b(?:so lieu|con so|chi so|ty le|thong ke)\b|%")
 
 
-def with_proposal_note(answer, proposed, places=(), figures=()):
-    """The answer with a line on the times, places and figures nobody gave, or None.
+DUTIES = re.compile(
+    r"\b(?:phu trach|phan cong|chiu trach nhiem|(?:nguoi|don vi) thuc hien)\b"
+)
+SLIDE_TEXT = re.compile(
+    r"^  \[Slide (?P<slide>\d+): [^\n]*\] \((?P<count>\d+) ý\)\n(?P<text>(?:  - [^\n]*\n?)*)",
+    re.MULTILINE,
+)
+ABOUT_SLIDE = re.compile(r"^\W*(?:slide|trang) (\d+)\b", re.IGNORECASE)
+POINTS = re.compile(
+    r"\b(?P<said>\d{1,2})(?= (?:điểm|ý|tiêu chí|mục|gạch đầu dòng)\b)", re.IGNORECASE
+)
+
+
+def with_right_counts(answer, told):
+    """The answer without more points on a slide than the slide has, or None as it is.
+
+    ``told`` is the summary of the new deck. Live 2026-12-26 a slide of eight points was said
+    to have nine. A smaller number may count a part of the points, and a number the slide
+    itself states is not a count, so both stay.
+    """
+    slides = {
+        int(match["slide"]): (int(match["count"]), match["text"])
+        for match in SLIDE_TEXT.finditer(told)
+    }
+    lines = answer.split("\n")
+    for index, line in enumerate(lines):
+        about = ABOUT_SLIDE.search(line)
+        if not about or int(about[1]) not in slides:
+            continue
+        count, text = slides[int(about[1])]
+        lines[index] = POINTS.sub(
+            lambda match, count=count, text=text: (
+                str(count)
+                if int(match["said"]) > count
+                and not re.search(rf"\b{match['said']}\b", text)
+                else match["said"]
+            ),
+            line,
+        )
+    shown = "\n".join(lines)
+    return shown if shown != answer else None
+
+
+def with_proposal_note(answer, proposed, places=(), figures=(), duties=()):
+    """The answer with a line on the times, places, duties and figures nobody gave, or None.
 
     The model is told to say it and does so in most answers, not in all: live 2026-12-26 one
     of two only asked the user to check the hours. None: nothing to add.
@@ -91,6 +134,8 @@ def with_proposal_note(answer, proposed, places=(), figures=()):
         # "địa điểm (hẻm 1) là do tôi đề xuất" is about that place, not about every one.
         named = {place for place, name in names.items() if name.search(words)}
         said.update(named or (places if WHERE.search(words) else ()))
+        if DUTIES.search(words):
+            duties = ()
         if FIGURES.search(words):
             figures = ()
     left = [item for item in (*proposed, *places) if item not in said]
@@ -100,6 +145,12 @@ def with_proposal_note(answer, proposed, places=(), figures=()):
         notes.append(
             f"Lưu ý: {shown} trong tệp là do tôi đề xuất, bạn chưa cho chi tiết này. Hãy "
             "kiểm tra lại trước khi dùng."
+        )
+    if duties:
+        shown = ", ".join(f"“{item}”" for item in duties)
+        notes.append(
+            f"Lưu ý: người phụ trách ({shown}) trong tệp là do tôi đề xuất, bạn chưa cho chi "
+            "tiết này. Hãy sửa lại cho đúng trước khi dùng."
         )
     if figures:
         shown = ", ".join(f"“{item}”" for item in figures)

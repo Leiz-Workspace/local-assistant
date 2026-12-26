@@ -53,7 +53,7 @@ def test_the_text_is_shown_under_its_heading(kind):
     assert lines[start + 1 :] == [
         "  [Mở đầu]",
         "  - Kính gửi các hộ dân.",
-        "  [Yêu cầu]",
+        "  [Yêu cầu] (2 ý)",
         "  - Dọn trước nhà.",
         "  - Dời xe ra bãi.",
         "  [Liên hệ]",
@@ -76,7 +76,7 @@ def test_the_text_of_slides_is_shown():
     ]
     lines = describe_plan("pptx", {"title": "A", "slides": slides})[0]
     assert "  - Năm 2026" in lines and "  - Dọn rác" in lines
-    assert lines[-3:] == ["  [So sánh]", "  - Trước", "  - Sau"]
+    assert lines[-3:] == ["  [Slide 3: So sánh] (2 ý)", "  - Trước", "  - Sau"]
 
 
 def test_a_file_without_text_adds_nothing():

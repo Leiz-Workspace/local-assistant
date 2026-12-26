@@ -790,7 +790,9 @@ def reviewed(call, kind, decoded, plan, today):
         else (),
     )
     if kind in PROSE_KINDS:
-        lines = mended_date_note(call, today) + list(lines)
+        duties = plan_wording.proposed_duties(decoded["blocks"], people_source(call))
+        lines = plan_review.duty_lines(duties) + list(lines)
+        lines = mended_date_note(call, today) + lines
         if plan_wording.is_notice(f"{owner_request(call)}\n{decoded.get('title', '')}"):
             texts, source = content_texts(kind, decoded), template_source(call)
             facts = plan_wording.event_facts(texts, source, today)
@@ -1189,13 +1191,15 @@ def section_lines(sections, limit=TEXT_BYTES):
     """The text of a longer file under its headings, cut to ``limit`` bytes.
 
     Live 2026-12-26 the answer saw headings and tables only. It listed gloves the file never
-    asked for and took the hour the committee arrives for a rule.
+    asked for and took the hour the committee arrives for a rule. The number of list items is
+    given, since the answer called eight of them nine.
     """
     lines = []
-    for title, texts in sections:
+    for title, texts, items in sections:
         texts = [" ".join(text.split()) for text in texts if text.strip()]
         if texts:
-            lines.append(f"  [{' '.join(title.split())}]" if title else "  [Mở đầu]")
+            count = f" ({items} ý)" if items else ""
+            lines.append(f"  [{' '.join(title.split()) or 'Mở đầu'}]{count}")
             lines.extend(f"  - {text}" for text in texts)
     if not lines or not limit:
         return []
@@ -1207,34 +1211,30 @@ def section_lines(sections, limit=TEXT_BYTES):
 
 
 def block_sections(blocks):
-    """(heading, texts) of a document's paragraphs and lists; tables have their own preview."""
-    sections = [("", [])]
+    """[heading, texts, list items] of a document; tables have their own preview."""
+    sections = [["", [], 0]]
     for block in blocks:
         if block["type"] == "heading":
-            sections.append((block["text"], []))
+            sections.append([block["text"], [], 0])
         elif block["type"] == "paragraph":
             sections[-1][1].append(block["text"])
         elif block["type"] == "list":
             sections[-1][1].extend(block["items"])
+            sections[-1][2] += len(block["items"])
     return sections
 
 
 def slide_sections(slides):
-    """(title, texts) of the slides that hold text below their title."""
-    return [
-        (
-            slide["title"],
-            [
-                *([slide["subtitle"]] if slide.get("subtitle") else ()),
-                *(
-                    item
-                    for key in ("bullets", "left", "right")
-                    for item in slide.get(key, ())
-                ),
-            ],
-        )
-        for slide in slides
-    ]
+    """[label, texts, points] of the slides that hold text below their title."""
+    sections = []
+    for number, slide in enumerate(slides, 1):
+        points = [
+            item for key in ("bullets", "left", "right") for item in slide.get(key, ())
+        ]
+        subtitle = [slide["subtitle"]] if slide.get("subtitle") else []
+        label = f"Slide {number}: {slide['title']}"
+        sections.append([label, subtitle + points, len(points)])
+    return sections
 
 
 def formula_facts(plan):

@@ -680,6 +680,46 @@ def open_people(blocks):
     return list(found)
 
 
+# "Người phụ trách", not "Công việc phụ trách" or "Thời gian thực hiện".
+DUTY_COLUMN = re.compile(
+    r"^(?!(?:cong viec|nhiem vu|noi dung|khu vuc|thoi gian|ngay|so)\b).*"
+    r"\b(?:phu trach|chiu trach nhiem|(?:nguoi|don vi|bo phan|to|nhom) (?:thuc hien|lam))\b"
+)
+# Everybody: no choice of who does the work.
+EVERYBODY = re.compile(r"^(?:toan the|tat ca|moi|cac ho|ca |nguoi dan|cu dan)\b")
+
+
+def proposed_duties(blocks, source):
+    """Who does the work in the tables of a file when no source names them, each once.
+
+    Live 2026-12-26 a notice gave the drains to "Nhóm tình nguyện viên"; the user had named
+    nobody. A cell is given when at least half of its words are, like a place.
+    """
+    words = set(re.findall(r"\w+", fold(source)))
+    found = {}
+    for block in blocks:
+        if type(block) is not dict or block.get("type") != "table":
+            continue
+        for column, title in enumerate(block.get("header") or []):
+            title = title["value"] if type(title) is dict else title
+            if not DUTY_COLUMN.search(fold(str(title)).strip()):
+                continue
+            for row in block.get("rows") or []:
+                cell = row[column] if column < len(row) else ""
+                said = " ".join(cell.split()) if type(cell) is str else ""
+                name = fold(said)
+                parts = re.findall(r"\w+", name)
+                if (
+                    parts
+                    and not OPEN.search(said)
+                    and not EVERYBODY.search(name)
+                    and 2 * sum(part in words for part in parts) < len(parts)
+                ):
+                    # "; " parts the items in the note for the answer.
+                    found.setdefault(name, said.replace(";", ",")[:PLACE_CHARS])
+    return list(found.values())
+
+
 def rewrite(value, change):
     """``value`` with ``change`` applied to every text of its lists and mappings."""
     if type(value) is str:

@@ -698,6 +698,7 @@ def one_line_titles(decoded):
 PROPOSED = "Trong đó, phần này do bạn tự đề xuất, người dùng chưa cho: "
 PROPOSED_END = ". Hãy nói rõ để người dùng kiểm tra lại trước khi dùng."
 PROPOSED_PLACES = "Địa điểm do bạn tự đề xuất, người dùng chưa cho: "
+PROPOSED_DUTIES = "Người, đơn vị phụ trách do bạn tự đề xuất, người dùng chưa cho: "
 PROPOSED_FIGURES = "Số liệu do bạn tự đặt, không có nguồn: "
 
 
@@ -714,6 +715,13 @@ def figure_lines(figures):
     if not figures:
         return []
     return [PROPOSED_FIGURES + "; ".join(figures[:SHOWN]) + PROPOSED_END]
+
+
+def duty_lines(duties):
+    """What the answer is told about the people in charge that no source names."""
+    if not duties:
+        return []
+    return [PROPOSED_DUTIES + "; ".join(duties[:SHOWN]) + PROPOSED_END]
 
 
 def event_lines(lines, made_up, places=()):
