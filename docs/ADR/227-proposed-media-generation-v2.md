@@ -645,6 +645,42 @@ Mode `cuda-sequential` khi đó lấy giá trị **lớn hơn** giữa số hi�
   --out "$HOME/.cache/edit-eval-002/flux2-sequential-resident"
 ```
 
+#### 11.4.4 Kết quả EDIT-002 (chạy 2026-12-27; G5 chờ chủ dự án)
+
+Số lấy nguyên từ `docs/evidence/edit-eval-002-flux2-klein-4b-sequential-resident.json` (SHA-256 `7e10c9fd6f50796c6d10b6d6c9c122676d6be8262d1286645995c7d8a3d29809`), hoặc tính lại từ `records` của tệp đó. Bản đăng ký ở §11.4.3 giữ nguyên.
+
+**Điều kiện:** HEAD `0c2df341` (commit đăng ký trên `17814d19`), mã băm khớp bản đăng ký, không có CI trên máy lúc bắt đầu. Dịch 36/36 `ok`. Pha `run` 00:10:59–00:30:40, khóa đo giữ tới cuối, CORE khỏe ở mọi mẫu.
+
+**Sai khác so với đăng ký:** lần khởi động đầu dừng ở `upsampler_unavailable` trước khi lấy khóa, vì tệp luật của BFL nằm trong `models/` của checkout chính và worktree đo không có thư mục đó. Chưa tác vụ nào được dịch, chưa ảnh nào được tạo. Pha `translate` sau đó chạy từ checkout chính ở `17814d19`; runner và mã dịch ở hai nơi trùng SHA-256. Pha `run` chạy từ worktree như đăng ký. Không đổi ngưỡng, corpus hay seed.
+
+| Nhóm | Job chạy | Hoàn tất | Bộ lọc từ chối | wall p50 (s) | wall max (s) | `gpu_need` max (MiB) |
+|---|---|---|---|---|---|---|
+| `edit_en` | 16 | 16 | 0 | 17,9 | 49,1 | 2881 |
+| `edit_vi` | 16 | 16 | 0 | 17,9 | 19,1 | 2881 |
+| `text_in_image` | 12 | 12 | 1 | 18,4 | 18,5 | 2881 |
+| `multi_reference` (2–4 ảnh) | 8 | 8 | 0 | 25,0 | 25,7 | 3915 |
+| `masked` | 8 | 8 | 1 | 18,0 | 18,2 | 2881 |
+
+Job chậm nhất là `en-01-s11` (49.061 s). Hai lần từ chối là `tx-01-s22` và `mk-01-s11`, đều do checker SD 1.5 và đều là yêu cầu lành, tức bị chặn nhầm; seed còn lại của cùng tác vụ có ảnh. MemAvailable thấp nhất 17022 MiB.
+
+| Gate | Kết quả |
+|---|---|
+| G0, G1, G2, G3, G4 | đạt (60/60 hoàn tất, 0 OOM, 0 dịch lỗi) |
+| G5 | **chờ chủ dự án chấm**, cần ≥ 21/30 |
+| G6 | bằng test phần mềm, không đo lại ở đây |
+| G7 | đạt với N = 4 |
+
+G7 theo số ảnh tham chiếu:
+
+| N | Job | `gpu_need` max | `min_free_mib` | `min_available_mib` | `timeout_seconds` |
+|---|---|---|---|---|---|
+| 1 | 52 | 2881 | 3840 | 7936 | 129 |
+| 2 | 54 | 3049 | 4096 | 7936 | 129 |
+| 3 | 58 | 3915 | 5120 | 7936 | 129 |
+| 4 | 60 | 3915 | 5120 | 7936 | 129 |
+
+Nếu bật theo luật đã đăng ký: `edit_max_references` = 4, `min_free_mib` 3840 → **5120** (sàn của tạo ảnh từ chữ cũng tăng 1280 MiB), `min_available_mib` 7936 và `timeout_seconds` 147 giữ nguyên. Chưa đổi envelope; `ASSISTANT_IMAGE_EDIT` vẫn `0`.
+
 ### 11.5 MODEL-EVAL-VID-001 (video)
 
 - Runner `benchmarks/video_eval.py`: 10 prompt + 5 ảnh I2V (công khai hoặc tổng hợp).
