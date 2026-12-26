@@ -17,6 +17,8 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
+from src.application.services import plan_wording
+from src.application.services.plan_review import right_accents
 from src.application.services.stated_details import (
     missing_details,
     only_moment,
@@ -707,6 +709,12 @@ def clean_values(template, raw, source, today):
         raise TemplateError("value_unknown")
     raw = arrange_places(raw)
     values, missing, dropped = {}, [], []
+    notice = plan_wording.is_notice(template["name"])
+
+    def own_words(text):
+        text = plan_wording.without_asides(right_accents(text, source), source)
+        return plan_wording.open_deadlines(text, source, today) if notice else text
+
     for field in fields:
         key, kind = field["key"], field.get("kind", "line")
         value = raw.get(key, [] if kind in LIST_KINDS else "")
@@ -819,11 +827,19 @@ def clean_values(template, raw, source, today):
             value = clean_prose(value, template)
         if field["key"] == "can_cu" and kind == "text":
             value = [blank_references(item, source) for item in value]
+        if field.get("write") and value:
+            value = plan_wording.rewrite(value, own_words)
         if not value and "default" in field:
             value = field["default"]
         if not value and field.get("required"):
             missing.append(field["label"])
         values[key] = value
+    labels = [
+        label
+        for text in plan_wording.all_texts(values)
+        for label in plan_wording.open_labels(text)
+    ]
+    missing += [f"thời hạn ({label})" for label in dict.fromkeys(labels)]
     values["title"] = file_title(template, raw.get("title", ""), source)
     sign_for_head(template, values)
     sign_for_body(template, values, source)

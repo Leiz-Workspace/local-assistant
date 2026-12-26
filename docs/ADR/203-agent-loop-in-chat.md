@@ -935,3 +935,21 @@ Rollback: revert the commit. No flag and no migration.
 **Limits.** Only a line that starts with "Số:" and has a code after "/" is read. The number of a law on such a line is kept. An invented number inside a sentence, or without a code, is not found.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 32. Misread residents' group, notes to the author and invented deadlines (2026-12-26)
+
+**Defect.** The live check of §31 showed three more faults in Word files. "hop to dan pho" became "họp tổng dân phố", also in the file name. A notice held "(Người dùng cần điền ngày cụ thể)". Two notices asked for opinions "trước 17 giờ" and "trước 18 giờ", times the user never gave.
+
+**Decision.** All three are mended without a second plan, for a planned Word or Markdown file and for a filled template (`plan_wording.py`, `plan_review.right_accents`):
+
+- *Accents.* "tổng dân phố", "to dân phố" and "tổ dan phố" become "tổ dân phố" in the planner's request, the text and the title, unless the user wrote "tổng dân phố". For a request without accents the planner is also told how to read the common office words in it ("thu moi hop" is "thư mời").
+- *Notes to the author.* A bracketed note that tells "người dùng" or "người soạn" to fill something in is dropped. Dots take its place when the text shows no open place. Nothing is dropped when the user's request itself is about "người dùng".
+- *Deadlines.* In a notice, an invitation or a letter, the time or date after "trước", "chậm nhất" or "hạn nộp" becomes dots unless a source gives it, and is listed with the open places. In any other file (house rules, a plan, a schedule) it stays, and the answer is told that the user did not give it.
+
+A deadline is left alone when the request counts from another moment ("đến trước 15 phút"), when a date follows from a relative day ("cuối tháng"), when it is a length ("báo trước 24 giờ") and when the date is past.
+
+**Checks.** Development run with the real model, 10 files (not a registered measurement): "họp tổng dân phố" in the request gave "tổ dân phố" in text and title, 2 of 2; the invented "Trước 18h30" became "Trước …… giờ", 2 of 2; the deadline "17 giờ ngày 5/1" of the user stayed; no other text was changed. The note to the author did not come back in these runs, so only the tests cover it.
+
+**Limits.** Only times with a deadline word are read: an invented place or an invented opening time is not found. Other words can still be misread without accents.
+
+Rollback: revert the commit. No flag and no migration.

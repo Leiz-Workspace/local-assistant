@@ -29,6 +29,7 @@ from src.application.services import (
     dictated_content,
     document_templates,
     plan_review,
+    plan_wording,
 )
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.form_compose import compose, layout_text
@@ -263,7 +264,9 @@ def planner_messages(call, kind, images):
             task += "\nNo stored images are available: do not use image " + (
                 "blocks." if kind == "docx" else "slides."
             )
-    task += "\n\nUser request:\n" + plan_review.right_accents(request_text(call))
+    task += "\n\nUser request:\n" + plan_review.right_accents(
+        request_text(call), owner_request(call)
+    )
     task += plan_review.request_note(
         getattr(call, "owner_text", ""), request_text(call)
     )
@@ -438,7 +441,8 @@ async def write_plan(tools, owner, call, kind, images):
         kind,
         len(raw.encode("utf-8")),
     )
-    decoded, plan = mend_plan(call, kind, decoded, plan, images)
+    now = tools.clock()
+    decoded, plan = mend_plan(call, kind, decoded, plan, images, now)
     note, count = plan_faults(call, kind, decoded, plan)
     left = PLAN_SECONDS - (clock() - started)
     if not note or retried or left <= 0:
@@ -449,7 +453,7 @@ async def write_plan(tools, owner, call, kind, images):
     with contextlib.suppress(CreationFailure), plan_failures(call, kind):
         async with asyncio.timeout(left):
             second = check(await ask(noted_messages(messages, note)))
-        second = mend_plan(call, kind, *second, images)
+        second = mend_plan(call, kind, *second, images, now)
         outcome = "kept_first"
         if plan_faults(call, kind, *second)[1] < count:
             decoded, plan = second
@@ -464,19 +468,19 @@ async def write_plan(tools, owner, call, kind, images):
     return decoded, plan
 
 
-def mend_plan(call, kind, decoded, plan, images):
+def mend_plan(call, kind, decoded, plan, images, now):
     """Mend what the host can without the model.
 
-    That is a line total, a closing remark, misread accents, a day that is not its date's
-    and a document number nobody gave.
+    That is a line total, a closing remark, misread accents, a day that is not its date's,
+    a note to the author, and a document number or a notice's deadline nobody gave.
     """
     request = owner_request(call)
     mended = map_content(
         kind,
         decoded,
-        lambda text: right_weekdays(plan_review.right_accents(text), request),
+        lambda text: right_weekdays(plan_review.right_accents(text, request), request),
     )
-    mended["title"] = plan_review.right_accents(decoded["title"])
+    mended["title"] = plan_review.right_accents(decoded["title"], request)
     if kind == "xlsx":
         mended = (
             plan_review.mend_products(mended, plan, plan_review.formula_faults(plan))
@@ -484,11 +488,16 @@ def mend_plan(call, kind, decoded, plan, images):
         )
     elif kind in ("docx", "md"):
         source = template_source(call)
-        mended = map_content(
-            kind,
-            mended,
-            lambda text: plan_review.without_invented_number(text, source),
-        )
+        notice = plan_wording.is_notice(f"{request}\n{mended['title']}")
+
+        def own_facts(text):
+            text = plan_review.without_invented_number(text, source)
+            text = plan_wording.without_asides(text, request)
+            if notice:
+                text = plan_wording.open_deadlines(text, source, now.date())
+            return text
+
+        mended = map_content(kind, mended, own_facts)
         mended = plan_review.without_remark(mended) or mended
     if mended == decoded:
         return decoded, plan
@@ -524,7 +533,7 @@ def plan_faults(call, kind, decoded, plan):
     return (plan_review.missing_note(missing) if missing else ""), len(missing)
 
 
-def reviewed(call, kind, decoded, plan):
+def reviewed(call, kind, decoded, plan, today):
     """The plan with the lines the answer needs about faults that stay in the file."""
     lines = plan_review.review_lines(
         plan,
@@ -532,6 +541,11 @@ def reviewed(call, kind, decoded, plan):
         missing_details(call, kind, decoded),
         plan_review.placeholders(content_texts(kind, decoded))
         if kind in ("docx", "md", "pptx")
+        else (),
+        plan_wording.invented_deadlines(
+            content_texts(kind, decoded), template_source(call), today
+        )
+        if kind in ("docx", "md")
         else (),
     )
     return {**plan, "review": lines} if lines else plan
@@ -1180,7 +1194,7 @@ async def planned_file(tools, owner, call, kind):
     decoded, plan = await write_plan(tools, owner, call, kind, images)
     decoded, plan = keep_dictated(call, kind, decoded, plan, images)
     decoded, plan, unsourced = check_sources(call, kind, decoded, plan, images)
-    plan = reviewed(call, kind, decoded, plan)
+    plan = reviewed(call, kind, decoded, plan, tools.clock().date())
     blobs = []
     if kind in ("docx", "pptx"):
         allowed = {
