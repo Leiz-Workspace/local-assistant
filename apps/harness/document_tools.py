@@ -712,6 +712,9 @@ def mend_plan(call, kind, decoded, plan, images, now):
 
         mended["blocks"] = plan_wording.without_marked_titles(mended["blocks"], request)
         mended["blocks"] = plan_wording.without_author_blocks(mended["blocks"], request)
+        mended["blocks"] = plan_wording.with_open_cells(
+            mended["blocks"], request, None if made_up else source
+        )
         mended["blocks"] = plan_wording.open_past_date(mended["blocks"], source, today)
         mended = map_content(kind, mended, own_facts)
         mended["title"] = move_dates(mended["title"], moves, today)

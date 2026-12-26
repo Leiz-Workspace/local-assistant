@@ -134,7 +134,7 @@ def add_table(document, widths, rows, bordered):
 
 
 def keep_row(row, header=False):
-    """Never split a row over two pages; repeat the header row of a grid."""
+    """Never split a row over two pages; repeat the header row of a table."""
     properties = row._tr.get_or_add_trPr()
     properties.append(element("w:cantSplit"))
     if header:
