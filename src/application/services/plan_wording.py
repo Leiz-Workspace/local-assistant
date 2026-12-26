@@ -13,6 +13,7 @@ import re
 from datetime import date
 
 from src.application.services.file_claim_guard import fold
+from src.application.services.source_check import folded, name_spans
 from src.application.services.stated_details import (
     dates,
     money,
@@ -110,7 +111,7 @@ def without_asides(text, request):
         return text
 
     def drop(match):
-        note = fold(match["note"])
+        note = re.sub(r"^(?:luu y|ghi chu|chu y)\W*", "", fold(match["note"]))
         if not any(
             pattern.search(note) for pattern in (TO_AUTHOR, MAYBE_AUTHOR, UNSURE)
         ):
@@ -118,7 +119,9 @@ def without_asides(text, request):
         rest = text[: match.start()] + text[match.end() :]
         return "" if OPEN.search(rest) else " ……"
 
-    return ASIDE.sub(drop, text)
+    shown = ASIDE.sub(drop, text)
+    # "*(Lưu ý: ... cần được điền vào đây).*" leaves only its marks.
+    return shown if shown == text or re.search(r"\w", shown) else "………………"
 
 
 def without_doubts(text, request):
@@ -305,7 +308,8 @@ def invented_deadlines(texts, source, today):
 
 
 OPEN_CONTACT = re.compile(
-    r"(?<!\w)(?:số tài khoản|số tk|stk|tài khoản|số điện thoại|điện thoại|sđt|đt|hotline|zalo)"
+    r"(?<!\w)(?:số tài khoản|số tk|stk|tài khoản|số điện thoại|điện thoại|sđt|đt|hotline|zalo|"
+    r"liên hệ|phụ trách|người ký|họ tên|họ và tên)"
     r"[^…\n.;,]{0,6}………………",
     re.IGNORECASE,
 )
@@ -339,6 +343,98 @@ def invented_amounts(texts, source):
             if value not in known
         )
     )
+
+
+# "Nguyễn Văn A", "Anh B": a stand-in for a name, in a file that will be printed as it is.
+TITLES = r"(?:ông|bà|anh|chị|cô|chú|bác)\.?"
+TITLE_OF = rf"(?:{TITLES} )"
+STAND_IN = re.compile(
+    rf"(?<!\w)(?:{TITLE_OF}?(?:nguyễn|trần|lê|phạm|hoàng|huỳnh|phan|vũ|võ|đặng|bùi|đỗ|hồ|ngô|"
+    rf"dương|lý|đinh)(?: (?:văn|thị))?|{TITLES}) (?-i:[A-Z])(?!\w|\.\w)",
+    re.IGNORECASE,
+)
+PERSON_TITLE = re.compile(
+    r"(?:(?<!\w)(?:(?:ông|bà|anh|chị|cô|chú)\.?|ông/bà|anh/chị|"
+    r"(?:liên hệ|phụ trách|người ký|họ (?:và )?tên)[ \t]*:?)[ \t]+)+$",
+    re.IGNORECASE,
+)
+# These requests are about made-up people.
+MADE_UP = re.compile(
+    r"\b(?:vi du|tinh huong|bai tap|cau chuyen|truyen|kich ban|minh hoa|de thi|tieu luan|"
+    r"du lieu mau|gia lap|gia su|tu dat|tu nghi)\b"
+)
+OPEN_NAME = "………………"
+
+
+def _people(text, source):
+    """The (start, end) of names nobody gave that stand where a person is named.
+
+    That is a stand-in such as "Nguyễn Văn A" anywhere, and a whole name after a title or
+    alone in its cell or line; a name in running text may be a street or a public figure.
+    """
+    known = f" {folded(source)} "
+    spans = [
+        (match.start(), match.end())
+        for match in STAND_IN.finditer(text)
+        if f" {folded(match[0])} " not in known
+        and f" {folded(re.sub(rf'^{TITLE_OF}', '', match[0], flags=re.IGNORECASE))} "
+        not in known
+    ]
+    for start, end, name in name_spans(text):
+        title = PERSON_TITLE.search(text[:start])
+        alone = not text[:start].strip() and not text[end:].strip()
+        if (title or alone) and f" {folded(name)} " not in known:
+            lead = re.search(rf"{TITLE_OF}+$", text[:start], re.IGNORECASE)
+            spans.append((lead.start() if lead else start, end))
+    return sorted(spans)
+
+
+def names_made_up_people(request):
+    """True for a request whose people are examples, such as an exercise or a story."""
+    return bool(MADE_UP.search(fold(request))) or "giả định" in request.lower()
+
+
+def without_invented_people(text, source, notice):
+    """``text`` with dots for the people nobody gave.
+
+    Live 2026-12-26 a notice put "Anh Nguyễn Văn A" and "Chị Trần Thị B" in charge. A real
+    looking name goes only from a notice; in another file the answer names it.
+    """
+    parts, end = [], 0
+    for start, stop in _people(text, source):
+        if start < end or not (notice or STAND_IN.fullmatch(text[start:stop])):
+            continue
+        parts += [text[end:start], OPEN_NAME]
+        end = stop
+    return "".join([*parts, text[end:]])
+
+
+def invented_people(texts, source):
+    """The names of a file that nobody gave, each once."""
+    return list(
+        dict.fromkeys(
+            text[start:stop] for text in texts for start, stop in _people(text, source)
+        )
+    )
+
+
+PERSON_COLUMN = re.compile(r"\b(?:nguoi|ho (?:va )?ten|phu trach|lien he|dai dien)\b")
+
+
+def open_people(blocks):
+    """The table columns whose names are left open, for the answer."""
+    found = {}
+    for block in blocks:
+        if type(block) is not dict or block.get("type") != "table":
+            continue
+        for column, title in enumerate(block.get("header") or []):
+            title = title["value"] if type(title) is dict else title
+            if PERSON_COLUMN.search(fold(str(title))) and any(
+                column < len(row) and row[column] == OPEN_NAME
+                for row in block.get("rows") or []
+            ):
+                found[f"cột {title}"] = None
+    return list(found)
 
 
 def rewrite(value, change):

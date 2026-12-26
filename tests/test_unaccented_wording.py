@@ -342,7 +342,7 @@ async def test_the_file_is_planned_from_the_users_own_line(
     )
     outcome = await create(tmp_path, planner, "docx", ask, argument)
     assert outcome.state == "done"
-    said = "đã hiểu sai câu gõ không dấu" in outcome.evidence.decode()
+    said = "soạn đúng theo câu của người dùng" in outcome.evidence.decode()
     assert said is own
     task = planner.calls[0]["messages"][-1]["content"]
     request = task.split("User request:\n", 1)[1].split("\n\n", 1)[0]
@@ -368,7 +368,7 @@ async def test_a_workbook_keeps_the_columns_of_the_wording(tmp_path):
     task = planner.calls[0]["messages"][-1]["content"]
     assert f"User request:\n{wording}" in task
     assert "theo dõi thu chi tổ dân phố 4 dòng" in task.split("misread this line")[1]
-    assert "đã hiểu sai câu gõ không dấu" in outcome.evidence.decode()
+    assert "soạn đúng theo câu của người dùng" in outcome.evidence.decode()
 
 
 @pytest.mark.parametrize(
@@ -420,7 +420,9 @@ async def test_a_template_answer_names_the_users_line(tmp_path, monkeypatch):
     assert outcome.state == "done"
     evidence = outcome.evidence.decode()
     assert "kho mẫu văn bản" in evidence
-    assert "đã hiểu sai câu gõ không dấu" in evidence and "Phú Nhuận" not in evidence
+    assert (
+        "soạn đúng theo câu của người dùng" in evidence and "Phú Nhuận" not in evidence
+    )
     assert "Phú Nhuận" not in planner.calls[0]["messages"][-1]["content"]
 
 

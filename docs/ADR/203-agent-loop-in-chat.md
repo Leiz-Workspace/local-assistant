@@ -977,3 +977,30 @@ For every planned Word or Markdown file, and in the fields of a template, the ho
 **Limits.** A single misread word outside the listed office words is not seen. Invented content is not judged: a thank-you letter written in December 2026 spoke of "năm 2025". Money amounts are only named in the answer. For a workbook or a deck the wrong wording can still show in the content.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 34. The answer follows the file, more office words, and people nobody named (2026-12-26)
+
+**Defect.** The web check of §33 made four files. The answers about two right files were wrong: one said that the tool had misunderstood the user, who meant a business partner, and one called the "Tổ tự quản khu phố 3" a "tổ tư vấn". The fourth file wrote "ĐƠN VỆ SINH" for "don ve sinh" and put "Anh Nguyễn Văn A" and "Chị Trần Thị B" in charge.
+
+**Cause of the wrong answers.** The answer step reads its own tool call. That call still held the misread wording, and the host's note said that the wording "đã hiểu sai". For a template file the observation never named the subject.
+
+**Decision.**
+
+- *One request for both steps.* When a Word, Markdown or PDF file is planned from the user's line, the call that the answer step reads has that line too (`ToolRegistry.heard_arguments`). The tool still runs with the model's own arguments.
+- *A draft is not a request.* A wording of four or more lines, for an unaccented line that has an office word, is the model's own text; the file is planned from the user's line. One draft had the subject right and still headed the notice "KẺ PHỐ".
+- *The note* says whose words the file follows and no longer mentions a misreading. A template file gives the answer its subject line.
+- *Last guard.* After a new document for an unaccented request, a sentence that says a tool misread the user is removed, with the offer that follows it, and the request's office words get their accents (`answer_denials`).
+- *Office words.* 35 unaccented requests were run through the agent step to see what it misreads. The list gained the ones it got wrong and close relatives, such as "phòng cháy chữa cháy" (read as fasting), "bảo trì thang máy", "cưỡng chế", "quỹ lớp" and "tất niên".
+- *People.* A stand-in name ("Nguyễn Văn A", "Anh B") becomes dots in Word, Markdown and template text. In a notice, an invitation or a letter so does any name nobody gave that stands after a title or alone in its cell; in another file it stays and the answer says that it is made up. Names in the user's words, memory, attachments, earlier turns or this turn's read results are kept. A request for an example, an exercise or a story is left alone.
+
+- *Line breaks.* A title, heading, slide title or table header that holds a line break is joined into one line before the plan check. That break alone had refused the whole file: in 1 of 11 runs of one accented request on the released code and in 4 of 11 on this branch, whose planner prompt for it is the same.
+
+**Rejected.** A separate CORE call that only restores the accents was right for 34 of 50 requests, too few to rely on.
+
+**Also found.** The O3 loop never sets `ToolRegistry.sources`, so the check of §23 that marks unsourced names after a read does not run there. This change gives the new rules the read results through a separate field (`given`) and leaves that check as it is.
+
+**Checks.** Development runs of whole chat turns with the real model on a separate app, not a registered measurement. 18 unaccented Word requests, with six subjects, all gave a file about the right subject, and no answer contradicted its file. One of them, made before the draft rule, had "KẺ PHỐ" in its heading. The runs did not record whether the name rules or the removal of a claim of misreading changed anything, so both count as covered by tests only. After the line break fix the accented request gave a file in 9 of 9 runs and kept its number, time and contact. An unaccented Excel request kept its columns. Not yet tried on the production app.
+
+**Limits.** A misread word outside the list is still not seen. Times and places that the planner proposes stay in the file.
+
+Rollback: revert the commit. No flag and no migration.

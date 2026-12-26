@@ -696,7 +696,9 @@ def file_title(template, value, source):
     known = set(f"{source} {name} {' '.join(template['aliases'])}".lower().split())
     known = {word.strip(".,;:()\"'“”") for word in known}
     words = [word.strip(".,;:()-–\"'“”") for word in title.lower().split()]
-    return title if title and set(words) <= known | {""} else name
+    # A request typed without accents holds "quan" for the "quản" of the title.
+    heard = all(word in known or fold(word) in known for word in words if word)
+    return title if title and heard else name
 
 
 def clean_values(template, raw, source, today):
@@ -719,6 +721,8 @@ def clean_values(template, raw, source, today):
         text = plan_wording.without_doubts(text, source) or text
         text = plan_wording.without_false_committee(text, source)
         text = plan_wording.without_invented_contact(text, source)
+        if not plan_wording.names_made_up_people(source):
+            text = plan_wording.without_invented_people(text, source, notice)
         if notice:
             text = coming_months(text, source, today)
         return plan_wording.open_deadlines(text, source, today) if notice else text
