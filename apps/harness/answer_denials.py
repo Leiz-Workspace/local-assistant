@@ -1,4 +1,4 @@
-"""Remove the model's claim that the tool misread the user (ADR-203 §34).
+"""Put right what an answer says about a new file (ADR-203 §34, §37).
 
 A request typed without accents is read by the harness, and the file follows the user's own
 line. Live 2026-12-26 the file was right and the answer still said that the tool had
@@ -46,3 +46,29 @@ def without_denial(answer, request):
         kept.append((text, gap))
     shown = "".join(text + gap for text, gap in kept).strip()
     return shown if dropped and shown else None
+
+
+PROPOSAL = re.compile(
+    r"\b(?:de xuat|goi y|mac dinh|gia dinh|uoc tinh|tam dat|tu (?:dong )?(?:dat|dien|them|chon)|"
+    r"(?:chua|khong) (?:cho|cung cap|neu|noi))\b"
+)
+WHEN = re.compile(r"\b(?:gio|thoi gian|khung|ngay|lich)\b|\d ?h\b|\d:\d\d")
+
+
+def with_proposal_note(answer, proposed):
+    """The answer with a line on the times the user never gave, or None when it says so.
+
+    The model is told to say it and does so in most answers, not in all: live 2026-12-26 one
+    of two only asked the user to check the hours.
+    """
+    if not proposed or not answer.strip():
+        return None
+    for text in SENTENCE.split(answer):
+        words = fold(text or "")
+        if PROPOSAL.search(words) and WHEN.search(words):
+            return None
+    shown = ", ".join(f"“{item}”" for item in proposed)
+    return (
+        f"{answer.rstrip()}\n\nLưu ý: {shown} trong tệp là do tôi đề xuất, bạn chưa cho chi "
+        "tiết này. Hãy kiểm tra lại trước khi dùng."
+    )

@@ -658,6 +658,19 @@ def one_line_titles(decoded):
     return mended
 
 
+PROPOSED = "Trong đó, phần này do bạn tự đề xuất, người dùng chưa cho: "
+PROPOSED_END = ". Hãy nói rõ để người dùng kiểm tra lại trước khi dùng."
+PROPOSED_LINE = re.compile(
+    rf"^{re.escape(PROPOSED)}(.+){re.escape(PROPOSED_END)}$", re.MULTILINE
+)
+
+
+def proposed_in(observation):
+    """The times and dates an observation of ``event_lines`` calls proposed, in order."""
+    found = PROPOSED_LINE.findall(observation)
+    return list(dict.fromkeys(item for line in found for item in line.split("; ")))
+
+
 def event_lines(lines, made_up):
     """What the answer is told about the time and place a notice gives."""
     if not lines:
@@ -668,11 +681,7 @@ def event_lines(lines, made_up):
         + ". Nếu nhắc đến thì nêu đúng như vậy; không nói là chưa điền."
     ]
     if made_up:
-        told.append(
-            "Trong đó, phần này do bạn tự đề xuất, người dùng chưa cho: "
-            + "; ".join(made_up[:SHOWN])
-            + ". Hãy nói rõ để người dùng kiểm tra lại trước khi dùng."
-        )
+        told.append(PROPOSED + "; ".join(made_up[:SHOWN]) + PROPOSED_END)
     return told
 
 

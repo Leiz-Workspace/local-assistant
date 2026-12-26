@@ -366,13 +366,12 @@ def test_a_word_or_markdown_table_shows_its_titles_and_empty_columns():
         lines, stats = describe_plan(kind, document(kind, blocks))
         assert lines[1:] == [
             "Bảng:",
-            "- Bảng 1: 3 dòng × 4 cột (cột A–D), dòng 1 là tiêu đề cột, dòng 2–3 là 2 "
-            "dòng nội dung",
-            "  Dòng 1, tiêu đề cột (bảng rộng 4 cột): A: Tên mẫu | "
+            "- Bảng 1: 2 dòng nội dung × 4 cột (cột A–D), chưa kể dòng tiêu đề cột",
+            "  Tiêu đề cột (bảng rộng 4 cột): A: Tên mẫu | "
             "B: Giá tham khảo (VNĐ) | C: Điểm nổi bật | D: Nguồn",
             "  Cột chưa có dữ liệu: B: Giá tham khảo (VNĐ) | D: Nguồn",
-            "  Dòng 2: iPhone 16 | (trống) | Chip A18 | (trống)",
-            "  Dòng 3: Galaxy S25 | (trống) | Camera | (trống)",
+            "  Dòng 1: iPhone 16 | (trống) | Chip A18 | (trống)",
+            "  Dòng 2: Galaxy S25 | (trống) | Camera | (trống)",
         ]
         assert stats == {"blocks": 2, "tables": 1, "images": 0}
 
@@ -389,15 +388,15 @@ def test_a_table_without_titles_is_shown_as_the_file_renders_it():
     assert not any("Cột chưa có dữ liệu" in line for line in word)
     markdown = describe_plan("md", document("md", blocks))[0]
     assert (
-        "- Bảng 1: 3 dòng × 4 cột (cột A–D), dòng 1 là tiêu đề cột, dòng 2–3 là 2 "
-        "dòng nội dung" in markdown
+        "- Bảng 1: 2 dòng nội dung × 4 cột (cột A–D), chưa kể dòng tiêu đề cột"
+        in markdown
     )
     assert "  Cột chưa có dữ liệu: B: Giá tham khảo (VNĐ) | D: Nguồn" in markdown
     titles_only = [{"type": "table", "header": ["Tên"], "rows": []}]
     assert describe_plan("docx", document("docx", titles_only))[0][1:] == [
         "Bảng:",
-        "- Bảng 1: 1 dòng × 1 cột, dòng 1 là tiêu đề cột",
-        "  Dòng 1, tiêu đề cột (bảng rộng 1 cột): A: Tên",
+        "- Bảng 1: 0 dòng nội dung × 1 cột, chưa kể dòng tiêu đề cột",
+        "  Tiêu đề cột (bảng rộng 1 cột): A: Tên",
     ]
 
 
@@ -430,9 +429,7 @@ def test_only_the_first_tables_are_previewed_within_one_byte_budget():
     assert len("\n".join(lines).encode()) < 8192 - 1024
     small = describe_plan("md", document("md", [phone_table()] * PREVIEW_SHEETS))[0]
     assert not any("bảng nữa" in line for line in small)
-    assert sum(line.startswith("  Dòng 1, tiêu đề cột") for line in small) == (
-        PREVIEW_SHEETS
-    )
+    assert sum(line.startswith("  Tiêu đề cột") for line in small) == (PREVIEW_SHEETS)
 
 
 def test_code_blocks_are_counted_and_a_markdown_rule_is_not_a_page_break():

@@ -1042,3 +1042,20 @@ Rollback: revert the commit. No flag and no migration.
 **Limits.** Whether the answer says that a time was proposed is still the model's choice. A place that the planner proposes is shown but not named as made up.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 37. The host says that a time was proposed, and a title row is not counted (2026-12-26)
+
+**Defect.** The web check of §36 made two right files, and both answers gave the right hours. One said that the hours were proposed; the other only asked the user to check them. One answer called a table of four tasks "5 dòng".
+
+**Cause.** Saying that a time was proposed was left to the model. The summary of a document table gave the total with its title row first ("5 dòng × 4 cột … dòng 2–5 là 4 dòng nội dung").
+
+**Decision.**
+
+- *Proposed times.* After a new document, the host reads the times it had listed as proposed (`proposed_in`). When no sentence of the answer says that a time was proposed, assumed or not given, it adds one line that names them (`with_proposal_note`).
+- *Tables of a Word, Markdown or PDF file.* A table with titles is summed up as "4 dòng nội dung × 4 cột, chưa kể dòng tiêu đề cột", and its rows are numbered from the first one with content. A workbook keeps the row numbers of its sheet.
+
+**Checks.** Development runs of whole chat turns with the real model on a separate app, not a registered measurement. 6 of 6 answers to the cleaning line said that the hours were proposed; the host had added the line in one. None counted the title row. A meeting whose hour the user gave got no such line. Not yet tried on the production app.
+
+**Limits.** The line is added to the answer the agent loop writes. An answer written by a second call, after the step limit, does not get it.
+
+Rollback: revert the commit. No flag and no migration.
