@@ -3,6 +3,7 @@
 ``image`` keeps its own switch (ASSISTANT_IMAGE_GENERATION_ENABLED, read by the image backend);
 the job manager always admits it when a backend is wired, as before. Any value other than 1
 leaves a kind off; scripts/aevra_stack.py refuses values other than "", 0 and 1 at preflight.
+Lip sync was dropped on 2026-12-26 (ADR-227 §16): it has no flag, so it is never admitted.
 """
 
 import logging
@@ -11,12 +12,10 @@ import os
 LOGGER = logging.getLogger(__name__)
 IMAGE_EDIT_ENV = "ASSISTANT_IMAGE_EDIT"
 VIDEO_ENV = "ASSISTANT_VIDEO_GENERATION_ENABLED"
-LIPSYNC_ENV = "ASSISTANT_LIPSYNC_ENABLED"
 SPEECH_ENV = "ASSISTANT_SPEECH_SYNTHESIS_ENABLED"
 KIND_FLAGS = {
     "image_edit": IMAGE_EDIT_ENV,
     "video": VIDEO_ENV,
-    "lipsync": LIPSYNC_ENV,
     "speech": SPEECH_ENV,
 }
 FLAG_VALUES = frozenset({"", "0", "1"})

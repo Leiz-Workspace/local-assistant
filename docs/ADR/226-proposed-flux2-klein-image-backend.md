@@ -624,6 +624,27 @@ Tool `image.generate` chỉ được đưa cho model khi `creation_intent` thấ
 
 **Rollback:** bỏ dòng `ASSISTANT_IMAGE_MODEL` rồi `aevra-stack down core`, `aevra-stack up core`.
 
+## 15. Bỏ SD 1.5 và đo ổ đĩa (2026-12-26)
+
+### 15.1 Bỏ SD 1.5 làm model tạo ảnh
+
+Theo chủ dự án, `sd15` không còn là giá trị hợp lệ của `ASSISTANT_IMAGE_MODEL`; để trống nghĩa là `flux2-klein-4b`. App báo `image_model_invalid`, preflight từ chối giá trị cũ. Lớp `LocalImageBackend` ở lại vì là lớp cha của backend FLUX. `safety_checker/` và `feature_extractor/` của snapshot SD 1.5 vẫn bắt buộc (§5); manifest hiện vẫn đòi đủ snapshot nên chưa xóa được `unet/`, `vae/`, `text_encoder/` nếu không sửa manifest trước. Từ đây rollback của tạo ảnh là tắt cờ, không phải lùi về SD 1.5; câu tương ứng ở §11 và §14 về `sd15` hết hiệu lực.
+
+### 15.2 SATA so với NVMe
+
+- **Cách đo:** `benchmarks/scripts/image_disk_bench.py`, số ở `docs/evidence/image-disk-bench-20261226.jsonl` (chạy bằng bản nháp của script, có ghi thêm RAM trống và lượng đọc đĩa). Chạy đúng worker live, `cuda-sequential`, 1024 px, 4 bước, một prompt, một seed, CORE thường trú. "Lạnh": bỏ page cache của weights trước khi chạy; "lặp": chạy lại ngay. Vòng hai đảo thứ tự ổ. Mỗi ô 2 lần, là phép đo khi phát triển.
+- **Ổ:** SATA là WD Blue SA510, ext4. NVMe là phân vùng Games, NTFS qua `ntfs3`. 19 tệp chép sang khớp SHA-256.
+
+| Ổ | Lạnh | Lặp lại ngay |
+|---|---|---|
+| SATA | 60,2 s; 56,6 s | 66,9 s; 20,0 s |
+| NVMe (Games) | 30,3 s; 23,8 s | 17,0 s; 15,3 s |
+
+- Tám ảnh giống nhau từng byte, nên đổi ổ không đổi kết quả. VRAM đỉnh 2 612 MiB ở cả tám lần.
+- Lần lặp SATA 66,9 s chỉ có 12,3 GB trong 15,9 GB weights còn trong RAM và phải đọc lại 9,7 GB; lần 20,0 s còn 14,7 GB. Khi weights nằm đủ trong RAM, hai ổ gần bằng nhau.
+- RAM khả dụng lúc đo là 22–25 GB, nhiều hơn tối 2026-12-25 (khoảng 20 GB). Chưa đo NVMe trong điều kiện thiếu RAM như tối đó.
+- App vẫn đọc từ SATA. Chuyển hẳn cần thêm cấu hình đường dẫn và lùi về bản SATA khi Games chưa được gắn.
+
 ## Kiểm thử phần mềm
 
 Toàn bộ dùng tiến trình giả và PNG giả; không nói gì về chất lượng ảnh hay tài nguyên.

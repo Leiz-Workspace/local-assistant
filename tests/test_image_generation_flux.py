@@ -24,7 +24,7 @@ from test_image_generation_backend import (
 from src.application.ports.media_generation import GenerationError, GenerationRequest
 from src.infrastructure import image_generation as base
 from src.infrastructure import image_generation_flux as flux
-from src.infrastructure.image_generation import LocalImageBackend, create_image_backend
+from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.image_generation_flux import FluxImageBackend, choose_mode
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -228,14 +228,15 @@ class FakeBroker:
 @pytest.mark.parametrize(
     "value, expected",
     [
-        (None, "sd15"),
-        ("", "sd15"),
-        ("sd15", "sd15"),
+        (None, "flux2-klein-4b"),
+        ("", "flux2-klein-4b"),
+        # Retired on 2026-12-26 (ADR-226 §15).
+        ("sd15", None),
         ("flux2-klein-4b", "flux2-klein-4b"),
         ("FLUX2-KLEIN-4B", None),
         ("flux3-klein", "flux3-klein"),
         ("flux3", None),
-        (" sd15", None),
+        (" flux2-klein-4b", None),
     ],
 )
 def test_selected_model_accepts_only_known_values(value, expected):
@@ -243,26 +244,19 @@ def test_selected_model_accepts_only_known_values(value, expected):
     assert base.selected_model(environ) == expected
 
 
-def test_factory_builds_the_sd15_backend_exactly_as_before_by_default(tmp_path):
-    """Unset, empty or sd15 keep the ADR-204 backend; flag off still reports disabled."""
+def test_generation_stays_off_by_default_and_sd15_is_refused():
+    """Flag off reports disabled; the retired sd15 key never builds a backend (ADR-226 §15)."""
     for environ in ({}, {base.MODEL_KEY: ""}, {base.MODEL_KEY: "sd15"}):
         backend, readiness = create_image_backend(
             environ={"PATH": "/usr/bin", **environ}
         )
         assert backend is None
         assert readiness == base.ImageReadiness(False, "image_generation_disabled")
-    sd = make_sd_model(tmp_path / "sd")
-    (tmp_path / "w.py").write_text("x")
-    (tmp_path / "w.py.lock").write_text("x")
     backend, readiness = create_image_backend(
-        environ={base.FLAG: "1", base.MODEL_KEY: "sd15", "PATH": "/usr/bin"},
-        model_dir=sd,
-        manifest=manifest_path(sd),
-        worker=tmp_path / "w.py",
-        lock=tmp_path / "w.py.lock",
-        which=lambda name, path=None: UV,
+        environ={base.FLAG: "1", base.MODEL_KEY: "sd15", "PATH": "/usr/bin"}
     )
-    assert type(backend) is LocalImageBackend and readiness.ready
+    assert backend is None
+    assert readiness == base.ImageReadiness(False, "image_model_invalid")
 
 
 def test_factory_refuses_an_unknown_model_only_when_generation_is_on():
@@ -277,10 +271,15 @@ def test_factory_refuses_an_unknown_model_only_when_generation_is_on():
     assert readiness.reason == "image_generation_disabled"
 
 
-def test_factory_builds_the_flux_backend_and_forwards_the_coordinator(layout):
+@pytest.mark.parametrize("model", [None, "", "flux2-klein-4b"])
+def test_factory_builds_the_flux_backend_and_forwards_the_coordinator(layout, model):
+    """FLUX.2 is the default and the named choice."""
     coordinator = FakeCoordinator()
+    environ = {base.FLAG: "1", "PATH": "/x"}
+    if model is not None:
+        environ[base.MODEL_KEY] = model
     backend, readiness = create_image_backend(
-        environ={base.FLAG: "1", base.MODEL_KEY: "flux2-klein-4b", "PATH": "/x"},
+        environ=environ,
         model_dir=layout["model"],
         manifest=layout["manifest"],
         envelope=layout["envelope"],

@@ -2311,17 +2311,9 @@ def test_every_lipsync_code_has_vietnamese_panel_text():
         assert re.search(r"[ăâđêôơưàáảãạ]", texts[code]), code
 
 
-def test_stack_guard_allows_only_known_lipsync_models():
+def test_the_stack_no_longer_accepts_lip_sync():
+    """Dropped on 2026-12-26 (ADR-227 §16): only an empty or 0 line passes the preflight."""
     from scripts.aevra_stack import APP_FLAGS
 
-    assert APP_FLAGS["ASSISTANT_LIPSYNC_MODEL"] == frozenset({"", "latentsync-1.6"})
-    assert set(module.MODELS) == {"latentsync-1.6"}
-    assert APP_FLAGS["ASSISTANT_LIPSYNC_ENABLED"] == frozenset({"", "0", "1"})
-
-
-def test_runbook_and_env_example_document_the_flags():
-    runbook = (ROOT / "docs" / "AEVRA_STACKS_RUNBOOK.md").read_text("utf-8")
-    example = (ROOT / "stacks" / "common.env.example").read_text("utf-8")
-    for name in ("ASSISTANT_LIPSYNC_MODEL", "ASSISTANT_SPEECH_SYNTHESIS_ENABLED"):
-        assert name in runbook and name in example
-    assert "build_audio_cpp.sh" in runbook
+    assert APP_FLAGS["ASSISTANT_LIPSYNC_MODEL"] == frozenset({""})
+    assert APP_FLAGS["ASSISTANT_LIPSYNC_ENABLED"] == frozenset({"", "0"})

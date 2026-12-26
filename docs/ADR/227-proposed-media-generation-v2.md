@@ -724,3 +724,22 @@ Thêm ghi chú cập nhật: trạng thái ảnh theo ADR-204/226/227, và hợp
 7. Vòng đổi expert của Wan trong diffusers là mã tự viết, chưa có; nếu không đạt, LightX2V (Apache, headless) là phương án thay.
 8. Giấy phép FLUX Kommunity có thể bị BFL thu hồi; vì vậy klein 4B (Apache) và SD 1.5 luôn được giữ làm rollback.
 9. Đĩa: biên trên sàn 40 GB mỏng sau đợt "now"; đợt 2 chỉ an toàn sau khi xóa các arm RAG thua.
+
+## 16. Danh sách model hiện hành (chủ dự án chốt 2026-12-25, cập nhật 2026-12-26)
+
+Mục này thay bảng §3 ở phần chọn model và thay D1, D3 ở phần lip sync và SD 1.5. Các mục trước giữ nguyên làm lịch sử.
+
+| Việc | Model | Trạng thái |
+|---|---|---|
+| Chat, xem ảnh, đọc scan | Qwen3.5-9B Q6_K và mmproj | đang chạy |
+| Tìm tài liệu | Qwen3-Embedding-0.6B (CPU) | đang chạy |
+| Giọng nói thành chữ | Qwen3-ASR-0.6B (CUDA) và Silero VAD v5 (CPU) | đang chạy, chỉ đọc chính tả |
+| Đọc thành tiếng | VieNeu-TTS v3 Turbo, giọng Trúc Ly (CPU) | đang chạy |
+| Tạo ảnh | FLUX.2 [klein] 4B | đang chạy (ADR-226 §14) |
+| Sửa ảnh | FLUX.2 [klein] 4B | có mã; phải đo trước khi bật |
+| Nhạc | ACE Music V1 Flash Q8 | chủ dự án nghe và chấp nhận; chưa có mã |
+| Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | đã đo; chưa dùng được trong app |
+
+- **Bỏ lip sync.** Chủ dự án xem năm clip LatentSync 1.6 và đánh giá chưa đạt (miệng mờ, nhấp nháy, sai khẩu hình). App không còn dựng backend này, cờ cũ bị preflight từ chối. Mã nguồn, runner đo và số đo cũ còn trong kho; tệp model còn trên đĩa cho tới khi chủ dự án cho xóa.
+- **Bỏ SD 1.5 làm model tạo ảnh** (ADR-226 §15). Thư mục `safety_checker/` và `feature_extractor/` của snapshot vẫn bắt buộc vì mọi ảnh đều qua bộ lọc này.
+- Rủi ro 8 ở §15 đổi theo: đường lui khi mất giấy phép FLUX Kommunity là FLUX.2 klein 4B (Apache), không còn SD 1.5.

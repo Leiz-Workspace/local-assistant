@@ -710,7 +710,6 @@ def test_harness_wires_no_speech_backend_with_the_flag_off(auth_settings, tmp_pa
     ) as client:
         state = client.app.state
         assert state.speech_readiness == "speech_synthesis_disabled"
-        assert state.lipsync_readiness == "lipsync_disabled"
         assert "speech" not in state.generation_jobs.backends
         assert "lipsync" not in state.generation_jobs.backends
 

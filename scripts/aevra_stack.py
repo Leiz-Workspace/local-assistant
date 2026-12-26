@@ -248,12 +248,12 @@ APP_FLAGS = {
     "ASSISTANT_RAG_HYBRID": frozenset({"", "0", "1"}),
     "ASSISTANT_IMAGE_EDIT": frozenset({"", "0", "1"}),
     "ASSISTANT_VIDEO_GENERATION_ENABLED": frozenset({"", "0", "1"}),
-    "ASSISTANT_LIPSYNC_ENABLED": frozenset({"", "0", "1"}),
+    # Lip sync was dropped (ADR-227 §16): only "off" is accepted, so an old line is noticed.
+    "ASSISTANT_LIPSYNC_ENABLED": frozenset({"", "0"}),
     "ASSISTANT_SPEECH_SYNTHESIS_ENABLED": frozenset({"", "0", "1"}),
     # ADR-227 WP15: the pinned video model (configs/video-model-<id>.json); empty is the default.
     "ASSISTANT_VIDEO_MODEL": frozenset({"", "wan22-i2v-a14b"}),
-    # ADR-227 WP17: the pinned lip-sync model (configs/lipsync-model-<id>.json); empty is the default.
-    "ASSISTANT_LIPSYNC_MODEL": frozenset({"", "latentsync-1.6"}),
+    "ASSISTANT_LIPSYNC_MODEL": frozenset({""}),
     # ADR-227 WP5/WP12: prompt translation + L0 screen, output safety substitute. The AI label
     # (ASSISTANT_MEDIA_AI_LABEL) stops the app at start instead: see MEDIA_AI_LABEL_KEY.
     "ASSISTANT_MEDIA_PROMPT_TRANSLATE": frozenset({"", "off", "always", "backend"}),
@@ -262,8 +262,8 @@ APP_FLAGS = {
     "ASSISTANT_MEDIA_CORE_REVIEW_IMAGE": frozenset({"", "0", "1"}),
     "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
     "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
-    # ADR-226: the image model; unset or empty is sd15, any other value leaves images off.
-    "ASSISTANT_IMAGE_MODEL": frozenset({"", "sd15", "flux2-klein-4b", "flux3-klein"}),
+    # ADR-226: the image model; unset or empty is flux2-klein-4b, any other value leaves images off.
+    "ASSISTANT_IMAGE_MODEL": frozenset({"", "flux2-klein-4b", "flux3-klein"}),
     # ADR-227 WP14: real people in edits; empty is "consent" (the card on every edit).
     "ASSISTANT_IMAGE_EDIT_PEOPLE": frozenset({"", "consent", "off"}),
     # ADR-228 exclusive GPU jobs; llama-pause also requires exactly "1".
