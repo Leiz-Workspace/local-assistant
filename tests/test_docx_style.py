@@ -159,3 +159,22 @@ def test_a_table_has_a_gap_below_it():
     assert after.paragraph_format.space_before.pt == 10
     # Word joins two tables with nothing between them.
     assert between.text == "" and note.paragraph_format.space_before is None
+
+
+def test_a_table_row_stays_on_one_page_and_its_header_repeats():
+    """Live 2026-12-27 the fourth row of a notice was split over two pages."""
+    document = built("Tệp", [TABLE, {**TABLE, "header": []}])
+    marks = [
+        [
+            [
+                node.tag.rpartition("}")[2]
+                for node in row._tr.trPr
+                if row._tr.trPr is not None
+            ]
+            for row in table.rows
+        ]
+        for table in document.tables
+    ]
+    titled, plain = marks
+    assert titled[0] == ["cantSplit", "tblHeader"]
+    assert all(row == ["cantSplit"] for row in [*titled[1:], *plain])

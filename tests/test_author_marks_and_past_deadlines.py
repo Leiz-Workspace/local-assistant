@@ -114,6 +114,90 @@ def test_an_open_telephone_column_is_named():
     assert plan_wording.open_people([table]) == ["cột SĐT"]
 
 
+@pytest.mark.parametrize(
+    "header,row,shown",
+    [
+        # Live 2026-12-27, the second notice after the first fix.
+        (["Công việc", "Người liên hệ"], ["Dọn cỏ", "Cần kiểm tra"], DOTS),
+        (["Việc", "Số điện thoại"], ["Dọn cỏ", "(cần bổ sung sau)"], DOTS),
+        (["Mục", "Thông tin chi tiết"], ["Địa chỉ", "Cần xác nhận lại."], DOTS),
+        ([], ["Người phụ trách", "Cần điền"], DOTS),
+        # What a table of checks has to say.
+        (["Thiết bị", "Tình trạng"], ["Bình chữa cháy", "Cần kiểm tra"], None),
+        (["Hộ", "Tình trạng liên hệ"], ["Số 5", "Cần kiểm tra"], None),
+        (["Người trực", "Ghi chú"], ["Tổ 1", "Cần kiểm tra"], None),
+        (["Việc", "Người phụ trách"], ["Dọn cỏ", "Tổ cần kiểm tra điện"], None),
+    ],
+)
+def test_a_bare_check_becomes_dots_where_a_person_is_named(header, row, shown):
+    table = {"type": "table", "header": header, "rows": [row]}
+    [result] = plan_wording.with_open_cells([table], ASK, ASK)
+    assert result["rows"] == [[row[0], shown or row[1]]]
+    assert plan_wording.with_open_cells([table], "ghi cần kiểm tra vào bảng", ASK) == [
+        table
+    ]
+
+
+def test_a_cell_with_a_value_keeps_its_form():
+    cell = {"value": "Cần kiểm tra", "bold": True}
+    table = {"type": "table", "header": ["STT", "Họ tên"], "rows": [["1", cell], ["2"]]}
+    [result] = plan_wording.with_open_cells([table], ASK, ASK)
+    assert result["rows"] == [["1", {"value": DOTS, "bold": True}], ["2"]]
+    assert plan_wording.with_open_cells([{"type": "table", "rows": []}], ASK, ASK)
+
+
+@pytest.mark.parametrize(
+    "title,cell,shown",
+    [
+        # A development run, 2026-12-27: the answer called this column empty.
+        ("Số điện thoại liên hệ", "0901.234.567", DOTS),
+        ("SĐT", "0909.xxx.xxx", DOTS),
+        ("Liên hệ", "0902 345 678 (tổ 2)", f"{DOTS} (tổ 2)"),
+        ("Số tài khoản", "123456789012", DOTS),
+        ("Số điện thoại", "0912 345 678", None),
+        ("Số điện thoại", "+84 912345678", None),
+        ("Số điện thoại", "+84 912345679", DOTS),
+        ("Số điện thoại", "Chủ nhật, ngày 27/12/2026", None),
+        ("Kinh phí", "15.000.000", None),
+        ("Mã số", "0901.234.567", None),
+    ],
+)
+def test_a_number_nobody_gave_leaves_the_table(title, cell, shown):
+    source = "gọi anh Hùng 0912345678 nhé"
+    table = {"type": "table", "header": ["STT", title], "rows": [["1", cell]]}
+    [result] = plan_wording.with_open_cells([table], ASK, source)
+    assert result["rows"] == [["1", shown or cell]]
+    # The user asked for made-up people.
+    assert plan_wording.with_open_cells([table], ASK, None) == [table]
+
+
+def test_a_number_with_open_places_leaves_a_sentence():
+    text = "liên hệ qua số điện thoại: 0909.xxx.xxx."
+    shown = f"liên hệ qua số điện thoại: {DOTS}."
+    assert plan_wording.without_invented_contact(text, ASK) == shown
+    assert plan_wording.without_invented_contact(text, text) == text
+
+
+@pytest.mark.parametrize(
+    "text,shown",
+    [
+        # A development run, 2026-12-27.
+        (
+            "qua số điện thoại tổng đài: 0909.567.890.",
+            f"qua số điện thoại tổng đài: {DOTS}.",
+        ),
+        ("Hotline của Ban quản lý 1900 1234", f"Hotline của Ban quản lý {DOTS}"),
+        ("số điện thoại của anh Hùng: 0912 345 678", None),
+        ("Phí điện thoại mỗi tháng: 500.000 đồng", None),
+        ("gọi điện thoại trước ngày 05/01/2027", None),
+        ("gọi điện thoại từ 07:00 đến 09:30", None),
+    ],
+)
+def test_words_between_the_label_and_the_number_do_not_hide_it(text, shown):
+    source = "gọi anh Hùng 0912345678 nhé"
+    assert plan_wording.without_invented_contact(text, source) == (shown or text)
+
+
 @needs_sandbox
 @pytest.mark.asyncio
 async def test_the_live_notice_is_ready_for_print(tmp_path, monkeypatch):
@@ -126,8 +210,8 @@ async def test_the_live_notice_is_ready_for_print(tmp_path, monkeypatch):
             {"type": "paragraph", "text": NOTE},
             {
                 "type": "table",
-                "header": ["Nhiệm vụ", "Số điện thoại liên hệ", "Ghi chú"],
-                "rows": [["Dọn rác", "[Cần kiểm tra]", "Buổi sáng"]],
+                "header": ["Nhiệm vụ", "Số điện thoại liên hệ", "Người liên hệ"],
+                "rows": [["Dọn rác", "[Cần kiểm tra]", "Cần kiểm tra"]],
             },
         ],
     }
@@ -145,4 +229,5 @@ async def test_the_live_notice_is_ready_for_print(tmp_path, monkeypatch):
     texts = content_texts("docx", seen[0])
     assert not any("kiểm tra" in text.lower() for text in texts)
     assert "BẢNG PHÂN CÔNG" in texts and DOTS in texts
-    assert "cột Số điện thoại liên hệ" in outcome.evidence.decode()
+    evidence = outcome.evidence.decode()
+    assert "cột Số điện thoại liên hệ" in evidence and "cột Người liên hệ" in evidence

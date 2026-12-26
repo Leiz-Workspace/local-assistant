@@ -97,6 +97,7 @@ def build_docx(plan, images):
         style_title,
         title_index,
     )
+    from src.infrastructure.form_docx import keep_row
 
     alignment = {
         "left": WD_ALIGN_PARAGRAPH.LEFT,
@@ -137,6 +138,10 @@ def build_docx(plan, images):
             if "Table Grid" in styles:
                 table.style = "Table Grid"
             for row_index, row in enumerate(rows):
+                keep_row(
+                    table.rows[row_index],
+                    header=bool(block["header"]) and row_index == 0,
+                )
                 for column_index in range(block["columns"]):
                     value = row[column_index] if column_index < len(row) else ""
                     cell = table.cell(row_index, column_index)

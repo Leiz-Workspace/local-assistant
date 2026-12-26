@@ -259,13 +259,34 @@ def without_markdown(text, request):
     return re.sub(r"\n{3,}", "\n\n", RULE_LINE.sub("", BOLD_MARK.sub(r"\1", text)))
 
 
+# "0901.234.567", and "0909.xxx.xxx" of a planner that has no number.
+DIGITS = r"\+?\d(?:[ .-]?[\dx]){5,18}(?![\dx])"
 # A number people pay to or call: a wrong one does harm, so it is never left invented.
 CONTACT_NUMBER = re.compile(
     r"(?P<head>(?<!\w)(?:số tài khoản|số tk|stk|tài khoản số|tài khoản|số điện thoại|"
     r"điện thoại|sđt|đt|hotline|zalo)(?:[ \t]*:|[ \t]+(?:là|số))?[ \t]*)"
-    r"(?P<number>\+?\d(?:[ .-]?\d){5,18})(?!\d)",
+    rf"(?P<number>{DIGITS})",
     re.IGNORECASE,
 )
+
+
+# "số điện thoại tổng đài: 0909.567.890"; "phí điện thoại mỗi tháng: 500.000" is money.
+CALL_NUMBER = re.compile(
+    r"(?P<head>(?<!\w)(?:điện thoại|sđt|hotline|zalo)(?:[ \t]+[^\W\d_]+){1,5}[ \t]*:?[ \t]*)"
+    rf"(?P<number>(?=0|\+|1[89]00){DIGITS})",
+    re.IGNORECASE,
+)
+
+
+def is_known_number(number, source):
+    """True when a source gives this number, however it is spaced."""
+    if "x" in number.lower():
+        return number in source
+    known = re.sub(r"(?<=\d)[ .-](?=\d)", "", source)
+    digits = re.sub(r"\D", "", number)
+    # "+84 912345678" is "0912345678".
+    home = "0" + digits[2:] if number.startswith("+84") else digits
+    return digits in known or home in known or f"+84{digits[1:]}" in known
 
 
 def without_invented_contact(text, source):
@@ -273,13 +294,12 @@ def without_invented_contact(text, source):
 
     Live 2026-12-26 a notice of a fee told people to pay into account "123456789012".
     """
-    known = re.sub(r"(?<=\d)[ .-](?=\d)", "", source)
 
     def mend(match):
-        digits = re.sub(r"\D", "", match["number"])
-        return match[0] if digits in known else f"{match['head']}………………"
+        known = is_known_number(match["number"], source)
+        return match[0] if known else f"{match['head']}………………"
 
-    return CONTACT_NUMBER.sub(mend, text)
+    return CALL_NUMBER.sub(mend, CONTACT_NUMBER.sub(mend, text))
 
 
 # What a deck says to reach a place: a label and its value.
@@ -729,8 +749,74 @@ def invented_people(texts, source):
 
 
 PERSON_COLUMN = re.compile(
-    r"\b(?:nguoi|ho (?:va )?ten|phu trach|lien he|dai dien|dien thoai|sdt)\b"
+    r"\b(?:nguoi|ho (?:va )?ten|phu trach|lien he|dai dien|dien thoai|sdt|dia chi|e-?mail)\b"
 )
+# "Tình trạng liên hệ": there "Cần kiểm tra" is a state, as in the remarks of a table.
+STATE_COLUMN = re.compile(r"\b(?:tinh trang|trang thai|ket qua|ghi chu|tien do)\b")
+NUMBER_COLUMN = re.compile(r"\b(?:dien thoai|sdt|hotline|zalo|lien he|tai khoan|stk)\b")
+CELL_NUMBER = re.compile(rf"(?<![\w./-]){DIGITS}", re.IGNORECASE)
+CHECK_CELL = re.compile(
+    r"^\W*can (?:duoc )?(?:kiem tra|bo sung|dien|cap nhat|xac nhan|xac minh)"
+    r"(?: (?:lai|them|sau|vao))*\W*$"
+)
+
+
+def with_open_cells(blocks, request, source):
+    """The blocks with dots where a table names or reaches a person and nobody gave the detail.
+
+    Live 2026-12-27 the column "Người liên hệ" of a notice held a bare "Cần kiểm tra" in all
+    five rows, and in a development run a telephone column held "0901.234.567" and the like.
+    The place is known by the title of its column, or by the label of a row of two cells. In
+    any other column the words or the number may be what the table has to say. Without a
+    ``source`` the numbers stay: the user asked for made-up people.
+    """
+    checks = re.search(CHECK, fold(request))
+
+    def words(cell):
+        cell = cell.get("value") if type(cell) is dict else cell
+        return fold(cell) if type(cell) is str else ""
+
+    def is_place(title):
+        return PERSON_COLUMN.search(title) and not STATE_COLUMN.search(title)
+
+    def mended(cell, names):
+        if type(cell) is dict:
+            text = cell.get("value")
+            return {**cell, "value": mended(text, names)} if type(text) is str else cell
+        if type(cell) is not str:
+            return cell
+        if not checks and CHECK_CELL.search(fold(cell)) and any(map(is_place, names)):
+            return OPEN_NAME
+        if source is not None and any(map(NUMBER_COLUMN.search, names)):
+            return CELL_NUMBER.sub(
+                lambda m: m[0] if is_known_number(m[0], source) else OPEN_NAME, cell
+            )
+        return cell
+
+    def filled(block):
+        rows = block.get("rows") or []
+        # Without a header the first row holds the titles, if anything does.
+        titles = [words(cell) for cell in block.get("header") or (rows or [[]])[0]]
+        return {
+            **block,
+            "rows": [
+                [
+                    mended(
+                        cell,
+                        [
+                            *titles[column : column + 1],
+                            *([words(row[0])] if len(row) == 2 and column == 1 else []),
+                        ],
+                    )
+                    for column, cell in enumerate(row)
+                ]
+                for row in rows
+            ],
+        }
+
+    return [
+        filled(block) if block.get("type") == "table" else block for block in blocks
+    ]
 
 
 def open_people(blocks):
