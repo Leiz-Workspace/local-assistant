@@ -395,7 +395,8 @@ async def test_created_deck_converts_to_a_clean_pdf():
 def test_pptx_build_in_process_matches_the_plan_and_passes_the_checks():
     """python-pptx builds a 16:9 deck whose titles, text, table and notes follow the plan."""
     pptx = pytest.importorskip("pptx")
-    from src.infrastructure.office_create_worker import SLIDE_WIDTH, create
+    from src.infrastructure.deck_style import SLIDE_WIDTH
+    from src.infrastructure.office_create_worker import create
 
     picture = io.BytesIO()
     Image.new("RGB", (60, 30), (200, 10, 10)).save(picture, format="PNG")
