@@ -300,7 +300,7 @@ def right_accents(text):
 
 
 # ---------------------------------------------------------------------------------------------
-# Places left open and the planner's own closing remark.
+# Places left open, the document number and the planner's own closing remark.
 
 PLACEHOLDER = re.compile(r"\[(?=[^\[\]\n]*[^\W\d_]{2})[^\[\]\n]{2,40}\](?!\()")
 # "Các thông tin về ngày, giờ cần được điền trước khi in": a remark to the user, not content.
@@ -311,9 +311,45 @@ REMARK = re.compile(
 )
 
 
+# A document's own number line: "Số: 123/TB-TĐP", also with a year in between.
+OWN_NUMBER = re.compile(
+    r"^(?P<head>[ \t*_]*Số[ \t]*:[ \t*_]*)(?P<number>\d{0,6})"
+    r"(?P<code>[ \t]*/[ \t]*(?:\d{4}[ \t]*/[ \t]*)?[^\W\d_][\w\-]*)",
+    re.MULTILINE,
+)
+OPEN_NUMBER = re.compile(r"^[ \t*_]*(Số[ \t]*:[ \t*_]*…+/[^\s*]+)", re.MULTILINE)
+# A law's number is a citation, whichever line it stands on.
+LAW_CODE = re.compile(r"NĐ-CP|QH\d|UBTVQH|/\s*TT-|TTLT|QĐ-TTg|NQ-CP")
+
+
+def without_invented_number(text, source):
+    """The text with dots for a document number that is empty or that no source gives.
+
+    Live 2026-12-26 a notice was numbered "123". The number must stand as a number in the source, after "số" or before its code: the
+    day in "ngày 8/1" is not where "Số: 01/TB" comes from.
+    """
+    known = fold(flat(source))
+
+    def mend(match):
+        number = match["number"].lstrip("0") or "0"
+        given = match["number"] and re.search(
+            rf"\bso\b[^\d\n]{{0,25}}0*{number}\b"
+            rf"|(?<![\d/])0*{number}\s*/\s*(?:\d{{4}}\s*/\s*)?[a-z]",
+            known,
+        )
+        if given or LAW_CODE.search(match["code"]):
+            return match[0]
+        return f"{match['head']}……{match['code'].lstrip()}"
+
+    return OWN_NUMBER.sub(mend, text)
+
+
 def placeholders(texts):
-    """The bracketed places a file leaves open, each once."""
-    found = dict.fromkeys(m[0] for text in texts for m in PLACEHOLDER.finditer(text))
+    """The bracketed places and the open document number of a file, each once."""
+    found = {}
+    for text in texts:
+        found |= dict.fromkeys(m[1] for m in OPEN_NUMBER.finditer(text))
+        found |= dict.fromkeys(m[0] for m in PLACEHOLDER.finditer(text))
     return list(found)
 
 

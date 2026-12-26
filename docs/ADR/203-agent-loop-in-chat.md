@@ -923,3 +923,15 @@ The planner reads the model's wording of the request. It now also gets the detai
 **Limits.** CORE still guesses accents: "hop to dan pho" was once read as cooperation ("hợp tác") and "thu moi" as "thu mới". An empty total row, or a formula that reads a plausible but wrong column, is not found. A second plan adds about 10 to 30 seconds to such a turn.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 31. A document number nobody gave stays open (2026-12-26)
+
+**Defect.** In the live check of §30 the model numbered a notice "Số: 123/TB-TĐP". The user had given no number, and the answer did not mention it.
+
+**Decision.** `mend_plan` replaces the number of a Word or Markdown file's own number line ("Số: 123/TB-TĐP", "Số: 01/2026/HĐLĐ") with dots unless a source gives it: the user's messages, the attachments or the read results. The source must hold it as a number, after "số" or before a code, so the day in "ngày 8/1" does not justify "Số: 01/TB". An empty number ("Số: /2026/CV") gets the dots too. The open number is listed with the other open places for the answer. No second plan is asked for.
+
+**Checks.** Development run of the planner with the real model, 9 plans: one letter was numbered "12/TB-ANP" and became "……/TB-ANP"; "thông báo số 45" kept 45 in its heading. Not a registered measurement.
+
+**Limits.** Only a line that starts with "Số:" and has a code after "/" is read. The number of a law on such a line is kept. An invented number inside a sentence, or without a code, is not found.
+
+Rollback: revert the commit. No flag and no migration.
