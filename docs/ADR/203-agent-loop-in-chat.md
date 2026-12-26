@@ -1155,3 +1155,22 @@ Rollback: revert the commit. No flag and no migration. Files already made are no
 **Limits.** Fewer points than the slide has are not corrected. An answer about two new decks is not counted. People in charge named in running text or in a slide table are not found. A title between other headings of its level, with other words than the file's title, keeps the format of a heading.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 43. Check marks for the author and deadlines that are over leave a file for print (2026-12-27)
+
+**Defect.** The web check of §42 asked twice for a cleaning notice with a table of people in charge. Both answers were right about them: one table left the names open, and the answer said so; the other named units, and the answer said that they were proposed. The files had two other faults. Both held notes to their author: "(CẦN KIỂM TRA)" in a heading, "[Cần kiểm tra]" for each telephone number, and a remark that the data "chưa được cung cấp trong yêu cầu". One notice, made on 27 December, asked for opinions "trước ngày 20/12/2026", which the user had not given, and the answer did not name it.
+
+**Cause.** §32 knew other wordings of such notes. Its deadline rule kept any past date after "trước" as a fact about the past, and also any date on the user's weekday; 20 December was a Sunday, as the user had asked for, but the one before.
+
+**Decision** (`plan_wording.py`, Word, Markdown and PDF files).
+
+- *Marks.* "[cần kiểm tra …]" becomes dots, and so does "(cần kiểm tra)" after a label such as a telephone number. After other words, in a heading or in a column title the mark goes. A mark behind a figure stays, since it is the only sign that the figure is a guess. Nothing changes when the user's own words ask for something to be checked.
+- *Remarks.* A sentence goes when it says that a detail was not given in the request, or that a detail in the table or the file must be checked before printing.
+- *Deadlines.* A date after "trước" that is over by at most 366 days, and that no source gives, becomes dots in a notice, an invitation or an official letter; in other files the answer names it. The user's weekday covers only days still to come. A date without a year that is over means the next year.
+- *Answer.* A telephone column left open is named with the open name columns.
+
+**Checks.** `tests/test_author_marks_and_past_deadlines.py`, with the live sentences. Development runs of four whole chat turns with the real model on a separate app, not a registered measurement: the first reply was the live notice again, now with dots for the numbers and the deadline and without the remark. The other three files held no such mark.
+
+**Limits.** A true date of the last year that the planner knows and no source gives, such as the day a law took effect, also becomes dots after "trước" in a notice. Other wordings of a note to the author can still pass. In one run the unaccented "rac cong kenh" was read as "rác công cộng kênh"; this is a misread word as in §33 and is not changed here. The file text is the model's: the live notice named its tasks twice and closed with a Christmas wish.
+
+Rollback: revert the commit. No flag and no migration.
