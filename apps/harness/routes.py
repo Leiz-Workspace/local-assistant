@@ -30,7 +30,7 @@ from apps.api.core.conversation_auth import authenticate_principal
 from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
 from apps.harness import assistant_flags, chat_tools, edit_choices, stack_switch
-from apps.harness.answer_denials import without_denial
+from apps.harness.answer_denials import with_proposal_note, without_denial
 from apps.harness.answer_links import LinkStream, without_made_up_links
 from apps.harness.chart_units import without_answer_units
 from apps.harness.inference import (
@@ -158,7 +158,7 @@ from src.application.services.special_literals import (
 from src.application.ports.inference import InferenceFailure
 from src.infrastructure.summary_cache import BoundSummaryCache
 from src.infrastructure.artifact_store import canonical_uuid
-from src.application.services.plan_review import right_accents
+from src.application.services.plan_review import proposed_in, right_accents
 from src.application.services.review_output_contract import (
     NAME as REVIEW_NAME,
     validate_target,
@@ -2360,6 +2360,23 @@ def answer_for_unaccented(result, messages):
     return answer if answer != result.answer else None
 
 
+def answer_with_proposed_times(result):
+    """The answer that also says which times of a new notice nobody gave, or None as it is."""
+    if not getattr(result, "artifacts", None):
+        return None
+    proposed = [
+        item
+        for observation in getattr(result, "observations", None) or ()
+        if observation.state == "completed"
+        and tool_registry.CREATE_TOOLS.get(observation.tool, "image") != "image"
+        for item in proposed_in(observation.text)
+    ]
+    answer = with_proposal_note(result.answer, list(dict.fromkeys(proposed)))
+    if answer is not None:
+        LOGGER.info("answer_proposal_note_added count=%d", len(proposed))
+    return answer
+
+
 def file_turn_plan(agent):
     """(facts, fixed) of a flag-on files-layout turn the host answers or guards, else None.
 
@@ -3677,6 +3694,9 @@ async def run_agent_registry(
         own_terms = answer_for_unaccented(result, messages)
         if own_terms is not None:
             result.answer = own_terms
+        noted = answer_with_proposed_times(result)
+        if noted is not None:
+            result.answer = noted
         if fileless_turn(body, inputs, registry, result):
             honest = await answer_without_unmade_file(
                 service, messages, latest, turn_options, result

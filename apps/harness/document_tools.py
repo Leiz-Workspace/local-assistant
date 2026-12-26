@@ -888,19 +888,21 @@ def row_cells(row, limit, letters=False):
     return text + (" | …" if len(row) > limit else "")
 
 
-def preview_lines(rows, header):
-    """The first rows of one table, shown as rows, so the answer never has to infer its shape."""
+def preview_lines(rows, header, first=2):
+    """The first rows of one table, shown as rows, so the answer never has to infer its shape.
+
+    ``first`` is the number of the row after the first one: 2 as in a sheet, 1 for a document
+    table with titles, whose title row is not counted.
+    """
     if not rows:
         return []
     width = max(len(row) for row in rows)
-    label = (
-        f"Dòng 1, tiêu đề cột (bảng rộng {width} cột)"
-        if header
-        else f"Dòng 1 (bảng rộng {width} cột)"
-    )
+    label = f"Dòng 1 (bảng rộng {width} cột)"
+    if header:
+        label = "Dòng 1, tiêu đề cột" if first == 2 else "Tiêu đề cột"
+        label += f" (bảng rộng {width} cột)"
     # Each title carries its column letter, so a list of titles is not miscounted.
-    first = row_cells(rows[0], PREVIEW_COLUMNS, letters=header)
-    lines = [f"  {label}: " + first]
+    lines = [f"  {label}: " + row_cells(rows[0], PREVIEW_COLUMNS, letters=header)]
     body = rows[1:]
     if header and body:
         # A titled column whose data cells are all blank, so the answer never calls it filled.
@@ -912,7 +914,7 @@ def preview_lines(rows, header):
         ]
         if blank:
             lines.append("  Cột chưa có dữ liệu: " + " | ".join(blank))
-    for number, row in enumerate(body[:PREVIEW_ROWS], 2):
+    for number, row in enumerate(body[:PREVIEW_ROWS], first):
         lines.append(f"  Dòng {number}: " + row_cells(row, PREVIEW_ROW_CELLS))
     if len(body) > PREVIEW_ROWS:
         lines.append(f"  … (+{len(body) - PREVIEW_ROWS} dòng nữa)")
@@ -949,6 +951,19 @@ def shape(rows, header, full=True):
             span = "dòng 2" if rest == 1 else f"dòng 2–{len(rows)}"
             text += f", {span} là {rest} dòng nội dung"
     return text
+
+
+def table_shape(rows):
+    """The size of a document table with titles; the title row is named, not counted.
+
+    "5 dòng × 4 cột, …, dòng 2–5 là 4 dòng nội dung" was told as a table of 5 rows of work in
+    several live answers (2026-12-26). Nobody looks up a row of a Word table by its number.
+    """
+    width = max(len(row) for row in rows)
+    text = f"{len(rows) - 1} dòng nội dung × {width} cột"
+    if width > 1:
+        text += f" (cột A–{column_letter(width)})"
+    return text + ", chưa kể dòng tiêu đề cột"
 
 
 PREVIEW_CUT = "  (phần xem trước còn lại được lược để kết quả ngắn gọn)"
@@ -989,8 +1004,10 @@ def table_lines(kind, blocks, preview_bytes=PREVIEW_BYTES):
     for number, block in enumerate(tables[:PREVIEW_SHEETS], 1):
         rows = ([block["header"]] if block["header"] else []) + block["rows"]
         header = bool(block["header"]) or kind == "md"
-        lines.append(f"- Bảng {number}: {shape(rows, header)}")
-        lines.extend(budgeted(preview_lines(rows, header), spent, preview_bytes))
+        size = table_shape(rows) if header and rows else shape(rows, header)
+        lines.append(f"- Bảng {number}: {size}")
+        preview = preview_lines(rows, header, first=1 if header else 2)
+        lines.extend(budgeted(preview, spent, preview_bytes))
     if len(tables) > PREVIEW_SHEETS:
         lines.append(f"- … (+{len(tables) - PREVIEW_SHEETS} bảng nữa, không xem trước)")
     return lines
