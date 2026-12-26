@@ -34,7 +34,12 @@ from src.application.services.file_edit_intent import asks_edit
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
 from src.application.services import tool_retrieval_guard
-from src.application.services.plan_review import misread_request, read_words
+from src.application.services.plan_review import (
+    misread_request,
+    own_request,
+    read_words,
+)
+from src.application.services.plan_wording import states_facts
 from src.application.services.connectors import (
     ConnectorError,
     argument_problems,
@@ -1002,6 +1007,8 @@ class ToolRegistry:
         # The same texts on every O3 creation step, also when the turn read nothing: a name or
         # a fact found there is not an invented one (ADR-203 §34).
         self.given = ()
+        # True once a step of this turn read a source, whose facts the model may pass on.
+        self.read = False
         self.run_id = uuid4()
         self.file_tools = HarnessFileTools(store, owner) if store is not None else None
         self.memory = memory
@@ -1912,6 +1919,13 @@ class ToolRegistry:
     def heard_arguments(self, name, args):
         """The arguments with the user's own line where the file is planned from it."""
         owner = self._owner_text()
+        kind = CREATE_TOOLS.get(name)
+        if (
+            kind == "pptx" or (kind in PROSE_CREATE and states_facts(owner))
+        ) and own_request(owner, self.read):
+            # A deck, a report and an introduction are planned from the user's own words
+            # (ADR-203 §39).
+            return {**args, "request": read_words(owner)[:REQUEST_CHARS]}
         if CREATE_TOOLS.get(name) not in PROSE_CREATE or not misread_request(
             owner, str(args.get("request", "")), prose=True
         ):
@@ -1927,7 +1941,7 @@ class ToolRegistry:
         """
         request = args.get("request") if isinstance(args, dict) else None
         if (
-            CREATE_TOOLS[name] not in PROSE_CREATE
+            CREATE_TOOLS[name] not in (*PROSE_CREATE, "pptx")
             or type(request) is not str
             or len(request.encode("utf-16-le", "surrogatepass")) // 2 <= REQUEST_CHARS
             or len(creation_intent(self._owner_text())) != 1
@@ -1967,6 +1981,7 @@ class ToolRegistry:
                 sources=None if name == "image.generate" else self.sources,
                 owner_text=self._owner_text(),
                 given=self.given,
+                read=self.read,
             )
             outcome = await self.tools.run(self.owner, call, run_id=self.run_id)
             if outcome.failed:

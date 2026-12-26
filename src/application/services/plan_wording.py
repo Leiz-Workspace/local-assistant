@@ -217,6 +217,101 @@ def without_invented_contact(text, source):
     return CONTACT_NUMBER.sub(mend, text)
 
 
+# What a deck says to reach a place: a label and its value.
+CONTACT_LABEL = re.compile(
+    r"^(?P<head>\W*(?:địa chỉ|website|trang web|e-?mail|facebook|fanpage|instagram|zalo|tiktok|"
+    r"hotline|điện thoại|số điện thoại|sđt|giờ mở cửa|giờ hoạt động|giờ làm việc)"
+    r"[^:\n]{0,30}:\s*)(?P<said>[^\n]*[^\W_][^\n]*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+# "Liên hệ: 0909.xxx.xxx", but not "Liên hệ: Ban quản lý tổ dân phố".
+REACH_LABEL = re.compile(
+    r"^(?P<head>\W*liên hệ[^:\n]{0,30}:\s*)(?P<said>[^\n]*[\d@][^\n]*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+ONLINE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:https?://|www\.)[^\s,;)]+")
+# Words of an address that show nothing about whose it is.
+ADDRESS_WORDS = frozenset(
+    "so duong pho quan phuong xa huyen tinh thanh tp hcm www com vn http https cua va tu "
+    "den hang ngay sang toi chieu".split()
+)
+BLANK = "……"
+# "[Điền số tiền]", "…… (Nhập địa chỉ của quán)": a form of its own in every plan.
+SLOT = re.compile(r"\[[^\[\]\n]{2,80}\]")
+# "Giải thưởng (cần kiểm tra)", "Hotline liên hệ cần điền số điện thoại".
+OPEN_ASIDE = re.compile(
+    r":?[ \t]*\(cần (?:được )?(?:kiểm tra|bổ sung|điền|xác minh|xác nhận|cập nhật)[^()\n]{0,60}\)",
+    re.IGNORECASE,
+)
+OPEN_TAIL = re.compile(
+    r"^(?P<head>[^:\n]{2,60}?)(?::[ \t]*|[ \t]+)cần (?:được )?(?:điền|xác minh)\b[^\n]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+SLOT_ASIDE = re.compile(r"(…{2,}|\.{4,})[ \t]*\([^()\n]{2,120}\)")
+
+
+def with_open_contacts(text, source):
+    """``text`` with dots for a contact detail no source gives, and for a "[slot]".
+
+    Live 2026-12-26 a deck about a café the user had only named "sáng tạo" gave an address, a
+    telephone number, a web page and opening hours, all made up.
+    """
+    words = set(re.findall(r"\w+", fold(source)))
+
+    def mend(match):
+        said = [
+            word
+            for word in re.findall(r"\w+", fold(match["said"]))
+            if word not in ADDRESS_WORDS
+        ]
+        given = 2 * sum(word in words for word in said) >= len(said)
+        return match[0] if said and given else f"{match['head']}{BLANK}"
+
+    text = SLOT.sub(lambda match: match[0] if match[0] in source else BLANK, text)
+    if not re.search(CHECK, fold(source)):
+        text = OPEN_ASIDE.sub(f": {BLANK}", text)
+        text = OPEN_TAIL.sub(rf"\g<head>: {BLANK}", text)
+    text = CONTACT_LABEL.sub(mend, SLOT_ASIDE.sub(r"\1", text))
+    text = REACH_LABEL.sub(mend, text)
+    return ONLINE.sub(lambda match: match[0] if match[0] in source else BLANK, text)
+
+
+FIGURE = re.compile(
+    r"(?<![\w.,/:])(?P<number>\d[\d.,]*) ?(?:%|(?:hộ(?: dân| gia đình)?|nhân khẩu|người|cư dân|"
+    r"khách(?: hàng)?|thành viên|vụ(?: án| việc)?|căn(?: hộ)?|buổi|giải(?: thưởng)?|chi nhánh|"
+    r"dự án|năm kinh nghiệm)(?!\w))",
+    re.IGNORECASE,
+)
+
+
+# A report or an introduction says what is so; rules and plans say what should be.
+FACTUAL = re.compile(
+    r"\b(?:bao cao|gioi thieu|tong ket|so ket|thanh tich|ho so nang luc)\b"
+)
+
+
+def states_facts(request):
+    """True for a report or an introduction, whose figures its reader takes as facts."""
+    return bool(FACTUAL.search(fold(request))) and not names_made_up_people(request)
+
+
+def invented_figures(texts, source):
+    """Percentages and counts of a file that no source gives, each once.
+
+    Live 2026-12-26 a deck on a residents' group said "Giảm 30% tỷ lệ vi phạm" and "Hỗ trợ 15
+    hộ gia đình khó khăn", and the answer repeated both as facts.
+    """
+    known = set(re.findall(r"\d+(?:[.,]\d+)*", source))
+    return list(
+        dict.fromkeys(
+            match[0]
+            for text in texts
+            for match in FIGURE.finditer(text)
+            if match["number"].rstrip(".,") not in known
+        )
+    )
+
+
 # A residents' group, a village or a block has no people's committee: only a commune, a ward
 # or a province has one.
 COMMITTEE = (

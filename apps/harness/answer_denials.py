@@ -50,7 +50,8 @@ def without_denial(answer, request):
 
 PROPOSAL = re.compile(
     r"\b(?:de xuat|goi y|mac dinh|gia dinh|uoc tinh|tam dat|tu (?:dong )?(?:dat|dien|them|chon)|"
-    r"(?:chua|khong) (?:cho|cung cap|neu|noi)|(?:la|du lieu) mau|(?:dien|ghi) tu dong|tam ghi)\b"
+    r"(?:chua|khong) (?:cho|cung cap|neu|noi)|(?:la|du lieu) mau|(?:dien|ghi) tu dong|tam ghi|"
+    r"chua co nguon)\b"
 )
 HOUR = re.compile(r"\b(?:gio|thoi gian|khung|lich)\b|\d ?h(?:\d\d)?\b|\d:\d\d")
 DAY = re.compile(r"\b(?:ngay|thoi gian|lich)\b")
@@ -65,8 +66,11 @@ def _names(place):
     return re.compile(r"\b" + r"\W+".join(map(re.escape, words)) + r"\b")
 
 
-def with_proposal_note(answer, proposed, places=()):
-    """The answer with a line on the times and places the user never gave, or None.
+FIGURES = re.compile(r"\b(?:so lieu|con so|chi so|ty le|thong ke)\b|%")
+
+
+def with_proposal_note(answer, proposed, places=(), figures=()):
+    """The answer with a line on the times, places and figures nobody gave, or None.
 
     The model is told to say it and does so in most answers, not in all: live 2026-12-26 one
     of two only asked the user to check the hours. None: nothing to add.
@@ -87,11 +91,20 @@ def with_proposal_note(answer, proposed, places=()):
         # "địa điểm (hẻm 1) là do tôi đề xuất" is about that place, not about every one.
         named = {place for place, name in names.items() if name.search(words)}
         said.update(named or (places if WHERE.search(words) else ()))
+        if FIGURES.search(words):
+            figures = ()
     left = [item for item in (*proposed, *places) if item not in said]
-    if not left:
-        return None
-    shown = ", ".join(f"“{item}”" for item in left)
-    return (
-        f"{answer.rstrip()}\n\nLưu ý: {shown} trong tệp là do tôi đề xuất, bạn chưa cho chi "
-        "tiết này. Hãy kiểm tra lại trước khi dùng."
-    )
+    notes = []
+    if left:
+        shown = ", ".join(f"“{item}”" for item in left)
+        notes.append(
+            f"Lưu ý: {shown} trong tệp là do tôi đề xuất, bạn chưa cho chi tiết này. Hãy "
+            "kiểm tra lại trước khi dùng."
+        )
+    if figures:
+        shown = ", ".join(f"“{item}”" for item in figures)
+        notes.append(
+            f"Lưu ý: số liệu {shown} trong tệp là do tôi tự đặt, chưa có nguồn. Hãy thay bằng "
+            "số thật hoặc bỏ đi trước khi dùng."
+        )
+    return "\n\n".join([answer.rstrip(), *notes]) if notes else None
