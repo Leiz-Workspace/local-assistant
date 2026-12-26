@@ -38,8 +38,6 @@ VERIFY_SUFFIXES = ("docx", "xlsx", "pptx", "pdf", "svg", "json")
 OPEN_SUFFIXES = ("docx", "xlsx", "pptx")
 FRAME_MAGIC = b"AOV1"
 MAX_COMPARE_INPUTS = 8
-# 16:9 slides, in EMU (13.333 x 7.5 inches).
-SLIDE_WIDTH, SLIDE_HEIGHT = 12192000, 6858000
 HEADER_FILL = "D9E1F2"
 # Office theme accent colors, one per scatter series in turn.
 SERIES_COLORS = ("4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47")
@@ -93,6 +91,8 @@ def build_docx(plan, images):
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Cm, Pt
 
+    from src.infrastructure.docx_style import style_document
+
     alignment = {
         "left": WD_ALIGN_PARAGRAPH.LEFT,
         "center": WD_ALIGN_PARAGRAPH.CENTER,
@@ -100,6 +100,7 @@ def build_docx(plan, images):
         "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
     }
     document = Document()
+    style_document(document)
     section = document.sections[0]
     section.page_width, section.page_height = Cm(21), Cm(29.7)
     section.left_margin = section.right_margin = Cm(2.2)
@@ -1029,38 +1030,78 @@ def slide_text(frame, items):
 
 
 def build_pptx(plan, images):
-    """Build a 16:9 deck from typed slides with python-pptx's default template; no links or media."""
+    """Build a colored 16:9 deck from typed slides; every text gets a size that fits its box."""
     from pptx import Presentation
-    from pptx.util import Emu, Pt
+    from pptx.util import Emu
+
+    from src.infrastructure import deck_style as style
 
     deck = Presentation()
-    deck.slide_width, deck.slide_height = Emu(SLIDE_WIDTH), Emu(SLIDE_HEIGHT)
+    style.style_deck(deck)
     layouts = deck.slide_layouts
-    margin = Emu(457200)
-    top = Emu(1600200)
-    width = Emu(SLIDE_WIDTH - 2 * 457200)
-    height = Emu(SLIDE_HEIGHT - 1600200 - 457200)
+    margin, top = Emu(style.MARGIN), Emu(style.BODY_TOP)
+    width, height = Emu(style.CONTENT_WIDTH), Emu(style.BODY_HEIGHT)
+
+    def fit(shape, items, sizes, box, **options):
+        # The first size is the layout's own, so a text that fits it stays unformatted.
+        size = style.fitting_size(items, sizes, *box, **options)
+        if size != sizes[0]:
+            style.set_size(shape.text_frame, size)
+
     for item in plan["slides"]:
         layout = item["layout"]
         if layout == "title":
             slide = deck.slides.add_slide(layouts[0])
             slide.shapes.title.text = item["title"]
             subtitle = slide.placeholders[1]
+            fit(
+                slide.shapes.title,
+                [item["title"]],
+                style.COVER_SIZES,
+                (width, style.COVER_HEIGHT),
+                bold=True,
+            )
             if item["subtitle"]:
                 subtitle.text = item["subtitle"]
+                fit(
+                    subtitle,
+                    item["subtitle"].split("\n"),
+                    style.SUBTITLE_SIZES,
+                    (width, style.SUBTITLE_HEIGHT),
+                )
             else:
                 subtitle.element.getparent().remove(subtitle.element)
         elif layout == "bullets":
             slide = deck.slides.add_slide(layouts[1])
             slide.shapes.title.text = item["title"]
             slide_text(slide.placeholders[1].text_frame, item["bullets"])
+            fit(
+                slide.placeholders[1],
+                item["bullets"],
+                style.BODY_SIZES,
+                (width, height),
+                indent=style.BULLET_INDENT,
+            )
         elif layout == "two_column":
             slide = deck.slides.add_slide(layouts[3])
             slide.shapes.title.text = item["title"]
+            # Both columns get the size of the fuller one.
+            size = min(
+                style.fitting_size(
+                    item[key],
+                    style.BODY_SIZES,
+                    style.COLUMN_WIDTH,
+                    height,
+                    indent=style.BULLET_INDENT,
+                )
+                for key in ("left", "right")
+            )
             for index, key in ((1, "left"), (2, "right")):
                 placeholder = slide.placeholders[index]
                 if item[key]:
                     slide_text(placeholder.text_frame, item[key])
+                    if size != style.BODY_SIZES[0]:
+                        style.set_size(placeholder.text_frame, size)
                 else:
                     placeholder.element.getparent().remove(placeholder.element)
         else:
@@ -1069,16 +1110,18 @@ def build_pptx(plan, images):
             if layout == "table":
                 rows = item["table"]
                 columns = max(len(row) for row in rows)
+                # In line with the text of the title, which stands inside its box.
+                left, wide = Emu(margin + style.INSET), Emu(width - 2 * style.INSET)
+                size, heights = style.table_rows(rows, wide, height)
                 shape = slide.shapes.add_table(
-                    len(rows), columns, margin, top, width, Emu(370840 * len(rows))
+                    len(rows), columns, left, top, wide, Emu(sum(heights))
                 )
                 for row_index, row in enumerate(rows):
+                    shape.table.rows[row_index].height = Emu(heights[row_index])
                     for column_index in range(columns):
                         cell = shape.table.cell(row_index, column_index)
                         cell.text = row[column_index] if column_index < len(row) else ""
-                        for paragraph in cell.text_frame.paragraphs:
-                            for run in paragraph.runs:
-                                run.font.size = Pt(14)
+                        style.set_size(cell.text_frame, size)
             else:
                 data, pixels_wide, pixels_high = png_bytes(images[item["image"]])
                 # Fit the picture inside the content area, keeping its aspect ratio.
@@ -1094,6 +1137,14 @@ def build_pptx(plan, images):
                     Emu(shown_wide),
                     Emu(shown_high),
                 )
+        if layout != "title":
+            fit(
+                slide.shapes.title,
+                [item["title"]],
+                style.TITLE_SIZES,
+                (width, style.TITLE_HEIGHT),
+                bold=True,
+            )
         if item["notes"]:
             slide.notes_slide.notes_text_frame.text = item["notes"]
     properties = deck.core_properties
