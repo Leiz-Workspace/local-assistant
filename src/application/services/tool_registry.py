@@ -33,6 +33,7 @@ from src.application.services.file_edit_intent import asks_edit
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
 from src.application.services import tool_retrieval_guard
+from src.application.services.plan_review import misread_request, read_words
 from src.application.services.connectors import (
     ConnectorError,
     argument_problems,
@@ -975,6 +976,9 @@ class ToolRegistry:
         # Set by the agent loop before a creation step: the source text this turn read, or
         # None when the turn read nothing (source_check compares the file's names with it).
         self.sources = None
+        # The same texts on every O3 creation step, also when the turn read nothing: a name or
+        # a fact found there is not an invented one (ADR-203 §34).
+        self.given = ()
         self.run_id = uuid4()
         self.file_tools = HarnessFileTools(store, owner) if store is not None else None
         self.memory = memory
@@ -1882,6 +1886,15 @@ class ToolRegistry:
         texts = getattr(self.memory_turn, "user_texts", ()) or ()
         return texts[0] if texts and isinstance(texts[0], str) else ""
 
+    def heard_arguments(self, name, args):
+        """The arguments with the user's own line where the file is planned from it."""
+        owner = self._owner_text()
+        if CREATE_TOOLS.get(name) not in ("docx", "md", "pdf") or not misread_request(
+            owner, str(args.get("request", "")), prose=True
+        ):
+            return args
+        return {**args, "request": read_words(owner)[:REQUEST_CHARS]}
+
     def _creation_handler(self, name):
         """Run one creation tool through the explicit chat tool and keep its new artifacts."""
         explicit = CREATE_TOOLS[name]
@@ -1911,6 +1924,7 @@ class ToolRegistry:
                 attachment_ids=self.attachment_ids,
                 sources=None if name == "image.generate" else self.sources,
                 owner_text=self._owner_text(),
+                given=self.given,
             )
             outcome = await self.tools.run(self.owner, call, run_id=self.run_id)
             if outcome.failed:

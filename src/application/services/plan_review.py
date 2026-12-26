@@ -14,6 +14,7 @@ import copy
 import re
 from dataclasses import dataclass
 
+from src.application.services.creation_intent import creation_intent
 from src.application.services.file_claim_guard import fold
 from src.application.services.office_plan_contract import (
     OfficePlanError,
@@ -280,6 +281,33 @@ OFFICE_WORDS = tuple(
         ("cat nuoc", "cắt nước"),
         ("ho gia dinh", "hộ gia đình"),
         ("uy ban nhan dan", "ủy ban nhân dân"),
+        # Measured 2026-12-26 on 35 requests: "đơn vệ sinh", "tổ tư vấn", "đăng ký kết hôn",
+        # "phong chay" (a fast), "tháng máy", "tổ chức Tết", "chế độ thuế", "quý lớp".
+        ("tong ve sinh", "tổng vệ sinh"),
+        ("don ve sinh", "dọn vệ sinh"),
+        ("to tu quan", "tổ tự quản"),
+        ("dam cuoi", "đám cưới"),
+        ("tat nien", "tất niên"),
+        ("cuong che", "cưỡng chế"),
+        ("no thue", "nợ thuế"),
+        ("phong chay chua chay", "phòng cháy chữa cháy"),
+        ("phong chay", "phòng cháy"),
+        ("trom cap", "trộm cắp"),
+        ("bao tri thang may", "bảo trì thang máy"),
+        ("hop mat", "họp mặt"),
+        ("cuu hoc sinh", "cựu học sinh"),
+        ("dong huong", "đồng hương"),
+        ("thu ho tien", "thu hộ tiền"),
+        ("tien rac", "tiền rác"),
+        ("quy lop", "quỹ lớp"),
+        ("ban kiem diem", "bản kiểm điểm"),
+        ("di hoc muon", "đi học muộn"),
+        ("hien mau nhan dao", "hiến máu nhân đạo"),
+        ("uy quyen", "ủy quyền"),
+        ("tuyen bao ve", "tuyển bảo vệ"),
+        ("chi tieu noi bo", "chi tiêu nội bộ"),
+        ("treo co", "treo cờ"),
+        ("nha tro", "nhà trọ"),
     )
 )
 
@@ -291,7 +319,8 @@ COMMON_WORDS = tuple(
     for words in (
         "thông báo|theo dõi|chi phí|danh sách|kế hoạch|báo cáo|quyết định|chung cư|"
         "đám cưới|đơn xin|đơn giá|số lượng|thành tiền|họ tên|tổng cộng|khách hàng|"
-        "nhân viên|học sinh|chủ nhật|vệ sinh|an ninh|quản lý|nội quy|giới thiệu"
+        "nhân viên|học sinh|sáng chủ nhật|chiều chủ nhật|tối chủ nhật|chủ nhật|vệ sinh|"
+        "an ninh|quản lý|nội quy|giới thiệu"
     ).split("|")
 )
 ROWS = re.compile(r"\b(\d+) dong\b", re.IGNORECASE)
@@ -353,7 +382,7 @@ def reworded_wrongly(request, argument):
     line = flat(request)
     if not is_unaccented(line):
         return False
-    said = flat(argument).lower()
+    said = flat(argument).lower().replace("uỷ", "ủy")
     if any(words not in said for _, words in office_words(line)):
         return True
     if set(UNIT_NUMBER.findall(fold(argument))) - set(UNIT_NUMBER.findall(fold(line))):
@@ -369,6 +398,24 @@ def reworded_wrongly(request, argument):
         if lost == 2:
             return True
     return False
+
+
+DRAFT_LINES = 4
+
+
+def misread_request(owner, argument, prose=False):
+    """True when a file is planned from the user's own line, not from the model's wording.
+
+    Only for a message that asks for one kind of file: with two, each call's wording rightly
+    leaves out the other one. In a ``prose`` request a wording that is a whole draft is the
+    model's own text: one had "dọn vệ sinh" right and still headed the notice "DỖN VỆNH SẠCH
+    KẺ PHỐ" (2026-12-26). A workbook's lines are its columns, so they are kept.
+    """
+    if not owner or len(creation_intent(owner)) != 1 or not names_one_file(owner):
+        return False
+    lines = [line for line in argument.splitlines() if line.strip()]
+    draft = prose and len(lines) >= DRAFT_LINES and bool(office_words(owner))
+    return draft or reworded_wrongly(owner, argument)
 
 
 def read_words(request):
@@ -581,7 +628,39 @@ def without_remark(decoded):
     return {**decoded, "blocks": blocks[:-1]}
 
 
-def review_lines(plan, faults=(), missing=(), open_places=(), deadlines=(), sums=()):
+def _joined(value):
+    """A text on one line; any other value is left for the plan check."""
+    return " ".join(value.split()) if type(value) is str and "\n" in value else value
+
+
+def one_line_titles(decoded):
+    """The decoded plan with each title, heading and table header on one line.
+
+    CORE wrote the heading "THÔNG BÁO SỐ 45/TB-TDP\\nHỌP TỔ DÂN PHỐ", and that line break alone
+    refused the whole file in 5 of 22 runs (2026-12-26).
+    """
+    mended = {**decoded, "title": _joined(decoded.get("title"))}
+    for name, field in (("blocks", "text"), ("slides", "title")):
+        if type(decoded.get(name)) is not list:
+            continue
+        mended[name] = [
+            {**item, field: _joined(item.get(field))}
+            if type(item) is dict
+            and (name == "slides" or item.get("type") == "heading")
+            and field in item
+            else {**item, "header": [_joined(cell) for cell in item["header"]]}
+            if type(item) is dict and type(item.get("header")) is list
+            else item
+            for item in decoded[name]
+        ]
+    if "title" not in decoded:
+        del mended["title"]
+    return mended
+
+
+def review_lines(
+    plan, faults=(), missing=(), open_places=(), deadlines=(), sums=(), people=()
+):
     """What the answer is told about the faults that stay in the stored file."""
     lines = []
     if faults:
@@ -606,6 +685,12 @@ def review_lines(plan, faults=(), missing=(), open_places=(), deadlines=(), sums
             "Số tiền trong tệp do bạn tự đặt, người dùng chưa cho: "
             + "; ".join(sums[:SHOWN])
             + ". Hãy nói rõ để người dùng sửa lại trước khi dùng."
+        )
+    if people:
+        lines.append(
+            "Tên người trong tệp do bạn tự đặt, người dùng chưa cho: "
+            + "; ".join(people[:SHOWN])
+            + ". Hãy nói rõ để người dùng thay bằng tên thật."
         )
     if deadlines:
         lines.append(

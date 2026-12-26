@@ -31,7 +31,6 @@ from src.application.services import (
     plan_review,
     plan_wording,
 )
-from src.application.services.creation_intent import creation_intent
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.form_compose import compose, layout_text
 from src.application.services.office_plan_contract import (
@@ -206,17 +205,11 @@ def request_text(call):
 
 
 def reworded_wrongly(call):
-    """True when the file is planned from the user's own line, not from the model's wording.
-
-    Only for a message that asks for one kind of file: with two, each call's wording rightly
-    leaves out the other one.
-    """
-    owner = getattr(call, "owner_text", "")
-    return (
-        bool(owner)
-        and len(creation_intent(owner)) == 1
-        and plan_review.names_one_file(owner)
-        and plan_review.reworded_wrongly(owner, request_text(call))
+    """True when the file is planned from the user's own line, not from the model's wording."""
+    return plan_review.misread_request(
+        getattr(call, "owner_text", ""),
+        request_text(call),
+        prose=call.name in (*PROSE_KINDS, "pdf"),
     )
 
 
@@ -292,14 +285,28 @@ def own_line_note(call):
     """What the answer is told when the file follows the user's line, not the call's wording.
 
     Live 2026-12-26 the file set up "Tổ tự quản khu phố 3" and the answer named the "Tổ công
-    tác Quận Phú Nhuận" of the wording.
+    tác Quận Phú Nhuận" of the wording. A note that the wording "đã hiểu sai" made the answer
+    say that the tool misread the user, so this one only says whose words the file follows.
     """
     if not reworded_wrongly(call):
         return []
     return [
-        "Yêu cầu bạn viết cho công cụ đã hiểu sai câu gõ không dấu, nên tệp được soạn theo "
-        f"câu của người dùng: “{plan_review.read_words(call.owner_text)[:300]}”. Chỉ mô tả "
-        "nội dung có trong tệp; không nhắc tên hay chủ đề trong yêu cầu bạn đã viết."
+        "Tệp được soạn đúng theo câu của người dùng: "
+        f"“{plan_review.read_words(call.owner_text)[:300]}”. Hãy mô tả tệp bằng đúng tên và "
+        "chủ đề có trong tệp."
+    ]
+
+
+def subject_note(values):
+    """The subject line of a filled template, which the answer otherwise guesses.
+
+    Live 2026-12-26 the file set up "Tổ tự quản khu phố 3" and the answer said "tổ tư vấn".
+    """
+    subject = values.get("trich_yeu", "")
+    if type(subject) is not str or not subject.strip():
+        return []
+    return [
+        f"Trích yếu trong tệp: “{subject.strip()[:300]}”. Hãy nêu đúng nguyên văn tên này."
     ]
 
 
@@ -469,7 +476,7 @@ async def write_plan(tools, owner, call, kind, images):
         return raw
 
     def check(raw):
-        decoded = decode_plan(raw)
+        decoded = plan_review.one_line_titles(decode_plan(raw))
         return decoded, validate_plan(kind, decoded, allow_images=bool(images))
 
     retried = False
@@ -563,9 +570,10 @@ def mend_plan(call, kind, decoded, plan, images, now):
             or mended
         )
     elif kind in ("docx", "md"):
-        source = template_source(call)
+        source, people = template_source(call), people_source(call)
         today = now.date()
         notice = plan_wording.is_notice(f"{request}\n{mended['title']}")
+        made_up = plan_wording.names_made_up_people(request)
         moves = moved_dates(content_texts(kind, mended), request, today, notice)
 
         def own_facts(text):
@@ -576,6 +584,8 @@ def mend_plan(call, kind, decoded, plan, images, now):
                 text = plan_wording.without_markdown(text, request)
             text = plan_wording.without_false_committee(text, source)
             text = plan_wording.without_invented_contact(text, source)
+            if not made_up:
+                text = plan_wording.without_invented_people(text, people, notice)
             text = move_dates(text, moves, today)
             if notice:
                 text = coming_months(text, request, today)
@@ -628,7 +638,10 @@ def reviewed(call, kind, decoded, plan, today):
         plan,
         plan_review.formula_faults(plan) if kind == "xlsx" else (),
         missing_details(call, kind, decoded),
-        plan_review.placeholders(content_texts(kind, decoded))
+        [
+            *plan_review.placeholders(content_texts(kind, decoded)),
+            *plan_wording.open_people(decoded.get("blocks") or ()),
+        ]
         if kind in ("docx", "md", "pptx")
         else (),
         plan_wording.invented_deadlines(
@@ -640,6 +653,12 @@ def reviewed(call, kind, decoded, plan, today):
             content_texts(kind, decoded), template_source(call)
         )
         if kind in ("docx", "md")
+        else (),
+        # A turn that read a source has its names checked by check_sources.
+        plan_wording.invented_people(content_texts(kind, decoded), people_source(call))
+        if kind in ("docx", "md")
+        and getattr(call, "sources", None) is None
+        and not plan_wording.names_made_up_people(owner_request(call))
         else (),
     )
     if kind in PROSE_KINDS:
@@ -1194,9 +1213,16 @@ def template_source(call):
             owner_request(call),
             user_text(call.messages),
             *(getattr(call, "sources", None) or ()),
+            *(getattr(call, "given", None) or ()),
             *evidence,
         ]
     )
+
+
+def people_source(call):
+    """Every text a person's name may come from: also the earlier replies."""
+    replies = [m["content"] for m in call.messages if m["role"] == "assistant"]
+    return "\n".join([template_source(call), *replies])
 
 
 async def templated_file(tools, owner, call, template):
@@ -1271,7 +1297,7 @@ async def templated_file(tools, owner, call, template):
             ),
             expired=now.date().isoformat() > template.get("valid_until", "9999"),
         ),
-        review=own_line_note(call),
+        review=[*subject_note(values), *own_line_note(call)],
     )
     return content, plan, ((), ())
 

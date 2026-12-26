@@ -250,6 +250,9 @@ class ToolCall:
     # The owner's own current message in an agent turn, where ``argument`` is the model's
     # wording of it; the document templates trust only this text for facts (ADR-232).
     owner_text: str = ""
+    # The turn's read results and the owner's words and memory: texts that a file's names and
+    # facts may come from. Unlike ``sources`` they never turn the name check on.
+    given: tuple = ()
 
 
 @dataclass

@@ -515,6 +515,20 @@ NOT_SOURCES: frozenset[str] = frozenset(CREATION_KINDS) | {
 }
 
 
+def owner_given(messages, options):
+    """The owner's words: user and system turns, AEVRA.md, memory and the selected skill.
+
+    Review 2026-12-05, ADR-207. A third-party skill (workspace or synced folder) is never the
+    owner's words (ADR-210 §6.6); a legacy manifest has no tier and stays owner text.
+    """
+    selected = options.get("skill")
+    tier = getattr(getattr(selected, "entry", None), "tier", "owner")
+    skill = getattr(selected, "instructions", None) if tier == "owner" else None
+    return owner_words(
+        messages, options.get("instructions"), options.get("memory"), skill
+    )
+
+
 def turn_sources(action_history, owner=""):
     """Return the source text of the turn's executed read steps, or None if none ran.
 
@@ -1556,6 +1570,16 @@ class AgentLoop:
         logger.info("agent_memory_host_proposal step=%d", index)
         return ActionCall("memory.remember", {"text": fact, "approved": False})
 
+    def heard(self, name, args):
+        """The arguments of a call as the answer step reads them.
+
+        A document planned from the user's own line has that line in its call too. With the
+        model's misreading there, an answer told the user that they meant something else
+        (ADR-203 §34).
+        """
+        correct = getattr(self.registry, "heard_arguments", None)
+        return correct(name, args) if callable(correct) else args
+
     def note_read(self, tool, state):
         """Tell the registry a completed step read outside content (taint gate, ADR-207 §3.3)."""
         if state != "completed" or tool in UNTAINTED_AGENT_TOOLS:
@@ -2228,7 +2252,9 @@ class AgentLoop:
                             "type": "function",
                             "function": {
                                 "name": name,
-                                "arguments": json.dumps(args, ensure_ascii=False),
+                                "arguments": json.dumps(
+                                    self.heard(name, args), ensure_ascii=False
+                                ),
                             },
                         }
                         for position, name, args in named
@@ -2256,6 +2282,10 @@ class AgentLoop:
             effective_effect(spec) in {"A", "W", "X"} for _p, spec, _a in specs
         )
         if non_read:
+            if hasattr(self.registry, "given"):
+                # What a new file may name: the turn's read results and the owner's words.
+                owner = owner_given(conversation or (), options)
+                self.registry.given = turn_sources(action_history, owner) or (owner,)
             # Sequential: the step's calls reduce to the one non-read call; anything else
             # the model named in this step waits for a later step.
             await self._run_o3_one(
@@ -2757,25 +2787,8 @@ class AgentLoop:
                     and not data_read(action_history)
                 )
                 if hasattr(self.registry, "sources"):
-                    # The owner's words: user and system turns, AEVRA.md, memory and the
-                    # skill the owner selected (review 2026-12-05, ADR-207). A third-party
-                    # skill (workspace or synced folder) is never the owner's words
-                    # (ADR-210 §6.6); a legacy manifest has no tier and stays owner text.
-                    selected = options.get("skill")
-                    tier = getattr(getattr(selected, "entry", None), "tier", "owner")
-                    skill = (
-                        getattr(selected, "instructions", None)
-                        if tier == "owner"
-                        else None
-                    )
                     self.registry.sources = turn_sources(
-                        action_history,
-                        owner_words(
-                            messages,
-                            options.get("instructions"),
-                            options.get("memory"),
-                            skill,
-                        ),
+                        action_history, owner_given(messages, options)
                     )
             focus = (
                 page_focus(
