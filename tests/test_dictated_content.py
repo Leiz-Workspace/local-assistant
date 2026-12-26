@@ -201,8 +201,8 @@ def test_the_answer_sees_the_whole_text_of_a_short_file():
     ],
     ids=["long", "table"],
 )
-def test_a_longer_file_keeps_its_outline_only(extra):
+def test_a_longer_file_shows_its_text_by_section(extra):
     blocks = [paragraph("Tắt đèn."), extra]
     plan = validate_plan("docx", {"title": "Điện", "blocks": blocks})
     lines, _ = document_tools.describe_plan("docx", plan)
-    assert "- Tắt đèn." not in lines
+    assert "- Tắt đèn." not in lines and "  - Tắt đèn." in lines

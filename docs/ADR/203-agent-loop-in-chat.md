@@ -1059,3 +1059,22 @@ Rollback: revert the commit. No flag and no migration.
 **Limits.** The line is added to the answer the agent loop writes. An answer written by a second call, after the step limit, does not get it.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 38. The answer sees the text of a new file, and a proposed place is named (2026-12-26)
+
+**Defect.** In the web check of §37 one answer listed gloves that the file never asked for and took the hour the committee arrives for a rule. Another did not say that its meeting place, "sân tập thể dục khu phố", was the model's own choice.
+
+**Cause.** The answer step got the text of a file only when it was under 800 bytes and had no table. Any other file was summed up by its headings, its tables and the lines with a time or place, so the model guessed the rest. §36 and §37 named made-up times only.
+
+**Decision.**
+
+- *Text.* A longer Word, Markdown or PDF file, or a slide deck, is shown under its headings within 3072 bytes (`section_lines`). A cut is marked, with a note not to guess the rest. When the summary would pass the compaction limit, the text gives way before the tables.
+- *Places.* For a notice, an invitation or a letter, `proposed_places` names the place after a "Địa điểm" label, or after "tại" in a line with a time, when most of its words come from no source. It also names a numbered lane, floor or room that no source gives. "Toàn bộ các tuyến đường" and the like are left out.
+- *The line of §37* now covers places, and leaves out only the times, dates and places the answer itself calls proposed. The same time written two ways is named once.
+- *Mixed sources.* An unaccented request is read line by line, so "chu nhat" still counts next to accented text. One run had called the date of that Sunday proposed.
+
+**Checks.** Development runs of whole chat turns with the real model on a separate app, not a registered measurement. The cleaning line ran 16 times over three stages of the code. No answer read against its file listed work or a requirement that the file does not hold. The five runs on the final code chose no place of their own, so the line on places was seen with the model only in the stage before it. Not yet tried on the production app.
+
+**Limits.** Text past 3072 bytes is not seen. A place in other wording, without a label or a time, is not found. Plans, rules and schedules get no line on proposed places. The content of a slide deck is shown to the answer but not checked: one run invented an address for a residential group.
+
+Rollback: revert the commit. No flag and no migration.

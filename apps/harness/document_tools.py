@@ -704,10 +704,10 @@ def reviewed(call, kind, decoded, plan, today):
     if kind in PROSE_KINDS:
         lines = mended_date_note(call, today) + list(lines)
         if plan_wording.is_notice(f"{owner_request(call)}\n{decoded.get('title', '')}"):
-            facts = plan_wording.event_facts(
-                content_texts(kind, decoded), template_source(call), today
-            )
-            lines = plan_review.event_lines(*facts) + lines
+            texts, source = content_texts(kind, decoded), template_source(call)
+            facts = plan_wording.event_facts(texts, source, today)
+            places = plan_wording.proposed_places(texts, source)
+            lines = plan_review.event_lines(*facts, places) + lines
     lines = own_line_note(call) + list(lines)
     return {**plan, "review": lines} if lines else plan
 
@@ -1062,6 +1062,9 @@ def chart_lines(sheet, spent, limit=CHART_BYTES):
 
 HEADING_BYTES = 2048
 SHORT_TEXT_BYTES = 800
+# The text of a longer file shares this budget: about two pages of Vietnamese.
+TEXT_BYTES = 3072
+TEXT_CUT = "  (phần chữ sau đó đã được lược; không đoán nội dung của phần này)"
 HEADING_CUT = "  (các đề mục còn lại được lược để kết quả ngắn gọn)"
 
 
@@ -1069,7 +1072,7 @@ def short_text_lines(blocks):
     """The whole text of a short document, so the answer quotes the file and not a guess.
 
     Live 2026-12-25: the answer listed three sentences the file did not hold. A longer file,
-    or one with a table or code, keeps its outline only.
+    or one with a table or code, gets ``section_lines``.
     """
     if any(block["type"] not in ("heading", "paragraph", "list") for block in blocks):
         return []
@@ -1084,6 +1087,58 @@ def short_text_lines(blocks):
     return [
         "Toàn văn phần thân của tệp (nếu nêu lại nội dung thì dùng đúng các câu này):",
         *("- " + " ".join(text.split()) for text in texts),
+    ]
+
+
+def section_lines(sections, limit=TEXT_BYTES):
+    """The text of a longer file under its headings, cut to ``limit`` bytes.
+
+    Live 2026-12-26 the answer saw headings and tables only. It listed gloves the file never
+    asked for and took the hour the committee arrives for a rule.
+    """
+    lines = []
+    for title, texts in sections:
+        texts = [" ".join(text.split()) for text in texts if text.strip()]
+        if texts:
+            lines.append(f"  [{' '.join(title.split())}]" if title else "  [Mở đầu]")
+            lines.extend(f"  - {text}" for text in texts)
+    if not lines or not limit:
+        return []
+    return [
+        "Phần chữ trong tệp, theo từng mục (khi tóm tắt chỉ nêu điều có ở đây hoặc trong "
+        "bảng, không thêm việc, yêu cầu hay lý do khác):",
+        *budgeted(lines, [0, False], limit, TEXT_CUT),
+    ]
+
+
+def block_sections(blocks):
+    """(heading, texts) of a document's paragraphs and lists; tables have their own preview."""
+    sections = [("", [])]
+    for block in blocks:
+        if block["type"] == "heading":
+            sections.append((block["text"], []))
+        elif block["type"] == "paragraph":
+            sections[-1][1].append(block["text"])
+        elif block["type"] == "list":
+            sections[-1][1].extend(block["items"])
+    return sections
+
+
+def slide_sections(slides):
+    """(title, texts) of the slides that hold text below their title."""
+    return [
+        (
+            slide["title"],
+            [
+                *([slide["subtitle"]] if slide.get("subtitle") else ()),
+                *(
+                    item
+                    for key in ("bullets", "left", "right")
+                    for item in slide.get(key, ())
+                ),
+            ],
+        )
+        for slide in slides
     ]
 
 
@@ -1111,13 +1166,18 @@ def formula_facts(plan):
 
 
 def describe_plan(
-    kind, plan, preview_bytes=PREVIEW_BYTES, chart_bytes=CHART_BYTES, facts=None
+    kind,
+    plan,
+    preview_bytes=PREVIEW_BYTES,
+    chart_bytes=CHART_BYTES,
+    facts=None,
+    text_bytes=TEXT_BYTES,
 ):
-    """Summarize the plan for the answer: counts and the outline, never the whole content.
+    """Summarize the plan for the answer: counts, the outline and a bounded part of the text.
 
-    ``preview_bytes`` and ``chart_bytes`` are the shared budgets of the row previews and
-    chart lines; creation_text lowers them when the whole summary would pass the agent
-    loop's compaction limit.
+    ``preview_bytes``, ``chart_bytes`` and ``text_bytes`` are the shared budgets of the row
+    previews, the chart lines and the text; creation_text lowers them when the whole summary
+    would pass the agent loop's compaction limit.
     """
     lines = []
     if kind == "pptx":
@@ -1143,6 +1203,7 @@ def describe_plan(
                 HEADING_CUT,
             )
         )
+        lines.extend(section_lines(slide_sections(slides), text_bytes))
         stats = dict(
             slides=len(slides),
             tables=count["table"],
@@ -1185,7 +1246,10 @@ def describe_plan(
                 )
             )
         lines.extend(table_lines(kind, blocks, preview_bytes))
-        lines.extend(short_text_lines(blocks))
+        lines.extend(
+            short_text_lines(blocks)
+            or section_lines(block_sections(blocks), text_bytes)
+        )
         if plan.get("dictated"):
             lines.append(
                 f"Ngoài đề mục (nếu có), tệp chỉ có đúng {plan['dictated']} câu hoặc mục "
@@ -1589,9 +1653,9 @@ def creation_text(kind, row, plan, unsourced=((), ())):
     """The creation tool's observation text and result for a stored artifact and its plan.
 
     Headings, charts and the text-formula note are bounded on their own; when a maximal
-    plan still passes SUMMARY_BYTES, the row previews get the largest budget that fits, and
-    with no preview left the chart lines go too, so the loop never compacts the middle of
-    the summary away. The budget is searched, not derived from the overflow: previews
+    plan still passes SUMMARY_BYTES, the text of the file gives way first. Then the row
+    previews get the largest budget that fits, and with no preview left the chart lines go
+    too, so the loop never compacts the middle of the summary away. The budget is searched, not derived from the overflow: previews
     often spend far less than PREVIEW_BYTES (review of 7e788d5).
     """
     if "form" in plan:
@@ -1600,13 +1664,16 @@ def creation_text(kind, row, plan, unsourced=((), ())):
 
     facts = formula_facts(plan) if kind == "xlsx" else None
 
-    def fits(preview_bytes, chart_bytes=CHART_BYTES):
+    def fits(preview_bytes, chart_bytes=CHART_BYTES, text_bytes=0):
         text, stats = summary_text(
-            kind, row, plan, preview_bytes, chart_bytes, facts, unsourced
+            kind, row, plan, preview_bytes, chart_bytes, facts, unsourced, text_bytes
         )
         return len(text.encode()) <= SUMMARY_BYTES, text, stats
 
-    good, text, stats = fits(PREVIEW_BYTES)
+    for text_bytes in range(TEXT_BYTES, -1, -TEXT_BYTES // 6):
+        good, text, stats = fits(PREVIEW_BYTES, text_bytes=text_bytes)
+        if good:
+            break
     if not good:
         chart_bytes = CHART_BYTES if fits(0)[0] else 0
         low, high = 0, PREVIEW_BYTES
@@ -1636,8 +1703,9 @@ def summary_text(
     chart_bytes=CHART_BYTES,
     facts=None,
     unsourced=((), ()),
+    text_bytes=TEXT_BYTES,
 ):
-    """The observation text of one created file with the given preview and chart budgets."""
+    """The observation text of one created file with the given budgets."""
     lines = [
         f"Host đã tạo tệp qua /{kind} (công cụ {TOOL_NAMES[kind]}, lớp A, chỉ tạo tệp mới) "
         "từ kế hoạch JSON có kiểu do mô hình viết; host dựng tệp trong sandbox không mạng "
@@ -1645,7 +1713,9 @@ def summary_text(
         "theo danh sách cho phép). " + UNTRUSTED,
         *artifact_lines(row),
     ]
-    summary, stats = describe_plan(kind, plan, preview_bytes, chart_bytes, facts)
+    summary, stats = describe_plan(
+        kind, plan, preview_bytes, chart_bytes, facts, text_bytes
+    )
     lines.extend(summary)
     lines.extend(plan.get("review", ()))
     names, marked = unsourced

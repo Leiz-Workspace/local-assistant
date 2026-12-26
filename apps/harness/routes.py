@@ -158,7 +158,12 @@ from src.application.services.special_literals import (
 from src.application.ports.inference import InferenceFailure
 from src.infrastructure.summary_cache import BoundSummaryCache
 from src.infrastructure.artifact_store import canonical_uuid
-from src.application.services.plan_review import proposed_in, right_accents
+from src.application.services.plan_review import (
+    PROPOSED,
+    PROPOSED_PLACES,
+    proposed_in,
+    right_accents,
+)
 from src.application.services.review_output_contract import (
     NAME as REVIEW_NAME,
     validate_target,
@@ -2360,20 +2365,22 @@ def answer_for_unaccented(result, messages):
     return answer if answer != result.answer else None
 
 
-def answer_with_proposed_times(result):
-    """The answer that also says which times of a new notice nobody gave, or None as it is."""
+def answer_with_proposed_details(result):
+    """The answer that also says which times and places nobody gave, or None as it is."""
     if not getattr(result, "artifacts", None):
         return None
-    proposed = [
-        item
+    told = "\n".join(
+        observation.text
         for observation in getattr(result, "observations", None) or ()
         if observation.state == "completed"
         and tool_registry.CREATE_TOOLS.get(observation.tool, "image") != "image"
-        for item in proposed_in(observation.text)
-    ]
-    answer = with_proposal_note(result.answer, list(dict.fromkeys(proposed)))
+    )
+    proposed, places = proposed_in(told, PROPOSED), proposed_in(told, PROPOSED_PLACES)
+    answer = with_proposal_note(result.answer, proposed, places)
     if answer is not None:
-        LOGGER.info("answer_proposal_note_added count=%d", len(proposed))
+        LOGGER.info(
+            "answer_proposal_note_added times=%d places=%d", len(proposed), len(places)
+        )
     return answer
 
 
@@ -3694,7 +3701,7 @@ async def run_agent_registry(
         own_terms = answer_for_unaccented(result, messages)
         if own_terms is not None:
             result.answer = own_terms
-        noted = answer_with_proposed_times(result)
+        noted = answer_with_proposed_details(result)
         if noted is not None:
             result.answer = noted
         if fileless_turn(body, inputs, registry, result):
