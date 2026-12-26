@@ -22,7 +22,12 @@ def build_docx(payload, path):
     from docx.enum.style import WD_STYLE_TYPE
     from docx.shared import Inches, Pt, RGBColor
 
+    from src.infrastructure.docx_style import BODY_SIZE, style_document
+    from src.infrastructure.office_theme import FONT
+
     document = Document()
+    # Without this the theme's font wins over the name set on a heading below.
+    style_document(document)
     section = document.sections[0]
     section.page_width, section.page_height = Inches(8.5), Inches(11)
     section.top_margin = section.bottom_margin = section.left_margin = (
@@ -34,15 +39,15 @@ def build_docx(payload, path):
             if name in document.styles
             else document.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
         )
-        style.font.name = "Noto Sans"
+        style.font.name = FONT
         style.font.color.rgb = RGBColor(0, 0, 0)
         style.font.underline = False
         style.font.italic = False
         for border in list(style.element.xpath("./w:pPr/w:pBdr")):
             border.getparent().remove(border)
         style.font.size = Pt(
-            {"Title": 22, "Heading 1": 15, "Heading 2": 12, "Metadata": 10}.get(
-                name, 11
+            {"Title": 22, "Heading 1": 15, "Heading 2": 13, "Metadata": 11}.get(
+                name, BODY_SIZE
             )
         )
         style.paragraph_format.line_spacing = 1.15

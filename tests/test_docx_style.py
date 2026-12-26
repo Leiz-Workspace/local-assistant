@@ -5,9 +5,10 @@ import zipfile
 
 import pytest
 from docx import Document
+from docx.shared import Pt
 
 from src.application.services.office_plan_contract import validate_plan
-from src.infrastructure.docx_style import BODY_SIZE
+from src.infrastructure.docx_style import BODY_SIZE, restyle_text
 from src.infrastructure.office_create_worker import create
 from src.infrastructure.office_theme import FONT
 
@@ -72,3 +73,36 @@ def test_no_part_names_the_old_fonts(content):
     assert "asciiTheme" not in styles and "hAnsiTheme" not in styles
     assert 'latin typeface="Calibri"' not in theme
     assert 'latin typeface="Cambria"' not in theme
+
+
+def test_a_file_made_from_plain_text_gets_the_font_and_size():
+    source = Document()
+    source.styles["Normal"].font.name = "Liberation Mono"
+    source.styles["Normal"].font.size = Pt(10)
+    run = source.add_paragraph().add_run("Kính gửi")
+    run.font.name, run.font.size = "Liberation Mono", Pt(10)
+    raw = io.BytesIO()
+    source.save(raw)
+    restyled = Document(io.BytesIO(restyle_text(raw.getvalue())))
+    (run,) = restyled.paragraphs[0].runs
+    assert run.text == "Kính gửi"
+    assert (run.font.name, run.font.size.pt) == (FONT, BODY_SIZE)
+    assert restyled.styles["Normal"].font.name == FONT
+
+
+def test_a_research_report_names_no_other_font(tmp_path):
+    from src.infrastructure.report_export_worker import build_docx
+
+    styles = ("Title", "Heading1", "Heading2", "Normal", "Quote", "Metadata")
+    payload = {
+        "blocks": [{"style": style, "text": f"Đoạn {style}"} for style in styles],
+        "source_markdown_sha256": "0" * 64,
+        "assessment_sha256": "1" * 64,
+        "assessed_at": "2026-12-26T09:00:00+00:00",
+    }
+    build_docx(payload, tmp_path / "report.docx")
+    document = Document(tmp_path / "report.docx")
+    fonts = {resolved(row.style, "name") for row in document.paragraphs}
+    assert len(document.paragraphs) == len(styles) and fonts == {FONT}
+    # A theme font on a heading would win over the name in Word.
+    assert "asciiTheme" not in document.styles.element.xml

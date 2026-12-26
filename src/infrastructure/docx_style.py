@@ -5,6 +5,9 @@ documents are written in black Times New Roman, 13 or 14 points (Decree 30/2020)
 are changed, not the single texts, so text the user adds later looks the same.
 """
 
+import io
+
+from docx import Document
 from docx.oxml.ns import qn
 from docx.shared import Pt
 
@@ -22,6 +25,25 @@ def set_font(fonts):
     for script in SCRIPTS:
         fonts.attrib.pop(qn(f"w:{THEME[script]}"), None)
         fonts.set(qn(f"w:{script}"), FONT)
+
+
+def restyle_text(data):
+    """A Word file that LibreOffice made from plain text, in the same font and size.
+
+    LibreOffice sets such a text in a fixed-width font of 10 points.
+    """
+    document = Document(io.BytesIO(data))
+    for root in (document.styles.element, document.element):
+        for fonts in root.iter(qn("w:rFonts")):
+            set_font(fonts)
+        for name in ("w:sz", "w:szCs"):
+            for size in root.iter(qn(name)):
+                size.set(qn("w:val"), str(BODY_SIZE * 2))
+    document.styles["Normal"].font.name = FONT
+    document.styles["Normal"].font.size = Pt(BODY_SIZE)
+    output = io.BytesIO()
+    document.save(output)
+    return output.getvalue()
 
 
 def style_document(document):

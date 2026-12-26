@@ -1128,10 +1128,10 @@ Rollback: revert the commit. No flag and no migration. Decks already made are no
 
 **Defect.** The owner saw that the Word files of the web checks are not in Times New Roman. They were in 11 point Cambria with blue Calibri headings, the default template of python-docx. Only the ADR-232 templates set the font.
 
-**Decision** (`src/infrastructure/docx_style.py`). The styles and the theme of an ordinary Word file name Times New Roman. Text is 13 points; headings are black and bold, 14 points at level 1 and 13 below, with level 3 also italic. These follow Decree 30/2020. PDF files made from a Word plan follow. Code blocks keep Consolas. Margins, spacing and alignment are unchanged.
+**Decision** (`src/infrastructure/docx_style.py`). The styles and the theme of an ordinary Word file name Times New Roman. Text is 13 points; headings are black and bold, 14 points at level 1 and 13 below, with level 3 also italic. These follow Decree 30/2020. PDF files made from a Word plan follow. A Word file converted from text or Markdown gets the same font and size (`restyle_text`). So does the export of a research report (ADR-077), which was in Noto Sans; its headings now name the font too, since the theme's font won over it in Word. Code blocks keep Consolas. Margins, spacing and alignment are unchanged.
 
 **Checks.** `tests/test_docx_style.py`, and a sample converted with LibreOffice, whose PDF embeds Times New Roman and a symbol font for the bullets only.
 
-**Limits.** An edit of an existing file keeps that file's fonts. A text or Markdown file converted to Word gets LibreOffice's fonts, and the export of a research report keeps its own fixed format in Noto Sans.
+**Limits.** An edit of an existing file keeps that file's fonts. A text or Markdown file converted to Word is still copied as plain text, so Markdown marks stay visible; the same file converted to PDF keeps LibreOffice's fixed-width font.
 
 Rollback: revert the commit. No flag and no migration. Files already made are not changed.

@@ -1259,6 +1259,10 @@ def convert(source_bytes, source, target, root):
         return data, checks.verify_pdf_output(data)
     if target == "docx":
         data = checks.normalize_targets(data)
+        if source in ("md", "txt"):
+            from src.infrastructure.docx_style import restyle_text
+
+            data = restyle_text(data)
         return data, checks.verify_docx_output(data)
     if target == "xlsx":
         data = checks.normalize_targets(data)
