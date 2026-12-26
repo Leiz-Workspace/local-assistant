@@ -20,7 +20,10 @@ from pathlib import Path
 from src.application.services import plan_wording
 from src.application.services.plan_review import right_accents
 from src.application.services.stated_details import (
+    coming_months,
     missing_details,
+    move_dates,
+    moved_dates,
     only_moment,
     stated_moment,
     weekdays,
@@ -713,6 +716,11 @@ def clean_values(template, raw, source, today):
 
     def own_words(text):
         text = plan_wording.without_asides(right_accents(text, source), source)
+        text = plan_wording.without_doubts(text, source) or text
+        text = plan_wording.without_false_committee(text, source)
+        text = plan_wording.without_invented_contact(text, source)
+        if notice:
+            text = coming_months(text, source, today)
         return plan_wording.open_deadlines(text, source, today) if notice else text
 
     for field in fields:
@@ -834,12 +842,18 @@ def clean_values(template, raw, source, today):
         if not value and field.get("required"):
             missing.append(field["label"])
         values[key] = value
+    moves = moved_dates(plan_wording.all_texts(values), source, today, notice)
+    for field in fields:
+        if moves and field.get("write"):
+            values[field["key"]] = plan_wording.rewrite(
+                values[field["key"]], lambda text: move_dates(text, moves, today)
+            )
     labels = [
         label
         for text in plan_wording.all_texts(values)
         for label in plan_wording.open_labels(text)
     ]
-    missing += [f"thời hạn ({label})" for label in dict.fromkeys(labels)]
+    missing += [f"chỗ trống ({label})" for label in dict.fromkeys(labels)]
     values["title"] = file_title(template, raw.get("title", ""), source)
     sign_for_head(template, values)
     sign_for_body(template, values, source)

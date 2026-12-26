@@ -13,8 +13,19 @@ import re
 from datetime import date
 
 from src.application.services.file_claim_guard import fold
-from src.application.services.stated_details import dates, same_time, times, weekdays
+from src.application.services.stated_details import (
+    dates,
+    money,
+    same_time,
+    times,
+    weekdays,
+)
+from src.application.services.vietnamese_money import amounts
 
+TO_DO_CELL = re.compile(
+    r"^can (?:duoc )?(?:kiem tra|bo sung|dien|xac nhan|xac minh|cap nhat)\b(?!.*\bvoi\b)"
+)
+MONEY_UNIT = re.compile(r"\d ?(?:đ|đồng|vnđ|vnd|nghìn|ngàn|triệu)(?!\w)", re.IGNORECASE)
 OPEN = re.compile(r"…|\.{3}|_{3}|\[[^\[\]\n]{2,40}\]")
 ASIDE = re.compile(r"[ \t]*\((?P<note>[^()\n]{4,160})\)")
 FILL = r"\b(?:dien|bo sung|cap nhat|chinh sua|thay|xac nhan|kiem tra)\b"
@@ -24,6 +35,24 @@ TO_AUTHOR = re.compile(rf"^(?:nguoi (?:dung|soan(?: thao)?)|user)\b.*{FILL}")
 MAYBE_AUTHOR = re.compile(
     rf"^(?:ban|can|vui long|hay|se)\b.*{FILL}.*"
     r"\b(?:cu the|sau|truoc khi|cho trong|vao day|cho nay|thuc te)\b"
+)
+# "(cụ thể ngày tháng cần xác nhận lại)": the planner is not sure of its own detail.
+DETAIL = (
+    r"\b(?:ngay|gio|thoi gian|dia diem|dia chi|so dien thoai|so tai khoan|thong tin)\b"
+)
+CHECK = r"\bcan (?:duoc )?(?:kiem tra|xac nhan|xac minh|doi chieu)\b"
+UNSURE = re.compile(
+    rf"^(?:hoac )?(?:cu the )?{DETAIL}.{{0,40}}?"
+    rf"(?:{CHECK}|\bcan (?:duoc )?(?:dien|bo sung)\b)(?!.*\bvoi\b)"
+)
+# "ngày tháng cụ thể cần được kiểm tra lại để đảm bảo chính xác trước khi gửi thông báo".
+UNSURE_SENTENCE = re.compile(
+    rf"{DETAIL}.{{0,60}}?{CHECK} lai\b(?=.*(?:\bchinh xac\b|"
+    r"\btruoc khi (?:gui|phat hanh|ban hanh|in|thong bao)\b))"
+)
+# A whole table cell: "Cần kiểm tra số điện thoại cụ thể của Ban Quản lý".
+UNSURE_CELL = re.compile(
+    rf"^can (?:kiem tra|bo sung|dien|xac nhan|cap nhat) (?:lai )?{DETAIL}.{{0,60}}$"
 )
 
 LEAD = (
@@ -82,12 +111,129 @@ def without_asides(text, request):
 
     def drop(match):
         note = fold(match["note"])
-        if not (TO_AUTHOR.search(note) or MAYBE_AUTHOR.search(note)):
+        if not any(
+            pattern.search(note) for pattern in (TO_AUTHOR, MAYBE_AUTHOR, UNSURE)
+        ):
             return match[0]
         rest = text[: match.start()] + text[match.end() :]
         return "" if OPEN.search(rest) else " ……"
 
     return ASIDE.sub(drop, text)
+
+
+def without_doubts(text, request):
+    """``text`` without the sentences that say a detail of the file must be checked again.
+
+    Live 2026-12-26 a notice told the residents that its date "cần được kiểm tra lại ... trước
+    khi gửi thông báo chính thức". Empty when the text holds nothing else.
+    """
+    if re.search(CHECK, fold(request)):
+        return text
+    if UNSURE_CELL.search(fold(text.strip())):
+        return "………………"
+    parts = re.split(r"(?<=[.!?])([ \t]+|\n+)", text)
+    kept = [
+        part + gap
+        for part, gap in zip(parts[::2], [*parts[1::2], ""], strict=True)
+        if not UNSURE_SENTENCE.search(fold(part))
+    ]
+    return text if len(kept) == len(parts[::2]) else "".join(kept).strip()
+
+
+def without_author_blocks(blocks, request):
+    """The blocks without a paragraph of doubts and without a table of things left to do.
+
+    Live 2026-12-26 a notice ended with a table "Nội dung cần kiểm tra", each row marked "Cần
+    xác nhận lại" or "Cần điền vào". The heading that introduces such a table goes with it.
+    """
+    if re.search(r"\bkiem tra\b|\bchecklist\b|\bcan (?:bo sung|dien)\b", fold(request)):
+        return blocks
+    kept = []
+    for block in blocks:
+        if block.get("type") == "paragraph":
+            if not without_doubts(block["text"], request):
+                continue
+        elif block.get("type") == "table":
+            last = [
+                fold(cell["value"] if type(cell) is dict else cell)
+                for row in block.get("rows") or []
+                for cell in row[-1:]
+                if type(cell) is str
+                or (type(cell) is dict and type(cell.get("value")) is str)
+            ]
+            if last and sum(bool(TO_DO_CELL.search(cell)) for cell in last) * 2 > len(
+                last
+            ):
+                if kept and kept[-1].get("type") == "heading":
+                    kept.pop()
+                continue
+        kept.append(block)
+    return kept or blocks
+
+
+BOLD_MARK = re.compile(r"\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*")
+RULE_LINE = re.compile(r"\n[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*(?=\n)")
+
+
+def without_markdown(text, request):
+    """Word text without Markdown's "**" and "---", which a Word file shows as they are."""
+    if "**" in request or "---" in request:
+        return text
+    return re.sub(r"\n{3,}", "\n\n", RULE_LINE.sub("", BOLD_MARK.sub(r"\1", text)))
+
+
+# A number people pay to or call: a wrong one does harm, so it is never left invented.
+CONTACT_NUMBER = re.compile(
+    r"(?P<head>(?<!\w)(?:số tài khoản|số tk|stk|tài khoản số|tài khoản|số điện thoại|"
+    r"điện thoại|sđt|đt|hotline|zalo)(?:[ \t]*:|[ \t]+(?:là|số))?[ \t]*)"
+    r"(?P<number>\+?\d(?:[ .-]?\d){5,18})(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def without_invented_contact(text, source):
+    """``text`` with dots for an account or telephone number that no source gives.
+
+    Live 2026-12-26 a notice of a fee told people to pay into account "123456789012".
+    """
+    known = re.sub(r"(?<=\d)[ .-](?=\d)", "", source)
+
+    def mend(match):
+        digits = re.sub(r"\D", "", match["number"])
+        return match[0] if digits in known else f"{match['head']}………………"
+
+    return CONTACT_NUMBER.sub(mend, text)
+
+
+# A residents' group, a village or a block has no people's committee: only a commune, a ward
+# or a province has one.
+COMMITTEE = (
+    r"(?:đảng ủy|đảng uỷ|hội đồng nhân dân|hđnd|ủy ban nhân dân|uỷ ban nhân dân|ubnd)"
+)
+NO_COMMITTEE = re.compile(
+    rf"(?<!\w){COMMITTEE}(?:(?:,| và| -| –)? {COMMITTEE})* "
+    r"(?P<unit>(?:tổ dân phố|khu phố|tổ dân cư|thôn|ấp|buôn|chung cư)(?!\w))",
+    re.IGNORECASE,
+)
+
+
+def without_false_committee(text, request):
+    """``text`` with the unit itself where it names a committee such a unit cannot have.
+
+    Live 2026-12-26 a notice was issued by "Ủy ban nhân dân tổ dân phố". A user who wrote it
+    that way keeps it.
+    """
+    if NO_COMMITTEE.search(request) or re.search(
+        r"\b(?:uy ban nhan dan|ubnd) (?:to dan pho|khu pho|to dan cu|thon|ap|buon|chung cu)\b",
+        fold(request),
+    ):
+        return text
+
+    def unit(match):
+        name = match["unit"]
+        return name[0].upper() + name[1:] if match[0][0].isupper() else name
+
+    return NO_COMMITTEE.sub(unit, text)
 
 
 def is_notice(subject):
@@ -121,7 +267,9 @@ def _invented(source, today):
         except ValueError:
             return False
         # A past date is a fact about the past ("xây trước ngày 15/10/1993"), not a deadline.
-        past = match["year"] and moment < today
+        past = (
+            match["year"] and moment < today and fold(match["lead"]).startswith("truoc")
+        )
         return not past and moment.weekday() + 2 not in named
 
     return by_time, by_day
@@ -156,9 +304,41 @@ def invented_deadlines(texts, source, today):
     return list(found)
 
 
+OPEN_CONTACT = re.compile(
+    r"(?<!\w)(?:số tài khoản|số tk|stk|tài khoản|số điện thoại|điện thoại|sđt|đt|hotline|zalo)"
+    r"[^…\n.;,]{0,6}………………",
+    re.IGNORECASE,
+)
+
+
 def open_labels(text):
-    """The open deadlines a text shows, for the answer: "trước …… giờ"."""
-    return [match[0] for match in OPEN_DEADLINE.finditer(text)]
+    """The open deadlines and numbers a text shows, for the answer: "trước …… giờ"."""
+    return [
+        match[0]
+        for pattern in (OPEN_DEADLINE, OPEN_CONTACT)
+        for match in pattern.finditer(text)
+    ]
+
+
+def invented_amounts(texts, source):
+    """Amounts of money of a file that no source gives, as labels."""
+
+    def spaced(text):
+        # "15.000đ/hộ" is read as an amount only with its unit apart.
+        return MONEY_UNIT.sub(
+            lambda match: f"{match[0][0]} {match[0][1:].strip()} ", text
+        )
+
+    known = amounts(spaced(source)) | amounts(source)
+    return list(
+        dict.fromkeys(
+            label
+            for text in texts
+            if MONEY_UNIT.search(text)
+            for value, label in money(spaced(text)).items()
+            if value not in known
+        )
+    )
 
 
 def rewrite(value, change):

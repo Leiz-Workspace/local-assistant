@@ -953,3 +953,27 @@ A deadline is left alone when the request counts from another moment ("đến tr
 **Limits.** Only times with a deadline word are read: an invented place or an invented opening time is not found. Other words can still be misread without accents.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 33. Files planned from the user's own unaccented line (2026-12-26)
+
+**Defect.** The live check of §32 wrote "viet file word thong bao hop to dan pho luc 19 gio thu bay" as a notice of cooperation ("hợp tác"). The planner reads the model's wording of the request, and that wording was already wrong, so no mend of single words could help. Other runs of the same line gave "Hội thảo Phố Luộc 1", "họp toán dân phố" and "tổ dân phố số 19". The same check found a notice issued by the "Ủy ban nhân dân tổ dân phố", which does not exist, a closing line that asked the user to check the original notice, and "Chủ nhật, ngày 28/12/2026", a Monday.
+
+**Decision.** The host compares the wording with what the user typed (`plan_review.reworded_wrongly`). It is wrong when an office word of the line is not there with its accents, when two words in a row are missing, or when it numbers a group the user did not number.
+
+- *Word and Markdown.* The file is planned from the user's own line, with the accents of the words that have one reading, and with the date of the one day it names. The answer is told so, because it had described the subject of the wrong wording.
+- *Workbooks and decks* keep the wording, which lists the columns or slides, and the planner also gets the user's line. Planned from the short line alone, an Excel request gave no file in 2 of 3 runs.
+- Nothing changes for a request with accents, or for a message that names two types of file.
+
+For every planned Word or Markdown file, and in the fields of a template, the host also mends without a second plan:
+
+- *Issuer.* A people's committee, people's council or party committee of a residents' group, block, village or apartment building becomes the unit itself, unless the user wrote it that way.
+- *Notes to the user.* A sentence, bracket, table cell or closing table that says a detail "cần được kiểm tra lại" or "cần điền" is dropped or becomes dots.
+- *Dates.* When the user names one day of the week and no date, a date next to that day moves to it. In a notice, a day or month given without a year is the coming one: "5/1" was dated 05/01/2026. The answer is told when a date of its own wording was mended.
+- *Account and telephone numbers* nobody gave become dots. One run told people to pay into account "123456789012". Amounts of money nobody gave stay, and the answer is told to say so.
+- *Markdown marks* ("**", "---") are removed from Word text.
+
+**Checks.** Development runs of whole chat turns with the real model, not a registered measurement. The unaccented line above gave a notice of the residents' group in every file made with the new code, for example from "họp tác đặc biệt với lực lượng dân phố" and "Họp Tổng động viên nhân viên". "viet file word quyet dinh thanh lap to tu quan khu pho 3" gave the right group in 4 of 4 files; the code before this change wrote "Tổ tư vấn khu phố 3" in 2 of 4. Two turns made no file: one ran beside the test suite, its cause was not found and it did not come back; in the other the model answered without calling the tool, a step this change does not touch. Requests with accents kept their number, deadline and place.
+
+**Limits.** A single misread word outside the listed office words is not seen. Invented content is not judged: a thank-you letter written in December 2026 spoke of "năm 2025". Money amounts are only named in the answer. For a workbook or a deck the wrong wording can still show in the content.
+
+Rollback: revert the commit. No flag and no migration.

@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -157,7 +158,7 @@ async def test_write_plan_sends_the_closed_schema():
     app = SimpleNamespace(
         state=SimpleNamespace(product_harness=SimpleNamespace(inference=planner))
     )
-    tools = SimpleNamespace(app=app, clock=lambda: None)
+    tools = SimpleNamespace(app=app, clock=lambda: datetime(2026, 12, 26))
     for text, closed in (
         ("/docx lợi ích của nước", True),
         ("/docx từ vựng tiếng Trung", False),

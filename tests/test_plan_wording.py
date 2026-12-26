@@ -110,6 +110,7 @@ def test_a_file_about_users_keeps_its_sentences():
         # Not a deadline.
         ("Vui lòng báo trước 24 giờ", NOTICE, None),
         ("Vui lòng báo trước 2 giờ nếu vắng", NOTICE, None),
+        ("Hạn chót: 15/02/2026", NOTICE, "Hạn chót: ……/……/2026"),
         ("nhà xây trước ngày 15/10/1993", NOTICE, None),
         ("Khai mạc lúc 8 giờ", NOTICE, None),
         ("trước khi họp", NOTICE, None),
@@ -171,7 +172,7 @@ def test_a_template_opens_the_deadline_nobody_gave():
     page = "\n".join(plan_wording.all_texts(values))
     assert "họp tổ dân phố" in page and "Người dùng" not in page
     assert "19 giờ" in page and "trước …… giờ cùng ngày" in page
-    assert "thời hạn (trước …… giờ)" in missing
+    assert "chỗ trống (trước …… giờ)" in missing
 
 
 def letter(*texts):
