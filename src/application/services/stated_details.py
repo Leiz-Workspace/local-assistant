@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import date
+from datetime import date, timedelta
 
 from src.application.services.file_claim_guard import fold
 from src.application.services.unaccented_request import is_unaccented
@@ -194,6 +194,145 @@ def right_weekdays(text, request):
     for pattern in DAY_BY_DATE:
         text = pattern.sub(replace, text)
     return text
+
+
+def moved_dates(texts, request, today, coming=False):
+    """Whole dates the planner worked out wrongly, as {wrong: right}.
+
+    Live 2026-12-26 a water cut on "chủ nhật" was dated 28/12/2026, a Monday. The user gave
+    the day and no date, so the date is the planner's and moves to the nearest such day that
+    is not past. Only a date written next to that day counts. With ``coming``, for a notice, a
+    day and month the user gave without a year is the next one: "5/1" was dated 05/01/2026.
+    """
+    named, given = list(weekdays(request)), dates(request)
+    moves = {}
+    if len(named) == 1 and not given:
+        for text in texts:
+            for pattern in DAY_BY_DATE:
+                for match in pattern.finditer(text):
+                    wrong = _whole_date(match)
+                    if not wrong or list(weekdays(match["name"])) != named:
+                        continue
+                    shift = (named[0] - 2 - wrong.weekday() + 3) % 7 - 3
+                    right = wrong + timedelta(days=shift)
+                    if shift and wrong >= today:
+                        week = timedelta(days=0 if right >= today else 7)
+                        moves[wrong] = right + week
+    if coming and given and not re.search(r"(?<!\d)(?:19|20)\d\d(?!\d)", request):
+        for text in texts:
+            for match in SPELLED_DATE.finditer(text):
+                wrong = _whole_date(match)
+                if wrong and wrong < today and (wrong.day, wrong.month) in given:
+                    for year in (today.year, today.year + 1):
+                        right = _whole_date(
+                            {"day": wrong.day, "month": wrong.month, "year": year}
+                        )
+                        if right and right >= today:
+                            moves[wrong] = right
+                            break
+    return moves
+
+
+def _whole_date(parts):
+    """The date of a match with day, month and year, or None when there is no such day."""
+    try:
+        return date(int(parts["year"]), int(parts["month"]), int(parts["day"]))
+    except ValueError:
+        return None
+
+
+SPELLED_DATE = re.compile(
+    r"(?<![\d/.-])(?P<day>[0-3]?\d)(?P<one> tháng |[/_-])(?P<month>1[0-2]|0?[1-9])"
+    r"(?P<two> năm |[/_-])(?P<year>\d{4})(?![\d/])",
+    re.IGNORECASE,
+)
+MONTH_YEAR = re.compile(
+    r"(?P<head>(?<!\w)tháng (?P<month>1[0-2]|0?[1-9])(?: năm |[/-]))(?P<year>\d{4})(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def day_note(request, today):
+    """The date of the only day of the week a request names, for the planner, or "".
+
+    Nothing when the user gave a date, or says which week: "thứ bảy tuần sau".
+    """
+    named = list(weekdays(request).items())
+    if (
+        len(named) != 1
+        or dates(request)
+        or re.search(
+            r"\b(?:tuan|thang) (?:nay|sau|toi|truoc|roi|vua)\b|\b(?:hang|moi)\b",
+            fold(request),
+        )
+    ):
+        return ""
+    ((number, name),) = named
+    day = today + timedelta(days=(number - 2 - today.weekday()) % 7)
+    return f" ({name}, ngày {day.day}/{day.month}/{day.year})"
+
+
+def move_dates(text, moves, today):
+    """``text`` with each wrong whole date of ``moves`` replaced, its form kept.
+
+    Today's date is also the date of issue, so it moves only next to a day of the week. The
+    month of a date that moved to another year moves too: "kỳ tháng 1/2026".
+    """
+    if not moves:
+        return text
+    years = {
+        (wrong.month, wrong.year): right.year
+        for wrong, right in moves.items()
+        if wrong.month == right.month and wrong.year != right.year
+    }
+
+    def replace(match):
+        wrong = _whole_date(match)
+        right = moves.get(wrong)
+        if right is None or (wrong == today and not weekdays(text)):
+            return match[0]
+        width = 2 if match["day"][0] == "0" or match["month"][0] == "0" else 1
+        return (
+            f"{right.day:0{width}d}{match['one']}{right.month:0{width}d}"
+            f"{match['two']}{right.year}"
+        )
+
+    def month(match):
+        year = years.get((int(match["month"]), int(match["year"])))
+        return f"{match['head']}{year}" if year else match[0]
+
+    return MONTH_YEAR.sub(month, SPELLED_DATE.sub(replace, text))
+
+
+MONTH_ALONE = re.compile(r"(?<!\d )\bthang (1[0-2]|0?[1-9])\b(?! ?[/-]? ?\d)")
+MONTH_OF_YEAR = re.compile(
+    r"(?P<head>(?<![^\W_])th[áa]ng[ _]0?(?P<month>1[0-2]|[1-9])(?:[ _]n[ăa]m[ _]|[/_-]))"
+    r"(?P<year>\d{4})(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def coming_months(text, request, today):
+    """``text`` of a notice with the coming year for a month the user gave without one.
+
+    Live 2026-12-26 "thu tien rac thang 1" was written "tháng 1 năm 2026", already past.
+    """
+    plain = fold(request)
+    if re.search(r"(?<!\d)(?:19|20)\d\d(?!\d)", plain):
+        return text
+    months = {int(month) for month in MONTH_ALONE.findall(plain)}
+    if not months:
+        return text
+
+    def right(match):
+        month, year = int(match["month"]), int(match["year"])
+        # Only the last twelve months: an older one is a fact, such as the date of a law.
+        behind = (today.year - year) * 12 + today.month - month
+        if month not in months or not 0 < behind < 12:
+            return match[0]
+        return match[0][: match.start("year") - match.start()] + str(year + 1)
+
+    return SPELLED_DATE.sub(right, MONTH_OF_YEAR.sub(right, text))
 
 
 def phones(text):

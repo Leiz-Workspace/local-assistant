@@ -1,5 +1,7 @@
 """A new document holds the lines the user dictated and nothing else (ADR-203 §28)."""
 
+from datetime import datetime
+
 import pytest
 
 from apps.harness import document_tools
@@ -157,7 +159,9 @@ def test_the_host_keeps_the_file_to_the_owners_words(kind):
     assert checked["dictated"] == 3
     lines, _ = document_tools.describe_plan(kind, checked)
     assert any("đúng 3 câu" in line for line in lines)
-    task = document_tools.planner_messages(call, kind, [])[-1]["content"]
+    task = document_tools.planner_messages(call, kind, [], datetime(2026, 12, 26))[-1][
+        "content"
+    ]
     assert ASK in task and "Host note: the user fixed" in task
 
 
@@ -166,7 +170,9 @@ def test_other_files_and_requests_keep_the_planned_content():
     plan = validate_plan("docx", raw)
     call = parsed("/docx Giới thiệu lợi ích của đi bộ")
     assert document_tools.keep_dictated(call, "docx", raw, plan, []) == (raw, plan)
-    task = document_tools.planner_messages(call, "docx", [])[-1]["content"]
+    task = document_tools.planner_messages(call, "docx", [], datetime(2026, 12, 26))[
+        -1
+    ]["content"]
     assert "Host note" not in task
     sheet = parsed("/xlsx bảng", owner_text=ASK)
     assert document_tools.keep_dictated(sheet, "xlsx", raw, plan, []) == (raw, plan)
