@@ -31,6 +31,8 @@ from src.application.services import (
     plan_review,
     plan_wording,
 )
+from src.application.services.creation_intent import creation_intent
+from src.application.services.file_claim_guard import fold
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.form_compose import compose, layout_text
 from src.application.services.office_plan_contract import (
@@ -66,6 +68,7 @@ from src.application.services.stated_details import (
     right_weekdays,
 )
 from src.application.services.special_literals import SpecialLiteralsStale
+from src.application.services.unaccented_request import is_unaccented
 from src.infrastructure import office_create
 from src.infrastructure.artifact_store import ArtifactStoreError
 from src.infrastructure.office_create import OfficeWorkerError
@@ -266,6 +269,42 @@ def mentions_image(text):
         return True
     plain = NOT_IMAGE_WORDS.sub(" ", normalized)
     return bool(IMAGE_WORDS.search(plain))
+
+
+# The same words typed without accents. "anh" is also "you" and "he", so it needs a verb that
+# puts something in a file or a word that makes it a picture.
+PLAIN_IMAGE_WORDS = re.compile(
+    r"\b(?:hinh (?:anh|minh hoa|ve|chup)|minh hoa|buc (?:anh|hinh|tranh)|tam (?:anh|hinh)|"
+    r"anh (?:chup|minh hoa|bia|dai dien)|chup (?:lai )?man hinh|"
+    r"(?:kem|chen|dan|them) (?:\w+ )?hinh|(?:kem|chen|dan) (?:\w+ )?anh)\b"
+)
+
+
+def asks_image(text):
+    """``mentions_image`` for the user's own line, which may be typed without accents."""
+    if mentions_image(text):
+        return True
+    return is_unaccented(text) and bool(PLAIN_IMAGE_WORDS.search(fold(text)))
+
+
+def wants_image(call):
+    """Say whether the user asked for a picture in this file, in their own words.
+
+    Live 2026-12-26 the model's wording of a fire safety plan spoke of pictures, and the file
+    got the user's photo of a coffee and an old revenue chart. A reply that asks for no file
+    itself ("đúng rồi, làm đi") is read with the user's message before it.
+    """
+    asked = getattr(call, "owner_text", "")
+    if not asked:
+        return mentions_image(request_text(call))
+    if asks_image(asked) or creation_intent(asked):
+        return asks_image(asked)
+    earlier = [
+        item["content"]
+        for item in call.messages
+        if item["role"] == "user" and item["content"].strip()
+    ]
+    return bool(earlier) and asks_image(earlier[-1])
 
 
 def image_listing(store, owner):
@@ -593,6 +632,7 @@ def mend_plan(call, kind, decoded, plan, images, now):
             return text
 
         mended["blocks"] = plan_wording.without_author_blocks(mended["blocks"], request)
+        mended["blocks"] = plan_wording.open_past_date(mended["blocks"], source, today)
         mended = map_content(kind, mended, own_facts)
         mended["title"] = move_dates(mended["title"], moves, today)
         if notice:
@@ -1309,11 +1349,11 @@ async def planned_file(tools, owner, call, kind):
         if template is not None:
             return await templated_file(tools, owner, call, template)
     store = getattr(tools.app.state, "artifact_store", None)
-    # Offer stored images only when the request asks for a picture: otherwise the planner may
+    # Offer stored images only when the user asks for a picture: otherwise the planner may
     # decorate an unrelated document (a leave request) with the owner's latest image.
     images = (
         image_listing(store, owner)
-        if kind in ("docx", "pptx") and mentions_image(request_text(call))
+        if kind in ("docx", "pptx") and wants_image(call)
         else []
     )
     decoded, plan = await write_plan(tools, owner, call, kind, images)

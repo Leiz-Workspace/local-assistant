@@ -1780,6 +1780,8 @@ class AgentLoop:
             forced=forced,
         )
         nudged = False
+        # The draft a create reminder answered, and that reminder: the user never saw them.
+        unseen = []
         chart_due = bool(getattr(self.registry, "code_inputs", ())) and chart_request(
             latest_user_text(conversation)
         )
@@ -1843,6 +1845,18 @@ class AgentLoop:
                 index,
                 ",".join(item["name"] for item in catalog) or "-",
             )
+            if unseen and any(
+                item["tool"] in CREATION_KINDS and item["state"] != "rejected"
+                for item in action_history
+            ):
+                # The file step ran, so the draft has served. Left in, an answer told the
+                # user to copy the text from "câu trả lời trước" (live 2026-12-26).
+                conversation[:] = [
+                    turn
+                    for turn in conversation
+                    if not any(turn is hidden for hidden in unseen)
+                ]
+                unseen = []
             try:
                 raw = await asyncio.wait_for(
                     self.inference.agent_call(
@@ -1919,9 +1933,12 @@ class AgentLoop:
                         index,
                         len(text),
                     )
+                    said = [{"role": "user", "content": reminder[1]}]
                     if text.strip():
-                        conversation.append({"role": "assistant", "content": text})
-                    conversation.append({"role": "user", "content": reminder[1]})
+                        said.insert(0, {"role": "assistant", "content": text})
+                    conversation.extend(said)
+                    if reminder[0] == "create":
+                        unseen = said
                     continue
             elif not calls and nudged and index < self.max_steps - 1:
                 source = self.skipped_edit(text, offered, previous)

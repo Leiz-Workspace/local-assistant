@@ -23,6 +23,10 @@ from src.application.services.stated_details import (
 )
 from src.application.services.vietnamese_money import amounts
 
+# A table for the author names itself so: "Nội dung cần kiểm tra", "Thông tin cần bổ sung".
+TO_DO_TITLE = re.compile(
+    r"\bcan (?:duoc )?(?:kiem tra|bo sung|dien|xac nhan|xac minh|cap nhat)\b"
+)
 TO_DO_CELL = re.compile(
     r"^can (?:duoc )?(?:kiem tra|bo sung|dien|xac nhan|xac minh|cap nhat)\b(?!.*\bvoi\b)"
 )
@@ -148,6 +152,8 @@ def without_author_blocks(blocks, request):
 
     Live 2026-12-26 a notice ended with a table "Nội dung cần kiểm tra", each row marked "Cần
     xác nhận lại" or "Cần điền vào". The heading that introduces such a table goes with it.
+    A table that does not call itself one stays: the risk table of a fire safety plan, with
+    "Cần kiểm tra số lượng bình chữa cháy" in its remarks, was lost with its whole section.
     """
     if re.search(r"\bkiem tra\b|\bchecklist\b|\bcan (?:bo sung|dien)\b", fold(request)):
         return blocks
@@ -164,10 +170,13 @@ def without_author_blocks(blocks, request):
                 if type(cell) is str
                 or (type(cell) is dict and type(cell.get("value")) is str)
             ]
-            if last and sum(bool(TO_DO_CELL.search(cell)) for cell in last) * 2 > len(
-                last
+            heading = kept[-1] if kept and kept[-1].get("type") == "heading" else {}
+            names = [heading.get("text", ""), *(block.get("header") or [])]
+            marked = sum(bool(TO_DO_CELL.search(cell)) for cell in last)
+            if marked * 2 > len(last) and any(
+                TO_DO_TITLE.search(fold(str(name))) for name in names
             ):
-                if kept and kept[-1].get("type") == "heading":
+                if heading:
                     kept.pop()
                 continue
         kept.append(block)
@@ -305,6 +314,49 @@ def invented_deadlines(texts, source, today):
                 m[0].strip().lower(): None for m in pattern.finditer(text) if test(m)
             }
     return list(found)
+
+
+# A line that is only a place and a date: the date of issue above or below the text.
+DATE_LINE = re.compile(
+    r"(?m)^(?P<head>[ \t*_(]*(?:[^\W\d_][^\d:;.!?\n]{0,60}, ?)?ngày )(?P<day>[0-3]?\d)"
+    r"(?P<one> tháng |[/-])(?P<month>1[0-2]|0?[1-9])(?P<two> năm |[/-])"
+    r"(?P<year>\d{4})(?P<tail>[ \t*_).]*)$",
+    re.IGNORECASE,
+)
+
+
+def open_past_date(blocks, source, today):
+    """The blocks with dots for a date of issue before today that no source gives.
+
+    Live 2026-12-26 a notice was dated six days back. Two such lines are a chronicle, not a
+    date of issue, and a line with a day of the week is the date of an event.
+    """
+    lines = [
+        match
+        for block in blocks
+        if block.get("type") == "paragraph" and type(block.get("text")) is str
+        for match in DATE_LINE.finditer(block["text"])
+    ]
+    if len(lines) != 1 or weekdays(lines[0][0]):
+        return blocks
+    (line,) = lines
+    day, month = int(line["day"]), int(line["month"])
+    try:
+        past = date(int(line["year"]), month, day) < today
+    except ValueError:
+        return blocks
+    if not past or (day, month) in dates(source):
+        return blocks
+    shown = (
+        f"{line['head']}……{line['one']}……{line['two']}"
+        f"{max(int(line['year']), today.year)}{line['tail']}"
+    )
+    return [
+        {**block, "text": block["text"].replace(line[0], shown)}
+        if block.get("type") == "paragraph" and line[0] in str(block.get("text"))
+        else block
+        for block in blocks
+    ]
 
 
 OPEN_CONTACT = re.compile(
