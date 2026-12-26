@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from starlette.requests import ClientDisconnect
 
-from apps.api.services.vision_ocr import transcribe_image
+from apps.api.services.vision_ocr import PAGE_MAX_TOKENS, transcribe_image
 from src.application.services.docx_contract import DOCX_MEDIA, validate_plan
 from src.application.services.file_storage_policy import (
     DEFAULT_POLICY,
@@ -107,7 +107,9 @@ def prepare_ocr_reader(reader, suffix, number, mode):
 
 async def transcribe_owned_page(image_base64):
     """Join the deadline-bounded local model request before releasing admission on cancellation."""
-    task = asyncio.create_task(transcribe_image(image_base64))
+    task = asyncio.create_task(
+        transcribe_image(image_base64, max_tokens=PAGE_MAX_TOKENS)
+    )
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:

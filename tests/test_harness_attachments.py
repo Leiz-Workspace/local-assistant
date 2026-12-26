@@ -89,8 +89,14 @@ class MockCore:
             json={
                 "choices": [
                     {
-                        "finish_reason": self.finish,
-                        "message": {"content": json.dumps(self.reply)},
+                        "finish_reason": self.finish
+                        if isinstance(self.finish, str)
+                        else self.finish[len(self.calls) - 1],
+                        "message": {
+                            "content": json.dumps(
+                                self.reply() if callable(self.reply) else self.reply
+                            )
+                        },
                     }
                 ]
             },
@@ -511,7 +517,7 @@ def test_mixed_pdf_reads_only_the_empty_page_with_vision(harness):
     assert "--- Trang 3 (local_vlm) ---\nTrang ba" in body["content"]
     assert "cần kiểm tra lại: 3." in body["content"]
     assert len(core.calls) == 1
-    assert core.calls[0]["max_tokens"] == attachments.VLM_MAX_TOKENS
+    assert core.calls[0]["max_tokens"] == attachments.PAGE_MAX_TOKENS
 
 
 @needs_bwrap
@@ -697,6 +703,60 @@ def test_model_failures_are_finite_errors(
         assert code(response) == expected
         assert not app.state.product_harness.admission.locked()
         assert not app.state.attachment_slot.locked()
+
+
+@needs_bwrap
+def test_a_scanned_page_too_dense_to_finish_keeps_the_other_pages(
+    auth_settings, tmp_path
+):
+    """A cut-off page is listed with its reason; pages that were read are still attached."""
+    reply = {"text": "Trang đọc được", "tables": [], "uncertain_regions": []}
+    app, core = make_app(tmp_path, MockCore(finish=["length", "stop"], reply=reply))
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 49001)) as client:
+        data = (FIXTURES / "ocr/scanned.pdf").read_bytes()
+        body = upload(client, auth_settings, data).json()
+    assert body["included_pages"] == [2] and body["omitted_pages"] == [1]
+    assert "quá nhiều chữ hoặc bảng quá lớn): 1." in body["content"]
+    assert "vượt giới hạn 4 trang" not in body["content"]
+    assert "Trang đọc được" in body["content"]
+
+
+@needs_bwrap
+def test_a_scanned_page_with_a_table_past_the_contract_keeps_the_other_pages(harness):
+    """A page whose table is wider than the contract is listed, not a refusal of the file."""
+    client, core, settings = harness
+    replies = [
+        {"text": "", "tables": [{"rows": [["x"] * 32]}], "uncertain_regions": []},
+        {"text": "Trang đọc được", "tables": [], "uncertain_regions": []},
+    ]
+    core.reply = lambda: replies[len(core.calls) - 1]
+    data = (FIXTURES / "ocr/scanned.pdf").read_bytes()
+    body = upload(client, settings, data).json()
+    assert body["included_pages"] == [2] and body["omitted_pages"] == [1]
+    assert "bảng quá lớn): 1." in body["content"]
+
+
+@needs_bwrap
+def test_a_model_that_stops_answering_still_refuses_the_file(harness):
+    """Only a page problem is skipped; an unreachable model is an error of the whole read."""
+    client, core, settings = harness
+    core.alias = "wrong-alias"
+    data = (FIXTURES / "ocr/scanned.pdf").read_bytes()
+    response = upload(client, settings, data)
+    assert response.status_code == 503 and code(response) == "vision_model_mismatch"
+
+
+@needs_bwrap
+def test_a_scanned_file_with_no_finished_page_is_refused(auth_settings, tmp_path):
+    """When every page is cut off the owner gets the reason, not an empty attachment."""
+    app, core = make_app(tmp_path, MockCore(finish="length"))
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 49001)) as client:
+        data = (FIXTURES / "ocr/scanned.pdf").read_bytes()
+        response = upload(client, auth_settings, data)
+        assert response.status_code == 502
+        assert code(response) == "vision_incomplete_result"
+        assert not app.state.product_harness.admission.locked()
+    assert len(core.calls) == 2
 
 
 async def lifespan_client(app):

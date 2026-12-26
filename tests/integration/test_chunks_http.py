@@ -337,7 +337,7 @@ def test_explicit_vlm_propagates_table_uncertainty_through_api(
         client.put(route + "/content", headers=headers, content=data).status_code == 200
     )
 
-    async def vision(image):
+    async def vision(image, *, max_tokens):
         """Return controlled unverified model data after the real sanitized raster pipeline."""
         assert image
         return dict(
