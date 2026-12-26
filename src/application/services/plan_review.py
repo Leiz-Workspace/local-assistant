@@ -22,6 +22,7 @@ from src.application.services.office_plan_contract import (
     content_texts,
     formula_tokens,
 )
+from src.application.services.plan_wording import open_labels
 from src.application.services.stated_details import SHOWN, flat, missing_details
 from src.application.services.unaccented_request import is_unaccented, with_accents
 
@@ -259,6 +260,28 @@ def missing_note(missing):
     )
 
 
+# Words of office papers that CORE misread without accents, or that have a near twin.
+OFFICE_WORDS = tuple(
+    (re.compile(rf"\b{pattern}\b"), words)
+    for pattern, words in (
+        ("to dan pho", "tổ dân phố"),
+        ("to truong", "tổ trưởng"),
+        ("khu pho", "khu phố"),
+        # "thu moi" is also "thư mới" and "giay moi" also "giày mới".
+        (r"thu moi(?= (?:hop|du|tham|khach|phu huynh|hoi|cuoi|sinh))", "thư mời"),
+        (r"giay moi(?= (?:hop|du|tham|khach|phu huynh|hoi|cuoi|sinh))", "giấy mời"),
+        ("hop phu huynh", "họp phụ huynh"),
+        ("hop dong", "hợp đồng"),
+        ("bien ban", "biên bản"),
+        ("nghi phep", "nghỉ phép"),
+        ("cat dien", "cắt điện"),
+        ("cat nuoc", "cắt nước"),
+        ("ho gia dinh", "hộ gia đình"),
+        ("uy ban nhan dan", "ủy ban nhân dân"),
+    )
+)
+
+
 def request_note(request, argument):
     """The user's own words for the planner when its request lost something, else "".
 
@@ -275,28 +298,42 @@ def request_note(request, argument):
             "\n\nDetails the user gave, to keep in the file: " + "; ".join(lost) + "."
         )
     if is_unaccented(line) and with_accents(line.lower()) != line.lower():
+        plain = fold(line)
+        known = [
+            (match[0], words)
+            for pattern, words in OFFICE_WORDS
+            for match in [pattern.search(plain)]
+            if match
+        ] or [("to dan pho", "tổ dân phố")]
         note += (
             f"\n\nThe user typed without Vietnamese accents: “{line[:400]}”. Read it by its "
-            "meaning and write every word with its right accents, such as “tổ dân phố” for "
-            "“to dan pho”."
+            "meaning and write every word with its right accents, such as "
+            + ", ".join(f"“{words}” for “{typed}”" for typed, words in known[:SHOWN])
+            + "."
         )
     return note
 
 
 # Words CORE writes when it guesses the accents of "to dan pho"; they mean nothing in Vietnamese.
-MISREAD = (
-    (
-        re.compile(r"(?<!\w)(t)o(?= dân phố(?!\w))", re.IGNORECASE),
-        {"t": "tổ", "T": "Tổ"},
-    ),
+MISREAD = re.compile(r"(?<!\w)(t)(?:o|ô|ơ|ờ|ổng|ổ) (d)[aâ]n phố(?!\w)", re.IGNORECASE)
+# The same misreading in a file name without accents.
+MISREAD_NAME = re.compile(
+    r"(?<![^\W_])(t)ong(?=([ _-])dan\2pho(?![^\W_]))", re.IGNORECASE
 )
 
 
-def right_accents(text):
-    """``text`` with "to dân phố" written as "tổ dân phố", its case kept."""
-    for pattern, words in MISREAD:
-        text = pattern.sub(lambda m: "TỔ" if m[0].isupper() else words[m[1]], text)
-    return text
+def right_accents(text, request=""):
+    """``text`` with "tổ dân phố" for its misreadings, their case kept.
+
+    Live 2026-12-26 "hop to dan pho" became "họp tổng dân phố". A request that itself says
+    "tổng dân phố" keeps its words.
+    """
+    if re.search(r"\btong dan pho\b", fold(request)):
+        return text
+    text = MISREAD.sub(
+        lambda m: "TỔ DÂN PHỐ" if m[0].isupper() else f"{m[1]}ổ {m[2]}ân phố", text
+    )
+    return MISREAD_NAME.sub(lambda m: "TO" if m[0].isupper() else f"{m[1]}o", text)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -349,6 +386,7 @@ def placeholders(texts):
     found = {}
     for text in texts:
         found |= dict.fromkeys(m[1] for m in OPEN_NUMBER.finditer(text))
+        found |= dict.fromkeys(open_labels(text))
         found |= dict.fromkeys(m[0] for m in PLACEHOLDER.finditer(text))
     return list(found)
 
@@ -368,7 +406,7 @@ def without_remark(decoded):
     return {**decoded, "blocks": blocks[:-1]}
 
 
-def review_lines(plan, faults=(), missing=(), open_places=()):
+def review_lines(plan, faults=(), missing=(), open_places=(), deadlines=()):
     """What the answer is told about the faults that stay in the stored file."""
     lines = []
     if faults:
@@ -387,6 +425,12 @@ def review_lines(plan, faults=(), missing=(), open_places=()):
             "Chi tiết người dùng đã cho nhưng tệp chưa có: "
             + "; ".join(missing)
             + ". Hãy nói rõ là chưa có; không nói tệp đã ghi các chi tiết này."
+        )
+    if deadlines:
+        lines.append(
+            "Thời hạn trong tệp do bạn tự đặt, người dùng chưa cho: "
+            + "; ".join(deadlines[:SHOWN])
+            + ". Hãy nói rõ để người dùng kiểm tra lại."
         )
     if open_places:
         shown = "; ".join(place[:LABEL_CHARS] for place in open_places[: SHOWN * 2])
