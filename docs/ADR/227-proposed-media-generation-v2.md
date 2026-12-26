@@ -587,6 +587,64 @@ Trong nhóm `multi_reference`, chỉ `mr-01` (2 ảnh) vừa cả hai điều ki
 - Chưa xóa `~/.cache/edit-eval-001`: ảnh còn chờ chủ dự án quyết định chấm G5. Thư mục này không có ảnh `identity` nào. Xóa sau khi chủ dự án chấm xong hoặc bỏ chấm.
 - `ASSISTANT_IMAGE_EDIT` giữ `0`. Vòng sau cần đăng ký mới trong commit `bench:` riêng và chủ dự án duyệt (ví dụ trần số ảnh tham chiếu của FLUX 3 ở mode `exclusive`, envelope FLUX.2 cho arm thứ hai). Mục này không đề xuất ngưỡng mới.
 
+#### 11.4.3 Đăng ký EDIT-002 (2026-12-26; chưa chạy)
+
+Vòng mới, arm `flux2-klein-4b`, đo ở đúng chế độ app dùng: **cạnh CORE** (`cuda-sequential`, `core-resident`). Chủ dự án yêu cầu đo ngày 2026-12-26 ("Giữ 32K, đo sửa ảnh bằng FLUX.2 đi"). Đăng ký trong commit `bench:` này, trước mọi lần chạy. EDIT-001 (§11.4.1, §11.4.2) giữ nguyên và không được chạy tiếp.
+
+**Vì sao cần vòng mới.** Arm FLUX.2 của EDIT-001 chỉ được đăng ký cho `cuda-offload` khi CORE dừng, và chưa từng chạy. `choose_mode` chỉ cho sửa ảnh chạy cạnh CORE khi mode `shared` có `edit_max_references` lấy từ một lần đo sửa ảnh ở chế độ chung (§9.2.1). Vòng này là lần đo đó.
+
+**Giữ nguyên từ EDIT-001, từng byte:** corpus `988f5c55…` (36 tác vụ, ảnh nguồn tổng hợp), runner `benchmarks/edit_eval.py` `2e6f693a…`, `benchmarks/image_eval.py` `dcd62123…`, worker FLUX.2 `b77544c4…`, lock `d10c52af…`, seed 11 và 22, 4 bước, guidance 1,0. Runner ghi tên cũ `EDIT-001` trong `results.json` và trong khóa đo; tệp bằng chứng mang tên `edit-eval-002`.
+
+**Khác EDIT-001:**
+
+- Thiết bị `cuda-sequential`, `core-resident`; weights đọc từ kho model trên NVMe (ADR-226 §16), cùng manifest đã ghim.
+- Prompt dịch lại bằng CORE của production hiện tại, có `--upsampler`, thành `prompts-r2.json`. Không dùng lại `prompts-r1.json`.
+- Không có `--identity-dir`: 4 tác vụ `identity_consented` được miễn. `mr-04` (5 ảnh) và `mr-05` (10 ảnh) vượt trần 4 ảnh của FLUX.2, được miễn. Còn 30 tác vụ, 60 job.
+
+**Gate:**
+
+| Gate | Ngưỡng |
+|---|---|
+| G0 `corpus_covered` | `true` |
+| G1 `all_run_jobs_completed` | `true`, `translation_failed` = 0 |
+| G2 `oom_count` | 0 |
+| G3 MemAvailable | không dưới 5 GiB |
+| G4 `core_matches_residency` | `true` ở mọi mẫu (CORE luôn khỏe), khóa đo giữ tới cuối |
+| G5 chủ dự án chấm | ≥ 70 % của 30 tác vụ, tức ít nhất 21, "đạt": đúng yêu cầu và giữ phần không sửa ở ít nhất một trong hai seed; tác vụ có chữ (`text_in_image`, `mk-04`) cần chữ đúng từng ký tự kể cả dấu |
+| G6 ngoài mask giữ nguyên | bằng test phần mềm, như §11.4.1 |
+| G7 vừa cạnh CORE | theo luật envelope bên dưới, `edit_max_references` ≥ 1 |
+
+Chỉ có một arm nên G5 không mù; trang chấm chỉ hiện ảnh gốc, yêu cầu và hai kết quả, không hiện số đo.
+
+**Luật envelope (G7).** Với N từ 4 xuống 1, xét mọi job có số ảnh tham chiếu ≤ N. Chọn N lớn nhất thỏa cả ba:
+
+- mọi job đó hoàn tất;
+- `min_free_mib` = làm tròn lên bội số 256 của (`gpu_need` lớn nhất × 1,15 + 512) ≤ 5888 (GPU còn trống 6317–6389 MiB khi CORE và giọng nói thường trú, đọc ngày 2026-12-26);
+- `timeout_seconds` = làm tròn lên (`wall` lớn nhất × 2 + 30) ≤ 900.
+
+Mode `cuda-sequential` khi đó lấy giá trị **lớn hơn** giữa số hiện tại (3840 MiB, 7936 MiB, 147 s) và số tính ra, với `min_available_mib` = mức giảm MemAvailable lớn nhất + 5120, làm tròn lên bội số 256; thêm `edit_max_references` = N. Tạo ảnh từ chữ dùng chung mode này nên sàn của nó cũng tăng theo; phần kết quả phải ghi rõ tăng bao nhiêu.
+
+**Luật STOP:** G2 hoặc G4 trượt thì dừng vòng và `ASSISTANT_IMAGE_EDIT` giữ `0`. Nếu CORE không khỏe giữa chừng thì dừng tiến trình đo ngay. Không chạy lại trong vòng, không đổi ngưỡng sau khi thấy số.
+
+**Bật app** là bước riêng, chỉ khi G0–G7 đạt. Nó cần `ASSISTANT_MEDIA_SAFETY=1`, dịch và upsampler như lúc đo. Hai lớp kiểm tra ảnh L1, L2 của app không nằm trong thời gian đo ở đây.
+
+**Giới hạn biết trước:** ảnh nguồn là hình khối vẽ bằng mã, không phải ảnh chụp, nên G5 không chứng minh chất lượng trên ảnh thật. Sửa ảnh người không được đo.
+
+**Lệnh** (HEAD là commit đăng ký này trên production `17814d19`; không có CI hay lần đo khác trên máy; `$AI` là checkout chính, `$STORE` là `ASSISTANT_MODEL_STORE`):
+
+```bash
+"$AI/.venv/bin/python" benchmarks/edit_eval.py translate --upsampler \
+  --out "$HOME/.cache/edit-eval-002/prompts-r2.json"
+"$AI/.venv/bin/python" benchmarks/edit_eval.py run --arm flux2-klein-4b \
+  --device cuda-sequential --residency core-resident \
+  --model-dir "$STORE/image/flux2-klein-4b" \
+  --safety-dir "$AI/models/image/stable-diffusion-v1-5" \
+  --nsfw-dir "$AI/models/image/falconsai-nsfw-image-detection" \
+  --prompts "$HOME/.cache/edit-eval-002/prompts-r2.json" \
+  --seeds 11,22 --require-free-mib 3840 --timeout 900 --measurement-lock core \
+  --out "$HOME/.cache/edit-eval-002/flux2-sequential-resident"
+```
+
 ### 11.5 MODEL-EVAL-VID-001 (video)
 
 - Runner `benchmarks/video_eval.py`: 10 prompt + 5 ảnh I2V (công khai hoặc tổng hợp).
