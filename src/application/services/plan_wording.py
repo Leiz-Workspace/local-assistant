@@ -10,7 +10,7 @@ Pure functions: no store, no logging, no I/O.
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from src.application.services.file_claim_guard import fold
 from src.application.services.source_check import folded, name_spans
@@ -55,6 +55,17 @@ UNSURE_SENTENCE = re.compile(
     rf"{DETAIL}.{{0,60}}?{CHECK} lai\b(?=.*(?:\bchinh xac\b|"
     r"\btruoc khi (?:gui|phat hanh|ban hanh|in|thong bao)\b))"
 )
+# "vì dữ liệu này chưa được cung cấp trong yêu cầu": only the author knows the request.
+NOT_IN_REQUEST = re.compile(
+    r"\b(?:chua|khong) (?:duoc |co )?(?:cung cap|neu|de cap|ghi ro|co)\b.{0,20}"
+    r"\b(?:trong|o) (?:noi dung )?yeu cau(?=\W*$|[.,;)]| (?:va|nen|cua (?:ban|nguoi dung))\b)"
+    r"|^(?!.*\b(?:khi|se|phai|bi|neu nguoi)\b).*\bnguoi dung chua (?:cung cap|neu)\b"
+)
+# "Các thông tin về số điện thoại trong bảng dưới đây cần được kiểm tra ... trước khi in ấn".
+UNSURE_PLACE = re.compile(
+    rf"{DETAIL}.{{0,60}}?\b(?:trong|o) (?:cac )?(?:bang|van ban|thong bao|tai lieu|tep|file)\b"
+    rf".{{0,30}}?{CHECK}(?=.*\btruoc khi (?:gui|phat hanh|ban hanh|in|su dung)\b)"
+)
 # A whole table cell: "Cần kiểm tra số điện thoại cụ thể của Ban Quản lý".
 UNSURE_CELL = re.compile(
     rf"^can (?:kiem tra|bo sung|dien|xac nhan|cap nhat) (?:lai )?{DETAIL}.{{0,60}}$"
@@ -84,6 +95,8 @@ OPEN_DEADLINE = re.compile(
     r"(?<!\w)(?:trước|chậm nhất|muộn nhất|hạn)(?: [^\W\d_]+| ?:){0,4} (?:…… giờ|……/……)",
     re.IGNORECASE,
 )
+# A date this close before today is a deadline worked out wrong, not a fact about the past.
+RECENT = timedelta(days=366)
 # "báo trước 5 giờ" is a length unless a day follows.
 NOTICE_LENGTH = re.compile(r"\bbáo $", re.IGNORECASE)
 ON_A_DAY = re.compile(r",? (?:cùng ngày|ngày|thứ|chủ nhật|hôm)\b", re.IGNORECASE)
@@ -134,7 +147,7 @@ def without_doubts(text, request):
     Live 2026-12-26 a notice told the residents that its date "cần được kiểm tra lại ... trước
     khi gửi thông báo chính thức". Empty when the text holds nothing else.
     """
-    if re.search(CHECK, fold(request)):
+    if re.search(CHECK, fold(request)) or NOT_IN_REQUEST.search(fold(request)):
         return text
     if UNSURE_CELL.search(fold(text.strip())):
         return "………………"
@@ -142,9 +155,61 @@ def without_doubts(text, request):
     kept = [
         part + gap
         for part, gap in zip(parts[::2], [*parts[1::2], ""], strict=True)
-        if not UNSURE_SENTENCE.search(fold(part))
+        if not any(
+            pattern.search(fold(part))
+            for pattern in (UNSURE_SENTENCE, UNSURE_PLACE, NOT_IN_REQUEST)
+        )
     ]
     return text if len(kept) == len(parts[::2]) else "".join(kept).strip()
+
+
+TO_CHECK = r"cần (?:được )?(?:kiểm tra|bổ sung|điền|cập nhật|xác nhận|xác minh)[^()\[\]\n]{0,60}"
+CHECK_SLOT = re.compile(rf"\[{TO_CHECK}\]", re.IGNORECASE)
+CHECK_ASIDE = re.compile(rf"[ \t]*\({TO_CHECK}\)", re.IGNORECASE)
+CHECK_LINE = re.compile(
+    rf"^(?P<head>[^:\d\n]{{2,60}}?)[ \t]*\({TO_CHECK}\)[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def without_check_marks(text, request):
+    """``text`` with dots for "[Cần kiểm tra]", and without "(cần kiểm tra)" after a name.
+
+    Live 2026-12-27 two notices for print had such marks in place of telephone numbers. A mark
+    behind a figure stays: it is the only sign that the figure is a guess.
+    """
+    if re.search(CHECK, fold(request)):
+        return text
+
+    def fill(match):
+        before = match.string[: match.start()].rstrip()
+        return match[0] if re.search(r"(?:\d|%|\dđ| đồng)$", before) else "………………"
+
+    def end(match):
+        head = match["head"]
+        return f"{head}: ………………" if re.match(rf"\W*{DETAIL}", fold(head)) else head
+
+    return CHECK_LINE.sub(end, CHECK_SLOT.sub(fill, text))
+
+
+def without_marked_titles(blocks, request):
+    """The blocks with no "(cần kiểm tra)" in a heading or a column title."""
+    if re.search(CHECK, fold(request)):
+        return blocks
+
+    def clean(title):
+        if type(title) is dict and type(title.get("value")) is str:
+            return {**title, "value": clean(title["value"])}
+        return (CHECK_ASIDE.sub("", title) or title) if type(title) is str else title
+
+    return [
+        {**block, "text": clean(block.get("text"))}
+        if block.get("type") == "heading"
+        else {**block, "header": [clean(title) for title in block["header"]]}
+        if block.get("type") == "table" and block.get("header")
+        else block
+        for block in blocks
+    ]
 
 
 def without_author_blocks(blocks, request):
@@ -376,13 +441,15 @@ def _invented(source, today):
         day, month = found[0]
         try:
             moment = date(int(match["year"] or today.year), month, day)
+            if not match["year"] and moment < today:
+                moment = date(today.year + 1, month, day)
         except ValueError:
             return False
-        # A past date is a fact about the past ("xây trước ngày 15/10/1993"), not a deadline.
-        past = (
-            match["year"] and moment < today and fold(match["lead"]).startswith("truoc")
-        )
-        return not past and moment.weekday() + 2 not in named
+        # An old date is a fact about the past: "xây trước ngày 15/10/1993". Live 2026-12-27
+        # "liên hệ ... trước ngày 20/12/2026" was a Sunday too, but not the one the user meant.
+        old = moment < today - RECENT and fold(match["lead"]).startswith("truoc")
+        given = moment >= today and moment.weekday() + 2 in named
+        return not old and not given
 
     return by_time, by_day
 
@@ -661,11 +728,13 @@ def invented_people(texts, source):
     )
 
 
-PERSON_COLUMN = re.compile(r"\b(?:nguoi|ho (?:va )?ten|phu trach|lien he|dai dien)\b")
+PERSON_COLUMN = re.compile(
+    r"\b(?:nguoi|ho (?:va )?ten|phu trach|lien he|dai dien|dien thoai|sdt)\b"
+)
 
 
 def open_people(blocks):
-    """The table columns whose names are left open, for the answer."""
+    """The table columns whose names or numbers are left open, for the answer."""
     found = {}
     for block in blocks:
         if type(block) is not dict or block.get("type") != "table":
