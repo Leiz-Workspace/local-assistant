@@ -452,9 +452,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "Đang vẽ ảnh…",
             usage="/image <mô tả>",
             command_title="Tạo ảnh",
-            menu_description=(
-                "Tạo một ảnh PNG bằng Stable Diffusion 1.5 chạy trên máy chủ"
-            ),
+            menu_description=("Tạo một ảnh PNG bằng mô hình ảnh chạy trên máy chủ"),
         ),
         slot="create",
         description=(
@@ -469,7 +467,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         untainted_explicit=True,
         plan_budget=True,
         cli_help=(
-            "chạy /image: tạo một ảnh PNG bằng Stable Diffusion 1.5 trên máy chủ, "
+            "chạy /image: tạo một ảnh PNG bằng mô hình ảnh trên máy chủ, "
             "lưu thành artifact mới"
         ),
     ),

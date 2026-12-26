@@ -21,14 +21,38 @@ STRONG = re.compile(
     r"viet (?:mot|file|tep|don|bao cao|thong bao|van ban|noi dung|cho|giup)|"
     r"lap (?:mot|file|tep|bang|bao cao|danh sach|ke hoach|cho|giup)|"
     r"(?:^|(?:toi|minh|em|anh|chi) )can (?:mot|1|file|tep|cai) (?:\S+ )?(?:word|excel|pdf|slide)|"
-    r"(?:chuyen|doi|bien)\b.*\b(?:sang|thanh))\b"
+    r"(?:chuyen|doi|bien)\b.*\b(?:sang|thanh)|"
+    r"^(?:hay )?ve (?:mot|1|con|canh|buc|tranh|chan dung|phong canh))\b"
 )
 FILE = r"file|tep|word|docx|excel|xlsx|csv|pdf|pptx|powerpoint|markdown|slides?"
 THING = rf"{FILE}|tai lieu|van ban|bang tinh|bai thuyet trinh|bai trinh chieu"
 VERB = r"tao|soan|viet|xuat|lap|lam|luu|ghi|chuyen|doi|chuan bi"
+# "tao cho toi 1 buc ...", the words that may stand between the verb and the picture. After
+# "cho" a person comes first: in "tao cho anh file word", "anh" is the reader, not a picture.
+MAKE = (
+    r"(?:tao|lam|thiet ke)(?: (?:cho|giup|ho) (?:toi|minh|em))?"
+    r"(?: (?:mot|1|2|3|vai|may|cai|buc|tam))*"
+)
 # Words with more than one reading, each decided by its neighbours; first match wins.
 READINGS = (
     (r"\bluu y\b", "lưu ý"),
+    # Pictures: "buc anh", "tao cho toi anh ...". "cho anh" is the person, "tieng anh" the
+    # language, "trung tam anh ngu" a school. "ve" is "vẽ" only where a request opens.
+    (r"\bhinh anh\b(?! huong)", "hình ảnh"),
+    (r"\b(buc |(?<!trung )tam )anh\b(?! (?:ngu|huong))", r"\1ảnh"),
+    (rf"\b({MAKE} )anh\b(?! (?:ngu|huong))", r"\1ảnh"),
+    (
+        rf"\b({MAKE} )hinh\b(?! (?:thuc|nhu|dang|hoc|tuong|nen tang))",
+        r"\1hình",
+    ),
+    (
+        r"^((?:(?:hay|ban|giup (?:toi|minh|em)|(?:toi|minh|em) muon) )*)ve"
+        # A chart is drawn by other tools, never as a picture.
+        r"(?!(?: (?:cho|giup|toi|minh|em|mot|1|cai))* (?:bieu do|do thi|so do|luu do|bang)\b)"
+        r"(?= (?:cho (?:toi|minh|em)|giup|mot|1|con (?!nguoi|so|duong)|canh|buc|tranh|"
+        r"chan dung|phong canh)\b)",
+        r"\1vẽ",
+    ),
     # "noi dung", "xay dung" are not "đừng"; "khong dung word" is "dùng".
     (
         rf"(?<!noi )(?<!su )(?<!ung )(?<!ap )(?<!xay )\bdung(?= (?:co )?(?:{VERB}|can)\b)",

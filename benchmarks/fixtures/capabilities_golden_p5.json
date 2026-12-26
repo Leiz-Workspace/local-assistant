@@ -676,7 +676,7 @@
    "pptx"
   ],
   "cli.TOOL_HELP": {
-   "image": "chạy /image: tạo một ảnh PNG bằng Stable Diffusion 1.5 trên máy chủ, lưu thành artifact mới",
+   "image": "chạy /image: tạo một ảnh PNG bằng mô hình ảnh trên máy chủ, lưu thành artifact mới",
    "kb": "chạy /kb: tra tài liệu đã index, tìm ngữ nghĩa trong tệp đã tải lên (RAG), trả đoạn trích [K1]"
   }
  },
@@ -1086,7 +1086,7 @@
     ],
     [
      "description",
-     "Tạo một ảnh PNG bằng Stable Diffusion 1.5 chạy trên máy chủ"
+     "Tạo một ảnh PNG bằng mô hình ảnh chạy trên máy chủ"
     ]
    ]
   ],

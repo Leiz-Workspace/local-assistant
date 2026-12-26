@@ -40,6 +40,7 @@ from src.application.ports.media_generation import (
     GenerationError,
     GenerationRequest,
 )
+from src.infrastructure.model_store import store_root
 from src.infrastructure.image_generation import (
     available_memory_mib,
     join_task,
@@ -658,6 +659,14 @@ class WanVideoBackend:
             return None
         return load_config(self.config_dir / MODELS[model_id], model_id)
 
+    def find_files(self, config):
+        """Resolve the pinned files in the model store (ADR-226 §16), then under models/."""
+        for root in (store_root(self.environ), self.models_root):
+            dirs = None if root is None else resolve_files(config, root)
+            if dirs is not None:
+                return dirs
+        return None
+
     def readiness(self):
         """Report the first unmet prerequisite as a finite reason, or "configured"."""
         reason = None
@@ -670,7 +679,7 @@ class WanVideoBackend:
                 config = self.config()
             except ConfigError:
                 config, reason = None, "video_config_invalid"
-            if reason is None and resolve_files(config, self.models_root) is None:
+            if reason is None and self.find_files(config) is None:
                 reason = "video_weights_missing"
             elif reason is None and not worker_present(self.worker, self.lock_file):
                 reason = "video_worker_missing"
@@ -1090,7 +1099,7 @@ class WanVideoBackend:
         if config is None:
             raise GenerationError("video_unavailable")
         frames, frame_input = self.check_request(request, config, inputs)
-        dirs = await asyncio.to_thread(resolve_files, config, self.models_root)
+        dirs = await asyncio.to_thread(self.find_files, config)
         if dirs is None:
             LOGGER.warning("video_generation_refused reason=video_weights_missing")
             raise GenerationError("video_unavailable")

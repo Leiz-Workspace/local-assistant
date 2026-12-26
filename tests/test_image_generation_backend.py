@@ -439,15 +439,6 @@ def test_create_image_backend_is_off_by_default_and_loads_nothing(layout, caplog
     assert backend is None
     assert readiness == module.ImageReadiness(False, "image_generation_disabled")
     assert "reason=image_generation_disabled" in caplog.text
-    ready, readiness = create_image_backend(
-        environ={module.FLAG: "1", "PATH": "/usr/bin"},
-        model_dir=layout["model"],
-        manifest=layout["manifest"],
-        worker=layout["worker"],
-        lock=layout["lock"],
-        which=lambda name, path=None: UV,
-    )
-    assert isinstance(ready, LocalImageBackend) and readiness.ready
 
 
 def test_default_paths_are_host_fixed_under_the_repository():
@@ -1361,23 +1352,6 @@ async def test_resident_voice_sends_the_image_job_to_the_cpu(layout):
     assert admission.image_lease is None and admission.residency is lease
     admission.release(lease)
     assert not admission.poisoned
-
-
-def test_create_image_backend_forwards_the_coordinator(layout):
-    """The factory hands the injected coordinator to the backend; without one it stays None."""
-    coordinator = FakeCoordinator()
-    options = dict(
-        model_dir=layout["model"],
-        manifest=layout["manifest"],
-        worker=layout["worker"],
-        lock=layout["lock"],
-        environ={module.FLAG: "1", "PATH": "/opt/fake/bin"},
-        which=lambda name, path=None: UV,
-    )
-    backend, readiness = create_image_backend(gpu_coordinator=coordinator, **options)
-    assert readiness.ready and backend.gpu_coordinator is coordinator
-    backend, _ = create_image_backend(**options)
-    assert backend.gpu_coordinator is None
 
 
 @pytest.mark.asyncio

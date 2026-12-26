@@ -271,6 +271,7 @@ Protocol chỉ được bắt đầu sau khi chủ sở hữu duyệt đúng can
 
 - 2026-12-03: SD 1.5 được chủ dự án duyệt cho ảnh cá nhân cục bộ (ADR-204), cờ tắt mặc định.
 - 2026-12-17: chủ dự án quyết định tạo ảnh, sửa ảnh, video và lip sync là tính năng bắt buộc, gỡ NO-GO cho video, và SD 1.5 phải được thay. Kế hoạch ở ADR-227; FLUX.2 [klein] 4B ở ADR-226; job GPU độc quyền ở ADR-228.
+- 2026-12-26: chủ dự án bỏ lip sync và SD 1.5. Danh sách model hiện hành ở ADR-227 §16.
 - Bước 5 ở trên mở rộng thành **hợp đồng artifact MP4/WAV** (ADR-227 §5): MP4 h264 yuv420p (tùy chọn aac 48 kHz), ≤ 48 MiB, kiểm bằng ffprobe trong sandbox (số khung, fps, thời lượng, không luồng phụ, metadata gốc bị xóa, chỉ ghi nguồn AI); WAV PCM s16 48 kHz mono ≤ 30 s. Provenance ghi model, revision, seed và sha256 của đầu vào; đầu vào không bao giờ bị ghi đè; chỉ công bố sau khi các lớp an toàn L2 và L3 của ADR-227 §7 đạt.
 
 ### 3.6 Tool calling loop, danh mục tool, quyết định, lệnh `/`, artifact, RAG, web, bộ nhớ, MCP, ngày giờ: bảng đối chiếu

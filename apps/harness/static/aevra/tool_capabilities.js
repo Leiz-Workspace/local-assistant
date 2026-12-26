@@ -19,7 +19,7 @@ export const TOOL_CATALOG = Object.freeze([
   { name: "pptx", effect: "A", icon: "file", usage: "/pptx <yêu cầu>", title: "Tạo bài trình chiếu", description: "Tạo PowerPoint (PPTX) mới" },
   { name: "convert", effect: "A", icon: "refresh", usage: "/convert <tệp> <pdf|docx|xlsx|csv>", title: "Chuyển định dạng", description: "Chuyển tệp bằng LibreOffice ra bản mới; tệp gốc giữ nguyên" },
   { name: "edit-docx", effect: "A", icon: "edit", usage: "/edit-docx [tệp] <yêu cầu>", title: "Sửa tệp Word", description: "Sửa chữ trong DOCX ra bản mới; bản gốc giữ nguyên" },
-  { name: "image", effect: "A", icon: "image", usage: "/image <mô tả>", title: "Tạo ảnh", description: "Tạo một ảnh PNG bằng Stable Diffusion 1.5 chạy trên máy chủ" },
+  { name: "image", effect: "A", icon: "image", usage: "/image <mô tả>", title: "Tạo ảnh", description: "Tạo một ảnh PNG bằng mô hình ảnh chạy trên máy chủ" },
 ]);
 
 /** Host tool name -> icon, short title and the running label shown while the step runs. */

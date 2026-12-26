@@ -4411,10 +4411,17 @@ def test_features_accept_plain_app_flag_values(layout):
     assert feature_lines(layout) == []
 
 
-@pytest.mark.parametrize("value", ["", "sd15", "flux2-klein-4b", "flux3-klein"])
+@pytest.mark.parametrize("value", ["", "flux2-klein-4b", "flux3-klein"])
 def test_features_accept_each_image_model(layout, value):
-    """ADR-226: the image model selector accepts only its known values (empty means sd15)."""
+    """ADR-226: the image model selector accepts only its known values (empty means FLUX.2)."""
     set_common(layout, f"ASSISTANT_IMAGE_MODEL={value}")
+    assert feature_lines(layout) == []
+
+
+@pytest.mark.parametrize("value", ["", "/run/media/owner/Games/Aevra-models"])
+def test_features_accept_a_model_store_that_is_not_mounted(layout, value):
+    """ADR-226 §16: the store may be away; the app then reads models/."""
+    set_common(layout, f"ASSISTANT_MODEL_STORE={value}")
     assert feature_lines(layout) == []
 
 
@@ -4426,7 +4433,16 @@ def test_features_accept_each_edit_people_policy(layout, value):
 
 
 @pytest.mark.parametrize(
-    "line", ["ASSISTANT_IMAGE_EDIT_PEOPLE=1", "ASSISTANT_IMAGE_MODEL=flux3"]
+    "line",
+    [
+        "ASSISTANT_IMAGE_EDIT_PEOPLE=1",
+        "ASSISTANT_IMAGE_MODEL=flux3",
+        "ASSISTANT_IMAGE_MODEL=sd15",
+        "ASSISTANT_LIPSYNC_ENABLED=1",
+        "ASSISTANT_MODEL_STORE=Games/Aevra-models",
+        "ASSISTANT_MODEL_STORE=/mnt/../Aevra-models",
+        "ASSISTANT_LIPSYNC_MODEL=latentsync-1.6",
+    ],
 )
 def test_features_refuse_unknown_edit_people_or_model(layout, line):
     """A value the app would not accept is refused at preflight, not discovered at start."""
@@ -4514,6 +4530,7 @@ def test_runbook_and_template_document_the_app_only_keys_and_image_numbers():
     assert "never `0`" in runbook and "ASSISTANT_AGENT_LOOP=auto" in template
     for key in guard.APP_FLAGS:
         assert f"`{key}" in runbook and key in template, key
+    assert guard.MODEL_STORE_KEY in runbook and guard.MODEL_STORE_KEY in template
     assert "| `ASSISTANT_WEB_FETCH_ENABLED=0` |" in runbook
     assert "| `ASSISTANT_KEEP_UPLOADS=0` |" in runbook
     assert (
@@ -4524,11 +4541,12 @@ def test_runbook_and_template_document_the_app_only_keys_and_image_numbers():
     def spaced(number):
         return f"{number:,}".replace(",", " ")
 
-    for number in (
-        image.CUDA_MIN_FREE_MIB,
-        image.OFFLOAD_MIN_FREE_MIB,
-        *set(image.MIN_AVAILABLE_MIB.values()),
-    ):
+    # The default image model's measured floors (ADR-226 §15).
+    envelope = json.loads(
+        (ROOT / f"configs/image-envelope-{image.DEFAULT_MODEL}.json").read_text()
+    )
+    mode = envelope["modes"]["cuda-sequential"]
+    for number in (mode["min_free_mib"], mode["min_available_mib"]):
         assert f"{spaced(number)} MiB" in runbook, number
         assert f"{number} MiB" in template, number
     assert (

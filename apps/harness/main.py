@@ -75,7 +75,6 @@ from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.gpu_pause_state import HostPauseState, exclusive_jobs_enabled
 from apps.harness import gpu_broker
 from apps.harness.gpu_routes import router as gpu_router
-from src.infrastructure.lipsync import create_lipsync_backend
 from src.infrastructure.speech_synthesis import create_speech_backend
 from src.infrastructure.video_generation import create_video_backend
 from src.application.services.document_chunks_v2 import CHUNKER_V2
@@ -341,7 +340,6 @@ def compose(
             app.state.gpu_jobs = None
             app.state.video_readiness = None
             app.state.speech_readiness = None
-            app.state.lipsync_readiness = None
             app.state.media_prompt = None
             app.state.media_review = None
             app.state.code_runner = None
@@ -619,7 +617,7 @@ def compose(
                 # short lease from this admission; with the rerank flag off nothing reads it.
                 if getattr(app.state, "index_service", None) is not None:
                     app.state.index_service.gpu_coordinator = gpu_admission
-                # Port v2 kinds (image_edit, video, lipsync, speech) are admitted only when
+                # Port v2 kinds (image_edit, video, speech) are admitted only when
                 # their flag is 1 and a backend is wired (ADR-227); none is wired yet.
                 # Prompt translation + L0 (ASSISTANT_MEDIA_PROMPT_TRANSLATE) and the output
                 # safety substitute (ASSISTANT_MEDIA_SAFETY) are off by default; then both
@@ -632,7 +630,7 @@ def compose(
                 app.state.media_review = media_safety
                 # With the safety substitute on and translation off, generation jobs still
                 # get the L0 screen (verdict only, prompt unchanged); /image is unaffected.
-                # Without any L0, image_edit, video, lipsync and speech stay unavailable.
+                # Without any L0, image_edit, video and speech stay unavailable.
                 media_checker = (
                     media_translator
                     if media_translator is not None or media_safety is None
@@ -666,16 +664,6 @@ def compose(
                 )
                 if speech_backend is not None:
                     media_backends["speech"] = speech_backend
-                # Lip sync (ADR-227 WP17) stays off unless ASSISTANT_LIPSYNC_ENABLED=1 and the
-                # pinned GGUF, the pinned audio.cpp build and the FFmpeg sandbox are present.
-                lipsync_backend, app.state.lipsync_readiness = create_lipsync_backend(
-                    gpu_coordinator=None if voice is None else voice.admission,
-                    video_backend=video_backend,
-                    speech_backend=speech_backend,
-                    label=label_mode == "visible",
-                )
-                if lipsync_backend is not None:
-                    media_backends["lipsync"] = lipsync_backend
                 jobs = GenerationJobs(
                     product.admission,
                     backends=media_backends or None,

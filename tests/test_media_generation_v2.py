@@ -482,14 +482,16 @@ def test_media_flags_default_off_and_only_exact_one_enables(caplog):
     assert media_flags.enabled_kinds(
         {
             "ASSISTANT_VIDEO_GENERATION_ENABLED": "0",
-            "ASSISTANT_LIPSYNC_ENABLED": "",
+            "ASSISTANT_SPEECH_SYNTHESIS_ENABLED": "",
             "ASSISTANT_IMAGE_EDIT": "0",
         }
     ) == {"image"}
     everything = media_flags.enabled_kinds(
         {variable: "1" for variable in media_flags.KIND_FLAGS.values()}
     )
-    assert everything == {"image", "image_edit", "video", "lipsync", "speech"}
+    assert everything == {"image", "image_edit", "video", "speech"}
+    # Lip sync was dropped (ADR-227 §16): its old flag admits nothing.
+    assert media_flags.enabled_kinds({"ASSISTANT_LIPSYNC_ENABLED": "1"}) == {"image"}
     caplog.set_level(logging.WARNING, logger=media_flags.__name__)
     for value in ("yes", "true", " 1", "1 # bật", "2"):
         assert media_flags.enabled_kinds(
@@ -499,7 +501,6 @@ def test_media_flags_default_off_and_only_exact_one_enables(caplog):
         "media_flag_invalid variable=ASSISTANT_VIDEO_GENERATION_ENABLED" in caplog.text
     )
     assert media_flags.VIDEO_ENV == "ASSISTANT_VIDEO_GENERATION_ENABLED"
-    assert media_flags.LIPSYNC_ENV == "ASSISTANT_LIPSYNC_ENABLED"
     assert media_flags.IMAGE_EDIT_ENV == "ASSISTANT_IMAGE_EDIT"
 
 
@@ -508,8 +509,8 @@ def test_media_flags_read_the_process_environment(monkeypatch):
     for variable in media_flags.KIND_FLAGS.values():
         monkeypatch.delenv(variable, raising=False)
     assert media_flags.enabled_kinds() == {"image"}
-    monkeypatch.setenv("ASSISTANT_LIPSYNC_ENABLED", "1")
-    assert media_flags.enabled_kinds() == {"image", "lipsync"}
+    monkeypatch.setenv("ASSISTANT_VIDEO_GENERATION_ENABLED", "1")
+    assert media_flags.enabled_kinds() == {"image", "video"}
 
 
 def test_stack_guard_checks_the_media_flags_with_the_apps_values():

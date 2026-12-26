@@ -42,11 +42,13 @@ MODEL_DIR = ROOT / "models/image/stable-diffusion-v1-5"
 MODEL_ID = "stable-diffusion-v1-5"
 MODEL_REVISION = "451f4fe16113bff5a5d2269ed5ad43b0592e9a14"
 FLAG = "ASSISTANT_IMAGE_GENERATION_ENABLED"
-# Which local image model serves jobs (ADR-226): unset or empty means "sd15", the ADR-204
-# backend, built exactly as before. Any other value leaves image generation unavailable.
+# Which local image model serves jobs (ADR-226): unset or empty means FLUX.2 [klein] 4B. Any
+# other value leaves image generation unavailable. "sd15" was retired on 2026-12-26 (ADR-226
+# §15): its class below is the base of the FLUX backends, and its snapshot stays for the safety
+# checker every output passes.
 MODEL_KEY = "ASSISTANT_IMAGE_MODEL"
-DEFAULT_MODEL = "sd15"
-IMAGE_MODELS = ("sd15", "flux2-klein-4b", "flux3-klein")
+DEFAULT_MODEL = "flux2-klein-4b"
+IMAGE_MODELS = ("flux2-klein-4b", "flux3-klein")
 MIB = 1024 * 1024
 MANIFEST = ROOT / "configs/image-model-selected.json"
 MANIFEST_BYTES = 64 * 1024
@@ -152,7 +154,7 @@ def flag_enabled(environ=None):
 
 
 def selected_model(environ=None):
-    """Return the configured image model key, "sd15" when unset or empty, None when unknown."""
+    """Return the configured image model key, the default when unset or empty, None when unknown."""
     source = os.environ if environ is None else environ
     value = source.get(MODEL_KEY, "")
     if value == "":
@@ -840,10 +842,9 @@ class LocalImageBackend:
 def create_image_backend(environ=None, **options):
     """Build the backend only when its readiness passes; otherwise return None and the reason.
 
-    ASSISTANT_IMAGE_MODEL picks the backend (ADR-226). Unset, empty or "sd15" builds the
-    ADR-204 SD 1.5 backend exactly as before; "flux2-klein-4b" builds the FLUX.2 backend,
-    "flux3-klein" the FLUX 3 Image Klein backend; any other value, with the generation flag on,
-    leaves image generation unavailable.
+    ASSISTANT_IMAGE_MODEL picks the backend (ADR-226). Unset, empty or "flux2-klein-4b" builds
+    the FLUX.2 backend, "flux3-klein" the FLUX 3 Image Klein backend; any other value, with the
+    generation flag on, leaves image generation unavailable.
     """
     source = os.environ if environ is None else environ
     model = selected_model(source)
@@ -855,16 +856,14 @@ def create_image_backend(environ=None, **options):
             readiness.reason,
         )
         return None, readiness
-    if model == "flux2-klein-4b":
-        from src.infrastructure.image_generation_flux import FluxImageBackend
-
-        backend = FluxImageBackend(environ=environ, **options)
-    elif model == "flux3-klein":
+    if model == "flux3-klein":
         from src.infrastructure.image_generation_flux3 import Flux3ImageBackend
 
         backend = Flux3ImageBackend(environ=environ, **options)
     else:
-        backend = LocalImageBackend(environ=environ, **options)
+        from src.infrastructure.image_generation_flux import FluxImageBackend
+
+        backend = FluxImageBackend(environ=environ, **options)
     readiness = backend.readiness()
     LOGGER.info(
         "image_generation_readiness ready=%s reason=%s",

@@ -124,14 +124,22 @@ FILLER = (
 )
 IMAGE_TARGET = (
     r"hình ảnh|hình minh họa|ảnh(?! hưởng)|bức tranh|tranh(?! luận| chấp| cãi| thủ| cử| giành)|"
-    r"image|picture|illustration|painting|photo|drawing|artwork|logo"
+    r"hình nền|image|picture|illustration|painting|photo|drawing|artwork|logo|wallpaper|"
+    # A poster made as a document or a web page is not an image.
+    r"(?:poster|áp phích)(?!.{0,60}(?<!\w)(?:word|docx|powerpoint|pptx|slides?|pdf|html|css)(?!\w))"
 )
 # "hình" alone is an image only right after the verb: "tạo hình con mèo", not "tạo file có hình".
 BARE_HINH = r"hình(?!\s+(?:thức|như|dạng|học|tượng|ảnh hưởng|nền tảng))"
 # Writing or exporting is never how a picture is made: "Write a caption for this photo".
 IMAGE_VERB = rf"tạo|{LAM}|create|make|produce|generate|render|design|thiết kế"
 IMAGE_WANT = rf"{WANT_VERB}|give me"
-DRAW_VERB = r"vẽ|draw|paint|sketch|illustrate"
+# "Minh họa" also asks for an example or an explanation, so it needs something to look at.
+DRAW_VERB = (
+    r"vẽ|draw|paint|sketch|illustrate|"
+    r"(?<!ví dụ )(?<!hình )(?<!ảnh )(?<!tranh )(?<!code )"
+    r"minh h(?:ọa|oạ)(?=(?:\s+(?:cho|giúp|tôi|mình|em|một|1))*\s+"
+    r"(?:cảnh(?! báo| giác| cáo)|khung cảnh|phong cảnh|chân dung|nhân vật|con vật|bìa))"
+)
 # A drawing of these is a document or chart task, not an image.
 NOT_IMAGE = r"biểu đồ|đồ thị|sơ đồ|lưu đồ|bảng|chart|graph|diagram|plot|table|flowchart"
 WINDOW = 60
@@ -143,7 +151,7 @@ DOCUMENT_WORDS = (
     r"document|report|presentation|spreadsheet|table|sheet|with|có|kèm|gồm|"
     r"caption|chú thích|mô tả|tiêu đề|prompt|alt|của|of|về|about|từ|from|trong|in|on|for|"
     r"this|that|these|those|my|your|này|đó|kia|xem|see|view|tìm|find|search|gửi|send|mở|open|"
-    r"sửa|edit|chỉnh|đọc|read|tải|download|upload"
+    r"sửa|edit|chỉnh|đọc|read|tải|download|upload|html|css|web|website|code"
 )
 EXISTING_IMAGE = (
     r"^\s*(?:này|đó|kia|ấy|đính kèm|đã gửi|vừa gửi|ở trên|bên trên|của tôi|của mình|của bạn|"

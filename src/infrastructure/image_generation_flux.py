@@ -53,6 +53,7 @@ from src.infrastructure.image_generation import (
     weights_present,
     worker_present,
 )
+from src.infrastructure.model_store import store_root
 
 LOGGER = logging.getLogger(__name__)
 MODEL_KEY_VALUE = "flux2-klein-4b"
@@ -245,6 +246,8 @@ class FluxImageBackend(LocalImageBackend):
     # The Qwen3 text encoder is multilingual, so the description is sent as written.
     prompt_language = "any"
     model_repository = MODEL_REPOSITORY
+    # Where the same snapshot lies in the optional model store (ADR-226 §16).
+    store_subdir = "image/flux2-klein-4b"
     required_files = REQUIRED_FILES
     devices = DEVICES
     steps = STEPS
@@ -280,6 +283,7 @@ class FluxImageBackend(LocalImageBackend):
         super().__init__(
             model_dir=model_dir, manifest=manifest, worker=worker, lock=lock, **options
         )
+        self.local_model_dir = self.model_dir
         self.envelope_path = Path(envelope)
         self.safety_dir = Path(safety_dir)
         self.safety_manifest = Path(safety_manifest)
@@ -288,6 +292,31 @@ class FluxImageBackend(LocalImageBackend):
         self.exclusive_broker = exclusive_broker
         self.modes = {}
         self.late_releases = set()
+
+    def find_weights(self):
+        """Point ``model_dir`` at the first complete snapshot: the model store, then models/.
+
+        Runs with every readiness check, so before every job: a store drive that is not mounted
+        falls back to the local copy, and is used again once it is back.
+        """
+        store = store_root(self.environ)
+        candidates = [("local", self.local_model_dir)]
+        if store is not None:
+            candidates.insert(0, ("store", store / self.store_subdir))
+        for source, directory in candidates:
+            if weights_present(
+                directory,
+                self.manifest,
+                model_id=self.model_id,
+                revision=self.model_revision,
+                required=self.required_files,
+                suffixes=ALLOWED_SUFFIXES,
+            ):
+                self.model_dir = directory
+                LOGGER.info("image_weights_found source=%s", source)
+                return True
+        self.model_dir = self.local_model_dir
+        return False
 
     def readiness(self):
         """Report the first unmet prerequisite as a finite reason, or "configured"."""
@@ -302,14 +331,7 @@ class FluxImageBackend(LocalImageBackend):
             reason = "image_envelope_invalid"
         elif envelope["status"] != "measured":
             reason = "image_envelope_unmeasured"
-        elif not weights_present(
-            self.model_dir,
-            self.manifest,
-            model_id=self.model_id,
-            revision=self.model_revision,
-            required=self.required_files,
-            suffixes=ALLOWED_SUFFIXES,
-        ):
+        elif not self.find_weights():
             reason = "image_weights_missing"
         elif not weights_present(
             self.safety_dir, self.safety_manifest
