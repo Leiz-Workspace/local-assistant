@@ -467,7 +467,8 @@ async def write_plan(tools, owner, call, kind, images):
 def mend_plan(call, kind, decoded, plan, images):
     """Mend what the host can without the model.
 
-    That is a line total, a closing remark, misread accents and a day that is not its date's.
+    That is a line total, a closing remark, misread accents, a day that is not its date's
+    and a document number nobody gave.
     """
     request = owner_request(call)
     mended = map_content(
@@ -482,6 +483,12 @@ def mend_plan(call, kind, decoded, plan, images):
             or mended
         )
     elif kind in ("docx", "md"):
+        source = template_source(call)
+        mended = map_content(
+            kind,
+            mended,
+            lambda text: plan_review.without_invented_number(text, source),
+        )
         mended = plan_review.without_remark(mended) or mended
     if mended == decoded:
         return decoded, plan
