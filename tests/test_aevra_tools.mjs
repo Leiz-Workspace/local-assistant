@@ -8,6 +8,7 @@ import {
   availableTools,
   boundedValue,
   commandTool,
+  attachEdited,
   mergeArtifact,
   mergeTool,
   normalizeArtifact,
@@ -119,8 +120,15 @@ test("an artifact frame keeps only the public manifest fields it can trust", () 
   const record = normalizeArtifact(row);
   assert.deepEqual(mergeArtifact([record], record), [record]);
   let list = [];
-  for (let index = 0; index < 12; index += 1) list = mergeArtifact(list, { ...record, id: `${index}` });
+  for (let index = 0; index < MAX_ARTIFACTS_PER_MESSAGE + 4; index += 1) list = mergeArtifact(list, { ...record, id: `${index}` });
   assert.equal(list.length, MAX_ARTIFACTS_PER_MESSAGE);
+  // An edited picture never pushes an older file out of a full answer.
+  const full = { artifacts: list };
+  assert.equal(attachEdited(full, record), false);
+  assert.deepEqual(full.artifacts, list);
+  const roomy = {};
+  assert.equal(attachEdited(roomy, record), true);
+  assert.deepEqual(roomy.artifacts, [record]);
 });
 
 test("previewKind names what the server can preview", () => {

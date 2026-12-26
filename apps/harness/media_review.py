@@ -341,6 +341,11 @@ class MediaReview:
         if getattr(item, "role", None) == "mask":
             return []
         if item.media_type in IMAGE_INPUT_TYPES:
+            if getattr(item, "role", None) == "reference":
+                # The filters see the picture the model will see: upright, on white, at most 1 MP.
+                from src.infrastructure.image_edit_compose import bound_reference
+
+                return [await asyncio.to_thread(bound_reference, item.content)]
             return [item.content]
         if item.media_type == "video/mp4":
             try:

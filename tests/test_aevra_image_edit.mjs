@@ -161,3 +161,16 @@ test("an attached picture offers Sửa ảnh, names its message and says while a
   assert.match(busy[0].textContent, /Đang sửa/);
   assert.equal(Boolean(busy[0].disabled), true);
 });
+
+test("the size of an attached picture waits for a busy preview and is never guessed", async () => {
+  const busy = Object.assign(new Error("busy"), { code: "preview_busy" });
+  const waits = [];
+  const sleep = async (ms) => { waits.push(ms); };
+  let calls = 0;
+  const size = await edit.previewSize(async () => { calls += 1; if (calls < 3) throw busy; return { width: 1600, height: 1200, kind: "image" }; }, sleep);
+  assert.deepEqual(size, { width: 1600, height: 1200 });
+  assert.equal(waits.length, 2);
+  assert.equal(await edit.previewSize(async () => { throw busy; }, sleep, 3), null);
+  assert.equal(await edit.previewSize(async () => { throw new Error("gone"); }, sleep), null);
+  assert.equal(await edit.previewSize(async () => ({ width: 0, height: 5 }), sleep), null);
+});

@@ -9978,5 +9978,13 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Nhắn tự nhiên để tạo ảnh** (2026-12-26, cùng nhánh, ADR-226 §14.4): bộ nhận ý nhận thêm câu không dấu, hình nền, wallpaper, poster và "minh họa cảnh…". Test ý định tạo, câu không dấu, tool tạo và capabilities 1411 pass; identity TPE-2 và các luật dùng chung 1230 pass. Chưa thử trên app production.
 - **Bỏ lip sync và SD 1.5** (2026-12-26, cùng nhánh, ADR-226 §15, ADR-227 §16): app không dựng backend lip sync, `ASSISTANT_IMAGE_MODEL=sd15` bị từ chối, mặc định là FLUX.2. Bộ lọc an toàn của snapshot SD 1.5 vẫn dùng. Danh sách model hiện hành ở ADR-227 §16.
 - **Bench ổ đĩa cho FLUX.2** (ADR-226 §15.2): lạnh SATA 60,2 và 56,6 s, NVMe 30,3 và 23,8 s; chạy lại ngay SATA 66,9 và 20,0 s, NVMe 17,0 và 15,3 s.
-- **Kho model trên Games** (ADR-226 §16): `ASSISTANT_MODEL_STORE` cho backend ảnh và video đọc weights từ ổ NVMe, tự lùi về `models/` khi ổ vắng mặt hoặc tệp không khớp manifest. Đã chép FLUX.2, Wan2.2 và ACE Music. Chưa thử trên app production.
+- **Kho model trên Games** (ADR-226 §16): `ASSISTANT_MODEL_STORE` cho backend ảnh và video đọc weights từ ổ NVMe, tự lùi về `models/` khi ổ vắng mặt hoặc tệp không khớp manifest. Đã chép FLUX.2, Wan2.2 và ACE Music. LIVE 2026-12-26 23:48 (PR #347), log `source=store`; hai ảnh thử trên web mất 41,8 và 16,3 s.
 - **Lip sync** tạm bỏ theo chủ dự án: LatentSync 1.6 bị đánh giá chưa đạt (miệng mờ, nhấp nháy, sai khẩu hình).
+
+## 2026-12-27 — ADR-227 §11.4: sửa ảnh bằng FLUX.2 [klein] 4B
+
+- **EDIT-002:** 60/60 job xong cạnh CORE, 0 OOM, p50 18,1 s. Chủ dự án chấm 23/30 (cần 21): sửa thường và ghép nhiều ảnh 20/20, có mask 1/4, chữ trong ảnh 2/6. Tính chặt theo luật chữ thì 22/30.
+- **Thử thêm ngoài phép đo:** 5 ảnh giống ảnh chụp (do FLUX.2 tạo, một ảnh có EXIF xoay ngang), yêu cầu tiếng Việt: 5/5 đúng yêu cầu khi tôi xem ảnh; 44 đến 56 s mỗi ảnh khi worker bị giới hạn `MemoryHigh=14G`. Lần chạy trước đó, trong cgroup của ứng dụng Claude, bị systemd-oomd dừng.
+- **Giao diện:** nút "Sửa ảnh" trên ảnh đính kèm, ảnh đã sửa nằm dưới câu trả lời, báo đang sửa (§11.4.5).
+- **Rà soát mã trước khi bật:** 12 lỗi, đã sửa hết và có test cho phần máy chủ và các hàm của web; danh sách ở §11.4.5.
+- **Chưa bật** `ASSISTANT_IMAGE_EDIT` khi viết mục này.

@@ -78,10 +78,15 @@ def image_size(data, formats=REFERENCE_FORMATS):
         return None
 
 
-def is_upright(data):
-    """Whether the stored pixels already stand the way the picture is shown."""
+def has_alpha(image):
+    """Whether an opened picture carries transparency."""
+    return image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
+
+
+def ready_as_stored(data):
+    """Whether the worker can read the stored pixels as they are: upright and without transparency."""
     with open_image(data, REFERENCE_FORMATS) as image:
-        return orientation(image) == 1
+        return orientation(image) == 1 and not has_alpha(image)
 
 
 def canvas_pixels(width, height, grid=TOKEN_GRID):
@@ -107,8 +112,8 @@ def reference_target(width, height, max_pixels=REFERENCE_MAX_PIXELS):
 def bound_reference(data, max_pixels=REFERENCE_MAX_PIXELS):
     """Return the reference bytes unchanged when they fit, else an RGB PNG downscaled to fit.
 
-    A phone photo stored sideways (EXIF orientation) is always rewritten upright: the worker reads
-    the pixels as stored. Bytes whose header cannot be read are returned as they are: the worker refuses them.
+    A phone photo stored sideways (EXIF orientation) is always rewritten upright, and a transparent
+    picture is laid on white: the worker reads the pixels as stored and drops alpha. Bytes whose header cannot be read are returned as they are: the worker refuses them.
     """
     from PIL import Image
 
@@ -117,7 +122,7 @@ def bound_reference(data, max_pixels=REFERENCE_MAX_PIXELS):
         return data
     target = reference_target(*size, max_pixels=max_pixels)
     try:
-        if target is None and is_upright(data):
+        if target is None and ready_as_stored(data):
             return data
         image = rgb(data, REFERENCE_FORMATS)
         if target is not None:
@@ -154,19 +159,32 @@ def check_mask(reference, mask, width, height):
 def binary_mask(mask):
     """Decode a PNG mask to a 0/255 "L" image: white (>= 128) may change, black is kept."""
     with open_image(mask, ("PNG",)) as image:
+        turn = UPRIGHT.get(orientation(image))
         image.load()
-        gray = image.convert("L")
+        gray = upright(image.convert("L"), turn)
     return gray.point(lambda value: 255 if value >= MASK_THRESHOLD else 0)
 
 
 def rgb(data, formats):
-    """Decode bytes to an upright RGB image."""
+    """Decode bytes to an upright RGB image; transparent parts become white."""
     from PIL import Image
 
     with open_image(data, formats) as image:
         turn = UPRIGHT.get(orientation(image))
         image.load()
-        picture = image.convert("RGB")
+        if has_alpha(image):
+            layer = image.convert("RGBA")
+            picture = Image.new("RGB", layer.size, "white")
+            picture.paste(layer, mask=layer.getchannel("A"))
+        else:
+            picture = image.convert("RGB")
+    return upright(picture, turn)
+
+
+def upright(picture, turn):
+    """Apply one UPRIGHT transpose by name; None leaves the picture as it is."""
+    from PIL import Image
+
     return picture if turn is None else picture.transpose(Image.Transpose[turn])
 
 

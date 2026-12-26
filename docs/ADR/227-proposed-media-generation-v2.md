@@ -700,6 +700,15 @@ Nếu bật theo luật đã đăng ký: `edit_max_references` = 4, `min_free_mi
 - **Ảnh đã sửa không bị lạc:** kết quả được gắn vào câu trả lời chứa ảnh gốc (hoặc câu trả lời ngay sau ảnh đính kèm). Trước đó ảnh chỉ hiện trong khung xem trước và không tìm lại được trên giao diện. Nút ghi "Đang sửa…" trong lúc chờ.
 - **Ảnh điện thoại chụp dọc:** ảnh có hướng EXIF được dựng thẳng trước khi đưa cho worker (`image_edit_compose`); trước đó worker đọc điểm ảnh nằm ngang như đã lưu. Corpus của EDIT-002 không có EXIF nên byte ảnh vào worker trong lần đo không đổi.
 - **Chữ trong ảnh:** hộp thoại nói trước là chữ viết vào ảnh, nhất là chữ tiếng Việt, thường sai.
+- **Lỗi tìm thấy khi rà soát, đã sửa:**
+  - Job đã xong không bao giờ được dọn nên lần sửa thứ năm bị `generation_capacity`; nay hàng đã xong cũ nhất của chính người dùng nhường chỗ, trừ hàng còn giữ kết quả chưa lưu.
+  - Yêu cầu có xuống dòng luôn bị `media_prompt_failed`; nay xuống dòng và tab thành dấu cách.
+  - Ảnh trên 16,78 MP bị báo là "bộ lọc an toàn chặn"; nay bộ lọc xem đúng ảnh đã thu nhỏ mà model sẽ xem.
+  - Ảnh nền trong suốt mất hình khi điểm ẩn màu đen; nay được đặt lên nền trắng. Mask có hướng EXIF được dựng thẳng cả điểm ảnh.
+  - Câu trả lời giữ tối đa 32 tệp (trước là 8) và ảnh sửa không đẩy tệp cũ ra; đầy thì báo tải ảnh từ khung xem trước.
+  - Không đọc được cỡ ảnh thì báo lỗi, không còn sửa ở 512x512; khung xem trước đang bận thì chờ tối đa khoảng 15 s.
+  - Hội thoại chỉ đọc không bị sửa; tin nhắn đã xóa ở tab khác không bị ghi lại; ảnh sửa không bị ghi là kết quả của công cụ khác khi nén hội thoại.
+  - Khi bật bộ viết lại prompt, câu trả lời của `/image` không còn nói "mô hình ảnh chỉ hiểu tiếng Anh" với FLUX.2.
 - **Chưa có:** sửa bằng câu nhắn thường trong chat, vẽ vùng cần sửa, và ghép nhiều ảnh trên giao diện.
 - **Cờ cần bật cùng nhau:** `ASSISTANT_IMAGE_EDIT=1`, `ASSISTANT_MEDIA_SAFETY=1`, `ASSISTANT_MEDIA_PROMPT_TRANSLATE=always`, `ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1`. Ba cờ sau áp dụng cả cho tạo ảnh. Rollback: bỏ bốn dòng rồi stop và start core.
 

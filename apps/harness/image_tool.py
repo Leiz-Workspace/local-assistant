@@ -323,7 +323,12 @@ async def create_image(tools, owner, call, run_id):
                 else "."
             )
         )
-    if english != prompt:
+    if english != prompt and multilingual(backend):
+        lines.append(
+            "Host đã viết lại mô tả của người dùng cho mô hình ảnh; các chi tiết thêm vào "
+            "không phải do người dùng nêu."
+        )
+    elif english != prompt:
         lines.append(
             "Mô hình ảnh chỉ hiểu tiếng Anh nên host đã chuyển mô tả thành prompt: "
             f'"{english}".'

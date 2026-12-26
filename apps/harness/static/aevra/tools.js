@@ -5,7 +5,9 @@ import { TOOL_CATALOG, TOOL_NAMES } from "./tool_capabilities.js";
 // Same names as chat_tools.TOOLS on the server, in menu order; generated from the capability registry.
 export { TOOL_CATALOG, TOOL_NAMES };
 export const MAX_TOOLS_PER_MESSAGE = 4;
-export const MAX_ARTIFACTS_PER_MESSAGE = 8;
+export const MAX_ARTIFACTS_PER_MESSAGE = 32;
+// The tool name the server stores with an edited picture (KIND_LIMITS image_edit).
+export const IMAGE_EDIT_TOOL = "image.edit";
 const MAX_TEXT = 500;
 const MAX_LIST = 20;
 const MAX_KEYS = 32;
@@ -137,6 +139,14 @@ export function mergeArtifact(list, record) {
   const current = Array.isArray(list) ? list.filter(Boolean) : [];
   if (current.some((item) => item.id === record.id)) return current;
   return [...current, record].slice(-MAX_ARTIFACTS_PER_MESSAGE);
+}
+
+/** Add an edited picture to an answer; false when the answer is full, so no older file is ever dropped. */
+export function attachEdited(message, record) {
+  const current = Array.isArray(message.artifacts) ? message.artifacts.filter(Boolean) : [];
+  if (current.length >= MAX_ARTIFACTS_PER_MESSAGE && !current.some((item) => item.id === record.id)) return false;
+  message.artifacts = mergeArtifact(current, record);
+  return true;
 }
 
 const PREVIEW_BY_SUFFIX = {

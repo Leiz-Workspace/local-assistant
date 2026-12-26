@@ -603,3 +603,62 @@ def test_an_admitted_edit_job_reaches_the_backend_with_resolved_inputs(
         assert inputs[0].content == png(64, 64) and inputs[0].role == "reference"
         status = client.get(PREFIX + "/status", headers=headers).json()
         assert status["image_edit"]["available"] is True
+
+
+# --- everyday edits (ADR-227 §11.4.5) -----------------------------------------------------------
+
+
+def job_row(jobs, owner, state, kind="image_edit"):
+    """Put one job row with a finished task into the manager and return its id."""
+    identifier = uuid4()
+    jobs.jobs[identifier] = dict(
+        id=str(identifier), owner=owner, state=state, kind=kind
+    )
+    task = asyncio.get_running_loop().create_future()
+    task.set_result(None)
+    jobs.tasks[identifier] = task
+    return identifier
+
+
+@pytest.mark.asyncio
+async def test_finished_jobs_make_room_for_the_fifth_edit():
+    """Only the owner's oldest finished rows go; running rows and unsaved bytes stay."""
+    jobs = GenerationJobs(asyncio.Lock(), backends={"image": EditBackend()})
+    unsaved = job_row(jobs, "me", "succeeded", kind="image")
+    jobs.artifacts[unsaved] = object()
+    active = job_row(jobs, "me", "running")
+    oldest = job_row(jobs, "me", "succeeded")
+    newest = job_row(jobs, "me", "failed")
+    other = job_row(jobs, "someone", "succeeded")
+    jobs.make_room("me")
+    assert list(jobs.jobs) == [unsaved, active, newest, other]
+    assert oldest not in jobs.tasks and not jobs.full("me")
+    job_row(jobs, "me", "running")
+    jobs.jobs[newest]["state"] = "running"
+    jobs.make_room("me")
+    assert jobs.full("me") and len(jobs.jobs) == 5
+
+
+def test_a_request_with_line_breaks_is_one_line_and_other_controls_are_refused():
+    assert policy.source_text("đổi nền\r\n\tgiữ người ") == "đổi nền giữ người"
+    for text in ("a\x00b", "a\u202eb", "\n \n"):
+        with pytest.raises(policy.MediaPromptError):
+            policy.source_text(text)
+
+
+@pytest.mark.asyncio
+async def test_the_filters_see_the_reference_the_model_will_see():
+    """A 20 MP photo is screened at the size the worker reads, not refused for its pixels."""
+    seen = []
+
+    class Recorder(FakeClassifier):
+        async def classify(self, frames, **options):
+            seen.extend(frames)
+            return await super().classify(frames, **options)
+
+    request = edit()
+    review = MediaReview(Recorder(), FakeVision())
+    await review.screen_inputs(request, resolved(request, png(5163, 3872)))
+    with Image.open(io.BytesIO(seen[0])) as image:
+        assert image.width * image.height <= 1024 * 1024
+        assert abs(image.width / image.height - 5163 / 3872) < 0.01

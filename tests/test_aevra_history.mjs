@@ -256,6 +256,8 @@ test("turnToolCalls skips running records and names outside the schema, and caps
   assert.deepEqual(turnToolCalls(null), []);
   // An artifact whose tool matches no call joins the last call.
   assert.deepEqual(turnToolCalls({ agentSteps: [{ tool: "web.search", state: "completed" }, { tool: "calc", state: "completed" }], artifacts: [{ id: ART, tool: "file.convert" }] })[1].artifacts, [ART]);
+  // A picture edited later through "Sửa ảnh" is not the output of any call of the turn.
+  assert.deepEqual(turnToolCalls({ agentSteps: [{ tool: "image.generate", state: "completed" }, { tool: "search", state: "failed" }], artifacts: [{ id: ART, tool: "image.edit" }] }).map((call) => call.artifacts), [undefined, undefined]);
 });
 
 test("stub rows of trimmed pairs are left out and the newest rows win the stub budget", () => {

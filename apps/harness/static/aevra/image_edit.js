@@ -44,6 +44,7 @@ export const EDIT_ERRORS = Object.freeze({
   edit_prompt_required: "Hãy mô tả cần sửa gì trong ảnh.",
   edit_prompt_too_long: `Mô tả dài quá ${PROMPT_CHARS} ký tự.`,
   edit_consent_required: "Cần xác nhận quyền dùng ảnh trước khi sửa.",
+  edit_size_unknown: "Không đọc được ảnh gốc để sửa; hãy thử lại sau ít giây.",
   edit_artifact_invalid: "Ảnh này không sửa được (chỉ PNG, JPEG hoặc WEBP đã lưu).",
 });
 
@@ -89,6 +90,23 @@ export function editTarget(path, messageId) {
   const index = (path || []).findIndex((message) => message.id === messageId);
   if (index < 0) return null;
   return path.slice(index).find((message) => message.role === "assistant")?.id || null;
+}
+
+/**
+ * The preview's {width, height}, waiting while the server previews another file (preview_busy).
+ * Null when the picture cannot be read: a guessed size would give an edit of the wrong shape.
+ */
+export async function previewSize(load, sleep, tries = 8) {
+  for (let left = tries; left > 0; left -= 1) {
+    try {
+      const view = await load();
+      return view?.width > 0 && view?.height > 0 ? { width: view.width, height: view.height } : null;
+    } catch (error) {
+      if (error?.code !== "preview_busy" || left === 1) return null;
+      await sleep(POLL_MS);
+    }
+  }
+  return null;
 }
 
 /** Fit the picture into 256..1024 per side, keeping the aspect ratio, in multiples of 64. */

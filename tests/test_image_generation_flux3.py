@@ -1308,3 +1308,33 @@ def test_flux3_manifest_license_is_the_o7_registration():
     entry = image[snapshot : image.index("\n", snapshot)]
     assert "nghĩa vụ §2.e(i) (bản triển khai này chọn (A), bộ lọc nội dung;" in entry
     assert "nghĩa vụ lọc nội dung và công bố AI" not in entry
+
+
+@pytest.mark.parametrize("size", [(400, 300), (1600, 1200)])
+def test_a_transparent_reference_is_laid_on_white(size):
+    """A dark logo whose hidden pixels are black must not reach the worker as a black square."""
+    from PIL import Image
+
+    logo = Image.new("RGBA", size, (0, 0, 0, 0))
+    logo.paste((0, 0, 0, 255), (0, 0, size[0] // 2, size[1] // 2))
+    stream = io.BytesIO()
+    logo.save(stream, format="PNG")
+    with Image.open(io.BytesIO(compose.bound_reference(stream.getvalue()))) as seen:
+        assert seen.mode == "RGB"
+        assert seen.getpixel((5, 5)) == (0, 0, 0)
+        assert seen.getpixel((seen.width - 5, seen.height - 5)) == (255, 255, 255)
+
+
+def test_a_mask_with_an_orientation_tag_is_read_upright():
+    """The mask's size and pixels follow the same orientation, so it edits the area it shows."""
+    from PIL import Image
+
+    stored = Image.new("L", (768, 512), 0)
+    stored.paste(255, (0, 0, 768, 100))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    stream = io.BytesIO()
+    stored.save(stream, format="PNG", exif=exif)
+    binary = compose.binary_mask(stream.getvalue())
+    assert binary.size == compose.image_size(stream.getvalue(), ("PNG",)) == (512, 768)
+    assert binary.getpixel((500, 10)) == 255 and binary.getpixel((5, 10)) == 0
