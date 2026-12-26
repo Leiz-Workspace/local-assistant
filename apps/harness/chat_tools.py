@@ -253,6 +253,8 @@ class ToolCall:
     # The turn's read results and the owner's words and memory: texts that a file's names and
     # facts may come from. Unlike ``sources`` they never turn the name check on.
     given: tuple = ()
+    # True once a step of the turn read a source (see ToolRegistry.read).
+    read: bool = False
 
 
 @dataclass

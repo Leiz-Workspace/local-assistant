@@ -320,7 +320,7 @@ COMMON_WORDS = tuple(
         "thông báo|theo dõi|chi phí|danh sách|kế hoạch|báo cáo|quyết định|chung cư|"
         "đám cưới|đơn xin|đơn giá|số lượng|thành tiền|họ tên|tổng cộng|khách hàng|"
         "nhân viên|học sinh|sáng chủ nhật|chiều chủ nhật|tối chủ nhật|chủ nhật|vệ sinh|"
-        "an ninh|quản lý|nội quy|giới thiệu"
+        "an ninh|quản lý|nội quy|giới thiệu|văn minh|trung thu|an toàn giao thông"
     ).split("|")
 )
 ROWS = re.compile(r"\b(\d+) dong\b", re.IGNORECASE)
@@ -368,7 +368,7 @@ def office_words(request):
 
 # "tổ dân phố số 19" for "hop to dan pho luc 19 gio": the hour became the group's number.
 UNIT_NUMBER = re.compile(
-    r"\b(?:to dan pho|khu pho|to dan cu|phuong|quan|thon|ap)(?: so)? (\d+)\b(?! ?(?:gio|h)\b)"
+    r"\b(?:to dan pho|khu pho|to dan cu|phuong|quan|thon|ap)(?: so)? (\d+)\b(?! ?(?:gio|h|trang|slides?)\b)"
 )
 
 
@@ -416,6 +416,43 @@ def misread_request(owner, argument, prose=False):
     lines = [line for line in argument.splitlines() if line.strip()]
     draft = prose and len(lines) >= DRAFT_LINES and bool(office_words(owner))
     return draft or reworded_wrongly(owner, argument)
+
+
+def own_request(owner, read=False):
+    """True when the user's own message says what one file is, and no source was read for it.
+
+    A wording written after a search or a read also carries the facts that were found, and
+    "làm đi" says nothing by itself: both keep the model's wording.
+    """
+    return (
+        bool(owner)
+        and len(creation_intent(owner)) == 1
+        and names_one_file(owner)
+        and not read
+    )
+
+
+SLIDE_COUNT = re.compile(
+    r"[ ,(]*\b(?:(?:gồm|gom|có|co|khoảng|khoang|trong|dài|dai) )?(?P<count>\d{1,2}) "
+    r"(?:trang|slides?)\b\)?",
+    re.IGNORECASE,
+)
+
+
+def slide_count(request):
+    """The number of slides a request names once, or None."""
+    found = {int(match["count"]) for match in SLIDE_COUNT.finditer(request)}
+    return found.pop() if len(found) == 1 else None
+
+
+def deck_words(request):
+    """``read_words`` without the number of slides, which the planner is told apart.
+
+    Live 2026-12-26 "to dan pho van minh 3 trang" became a group named "Văn Minh 3 Tràng".
+    """
+    if slide_count(request):
+        request = SLIDE_COUNT.sub("", request, count=1).strip() or request
+    return read_words(request)
 
 
 def read_words(request):
@@ -661,6 +698,7 @@ def one_line_titles(decoded):
 PROPOSED = "Trong đó, phần này do bạn tự đề xuất, người dùng chưa cho: "
 PROPOSED_END = ". Hãy nói rõ để người dùng kiểm tra lại trước khi dùng."
 PROPOSED_PLACES = "Địa điểm do bạn tự đề xuất, người dùng chưa cho: "
+PROPOSED_FIGURES = "Số liệu do bạn tự đặt, không có nguồn: "
 
 
 def proposed_in(observation, lead=PROPOSED):
@@ -669,6 +707,13 @@ def proposed_in(observation, lead=PROPOSED):
         rf"^{re.escape(lead)}(.+){re.escape(PROPOSED_END)}$", observation, re.MULTILINE
     )
     return list(dict.fromkeys(item for line in found for item in line.split("; ")))
+
+
+def figure_lines(figures):
+    """What the answer is told about the figures of a file that no source gives."""
+    if not figures:
+        return []
+    return [PROPOSED_FIGURES + "; ".join(figures[:SHOWN]) + PROPOSED_END]
 
 
 def event_lines(lines, made_up, places=()):

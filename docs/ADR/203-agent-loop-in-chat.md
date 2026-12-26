@@ -1078,3 +1078,29 @@ Rollback: revert the commit. No flag and no migration.
 **Limits.** Text past 3072 bytes is not seen. A place in other wording, without a label or a time, is not found. Plans, rules and schedules get no line on proposed places. The content of a slide deck is shown to the answer but not checked: one run invented an address for a residential group.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 39. A deck and a report are planned from the user's own words (2026-12-26)
+
+**Defect.** "lam slide gioi thieu to dan pho van minh 3 trang" gave a deck about "3 Tràng", a building at a made-up address with its deeds in order. The accented café line gave a deck with a made-up name, address, telephone number and web page, and the answer did not say so.
+
+**Cause.** The defects of §29 to §38 share one path. The model restates the user's line as the argument of the creation tool, and the planner read that text under "User request". Two things go wrong there:
+
+- *The model* guesses accents wrongly and adds details nobody gave. Before this change, 3 of 4 development runs of the unaccented line above were about something else ("to đản phở", a temple, a building), and accented lines got made-up contacts.
+- *The host* passed that text on as the user's word, so each invention became a fact of the request. Earlier sections mended single words, or Word files only. For decks the misreading was found and still passed on. The rule against Chinese characters (§26) was also lifted when the model's text held one.
+
+**Decision.** The user's message is the request; the model's text is a draft.
+
+- *Decks, and reports or introductions in Word, Markdown or PDF* (`own_facts_only`) are planned from the user's line when that line itself asks for one file and no source was read in the turn. The model's text follows as an outline whose names, contacts, prices and figures are guesses to leave out. A misread text is not passed on at all. After a read, or for a reply such as "làm đi", the model's text stays the request.
+- *Number of slides.* "3 trang" is taken out of the subject and given as the exact length. A deck of another length is planned once more.
+- *Contacts.* An address, telephone number, web page, e-mail or opening hours after a label become dots when no source gives them (`with_open_contacts`). "[Điền số tiền]" and "(cần kiểm tra)" become the same dots.
+- *Figures.* Percentages and counts that no source gives are listed for the answer. When it does not say that they are made up, the host adds a line (§37).
+- *Chinese characters.* For every kind of file, only the user's words, an attachment or a read result lift the rule of §26.
+- *The answer step* reads the user's line for these files, not the model's text.
+
+Notices, rules and plans in Word keep their path, since the planner is asked to propose their times. Workbooks keep the model's text, which lists the columns.
+
+**Checks.** `tests/test_slide_request.py`. Development runs of whole chat turns with the real model on a separate app, not a registered measurement. On the final code 6 decks and 2 Word files had the right subject and no made-up contact, and the decks had the length asked for. The runs of the stages before it found the Chinese word and the Word introduction, which led to the last two changes. The cleaning notice kept its text in 3 of 3 runs. Not yet tried on the production app.
+
+**Limits.** General content is still the model's: menus, activities and the ages in a traffic lesson are not checked, and one lesson gave 14 as the age for riding a motorbike. Times in a deck are not named as proposed. A contact in a table, or without a label, is not found. A workbook with no data from the user still holds sample rows.
+
+Rollback: revert the commit. No flag and no migration.

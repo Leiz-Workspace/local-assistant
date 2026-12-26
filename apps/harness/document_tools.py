@@ -212,16 +212,73 @@ def reworded_wrongly(call):
     return plan_review.misread_request(
         getattr(call, "owner_text", ""),
         request_text(call),
-        prose=call.name in (*PROSE_KINDS, "pdf"),
+        prose=call.name in (*PROSE_KINDS, "pdf", "pptx"),
     )
+
+
+def whole_request(call):
+    """True when a file can be planned from the user's own message."""
+    return plan_review.own_request(
+        getattr(call, "owner_text", ""), getattr(call, "read", False)
+    )
+
+
+def own_facts_only(call, kind):
+    """True for a deck, a report or an introduction whose facts are the user's to give.
+
+    A notice, a rule or a plan keeps the model's wording: its times may be proposed.
+    """
+    return whole_request(call) and (
+        kind == "pptx"
+        or (kind in PROSE_KINDS and plan_wording.states_facts(owner_request(call)))
+    )
+
+
+OUTLINE_NOTE = (
+    "\n\nBefore this step the assistant drafted the outline below. The user did not write it "
+    "and has not seen it. Take from it only the order and the topics of the parts that fit "
+    "the user's request. Every name, address, telephone number, web page, opening hour, "
+    "price, date, figure, award and history in it that the user's request or the "
+    "conversation does not give is a guess: leave it out.\n<outline>\n"
+)
+OWN_FACTS = (
+    "\n\nWhat only the user can know about their own place, group or shop (address, contact, "
+    "hours, prices, numbers) is written as …… for them to fill in, at most once each. State no "
+    "award, result, percentage or count about them; general points fill the rest."
+)
+
+
+def drafted_request(call, kind, now):
+    """The user's own words for a deck or a report, then the model's outline as a draft.
+
+    Development runs of 2026-12-26: 3 of 4 wordings of one unaccented line were about
+    something else ("to đản phở", a temple), and a wording of an accented line gave a café an
+    address, a telephone number and a web page. As the user's request, they went into the deck.
+    """
+    owner = call.owner_text
+    count = plan_review.slide_count(owner) if kind == "pptx" else None
+    words = plan_review.deck_words if count else plan_review.read_words
+    task = words(owner) + day_note(owner, now.date())
+    if count:
+        task += f"\n\nThe deck has exactly {count} slides, the title slide included."
+    task += OWN_FACTS
+    if not reworded_wrongly(call):
+        outline = plan_wording.with_open_contacts(
+            request_text(call), people_source(call)
+        )
+        task += OUTLINE_NOTE + outline + "\n</outline>"
+    return task
 
 
 def planned_request(call, kind, now):
     """The request the planner reads: the model's wording, or the user's line it misread.
 
-    A workbook or a deck keeps the wording, which lists its columns or slides: planned from
-    the short line alone, an Excel request gave no file 2 of 3 times (2026-12-26).
+    A workbook keeps the wording, which lists its columns: planned from the short line alone,
+    an Excel request gave no file 2 of 3 times (2026-12-26).
     """
+    if own_facts_only(call, kind):
+        LOGGER.info("chat_tool_own_wording tool_call_id=%s", call.identifier)
+        return drafted_request(call, kind, now)
     if kind not in PROSE_KINDS or not reworded_wrongly(call):
         return plan_review.right_accents(request_text(call), owner_request(call))
     LOGGER.info("chat_tool_own_wording tool_call_id=%s", call.identifier)
@@ -384,7 +441,11 @@ def planner_messages(call, kind, images, now):
     request = planned_request(call, kind, now)
     task += "\n\nUser request:\n" + request
     task += plan_review.request_note(getattr(call, "owner_text", ""), request)
-    if kind not in PROSE_KINDS and reworded_wrongly(call):
+    if (
+        kind not in PROSE_KINDS
+        and reworded_wrongly(call)
+        and not (kind == "pptx" and whole_request(call))
+    ):
         task += (
             " The request above is a rewording that misread this line. Keep its columns, "
             "rows or slides, but the subject and the names come from the user's line: “"
@@ -481,14 +542,15 @@ def plan_schema(call, schema):
     """Close the plan's schema to East Asian characters unless this file needs them.
 
     Live 2026-12-25: a Vietnamese Word file got a Chinese word in the middle of a sentence.
+    The model's wording has no say: on 2026-12-26 a Chinese word in it opened the rule, and
+    the same word went into the deck.
     """
     attached = [
         item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
         for item in getattr(call, "evidence", ()) or ()
     ]
     words = [
-        request_text(call),
-        getattr(call, "owner_text", "") or "",
+        owner_request(call),
         user_text(call.messages),
         *attached,
     ]
@@ -608,11 +670,25 @@ def mend_plan(call, kind, decoded, plan, images, now):
             plan_review.mend_products(mended, plan, plan_review.formula_faults(plan))
             or mended
         )
+    elif kind == "pptx":
+        source = people_source(call)
+        for slide in mended["slides"]:
+            slide["title"] = plan_review.right_accents(slide["title"], request)
+        first = mended["slides"][0]["title"]
+        if "_" in mended["title"] or (
+            mended["title"].isascii() and not first.isascii()
+        ):
+            # A file name such as "Tao_Toi_Dan_Pho_Van_Minh_3_Trang".
+            mended["title"] = first
+        mended = map_content(
+            kind, mended, lambda text: plan_wording.with_open_contacts(text, source)
+        )
     elif kind in ("docx", "md"):
         source, people = template_source(call), people_source(call)
         today = now.date()
         notice = plan_wording.is_notice(f"{request}\n{mended['title']}")
         made_up = plan_wording.names_made_up_people(request)
+        own_only = own_facts_only(call, kind)
         moves = moved_dates(content_texts(kind, mended), request, today, notice)
 
         def own_facts(text):
@@ -626,6 +702,8 @@ def mend_plan(call, kind, decoded, plan, images, now):
             if not made_up:
                 text = plan_wording.without_invented_people(text, people, notice)
             text = move_dates(text, moves, today)
+            if own_only:
+                text = plan_wording.with_open_contacts(text, people)
             if notice:
                 text = coming_months(text, request, today)
                 text = plan_wording.open_deadlines(text, source, today)
@@ -669,7 +747,17 @@ def plan_faults(call, kind, decoded, plan):
             # keep_dictated writes the user's own lines.
             return "", 0
     missing = missing_details(call, kind, decoded)
-    return (plan_review.missing_note(missing) if missing else ""), len(missing)
+    note = plan_review.missing_note(missing) if missing else ""
+    if kind == "pptx":
+        wanted, made = plan_review.slide_count(owner_request(call)), len(plan["slides"])
+        if wanted and wanted != made:
+            note += (
+                f"\n\nHost note: the previous plan had {made} slides and the user asked for "
+                f"{wanted}. Write the whole plan again with exactly {wanted} slides, the "
+                "title slide included."
+            )
+            return note, len(missing) + 1
+    return note, len(missing)
 
 
 def reviewed(call, kind, decoded, plan, today):
@@ -692,7 +780,7 @@ def reviewed(call, kind, decoded, plan, today):
         plan_wording.invented_amounts(
             content_texts(kind, decoded), template_source(call)
         )
-        if kind in ("docx", "md")
+        if kind in ("docx", "md", "pptx")
         else (),
         # A turn that read a source has its names checked by check_sources.
         plan_wording.invented_people(content_texts(kind, decoded), people_source(call))
@@ -708,6 +796,13 @@ def reviewed(call, kind, decoded, plan, today):
             facts = plan_wording.event_facts(texts, source, today)
             places = plan_wording.proposed_places(texts, source)
             lines = plan_review.event_lines(*facts, places) + lines
+    if (kind == "pptx" and whole_request(call)) or (
+        kind in PROSE_KINDS and plan_wording.states_facts(owner_request(call))
+    ):
+        figures = plan_wording.invented_figures(
+            content_texts(kind, decoded), people_source(call)
+        )
+        lines = plan_review.figure_lines(figures) + list(lines)
     lines = own_line_note(call) + list(lines)
     return {**plan, "review": lines} if lines else plan
 

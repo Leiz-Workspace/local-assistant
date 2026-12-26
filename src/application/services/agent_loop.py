@@ -2302,7 +2302,8 @@ class AgentLoop:
             if hasattr(self.registry, "given"):
                 # What a new file may name: the turn's read results and the owner's words.
                 owner = owner_given(conversation or (), options)
-                self.registry.given = turn_sources(action_history, owner) or (owner,)
+                read = turn_sources(action_history, owner)
+                self.registry.given, self.registry.read = read or (owner,), bool(read)
             # Sequential: the step's calls reduce to the one non-read call; anything else
             # the model named in this step waits for a later step.
             await self._run_o3_one(
