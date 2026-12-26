@@ -97,7 +97,7 @@ TOLD = "\n".join(describe_plan("pptx", DECK)[0])
 def test_the_summary_gives_the_number_of_points():
     assert "  [Slide 1: Tổ dân phố]\n" in TOLD
     assert "  [Slide 2: Tiêu chí] (8 ý)" in TOLD
-    assert "  [Slide 3: Hoạt động] (3 ý)" in TOLD
+    assert "  [Slide 3: Hoạt động] (3 ý: cột trái 2, cột phải 1)" in TOLD
 
 
 def test_the_summary_of_a_document_counts_list_items_only():
@@ -115,6 +115,14 @@ def test_the_summary_of_a_document_counts_list_items_only():
     [
         ("- **Slide 2:** Các tiêu chí (gồm 9 điểm: a, b)", "gồm 8 điểm"),
         ("Slide 3: **5 ý** về hoạt động", "**3 ý**"),
+        # Live 2026-12-27: a numbered list, and the number one line below the slide.
+        ("2. **Slide 2:** Liệt kê 9 tiêu chí", "Liệt kê 8 tiêu chí"),
+        ("*   **Trang 2: Tiêu chí**\n    *   Liệt kê 9 tiêu chí: a", "Liệt kê 8 tiêu"),
+        ("**Slide 2:**\n\n- Gồm 9 ý", "- Gồm 8 ý"),
+        # The list below belongs to the slide only as far as it goes.
+        ("- Slide 2: tiêu chí\n- Còn 12 mục cần điền", None),
+        ("**Slide 2:** tiêu chí\n\nCòn 12 mục cần điền.\n- 12 mục", None),
+        ("Slide 3:\n- Slide 7: 9 điểm", None),
         # Part of the points, the right number, a number of the slide, or another slide.
         ("Slide 2: nêu 3 điểm chính", None),
         ("Slide 2: 8 tiêu chí", None),

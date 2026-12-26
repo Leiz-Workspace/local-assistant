@@ -73,9 +73,10 @@ DUTIES = re.compile(
     r"\b(?:phu trach|phan cong|chiu trach nhiem|(?:nguoi|don vi) thuc hien)\b"
 )
 SLIDE_TEXT = re.compile(
-    r"^  \[Slide (?P<slide>\d+): [^\n]*\] \((?P<count>\d+) ý\)\n(?P<text>(?:  - [^\n]*\n?)*)",
+    r"^  \[Slide (?P<slide>\d+): [^\n]*\] \((?P<count>\d+) ý[^)\n]*\)\n(?P<text>(?:  - [^\n]*\n?)*)",
     re.MULTILINE,
 )
+LIST_ITEM = re.compile(r"^(?P<indent>\s*)(?:[-*+•]|\d{1,2}[.)])\s+")
 ABOUT_SLIDE = re.compile(r"^\W*(?:slide|trang) (\d+)\b", re.IGNORECASE)
 POINTS = re.compile(
     r"\b(?P<said>\d{1,2})(?= (?:điểm|ý|tiêu chí|mục|gạch đầu dòng)\b)", re.IGNORECASE
@@ -87,18 +88,26 @@ def with_right_counts(answer, told):
 
     ``told`` is the summary of the new deck. Live 2026-12-26 a slide of eight points was said
     to have nine. A smaller number may count a part of the points, and a number the slide
-    itself states is not a count, so both stay.
+    itself states is not a count, so both stay. What is said about a slide is its line and
+    the list below it: the live line was "2. **Slide 2:** …", and others put the number one
+    line lower.
     """
     slides = {
         int(match["slide"]): (int(match["count"]), match["text"])
         for match in SLIDE_TEXT.finditer(told)
     }
     lines = answer.split("\n")
+    slide, level = None, -1
     for index, line in enumerate(lines):
-        about = ABOUT_SLIDE.search(line)
-        if not about or int(about[1]) not in slides:
+        item = LIST_ITEM.match(line)
+        about = ABOUT_SLIDE.search(line[item.end() :] if item else line)
+        if about:
+            slide, level = int(about[1]), len(item["indent"]) if item else -1
+        elif line.strip() and not (item and len(item["indent"]) > level):
+            slide = None
+        if slide not in slides:
             continue
-        count, text = slides[int(about[1])]
+        count, text = slides[slide]
         lines[index] = POINTS.sub(
             lambda match, count=count, text=text: (
                 str(count)
