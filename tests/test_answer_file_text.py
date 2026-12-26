@@ -76,7 +76,11 @@ def test_the_text_of_slides_is_shown():
     ]
     lines = describe_plan("pptx", {"title": "A", "slides": slides})[0]
     assert "  - Năm 2026" in lines and "  - Dọn rác" in lines
-    assert lines[-3:] == ["  [Slide 3: So sánh] (2 ý)", "  - Trước", "  - Sau"]
+    assert lines[-3:] == [
+        "  [Slide 3: So sánh] (2 ý: cột trái 1, cột phải 1)",
+        "  - Trước",
+        "  - Sau",
+    ]
 
 
 def test_a_file_without_text_adds_nothing():

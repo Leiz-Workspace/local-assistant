@@ -1198,7 +1198,7 @@ def section_lines(sections, limit=TEXT_BYTES):
     for title, texts, items in sections:
         texts = [" ".join(text.split()) for text in texts if text.strip()]
         if texts:
-            count = f" ({items} ý)" if items else ""
+            count = f" ({items})" if items else ""
             lines.append(f"  [{' '.join(title.split()) or 'Mở đầu'}]{count}")
             lines.extend(f"  - {text}" for text in texts)
     if not lines or not limit:
@@ -1211,7 +1211,7 @@ def section_lines(sections, limit=TEXT_BYTES):
 
 
 def block_sections(blocks):
-    """[heading, texts, list items] of a document; tables have their own preview."""
+    """(heading, texts, count of list items); tables have their own preview."""
     sections = [["", [], 0]]
     for block in blocks:
         if block["type"] == "heading":
@@ -1221,11 +1221,14 @@ def block_sections(blocks):
         elif block["type"] == "list":
             sections[-1][1].extend(block["items"])
             sections[-1][2] += len(block["items"])
-    return sections
+    return [
+        (title, texts, f"{items} ý" if items else "")
+        for title, texts, items in sections
+    ]
 
 
 def slide_sections(slides):
-    """[label, texts, points] of the slides that hold text below their title."""
+    """(label, texts, count of points) of the slides, each column of two counted too."""
     sections = []
     for number, slide in enumerate(slides, 1):
         points = [
@@ -1233,7 +1236,10 @@ def slide_sections(slides):
         ]
         subtitle = [slide["subtitle"]] if slide.get("subtitle") else []
         label = f"Slide {number}: {slide['title']}"
-        sections.append([label, subtitle + points, len(points)])
+        count = f"{len(points)} ý" if points else ""
+        if slide.get("left") and slide.get("right"):
+            count += f": cột trái {len(slide['left'])}, cột phải {len(slide['right'])}"
+        sections.append((label, subtitle + points, count))
     return sections
 
 
