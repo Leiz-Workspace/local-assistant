@@ -17,8 +17,13 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
+from src.application.services import plan_wording
+from src.application.services.plan_review import right_accents
 from src.application.services.stated_details import (
+    coming_months,
     missing_details,
+    move_dates,
+    moved_dates,
     only_moment,
     stated_moment,
     weekdays,
@@ -691,7 +696,9 @@ def file_title(template, value, source):
     known = set(f"{source} {name} {' '.join(template['aliases'])}".lower().split())
     known = {word.strip(".,;:()\"'“”") for word in known}
     words = [word.strip(".,;:()-–\"'“”") for word in title.lower().split()]
-    return title if title and set(words) <= known | {""} else name
+    # A request typed without accents holds "quan" for the "quản" of the title.
+    heard = all(word in known or fold(word) in known for word in words if word)
+    return title if title and heard else name
 
 
 def clean_values(template, raw, source, today):
@@ -707,6 +714,19 @@ def clean_values(template, raw, source, today):
         raise TemplateError("value_unknown")
     raw = arrange_places(raw)
     values, missing, dropped = {}, [], []
+    notice = plan_wording.is_notice(template["name"])
+
+    def own_words(text):
+        text = plan_wording.without_asides(right_accents(text, source), source)
+        text = plan_wording.without_doubts(text, source) or text
+        text = plan_wording.without_false_committee(text, source)
+        text = plan_wording.without_invented_contact(text, source)
+        if not plan_wording.names_made_up_people(source):
+            text = plan_wording.without_invented_people(text, source, notice)
+        if notice:
+            text = coming_months(text, source, today)
+        return plan_wording.open_deadlines(text, source, today) if notice else text
+
     for field in fields:
         key, kind = field["key"], field.get("kind", "line")
         value = raw.get(key, [] if kind in LIST_KINDS else "")
@@ -819,11 +839,25 @@ def clean_values(template, raw, source, today):
             value = clean_prose(value, template)
         if field["key"] == "can_cu" and kind == "text":
             value = [blank_references(item, source) for item in value]
+        if field.get("write") and value:
+            value = plan_wording.rewrite(value, own_words)
         if not value and "default" in field:
             value = field["default"]
         if not value and field.get("required"):
             missing.append(field["label"])
         values[key] = value
+    moves = moved_dates(plan_wording.all_texts(values), source, today, notice)
+    for field in fields:
+        if moves and field.get("write"):
+            values[field["key"]] = plan_wording.rewrite(
+                values[field["key"]], lambda text: move_dates(text, moves, today)
+            )
+    labels = [
+        label
+        for text in plan_wording.all_texts(values)
+        for label in plan_wording.open_labels(text)
+    ]
+    missing += [f"chỗ trống ({label})" for label in dict.fromkeys(labels)]
     values["title"] = file_title(template, raw.get("title", ""), source)
     sign_for_head(template, values)
     sign_for_body(template, values, source)

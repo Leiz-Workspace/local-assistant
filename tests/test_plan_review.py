@@ -270,6 +270,39 @@ def test_open_places_are_listed_once_and_citations_are_not():
     assert plan_review.placeholders(texts) == ["[Ngày]", "[Tên phố]"]
 
 
+@pytest.mark.parametrize(
+    "text,source,shown",
+    [
+        # Live 2026-12-26: the model numbered a notice the user gave no number for.
+        ("Số: 123/TB-TĐP", ASK, "Số: ……/TB-TĐP"),
+        ("Số: 01/2026/HĐLĐ", "lập hợp đồng ngày 1/12/2026", "Số: ……/2026/HĐLĐ"),
+        ("**Số: 05/GM-THCS**", "họp ngày 5/1", "**Số: ……/GM-THCS**"),
+        ("Số: 19/TB-TĐP", ASK, "Số: ……/TB-TĐP"),
+        ("Số: 12/TB-TĐP", "thông báo số 123/TB", "Số: ……/TB-TĐP"),
+        ("Tổ dân phố 5\nSố: 7/TB-TDP", ASK, "Tổ dân phố 5\nSố: ……/TB-TDP"),
+        ("Số: /2026/CV-TDP", ASK, "Số: ……/2026/CV-TDP"),
+        # The user, an attachment or an earlier turn gave it.
+        ("Số: 45/TB-TĐP", "viet thong bao so 45 ve hop to dan pho", None),
+        ("Số: 05/TB-TĐP", "số văn bản là 5", None),
+        ("Số: 45/TB-TĐP", "Theo 045/TB-TĐP đã gửi", None),
+        ("Số: 45/2026/HĐ", "hợp đồng 45/2026/HĐ", None),
+        # Not the document's own number.
+        ("Số: 30/2020/NĐ-CP", ASK, None),
+        ("Căn cứ Quyết định số 12/QĐ-UBND", ASK, None),
+        ("Số: 12 đường Láng", ASK, None),
+        ("Số: 8/1/2027", ASK, None),
+        ("Số: ……/TB-TĐP", ASK, None),
+    ],
+)
+def test_a_document_number_nobody_gave_becomes_dots(text, source, shown):
+    assert plan_review.without_invented_number(text, source) == (shown or text)
+
+
+def test_an_open_document_number_is_an_open_place():
+    texts = ["**Số: ……/TB-TĐP**", "Họp tại [Địa điểm]", "Số: 45/TB-TĐP", "Số: ……"]
+    assert plan_review.placeholders(texts) == ["Số: ……/TB-TĐP", "[Địa điểm]"]
+
+
 class Plans(Planner):
     """Answer each plan call with the next reply; an exception is raised."""
 
@@ -330,6 +363,21 @@ async def test_a_notice_without_the_given_time_is_planned_again(
         assert "tệp chưa có" not in evidence and "để trống" not in evidence
     if calls == 2:
         assert "19 giờ; thứ bảy" in planner.calls[1]["messages"][-1]["content"]
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+@pytest.mark.parametrize("given", [False, True])
+async def test_an_invented_document_number_is_left_open_and_told(tmp_path, given):
+    plan = notice("19 giờ thứ Bảy")
+    plan["blocks"].insert(0, {"type": "paragraph", "text": "Số: 123/TB-TĐP"})
+    ask = f"{ASK}, so 123" if given else ASK
+    planner = Plans(plan)
+    outcome = await create(tmp_path, planner, "docx", ask, "Thông báo họp, số 123")
+    assert outcome.state == "done" and len(planner.calls) == 1
+    evidence = outcome.evidence.decode()
+    told = "Chỗ còn để trống trong tệp: Số: ……/TB-TĐP." in evidence
+    assert told is not given
 
 
 @needs_sandbox

@@ -29,10 +29,17 @@ from src.application.services.code_intent import (
     CodeInput,
     produced_input,
 )
+from src.application.services.creation_intent import creation_intent
 from src.application.services.file_edit_intent import asks_edit
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
 from src.application.services import tool_retrieval_guard
+from src.application.services.plan_review import (
+    misread_request,
+    own_request,
+    read_words,
+)
+from src.application.services.plan_wording import states_facts
 from src.application.services.connectors import (
     ConnectorError,
     argument_problems,
@@ -255,6 +262,8 @@ IMAGE_TOOL_ENV = "ASSISTANT_AGENT_IMAGE_TOOL"
 # writes one new validated artifact and never overwrites an input.
 CREATE_TOOLS = capabilities.create_tools()
 REQUEST_CHARS = 4000
+# Files of running text: planned from the user's own line when the model's wording is wrong.
+PROSE_CREATE = ("docx", "md", "pdf")
 PROMPT_CHARS = 1000
 CREATE_DESCRIPTIONS = capabilities.descriptions(capabilities.CREATE_ORDER)
 # Distinct, bilingual descriptions: the model chooses between these by description only.
@@ -735,6 +744,26 @@ UNSOURCED_NOTE = (
 )
 
 
+# Appended to a request the host cut to REQUEST_CHARS.
+CUT_NOTE = (
+    "[Host note: this request was cut here because of its length. Write the whole document, "
+    "with an ending; do not mention the cut.]"
+)
+
+
+def cut_request(text, limit=REQUEST_CHARS):
+    """``text`` within ``limit`` UTF-16 units, cut after a line or a word, with CUT_NOTE."""
+    room = limit - len(CUT_NOTE) - 2
+    head = text.encode("utf-16-le", "surrogatepass")[: room * 2]
+    head = head.decode("utf-16-le", "ignore")
+    for mark in ("\n", " "):
+        # A cut that would lose more than a quarter of the text is made at the next mark.
+        if head.rfind(mark) > room * 3 // 4:
+            head = head[: head.rfind(mark)]
+            break
+    return f"{head.rstrip()}\n\n{CUT_NOTE}"
+
+
 def creation_text(args, key, limit):
     """Return the one validated text argument of a creation tool."""
     if not isinstance(args, dict) or set(args) != {key}:
@@ -975,6 +1004,11 @@ class ToolRegistry:
         # Set by the agent loop before a creation step: the source text this turn read, or
         # None when the turn read nothing (source_check compares the file's names with it).
         self.sources = None
+        # The same texts on every O3 creation step, also when the turn read nothing: a name or
+        # a fact found there is not an invented one (ADR-203 §34).
+        self.given = ()
+        # True once a step of this turn read a source, whose facts the model may pass on.
+        self.read = False
         self.run_id = uuid4()
         self.file_tools = HarnessFileTools(store, owner) if store is not None else None
         self.memory = memory
@@ -1882,6 +1916,40 @@ class ToolRegistry:
         texts = getattr(self.memory_turn, "user_texts", ()) or ()
         return texts[0] if texts and isinstance(texts[0], str) else ""
 
+    def heard_arguments(self, name, args):
+        """The arguments with the user's own line where the file is planned from it."""
+        owner = self._owner_text()
+        kind = CREATE_TOOLS.get(name)
+        if (
+            kind == "pptx" or (kind in PROSE_CREATE and states_facts(owner))
+        ) and own_request(owner, self.read):
+            # A deck, a report and an introduction are planned from the user's own words
+            # (ADR-203 §39).
+            return {**args, "request": read_words(owner)[:REQUEST_CHARS]}
+        if CREATE_TOOLS.get(name) not in PROSE_CREATE or not misread_request(
+            owner, str(args.get("request", "")), prose=True
+        ):
+            return args
+        return {**args, "request": read_words(owner)[:REQUEST_CHARS]}
+
+    def _fitting_arguments(self, name, args):
+        """The arguments with an over-long draft of a prose document cut to the limit.
+
+        Live 2026-12-26 the model wrote a whole plan as the request of a Word file. It passed
+        REQUEST_CHARS, so the turn made no file, although the user's own line was short. Only
+        when that line asks for one file: any other over-long request is refused as before.
+        """
+        request = args.get("request") if isinstance(args, dict) else None
+        if (
+            CREATE_TOOLS[name] not in (*PROSE_CREATE, "pptx")
+            or type(request) is not str
+            or len(request.encode("utf-16-le", "surrogatepass")) // 2 <= REQUEST_CHARS
+            or len(creation_intent(self._owner_text())) != 1
+        ):
+            return args
+        logger.info("creation_request_cut tool=%s chars=%d", name, len(request))
+        return {**args, "request": cut_request(request)}
+
     def _creation_handler(self, name):
         """Run one creation tool through the explicit chat tool and keep its new artifacts."""
         explicit = CREATE_TOOLS[name]
@@ -1892,6 +1960,7 @@ class ToolRegistry:
         )
 
         async def execute_create(args):
+            args = self._fitting_arguments(name, args)
             creation_text(args, key, limit)
             argument = self._argument(name, args)
             if name == "image.generate":
@@ -1911,6 +1980,8 @@ class ToolRegistry:
                 attachment_ids=self.attachment_ids,
                 sources=None if name == "image.generate" else self.sources,
                 owner_text=self._owner_text(),
+                given=self.given,
+                read=self.read,
             )
             outcome = await self.tools.run(self.owner, call, run_id=self.run_id)
             if outcome.failed:

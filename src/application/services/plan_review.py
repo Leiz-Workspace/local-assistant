@@ -14,6 +14,7 @@ import copy
 import re
 from dataclasses import dataclass
 
+from src.application.services.creation_intent import creation_intent
 from src.application.services.file_claim_guard import fold
 from src.application.services.office_plan_contract import (
     OfficePlanError,
@@ -22,6 +23,7 @@ from src.application.services.office_plan_contract import (
     content_texts,
     formula_tokens,
 )
+from src.application.services.plan_wording import open_labels
 from src.application.services.stated_details import SHOWN, flat, missing_details
 from src.application.services.unaccented_request import is_unaccented, with_accents
 
@@ -259,6 +261,214 @@ def missing_note(missing):
     )
 
 
+# Words of office papers that CORE misread without accents, or that have a near twin.
+OFFICE_WORDS = tuple(
+    (re.compile(rf"\b{pattern}\b"), words)
+    for pattern, words in (
+        ("hop to dan pho", "họp tổ dân phố"),
+        ("noi quy phong", "nội quy phòng"),
+        ("to dan pho", "tổ dân phố"),
+        ("to truong", "tổ trưởng"),
+        ("khu pho", "khu phố"),
+        # "thu moi" is also "thư mới" and "giay moi" also "giày mới".
+        (r"thu moi(?= (?:hop|du|tham|khach|phu huynh|hoi|cuoi|sinh))", "thư mời"),
+        (r"giay moi(?= (?:hop|du|tham|khach|phu huynh|hoi|cuoi|sinh))", "giấy mời"),
+        ("hop phu huynh", "họp phụ huynh"),
+        ("hop dong", "hợp đồng"),
+        ("bien ban", "biên bản"),
+        ("nghi phep", "nghỉ phép"),
+        ("cat dien", "cắt điện"),
+        ("cat nuoc", "cắt nước"),
+        ("ho gia dinh", "hộ gia đình"),
+        ("uy ban nhan dan", "ủy ban nhân dân"),
+        # Measured 2026-12-26 on 35 requests: "đơn vệ sinh", "tổ tư vấn", "đăng ký kết hôn",
+        # "phong chay" (a fast), "tháng máy", "tổ chức Tết", "chế độ thuế", "quý lớp".
+        ("tong ve sinh", "tổng vệ sinh"),
+        ("don ve sinh", "dọn vệ sinh"),
+        ("to tu quan", "tổ tự quản"),
+        ("dam cuoi", "đám cưới"),
+        ("tat nien", "tất niên"),
+        ("cuong che", "cưỡng chế"),
+        ("no thue", "nợ thuế"),
+        ("phong chay chua chay", "phòng cháy chữa cháy"),
+        ("phong chay", "phòng cháy"),
+        ("trom cap", "trộm cắp"),
+        ("bao tri thang may", "bảo trì thang máy"),
+        ("hop mat", "họp mặt"),
+        ("cuu hoc sinh", "cựu học sinh"),
+        ("dong huong", "đồng hương"),
+        ("thu ho tien", "thu hộ tiền"),
+        ("tien rac", "tiền rác"),
+        ("quy lop", "quỹ lớp"),
+        ("ban kiem diem", "bản kiểm điểm"),
+        ("di hoc muon", "đi học muộn"),
+        ("hien mau nhan dao", "hiến máu nhân đạo"),
+        ("uy quyen", "ủy quyền"),
+        ("tuyen bao ve", "tuyển bảo vệ"),
+        ("chi tieu noi bo", "chi tiêu nội bộ"),
+        ("treo co", "treo cờ"),
+        ("nha tro", "nhà trọ"),
+    )
+)
+
+
+# Words with one reading in a request for a file. Another word may stand for them ("chi tiêu"
+# for "chi phi"), so a wording without them is not a wrong one.
+COMMON_WORDS = tuple(
+    (re.compile(rf"\b{fold(words)}\b"), words)
+    for words in (
+        "thông báo|theo dõi|chi phí|danh sách|kế hoạch|báo cáo|quyết định|chung cư|"
+        "đám cưới|đơn xin|đơn giá|số lượng|thành tiền|họ tên|tổng cộng|khách hàng|"
+        "nhân viên|học sinh|sáng chủ nhật|chiều chủ nhật|tối chủ nhật|chủ nhật|vệ sinh|"
+        "an ninh|quản lý|nội quy|giới thiệu|văn minh|trung thu|an toàn giao thông"
+    ).split("|")
+)
+ROWS = re.compile(r"\b(\d+) dong\b", re.IGNORECASE)
+
+
+# Words that ask for a file and say nothing about its content.
+ASKING = frozenset(
+    "tao soan viet lap lam giup cho toi minh em anh chi hay xin nho vui long mot file tep "
+    "word docx excel xlsx pdf slide powerpoint pptx csv markdown van ban bang gom ve co la "
+    "voi va cua luc vao tu den ra di nhe nha a".split()
+)
+
+
+FILE_TYPES = tuple(
+    re.compile(rf"\b(?:{words})\b")
+    for words in (
+        "word|docx",
+        "excel|xlsx|bang tinh",
+        "pdf",
+        "slides?|pptx|powerpoint|trinh chieu|thuyet trinh",
+        "csv",
+        "markdown|md",
+    )
+)
+
+
+def names_one_file(request):
+    """False when a request names two types of file, each with its own content."""
+    line = fold(request)
+    return sum(bool(pattern.search(line)) for pattern in FILE_TYPES) <= 1
+
+
+def office_words(request):
+    """The office words of a request typed without accents, as [(typed, with accents)]."""
+    line = flat(request)
+    if not is_unaccented(line):
+        return []
+    found = []
+    for pattern, words in OFFICE_WORDS:
+        match = pattern.search(line.lower())
+        if match and not any(match[0] in typed for typed, _ in found):
+            found.append((match[0], words))
+    return found
+
+
+# "tổ dân phố số 19" for "hop to dan pho luc 19 gio": the hour became the group's number.
+UNIT_NUMBER = re.compile(
+    r"\b(?:to dan pho|khu pho|to dan cu|phuong|quan|thon|ap)(?: so)? (\d+)\b(?! ?(?:gio|h|trang|slides?)\b)"
+)
+
+
+def reworded_wrongly(request, argument):
+    """True when the model's wording of an unaccented request lost what the user typed.
+
+    Live 2026-12-26 "thong bao hop to dan pho" reached the planner as "thông báo hợp tác" and
+    as "HỌP TOÁN DAN PHỐ". An office word that is not there with its accents shows it, and so
+    do two words in a row that the wording does not have at all.
+    """
+    line = flat(request)
+    if not is_unaccented(line):
+        return False
+    said = flat(argument).lower().replace("uỷ", "ủy")
+    if any(words not in said for _, words in office_words(line)):
+        return True
+    if set(UNIT_NUMBER.findall(fold(argument))) - set(UNIT_NUMBER.findall(fold(line))):
+        return True
+    if with_accents(line.lower()) == line.lower():
+        return False
+    known = set(re.findall(r"\w+", fold(argument)))
+    lost = 0
+    for word in re.findall(r"\w+", line.lower()):
+        if word in ASKING:
+            continue
+        lost = 0 if word in known else lost + 1
+        if lost == 2:
+            return True
+    return False
+
+
+DRAFT_LINES = 4
+
+
+def misread_request(owner, argument, prose=False):
+    """True when a file is planned from the user's own line, not from the model's wording.
+
+    Only for a message that asks for one kind of file: with two, each call's wording rightly
+    leaves out the other one. In a ``prose`` request a wording that is a whole draft is the
+    model's own text: one had "dọn vệ sinh" right and still headed the notice "DỖN VỆNH SẠCH
+    KẺ PHỐ" (2026-12-26). A workbook's lines are its columns, so they are kept.
+    """
+    if not owner or len(creation_intent(owner)) != 1 or not names_one_file(owner):
+        return False
+    lines = [line for line in argument.splitlines() if line.strip()]
+    draft = prose and len(lines) >= DRAFT_LINES and bool(office_words(owner))
+    return draft or reworded_wrongly(owner, argument)
+
+
+def own_request(owner, read=False):
+    """True when the user's own message says what one file is, and no source was read for it.
+
+    A wording written after a search or a read also carries the facts that were found, and
+    "làm đi" says nothing by itself: both keep the model's wording.
+    """
+    return (
+        bool(owner)
+        and len(creation_intent(owner)) == 1
+        and names_one_file(owner)
+        and not read
+    )
+
+
+SLIDE_COUNT = re.compile(
+    r"[ ,(]*\b(?:(?:gồm|gom|có|co|khoảng|khoang|trong|dài|dai) )?(?P<count>\d{1,2}) "
+    r"(?:trang|slides?)\b\)?",
+    re.IGNORECASE,
+)
+
+
+def slide_count(request):
+    """The number of slides a request names once, or None."""
+    found = {int(match["count"]) for match in SLIDE_COUNT.finditer(request)}
+    return found.pop() if len(found) == 1 else None
+
+
+def deck_words(request):
+    """``read_words`` without the number of slides, which the planner is told apart.
+
+    Live 2026-12-26 "to dan pho van minh 3 trang" became a group named "Văn Minh 3 Tràng".
+    """
+    if slide_count(request):
+        request = SLIDE_COUNT.sub("", request, count=1).strip() or request
+    return read_words(request)
+
+
+def read_words(request):
+    """The user's own text with the accents of its office words, the rest as typed."""
+    if not is_unaccented(flat(request)):
+        return request
+    for typed, words in office_words(request):
+        request = re.sub(rf"\b{typed}\b", words, request, flags=re.IGNORECASE)
+    for pattern, words in COMMON_WORDS:
+        request = re.sub(pattern.pattern, words, request, flags=re.IGNORECASE)
+    if re.search(r"\b(?:excel|xlsx|bang)\b", request, re.IGNORECASE):
+        # "4 dong" of a table are rows, not money.
+        request = ROWS.sub(r"\1 dòng", request)
+    return request
+
+
 def request_note(request, argument):
     """The user's own words for the planner when its request lost something, else "".
 
@@ -275,32 +485,87 @@ def request_note(request, argument):
             "\n\nDetails the user gave, to keep in the file: " + "; ".join(lost) + "."
         )
     if is_unaccented(line) and with_accents(line.lower()) != line.lower():
+        known = office_words(line) or [("to dan pho", "tổ dân phố")]
         note += (
             f"\n\nThe user typed without Vietnamese accents: “{line[:400]}”. Read it by its "
-            "meaning and write every word with its right accents, such as “tổ dân phố” for "
-            "“to dan pho”."
+            "meaning and write every word with its right accents, such as "
+            + ", ".join(f"“{words}” for “{typed}”" for typed, words in known[:SHOWN])
+            + "."
         )
     return note
 
 
 # Words CORE writes when it guesses the accents of "to dan pho"; they mean nothing in Vietnamese.
-MISREAD = (
-    (
-        re.compile(r"(?<!\w)(t)o(?= dân phố(?!\w))", re.IGNORECASE),
-        {"t": "tổ", "T": "Tổ"},
-    ),
+MISREAD = re.compile(r"(?<!\w)(t)(?:o|ô|ơ|ờ|ổng|ổ) (d)[aâ]n phố(?!\w)", re.IGNORECASE)
+# The same misreading in a file name without accents.
+MISREAD_NAME = re.compile(
+    r"(?<![^\W_])(t)ong(?=([ _-])dan\2pho(?![^\W_]))", re.IGNORECASE
 )
 
 
-def right_accents(text):
-    """``text`` with "to dân phố" written as "tổ dân phố", its case kept."""
-    for pattern, words in MISREAD:
-        text = pattern.sub(lambda m: "TỔ" if m[0].isupper() else words[m[1]], text)
+# With "to dan pho" in the request these are the same misreading, live "HỌP TOÁN DAN PHỐ".
+MISREAD_ASKED = re.compile(
+    r"(?<!\w)(t)(?:oán|oàn|oan|oà|òa|ôn|on|óp|op) (d)[aâ]n phố(?!\w)", re.IGNORECASE
+)
+WORD = re.compile(r"[^\W\d_]+")
+
+
+def same_case(words, shown):
+    """``words`` in the case of the words they replace."""
+    if "".join(shown).isupper() and len("".join(shown)) > 1:
+        return [word.upper() for word in words]
+    return [
+        word.capitalize() if old[0].isupper() else word
+        for word, old in zip(words, shown, strict=True)
+    ]
+
+
+def right_accents(text, request=""):
+    """``text`` with "tổ dân phố" for its misreadings, their case kept.
+
+    Live 2026-12-26 "hop to dan pho" became "họp tổng dân phố". A request that itself says
+    "tổng dân phố" keeps its words. The office words of a request typed without accents get
+    theirs wherever the text has the same letters: "Thư mới họp" is "Thư mời họp".
+    """
+    if re.search(r"\btong dan pho\b", fold(request)):
+        return text
+    patterns = [MISREAD]
+    if re.search(r"\bto dan pho\b", fold(request)):
+        patterns.append(MISREAD_ASKED)
+    for pattern in patterns:
+        text = pattern.sub(
+            lambda m: "TỔ DÂN PHỐ" if m[0].isupper() else f"{m[1]}ổ {m[2]}ân phố", text
+        )
+    text = MISREAD_NAME.sub(lambda m: "TO" if m[0].isupper() else f"{m[1]}o", text)
+    if text.isascii():
+        # A file name without accents stays one.
+        return text
+    for typed, words in office_words(request):
+        text = _accented(text, typed.split(), words.split())
     return text
 
 
+def _accented(text, typed, words):
+    """``text`` with ``words`` wherever it has the letters of ``typed``."""
+    tokens = list(WORD.finditer(text))
+    size, end, parts, at = len(typed), 0, [], 0
+    while at + size <= len(tokens):
+        window = tokens[at : at + size]
+        start, stop = window[0].start(), window[-1].end()
+        shown = [token[0] for token in window]
+        if (
+            text[start:stop].split(" ") == shown
+            and [fold(word) for word in shown] == typed
+        ):
+            parts += [text[end:start], " ".join(same_case(words, shown))]
+            end, at = stop, at + size
+        else:
+            at += 1
+    return "".join([*parts, text[end:]])
+
+
 # ---------------------------------------------------------------------------------------------
-# Places left open and the planner's own closing remark.
+# Places left open, the document number and the planner's own closing remark.
 
 PLACEHOLDER = re.compile(r"\[(?=[^\[\]\n]*[^\W\d_]{2})[^\[\]\n]{2,40}\](?!\()")
 # "Các thông tin về ngày, giờ cần được điền trước khi in": a remark to the user, not content.
@@ -311,28 +576,166 @@ REMARK = re.compile(
 )
 
 
+# A document's own number line: "Số: 123/TB-TĐP", also with a year in between.
+OWN_NUMBER = re.compile(
+    r"^(?P<head>[ \t*_]*Số[ \t]*:[ \t*_]*)(?P<number>\d{0,6})"
+    r"(?P<code>[ \t]*/[ \t]*(?:\d{4}[ \t]*/[ \t]*)?[^\W\d_][\w\-]*)",
+    re.MULTILINE,
+)
+OPEN_NUMBER = re.compile(r"^[ \t*_]*(Số[ \t]*:[ \t*_]*…+/[^\s*]+)", re.MULTILINE)
+# A law's number is a citation, whichever line it stands on.
+LAW_CODE = re.compile(r"NĐ-CP|QH\d|UBTVQH|/\s*TT-|TTLT|QĐ-TTg|NQ-CP")
+
+
+def without_invented_number(text, source):
+    """The text with dots for a document number that is empty or that no source gives.
+
+    Live 2026-12-26 a notice was numbered "123". The number must stand as a number in the source, after "số" or before its code: the
+    day in "ngày 8/1" is not where "Số: 01/TB" comes from.
+    """
+    known = fold(flat(source))
+
+    def mend(match):
+        number = match["number"].lstrip("0") or "0"
+        given = match["number"] and re.search(
+            rf"\bso\b[^\d\n]{{0,25}}0*{number}\b"
+            rf"|(?<![\d/])0*{number}\s*/\s*(?:\d{{4}}\s*/\s*)?[a-z]",
+            known,
+        )
+        if given or LAW_CODE.search(match["code"]):
+            return match[0]
+        return f"{match['head']}……{match['code'].lstrip()}"
+
+    return OWN_NUMBER.sub(mend, text)
+
+
 def placeholders(texts):
-    """The bracketed places a file leaves open, each once."""
-    found = dict.fromkeys(m[0] for text in texts for m in PLACEHOLDER.finditer(text))
+    """The bracketed places and the open document number of a file, each once."""
+    found = {}
+    for text in texts:
+        found |= dict.fromkeys(m[1] for m in OPEN_NUMBER.finditer(text))
+        found |= dict.fromkeys(open_labels(text))
+        found |= dict.fromkeys(m[0] for m in PLACEHOLDER.finditer(text))
     return list(found)
 
 
+# "Vui lòng kiểm tra lại ngày tháng trên thông báo gốc": the planner asks its user to check.
+CHECK_REMARK = re.compile(
+    r"\bkiem tra(?: lai)?\b.*(?:\b(?:thong bao|van ban|yeu cau|tai lieu|noi dung) goc\b"
+    r"|\btruoc khi (?:in|phat hanh|ban hanh|su dung|pho bien|gui di|ky)\b)"
+)
+
+
+# "Vui lòng điền ngày và giờ vào các chỗ trống trên trước khi phát hành", on any line.
+FILL_REMARK = re.compile(
+    r"\bdien\b.*\b(?:cho|o|muc) (?:con )?trong\b.*\btruoc khi (?:in|phat hanh|ban hanh)\b"
+)
+
+
 def without_remark(decoded):
-    """The decoded document without a closing remark about its own open places, or None."""
+    """The decoded document without the remarks to its user, or None when it has none.
+
+    That is a line that asks to fill in the open places before printing, and a last line about
+    the open places of the file or one that asks to check it.
+    """
     blocks = decoded.get("blocks") if type(decoded) is dict else None
+    if type(blocks) is list:
+        kept = [
+            block
+            for block in blocks
+            if type(block) is not dict
+            or block.get("type") != "paragraph"
+            or not FILL_REMARK.search(fold(block.get("text", "")))
+        ]
+        if kept and len(kept) < len(blocks):
+            decoded = {**decoded, "blocks": kept}
+            return without_remark(decoded) or decoded
     if type(blocks) is not list or len(blocks) < 3:
         return None
     last = blocks[-1]
     if type(last) is not dict or last.get("type") != "paragraph":
         return None
-    if not REMARK.search(fold(last.get("text", ""))):
+    remark = fold(last.get("text", ""))
+    if CHECK_REMARK.search(remark):
+        return {**decoded, "blocks": blocks[:-1]}
+    if not REMARK.search(remark):
         return None
     if not placeholders(content_texts("docx", {"blocks": blocks[:-1]})):
         return None
     return {**decoded, "blocks": blocks[:-1]}
 
 
-def review_lines(plan, faults=(), missing=(), open_places=()):
+def _joined(value):
+    """A text on one line; any other value is left for the plan check."""
+    return " ".join(value.split()) if type(value) is str and "\n" in value else value
+
+
+def one_line_titles(decoded):
+    """The decoded plan with each title, heading and table header on one line.
+
+    CORE wrote the heading "THÔNG BÁO SỐ 45/TB-TDP\\nHỌP TỔ DÂN PHỐ", and that line break alone
+    refused the whole file in 5 of 22 runs (2026-12-26).
+    """
+    mended = {**decoded, "title": _joined(decoded.get("title"))}
+    for name, field in (("blocks", "text"), ("slides", "title")):
+        if type(decoded.get(name)) is not list:
+            continue
+        mended[name] = [
+            {**item, field: _joined(item.get(field))}
+            if type(item) is dict
+            and (name == "slides" or item.get("type") == "heading")
+            and field in item
+            else {**item, "header": [_joined(cell) for cell in item["header"]]}
+            if type(item) is dict and type(item.get("header")) is list
+            else item
+            for item in decoded[name]
+        ]
+    if "title" not in decoded:
+        del mended["title"]
+    return mended
+
+
+PROPOSED = "Trong đó, phần này do bạn tự đề xuất, người dùng chưa cho: "
+PROPOSED_END = ". Hãy nói rõ để người dùng kiểm tra lại trước khi dùng."
+PROPOSED_PLACES = "Địa điểm do bạn tự đề xuất, người dùng chưa cho: "
+PROPOSED_FIGURES = "Số liệu do bạn tự đặt, không có nguồn: "
+
+
+def proposed_in(observation, lead=PROPOSED):
+    """What the ``event_lines`` of an observation call proposed under ``lead``, in order."""
+    found = re.findall(
+        rf"^{re.escape(lead)}(.+){re.escape(PROPOSED_END)}$", observation, re.MULTILINE
+    )
+    return list(dict.fromkeys(item for line in found for item in line.split("; ")))
+
+
+def figure_lines(figures):
+    """What the answer is told about the figures of a file that no source gives."""
+    if not figures:
+        return []
+    return [PROPOSED_FIGURES + "; ".join(figures[:SHOWN]) + PROPOSED_END]
+
+
+def event_lines(lines, made_up, places=()):
+    """What the answer is told about the time and place a notice gives."""
+    named = (
+        [PROPOSED_PLACES + "; ".join(places[:SHOWN]) + PROPOSED_END] if places else []
+    )
+    if not lines:
+        return named
+    told = [
+        "Tệp ĐÃ ghi thời gian, địa điểm: "
+        + "; ".join(f"“{line}”" for line in lines)
+        + ". Nếu nhắc đến thì nêu đúng như vậy; không nói là chưa điền."
+    ]
+    if made_up:
+        told.append(PROPOSED + "; ".join(made_up[:SHOWN]) + PROPOSED_END)
+    return told + named
+
+
+def review_lines(
+    plan, faults=(), missing=(), open_places=(), deadlines=(), sums=(), people=()
+):
     """What the answer is told about the faults that stay in the stored file."""
     lines = []
     if faults:
@@ -351,6 +754,24 @@ def review_lines(plan, faults=(), missing=(), open_places=()):
             "Chi tiết người dùng đã cho nhưng tệp chưa có: "
             + "; ".join(missing)
             + ". Hãy nói rõ là chưa có; không nói tệp đã ghi các chi tiết này."
+        )
+    if sums:
+        lines.append(
+            "Số tiền trong tệp do bạn tự đặt, người dùng chưa cho: "
+            + "; ".join(sums[:SHOWN])
+            + ". Hãy nói rõ để người dùng sửa lại trước khi dùng."
+        )
+    if people:
+        lines.append(
+            "Tên người trong tệp do bạn tự đặt, người dùng chưa cho: "
+            + "; ".join(people[:SHOWN])
+            + ". Hãy nói rõ để người dùng thay bằng tên thật."
+        )
+    if deadlines:
+        lines.append(
+            "Thời hạn trong tệp do bạn tự đặt, người dùng chưa cho: "
+            + "; ".join(deadlines[:SHOWN])
+            + ". Hãy nói rõ để người dùng kiểm tra lại."
         )
     if open_places:
         shown = "; ".join(place[:LABEL_CHARS] for place in open_places[: SHOWN * 2])

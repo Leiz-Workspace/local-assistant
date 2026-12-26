@@ -923,3 +923,184 @@ The planner reads the model's wording of the request. It now also gets the detai
 **Limits.** CORE still guesses accents: "hop to dan pho" was once read as cooperation ("hợp tác") and "thu moi" as "thu mới". An empty total row, or a formula that reads a plausible but wrong column, is not found. A second plan adds about 10 to 30 seconds to such a turn.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 31. A document number nobody gave stays open (2026-12-26)
+
+**Defect.** In the live check of §30 the model numbered a notice "Số: 123/TB-TĐP". The user had given no number, and the answer did not mention it.
+
+**Decision.** `mend_plan` replaces the number of a Word or Markdown file's own number line ("Số: 123/TB-TĐP", "Số: 01/2026/HĐLĐ") with dots unless a source gives it: the user's messages, the attachments or the read results. The source must hold it as a number, after "số" or before a code, so the day in "ngày 8/1" does not justify "Số: 01/TB". An empty number ("Số: /2026/CV") gets the dots too. The open number is listed with the other open places for the answer. No second plan is asked for.
+
+**Checks.** Development run of the planner with the real model, 9 plans: one letter was numbered "12/TB-ANP" and became "……/TB-ANP"; "thông báo số 45" kept 45 in its heading. Not a registered measurement.
+
+**Limits.** Only a line that starts with "Số:" and has a code after "/" is read. The number of a law on such a line is kept. An invented number inside a sentence, or without a code, is not found.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 32. Misread residents' group, notes to the author and invented deadlines (2026-12-26)
+
+**Defect.** The live check of §31 showed three more faults in Word files. "hop to dan pho" became "họp tổng dân phố", also in the file name. A notice held "(Người dùng cần điền ngày cụ thể)". Two notices asked for opinions "trước 17 giờ" and "trước 18 giờ", times the user never gave.
+
+**Decision.** All three are mended without a second plan, for a planned Word or Markdown file and for a filled template (`plan_wording.py`, `plan_review.right_accents`):
+
+- *Accents.* "tổng dân phố", "to dân phố" and "tổ dan phố" become "tổ dân phố" in the planner's request, the text and the title, unless the user wrote "tổng dân phố". For a request without accents the planner is also told how to read the common office words in it ("thu moi hop" is "thư mời").
+- *Notes to the author.* A bracketed note that tells "người dùng" or "người soạn" to fill something in is dropped. Dots take its place when the text shows no open place. Nothing is dropped when the user's request itself is about "người dùng".
+- *Deadlines.* In a notice, an invitation or a letter, the time or date after "trước", "chậm nhất" or "hạn nộp" becomes dots unless a source gives it, and is listed with the open places. In any other file (house rules, a plan, a schedule) it stays, and the answer is told that the user did not give it.
+
+A deadline is left alone when the request counts from another moment ("đến trước 15 phút"), when a date follows from a relative day ("cuối tháng"), when it is a length ("báo trước 24 giờ") and when the date is past.
+
+**Checks.** Development run with the real model, 10 files (not a registered measurement): "họp tổng dân phố" in the request gave "tổ dân phố" in text and title, 2 of 2; the invented "Trước 18h30" became "Trước …… giờ", 2 of 2; the deadline "17 giờ ngày 5/1" of the user stayed; no other text was changed. The note to the author did not come back in these runs, so only the tests cover it.
+
+**Limits.** Only times with a deadline word are read: an invented place or an invented opening time is not found. Other words can still be misread without accents.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 33. Files planned from the user's own unaccented line (2026-12-26)
+
+**Defect.** The live check of §32 wrote "viet file word thong bao hop to dan pho luc 19 gio thu bay" as a notice of cooperation ("hợp tác"). The planner reads the model's wording of the request, and that wording was already wrong, so no mend of single words could help. Other runs of the same line gave "Hội thảo Phố Luộc 1", "họp toán dân phố" and "tổ dân phố số 19". The same check found a notice issued by the "Ủy ban nhân dân tổ dân phố", which does not exist, a closing line that asked the user to check the original notice, and "Chủ nhật, ngày 28/12/2026", a Monday.
+
+**Decision.** The host compares the wording with what the user typed (`plan_review.reworded_wrongly`). It is wrong when an office word of the line is not there with its accents, when two words in a row are missing, or when it numbers a group the user did not number.
+
+- *Word and Markdown.* The file is planned from the user's own line, with the accents of the words that have one reading, and with the date of the one day it names. The answer is told so, because it had described the subject of the wrong wording.
+- *Workbooks and decks* keep the wording, which lists the columns or slides, and the planner also gets the user's line. Planned from the short line alone, an Excel request gave no file in 2 of 3 runs.
+- Nothing changes for a request with accents, or for a message that names two types of file.
+
+For every planned Word or Markdown file, and in the fields of a template, the host also mends without a second plan:
+
+- *Issuer.* A people's committee, people's council or party committee of a residents' group, block, village or apartment building becomes the unit itself, unless the user wrote it that way.
+- *Notes to the user.* A sentence, bracket, table cell or closing table that says a detail "cần được kiểm tra lại" or "cần điền" is dropped or becomes dots.
+- *Dates.* When the user names one day of the week and no date, a date next to that day moves to it. In a notice, a day or month given without a year is the coming one: "5/1" was dated 05/01/2026. The answer is told when a date of its own wording was mended.
+- *Account and telephone numbers* nobody gave become dots. One run told people to pay into account "123456789012". Amounts of money nobody gave stay, and the answer is told to say so.
+- *Markdown marks* ("**", "---") are removed from Word text.
+
+**Checks.** Development runs of whole chat turns with the real model, not a registered measurement. The unaccented line above gave a notice of the residents' group in every file made with the new code, for example from "họp tác đặc biệt với lực lượng dân phố" and "Họp Tổng động viên nhân viên". "viet file word quyet dinh thanh lap to tu quan khu pho 3" gave the right group in 4 of 4 files; the code before this change wrote "Tổ tư vấn khu phố 3" in 2 of 4. Two turns made no file: one ran beside the test suite, its cause was not found and it did not come back; in the other the model answered without calling the tool, a step this change does not touch. Requests with accents kept their number, deadline and place.
+
+**Limits.** A single misread word outside the listed office words is not seen. Invented content is not judged: a thank-you letter written in December 2026 spoke of "năm 2025". Money amounts are only named in the answer. For a workbook or a deck the wrong wording can still show in the content.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 34. The answer follows the file, more office words, and people nobody named (2026-12-26)
+
+**Defect.** The web check of §33 made four files. The answers about two right files were wrong: one said that the tool had misunderstood the user, who meant a business partner, and one called the "Tổ tự quản khu phố 3" a "tổ tư vấn". The fourth file wrote "ĐƠN VỆ SINH" for "don ve sinh" and put "Anh Nguyễn Văn A" and "Chị Trần Thị B" in charge.
+
+**Cause of the wrong answers.** The answer step reads its own tool call. That call still held the misread wording, and the host's note said that the wording "đã hiểu sai". For a template file the observation never named the subject.
+
+**Decision.**
+
+- *One request for both steps.* When a Word, Markdown or PDF file is planned from the user's line, the call that the answer step reads has that line too (`ToolRegistry.heard_arguments`). The tool still runs with the model's own arguments.
+- *A draft is not a request.* A wording of four or more lines, for an unaccented line that has an office word, is the model's own text; the file is planned from the user's line. One draft had the subject right and still headed the notice "KẺ PHỐ".
+- *The note* says whose words the file follows and no longer mentions a misreading. A template file gives the answer its subject line.
+- *Last guard.* After a new document for an unaccented request, a sentence that says a tool misread the user is removed, with the offer that follows it, and the request's office words get their accents (`answer_denials`).
+- *Office words.* 35 unaccented requests were run through the agent step to see what it misreads. The list gained the ones it got wrong and close relatives, such as "phòng cháy chữa cháy" (read as fasting), "bảo trì thang máy", "cưỡng chế", "quỹ lớp" and "tất niên".
+- *People.* A stand-in name ("Nguyễn Văn A", "Anh B") becomes dots in Word, Markdown and template text. In a notice, an invitation or a letter so does any name nobody gave that stands after a title or alone in its cell; in another file it stays and the answer says that it is made up. Names in the user's words, memory, attachments, earlier turns or this turn's read results are kept. A request for an example, an exercise or a story is left alone.
+
+- *Line breaks.* A title, heading, slide title or table header that holds a line break is joined into one line before the plan check. That break alone had refused the whole file: in 1 of 11 runs of one accented request on the released code and in 4 of 11 on this branch, whose planner prompt for it is the same.
+
+**Rejected.** A separate CORE call that only restores the accents was right for 34 of 50 requests, too few to rely on.
+
+**Also found.** The O3 loop never sets `ToolRegistry.sources`, so the check of §23 that marks unsourced names after a read does not run there. This change gives the new rules the read results through a separate field (`given`) and leaves that check as it is.
+
+**Checks.** Development runs of whole chat turns with the real model on a separate app, not a registered measurement. 18 unaccented Word requests, with six subjects, all gave a file about the right subject, and no answer contradicted its file. One of them, made before the draft rule, had "KẺ PHỐ" in its heading. The runs did not record whether the name rules or the removal of a claim of misreading changed anything, so both count as covered by tests only. After the line break fix the accented request gave a file in 9 of 9 runs and kept its number, time and contact. An unaccented Excel request kept its columns. Not yet tried on the production app.
+
+**Limits.** A misread word outside the list is still not seen. Times and places that the planner proposes stay in the file.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 35. A draft past the limit, pictures nobody asked for, and a past date of issue (2026-12-26)
+
+**Defect.** The web check of §34 made five turns. The three lines that had failed before gave right files. "viet file word ke hoach phong chay chua chay" was run twice and showed two other faults. Once there was no file: "Model gửi tham số công cụ không hợp lệ", and the answer told the user to copy the text from "câu trả lời trước", which did not exist. Once the file was about fire safety and held the user's old photo of a coffee and an old revenue chart. A cleaning notice was dated "Ngày 20 tháng 12 năm 2026", six days back.
+
+**Cause.**
+
+- *No file.* The model first wrote the document in the chat, was reminded to call the tool, and sent a whole draft as the request. The host refuses a request of more than 4000 characters, before it looks at the user's own line.
+- *The answer.* The draft and the reminder stayed in the conversation that the answer step reads. The user never saw them.
+- *Pictures.* Stored images are offered to the planner only when the request speaks of a picture, but the host read the model's wording, not the user's. A run on the new code had such a wording: the old rule offered the images, the new one did not.
+
+**Decision.**
+
+- *Cut, do not refuse.* For a Word, Markdown or PDF file, when the user's line asks for one file, a longer request is cut after a line or a word and says that it was cut (`cut_request`). An unaccented line is then planned from the user's own words, as in §34. A workbook or a deck is still refused, since its lines are its data, and so is any request the user's line does not ask for.
+- *The unseen draft* and its reminder leave the conversation once the creation step has run.
+- *Pictures* are offered only when the user's own line asks for one, with or without accents (`wants_image`). A reply that asks for no file itself, such as "đúng rồi, làm đi", is read with the user's message before it. A typed command keeps its own words.
+- *Date of issue.* In a Word or Markdown file, one line that is only a place and a date before today becomes dots when no source gives that date (`open_past_date`). Two such lines, or a line with a day of the week, stay.
+- *A table is dropped as a note to the author* (§32) only when its header or its heading says that something "cần kiểm tra" or "cần bổ sung". The rule had removed the risk table of the fire safety plan, with its section III, because the remarks said "Cần kiểm tra số lượng bình chữa cháy".
+
+**Checks.** Development runs of whole chat turns with the real model on a separate app, not a registered measurement. The fire safety line gave a right file in 7 of 7 runs, and three other lines in 3 of 3. No draft passed 4000 characters in those runs, so the limit was lowered to 700 for three more: two were cut, all three gave a whole file, and none held the note about the cut. One date of issue was opened. Two more runs, after the table rule was narrowed, kept every section. Not yet tried on the production app.
+
+**Limits.** A cut draft for an accented line loses the end of what the model wrote; the planner writes that part anew. Times and places that the planner proposes stay in the file.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 36. The answer names the time a notice gives (2026-12-26)
+
+**Defect.** The web check of §35 made three right files. The answer about the cleaning notice said that the time was "chưa điền", as in the check of §34. The file said "ngày 27 tháng 12 năm 2026 (từ 7 giờ 00 đến 10 giờ 00)", and the user had given no hours.
+
+**Cause.** The observation of a new file holds its headings and tables, not its paragraphs. The answer never saw the line with the time and guessed.
+
+**Decision.** For a notice, an invitation or a letter written as Word, Markdown or PDF, the answer is given up to three lines that hold a time, or a time or place label (`event_facts`). It is told to name them as they stand and not to call them open. Each time or date in them that no source gives is listed as proposed by the model, to be checked. A line whose place is still dots stays with the note on open places. Rules, plans and schedules are left out, since the planner is asked to propose their times.
+
+**Checks.** Development runs of whole chat turns with the real model on a separate app, not a registered measurement. The cleaning line gave the right time in 4 of 4 answers; three said outright that the hours were proposed, and one asked the user to check them. Three other requests kept right answers. Not yet tried on the production app.
+
+**Limits.** Whether the answer says that a time was proposed is still the model's choice. A place that the planner proposes is shown but not named as made up.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 37. The host says that a time was proposed, and a title row is not counted (2026-12-26)
+
+**Defect.** The web check of §36 made two right files, and both answers gave the right hours. One said that the hours were proposed; the other only asked the user to check them. One answer called a table of four tasks "5 dòng".
+
+**Cause.** Saying that a time was proposed was left to the model. The summary of a document table gave the total with its title row first ("5 dòng × 4 cột … dòng 2–5 là 4 dòng nội dung").
+
+**Decision.**
+
+- *Proposed times.* After a new document, the host reads the times it had listed as proposed (`proposed_in`). When no sentence of the answer says that a time was proposed, assumed or not given, it adds one line that names them (`with_proposal_note`).
+- *Tables of a Word, Markdown or PDF file.* A table with titles is summed up as "4 dòng nội dung × 4 cột, chưa kể dòng tiêu đề cột", and its rows are numbered from the first one with content. A workbook keeps the row numbers of its sheet.
+
+**Checks.** Development runs of whole chat turns with the real model on a separate app, not a registered measurement. 6 of 6 answers to the cleaning line said that the hours were proposed; the host had added the line in one. None counted the title row. A meeting whose hour the user gave got no such line. Not yet tried on the production app.
+
+**Limits.** The line is added to the answer the agent loop writes. An answer written by a second call, after the step limit, does not get it.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 38. The answer sees the text of a new file, and a proposed place is named (2026-12-26)
+
+**Defect.** In the web check of §37 one answer listed gloves that the file never asked for and took the hour the committee arrives for a rule. Another did not say that its meeting place, "sân tập thể dục khu phố", was the model's own choice.
+
+**Cause.** The answer step got the text of a file only when it was under 800 bytes and had no table. Any other file was summed up by its headings, its tables and the lines with a time or place, so the model guessed the rest. §36 and §37 named made-up times only.
+
+**Decision.**
+
+- *Text.* A longer Word, Markdown or PDF file, or a slide deck, is shown under its headings within 3072 bytes (`section_lines`). A cut is marked, with a note not to guess the rest. When the summary would pass the compaction limit, the text gives way before the tables.
+- *Places.* For a notice, an invitation or a letter, `proposed_places` names the place after a "Địa điểm" label, or after "tại" in a line with a time, when most of its words come from no source. It also names a numbered lane, floor or room that no source gives. "Toàn bộ các tuyến đường" and the like are left out.
+- *The line of §37* now covers places, and leaves out only the times, dates and places the answer itself calls proposed. The same time written two ways is named once.
+- *Mixed sources.* An unaccented request is read line by line, so "chu nhat" still counts next to accented text. One run had called the date of that Sunday proposed.
+
+**Checks.** Development runs of whole chat turns with the real model on a separate app, not a registered measurement. The cleaning line ran 16 times over three stages of the code. No answer read against its file listed work or a requirement that the file does not hold. The five runs on the final code chose no place of their own, so the line on places was seen with the model only in the stage before it. Not yet tried on the production app.
+
+**Limits.** Text past 3072 bytes is not seen. A place in other wording, without a label or a time, is not found. Plans, rules and schedules get no line on proposed places. The content of a slide deck is shown to the answer but not checked: one run invented an address for a residential group.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 39. A deck and a report are planned from the user's own words (2026-12-26)
+
+**Defect.** "lam slide gioi thieu to dan pho van minh 3 trang" gave a deck about "3 Tràng", a building at a made-up address with its deeds in order. The accented café line gave a deck with a made-up name, address, telephone number and web page, and the answer did not say so.
+
+**Cause.** The defects of §29 to §38 share one path. The model restates the user's line as the argument of the creation tool, and the planner read that text under "User request". Two things go wrong there:
+
+- *The model* guesses accents wrongly and adds details nobody gave. Before this change, 3 of 4 development runs of the unaccented line above were about something else ("to đản phở", a temple, a building), and accented lines got made-up contacts.
+- *The host* passed that text on as the user's word, so each invention became a fact of the request. Earlier sections mended single words, or Word files only. For decks the misreading was found and still passed on. The rule against Chinese characters (§26) was also lifted when the model's text held one.
+
+**Decision.** The user's message is the request; the model's text is a draft.
+
+- *Decks, and reports or introductions in Word, Markdown or PDF* (`own_facts_only`) are planned from the user's line when that line itself asks for one file and no source was read in the turn. The model's text follows as an outline whose names, contacts, prices and figures are guesses to leave out. A misread text is not passed on at all. After a read, or for a reply such as "làm đi", the model's text stays the request.
+- *Number of slides.* "3 trang" is taken out of the subject and given as the exact length. A deck of another length is planned once more.
+- *Contacts.* An address, telephone number, web page, e-mail or opening hours after a label become dots when no source gives them (`with_open_contacts`). "[Điền số tiền]" and "(cần kiểm tra)" become the same dots.
+- *Figures.* Percentages and counts that no source gives are listed for the answer. When it does not say that they are made up, the host adds a line (§37).
+- *Chinese characters.* For every kind of file, only the user's words, an attachment or a read result lift the rule of §26.
+- *The answer step* reads the user's line for these files, not the model's text.
+
+Notices, rules and plans in Word keep their path, since the planner is asked to propose their times. Workbooks keep the model's text, which lists the columns.
+
+**Checks.** `tests/test_slide_request.py`. Development runs of whole chat turns with the real model on a separate app, not a registered measurement. On the final code 6 decks and 2 Word files had the right subject and no made-up contact, and the decks had the length asked for. The runs of the stages before it found the Chinese word and the Word introduction, which led to the last two changes. The cleaning notice kept its text in 3 of 3 runs. Not yet tried on the production app.
+
+**Limits.** General content is still the model's: menus, activities and the ages in a traffic lesson are not checked, and one lesson gave 14 as the age for riding a motorbike. Times in a deck are not named as proposed. A contact in a table, or without a label, is not found. A workbook with no data from the user still holds sample rows.
+
+Rollback: revert the commit. No flag and no migration.

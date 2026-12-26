@@ -1,0 +1,698 @@
+"""Wording a file plan must not hold: notes to the user and deadlines nobody gave (ADR-203 §32).
+
+Live 2026-12-26 a notice said "(Người dùng cần điền ngày cụ thể)" next to its open date, and two
+notices asked for opinions "trước 17 giờ" although the user gave no such time. The host drops
+the note, writes dots for the deadline of a notice, and names the deadline of any other file.
+
+Pure functions: no store, no logging, no I/O.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+
+from src.application.services.file_claim_guard import fold
+from src.application.services.source_check import folded, name_spans
+from src.application.services.stated_details import (
+    dates,
+    money,
+    same_time,
+    times,
+    weekdays,
+)
+from src.application.services.vietnamese_money import amounts
+
+# A table for the author names itself so: "Nội dung cần kiểm tra", "Thông tin cần bổ sung".
+TO_DO_TITLE = re.compile(
+    r"\bcan (?:duoc )?(?:kiem tra|bo sung|dien|xac nhan|xac minh|cap nhat)\b"
+)
+TO_DO_CELL = re.compile(
+    r"^can (?:duoc )?(?:kiem tra|bo sung|dien|xac nhan|xac minh|cap nhat)\b(?!.*\bvoi\b)"
+)
+MONEY_UNIT = re.compile(r"\d ?(?:đ|đồng|vnđ|vnd|nghìn|ngàn|triệu)(?!\w)", re.IGNORECASE)
+OPEN = re.compile(r"…|\.{3}|_{3}|\[[^\[\]\n]{2,40}\]")
+ASIDE = re.compile(r"[ \t]*\((?P<note>[^()\n]{4,160})\)")
+FILL = r"\b(?:dien|bo sung|cap nhat|chinh sua|thay|xac nhan|kiem tra)\b"
+# "(Người dùng cần điền ngày cụ thể)" speaks to the author, never to the reader of the file.
+TO_AUTHOR = re.compile(rf"^(?:nguoi (?:dung|soan(?: thao)?)|user)\b.*{FILL}")
+# "(bạn cần điền đủ 12 số)" may guide the reader of a form, so these need one more cue.
+MAYBE_AUTHOR = re.compile(
+    rf"^(?:ban|can|vui long|hay|se)\b.*{FILL}.*"
+    r"\b(?:cu the|sau|truoc khi|cho trong|vao day|cho nay|thuc te)\b"
+)
+# "(cụ thể ngày tháng cần xác nhận lại)": the planner is not sure of its own detail.
+DETAIL = (
+    r"\b(?:ngay|gio|thoi gian|dia diem|dia chi|so dien thoai|so tai khoan|thong tin)\b"
+)
+CHECK = r"\bcan (?:duoc )?(?:kiem tra|xac nhan|xac minh|doi chieu)\b"
+UNSURE = re.compile(
+    rf"^(?:hoac )?(?:cu the )?{DETAIL}.{{0,40}}?"
+    rf"(?:{CHECK}|\bcan (?:duoc )?(?:dien|bo sung)\b)(?!.*\bvoi\b)"
+)
+# "ngày tháng cụ thể cần được kiểm tra lại để đảm bảo chính xác trước khi gửi thông báo".
+UNSURE_SENTENCE = re.compile(
+    rf"{DETAIL}.{{0,60}}?{CHECK} lai\b(?=.*(?:\bchinh xac\b|"
+    r"\btruoc khi (?:gui|phat hanh|ban hanh|in|thong bao)\b))"
+)
+# A whole table cell: "Cần kiểm tra số điện thoại cụ thể của Ban Quản lý".
+UNSURE_CELL = re.compile(
+    rf"^can (?:kiem tra|bo sung|dien|xac nhan|cap nhat) (?:lai )?{DETAIL}.{{0,60}}$"
+)
+
+LEAD = (
+    r"(?<!\w)(?P<lead>(?:trước|chậm nhất|muộn nhất|"
+    r"hạn (?:chót|cuối|nộp|góp ý|đăng ký|phản hồi|trả lời))"
+    r"(?: ?:)?(?: (?:là|vào|lúc|đến|hết|khi))* )"
+)
+CLOCK = (
+    r"(?:[01]?\d|2[0-3])(?: ?giờ(?: [0-5]\d(?![\d/])(?: phút)?)?|h(?:[0-5]\d)?(?!\w)"
+    r"|:[0-5]\d(?!\d))(?: (?:sáng|trưa|chiều|tối|đêm)(?!\w| nay| mai))?"
+)
+DAY = (
+    r"[0-3]?\d(?: tháng |[/-])(?:1[0-2]|0?[1-9])(?!\d)"
+    r"(?:(?: năm |[/-])(?P<year>\d{4})(?!\d))?(?![/\d])"
+)
+BY_TIME = re.compile(
+    rf"{LEAD}(?P<said>{CLOCK})(?! (?:làm việc|đồng hồ))", re.IGNORECASE
+)
+BY_DAY = re.compile(
+    rf"{LEAD}(?P<between>(?:(?:{CLOCK}|…… giờ)[^.;\n\d]{{0,30}}?)?(?:ngày )?)(?P<said>{DAY})",
+    re.IGNORECASE,
+)
+OPEN_DEADLINE = re.compile(
+    r"(?<!\w)(?:trước|chậm nhất|muộn nhất|hạn)(?: [^\W\d_]+| ?:){0,4} (?:…… giờ|……/……)",
+    re.IGNORECASE,
+)
+# "báo trước 5 giờ" is a length unless a day follows.
+NOTICE_LENGTH = re.compile(r"\bbáo $", re.IGNORECASE)
+ON_A_DAY = re.compile(r",? (?:cùng ngày|ngày|thứ|chủ nhật|hôm)\b", re.IGNORECASE)
+# The user asks for a deadline counted from something else: "có mặt trước 15 phút".
+COUNTED = re.compile(
+    r"\b(?:\d+|mot|hai|ba|nua) ?(?:phut|tieng|gio|ngay|tuan|h|p)\b.{0,12}\btruoc\b"
+    r"|\btruoc\b.{0,20}\b(?:\d+|mot|hai|ba|nua) ?(?:phut|tieng|ngay|tuan)\b"
+)
+# A day said without its date: the planner works the date out.
+RELATIVE = re.compile(
+    r"\b(?:ngay mai|ngay kia|ngay mot|hom nay|hom sau|cuoi (?:tuan|thang|nam)|"
+    r"dau (?:tuan|thang|nam)|(?:tuan|thang) (?:nay|sau|toi)|trong vong|\d+ ngay)\b"
+)
+NOTICE = re.compile(r"\b(?:thong bao|giay moi|thu moi|cong van|thu ngo)\b")
+# These files are made of times the planner is asked to propose.
+SCHEDULE = re.compile(
+    r"\b(?:noi quy|quy dinh|quy che|quy trinh|ke hoach|lich|chuong trinh|tien do|lo trinh|"
+    r"thoi gian bieu|thoi khoa bieu)\b"
+)
+
+
+def without_asides(text, request):
+    """``text`` without a bracketed note that asks its author to fill something in.
+
+    Dots take the note's place when nothing else in the text shows the open place. A user who
+    writes about "người dùng" may want such a sentence, so then nothing is dropped.
+    """
+    if re.search(r"\bnguoi (?:dung|soan)\b", fold(request)):
+        return text
+
+    def drop(match):
+        note = re.sub(r"^(?:luu y|ghi chu|chu y)\W*", "", fold(match["note"]))
+        if not any(
+            pattern.search(note) for pattern in (TO_AUTHOR, MAYBE_AUTHOR, UNSURE)
+        ):
+            return match[0]
+        rest = text[: match.start()] + text[match.end() :]
+        return "" if OPEN.search(rest) else " ……"
+
+    shown = ASIDE.sub(drop, text)
+    # "*(Lưu ý: ... cần được điền vào đây).*" leaves only its marks.
+    return shown if shown == text or re.search(r"\w", shown) else "………………"
+
+
+def without_doubts(text, request):
+    """``text`` without the sentences that say a detail of the file must be checked again.
+
+    Live 2026-12-26 a notice told the residents that its date "cần được kiểm tra lại ... trước
+    khi gửi thông báo chính thức". Empty when the text holds nothing else.
+    """
+    if re.search(CHECK, fold(request)):
+        return text
+    if UNSURE_CELL.search(fold(text.strip())):
+        return "………………"
+    parts = re.split(r"(?<=[.!?])([ \t]+|\n+)", text)
+    kept = [
+        part + gap
+        for part, gap in zip(parts[::2], [*parts[1::2], ""], strict=True)
+        if not UNSURE_SENTENCE.search(fold(part))
+    ]
+    return text if len(kept) == len(parts[::2]) else "".join(kept).strip()
+
+
+def without_author_blocks(blocks, request):
+    """The blocks without a paragraph of doubts and without a table of things left to do.
+
+    Live 2026-12-26 a notice ended with a table "Nội dung cần kiểm tra", each row marked "Cần
+    xác nhận lại" or "Cần điền vào". The heading that introduces such a table goes with it.
+    A table that does not call itself one stays: the risk table of a fire safety plan, with
+    "Cần kiểm tra số lượng bình chữa cháy" in its remarks, was lost with its whole section.
+    """
+    if re.search(r"\bkiem tra\b|\bchecklist\b|\bcan (?:bo sung|dien)\b", fold(request)):
+        return blocks
+    kept = []
+    for block in blocks:
+        if block.get("type") == "paragraph":
+            if not without_doubts(block["text"], request):
+                continue
+        elif block.get("type") == "table":
+            last = [
+                fold(cell["value"] if type(cell) is dict else cell)
+                for row in block.get("rows") or []
+                for cell in row[-1:]
+                if type(cell) is str
+                or (type(cell) is dict and type(cell.get("value")) is str)
+            ]
+            heading = kept[-1] if kept and kept[-1].get("type") == "heading" else {}
+            names = [heading.get("text", ""), *(block.get("header") or [])]
+            marked = sum(bool(TO_DO_CELL.search(cell)) for cell in last)
+            if marked * 2 > len(last) and any(
+                TO_DO_TITLE.search(fold(str(name))) for name in names
+            ):
+                if heading:
+                    kept.pop()
+                continue
+        kept.append(block)
+    return kept or blocks
+
+
+BOLD_MARK = re.compile(r"\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*")
+RULE_LINE = re.compile(r"\n[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*(?=\n)")
+
+
+def without_markdown(text, request):
+    """Word text without Markdown's "**" and "---", which a Word file shows as they are."""
+    if "**" in request or "---" in request:
+        return text
+    return re.sub(r"\n{3,}", "\n\n", RULE_LINE.sub("", BOLD_MARK.sub(r"\1", text)))
+
+
+# A number people pay to or call: a wrong one does harm, so it is never left invented.
+CONTACT_NUMBER = re.compile(
+    r"(?P<head>(?<!\w)(?:số tài khoản|số tk|stk|tài khoản số|tài khoản|số điện thoại|"
+    r"điện thoại|sđt|đt|hotline|zalo)(?:[ \t]*:|[ \t]+(?:là|số))?[ \t]*)"
+    r"(?P<number>\+?\d(?:[ .-]?\d){5,18})(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def without_invented_contact(text, source):
+    """``text`` with dots for an account or telephone number that no source gives.
+
+    Live 2026-12-26 a notice of a fee told people to pay into account "123456789012".
+    """
+    known = re.sub(r"(?<=\d)[ .-](?=\d)", "", source)
+
+    def mend(match):
+        digits = re.sub(r"\D", "", match["number"])
+        return match[0] if digits in known else f"{match['head']}………………"
+
+    return CONTACT_NUMBER.sub(mend, text)
+
+
+# What a deck says to reach a place: a label and its value.
+CONTACT_LABEL = re.compile(
+    r"^(?P<head>\W*(?:địa chỉ|website|trang web|e-?mail|facebook|fanpage|instagram|zalo|tiktok|"
+    r"hotline|điện thoại|số điện thoại|sđt|giờ mở cửa|giờ hoạt động|giờ làm việc)"
+    r"[^:\n]{0,30}:\s*)(?P<said>[^\n]*[^\W_][^\n]*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+# "Liên hệ: 0909.xxx.xxx", but not "Liên hệ: Ban quản lý tổ dân phố".
+REACH_LABEL = re.compile(
+    r"^(?P<head>\W*liên hệ[^:\n]{0,30}:\s*)(?P<said>[^\n]*[\d@][^\n]*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+ONLINE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:https?://|www\.)[^\s,;)]+")
+# Words of an address that show nothing about whose it is.
+ADDRESS_WORDS = frozenset(
+    "so duong pho quan phuong xa huyen tinh thanh tp hcm www com vn http https cua va tu "
+    "den hang ngay sang toi chieu".split()
+)
+BLANK = "……"
+# "[Điền số tiền]", "…… (Nhập địa chỉ của quán)": a form of its own in every plan.
+SLOT = re.compile(r"\[[^\[\]\n]{2,80}\]")
+# "Giải thưởng (cần kiểm tra)", "Hotline liên hệ cần điền số điện thoại".
+OPEN_ASIDE = re.compile(
+    r":?[ \t]*\(cần (?:được )?(?:kiểm tra|bổ sung|điền|xác minh|xác nhận|cập nhật)[^()\n]{0,60}\)",
+    re.IGNORECASE,
+)
+OPEN_TAIL = re.compile(
+    r"^(?P<head>[^:\n]{2,60}?)(?::[ \t]*|[ \t]+)cần (?:được )?(?:điền|xác minh)\b[^\n]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+SLOT_ASIDE = re.compile(r"(…{2,}|\.{4,})[ \t]*\([^()\n]{2,120}\)")
+
+
+def with_open_contacts(text, source):
+    """``text`` with dots for a contact detail no source gives, and for a "[slot]".
+
+    Live 2026-12-26 a deck about a café the user had only named "sáng tạo" gave an address, a
+    telephone number, a web page and opening hours, all made up.
+    """
+    words = set(re.findall(r"\w+", fold(source)))
+
+    def mend(match):
+        said = [
+            word
+            for word in re.findall(r"\w+", fold(match["said"]))
+            if word not in ADDRESS_WORDS
+        ]
+        given = 2 * sum(word in words for word in said) >= len(said)
+        return match[0] if said and given else f"{match['head']}{BLANK}"
+
+    text = SLOT.sub(lambda match: match[0] if match[0] in source else BLANK, text)
+    if not re.search(CHECK, fold(source)):
+        text = OPEN_ASIDE.sub(f": {BLANK}", text)
+        text = OPEN_TAIL.sub(rf"\g<head>: {BLANK}", text)
+    text = CONTACT_LABEL.sub(mend, SLOT_ASIDE.sub(r"\1", text))
+    text = REACH_LABEL.sub(mend, text)
+    return ONLINE.sub(lambda match: match[0] if match[0] in source else BLANK, text)
+
+
+FIGURE = re.compile(
+    r"(?<![\w.,/:])(?P<number>\d[\d.,]*) ?(?:%|(?:hộ(?: dân| gia đình)?|nhân khẩu|người|cư dân|"
+    r"khách(?: hàng)?|thành viên|vụ(?: án| việc)?|căn(?: hộ)?|buổi|giải(?: thưởng)?|chi nhánh|"
+    r"dự án|năm kinh nghiệm)(?!\w))",
+    re.IGNORECASE,
+)
+
+
+# A report or an introduction says what is so; rules and plans say what should be.
+FACTUAL = re.compile(
+    r"\b(?:bao cao|gioi thieu|tong ket|so ket|thanh tich|ho so nang luc)\b"
+)
+
+
+def states_facts(request):
+    """True for a report or an introduction, whose figures its reader takes as facts."""
+    return bool(FACTUAL.search(fold(request))) and not names_made_up_people(request)
+
+
+def invented_figures(texts, source):
+    """Percentages and counts of a file that no source gives, each once.
+
+    Live 2026-12-26 a deck on a residents' group said "Giảm 30% tỷ lệ vi phạm" and "Hỗ trợ 15
+    hộ gia đình khó khăn", and the answer repeated both as facts.
+    """
+    known = set(re.findall(r"\d+(?:[.,]\d+)*", source))
+    return list(
+        dict.fromkeys(
+            match[0]
+            for text in texts
+            for match in FIGURE.finditer(text)
+            if match["number"].rstrip(".,") not in known
+        )
+    )
+
+
+# A residents' group, a village or a block has no people's committee: only a commune, a ward
+# or a province has one.
+COMMITTEE = (
+    r"(?:đảng ủy|đảng uỷ|hội đồng nhân dân|hđnd|ủy ban nhân dân|uỷ ban nhân dân|ubnd)"
+)
+NO_COMMITTEE = re.compile(
+    rf"(?<!\w){COMMITTEE}(?:(?:,| và| -| –)? {COMMITTEE})* "
+    r"(?P<unit>(?:tổ dân phố|khu phố|tổ dân cư|thôn|ấp|buôn|chung cư)(?!\w))",
+    re.IGNORECASE,
+)
+
+
+def without_false_committee(text, request):
+    """``text`` with the unit itself where it names a committee such a unit cannot have.
+
+    Live 2026-12-26 a notice was issued by "Ủy ban nhân dân tổ dân phố". A user who wrote it
+    that way keeps it.
+    """
+    if NO_COMMITTEE.search(request) or re.search(
+        r"\b(?:uy ban nhan dan|ubnd) (?:to dan pho|khu pho|to dan cu|thon|ap|buon|chung cu)\b",
+        fold(request),
+    ):
+        return text
+
+    def unit(match):
+        name = match["unit"]
+        return name[0].upper() + name[1:] if match[0][0].isupper() else name
+
+    return NO_COMMITTEE.sub(unit, text)
+
+
+def is_notice(subject):
+    """True for a notice, an invitation or a letter, whose deadline is a fact of the user."""
+    words = fold(subject)
+    return bool(NOTICE.search(words)) and not SCHEDULE.search(words)
+
+
+def _invented(source, today):
+    """Return the two tests for a deadline's time and for its date."""
+    words = fold(source)
+    counted, relative = COUNTED.search(words), RELATIVE.search(words)
+    # The user's unaccented line stays readable beside accented text: live 2026-12-26 "chu
+    # nhat" was lost when read together with it, and the Sunday's date was called invented.
+    lines = [source, *source.splitlines()]
+    given = [time for line in lines for time in times(line)]
+    days = [day for line in lines for day in dates(line)]
+    named = {day for line in lines for day in weekdays(line)}
+
+    def by_time(match):
+        before, after = match.string[: match.start()], match.string[match.end() :]
+        if NOTICE_LENGTH.search(before) and not ON_A_DAY.match(after):
+            return False
+        shown = times(match["said"])
+        return not counted and not any(
+            same_time(one, time) for one in given for time in shown
+        )
+
+    def by_day(match):
+        found = list(dates(match["said"]))
+        if counted or relative or not found or found[0] in days:
+            return False
+        day, month = found[0]
+        try:
+            moment = date(int(match["year"] or today.year), month, day)
+        except ValueError:
+            return False
+        # A past date is a fact about the past ("xây trước ngày 15/10/1993"), not a deadline.
+        past = (
+            match["year"] and moment < today and fold(match["lead"]).startswith("truoc")
+        )
+        return not past and moment.weekday() + 2 not in named
+
+    return by_time, by_day
+
+
+def open_deadlines(text, source, today):
+    """``text`` with dots for each deadline that no source gives."""
+    by_time, by_day = _invented(source, today)
+    text = BY_TIME.sub(
+        lambda m: f"{m['lead']}…… giờ" if by_time(m) else m[0],
+        text,
+    )
+    return BY_DAY.sub(
+        lambda m: (
+            f"{m['lead']}{m['between']}……/……" + (f"/{m['year']}" if m["year"] else "")
+            if by_day(m)
+            else m[0]
+        ),
+        text,
+    )
+
+
+def invented_deadlines(texts, source, today):
+    """The deadlines of a file that no source gives, each once."""
+    by_time, by_day = _invented(source, today)
+    found = {}
+    for text in texts:
+        for pattern, test in ((BY_TIME, by_time), (BY_DAY, by_day)):
+            found |= {
+                m[0].strip().lower(): None for m in pattern.finditer(text) if test(m)
+            }
+    return list(found)
+
+
+EVENT_TIME = re.compile(rf"(?<![\d:/.,])(?P<said>{CLOCK})", re.IGNORECASE)
+EVENT_DAY = re.compile(rf"(?<![\d/])(?P<lead>(?:ngày )?)(?P<said>{DAY})", re.IGNORECASE)
+EVENT_LABEL = re.compile(r"^\W*(?:thoi gian|dia diem|ngay gio)\b[^:\n]{0,40}:\s*\S")
+EVENT_LINES, EVENT_CHARS = 3, 200
+
+
+def event_facts(texts, source, today):
+    """When and where a notice says things happen, for the answer: (lines, made up).
+
+    The answer reads the headings and tables of a file, not its paragraphs. Live 2026-12-26 it
+    said twice that the time was "chưa điền" while the file said "từ 7 giờ 00 đến 10 giờ 00",
+    a time the user had not given. ``made up`` names each time and date no source gives.
+    """
+    by_time, by_day = _invented(source, today)
+    lines, made_up, seen = {}, [], []
+    for text in texts:
+        for line in text.splitlines():
+            clocks = times(line, stated=True)
+            # An open place is named by the note about what is left to fill.
+            if not clocks and (OPEN.search(line) or not EVENT_LABEL.search(fold(line))):
+                continue
+            lines[" ".join(line.split())[:EVENT_CHARS]] = None
+            for match in EVENT_TIME.finditer(line):
+                said = times(match["said"])
+                if said and said[0] in clocks and by_time(match):
+                    if not any(same_time(said[0], one) for one in seen):
+                        made_up.append(match["said"].strip())
+                    seen.append(said[0])
+            for match in EVENT_DAY.finditer(line):
+                if by_day(match) and match[0].strip() not in made_up:
+                    made_up.append(match[0].strip())
+    return list(lines)[:EVENT_LINES], made_up
+
+
+PLACE_LABEL = re.compile(
+    r"^\W*(?:địa điểm|nơi)(?: (?:tập trung|tập kết|tổ chức|thực hiện|họp|diễn ra))?[\s*_]*:"
+    r"[\s*_]*(?P<said>.+)$",
+    re.IGNORECASE,
+)
+# "tại …" counts only in a line that also states a time: that line says where people meet.
+PLACE_AT = re.compile(r"\btại (?P<said>[^\n]+)", re.IGNORECASE)
+PLACE_END = re.compile(
+    r"[.,;:()\[\]*“”\"]| (?:lúc|từ|vào|để|đến|trước|sau|nhằm|và sẽ)\b| - ",
+    re.IGNORECASE,
+)
+# The whole area the user named, or a word that names no place.
+NO_PLACE = re.compile(
+    r"^(?:toan|khap|tat ca|cac|moi|trong|day|cho|noi|dia diem|diem|nha rieng|muc|phan|thoi diem)\b"
+)
+NUMBERED_PLACE = re.compile(
+    r"(?<!\w)(?:hẻm|ngõ|ngách|tòa|tầng|phòng|lô|block)(?: số)? \d+\w*", re.IGNORECASE
+)
+PLACE_CHARS = 80
+
+
+def proposed_places(texts, source):
+    """The places of a notice that no source gives, each once.
+
+    Live 2026-12-26 a notice met at "sân tập thể dục khu phố" and listed "hẻm 1, hẻm 3"; the
+    user had named neither. A place is given when at least half of its words are.
+    """
+    known = fold(source)
+    words = set(re.findall(r"\w+", known))
+    found = {}
+    for text in texts:
+        for line in text.splitlines():
+            label = PLACE_LABEL.search(line)
+            named = (
+                [label]
+                if label
+                else PLACE_AT.finditer(line)
+                if times(line, stated=True)
+                else ()
+            )
+            for match in named:
+                said = PLACE_END.split(match["said"], maxsplit=1)[0].strip()
+                parts = re.findall(r"\w+", fold(said))
+                if (
+                    parts
+                    and not OPEN.search(match["said"])
+                    and not NO_PLACE.search(fold(said))
+                    and 2 * sum(part in words for part in parts) < len(parts)
+                ):
+                    found.setdefault(fold(said), said[:PLACE_CHARS])
+            for match in NUMBERED_PLACE.finditer(line):
+                name = fold(match[0])
+                if not re.search(rf"\b{re.escape(name)}\b", known):
+                    found.setdefault(name, match[0])
+    return list(found.values())
+
+
+# A line that is only a place and a date: the date of issue above or below the text.
+DATE_LINE = re.compile(
+    r"(?m)^(?P<head>[ \t*_(]*(?:[^\W\d_][^\d:;.!?\n]{0,60}, ?)?ngày )(?P<day>[0-3]?\d)"
+    r"(?P<one> tháng |[/-])(?P<month>1[0-2]|0?[1-9])(?P<two> năm |[/-])"
+    r"(?P<year>\d{4})(?P<tail>[ \t*_).]*)$",
+    re.IGNORECASE,
+)
+
+
+def open_past_date(blocks, source, today):
+    """The blocks with dots for a date of issue before today that no source gives.
+
+    Live 2026-12-26 a notice was dated six days back. Two such lines are a chronicle, not a
+    date of issue, and a line with a day of the week is the date of an event.
+    """
+    lines = [
+        match
+        for block in blocks
+        if block.get("type") == "paragraph" and type(block.get("text")) is str
+        for match in DATE_LINE.finditer(block["text"])
+    ]
+    if len(lines) != 1 or weekdays(lines[0][0]):
+        return blocks
+    (line,) = lines
+    day, month = int(line["day"]), int(line["month"])
+    try:
+        past = date(int(line["year"]), month, day) < today
+    except ValueError:
+        return blocks
+    if not past or (day, month) in dates(source):
+        return blocks
+    shown = (
+        f"{line['head']}……{line['one']}……{line['two']}"
+        f"{max(int(line['year']), today.year)}{line['tail']}"
+    )
+    return [
+        {**block, "text": block["text"].replace(line[0], shown)}
+        if block.get("type") == "paragraph" and line[0] in str(block.get("text"))
+        else block
+        for block in blocks
+    ]
+
+
+OPEN_CONTACT = re.compile(
+    r"(?<!\w)(?:số tài khoản|số tk|stk|tài khoản|số điện thoại|điện thoại|sđt|đt|hotline|zalo|"
+    r"liên hệ|phụ trách|người ký|họ tên|họ và tên)"
+    r"[^…\n.;,]{0,6}………………",
+    re.IGNORECASE,
+)
+
+
+def open_labels(text):
+    """The open deadlines and numbers a text shows, for the answer: "trước …… giờ"."""
+    return [
+        match[0]
+        for pattern in (OPEN_DEADLINE, OPEN_CONTACT)
+        for match in pattern.finditer(text)
+    ]
+
+
+def invented_amounts(texts, source):
+    """Amounts of money of a file that no source gives, as labels."""
+
+    def spaced(text):
+        # "15.000đ/hộ" is read as an amount only with its unit apart.
+        return MONEY_UNIT.sub(
+            lambda match: f"{match[0][0]} {match[0][1:].strip()} ", text
+        )
+
+    known = amounts(spaced(source)) | amounts(source)
+    return list(
+        dict.fromkeys(
+            label
+            for text in texts
+            if MONEY_UNIT.search(text)
+            for value, label in money(spaced(text)).items()
+            if value not in known
+        )
+    )
+
+
+# "Nguyễn Văn A", "Anh B": a stand-in for a name, in a file that will be printed as it is.
+TITLES = r"(?:ông|bà|anh|chị|cô|chú|bác)\.?"
+TITLE_OF = rf"(?:{TITLES} )"
+STAND_IN = re.compile(
+    rf"(?<!\w)(?:{TITLE_OF}?(?:nguyễn|trần|lê|phạm|hoàng|huỳnh|phan|vũ|võ|đặng|bùi|đỗ|hồ|ngô|"
+    rf"dương|lý|đinh)(?: (?:văn|thị))?|{TITLES}) (?-i:[A-Z])(?!\w|\.\w)",
+    re.IGNORECASE,
+)
+PERSON_TITLE = re.compile(
+    r"(?:(?<!\w)(?:(?:ông|bà|anh|chị|cô|chú)\.?|ông/bà|anh/chị|"
+    r"(?:liên hệ|phụ trách|người ký|họ (?:và )?tên)[ \t]*:?)[ \t]+)+$",
+    re.IGNORECASE,
+)
+# These requests are about made-up people.
+MADE_UP = re.compile(
+    r"\b(?:vi du|tinh huong|bai tap|cau chuyen|truyen|kich ban|minh hoa|de thi|tieu luan|"
+    r"du lieu mau|gia lap|gia su|tu dat|tu nghi)\b"
+)
+OPEN_NAME = "………………"
+
+
+def _people(text, source):
+    """The (start, end) of names nobody gave that stand where a person is named.
+
+    That is a stand-in such as "Nguyễn Văn A" anywhere, and a whole name after a title or
+    alone in its cell or line; a name in running text may be a street or a public figure.
+    """
+    known = f" {folded(source)} "
+    spans = [
+        (match.start(), match.end())
+        for match in STAND_IN.finditer(text)
+        if f" {folded(match[0])} " not in known
+        and f" {folded(re.sub(rf'^{TITLE_OF}', '', match[0], flags=re.IGNORECASE))} "
+        not in known
+    ]
+    for start, end, name in name_spans(text):
+        title = PERSON_TITLE.search(text[:start])
+        alone = not text[:start].strip() and not text[end:].strip()
+        if (title or alone) and f" {folded(name)} " not in known:
+            lead = re.search(rf"{TITLE_OF}+$", text[:start], re.IGNORECASE)
+            spans.append((lead.start() if lead else start, end))
+    return sorted(spans)
+
+
+def names_made_up_people(request):
+    """True for a request whose people are examples, such as an exercise or a story."""
+    return bool(MADE_UP.search(fold(request))) or "giả định" in request.lower()
+
+
+def without_invented_people(text, source, notice):
+    """``text`` with dots for the people nobody gave.
+
+    Live 2026-12-26 a notice put "Anh Nguyễn Văn A" and "Chị Trần Thị B" in charge. A real
+    looking name goes only from a notice; in another file the answer names it.
+    """
+    parts, end = [], 0
+    for start, stop in _people(text, source):
+        if start < end or not (notice or STAND_IN.fullmatch(text[start:stop])):
+            continue
+        parts += [text[end:start], OPEN_NAME]
+        end = stop
+    return "".join([*parts, text[end:]])
+
+
+def invented_people(texts, source):
+    """The names of a file that nobody gave, each once."""
+    return list(
+        dict.fromkeys(
+            text[start:stop] for text in texts for start, stop in _people(text, source)
+        )
+    )
+
+
+PERSON_COLUMN = re.compile(r"\b(?:nguoi|ho (?:va )?ten|phu trach|lien he|dai dien)\b")
+
+
+def open_people(blocks):
+    """The table columns whose names are left open, for the answer."""
+    found = {}
+    for block in blocks:
+        if type(block) is not dict or block.get("type") != "table":
+            continue
+        for column, title in enumerate(block.get("header") or []):
+            title = title["value"] if type(title) is dict else title
+            if PERSON_COLUMN.search(fold(str(title))) and any(
+                column < len(row) and row[column] == OPEN_NAME
+                for row in block.get("rows") or []
+            ):
+                found[f"cột {title}"] = None
+    return list(found)
+
+
+def rewrite(value, change):
+    """``value`` with ``change`` applied to every text of its lists and mappings."""
+    if type(value) is str:
+        return change(value)
+    if type(value) is list:
+        return [rewrite(item, change) for item in value]
+    if type(value) is dict:
+        return {key: rewrite(item, change) for key, item in value.items()}
+    return value
+
+
+def all_texts(value):
+    """Every text inside a value, in order."""
+    found = []
+    rewrite(value, lambda text: found.append(text) or text)
+    return found
