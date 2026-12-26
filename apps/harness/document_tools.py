@@ -693,6 +693,7 @@ def mend_plan(call, kind, decoded, plan, images, now):
 
         def own_facts(text):
             text = plan_review.without_invented_number(text, source)
+            text = plan_wording.without_check_marks(text, request)
             text = plan_wording.without_asides(text, request)
             text = plan_wording.without_doubts(text, request) or text
             if kind == "docx":
@@ -709,6 +710,7 @@ def mend_plan(call, kind, decoded, plan, images, now):
                 text = plan_wording.open_deadlines(text, source, today)
             return text
 
+        mended["blocks"] = plan_wording.without_marked_titles(mended["blocks"], request)
         mended["blocks"] = plan_wording.without_author_blocks(mended["blocks"], request)
         mended["blocks"] = plan_wording.open_past_date(mended["blocks"], source, today)
         mended = map_content(kind, mended, own_facts)
