@@ -13,10 +13,12 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 
 from src.application.services.creation_intent import creation_intent
 from src.application.services.file_claim_guard import fold
 from src.application.services.office_plan_contract import (
+    TITLE_EXTENSION,
     OfficePlanError,
     column_letters,
     column_number,
@@ -24,6 +26,7 @@ from src.application.services.office_plan_contract import (
     formula_tokens,
 )
 from src.application.services.plan_wording import open_labels
+from src.application.services.source_check import name_spans
 from src.application.services.stated_details import SHOWN, flat, missing_details
 from src.application.services.unaccented_request import is_unaccented, with_accents
 
@@ -606,6 +609,127 @@ def _accented(text, typed, words):
         else:
             at += 1
     return "".join([*parts, text[end:]])
+
+
+TITLE_WORDS, TITLE_LENGTH = 3, 100
+NAME_DATE = re.compile(r"[_ -]\d{1,2}[_ -]\d{1,2}[_ -]\d{4}$")
+
+
+def sentence_case(heading, texts):
+    """A heading in capitals as a sentence, with the names and short forms of ``texts``."""
+    if not heading.isupper():
+        return heading
+    shown = heading.lower()
+    for text in texts:
+        if text.isupper():
+            continue
+        for name in [
+            *(name for _, _, name in name_spans(text)),
+            *re.findall(r"(?<!\w)[^\W\d_a-z]{2,6}(?!\w)", text),
+        ]:
+            if not name.islower() and (" " in name or name.isupper()):
+                shown = re.sub(rf"(?<!\w){re.escape(name.lower())}(?!\w)", name, shown)
+    return shown[0].upper() + shown[1:]
+
+
+def in_words_of(title, texts):
+    """A title without accents in the words of ``texts``, or None when they lack a part of it.
+
+    Parts of two words or more are looked up, since "bao" alone is "báo" and "bảo". A number
+    may stand alone.
+    """
+    wanted = re.findall(r"[a-z]+|\d+", title.lower())
+    spelled = [re.findall(r"\w+", text) for text in texts]
+    folded = [f" {' '.join(fold(word) for word in words)} " for words in spelled]
+    found, start = [], 0
+    while start < len(wanted):
+        for end in range(len(wanted), start, -1):
+            part = f" {' '.join(wanted[start:end])} "
+            at = next((at for at, text in enumerate(folded) if part in text), None)
+            if at is not None and (end - start > 1 or wanted[start].isdigit()):
+                first = folded[at][: folded[at].index(part)].count(" ")
+                found += spelled[at][first : first + end - start]
+                start = end
+                break
+        else:
+            return None
+    shown = " ".join(found)
+    return None if shown.isascii() else sentence_case(shown.upper(), texts)
+
+
+def near_words_of(title, texts):
+    """The words of ``texts`` that a mistyped title without accents stands for, or None.
+
+    "Thong_bao_don_viet_sinh_khu_phot" is "thông báo dọn vệ sinh khu phố": two thirds of the
+    words are the same, in the same order, and each other word is close to the one there.
+    """
+    wanted = re.findall(r"[a-z]+", title.lower())
+    if len(wanted) <= TITLE_WORDS:
+        return None
+    for text in texts:
+        spelled = re.findall(r"\w+", text)
+        folded = [fold(word) for word in spelled]
+        for at in range(len(folded) - len(wanted) + 1):
+            if folded[at] != wanted[0]:
+                continue
+            pairs = list(zip(wanted, folded[at:]))
+            wrong = [pair for pair in pairs if pair[0] != pair[1]]
+            if len(wrong) * 3 <= len(wanted) and all(
+                SequenceMatcher(None, *pair).ratio() > 0.6 for pair in wrong
+            ):
+                shown = " ".join(spelled[at : at + len(wanted)])
+                return sentence_case(shown.upper(), texts)
+    return None
+
+
+def right_title(title, blocks, request):
+    """The title of a document, which names its file, spelled as the document spells it.
+
+    Live 2026-12-27 two right notices were stored as "Thống báo dọn vệ sinh khu phố" and as
+    "Thong_bao_don_viet_sinh_khu_pho_27_12_2026". A name without accents is written in the
+    words of the document, or gives way to the first heading that has most of its words. In a
+    title with accents, a word that the document does not have takes the accents of the one
+    word there with its letters.
+    """
+    texts = content_texts("docx", {"blocks": blocks})
+    if title.casefold() in request.casefold():
+        return title
+    if title.isascii():
+        # A request without accents shows no spelling.
+        spelled = [text for text in [*texts, request] if not text.isascii()]
+        # "Thong_bao_hop_28_12_2026.docx": the model wrote a file name.
+        name = NAME_DATE.sub("", TITLE_EXTENSION.sub("", title))
+        same = in_words_of(name, spelled) or near_words_of(name, spelled)
+        if same:
+            return same
+        words = set(re.findall(r"[a-z]+", name.lower()))
+        for block in blocks:
+            text = block.get("text") or ""
+            heads = block.get("type") == "heading" or text.isupper()
+            if not heads or text.isascii():
+                continue
+            heading = " ".join(text.split())
+            shared = words & set(fold(heading).split())
+            if (
+                len(shared) >= TITLE_WORDS
+                and len(shared) * 3 >= len(words) * 2
+                and len(heading) <= TITLE_LENGTH
+            ):
+                return sentence_case(heading, [*texts, request])
+        return title
+    known = {}
+    spelling = texts if is_unaccented(request) else [*texts, request]
+    for word in WORD.findall("\n".join(spelling).lower()):
+        known.setdefault(fold(word), set()).add(word)
+
+    def spelled(match):
+        same = known.get(fold(match[0]), set())
+        if match[0].isascii() or match[0].lower() in same or len(same) != 1:
+            return match[0]
+        [word] = same
+        return match[0] if word.isascii() else same_case([word], [match[0]])[0]
+
+    return WORD.sub(spelled, title)
 
 
 # ---------------------------------------------------------------------------------------------

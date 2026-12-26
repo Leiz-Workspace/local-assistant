@@ -722,6 +722,7 @@ def clean_values(template, raw, source, today):
         text = plan_wording.without_false_committee(text, source)
         text = plan_wording.without_invented_contact(text, source)
         if not plan_wording.names_made_up_people(source):
+            text = plan_wording.without_invented_email(text, source)
             text = plan_wording.without_invented_people(text, source, notice)
         if notice:
             text = coming_months(text, source, today)

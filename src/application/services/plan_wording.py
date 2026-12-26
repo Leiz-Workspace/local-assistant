@@ -361,6 +361,25 @@ def with_open_contacts(text, source):
     return ONLINE.sub(lambda match: match[0] if match[0] in source else BLANK, text)
 
 
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def without_invented_email(text, source):
+    """``text`` with dots for an e-mail address that no source gives.
+
+    A development run of 2026-12-27 told residents to write to "banquanly@khuopho.edu.vn". An
+    address of the domains kept for examples stays.
+    """
+    known = source.casefold()
+
+    def mend(match):
+        address = match[0].casefold()
+        example = re.search(r"[@.]example(?:\.\w+)?$", address)
+        return match[0] if example or address in known else "………………"
+
+    return EMAIL.sub(mend, text)
+
+
 FIGURE = re.compile(
     r"(?<![\w.,/:])(?P<number>\d[\d.,]*) ?(?:%|(?:hộ(?: dân| gia đình)?|nhân khẩu|người|cư dân|"
     r"khách(?: hàng)?|thành viên|vụ(?: án| việc)?|căn(?: hộ)?|buổi|giải(?: thưởng)?|chi nhánh|"
@@ -555,14 +574,33 @@ NO_PLACE = re.compile(
 NUMBERED_PLACE = re.compile(
     r"(?<!\w)(?:hẻm|ngõ|ngách|tòa|tầng|phòng|lô|block)(?: số)? \d+\w*", re.IGNORECASE
 )
+STREET = re.compile(
+    r"(?<!\w)(?P<label>(?i:đường|đại lộ|(?<!khu )(?<!dân )phố)) (?=(?P<said>\w+(?: \w+){0,3}))"
+)
 PLACE_CHARS = 80
+
+
+def streets(line):
+    """The streets a line names, "đường Nguyễn Văn Linh"; a line in capitals names none."""
+    if line.isupper():
+        return []
+    found = []
+    for match in STREET.finditer(line):
+        words = match["said"].split()
+        count = next(
+            (at for at, word in enumerate(words) if not word[0].isupper()), len(words)
+        )
+        if count:
+            found.append(" ".join([match["label"], *words[:count]]))
+    return found
 
 
 def proposed_places(texts, source):
     """The places of a notice that no source gives, each once.
 
     Live 2026-12-26 a notice met at "sân tập thể dục khu phố" and listed "hẻm 1, hẻm 3"; the
-    user had named neither. A place is given when at least half of its words are.
+    user had named neither. A place is given when at least half of its words are, a street
+    when a source has its name: live 2026-12-27 a table shared out "Đường Nguyễn Văn Linh".
     """
     known = fold(source)
     words = set(re.findall(r"\w+", known))
@@ -591,6 +629,12 @@ def proposed_places(texts, source):
                 name = fold(match[0])
                 if not re.search(rf"\b{re.escape(name)}\b", known):
                     found.setdefault(name, match[0])
+            for street in streets(line):
+                name = fold(street).split(
+                    " ", 2 if fold(street)[:6] == "dai lo" else 1
+                )[-1]
+                if not re.search(rf"\b{re.escape(name)}\b", known):
+                    found.setdefault(fold(street), street)
     return list(found.values())
 
 
@@ -638,7 +682,7 @@ def open_past_date(blocks, source, today):
 
 
 OPEN_CONTACT = re.compile(
-    r"(?<!\w)(?:số tài khoản|số tk|stk|tài khoản|số điện thoại|điện thoại|sđt|đt|hotline|zalo|"
+    r"(?<!\w)(?:số tài khoản|số tk|stk|tài khoản|số điện thoại|điện thoại|sđt|đt|hotline|zalo|e-?mail|"
     r"liên hệ|phụ trách|người ký|họ tên|họ và tên)"
     r"[^…\n.;,]{0,6}………………",
     re.IGNORECASE,
@@ -754,6 +798,10 @@ PERSON_COLUMN = re.compile(
 # "Tình trạng liên hệ": there "Cần kiểm tra" is a state, as in the remarks of a table.
 STATE_COLUMN = re.compile(r"\b(?:tinh trang|trang thai|ket qua|ghi chu|tien do)\b")
 NUMBER_COLUMN = re.compile(r"\b(?:dien thoai|sdt|hotline|zalo|lien he|tai khoan|stk)\b")
+# "1 | Số điện thoại | 0912345678": the label stands in the cell before the number.
+NUMBER_LABEL = re.compile(
+    r"^\W*(?:so )?(?:dien thoai|sdt|hotline|zalo|tai khoan|stk)(?: \w+){0,4}\W*$"
+)
 CELL_NUMBER = re.compile(rf"(?<![\w./-]){DIGITS}", re.IGNORECASE)
 CHECK_CELL = re.compile(
     r"^\W*can (?:duoc )?(?:kiem tra|bo sung|dien|cap nhat|xac nhan|xac minh)"
@@ -766,9 +814,10 @@ def with_open_cells(blocks, request, source):
 
     Live 2026-12-27 the column "Người liên hệ" of a notice held a bare "Cần kiểm tra" in all
     five rows, and in a development run a telephone column held "0901.234.567" and the like.
-    The place is known by the title of its column, or by the label of a row of two cells. In
-    any other column the words or the number may be what the table has to say. Without a
-    ``source`` the numbers stay: the user asked for made-up people.
+    The place is known by the title of its column, by the label of a row of two cells, or for
+    a number by a label in the cell before it. In any other column the words or the number may
+    be what the table has to say. Without a ``source`` the numbers stay: the user asked for
+    made-up people.
     """
     checks = re.search(CHECK, fold(request))
 
@@ -793,6 +842,13 @@ def with_open_cells(blocks, request, source):
             )
         return cell
 
+    def labels(row, column):
+        """What the cells of a row say about the one at ``column``."""
+        if len(row) == 2:
+            return [words(row[0])] if column == 1 else []
+        before = words(row[column - 1]) if column else ""
+        return [before] if NUMBER_LABEL.search(before) else []
+
     def filled(block):
         rows = block.get("rows") or []
         # Without a header the first row holds the titles, if anything does.
@@ -805,7 +861,7 @@ def with_open_cells(blocks, request, source):
                         cell,
                         [
                             *titles[column : column + 1],
-                            *([words(row[0])] if len(row) == 2 and column == 1 else []),
+                            *labels(row, column),
                         ],
                     )
                     for column, cell in enumerate(row)
