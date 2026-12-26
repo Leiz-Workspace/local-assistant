@@ -81,7 +81,7 @@ def test_only_an_answer_about_a_new_document_is_mended(tool, state, stored, chan
         (
             CLEAN,
             "Thông báo đơn vệ sinh khu phố Sáng",
-            "dọn vệ sinh khu phố sáng chủ nhật",
+            "dọn vệ sinh khu phố vào sáng chủ nhật",
         ),
         (GROUP, "Quyết định thành lập tổ tư vấn khu phố 3", "tổ tự quản khu phố 3"),
         (

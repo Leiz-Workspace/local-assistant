@@ -1182,3 +1182,23 @@ Seven development turns with the real model, not a registered measurement: no fi
 **Limits.** A true date of the last year that the planner knows and no source gives, such as the day a law took effect, also becomes dots after "trước" in a notice. Other wordings of a note to the author can still pass. In one run the unaccented "rac cong kenh" was read as "rác công cộng kênh"; this is a misread word as in §33 and is not changed here. The file text is the model's: the live notice named its tasks twice and closed with a Christmas wish.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 44. The part of a day behind a place is not its name (2026-12-27)
+
+**Defect.** In two of seven development runs for §43, "don ve sinh khu pho sang chu nhat" made a notice of the "Ban quản lý khu phố Sáng". "Sáng" was read as the name of the block, and the morning was lost.
+
+**Cause.** Without accents and commas, "sang" stands right behind a word that often has a name. The comparison of §33 lowers the case, so "khu phố Sáng Chủ nhật" passed as the right words.
+
+**Decision** (`plan_review.py`). It applies when an unaccented request has "sang", "chieu" or "toi" in small letters between a place (block, residents' group, village, ward, apartment building) and a day.
+
+- *Reading.* The planner and the answer step read the user's line as "khu phố vào sáng chủ nhật".
+- *Comparison.* A wording that names the place "Sáng" is a wrong one, so a Word or Markdown file is planned from the user's line.
+- *Mending.* "khu phố Sáng" becomes "khu phố" in a file, its title and the answer. "khu phố Sáng Chủ nhật", "khu phố sáng, xanh, sạch" and "khu phố Sáng Tạo" stay.
+
+A user who types "khu pho Sang" has given a name, and it is not mended.
+
+**Checks.** `tests/test_day_part_after_place.py`. The web check of §43 showed the fault on the production app too. Five development turns with the real model on the changed code, not a registered measurement: the Sunday morning (three turns), "toi thu bay" and "sang mai" were read right in every file. In one of them the model's wording said "khu phố Sáng thứ Chủ nhật" and was not followed.
+
+**Limits.** Other names made from a common word behind a place are not seen. "KHU PHỐ SÁNG" in capitals is mended only at the end of a line or sentence. When the mend is all that helps, the file can lack the word "sáng".
+
+Rollback: revert the commit. No flag and no migration.
