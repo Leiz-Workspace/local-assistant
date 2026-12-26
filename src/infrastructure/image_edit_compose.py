@@ -31,6 +31,17 @@ TOKEN_GRID = 16
 # Every image handled here is at most the request size (1024 x 1024) or an upload reference.
 MAX_DECODE_PIXELS = 50_000_000
 REFERENCE_FORMATS = ("PNG", "JPEG", "WEBP")
+ORIENTATION_TAG = 0x0112
+# EXIF orientation -> the PIL transpose that stands the stored pixels upright.
+UPRIGHT = {
+    2: "FLIP_LEFT_RIGHT",
+    3: "ROTATE_180",
+    4: "FLIP_TOP_BOTTOM",
+    5: "TRANSPOSE",
+    6: "ROTATE_270",
+    7: "TRANSVERSE",
+    8: "ROTATE_90",
+}
 AI_TEXT_KEY = "AI-Generated"
 AI_TEXT_VALUE = "true"
 
@@ -47,13 +58,30 @@ def open_image(data, formats):
         raise ValueError("image_decode") from error
 
 
+def orientation(image):
+    """Return the EXIF orientation 1..8 of an opened picture; 1 (upright) when absent or invalid."""
+    try:
+        value = image.getexif().get(ORIENTATION_TAG, 1)
+    except Exception:
+        # Damaged EXIF never decides whether a picture can be edited.
+        return 1
+    return value if type(value) is int and 1 <= value <= 8 else 1
+
+
 def image_size(data, formats=REFERENCE_FORMATS):
-    """Return (width, height) from the header only, or None when it cannot be read."""
+    """Return the upright (width, height) from the header only, or None when it cannot be read."""
     try:
         with open_image(data, formats) as image:
-            return image.size
+            width, height = image.size
+            return (height, width) if orientation(image) >= 5 else (width, height)
     except ValueError:
         return None
+
+
+def is_upright(data):
+    """Whether the stored pixels already stand the way the picture is shown."""
+    with open_image(data, REFERENCE_FORMATS) as image:
+        return orientation(image) == 1
 
 
 def canvas_pixels(width, height, grid=TOKEN_GRID):
@@ -79,7 +107,8 @@ def reference_target(width, height, max_pixels=REFERENCE_MAX_PIXELS):
 def bound_reference(data, max_pixels=REFERENCE_MAX_PIXELS):
     """Return the reference bytes unchanged when they fit, else an RGB PNG downscaled to fit.
 
-    Bytes whose header cannot be read are returned as they are: the worker refuses them.
+    A phone photo stored sideways (EXIF orientation) is always rewritten upright: the worker reads
+    the pixels as stored. Bytes whose header cannot be read are returned as they are: the worker refuses them.
     """
     from PIL import Image
 
@@ -87,11 +116,13 @@ def bound_reference(data, max_pixels=REFERENCE_MAX_PIXELS):
     if size is None:
         return data
     target = reference_target(*size, max_pixels=max_pixels)
-    if target is None:
-        return data
     try:
+        if target is None and is_upright(data):
+            return data
         image = rgb(data, REFERENCE_FORMATS)
-        return encode(image.resize(target, Image.Resampling.LANCZOS))
+        if target is not None:
+            image = image.resize(target, Image.Resampling.LANCZOS)
+        return encode(image)
     except (ValueError, OSError):
         raise GenerationError("image_request_invalid") from None
 
@@ -129,10 +160,14 @@ def binary_mask(mask):
 
 
 def rgb(data, formats):
-    """Decode bytes to an RGB image."""
+    """Decode bytes to an upright RGB image."""
+    from PIL import Image
+
     with open_image(data, formats) as image:
+        turn = UPRIGHT.get(orientation(image))
         image.load()
-        return image.convert("RGB")
+        picture = image.convert("RGB")
+    return picture if turn is None else picture.transpose(Image.Transpose[turn])
 
 
 def compose_masked(output, reference, mask, width, height):

@@ -67,6 +67,30 @@ export function canEdit(artifact, capability) {
     && EDIT_MEDIA.includes(artifact.media_type);
 }
 
+const UPLOAD_MEDIA = Object.freeze({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" });
+
+/**
+ * A kept upload of a user message as an editable picture, or null when it was not kept or is not one.
+ * `kind` "files" says which store holds it: the edit job accepts both, the preview route needs to know.
+ */
+export function uploadPicture(file) {
+  const name = typeof file?.name === "string" ? file.name : "";
+  const media = UPLOAD_MEDIA[name.slice(name.lastIndexOf(".") + 1).toLowerCase()];
+  const id = typeof file?.fileId === "string" ? file.fileId.toLowerCase() : "";
+  if (!media || !UUID.test(id)) return null;
+  return { id, name, media_type: media, size: Number.isInteger(file.size) ? file.size : 0, kind: "files" };
+}
+
+/**
+ * The answer that shows an edited picture: the message that holds the source, or for a picture the
+ * owner attached, the answer after it on the visible path. Null when there is no answer yet.
+ */
+export function editTarget(path, messageId) {
+  const index = (path || []).findIndex((message) => message.id === messageId);
+  if (index < 0) return null;
+  return path.slice(index).find((message) => message.role === "assistant")?.id || null;
+}
+
 /** Fit the picture into 256..1024 per side, keeping the aspect ratio, in multiples of 64. */
 export function editSize(width, height) {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return { width: 512, height: 512 };

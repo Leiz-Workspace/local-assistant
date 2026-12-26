@@ -691,7 +691,17 @@ G7 theo số ảnh tham chiếu:
 
 `tx-01` được chấm đạt, nhưng ảnh duy nhất của nó viết "Phô bo Hạ Nói" thay cho "Phở bò Hà Nội". Luật đăng ký cần chữ đúng từng ký tự, nên tính chặt là 22/30; G5 đạt ở cả hai cách tính. Chủ dự án ghi thêm: kết quả 2 (seed 22) thường đạt hơn, và chữ sai rất nhiều ký tự. Vì vậy sửa ảnh **không** được coi là viết được chữ tiếng Việt, và sửa theo vùng (mask) chưa đủ tốt để đưa lên giao diện.
 
-Nếu bật theo luật đã đăng ký: `edit_max_references` = 4, `min_free_mib` 3840 → **5120** (sàn của tạo ảnh từ chữ cũng tăng 1280 MiB), `min_available_mib` 7936 và `timeout_seconds` 147 giữ nguyên. Chưa đổi envelope; `ASSISTANT_IMAGE_EDIT` vẫn `0`.
+Nếu bật theo luật đã đăng ký: `edit_max_references` = 4, `min_free_mib` 3840 → **5120** (sàn của tạo ảnh từ chữ cũng tăng 1280 MiB), `min_available_mib` 7936 và `timeout_seconds` 147 giữ nguyên. Đã áp ở §11.4.5.
+
+#### 11.4.5 Chuẩn bị bật sửa ảnh (2026-12-27)
+
+- **Envelope:** `configs/image-envelope-flux2-klein-4b.json` nhận `min_free_mib` 5120 và `edit_max_references` 4. `evidence` của tệp vẫn trỏ tới IMG-001 (nguồn của `max_pixels`, `timeout_seconds`); nguồn của hai số mới là `docs/evidence/edit-eval-002-flux2-klein-4b-sequential-resident.json`. Máy còn trống khoảng 6,3 GiB VRAM khi CORE và giọng nói thường trú, nên tạo ảnh vẫn đủ chỗ; ứng dụng khác dùng thêm hơn khoảng 1,2 GiB VRAM thì tạo ảnh và sửa ảnh bị từ chối, trước đây là khoảng 2,5 GiB.
+- **Ảnh tải lên:** nút "Sửa ảnh" có cả trên ảnh PNG, JPEG, WEBP người dùng đính kèm và app còn giữ. Trước đó chỉ ảnh do app tạo mới có nút, dù máy chủ đã nhận id của tệp tải lên.
+- **Ảnh đã sửa không bị lạc:** kết quả được gắn vào câu trả lời chứa ảnh gốc (hoặc câu trả lời ngay sau ảnh đính kèm). Trước đó ảnh chỉ hiện trong khung xem trước và không tìm lại được trên giao diện. Nút ghi "Đang sửa…" trong lúc chờ.
+- **Ảnh điện thoại chụp dọc:** ảnh có hướng EXIF được dựng thẳng trước khi đưa cho worker (`image_edit_compose`); trước đó worker đọc điểm ảnh nằm ngang như đã lưu. Corpus của EDIT-002 không có EXIF nên byte ảnh vào worker trong lần đo không đổi.
+- **Chữ trong ảnh:** hộp thoại nói trước là chữ viết vào ảnh, nhất là chữ tiếng Việt, thường sai.
+- **Chưa có:** sửa bằng câu nhắn thường trong chat, vẽ vùng cần sửa, và ghép nhiều ảnh trên giao diện.
+- **Cờ cần bật cùng nhau:** `ASSISTANT_IMAGE_EDIT=1`, `ASSISTANT_MEDIA_SAFETY=1`, `ASSISTANT_MEDIA_PROMPT_TRANSLATE=always`, `ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1`. Ba cờ sau áp dụng cả cho tạo ảnh. Rollback: bỏ bốn dòng rồi stop và start core.
 
 ### 11.5 MODEL-EVAL-VID-001 (video)
 
@@ -837,12 +847,13 @@ Mục này thay bảng §3 ở phần chọn model và thay D1, D3 ở phần li
 
 | Việc | Model | Trạng thái |
 |---|---|---|
-| Chat, xem ảnh, đọc scan | Qwen3.5-9B Q6_K và mmproj | đang chạy |
+| Chat, xem ảnh | Qwen3.5-9B Q6_K và mmproj | đang chạy |
+| OCR (ảnh chụp, trang scan) | Qwen3.5-9B Q6_K và mmproj | đang chạy; OvisOCR3 và Nemotron-3.5-Parse trượt gate (ADR-225 §9) |
 | Tìm tài liệu | Qwen3-Embedding-0.6B (CPU) | đang chạy |
 | Giọng nói thành chữ | Qwen3-ASR-0.6B (CUDA) và Silero VAD v5 (CPU) | đang chạy, chỉ đọc chính tả |
 | Đọc thành tiếng | VieNeu-TTS v3 Turbo, giọng Trúc Ly (CPU) | đang chạy |
 | Tạo ảnh | FLUX.2 [klein] 4B | đang chạy (ADR-226 §14) |
-| Sửa ảnh | FLUX.2 [klein] 4B | có mã; phải đo trước khi bật |
+| Sửa ảnh | FLUX.2 [klein] 4B | đo đạt ngày 2026-12-27 (§11.4.4); bật theo §11.4.5 |
 | Nhạc | ACE Music V1 Flash Q8 | chủ dự án nghe và chấp nhận; chưa có mã |
 | Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | đã đo; chưa dùng được trong app |
 

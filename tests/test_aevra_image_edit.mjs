@@ -129,3 +129,35 @@ test("the chip offers Sửa ảnh only while the page has an edit capability", (
   buttons[0].click();
   assert.deepEqual(picked, [ID]);
 });
+
+test("a kept PNG, JPEG or WEBP upload is editable; anything else is not", () => {
+  assert.deepEqual(edit.uploadPicture({ name: "Ảnh.nhà.JPG", fileId: ID.toUpperCase(), size: 9 }), { id: ID, name: "Ảnh.nhà.JPG", media_type: "image/jpeg", size: 9, kind: "files" });
+  assert.equal(edit.canEdit(edit.uploadPicture({ name: "a.webp", fileId: ID }), CAPABILITY), true);
+  for (const file of [null, {}, { name: "a.png" }, { name: "a.png", fileId: "../x" }, { name: "a.pdf", fileId: ID }, { name: "png", fileId: null }]) assert.equal(edit.uploadPicture(file), null);
+});
+
+test("an edited picture goes under the answer that holds or follows its source", () => {
+  const path = [{ id: "u1", role: "user" }, { id: "a1", role: "assistant" }, { id: "u2", role: "user" }, { id: "a2", role: "assistant" }, { id: "u3", role: "user" }];
+  assert.equal(edit.editTarget(path, "a1"), "a1");
+  assert.equal(edit.editTarget(path, "u2"), "a2");
+  assert.equal(edit.editTarget(path, "u3"), null);
+  assert.equal(edit.editTarget(path, "gone"), null);
+  assert.equal(edit.editTarget(null, "a1"), null);
+});
+
+test("an attached picture offers Sửa ảnh, names its message and says while an edit runs", () => {
+  const picked = [];
+  const draw = (running) => {
+    const view = createChatView({ onRerender() {}, onCopy() {}, canEdit: (item) => edit.canEdit(item, CAPABILITY), isEditingImage: () => running, onEditImage: (item, _trigger, messageId) => picked.push([item.id, item.kind, messageId]) });
+    const user = { id: "u1", role: "user", content: "xem ảnh", parent: null, children: [], attachments: [{ name: "nha.jpg", content: "x", size: 1, fileId: ID }, { name: "a.pdf", content: "x", size: 1, fileId: JOB }] };
+    view.render({ conversation: { id: "c", title: "t" }, nodes: new Map([["u1", user]]), path: [user], streamingId: null, busy: false, compact: null });
+    return editButtons(view.node);
+  };
+  const idle = draw(false);
+  assert.equal(idle.length, 1);
+  idle[0].click();
+  assert.deepEqual(picked, [[ID, "files", "u1"]]);
+  const busy = draw(true);
+  assert.match(busy[0].textContent, /Đang sửa/);
+  assert.equal(Boolean(busy[0].disabled), true);
+});

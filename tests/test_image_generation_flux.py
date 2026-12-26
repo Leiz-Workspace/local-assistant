@@ -348,7 +348,7 @@ def test_real_reference_filter_manifest_pins_the_bfl_classifier():
 
 
 def test_real_envelope_holds_only_the_measured_shared_mode():
-    """IMG-001 (ADR-226 §10.6) filled the envelope from run B only; A has no results."""
+    """IMG-001 run B (ADR-226 §10.6) filled the mode; EDIT-002 (ADR-227 §11.4.4) raised its VRAM floor for edits."""
     evidence = "docs/evidence/image-eval-001-flux2-klein-4b-sequential-resident.json"
     assert flux.load_envelope(flux.ENVELOPE) == {
         "status": "measured",
@@ -357,9 +357,10 @@ def test_real_envelope_holds_only_the_measured_shared_mode():
             "cuda-sequential": {
                 "residency": "shared",
                 "max_pixels": 1048576,
-                "min_free_mib": 3840,
+                "min_free_mib": 5120,
                 "min_available_mib": 7936,
                 "timeout_seconds": 147,
+                "edit_max_references": 4,
             }
         },
     }
