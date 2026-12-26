@@ -1,5 +1,7 @@
 """Verify the file OCR route never sends a scanned page to a non-vision profile (ADR-201 D3)."""
 
+import json
+
 import httpx
 import pytest
 
@@ -109,6 +111,7 @@ async def test_owned_page_transcription_under_core_still_reaches_the_model(
         seen.append(request.url.path)
         if request.url.path == "/v1/models":
             return httpx.Response(200, json={"data": [{"id": "qwen3.5-9b-core"}]})
+        assert json.loads(request.content)["max_tokens"] == vision_ocr.PAGE_MAX_TOKENS
         return httpx.Response(
             200,
             json={

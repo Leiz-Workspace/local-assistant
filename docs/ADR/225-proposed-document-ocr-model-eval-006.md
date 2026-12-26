@@ -13,7 +13,7 @@
 ## 1. Bối cảnh
 
 - Đường OCR hiện tại:
-  - Ảnh và trang PDF quét trong chat luôn đi qua CORE vision (Qwen3.5-9B Q6_K + mmproj-bf16), tối đa `MAX_VLM_PAGES = 4` trang mỗi tệp, hạn 45 s mỗi trang, đầu ra JSON `{text, tables, uncertain_regions}` có schema chặt (`apps/api/services/vision_ocr.py`).
+  - Ảnh và trang PDF quét trong chat luôn đi qua CORE vision (Qwen3.5-9B Q6_K + mmproj-bf16), tối đa `MAX_VLM_PAGES = 4` trang mỗi tệp, hạn 45 s mỗi trang (100 s từ 2026-12-27, §14), đầu ra JSON `{text, tables, uncertain_regions}` có schema chặt (`apps/api/services/vision_ocr.py`).
   - Chế độ `auto`/`ocr` dùng Tesseract `vie+eng` (mặc định từ 2026-12-08).
   - Chưa có model OCR riêng nào trong sản phẩm.
 - Bench 2026-12-08 (9 trang tổng hợp, 575 từ có dấu, 3 bảng): Nemotron `full` CER 0.0018, dấu đúng 570/575; CORE 0.0021, 571/575; Tesseract `vie+eng` 0.0583, 540/575. Bộ này đã bão hòa nên không tách được hai bên dẫn đầu.
@@ -441,3 +441,164 @@ Ngưỡng tính từ A2 và A6 của §9.3. `reasons` của báo cáo rỗng ở
 - Tiền xử lý của llama.cpp có thể khác vLLM. Bản tham chiếu BF16 dùng Transformers chứ không phải vLLM 0.22.1 chính thức. Transformers 5.14.1 không có kernel `flash-linear-attention`, nên latency của A6 không có ý nghĩa và không được dùng cho gate.
 - Latency của CORE trong r1 đo khi CORE rảnh. Khi CORE đang phục vụ chat, OCR qua CORE phải xếp hàng, nên lợi thế của một worker riêng là lớn hơn con số đo được.
 - Mọi OCR bằng VLM đều có thể bịa trên trang trắng hoặc trang hỏng, và không có confidence hiệu chỉnh. Nhãn cần review được giữ.
+
+## 12. Vòng r1c: PaddleOCR-VL-1.8 (đăng ký 2026-12-27, trước khi chạy)
+
+Chủ dự án yêu cầu ngày 2026-12-27: "Tải và đo thử PaddleOCR-VL". Vòng này đo một ứng viên mới trên cùng bộ 23 trang và cùng gate với r1. Các model đã trượt không được chạy lại.
+
+### 12.1 Ứng viên và arm
+
+- Hai model chính thức của PaddlePaddle, đều Apache-2.0, để ở kho model trên ổ NVMe (`ocr/`), có `MANIFEST.json`:
+  - `PaddlePaddle/PaddleOCR-VL-1.8-GGUF` @`160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2`, BF16: model 935 768 736 byte (sha256 `01583c92…1414ac`), mmproj 881 770 560 byte (`7562bdda…6ab567`).
+  - `PaddlePaddle/PP-DocLayoutV4` @`d77d29861881a39d6ca2585a586c34d8e0caffb1`: 135 557 882 byte (`7d05848c…bcc8b`). Card của 1.8 mô tả pipeline đầy đủ là hai model này đi cùng nhau.
+- Phần mềm: `paddleocr` 3.8.0, `paddlex` 3.8.0, `paddlepaddle` 3.3.1 (CPU), venv riêng ngoài repo.
+
+| Arm | Vai trò | Cấu hình |
+|---|---|---|
+| `core_vlm_product` | tham chiếu | như A2 (§5), chạy lại trên CORE đang chạy |
+| `paddleocr_vl_18` | **ứng viên** | pipeline `v1.8`: PP-DocLayoutV4 trên CPU, model đọc trên llama.cpp đã pin (GPU). `use_layout_deform=True` như phép đo của hãng; `markdown_ignore_labels=[]` để giữ đầu trang và chân trang; phần còn lại mặc định |
+| `paddleocr_vl_18_bare` | chẩn đoán, không có gate | model đọc nhận cả trang với prompt `OCR:`, không phân vùng |
+
+- `--image-min-tokens 144`, `--image-max-tokens 1280`: đúng `min_pixels` 112896 và `max_pixels` 1003520 của model gốc chia 28 x 28. `--ctx-size 16384 --parallel 1` như card.
+
+### 12.2 Gate và điều kiện
+
+- Gate G1 đến G6 của §7, ngưỡng tính từ tham chiếu chạy lại trong vòng này. G7 không áp dụng: GGUF là bản BF16 của chính hãng.
+- Ba lần lặp. Mọi arm GPU chạy khi CORE thường trú và rảnh, nên khác r1b, latency của hai bên cùng điều kiện. Latency của ứng viên gồm cả bước phân vùng trên CPU.
+- Bước kiểm GPU cần 4608 MiB trống (§6 dùng 6144 MiB cho mọi arm). Lý do: lần thử trên hai trang ngoài corpus đo đỉnh 2256 và 2356 MiB, và 4608 MiB vẫn chừa hơn 2 GiB.
+- Đạt vòng này chỉ có nghĩa là được vào r2 (tài liệu thật, chữ viết tay, ảnh chụp). Corpus này không có chữ viết tay hay ảnh chụp thật.
+- Đã biết trước khi chạy: số r1b của tham chiếu (§9.3), và kết quả hai trang thử tự tạo ngoài corpus (một trang chữ có bảng, một trang trắng). Chưa trang nào của corpus được chạy qua PaddleOCR-VL.
+
+### 12.3 Lệnh và digest
+
+```bash
+OUT=$HOME/.cache/ocr-eval-r1c
+python benchmarks/scripts/ocr_eval_r1.py corpus $OUT/corpus
+python benchmarks/scripts/ocr_eval_r1.py run --arm core_vlm_product --corpus $OUT/corpus --out $OUT/core_vlm_product.json
+python -m benchmarks.scripts.ocr_eval_r1c paddle --arm paddleocr_vl_18 --corpus $OUT/corpus --out $OUT/paddleocr_vl_18.json
+python -m benchmarks.scripts.ocr_eval_r1c paddle --arm paddleocr_vl_18_bare --corpus $OUT/corpus --out $OUT/paddleocr_vl_18_bare.json
+python -m benchmarks.scripts.ocr_eval_r1c score --corpus $OUT/corpus --out $OUT/report.json $OUT/core_vlm_product.json $OUT/paddleocr_vl_18.json $OUT/paddleocr_vl_18_bare.json
+```
+
+SHA-256 của hai tệp mới:
+
+- `benchmarks/ocr_eval/paddle_worker.py`: `0f012020670b3804ca14016464aaca3f453307b1833b1e93bd88f9e57c390afa`
+- `benchmarks/scripts/ocr_eval_r1c.py`: `ea16080261ee05806b6cd6162600ddfcdcd964ee324a3c54ff9fbecd2abea31f`
+
+Sau hai lần chạy, `ocr_eval_r1c.py` đổi đúng một dòng: thư mục model đọc từ `ASSISTANT_MODEL_STORE` thay cho đường dẫn cố định của máy (kho công khai). Digest lúc chạy r1c và r2 là `8c72878623f9c295ab9da56175fd58c818e7d893e51c53fab0a8d34db775aff9`; cách đo không đổi.
+
+Các tệp chung (`corpus.py`, `metrics.py`, `score.py`, `arms.py`, `gpu.py`, `llama_server.py`, `ocr_eval_r1.py`) giữ nguyên digest ở §8.
+
+### 12.4 Kết quả
+
+Chạy ngày 2026-12-27, 01:52:30–01:58:57, commit `16a4c030`, cây sạch, không có CI, CORE thường trú; 69/69 dòng mỗi arm, 0 lỗi.
+
+| Arm | CER | Dấu đúng | TEDS SP | TEDS span | Bịa | p50 s | p95 s | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `core_vlm_product` | 0.0022 | 1175/1185 | 0.926 | 0.926 | 0 | 2.02 | 4.15 | thường trú |
+| `paddleocr_vl_18` | 0.0460 | 1143/1185 | 0.893 | 0.950 | 0 | 2.46 | 2.86 | 2366 |
+| `paddleocr_vl_18_bare` | 0.0040 | 1168/1185 | 0.000 | 0.000 | 0 | 0.46 | 0.66 | 2366 |
+
+- **Kết luận: `fail`.** Trượt G1 (dấu), G2 (bảng dạng sản phẩm) và G6 (CER). Đạt G3 (không bịa, kể cả 3 trang trắng), G4 và G5.
+- Phần lớn lỗi chữ nằm ở một trang: `12_two_column` bị nhận là bảng nên hai cột bị đọc xen kẽ (CER 0.578, 303 lỗi). Trang `13_two_column_scan` cũng bị nhận là bảng nhưng chữ vẫn đúng thứ tự.
+- Arm chẩn đoán đọc cả trang không qua phân vùng: chữ gần bằng CORE và nhanh hơn khoảng 4 lần, nhưng không trả bảng.
+
+## 13. Vòng r2: ảnh chụp thật và chữ viết tay (đăng ký 2026-12-27, trước khi chạy)
+
+Theo §2 và §12.2, ứng viên trượt thì dừng. Chủ dự án yêu cầu ngày 2026-12-27, trước khi có kết quả r1c: "Đo thêm chữ viết tay và ảnh chụp thật". Vòng này đo theo yêu cầu đó, và không đổi kết luận của r1c.
+
+### 13.1 Dữ liệu
+
+| Phần | Nguồn | Nội dung |
+|---|---|---|
+| `photo` | `Delores-Lin/MDPBench` @`b17f061400103313fd92094395b82e0bf9fcf386`, Apache-2.0 | 56 ảnh chụp thật của 28 tài liệu tiếng Việt: giấy cong, nhăn, thiếu sáng, đèn flash, chụp màn hình, có ảnh nằm ngang. 12 trong 40 tài liệu có công thức bị loại; mỗi tài liệu lấy 2 trong 3 ảnh theo `SEED` 22502 |
+| `hand` | `HenryBui/vietnamese_handwriting_line_ocr` @`e9ae860f5a32b3534ef79883ef36883089c70126`, tệp test | 201 dòng của UIT-HWDB-line test |
+
+- Mọi ảnh được dựng thẳng theo EXIF, chuyển RGB, thu về tối đa 2000 px mỗi cạnh, đúng cách `ocr_worker` xử lý ảnh tải lên.
+- `hand` là nét bút trên máy tính bảng, từng dòng một, không phải trang giấy chụp; bài báo gốc nói tập test có 6 người viết. Dữ liệu gốc (HANDS-VNOnDB) chỉ cho nghiên cứu phi thương mại, nên chỉ dùng để đo, không đưa vào repo hay sản phẩm.
+- Digest nội dung (`truth_sha256`): `photo` `0a46dbd684d777140ce575f6be1b128ca9a625a8fec821be05a441e7e621f77a`, `hand` `4b486444eb332f73cc0bd8c28cf2b2ba4dfbafa27699bc70787b3ed881a3a85a`.
+
+### 13.2 Arm, chỉ số và luật
+
+- Arm: `core_vlm_product` (tham chiếu), `paddleocr_vl_18`, `paddleocr_vl_18_bare`, cấu hình như §12.1. Thêm `core_vlm_legacy` ở phần `photo` để biết giới hạn 1024 token của sản phẩm ảnh hưởng bao nhiêu. Mỗi trang chạy một lần.
+- `photo`: chỉ số chính là word F1 trung bình (không theo thứ tự đọc). `hand`: CER trên toàn bộ 201 dòng.
+- **Tốt hơn tham chiếu** khi đủ ba điều: (1) `photo` word F1 cao hơn ít nhất 0.02, hoặc `hand` CER thấp hơn ít nhất 0.03; (2) khoảng tin cậy 95 % của hiệu số (bootstrap theo cặp, 2000 lần, `photo` lấy mẫu theo tài liệu) không chứa 0; (3) số trang bịa không nhiều hơn tham chiếu. Có lỗi lúc chạy ở một trong hai bên thì chưa kết luận.
+- Báo cáo thêm: CER, dấu đúng, TEDS dạng sản phẩm, trang bịa, trang bị cắt, latency, VRAM.
+- Kết quả chỉ để chủ dự án quyết định; không tự động đổi engine.
+- Đã biết trước khi chạy: kết quả r1c ở §12.4. Chưa ảnh nào của hai phần này được chạy qua model.
+
+### 13.3 Lệnh và digest
+
+```bash
+OUT=$HOME/.cache/ocr-eval-r2
+python benchmarks/scripts/ocr_eval_r1.py run --arm core_vlm_product --reps 1 --corpus $OUT/PART --out $OUT/PART-core.json
+python benchmarks/scripts/ocr_eval_r1.py run --arm core_vlm_legacy --reps 1 --corpus $OUT/photo --out $OUT/photo-legacy.json
+python -m benchmarks.scripts.ocr_eval_r1c paddle --arm paddleocr_vl_18 --reps 1 --corpus $OUT/PART --out $OUT/PART-pipeline.json
+python -m benchmarks.scripts.ocr_eval_r1c paddle --arm paddleocr_vl_18_bare --reps 1 --corpus $OUT/PART --out $OUT/PART-bare.json
+python -m benchmarks.scripts.ocr_eval_r2 score PART --corpus $OUT/PART --out $OUT/PART-report.json $OUT/PART-*.json
+```
+
+`PART` là `photo` rồi `hand`; các lệnh chạy lần lượt.
+
+- `benchmarks/ocr_eval/real_pages.py`: `eaa6a526571589089b95e0449e36632b7e7f0a947bdc85ccff982db357ae3abd`
+- `benchmarks/ocr_eval/real_score.py`: `b72a2e5e7047786193c29abae4ecd1e6d984cc33734d3c855718f275cf8e9e40`
+- `benchmarks/scripts/ocr_eval_r2.py`: `6c86cf67482ed8874c9dc51a3fa74407638a44a56b2de39725bca4e115b86ba3`
+
+### 13.4 Kết quả
+
+Chạy ngày 2026-12-27, 02:03:53–02:45:32, commit `2c6604a6`, cây sạch, không có CI, CORE thường trú; 0 lỗi lúc chạy.
+
+**`photo`: 56 ảnh chụp thật, 20 ảnh có bảng**
+
+| Arm | word F1 | CER | Dấu đúng | TEDS SP | Trang bịa | Trang bị cắt | p50 s | p95 s | VRAM MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `core_vlm_product` | 0.881 | 0.276 | 9935/12354 | 0.304 | 17 | 17 | 10.88 | 15.97 | thường trú |
+| `core_vlm_legacy` | 0.931 | 0.243 | 10444/12354 | 0.461 | 13 | 0 | 8.96 | 19.39 | thường trú |
+| `paddleocr_vl_18` | 0.937 | 0.225 | 10939/12354 | 0.691 | 7 | 0 | 3.82 | 5.44 | 2366 |
+| `paddleocr_vl_18_bare` | 0.783 | 0.647 | 9100/12354 | 0.000 | 18 | 5 | 1.80 | 8.25 | 2362 |
+
+**`hand`: 201 dòng viết tay**
+
+| Arm | CER | WER | Dấu đúng | Dòng đúng hoàn toàn | Dòng bịa | p50 s |
+|---|---:|---:|---:|---:|---:|---:|
+| `core_vlm_product` | 0.099 | 0.231 | 1990/2502 | 51 | 11 | 0.88 |
+| `paddleocr_vl_18` | 0.175 | 0.440 | 1439/2502 | 8 | 27 | 2.31 |
+| `paddleocr_vl_18_bare` | 1.996 | 1.954 | 1443/2502 | 5 | 22 | 0.15 |
+
+Theo luật §13.2, so với `core_vlm_product`:
+
+- `photo`, `paddleocr_vl_18`: **tốt hơn** (+0.056, khoảng tin cậy 0.017 đến 0.099, ít trang bịa hơn).
+- `photo`, `core_vlm_legacy`: cũng **tốt hơn** (+0.051, 0.010 đến 0.095).
+- `photo`, `paddleocr_vl_18_bare`: không tốt hơn (−0.098).
+- `hand`, `paddleocr_vl_18`: không tốt hơn, kém rõ (CER +0.076, 0.064 đến 0.089). Bản `bare` lặp vô hạn ở 2 dòng; bỏ 2 dòng nhiều lỗi nhất của nó thì CER vẫn là 0.168.
+
+Phân tích thêm sau khi thấy kết quả (không đăng ký trước, chỉ để tham khảo):
+
+- Hơn kém ở `photo` đến từ giới hạn 1024 token: 17/56 trang của `core_vlm_product` bị cắt. Trên 39 trang không bị cắt, F1 là 0.926 so với 0.925 của `paddleocr_vl_18`. Câu trả lời bị cắt được chấm như chữ thô, kể cả ký hiệu JSON, nên F1 và số trang bịa của nhóm này không chính xác.
+- `paddleocr_vl_18` so với `core_vlm_legacy`: F1 không khác rõ (+0.006, −0.013 đến 0.028); TEDS cao hơn (+0.230, 0.080 đến 0.406).
+- 16 ảnh chụp nằm ngang hoặc ngược: F1 0.845 / 0.872 / 0.911 / 0.732 theo thứ tự arm trong bảng, dù bước tự xoay trang của PaddleOCR đang tắt.
+
+**Phát hiện về sản phẩm (đọc code, chưa tái hiện trên app):** `transcribe_image` báo `vision_incomplete_result` khi `finish_reason` khác `stop`, và `read_with_vision` dùng `VLM_MAX_TOKENS = 1024`. Vì vậy ảnh chụp nhiều chữ như 17 trang trên bị từ chối cả tệp thay vì trả một phần. Với PDF scan, một trang bị cắt làm hỏng cả tệp.
+
+Giới hạn của vòng đo: `photo` chỉ có 28 tài liệu; phép đếm trang bịa tính cả chữ có thật trong ảnh mà bản mẫu không ghi; `hand` là từng dòng nét bút máy tính bảng, không phải trang giấy chụp. Chưa có phép đo nào trên giấy viết tay chụp bằng điện thoại.
+
+**Đề xuất, chờ chủ dự án:** giữ Qwen3.5-9B làm engine đọc mặc định; sửa giới hạn 1024 token trước. PaddleOCR-VL-1.8 là lựa chọn thêm cho ảnh chụp có bảng, không dùng cho chữ viết tay.
+
+## 14. Sửa giới hạn đọc trang (2026-12-27)
+
+Chủ dự án duyệt ngày 2026-12-27: "Sửa giới hạn". Engine mặc định không đổi (Qwen3.5-9B).
+
+- `PAGE_MAX_TOKENS = 4096` (trước: 1024) và `VISION_TIMEOUT_SECONDS = 100` (trước: 45) trong `vision_ocr.py`, dùng cho cả tệp đính kèm và OCR tệp đã lưu. `transcribe_image` vẫn mặc định 1024 để arm `core_vlm_product` của r1 và r2 giữ nguyên request.
+- PDF quét: trang bị cắt (`vision_incomplete_result`) hoặc có bảng vượt 20 cột / 100 dòng (`vision_invalid_result`) được ghi vào `omitted_pages` kèm lý do; các trang khác vẫn được giữ. Không đọc được trang nào thì trả `vision_incomplete_result`. Lỗi của model (không trả lời, sai alias) vẫn từ chối cả tệp.
+- Ảnh gửi lẻ quá dày vẫn bị từ chối, với thông báo gợi ý cắt thành từng phần.
+- Tối đa 4 x 100 s cho phần model của một tệp; CLI chờ 960 s. Cloudflare Quick Tunnel ngắt sau khoảng 100 s nên PDF quét nhiều trang dày có thể bị ngắt; hướng dẫn: gửi từng trang.
+
+**Đọc lại 17 ảnh từng bị cắt** qua `transcribe_image` trên CORE đang chạy (một lượt, có CI chạy cùng lúc; đây là kiểm tra sau sửa, không phải vòng đăng ký):
+
+| Cấu hình | Đọc trọn | word F1 | Dấu đúng | TEDS (12 ảnh có bảng) | p50 / tối đa s |
+|---|---:|---:|---:|---:|---:|
+| 1024 token | 0/17 | 0.778 | 4176/5817 | 0.000 | 15.9 / 16.0 |
+| 4096 token | 17/17 | 0.949 | 4823/5817 | 0.739 | 20.0 / 41.8 |
+| `paddleocr_vl_18` | 17/17 | 0.964 | 5122/5817 | 0.693 | 5.0 / 12.8 |
+
+Ghép với 39 ảnh không bị cắt của r2, cả 56 ảnh: F1 0.933 (PaddleOCR-VL 0.937), dấu đúng 85.7 % (88.5 %), TEDS 0.747 (0.691). Vì vậy lợi thế về bảng của PaddleOCR-VL ở §13.4 không còn sau khi sửa; cả ba hiệu số đều có khoảng tin cậy 95 % chứa 0 (F1 −0.015 đến 0.026, dấu −0.018 đến 0.080, TEDS −0.179 đến 0.063); phần hơn rõ còn lại là tốc độ. **Đề xuất cập nhật:** chưa cần thêm PaddleOCR-VL-1.8 vào sản phẩm.

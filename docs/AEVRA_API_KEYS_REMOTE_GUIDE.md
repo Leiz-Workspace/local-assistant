@@ -331,7 +331,7 @@ def attach(path, media_type):
     """Send one file for extraction; return the attachment for a chat turn."""
     with open(path, "rb") as handle:
         response = httpx.post(
-            f"{AEVRA}/attachments/extract", content=handle.read(), timeout=300,
+            f"{AEVRA}/attachments/extract", content=handle.read(), timeout=960,
             headers={**HEADERS, "Content-Type": media_type,
                      "X-Aevra-Filename": quote(os.path.basename(path))},
         )
@@ -411,7 +411,7 @@ Lỗi do Aevra trả có dạng `{"detail": {"code": "…"}}`. Các lỗi `524`,
 | 429 | `api_key_busy` | Khóa đã dùng hết số lượt chat chạy cùng lúc; chờ lượt trước xong |
 | 503 | `api_keys_unavailable` | Lỗi phía máy chủ; báo chủ máy chủ |
 | 413, 415, 422 | `request_limit`, `json_required`, lỗi kiểm dữ liệu | Body quá lớn, sai kiểu nội dung, hoặc sai trường |
-| 524 | (Cloudflare) | Hơn khoảng 100 giây chưa có phản hồi; dùng `/chat/stream` |
+| 524 | (Cloudflare) | Hơn khoảng 100 giây chưa có phản hồi. Chat: dùng `/chat/stream`. `/attachments/extract` với PDF quét nhiều chữ: gửi từng trang, vì đường này chỉ trả lời khi đọc xong cả tệp |
 | 530, 1033 | (Cloudflare) | Địa chỉ gốc không còn hoạt động; xin địa chỉ mới |
 
 ## 6. Giới hạn cần biết

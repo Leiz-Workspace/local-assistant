@@ -46,8 +46,8 @@ IMAGE_EXTENSIONS = frozenset(
     {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif"}
 )
 OFFICE_EXTENSIONS = frozenset({"docx", "xlsx", "pptx"})
-# Upload 60 s, admission up to 120 s, then up to four vision pages.
-EXTRACT_TIMEOUT_SECONDS = 330
+# Upload 60 s, then up to four vision pages: each waits up to 120 s and reads up to 100 s.
+EXTRACT_TIMEOUT_SECONDS = 960
 RESERVED_NAMES = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])$", re.IGNORECASE)
 UNSAFE_NAME = re.compile(r'[/\\:%*?"<>|\x00-\x1f\x7f-\x9f]')
 # encodeURIComponent leaves these unescaped; the server percent-decodes the header.
