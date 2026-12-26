@@ -1028,3 +1028,17 @@ Rollback: revert the commit. No flag and no migration.
 **Limits.** A cut draft for an accented line loses the end of what the model wrote; the planner writes that part anew. Times and places that the planner proposes stay in the file.
 
 Rollback: revert the commit. No flag and no migration.
+
+## 36. The answer names the time a notice gives (2026-12-26)
+
+**Defect.** The web check of §35 made three right files. The answer about the cleaning notice said that the time was "chưa điền", as in the check of §34. The file said "ngày 27 tháng 12 năm 2026 (từ 7 giờ 00 đến 10 giờ 00)", and the user had given no hours.
+
+**Cause.** The observation of a new file holds its headings and tables, not its paragraphs. The answer never saw the line with the time and guessed.
+
+**Decision.** For a notice, an invitation or a letter written as Word, Markdown or PDF, the answer is given up to three lines that hold a time, or a time or place label (`event_facts`). It is told to name them as they stand and not to call them open. Each time or date in them that no source gives is listed as proposed by the model, to be checked. A line whose place is still dots stays with the note on open places. Rules, plans and schedules are left out, since the planner is asked to propose their times.
+
+**Checks.** Development runs of whole chat turns with the real model on a separate app, not a registered measurement. The cleaning line gave the right time in 4 of 4 answers; three said outright that the hours were proposed, and one asked the user to check them. Three other requests kept right answers. Not yet tried on the production app.
+
+**Limits.** Whether the answer says that a time was proposed is still the model's choice. A place that the planner proposes is shown but not named as made up.
+
+Rollback: revert the commit. No flag and no migration.

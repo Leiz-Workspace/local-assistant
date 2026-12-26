@@ -703,6 +703,11 @@ def reviewed(call, kind, decoded, plan, today):
     )
     if kind in PROSE_KINDS:
         lines = mended_date_note(call, today) + list(lines)
+        if plan_wording.is_notice(f"{owner_request(call)}\n{decoded.get('title', '')}"):
+            facts = plan_wording.event_facts(
+                content_texts(kind, decoded), template_source(call), today
+            )
+            lines = plan_review.event_lines(*facts) + lines
     lines = own_line_note(call) + list(lines)
     return {**plan, "review": lines} if lines else plan
 
