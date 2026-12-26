@@ -1171,6 +1171,14 @@ Rollback: revert the commit. No flag and no migration.
 
 **Checks.** `tests/test_author_marks_and_past_deadlines.py`, with the live sentences. Development runs of four whole chat turns with the real model on a separate app, not a registered measurement: the first reply was the live notice again, now with dots for the numbers and the deadline and without the remark. The other three files held no such mark.
 
+**Correction (2026-12-27).** The web check of the merged change found the first notice clean and the second not: its column "Người liên hệ" held a bare "Cần kiểm tra" in all five rows, and the answer did not name it. The first notice also showed one table row split over two pages. Two changes follow.
+
+- *Bare cells* (`with_open_cells`). A cell that says only that it must be checked or filled in becomes dots when its column, or the label of a row of two cells, names a person or a way to reach one. In other columns, such as a state or a remark, the words stay, since they may be what the table has to say. The answer then names the column as open.
+- *Numbers* (`with_open_cells`, `without_invented_contact`). In a development run a telephone column held "0901.234.567" and three more made-up numbers while the answer called the column empty; the check of made-up numbers read a number only right behind its label. It now also reads the cells of a telephone, contact or account column, a number a few words behind "điện thoại", and "0909.xxx.xxx". A number the user gave stays, also when written with +84. Numbers in a table stay when the user asks for made-up people.
+- *Rows* (`keep_row`, shared with the ADR-232 templates). A row of a Word table stays on one page, and the header row repeats on the next page. The live notice was built again from its text and looked at as a picture.
+
+Seven development turns with the real model, not a registered measurement: no file held a bare "Cần kiểm tra", and the number the user gave was kept. The first four showed the made-up numbers in cells. After that fix one of three still had "số điện thoại tổng đài: 0909.567.890"; the last rule was added for it and is checked by that sentence in a test, not by another run.
+
 **Limits.** A true date of the last year that the planner knows and no source gives, such as the day a law took effect, also becomes dots after "trước" in a notice. Other wordings of a note to the author can still pass. In one run the unaccented "rac cong kenh" was read as "rác công cộng kênh"; this is a misread word as in §33 and is not changed here. The file text is the model's: the live notice named its tasks twice and closed with a Christmas wish.
 
 Rollback: revert the commit. No flag and no migration.
