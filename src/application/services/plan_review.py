@@ -372,6 +372,39 @@ UNIT_NUMBER = re.compile(
 )
 
 
+# "khu pho sang chu nhat": the part of the day stands right behind a place that can have a name.
+PLACE = "khu phố|tổ dân phố|tổ dân cư|khu dân cư|chung cư|thôn|ấp|xóm|phường"
+DAY_PARTS = {"sang": "sáng", "chieu": "chiều", "toi": "tối"}
+DAY_PART = re.compile(
+    rf"\b(?P<place>(?i:{fold(PLACE)})) (?P<part>sang|chieu|toi)"
+    r"(?= (?i:chu nhat|thu (?:hai|ba|tu|nam|sau|bay)|mai|nay)\b| (?i:ngay) \d)"
+)
+# "khu phố Sáng", but not "khu phố Sáng Chủ nhật" of a title; "KHU PHỐ SÁNG" only at the end
+# of a line, since "SÁNG - XANH - SẠCH" describes the place.
+DAY_PART_NAME = re.compile(
+    rf"(?<!\w)(?P<place>(?i:{PLACE})) (?:(?:Sáng|Sang|Chiều|Tối)(?!\w)"
+    r"(?! (?i:chủ nhật|thứ (?:hai|ba|tư|năm|sáu|bảy)|mai|nay|ngày|hôm|sớm)(?!\w)"
+    # "khu phố Sáng Tạo" is another name.
+    r"| [A-ZĐ\u00c0-\u00dd\u1ea0-\u1ef8][a-zà-ỹđ])"
+    r"|(?:SÁNG|CHIỀU|TỐI)(?=[ \t]*(?:$|[.;:)”\"\n])))",
+    re.MULTILINE,
+)
+
+
+def day_part_is_a_name(request, text):
+    """True when ``text`` calls a place "Sáng" that the user only wants something done at.
+
+    Development runs of 2026-12-27 made a notice of the "Ban quản lý khu phố Sáng" from "don ve
+    sinh khu pho sang chu nhat". A user who typed "khu pho Sang" gave a name.
+    """
+    line = flat(request)
+    return (
+        is_unaccented(line)
+        and bool(DAY_PART.search(line))
+        and bool(DAY_PART_NAME.search(text))
+    )
+
+
 def reworded_wrongly(request, argument):
     """True when the model's wording of an unaccented request lost what the user typed.
 
@@ -384,6 +417,8 @@ def reworded_wrongly(request, argument):
         return False
     said = flat(argument).lower().replace("uỷ", "ủy")
     if any(words not in said for _, words in office_words(line)):
+        return True
+    if day_part_is_a_name(line, argument):
         return True
     if set(UNIT_NUMBER.findall(fold(argument))) - set(UNIT_NUMBER.findall(fold(line))):
         return True
@@ -456,10 +491,17 @@ def deck_words(request):
 
 
 def read_words(request):
-    """The user's own text with the accents of its office words, the rest as typed."""
+    """The user's own text with the accents of its office words, the rest as typed.
+
+    "khu pho sang chu nhat" gets a "vào", so that the morning is not read as a name.
+    """
     if not is_unaccented(flat(request)):
         return request
-    for typed, words in office_words(request):
+    found = office_words(request)
+    request = DAY_PART.sub(
+        lambda m: f"{m['place']} vào {DAY_PARTS[m['part']]}", request
+    )
+    for typed, words in found:
         request = re.sub(rf"\b{typed}\b", words, request, flags=re.IGNORECASE)
     for pattern, words in COMMON_WORDS:
         request = re.sub(pattern.pattern, words, request, flags=re.IGNORECASE)
@@ -540,6 +582,8 @@ def right_accents(text, request=""):
     if text.isascii():
         # A file name without accents stays one.
         return text
+    if day_part_is_a_name(request, text):
+        text = DAY_PART_NAME.sub(lambda m: m["place"], text)
     for typed, words in office_words(request):
         text = _accented(text, typed.split(), words.split())
     return text
