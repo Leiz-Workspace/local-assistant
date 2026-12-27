@@ -1,4 +1,4 @@
-"""Verify the ACE Music backend (ADR-233) with fakes and one real sandbox run.
+"""Verify the ACE Music backend (ADR-234) with fakes and one real sandbox run.
 
 No weights, audio.cpp build, GPU, CORE or app are used: the GGUF is a small sparse stand-in, the
 build a stand-in bin/ with a receipt and the sandboxes a scripted launcher. The last tests run
@@ -178,7 +178,7 @@ def test_the_committed_config_pins_the_tried_model_and_build():
     assert config.runtime["commit"] == COMMIT
     assert config.revision == "61ee69f3f791+audiocpp-cc4fc23255d8"
     assert config.envelope == dict(
-        measured=False,
+        measured=True,
         min_free_vram_mib=4608,
         min_available_mib=8192,
         min_seconds=15,
@@ -272,7 +272,7 @@ def test_a_lip_sync_build_is_not_a_music_build(layout, tmp_path):
         dict(style="x" * 601),
         dict(style="a\tb"),
         dict(style=None),
-        dict(lyrics="x" * 4001),
+        dict(lyrics="x" * 3476),
         dict(lyrics="a\x00b"),
         dict(lyrics="a\rb"),
         dict(lyrics="\ud800"),
@@ -300,7 +300,7 @@ async def test_a_request_outside_the_bounds_never_starts(layout, change):
 @pytest.mark.asyncio
 async def test_the_longest_allowed_request_passes(layout):
     launcher = FakeLauncher(wav_of(121), mp3_of(121))
-    request = MusicRequest("s" * 600, "l" * 4000, "auto", 120, 0)
+    request = MusicRequest("s" * 600, "l" * 3475, "auto", 120, 0)
     result = await backend_for(layout, launcher).generate(request)
     assert result.details["duration_seconds"] == 121
 

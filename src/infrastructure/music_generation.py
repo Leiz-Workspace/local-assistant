@@ -1,4 +1,4 @@
-"""Make one song per job with ACE Music V1 Flash through a pinned audio.cpp build (ADR-233).
+"""Make one song per job with ACE Music V1 Flash through a pinned audio.cpp build (ADR-234).
 
 The CLI is the one scripts/build_audio_cpp.sh --model-set ace_music installs. It runs once per job
 in the bubblewrap sandbox lip sync already uses: no network, no host environment, the build and
@@ -87,7 +87,8 @@ CODES = frozenset(
     }
 )
 STYLE_CHARS = 600
-LYRICS_CHARS = 4000
+# The CLI refuses a prompt over 4096 characters: style, lyrics and 21 of its own.
+LYRICS_CHARS = 4096 - 21 - STYLE_CHARS
 LANGUAGE = re.compile(r"auto|[a-z]{2,3}")
 SAMPLE_RATE, CHANNELS, BITS = 48000, 2, 16
 WAV_SECOND_BYTES = SAMPLE_RATE * CHANNELS * BITS // 8

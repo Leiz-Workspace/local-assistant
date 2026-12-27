@@ -258,7 +258,7 @@ MAX_CREATE_ITEMS = 5
 # tool needs both flags, on top of the image backend's readiness.
 CREATE_TOOLS_ENV = "ASSISTANT_AGENT_CREATE_TOOLS"
 IMAGE_TOOL_ENV = "ASSISTANT_AGENT_IMAGE_TOOL"
-# Songs have one switch for the command and the agent (ADR-233): the backend's own flag.
+# Songs have one switch for the command and the agent (ADR-234): the backend's own flag.
 MUSIC_TOOL_ENV = "ASSISTANT_MUSIC_GENERATION_ENABLED"
 MUSIC_TOOL = "music.generate"
 # Effect A creation tools (ADR-203 §5): registry name -> the explicit chat tool it runs. Each
@@ -271,6 +271,14 @@ PROMPT_CHARS = 1000
 # Tools that take a short "prompt"; the others take the user's full "request".
 PROMPT_TOOLS = ("image.generate", MUSIC_TOOL)
 CREATE_DESCRIPTIONS = capabilities.descriptions(capabilities.CREATE_ORDER)
+# Added while a recent answer holds a song: without it the chat model wrote the change as text
+# and said that the song was changed (ADR-234 §4).
+SONG_AGAIN = (
+    " Cũng dùng tool này để đổi bài hát vừa tạo: đặt lại tên, sửa lời, thêm hoặc bỏ đoạn, đổi "
+    "giọng, nhạc cụ, phong cách, tốc độ, độ dài. Chỉ khi gọi tool thì bài hát mới thay đổi. "
+    "Also changes the song just made (title, words, parts, voice, style, length); nothing "
+    "changes unless this tool is called."
+)
 # Distinct, bilingual descriptions: the model chooses between these by description only.
 FILE_DESCRIPTIONS = capabilities.descriptions(
     capabilities.names(group="file", order=capabilities.READ_ORDER)
@@ -690,6 +698,9 @@ class CreationFlags:
     # caller did not narrow by request; production always narrows with for_request().
     requested: frozenset | None = None
     music: bool = False
+    # A recent answer ends with a song: the message may change it, in any words, so the
+    # music tool is offered beside what the turn offers anyway and the model decides.
+    after_song: bool = False
 
     @classmethod
     def from_environ(cls, environ):
@@ -699,28 +710,50 @@ class CreationFlags:
         music = documents and environ.get(MUSIC_TOOL_ENV, "0") == "1"
         return cls(documents=documents, image=image, music=music)
 
-    def for_request(self, text, previous=None):
+    def for_request(self, text, previous=None, recent=()):
         """Narrow to the kinds of artifact the user's own message asks to create.
 
         ``previous`` is the assistant turn right before that message, if any: a short
         agreeing reply ("Có, làm đi") then asks for exactly the kinds that turn offered.
+        ``recent`` are the latest answers, in which a song may still be the one talked about.
         """
         from src.application.services.creation_intent import (
             creation_intent,
             music_intent,
+            split_song,
         )
 
-        song, rest = music_intent(text, previous) if self.music else (False, text)
+        song, rest, made = False, text, False
+        if self.music:
+            made = any(split_song(item)[1] for item in recent)
+            if isinstance(previous, str):
+                # What that turn offered stands before the lyrics the host added.
+                previous, shown = split_song(previous)
+                made = made or bool(shown)
+            song, rest = music_intent(text, previous)
         requested = creation_intent(rest, previous)
         if song:
             requested |= {MUSIC_TOOL}
-        return replace(self, requested=requested)
+        return replace(self, requested=requested, after_song=made)
+
+    def optional(self, name):
+        """Whether ``name`` is offered although the message did not ask for its file."""
+        return (
+            name == MUSIC_TOOL
+            and self.after_song
+            and self.requested is not None
+            and name not in self.requested
+        )
 
     def allows(self, name):
         """Say whether one registry creation tool may enter the O2 catalog."""
         if name not in CREATE_TOOLS:
             return False
-        if self.requested is not None and name not in self.requested:
+        if (
+            self.requested is not None
+            and name not in self.requested
+            and not self.optional(name)
+        ):
             return False
         if name == MUSIC_TOOL:
             return self.music
@@ -861,6 +894,8 @@ class ToolSpec:
     # reads agent_loop.FAILED_ACTION, not the creation text.
     slot: str | None = field(default=None, compare=False)
     sources: tuple = field(default=(), compare=False)
+    # A creation tool offered without a request for its file (CreationFlags.optional).
+    optional: bool = field(default=False, compare=False)
 
 
 class ToolRegistry:
@@ -949,7 +984,7 @@ class ToolRegistry:
         self.file_edit = file_edit is True and self.file_code
         if self.file_code:
             self.code_requested = True
-        # What the host itself adds after the turn's answer: the lyrics of a new song (ADR-233).
+        # What the host itself adds after the turn's answer: the lyrics of a new song (ADR-234).
         self.host_texts = []
         # Files earlier code.run steps of this turn stored, newest first; later runs find
         # them in the working directory too, read-only (ADR-222).
@@ -1264,9 +1299,11 @@ class ToolRegistry:
             specs[name] = ToolSpec(
                 name,
                 chat_tools.TOOLS[explicit].effect,
-                CREATE_DESCRIPTIONS[name],
+                CREATE_DESCRIPTIONS[name]
+                + (SONG_AGAIN if self.creation.optional(name) else ""),
                 self._creation_handler(name),
                 args_schema(name),
+                optional=self.creation.optional(name),
             )
             added += 1
         if self.file_code and self.file_latest is not None:
@@ -1986,12 +2023,22 @@ class ToolRegistry:
                 argument = " ".join(argument.split())
             elif self.after_failed_read:
                 argument = argument.strip() + "\n\n" + UNSOURCED_NOTE
+            conversation = self.conversation
+            if name not in PROMPT_TOOLS and self.host_texts:
+                # A file made after a song reads it as the turn before: "rồi lưu lời vào Word".
+                conversation += (
+                    dict(role="user", content=self._owner_text() or argument.strip()),
+                    dict(
+                        role="assistant",
+                        content=music_tool.plain_text("\n\n".join(self.host_texts)),
+                    ),
+                )
             # The empty last turn stands for the command line: the request is the argument and
             # the earlier turns stay planning history, as for /docx typed by the owner.
             call = chat_tools.ToolCall(
                 explicit,
                 argument.strip(),
-                messages=self.conversation + (dict(role="user", content=""),),
+                messages=conversation + (dict(role="user", content=""),),
                 evidence=self.evidence,
                 # The turn's attachment names and kept-upload ids, as on a typed command
                 # (ADR-210 §9.3); no creation tool opens a file by them today.
@@ -2478,6 +2525,8 @@ class ToolRegistry:
                 ]
             if s.file_mode:
                 entry["file_mode"] = True
+            if s.optional:
+                entry["optional"] = True
             if s.sources:
                 # Transform sources (ADR-210 §9.4): never in the tools block, only in the
                 # host line inference.transform_sources_line builds from this list.

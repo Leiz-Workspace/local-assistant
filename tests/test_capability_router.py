@@ -71,7 +71,7 @@ def entry(name, scope="user"):
 
 
 def test_document_kinds_come_from_the_create_tools_mapping():
-    """Pictures have their own group; songs are never offered by the router (ADR-233)."""
+    """Pictures have their own group; songs are never offered by the router (ADR-234)."""
     others = ("image", "music")
     assert ALL_KINDS == tuple(c for c in CREATE_TOOLS.values() if c not in others)
     assert not set(others) & set(ALL_KINDS)

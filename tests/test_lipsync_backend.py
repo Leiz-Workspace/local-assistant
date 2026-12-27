@@ -580,7 +580,7 @@ def test_the_build_script_refuses_bad_arguments_before_any_work(argv, tmp_path):
 
 
 def test_the_build_script_keeps_the_music_build_in_its_own_root():
-    """ADR-233: the model set changes one flag and the root, nothing else."""
+    """ADR-234: the model set changes one flag and the root, nothing else."""
 
     def printed(*argv):
         return subprocess.run(

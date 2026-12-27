@@ -475,8 +475,8 @@ export function createChatView(handlers) {
         if (media === element) fail("Trình duyệt không phát được tệp này; hãy bấm Tải về để mở bằng ứng dụng khác.");
       });
       show(element);
-      // The browser may refuse to start by itself; the controls still work.
-      if (play) element.play?.()?.catch(() => {});
+      // The browser may refuse to start by itself; the controls still work. Off the page nobody could stop it.
+      if (play && element.isConnected) element.play?.()?.catch(() => {});
     }
 
     idle();

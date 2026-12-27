@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the pinned audio.cpp CLI for LatentSync 1.6 lip sync (ADR-227 WP17, ADR-227 §WP17-build),
-# or with --model-set ace_music for ACE Music V1 Flash songs (ADR-233) into
+# or with --model-set ace_music for ACE Music V1 Flash songs (ADR-234) into
 # ~/.cache/aevra/audio-cpp-music; everything below holds for both, with that directory.
 #
 # Operator tool, never run by the app. It fetches exactly one commit of audio.cpp (Apache-2.0,

@@ -24,7 +24,7 @@ export const KIND_LABELS = Object.freeze({
 });
 
 export const STATE_TEXT = Object.freeze({
-  awaiting_approval: "Chờ anh đồng ý tạm dừng CORE",
+  awaiting_approval: "Chờ bạn đồng ý tạm dừng chat",
   queued: "Đang chờ lượt (chờ lượt chat đang chạy xong)",
   pausing: "Đang tạm dừng CORE",
   running: "Đang chạy trên GPU",
@@ -49,7 +49,7 @@ export const GPU_ERRORS = Object.freeze({
   approval_unavailable: "Máy chủ không có kho duyệt (chưa cấu hình workspace), nên không chạy tác vụ GPU nào.",
   approval_workspace_not_found: "Không tìm thấy workspace để gắn thẻ duyệt.",
   approval_expired: "Thẻ duyệt đã hết hạn (5 phút); tác vụ không chạy.",
-  approval_rejected: "Anh đã từ chối; tác vụ không chạy.",
+  approval_rejected: "Bạn đã từ chối; tác vụ không chạy.",
   gpu_jobs_closed: "App dừng nên tác vụ bị hủy; CORE vẫn được khởi động lại trên máy.",
   gpu_job_failed: "Tác vụ GPU lỗi.",
   gpu_job_admission_timeout: "Chờ lượt chat đang chạy quá 2 phút; tác vụ không chạy.",

@@ -83,6 +83,29 @@ test("a click plays the file; a refused start leaves the controls", async () => 
   assert.equal(byTag(view.node, "audio").length, 1);
 });
 
+test("a song that arrives after the owner left the conversation does not start playing", async () => {
+  let arrive;
+  const { view } = setup([[song()]], () => new Promise((resolve) => { arrive = resolve; }));
+  const create = document.createElement;
+  let played = 0;
+  document.createElement = (tag) => {
+    const node = create(tag);
+    // The fake DOM always says connected; this player's message has left the page.
+    if (tag === "audio") Object.defineProperty(node, "isConnected", { value: false });
+    if (tag === "audio") node.play = () => { played += 1; return Promise.resolve(); };
+    return node;
+  };
+  try {
+    button(playersOf(view)[0]).click();
+    view.render({ conversation: { id: "other", title: "t" }, nodes: new Map(), path: [], streamingId: null, busy: false });
+    arrive(new Blob(["bytes"]));
+    await settle();
+  } finally {
+    document.createElement = create;
+  }
+  assert.equal(played, 0);
+});
+
 test("the answer that just finished loads its song by itself, once, and older ones do not", async () => {
   const { view, add, render, requests } = setup([[song(1)]]);
   const answer = add([song(2)]);

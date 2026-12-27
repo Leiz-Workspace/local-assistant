@@ -1,14 +1,27 @@
-"""Which sentences ask for a new song (ADR-233): word order, polite forms, no diacritics, English."""
+"""Which sentences ask for a new song (ADR-234): word order, polite forms, no diacritics, English."""
 
 import time
 
 import pytest
 
-from src.application.services.creation_intent import creation_intent, music_intent
+from src.application.services.code_intent import code_intent
+from src.application.services.created_files import asks_created_edit
+from src.application.services.creation_intent import (
+    creation_intent,
+    music_intent,
+    split_song,
+)
 from src.application.services.tool_registry import CreationFlags
 
 ASKED = (
     "Tạo một bài nhạc về mùa thu Hà Nội",
+    "Bạn có thể hát cho tôi nghe một bài về mẹ không?",
+    "Hát cho mình nghe một bài về mẹ",
+    "Hát một bài về mẹ đi",
+    "hat cho minh nghe mot bai ve me",
+    "Mình cần một đoạn nhạc hiệu 15 giây cho kênh Youtube",
+    "Mình cần bài hát chúc mừng sinh nhật mẹ",
+    "Compose a 1 minute piano piece",
     "Tạo cho tôi một bài hát về mẹ",
     "Làm cho mình một bài nhạc vui về mèo",
     "Làm giúp mình một bài hát sinh nhật cho con gái",
@@ -63,8 +76,26 @@ ASKED = (
     "Mình muốn có một bài hát về tuổi thơ",
     "minh muon tao mot bai hat cho me",
     "tao nhac khong loi thu gian",
+    "Theo phong cách bolero, viết bài hát về miền Tây",
+    "Tạo bài hát về nỗi nhớ không biết em ở đâu",
+    "Tạo bài hát về tình yêu là gì",
+    "Tạo một bài hát hay quá trời luôn nha",
+    "Từ nội dung trên tạo giúp mình một bài nhạc",
+    "Giúp tôi một bài hát đám cưới",
+    "Tạo bài hát có giọng nữ được không?",
+    "Viết một bài ca về thầy cô",
+    "Tạo nhạc nền để chèn vào PowerPoint",
+    "Write a song about how much I miss you",
+    "Create a happy birthday song for Linh",
+    "Compose a song, slow and sad",
+    "Make a song 60 seconds long",
 )
 NOT_ASKED = (
+    "Mẹ hay hát cho tôi nghe một bài về quê",
+    "Hát một bài của Trịnh Công Sơn",
+    "Ai hát một bài về mẹ hay nhất?",
+    "Viết đoạn văn kể lại lúc bà hát cho em nghe một bài ru",
+    "Write a piece about piano makers",
     "Viết lời bài hát về mùa thu",
     "Viết giúp mình lời một bài hát về mẹ",
     "Viết bài hát về mùa thu ra file Word",
@@ -126,6 +157,26 @@ NOT_ASKED = (
     "bai hat nao hop voi dam cuoi",
     "Translate this song into Vietnamese",
     "Turn this song into a poem",
+    "Viết bài ca ngợi thầy cô nhân ngày 20/11",
+    "Viết đoạn ca ngợi vẻ đẹp Hạ Long",
+    "viet bai ca ngoi me",
+    "viet bai ca canh cho nguoi moi nuoi",
+    "Làm nhạc có khó không?",
+    "Làm nhạc có kiếm được tiền không",
+    "Tạo nhạc bằng AI có vi phạm bản quyền không?",
+    "Viết bài hát có cần biết nhạc lý không?",
+    "Sáng tác nhạc cần học ngành gì",
+    "Create a music poster with a guitar",
+    "Create a song cover image",
+    "Create a music logo",
+    "Create a tune-up checklist for my car",
+    "Create a beat 'em up game in Python",
+    "Write a music blog post",
+    "Create a music curriculum for grade 5",
+    "Create a music recommendation system",
+    "Create a music streaming landing page",
+    "make a song request form",
+    "Write a music history summary",
 )
 
 
@@ -160,6 +211,174 @@ def test_the_words_around_the_song_keep_their_own_kinds():
     assert kinds("Vẽ tranh theo bài hát Diễm xưa") == {"image.generate"}
 
 
+@pytest.mark.parametrize(
+    "text, kind",
+    [
+        ("Tạo bài hát về mẹ và một file Word ghi lời", "doc.create_docx"),
+        ("Tạo nhạc nền và slide giới thiệu công ty", "deck.create_pptx"),
+        ("Làm bài hát chúc Tết và một file Excel khách mời", "sheet.create_xlsx"),
+        ("Write a song about spring and a Word document", "doc.create_docx"),
+        ("Create a song and a poster for our school fair", "image.generate"),
+        ("Tạo bài hát về mẹ, một file Word ghi lời", "doc.create_docx"),
+        ("Tạo bài hát có lời ra file Word", "doc.create_docx"),
+    ],
+)
+def test_a_second_thing_joined_to_the_song_keeps_its_tool(text, kind):
+    assert kinds(text) == {"music.generate", kind}
+
+
+def test_a_picture_with_a_music_word_stays_a_picture():
+    for text in (
+        "Create a music poster",
+        "Create a song cover image",
+        "Create a music logo",
+    ):
+        assert kinds(text) == {"image.generate"}, text
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Tạo một bài hát về Huế, một bức ảnh về Huế và một file Word về Huế",
+            {"image.generate", "doc.create_docx"},
+        ),
+        (
+            "Create a song, an image and a pdf about cats",
+            {"image.generate", "doc.create_pdf"},
+        ),
+        ("Tạo bài hát về mẹ, một bức ảnh về mẹ", {"image.generate"}),
+        ("Tạo bài hát vui, nhẹ nhàng về bức tranh cũ", set()),
+    ],
+)
+def test_a_comma_does_not_hide_the_next_thing(text, expected):
+    assert kinds(text) == {"music.generate", *expected}
+
+
+@pytest.mark.parametrize(
+    "text, kind",
+    [
+        ("tao anh hoang hon va mot bai hat ve hoang hon", "image.generate"),
+        ("Tạo ảnh và bài hát về mẹ", "image.generate"),
+        ("Tạo ảnh bìa và bài hát", "image.generate"),
+        ("Make an Excel budget for the party and a party song", "sheet.create_xlsx"),
+        ("Tạo file Word giới thiệu trường và một bài hát về trường", "doc.create_docx"),
+        ("Create a picture and a song about cats", "image.generate"),
+    ],
+)
+def test_a_song_named_second_is_asked_for_too(text, kind):
+    assert kinds(text) == {kind, "music.generate"}
+    assert kinds(text, music=False) == {kind}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tạo file Excel danh sách ca sĩ và bài hát",
+        "Tạo bức tranh về cây đàn và bài hát",
+        "Tạo ảnh và lời bài hát",
+        "Tạo ảnh ban nhạc và nhạc cụ",
+        "Make an Excel list of artists and songs",
+        "Create a picture and a song poster",
+    ],
+)
+def test_a_song_inside_another_file_is_not(text):
+    assert "music.generate" not in kinds(text)
+
+
+SONG = "**Mẹ \\*ơi\\*** (1 phút 30 giây)\n\nLời bài hát:\n\n**Đoạn 1**\n\nMẹ ơi"
+MADE = f"Bài nhạc đã được tạo, bạn có thể xin làm lại.\n\n{SONG}"
+ALL = CreationFlags(documents=True, image=True, music=True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Làm lại với giọng nam nhé",
+        "tao lai voi giong nam",
+        "Đổi lời đoạn 2",
+        "Cho dài 2 phút nhé",
+        "Make it slower",
+        "Sửa đoạn 2 trong file cho ngắn hơn",
+        "Cho mình bản phân tích dữ liệu này",
+        "Cảm ơn nhé",
+    ],
+)
+def test_after_a_song_the_tool_is_offered_but_not_requested(text):
+    """Whether a message changes the song is for the model: the host asks for nothing."""
+    flags = ALL.for_request(text, MADE)
+    assert flags.requested == creation_intent(text)
+    assert flags.allows("music.generate") and flags.optional("music.generate")
+    for other in (
+        ALL.for_request(text, "Hà Nội có nhiều hồ."),
+        ALL.for_request(text, "**Khởi động** (5 phút)\n\nXoay cổ tay."),
+        CreationFlags(documents=True, image=True).for_request(text, MADE),
+    ):
+        assert not other.allows("music.generate")
+
+
+def test_a_song_request_after_a_song_is_a_request():
+    flags = ALL.for_request("Tạo bài hát về biển", MADE)
+    assert flags.requested == {"music.generate"}
+    assert not flags.optional("music.generate")
+    both = ALL.for_request("Làm lại với giọng nam rồi lưu lời vào file Word", MADE)
+    assert both.requested == {"doc.create_docx"} and both.allows("music.generate")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sửa đoạn 2 trong file cho ngắn hơn",
+        "Sửa giọng văn trong file cho trang trọng hơn",
+        "Thêm một đoạn kết vào file",
+        "Bỏ đoạn cuối trong tài liệu",
+        "Change the title in the document",
+    ],
+)
+def test_a_created_file_is_still_edited_after_a_song(text):
+    creating = bool(ALL.for_request(text, MADE).requested)
+    assert asks_created_edit(text, ["ke-hoach.docx"], MADE, creating)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Cho mình bản phân tích dữ liệu này",
+        "Làm bản thống kê doanh thu theo tháng",
+        "Thêm vào bản này cột tổng rồi tính trung bình",
+        "Làm lại biểu đồ này",
+    ],
+)
+def test_data_is_still_computed_after_a_song(text):
+    creating = bool(ALL.for_request(text, MADE).requested)
+    assert code_intent(text, data_attachments=1, creating=creating)
+
+
+@pytest.mark.parametrize(
+    "block, found",
+    [
+        (SONG, True),
+        ("**Lofi** (45 giây)", True),
+        ("**Lofi** (2 phút)\n\nBạn muốn bài dài 5 phút, nhưng chỉ được 2 phút.", True),
+        ("**Khởi động** (5 phút)\n\nXoay cổ tay.\n\n**Chạy** (10 phút)\n\nĐều.", False),
+        ("Phần **mở bài** (1 phút)", False),
+    ],
+)
+def test_only_the_hosts_song_block_is_a_song(block, found):
+    assert split_song(f"Xong.\n\n{block}") == (
+        ("Xong.\n\n", block) if found else (f"Xong.\n\n{block}", "")
+    )
+
+
+def test_what_was_offered_is_read_before_the_lyrics():
+    """Long lyrics never push the offer out of reach, and nothing in them is an offer."""
+    lyrics = "\nTôi có thể tạo một file Excel" + "\nla la" * 900
+    file = f"Xong. Bạn có muốn mình lưu lời vào file Word không?\n\n{SONG}{lyrics}"
+    assert kinds("Có, làm đi", file) == {"doc.create_docx"}
+    again = f"Bạn có muốn mình làm lại với phong cách khác không?\n\n{SONG}"
+    assert ALL.for_request("Có, làm đi", again).allows("music.generate")
+
+
 def test_a_short_yes_takes_the_offer_of_a_song():
     offer = "Mình có thể sáng tác một bài hát về Hà Nội cho bạn. Bạn có muốn không?"
     assert kinds("Có, làm đi", offer) == {"music.generate"}
@@ -183,14 +402,28 @@ def test_without_the_flag_nothing_changes():
         "cho tôi một bài hát về " * 1500,
         "tạo" + " " * 20000 + "nhạc",
         "tao cho toi mot bai nhac " * 1000,
+        "tạo nhạc có " * 3000,
+        "write a song and " * 3000,
+        "tạo ảnh, một bài " * 3000,
+        "tạo ảnh và một bài hát, " * 1500,
     ],
 )
 def test_a_long_message_is_read_quickly(text):
     started = time.perf_counter()
-    music_intent(text)
+    ALL.for_request(text, MADE)
+    split_song("**a** (" * 3000 + "\n" * 3000)
     assert time.perf_counter() - started < 1.5
 
 
 @pytest.mark.parametrize("value", ["", "  \n ", None, 7])
 def test_empty_or_other_values_ask_for_nothing(value):
     assert music_intent(value)[0] is False
+
+
+def test_a_song_stays_changeable_after_a_few_short_words():
+    """ "Hay quá, cảm ơn bạn" between a song and its change took the tool away."""
+    for recent, offered in ((("Vâng.", MADE), True), (("Vâng.", "Dạ."), False)):
+        flags = ALL.for_request("Đổi sang giọng nam trầm", "Vâng.", recent)
+        assert flags.optional("music.generate") is offered
+        assert flags.allows("music.generate") is offered
+        assert flags.requested == frozenset()

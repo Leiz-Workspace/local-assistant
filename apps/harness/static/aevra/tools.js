@@ -8,7 +8,7 @@ export const MAX_TOOLS_PER_MESSAGE = 4;
 export const MAX_ARTIFACTS_PER_MESSAGE = 32;
 // The tool name the server stores with an edited picture (KIND_LIMITS image_edit).
 export const IMAGE_EDIT_TOOL = "image.edit";
-// The tool name the server stores with a song (ADR-233).
+// The tool name the server stores with a song (ADR-234).
 export const MUSIC_TOOL = "music.generate";
 const MAX_TEXT = 500;
 const MAX_LIST = 20;
@@ -34,7 +34,8 @@ export function availableTools(chatTools) {
 export function toolCommands(chatTools) {
   if (!chatTools || typeof chatTools !== "object" || chatTools.enabled !== true) return [];
   const available = availableTools(chatTools) || new Set();
-  return TOOL_CATALOG.map((spec) => {
+  // The server names music only when its flag is on; without it the menu stays as before.
+  return TOOL_CATALOG.filter((spec) => spec.name !== "music" || Object.hasOwn(chatTools.tools || {}, "music")).map((spec) => {
     const enabled = available.has(spec.name);
     return {
       key: `tool:${spec.name}`,

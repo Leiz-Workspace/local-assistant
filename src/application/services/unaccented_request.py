@@ -97,7 +97,7 @@ _READINGS = tuple((re.compile(pattern), word) for pattern, word in READINGS)
 # Music words; the readings run after PLAIN, which already gave "nên", "cả" and "bạn".
 MUSIC = re.compile(
     r"\b(?:nhac|bai (?:hat|ca|ru|rap|tinh ca|bolero|ballad)|ca khuc|khuc (?:hat|ca)|sang tac|"
-    r"giai dieu)\b"
+    r"giai dieu|hat cho (?:toi|minh|em|to|anh|chi) nghe|hat (?:mot|1) (?:bai|khuc))\b"
 )
 _MUSIC_READINGS = tuple(
     (re.compile(rf"\b(?:{pattern})\b"), word)
@@ -175,7 +175,7 @@ def _accented(line):
 
 
 def with_music_accents(line):
-    """``with_accents`` for a request about a song (ADR-233): its music words are read too.
+    """``with_accents`` for a request about a song (ADR-234): its music words are read too.
 
     Kept apart so that every other reader of a line without accents stays as it is.
     """

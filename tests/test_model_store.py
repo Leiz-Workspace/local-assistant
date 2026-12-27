@@ -78,7 +78,7 @@ def test_video_files_come_from_the_store_and_fall_back(tmp_path):
 
 
 def test_music_weights_come_from_the_store_and_a_changed_copy_is_skipped(tmp_path):
-    """ADR-233: store before models/, music/ before the candidate directories."""
+    """ADR-234: store before models/, music/ before the candidate directories."""
     store, models = tmp_path / "store", tmp_path / "models"
     backend = AceMusicBackend(environ={STORE_ENV: str(store)}, models_root=models)
     entry = backend.config.model

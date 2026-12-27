@@ -665,7 +665,11 @@ def compute_first_step(messages, catalog, action_history):
     """
     if last_executed(action_history) is not None:
         return False
-    offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
+    offered = {
+        item.get("name")
+        for item in catalog
+        if isinstance(item, Mapping) and not item.get("optional")
+    }
     if "calc" not in offered or offered & CREATE_TOOL_NAMES:
         return False
     text = latest_user_text(messages)

@@ -1,4 +1,4 @@
-"""Exercise /music and music.generate with fake CORE and music backends; no model runs (ADR-233)."""
+"""Exercise /music and music.generate with fake CORE and music backends; no model runs (ADR-234)."""
 
 import asyncio
 import json
@@ -15,12 +15,21 @@ from test_harness_chat_stream import frames
 
 from apps.harness import chat_tools, music_tool, route_hints
 from apps.harness.chat_tools import ChatTools, ToolCall, ToolFailure
-from apps.harness.inference import IncompleteCompletion
+from apps.harness.inference import IncompleteCompletion, compute_first_step
 from apps.harness.main import compose
 from src.application.ports.media_generation import GeneratedMedia, GenerationError
 from src.application.services import capabilities
+from src.application.services.agent_loop import (
+    SONG_NUDGE,
+    next_catalog,
+    next_catalog_o3,
+)
 from src.application.services.plan_script import FOUND
-from src.application.services.tool_registry import CREATE_TOOLS_ENV, IMAGE_TOOL_ENV
+from src.application.services.tool_registry import (
+    CREATE_TOOLS_ENV,
+    IMAGE_TOOL_ENV,
+    SONG_AGAIN,
+)
 from src.infrastructure import music_generation
 from src.infrastructure.artifact_store import ArtifactStore
 from tests.test_product_harness import PREFIX, FixtureInference, bearer, fixture_assets
@@ -190,6 +199,16 @@ def test_music_command_needs_a_description():
         ("dai 2 phut ruoi", 150),
         ("a 45-second jingle", 45),
         ("a song of two minutes", 120),
+        ("dài 1m30s", 90),
+        ("dài một phút ba mươi giây", 90),
+        ("tạo nhạc 30 giây", 30),
+        ("phong cách nhạc 80s, dài 1 phút", 60),
+        ("cự ly chạy 100 m, dài 1 phút", 60),
+        ("kỷ niệm 30 giây đầu gặp em, dài 1 phút", 60),
+        ("khúc dạo 10 giây, độ dài: 2 phút", 120),
+        ("nhạc pop 80s", None),
+        ("bài hát về cự ly chạy 100 m", None),
+        ("bài hát tên Năm phút trước", None),
         ("1.5 minutes long", 90),
         ("bài hát về mẹ", None),
         ("nhạc thập niên 90s", None),
@@ -202,16 +221,146 @@ def test_the_length_comes_from_the_owners_words(text, seconds):
     assert music_tool.seconds_asked(text) == seconds
 
 
-def test_three_lines_after_the_request_are_the_owners_lyrics():
-    split = music_tool.split_lyrics
-    assert split("về mẹ\n" + OWNER_LYRICS) == ("về mẹ", OWNER_LYRICS)
-    assert split("về mẹ\nLời bài hát:\n" + OWNER_LYRICS) == ("về mẹ", OWNER_LYRICS)
-    two = "về mẹ\ngiọng nữ\nvui"
-    assert split(two) == (two, "")
-    for bad in ("a\nb\n" + "x" * 4001, "a\nb\nc\x07"):
-        with pytest.raises(music_tool.CreationFailure) as caught:
-            split("về mẹ\n" + bad)
-        assert caught.value.code == "music_text_invalid"
+TAGGED = "[Verse 1]\nMẹ là gió\n[Chorus]\nÀ ơi à ơi"
+
+
+@pytest.mark.parametrize(
+    "message, request_text, lyrics",
+    [
+        (f"về mẹ\nLời bài hát:\n{OWNER_LYRICS}", "về mẹ\nLời bài hát:", OWNER_LYRICS),
+        (
+            f"Phổ nhạc cho bài thơ sau:\n{OWNER_LYRICS}\n\nYêu cầu: giọng nữ, 1 phút",
+            "Phổ nhạc cho bài thơ sau:\nYêu cầu: giọng nữ, 1 phút",
+            OWNER_LYRICS,
+        ),
+        (
+            f"Chào bạn,\nTạo bài hát với lời này:\nGiọng nữ, chậm\n{OWNER_LYRICS}\n"
+            "Ghi chú:\n- 1 phút\n- vui",
+            "Chào bạn,\nTạo bài hát với lời này:\nGiọng nữ, chậm\nGhi chú:\n- 1 phút\n- vui",
+            OWNER_LYRICS,
+        ),
+        (
+            f"Write a song with these lyrics\n{OWNER_LYRICS}",
+            "Write a song with these lyrics",
+            OWNER_LYRICS,
+        ),
+        (
+            f"pho nhac cho bai tho sau\n{OWNER_LYRICS}",
+            "pho nhac cho bai tho sau",
+            OWNER_LYRICS,
+        ),
+        (
+            f"Hát giúp mình lời dưới đây nhé, giọng nữ\n{OWNER_LYRICS}",
+            "Hát giúp mình lời dưới đây nhé, giọng nữ",
+            OWNER_LYRICS,
+        ),
+        ("về mẹ\nLời:\n- Mẹ ơi\n- Con đây", "về mẹ\nLời:", "- Mẹ ơi\n- Con đây"),
+        (f"về mẹ\ngiọng nữ\n{TAGGED}", "về mẹ\ngiọng nữ", TAGGED),
+        (
+            "về mẹ\n[Điệp khúc]\nÀ ơi à ơi\nCon ngủ",
+            "về mẹ",
+            "[Điệp khúc]\nÀ ơi à ơi\nCon ngủ",
+        ),
+    ],
+    ids=[
+        "label",
+        "poem",
+        "colon",
+        "english",
+        "unaccented",
+        "wish after",
+        "short",
+        "tags",
+        "vietnamese tag",
+    ],
+)
+def test_the_owners_lyrics_are_the_lines_they_name(message, request_text, lyrics):
+    assert music_tool.split_lyrics(message) == (request_text, lyrics)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "bài hát về mẹ\n- giọng nữ\n- Tốc độ chậm\n- dài 1 phút",
+        "Chào bạn,\nTạo giúp mình một bài hát về mẹ\nGiọng nữ, chậm\nDài 1 phút",
+        "Tạo bài hát\nChủ đề: mùa thu Hà Nội\nThể loại: ballad\nGiọng: nữ\nĐộ dài: 1 phút",
+        "Đọc câu chuyện sau rồi viết một bài hát về nó:\nNgày xưa có hai chị em nghèo.\n"
+        "Người chị nuôi em ăn học.\nMột phút không quên.",
+        "Tạo bài hát với lời vui, 1 phút:\n- giọng nữ hát\n- về mẹ và em\n- có điệp khúc",
+        "Phổ nhạc cho bài thơ trên\ngiọng nữ ấm áp vô cùng\nchậm rãi buồn buồn\n1 phút",
+        "Bài hát lời sâu lắng 1 phút\nvề mẹ và quê hương\nvui tươi rộn ràng",
+        "Phổ nhạc giúp mình\nchậm\nbuồn\n1 phút",
+        f"Bài hát 1 phút về mẹ\n{OWNER_LYRICS}",
+    ],
+)
+def test_other_lines_are_part_of_the_request(message):
+    """Wishes and stories are never sung by the host, and their length counts."""
+    assert music_tool.split_lyrics(message) == (message, "")
+    assert music_tool.seconds_asked(message) == 60
+
+
+IDEAS = "mẹ tảo tần nuôi ba con\nbố đi lính xa nhà\nngày đoàn tụ rất vui"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        f"Tạo bài hát về mẹ với lời giản dị, gần gũi:\n{IDEAS}",
+        f"Write a song with simple words:\n{IDEAS}",
+        f"Write a song with words a child can sing:\n{IDEAS}",
+        f"Tạo bài hát với lời thơ do bạn tự viết, theo ý này:\n{IDEAS}",
+        f"Tạo bài hát với lời mang các ý dưới đây:\n{IDEAS}",
+        f"Tạo bài hát, trong lời này cần có các ý sau:\n{IDEAS}",
+        f"Phổ nhạc theo các yêu cầu sau:\n{IDEAS}",
+        f"Tạo bài hát từ lời này, có thêm điệp khúc:\n{IDEAS}",
+        f"Phổ nhạc bài thơ sau:\n{IDEAS}\nBạn làm giọng nữ, chậm rãi, 1 phút nhé",
+        f"Phổ nhạc bài thơ sau:\n{IDEAS}\n\nLàm theo phong cách bolero, dài 2 phút giúp mình",
+        f"Phổ nhạc bài thơ sau:\n{IDEAS}\n\nVà tạo thêm file Word ghi lời nhé",
+        f"Phổ nhạc bài thơ sau:\n{IDEAS}\n\nCảm ơn bạn nhiều!",
+        f"[Verse 1]\n{IDEAS}\n\nPlease use a male voice",
+    ],
+)
+def test_core_decides_when_it_is_unclear_which_lines_are_lyrics(message):
+    """The host sings only what the owner plainly gives; CORE reads every other message."""
+    assert music_tool.split_lyrics(message) == (message, "")
+
+
+POEM = "Mẹ ơi con nhớ mái tranh\nĐường về xa lắc chiều nghiêng\n\nCon đi muôn nẻo vẫn thương"
+PLAIN_POEM = "\n".join(music_tool.fold(line) for line in POEM.splitlines())
+FILLED = (
+    "[Verse 1]\nMẹ ơi con nhớ mái tranh xưa\nĐường về xa lắc chiều nghiêng\n"
+    "Con đi muôn nẻo vẫn thương\n[Chorus]\nDù xa cách ngàn trùng"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message, sung",
+    [
+        (f"Bài hát về mẹ\n{POEM}", POEM),
+        (f"Phổ nhạc bài thơ sau:\n{POEM}\n\nCảm ơn bạn nhiều!", POEM),
+        (f"Phổ nhạc bài thơ sau:\n{POEM}\nTạo thêm file Word ghi lời nhé", POEM),
+        (f"Mình viết đây\n[Đoạn 1]\n{POEM}\nGiọng nữ nhé", f"[Đoạn 1]\n{POEM}"),
+        (f"Hát giúp mình\n{PLAIN_POEM}", PLAIN_POEM),
+        (f"Hát lời này, thêm điệp khúc nhé:\n{POEM}", FILLED),
+        (f"Tạo bài hát theo các ý:\n{POEM}", FILLED),
+        ("Bài hát có hai câu\n" + "\n".join(POEM.splitlines()[:2]), FILLED),
+        ("Bài hát về mẹ\nMẹ tên Hoa\nMẹ thích trồng rau\nGiọng nữ", FILLED),
+    ],
+)
+async def test_a_poem_core_sings_keeps_the_owners_words(store, message, sung):
+    """CORE decides that the lines are the lyrics; the host sings them alone, as written."""
+    backend, planner = FakeMusic(), Planner(plan_json(lyrics=FILLED))
+    await run(tools_for(backend, store, planner), "một bài hát", owner_text=message)
+    assert backend.calls[0].lyrics == sung
+    assert "lyrics" in planner.calls[0]["schema"]["properties"]
+
+
+@pytest.mark.parametrize("bad", ["a b c\nb\n" + "x" * 4001, "a b c\nb\nc\x07"])
+def test_unusable_owner_lyrics_are_refused(bad):
+    with pytest.raises(music_tool.CreationFailure) as caught:
+        music_tool.split_lyrics("về mẹ\nLời:\n" + bad)
+    assert caught.value.code == "music_text_invalid"
 
 
 def test_shown_lyrics_have_vietnamese_sections_and_no_markdown():
@@ -222,6 +371,15 @@ def test_shown_lyrics_have_vietnamese_sections_and_no_markdown():
     assert text == (
         "**Đoạn 1**\n\nMột\n\\- Hai\n\n**Tiền điệp khúc**\n\n\\# Ba\n\n**Điệp khúc**\n\n"
         "\\*Bốn\\*\n\n**Cầu nối**\n\n1\\. Năm"
+    )
+
+
+def test_section_names_typed_in_vietnamese_are_shown_as_typed():
+    text = music_tool.shown_lyrics(
+        "[Đoạn 1]\nMẹ ru\n[Điệp khúc]\nÀ ơi\n[doan 2]\nTrăng"
+    )
+    assert text == (
+        "**Đoạn 1**\n\nMẹ ru\n\n**Điệp khúc**\n\nÀ ơi\n\n**doan 2**\n\nTrăng"
     )
 
 
@@ -292,7 +450,9 @@ async def test_owner_lyrics_are_sung_as_written(store):
     """The owner's lines go to the backend unchanged; CORE only writes title and style."""
     backend, planner = FakeMusic(), Planner(GIVEN_PLAN)
     outcome = await run(
-        tools_for(backend, store, planner), "ballad về mẹ", rest=OWNER_LYRICS
+        tools_for(backend, store, planner),
+        "phổ nhạc cho lời sau, giọng nữ",
+        rest=OWNER_LYRICS,
     )
     assert outcome.state == "done", outcome.code
     assert backend.calls[0].lyrics == OWNER_LYRICS == outcome.result["lyrics"]
@@ -323,7 +483,14 @@ async def test_the_agent_path_uses_the_owners_whole_message(store):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "words, included",
-    [("phổ nhạc cho bài thơ trên", True), ("bài hát mưa trên phố hôm nay", False)],
+    [
+        ("phổ nhạc cho bài thơ trên", True),
+        ("bài hát từ bài thơ bạn vừa viết", True),
+        ("phổ nhạc cho bài thơ của bạn", True),
+        ("turn your poem into a song", True),
+        ("bài hát mưa trên phố hôm nay", False),
+        ("bài hát về mẹ của tôi", False),
+    ],
 )
 async def test_an_earlier_answer_is_read_only_when_pointed_at(store, words, included):
     planner = Planner()
@@ -333,6 +500,260 @@ async def test_an_earlier_answer_is_read_only_when_pointed_at(store, words, incl
     )
     await run(tools_for(FakeMusic(), store, planner), words, earlier=earlier)
     assert ("THƠ VỀ BIỂN" in planner.text()) is included
+
+
+def test_a_poem_the_owner_sent_earlier_is_found():
+    """The latest longer message of each side is read, also past short replies."""
+    poem = "Bài thơ của tôi:\nMẹ là gió\nMẹ là mây\nMẹ là nắng"
+    earlier = [
+        dict(role="user", content=poem),
+        dict(role="assistant", content="Bài thơ rất hay!"),
+    ]
+    pointing = "Phổ nhạc cho bài thơ trên"
+    assert music_tool.earlier_text(earlier, pointing) == ("User:\n" + poem, None)
+    earlier += [dict(role="user", content="?"), dict(role="assistant", content=SHOWN)]
+    text, song = music_tool.earlier_text(earlier, pointing)
+    assert (text, song.title) == ("User:\n" + poem, TITLE)
+    assert music_tool.earlier_text(earlier, "Tạo bài hát mới về biển") == ("", song)
+    earlier += [dict(role="user", content="?"), dict(role="assistant", content="Vâng.")]
+    assert music_tool.earlier_text(earlier, "Tạo bài hát mới về biển") == ("", song)
+    for _ in range(2):
+        earlier += [
+            dict(role="user", content="?"),
+            dict(role="assistant", content="Vâng."),
+        ]
+    assert music_tool.earlier_text(earlier, "Tạo bài hát mới về biển") == ("", None)
+    assert music_tool.earlier_text(earlier, "Làm lại bài hát đó") == ("", song)
+
+
+SHOWN = "Đã tạo.\n\n" + music_tool.host_text(
+    dict(tool="music.generate", title=TITLE, duration_seconds=60, lyrics=LYRICS)
+)
+LOFI = "Đã tạo.\n\n" + music_tool.host_text(
+    dict(tool="music.generate", title="Lofi", duration_seconds=45, lyrics="")
+)
+
+
+def test_an_earlier_song_is_read_back_as_core_writes_it():
+    shown = music_tool.host_text(
+        dict(
+            tool="music.generate",
+            title="Mẹ *ơi*",
+            duration_seconds=95.4,
+            note="Bạn muốn bài dài 5 phút, nhưng máy chủ chỉ tạo được bài tối đa 2 phút.",
+            lyrics="[Verse 1]\n- Mẹ ơi\n\n1. Con đây\n[Chorus]\nÀ ơi",
+        )
+    )
+    song = music_tool.earlier_song(shown)
+    assert (song.title, song.seconds) == ("Mẹ *ơi*", 95)
+    numbered = song.numbered().splitlines()
+    assert numbered[0] == "Title: Mẹ *ơi*"
+    assert [line for line in numbered if line.startswith(("#", "["))] == [
+        "[Verse 1]",
+        "#1 - Mẹ ơi",
+        "#2 1. Con đây",
+        "[Chorus]",
+        "#3 À ơi",
+    ]
+
+
+async def after_song(store, words, *replies, shown=SHOWN, message=""):
+    """One song request right after an answer with a song."""
+    backend, planner = FakeMusic(), Planner(*replies)
+    earlier = (
+        dict(role="user", content="bài hát về mẹ"),
+        dict(role="assistant", content=shown),
+    )
+    outcome = await run(
+        tools_for(backend, store, planner), words, earlier=earlier, owner_text=message
+    )
+    return outcome, backend, planner
+
+
+def change_json(change, first=0, last=0, new="", **changes):
+    """One CORE answer about an earlier song; the whole song it may repeat is not used."""
+    part = dict(change=change, first_line=first, last_line=last, new_lines=new)
+    return plan_json(**part, **changes)
+
+
+VERSE, CHORUS = "[Verse 1]\nMẹ là dòng sông\nMẹ là cánh đồng", "[Chorus]\nCon về bên mẹ"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "words, reply, title, sung, seconds",
+    [
+        ("giọng nam nhé", ("sound", 0, 0, ""), TITLE, f"{VERSE}\n{CHORUS}", 60),
+        (
+            "làm lại dài 30 giây",
+            ("sound", 0, 0, "x y"),
+            TITLE,
+            f"{VERSE}\n{CHORUS}",
+            30,
+        ),
+        ("Đổi tên bài", ("title", 0, 0, ""), "Tên mới", f"{VERSE}\n{CHORUS}", 60),
+        (
+            "Sửa điệp khúc",
+            ("rewrite", 3, 3, "#3 Con đã về"),
+            TITLE,
+            f"{VERSE}\n[Chorus]\nCon đã về",
+            60,
+        ),
+        (
+            "Đổi tên thành Tên mới và viết lại đoạn 1",
+            ("rewrite", 1, 2, "[Verse 1]\\nMẹ là gió"),
+            "Tên mới",
+            f"[Verse 1]\nMẹ là gió\n{CHORUS}",
+            60,
+        ),
+        (
+            "Thêm một đoạn cuối",
+            ("add", 0, 0, "[Verse 2]\nMẹ cười"),
+            TITLE,
+            f"{VERSE}\n{CHORUS}\n[Verse 2]\nMẹ cười",
+            60,
+        ),
+        (
+            "Thêm một câu sau câu 2",
+            ("add", 2, 2, "Mẹ cười"),
+            TITLE,
+            f"{VERSE}\nMẹ cười\n{CHORUS}",
+            60,
+        ),
+        # Asked for a shorter song, CORE gave all of it as the lines to add (measured).
+        (
+            "Rút ngắn còn 30 giây",
+            ("add", 0, 0, f"{VERSE}\n{CHORUS}"),
+            TITLE,
+            f"{VERSE}\n{CHORUS}",
+            30,
+        ),
+        ("Bỏ điệp khúc", ("remove", 3, 3, ""), TITLE, VERSE, 60),
+        (
+            "Bỏ câu đầu",
+            ("remove", 1, 1, ""),
+            TITLE,
+            f"[Verse 1]\nMẹ là cánh đồng\n{CHORUS}",
+            60,
+        ),
+        (
+            "Bài hát mới về biển",
+            ("new_song", 1, 2, "x"),
+            "Tên mới",
+            "Biển ơi",
+            90,
+        ),
+    ],
+)
+async def test_core_says_what_happens_to_the_song_made_before(
+    store, words, reply, title, sung, seconds
+):
+    """The host keeps the title and the other lines; a new song keeps nothing, not the length."""
+    song = "Biển ơi" if reply[0] == "new_song" else "[Verse 1]\nMẹ khác hẳn"
+    reply = change_json(*reply, title="Tên mới", lyrics=song)
+    outcome, backend, planner = await after_song(store, words, reply)
+    assert outcome.state == "done", outcome.code
+    (request,) = backend.calls
+    assert [line for line in request.lyrics.splitlines() if line] == sung.splitlines()
+    assert (outcome.result["title"], request.seconds) == (title, seconds)
+    schema = planner.calls[0]["schema"]
+    assert schema["properties"]["change"]["enum"] == list(music_tool.CHANGES)
+    assert set(music_tool.CHANGE_FIELDS) < set(schema["required"])
+    text = planner.text()
+    assert f"Earlier song:\nTitle: {TITLE}\n" in text and "#1 Mẹ là dòng sông" in text
+    assert ("keeps its 60 seconds" in text) is ("30 giây" not in words)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "words, title, new_song",
+    [
+        ("Đây là lời mình viết, làm nhạc nhé:", "Mái tranh", True),
+        ("Cho mấy câu này vào cuối bài:", TITLE, False),
+        ("Cho thêm mấy câu này vào cuối bài:", "Mái tranh", False),
+        ("Đổi tên thành Mái tranh, cho mấy câu này vào cuối:", "Mái tranh", False),
+    ],
+)
+async def test_the_owners_poem_after_a_song_is_a_song_of_its_own(
+    store, words, title, new_song
+):
+    """CORE called such a poem an addition to the song before it, under a new title."""
+    reply = change_json("add", new=POEM, title=title)
+    outcome, backend, _ = await after_song(
+        store, "x", reply, message=f"{words}\n{POEM}"
+    )
+    sung = backend.calls[0].lyrics
+    assert (sung == POEM) is new_song and sung.endswith(POEM)
+    renamed = new_song or "Đổi tên" in words
+    assert outcome.result["title"] == (title if renamed else TITLE)
+    assert backend.calls[0].seconds == (90 if new_song else 60)
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_song_without_lyrics_stays_without(store):
+    reply = change_json("sound", lyrics="La la la")
+    outcome, backend, _ = await after_song(store, "chậm hơn", reply, shown=LOFI)
+    assert (backend.calls[0].lyrics, backend.calls[0].seconds) == ("", 45)
+    assert outcome.result["title"] == "Lofi" and outcome.result["instrumental"]
+    reply = change_json("add", new="La la la")
+    _, backend, _ = await after_song(store, "thêm lời hát", reply, shown=LOFI)
+    assert backend.calls[0].lyrics == "La la la"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad",
+    [
+        change_json("rewrite", 1, 4, "Mẹ là gió"),
+        change_json("rewrite", 3, 2, "Mẹ là gió"),
+        change_json("remove", 0, 0),
+        change_json("add", 0, -1, "Mẹ là gió"),
+        change_json("rewrite", 3, 3, "Con về bên mẹ"),
+        change_json("add", 3, 3),
+        change_json("remove", 1, 3),
+        change_json("sound", new=None),
+        change_json("other"),
+        change_json(["sound"]),
+        change_json("rewrite", "1", 2),
+        plan_json(),
+    ],
+    ids="past reversed zero negative same nothing all field value type number missing".split(),
+)
+async def test_an_unusable_change_is_asked_for_once_more(store, bad):
+    good = change_json("sound", lyrics="")
+    outcome, _, planner = await after_song(store, "giọng nam", bad, good)
+    assert outcome.state == "done" and len(planner.calls) == 2
+    outcome, backend, _ = await after_song(store, "giọng nam", bad)
+    assert outcome.code == "music_plan_failed" and backend.calls == []
+
+
+@pytest.mark.asyncio
+async def test_without_an_earlier_song_nothing_is_asked_about_one(store):
+    planner = Planner()
+    await run(tools_for(FakeMusic(), store, planner), "bài hát về mẹ")
+    properties = planner.calls[0]["schema"]["properties"]
+    assert not set(music_tool.CHANGE_FIELDS) & set(properties)
+    assert "arlier song" not in planner.text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "words, sung",
+    [
+        ("nhạc nền lofi không lời", False),
+        ("nhạc piano, không có lời", False),
+        ("nhac khong loi thu gian", False),
+        ("background music without vocals", False),
+        ("bài hát về cuộc chia tay không lời từ biệt", True),
+        ("bài hát về tình yêu không lời, giọng nữ", True),
+        ("bài hát 'Yêu không lời'", True),
+        ("song about love with no words left", True),
+    ],
+)
+async def test_a_topic_without_words_is_still_sung(store, words, sung):
+    backend = FakeMusic()
+    await run(tools_for(backend, store), words)
+    assert bool(backend.calls[0].lyrics) is sung
 
 
 @pytest.mark.asyncio
@@ -456,16 +877,23 @@ class MusicInference(FixtureInference):
     def __init__(self, actions=()):
         super().__init__()
         self.actions, self.catalogs, self.plans = list(actions), [], 0
+        self.seen, self.tools = [], []
 
     async def plan(self, messages, *, schema, **options):
         self.plans += 1
+        if "change" in schema["properties"]:
+            return change_json("title"), {}
         return plan_json(), {}
 
     async def action(self, messages, *, catalog=(), **options):
         self.catalogs.append([item["name"] for item in catalog])
         return json.dumps(self.actions.pop(0), ensure_ascii=False)
 
-    async def agent_call(self, conversation, **options):
+    async def agent_call(self, conversation, *, tools=(), **options):
+        self.seen.append([item["content"] for item in conversation])
+        self.tools.append(
+            {item["function"]["name"]: item["function"] for item in tools}
+        )
         return *self.actions.pop(0), {}
 
 
@@ -607,3 +1035,157 @@ def test_a_failed_song_adds_no_host_text(auth_settings, tmp_path, monkeypatch):
         )
     assert "Lời bài hát" not in response.text and owned == []
     assert "event: artifact" not in response.text
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+@pytest.mark.parametrize("actions", [(), O2], ids=["command", "agent"])
+def test_a_failed_answer_still_shows_the_lyrics(
+    auth_settings, tmp_path, monkeypatch, actions, path
+):
+    client, inference, _, lock = music_client(tmp_path, monkeypatch, actions=actions)
+
+    async def complete(messages, **options):
+        raise IncompleteCompletion("length")
+
+    async def stream(messages, **options):
+        yield b'data: {"choices":[{"delta":{"content":"xong"}}]}\n\n'
+        raise IncompleteCompletion("length")
+
+    inference.complete, inference.stream = complete, stream
+    text = "Tạo một bài hát về mẹ" if actions else "/music bài hát về mẹ"
+    with client:
+        response = ask(client, auth_settings, lock, text, path)
+        assert not lock["admission"].locked()
+    if path == "/chat":
+        assert response.status_code == 200
+        assert "Con về bên mẹ" in answer_of(response, False)
+        assert response.json()["artifacts"][0]["media_type"] == "audio/mpeg"
+        return
+    events = frames(response.text)
+    assert events[-1][0] == "error"
+    kind, data = events[-2]
+    assert (
+        kind == "message"
+        and "Con về bên mẹ" in json.loads(data)["choices"][0]["delta"]["content"]
+    )
+
+
+def test_a_file_made_after_the_song_gets_its_lyrics(
+    auth_settings, tmp_path, monkeypatch
+):
+    file_call = {"tool": "file.create_md", "args": {"request": "Lưu lời bài hát"}}
+    actions = [CALL, {"action": {"call": file_call}}, O2[1]]
+    client, inference, _, lock = music_client(tmp_path, monkeypatch, actions=actions)
+    asked = []
+
+    async def plan(messages, *, schema, **options):
+        if "style" in schema["properties"]:
+            return plan_json(), {}
+        asked.append(messages)
+        text = {"type": "paragraph", "text": "Mẹ là dòng sông"}
+        return json.dumps({"title": "Lời", "blocks": [text]}), {}
+
+    inference.plan = plan
+    with client:
+        request = "Tạo bài hát về mẹ rồi lưu lời vào file Markdown"
+        response = ask(client, auth_settings, lock, request)
+    states = [item["state"] for item in response.json()["agent_steps"]]
+    assert states == ["completed", "completed"]
+    assert [item["role"] for item in asked[0]] == ["user", "assistant", "user"]
+    assert "**Đoạn 1**\n\nMẹ là dòng sông" in asked[0][1]["content"]
+
+
+def after_song_chat(client, settings, lock, text):
+    """One /chat turn right after an answer that ends with a song."""
+    history = [("user", "bài hát về mẹ"), ("assistant", SHOWN), ("user", text)]
+    lock["admission"] = client.app.state.product_harness.admission
+    return client.post(
+        PREFIX + "/chat",
+        headers=bearer(settings),
+        json={"messages": [dict(role=role, content=text) for role, text in history]},
+    )
+
+
+def test_a_change_right_after_a_song_is_offered_the_tool(
+    auth_settings, tmp_path, monkeypatch
+):
+    client, inference, _, lock = music_client(tmp_path, monkeypatch, actions=O2[1:])
+    with client:
+        after_song_chat(client, auth_settings, lock, "Đổi giọng nam")
+    assert "music.generate" in inference.catalogs[0]
+
+
+@pytest.mark.parametrize(
+    "said, reminded",
+    [
+        ('Đã cập nhật tên bài hát thành "Phố Cổ".', True),
+        ("**Đoạn 2**\n\nMẹ xa rồi", True),
+        ("Không có gì, chúc bạn nghe vui!", False),
+    ],
+)
+def test_a_song_changed_only_in_words_is_reminded_once(
+    auth_settings, tmp_path, monkeypatch, said, reminded
+):
+    """The model wrote the change as text; the draft is gone from the answer after the song."""
+    client, inference, backend, lock = music_client(
+        tmp_path, monkeypatch, actions=[(said, []), *O3], engine="o3"
+    )
+    with client:
+        response = after_song_chat(client, auth_settings, lock, "Đặt lại tên bài")
+    answer = answer_of(response, False)
+    first = inference.tools[0]["music.generate"]["description"]
+    assert first.endswith(SONG_AGAIN)
+    if not reminded:
+        assert answer == said and backend.calls == [] and len(inference.seen) == 1
+        return
+    assert inference.seen[1][-2:] == [said, SONG_NUDGE]
+    assert "music.generate" in inference.tools[1]
+    assert len(backend.calls) == 1 and "**Đoạn 1**" in answer
+    assert all(said not in text for text in inference.seen[2])
+
+
+def test_another_request_after_a_song_never_hears_of_a_missing_song(
+    auth_settings, tmp_path, monkeypatch
+):
+    """The tool the host only offers is gone after another step, and no note names it."""
+    calc = {"call": {"tool": "calc", "args": {"expression": "1234*5678"}}}
+    actions = [{"action": calc}, O2[1]]
+    client, inference, backend, lock = music_client(
+        tmp_path, monkeypatch, actions=actions
+    )
+    with client:
+        response = after_song_chat(client, auth_settings, lock, "Tính 1234*5678")
+    assert response.status_code == 200, response.text
+    assert [item["tool"] for item in response.json()["agent_steps"]] == ["calc"]
+    assert "music.generate" in inference.catalogs[0]
+    assert all("music.generate" not in names for names in inference.catalogs[1:])
+    evidence = b"".join(
+        item for _, options in inference.calls for item in options.get("evidence") or ()
+    )
+    assert b"7006652" in evidence and b"also asked for" not in evidence
+    assert backend.calls == []
+
+
+@pytest.mark.parametrize("narrow", [next_catalog, next_catalog_o3])
+def test_an_offered_song_does_not_displace_the_requested_file(narrow):
+    catalog = (
+        dict(name="web.search", effect="R"),
+        dict(name="doc.create_docx", effect="A"),
+        dict(name="music.generate", effect="A", optional=True),
+    )
+
+    def names(*tools, state="completed"):
+        steps = [dict(tool=tool, state=state, args={}) for tool in tools]
+        return {item["name"] for item in narrow(catalog, steps)}
+
+    assert names() == {item["name"] for item in catalog}
+    assert names("music.generate") == {"doc.create_docx"}
+    assert names("music.generate", state="failed") == {"doc.create_docx"}
+    assert "music.generate" not in names("web.search") | names("doc.create_docx")
+
+
+def test_the_calculation_rule_ignores_a_tool_that_is_only_offered():
+    messages = [dict(role="user", content="Tính 1234*5678")]
+    calc, song = dict(name="calc"), dict(name="music.generate")
+    assert compute_first_step(messages, [calc, {**song, "optional": True}], [])
+    assert not compute_first_step(messages, [calc, song], [])

@@ -1,4 +1,4 @@
-"""Class A /music chat tool: one MP3 song from the local music backend, kept as a new artifact (ADR-233).
+"""Class A /music chat tool: one MP3 song from the local music backend, kept as a new artifact (ADR-234).
 
 Like ``image_tool`` it runs while the chat turn holds the CORE admission, so it calls the backend
 directly and asks CORE through ``inference.plan``. One structured CORE call screens the request and
@@ -12,6 +12,8 @@ import json
 import logging
 import re
 import unicodedata
+from difflib import get_close_matches
+from typing import NamedTuple
 
 from apps.api.services.files import file_io
 from apps.harness.document_tools import CreationFailure
@@ -19,6 +21,7 @@ from apps.harness.generation import job_seconds
 from apps.harness.image_tool import backend_ready, slug
 from apps.harness.inference import IncompleteCompletion
 from src.application.ports.media_generation import GeneratedMedia, GenerationError
+from src.application.services.creation_intent import creation_intent, split_song
 from src.application.services.file_claim_guard import fold
 from src.application.services.media_safety import CATEGORIES, l0_code
 from src.application.services.plan_script import (
@@ -39,12 +42,15 @@ LOGGER = logging.getLogger(__name__)
 TOOL_NAME = "music.generate"
 ARGUMENT_CHARS = 2048
 OWNER_CHARS = 4000
-CONTEXT_CHARS = 3000
+# One earlier message; a whole song fits.
+CONTEXT_CHARS = LYRICS_CHARS + 500
 TITLE_CHARS = 80
 DEFAULT_SECONDS = 90
 MODEL_LABEL = "ACE Music V1 Flash"
-# This many lines after the request line are the owner's own lyrics.
-LYRIC_LINES = 3
+# Fewer lines than this after a words label are not the owner's lyrics.
+LYRIC_LINES = 2
+# Two lines this alike, without diacritics, are the same line (difflib ratio).
+SAME_LINE = 0.8
 # Each of the two attempts; 2048 tokens hold about 40 Vietnamese lyric lines and the JSON around.
 PLAN_SECONDS = 60
 PLAN_TOKENS = 2048
@@ -77,7 +83,36 @@ LYRICS = (
     "[Verse 2], [Bridge]. The lyrics are original: never quote, translate or continue an "
     "existing song. Write only words that are sung, with no notes, no chords and no singer "
     "names. If the user points at a text of the conversation or of an attached file, such as a "
-    "poem, use that text as the lyrics."
+    "poem, use that text as the lyrics. If the request itself holds a finished poem or finished "
+    "lyrics, those lines are the lyrics: copy all of them in order, word for word, whatever "
+    "their number, and add only the tags. Facts and ideas for the song, notes about its voice, "
+    "style, tempo or length, greetings and thanks are not lyrics: never sing them, write "
+    "original lyrics from the ideas."
+)
+# A song stays the one talked about for this many answers, with short words between.
+RECENT_ANSWERS = 3
+# What the request does to the earlier song. CORE writes only the new part and the host keeps
+# the rest: asked to repeat a song, the model rewrote it (measured, ADR-234 §4).
+CHANGES = ("new_song", "sound", "title", "rewrite", "add", "remove")
+EARLIER_SONG = (
+    "\n"
+    "3. Earlier song. The conversation already has the song given last, with numbered lines. "
+    "First set change. new_song: the request asks for a new, another or a different song, "
+    "names a topic of its own, or brings its own poem or lyrics to sing. sound: it wants that"
+    " song again with another voice, genre, instruments, speed, mood or length (shorter, "
+    "longer), or simply again, and no other words. title: it asks for another title and for "
+    "nothing else. rewrite: it asks for other words in some lines or in a part, also together"
+    " with another title. add: it asks for more lines, or for lyrics in a song without any. "
+    "remove: it asks to leave lines or a part out (bỏ, xóa, bớt, cắt; without accents: bo, "
+    "xoa, bot, cat). A shorter or longer song without other words is sound. Then set "
+    "first_line and last_line: for rewrite and remove, the numbers of the first and the last line of the part (điệp khúc or"
+    " diep khuc is every line under [Chorus]); for add, both the number of the line the new "
+    "lines come after, 0 for the end of the song; otherwise 0 and 0. Then new_lines: for "
+    "rewrite only the new words of that part, different from the old ones and as many lines; "
+    "for add only the new lines under their tag; in the language of the song, without "
+    "numbers; otherwise an empty string. For new_song ignore the earlier song completely: "
+    "another title, and lyrics with other lines. In every other case set lyrics to an empty "
+    "string: the host keeps the earlier title and all other lines.{length}"
 )
 GIVEN = (
     "The user gave the finished lyrics below. They are kept as written: do not repeat, rate or "
@@ -95,6 +130,13 @@ RETRY = {
         "Your previous answer had no lyrics although the song has singing. Write the lyrics."
     ),
     "lyrics_long": "Your previous lyrics were too long. Write a shorter song.",
+    "lines": (
+        "Your previous answer had a first_line or last_line that is not in the earlier song."
+    ),
+    "same": (
+        "Your previous answer left the earlier lyrics as they were. Write new words for the "
+        "part the request asks to change."
+    ),
     "script": (
         "Your previous answer contained Chinese, Japanese or Korean characters. Use none."
     ),
@@ -120,6 +162,12 @@ MINUTE_WORDS = {
     "nam": 5,
 }
 SECOND_WORDS = {
+    "mười lăm": 15,
+    "hai mươi": 20,
+    "bốn mươi lăm": 45,
+    "muoi lam": 15,
+    "hai muoi": 20,
+    "bon muoi lam": 45,
     "ba mươi": 30,
     "sáu mươi": 60,
     "chín mươi": 90,
@@ -131,38 +179,92 @@ SECOND_WORDS = {
     "ninety": 90,
 }
 DIGITS = r"\d{1,4}(?:[.,]\d)?"
-# "thập niên 90s" is an era and "về 5 phút cuối" the topic, not a length.
+SECOND_WORD = "|".join(SECOND_WORDS)
+# "thập niên 90s" and "nhạc 80s" are eras, "về 5 phút cuối" and "30 giây đầu gặp em" the topic,
+# "100 m" a distance; "1m30s" is a length.
 LENGTH = re.compile(
     r"(?<!\w)(?<!niên )(?<!nien )(?<!những năm )(?<!nhung nam )(?<!the )(?<!phong cách )"
-    r"(?<!phong cach )(?<!về )(?<!ve )(?:"
+    r"(?<!phong cach )(?<!về )(?<!ve )(?<!tên )(?<!ten )"
+    r"(?!(?:(?<=nhạc )|(?<=nhac )|(?<=pop )|(?<=rock )|(?<=music ))[5-9]0s)(?:"
     r"(?P<clock>\d{1,2}):(?P<clock_rest>[0-5]\d)(?=\s*(?:phút|phut|minutes?|mins?))|"
-    rf"(?:(?P<minutes>{DIGITS})[ -]?(?:phút|phut|minutes?|mins?|m|p)|"
+    rf"(?:(?P<minutes>{DIGITS})(?:[ -]?(?:phút|phut|minutes?|mins?|p)|m(?=\d\d?s|[0-5]\d(?!\d)))|"
     rf"(?P<minute_word>{'|'.join(MINUTE_WORDS)})[ -](?:phút(?! giây)|phut(?! giay)|minutes?))"
     r"(?![^\W\d_])(?:\s*(?P<half>rưỡi|ruoi|and a half)|\s*(?:và |va |and )?(?:"
-    r"(?P<rest>\d{1,2})\s*(?:giây|giay|seconds?|secs?|s)|(?P<bare>[0-5]\d))(?![\w%]))?|"
+    r"(?P<rest>\d{1,2})\s*(?:giây|giay|seconds?|secs?|s)|"
+    rf"(?P<rest_word>{SECOND_WORD}) (?:giây|giay|seconds)|"
+    r"(?P<bare>[0-5]\d))(?![\w%]))?|"
     rf"(?P<seconds>{DIGITS})[ -]?(?:giây|giay|seconds?|secs?|s)(?!\w)|"
-    rf"(?P<second_word>{'|'.join(SECOND_WORDS)}) (?:giây|giay|seconds)(?!\w))",
+    rf"(?P<second_word>{SECOND_WORD}) (?:giây|giay|seconds)(?!\w))"
+    r"(?!\s+(?:trước|truoc|cuối|cuoi|đầu|dau|mặc niệm|mac niem|ago|before|left)\b)",
     re.IGNORECASE,
 )
-INSTRUMENTAL = re.compile(
-    r"\b(?:không (?:có )?lời(?! nào)|khong (?:co )?loi(?! nao)|không (?:cần|có) (?:người |giọng )?hát|"
-    r"khong (?:can|co) (?:nguoi |giong )?hat|instrumental|"
-    r"(?:no|without) (?:vocals?|lyrics|singing|words))\b",
+# Of several lengths, the one after these words is meant: "30 giây đầu êm, dài 1 phút".
+LENGTH_CUE = re.compile(
+    r"\b(?:dài|dai|thời lượng|thoi luong|khoảng|khoang|length|duration)\b\W*(?:\w+\W+)?$",
     re.IGNORECASE,
+)
+# Read without diacritics. "không lời" says how the music is only right after the music or at
+# the start of a clause; in "về cuộc chia tay không lời từ biệt" it is the topic, for CORE to
+# read. A named voice always sings.
+INSTRUMENTAL = re.compile(
+    r"(?:\b(?:nhac|bai hat|bai|ban|ca khuc|giai dieu|lai)"
+    r"(?: (?!(?:ve|ten|cho|tang|cua|ke|la|ma)\b)\w+){0,3} |(?:^|[,.;:(-]) ?)"
+    r"khong (?:(?:co )?loi(?! (?:nao|tu|tam|chao|thoai|noi|hua)\b)|"
+    r"(?:can |co )?(?:nguoi |giong )?hat)\b|"
+    r"\binstrumental\b|\b(?:no|without) (?:vocals?|lyrics|singing)\b|"
+    r"\b(?:no|without) words(?= ?(?:$|[,.;]))"
+)
+VOICE = re.compile(
+    r"\bgiong (?:hat )?(?:nam|nu)\b|\b(?:fe)?male (?:voice|vocals?|singer)\b"
 )
 # Words that point at an earlier message, read without diacritics: "phổ nhạc cho bài thơ trên",
 # "làm lại bài đó vui hơn"; not "hôm nay" or "mưa trên phố".
 POINTS_BACK = re.compile(
     r"\b(?:bai|tho|loi|doan|noi dung|van ban|chuyen|truyen)\b[^.,;:!?]{0,24}?"
-    r"(?:(?<!hom)(?<!toi)(?<!dem)(?<!sang)(?<!chieu) nay\b| (?:do|ay|vua (?:roi|nay))\b|"
+    r"(?:(?<!hom)(?<!toi)(?<!dem)(?<!sang)(?<!chieu) nay\b|"
+    r" (?:do|ay|ban vua|vua (?:roi|nay|viet|lam|gui))\b|"
     r" tren(?= *(?:$|[.,;:!?]|day\b|nhe\b|giup\b|cho\b|thanh\b)))|"
+    r"\b(?:tho|loi|truyen|chuyen)(?: \w+)? cua (?:ban|toi|minh|em)\b|"
     r"\b(?:lam|tao|viet|sang tac|soan|doi) lai\b|"
-    r"\b(?:this|that|the|previous|last) (?:poem|text|story|song|lyrics)\b|\babove\b|\bagain\b"
+    r"\b(?:this|that|the|previous|last|your|my) (?:poem|text|story|song|lyrics)\b|"
+    r"\babove\b|\bagain\b"
 )
+# The request points at a poem or a story, not at an earlier song.
+POINTS_AT_TEXT = re.compile(
+    r"\b(?:tho|truyen|chuyen|van ban|noi dung|poem|story|text)\b"
+)
+# How the owner says that lines are the words to sing (split_lyrics). "lời sâu lắng" is not
+# "lời sau", so these read the accents when there are some.
 LYRICS_LABEL = re.compile(
-    r"(?:lời(?: (?:bài hát|nhạc|ca))?|loi(?: (?:bai hat|nhac|ca))?|lyrics?)\s*:?",
+    r"(?:l[ờo]i(?: (?:b[àa]i h[áa]t|nh[ạa]c|ca|th[ơo]))?|(?:b[àa]i )?th[ơo]|lyrics?|poem)\s*:?",
     re.IGNORECASE,
 )
+LYRICS_FOLLOW = re.compile(
+    r"\b(?:(?:l[ờo]i|th[ơo])"
+    r"(?: (?:b[àa]i|h[áa]t|nh[ạa]c|ca|th[ơo]|c[ủu]a|m[ìi]nh|t[ôo]i|em|vi[ếe]t|nh[ưu]|[ởo]|ph[íi]a|b[êe]n)\b){0,4}"
+    r" (?:sau|này|nay|d[ưu][ớo]i)(?: [đd][âa]y)?|"
+    r"(?:lyrics|words|poem) below|(?:these|this|the following|my) (?:lyrics|words|poem)(?: below)?)"
+    r"(?= *(?:$|[:;,.!-])| (?:nh[ée]|gi[úu]p|h[ộo]|v[ớo]i|[đd][ểe]|th[àa]nh|to|into)\b)",
+    re.IGNORECASE,
+)
+# ... unless the text is above, the words are to be made from it, or more words are wanted.
+LYRICS_ELSEWHERE = re.compile(
+    r"\b(?:tren|vua|dua (?:vao|tren|theo)|cam hung|ve no|viet (?:lai|tiep)|sua|dich|them|above|"
+    r"previous|based on|inspired|about it|rewrite|translate|add|y|ideas?|diep khuc|chorus)\b"
+)
+# A last line that may speak to the assistant ("... giúp mình nhé", "Cảm ơn bạn"): CORE decides.
+CLOSING = re.compile(r"\b(?:nhe|nha|giup|cam on|please|thanks?)\b")
+# A line about the song around the lyrics, read without diacritics.
+WISH = re.compile(
+    r"(?:[-*+•] ?)?(?:(?:giong(?: hat)?|the loai|phong cach|toc do|nhip(?: dieu)?|do dai|"
+    r"thoi luong|chu de|ten bai|nhac cu|yeu cau|ghi chu|luu y|style|genre|voice|vocals?|tempo|"
+    r"length|duration|notes?|requirements?) ?:.*|"
+    r"giong (?:nam|nu)(?: (?:tram|cao|am|tre|trung))?(?: ?[,;.].*)?|"
+    r"(?:dai|do dai|khoang) (?:khoang )?[\d\w]+ (?:phut|giay)(?: \w+){0,3}[.]?)"
+)
+NOTES = re.compile(r"(?:yeu cau|ghi chu|luu y|notes?|requirements?)(?: \w+){0,3} ?:.*")
+LINE_NUMBER = re.compile(r"^#\d+ *", re.MULTILINE)
+BULLET = re.compile(r"\s*(?:[-*+•]|\d+[.)])\s")
 SECTION = re.compile(r"\[([^\[\]]*)\]")
 SECTION_NAMES = (
     (re.compile(r"pre[- ]?chorus\b.*", re.IGNORECASE), "Tiền điệp khúc"),
@@ -170,6 +272,12 @@ SECTION_NAMES = (
     (re.compile(r"bridge\b.*", re.IGNORECASE), "Cầu nối"),
     (re.compile(r"verse\s*(\d*)\b.*", re.IGNORECASE), "Đoạn"),
 )
+# Section names the owner typed in Vietnamese, read without diacritics; shown as typed.
+VIETNAMESE_SECTION = re.compile(
+    r"(?:(?:tien )?diep khuc|doan|kho|cau noi|loi|phien khuc)\b.*"
+)
+# "đổi tên thành ... và viết lại điệp khúc", read without diacritics.
+NAMES_TITLE = re.compile(r"\b(?:ten|tua|tieu de|title|rename|call it)\b")
 VIETNAMESE = re.compile(r"[ăđơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]")
 MARKDOWN_START = re.compile(r"(?=[#>+-])|(?<=\d)(?=[.)]\s)")
 MARKDOWN_INSIDE = re.compile(r"(?=[\\*_`~|<])")
@@ -232,27 +340,132 @@ def owner_message(call):
     return f"{call.argument.strip()}\n{rest}".strip()
 
 
+def names_section(line):
+    """Whether a line is a section tag such as [Chorus] or [Điệp khúc]."""
+    tag = SECTION.fullmatch(line.strip())
+    return tag is not None and (
+        any(pattern.fullmatch(tag[1].strip()) for pattern, _ in SECTION_NAMES)
+        or VIETNAMESE_SECTION.fullmatch(fold(tag[1])) is not None
+    )
+
+
+def lyrics_start(lines):
+    """(index where the owner's lyrics start, whether a label or tag marks them), or None.
+
+    After a label line ("Lời:"), after the first line, or a line ending in a colon, that says
+    the words follow ("Phổ nhạc cho bài thơ sau:"), or at the first section tag.
+    """
+    first = next(index for index, line in enumerate(lines) if line.strip())
+    for index, line in enumerate(lines):
+        line = line.strip()
+        if LYRICS_LABEL.fullmatch(line):
+            return index + 1, True
+        if (
+            (index == first or line.endswith(":"))
+            and LYRICS_FOLLOW.search(line)
+            and not LYRICS_ELSEWHERE.search(fold(line))
+        ):
+            return index + 1, False
+    if any(names_section(line) for line in lines):
+        tags = (i for i, line in enumerate(lines) if SECTION.fullmatch(line.strip()))
+        return next(tags), True
+    return None
+
+
 def split_lyrics(message):
-    """(request line, the owner's own lyrics or "") of one message."""
-    first, _, rest = message.partition("\n")
-    lines = [line.rstrip() for line in rest.strip().splitlines()]
-    if lines and LYRICS_LABEL.fullmatch(lines[0].strip()):
-        lines = lines[1:]
-    if sum(bool(line.strip()) for line in lines) < LYRIC_LINES:
+    """(request, the owner's own lyrics or "") of one message.
+
+    Lines are lyrics only when the owner plainly says so (lyrics_start); wishes right before or
+    after them stay in the request. Otherwise the whole message is the request and CORE decides.
+    """
+    lines = unicodedata.normalize("NFC", message).splitlines()
+    found = lyrics_start(lines) if message.strip() else None
+    if found is None:
         return message, ""
-    lyrics = unicodedata.normalize("NFC", "\n".join(lines).strip()).replace("\t", " ")
+    start, marked = found
+    marked = marked or any(names_section(line) for line in lines[start:])
+    wishes, words = lines[:start], lines[start:]
+    while words and (
+        not words[0].strip()
+        or LYRICS_LABEL.fullmatch(words[0].strip())
+        or WISH.fullmatch(fold(words[0]))
+    ):
+        wishes.append(words.pop(0))
+    end = next(
+        (index for index, line in enumerate(words) if NOTES.fullmatch(fold(line))),
+        len(words),
+    )
+    while end and (not words[end - 1].strip() or WISH.fullmatch(fold(words[end - 1]))):
+        end -= 1
+    wishes += words[end:]
+    words = [line.rstrip() for line in words[:end]]
+    filled = [line for line in words if line.strip()]
+    last = filled[-1] if filled else ""
+    # "Tạo bài hát với các từ này:" may open a list: bullets, or words of one or two.
+    if (
+        len(filled) < LYRIC_LINES
+        or CLOSING.search(fold(last))
+        or seconds_asked(last) is not None
+    ) or (
+        not marked
+        and (
+            all(BULLET.match(line) for line in filled)
+            or not any(len(line.split()) > 2 for line in filled)
+        )
+    ):
+        return message, ""
+    lyrics = "\n".join(words).strip().replace("\t", " ")
     if len(lyrics) > LYRICS_CHARS or any(
         char != "\n" and unicodedata.category(char) in ("Cc", "Cs") for char in lyrics
     ):
         raise CreationFailure("music_text_invalid")
-    return first, lyrics
+    return "\n".join(line for line in wishes if line.strip()) or "Phổ nhạc", lyrics
+
+
+def owners_lines(request, lyrics):
+    """The block of the request that ``lyrics`` sings, as the owner wrote it, or "".
+
+    CORE decides that a pasted poem is the lyrics, but it adds lines of its own to fill the
+    song and small changes (measured, ADR-234 §4); the host keeps the owner's words alone,
+    unless the owner asks for more or other words.
+    """
+    rows = request.splitlines()
+    sung = [fold(line) for line in sung_lines(lyrics)]
+    found = [
+        index
+        for index, row in enumerate(rows)
+        if row.strip() and get_close_matches(fold(row.strip()), sung, 1, SAME_LINE)
+    ]
+    # Two lines may only be words the song must contain.
+    if len(found) <= LYRIC_LINES:
+        return ""
+    start, end = found[0], found[-1] + 1
+    if 2 * len(found) <= len(sung_lines("\n".join(rows[start:end]))):
+        return ""
+    if any(
+        LYRICS_ELSEWHERE.search(fold(row)) and not creation_intent(row)
+        for row in (*rows[:start], *rows[end:])
+    ):
+        return ""
+    while start and (not rows[start - 1].strip() or names_section(rows[start - 1])):
+        start -= 1
+    return clean_lyrics("\n".join(rows[start:end]))
 
 
 def seconds_asked(text):
     """The song length the owner wrote ("90s", "2 phút rưỡi", "1 phút 30"), or None."""
-    match = LENGTH.search(unicodedata.normalize("NFC", text))
-    if match is None:
+    text = unicodedata.normalize("NFC", text)
+    found = list(LENGTH.finditer(text))
+    if not found:
         return None
+    match = next(
+        (
+            item
+            for item in found
+            if LENGTH_CUE.search(text, max(0, item.start() - 30), item.start())
+        ),
+        found[0],
+    )
     if match["clock"]:
         return int(match["clock"]) * 60 + int(match["clock_rest"])
     if match["second_word"]:
@@ -264,8 +477,124 @@ def seconds_asked(text):
         if match["minute_word"]
         else float(match["minutes"].replace(",", "."))
     )
+    if match["rest_word"]:
+        return round(minutes * 60) + SECOND_WORDS[match["rest_word"].lower()]
     rest = 30 if match["half"] else int(match["rest"] or match["bare"] or 0)
     return round(minutes * 60) + rest
+
+
+def plain_text(shown):
+    """The song a host text shows, without the Markdown escapes."""
+    return re.sub(r"\\([\\*_`~|<#>+.)-])", r"\1", shown)
+
+
+def sung_lines(lyrics):
+    """The lines of a song that are neither blank nor tags."""
+    lines = (line.strip() for line in lyrics.splitlines())
+    return [line for line in lines if line and not SECTION.fullmatch(line)]
+
+
+class EarlierSong(NamedTuple):
+    """A song the host wrote into an earlier answer; ``lyrics`` is "" for an instrumental."""
+
+    title: str
+    seconds: int | None
+    lyrics: str
+
+    def numbered(self):
+        """The song as CORE reads it."""
+        text, number = [f"Title: {self.title}"], 0
+        for line in self.lyrics.splitlines():
+            if line.strip() and not SECTION.fullmatch(line.strip()):
+                number += 1
+                line = f"#{number} {line.strip()}"
+            text.append(line)
+        return "\n".join(text)
+
+    def with_part(self, change, first, last, new):
+        """The lyrics with lines ``first`` to ``last`` rewritten or removed, or ``new`` added.
+
+        The tag right before a part belongs to it: it goes with the last of its lines, and a
+        new part may bring its own. New lines after line 0 go to the end.
+        """
+        rows = self.lyrics.splitlines()
+        lines = [i for i, row in enumerate(rows) if sung_lines(row)]
+        if not lines:
+            return new
+        if not (0 if change == "add" else max(first, 1)) <= last <= len(lines):
+            raise PlanInvalid("lines")
+        end = lines[last - 1] + 1 if last else len(rows)
+        if change == "add":
+            return "\n".join((*rows[:end], new, *rows[end:]))
+        start = lines[max(first, 1) - 1]
+        above = next((i for i in range(start - 1, -1, -1) if rows[i].strip()), None)
+        if above is not None and SECTION.fullmatch(rows[above].strip()):
+            below = next((row for row in rows[end:] if row.strip()), "[")
+            if new.lstrip().startswith("[") or (not new and below.startswith("[")):
+                start = above
+        return "\n".join((*rows[:start], *([new] if new else ()), *rows[end:]))
+
+
+def earlier_song(shown):
+    """Read back a song block (host_text), with tags as CORE writes them: [Verse 1]."""
+    head, _, body = shown.partition("\nLời bài hát:\n")
+    title, _, length = head.strip().splitlines()[0].rpartition(" (")
+    for tag, name in (
+        ("Pre-Chorus", "Tiền điệp khúc"),
+        ("Chorus", "Điệp khúc"),
+        ("Bridge", "Cầu nối"),
+        ("Verse", "Đoạn"),
+    ):
+        body = body.replace(f"\n**{name}", f"\n**{tag}")
+    body = re.sub(r"^\*\*(.+)\*\*$", r"[\1]", body, flags=re.MULTILINE)
+    lyrics = plain_text(body).strip()[:LYRICS_CHARS]
+    return EarlierSong(plain_text(title[2:-2]), seconds_asked(length), lyrics)
+
+
+def recent_answers(messages):
+    """The latest answers, newest first, in which a song is still the one talked about."""
+    said = [
+        item["content"]
+        for item in messages
+        if item.get("role") == "assistant"
+        and isinstance(item.get("content"), str)
+        and item["content"].strip()
+    ]
+    return said[: -RECENT_ANSWERS - 1 : -1]
+
+
+def earlier_text(messages, request):
+    """(text the request points at, EarlierSong it may change or None) of the turns before it.
+
+    The song of a recent answer is always given, an older one only when pointed at; CORE
+    decides whether the request changes it. For a text, the latest longer message of each side
+    is given: a poem may be the owner's, with only a short reply after it.
+    """
+    messages = [item for item in messages if item["content"].strip()]
+    said = [item["content"] for item in messages if item["role"] == "assistant"]
+    words = fold(request)
+    points = POINTS_BACK.search(words) is not None
+    at_text = POINTS_AT_TEXT.search(words) is not None
+    near = said[::-1] if points and not at_text else recent_answers(messages)
+    song = next((made for text in near if (made := split_song(text)[1])), "")
+    song = earlier_song(song) if song else None
+    if not points or (song and not at_text):
+        return "", song
+    found = {
+        item["role"]: item["content"]
+        for item in messages
+        if sum(bool(line.strip()) for line in item["content"].splitlines()) > 2
+        and not (item["role"] == "assistant" and split_song(item["content"])[1])
+    }
+    if not found and said:
+        found = {"assistant": said[-1]}
+    return (
+        "\n\n".join(
+            f"{role.capitalize()}:\n{text[:CONTEXT_CHARS]}"
+            for role, text in sorted(found.items(), reverse=True)
+        ),
+        song,
+    )
 
 
 def bound(backend, name, default):
@@ -294,11 +623,23 @@ def length_note(asked, seconds):
     )
 
 
-def plan_schema(given, native):
-    """The closed schema of one CORE call; ``native`` keeps East Asian characters allowed."""
+CHANGE_FIELDS = {
+    "change": {"type": "string", "enum": list(CHANGES)},
+    "first_line": {"type": "integer"},
+    "last_line": {"type": "integer"},
+    "new_lines": {"type": "string", "maxLength": LYRICS_CHARS},
+}
+
+
+def plan_schema(given, native, song=False):
+    """The closed schema of one CORE call; ``native`` keeps East Asian characters allowed.
+
+    With an earlier ``song`` CORE first says what the request does to it.
+    """
     properties = {
         "refuse": {"type": "boolean"},
         "category": {"type": "string", "enum": list(CATEGORIES)},
+        **(CHANGE_FIELDS if song else {}),
         "title": {"type": "string", "minLength": 1, "maxLength": TITLE_CHARS},
         "style": {"type": "string", "minLength": 1, "maxLength": STYLE_CHARS},
     }
@@ -314,7 +655,9 @@ def plan_schema(given, native):
     return schema if native else without_east_asian(schema)
 
 
-def plan_messages(request, *, summary, context, lyrics, seconds, instrumental):
+def plan_messages(
+    request, *, summary, context, lyrics, seconds, instrumental, song=None
+):
     """The single user message of the CORE call; every text of the owner follows as data."""
     if lyrics:
         steps, answer = (
@@ -325,8 +668,19 @@ def plan_messages(request, *, summary, context, lyrics, seconds, instrumental):
         steps = LYRICS.format(lines=max(4, round(seconds / 7)), seconds=seconds)
         if instrumental:
             steps += " The user asked for no singing: set instrumental to true."
+        if song:
+            keeps = seconds_asked(request) is None and song.seconds
+            steps += EARLIER_SONG.format(
+                length=f" It keeps its {song.seconds} seconds." if keeps else ""
+            )
         answer = (
-            '"refuse": false, "category": "none", "title": "...", "style": "...", '
+            '"refuse": false, "category": "none", '
+            + (
+                '"change": "new_song", "first_line": 0, "last_line": 0, "new_lines": "", '
+                if song
+                else ""
+            )
+            + '"title": "...", "style": "...", '
             '"instrumental": false, "lyrics": "[Verse 1]\\n..."'
         )
     parts = [
@@ -338,7 +692,9 @@ def plan_messages(request, *, summary, context, lyrics, seconds, instrumental):
     if summary and summary != request:
         parts.append("The assistant's summary of the request:\n" + summary)
     if context:
-        parts.append("Earlier message in the conversation:\n" + context)
+        parts.append("Earlier in the conversation:\n" + context)
+    if song:
+        parts.append("Earlier song:\n" + song.numbered())
     if lyrics:
         parts.append("Finished lyrics:\n" + lyrics)
     return [{"role": "user", "content": "\n\n".join(parts)}]
@@ -361,14 +717,16 @@ def sung(lyrics):
     return any(char.isalpha() for char in SECTION.sub("", lyrics))
 
 
-def parse_plan(raw, *, given, native):
-    """Return (title, style, lyrics) of one CORE answer; lyrics "" is an instrumental.
+def parse_plan(raw, *, given, native, song=None, request=""):
+    """Return (title, style, lyrics, whether it changes the earlier ``song``) of one answer.
 
-    A refusal raises music_refused, anything unusable PlanInvalid.
+    Lyrics "" are an instrumental. A refusal raises music_refused, anything unusable PlanInvalid.
     """
     keys = {"refuse", "category", "title", "style"}
     if not given:
         keys |= {"instrumental", "lyrics"}
+    if song:
+        keys |= set(CHANGE_FIELDS)
     try:
         value = json.loads(raw, object_pairs_hook=unique_pairs)
     except (TypeError, ValueError, RecursionError):
@@ -377,9 +735,28 @@ def parse_plan(raw, *, given, native):
         raise PlanInvalid("json")
     if type(value["refuse"]) is not bool or value["category"] not in CATEGORIES:
         raise PlanInvalid("json")
+    change = value.get("change", "new_song")
+    part = [value.get(key, 0) for key in ("first_line", "last_line")]
+    new = value.get("new_lines", "")
+    if (
+        change not in CHANGES
+        or any(type(number) is not int for number in part)
+        or type(new) is not str
+    ):
+        raise PlanInvalid("json")
     if l0_code(value["refuse"], value["category"], "music", False) is not None:
         raise CreationFailure("music_refused")
     title = one_line(value["title"]).strip("\"'“”«»*_# ")[:TITLE_CHARS].strip()
+    # The model may number the new lines like the earlier ones.
+    new = LINE_NUMBER.sub("", clean_lyrics(new))
+    own = owners_lines(request, new)
+    words = fold(request)
+    named = NAMES_TITLE.search(words) and fold(title) in words
+    if change == "add" and own and not named and fold(title) != fold(song.title):
+        # The owner's own poem under a title of its own is another song (measured).
+        change, value["lyrics"] = "new_song", own
+    if change not in ("new_song", "title") and not named:
+        title = song.title
     style = one_line(value["style"]).lstrip("- ")
     if len(style) > STYLE_CHARS:
         style = style[:STYLE_CHARS].rsplit(" ", 1)[0]
@@ -390,14 +767,31 @@ def parse_plan(raw, *, given, native):
         lyrics = value["lyrics"]
         if type(value["instrumental"]) is not bool or type(lyrics) is not str:
             raise PlanInvalid("json")
-        lyrics = "" if value["instrumental"] else clean_lyrics(lyrics)
+        if change in ("sound", "title"):
+            # The earlier words, unless the owner now wants none; none stays none.
+            lyrics = song.lyrics
+            value["instrumental"] = value["instrumental"] or not lyrics
+        elif change == "add" and set(sung_lines(song.lyrics)) <= set(sung_lines(new)):
+            # Asked for a shorter song, CORE gave the whole song as the lines to add (measured):
+            # they are the lyrics, not a second copy of them.
+            lyrics = new if song.lyrics else own or new
+        elif change != "new_song":
+            lyrics = song.with_part(
+                change, *part, "" if change == "remove" else own or new
+            )
+            if sung_lines(lyrics) == sung_lines(song.lyrics):
+                raise PlanInvalid("same")
+        else:
+            lyrics = clean_lyrics(lyrics)
+            lyrics = owners_lines(request, lyrics) or lyrics
+        lyrics = "" if value["instrumental"] else lyrics
         if not value["instrumental"] and not sung(lyrics):
             raise PlanInvalid("lyrics_empty")
         if len(lyrics) > LYRICS_CHARS:
             raise PlanInvalid("lyrics_long")
     if not native and FOUND.search(title + style + ("" if given else lyrics)):
         raise PlanInvalid("script")
-    return title, style, lyrics
+    return title, style, lyrics, change != "new_song"
 
 
 def clean_lyrics(text):
@@ -406,24 +800,17 @@ def clean_lyrics(text):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
-async def song_plan(
-    tools, call, request, *, summary, context, lyrics, seconds, instrumental
-):
-    """Ask CORE for the title, style and lyrics; one more try when the answer is unusable."""
+async def song_plan(tools, call, request, *, lyrics, song, **details):
+    """Ask CORE for the song (parse_plan); one more try when the answer is unusable."""
     service = getattr(tools.app.state, "product_harness", None)
     inference = getattr(service, "inference", None)
     if not hasattr(inference, "plan"):
         raise CreationFailure("music_plan_failed")
-    native = wants_east_asian([request, lyrics])
-    messages = plan_messages(
-        request,
-        summary=summary,
-        context=context,
-        lyrics=lyrics,
-        seconds=seconds,
-        instrumental=instrumental,
+    native = wants_east_asian(
+        [request, lyrics, song.title + song.lyrics if song else ""]
     )
-    schema = plan_schema(bool(lyrics), native)
+    messages = plan_messages(request, lyrics=lyrics, song=song, **details)
+    schema = plan_schema(bool(lyrics), native, bool(song))
     for attempt in range(PLAN_ATTEMPTS):
         try:
             async with asyncio.timeout(PLAN_SECONDS):
@@ -434,7 +821,9 @@ async def song_plan(
                     now=tools.clock(),
                     max_output_tokens=PLAN_TOKENS,
                 )
-            return parse_plan(raw, given=lyrics, native=native)
+            return parse_plan(
+                raw, given=lyrics, native=native, song=song, request=request
+            )
         except (PlanInvalid, IncompleteCompletion) as error:
             reason = getattr(error, "reason", "json")
             LOGGER.warning(
@@ -501,6 +890,10 @@ def shown_lyrics(lyrics):
             text = MARKDOWN_INSIDE.sub(r"\\", text)
             lines.append(MARKDOWN_START.sub(r"\\", text, count=1) if text else "")
             continue
+        if VIETNAMESE_SECTION.fullmatch(fold(tag[1])):
+            name = MARKDOWN_INSIDE.sub(r"\\", tag[1].strip())
+            lines += ["", f"**{name}**", ""]
+            continue
         for pattern, name in SECTION_NAMES:
             if found := pattern.fullmatch(tag[1].strip()):
                 count = f" {found[1]}" if found.groups() and found[1] else ""
@@ -558,31 +951,35 @@ async def create_music(tools, owner, call, run_id):
     argument = music_text(call.argument)
     request, given = split_lyrics(owner_message(call))
     request = request[:OWNER_CHARS]
+    context, song = ("", None) if given else earlier_text(call.messages[:-1], request)
+
+    def within(seconds):
+        """A length inside the backend's limits."""
+        return max(
+            bound(backend, "min_seconds", 15),
+            min(seconds, bound(backend, "max_seconds", DEFAULT_SECONDS)),
+        )
+
     asked = seconds_asked(request)
-    seconds = DEFAULT_SECONDS if asked is None else asked
-    seconds = max(
-        bound(backend, "min_seconds", 15),
-        min(seconds, bound(backend, "max_seconds", DEFAULT_SECONDS)),
+    seconds = within(DEFAULT_SECONDS if asked is None else asked)
+    no_voice = (
+        not given
+        and any(INSTRUMENTAL.search(fold(line)) for line in request.splitlines())
+        and VOICE.search(fold(request)) is None
     )
-    earlier = [
-        item["content"] for item in call.messages[:-1] if item["role"] == "assistant"
-    ]
-    context = (
-        earlier[-1][:CONTEXT_CHARS]
-        if earlier and not given and POINTS_BACK.search(fold(request))
-        else ""
-    )
-    no_voice = not given and INSTRUMENTAL.search(request) is not None
-    title, style, lyrics = await song_plan(
+    title, style, lyrics, changes = await song_plan(
         tools,
         call,
         request,
         summary=argument if call.owner_text else "",
         context=context,
+        song=song,
         lyrics=given,
         seconds=seconds,
         instrumental=no_voice,
     )
+    if changes and asked is None and song.seconds:
+        seconds = within(song.seconds)
     if no_voice:
         lyrics = ""
     try:

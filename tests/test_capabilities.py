@@ -213,7 +213,7 @@ def test_status_order_is_pinned():
     tools = chat_tools.ChatTools(
         type("App", (), {"state": State()})(), fetcher=object(), office=object()
     )
-    # ADR-233: "music" is listed only while its flag is on, so /status stays as it was.
+    # ADR-234: "music" is listed only while its flag is on, so /status stays as it was.
     assert tuple(tools.capabilities(False)["tools"]) == tuple(
         name for name in capabilities.STATUS_ORDER if name != "music"
     )

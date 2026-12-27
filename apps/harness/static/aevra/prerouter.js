@@ -47,10 +47,8 @@ const DOCUMENT_TARGET = "(?:slides?|trình chiếu|powerpoint|pptx|báo cáo|tà
 const CREATE_DOCUMENT = object(DOCUMENT_TARGET, "(?:tạo|create|make|generate|soạn|viết|write)", `(?:${FILLER}|file|tệp|bài|bản|bộ)`);
 // "tạo bài hát", "sáng tác một bản nhạc", "make some background music"; not "nhạc sĩ" (composer),
 // "nhạc cụ" (instrument) or a music video.
-const MUSIC_TARGET = "(?:(?:bài|bản|đoạn|khúc) (?:hát|nhạc)|bài ca(?! dao)|ca khúc|nhạc(?! sĩ| sỹ| cụ| viện| công| trưởng| kịch| lý)|(?:background |instrumental )?music(?! videos?| players?| playlists?| apps?)|songs?|instrumental|jingle)";
+const MUSIC_TARGET = "(?:(?:bài|bản|đoạn|khúc) (?:hát|nhạc)|bài ca(?! dao| ngợi)|ca khúc|nhạc(?! sĩ| sỹ| cụ| viện| công| trưởng| kịch| lý)|(?:background |instrumental )?music(?! videos?| players?| playlists?| apps?)|songs?|instrumental|jingle)";
 const CREATE_MUSIC = object(MUSIC_TARGET, "(?:tạo|create|make|generate|sáng tác|soạn|viết|làm|write|compose)");
-// With this many lines after the first one, the server takes them as the owner's own lyrics.
-const LYRIC_LINES = 3;
 const DRAW = words("vẽ|draw|sketch|paint");
 const CHART = words("biểu đồ|đồ thị|sơ đồ|lưu đồ|bảng|chart|graph|diagram|plot|table|flowchart");
 
@@ -103,11 +101,10 @@ export function searchQuery(text) {
 
 const KEPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The /music draft: one line, or the request line followed by the owner's lyrics line by line. */
+/** The /music draft with its line breaks: the server decides which lines are the owner's lyrics. */
 function musicCommand(draft) {
   const [head, ...rest] = draft.split(/\r?\n/);
-  if (rest.filter((line) => line.trim()).length < LYRIC_LINES) return `/music ${oneLine(draft)}`;
-  return `/music ${oneLine(head)}\n${rest.join("\n")}`;
+  return `/music ${[oneLine(head), ...rest].join("\n").trim()}`;
 }
 
 /** The draft's .docx attachments as { name, id }; id is the kept upload's UUID or null. */

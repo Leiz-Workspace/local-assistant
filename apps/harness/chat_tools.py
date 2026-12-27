@@ -9,7 +9,7 @@ ADR-202 D10) store a new artifact first; the four creation tools and ``/edit-doc
 content from one typed JSON plan call. ``/image`` (``image_tool``, ADR-204) stores one PNG made by
 the local image backend as a new artifact; it calls the backend directly because the caller already
 holds the CORE admission that the generation job manager would wait for. ``/music`` (``music_tool``,
-ADR-233) stores one MP3 song the same way. CORE never receives a ``tools``
+ADR-234) stores one MP3 song the same way. CORE never receives a ``tools``
 key: the seal and its sites are unchanged. Audit logs carry tool names, states, codes and sizes only, never
 queries, URLs, expressions, file names or content.
 """
@@ -170,7 +170,7 @@ STATUS = {
     "image_worker_failed": 502,
     "image_timeout": 504,
     "image_output_invalid": 502,
-    # Songs (ADR-233): the backend's codes and those of music_tool.
+    # Songs (ADR-234): the backend's codes and those of music_tool.
     "music_disabled": 503,
     "music_unavailable": 503,
     "music_busy": 429,

@@ -41,7 +41,7 @@ DELIBERATE_PRESET = "deep"
 # The explicit command of the image creation tool in CREATE_TOOLS; every other creation
 # command but MUSIC_COMMAND is a document kind.
 IMAGE_COMMAND = "image"
-# Songs are recognized from the user's words only (ADR-233): the router never offers a group for
+# Songs are recognized from the user's words only (ADR-234): the router never offers a group for
 # them, so its measured vocabulary stays as it is.
 MUSIC_COMMAND = "music"
 # Characters of the skill-name digest an audit line carries instead of the name.

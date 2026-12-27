@@ -542,25 +542,30 @@ def creation_intent(text, previous=None):
     return frozenset(found)
 
 
-# Songs and background music (music.generate, ADR-233). Kept apart from ``creation_intent``: the
+# Songs and background music (music.generate, ADR-234). Kept apart from ``creation_intent``: the
 # caller asks only while the owner's music flag is on, so nothing changes while it is off.
 MUSIC_VERB = r"tạo|làm|viết|sáng tác|soạn|sản xuất|phối|compose|make|write|create|generate|produce"
 MUSIC_NOUN_VI = (
     r"(?:bài|bản|đoạn|khúc|điệu)\s+(?:hát|nhạc|ca|ru|rap|ballad|bolero|lo-?fi|rock|pop|edm|"
     r"jazz|tình ca|dân ca|vọng cổ)|ca khúc|khúc ca|tình ca|giai điệu|nhạc"
 )
-# "nhạc sĩ" is a composer, "bài ca dao" a folk poem, "ban nhạc" a band.
+# "nhạc sĩ" is a composer, "bài ca dao" a folk poem, "bài ca ngợi" a text of praise; "bai ca
+# canh" and "bai ca koi" are about fish.
 MUSIC_NOT_AFTER_VI = (
-    r"\s+(?:sĩ|sỹ|cụ|viện|công|trưởng|lý|hội|kịch|khí|phẩm của|dao|cảnh|trắc nghiệm)"
+    r"\s+(?:sĩ|sỹ|cụ|viện|công|trưởng|lý|hội|kịch|khí|phẩm của|dao|cảnh|trắc nghiệm|"
+    r"ng[ợo]i|canh|koi)"
 )
 MUSIC_NOUN_EN = (
     r"songs?|music|tunes?|melody|melodies|jingles?|instrumentals?|instrumental tracks?|"
     r"lullaby|lullabies|ballads?|soundtracks?|backing tracks?|beats?|anthems?"
 )
-MUSIC_NOT_AFTER_EN = (
-    r"\s+(?:lyrics?|lists?|titles?|names?|ideas?|reviews?|books?|videos?|players?|apps?|"
-    r"playlists?|websites?|sites?|theory|quiz|lessons?|notes|sheets?|librar(?:y|ies)|festivals?|"
-    r"stores?|business|event|class|teacher|bot|box|room|analysis|essay)"
+# Before any other word the noun is an adjective: "a music poster", "a song request form".
+MUSIC_AFTER_EN = (
+    r"(?=\s*(?:$|[,.;:!?)\"”])|\s+[\u2013\u2014-]\s|\s+\d|\s+(?:about|for|with|without|in|to|"
+    r"that|which|called|named|titled|from|like|and|then|but|please|of|on|at|by|as|using|based|"
+    r"inspired|dedicated|describing|celebrating|featuring|telling|lasting|where|when|so|my|our|"
+    r"i|we|you|he|she|it|the|plus|again|now|today|too|instead|one|two|half|under|around|over|"
+    rf"because|before|after|since)(?!{LETTER}))"
 )
 MUSIC_FILLER_VI = (
     r"một|1|hai|2|ba|3|vài|mấy|những|các|cái|thử|ngay|luôn|nhanh|mới|thêm|đi|lại|ra|"
@@ -587,7 +592,9 @@ MUSIC_LEAD = (
     r"i want to|i need to|i'd like to|want you to|like you to|need you to|let's|help me|now|ok|"
     r"okay|hey)\s+$|"
     r"(?:giúp|hộ|giùm|dùm|cho|nhờ|với|muốn|để)\s+(?:tôi|mình|em|tớ|anh|chị|chúng tôi|bạn)\s+$|"
-    r"(?:^|[,.;:!?]\s*|(?:bạn|cậu|mày|aevra)\s+)(?:có\s+)?th[ểế]\s+$"
+    r"(?:^|[,.;:!?]\s*|(?:bạn|cậu|mày|aevra)\s+)(?:có\s+)?th[ểế]\s+$|"
+    # "Từ nội dung trên tạo ...": what the song is made from opens the sentence, not a person.
+    r"^\s*(?:từ|dựa|theo|với)\s.*\s(?:trên|này|sau|dưới|đây|đó)\s+$"
 )
 MUSIC_PERSON = r"(?:^|[,.;:!?]\s*)(?:em|anh|chị|cậu)\s+(?:(?:có\s+)?th[ểế]\s+)?$"
 MUSIC_HELP = r"\s*(?:giúp|hộ|giùm|dùm|cho)\b"
@@ -600,11 +607,14 @@ MUSIC_OPENS = (
 )
 # The rest of the sentence asks about songs, or wants the words in a file or on paper.
 MUSIC_QUESTION = (
-    r"hay (?:quá|lắm|thật|ghê)|từ đâu|ở đâu|thế nào|ra sao|như nào|bao nhiêu tiền|bao lâu thì|mất bao|cần (?:những )?gì|"
+    r"có\s(?!.*\bđược không\b).{0,60}\skhông(?=\W*$)|cần (?:học|biết)|"
+    r"hay (?:quá(?! trời)|lắm|thật|ghê)|từ đâu|ở đâu|thế nào|ra sao|như nào|bao nhiêu tiền|bao lâu thì|mất bao|cần (?:những )?gì|"
     r"(?:phần mềm|app|ứng dụng|web|trang|công cụ|năm|lúc|khi|người|ai|ca khúc|bài hát|bản nhạc)\s+"
     r"nào(?!\s+(?:cũng|đó))|của ai|là gì|where (?:do|should|can)|how (?:do|should|much|long|to)|"
     r"which (?:app|tool|software)|what (?:is|are|do|should)"
 )
+# After these the words are the topic or the title: "về nỗi nhớ không biết em ở đâu".
+MUSIC_TOPIC = r"về|kể|tên|about|called|named|titled"
 MUSIC_TO_FILE = (
     r"(?:ra|vào|sang|thành|dạng|bằng|trong|in|into|to|as)\s+"
     r"(?:(?:một|1|a|an|the|file|tệp|bản|dạng|định dạng)\s+)*"
@@ -614,20 +624,28 @@ MUSIC_TO_FILE = (
 MUSIC_WANT = (
     rf"(?:cho (?:tôi|mình|em|tớ|anh|chị)|xin|cần|muốn(?:\s+có)?)\s+(?:(?:một|1|có)\s+)*"
     rf"(?:{MUSIC_NOUN_VI})(?!{MUSIC_NOT_AFTER_VI})"
-    r"(?=\s+(?:nền|không lời|về|nói về|tặng|dành cho|cho|để|dài|vui|buồn|nhẹ))"
+    r"(?=\s+(?:nền|hiệu|không lời|về|nói về|tặng|dành cho|cho|chúc|mừng|để|dài|vui|buồn|nhẹ|"
+    r"\d+\s*(?:giây|phút|s)))"
+    r"(?!.*(?:\bhay\b|nổi tiếng|để nghe|của|gợi ý))|"
+    rf"giúp (?:tôi|mình|em)\s+(?:một|1)\s+(?:{MUSIC_NOUN_VI})(?!{MUSIC_NOT_AFTER_VI})"
     r"(?!.*(?:\bhay\b|nổi tiếng|để nghe|của|gợi ý))|"
     rf"(?:i want|i need|i'd like|give me)\s+(?:a|an|some)\s+(?:\w+\s+){{0,2}}"
-    rf"(?:{MUSIC_NOUN_EN})(?!{MUSIC_NOT_AFTER_EN})(?=\s+(?:about|for|with)\b)"
+    rf"(?:{MUSIC_NOUN_EN})(?=\s+(?:about|for|with)\b)"
 )
 # Setting words to music, or changing a song: "biến bài thơ này thành bài hát", "đổi bài hát vừa
 # rồi sang giọng nữ".
 MUSIC_SET = (
+    r"hát\s+(?:(?:cho|tặng)\s+(?:tôi|mình|em|tớ|anh|chị|bọn mình|chúng tôi)\s+)?(?:nghe\s+)?"
+    r"(?:một|1)\s+(?:bài|khúc)(?=\s*(?:$|[,.!?])|\s+(?:hát|nhạc|ca|ru|về|nói về|tặng|cho|vui|"
+    r"buồn|nhẹ|đi|nhé|nha|với|được không)\b)(?!.*(?:của|nổi tiếng|\bhay\b))|"
+    r"(?:compose|write|make|create|generate|play)\s+(?:me\s+)?an?\s+(?:[\w'-]+\s+){0,4}"
+    r"(?:music|musical|piano|guitar|violin|cello|flute|orchestral)\s+piece|"
     rf"phổ nhạc|(?:biến|chuyển|đổi)\s+(?:[\w]+\s+){{1,8}}thành\s+(?:(?:một|1)\s+)?"
     rf"(?:{MUSIC_NOUN_VI})(?!{MUSIC_NOT_AFTER_VI})|"
     r"(?:chuyển|đổi)\s+(?:bài hát|bài nhạc|ca khúc|bản nhạc)(?:\s+\w+){0,3}\s+(?:sang|thành)\s+"
     r"(?:giọng|nhạc|thể loại|phong cách|nhịp)|"
     rf"(?:turn|make|set)\s+(?:[\w']+\s+){{1,6}}(?:in)?to\s+(?:a\s+|an\s+)?(?:\w+\s+)?"
-    rf"(?:{MUSIC_NOUN_EN})(?!{MUSIC_NOT_AFTER_EN})"
+    rf"(?:{MUSIC_NOUN_EN})(?!{LETTER}){MUSIC_AFTER_EN}"
 )
 # "Một bài hát về mẹ, viết giúp mình nhé": the song comes before the verb.
 MUSIC_BEFORE_VERB = (
@@ -649,7 +667,7 @@ _MUSIC_EN = re.compile(
     rf"(?<!{LETTER})(?P<verb>{MUSIC_VERB}|sing)(?P<again>)"
     rf"(?:\s+(?:{MUSIC_FILLER_EN})(?!{LETTER})){{0,4}}"
     rf"(?:\s+(?!(?:{MUSIC_BLOCK_EN})(?!{LETTER}))[\w'-]+){{0,3}}"
-    rf"\s+(?P<noun>{MUSIC_NOUN_EN})(?!{LETTER})(?!{MUSIC_NOT_AFTER_EN}(?!{LETTER}))",
+    rf"\s+(?P<noun>{MUSIC_NOUN_EN})(?!{LETTER}){MUSIC_AFTER_EN}",
     re.IGNORECASE,
 )
 _MUSIC_WANT = re.compile(rf"(?<!{LETTER})(?:{MUSIC_WANT})", re.IGNORECASE)
@@ -661,8 +679,35 @@ _MUSIC_AND = re.compile(MUSIC_AND, re.IGNORECASE)
 _MUSIC_OPENS = re.compile(MUSIC_OPENS, re.IGNORECASE)
 _MUSIC_QUESTION = re.compile(_word(MUSIC_QUESTION), re.IGNORECASE)
 _MUSIC_TO_FILE = re.compile(_word(MUSIC_TO_FILE), re.IGNORECASE)
-_MUSIC_WORDS = re.compile(_word(r"lời|lyrics?|words"), re.IGNORECASE)
+_MUSIC_TOPIC = re.compile(_word(MUSIC_TOPIC), re.IGNORECASE)
+_MUSIC_WORDS = re.compile(
+    _word(r"lời|lyrics?|words|rồi|lưu|dùng|chèn|then|save|use"), re.IGNORECASE
+)
 _MUSIC_QUOTE = re.compile(r"\"[^\"\n]*\"|“[^“”\n]*”|«[^«»\n]*»")
+# A second thing asked for after the song: "... và một file Word", "... có lời ra file Word";
+# not a file the song is used in, "dùng trong slide".
+_MUSIC_JOINER = re.compile(
+    rf"[,;]|{_word('và|cùng|kèm|rồi|and|plus')}|"
+    rf"(?<!dùng )(?<!chèn )(?<!use ){_word(MUSIC_TO_FILE)}",
+    re.IGNORECASE,
+)
+# A song named after another thing under one verb: "tạo ảnh hoàng hôn và một bài hát về hoàng
+# hôn". Without "một" it must follow closely ("tạo ảnh bìa và bài hát"): in "tạo file Excel
+# danh sách ca sĩ và bài hát" it is what the file holds.
+_MUSIC_SECOND = re.compile(
+    rf"(?:{_word('và|cùng|kèm|and|plus')}|,)\s+(?:thêm\s+)?(?:(?P<one>(?:một|1)\s+)?"
+    rf"(?:{MUSIC_NOUN_VI})(?!{LETTER})(?!{MUSIC_NOT_AFTER_VI}(?!{LETTER}))|"
+    rf"(?P<a>an?|one)\s+(?:[\w'-]+\s+){{0,2}}?(?:{MUSIC_NOUN_EN})(?!{LETTER}){MUSIC_AFTER_EN})",
+    re.IGNORECASE,
+)
+SECOND_WORDS = 4
+# The song block the host ends an answer with (music_tool.host_text): "**title** (1 phút 30
+# giây)", a note about the length, the lyrics. "**Khởi động** (5 phút)" in a plan is none.
+_SONG_BLOCK = re.compile(
+    r"^\*\*.+\*\* \((?:\d+ phút(?: \d+ giây)?|\d+ giây)\)"
+    r"(?:\n+Bạn muốn bài dài .+)?(?:\n+Lời bài hát:\n[\s\S]+)?\s*\Z",
+    re.MULTILINE,
+)
 # A request names its song early; a longer sentence is only read this far.
 MUSIC_SENTENCE_CHARS = 1000
 
@@ -678,15 +723,21 @@ def _opens_music(sentence, match, offered):
 
 
 def _music_span(sentence, offered=False):
-    """The (start, end) of the words that ask for a new song in one sentence, or None."""
+    """(start, end of the verb, end) of the words that ask for a new song, or None.
+
+    The verb ends at the start where the request has none of its own.
+    """
+    # "cách" in "phong cách" (style) is no how-to.
+    told = sentence.replace("phong cách", "phong kiểu")
     found = _MUSIC_BEFORE_VERB.match(sentence) or _MUSIC_WANT.search(sentence)
-    if found and not _requested(sentence, found.start()):
+    if found and not _requested(told, found.start()):
         found = None
+    verb = found.start() if found else 0
     if found is None:
         for pattern in (_MUSIC_VI, _MUSIC_SET, _MUSIC_EN):
             for match in pattern.finditer(sentence):
                 if (
-                    _requested(sentence, match.start())
+                    _requested(told, match.start())
                     and _opens_music(sentence, match, offered)
                     # "tạo bài hát này" names an existing song; "làm lại bài hát này" a new one.
                     and (
@@ -696,25 +747,48 @@ def _music_span(sentence, offered=False):
                     )
                 ):
                     found = match
+                    verb = match.end("verb") if match["noun"] else match.start()
                     break
             if found:
                 break
     if found is None:
         return None
     rest = _MUSIC_QUOTE.sub(" ", sentence[found.end() :])
-    if _MUSIC_QUESTION.search(rest):
+    topic = _MUSIC_TOPIC.search(rest)
+    if _MUSIC_QUESTION.search(rest[: topic.start()] if topic else rest):
         return None
     to_file = _MUSIC_TO_FILE.search(rest)
     if to_file and not _MUSIC_WORDS.search(rest, 0, to_file.start()):
         return None
-    return found.span()
+    return found.start(), verb, found.end()
+
+
+def _music_second(sentence):
+    """Whether a request for another kind also names a song after a joiner."""
+    return any(
+        (
+            match["one"]
+            or match["a"]
+            or len(sentence[: match.start()].split()) <= SECOND_WORDS
+        )
+        and not _MUSIC_QUESTION.search(sentence, match.end())
+        and creation_intent(sentence[: match.start()])
+        for match in _MUSIC_SECOND.finditer(sentence)
+    )
+
+
+def split_song(text):
+    """(the words of an answer, the song block the host wrote after them or "")."""
+    song = _SONG_BLOCK.search(text)
+    return (text[: song.start()], text[song.start() :]) if song else (text, "")
 
 
 def music_intent(text, previous=None):
     """Return (whether the message asks for a new song, the message without those words).
 
     The second value lets the caller read the other kinds: in "tạo bài nhạc cho ảnh cưới" no
-    picture is asked for. A short agreeing reply counts when ``previous`` offered a song.
+    picture is asked for, while "tạo bài hát về mẹ và một file Word" keeps "tạo và một file
+    Word". A short agreeing reply counts when ``previous`` offered a song.
     """
     if not isinstance(text, str) or not text.strip():
         return False, text
@@ -727,8 +801,19 @@ def music_intent(text, previous=None):
             span = _music_span(sentence[0][:MUSIC_SENTENCE_CHARS])
             if span:
                 asked = True
-                kept.append(line[position : sentence.start() + span[0]])
-                position = sentence.start() + span[1]
+                start, verb, end = (sentence.start() + place for place in span)
+                joiner = _MUSIC_JOINER.search(line, end, sentence.end())
+                kept.append(line[position : verb if joiner else start] + " ")
+                # A comma before the next verbless thing would hide it from its verb.
+                position = (
+                    end
+                    if joiner is None
+                    else joiner.end()
+                    if joiner[0] in ",;"
+                    else joiner.start()
+                )
+            elif _music_second(sentence[0][:MUSIC_SENTENCE_CHARS]):
+                asked = True
         lines.append("".join(kept) + line[position:])
     if asked:
         return True, "\n".join(lines)

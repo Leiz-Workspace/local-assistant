@@ -616,7 +616,7 @@ def compose(
                     product.admission.pause_gate = gpu_admission.core_paused
                 app.state.gpu_admission = gpu_admission
                 app.state.image_backend = image_backend
-                # Songs (ADR-233) stay off unless ASSISTANT_MUSIC_GENERATION_ENABLED=1 and the
+                # Songs (ADR-234) stay off unless ASSISTANT_MUSIC_GENERATION_ENABLED=1 and the
                 # pinned weights and audio.cpp build are present; a job shares the image lease.
                 app.state.music_backend, app.state.music_readiness = (
                     create_music_backend(

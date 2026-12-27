@@ -33,7 +33,7 @@ After = Literal["create", "code", "calc"]
 # verify, 930 s) plus 30 s for the artifact write, so the inner bound always fires first.
 IMAGE_TOOL_SECONDS = 960
 # Two CORE calls of 60 s, the music backend's whole-job bound (240 s) and 60 s for the artifact
-# write, so every inner bound fires first (ADR-233).
+# write, so every inner bound fires first (ADR-234).
 MUSIC_TOOL_SECONDS = 420
 
 
