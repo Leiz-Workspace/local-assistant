@@ -2052,7 +2052,8 @@ def earlier_picture_evidence(picture):
 def earlier_pictures(body):
     """Return the earlier pictures this turn may read as untrusted evidence, or ().
 
-    The turn's own attachments replace them, and a request for a new image never reads them.
+    The turn's own attachments replace them. A request for a new image never reads them, and
+    neither does a plain "cảm ơn", which was answered with a summary of the picture.
     Whether a new file needs them is asked where the file is planned
     (``earlier_picture_need``), since only the request's meaning tells.
     """
@@ -2062,6 +2063,8 @@ def earlier_pictures(body):
     messages = [item.model_dump() for item in body.messages]
     latest = latest_user_text(messages)
     if creation_intent(latest, previous_offer(messages)) == {"image.generate"}:
+        return ()
+    if passive_retrieval.only_courtesy(latest):
         return ()
     return () if re.match(r"\s*/image\b", latest) else pictures
 

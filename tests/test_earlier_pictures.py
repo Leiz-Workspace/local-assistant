@@ -54,6 +54,20 @@ def test_a_follow_up_reads_the_earlier_picture(latest):
 
 
 @pytest.mark.parametrize(
+    "latest", ["Cảm ơn bạn", "cam on nhe", "Chào bạn!", "Thank you very much"]
+)
+def test_thanks_and_greetings_do_not_read_the_earlier_picture(latest):
+    assert routes.earlier_pictures(body(latest)) == ()
+
+
+@pytest.mark.parametrize(
+    "latest", ["Có, cảm ơn", "ok", "Cảm ơn, còn mái nhà màu gì?", "Bạn thấy gì?", "?"]
+)
+def test_an_answer_or_a_question_still_reads_the_earlier_picture(latest):
+    assert len(routes.earlier_pictures(body(latest))) == 1
+
+
+@pytest.mark.parametrize(
     "latest", ["Tạo cho tôi ảnh một tô phở", "/image một tô phở giống ảnh trên"]
 )
 def test_a_new_image_does_not_read_the_earlier_picture(latest):

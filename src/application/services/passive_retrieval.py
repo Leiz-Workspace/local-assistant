@@ -162,6 +162,19 @@ def worth_retrieving(text) -> bool:
     return arithmetic_expression(line) is None
 
 
+# Words that only soften a greeting or thanks, folded; "có" and "ok" are answers, not courtesy.
+_COURTESY = frozenset(fold(word) for word in GREETING_WORDS) | frozenset(
+    "ban nhe nha nhieu a em anh chi minh toi rat lam very much so you".split()
+)
+
+
+def only_courtesy(text) -> bool:
+    """Whether the text only greets or thanks, so nothing in the conversation answers it."""
+    words = _WORD.findall(fold(text)) if isinstance(text, str) else []
+    known = {fold(word) for word in GREETING_WORDS}
+    return any(word in known for word in words) and _COURTESY.issuperset(words)
+
+
 def query_text(text) -> str:
     """Cut the latest user text to MAX_QUERY_BYTES on a character boundary."""
     data = text.strip().encode("utf-8")[:MAX_QUERY_BYTES]

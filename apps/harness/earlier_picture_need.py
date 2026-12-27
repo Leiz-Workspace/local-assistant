@@ -29,11 +29,14 @@ QUESTION = (
     "picture.\n"
     "needs_picture is true when the request names that picture or the thing it shows as the "
     "source (convert it, export it, describe it, copy its text or table), or when the request "
-    "gives no subject of its own, so it can only mean what was just discussed, or when it says "
-    "yes to an offer to make a file from the picture.\n"
+    "gives no subject of its own, so it can only mean what was just discussed.\n"
     "needs_picture is false when the request states its own subject or supplies its own text, "
-    "even if it asks for illustrations or uses words such as photo, invoice or notice in "
-    "general. In Vietnamese without accents, 'anh' may mean a man, not a picture."
+    "even if it asks for illustrations, says where pictures go on the page, or uses words such "
+    "as photo, invoice or notice in general.\n"
+    "When the request says yes, alone or with more wishes for the file, the subject is the "
+    "one of the offer in assistant_said_before: true if that offer is about the picture's "
+    "content, false if it is about anything else, whatever the picture shows.\n"
+    "In Vietnamese without accents, 'anh' may mean a man, not a picture."
 )
 
 
