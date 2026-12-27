@@ -2,7 +2,8 @@
 
 ~/.config/aevra/gpu-workers.json names this script for the job kind ``video``. The host broker
 starts it after CORE is paused, with stdin closed and a minimal environment, in the job's private
-directory, where the app has already written ``request.json`` and ``first_frame``. The script:
+directory, where the app has already written ``request.json`` and ``first_frame`` (or one
+``first_frame_NN`` per shot of a spoken clip, ADR-235). The script:
 
 1. checks the request again against the pinned model config, so only sampling, sizes and lengths
    the host fixed can reach the worker;
@@ -82,9 +83,22 @@ def private_dir(path):
 
 
 def checked_request(raw, backend, config):
-    """Refuse any request the app would not have written for this pinned config."""
+    """Refuse any request the app would not have written for this pinned config.
+
+    Return the names of its first frames in the job directory: one, or one per shot (ADR-235).
+    """
     try:
         value = json.loads(raw)
+        if type(value) is dict and "shots" in value:
+            body = backend.shots_body(
+                config, value["width"], value["height"], value["shots"]
+            )
+            if value != body:
+                raise ValueError("shots")
+            return [
+                video.JOB_SHOT_FRAME.format(index)
+                for index in range(len(body["shots"]))
+            ]
         seconds, rest = divmod(value["frames"] - 1, value["fps"])
         request = GenerationRequest(
             kind="video",
@@ -103,6 +117,7 @@ def checked_request(raw, backend, config):
         same = False
     if not same:
         raise GenerationError("video_request_invalid")
+    return [video.JOB_FIRST_FRAME]
 
 
 def open_job_file(path, high):
@@ -122,9 +137,10 @@ def plan(job_dir, uv, backend, *, gpus, memory):
     except video.ConfigError:
         raise GenerationError("video_unavailable") from None
     request = open_job_file(job_dir / video.JOB_REQUEST, REQUEST_BYTES)
-    checked_request(os.pread(request, REQUEST_BYTES + 1, 0), backend, config)
-    first_frame = job_dir / video.JOB_FIRST_FRAME
-    os.close(open_job_file(first_frame, video.MAX_FIRST_FRAME_BYTES))
+    names = checked_request(os.pread(request, REQUEST_BYTES + 1, 0), backend, config)
+    first_frames = [job_dir / name for name in names]
+    for path in first_frames:
+        os.close(open_job_file(path, video.MAX_FIRST_FRAME_BYTES))
     dirs = backend.find_files(config)
     if (
         dirs is None
@@ -141,7 +157,7 @@ def plan(job_dir, uv, backend, *, gpus, memory):
     if available is None or available < config.envelope["min_available_mib"]:
         print(f"video_job_memory available_mib={available}")
         raise GenerationError("video_memory_insufficient")
-    argv = backend.argv(uv, dirs, config, first_frame, job_dir / video.JOB_FRAMES)
+    argv = backend.argv(uv, dirs, config, first_frames, job_dir / video.JOB_FRAMES)
     return request, argv, backend.child_env(index, job_dir)
 
 

@@ -950,6 +950,10 @@ VIDEO_NOTE = (
     "Nếu họ muốn một video mới, hãy chỉ họ lệnh đó trong một hoặc hai câu. Không nói là không "
     "làm được, không giới thiệu phần mềm hay dịch vụ bên ngoài, không nói là đã tạo video."
 )
+DIALOGUE_NOTE = (
+    " Trong khung đó có mục “Có lời thoại”: Aevra viết lời, dùng nhiều giọng nam nữ khác nhau và "
+    "thêm phụ đề, nên cũng làm được video nhiều người nói chuyện."
+)
 VIDEO_WORDS = re.compile(r"\b(?:video|clip|đoạn phim|doan phim)\b", re.IGNORECASE)
 VIDEO_VERBS = re.compile(
     r"\b(?:tạo|làm|dựng|biến|chuyển|quay|tao|lam|dung|bien|chuyen|make|create|generate|turn|"
@@ -963,11 +967,42 @@ def video_note(request, text):
     if request is None or not VIDEO_WORDS.search(text) or not VIDEO_VERBS.search(text):
         return ""
     generation = getattr(request.app.state, "generation_jobs", None)
-    if generation is None or not video_capability(request.app, generation).get(
-        "available"
-    ):
+    if generation is None:
         return ""
-    return VIDEO_NOTE
+    video = video_capability(request.app, generation)
+    if not video.get("available"):
+        return ""
+    talking = video.get("dialogue", {}).get("available")
+    return VIDEO_NOTE + DIALOGUE_NOTE if talking else VIDEO_NOTE
+
+
+def dialogue_capability(app, generation, video_reason):
+    """The spoken clip part of the /status video block, or {} while its flag is off (ADR-235)."""
+    if "dialogue" not in getattr(generation, "enabled", ()):
+        return {}
+    from apps.harness.gpu_jobs import downtime_minutes
+    from src.application.services.dialogue_script import MAX_LINES, MAX_PEOPLE
+
+    backend = generation.backends.get("dialogue")
+    if backend is None:
+        reason = app.state.dialogue_readiness.reason
+    elif video_reason != "configured":
+        reason = video_reason
+    elif not generation.available("dialogue"):
+        reason = "generation_capability_unavailable"
+    else:
+        reason = "configured"
+    return dict(
+        dialogue=dict(
+            available=reason == "configured",
+            reason=reason,
+            people=MAX_PEOPLE,
+            lines=MAX_LINES,
+            minutes=None
+            if backend is None
+            else downtime_minutes(backend.exclusive_seconds),
+        )
+    )
 
 
 def video_capability(app, generation):
@@ -1009,6 +1044,7 @@ def video_capability(app, generation):
         **offer,
         consent_required=True,
         minutes=downtime_minutes(EXCLUSIVE_SECONDS),
+        **dialogue_capability(app, generation, reason),
     )
 
 
@@ -5773,10 +5809,10 @@ async def read_clip_wish(body: ClipWishInput, request: Request):
     """
     _, service = await owner_service(request)
     generation = getattr(request.app.state, "generation_jobs", None)
-    if generation is None or not video_capability(request.app, generation).get(
-        "available"
-    ):
+    video = {} if generation is None else video_capability(request.app, generation)
+    if not video.get("available"):
         return {"clip": None}
+    talk = bool(video.get("dialogue", {}).get("available"))
     try:
         async with asyncio.timeout(CLIP_WISH_WAIT_SECONDS):
             await service.admission.acquire()
@@ -5784,7 +5820,7 @@ async def read_clip_wish(body: ClipWishInput, request: Request):
         LOGGER.info("clip_wish_skipped reason=inference_busy")
         return {"clip": None}
     try:
-        wish = await request_intent.clip_wish(service.inference, body.text)
+        wish = await request_intent.clip_wish(service.inference, body.text, talk)
     finally:
         service.admission.release()
     if wish is None:
@@ -5795,6 +5831,7 @@ async def read_clip_wish(body: ClipWishInput, request: Request):
             "seconds": wish.seconds,
             "portrait": wish.portrait,
             "from_picture": wish.from_picture,
+            "talk": wish.talk,
         }
     }
 

@@ -766,6 +766,20 @@ async def test_video_review_samples_frames_and_requires_the_painted_label():
         with pytest.raises(GenerationError) as error:
             await review.review(request, media(MP4, "video/mp4", broken))
         assert error.value.code == code
+    # Every shot of a spoken clip is looked at, in runs of at most 8 frames (ADR-235).
+    places = [16 + 33 * shot for shot in range(18)]
+    spoken = GenerationRequest(kind="dialogue", prompt="x", width=832, height=480)
+    shots = {"frames": 33 * 18, "fps": 16, "ai_label": True, "review_frames": places}
+    sampler.calls.clear()
+    await review.review(spoken, media(MP4, "video/mp4", shots))
+    seen = [target for _, targets, _ in sampler.calls for target in targets]
+    assert [len(targets) for _, targets, _ in sampler.calls] == [8, 8, 2]
+    assert seen == [place * 1000 // 16 for place in places]
+    assert classifier.calls[-1]["frames"] == 18
+    for value in (None, [], [33 * 18], ["1"]):
+        with pytest.raises(GenerationError, match="media_safety_unavailable"):
+            broken = {**shots, "review_frames": value}
+            await review.review(spoken, media(MP4, "video/mp4", broken))
     failing = MediaReview(FakeClassifier(), vision, sampler=FakeSampler(OSError("x")))
     with pytest.raises(GenerationError) as error:
         await failing.review(request, media(MP4, "video/mp4", details))
@@ -981,8 +995,7 @@ async def test_visual_v2_kinds_are_never_admitted_without_the_review(store):
 @pytest.mark.asyncio
 async def test_screened_kinds_are_never_admitted_without_the_l0_screen(store):
     """image_edit, video, lipsync and speech need a prepare hook marked as the L0 screen."""
-    backends = {kind: VideoBackend() for kind in ("image_edit", "video", "lipsync")}
-    backends["speech"] = VideoBackend()
+    backends = {kind: VideoBackend() for kind in SCREEN_KINDS}
     backends["image"] = VideoBackend()
 
     async def unmarked(owner, request, inputs):

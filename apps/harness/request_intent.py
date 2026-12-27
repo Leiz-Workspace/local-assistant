@@ -46,18 +46,30 @@ CLIP_SCHEMA = {
         "seconds": {"type": "integer", "minimum": 0, "maximum": 60},
         "shape": {"type": "string", "enum": ["tall", "wide", "not_said"]},
         "from_picture": {"type": "boolean"},
+        "people_talk": {"type": "boolean"},
     },
-    "required": ["wants_clip", "scene", "seconds", "shape", "from_picture"],
+    "required": [
+        "wants_clip",
+        "scene",
+        "seconds",
+        "shape",
+        "from_picture",
+        "people_talk",
+    ],
     "additionalProperties": False,
 }
 CLIP_QUESTION = (
-    "The assistant's host can film a new silent clip of a few seconds from a description or "
-    "from a picture in the conversation. Decide whether the user's message asks the assistant "
-    "to make such a clip now.\n"
-    "wants_clip is true when the clip itself is what the assistant should deliver, also when "
-    "it is asked politely as a question (can you turn this picture into a video?).\n"
-    "wants_clip is false when the user wants words, code or advice instead, even for a video "
-    "they plan to make themselves: a script, ideas, a title, captions, an outline, a command, a "
+    "The assistant's host films clips itself: silent ones of a few seconds from a description or "
+    "from a picture in the conversation, and longer ones in which people talk with real voices. "
+    "Decide whether the user's message asks the assistant for such a clip now.\n"
+    "wants_clip is true when the clip itself is what the assistant should deliver, whatever is "
+    "in it: a place, an animal, a story, or people who talk, argue, teach or tell something. "
+    "Make, film or create a video of two people discussing something is true: the host writes "
+    "the words and films it. A message that only says video or clip and what it shows is such "
+    "a request too. It is also true when it is asked politely as a question (can you "
+    "turn this picture into a video?).\n"
+    "wants_clip is false when the user names words, code or advice as the thing to deliver, even "
+    "for a video they plan to make themselves: a script, ideas, a title, captions, an outline, a command, a "
     "program, a tool or app to use, costs, steps, how-to. It is also false for a general "
     "question about videos, a note, plan or to-do list, a statement about the user's work, a "
     "text to translate, and for editing, cutting, summarising or finding an existing video.\n"
@@ -68,7 +80,10 @@ CLIP_QUESTION = (
     "horizontal or 16:9, else not_said.\n"
     "from_picture: true when the clip should start from or bring to life a picture the user "
     "points at (this picture, the photo above, it), false when no such picture is meant. In "
-    "Vietnamese 'anh' may also mean a man."
+    "Vietnamese 'anh' may also mean a man.\n"
+    "people_talk: true when people in the clip are to be heard speaking: a conversation, an "
+    "interview, a sketch, someone telling or introducing something, or lines to be said. False "
+    "when nobody has to be heard."
 )
 
 SHAPES = ("square", "tall", "wide", "long_tall", "long_wide", "not_said")
@@ -103,6 +118,7 @@ class ClipWish:
     seconds: int | None
     portrait: bool | None
     from_picture: bool
+    talk: bool = False
 
 
 async def ask(inference, kind, question, schema, data):
@@ -146,8 +162,11 @@ async def wants_song(inference, text):
     return wanted
 
 
-async def clip_wish(inference, text):
-    """The clip a message asks the host to make, or None when it asks for something else."""
+async def clip_wish(inference, text, talk=False):
+    """The clip a message asks the host to make, or None when it asks for something else.
+
+    ``talk`` says whether this host can make spoken clips; without it every clip is silent.
+    """
     answer = await ask(
         inference,
         "clip",
@@ -159,11 +178,14 @@ async def clip_wish(inference, text):
     LOGGER.info("request_intent kind=clip wanted=%s", wanted)
     if not wanted:
         return None
+    talk = talk and answer["people_talk"] is True and answer["from_picture"] is not True
     return ClipWish(
-        " ".join(answer["scene"].split()),
+        # The script writer needs every word: names, lines and line breaks included (ADR-235).
+        text.strip() if talk else " ".join(answer["scene"].split()),
         answer["seconds"] or None,
         {"tall": True, "wide": False}.get(answer["shape"]),
         answer["from_picture"] is True,
+        talk,
     )
 
 

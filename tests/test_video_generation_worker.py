@@ -143,6 +143,51 @@ def test_the_host_request_for_the_committed_config_passes_the_worker_check():
         assert read(value)["frames"] == 81
 
 
+def shots_body(*frames, **over):
+    """Return a valid request of several shots (ADR-235)."""
+    value = body(frames=sum(frames))
+    del value["prompt"], value["seed"]
+    value["shots"] = [
+        dict(prompt=f"shot {index}", frames=count, seed=index)
+        for index, count in enumerate(frames)
+    ]
+    return {**value, **over}
+
+
+def test_several_shots_share_one_request():
+    value = read(shots_body(33, 81))
+    assert [row["frames"] for row in worker.shot_list(value)] == [33, 81]
+    assert worker.shot_list(read(body())) == [
+        dict(prompt=body()["prompt"], frames=81, seed=7)
+    ]
+    # The clip may be longer than one shot ever is.
+    assert read(shots_body(*[49] * worker.MAX_SHOTS))["frames"] == 49 * 24
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        shots_body(33, 81, frames=113),
+        shots_body(33, 81, prompt="x"),
+        shots_body(33, 81, seed=1),
+        shots_body(33, 81, frames=True),
+        shots_body(33, 82),
+        shots_body(125),
+        shots_body(*[33] * (worker.MAX_SHOTS + 1)),
+        shots_body(33, shots=[]),
+        shots_body(33, shots={}),
+        shots_body(33, shots=["x"]),
+        shots_body(33, shots=[dict(prompt=" ", frames=33, seed=1)]),
+        shots_body(33, shots=[dict(prompt="x", frames=33, seed=-1)]),
+        shots_body(33, shots=[dict(prompt="x", frames=33)]),
+        shots_body(33, shots=[dict(prompt="x", frames=33, seed=1, steps=9)]),
+    ],
+)
+def test_unusable_shots_are_refused(value):
+    with pytest.raises(ValueError):
+        read(value)
+
+
 # --- step split -----------------------------------------------------------------------------
 
 
@@ -340,6 +385,24 @@ def test_a_missing_torch_is_a_worker_failure(isolated, paths, monkeypatch):
     assert run(argv_for(paths), body())[1] == [
         {"ok": False, "code": "video_worker_failed"}
     ]
+
+
+def test_every_shot_needs_a_first_frame_of_its_own(
+    isolated, paths, tmp_path, monkeypatch
+):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    second = tmp_path / "second-frame"
+    argv = argv_for(paths)
+    both = [*argv, "--first-frame", str(second)]
+    for command, request, code in (
+        (argv, shots_body(33, 33), "video_request_invalid"),
+        (both, body(), "video_request_invalid"),
+        # The second picture is absent, then present: only then does the work start.
+        (both, shots_body(33, 33), "video_worker_paths_invalid"),
+    ):
+        assert run(command, request) == (2, [{"ok": False, "code": code}])
+    second.write_bytes(b"x")
+    assert run(both, shots_body(33, 33))[1][-1]["code"] == "video_worker_failed"
 
 
 @pytest.fixture

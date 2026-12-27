@@ -522,17 +522,23 @@ class GenerationJobs:
             raise GenerationError("generation_busy") from None
 
     async def screen_first_frame(self, request, plan, identifier):
-        """Run the L1 picture check on a first frame the image model drew; a flag refuses the job."""
-        frame = ResolvedInput(
-            "first_frame",
-            str(identifier),
-            "image/png",
-            hashlib.sha256(plan.picture).hexdigest(),
-            plan.picture,
+        """Run the L1 picture check on every picture the image model drew; a flag refuses the job.
+
+        A spoken clip (ADR-235) has several: everyone together, then each person.
+        """
+        frames = tuple(
+            ResolvedInput(
+                "first_frame",
+                str(identifier),
+                "image/png",
+                hashlib.sha256(picture).hexdigest(),
+                picture,
+            )
+            for picture in getattr(plan, "pictures", None) or (plan.picture,)
         )
         try:
             async with asyncio.timeout(prepare_seconds(self.prepare)):
-                await self.screen(request, (frame,), str(identifier))
+                await self.screen(request, frames, str(identifier))
         except TimeoutError:
             raise GenerationError("generation_prepare_timeout") from None
         except GenerationError as error:
@@ -604,13 +610,17 @@ class GenerationJobs:
         job = self.exclusive_jobs.propose(
             owner,
             backend.exclusive_kind,
-            backend.exclusive_seconds,
+            # A spoken clip asks for the time its own shots need.
+            getattr(plan, "worker_seconds", None) or backend.exclusive_seconds,
             prepare=write,
             collect=collect,
             failed=failed,
         )
         row.pop("progress", None)
         row.update(state="awaiting_approval", gpu_job_id=job["id"])
+        if hasattr(plan, "shown"):
+            # The owner reads the script before approving; it is never logged.
+            row["script"] = plan.shown()
         LOGGER.info(
             "generation_job_proposed job_id=%s gpu_job_id=%s", identifier, job["id"]
         )

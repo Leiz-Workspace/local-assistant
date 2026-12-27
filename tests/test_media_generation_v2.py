@@ -444,9 +444,13 @@ def test_kind_limits_match_the_adr_227_envelope():
         "image": "png",
         "image_edit": "png",
         "video": "mp4",
+        "dialogue": "mp4",
         "lipsync": "mp4",
         "speech": "wav",
     }
+    # A spoken clip films several shots in one pause (ADR-235).
+    assert KIND_LIMITS["dialogue"].max_job_seconds == 2700
+    assert KIND_LIMITS["dialogue"].max_media_seconds == 75
     assert not KIND_LIMITS["image"].persist and KIND_LIMITS["video"].persist
     assert KIND_LIMITS["video"].max_media_seconds == 8
     assert KIND_LIMITS["lipsync"].max_media_seconds == 30
@@ -489,7 +493,7 @@ def test_media_flags_default_off_and_only_exact_one_enables(caplog):
     everything = media_flags.enabled_kinds(
         {variable: "1" for variable in media_flags.KIND_FLAGS.values()}
     )
-    assert everything == {"image", "image_edit", "video", "speech"}
+    assert everything == {"image", "image_edit", "video", "dialogue", "speech"}
     # Lip sync was dropped (ADR-227 §16): its old flag admits nothing.
     assert media_flags.enabled_kinds({"ASSISTANT_LIPSYNC_ENABLED": "1"}) == {"image"}
     caplog.set_level(logging.WARNING, logger=media_flags.__name__)

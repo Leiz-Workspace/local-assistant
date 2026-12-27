@@ -10,7 +10,7 @@ const AEVRA = "../apps/harness/static/aevra";
 const {
   HOST_ONLY_TEXT, LOST, LOST_CONTACT_ERRORS, MAX_ERROR_POLL_MS, MAX_PICTURE_BYTES, MAX_POLL_MS, STATE_TEXT, VIDEO_JOBS_KEY,
   applyVideo, createVideoTracker, firstFramePictures, nextVideoPoll, onHost, sizeLabel, videoCapability, videoCommand,
-  videoErrorText, videoJobView, videoLine, videoRequest, videoSlashCommand, videoWish, clipWish, mentionsClip,
+  videoErrorText, videoJobView, videoLine, videoRequest, videoSlashCommand, videoWish, clipWish, mentionsClip, videoScript,
 } = await import(`${AEVRA}/video_job.js`);
 const { ERRORS } = await import(`${AEVRA}/api.js`);
 const { MAX_SLASH_ITEMS, slashItems } = await import(`${AEVRA}/slash.js`);
@@ -35,7 +35,7 @@ test("no video block in /status means no capability, no command and no menu entr
 });
 
 test("the capability takes sizes, seconds and minutes from the server", () => {
-  assert.deepEqual(READY, { available: true, reason: null, sizes: [{ width: 832, height: 480 }, { width: 480, height: 832 }], seconds: 5, fps: 16, minutes: 13 });
+  assert.deepEqual(READY, { available: true, reason: null, sizes: [{ width: 832, height: 480 }, { width: 480, height: 832 }], seconds: 5, fps: 16, minutes: 13, talk: null });
   assert.equal(sizeLabel(READY.sizes[0]), "Ngang (832×480)");
   assert.equal(sizeLabel(READY.sizes[1]), "Dọc (480×832)");
 });
@@ -123,8 +123,9 @@ test("the server is asked only about a message that speaks of clips", () => {
 });
 
 test("the server's reading fills the form, anything else means no clip", () => {
-  assert.deepEqual(clipWish({ clip: { prompt: "mưa rơi", seconds: 3, portrait: true, from_picture: true } }), { prompt: "mưa rơi", seconds: 3, portrait: true, fromPicture: true });
-  assert.deepEqual(clipWish({ clip: { prompt: "", seconds: null, portrait: null, from_picture: false } }), { prompt: "", seconds: null, portrait: null, fromPicture: false });
+  assert.deepEqual(clipWish({ clip: { prompt: "mưa rơi", seconds: 3, portrait: true, from_picture: true } }), { prompt: "mưa rơi", seconds: 3, portrait: true, fromPicture: true, talk: false });
+  assert.equal(clipWish({ clip: { prompt: "Bố: đi thôi", talk: true } }).talk, true);
+  assert.deepEqual(clipWish({ clip: { prompt: "", seconds: null, portrait: null, from_picture: false } }), { prompt: "", seconds: null, portrait: null, fromPicture: false, talk: false });
   for (const answer of [null, undefined, {}, { clip: null }, { clip: "x" }, { clip: { seconds: 3 } }]) assert.equal(clipWish(answer), null);
 });
 
@@ -480,4 +481,56 @@ test("a cancel that failed gives the button back and reports the error", async (
   // An unknown message has nothing to cancel.
   await tracker.cancel("other");
   assert.equal(seen.posts.length, 1);
+});
+
+// --- spoken clips (ADR-235) ---
+const TALKING = videoCapability({ video: { ...STATUS.video, dialogue: { available: true, reason: "configured", people: 6, lines: 12, minutes: 44 } } });
+const SCRIPT = { title: "Cuối tuần", people: [{ name: "Bố", voice: "Minh Đức" }, { name: "Mẹ", voice: "Đoan Trang" }], lines: [{ name: "Bố", text: "Mình đi đâu nhỉ?" }, { name: "Mẹ", text: "Đi biển nhé!" }] };
+
+test("the spoken clip part of the capability is read with its own reason", () => {
+  assert.deepEqual(TALKING.talk, { available: true, reason: null, people: 6, lines: 12, minutes: 44 });
+  const off = (dialogue, more = {}) => videoCapability({ video: { ...STATUS.video, ...more, dialogue } }).talk;
+  assert.equal(off({ available: false, reason: "dialogue_voice_unavailable", minutes: null }).reason, "dialogue_voice_unavailable");
+  assert.equal(off({ available: true, reason: "configured", people: "6", lines: 12 }).available, false);
+  for (const block of [undefined, null, [], "on"]) assert.equal(off(block), null);
+  assert.equal(off({ available: true, people: 6, lines: 12 }, { available: false, reason: "uv_missing" }), null);
+});
+
+test("a spoken clip asks for no length and no picture", () => {
+  const wanted = { prompt: " Bố và mẹ nói chuyện ", width: 832, height: 480, seconds: 5, talk: true, capability: TALKING };
+  assert.deepEqual(videoRequest(wanted), { body: { kind: "dialogue", prompt: "Bố và mẹ nói chuyện", width: 832, height: 480 } });
+  assert.deepEqual(videoRequest({ ...wanted, capability: READY }), { error: "dialogue_video_disabled" });
+  assert.equal(videoRequest({ ...wanted, talk: false }).body.kind, "video");
+  assert.equal(videoRequest({ ...wanted, width: 1280, height: 704 }).error, "video_options_invalid");
+});
+
+test("the script is bounded text and unusable ones are dropped", () => {
+  assert.deepEqual(videoScript(SCRIPT), SCRIPT);
+  for (const value of [null, {}, { people: [], lines: [] }, { people: [], lines: [{ name: "", text: "x" }] }, { lines: "x", people: [] }]) assert.equal(videoScript(value), null);
+  assert.equal(videoScript({ ...SCRIPT, lines: Array(80).fill(SCRIPT.lines[0]) }).lines.length, 24);
+  assert.equal(videoScript({ ...SCRIPT, lines: [{ name: "Bố", text: "a".repeat(900) }] }).lines[0].text.length, 400);
+});
+
+test("a spoken clip shows its script before the approval and keeps it in the answer", () => {
+  const waiting = videoJobView(row("awaiting_approval", { kind: "dialogue", gpu_job_id: GPU_JOB, script: SCRIPT }));
+  assert.deepEqual([waiting.talk, waiting.script], [true, SCRIPT]);
+  const line = videoLine(waiting);
+  assert.match(line.text, /đọc lời thoại/);
+  assert.equal(line.review, true);
+  assert.match(videoLine(videoJobView(row("preparing", { kind: "dialogue" }))).text, /viết lời/);
+  assert.match(videoLine(videoJobView(row("preparing", { kind: "dialogue", progress: { phase: "first_frame" } }))).text, /vẽ nhân vật/);
+  const message = { content: "", video: { id: JOB, width: 832, height: 480, seconds: null, talk: true } };
+  applyVideo(message, videoJobView(finished({ kind: "dialogue", script: SCRIPT, details: { duration_seconds: 18.375 } })), () => true);
+  assert.match(message.content, /có lời thoại dài 18 giây, khung 832×480/);
+  assert.match(message.content, /- Mẹ: Đi biển nhé!/);
+  assert.equal("talk" in videoJobView(finished()), false);
+});
+
+test("every code of a spoken clip has its own Vietnamese text", () => {
+  const codes = [...source("src/infrastructure/dialogue_video.py").matchAll(/"(dialogue_[a-z_]+)"/g)].map((match) => match[1]);
+  assert.ok(codes.length > 10);
+  for (const code of codes.filter((item) => item !== "dialogue_video_ready")) {
+    assert.match(videoErrorText(code), VIETNAMESE);
+    assert.ok(!videoErrorText(code).includes(code), code);
+  }
 });

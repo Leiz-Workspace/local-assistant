@@ -326,3 +326,55 @@ def test_a_group_kill_ends_the_worker(job, layout):  # noqa: F811
     os.killpg(process.pid, signal.SIGTERM)
     assert process.wait(timeout=30) == -signal.SIGTERM
     assert module.read_receipt(receipt) is None
+
+
+@pytest.fixture
+def shots(job):
+    """The job directory of a clip of two shots (ADR-235); returns its request."""
+    backend, folder = job["backend"], job["dir"]
+    rows = [dict(prompt=f"shot {n}", frames=FPS + 1, seed=n) for n in range(2)]
+    body = backend.shots_body(job["plan"].config, WIDTH, HEIGHT, rows)
+    (folder / module.JOB_FIRST_FRAME).unlink()
+    (folder / module.JOB_REQUEST).write_text(json.dumps(body))
+    for index in range(2):
+        (folder / module.JOB_SHOT_FRAME.format(index)).write_bytes(FIRST_PNG)
+    return body
+
+
+def test_a_clip_of_several_shots_passes_every_first_frame(job, shots):
+    request, argv, _ = wrapper.plan(
+        job["dir"],
+        str(job["uv"]),
+        job["backend"],
+        gpus=lambda: [(0, 14336)],
+        memory=lambda: 20480,
+    )
+    os.close(request)
+    frames = [argv[i + 1] for i, part in enumerate(argv) if part == "--first-frame"]
+    assert frames == [str(job["dir"] / f"first_frame_0{n}") for n in range(2)]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(steps=50),
+        dict(width=1280, height=704),
+        dict(frames=FPS + 1),
+        dict(prompt="x"),
+        dict(shots=[]),
+        dict(shots=None),
+        dict(shots=[dict(prompt="x", frames=9 * FPS + 1, seed=1)]),
+        dict(shots=[dict(prompt="x" * 1201, frames=FPS + 1, seed=1)]),
+        dict(shots=[dict(prompt="x", frames=FPS + 1, seed=1)] * 25),
+        dict(model="/evil"),
+    ],
+)
+def test_shots_outside_the_pinned_config_are_refused(job, shots, change):
+    (job["dir"] / module.JOB_REQUEST).write_text(json.dumps({**shots, **change}))
+    assert refuse(job) == wrapper.EXIT_REFUSED
+    assert code_of(job) == "video_request_invalid"
+
+
+def test_a_missing_picture_of_one_shot_stops_the_job(job, shots):
+    (job["dir"] / module.JOB_SHOT_FRAME.format(1)).unlink()
+    assert refuse(job) == wrapper.EXIT_REFUSED

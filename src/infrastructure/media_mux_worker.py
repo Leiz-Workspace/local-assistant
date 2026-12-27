@@ -6,7 +6,8 @@ empty /out directory, there is no network and no host environment. Modes:
 
 - ``mux``: raw rgb24 frames (/in/frames.rgb) plus optional WAV (/in/audio.wav) to H.264/AAC MP4
   (/out/video.mp4) with faststart and the AI-generated comment (none when the spec's comment
-  is empty), then ffprobe validation;
+  is empty), then ffprobe validation; ``subtitles`` burns the host's /in/lines.ass into the
+  picture (ADR-235);
 - ``probe``: the same ffprobe validation of an existing MP4 (/in/video.mp4);
 - ``wav``: one audio stream of a bounded source (/in/source) to s16 PCM WAV (/out/audio.wav);
 - ``face``: the video stream of a bounded MP4 (/in/source: an owner face video or a generated
@@ -47,8 +48,11 @@ MAX_MP4_BYTES = 48 * MIB
 MAX_SOURCE_BYTES = 16 * MIB
 MAX_SIDE = 1920
 MAX_PIXELS = 1920 * 1080
-MAX_FRAMES = 900
+MAX_FRAMES = 1200
 MAX_SECONDS = 30
+# A spoken clip of several shots (ADR-235) is the longest video.
+MAX_VIDEO_SECONDS = 75
+FONTS = "/usr/share/fonts"
 MAX_FPS = 30
 PRESETS = ("ultrafast", "veryfast", "faster", "fast", "medium")
 WAV_RATES = (16000, 24000, 44100, 48000)
@@ -138,6 +142,7 @@ def check_mux_spec(spec):
         "fps",
         "frames",
         "audio",
+        "subtitles",
         "comment",
         "preset",
         "crf",
@@ -153,9 +158,9 @@ def check_mux_spec(spec):
         raise ValueError("geometry")
     fps = integer(spec["fps"], 1, MAX_FPS)
     frames = integer(spec["frames"], 1, MAX_FRAMES)
-    if Fraction(frames, fps) > MAX_SECONDS:
+    if Fraction(frames, fps) > MAX_VIDEO_SECONDS:
         raise ValueError("duration")
-    if type(spec["audio"]) is not bool:
+    if type(spec["audio"]) is not bool or type(spec["subtitles"]) is not bool:
         raise ValueError("audio")
     # An empty comment writes no AI tag (ASSISTANT_MEDIA_AI_LABEL=off, ADR-227 §7).
     comment = spec["comment"]
@@ -492,6 +497,9 @@ def mux(spec):
     command += ["-map", "0:v:0"]
     if audio:
         command += ["-map", "1:a:0"]
+    if spec["subtitles"]:
+        # The path and the font directory are fixed; the text is only in the file.
+        command += ["-vf", f"ass=/in/lines.ass:fontsdir={FONTS}/truetype/noto"]
     command += [
         "-frames:v",
         str(spec["frames"]),

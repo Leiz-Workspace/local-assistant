@@ -38,6 +38,7 @@ export const STATE_TEXT = Object.freeze({
 });
 const PHASE_TEXT = Object.freeze({
   first_frame: "Đang vẽ khung hình đầu tiên…",
+  scenes: "Đang viết lời, đọc giọng và vẽ nhân vật…",
   muxing: "Đang ghép các khung hình thành tệp MP4…",
 });
 export const HOST_ONLY_TEXT = "Thẻ duyệt chỉ mở được trên chính máy chạy Aevra. Hãy mở Aevra trên máy đó và duyệt trong vòng 5 phút.";
@@ -54,6 +55,18 @@ export const VIDEO_ERRORS = Object.freeze({
   uv_missing: "Máy chủ thiếu công cụ uv để chạy mô hình video.",
   media_safety_disabled: "Máy chủ chưa bật bước kiểm tra an toàn (ASSISTANT_MEDIA_SAFETY=1) nên chưa tạo video được.",
   generation_capability_unavailable: "Tạo video chưa sẵn sàng trên máy chủ này.",
+  // Spoken clips (ADR-235).
+  dialogue_video_disabled: "Máy chủ chưa bật video có lời thoại.",
+  dialogue_pictures_unavailable: "Video có lời thoại cần phần sửa ảnh, mà máy chủ chưa bật.",
+  dialogue_voice_unavailable: "Máy chủ chưa sẵn sàng phần giọng đọc nên chưa làm được video có lời thoại.",
+  dialogue_script_failed: "Chưa viết được kịch bản cho video này; hãy thử lại hoặc mô tả rõ hơn ai nói gì.",
+  dialogue_too_long: "Đoạn thoại dài quá mức làm được trong một video; hãy bớt câu hoặc rút ngắn câu.",
+  dialogue_too_many_lines: "Đoạn thoại có quá nhiều câu; hãy bớt xuống tối đa 12 câu.",
+  dialogue_line_too_long: "Có câu thoại quá dài; hãy tách nó thành các câu ngắn hơn, mỗi câu tối đa 160 ký tự.",
+  dialogue_voice_busy: "Phần giọng nói đang được dùng; hãy đóng nó rồi thử lại.",
+  dialogue_voice_failed: "Không đọc được lời thoại thành tiếng; không có gì được lưu.",
+  dialogue_voice_invalid: "Không đọc được lời thoại thành tiếng; không có gì được lưu.",
+  dialogue_voice_timeout: "Đọc lời thoại quá thời gian cho phép; không có gì được lưu.",
   // Checks this page makes before it asks the server.
   video_unavailable: "Tạo video chưa sẵn sàng trên máy chủ này.",
   video_prompt_required: "Hãy mô tả video cần tạo.",
@@ -107,6 +120,20 @@ export function videoCapability(status) {
     seconds: usable ? block.seconds : 0,
     fps: usable ? block.fps : 0,
     minutes: whole(block.minutes, 120) ? block.minutes : 13,
+    talk: available ? talkCapability(block.dialogue) : null,
+  };
+}
+
+/** The spoken clip part of the video block: {available, reason, people, lines, minutes}, or null without one. */
+function talkCapability(block) {
+  if (!block || typeof block !== "object" || Array.isArray(block)) return null;
+  const available = block.available === true && whole(block.people, 12) && whole(block.lines, 60);
+  return {
+    available,
+    reason: available ? null : (typeof block.reason === "string" && CODE.test(block.reason) && block.reason !== "configured" ? block.reason : "video_unavailable"),
+    people: available ? block.people : 0,
+    lines: available ? block.lines : 0,
+    minutes: whole(block.minutes, 120) ? block.minutes : 45,
   };
 }
 
@@ -238,6 +265,7 @@ export function clipWish(answer) {
     seconds: whole(wish.seconds, 60) ? wish.seconds : null,
     portrait: typeof wish.portrait === "boolean" ? wish.portrait : null,
     fromPicture: wish.from_picture === true,
+    talk: wish.talk === true,
   };
 }
 
@@ -263,13 +291,16 @@ export function firstFramePictures(path, attachments = []) {
 }
 
 /** The POST /generations body of one clip, or {error}; `pictureId` is the optional first frame. */
-export function videoRequest({ prompt, width, height, seconds, pictureId = null, consent = false, capability }) {
+export function videoRequest({ prompt, width, height, seconds, pictureId = null, consent = false, talk = false, capability }) {
   if (!capability?.available) return { error: capability?.reason || "video_unavailable" };
   const text = typeof prompt === "string" ? prompt.trim() : "";
   if (!text) return { error: "video_prompt_required" };
   // The server counts characters, not UTF-16 units.
   if ([...text].length > PROMPT_CHARS) return { error: "video_prompt_too_long" };
-  if (!capability.sizes.some((size) => size.width === width && size.height === height) || !whole(seconds, capability.seconds)) return { error: "video_options_invalid" };
+  if (!capability.sizes.some((size) => size.width === width && size.height === height)) return { error: "video_options_invalid" };
+  // A spoken clip is as long as its lines, and its pictures are drawn, so it takes neither.
+  if (talk) return capability.talk?.available ? { body: { kind: "dialogue", prompt: text, width, height } } : { error: capability.talk?.reason || "dialogue_video_disabled" };
+  if (!whole(seconds, capability.seconds)) return { error: "video_options_invalid" };
   const body = { kind: "video", prompt: text, width, height, seconds, fps: capability.fps };
   if (pictureId === null) return { body };
   if (typeof pictureId !== "string" || !UUID.test(pictureId)) return { error: "video_picture_invalid" };
@@ -280,6 +311,17 @@ export function videoRequest({ prompt, width, height, seconds, pictureId = null,
 // --- one job ---------------------------------------------------------------------------------------
 
 export const LOST = Object.freeze({ state: "lost", code: "generation_not_found", phase: null, gpuJobId: null, cancelRequested: false, artifact: null });
+
+const MAX_SCRIPT_LINES = 24;
+const spoken = (value, max) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null);
+
+/** The script of a spoken clip as the server wrote it: {title, people, lines}, or null. */
+export function videoScript(value) {
+  if (!value || typeof value !== "object" || !Array.isArray(value.lines) || !Array.isArray(value.people)) return null;
+  const lines = value.lines.slice(0, MAX_SCRIPT_LINES).map((line) => ({ name: spoken(line?.name, 60), text: spoken(line?.text, 400) })).filter((line) => line.name && line.text);
+  const people = value.people.slice(0, 12).map((person) => ({ name: spoken(person?.name, 60), voice: spoken(person?.voice, 60) })).filter((person) => person.name && person.voice);
+  return lines.length ? { title: spoken(value.title, 160) || "", people, lines } : null;
+}
 
 /** A bounded view of one generation row; null when it is not a readable video row. */
 export function videoJobView(row) {
@@ -295,6 +337,7 @@ export function videoJobView(row) {
     gpuJobId: UUID.test(row.gpu_job_id ?? "") ? row.gpu_job_id : null,
     cancelRequested: row.cancel_requested === true,
     artifact,
+    ...(row.kind === "dialogue" ? { talk: true, script: videoScript(row.script), length: whole(Math.round(Number(row.details?.duration_seconds)), 120) ? Math.round(row.details.duration_seconds) : null } : {}),
   };
 }
 
@@ -309,8 +352,12 @@ export function applyVideo(message, view, attach) {
   const { artifact = null, ...fields } = view;
   message.video = { ...message.video, unreachable: false, ...fields };
   if (view.state === "succeeded" && artifact && attach(message, artifact)) {
-    const { seconds, width, height } = message.video;
-    if (!message.content) message.content = `Đã tạo xong video${seconds ? ` dài ${seconds} giây` : ""}${width && height ? `, khung ${width}×${height}` : ""}.`;
+    const { seconds, width, height, talk, script, length } = message.video;
+    const long = talk ? length : seconds;
+    if (!message.content) {
+      message.content = `Đã tạo xong video${talk ? " có lời thoại" : ""}${long ? ` dài ${long} giây` : ""}${width && height ? `, khung ${width}×${height}` : ""}.`;
+      if (talk && script) message.content += `\n\nLời thoại:\n\n${script.lines.map((line) => `- ${line.name}: ${line.text}`).join("\n")}`;
+    }
   }
   return true;
 }
@@ -333,9 +380,12 @@ export function videoLine(record, { local = true, stored = false, shared = {} } 
   line.cancel = !record.cancelRequested;
   if (record.unreachable) return { ...line, text: "Mất liên lạc với máy chủ nên chưa biết video tới đâu.", tone: "error", running: false, check: true };
   if (record.cancelRequested) return { ...line, text: "Đang hủy. Nếu máy đang tạo video, chat chỉ chạy lại sau ít phút." };
-  if (record.phase) line.text = PHASE_TEXT[record.phase];
+  if (record.phase) line.text = PHASE_TEXT[record.talk && record.phase === "first_frame" ? "scenes" : record.phase];
+  else if (record.talk && record.state === "preparing") line.text = PHASE_TEXT.scenes;
   if (record.state === "awaiting_approval") {
-    line.text = `${STATE_TEXT.awaiting_approval} Chat sẽ dừng tối đa ${record.minutes || 13} phút.`;
+    line.text = record.talk
+      ? `Hãy đọc lời thoại bên dưới rồi duyệt để quay. Thẻ duyệt ghi rõ chat dừng tối đa bao lâu.`
+      : `${STATE_TEXT.awaiting_approval} Chat sẽ dừng tối đa ${record.minutes || 13} phút.`;
     line.running = false;
     line.review = local && Boolean(record.gpuJobId);
     line.hostOnly = !local;

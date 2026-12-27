@@ -35,7 +35,9 @@ from apps.harness.generation import CURRENT_JOB, screening
 from apps.harness.media_review import INPUT_REVIEW_SECONDS, INPUT_SCREEN_SECONDS
 from src.application.ports.media_generation import GenerationError
 from src.application.services.media_prompt import (
+    KIND_TARGETS,
     MODE_ENV,
+    SCREEN_TARGETS,
     UPSAMPLER_ENV,
     MediaPromptError,
     SCHEMA,
@@ -213,7 +215,7 @@ class MediaPromptTranslator:
             if (
                 self.mode == "backend"
                 and language == "any"
-                and target not in ("screen",)
+                and target not in SCREEN_TARGETS
             ):
                 outcome = untranslated(source, target=target)
             code, category = "ok", outcome.category
@@ -362,7 +364,7 @@ def generation_prepare(translator, backends, *, screen=None, edit_people="consen
                     job_id=job_id,
                     **options,
                 )
-                if rewrite:
+                if rewrite and KIND_TARGETS.get(request.kind) not in SCREEN_TARGETS:
                     result = request.model_copy(update={"prompt": outcome.prompt})
             if translator is not None and request.speech_text is not None:
                 await translator.prepare_text(

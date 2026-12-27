@@ -312,6 +312,11 @@ async def test_backend_mode_keeps_the_owners_words_only_for_a_multilingual_backe
     assert (kept.prompt, kept.translated) == ("con mèo trên mái nhà", False)
     english = await translator.prepare_text("con mèo trên mái nhà", kind="image")
     assert (english.prompt, english.translated) == ("a cat on a roof", True)
+    # A spoken clip is only screened, so its long request is no fault here either (ADR-235).
+    kept = await media_prompt.MediaPromptTranslator(
+        Planner(reply("-")), mode="backend"
+    ).prepare_text("câu " * 800, kind="dialogue", backend=MultilingualBackend())
+    assert kept.translated is False and len(kept.prompt) > 2400
     # The screen still decides in backend mode.
     refusing = media_prompt.MediaPromptTranslator(
         Planner(reply("-", True, "sexual_explicit")), mode="backend"

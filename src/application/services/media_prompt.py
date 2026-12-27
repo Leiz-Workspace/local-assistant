@@ -165,6 +165,8 @@ SCREEN_TARGETS = frozenset({"screen", "check"})
 KIND_TARGETS = {
     "image_edit": "edit",
     "video": "video",
+    # The script writer reads the user's own words (ADR-235); here they are only screened.
+    "dialogue": "check",
     "lipsync": "lipsync",
     "speech": "screen",
 }
@@ -340,6 +342,7 @@ def kind_label(kind):
         "image": "image",
         "image_edit": "image edit",
         "video": "video",
+        "dialogue": "video of a conversation between invented people",
         "lipsync": "lip sync",
         "speech": "speech",
     }[kind]

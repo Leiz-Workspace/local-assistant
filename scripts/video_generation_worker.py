@@ -13,6 +13,11 @@ output path. The stages are:
    then is freed;
 5. the VAE decodes the latents with tiling and the frames are written.
 
+A request may instead hold ``shots`` (ADR-235): up to MAX_SHOTS short scenes, each with its own
+prompt, frame count and seed, and one ``--first-frame`` per shot. Every stage then runs over all
+shots before the next one starts, so each model still loads once; the frames of all shots are
+written one after another into the one output file.
+
 stdout carries small JSON lines: progress events ``{"event": "progress", ...}`` and one final
 receipt. No prompt, path or exception text is ever printed. The worker never downloads and never
 reads anything but the paths the host passes.
@@ -69,6 +74,8 @@ LONG_SIDE = 1280
 SHORT_SIDE = 720
 MIN_SIDE = 256
 MAX_FRAMES = 121
+SHOT_FIELDS = frozenset({"prompt", "frames", "seed"})
+MAX_SHOTS = 24
 # Wan's VAE compresses time by 4: a clip has 4k+1 frames.
 TEMPORAL_STRIDE = 4
 DEVICES = ("cuda",)
@@ -120,18 +127,56 @@ def number(value, low, high):
     return float(value)
 
 
+def check_shot(shot):
+    """Check one scene's prompt, frame count (4k+1) and seed; raise ValueError otherwise."""
+    if not isinstance(shot, dict) or set(shot) != SHOT_FIELDS:
+        raise ValueError("shot_fields")
+    prompt, frames, seed = shot["prompt"], shot["frames"], shot["seed"]
+    if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= MAX_PROMPT_CHARS:
+        raise ValueError("prompt")
+    if (
+        type(frames) is not int
+        or not 5 <= frames <= MAX_FRAMES
+        or (frames - 1) % TEMPORAL_STRIDE
+    ):
+        raise ValueError("frames")
+    if type(seed) is not int or not 0 <= seed <= 4294967295:
+        raise ValueError("seed")
+
+
+def shot_list(request):
+    """Return the scenes of a checked request; a plain request is one scene."""
+    if "shots" in request:
+        return request["shots"]
+    return [{key: request[key] for key in SHOT_FIELDS}]
+
+
 def read_request(stream=None):
     """Validate the host request again inside the worker; malformed input is refused."""
     raw = (sys.stdin if stream is None else stream).read(REQUEST_BYTES + 1)
     if len(raw) > REQUEST_BYTES:
         raise ValueError("request_too_large")
     value = json.loads(raw)
-    if not isinstance(value, dict) or set(value) != REQUEST_FIELDS:
+    if not isinstance(value, dict):
         raise ValueError("request_fields")
-    prompt = value["prompt"]
-    if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= MAX_PROMPT_CHARS:
-        raise ValueError("prompt")
-    for key in ("width", "height", "frames", "fps", "steps", "seed"):
+    if "shots" in value:
+        # Shots replace the prompt and the seed; ``frames`` is their sum.
+        if set(value) != (REQUEST_FIELDS - {"prompt", "seed"}) | {"shots"}:
+            raise ValueError("request_fields")
+        shots = value["shots"]
+        if not isinstance(shots, list) or not 1 <= len(shots) <= MAX_SHOTS:
+            raise ValueError("shots")
+    elif set(value) == REQUEST_FIELDS:
+        shots = [{key: value[key] for key in SHOT_FIELDS}]
+    else:
+        raise ValueError("request_fields")
+    for shot in shots:
+        check_shot(shot)
+    if type(value["frames"]) is not int or value["frames"] != sum(
+        shot["frames"] for shot in shots
+    ):
+        raise ValueError("frames")
+    for key in ("width", "height", "fps", "steps"):
         if type(value[key]) is not int:
             raise ValueError(key)
     width, height = value["width"], value["height"]
@@ -143,15 +188,10 @@ def read_request(stream=None):
         or min(width, height) > SHORT_SIDE
     ):
         raise ValueError("size")
-    frames = value["frames"]
-    if not 5 <= frames <= MAX_FRAMES or (frames - 1) % TEMPORAL_STRIDE:
-        raise ValueError("frames")
     if not 1 <= value["fps"] <= 24:
         raise ValueError("fps")
     if not 1 <= value["steps"] <= 50:
         raise ValueError("steps")
-    if not 0 <= value["seed"] <= 4294967295:
-        raise ValueError("seed")
     number(value["guidance"], 1.0, 10.0)
     number(value["shift"], 1.0, 20.0)
     sigmas = value["sigmas"]
@@ -271,8 +311,8 @@ def free(torch):
     torch.cuda.empty_cache()
 
 
-def encode_prompt(args, request, torch, device, scheduler):
-    """Stage 1: umT5 on the GPU encodes the prompt (and the empty negative under CFG), then is freed."""
+def encode_prompts(args, request, prompts, torch, device, scheduler):
+    """Stage 1: umT5 on the GPU encodes each prompt (and the empty negative under CFG), then is freed."""
     from diffusers import WanImageToVideoPipeline
     from transformers import AutoTokenizer, UMT5EncoderModel
 
@@ -295,21 +335,27 @@ def encode_prompt(args, request, torch, device, scheduler):
         boundary_ratio=request["boundary_ratio"],
     )
     with torch.inference_mode():
-        embeds, negative = pipe.encode_prompt(
-            prompt=request["prompt"],
-            negative_prompt="",
-            do_classifier_free_guidance=request["guidance"] > 1.0,
-            max_sequence_length=request["max_sequence_length"],
-            device=device,
-            dtype=torch.bfloat16,
-        )
+        encoded = [
+            pipe.encode_prompt(
+                prompt=prompt,
+                negative_prompt="",
+                do_classifier_free_guidance=request["guidance"] > 1.0,
+                max_sequence_length=request["max_sequence_length"],
+                device=device,
+                dtype=torch.bfloat16,
+            )
+            for prompt in prompts
+        ]
     pipe = encoder = tokenizer = None
     free(torch)
-    return embeds, negative
+    return encoded
 
 
-def condition_latents(args, request, torch, device, scheduler, image):
-    """Stage 2: the VAE encodes the first frame into the I2V condition, then moves to the CPU."""
+def condition_latents(args, request, shots, torch, device, scheduler, images):
+    """Stage 2: the VAE encodes each first frame into its I2V condition, then moves to the CPU.
+
+    Returns the VAE and one (latents, condition) pair per shot.
+    """
     from diffusers import AutoencoderKLWan, WanImageToVideoPipeline
 
     vae = AutoencoderKLWan.from_pretrained(
@@ -327,29 +373,33 @@ def condition_latents(args, request, torch, device, scheduler, image):
         scheduler=scheduler,
         boundary_ratio=request["boundary_ratio"],
     )
-    # A CPU generator gives the same noise for a seed on every GPU.
-    generator = torch.Generator(device="cpu").manual_seed(request["seed"])
-    with torch.inference_mode():
-        pixels = pipe.video_processor.preprocess(
-            image, height=request["height"], width=request["width"]
-        ).to(device, dtype=torch.float32)
-        latents, condition = pipe.prepare_latents(
-            pixels,
-            1,
-            vae.config.z_dim,
-            request["height"],
-            request["width"],
-            request["frames"],
-            torch.float32,
-            device,
-            generator,
-            None,
-            None,
-        )
+    states = []
+    for shot, image in zip(shots, images, strict=True):
+        # A CPU generator gives the same noise for a seed on every GPU.
+        generator = torch.Generator(device="cpu").manual_seed(shot["seed"])
+        with torch.inference_mode():
+            pixels = pipe.video_processor.preprocess(
+                image, height=request["height"], width=request["width"]
+            ).to(device, dtype=torch.float32)
+            states.append(
+                pipe.prepare_latents(
+                    pixels,
+                    1,
+                    vae.config.z_dim,
+                    request["height"],
+                    request["width"],
+                    shot["frames"],
+                    torch.float32,
+                    device,
+                    generator,
+                    None,
+                    None,
+                )
+            )
     pipe = pixels = None
     vae.to("cpu")
     free(torch)
-    return vae, latents, condition
+    return vae, states
 
 
 def lora_target(key):
@@ -428,11 +478,17 @@ def load_expert(args, torch, path, subfolder, lora, second):
     return model, dropped
 
 
-def denoise(model, torch, request, scheduler, steps, state, total, stream=None):
-    """Run one expert over its contiguous run of steps; return the updated latents."""
+def denoise(model, torch, request, scheduler, steps, state, total, stream=None, done=0):
+    """Run one expert over its contiguous run of steps; return the updated latents.
+
+    ``done`` counts the steps of earlier shots, so ``total`` covers the whole job.
+    """
     latents, condition, embeds, negative = state
     timesteps = scheduler.timesteps
     guidance = request["guidance"]
+    # The scheduler counts its own steps; another shot starts again at this expert's first one.
+    scheduler.set_begin_index(steps[0])
+    scheduler._step_index = None
     # As the pipeline does: inputs in the expert's compute dtype (bf16 for the GGUF experts).
     dtype = model.dtype
     embeds = embeds.to(dtype)
@@ -459,7 +515,8 @@ def denoise(model, torch, request, scheduler, steps, state, total, stream=None):
                 )[0]
                 noise = uncond + guidance * (noise - uncond)
             latents = scheduler.step(noise, t, latents, return_dict=False)[0]
-        progress("denoising", index + 1, total, stream)
+        done += 1
+        progress("denoising", done, total, stream)
     return latents
 
 
@@ -506,26 +563,33 @@ def generate(args, request, stream=None):
     high, low = split_steps(scheduler.timesteps.tolist(), boundary)
     if not high or not low:
         raise RequestInvalid()
-    total = request["steps"]
+    shots = shot_list(request)
+    total = request["steps"] * len(shots)
     try:
         # Checked before any model loads, so a bad picture costs nothing.
-        image = load_first_frame(args.first_frame, request["width"], request["height"])
+        images = [
+            load_first_frame(path, request["width"], request["height"])
+            for path in args.first_frame
+        ]
     except Exception:
         raise FirstFrameInvalid() from None
     started = time.monotonic()
     progress("encoding_prompt", stream=stream)
-    embeds, negative = encode_prompt(args, request, torch, device, scheduler)
+    encoded = encode_prompts(
+        args, request, [shot["prompt"] for shot in shots], torch, device, scheduler
+    )
     stages.mark("text_seconds", started)
 
     started = time.monotonic()
     progress("loading", stream=stream)
-    vae, latents, condition = condition_latents(
-        args, request, torch, device, scheduler, image
+    vae, prepared = condition_latents(
+        args, request, shots, torch, device, scheduler, images
     )
     stages.mark("condition_seconds", started)
 
-    state = [latents, condition, embeds, negative]
-    dropped = {}
+    states = [[*pair, *texts] for pair, texts in zip(prepared, encoded, strict=True)]
+    prepared = encoded = None
+    dropped, done = {}, 0
     for name, path, subfolder, lora, steps, second in (
         ("high", args.high_noise, "transformer", args.high_lora, high, False),
         ("low", args.low_noise, "transformer_2", args.low_lora, low, True),
@@ -535,16 +599,22 @@ def generate(args, request, stream=None):
         progress("loading", stream=stream)
         model, dropped[name] = load_expert(args, torch, path, subfolder, lora, second)
         model.to(device)
-        state[0] = denoise(
-            model, torch, request, scheduler, steps, state, total, stream
-        )
+        for state in states:
+            state[0] = denoise(
+                model, torch, request, scheduler, steps, state, total, stream, done
+            )
+            done += len(steps)
         model = None
         free(torch)
         stages.mark(f"{name}_seconds", started)
 
     started = time.monotonic()
     progress("decoding", stream=stream)
-    frames = decode_frames(vae, torch, device, state[0])
+    frames = (
+        frame
+        for state in states
+        for frame in decode_frames(vae, torch, device, state[0])
+    )
     frame_bytes = request["width"] * request["height"] * 3
     write_frames(args.frames_out, frames, request["frames"], frame_bytes)
     stages.mark("decode_seconds", started)
@@ -566,8 +636,10 @@ def paths_valid(args):
         and os.path.isdir(args.base_dir)
         and not os.path.islink(args.base_dir)
         and all(os.path.isfile(path) and not os.path.islink(path) for path in files)
-        and os.path.isfile(args.first_frame)
-        and not os.path.islink(args.first_frame)
+        and all(
+            os.path.isfile(path) and not os.path.islink(path)
+            for path in args.first_frame
+        )
     )
 
 
@@ -579,7 +651,8 @@ def parser():
     value.add_argument("--low-noise", required=True)
     value.add_argument("--high-lora", required=True)
     value.add_argument("--low-lora", required=True)
-    value.add_argument("--first-frame", required=True)
+    # One per shot, in order; a plain request has one.
+    value.add_argument("--first-frame", action="append", required=True)
     value.add_argument("--frames-out", required=True)
     value.add_argument("--device", choices=DEVICES, required=True)
     return value
@@ -598,6 +671,8 @@ def main(argv=None, stdin=None, stdout=None):
     try:
         request = read_request(stdin)
     except (ValueError, TypeError, json.JSONDecodeError):
+        return fail("video_request_invalid", stdout)
+    if len(args.first_frame) != len(shot_list(request)):
         return fail("video_request_invalid", stdout)
     if not paths_valid(args):
         return fail("video_worker_paths_invalid", stdout)
