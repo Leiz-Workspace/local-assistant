@@ -657,6 +657,57 @@ def test_reference_target_caps_the_token_canvas_at_one_megapixel(size, target):
         )
 
 
+def sideways_photo(size, orientation):
+    """A JPEG stored rotated by its EXIF tag whose upright top-left corner is red, the rest blue."""
+    from PIL import Image
+
+    upright = Image.new("RGB", size, "blue")
+    upright.paste("red", (0, 0, size[0] // 2, size[1] // 2))
+    stored = {
+        1: None,
+        2: Image.Transpose.FLIP_LEFT_RIGHT,
+        3: Image.Transpose.ROTATE_180,
+        4: Image.Transpose.FLIP_TOP_BOTTOM,
+        5: Image.Transpose.TRANSPOSE,
+        6: Image.Transpose.ROTATE_90,
+        7: Image.Transpose.TRANSVERSE,
+        8: Image.Transpose.ROTATE_270,
+    }[orientation]
+    image = upright if stored is None else upright.transpose(stored)
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    output = io.BytesIO()
+    image.save(output, "JPEG", exif=exif, quality=95)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("orientation", range(2, 9))
+@pytest.mark.parametrize("size", [(96, 160), (1500, 2000)])
+def test_a_phone_photo_reaches_the_worker_upright(size, orientation):
+    """The worker reads pixels as stored, so a sideways photo is rewritten upright, small or large."""
+    from PIL import Image
+
+    data = sideways_photo(size, orientation)
+    assert compose.image_size(data) == size
+    bounded = compose.bound_reference(data)
+    with Image.open(io.BytesIO(bounded)) as image:
+        assert image.format == "PNG" and image.getexif().get(0x0112, 1) == 1
+        assert image.size == (compose.reference_target(*size) or size)
+        width, height = image.size
+        red, _, blue = image.getpixel((width // 4, height // 4))
+        assert red > 200 and blue < 60
+        for corner in ((3, 1), (1, 3), (3, 3)):
+            red, _, blue = image.getpixel(
+                (width * corner[0] // 4, height * corner[1] // 4)
+            )
+            assert blue > 200 and red < 60
+
+
+def test_an_upright_photo_that_fits_keeps_its_bytes():
+    data = sideways_photo((96, 160), 1)
+    assert compose.bound_reference(data) is data
+
+
 def test_bound_reference_keeps_small_bytes_and_passes_unreadable_ones():
     small = pattern_png(64, 48, fmt="JPEG")
     assert compose.bound_reference(small) is small
@@ -1257,3 +1308,33 @@ def test_flux3_manifest_license_is_the_o7_registration():
     entry = image[snapshot : image.index("\n", snapshot)]
     assert "nghĩa vụ §2.e(i) (bản triển khai này chọn (A), bộ lọc nội dung;" in entry
     assert "nghĩa vụ lọc nội dung và công bố AI" not in entry
+
+
+@pytest.mark.parametrize("size", [(400, 300), (1600, 1200)])
+def test_a_transparent_reference_is_laid_on_white(size):
+    """A dark logo whose hidden pixels are black must not reach the worker as a black square."""
+    from PIL import Image
+
+    logo = Image.new("RGBA", size, (0, 0, 0, 0))
+    logo.paste((0, 0, 0, 255), (0, 0, size[0] // 2, size[1] // 2))
+    stream = io.BytesIO()
+    logo.save(stream, format="PNG")
+    with Image.open(io.BytesIO(compose.bound_reference(stream.getvalue()))) as seen:
+        assert seen.mode == "RGB"
+        assert seen.getpixel((5, 5)) == (0, 0, 0)
+        assert seen.getpixel((seen.width - 5, seen.height - 5)) == (255, 255, 255)
+
+
+def test_a_mask_with_an_orientation_tag_is_read_upright():
+    """The mask's size and pixels follow the same orientation, so it edits the area it shows."""
+    from PIL import Image
+
+    stored = Image.new("L", (768, 512), 0)
+    stored.paste(255, (0, 0, 768, 100))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    stream = io.BytesIO()
+    stored.save(stream, format="PNG", exif=exif)
+    binary = compose.binary_mask(stream.getvalue())
+    assert binary.size == compose.image_size(stream.getvalue(), ("PNG",)) == (512, 768)
+    assert binary.getpixel((500, 10)) == 255 and binary.getpixel((5, 10)) == 0

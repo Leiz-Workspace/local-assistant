@@ -1,6 +1,7 @@
 /** Bound chat history to the server's request limits without breaking user/assistant pairs. */
 import { connectorOutcome } from "./agent.js";
 import { isConnectorAction } from "./connector_tools.js";
+import { IMAGE_EDIT_TOOL } from "./tools.js";
 
 export const MAX_MESSAGES = 256;
 export const MAX_BYTES = 240000;
@@ -95,7 +96,10 @@ export function turnToolCalls(answer) {
   if (!kept.length) return kept;
   for (const artifact of Array.isArray(answer?.artifacts) ? answer.artifacts : []) {
     if (typeof artifact?.id !== "string" || !UUID.test(artifact.id)) continue;
-    const call = kept.find((item) => item.tool === artifact.tool) || kept[kept.length - 1];
+    const match = kept.find((item) => item.tool === artifact.tool);
+    // "Sửa ảnh" runs outside the turn: its picture is no tool call's output.
+    if (!match && artifact.tool === IMAGE_EDIT_TOOL) continue;
+    const call = match || kept[kept.length - 1];
     call.artifacts ??= [];
     if (call.artifacts.length < MAX_TURN_TOOL_ARTIFACTS && !call.artifacts.includes(artifact.id.toLowerCase())) call.artifacts.push(artifact.id.toLowerCase());
   }

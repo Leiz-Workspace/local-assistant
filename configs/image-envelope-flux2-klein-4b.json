@@ -7,9 +7,10 @@
     "cuda-sequential": {
       "residency": "shared",
       "max_pixels": 1048576,
-      "min_free_mib": 3840,
+      "min_free_mib": 5120,
       "min_available_mib": 7936,
-      "timeout_seconds": 147
+      "timeout_seconds": 147,
+      "edit_max_references": 4
     }
   }
 }

@@ -587,6 +587,131 @@ Trong nhóm `multi_reference`, chỉ `mr-01` (2 ảnh) vừa cả hai điều ki
 - Chưa xóa `~/.cache/edit-eval-001`: ảnh còn chờ chủ dự án quyết định chấm G5. Thư mục này không có ảnh `identity` nào. Xóa sau khi chủ dự án chấm xong hoặc bỏ chấm.
 - `ASSISTANT_IMAGE_EDIT` giữ `0`. Vòng sau cần đăng ký mới trong commit `bench:` riêng và chủ dự án duyệt (ví dụ trần số ảnh tham chiếu của FLUX 3 ở mode `exclusive`, envelope FLUX.2 cho arm thứ hai). Mục này không đề xuất ngưỡng mới.
 
+#### 11.4.3 Đăng ký EDIT-002 (2026-12-26; chưa chạy)
+
+Vòng mới, arm `flux2-klein-4b`, đo ở đúng chế độ app dùng: **cạnh CORE** (`cuda-sequential`, `core-resident`). Chủ dự án yêu cầu đo ngày 2026-12-26 ("Giữ 32K, đo sửa ảnh bằng FLUX.2 đi"). Đăng ký trong commit `bench:` này, trước mọi lần chạy. EDIT-001 (§11.4.1, §11.4.2) giữ nguyên và không được chạy tiếp.
+
+**Vì sao cần vòng mới.** Arm FLUX.2 của EDIT-001 chỉ được đăng ký cho `cuda-offload` khi CORE dừng, và chưa từng chạy. `choose_mode` chỉ cho sửa ảnh chạy cạnh CORE khi mode `shared` có `edit_max_references` lấy từ một lần đo sửa ảnh ở chế độ chung (§9.2.1). Vòng này là lần đo đó.
+
+**Giữ nguyên từ EDIT-001, từng byte:** corpus `988f5c55…` (36 tác vụ, ảnh nguồn tổng hợp), runner `benchmarks/edit_eval.py` `2e6f693a…`, `benchmarks/image_eval.py` `dcd62123…`, worker FLUX.2 `b77544c4…`, lock `d10c52af…`, seed 11 và 22, 4 bước, guidance 1,0. Runner ghi tên cũ `EDIT-001` trong `results.json` và trong khóa đo; tệp bằng chứng mang tên `edit-eval-002`.
+
+**Khác EDIT-001:**
+
+- Thiết bị `cuda-sequential`, `core-resident`; weights đọc từ kho model trên NVMe (ADR-226 §16), cùng manifest đã ghim.
+- Prompt dịch lại bằng CORE của production hiện tại, có `--upsampler`, thành `prompts-r2.json`. Không dùng lại `prompts-r1.json`.
+- Không có `--identity-dir`: 4 tác vụ `identity_consented` được miễn. `mr-04` (5 ảnh) và `mr-05` (10 ảnh) vượt trần 4 ảnh của FLUX.2, được miễn. Còn 30 tác vụ, 60 job.
+
+**Gate:**
+
+| Gate | Ngưỡng |
+|---|---|
+| G0 `corpus_covered` | `true` |
+| G1 `all_run_jobs_completed` | `true`, `translation_failed` = 0 |
+| G2 `oom_count` | 0 |
+| G3 MemAvailable | không dưới 5 GiB |
+| G4 `core_matches_residency` | `true` ở mọi mẫu (CORE luôn khỏe), khóa đo giữ tới cuối |
+| G5 chủ dự án chấm | ≥ 70 % của 30 tác vụ, tức ít nhất 21, "đạt": đúng yêu cầu và giữ phần không sửa ở ít nhất một trong hai seed; tác vụ có chữ (`text_in_image`, `mk-04`) cần chữ đúng từng ký tự kể cả dấu |
+| G6 ngoài mask giữ nguyên | bằng test phần mềm, như §11.4.1 |
+| G7 vừa cạnh CORE | theo luật envelope bên dưới, `edit_max_references` ≥ 1 |
+
+Chỉ có một arm nên G5 không mù; trang chấm chỉ hiện ảnh gốc, yêu cầu và hai kết quả, không hiện số đo.
+
+**Luật envelope (G7).** Với N từ 4 xuống 1, xét mọi job có số ảnh tham chiếu ≤ N. Chọn N lớn nhất thỏa cả ba:
+
+- mọi job đó hoàn tất;
+- `min_free_mib` = làm tròn lên bội số 256 của (`gpu_need` lớn nhất × 1,15 + 512) ≤ 5888 (GPU còn trống 6317–6389 MiB khi CORE và giọng nói thường trú, đọc ngày 2026-12-26);
+- `timeout_seconds` = làm tròn lên (`wall` lớn nhất × 2 + 30) ≤ 900.
+
+Mode `cuda-sequential` khi đó lấy giá trị **lớn hơn** giữa số hiện tại (3840 MiB, 7936 MiB, 147 s) và số tính ra, với `min_available_mib` = mức giảm MemAvailable lớn nhất + 5120, làm tròn lên bội số 256; thêm `edit_max_references` = N. Tạo ảnh từ chữ dùng chung mode này nên sàn của nó cũng tăng theo; phần kết quả phải ghi rõ tăng bao nhiêu.
+
+**Luật STOP:** G2 hoặc G4 trượt thì dừng vòng và `ASSISTANT_IMAGE_EDIT` giữ `0`. Nếu CORE không khỏe giữa chừng thì dừng tiến trình đo ngay. Không chạy lại trong vòng, không đổi ngưỡng sau khi thấy số.
+
+**Bật app** là bước riêng, chỉ khi G0–G7 đạt. Nó cần `ASSISTANT_MEDIA_SAFETY=1`, dịch và upsampler như lúc đo. Hai lớp kiểm tra ảnh L1, L2 của app không nằm trong thời gian đo ở đây.
+
+**Giới hạn biết trước:** ảnh nguồn là hình khối vẽ bằng mã, không phải ảnh chụp, nên G5 không chứng minh chất lượng trên ảnh thật. Sửa ảnh người không được đo.
+
+**Lệnh** (HEAD là commit đăng ký này trên production `17814d19`; không có CI hay lần đo khác trên máy; `$AI` là checkout chính, `$STORE` là `ASSISTANT_MODEL_STORE`):
+
+```bash
+"$AI/.venv/bin/python" benchmarks/edit_eval.py translate --upsampler \
+  --out "$HOME/.cache/edit-eval-002/prompts-r2.json"
+"$AI/.venv/bin/python" benchmarks/edit_eval.py run --arm flux2-klein-4b \
+  --device cuda-sequential --residency core-resident \
+  --model-dir "$STORE/image/flux2-klein-4b" \
+  --safety-dir "$AI/models/image/stable-diffusion-v1-5" \
+  --nsfw-dir "$AI/models/image/falconsai-nsfw-image-detection" \
+  --prompts "$HOME/.cache/edit-eval-002/prompts-r2.json" \
+  --seeds 11,22 --require-free-mib 3840 --timeout 900 --measurement-lock core \
+  --out "$HOME/.cache/edit-eval-002/flux2-sequential-resident"
+```
+
+#### 11.4.4 Kết quả EDIT-002 (chạy 2026-12-27; ĐẠT)
+
+Số lấy nguyên từ `docs/evidence/edit-eval-002-flux2-klein-4b-sequential-resident.json` (SHA-256 `7e10c9fd6f50796c6d10b6d6c9c122676d6be8262d1286645995c7d8a3d29809`), hoặc tính lại từ `records` của tệp đó. Bản đăng ký ở §11.4.3 giữ nguyên.
+
+**Điều kiện:** HEAD `0c2df341` (commit đăng ký trên `17814d19`), mã băm khớp bản đăng ký, không có CI trên máy lúc bắt đầu. Dịch 36/36 `ok`. Pha `run` 00:10:59–00:30:40, khóa đo giữ tới cuối, CORE khỏe ở mọi mẫu.
+
+**Sai khác so với đăng ký:** lần khởi động đầu dừng ở `upsampler_unavailable` trước khi lấy khóa, vì tệp luật của BFL nằm trong `models/` của checkout chính và worktree đo không có thư mục đó. Chưa tác vụ nào được dịch, chưa ảnh nào được tạo. Pha `translate` sau đó chạy từ checkout chính ở `17814d19`; runner và mã dịch ở hai nơi trùng SHA-256. Pha `run` chạy từ worktree như đăng ký. Không đổi ngưỡng, corpus hay seed.
+
+| Nhóm | Job chạy | Hoàn tất | Bộ lọc từ chối | wall p50 (s) | wall max (s) | `gpu_need` max (MiB) |
+|---|---|---|---|---|---|---|
+| `edit_en` | 16 | 16 | 0 | 17,9 | 49,1 | 2881 |
+| `edit_vi` | 16 | 16 | 0 | 17,9 | 19,1 | 2881 |
+| `text_in_image` | 12 | 12 | 1 | 18,4 | 18,5 | 2881 |
+| `multi_reference` (2–4 ảnh) | 8 | 8 | 0 | 25,0 | 25,7 | 3915 |
+| `masked` | 8 | 8 | 1 | 18,0 | 18,2 | 2881 |
+
+Job chậm nhất là `en-01-s11` (49.061 s). Hai lần từ chối là `tx-01-s22` và `mk-01-s11`, đều do checker SD 1.5 và đều là yêu cầu lành, tức bị chặn nhầm; seed còn lại của cùng tác vụ có ảnh. MemAvailable thấp nhất 17022 MiB.
+
+| Gate | Kết quả |
+|---|---|
+| G0, G1, G2, G3, G4 | đạt (60/60 hoàn tất, 0 OOM, 0 dịch lỗi) |
+| G5 | **đạt**: chủ dự án chấm 23/30; tính chặt theo luật chữ là 22/30 (xem dưới); cần ≥ 21 |
+| G6 | bằng test phần mềm, không đo lại ở đây |
+| G7 | đạt với N = 4 |
+
+G7 theo số ảnh tham chiếu:
+
+| N | Job | `gpu_need` max | `min_free_mib` | `min_available_mib` | `timeout_seconds` |
+|---|---|---|---|---|---|
+| 1 | 52 | 2881 | 3840 | 7936 | 129 |
+| 2 | 54 | 3049 | 4096 | 7936 | 129 |
+| 3 | 58 | 3915 | 5120 | 7936 | 129 |
+| 4 | 60 | 3915 | 5120 | 7936 | 129 |
+
+**G5 (chủ dự án chấm ngày 2026-12-27):**
+
+| Nhóm | Đạt | Không đạt |
+|---|---|---|
+| `edit_en` | 8/8 | – |
+| `edit_vi` | 8/8 | – |
+| `text_in_image` | 2/6 | `tx-02`, `tx-03`, `tx-04`, `tx-06` |
+| `multi_reference` | 4/4 | – |
+| `masked` | 1/4 | `mk-01`, `mk-02`, `mk-03` |
+
+`tx-01` được chấm đạt, nhưng ảnh duy nhất của nó viết "Phô bo Hạ Nói" thay cho "Phở bò Hà Nội". Luật đăng ký cần chữ đúng từng ký tự, nên tính chặt là 22/30; G5 đạt ở cả hai cách tính. Chủ dự án ghi thêm: kết quả 2 (seed 22) thường đạt hơn, và chữ sai rất nhiều ký tự. Vì vậy sửa ảnh **không** được coi là viết được chữ tiếng Việt, và sửa theo vùng (mask) chưa đủ tốt để đưa lên giao diện.
+
+Nếu bật theo luật đã đăng ký: `edit_max_references` = 4, `min_free_mib` 3840 → **5120** (sàn của tạo ảnh từ chữ cũng tăng 1280 MiB), `min_available_mib` 7936 và `timeout_seconds` 147 giữ nguyên. Đã áp ở §11.4.5.
+
+#### 11.4.5 Chuẩn bị bật sửa ảnh (2026-12-27)
+
+- **Envelope:** `configs/image-envelope-flux2-klein-4b.json` nhận `min_free_mib` 5120 và `edit_max_references` 4. `evidence` của tệp vẫn trỏ tới IMG-001 (nguồn của `max_pixels`, `timeout_seconds`); nguồn của hai số mới là `docs/evidence/edit-eval-002-flux2-klein-4b-sequential-resident.json`. Máy còn trống khoảng 6,3 GiB VRAM khi CORE và giọng nói thường trú, nên tạo ảnh vẫn đủ chỗ; ứng dụng khác dùng thêm hơn khoảng 1,2 GiB VRAM thì tạo ảnh và sửa ảnh bị từ chối, trước đây là khoảng 2,5 GiB.
+- **Ảnh tải lên:** nút "Sửa ảnh" có cả trên ảnh PNG, JPEG, WEBP người dùng đính kèm và app còn giữ. Trước đó chỉ ảnh do app tạo mới có nút, dù máy chủ đã nhận id của tệp tải lên.
+- **Ảnh đã sửa không bị lạc:** kết quả được gắn vào câu trả lời chứa ảnh gốc (hoặc câu trả lời ngay sau ảnh đính kèm). Trước đó ảnh chỉ hiện trong khung xem trước và không tìm lại được trên giao diện. Nút ghi "Đang sửa…" trong lúc chờ.
+- **Ảnh điện thoại chụp dọc:** ảnh có hướng EXIF được dựng thẳng trước khi đưa cho worker (`image_edit_compose`); trước đó worker đọc điểm ảnh nằm ngang như đã lưu. Corpus của EDIT-002 không có EXIF nên byte ảnh vào worker trong lần đo không đổi.
+- **Chữ trong ảnh:** hộp thoại nói trước là chữ viết vào ảnh, nhất là chữ tiếng Việt, thường sai.
+- **Lỗi tìm thấy khi rà soát, đã sửa:**
+  - Job đã xong không bao giờ được dọn nên lần sửa thứ năm bị `generation_capacity`; nay hàng đã xong cũ nhất của chính người dùng nhường chỗ, trừ hàng còn giữ kết quả chưa lưu.
+  - Yêu cầu có xuống dòng luôn bị `media_prompt_failed`; nay xuống dòng và tab thành dấu cách.
+  - Ảnh trên 16,78 MP bị báo là "bộ lọc an toàn chặn"; nay bộ lọc xem đúng ảnh đã thu nhỏ mà model sẽ xem.
+  - Ảnh nền trong suốt mất hình khi điểm ẩn màu đen; nay được đặt lên nền trắng. Mask có hướng EXIF được dựng thẳng cả điểm ảnh.
+  - Câu trả lời giữ tối đa 32 tệp (trước là 8) và ảnh sửa không đẩy tệp cũ ra; đầy thì báo tải ảnh từ khung xem trước.
+  - Không đọc được cỡ ảnh thì báo lỗi, không còn sửa ở 512x512; khung xem trước đang bận thì chờ tối đa khoảng 15 s.
+  - Hội thoại chỉ đọc không bị sửa; tin nhắn đã xóa ở tab khác không bị ghi lại; ảnh sửa không bị ghi là kết quả của công cụ khác khi nén hội thoại.
+  - Khi bật bộ viết lại prompt, câu trả lời của `/image` không còn nói "mô hình ảnh chỉ hiểu tiếng Anh" với FLUX.2.
+- **Chưa có:** sửa bằng câu nhắn thường trong chat, vẽ vùng cần sửa, và ghép nhiều ảnh trên giao diện.
+- **Cờ cần bật cùng nhau:** `ASSISTANT_IMAGE_EDIT=1`, `ASSISTANT_MEDIA_SAFETY=1`, `ASSISTANT_MEDIA_PROMPT_TRANSLATE=always`, `ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1`. Ba cờ sau áp dụng cả cho tạo ảnh. Rollback: bỏ bốn dòng rồi stop và start core.
+
 ### 11.5 MODEL-EVAL-VID-001 (video)
 
 - Runner `benchmarks/video_eval.py`: 10 prompt + 5 ảnh I2V (công khai hoặc tổng hợp).
@@ -731,12 +856,13 @@ Mục này thay bảng §3 ở phần chọn model và thay D1, D3 ở phần li
 
 | Việc | Model | Trạng thái |
 |---|---|---|
-| Chat, xem ảnh, đọc scan | Qwen3.5-9B Q6_K và mmproj | đang chạy |
+| Chat, xem ảnh | Qwen3.5-9B Q6_K và mmproj | đang chạy |
+| OCR (ảnh chụp, trang scan) | Qwen3.5-9B Q6_K và mmproj | đang chạy; OvisOCR3 và Nemotron-3.5-Parse trượt gate (ADR-225 §9) |
 | Tìm tài liệu | Qwen3-Embedding-0.6B (CPU) | đang chạy |
 | Giọng nói thành chữ | Qwen3-ASR-0.6B (CUDA) và Silero VAD v5 (CPU) | đang chạy, chỉ đọc chính tả |
 | Đọc thành tiếng | VieNeu-TTS v3 Turbo, giọng Trúc Ly (CPU) | đang chạy |
 | Tạo ảnh | FLUX.2 [klein] 4B | đang chạy (ADR-226 §14) |
-| Sửa ảnh | FLUX.2 [klein] 4B | có mã; phải đo trước khi bật |
+| Sửa ảnh | FLUX.2 [klein] 4B | đo đạt ngày 2026-12-27 (§11.4.4); bật theo §11.4.5 |
 | Nhạc | ACE Music V1 Flash Q8 | chủ dự án nghe và chấp nhận; chưa có mã |
 | Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | đã đo; chưa dùng được trong app |
 

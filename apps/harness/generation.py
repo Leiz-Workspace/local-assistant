@@ -32,6 +32,9 @@ from src.application.services.media_safety import REVIEW_KINDS, SCREEN_KINDS
 from src.infrastructure.artifact_store import ArtifactStoreError
 
 LOGGER = logging.getLogger(__name__)
+# Job rows kept in memory, in total and per owner.
+MAX_JOBS = 16
+MAX_OWNER_JOBS = 4
 DEFAULT_JOB_SECONDS = 120
 # The local image backend's whole-job bound: 900 s CPU worker bound plus 30 s for the GPU
 # probe, readiness and PNG verification (image_generation.TOTAL_SECONDS).
@@ -277,14 +280,33 @@ class GenerationJobs:
             raise HarnessError("generation_input_too_large", 413)
         return tuple(rows)
 
+    def full(self, owner):
+        """Report whether the shared or the owner's job rows are at their cap."""
+        mine = sum(row["owner"] == owner for row in self.jobs.values())
+        return len(self.jobs) >= MAX_JOBS or mine >= MAX_OWNER_JOBS
+
+    def make_room(self, owner):
+        """Forget the owner's oldest finished jobs while the caps are reached.
+
+        A finished job whose bytes live only here is never forgotten: its result would be lost.
+        """
+        for identifier, row in list(self.jobs.items()):
+            if not self.full(owner):
+                return
+            if (
+                row["owner"] == owner
+                and row["state"] in TERMINAL
+                and identifier not in self.artifacts
+                and self.tasks[identifier].done()
+            ):
+                self.remove(owner, identifier)
+
     def start(self, owner, request):
         """Refuse missing capabilities and foreign inputs before retaining prompts or allocating job resources."""
         if self.closed or not self.available(request.kind):
             raise HarnessError("generation_capability_unavailable", 503)
-        if (
-            len(self.jobs) >= 16
-            or sum(row["owner"] == owner for row in self.jobs.values()) >= 4
-        ):
+        self.make_room(owner)
+        if self.full(owner):
             raise HarnessError("generation_capacity", 429)
         rows = self.input_rows(owner, request)
         identifier = uuid4()

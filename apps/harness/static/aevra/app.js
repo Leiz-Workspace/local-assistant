@@ -1,6 +1,6 @@
 import { agentStepView, approveConnectorAction, artifactContentUrl, connectorApprovalView, failedApproval, failedConnectorApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, rejectConnectorAction, skipMemoryApproval } from "./agent.js";
 import { isConnectorAction } from "./connector_tools.js";
-import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi } from "./api.js";
+import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi, previewItem } from "./api.js";
 import { HOST_NOTICES, memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
 import { planCommand as parsePlanCommand, planRunView } from "./plan_command.js";
 import { chatBody, contextController, conversationArtifactIds, conversationFileIds, droppedPairs, fallbackText, ragFileIds } from "./context.js";
@@ -14,12 +14,12 @@ import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, 
 import { canOpenInApp, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
 import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, saveProject, storage, validProfile, watchConversations } from "./store.js";
-import { mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
+import { IMAGE_EDIT_TOOL, attachEdited, mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
 import { announce, confirmDialog, dialog, dialogChoice, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
-import { CONSENT_TEXT as EDIT_CONSENT_TEXT, PROMPT_CHARS as EDIT_PROMPT_CHARS, canEdit, editCapability, editErrorText, editRequest, runEdit } from "./image_edit.js";
+import { CONSENT_TEXT as EDIT_CONSENT_TEXT, PROMPT_CHARS as EDIT_PROMPT_CHARS, canEdit, editCapability, editErrorText, editRequest, editTarget, previewSize, runEdit } from "./image_edit.js";
 import { PANELS, PANEL_ALIASES, handlePanelAction, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
 import { PENDING, badgeNode, canIndex, indexButton, indexErrorText, indexState, nextPollDelay, setAutoIndex, startIndex } from "./ui/files_panel.js";
 import { createPreviewPanel } from "./ui/preview.js";
@@ -133,7 +133,8 @@ const chatView = createChatView({
   onPreview: (artifact, trigger) => previewPanel.open(artifact, trigger),
   // ADR-227 WP14: offered only while /status reports an edit backend.
   canEdit: (artifact) => canEdit(artifact, imageEditCapability),
-  onEditImage: (artifact, trigger) => editImage(artifact, trigger),
+  isEditingImage: (artifact) => editingImages.has(artifact.id),
+  onEditImage: (artifact, trigger, messageId) => editImage(artifact, trigger, messageId),
   onMemoryApproval: (id, callId, choice) => decideMemoryApproval(id, callId, choice),
   onConnectorApproval: (id, callId, choice) => decideConnectorApproval(id, callId, choice),
   onMemoryUndo: (id, changeId) => undoMemory(id, changeId),
@@ -1268,7 +1269,15 @@ function liveCopies(conversationId, messageId) {
  * when the conversation is not open (only when `load` is set), then persist it. A message still streaming
  * is saved when its stream ends.
  */
-async function updateMemoryRecord(conversationId, messageId, change, { load = false } = {}) {
+async function updateMemoryRecord(conversationId, messageId, change, options) {
+  return updateMessage(conversationId, messageId, (message) => { message.memory = change(message.memory); }, { ...options, failure: "Không lưu được trạng thái bộ nhớ trên thiết bị này." });
+}
+
+/**
+ * Change one stored message in every live copy, save it and redraw; false when it no longer exists or
+ * `change` returns false. With `stored`, a message another tab deleted meanwhile is not written back.
+ */
+async function updateMessage(conversationId, messageId, change, { load = false, stored: mustExist = false, failure } = {}) {
   if (!conversationId || state.deleted.has(conversationId)) return false;
   let copies = liveCopies(conversationId, messageId);
   if (!copies.length && load) {
@@ -1280,9 +1289,14 @@ async function updateMemoryRecord(conversationId, messageId, change, { load = fa
     }
   }
   if (!copies.length || state.deleted.has(conversationId)) return false;
-  for (const copy of copies) copy.memory = change(copy.memory);
-  if (state.streams.get(conversationId)?.messageId !== messageId) {
-    await saveMessages([copies[0]]).catch(() => toast("Không lưu được trạng thái bộ nhớ trên thiết bị này.", "error"));
+  const streaming = () => state.streams.get(conversationId)?.messageId === messageId;
+  if (mustExist && !streaming()) {
+    const row = await loadConversation(conversationId).catch(() => null);
+    if (!row?.messages.some((item) => item.id === messageId) || state.deleted.has(conversationId)) return false;
+  }
+  if (copies.map((copy) => change(copy)).includes(false)) return false;
+  if (!streaming()) {
+    await saveMessages([copies[0]]).catch(() => toast(failure, "error"));
   }
   if (state.active?.conversation.id === conversationId && !state.panel && !state.sessionLost) renderChat();
   return true;
@@ -1911,23 +1925,31 @@ function cancelJob(job) {
 // Image edit (ADR-227 WP14): null until /status carries an available image_edit block.
 let imageEditCapability = null;
 const editingImages = new Set();
+const pause = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
-/** The picture's natural size, read from the same-origin content route; 512 x 512 when unknown. */
-function imageNaturalSize(artifact) {
+/**
+ * The picture's upright size: a kept upload has no content route, so its preview tells; an artifact is
+ * read from the same-origin content route. Null when unknown.
+ */
+async function imageNaturalSize(artifact) {
+  if (artifact.kind === "files") {
+    return previewSize(() => previewItem(artifact.id, { kind: "files" }), pause);
+  }
   return new Promise((resolve) => {
     const url = artifactContentUrl(artifact.id);
-    if (!url) return resolve({ width: 512, height: 512 });
+    if (!url) return resolve(null);
     const image = new Image();
     image.decoding = "async";
-    image.onload = () => resolve({ width: image.naturalWidth || 512, height: image.naturalHeight || 512 });
-    image.onerror = () => resolve({ width: 512, height: 512 });
+    image.onload = () => resolve(image.naturalWidth && image.naturalHeight ? { width: image.naturalWidth, height: image.naturalHeight } : null);
+    image.onerror = () => resolve(null);
     image.src = url;
   });
 }
 
 /** "Sửa ảnh": ask for the change and the consent card, start one image_edit job and follow it. */
-async function editImage(artifact, trigger) {
+async function editImage(artifact, trigger, messageId) {
   if (!canEdit(artifact, imageEditCapability) || editingImages.has(artifact.id)) return;
+  if (!writable(state.active?.conversation)) return;
   const field = h("textarea", { rows: 4, maxlength: EDIT_PROMPT_CHARS, autofocus: true, placeholder: "Ví dụ: đổi nền thành bãi biển lúc hoàng hôn, giữ nguyên người" });
   const consent = h("input", { type: "checkbox", name: "edit-consent" });
   const answer = await dialog({
@@ -1935,24 +1957,34 @@ async function editImage(artifact, trigger) {
     body: h("div", { class: "edit-image-form" },
       h("label", { class: "field" }, h("span", { text: "Cần sửa gì (tiếng Việt hoặc tiếng Anh)" }), field),
       h("label", { class: "checkbox-row" }, consent, h("span", { text: EDIT_CONSENT_TEXT })),
-      h("p", { class: "muted", text: "Ảnh gốc giữ nguyên; kết quả là một ảnh mới." })),
+      h("p", { class: "muted", text: "Ảnh gốc giữ nguyên; kết quả là một ảnh mới. Chữ viết vào ảnh, nhất là chữ tiếng Việt, thường bị sai." })),
     actions: [{ label: "Hủy", value: null, role: "cancel" }, { label: "Sửa ảnh", tone: "primary", submit: true, value: () => ({ prompt: field.value, consent: consent.checked }) }],
   });
   if (!answer) return;
+  const conversationId = activeId();
+  const target = editTarget(activePath(), messageId);
   editingImages.add(artifact.id);
   try {
     const size = await imageNaturalSize(artifact);
+    if (!size) {
+      toast(editErrorText("edit_size_unknown", ERRORS), "error");
+      return;
+    }
     const built = editRequest({ prompt: answer.prompt, references: [artifact.id], width: size.width, height: size.height, consent: answer.consent, capability: imageEditCapability });
     if (built.error) {
       toast(editErrorText(built.error, ERRORS), "error");
       return;
     }
-    announce("Đã gửi yêu cầu sửa ảnh.");
+    if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+    toast("Đang sửa ảnh, thường mất khoảng nửa phút đến một phút.", "info", 6000);
     const client = { post, get: (path) => api(path, { cache: "no-store" }) };
-    const view = await runEdit(client, built.body, { sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)), onState: (step) => announce(step.text) });
+    const view = await runEdit(client, built.body, { sleep: pause, onState: (step) => announce(step.text) });
     if (view.state === "succeeded" && view.artifactId) {
-      toast("Đã sửa xong; đã lưu thành ảnh mới.", "info");
-      previewPanel.open({ id: view.artifactId, name: view.name, size: view.size, media_type: "image/png" }, trigger);
+      const record = { id: view.artifactId, name: view.name, size: view.size, media_type: "image/png", tool: IMAGE_EDIT_TOOL, created_at: null };
+      // Kept under the answer, so the new picture can be found, downloaded and edited again later.
+      const kept = target && await updateMessage(conversationId, target, (message) => attachEdited(message, record), { load: true, stored: true, failure: "Không lưu được ảnh đã sửa vào hội thoại trên thiết bị này." });
+      toast(kept ? "Đã sửa xong; ảnh mới nằm dưới câu trả lời." : "Đã sửa xong, nhưng không gắn được vào câu trả lời; hãy tải ảnh về từ khung xem trước.", "info");
+      if (!kept || activeId() === conversationId) previewPanel.open(record, trigger);
     } else if (view.state === "failed") {
       toast(editErrorText(view.code, ERRORS), "error", 8000);
     }
@@ -1960,6 +1992,7 @@ async function editImage(artifact, trigger) {
     toast(error?.code ? editErrorText(error.code, ERRORS) : describe(error), "error", 8000);
   } finally {
     editingImages.delete(artifact.id);
+    if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
   }
 }
 

@@ -44,6 +44,7 @@ export const EDIT_ERRORS = Object.freeze({
   edit_prompt_required: "Hãy mô tả cần sửa gì trong ảnh.",
   edit_prompt_too_long: `Mô tả dài quá ${PROMPT_CHARS} ký tự.`,
   edit_consent_required: "Cần xác nhận quyền dùng ảnh trước khi sửa.",
+  edit_size_unknown: "Không đọc được ảnh gốc để sửa; hãy thử lại sau ít giây.",
   edit_artifact_invalid: "Ảnh này không sửa được (chỉ PNG, JPEG hoặc WEBP đã lưu).",
 });
 
@@ -65,6 +66,47 @@ export function canEdit(artifact, capability) {
     && Boolean(artifact) && typeof artifact === "object"
     && typeof artifact.id === "string" && UUID.test(artifact.id)
     && EDIT_MEDIA.includes(artifact.media_type);
+}
+
+const UPLOAD_MEDIA = Object.freeze({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" });
+
+/**
+ * A kept upload of a user message as an editable picture, or null when it was not kept or is not one.
+ * `kind` "files" says which store holds it: the edit job accepts both, the preview route needs to know.
+ */
+export function uploadPicture(file) {
+  const name = typeof file?.name === "string" ? file.name : "";
+  const media = UPLOAD_MEDIA[name.slice(name.lastIndexOf(".") + 1).toLowerCase()];
+  const id = typeof file?.fileId === "string" ? file.fileId.toLowerCase() : "";
+  if (!media || !UUID.test(id)) return null;
+  return { id, name, media_type: media, size: Number.isInteger(file.size) ? file.size : 0, kind: "files" };
+}
+
+/**
+ * The answer that shows an edited picture: the message that holds the source, or for a picture the
+ * owner attached, the answer after it on the visible path. Null when there is no answer yet.
+ */
+export function editTarget(path, messageId) {
+  const index = (path || []).findIndex((message) => message.id === messageId);
+  if (index < 0) return null;
+  return path.slice(index).find((message) => message.role === "assistant")?.id || null;
+}
+
+/**
+ * The preview's {width, height}, waiting while the server previews another file (preview_busy).
+ * Null when the picture cannot be read: a guessed size would give an edit of the wrong shape.
+ */
+export async function previewSize(load, sleep, tries = 8) {
+  for (let left = tries; left > 0; left -= 1) {
+    try {
+      const view = await load();
+      return view?.width > 0 && view?.height > 0 ? { width: view.width, height: view.height } : null;
+    } catch (error) {
+      if (error?.code !== "preview_busy" || left === 1) return null;
+      await sleep(POLL_MS);
+    }
+  }
+  return null;
 }
 
 /** Fit the picture into 256..1024 per side, keeping the aspect ratio, in multiples of 64. */

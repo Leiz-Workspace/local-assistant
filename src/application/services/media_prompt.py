@@ -218,10 +218,11 @@ def has_control(text):
 
 def source_text(text):
     """Collapse the owner's words to one bounded NFC line; refuse empty or control-bearing text."""
-    if type(text) is not str or len(text) > SOURCE_CHARS or has_control(text):
+    if type(text) is not str or len(text) > SOURCE_CHARS:
         raise MediaPromptError("media_prompt_failed")
+    # Line breaks and tabs of a multi-line request become spaces before the control check.
     value = " ".join(unicodedata.normalize("NFC", text).split())
-    if not value:
+    if not value or has_control(value):
         raise MediaPromptError("media_prompt_failed")
     return value
 

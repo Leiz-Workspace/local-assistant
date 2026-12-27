@@ -135,3 +135,23 @@ async def test_the_media_translator_gets_the_backend_request_size(
     (options,) = translator.calls
     assert (options["width"], options["height"]) == expected
     assert (backend.calls[-1].width, backend.calls[-1].height) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_rewritten_description_is_not_blamed_on_the_language(
+    tmp_path, monkeypatch
+):
+    """A multilingual model takes any language: the answer is told of a rewrite, not its text."""
+
+    async def rewritten(*args, **options):
+        return "A detailed red bicycle, golden hour"
+
+    monkeypatch.setattr(image_tool, "translated_prompt", rewritten)
+    backend = FluxLikeBackend()
+    tools = tools_for(backend=backend, store=ArtifactStore(tmp_path / "state"))
+    tools.app.state.media_prompt = object()
+    outcome = await run(tools, "xe đạp đỏ")
+    text = outcome.evidence.decode()
+    assert backend.calls[-1].prompt == "A detailed red bicycle, golden hour"
+    assert "viết lại mô tả" in text
+    assert "chỉ hiểu tiếng Anh" not in text and "golden hour" not in text

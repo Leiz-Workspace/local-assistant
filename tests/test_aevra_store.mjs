@@ -180,7 +180,7 @@ test("tool cards and artifact chips survive an import, re-validated field by fie
 test("rejects more tool records or artifacts than one message can hold", async () => {
   const many = Array.from({ length: 5 }, () => ({}));
   await rejects([user(), assistant({ tools: many })]);
-  await rejects([user(), assistant({ artifacts: Array.from({ length: 9 }, () => ({})) })]);
+  await rejects([user(), assistant({ artifacts: Array.from({ length: 33 }, () => ({})) })]);
   await rejects([user(), assistant({ tools: "x" })]);
 });
 

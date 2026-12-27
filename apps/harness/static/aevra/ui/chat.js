@@ -2,6 +2,7 @@
 import { agentStepView, stepsSummaryView, artifactContentUrl, connectorApprovalNotice, connectorApprovalView, memoryApprovalNotice, memoryApprovalView, planCardView, thumbnailArtifacts } from "../agent.js";
 import { ERRORS, describe } from "../api.js";
 import { droppedPairs, fallbackText } from "../context.js";
+import { uploadPicture } from "../image_edit.js";
 import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
 import { renderMarkdown } from "../markdown.js";
 import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
@@ -114,7 +115,10 @@ export function createChatView(handlers) {
   }
 
   function userMessage(nodes, message, busy, compacted = false) {
-    const files = (message.attachments || []).map((file) => h("span", { class: "chip-file" }, icon("file"), h("span", { class: "chip-name", text: file.name })));
+    const files = (message.attachments || []).map((file) => {
+      const picture = uploadPicture(file);
+      return h("span", { class: "chip-file" }, icon("file"), h("span", { class: "chip-name", text: file.name }), picture ? editButton(picture, message.id) : null);
+    });
     if (message.skill) files.push(h("span", { class: "chip-file chip-skill" }, icon("skills"), h("span", { class: "chip-name", text: `Skill ${message.skill.label || ""}` })));
     return h("article", { class: `message user${compacted ? " compacted" : ""}`, dataset: { id: message.id } },
       speaker("Bạn"),
@@ -224,7 +228,7 @@ export function createChatView(handlers) {
 
   /** One chip per stored artifact with Tải về, Xem trước when the server can build one, and in the
    * desktop app Mở bằng ứng dụng. */
-  function artifactChip(artifact) {
+  function artifactChip(artifact, messageId) {
     const kind = previewKind(artifact);
     return h("div", { class: "artifact-chip", dataset: { artifact: artifact.id } },
       icon(ARTIFACT_ICONS[kind] || "file"),
@@ -233,8 +237,14 @@ export function createChatView(handlers) {
         h("button", { type: "button", class: "chip-action", dataset: { act: "download" }, "aria-label": `Tải về ${artifact.name}`, on: { click: () => handlers.onDownload?.(artifact) } }, icon("download"), h("span", { text: "Tải về" })),
         kind ? h("button", { type: "button", class: "chip-action", dataset: { act: "preview" }, "aria-label": `Xem trước ${artifact.name}`, "aria-controls": "preview-panel", on: { click: (event) => handlers.onPreview?.(artifact, event.currentTarget) } }, icon("eye"), h("span", { text: "Xem trước" })) : null,
         handlers.canOpen?.(artifact) ? h("button", { type: "button", class: "chip-action", dataset: { act: "open" }, "aria-label": `Mở ${artifact.name} bằng ứng dụng`, on: { click: (event) => handlers.onOpen?.(artifact, event.currentTarget) } }, icon("external"), h("span", { text: "Mở bằng ứng dụng" })) : null,
-        // ADR-227 WP14: only while /status reports an edit backend (ASSISTANT_IMAGE_EDIT=1).
-        handlers.canEdit?.(artifact) ? h("button", { type: "button", class: "chip-action", dataset: { act: "edit-image" }, "aria-label": `Sửa ảnh ${artifact.name}`, on: { click: (event) => handlers.onEditImage?.(artifact, event.currentTarget) } }, icon("edit"), h("span", { text: "Sửa ảnh" })) : null));
+        editButton(artifact, messageId)));
+  }
+
+  /** "Sửa ảnh" on a picture (ADR-227 WP14), only while /status reports an edit backend; it says so while an edit runs. */
+  function editButton(picture, messageId) {
+    if (!handlers.canEdit?.(picture)) return null;
+    const running = Boolean(handlers.isEditingImage?.(picture));
+    return h("button", { type: "button", class: "chip-action", dataset: { act: "edit-image" }, disabled: running, "aria-label": `${running ? "Đang sửa ảnh" : "Sửa ảnh"} ${picture.name}`, on: { click: (event) => handlers.onEditImage?.(picture, event.currentTarget, messageId) } }, icon("edit"), h("span", { text: running ? "Đang sửa…" : "Sửa ảnh" }));
   }
 
   /**
@@ -471,7 +481,7 @@ export function createChatView(handlers) {
       agentSteps(message),
       planCard(message),
       memoryChanges(message),
-      artifacts.length ? h("div", { class: "artifact-chips", role: "group", "aria-label": "Tệp Aevra đã tạo" }, artifacts.map(artifactChip)) : null,
+      artifacts.length ? h("div", { class: "artifact-chips", role: "group", "aria-label": "Tệp Aevra đã tạo" }, artifacts.map((artifact) => artifactChip(artifact, message.id))) : null,
       images.length ? h("div", { class: "artifact-thumbs", role: "group", "aria-label": "Ảnh Aevra đã tạo" }, images.map((artifact) => thumbnail(message, artifact))) : null,
       reasoningBlock(message, streaming),
       body,

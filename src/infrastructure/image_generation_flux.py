@@ -292,6 +292,7 @@ class FluxImageBackend(LocalImageBackend):
         self.exclusive_broker = exclusive_broker
         self.modes = {}
         self.late_releases = set()
+        self.weights_source = None
 
     def find_weights(self):
         """Point ``model_dir`` at the first complete snapshot: the model store, then models/.
@@ -313,9 +314,13 @@ class FluxImageBackend(LocalImageBackend):
                 suffixes=ALLOWED_SUFFIXES,
             ):
                 self.model_dir = directory
-                LOGGER.info("image_weights_found source=%s", source)
+                # Every /status asks; only a change of place is worth a line.
+                if source != self.weights_source:
+                    self.weights_source = source
+                    LOGGER.info("image_weights_found source=%s", source)
                 return True
         self.model_dir = self.local_model_dir
+        self.weights_source = None
         return False
 
     def readiness(self):
