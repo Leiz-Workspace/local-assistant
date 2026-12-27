@@ -1,6 +1,6 @@
 """Run FLUX 3 Image Klein (fp8r) image and edit jobs in their own locked uv worker (ADR-226 §13).
 
-Chosen only with ASSISTANT_IMAGE_MODEL=flux3-klein; the default stays the ADR-204 SD 1.5 backend.
+Chosen only with ASSISTANT_IMAGE_MODEL=flux3-klein; the default stays FLUX.2 [klein] 4B.
 It is the FLUX.2 backend (process handling, two pinned post-filters, measured envelope, voice
 lease, exclusive broker seam, edit inputs and host mask compositing) with these differences:
 
@@ -15,10 +15,10 @@ lease, exclusive broker seam, edit inputs and host mask compositing) with these 
   ASSISTANT_MEDIA_AI_LABEL (off by default) and are labelled only by the media review.
 
 The envelope (configs/image-envelope-flux3-klein.json) was measured by IMG-001 (ADR-226
-§10.6): it holds only the exclusive cuda mode up to 1024 px; the shared cuda-encoder-cpu run
-beside CORE was refused before its first job, so there is no shared mode. Without an exclusive
-broker every job is refused with image_exclusive_required (ADR-228 §5.8 bridge pending), and the
-live stack is never paused here.
+§10.6) for the exclusive cuda mode; the shared cuda-encoder-cpu run beside CORE was refused
+before its first job. The shared cuda-blocks mode was measured in development (ADR-226 §17), up
+to 1024 px and for new pictures only: it carries no edit_max_references, so an edit still needs
+the exclusive mode and is refused with image_exclusive_required without a broker.
 """
 
 from src.infrastructure.image_generation import ROOT
@@ -52,8 +52,9 @@ REQUIRED_FILES = (
 # The flow-map distilled checkpoint: 16 steps, no classifier-free guidance.
 STEPS = 16
 # "cuda": encoder then transformer on the GPU; "cuda-encoder-cpu": the encoder on the CPU and
-# only the fp8r transformer and VAE on the GPU (the smaller-VRAM candidate for a shared mode).
-DEVICES = ("cuda", "cuda-encoder-cpu")
+# only the fp8r transformer and VAE on the GPU; "cuda-blocks": both models in host memory, one
+# block at a time on the GPU (the shared mode beside CORE).
+DEVICES = ("cuda", "cuda-encoder-cpu", "cuda-blocks")
 MAX_REFERENCES = 10
 
 

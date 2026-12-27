@@ -51,7 +51,9 @@ MAX_PIXELS = 1024 * 1024
 STEPS = range(1, 33)
 # "cuda": both stages on the GPU (exclusive residency); "cuda-encoder-cpu": the text encoder runs
 # on the CPU and only the transformer and VAE use the GPU (the smaller-VRAM candidate).
-DEVICES = ("cuda", "cuda-encoder-cpu")
+# "cuda-blocks": both models stay in host memory and their blocks visit the GPU one at a time, so
+# the job fits beside CORE (shared residency).
+DEVICES = ("cuda", "cuda-encoder-cpu", "cuda-blocks")
 REQUEST_FIELDS = frozenset({"prompt", "width", "height", "steps", "seed", "references"})
 # FLUX 3 Image Klein takes up to ten reference images.
 MAX_REFERENCES = 10
@@ -296,6 +298,65 @@ class TextOnlyProcessor:
         return self.tokenizer.apply_chat_template(messages, **options)
 
 
+def visit_once(module):
+    """Copy the module's weights to the GPU for each call and drop the copy afterwards.
+
+    For the text encoder: it runs once per job, so pinning its 8 GiB would cost host memory
+    and time without a second pass to win them back.
+    """
+    tensors = [*module.parameters(), *module.buffers()]
+    host = [tensor.data for tensor in tensors]
+
+    def enter(*_):
+        for tensor in tensors:
+            tensor.data = tensor.data.to("cuda")
+
+    def leave(*_):
+        for tensor, kept in zip(tensors, host):
+            tensor.data = kept
+
+    module.register_forward_pre_hook(enter)
+    module.register_forward_hook(leave)
+
+
+def visit_every_step(torch, transformer):
+    """Keep the transformer's blocks in pinned host memory; each visits the GPU when it runs.
+
+    The next block is copied on its own CUDA stream while the current one computes. The image
+    blocks sit in a ModuleDict, which is only searched when it is named.
+    """
+    from diffusers.hooks import apply_group_offloading
+
+    apply_group_offloading(
+        transformer,
+        onload_device=torch.device("cuda"),
+        offload_device=torch.device("cpu"),
+        offload_type="block_level",
+        num_blocks_per_group=1,
+        use_stream=True,
+        record_stream=True,
+        block_modules=["mode_blocks"],
+    )
+
+
+def decode_alone(torch, vae, transformer):
+    """Release the transformer's GPU memory before the VAE decodes.
+
+    Decoding 1024 px beside it was the job's peak, within 300 MiB of what CORE leaves free.
+    Decoding in tiles also fits, but it shifted the colors. The worker makes one image, so
+    the transformer is not needed again.
+    """
+    decode = vae.decode
+
+    def alone(*args, **options):
+        for tensor in [*transformer.parameters(), *transformer.buffers()]:
+            tensor.data = torch.empty(0)
+        free(torch)
+        return decode(*args, **options)
+
+    vae.decode = alone
+
+
 def encode_prompt(args, prompt, stats):
     """Stage 1: Qwen3-VL text encoder only; return CPU prompt embeddings."""
     import torch
@@ -304,13 +365,24 @@ def encode_prompt(args, prompt, stats):
 
     started = time.monotonic()
     folder = os.path.join(args.model_dir, "text_encoder")
-    target = "cuda" if args.device == "cuda" else "cpu"
+    target = "cpu" if args.device == "cuda-encoder-cpu" else "cuda"
     tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only=True)
     encoder = Qwen3VLForConditionalGeneration.from_pretrained(
         folder, dtype=torch.bfloat16, use_safetensors=True, local_files_only=True
     )
     encoder.eval()
-    encoder.to(target)
+    if args.device == "cuda-blocks":
+        # The prompt is text only and only hidden states are read: no vision tower, no logits.
+        encoder.model.visual = None
+        encoder.lm_head = torch.nn.Identity()
+        language = encoder.model.language_model
+        layers, language.layers = language.layers, torch.nn.ModuleList()
+        language.to("cuda")
+        language.layers = layers
+        for layer in layers:
+            visit_once(layer)
+    else:
+        encoder.to(target)
     stats["text_load_seconds"] = round(time.monotonic() - started, 3)
     started = time.monotonic()
     with torch.inference_mode():
@@ -361,8 +433,14 @@ def image_pipeline(args):
     blocks.sub_blocks.pop("prompt_upsampler")
     blocks.sub_blocks.pop("text_encoder")
     pipe = blocks.init_pipeline()
-    pipe.update_components(transformer=transformer, vae=vae)
-    pipe.to("cuda")
+    if args.device == "cuda-blocks":
+        visit_every_step(torch, transformer)
+        vae.to("cuda")
+        decode_alone(torch, vae, transformer)
+        pipe.update_components(transformer=transformer, vae=vae)
+    else:
+        pipe.update_components(transformer=transformer, vae=vae)
+        pipe.to("cuda")
     return pipe
 
 

@@ -295,3 +295,18 @@ def test_http_the_agent_step_and_the_answer_read_the_picture(
     text = "\n".join(record.getMessage() for record in caplog.records)
     assert SECRET not in text and "nha-rieng-tu" not in text
     assert ("product_earlier_pictures_read" in text) is bool(field)
+
+
+def test_two_earlier_pictures_say_which_was_attached_first():
+    newest, oldest = (routes.ChatAttachment(name=n, content="x") for n in ("b", "a"))
+    first, second = (raw.decode() for raw in routes.earlier_evidence((newest, oldest)))
+    # The newest still comes first, so a full context drops the oldest.
+    assert first.startswith(
+        f"{routes.EARLIER_PICTURE}b\nAttached as picture 2 of 2\n\n"
+    )
+    assert second.startswith(
+        f"{routes.EARLIER_PICTURE}a\nAttached as picture 1 of 2\n\n"
+    )
+    assert routes.earlier_evidence((oldest,)) == [
+        routes.earlier_picture_evidence(oldest)
+    ]

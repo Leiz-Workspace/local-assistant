@@ -863,8 +863,9 @@ async function generate(active, assistantId) {
       signal: controller.signal,
       onStatus: (payload) => {
         const text = waitingText(payload);
-        if (!text) return;
-        assistant.waiting = text;
+        if (text) assistant.waiting = text;
+        else if (payload?.state === "looked") delete assistant.waiting;
+        else return;
         redraw();
       },
       onTool: (payload) => {
