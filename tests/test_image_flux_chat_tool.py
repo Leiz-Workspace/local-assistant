@@ -1,9 +1,12 @@
 """Check /image with a FLUX-like backend (ADR-226): no English rewrite, its label and size; SD unchanged."""
 
+from uuid import uuid4
+
 import pytest
 from test_chat_tool_image import EnglishPlanner, FakeBackend, run, tools_for
 
 from apps.harness import image_tool
+from apps.harness.chat_tools import ToolCall
 from src.infrastructure.artifact_store import ArtifactStore
 from src.infrastructure.image_generation import LocalImageBackend
 from src.infrastructure.image_generation_flux import FluxImageBackend
@@ -89,6 +92,21 @@ async def test_sd15_and_unlabelled_backends_keep_the_rewrite_and_evidence(tmp_pa
     assert backend.calls[-1].prompt == "a calm lake at sunrise, watercolor"
     assert (backend.calls[-1].width, backend.calls[-1].height) == (512, 512)
     assert "bằng mô hình Stable Diffusion 1.5 chạy cục bộ" in outcome.evidence.decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "asked, size",
+    [("Tạo ảnh dọc một con mèo", (576, 768)), ("Tạo ảnh một con mèo", (768, 768))],
+)
+async def test_the_users_own_words_choose_the_shape(tmp_path, asked, size):
+    """The model's shorter description left "dọc" out (live 2026-12-27)."""
+    backend = FluxLikeBackend()
+    tools = tools_for(backend=backend, store=ArtifactStore(tmp_path / "state"))
+    call = ToolCall("image", "một con mèo", owner_text=asked)
+    outcome = await tools.run(uuid4(), call, run_id=uuid4())
+    assert outcome.state == "done"
+    assert (backend.calls[-1].width, backend.calls[-1].height) == size
 
 
 def test_real_backends_declare_their_prompt_language_and_label():

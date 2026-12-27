@@ -675,6 +675,21 @@ Theo chủ dự án, `sd15` không còn là giá trị hợp lệ của `ASSISTA
 - **Worker:** `scripts/image_generation_worker_flux3.py` nay có SHA-256 `a8637b9de5191b7fbe8b1c0ba858d08c4dce8be8ce56008f11394a597506090a`. Các số của IMG-001 (§10.6) đo trên bản worker trước; hai chế độ cũ giữ nguyên lệnh.
 - **Mở FLUX 3:** đặt `ASSISTANT_IMAGE_MODEL=flux3-klein` rồi dừng và khởi động lại stack; quay lại bằng `flux2-klein-4b`. Khi FLUX 3 mở, sửa ảnh bị từ chối (`image_exclusive_required`), vì chưa đo sửa ảnh ở chế độ này.
 
+## 18. Khổ ảnh theo lời người dùng (2026-12-27)
+
+- **Lỗi:** "Tạo ảnh dọc một chú mèo cam…" ra ảnh vuông 1024×1024. App luôn xin ảnh vuông, và mô tả model viết lại đã bỏ chữ "dọc".
+- **Sửa:** máy chủ đọc khổ ảnh từ chính câu của người dùng (`picture_shape.py`). Cạnh dài giữ mức đã đo, cạnh ngắn nhỏ lại, nên không cần thêm bộ nhớ.
+
+| Người dùng nói | Khổ khi mức đã đo là 1024 |
+|---|---|
+| ảnh dọc, khổ dọc, portrait photo | 768×1024 |
+| ảnh ngang, ảnh bìa Facebook, banner | 1024×768 |
+| 9:16, hình nền điện thoại, story | 576×1024 |
+| 16:9, hình nền máy tính, thumbnail | 1024×576 |
+| không nói gì | 1024×1024 như cũ |
+
+- "Đi dọc bờ biển" và "đọc sách" không đổi khổ. Ảnh trong slide và tài liệu không thuộc phần này.
+
 ## Kiểm thử phần mềm
 
 Toàn bộ dùng tiến trình giả và PNG giả; không nói gì về chất lượng ảnh hay tài nguyên.

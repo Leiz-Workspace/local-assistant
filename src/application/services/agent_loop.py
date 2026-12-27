@@ -15,6 +15,12 @@ from typing import Any
 
 from src.application.services import capabilities
 from src.application.services.code_intent import chart_request
+from src.application.services.song_answers import (
+    SONG_NUDGE,
+    SONG_TOOL,
+    asks_song_change,
+    tells_new_song,
+)
 from src.application.services.source_check import owner_words
 from src.application.services.memory_policy import UNTAINTED_AGENT_TOOLS
 from src.application.services.assistant_prompt import QUOTED_LINE, quote_host_markers
@@ -1221,27 +1227,6 @@ CREATE_NUDGE = (
     "trống cho họ điền. Chỉ trả lời bằng chữ khi thật sự không cần tệp hoặc phải hỏi lại, và "
     "không nói là đã tạo tệp."
 )
-# ADR-234 §4: after a song the model may say that the song was changed without making one. The
-# reminder asks for the tool or for an answer that does not say so. Lyrics in the answer alone
-# are no such claim: the reminder spoiled a translation and an explanation (measured).
-SONG_TOOL = "music.generate"
-SONG_NUDGE = (
-    "[Host] Chưa có bài nhạc nào được tạo lại: bạn chưa gọi music.generate, nên tệp MP3 vẫn "
-    "như cũ. Nếu người dùng muốn đổi bài hát vừa làm (tên, lời, thêm hay bỏ đoạn, giọng, nhạc, "
-    "độ dài) hoặc muốn bài khác, hãy gọi music.generate ngay bây giờ với đúng yêu cầu đó. Nếu "
-    "họ chỉ hỏi, nhờ dịch hay trò chuyện, hãy trả lời lại bằng chữ và không nói là đã đổi bài "
-    "hát."
-)
-SONG_TOLD = re.compile(
-    r"\bđã (?:được )?(?:cập nhật|đổi|đặt lại|thêm|viết lại|tạo lại|làm lại|sửa|bỏ|xóa|chỉnh|"
-    r"điều chỉnh|rút|chuyển|tạo thành)\b[^.!?\n]{0,80}\b(?:bài|lời|đoạn|nhạc|mp3|câu)\b|"
-    r"\b(?:bài|lời|đoạn|nhạc|câu)\b[^.!?\n]{0,40}\bđã được (?:cập nhật|đổi|đặt lại|thêm|"
-    r"viết lại|tạo lại|làm lại|sửa|bỏ|xóa|chỉnh|điều chỉnh|rút|chuyển|tạo thành)\b|"
-    r"\bbài hát mới này\b|"
-    r"\b(?:i(?:'ve| have)|has been|have been) (?:\w+ ){0,2}(?:updated|changed|remade|renamed|"
-    r"removed|added|shortened)\b",
-    re.IGNORECASE,
-)
 
 
 # ADR-230 §19: the same single reminder when the user asked for a chart of an attached data
@@ -1268,6 +1253,11 @@ LINK_NUDGE = (
 )
 REPEAT_STATUS_CHARS = 120
 REPEAT_ERROR_CHARS = 200
+
+
+def song_offered(catalog):
+    """Whether the song tool is only offered, because a recent answer holds a song."""
+    return any(item["name"] == SONG_TOOL and item.get("optional") for item in catalog)
 
 
 def documents_due(requested, offered, previous):
@@ -1823,6 +1813,8 @@ class AgentLoop:
             forced=forced,
         )
         nudged = False
+        asked = latest_user_text(conversation)
+        song_due = asks_song_change(asked)
         # The draft a create or link reminder answered, and that reminder: the user never saw
         # them. They leave once one of ``served`` has run.
         unseen, served = [], frozenset()
@@ -1979,13 +1971,11 @@ class AgentLoop:
                 ):
                     reminder = ("link", LINK_NUDGE.format(urls=", ".join(unread)))
                 elif (
-                    not action_history
-                    and any(
-                        item["name"] == SONG_TOOL and item.get("optional")
-                        for item in catalog
-                    )
+                    song_offered(catalog)
+                    and not action_history
                     and not has_call_markup(text)
-                    and SONG_TOLD.search(text)
+                    and tells_new_song(text)
+                    and not song_due
                 ):
                     reminder = ("song", SONG_NUDGE)
                 if reminder is not None:
@@ -2020,6 +2010,22 @@ class AgentLoop:
                         [{"name": EDIT_TOOL, "arguments": {"source": source}}],
                     )
                     had_calls = True
+            if (
+                not calls
+                and song_due
+                and song_offered(catalog)
+                and not action_history
+                and index < self.max_steps - 1
+            ):
+                # ADR-234 §4: a plain change of the song just made, answered in words only. The
+                # tool plans from the user's own message and only adds a file, so the host runs
+                # it and drops the model's text; a reminder made the model argue (measured).
+                logger.info("agent_song_host_call engine=o3 step=%d", index)
+                text, calls = (
+                    "",
+                    [{"name": SONG_TOOL, "arguments": {"prompt": asked[:1000]}}],
+                )
+                had_calls = True
             if text.strip() and calls and self.text_with_calls == "continue":
                 # Text beside calls was written before any of their results: a preamble,
                 # not an answer (ADR-212 Amendment 1). Run the calls and go on, so only a

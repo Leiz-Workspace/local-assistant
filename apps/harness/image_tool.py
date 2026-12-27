@@ -22,6 +22,7 @@ from src.application.ports.media_generation import (
 )
 from src.application.services.media_prompt import MediaPromptError
 from src.application.services.media_safety import MediaSafetyError
+from src.application.services.picture_shape import shaped_size
 from src.infrastructure.artifact_store import ArtifactStoreError
 from src.infrastructure.image_generation import CODES, MAX_PNG_BYTES, PNG_SIGNATURE
 
@@ -250,7 +251,10 @@ async def create_image(tools, owner, call, run_id):
     prompt = image_prompt(call.argument)
     translator = getattr(tools.app.state, "media_prompt", None)
     review = getattr(tools.app.state, "media_review", None)
-    size = request_size(backend)
+    # The user's own words: the model's shorter description may leave the shape out.
+    size = shaped_size(
+        request_size(backend), f"{getattr(call, 'owner_text', '') or ''}\n{prompt}"
+    )
     if translator is None:
         english = (
             prompt if multilingual(backend) else await english_prompt(tools, prompt)

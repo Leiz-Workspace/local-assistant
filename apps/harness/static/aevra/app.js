@@ -26,7 +26,7 @@ import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
 import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, visibleJobs } from "./gpu_jobs.js";
-import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, applyVideo, createVideoTracker, firstFramePictures, onHost, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest } from "./video_job.js";
+import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, applyVideo, createVideoTracker, firstFramePictures, onHost, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest, videoWish } from "./video_job.js";
 import { uploadFirstFrame, videoForm } from "./ui/video_view.js";
 
 const DRAFT = "draft";
@@ -1015,13 +1015,19 @@ async function runPlanCommand(command) {
   toast(planRunView(await planRunStatus(command.runId), null, { planErrors: PLAN_ERRORS, describe }), "info");
 }
 
-function send({ text, attachments, skill }) {
+function send({ text, attachments, skill, plain = false }) {
   const key = activeId() || DRAFT;
   if (isBusy(key) || state.sessionLost) return false;
   const description = videoAbility ? videoCommand(text) : null;
   if (description !== null) {
     // The draft stays until the server accepts the job.
     openVideoForm({ prompt: description, attachments, draft: true });
+    return false;
+  }
+  // The chat model cannot film, so a plain request opens the same form; the user may still send it.
+  const wish = !plain && !skill && videoAbility?.available ? videoWish(text) : null;
+  if (wish) {
+    openVideoForm({ ...wish, attachments, draft: true, onPlain: () => composer.sendPlain() });
     return false;
   }
   const planCommand = parsePlanCommand(text);
@@ -2074,7 +2080,7 @@ async function cancelVideo(messageId) {
  * The /video form. The clip becomes a question and an answer of the chat only after the server took the
  * job. `parent` is set when an earlier question is asked again, `draft` when the composer's draft asks.
  */
-async function openVideoForm({ attachments = [], parent = null, draft = false, picture = null, ...values }) {
+async function openVideoForm({ attachments = [], parent = null, draft = false, picture = null, fromPicture = false, onPlain = null, ...values }) {
   const capability = videoAbility;
   if (!capability?.available) {
     toast(videoErrorText(capability?.reason ?? "video_generation_disabled", ERRORS), "error");
@@ -2089,9 +2095,10 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
   if (state.sessionLost || !writable(active?.conversation || null)) return;
   let pictures = firstFramePictures(activePath(), attachments);
   if (picture && !pictures.some((item) => item.id === picture.id)) pictures = [{ ...picture, file: null }, ...pictures];
-  // A picture attached to this very message is what the clip most likely starts from.
-  let filled = { ...values, pictureId: picture?.id ?? pictures.find((item) => item.file)?.id ?? null };
-  let error = null;
+  // A picture attached to this very message, or the newest one of "this picture", starts the clip.
+  const first = picture?.id ?? pictures.find((item) => item.file)?.id ?? (fromPicture ? pictures[0]?.id : null) ?? null;
+  let filled = { ...values, pictureId: first };
+  let error = fromPicture && !first ? "Chưa có ảnh nào trong hội thoại; hãy tải ảnh bạn muốn làm thành video." : null;
   let answer = null;
   let request = null;
   while (!request) {
@@ -2100,10 +2107,14 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
     answer = await dialog({
       title: "Tạo video",
       body: form.node,
-      actions: [{ label: "Hủy", value: null, role: "cancel" }, { label: "Tạo video", tone: "primary", submit: true, value: () => form.read() }],
+      actions: [{ label: "Hủy", value: null, role: "cancel" }, ...(onPlain ? [{ label: "Gửi như tin nhắn", value: "plain" }] : []), { label: "Tạo video", tone: "primary", submit: true, value: () => form.read() }],
     });
     uploads.abort();
     if (!answer) return;
+    if (answer === "plain") {
+      if ((activeId() || DRAFT) === key) onPlain();
+      return;
+    }
     const built = answer.uploading ? { error: "video_picture_pending" } : videoRequest({ ...answer, capability });
     request = built.body;
     error = built.error ? videoErrorText(built.error, ERRORS) : null;

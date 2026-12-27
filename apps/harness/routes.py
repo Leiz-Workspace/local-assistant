@@ -169,6 +169,7 @@ from src.application.ports.skill_source import SkillLibraryError, tier_of
 from src.application.services.context_usage import with_skill_catalog
 from src.application.services.approvals import ApprovalError
 from src.application.services.context_reduction import ContextError, HistoryPolicy
+from src.application.services.song_answers import without_copied_lyrics
 from src.application.services.special_literals import (
     SpecialLiteralsStale,
     require_current_binding,
@@ -929,6 +930,34 @@ def image_edit_capability(generation):
         mask=True,
         consent_required=True,
     )
+
+
+# ADR-227 §17: the chat model cannot film, and said so while naming paid services, although the
+# host makes clips through its own form. Added only to a message that speaks of making a clip.
+VIDEO_NOTE = (
+    "\n\n[Host] Aevra tự làm được video ngắn (tối đa vài giây) từ mô tả hoặc từ một ảnh, ngoài "
+    "lượt trả lời này: người dùng gõ /video rồi mô tả vào khung chat, xem lại và bấm Tạo video. "
+    "Nếu họ muốn một video mới, hãy chỉ họ lệnh đó trong một hoặc hai câu. Không nói là không "
+    "làm được, không giới thiệu phần mềm hay dịch vụ bên ngoài, không nói là đã tạo video."
+)
+VIDEO_WORDS = re.compile(r"\b(?:video|clip|đoạn phim|doan phim)\b", re.IGNORECASE)
+VIDEO_VERBS = re.compile(
+    r"\b(?:tạo|làm|dựng|biến|chuyển|quay|tao|lam|dung|bien|chuyen|make|create|generate|turn|"
+    r"animate|render)\b",
+    re.IGNORECASE,
+)
+
+
+def video_note(request, text):
+    """The note that this host makes clips itself, or "" when it cannot or nothing asks for one."""
+    if request is None or not VIDEO_WORDS.search(text) or not VIDEO_VERBS.search(text):
+        return ""
+    generation = getattr(request.app.state, "generation_jobs", None)
+    if generation is None or not video_capability(request.app, generation).get(
+        "available"
+    ):
+        return ""
+    return VIDEO_NOTE
 
 
 def video_capability(app, generation):
@@ -2217,12 +2246,12 @@ def chat_options(body, owner, service, request=None):
     if body.auto_compact is not None:
         options["auto_compact"] = body.auto_compact
     # Set only when non-empty, so a turn without them sends the measured bytes (ADR-207 §9).
+    latest = latest_user_text([item.model_dump() for item in body.messages])
     instructions = personal_instructions(request, owner, body)
+    instructions += video_note(request, latest)
     if instructions:
         options["instructions"] = instructions
-    memory = personal_memory(
-        request, owner, latest_user_text([item.model_dump() for item in body.messages])
-    )
+    memory = personal_memory(request, owner, latest)
     if memory:
         options["memory"] = memory
     if body.skill is not None:
@@ -3939,6 +3968,12 @@ async def run_agent_registry(
         noted = answer_with_proposed_details(result)
         if noted is not None:
             result.answer = noted
+        if getattr(registry, "host_texts", None):
+            # ADR-234 §4: the host writes the lyrics itself, right after these words.
+            own_words = without_copied_lyrics(result.answer)
+            if own_words is not None:
+                LOGGER.info("answer_copied_lyrics_removed")
+                result.answer = own_words
         if fileless_turn(body, inputs, registry, result):
             honest = await answer_without_unmade_file(
                 service,

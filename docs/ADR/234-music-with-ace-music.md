@@ -41,7 +41,9 @@ Chủ dự án muốn nhờ chat tạo bài hát ngay trên máy. ADR-227 đã c
 **Tin nhắn sau một bài hát**
 
 - Khi một trong ba câu trả lời gần nhất có bài hát, công cụ nhạc được đưa thêm bên cạnh các công cụ khác, còn mọi thứ khác giữ như khi không có bài hát. Model tự chọn có dùng hay không. Mô tả của công cụ lúc này nói rõ nó cũng dùng để đổi bài vừa làm.
-- Nếu model không gọi công cụ mà lại nói bài hát đã được đổi, máy chủ nhắc một lần rằng chưa có bài nào được làm lại. Câu trả lời chỉ có lời bài hát, như bản dịch, thì không bị nhắc.
+- Người dùng xin đổi bài rõ ràng ("rút ngắn còn 30 giây", "bo doan 2 di") mà model chỉ trả lời bằng chữ, thì máy chủ tự gọi công cụ với đúng câu của người dùng và bỏ câu trả lời đó. "Đặt lại tên bài" mà không nói tên mới thì để model hỏi lại.
+- Với các câu khác, nếu model nói bài hát đã được đổi mà không có bài nào được làm lại, máy chủ nhắc một lần. Câu trả lời chỉ có lời bài hát, như bản dịch, thì không bị nhắc.
+- Model đôi khi chép lại lời dù đã được dặn. Máy chủ cắt phần chép đó, vì lời đúng đã do máy chủ ghi ngay bên dưới.
 - CORE nhận bài vừa làm và cho biết đây là bài mới, đổi cách hát, đổi tên, viết lại, thêm hay bỏ một phần.
 - Bài mới không giữ gì của bài cũ. Với các trường hợp còn lại, CORE chỉ viết phần mới. Máy chủ tự chép tên bài, các dòng không được nhắc tới và độ dài cũ.
 
@@ -84,6 +86,29 @@ Vì model nhỏ không chép lại nguyên văn một bài hát hay bài thơ, v
 | 9 câu xin đổi bài hoặc bài mới, sau một lời cảm ơn xen giữa | công cụ không có mặt ở phần lớn câu | 7 câu làm lại bài; 2 câu ("Đặt lại tên bài là Phố Cổ", "bo doan bridge di") có lúc chỉ hỏi lại, nhưng không nói sai là đã đổi |
 | "Rút ngắn còn 45 giây" | lời bị hát hai lần (28 dòng) | 14 dòng như cũ |
 | "bo doan bridge di" (không dấu) | thêm một đoạn thay vì bỏ | bỏ đúng đoạn cầu nối |
+
+**Sau khi bật (2026-12-27 21:44, bản `3e9d3093`)**
+
+Thử trên web như người dùng, mỗi câu một lần:
+
+| Yêu cầu | Kết quả |
+|---|---|
+| "Hát cho tôi nghe một bài về mùa thu Hà Nội, giọng nữ, dài 1 phút" | có bài 60 giây sau 41 giây, trình phát và lời hiện đủ |
+| "Đổi sang giọng nam trầm, chậm hơn một chút" | có bài mới, giữ nguyên lời; nhưng lời hiện hai lần vì model tự chép |
+| "Hay quá, cảm ơn bạn" rồi "Rút ngắn bài hát còn 30 giây" | **sai:** model nói đã xong và tự chép lời, không có bài nào được làm |
+| "Tạo nhạc nền piano nhẹ nhàng không lời dài 30 giây" | đúng, 17 giây |
+| `/music` kèm sáu dòng lời tự viết | đúng, lời giữ nguyên từng dòng |
+
+Lần đo trước khi bật không thấy hai lỗi này, có thể vì hội thoại thử khác với hội thoại thật. Đo lại với hội thoại lấy theo câu trả lời thật, ba độ dài lịch sử, 21 câu xin đổi hoặc xin bài mới và 12 câu hỏi khác:
+
+| Cách làm | Gọi đúng công cụ | Chép lời thừa | 12 câu hỏi khác không tạo bài thừa |
+|---|---|---|---|
+| Bản đang chạy | 16/21 | 5 | 12 |
+| Đưa lời ra khỏi câu trả lời cũ, thành một ghi chú riêng | 17 đến 19/21 | 1 đến 3 | hỏng câu hỏi về lời bài hát (5 đến 10/12 đúng) |
+| Nhắc model rồi mới tự gọi | 18/21 | 1 | 12 |
+| Máy chủ tự gọi khi xin đổi rõ ràng, cắt lời chép thừa | 21/21 | 0 | 12 |
+
+Đây là phép thử khi phát triển, mỗi câu một lần, và luật nhận câu xin đổi được viết sau khi xem các câu này.
 
 ## 5. Rà soát trước khi bật
 

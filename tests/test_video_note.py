@@ -1,0 +1,36 @@
+"""The chat model is told that this host makes clips itself (ADR-227 §17)."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from apps.harness import routes
+
+
+def asked(monkeypatch, text, available=True):
+    monkeypatch.setattr(
+        routes, "video_capability", lambda app, jobs: {"available": available}
+    )
+    state = SimpleNamespace(generation_jobs=object())
+    return routes.video_note(SimpleNamespace(app=SimpleNamespace(state=state)), text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Biến tấm này thành clip đi", "lam video con meo", "Can you make a video?"],
+)
+def test_a_message_about_making_a_clip_gets_the_note(monkeypatch, text):
+    note = asked(monkeypatch, text)
+    assert "/video" in note and "dịch vụ bên ngoài" in note
+
+
+@pytest.mark.parametrize("text", ["Tóm tắt video này", "Tạo ảnh con mèo", ""])
+def test_other_messages_keep_their_bytes(monkeypatch, text):
+    assert asked(monkeypatch, text) == ""
+
+
+def test_no_note_while_the_host_cannot_make_a_clip(monkeypatch):
+    assert asked(monkeypatch, "Tạo video con mèo", available=False) == ""
+    assert routes.video_note(None, "Tạo video con mèo") == ""
+    bare = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    assert routes.video_note(bare, "Tạo video con mèo") == ""

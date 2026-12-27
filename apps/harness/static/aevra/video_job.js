@@ -150,6 +150,12 @@ const CLIP = "(?:video clip|video|clip|doan phim|phim ngan|phim hoat hinh)";
 const EDGE = "(?![\\p{L}\\p{N}_])";
 const START = "(?<![\\p{L}\\p{N}_])";
 const WISH = new RegExp(`(?<=^|[.!?;:,\\n])[\\s"'-]*(?:${LEAD}[\\s,!]+)*(${VERB})(?:\\s+${FILL}){0,7}\\s+${CLIP}${EDGE}`, "u");
+// "biến ảnh này thành video", "tạo video từ ảnh này", "cho ảnh này chuyển động": the clip starts from a
+// picture of the chat. Without "này", "vừa tạo" and the like it is only a request when nothing is asked.
+const PICTURE = "(?:buc anh|tam anh|buc hinh|tam hinh|buc tranh|anh|hinh|tranh|pictures?|photos?|images?)";
+const SHOWN = "(?:nay|tren|o tren|do|kia|vua roi|vua tao|vua gui|vua ve|dinh kem|cua (?:toi|minh|em))";
+const FROM_PICTURE = new RegExp(`(?<=^|[.!?;:,\\n])[\\s"'-]*(?:${LEAD}[\\s,!]+)*(?:(?:lam|bien|chuyen|doi|dung|tao|turn|make|convert|transform)(?:\\s+(?:cho|giup|ho|gium|${WHO})){0,2}\\s+(?:(this|that|the|my)\\s+)?${PICTURE}(?:\\s+(${SHOWN}))?\\s+(?:thanh|sang|into|to)\\s+(?:(?:mot|1|cai|doan|a|an|short)\\s+){0,2}(?:video clip|video|clip|doan phim)|(?:(?:lam|cho)\\s+${PICTURE}\\s+(${SHOWN})\\s+(?:chuyen dong|cu dong|dong day)|animate\\s+(this|that|the|my)\\s+${PICTURE}))${EDGE}`, "u");
+const OF_PICTURE = new RegExp(`^\\s*(?:ngan\\s+|\\d{1,2}\\s?(?:s|giay)\\s+)?(?:tu|from|voi|dung)\\s+(?:(?:this|that|the|my)\\s+)?${PICTURE}(?:\\s+${SHOWN})?${EDGE}`, "u");
 // "tôi làm video ở công ty": a person telling what they do, unless it is "giúp tôi", "nhờ em", "I want to".
 const SAYS_SO = new RegExp(`(?:^|\\s)(?<!(?:giup|ho|gium|dum|nho|cho|muon|can|want|need|like|you) )(?:toi|minh|tui|to|anh|chi|em)\\s+${VERB}\\s`, "u");
 
@@ -175,8 +181,8 @@ const WIDE = rule(`${START}(?:video|clip|phim|khổ|khung|khung hình|màn hình
 const OPENING = /^(?:ngắn|mới|dài|khoảng|\d{1,2} ?(?:giây|giay|s|seconds?)|nói về|về|about|of)(?![\p{L}\p{N}])[\s:,.–-]*/iu;
 
 /**
- * What a plain sentence asks to film: {prompt, seconds, portrait} for the form, or null when it does
- * not clearly ask for a new clip. Only a chip is offered for it; the sentence itself is never changed.
+ * What a plain sentence asks to film: {prompt, seconds, portrait, fromPicture} for the form, or null
+ * when it does not clearly ask for a new clip. The sentence itself is never changed.
  */
 export function videoWish(text) {
   if (typeof text !== "string") return null;
@@ -185,7 +191,8 @@ export function videoWish(text) {
   const folded = strip(draft).toLowerCase();
   // One character for one character, so a position means the same in both.
   if (folded.length !== draft.length) return null;
-  const match = WISH.exec(folded);
+  const turned = FROM_PICTURE.exec(folded);
+  const match = turned || WISH.exec(folded);
   if (!match) return null;
   const plain = strip(draft) === draft;
   const has = (pair, value) => pair[plain ? "plain" : "marked"].test(value);
@@ -195,19 +202,21 @@ export function videoWish(text) {
   const stop = /[.!?\n](?=\s|$)/u.exec(rest);
   const sentence = stop ? rest.slice(0, stop.index + 1) : rest;
   // "Đừng" (don't) and "dùng" (use) read like "dựng" (put together).
-  if (match[1] === "dung" && (plain || !/(?<!\p{L})dựng(?!\p{L})/u.test(asked))) return null;
+  if (!turned && match[1] === "dung" && (plain || !/(?<!\p{L})dựng(?!\p{L})/u.test(asked))) return null;
   const lead = draft.slice(0, match.index).trim();
   if (has(OTHER_TASK, lead) || [NOT_A_CLIP, CHANGE, FROM_CLIP, QUESTION].some((pair) => has(pair, sentence))) return null;
   const forMe = /(?<!\p{L})(?:(?:cho|giup|ho|gium|dum|nho) (?:toi|minh|em|anh|chi|tui|chung|ban)|me|us)(?!\p{L})/u.test(match[0]);
   const ended = has(POLITE_END, sentence);
   if (SAYS_SO.test(match[0]) && !ended) return null;
+  const pointed = Boolean(turned && (turned[1] || turned[2] || turned[3] || turned[4]));
   const bare = sentence.replace(/[?!.\s]+$/u, "");
   if (has(NO_END, sentence) || bare !== sentence.trimEnd() && sentence.trimEnd().endsWith("?")) {
     // A question stays one, unless it politely asks for a clip for them or about something.
     const polite = ended || /(?<!\p{L})(?:co the|can you|could you|would you|please)(?!\p{L})/u.test(match[0]);
-    if (!forMe && !(polite && has(SUBJECT, sentence))) return null;
+    if (!forMe && !(polite && (pointed || has(SUBJECT, sentence)))) return null;
   }
-  let about = rest.trim().replace(/^[\s:,.–-]+/u, "");
+  const ofPicture = turned ? null : OF_PICTURE.exec(folded.slice(end));
+  let about = (ofPicture ? rest.slice(ofPicture[0].length) : rest).trim().replace(/^[\s:,.–-]+/u, "");
   for (const pair of [POLITE_END, NO_END]) about = about.replace(pair[plain ? "plain" : "marked"], "");
   about = about.replace(/[\s?]+$/u, "");
   while (OPENING.test(about)) about = about.replace(OPENING, "");
@@ -217,6 +226,7 @@ export function videoWish(text) {
     prompt: lead ? draft : about,
     seconds: seconds ? Number(seconds[1]) : null,
     portrait: has(TALL, draft) ? true : has(WIDE, draft) ? false : null,
+    fromPicture: Boolean(turned || ofPicture),
   };
 }
 

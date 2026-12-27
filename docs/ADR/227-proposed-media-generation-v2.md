@@ -864,7 +864,7 @@ Mục này thay bảng §3 ở phần chọn model và thay D1, D3 ở phần li
 | Đọc thành tiếng | VieNeu-TTS v3 Turbo, giọng Trúc Ly (CPU) | đang chạy |
 | Tạo ảnh | FLUX.2 [klein] 4B | đang chạy (ADR-226 §14) |
 | Sửa ảnh | FLUX.2 [klein] 4B | đang chạy từ 2026-12-27 (§11.4.5) |
-| Nhạc | ACE Music V1 Flash Q8 | mã đã có, sau cờ (ADR-234) |
+| Nhạc | ACE Music V1 Flash Q8 | đang chạy từ 2026-12-27 21:44 (ADR-234) |
 | Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | đang chạy từ 2026-12-27 21:02 (§17) |
 
 - **Bỏ lip sync.** Chủ dự án xem năm clip LatentSync 1.6 và đánh giá chưa đạt (miệng mờ, nhấp nháy, sai khẩu hình). App không còn dựng backend này, cờ cũ bị preflight từ chối. Mã nguồn, runner đo và số đo cũ còn trong kho; tệp model còn trên đĩa cho tới khi chủ dự án cho xóa.
@@ -911,5 +911,11 @@ Kết quả của VID-001 giữ nguyên là G3 không đạt; đây là quyết 
 | Hủy sau 43 giây | worker dừng trong 2 giây, chat bật lại, không giữ clip |
 
 Vẽ khung đầu mất khoảng 50 giây ở lần sau một clip, vì Wan đẩy tệp FLUX.2 ra khỏi bộ nhớ đệm. Thẻ vẫn ghi mức chặn trên là 13 phút.
+
+**Nhắn bằng câu thường (sửa sau khi thử trên web):** câu "Làm ảnh này thành video 3 giây, chú mèo chớp mắt…" không mở biểu mẫu. Model chat trả lời là không làm được và giới thiệu ba dịch vụ trả tiền bên ngoài. Nay:
+
+- Gửi một câu xin tạo clip thì biểu mẫu video mở ngay, điền sẵn mô tả, số giây và khổ. Nút "Gửi như tin nhắn" gửi câu đó vào chat nếu app hiểu nhầm. Trước đây chỉ có nút gợi ý.
+- "Biến ảnh này thành video", "tạo video từ ảnh này", "cho ảnh này chuyển động" chọn sẵn ảnh mới nhất trong hội thoại. Người dùng vẫn phải đánh dấu có quyền dùng ảnh và duyệt thẻ.
+- Khi tin nhắn nói tới việc làm clip mà vẫn đi vào chat (app khác, câu lạ), model được báo máy chủ tự làm được video bằng `/video`.
 
 **Rollback:** `ASSISTANT_VIDEO_GENERATION_ENABLED=0` rồi khởi động lại core. Gỡ hẳn broker theo ADR-228 §7.1.

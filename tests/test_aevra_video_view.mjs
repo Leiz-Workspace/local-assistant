@@ -168,7 +168,7 @@ test("a plain request offers the form as a chip and stays an ordinary message", 
   const { composer, textarea, type } = composerWith(READY, { onVideo: (draft) => asked.push(draft), onSend: (draft) => { sent.push(draft.text); return true; } });
   await type("tạo cho tôi video 3 giây về mèo");
   chip(composer).click();
-  assert.deepEqual(asked, [{ prompt: "mèo", seconds: 3, portrait: null, attachments: [] }]);
+  assert.deepEqual(asked, [{ prompt: "mèo", seconds: 3, portrait: null, fromPicture: false, attachments: [] }]);
   assert.equal(textarea.value, "tạo cho tôi video 3 giây về mèo");
   composer.node.dispatch("submit");
   assert.deepEqual(sent, ["tạo cho tôi video 3 giây về mèo"]);
