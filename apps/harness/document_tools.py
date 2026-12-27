@@ -701,6 +701,7 @@ def mend_plan(call, kind, decoded, plan, images, now):
             text = plan_wording.without_false_committee(text, source)
             text = plan_wording.without_invented_contact(text, source)
             if not made_up:
+                text = plan_wording.without_invented_email(text, source)
                 text = plan_wording.without_invented_people(text, people, notice)
             text = move_dates(text, moves, today)
             if own_only:
@@ -721,6 +722,9 @@ def mend_plan(call, kind, decoded, plan, images, now):
         if notice:
             mended["title"] = coming_months(mended["title"], request, today)
         mended = plan_review.without_remark(mended) or mended
+        mended["title"] = plan_review.right_title(
+            mended["title"], mended["blocks"], request
+        )
     if mended == decoded:
         return decoded, plan
     try:
