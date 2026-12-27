@@ -1119,7 +1119,10 @@ def test_a_change_right_after_a_song_is_offered_the_tool(
     "said, reminded",
     [
         ('Đã cập nhật tên bài hát thành "Phố Cổ".', True),
-        ("**Đoạn 2**\n\nMẹ xa rồi", True),
+        ("Lời đoạn 2 đã được viết lại cho buồn hơn.", True),
+        ("I've changed the song to a male voice.", True),
+        ("Đây là bản dịch:\n\n**Verse 1**\n\nMother is a river", False),
+        ("Bài hát đã tạo dài 1 phút.", False),
         ("Không có gì, chúc bạn nghe vui!", False),
     ],
 )

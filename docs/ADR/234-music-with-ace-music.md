@@ -38,9 +38,10 @@ Chủ dự án muốn nhờ chat tạo bài hát ngay trên máy. ADR-227 đã c
 - Nếu CORE hát một bài thơ có trong tin nhắn, từ ba dòng trở lên, máy chủ lấy lại đúng các dòng người dùng đã viết và bỏ các dòng CORE tự thêm. Ngoại lệ là khi người dùng xin thêm hoặc xin sửa lời.
 - Lời dặn về giọng, phong cách, độ dài, lời chào và lời cảm ơn không bao giờ là lời hát. Ý tưởng cho bài thì CORE viết thành lời mới.
 
-**Tin nhắn ngay sau một bài hát**
+**Tin nhắn sau một bài hát**
 
-- Công cụ nhạc được đưa thêm bên cạnh các công cụ khác, còn mọi thứ khác giữ như khi không có bài hát. Model tự chọn có dùng hay không.
+- Khi một trong ba câu trả lời gần nhất có bài hát, công cụ nhạc được đưa thêm bên cạnh các công cụ khác, còn mọi thứ khác giữ như khi không có bài hát. Model tự chọn có dùng hay không. Mô tả của công cụ lúc này nói rõ nó cũng dùng để đổi bài vừa làm.
+- Nếu model không gọi công cụ mà lại nói bài hát đã được đổi, máy chủ nhắc một lần rằng chưa có bài nào được làm lại. Câu trả lời chỉ có lời bài hát, như bản dịch, thì không bị nhắc.
 - CORE nhận bài vừa làm và cho biết đây là bài mới, đổi cách hát, đổi tên, viết lại, thêm hay bỏ một phần.
 - Bài mới không giữ gì của bài cũ. Với các trường hợp còn lại, CORE chỉ viết phần mới. Máy chủ tự chép tên bài, các dòng không được nhắc tới và độ dài cũ.
 
@@ -70,11 +71,23 @@ Chất lượng: ở lần nghe thử ngày 2026-12-25, chủ dự án nhận x�
 | 9 bài thơ dán vào mà tin nhắn không nói rõ | CORE để nguyên 0 lần: lần nào cũng thêm dòng, 2 lần còn đổi chữ. Chạy lại các câu trả lời này qua bước lấy lại lời của máy chủ thì đúng nguyên văn 9 lần |
 | 6 yêu cầu chỉ đưa ý tưởng hoặc lời dặn | 0 lần đem ý hoặc lời dặn ra hát |
 
-Vì model nhỏ không chép lại nguyên văn một bài hát hay bài thơ, việc giữ lời do máy chủ làm. Chưa đo lại toàn bộ 46 câu đầu với câu nhắc cuối, và chưa đo model chat chọn công cụ nhạc đúng hay sai ở tin nhắn sau một bài hát.
+Vì model nhỏ không chép lại nguyên văn một bài hát hay bài thơ, việc giữ lời do máy chủ làm. Chưa đo lại toàn bộ 46 câu đầu với câu nhắc cuối.
+
+**Model chat chọn công cụ**
+
+Đo cùng ngày qua đúng đường `/chat`, mỗi câu một lần, sau lượt kiểm tra thứ tư.
+
+| Phép đo | Trước khi sửa | Sau khi sửa |
+|---|---|---|
+| 18 câu xin đổi bài ngay sau bài hát | 3 câu chỉ trả lời suông (8 câu nếu thiếu ghi chép công cụ của trình duyệt) | 18 câu đều làm lại bài |
+| 24 câu không xin bài hát, ngay sau bài hát | 0 lần làm nhạc nhầm | 0 lần làm nhạc nhầm |
+| 9 câu xin đổi bài hoặc bài mới, sau một lời cảm ơn xen giữa | công cụ không có mặt ở phần lớn câu | 7 câu làm lại bài; 2 câu ("Đặt lại tên bài là Phố Cổ", "bo doan bridge di") có lúc chỉ hỏi lại, nhưng không nói sai là đã đổi |
+| "Rút ngắn còn 45 giây" | lời bị hát hai lần (28 dòng) | 14 dòng như cũ |
+| "bo doan bridge di" (không dấu) | thêm một đoạn thay vì bỏ | bỏ đúng đoạn cầu nối |
 
 ## 5. Rà soát trước khi bật
 
-Ba lượt rà soát độc lập, mọi lỗi được chứng minh bằng cách chạy mã. Phần máy chủ: 80 lần hủy ở mọi thời điểm không để lại tiến trình hay GPU bị giữ. Lỗi đã sửa:
+Bốn lượt rà soát độc lập, mọi lỗi được chứng minh bằng cách chạy mã. Phần máy chủ: 80 lần hủy ở mọi thời điểm không để lại tiến trình hay GPU bị giữ. Lỗi đã sửa:
 
 - Lời dài từ khoảng 3500 ký tự qua được kiểm tra của app nhưng audio.cpp từ chối. Nay giới hạn là 3475.
 - Lời dặn, câu cảm ơn và danh sách ý bị đem ra hát, còn độ dài ghi trong đó thì bị bỏ qua.
@@ -88,12 +101,15 @@ Ba lượt rà soát độc lập, mọi lỗi được chứng minh bằng các
 - Thẻ như [Đoạn 1] người dùng gõ bị mất khi hiện lời; bài hát vẫn tự phát khi đã rời trang; menu lệnh có dòng `/music` dù cờ tắt.
 - Ngay sau một bài hát, xin bài mới bị hiểu là sửa bài cũ, và viết lại một đoạn thì ra lời cũ.
 - Ngay sau một bài hát, sửa tệp Word hoặc tính trên bảng dữ liệu bị hiểu là sửa bài hát.
+- Xin đổi bài hát thì model có lúc nói "đã cập nhật" trong khi không có bài nào được làm lại.
+- Chỉ cần một câu "cảm ơn" xen giữa là không đổi được bài hát nữa.
+- "Hát cho tôi nghe một bài về mẹ", "đoạn nhạc hiệu 15 giây" và "a 1 minute piano piece" không được hiểu là xin bài hát.
 
 ## 6. Giới hạn
 
 - Không chọn được giọng của một người cụ thể, không hát tiếp một bài có sẵn.
 - Bài thơ gõ không dấu được hát đúng như đã gõ, nên có thể khó nghe.
-- Khi xin làm bài ngắn hơn, CORE có thể sửa nhẹ lời dù không được nhờ.
+- "Thêm một đoạn điệp khúc ở cuối" có thể thêm cả đoạn 1 cùng điệp khúc.
 - Hủy đúng lúc bài vừa lưu xong thì tệp vẫn nằm trong danh sách tệp.
 - Trong lúc làm nhạc, app không cho biết đang ở bước nào.
 - Phong cách và lời nằm trong dòng lệnh của tiến trình, nên người dùng khác trên cùng máy có thể đọc được trong lúc bài đang được tạo. Máy này chỉ có một người dùng.

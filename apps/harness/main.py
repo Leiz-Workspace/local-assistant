@@ -659,9 +659,10 @@ def compose(
                 # Video (ADR-227 WP15) stays off unless ASSISTANT_VIDEO_GENERATION_ENABLED=1
                 # and the pinned Wan2.2 files, worker lock, uv and the FFmpeg sandbox are all
                 # present; with the flag off only the flag is read and nothing is wired.
+                # A video runs only as an approved exclusive job (ADR-227 §17): the host broker
+                # holds the GPU, so the backend needs no lease of its own.
                 video_backend, app.state.video_readiness = create_video_backend(
                     image_backend=image_backend,
-                    gpu_coordinator=None if voice is None else voice.admission,
                     label=label_mode == "visible",
                 )
                 if video_backend is not None:
@@ -674,24 +675,6 @@ def compose(
                 )
                 if speech_backend is not None:
                     media_backends["speech"] = speech_backend
-                jobs = GenerationJobs(
-                    product.admission,
-                    backends=media_backends or None,
-                    enabled_kinds=enabled_kinds,
-                    store=app.state.artifact_store,
-                    prepare=None
-                    if media_translator is None and media_safety is None
-                    else media_prompt.generation_prepare(
-                        media_checker,
-                        media_backends,
-                        screen=None
-                        if media_safety is None
-                        else media_safety.screen_inputs,
-                        edit_people=edit_people,
-                    ),
-                    review=None if media_safety is None else media_safety.review,
-                )
-                app.state.generation_jobs = jobs
                 if gpu_admission is not None and gpu_admission.exclusive_jobs:
                     # ADR-228 §5: owner-approved exclusive jobs through the host broker; with
                     # the flag off nothing here exists and the /gpu/jobs routes answer 503.
@@ -708,6 +691,26 @@ def compose(
                         measurement_root=gpu_broker.measurement_root(history_dir),
                     )
                     app.state.gpu_jobs = gpu_jobs
+                jobs = GenerationJobs(
+                    product.admission,
+                    backends=media_backends or None,
+                    enabled_kinds=enabled_kinds,
+                    store=app.state.artifact_store,
+                    prepare=None
+                    if media_translator is None and media_safety is None
+                    else media_prompt.generation_prepare(
+                        media_checker,
+                        media_backends,
+                        screen=None
+                        if media_safety is None
+                        else media_safety.screen_inputs,
+                        edit_people=edit_people,
+                    ),
+                    review=None if media_safety is None else media_safety.review,
+                    exclusive_jobs=gpu_jobs,
+                    screen=None if media_safety is None else media_safety.screen_inputs,
+                )
+                app.state.generation_jobs = jobs
                 # code.run stays off unless ASSISTANT_CODE_RUN=1 (ADR-209 §7.7); the probe
                 # runs in the background and never blocks startup.
                 code_runner, code_probe = start_code_runner()

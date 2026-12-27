@@ -949,16 +949,21 @@ async def test_flag_on_routes_run_the_card_flow_and_block_a_switch(
         assert status["gpu"]["broker"] is True
         base = "/api/v1/harness/gpu/jobs"
         response = await http.post(
-            base, headers=UI, json={"job_kind": "video", "eta_seconds": 60, "x": 1}
+            base, headers=UI, json={"job_kind": "image", "eta_seconds": 60, "x": 1}
         )
         assert response.status_code == 422
         assert response.json()["detail"]["code"] == "gpu_job_request_invalid"
         response = await http.post(
-            base, headers=UI, json={"job_kind": "video", "eta_seconds": 2701}
+            base, headers=UI, json={"job_kind": "image", "eta_seconds": 2701}
         )
         assert response.status_code == 422
+        # A video needs its inputs written first: it starts only through POST /generations.
         response = await http.post(
             base, headers=UI, json={"job_kind": "video", "eta_seconds": 60}
+        )
+        assert response.status_code == 422 and jobs.rows == {}
+        response = await http.post(
+            base, headers=UI, json={"job_kind": "image", "eta_seconds": 60}
         )
         assert response.status_code == 200, response.text
         job = response.json()
@@ -966,7 +971,7 @@ async def test_flag_on_routes_run_the_card_flow_and_block_a_switch(
         response = await http.get(f"{base}/not-a-uuid", headers=UI)
         assert response.status_code == 404
         review = (await http.get(f"{base}/{job['id']}/review", headers=UI)).json()
-        assert review["artifact"].startswith("Tác vụ GPU độc quyền: tạo video.")
+        assert review["artifact"].startswith("Tác vụ GPU độc quyền: tạo ảnh.")
         state = (await http.get("/api/v1/harness/gpu/state", headers=UI)).json()
         assert state["enabled"] is True and state["jobs"][0]["id"] == job["id"]
         # Hold the CORE slot like a running chat turn so the approved job stays queued.
@@ -1212,3 +1217,153 @@ def test_the_sweep_keeps_the_current_job_and_foreign_names(broker_dir, job_root)
     assert (job_root / mine).exists() and (job_root / "notes").exists()
     assert not (job_root / old).exists()
     assert gpu_broker.remove_finished_job_dirs(None, broker_dir) == 0
+
+
+# -- a caller in this process: check, wait and the output readers ----------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_job_succeeds_only_after_its_output_was_read(broker_dir, job_root):
+    jobs, admission, gpu, _, _ = make_jobs(
+        broker_dir, job_root, host=FakeHost(broker_dir)
+    )
+    gate, reading = asyncio.Event(), asyncio.Event()
+
+    async def collect(job_dir):
+        reading.set()
+        await gate.wait()
+
+    job_id, _ = await approve(jobs, collect=collect)
+    waiter = asyncio.create_task(jobs.wait(OWNER, job_id))
+    await reading.wait()
+    assert jobs.get(OWNER, job_id)["state"] == "resuming"
+    assert not waiter.done() and admission.locked() and gpu.exclusive is not None
+    gate.set()
+    done = await waiter
+    # The wait ends only with the lease, the slot and the job directory given back.
+    assert done["state"] == "succeeded"
+    assert not admission.locked() and gpu.exclusive is None
+    assert not (job_root / job_id).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_output_reader_fails_the_job_without_its_text(
+    broker_dir, job_root, caplog
+):
+    jobs, admission, gpu, _, _ = make_jobs(
+        broker_dir, job_root, host=FakeHost(broker_dir)
+    )
+
+    async def collect(job_dir):
+        raise ValueError("PRIVATE-TEXT")
+
+    job_id, _ = await approve(jobs, collect=collect)
+    done = await jobs.wait(OWNER, job_id)
+    assert (done["state"], done["code"]) == ("failed", "gpu_job_failed")
+    assert not admission.locked() and gpu.exclusive is None
+    assert "error=ValueError" in caplog.text and "PRIVATE-TEXT" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_output_read_waits_for_the_reader(
+    broker_dir, job_root
+):
+    jobs, _, gpu, _, _ = make_jobs(broker_dir, job_root, host=FakeHost(broker_dir))
+    reading, gate = asyncio.Event(), asyncio.Event()
+
+    async def collect(job_dir):
+        reading.set()
+        await gate.wait()
+
+    job_id, _ = await approve(jobs, collect=collect)
+    await reading.wait()
+    assert (await jobs.cancel(OWNER, job_id))["cancel_requested"] is True
+    assert gpu.exclusive is not None
+    gate.set()
+    assert (await jobs.wait(OWNER, job_id))["state"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_worker_leaves_its_directory_to_the_failed_reader(
+    broker_dir, job_root
+):
+    jobs, _, _, _, _ = make_jobs(
+        broker_dir,
+        job_root,
+        host=FakeHost(broker_dir, states=("pausing", "running", "resuming", "failed")),
+    )
+    read, collected = [], []
+
+    async def failed(job_dir):
+        read.append(job_dir.is_dir())
+
+    async def collect(job_dir):
+        collected.append(job_dir)
+
+    job_id, _ = await approve(jobs, collect=collect, failed=failed)
+    done = await jobs.wait(OWNER, job_id)
+    assert (done["state"], done["code"]) == ("failed", "worker_failed")
+    assert read == [True] and collected == []
+
+
+@pytest.mark.asyncio
+async def test_waiting_expires_an_unanswered_card_and_hides_other_owners(
+    broker_dir, job_root
+):
+    jobs, _, _, _, _ = make_jobs(broker_dir, job_root)
+    job = jobs.propose(OWNER, "video", 600)
+    with pytest.raises(HarnessError):
+        await jobs.wait(OTHER, job["id"])
+    states = []
+    done = await jobs.wait(OWNER, job["id"], states.append)
+    assert (done["state"], done["code"]) == ("expired", "approval_expired")
+    assert states[0] == "awaiting_approval" and states[-1] == "expired"
+    assert len(states) <= INTERACTIVE_TTL_SECONDS + 2
+
+
+@pytest.mark.asyncio
+async def test_check_names_every_refusal_known_before_the_card(
+    broker_dir, job_root, tmp_path
+):
+    def code(jobs):
+        with pytest.raises(HarnessError) as error:
+            jobs.check(OWNER)
+        return error.value.code
+
+    jobs, _, gpu, _, _ = make_jobs(broker_dir, job_root)
+    jobs.check(OWNER)
+    assert jobs.rows == {}
+    lease = gpu.acquire()
+    assert code(jobs) == "gpu_exclusive_voice_resident"
+    gpu.release(lease)
+    write_lock(state_root_for(job_root))
+    assert code(jobs) == "measurement_lock_held"
+    jobs, _, _, _, _ = make_jobs(broker_dir, job_root, measurement_root=None)
+    assert code(jobs) == "measurement_lock_unverified"
+    jobs.directory = tmp_path / "missing"
+    assert code(jobs) == "gpu_broker_unavailable"
+    for _ in range(gpu_jobs.MAX_OPEN):
+        jobs.propose(OWNER, "image", 60)
+    assert code(jobs) == "gpu_job_capacity"
+    jobs.approvals = None
+    assert code(jobs) == "approval_unavailable"
+    await jobs.close()
+    assert code(jobs) == "gpu_jobs_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_finished_row_is_kept_while_its_task_still_holds_the_gpu(
+    broker_dir, job_root
+):
+    jobs, _, _, _, _ = make_jobs(broker_dir, job_root)
+    gate = asyncio.Event()
+    first = jobs.propose(OWNER, "video", 60)["id"]
+    await jobs.cancel(OWNER, first)
+    jobs.tasks[first] = asyncio.create_task(gate.wait())
+    for _ in range(gpu_jobs.MAX_ROWS + 2):
+        await jobs.cancel(OWNER, jobs.propose(OWNER, "video", 60)["id"])
+    assert first in jobs.rows and len(jobs.rows) <= gpu_jobs.MAX_ROWS
+    gate.set()
+    await jobs.tasks[first]
+    await jobs.cancel(OWNER, jobs.propose(OWNER, "video", 60)["id"])
+    assert first not in jobs.rows

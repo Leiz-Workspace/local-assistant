@@ -864,9 +864,52 @@ Mục này thay bảng §3 ở phần chọn model và thay D1, D3 ở phần li
 | Đọc thành tiếng | VieNeu-TTS v3 Turbo, giọng Trúc Ly (CPU) | đang chạy |
 | Tạo ảnh | FLUX.2 [klein] 4B | đang chạy (ADR-226 §14) |
 | Sửa ảnh | FLUX.2 [klein] 4B | đang chạy từ 2026-12-27 (§11.4.5) |
-| Nhạc | ACE Music V1 Flash Q8 | chủ dự án nghe và chấp nhận; chưa có mã |
-| Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | đã đo; chưa dùng được trong app |
+| Nhạc | ACE Music V1 Flash Q8 | mã đã có, sau cờ (ADR-234) |
+| Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | đang chạy từ 2026-12-27 21:02 (§17) |
 
 - **Bỏ lip sync.** Chủ dự án xem năm clip LatentSync 1.6 và đánh giá chưa đạt (miệng mờ, nhấp nháy, sai khẩu hình). App không còn dựng backend này, cờ cũ bị preflight từ chối. Mã nguồn, runner đo và số đo cũ còn trong kho; tệp model còn trên đĩa cho tới khi chủ dự án cho xóa.
 - **Bỏ SD 1.5 làm model tạo ảnh** (ADR-226 §15). Thư mục `safety_checker/` và `feature_extractor/` của snapshot vẫn bắt buộc vì mọi ảnh đều qua bộ lọc này.
 - Rủi ro 8 ở §15 đổi theo: đường lui khi mất giấy phép FLUX Kommunity là FLUX.2 klein 4B (Apache), không còn SD 1.5.
+
+## 17. Tạo video trong app (2026-12-27)
+
+**Quyết định của chủ dự án:** nối Wan2.2 I2V A14B vào Aevra, nới hai giới hạn bộ nhớ của G3 trong VID-001, thử dừng và bật lại chat thật rồi mới bật. Mỗi clip vẫn phải có người dùng bấm duyệt.
+
+**Giới hạn nới (G3 của VID-001):**
+
+| | Đăng ký | Đo được | Nay |
+|---|---|---|---|
+| Đỉnh GPU | 15 864 MiB | 15 908 MiB (vượt 44 MiB) | chấp nhận, 30/30 clip không hết bộ nhớ GPU |
+| Swap tăng thêm | 1024 MiB | 5096 MiB | chấp nhận, vì chat đã dừng trong lúc này |
+
+Kết quả của VID-001 giữ nguyên là G3 không đạt; đây là quyết định dùng, không phải sửa kết quả.
+
+**Một clip chạy thế nào:**
+
+1. CORE dịch và kiểm yêu cầu. Nếu không có ảnh, FLUX.2 vẽ khung đầu, và khung đó cũng được kiểm.
+2. Thẻ duyệt hiện ra. Chat vẫn dùng được trong lúc chờ. Không duyệt trong 5 phút thì hết hạn.
+3. Duyệt rồi thì CORE dừng, worker chạy trên GPU, sau đó CORE bật lại (số đo ở ADR-228 §8). Trong lúc này chat báo ngay là đang tạm dừng.
+4. CORE đã về thì xem lại clip. Đạt mới lưu MP4; không đạt thì không giữ gì.
+
+**Quy tắc:**
+
+- 832×480 hoặc 480×832, 16 khung mỗi giây, tối đa 5 giây, không có tiếng.
+- Dùng ảnh của người dùng làm khung đầu thì phải xác nhận có quyền dùng ảnh đó.
+- Chỉ bắt đầu qua `POST /generations`. `POST /gpu/jobs` với loại `video` trả 422, vì thẻ không có đầu vào sẽ dừng chat vô ích. Khi mọi cờ GPU tắt, câu trả lời vẫn là 503 như cũ.
+- Thẻ chỉ duyệt được trên máy chủ, không duyệt được qua tailnet (ADR-228).
+- Worker cần 20 GiB RAM khả dụng sau khi CORE dừng. Không đủ thì clip dừng với `video_memory_insufficient` và CORE bật lại. Không nên tạo clip khi máy đang chạy CI hay việc nặng khác.
+- Hủy lúc nào cũng được. Nếu worker đang chạy thì lệnh hủy chờ tới khi CORE về.
+
+**Rà soát trước khi bật:** hai lượt độc lập, chạy với host giả ở mọi thời điểm hủy và mọi kiểu worker chết. Không có đường nào để CORE không được bật lại hoặc worker chạy khi chưa duyệt. Năm lỗi nhỏ đã sửa và có test: hủy đúng lúc đóng gói clip vẫn lưu clip; clip đã xong bị bỏ khi có ba job khác xếp hàng trước; clip bị hủy còn nằm trong bộ nhớ; tệp tạm còn lại khi app tắt giữa chừng; mã lỗi của `POST /gpu/jobs` khi cờ tắt.
+
+**Chạy thật sau khi bật (2026-12-27, bản `931a02dd`):** chủ dự án vắng máy và cho phép người vận hành tự duyệt clip thử tới 8 giờ sáng 2026-12-28.
+
+| Lần thử | Kết quả |
+|---|---|
+| Không duyệt | thẻ hết hạn sau 5 phút, không có gì chạy, chat trả lời bình thường trong lúc chờ |
+| Clip 5 giây, 832×480 (con thuyền gỗ lúc bình minh) | worker chạy 3 phút 30 giây; chat dừng tổng cộng 4 phút 6 giây; MP4 652 KB, 81 khung, qua cả hai lớp kiểm nội dung; hình đúng yêu cầu và ổn định |
+| Hủy sau 43 giây | worker dừng trong 2 giây, chat bật lại, không giữ clip |
+
+Vẽ khung đầu mất khoảng 50 giây ở lần sau một clip, vì Wan đẩy tệp FLUX.2 ra khỏi bộ nhớ đệm. Thẻ vẫn ghi mức chặn trên là 13 phút.
+
+**Rollback:** `ASSISTANT_VIDEO_GENERATION_ENABLED=0` rồi khởi động lại core. Gỡ hẳn broker theo ADR-228 §7.1.

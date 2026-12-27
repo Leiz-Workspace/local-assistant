@@ -1,0 +1,468 @@
+/**
+ * Video from a description (ADR-227 §17): the /video command, the chip for plain requests, the
+ * request body, the live line of one job and its poller. No DOM access, so Node tests can import it.
+ *
+ * /status carries a video block only while ASSISTANT_VIDEO_GENERATION_ENABLED=1; without it the page
+ * offers nothing. A clip is one POST /generations of kind video. Its row then names a GPU job, whose
+ * approval card (gpu_jobs.js) the owner answers on the host itself; chat stops while the host works.
+ * The finished MP4 is a stored artifact kept with the message, like every other file of an answer.
+ */
+import { PANEL_ERRORS } from "./codes.js";
+import { GPU_ERRORS } from "./gpu_jobs.js";
+import { EDIT_MEDIA, PROMPT_CHARS, uploadPicture } from "./image_edit.js";
+import { normalizeArtifact } from "./tools.js";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const CODE = /^[a-z][a-z0-9_]{0,63}$/;
+// The tool name the server stores with a clip (KIND_LIMITS video).
+export const VIDEO_TOOL = "video.generate";
+// The server's cap for a first frame (MAX_FIRST_FRAME_BYTES).
+export const MAX_PICTURE_BYTES = 20 * 1024 * 1024;
+export const MAX_PICTURES = 8;
+export const VIDEO_JOBS_KEY = "aevra-video-jobs";
+const MAX_FOLLOWED = 16;
+
+const DONE = new Set(["succeeded", "failed", "cancelled", "lost"]);
+export const STATE_TEXT = Object.freeze({
+  created: "Đang chờ tới lượt…",
+  preparing: "Đang kiểm tra mô tả…",
+  awaiting_approval: "Chờ bạn duyệt để bắt đầu tạo video.",
+  waiting_gpu: "Đã duyệt. Đang chờ tới lượt dùng GPU…",
+  running: "Đang tạo video. Chat tạm dừng tới khi xong.",
+  reviewing: "Đang kiểm tra video trước khi lưu…",
+  publishing: "Đang lưu video…",
+  succeeded: "Đã tạo xong video.",
+  failed: "Không tạo được video.",
+  cancelled: "Đã hủy tạo video.",
+  lost: "Không còn theo dõi được video này.",
+});
+const PHASE_TEXT = Object.freeze({
+  first_frame: "Đang vẽ khung hình đầu tiên…",
+  muxing: "Đang ghép các khung hình thành tệp MP4…",
+});
+export const HOST_ONLY_TEXT = "Thẻ duyệt chỉ mở được trên chính máy chạy Aevra. Hãy mở Aevra trên máy đó và duyệt trong vòng 5 phút.";
+
+/** Texts of this flow, or plainer ones than the shared tables; the rest come from those tables. */
+export const VIDEO_ERRORS = Object.freeze({
+  // Reasons only /status reports.
+  video_generation_disabled: "Máy chủ chưa bật tạo video.",
+  video_model_unknown: "Cấu hình trên máy chủ chọn một mô hình video không có.",
+  video_config_invalid: "Cấu hình tạo video trên máy chủ không hợp lệ.",
+  video_weights_missing: "Máy chủ thiếu tệp mô hình video, hoặc ổ chứa mô hình chưa được gắn.",
+  video_worker_missing: "Máy chủ thiếu chương trình chạy mô hình video.",
+  video_mux_unavailable: "Máy chủ thiếu công cụ ghép khung hình thành MP4.",
+  uv_missing: "Máy chủ thiếu công cụ uv để chạy mô hình video.",
+  media_safety_disabled: "Máy chủ chưa bật bước kiểm tra an toàn (ASSISTANT_MEDIA_SAFETY=1) nên chưa tạo video được.",
+  generation_capability_unavailable: "Tạo video chưa sẵn sàng trên máy chủ này.",
+  // Checks this page makes before it asks the server.
+  video_unavailable: "Tạo video chưa sẵn sàng trên máy chủ này.",
+  video_prompt_required: "Hãy mô tả video cần tạo.",
+  video_prompt_too_long: `Mô tả dài quá ${PROMPT_CHARS} ký tự.`,
+  video_options_invalid: "Khung hình hoặc độ dài đã chọn không dùng được trên máy chủ này.",
+  video_picture_pending: "Ảnh mở đầu chưa tải xong nên đã bỏ; hãy tải lại ảnh.",
+  video_picture_invalid: "Ảnh mở đầu phải là ảnh PNG, JPEG hoặc WEBP, nặng tối đa 20 MB.",
+  media_consent_required: "Cần đánh dấu bạn có quyền dùng ảnh và khuôn mặt trong ảnh trước khi tạo video từ ảnh.",
+  video_busy: "Máy đang tạo một video hoặc ảnh khác, hoặc giọng nói đang dùng GPU; hãy thử lại sau.",
+  video_exclusive_required: "Chưa giải phóng được GPU cho video nên video chưa chạy; hãy thử lại sau.",
+  worker_failed: "Chương trình tạo video gặp lỗi và đã dừng; không có gì được lưu.",
+  media_mux_cancelled: "Việc ghép video đã bị dừng; không có gì được lưu.",
+  media_mux_timeout: "Ghép video quá thời gian cho phép; không có gì được lưu.",
+  media_mux_unavailable: "Máy chủ thiếu công cụ ghép khung hình thành MP4.",
+  media_disk_insufficient: "Ổ đĩa của máy chủ còn quá ít chỗ trống nên không tạo video.",
+  media_workdir_unavailable: "Máy chủ không dùng được thư mục làm việc của video.",
+  media_output_too_large: "Video tạo ra vượt dung lượng cho phép nên không lưu.",
+  invalid_request: "Máy chủ không nhận yêu cầu tạo video này; hãy thử lại với mô tả hoặc độ dài khác.",
+  // How the job ended.
+  approval_rejected: "Bạn đã từ chối thẻ duyệt nên video không được tạo.",
+  approval_expired: "Thẻ duyệt đã hết hạn sau 5 phút nên video không được tạo.",
+  gpu_jobs_closed: "Aevra đã tắt giữa chừng nên video bị hủy.",
+  generation_busy: "Model bận quá lâu nên video chưa được tạo; hãy thử lại sau.",
+  generation_not_found: "Máy chủ không còn giữ việc tạo video này, có thể vì đã khởi động lại. Hãy tạo lại.",
+  generation_failed: "Tạo video không thành công; hãy thử lại.",
+  gpu_job_failed: "Việc tạo video gặp lỗi trên GPU; không có gì được lưu.",
+});
+
+/** Vietnamese text for one code of this flow; `shared` is api.js ERRORS. The code of an unknown one stays visible. */
+export function videoErrorText(code, shared = {}) {
+  if (typeof code !== "string" || !CODE.test(code)) return VIDEO_ERRORS.generation_failed;
+  for (const table of [VIDEO_ERRORS, GPU_ERRORS, PANEL_ERRORS, shared]) if (Object.hasOwn(table, code)) return table[code];
+  return `Tạo video không thành công (mã ${code}).`;
+}
+
+const whole = (value, max) => Number.isInteger(value) && value >= 1 && value <= max;
+
+/** The /status video block, or null when the server has none (then the page shows nothing about video). */
+export function videoCapability(status) {
+  const block = status && typeof status === "object" ? status.video : null;
+  if (!block || typeof block !== "object" || Array.isArray(block)) return null;
+  const sizes = (Array.isArray(block.sizes) ? block.sizes : [])
+    .filter((size) => Array.isArray(size) && size.length === 2 && size.every((side) => whole(side, 4096)))
+    .map(([width, height]) => ({ width, height }));
+  const usable = sizes.length > 0 && whole(block.seconds, 60) && whole(block.fps, 60);
+  const available = block.available === true && usable;
+  return {
+    available,
+    reason: available ? null : (typeof block.reason === "string" && CODE.test(block.reason) && block.reason !== "configured" ? block.reason : "video_unavailable"),
+    sizes,
+    seconds: usable ? block.seconds : 0,
+    fps: usable ? block.fps : 0,
+    minutes: whole(block.minutes, 120) ? block.minutes : 13,
+  };
+}
+
+/** "Ngang (832×480)" for one offered size. */
+export function sizeLabel({ width, height }) {
+  return `${width > height ? "Ngang" : width < height ? "Dọc" : "Vuông"} (${width}×${height})`;
+}
+
+/** The description after /video ("" when it is alone), or null when the text is not that command. */
+export function videoCommand(text) {
+  const match = /^\/video(?:\s+([\s\S]*))?$/i.exec(typeof text === "string" ? text.trim() : "");
+  return match ? (match[1] || "").trim() : null;
+}
+
+/** The slash menu entry, or null without the capability; a server that cannot make one now says why. */
+export function videoSlashCommand(capability) {
+  if (!capability) return null;
+  return {
+    key: "video",
+    name: "video",
+    label: "/video <mô tả>",
+    description: capability.available ? `Tạo một video ngắn, tối đa ${capability.seconds} giây` : videoErrorText(capability.reason),
+    icon: "runs",
+    disabled: !capability.available,
+    reason: capability.available ? null : videoErrorText(capability.reason),
+    action: { type: "video" },
+  };
+}
+
+// --- "tạo cho tôi video ..." in a plain sentence ---------------------------------------------------
+// The verb must open a sentence, after polite words only, and the clip must be its object, so "cách
+// tạo video", "tìm video", "tóm tắt video" and "sửa video" never match. WISH reads the draft without
+// diacritics; every other rule compares diacritics when the draft has some ("chùa" is not "chưa").
+export const MAX_WISH_CHARS = 2000;
+const strip = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d").replace(/Đ/g, "D");
+const WHO = "(?:toi|minh|em|anh|chi|ban|to|tui|bon minh|chung toi|chung minh|aevra|me|us)";
+const LEAD = `(?:chao|hi|hello|hey|a|oi|hay|lam on|vui long|xin|nho|giup|ho|gium|dum|cho|muon|can|co the|ok|okay|roi|gio|bay gio|tiep theo|please|pls|can you|could you|would you|i want(?: you)? to|i need(?: you)? to|i'd like(?: you)? to|let's|${WHO})`;
+const VERB = "(?:tao|lam|dung|render|create|make|generate|produce)";
+const FILL = `(?:cho(?:\\s+[^\\s,.;:]+){1,3}\\s+(?:mot|1)|giup|ho|gium|dum|cho|ngay|luon|thu|mot|1|cai|chiec|doan|ban|nhanh|ngan|moi|a|an|one|new|short|quick|\\d{1,2}[ -]?(?:s|giay|seconds?)|${WHO})`;
+const CLIP = "(?:video clip|video|clip|doan phim|phim ngan|phim hoat hinh)";
+const EDGE = "(?![\\p{L}\\p{N}_])";
+const START = "(?<![\\p{L}\\p{N}_])";
+const WISH = new RegExp(`(?<=^|[.!?;:,\\n])[\\s"'-]*(?:${LEAD}[\\s,!]+)*(${VERB})(?:\\s+${FILL}){0,7}\\s+${CLIP}${EDGE}`, "u");
+// "tôi làm video ở công ty": a person telling what they do, unless it is "giúp tôi", "nhờ em", "I want to".
+const SAYS_SO = new RegExp(`(?:^|\\s)(?<!(?:giup|ho|gium|dum|nho|cho|muon|can|want|need|like|you) )(?:toi|minh|tui|to|anh|chi|em)\\s+${VERB}\\s`, "u");
+
+/** One rule in two forms: with diacritics, and for a draft typed without any. */
+function rule(source, plain = strip(source)) {
+  return { marked: new RegExp(source, "iu"), plain: new RegExp(plain, "iu") };
+}
+// What may not follow the clip: a thing named after video, a clip that exists already, a finished one.
+const NOT_A_CLIP = rule(`^[- ]?(?:call|conference|meeting|chat|player|element|tag|component|editor|creator|maker|upload|uploader|downloader|api|app|game|card|driver|codec|streaming|playlist|path|art|board|họp|này|nọ|kia|ấy|đó|đấy|vừa rồi|ở trên|đính kèm|của (?:tôi|mình|em|tớ)|xong|rồi|chưa|thì|bị|tốn|mất)${EDGE}`,
+  `^[- ]?(?:(?:call|conference|meeting|chat|player|element|tag|component|editor|creator|maker|upload|uploader|downloader|api|app|game|card|driver|codec|streaming|playlist|path|art|board|nay|dinh kem|vua roi|xong)${EDGE}|(?:roi|chua|do|kia|ay)[\\s?.!]*$)`);
+// "làm video ngắn lại", "make a clip shorter": a change to a clip.
+const CHANGE = rule(`^ (?:cho )?(?:ngắn|dài|nhanh|chậm|nhỏ|to|sáng|tối|rõ|nét|rõ nét|đẹp|mượt|nhẹ) (?:lại|hơn|đi|lên)${EDGE}|^ (?:shorter|longer|faster|slower|louder|quieter|brighter|darker|smaller|bigger|clearer|better)${EDGE}`);
+const FROM_CLIP = rule(`${START}(?:từ|from|cắt|ghép|nối|sửa|chỉnh|tóm tắt)(?: [^\\s,.;:]+){0,4} (?:video|clip|mp4|mov|mkv|avi|webm|youtube|đoạn phim)${EDGE}|\\.(?:mp4|mov|mkv|avi|webm)${EDGE}|https?:`);
+const QUESTION = rule(`${START}(?:thế nào|ra sao|làm sao|là gì|bao lâu|bao nhiêu|ở đâu|tại sao|vì sao|phải không|những gì|có (?:khó|dễ|lâu|tốn|đắt)|(?:phần mềm|công cụ|ứng dụng|app|web|model|mô hình) (?:gì|nào))${EDGE}`);
+const OTHER_TASK = rule(`${START}(?:tóm tắt|dịch|viết|giải thích|phân tích|tìm|sửa|kiểm tra|nghĩa|summari[sz]e|translate|explain|write|search|find|fix)${EDGE}`);
+const POLITE_END = rule(`[\\s,]*${START}(?:(?:có )?(?:được|dc|đc|dk)(?: (?:không|ko|k|hông|chứ|chưa))?|nhé|nha|nhe|đi|với|giúp (?:tôi|mình|em)(?: với)?|giùm|please|pls|thanks|cảm ơn)[\\s?!.]*$`,
+  `[\\s,]*${START}(?:(?:co )?(?:duoc|dc|dk)(?: (?:khong|ko|k|hong|chu|chua))?|nhe|nha|giup (?:toi|minh|em)|please|pls|thanks|cam on)[\\s?!.]*$`);
+const NO_END = rule(`${START}(?:không|ko|hông)[\\s?.!]*$`);
+const SUBJECT = rule(`${START}(?:về|cảnh|quay|of|about|showing)${EDGE}`);
+const TALL = rule(`${START}(?:video|clip|phim|khổ|khung|khung hình|màn hình|định dạng) dọc${EDGE}|9:16|${START}vertical${EDGE}`);
+const WIDE = rule(`${START}(?:video|clip|phim|khổ|khung|khung hình|màn hình|định dạng) ngang${EDGE}|16:9|${START}landscape${EDGE}`);
+// Words between the clip and its subject that say nothing about the picture.
+const OPENING = /^(?:ngắn|mới|dài|khoảng|\d{1,2} ?(?:giây|giay|s|seconds?)|nói về|về|about|of)(?![\p{L}\p{N}])[\s:,.–-]*/iu;
+
+/**
+ * What a plain sentence asks to film: {prompt, seconds, portrait} for the form, or null when it does
+ * not clearly ask for a new clip. Only a chip is offered for it; the sentence itself is never changed.
+ */
+export function videoWish(text) {
+  if (typeof text !== "string") return null;
+  const draft = text.trim().normalize("NFC").replace(/[\u2018\u2019]/g, "'");
+  if (!draft || draft.length > MAX_WISH_CHARS || draft.startsWith("/")) return null;
+  const folded = strip(draft).toLowerCase();
+  // One character for one character, so a position means the same in both.
+  if (folded.length !== draft.length) return null;
+  const match = WISH.exec(folded);
+  if (!match) return null;
+  const plain = strip(draft) === draft;
+  const has = (pair, value) => pair[plain ? "plain" : "marked"].test(value);
+  const end = match.index + match[0].length;
+  const asked = draft.slice(match.index, end).toLowerCase();
+  const rest = draft.slice(end);
+  const stop = /[.!?\n](?=\s|$)/u.exec(rest);
+  const sentence = stop ? rest.slice(0, stop.index + 1) : rest;
+  // "Đừng" (don't) and "dùng" (use) read like "dựng" (put together).
+  if (match[1] === "dung" && (plain || !/(?<!\p{L})dựng(?!\p{L})/u.test(asked))) return null;
+  const lead = draft.slice(0, match.index).trim();
+  if (has(OTHER_TASK, lead) || [NOT_A_CLIP, CHANGE, FROM_CLIP, QUESTION].some((pair) => has(pair, sentence))) return null;
+  const forMe = /(?<!\p{L})(?:(?:cho|giup|ho|gium|dum|nho) (?:toi|minh|em|anh|chi|tui|chung|ban)|me|us)(?!\p{L})/u.test(match[0]);
+  const ended = has(POLITE_END, sentence);
+  if (SAYS_SO.test(match[0]) && !ended) return null;
+  const bare = sentence.replace(/[?!.\s]+$/u, "");
+  if (has(NO_END, sentence) || bare !== sentence.trimEnd() && sentence.trimEnd().endsWith("?")) {
+    // A question stays one, unless it politely asks for a clip for them or about something.
+    const polite = ended || /(?<!\p{L})(?:co the|can you|could you|would you|please)(?!\p{L})/u.test(match[0]);
+    if (!forMe && !(polite && has(SUBJECT, sentence))) return null;
+  }
+  let about = rest.trim().replace(/^[\s:,.–-]+/u, "");
+  for (const pair of [POLITE_END, NO_END]) about = about.replace(pair[plain ? "plain" : "marked"], "");
+  about = about.replace(/[\s?]+$/u, "");
+  while (OPENING.test(about)) about = about.replace(OPENING, "");
+  const seconds = /(?<!\d)(\d{1,2})[ -]?(?:s|giay|seconds?)(?![\p{L}\p{N}])/u.exec(folded);
+  return {
+    // Words before the request may describe the clip too, so the whole draft is kept then.
+    prompt: lead ? draft : about,
+    seconds: seconds ? Number(seconds[1]) : null,
+    portrait: has(TALL, draft) ? true : has(WIDE, draft) ? false : null,
+  };
+}
+
+// --- the form's data -------------------------------------------------------------------------------
+
+/**
+ * The pictures a clip can start from, newest first: this draft's attachments, then what the branch
+ * holds. Each is {id, name, file}; `file` is the draft attachment it came from, if any.
+ */
+export function firstFramePictures(path, attachments = []) {
+  const found = [];
+  const add = (picture, file = null) => {
+    if (!picture || found.length >= MAX_PICTURES || found.some((item) => item.id === picture.id)) return;
+    if (!UUID.test(picture.id) || !EDIT_MEDIA.includes(picture.media_type) || picture.size > MAX_PICTURE_BYTES) return;
+    found.push({ id: picture.id, name: picture.name, file });
+  };
+  for (const file of attachments || []) add(uploadPicture(file), file);
+  for (const message of [...(path || [])].reverse()) {
+    for (const artifact of [...(Array.isArray(message.artifacts) ? message.artifacts : [])].reverse()) add(artifact);
+    for (const file of [...(message.attachments || [])].reverse()) add(uploadPicture(file));
+  }
+  return found;
+}
+
+/** The POST /generations body of one clip, or {error}; `pictureId` is the optional first frame. */
+export function videoRequest({ prompt, width, height, seconds, pictureId = null, consent = false, capability }) {
+  if (!capability?.available) return { error: capability?.reason || "video_unavailable" };
+  const text = typeof prompt === "string" ? prompt.trim() : "";
+  if (!text) return { error: "video_prompt_required" };
+  // The server counts characters, not UTF-16 units.
+  if ([...text].length > PROMPT_CHARS) return { error: "video_prompt_too_long" };
+  if (!capability.sizes.some((size) => size.width === width && size.height === height) || !whole(seconds, capability.seconds)) return { error: "video_options_invalid" };
+  const body = { kind: "video", prompt: text, width, height, seconds, fps: capability.fps };
+  if (pictureId === null) return { body };
+  if (typeof pictureId !== "string" || !UUID.test(pictureId)) return { error: "video_picture_invalid" };
+  if (consent !== true) return { error: "media_consent_required" };
+  return { body: { ...body, inputs: [{ artifact_id: pictureId, role: "first_frame" }], consent: true } };
+}
+
+// --- one job ---------------------------------------------------------------------------------------
+
+export const LOST = Object.freeze({ state: "lost", code: "generation_not_found", phase: null, gpuJobId: null, cancelRequested: false, artifact: null });
+
+/** A bounded view of one generation row; null when it is not a readable video row. */
+export function videoJobView(row) {
+  if (!row || typeof row !== "object" || !Object.hasOwn(STATE_TEXT, row.state) || row.state === "lost") return null;
+  const code = typeof row.error?.code === "string" && CODE.test(row.error.code) ? row.error.code : null;
+  const artifact = row.state === "succeeded"
+    ? normalizeArtifact({ id: row.artifact_id, name: row.name, media_type: row.mime_type, size: row.bytes, tool: VIDEO_TOOL })
+    : null;
+  return {
+    state: row.state,
+    code: row.state === "failed" ? code || "generation_failed" : row.state === "cancelled" ? code : null,
+    phase: Object.hasOwn(PHASE_TEXT, row.progress?.phase ?? "") ? row.progress.phase : null,
+    gpuJobId: UUID.test(row.gpu_job_id ?? "") ? row.gpu_job_id : null,
+    cancelRequested: row.cancel_requested === true,
+    artifact,
+  };
+}
+
+export const videoDone = (record) => DONE.has(record?.state);
+
+/**
+ * Put a job view onto its message. A finished clip joins the message's artifacts, where the player and
+ * the download button pick it up, and the answer gets one sentence of text so later turns know of it.
+ */
+export function applyVideo(message, view, attach) {
+  if (!message.video) return false;
+  const { artifact = null, ...fields } = view;
+  message.video = { ...message.video, unreachable: false, ...fields };
+  if (view.state === "succeeded" && artifact && attach(message, artifact)) {
+    const { seconds, width, height } = message.video;
+    if (!message.content) message.content = `Đã tạo xong video${seconds ? ` dài ${seconds} giây` : ""}${width && height ? `, khung ${width}×${height}` : ""}.`;
+  }
+  return true;
+}
+
+/**
+ * The live line of one video message: {text, tone, running, review, hostOnly, cancel, retry, check}, or
+ * null once the clip is in the answer. `local` is whether this browser runs on the host itself.
+ */
+export function videoLine(record, { local = true, stored = false, shared = {} } = {}) {
+  if (!record || !Object.hasOwn(STATE_TEXT, record.state)) return null;
+  const line = { text: STATE_TEXT[record.state], tone: "running", running: true, review: false, hostOnly: false, cancel: false, retry: false, check: false };
+  if (videoDone(record)) {
+    if (record.state === "succeeded" && stored) return null;
+    Object.assign(line, { running: false, retry: true, tone: record.state === "cancelled" ? "muted" : "error" });
+    if (record.state === "succeeded") line.text = "Video đã xong nhưng không gắn được vào hội thoại này. Hãy tải nó ở mục Runs / Jobs.";
+    else if (record.state === "cancelled") line.text = Object.hasOwn(VIDEO_ERRORS, record.code ?? "") ? VIDEO_ERRORS[record.code] : STATE_TEXT.cancelled;
+    else line.text = `${STATE_TEXT[record.state]} ${videoErrorText(record.code, shared)}`;
+    return line;
+  }
+  line.cancel = !record.cancelRequested;
+  if (record.unreachable) return { ...line, text: "Mất liên lạc với máy chủ nên chưa biết video tới đâu.", tone: "error", running: false, check: true };
+  if (record.cancelRequested) return { ...line, text: "Đang hủy. Nếu máy đang tạo video, chat chỉ chạy lại sau ít phút." };
+  if (record.phase) line.text = PHASE_TEXT[record.phase];
+  if (record.state === "awaiting_approval") {
+    line.text = `${STATE_TEXT.awaiting_approval} Chat sẽ dừng tối đa ${record.minutes || 13} phút.`;
+    line.running = false;
+    line.review = local && Boolean(record.gpuJobId);
+    line.hostOnly = !local;
+  }
+  return line;
+}
+
+/** Whether this browser runs on the host: the server answers approval cards only on loopback (tailnet.py). */
+export function onHost(hostname) {
+  return hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(hostname || "");
+}
+
+// --- following jobs --------------------------------------------------------------------------------
+
+const FIRST_POLL_MS = 2000;
+export const MAX_POLL_MS = 10000;
+export const MAX_ERROR_POLL_MS = 60000;
+// After this many failed reads in a row, about a minute, the line says the server is out of reach.
+export const LOST_CONTACT_ERRORS = 4;
+
+/** The next delay: 2 s after any change, then slower while nothing changes. */
+export function nextVideoPoll(previous, changed) {
+  return changed || !previous ? FIRST_POLL_MS : Math.min(MAX_POLL_MS, Math.round(previous * 1.5));
+}
+
+/**
+ * Follow video jobs until they end, across reloads: the open jobs are kept in `storage` and resumed by
+ * resume(). `apply(ref, view)` writes a view onto the message and resolves false when it is gone.
+ * `client` is {get, post}; `asleep()` is true while no session exists, when nothing is asked.
+ */
+export function createVideoTracker({ client, apply, storage, setTimer, clearTimer, asleep = () => false }) {
+  const jobs = new Map();
+
+  function saved() {
+    try {
+      const rows = JSON.parse(storage.getItem(VIDEO_JOBS_KEY) || "[]");
+      return (Array.isArray(rows) ? rows : []).filter((row) => UUID.test(row?.jobId ?? "") && typeof row.conversationId === "string" && typeof row.messageId === "string");
+    } catch {
+      return [];
+    }
+  }
+
+  function save(rows) {
+    try {
+      if (rows.length) storage.setItem(VIDEO_JOBS_KEY, JSON.stringify(rows.slice(-MAX_FOLLOWED)));
+      else storage.removeItem(VIDEO_JOBS_KEY);
+    } catch { /* without storage the open conversation still resumes its own jobs */ }
+  }
+
+  function drop(item) {
+    clearTimer(item.timer);
+    item.timer = 0;
+    jobs.delete(item.messageId);
+    save(saved().filter((row) => row.messageId !== item.messageId));
+  }
+
+  function schedule(item, delay) {
+    if (jobs.get(item.messageId) !== item) return;
+    clearTimer(item.timer);
+    item.delay = delay;
+    item.timer = setTimer(() => { item.timer = 0; poll(item); }, delay);
+  }
+
+  /** Write one view; the job is forgotten when it ended or its message is gone. Resolves whether it goes on. */
+  async function settle(item, view) {
+    const shown = item.cancelling && !videoDone(view) ? { ...view, cancelRequested: true } : view;
+    const key = JSON.stringify(shown);
+    const changed = key !== item.key;
+    if (changed) {
+      if (await apply(item, shown) === false) {
+        drop(item);
+        return { open: false, changed };
+      }
+      // Set only now: a view that could not be stored is written again at the next poll.
+      item.key = key;
+    }
+    if (videoDone(shown)) drop(item);
+    return { open: !videoDone(shown), changed };
+  }
+
+  async function poll(item) {
+    if (item.busy || jobs.get(item.messageId) !== item || asleep()) return;
+    item.busy = true;
+    let delay = null;
+    try {
+      const view = await client.get(`/generations/${item.jobId}`).then(videoJobView, (error) => {
+        if (error?.status === 404) return LOST;
+        throw error;
+      });
+      if (!view) throw new Error("generation_row_invalid");
+      item.errors = 0;
+      const { open, changed } = await settle(item, view);
+      if (open) delay = nextVideoPoll(item.delay, changed);
+    } catch (error) {
+      // A lost session has its own screen; wake() goes on after it.
+      if (error?.code === "session_required") return;
+      item.errors += 1;
+      delay = Math.min(MAX_ERROR_POLL_MS, FIRST_POLL_MS * 2 ** item.errors);
+      if (item.errors === LOST_CONTACT_ERRORS) {
+        item.key = "";
+        await Promise.resolve(apply(item, { unreachable: true })).catch(() => {});
+      }
+    } finally {
+      item.busy = false;
+      if (delay !== null) schedule(item, delay);
+    }
+  }
+
+  function follow({ conversationId, messageId, jobId }) {
+    if (!UUID.test(jobId ?? "") || jobs.has(messageId)) return;
+    const item = { conversationId, messageId, jobId, key: "", delay: 0, errors: 0, timer: 0, busy: false, cancelling: false };
+    jobs.set(messageId, item);
+    save([...saved().filter((row) => row.messageId !== messageId), { conversationId, messageId, jobId }]);
+    schedule(item, 0);
+  }
+
+  return {
+    follow,
+    follows: (jobId) => [...jobs.values()].some((item) => item.jobId === jobId),
+    /** Follow what an earlier page of this browser was following. */
+    resume: () => saved().forEach(follow),
+    /** Ask again now: after a decision, when the page is shown again or the server is back. */
+    wake() {
+      for (const item of jobs.values()) {
+        item.errors = 0;
+        if (!item.busy) schedule(item, 0);
+      }
+    },
+    /**
+     * Cancel one job. The server answers only when it is final, after minutes when the host was already
+     * working, so the line shows "Đang hủy" meanwhile and polling goes on.
+     */
+    async cancel(messageId) {
+      const item = jobs.get(messageId);
+      if (!item || item.cancelling) return;
+      item.cancelling = true;
+      await apply(item, { cancelRequested: true });
+      try {
+        const view = videoJobView(await client.post(`/generations/${item.jobId}/cancel`, {}));
+        if (view && jobs.get(messageId) === item) await settle(item, view);
+      } catch (error) {
+        item.cancelling = false;
+        item.key = "";
+        if (jobs.get(messageId) === item && !item.busy) schedule(item, 0);
+        // The row shows cancel_requested when the request did arrive.
+        await apply(item, { cancelRequested: false });
+        throw error;
+      }
+    },
+  };
+}

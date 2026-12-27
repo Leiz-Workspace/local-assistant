@@ -292,7 +292,20 @@ Gỡ: `systemctl --user disable --now aevra-gpu.path`, xóa ba unit trong `~/.co
 
 ## 8. Kết quả đo
 
-Chưa có.
+Đo ngày 2026-12-27 bằng đúng vòng lặp ở §7, 10 lần ấm và 10 lần lạnh, 20/20 lần CORE khỏe lại.
+
+| | Trung vị | p90 | Lớn nhất |
+|---|---|---|---|
+| Dừng CORE, page cache ấm | 0,8 s | 0,8 s | 2,2 s |
+| Dừng CORE, page cache lạnh | 0,7 s | 1,3 s | 1,3 s |
+| Bật lại CORE, page cache ấm | 6,3 s | 6,3 s | 11,5 s |
+| Bật lại CORE, page cache lạnh | 26,2 s | 26,7 s | 31,6 s |
+
+Khác với điều kiện ở §7:
+
+- Lần lạnh bỏ tệp model khỏi page cache bằng `dd iflag=nocache`, không dùng `sudo` để xóa toàn bộ page cache. Các tệp khác vẫn có thể còn trong cache.
+- Runner CI không tạm dừng, nhưng không có job CI nào do nhánh này đẩy lên. Vài bộ test nhỏ chạy CPU cùng lúc, nên số đo có thể cao hơn máy rảnh.
+- Chưa kiểm bằng tay câu "CORE đang tạm dừng…" trên UI trong các lần này; phần đó thuộc §7.1.
 
 ## 9. Kiểm phần mềm
 

@@ -3,6 +3,7 @@ import { ERRORS, api, describe, request } from "../api.js";
 import { serviceRows } from "../capabilities.js";
 import { NO_TOOLS_TEXT, modelNote, profileBadge, profileName } from "../profile.js";
 import { UNKNOWN_SWITCH, canSwitch, recentFailure, switchBusy, switchBusyText, switchFailureText, switchFooter } from "../stack.js";
+import { videoCapability, videoErrorText } from "../video_job.js";
 import { h } from "./dom.js";
 
 export const SERVICE_FLAGS_NOTE = "Cờ bật các dịch vụ nằm trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.";
@@ -85,12 +86,15 @@ export function capabilityRows(status) {
   const imageDetail = status.image_capability?.chat === true ? "Tạo ảnh trên máy · /image trong chat" : (status.image_capability?.reason || (status.image_generation ? "configured" : "not_configured"));
   const musicReason = status.music_capability?.reason || "";
   const musicDetail = status.music_capability?.chat === true ? "Tạo nhạc trên máy · /music trong chat" : ERRORS[musicReason] || musicReason;
+  // Older servers do not send the video block; its reasons have their own texts.
+  const video = videoCapability(status);
+  const videoDetail = !video ? "" : video.available ? "Tạo video trên máy, mỗi video cần bạn duyệt · /video trong chat" : videoErrorText(video.reason, ERRORS);
   return [
     capabilityRow("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : ""),
     capabilityRow("Tạo ảnh", status.image_generation, imageDetail),
     // Older servers do not report music at all.
     ...(status.music_generation === undefined ? [] : [capabilityRow("Tạo nhạc", status.music_generation, musicDetail)]),
-    capabilityRow("Tạo video", status.video_generation),
+    capabilityRow("Tạo video", status.video_generation, videoDetail),
     capabilityRow("Tự chọn tool", status.autonomous_tool_selection),
     capabilityRow("RAG tài liệu (index + knowledge.search)", rag.ready === true, ragDetail),
     capabilityRow("Lập kế hoạch bounded", planning.enabled === true, planningDetail),

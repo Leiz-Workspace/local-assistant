@@ -65,5 +65,5 @@ Mojeek no longer answers this host (connection timeout), so searches had no work
 - **Row limit.** Mwmbl sends up to about 60 rows in one page and the adapter refused pages above 50, so `MAX_WIRE_RESULTS` is now 100; the 128 KiB body limit is unchanged.
 - **Check.** With Yandex forced unavailable, 17 of 18 public queries returned hits through the adapter (15 of 18 before the row limit changed); one unaccented Vietnamese query returned none.
 - **Limits.** Mwmbl's index is small: many queries give two or three usable hits, unaccented Vietnamese may give none, and it does not support languages or safe search. Queries reach Mwmbl from the server's IP on fallback. No availability guarantee.
-- **Not live yet.** It needs the new `settings.yml` in the server repository, a recreated SearXNG container and a restarted app, together.
+- **Live** since 2026-12-27 with the server settings, the recreated SearXNG container and PR 360 (`e49afee2`).
 - **Rollback.** Revert both changes and recreate the SearXNG container; Mojeek returns as the (unreachable) fallback.

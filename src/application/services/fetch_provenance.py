@@ -288,6 +288,10 @@ def page_hits(
     return found
 
 
+# The line web_pdf.page_text writes above each page.
+PDF_PAGE = re.compile(r"^\[Trang \d+\]$", re.MULTILINE)
+
+
 def best_window(found, low, high, span, end):
     """Best (score, start) of windows that start at a match in [low, high), counted to end.
 
@@ -362,7 +366,12 @@ def page_excerpt(
         start -= len(before) - stop - 1
     elif before.rfind(" ") >= 0:
         start -= len(before) - before.rfind(" ") - 1
-    part = cut_bytes(text[start:].lstrip(), window)
+    part = text[start:].lstrip()
+    # A PDF passage keeps the number of the page it is on; web pages have no such lines.
+    labels = PDF_PAGE.findall(text[:start])
+    if labels and not PDF_PAGE.match(part):
+        part = f"{labels[-1]}\n{part}"
+    part = cut_bytes(part, window)
     # A part that reaches the end of the page leaves its unused bytes to the head.
     spare = window - len(part.encode())
     split = cut_bytes(text[:start], len(split.encode()) + spare)

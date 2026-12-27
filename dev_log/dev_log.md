@@ -10028,7 +10028,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Không dùng DuckDuckGo:** chủ dự án chọn trước, nhưng bộ `duckduckgo web` của SearXNG tự giải thử thách chống bot, và 12/12 câu thử qua adapter đều rỗng rồi quay về Yandex.
 - **Sửa:** Yandex trước, Mwmbl dự phòng (chủ dự án chọn). Mwmbl trả tới khoảng 60 dòng một trang, adapter từ chối trang quá 50 dòng, nên nâng giới hạn lên 100.
 - **Thử với Yandex bị tắt giả lập:** 17/18 câu có kết quả (trước khi nâng giới hạn là 15/18); một câu tiếng Việt không dấu không ra kết quả.
-- **Còn lại:** chưa bật. Phải đổi `settings.yml` ở kho máy chủ, tạo lại container SearXNG và khởi động lại app cùng lúc. Mwmbl ít kết quả, chỉ hợp làm dự phòng.
+- **Đã bật** 2026-12-27 cùng PR #360; thử web một câu tìm kiếm và một câu mở trang đều đúng. Mwmbl ít kết quả hơn Yandex, nhất là tiếng Việt không dấu.
 
 ## 2026-12-27 — ADR-067: bỏ Trafilatura, sửa lỗi không mở được trang
 
@@ -10049,9 +10049,37 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **"Ảnh đầu tiên" chỉ nhầm ảnh** (có từ PR #359, thấy khi đo lại): web gửi ảnh cũ theo thứ tự mới nhất trước nên câu trả lời đếm ngược. Nay mỗi ảnh ghi rõ thứ tự đính kèm; 6/6 câu có hai ảnh chỉ đúng ảnh, 5/6 trả lời đúng.
 - **Đo lại sau các sửa này:** quyết định 66/72 (22, 23, 21 trên 24). Câu "có ống khói không" khi có hai ảnh: bước xem lại luôn thấy, câu trả lời vẫn nói không 2/14 lần; đưa kết quả xem lại lên trước phần mô tả thì tệ hơn (5/14) nên không dùng; viết lại đoạn chỉ dẫn còn 1/14, khác biệt này nhỏ so với số lần thử. Với đoạn chỉ dẫn cuối, 17/17 câu người dùng nói sai hoặc đúng về ảnh có nội dung đúng (một câu mở đầu bằng "xin lỗi, bạn đúng" rồi vẫn nói đúng là không có chó); 3/3 câu hỏi hai phần làm đủ cả hai phần.
 - **Còn lại:** câu gõ không dấu có thể bị hiểu sai ("xe co may cua" thành hỏi máy xe), đọc giờ trên đồng hồ kim chưa tin được, đếm vật nhỏ chỉ gần đúng; khi có hai ảnh, câu trả lời thỉnh thoảng bỏ qua kết quả xem lại; ảnh quá 5 lượt trước vẫn không hỏi tiếp được.
+- **Đã bật** 2026-12-27 20:02 sau khi merge PR #361.
 
 ## 2026-12-27 — ADR-226 §17: FLUX 3 nạp từng khối, chạy cạnh CORE (tắt)
 
 - **Kết quả đo:** một bộ slide 3 ảnh mất 143,7 s với FLUX 3, 120,2 s với FLUX.2; FLUX 3 cần thêm 4,8 GB VRAM và 15,6 GB RAM khả dụng.
 - **Quyết định của chủ dự án:** giữ cả hai, FLUX.2 mặc định, FLUX 3 tắt cho tới khi chủ dự án muốn mở.
 - **Đính chính ghi chép cũ:** nguyên nhân vòng ASR r2 STOP là `git reset --hard`, không phải commit (ADR-094); hai arm Nemotron của MODEL-EVAL-002 chưa có số đo (roadmap 9.4); sửa ảnh đã bật (ADR-227 §16).
+
+## 2026-12-27 — ADR-067: đọc tệp PDF trên web
+
+- **Làm:** `/fetch` và công cụ mở trang trong chat đọc được PDF tới 20 MiB, ghi rõ số trang. Các đường lấy bằng chứng nghiên cứu vẫn chỉ nhận HTML và văn bản.
+- **Cách đọc:** `pdftotext` chạy trong hộp cát không mạng, giới hạn 5 giây và 1 GiB, không ghi tệp ra ổ đĩa.
+- **Thử thật:** 20 liên kết PDF công khai, 13 tệp đọc được trong 0,4 đến 5,1 giây, chữ tiếng Việt đúng dấu; 7 liên kết còn lại không tải được (lỗi máy chủ, chứng chỉ hoặc quá giờ).
+- **Còn lại:** bản quét không có chữ (báo rõ, gợi ý đính kèm vào chat), bảng mất cột, chỉ dùng khoảng 128 KiB chữ đầu.
+- **Đã bật** 2026-12-27 20:29 sau khi merge PR #362. Câu thử đầu tiên trên web trả lời sai: model nói không đọc được liên kết rồi đưa số liệu theo trí nhớ, dù công cụ đã sẵn.
+- **Sửa** (nhánh `fix/read-typed-link`): khi câu hỏi có liên kết mà model trả lời luôn, máy chủ nhắc một lần là công cụ đọc được cả trang web lẫn PDF. Thử với model thật, sau ba kiểu lịch sử trò chuyện: mở liên kết 20/24 lần khi chưa nhắc, 24/24 khi có nhắc; 3 câu chỉ nhắc tới liên kết thì vẫn không mở.
+
+## 2026-12-27 — ADR-227 §17, ADR-228 §8: tạo video trong app (cờ tắt)
+
+- **Quyết định của chủ dự án:** nối Wan2.2 vào app, chấp nhận hai số bộ nhớ vượt giới hạn của VID-001 (GPU vượt 44 MiB, swap tăng 5096 MiB), thử dừng và bật lại chat thật rồi mới bật. Mỗi clip vẫn phải bấm duyệt.
+- **Làm** (nhánh `feat/video-live`): lệnh `/video` và nút gợi ý khi câu nhờ nói tới video; biểu mẫu chọn khổ, số giây, ảnh khung đầu; thẻ duyệt; chat dừng trong lúc tạo rồi tự bật lại; clip được xem lại trước khi lưu.
+- **Đo dừng và bật lại chat:** 20/20 lần chat khỏe lại. Dừng khoảng 0,8 s; bật lại 6,3 s khi tệp model còn trong bộ nhớ, 26,2 s khi phải đọc lại từ ổ đĩa.
+- **Rà soát mã** (2 lượt độc lập với host giả): không có đường nào để chat không bật lại hay clip chạy khi chưa duyệt. Năm lỗi nhỏ đã sửa và có test (ADR-227 §17).
+- **Còn lại:** chưa tạo clip thật qua app; worker cần 20 GiB RAM khả dụng nên có thể bị từ chối khi máy đang chạy việc nặng.
+- **Đã bật** 2026-12-27 21:02 sau khi merge PR #364, chủ dự án đã duyệt trước. Clip thật đầu tiên: chat dừng 4 phút 6 giây, hình đúng yêu cầu. Thẻ không duyệt thì hết hạn và không có gì chạy; hủy giữa chừng thì chat bật lại (ADR-227 §17).
+
+## 2026-12-27 — ADR-234: tạo nhạc trong chat bằng ACE Music V1 Flash
+
+- **Làm** (nhánh `feat/music`, cờ `ASSISTANT_MUSIC_GENERATION_ENABLED`, mặc định tắt): lệnh `/music` hoặc câu nhờ bình thường tạo bài hát MP3 dài 15 đến 120 giây. CORE viết lời, model nhạc hát; lời hiện trong câu trả lời. Chat không phải dừng.
+- **Đo trên máy thật:** bài 89 giây tạo trong 37 giây, dùng thêm khoảng 3,3 GiB GPU lúc cao nhất.
+- **Đổi bài vừa làm:** nhờ đổi giọng, tên, lời, độ dài bằng câu nói thường. 18/18 câu thử làm lại đúng bài; 24 câu không xin nhạc thì không lần nào làm nhạc nhầm.
+- **Rà soát mã:** bốn lượt độc lập, danh sách lỗi đã sửa ở ADR-234 §5. Đáng kể nhất: model nói đã đổi bài mà không làm, và lời bài bị hát hai lần khi xin rút ngắn.
+- **Kèm theo:** nhạc và video nghe, xem được ngay trong câu trả lời; trang trạng thái nói rõ vì sao video tắt; thẻ GPU gọi người dùng là "bạn".
+- **Còn lại:** một số câu hát tiếng Việt chưa rõ chữ; không chọn được giọng của một người cụ thể (ADR-234 §6).

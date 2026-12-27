@@ -3,9 +3,15 @@
 Port v2 kinds (image_edit, video, lipsync, speech) are admitted only when their flag is on and the
 host wired a backend. Inputs are owner artifact ids resolved and checked here, never paths. Still
 images stay in process memory as in v1; video, lip sync and speech are kept in the artifact store.
+
+A backend with an ``exclusive_kind`` (video, ADR-227 §17) needs the GPU that CORE holds. Its job
+prepares under the CORE slot, gives the slot back, shows the owner an approval card, lets the host
+broker run the worker while CORE is paused, then takes the slot again to review and keep the
+result. The slot is never held while a card waits: the host job needs that same slot.
 """
 
 import asyncio
+import contextlib
 import contextvars
 import hashlib
 import logging
@@ -46,6 +52,18 @@ ADMISSION_SECONDS = 120
 # from its parts), else this default. A declared bound is capped at MAX_PREPARE_SECONDS.
 PREPARE_SECONDS = 120
 MAX_PREPARE_SECONDS = 900
+# After an exclusive job the finished media waits this long for the CORE slot, long enough for
+# the three other approved GPU jobs that may take their turn first (30 minutes each at most).
+RETURN_SECONDS = 5400
+RETURN_POLL_SECONDS = 1.0
+# The generation row's state for each state of its exclusive GPU job.
+GPU_ROW_STATES = {
+    "awaiting_approval": "awaiting_approval",
+    "queued": "waiting_gpu",
+    "pausing": "waiting_gpu",
+    "running": "running",
+    "resuming": "running",
+}
 # The injected review hook (L1 classifiers, L2 CORE vision review, AI label) runs under its own bound.
 REVIEW_SECONDS = 420
 # The job a prepare or review hook is running for (audit lines only; set per job task).
@@ -206,6 +224,8 @@ class GenerationJobs:
         store=None,
         prepare=None,
         review=None,
+        exclusive_jobs=None,
+        screen=None,
     ):
         """Bind trusted adapters and shared admission without importing, downloading or loading a model.
 
@@ -216,6 +236,10 @@ class GenerationJobs:
         relabelled) or raises GenerationError; image_edit, video and lipsync are never admitted
         without it. Those kinds and speech also need a prepare hook marked by ``screening``
         (consent card plus the L0 screen of every prompt and speech text).
+
+        ``exclusive_jobs`` (gpu_jobs.ExclusiveGpuJobs) runs backends that declare an
+        ``exclusive_kind``; ``screen(request, inputs, job_id)`` is the L1 picture check their
+        drawn first frame must pass. Such a kind is not admitted without both.
         """
         self.admission, self.backends = admission, dict(backends or {})
         if set(self.backends) - set(KIND_LIMITS):
@@ -226,6 +250,7 @@ class GenerationJobs:
             else frozenset(enabled_kinds)
         )
         self.store, self.prepare, self.review = store, prepare, review
+        self.exclusive_jobs, self.screen = exclusive_jobs, screen
         self.jobs, self.tasks, self.artifacts = {}, {}, {}
         self.closed = False
 
@@ -239,6 +264,10 @@ class GenerationJobs:
             and (
                 kind not in SCREEN_KINDS
                 or getattr(self.prepare, "screens_prompts", False) is True
+            )
+            and (
+                getattr(self.backends[kind], "exclusive_kind", None) is None
+                or (self.exclusive_jobs is not None and self.screen is not None)
             )
         )
 
@@ -409,12 +438,16 @@ class GenerationJobs:
             raise GenerationError("generation_review_invalid") from None
 
     def progress_sink(self, identifier, row):
-        """Return a callback that records bounded progress while the job is running."""
+        """Return a callback that records bounded progress while the job is running.
+
+        An exclusive job also draws its first frame while it is still preparing.
+        """
+        active = {"running", "preparing"}
 
         def report(phase, step=None, total=None):
             """Keep a known phase and finite step counts; anything else is ignored."""
             try:
-                if row.get("state") != "running" or phase not in PROGRESS_PHASES:
+                if row.get("state") not in active or phase not in PROGRESS_PHASES:
                     return
                 step, total = progress_value(step), progress_value(total)
                 if total is not None and (total == 0 or (step or 0) > total):
@@ -467,6 +500,193 @@ class GenerationJobs:
                     )
             raise
 
+    async def take_slot(self):
+        """Wait (bounded) for the shared CORE slot; a long queue ends as generation_busy."""
+        try:
+            async with asyncio.timeout(ADMISSION_SECONDS):
+                await self.admission.acquire()
+        except TimeoutError:
+            raise GenerationError("generation_busy") from None
+
+    async def retake_slot(self):
+        """Take the CORE slot after an exclusive job, waiting out the pause of the next one."""
+        try:
+            async with asyncio.timeout(RETURN_SECONDS):
+                while True:
+                    try:
+                        await self.admission.acquire()
+                        return
+                    except CorePausedError:
+                        await asyncio.sleep(RETURN_POLL_SECONDS)
+        except TimeoutError:
+            raise GenerationError("generation_busy") from None
+
+    async def screen_first_frame(self, request, plan, identifier):
+        """Run the L1 picture check on a first frame the image model drew; a flag refuses the job."""
+        frame = ResolvedInput(
+            "first_frame",
+            str(identifier),
+            "image/png",
+            hashlib.sha256(plan.picture).hexdigest(),
+            plan.picture,
+        )
+        try:
+            async with asyncio.timeout(prepare_seconds(self.prepare)):
+                await self.screen(request, (frame,), str(identifier))
+        except TimeoutError:
+            raise GenerationError("generation_prepare_timeout") from None
+        except GenerationError as error:
+            if error.code == "media_input_refused":
+                # The owner attached nothing: this is a refused output, not a refused input.
+                raise GenerationError("media_safety_refused") from None
+            raise
+
+    async def prepare_exclusive(self, identifier, backend, request, rows):
+        """Do everything that needs CORE before the pause; return (request, inputs, plan).
+
+        The caller holds the CORE slot. Refusals that need no model come before the first frame.
+        """
+        row = self.jobs[identifier]
+        owner = row["owner"]
+        self.exclusive_jobs.check(owner)
+        row["state"] = "preparing"
+        inputs = await self.load_inputs(owner, rows)
+        prepared = await self.prepared(owner, request, inputs)
+        async with asyncio.timeout(KIND_LIMITS["image"].max_job_seconds):
+            plan = await backend.exclusive_plan(
+                prepared, inputs, self.exclusive_jobs.root
+            )
+            drawn = plan.picture is None
+            plan = await backend.with_first_frame(
+                plan, self.progress_sink(identifier, row)
+            )
+        if drawn:
+            await self.screen_first_frame(prepared, plan, identifier)
+        return prepared, inputs, plan
+
+    async def stop_exclusive(self, owner, gpu_job_id):
+        """Withdraw the card or stop the host job, and wait until the host is done with it."""
+        await self.exclusive_jobs.cancel(owner, gpu_job_id)
+        await self.exclusive_jobs.wait(owner, gpu_job_id)
+
+    async def run_on_host(self, identifier, backend, plan):
+        """Show the approval card, follow the host job to its real end and return its media.
+
+        Runs without the CORE slot, which the GPU job takes itself. None means the owner
+        rejected or cancelled the job. Cancellation stops the host job first.
+        """
+        row = self.jobs[identifier]
+        owner, outcome = row["owner"], {}
+        progress = self.progress_sink(identifier, row)
+
+        async def write(job_dir):
+            """Write the worker's inputs into the job directory."""
+            backend.write_inputs(plan, job_dir)
+
+        async def collect(job_dir):
+            """Build the media in memory before the job directory goes away."""
+            try:
+                outcome["result"] = await backend.finish(plan, job_dir, progress)
+            except GenerationError as error:
+                outcome["code"] = error.code
+                raise
+
+        async def failed(job_dir):
+            """Keep the worker's own code, which says more than worker_failed."""
+            outcome["worker_code"] = backend.failure_code(job_dir)
+
+        def changed(state):
+            """Mirror the GPU job's state on this row."""
+            row["state"] = GPU_ROW_STATES.get(state, row["state"])
+
+        # Voice may have taken the GPU while the first frame was drawn.
+        self.exclusive_jobs.check(owner)
+        job = self.exclusive_jobs.propose(
+            owner,
+            backend.exclusive_kind,
+            backend.exclusive_seconds,
+            prepare=write,
+            collect=collect,
+            failed=failed,
+        )
+        row.pop("progress", None)
+        row.update(state="awaiting_approval", gpu_job_id=job["id"])
+        LOGGER.info(
+            "generation_job_proposed job_id=%s gpu_job_id=%s", identifier, job["id"]
+        )
+        try:
+            job = await self.exclusive_jobs.wait(owner, job["id"], changed)
+        except asyncio.CancelledError:
+            await finish_task(
+                asyncio.create_task(self.stop_exclusive(owner, job["id"]))
+            )
+            raise
+        if job["state"] == "succeeded":
+            return outcome["result"]
+        code = outcome.get("code") or job["code"]
+        if job["code"] == "worker_failed":
+            code = outcome.get("worker_code") or code
+        if job["state"] in ("cancelled", "rejected"):
+            row["state"] = "cancelled"
+            if code is not None:
+                row["error"] = {"code": code}
+            return None
+        raise GenerationError(code or "gpu_job_failed")
+
+    async def execute_exclusive(self, identifier, backend, request, rows):
+        """Run one job whose worker needs CORE paused: prepare, card, host job, review, keep."""
+        await self.take_slot()
+        try:
+            prepared, inputs, plan = await self.prepare_exclusive(
+                identifier, backend, request, rows
+            )
+        finally:
+            self.admission.release()
+        result = await self.run_on_host(identifier, backend, plan)
+        if result is None:
+            return
+        await self.retake_slot()
+        try:
+            await self.keep(identifier, request, prepared, result, inputs)
+        finally:
+            self.admission.release()
+
+    async def keep(self, identifier, request, generate_request, result, inputs):
+        """Check, review and keep one finished result, then record it on the job row."""
+        row = self.jobs[identifier]
+        limits = KIND_LIMITS[request.kind]
+        result = checked_result(request, result)
+        if self.review is not None:
+            row["state"] = "reviewing"
+            result = await self.reviewed(request, result, inputs)
+        stored = None
+        if limits.persist:
+            row["state"] = "publishing"
+            stored = await self.publish(row["owner"], request, result)
+        elif (
+            sum(len(value.content) for value in self.artifacts.values())
+            + len(result.content)
+            > MEMORY_TOTAL_BYTES
+        ):
+            raise ValueError("artifact_capacity")
+        else:
+            self.artifacts[identifier] = result
+        row.update(
+            state="succeeded",
+            sha256=hashlib.sha256(result.content).hexdigest(),
+            bytes=len(result.content),
+            mime_type=result.mime_type,
+            model_id=result.model_id,
+            model_revision=result.model_revision,
+            options=request_options(request),
+            details=public_details(result.details),
+        )
+        if stored is not None:
+            row.update(artifact_id=stored["id"], name=stored["name"])
+        if generate_request.prompt != request.prompt:
+            # The owner sees the English prompt on the job card; it is never logged.
+            row["prompt_en"] = generate_request.prompt
+
     async def execute(self, identifier, request, rows=()):
         """Generate one bounded artifact without retries and clear unfinished output on failure or cancellation.
 
@@ -478,15 +698,16 @@ class GenerationJobs:
         owner = row["owner"]
         CURRENT_JOB.set(str(identifier))
         backend = self.backends[request.kind]
-        limits = KIND_LIMITS[request.kind]
         legacy = request.kind == "image" and not rows
         try:
-            try:
-                async with asyncio.timeout(ADMISSION_SECONDS):
-                    await self.admission.acquire()
-            except TimeoutError:
-                row.update(state="failed", error={"code": "generation_busy"})
+            if getattr(backend, "exclusive_kind", None) is not None:
+                try:
+                    await self.execute_exclusive(identifier, backend, request, rows)
+                except HarnessError as error:
+                    # The exclusive job service refused the job, or CORE is already paused.
+                    raise GenerationError(error.code) from None
                 return
+            await self.take_slot()
             try:
                 inputs = ()
                 if rows or self.prepare is not None:
@@ -505,37 +726,7 @@ class GenerationJobs:
                             inputs=inputs,
                             progress=self.progress_sink(identifier, row),
                         )
-                result = checked_result(request, result)
-                if self.review is not None:
-                    row["state"] = "reviewing"
-                    result = await self.reviewed(request, result, inputs)
-                stored = None
-                if limits.persist:
-                    row["state"] = "publishing"
-                    stored = await self.publish(owner, request, result)
-                elif (
-                    sum(len(value.content) for value in self.artifacts.values())
-                    + len(result.content)
-                    > MEMORY_TOTAL_BYTES
-                ):
-                    raise ValueError("artifact_capacity")
-                else:
-                    self.artifacts[identifier] = result
-                row.update(
-                    state="succeeded",
-                    sha256=hashlib.sha256(result.content).hexdigest(),
-                    bytes=len(result.content),
-                    mime_type=result.mime_type,
-                    model_id=result.model_id,
-                    model_revision=result.model_revision,
-                    options=request_options(request),
-                    details=public_details(result.details),
-                )
-                if stored is not None:
-                    row.update(artifact_id=stored["id"], name=stored["name"])
-                if generate_request.prompt != request.prompt:
-                    # The owner sees the English prompt on the job card; it is never logged.
-                    row["prompt_en"] = generate_request.prompt
+                await self.keep(identifier, request, generate_request, result, inputs)
             finally:
                 self.admission.release()
         except asyncio.CancelledError:
@@ -577,12 +768,21 @@ class GenerationJobs:
         return UUID(row["artifact_id"])
 
     async def cancel(self, owner, identifier):
-        """Wait for adapter cancellation cleanup without retrying an interrupted job."""
+        """Wait for adapter cancellation cleanup without retrying an interrupted job.
+
+        With a host job running this returns only when the host has stopped the worker and
+        brought CORE back; the row shows cancel_requested until then.
+        """
         self.get(owner, identifier)
         task = self.tasks[identifier]
         if not task.done():
+            if "gpu_job_id" in self.jobs[identifier]:
+                self.jobs[identifier]["cancel_requested"] = True
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            # Reading the outcome drops its traceback, which holds the clip and the prompts.
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                task.result()
             self.jobs[identifier]["state"] = "cancelled"
         return self.get(owner, identifier)
 

@@ -233,6 +233,19 @@ test("the server status shows music only when the server reports it, with the re
   assert.doesNotMatch(images, /SD 1\.5/);
 });
 
+test("the video row says how a video starts, or why it cannot", async () => {
+  const text = async (video) => {
+    bodies = { "/status": { video_generation: Boolean(video?.available), ...(video ? { video } : {}) } };
+    const view = serverStatusView();
+    await view.ready;
+    return view.textContent;
+  };
+  const video = { available: true, reason: "configured", sizes: [[832, 480]], seconds: 5, fps: 16, minutes: 13 };
+  assert.match(await text(video), /Tạo videobật · Tạo video trên máy, mỗi video cần bạn duyệt · \/video trong chat/);
+  assert.match(await text({ ...video, available: false, reason: "video_weights_missing" }), /Tạo videotắt · Máy chủ thiếu tệp mô hình video/);
+  assert.match(await text(null), /Tạo videotắt(?! ·)/);
+});
+
 test("a failed status read shows the error and a retry that loads again", async () => {
   failures = { "/status": "upstream_unavailable" };
   const view = serverStatusView();

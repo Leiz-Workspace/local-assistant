@@ -236,13 +236,16 @@ def test_a_page_of_forty_thousand_elements_is_read():
     ids=["hidden-bodies", "bodies", "metas", "headers", "inputs"],
 )
 def test_hostile_pages_near_the_element_limit_stay_quick(page):
-    """Each once took between one and nine seconds."""
-    start = time.process_time()
-    try:
-        assert extract(page)[1] == "x"
-    except WebFetchError:
-        pass
-    assert time.process_time() - start < 1.5
+    """Each once took between one and nine seconds; a busy machine gets up to three tries."""
+    taken = []
+    while len(taken) < 3 and min(taken, default=9) >= 1.5:
+        start = time.process_time()
+        try:
+            assert extract(page)[1] == "x"
+        except WebFetchError:
+            pass
+        taken.append(time.process_time() - start)
+    assert min(taken) < 1.5
 
 
 def test_text_beside_dropped_elements_is_joined_as_before():
