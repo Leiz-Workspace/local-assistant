@@ -10102,3 +10102,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **"Ảnh dọc" ra ảnh vuông:** nay khổ ảnh lấy từ câu của người dùng.
 - **Hỏi model thay cho danh sách từ:** bản đầu của bốn chỗ trên nhận câu bằng danh sách từ; rà soát độc lập cho thấy nhận nhầm hơn nửa số câu lạ. Nay ba chỗ dùng một câu hỏi ngắn, đáp án đóng cho CORE (`request_intent.py`).
 - **Còn lại:** hỏi "Bài này dài bao lâu?" sau một bài hát thì đôi khi model tự làm thêm bài (ADR-234 §4).
+
+## 2026-12-28 — ADR-235: video có lời thoại, nhiều người nói (cờ tắt)
+
+- **Yêu cầu của chủ dự án:** clip hiện không có tiếng; muốn làm được cuộc trò chuyện năm người khác giới tính.
+- **Làm** (nhánh `feat/dialogue-video`, cờ `ASSISTANT_DIALOGUE_VIDEO_ENABLED`): không thêm model. CORE viết kịch bản, model đọc tiếng cho mỗi người một giọng có sẵn, FLUX.2 vẽ từng người, Wan2.2 quay nhiều cảnh trong một lần dừng chat, FFmpeg ghép tiếng và phụ đề. Vẫn cần một lần bấm duyệt mỗi clip.
+- **Đo trên máy thật:** clip năm người dài 20,4 giây quay trong 568 giây; mặt và quần áo giữ nguyên giữa các cảnh.
+- **Rà soát mã:** 13 lỗi được xác nhận và đã sửa; nặng nhất là clip dài hơn 31 giây bị bỏ sau khi quay xong (ADR-235 §5).
+- **Còn lại:** miệng không khớp từng chữ, không có giọng trẻ em, không có nhạc nền.

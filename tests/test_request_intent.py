@@ -10,7 +10,12 @@ from apps.harness import request_intent, routes
 from src.application.ports.inference import InferenceFailure
 
 CLIP = dict(
-    wants_clip=True, scene=" mưa  rơi ", seconds=3, shape="tall", from_picture=True
+    wants_clip=True,
+    scene=" mưa  rơi ",
+    seconds=3,
+    shape="tall",
+    from_picture=True,
+    people_talk=False,
 )
 
 
@@ -40,6 +45,17 @@ async def test_each_question_returns_its_answer():
     plain = CLIP | {"seconds": 0, "shape": "not_said", "from_picture": False}
     wish = await request_intent.clip_wish(Reader(plain), "Quay một clip mưa")
     assert (wish.seconds, wish.portrait, wish.from_picture) == (None, None, False)
+    # A spoken clip keeps the whole message: its names, lines and line breaks (ADR-235).
+    spoken = plain | {"people_talk": True}
+    text = "Làm video:\nBố: đi thôi\nMẹ: ừ"
+    wish = await request_intent.clip_wish(Reader(spoken), text, True)
+    assert (wish.scene, wish.talk) == (text, True)
+    # A host without spoken clips gets the scene for its silent form, not the message.
+    silent = await request_intent.clip_wish(Reader(spoken), text)
+    assert (silent.scene, silent.talk) == ("mưa rơi", False)
+    # A picture cannot speak, so it stays a silent clip.
+    photo = Reader(CLIP | {"people_talk": True})
+    assert (await request_intent.clip_wish(photo, "x", True)).talk is False
     assert await request_intent.picture_shape(Reader({"shape": "wide"}), "x") == "wide"
 
 
@@ -83,7 +99,7 @@ async def test_a_cancelled_question_stays_cancelled():
         await request_intent.wants_song(Reader(asyncio.CancelledError()), "x")
 
 
-def request_for(monkeypatch, reader, available=True):
+def request_for(monkeypatch, reader, available=True, talk=False):
     """A request whose app has a clip maker, and the service that reads messages."""
     service = SimpleNamespace(inference=reader, admission=asyncio.Lock())
 
@@ -92,7 +108,9 @@ def request_for(monkeypatch, reader, available=True):
 
     monkeypatch.setattr(routes, "owner_service", owner_service)
     monkeypatch.setattr(
-        routes, "video_capability", lambda app, jobs: {"available": available}
+        routes,
+        "video_capability",
+        lambda app, jobs: {"available": available, "dialogue": {"available": talk}},
     )
     state = SimpleNamespace(generation_jobs=object())
     return SimpleNamespace(app=SimpleNamespace(state=state)), service
@@ -108,6 +126,7 @@ async def test_the_route_reads_a_message_and_frees_the_model(monkeypatch):
             "seconds": 3,
             "portrait": True,
             "from_picture": True,
+            "talk": False,
         }
     }
     assert not service.admission.locked()
@@ -115,6 +134,19 @@ async def test_the_route_reads_a_message_and_frees_the_model(monkeypatch):
     request, service = request_for(monkeypatch, other)
     assert await routes.read_clip_wish(body, request) == {"clip": None}
     assert not service.admission.locked()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("talk", [True, False])
+async def test_the_route_offers_a_spoken_clip_only_when_it_can_be_made(
+    monkeypatch, talk
+):
+    body = routes.ClipWishInput(text="Tạo video bố con nói chuyện")
+    reader = Reader(CLIP | {"people_talk": True, "from_picture": False})
+    request, _ = request_for(monkeypatch, reader, talk=talk)
+    clip = (await routes.read_clip_wish(body, request))["clip"]
+    assert clip["talk"] is talk
+    assert clip["prompt"] == (body.text if talk else "mưa rơi")
 
 
 @pytest.mark.asyncio

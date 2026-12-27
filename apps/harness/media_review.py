@@ -261,18 +261,40 @@ class MediaReview:
         return result.labeled
 
     async def video_frames(self, request, result):
-        """Sample up to 8 PNG frames of a finished MP4 through the VID-1 review profile."""
+        """Sample PNG frames of a finished MP4 through the VID-1 review profile.
+
+        A silent clip is one scene and gives 8 frames. Every shot of a spoken clip was made on
+        its own, so the middle of each one is looked at (ADR-235 §4).
+        """
         from src.infrastructure.media_mux import review_frames
 
         details = result.details if isinstance(result.details, dict) else {}
         frames, fps = details.get("frames"), details.get("fps", request.fps)
         if type(frames) is not int or type(fps) is not int or frames < 1 or fps < 1:
             raise MediaSafetyError("media_safety_unavailable")
+        places = details.get("review_frames")
+        if (places is None) == (request.kind == "dialogue"):
+            raise MediaSafetyError("media_safety_unavailable")
+        batches = (
+            [None]
+            if places is None
+            else [
+                places[start : start + REVIEW_FRAMES]
+                for start in range(0, len(places), REVIEW_FRAMES)
+            ]
+        )
+        pngs = []
         try:
-            sample = await review_frames(
-                result.content, frames, fps, count=REVIEW_FRAMES, sampler=self.sampler
-            )
-            pngs = [frame.png for frame in sample.frames]
+            for batch in batches:
+                sample = await review_frames(
+                    result.content,
+                    frames,
+                    fps,
+                    count=REVIEW_FRAMES,
+                    sampler=self.sampler,
+                    places=batch,
+                )
+                pngs += [frame.png for frame in sample.frames]
         except asyncio.CancelledError:
             raise
         except Exception:

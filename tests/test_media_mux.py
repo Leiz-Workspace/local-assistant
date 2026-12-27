@@ -55,6 +55,7 @@ def base_spec(**override):
         fps=FPS,
         frames=FRAMES,
         audio=False,
+        subtitles=False,
         comment=COMMENT,
         preset="ultrafast",
         crf=23,
@@ -129,9 +130,10 @@ def write_wav(path, seconds=1.0, rate=48000, channels=1):
         {"fps": 31},
         {"fps": True},
         {"frames": 0},
-        {"frames": 901},
-        {"frames": 900, "fps": 24},
         {"audio": 1},
+        {"subtitles": 1},
+        {"frames": 1201, "fps": 25},
+        {"frames": 76 * 12, "fps": 12},
         {"comment": "made by Aevra"},
         {"comment": "AI-generated\nInjected: yes"},
         {"comment": "AI-generated " + "x" * 200},
@@ -771,8 +773,17 @@ def test_review_profile_admits_eight_targets_and_a_larger_source_only_for_review
     with pytest.raises(VideoError):
         video_contract.video_input(big, (0,))
     assert video_contract.PROFILES["chat"] == dict(
-        targets=3, source=video_contract.MAX_SOURCE, output=video_contract.MAX_OUTPUT
+        targets=3,
+        source=video_contract.MAX_SOURCE,
+        output=video_contract.MAX_OUTPUT,
+        seconds=30,
+        frames=900,
     )
+    # Only a clip the host made itself may run past 30 s (ADR-235).
+    assert video_contract.schedule((75000,), "review") == (75000,)
+    for targets, profile in (((75001,), "review"), ((30001,), "chat")):
+        with pytest.raises(VideoError):
+            video_contract.schedule(targets, profile)
 
 
 # ---------------------------------------------------------------- real bwrap
@@ -878,6 +889,17 @@ async def test_real_mux_with_audio_probes_and_reviews(root, monkeypatch):
         (frame.width, frame.height) == (WIDTH, HEIGHT) for frame in sample.frames
     )
     assert leftovers(root) == []
+
+
+@needs_real
+@pytest.mark.asyncio
+async def test_the_review_reads_the_end_of_the_longest_clip(root):
+    """Frames behind the 31st second are found too, up to 75 s (ADR-235)."""
+    fps, frames = 16, 1200
+    raw = write_frames(root[1] / "frames.rgb", frames)
+    result = await real_mux(root).mux(raw, None, mux_spec(fps=fps, frames=frames))
+    sample = await review_frames(result.content, frames, fps, places=[8, 900, 1199])
+    assert [frame.frame_index for frame in sample.frames] == [8, 900, 1199]
 
 
 @needs_real

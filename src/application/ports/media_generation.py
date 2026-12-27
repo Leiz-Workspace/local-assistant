@@ -2,7 +2,8 @@
 
 Kinds: ``image`` (text to image), ``image_edit`` (one to ten reference images plus text, and an
 optional mask whose outside the host keeps from the first reference), ``video`` (text or first
-frame to video), ``lipsync`` (face plus speech to video) and ``speech`` (text to WAV). Inputs
+frame to video), ``dialogue`` (a described conversation to a video with voices and subtitles,
+ADR-235), ``lipsync`` (face plus speech to video) and ``speech`` (text to WAV). Inputs
 are owner artifact ids that the host resolves and checks; a request never carries a path, a URL,
 a model name or an executable option.
 """
@@ -16,7 +17,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 MIB = 1024 * 1024
-KINDS = ("image", "image_edit", "video", "lipsync", "speech")
+KINDS = ("image", "image_edit", "video", "dialogue", "lipsync", "speech")
 ROLES = ("reference", "first_frame", "face", "audio", "mask")
 # Video sizes are multiples of 32 with the long side at most 1280 and the short side at most
 # 720 (so 704 in practice). These presets are what the UI offers and what backends measure.
@@ -26,6 +27,8 @@ VIDEO_LONG_SIDE = 1280
 VIDEO_SHORT_SIDE = 720
 VIDEO_MAX_SECONDS = 8
 VIDEO_MAX_FPS = 24
+# The longest clip put together from several shots (ADR-235).
+DIALOGUE_MAX_SECONDS = 75
 PROMPT_CHARS = 6000
 SPEECH_TEXT_CHARS = 1200
 # Ten references plus one mask for an edit (FLUX 3 Image Klein takes up to ten references);
@@ -85,6 +88,17 @@ KIND_LIMITS = {
         "video.generate",
         "video",
     ),
+    # Kept under the same tool name, so the page plays it like any other clip.
+    "dialogue": KindLimits(
+        "video/mp4",
+        "mp4",
+        48 * MIB,
+        2700,
+        DIALOGUE_MAX_SECONDS,
+        True,
+        "video.generate",
+        "hoi-thoai",
+    ),
     "lipsync": KindLimits(
         "video/mp4", "mp4", 48 * MIB, 2400, 30, True, "lipsync.generate", "lipsync"
     ),
@@ -137,7 +151,7 @@ class GenerationRequest(BaseModel):
     """Validate media job intent without accepting model selection, paths, providers or executable options."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    kind: Literal["image", "image_edit", "video", "lipsync", "speech"]
+    kind: Literal["image", "image_edit", "video", "dialogue", "lipsync", "speech"]
     prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_CHARS)
     width: int | None = Field(default=None, ge=256, le=VIDEO_LONG_SIDE)
     height: int | None = Field(default=None, ge=256, le=VIDEO_LONG_SIDE)
@@ -169,6 +183,8 @@ class GenerationRequest(BaseModel):
             self.check_image(roles)
         elif kind == "video":
             self.check_video(roles)
+        elif kind == "dialogue":
+            self.check_dialogue(roles)
         elif kind == "lipsync":
             self.check_lipsync(roles)
         else:
@@ -217,6 +233,24 @@ class GenerationRequest(BaseModel):
             raise ValueError("video_duration_required")
         if self.speech_text is not None:
             raise ValueError("unexpected_speech_text")
+        self.check_video_size()
+        if roles and roles != ["first_frame"]:
+            raise ValueError("video_inputs_invalid")
+
+    def check_dialogue(self, roles):
+        """Spoken clip: a description and a size; the script fixes the length and the people."""
+        if self.prompt is None:
+            raise ValueError("prompt_required")
+        if self.seconds is not None or self.fps is not None:
+            raise ValueError("unexpected_video_options")
+        if self.speech_text is not None:
+            raise ValueError("unexpected_speech_text")
+        if roles:
+            raise ValueError("unexpected_inputs")
+        self.check_video_size()
+
+    def check_video_size(self):
+        """Fill the default size and keep the sides inside the video envelope."""
         if (self.width is None) != (self.height is None):
             raise ValueError("video_size_incomplete")
         if self.width is None:
@@ -228,8 +262,6 @@ class GenerationRequest(BaseModel):
             or min(self.width, self.height) > VIDEO_SHORT_SIDE
         ):
             raise ValueError("video_size_invalid")
-        if roles and roles != ["first_frame"]:
-            raise ValueError("video_inputs_invalid")
 
     def check_lipsync(self, roles):
         """Lip sync: one face, one voice (an audio input or speech text), consent, no size or fps."""

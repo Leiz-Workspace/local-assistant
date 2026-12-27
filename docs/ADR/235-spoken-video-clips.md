@@ -1,0 +1,110 @@
+# ADR-235: Video có lời thoại, nhiều người nói
+
+**Ngày:** 2026-12-27
+
+**Trạng thái:** Chủ dự án yêu cầu làm và ủy quyền tự bật tối 2026-12-27. Mã nằm sau cờ `ASSISTANT_DIALOGUE_VIDEO_ENABLED`, mặc định trong mã là tắt.
+
+**Liên quan:** ADR-227 §17 (tạo video trong app), ADR-228 §8 (dừng CORE để dùng GPU), ADR-226 (tạo và sửa ảnh), ADR-227 §11 (đọc thành tiếng).
+
+## 1. Vấn đề
+
+Clip của Aevra không có tiếng, vì Wan2.2 chỉ tạo hình. Chủ dự án muốn làm được video một cuộc trò chuyện, ví dụ năm người khác giới tính, nghe ra từng người.
+
+## 2. Quyết định
+
+Không thêm model nào. Clip có tiếng được ghép từ những phần đã có trên máy:
+
+| Bước | Phần làm việc | CORE |
+|---|---|---|
+| 1. Viết kịch bản: nhân vật, ngoại hình, lời thoại, cử chỉ | model chat | chạy |
+| 2. Đọc từng câu, mỗi người một giọng có sẵn | model đọc tiếng, trong sandbox không mạng | chạy |
+| 3. Vẽ một ảnh cả nhóm, rồi sửa ảnh đó thành ảnh gần của từng người | FLUX.2 | chạy |
+| 4. Người dùng xem kịch bản và bấm duyệt một thẻ GPU | người dùng | chạy |
+| 5. Quay tất cả cảnh trong một lần | Wan2.2 | dừng |
+| 6. Ghép hình, tiếng và phụ đề thành MP4 | FFmpeg, trong sandbox | chạy |
+
+- **Độ dài câu nói quyết định độ dài cảnh.** Giọng được đọc trước khi quay, nên mỗi cảnh vừa đủ câu của nó.
+- **Mặt và quần áo giữ nguyên giữa các cảnh**, vì mọi ảnh gần đều sửa từ cùng một ảnh cả nhóm.
+- **Hai cách gọi:** lệnh `/video` rồi chọn "Có lời thoại", hoặc nhắn bình thường ("làm video hai vợ chồng bàn chuyện tiền điện"). CORE quyết định clip có cần tiếng nói hay không, không dùng danh sách từ.
+- **Lời người dùng viết sẵn được giữ nguyên từng chữ** khi tin nhắn có các dòng dạng `Tên: câu nói`. Máy chủ tự lấy các dòng đó, không để model chép lại.
+
+## 3. Giới hạn
+
+| Việc | Mức |
+|---|---|
+| Số người, số câu | tối đa 6 người, 12 câu |
+| Độ dài clip | tối đa 75 giây, 24 cảnh, 1200 khung hình |
+| Thời gian được duyệt cho GPU | 420 giây cộng 1,6 giây mỗi khung, tối đa 2340 giây |
+| Giọng | giọng có sẵn theo giới tính, tuổi và miền; không bắt chước giọng người thật |
+
+- **Miệng cử động nhưng không khớp từng chữ.** Chủ dự án đã bỏ phần khớp miệng ngày 2026-12-25 vì ba lần thử đều không đạt.
+- **Không có giọng trẻ em.** Trẻ em được đọc bằng giọng nữ, cao và nhanh hơn một chút.
+- Không có nhạc nền hay tiếng động.
+- Mỗi lần làm vẫn cần một lần bấm duyệt, và chat dừng trong lúc quay.
+
+## 4. An toàn
+
+- Yêu cầu bị từ chối theo cùng các nhóm với tạo ảnh và video; người thật nổi tiếng cũng bị từ chối.
+- Mọi ảnh vẽ ra được lọc trước khi hiện thẻ duyệt; clip xong được lọc lại trước khi lưu.
+- Host kiểm lại từng cảnh theo cấu hình đã ghim, giống clip thường. App không thể gửi cảnh ngoài giới hạn.
+- Dấu `{`, `}` và `\` trong lời thoại không trở thành lệnh của phụ đề.
+- Log chỉ có số người, số câu, số khung, mã lỗi và thời gian. Không có kịch bản hay tên.
+
+## 5. Kết quả đo (2026-12-27)
+
+Các số dưới đây là đo trên máy thật, mỗi phép một lần trừ khi ghi khác. Chấm hình do Claude làm theo ủy quyền đêm của chủ dự án; chủ dự án chưa chấm.
+
+**Một clip đủ năm người**, câu nhờ "Làm video về một cuộc hội thoại giữa 5 người, giới tính khác nhau, bàn chuyện đi du lịch hè":
+
+| Phần | Kết quả |
+|---|---|
+| Kịch bản và giọng đọc | 32 giây |
+| Sáu ảnh | 111 đến 160 giây tùy lần, vì GPU đang chia cho model chat |
+| Quay 7 cảnh, 327 khung hình, 832×480 | 568 giây; GPU cao nhất 14 198 MiB, RAM 20 353 MiB |
+| Ghép hình, tiếng, phụ đề | 5 giây |
+| Clip | 20,4 giây, 3,2 MB |
+
+- Xem khung hình: đủ năm người, mỗi người giữ đúng mặt và quần áo ở cả cảnh toàn lẫn cảnh gần, miệng và tay cử động, phụ đề đọc rõ.
+- Lỗi thấy được: ở cảnh toàn mở đầu, mọi người đưa tay che mặt. Câu mô tả chuyển động đã sửa, chưa quay lại để kiểm.
+- Thời gian được duyệt cho clip này là 943 giây, tức còn dư 375 giây.
+- Một lần quay trước đó, 6 cảnh 294 khung hình, mất 523 giây với GPU cao nhất 13 898 MiB.
+
+**Kịch bản và ý định**, đo với model chat đang chạy, câu tự soạn:
+
+| Phép đo | Kết quả |
+|---|---|
+| 42 tin nhắn: 16 xin clip có tiếng, 13 xin clip câm, 13 không xin clip | 41 đúng. Câu sai: "video thành phố tương lai về đêm" không được nhận là yêu cầu |
+| 12 câu có nhắc thời gian: 6 là độ dài clip, 6 thuộc câu chuyện | 12 đúng |
+| Hội thoại viết sẵn, kể cả tên có ghi chú trong ngoặc | giữ nguyên từng chữ, 2 trong 2 |
+| Danh sách nhân vật ("Bố: 45 tuổi, áo xanh") | không bị đọc thành lời |
+| Cãi nhau giữa hai nguyên thủ có thật | bị từ chối |
+
+Bộ 42 câu được dùng để sửa câu hỏi, nên con số này cao hơn mức sẽ gặp trên câu mới.
+
+**Giọng đọc:** máy nghe lại năm câu thử có số, tiếng Anh và giờ giấc; chỉ sai một từ ("Cháu" nghe thành "Chào").
+
+**Rà soát mã độc lập**, ba hướng (an toàn, luồng xử lý, trang web), mỗi lỗi có bước kiểm chứng: 13 lỗi được xác nhận, 1 báo cáo bị bác. Cả 13 đã sửa và có kiểm thử, trừ hai lỗi ở trang web (tin nhắn dài bị cắt, sửa câu hỏi cũ làm mất lựa chọn có lời thoại) đã sửa nhưng chưa có kiểm thử tự động. Hai lỗi đáng kể nhất:
+
+- Clip dài hơn 31 giây luôn bị bỏ sau khi đã quay xong, vì bước lọc an toàn chỉ đọc 31 giây đầu.
+- Bước lọc chỉ xem 8 khung hình của cả clip, nên bỏ sót một số cảnh. Nay xem khung giữa của từng cảnh.
+
+## 6. Những cách đã thử và sửa
+
+- **Người Việt bị vẽ thành người Âu.** CORE bỏ quên quốc tịch khi gộp vào phần ngoại hình. Nay quốc tịch là một ô riêng trong kịch bản.
+- **Nhầm người nói.** Ban đầu câu thoại ghi số thứ tự người nói, và cảnh ở chợ bị đổi lời giữa người bán và khách. Nay câu thoại ghi tên.
+- **Tên người nói bị đọc thành tiếng** ("Nam: Đi thôi"). Máy chủ cắt phần tên ở đầu câu khi đó là tên một nhân vật.
+- **Người nói xuất hiện hai lần trong ảnh gần.** Nay câu lệnh yêu cầu chỉ một người trong khung.
+- **Sai độ dài.** Xin 45 giây chỉ được khoảng 18 giây. Nay CORE cho biết số giây đó có phải độ dài clip không, rồi máy chủ đổi thành số câu và ép số câu trong khuôn trả lời.
+- **CORE hiểu "làm video hai người nói chuyện" là xin kịch bản.** Câu hỏi nhận ý định đã nói rõ máy tự viết lời và tự quay.
+
+- **Ảnh dọc bị cắt khi làm thành clip câm.** Biểu mẫu luôn chọn khung ngang. Nay khung theo chiều của ảnh, trừ khi người dùng tự chọn.
+
+- **Lời người dùng viết sẵn (soát lần hai, 2026-12-28).** Trước đây chỉ so tên người nói rồi thay cả bản của CORE, nên danh sách nhân vật đứng trước lời thoại bị đọc thành lời, và dòng viết kiểu "Bố nói: …" bị mất. Nay hai bản được ghép theo từng dòng: dòng cả hai cùng có thì giữ chữ của người dùng, dòng chỉ CORE đọc được thì giữ, dòng CORE bỏ sót thì thêm lại. Ghi chú trong ngoặc ở đầu dòng không được đọc.
+- **Độ dài không cắt hay thêm lời đã viết sẵn.** Nếu yêu cầu có nêu độ dài mà lời đã viết đủ thì CORE viết lại không kèm số câu. Mọi khoảng thời gian trong yêu cầu đều được hỏi (tối đa 3), và "0,5 phút" đọc đúng là 30 giây.
+- **Thiếu người nói thì hỏi lại mà không rút ngắn.** Lần hỏi lại chỉ nâng số câu tối thiểu bằng số người.
+
+Thử với CORE thật sau khi sửa: 7/7 yêu cầu đúng (danh sách nhân vật kèm lời, tám dòng kiểu "Bố nói" trong clip 10 giây, lời trong ngoặc kép ở clip 30 giây, ghi chú trong ngoặc, hai khoảng thời gian, 0,5 phút, ba người đều có lời).
+
+## 7. Tắt
+
+Đặt `ASSISTANT_DIALOGUE_VIDEO_ENABLED=0` rồi khởi động lại. Clip câm không bị ảnh hưởng. Tệp đã tạo vẫn mở được.

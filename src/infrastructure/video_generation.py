@@ -109,9 +109,15 @@ MAX_FIRST_FRAME_BYTES = 20 * MIB
 # The worker's wall time in an approved host job; the approval card prints it and the host
 # enforces it (ADR-227 §17). The longest measured worker took 293 s (VID-001).
 EXCLUSIVE_SECONDS = 600
+# A clip of several shots (ADR-235): the bounds of its worker request.
+MAX_SHOTS = 24
+MAX_SHOT_FRAMES_TOTAL = 1200
+MAX_SHOT_PROMPT_CHARS = 1200
 # Files of one job directory, shared by the app and scripts/video_job_run.py.
 JOB_REQUEST = "request.json"
 JOB_FIRST_FRAME = "first_frame"
+# The first frame of each shot, in order: first_frame_00, first_frame_01, ...
+JOB_SHOT_FRAME = "first_frame_{:02d}"
 JOB_FRAMES = "frames.rgb"
 JOB_RECEIPT = "receipt.jsonl"
 WORKER_PHASES = frozenset({"encoding_prompt", "loading", "denoising", "decoding"})
@@ -968,8 +974,13 @@ class WanVideoBackend:
             CUDA_VISIBLE_DEVICES=str(gpu_index),
         )
 
-    def argv(self, command, dirs, config, first_frame, frames_out):
-        """Return the fixed worker command line; only host-chosen paths appear in it."""
+    def argv(self, command, dirs, config, first_frames, frames_out):
+        """Return the fixed worker command line; only host-chosen paths appear in it.
+
+        ``first_frames`` is one path, or one per shot in order.
+        """
+        if not isinstance(first_frames, (list, tuple)):
+            first_frames = (first_frames,)
         role = {
             name: str(dirs[component] / relative)
             for name, (component, relative) in config.roles.items()
@@ -991,30 +1002,73 @@ class WanVideoBackend:
             role["high_lora"],
             "--low-lora",
             role["low_lora"],
-            "--first-frame",
-            str(first_frame),
+            *(part for path in first_frames for part in ("--first-frame", str(path))),
             "--frames-out",
             str(frames_out),
             "--device",
             "cuda",
         )
 
-    def request_body(self, request, config, frames, seed):
-        """Build the exact worker request with host-fixed sampling the user cannot set."""
+    @staticmethod
+    def fixed_sampling(config):
+        """Return the host-fixed sampling fields of every worker request."""
         sampling = config.sampling
         return dict(
-            prompt=request.prompt,
-            width=request.width,
-            height=request.height,
-            frames=frames,
-            fps=request.fps,
             steps=sampling["steps"],
             guidance=sampling["guidance"],
             shift=sampling["shift"],
             sigmas=list(sampling["sigmas"]),
             boundary_ratio=sampling["boundary_ratio"],
-            seed=seed,
             max_sequence_length=sampling["max_sequence_length"],
+        )
+
+    def request_body(self, request, config, frames, seed):
+        """Build the exact worker request with host-fixed sampling the user cannot set."""
+        return dict(
+            self.fixed_sampling(config),
+            prompt=request.prompt,
+            width=request.width,
+            height=request.height,
+            frames=frames,
+            fps=request.fps,
+            seed=seed,
+        )
+
+    def shots_body(self, config, width, height, shots):
+        """Build the worker request of a clip of several shots; refuse one outside the envelope.
+
+        ``shots`` are {"prompt", "frames", "seed"} rows. The app and scripts/video_job_run.py
+        both build it, so the host accepts exactly what the app may write.
+        """
+        envelope = config.envelope
+        longest = frame_count(envelope["max_seconds"], envelope["fps"])
+        rows = list(shots) if type(shots) in (list, tuple) else []
+        if (
+            (width, height) not in config.sizes()
+            or not 1 <= len(rows) <= MAX_SHOTS
+            or any(
+                type(row) is not dict
+                or set(row) != {"prompt", "frames", "seed"}
+                or type(row["prompt"]) is not str
+                or not 1 <= len(row["prompt"].strip())
+                or len(row["prompt"]) > MAX_SHOT_PROMPT_CHARS
+                or type(row["frames"]) is not int
+                or not 5 <= row["frames"] <= longest
+                or (row["frames"] - 1) % 4
+                or type(row["seed"]) is not int
+                or not 0 <= row["seed"] < 2**32
+                for row in rows
+            )
+            or sum(row["frames"] for row in rows) > MAX_SHOT_FRAMES_TOTAL
+        ):
+            raise GenerationError("video_request_invalid")
+        return dict(
+            self.fixed_sampling(config),
+            width=width,
+            height=height,
+            fps=envelope["fps"],
+            frames=sum(row["frames"] for row in rows),
+            shots=[dict(row) for row in rows],
         )
 
     async def exchange(self, child, body, progress):
@@ -1133,8 +1187,13 @@ class WanVideoBackend:
         if count != frames:
             raise GenerationError("video_output_invalid")
 
-    async def encode(self, frames_path, request, config, frames):
-        """Mux the raw frames into a validated MP4 in the FFmpeg sandbox; return (bytes, receipt)."""
+    async def encode(
+        self, frames_path, request, config, frames, *, audio=None, subtitles=None
+    ):
+        """Mux the raw frames into a validated MP4 in the FFmpeg sandbox; return (bytes, receipt).
+
+        ``audio`` (WAV) and ``subtitles`` (ASS) are host-written files of a spoken clip.
+        """
         from src.infrastructure.media_mux import MediaMux, MediaMuxError, MuxSpec
 
         mux = self.mux if self.mux is not None else MediaMux(self.media_work_root())
@@ -1143,6 +1202,8 @@ class WanVideoBackend:
             height=request.height,
             fps=request.fps,
             frames=frames,
+            audio=audio is not None,
+            subtitles=subtitles is not None,
             # The AI comment rides with the painted label (mode visible); off writes none and
             # metadata leaves the disclosure to the review hook (ADR-227 §7).
             comment=f"AI-generated by Aevra {config.model_id}@{config.revision[:12]}"
@@ -1150,7 +1211,11 @@ class WanVideoBackend:
             else "",
         )
         try:
-            result = await mux.mux(frames_path, None, spec)
+            result = (
+                await mux.mux(frames_path, None, spec)
+                if subtitles is None
+                else await mux.mux(frames_path, audio, spec, subtitles)
+            )
         except MediaMuxError as error:
             LOGGER.warning("video_mux_refused code=%s", error.code)
             if error.code == "media_disk_insufficient":

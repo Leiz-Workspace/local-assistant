@@ -31,6 +31,7 @@ from apps.harness.connector_routes import (
 )
 from apps.harness.context_routes import router as context_router
 from apps.harness.chat_tools import ChatTools
+from apps.harness.dialogue_writer import DialogueWriter
 from apps.harness.inference import ProductInference
 from apps.harness.generation import GenerationJobs
 from apps.harness.memory_events import router as memory_events_router
@@ -76,6 +77,8 @@ from src.infrastructure.music_generation import create_music_backend
 from src.infrastructure.gpu_pause_state import HostPauseState, exclusive_jobs_enabled
 from apps.harness import gpu_broker
 from apps.harness.gpu_routes import router as gpu_router
+from src.infrastructure.dialogue_video import create_dialogue_backend
+from src.infrastructure.dialogue_voices import DialogueVoices
 from src.infrastructure.speech_synthesis import create_speech_backend
 from src.infrastructure.video_generation import create_video_backend
 from src.application.services.document_chunks_v2 import CHUNKER_V2
@@ -667,6 +670,22 @@ def compose(
                 )
                 if video_backend is not None:
                     media_backends["video"] = video_backend
+                # Spoken clips (ADR-235) stay off unless ASSISTANT_DIALOGUE_VIDEO_ENABLED=1.
+                # They need the video backend, picture edits and the voice lane's manifest.
+                dialogue_backend, app.state.dialogue_readiness = (
+                    create_dialogue_backend(
+                        video_backend,
+                        media_backends.get("image_edit"),
+                        DialogueWriter(product.inference),
+                        None
+                        if voice is None
+                        else DialogueVoices(
+                            voice_settings(voice), idle=voice_idle(voice)
+                        ),
+                    )
+                )
+                if dialogue_backend is not None:
+                    media_backends["dialogue"] = dialogue_backend
                 # Speech (ADR-227 WP16) needs the voice lane's held manifest and stays off
                 # unless ASSISTANT_SPEECH_SYNTHESIS_ENABLED=1; off, only the flag is read.
                 speech_backend, app.state.speech_readiness = create_speech_backend(

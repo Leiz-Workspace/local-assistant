@@ -13,7 +13,7 @@
         "--model-store",
         "/<drive>/Aevra-models"
       ],
-      "max_seconds": 600,
+      "max_seconds": 2700,
       "mem_floor_mib": 2048
     }
   }

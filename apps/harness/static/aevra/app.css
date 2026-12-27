@@ -121,6 +121,9 @@ select, textarea, input[type="text"], input[type="number"], input[type="search"]
 .video-job.running > .icon { color: var(--accent); }
 .video-job-text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .video-job-text p { margin: 0; }
+.video-script { margin-top: 8px; }
+.video-script ul { margin: 4px 0; padding-left: 18px; }
+.video-script li { margin: 2px 0; }
 .video-job-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .toggle { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 14px; cursor: pointer; }
 .toggle input { margin-top: 4px; width: 16px; height: 16px; accent-color: var(--accent); }

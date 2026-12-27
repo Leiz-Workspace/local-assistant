@@ -34,8 +34,17 @@ ERRORS = frozenset(
 # media generation v2 safety review of a finished MP4 (1-8 targets, 48 MiB source, ADR-227).
 # The worker's RLIMIT_FSIZE follows the output bound (8 MiB chat, 16 MiB review).
 PROFILES = {
-    "chat": dict(targets=3, source=MAX_SOURCE, output=MAX_OUTPUT),
-    "review": dict(targets=8, source=48 * 1024**2, output=12 * 1024**2),
+    "chat": dict(
+        targets=3, source=MAX_SOURCE, output=MAX_OUTPUT, seconds=30, frames=900
+    ),
+    # 75 s is the longest clip the host makes itself (ADR-235).
+    "review": dict(
+        targets=8,
+        source=48 * 1024**2,
+        output=12 * 1024**2,
+        seconds=75,
+        frames=1200,
+    ),
 }
 VIDEO_CODECS = {"h264", "vp9", "ffv1"}
 AUDIO_CODECS = {"aac", "opus", "pcm_s16le"}
@@ -64,11 +73,12 @@ def profile_limits(profile):
 
 def schedule(targets, profile="chat"):
     """Require unique increasing millisecond targets (1-3, or 1-8 for review) without accepting booleans or arbitrary iterables."""
-    limit = profile_limits(profile)["targets"]
+    limits = profile_limits(profile)
+    limit, latest = limits["targets"], limits["seconds"] * 1000
     if (
         type(targets) is not tuple
         or not 1 <= len(targets) <= limit
-        or any(type(v) is not int or not 0 <= v <= 30000 for v in targets)
+        or any(type(v) is not int or not 0 <= v <= latest for v in targets)
         or list(targets) != sorted(set(targets))
     ):
         raise VideoError("video_invalid_input")
@@ -131,12 +141,12 @@ def resolve_video(value, source_sha, targets, profile="chat"):
             integer(meta["time_base_den"], 1, 1000000000),
         )
         origin = integer(meta["origin_pts"], -(2**53), 2**53)
-        count = integer(meta["frame_count"], 1, 900)
+        count = integer(meta["frame_count"], 1, PROFILES[profile]["frames"])
         duration = meta["duration_seconds"]
         if (
             type(duration) not in (int, float)
             or not math.isfinite(duration)
-            or not 0 < duration <= 30
+            or not 0 < duration <= PROFILES[profile]["seconds"]
         ):
             raise ValueError("duration")
         if type(meta["audio"]) is not list or len(meta["audio"]) > 1:

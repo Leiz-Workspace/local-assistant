@@ -2,10 +2,12 @@
 import { ERRORS, describe, uploadAttachment } from "../api.js";
 import { CONSENT_TEXT, EDIT_MEDIA, PROMPT_CHARS } from "../image_edit.js";
 import { safeUploadName } from "../limits.js";
-import { HOST_ONLY_TEXT, MAX_PICTURE_BYTES, VIDEO_ERRORS, VIDEO_TOOL, firstFramePictures, sizeLabel, videoLine } from "../video_job.js";
+import { HOST_ONLY_TEXT, MAX_PICTURE_BYTES, VIDEO_ERRORS, VIDEO_TOOL, firstFramePictures, sizeLabel, videoErrorText, videoLine } from "../video_job.js";
 import { h, icon } from "./dom.js";
 
 const NO_PICTURE = "";
+const PLAIN_HINT = "Ví dụ: con mèo vàng chạy trên bãi biển lúc hoàng hôn, máy quay đi theo";
+const TALK_HINT = "Ví dụ: gia đình 5 người gồm bố, mẹ, con trai, con gái và bà bàn chuyện đi chơi cuối tuần. Bạn cũng có thể tự viết lời, mỗi dòng một câu: Bố: Cuối tuần này mình đi đâu nhỉ?";
 const PICTURE_ACCEPT = ".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp";
 
 function option(value, text, selected) {
@@ -31,27 +33,54 @@ export async function uploadFirstFrame(file, signal, send = uploadAttachment) {
  * The form of one clip: {node, read}. `values` prefills it ({prompt, seconds, portrait, width, height,
  * pictureId}), `pictures` are {id, name} rows and `upload(file)` resolves one more or throws Error(text).
  * The consent box exists only while a picture is chosen, and another picture needs a new tick.
+ * `measure(picture)` resolves its {width, height} or null: the frame then stands like the picture, unless
+ * the user chose one.
  */
-export function videoForm({ capability, values = {}, pictures = [], upload = null, local = true, error = null }) {
+export function videoForm({ capability, values = {}, pictures = [], upload = null, measure = null, local = true, error = null }) {
   const listed = [...pictures];
   const sizes = capability.sizes;
+  const speaking = capability.talk;
   const wanted = sizes.findIndex((size) => (values.width ? size.width === values.width && size.height === values.height
     : typeof values.portrait === "boolean" && (size.height > size.width) === values.portrait));
   const seconds = Math.min(capability.seconds, Math.max(1, values.seconds || capability.seconds));
   let uploading = false;
+  let framed = values.framed ?? wanted >= 0;
 
-  const prompt = h("textarea", { rows: 4, maxlength: PROMPT_CHARS, autofocus: true, placeholder: "Ví dụ: con mèo vàng chạy trên bãi biển lúc hoàng hôn, máy quay đi theo", value: values.prompt || "" });
-  const size = h("select", { name: "video-size", value: String(Math.max(0, wanted)) }, sizes.map((item, index) => option(String(index), sizeLabel(item), index === Math.max(0, wanted))));
+  const prompt = h("textarea", { rows: 4, maxlength: PROMPT_CHARS, autofocus: true, placeholder: PLAIN_HINT, value: values.prompt || "" });
+  const size = h("select", { name: "video-size", value: String(Math.max(0, wanted)), on: { change: () => { framed = true; } } }, sizes.map((item, index) => option(String(index), sizeLabel(item), index === Math.max(0, wanted))));
   const length = h("select", { name: "video-seconds", value: String(seconds) }, Array.from({ length: capability.seconds }, (_, index) => option(String(index + 1), `${index + 1} giây`, index + 1 === seconds)));
-  const picture = h("select", { name: "video-picture", on: { change: () => { consent.checked = false; showConsent(); } } });
+  const picture = h("select", { name: "video-picture", on: { change: () => { consent.checked = false; showConsent(); frameLikePicture(); } } });
+  const talk = h("input", { type: "checkbox", name: "video-talk", checked: Boolean(speaking?.available && values.talk), disabled: !speaking?.available, on: { change: () => showTalk() } });
+  const talkNote = h("p", { class: "muted" });
+  const waiting = h("p", { class: "muted" });
   const consent = h("input", { type: "checkbox", name: "video-consent" });
   const consentRow = h("label", { class: "checkbox-row" }, consent, h("span", { text: CONSENT_TEXT }));
   const note = h("p", { class: "note", role: "status", text: error || "", hidden: !error });
   const fileInput = h("input", { type: "file", accept: PICTURE_ACCEPT, hidden: true });
   const uploadButton = h("button", { type: "button", class: "secondary", text: "Tải ảnh lên", on: { click: () => fileInput.click() } });
 
+  const lengthField = h("label", { class: "field" }, h("span", { text: "Độ dài" }), length);
+  const pictureField = h("label", { class: "field" }, h("span", { text: "Ảnh mở đầu (không bắt buộc)" }), picture);
+  const uploadRow = upload ? h("div", { class: "button-row" }, uploadButton, fileInput) : null;
+
   function showConsent() {
-    consentRow.hidden = picture.value === NO_PICTURE;
+    consentRow.hidden = talk.checked || picture.value === NO_PICTURE;
+  }
+
+  /** A spoken clip takes its length from its lines and draws its own people, so both fields go away. */
+  function showTalk() {
+    for (const field of [lengthField, pictureField, uploadRow]) if (field) field.hidden = talk.checked;
+    prompt.placeholder = talk.checked ? TALK_HINT : PLAIN_HINT;
+    talkNote.textContent = !speaking?.available ? videoErrorText(speaking?.reason ?? "dialogue_video_disabled")
+      : talk.checked ? `Aevra viết lời, đọc bằng nhiều giọng nam và nữ, và thêm phụ đề; tối đa ${speaking.people} người, ${speaking.lines} câu. Miệng nhân vật có cử động nhưng không khớp từng chữ.`
+        : "Người trong video nói thành tiếng, mỗi người một giọng. Không chọn thì video không có tiếng.";
+    waiting.textContent = talk.checked
+      ? `Bạn được đọc lời thoại trước khi duyệt. Chat dừng tối đa ${speaking.minutes} phút trong lúc quay, đoạn ngắn thì ít hơn.`
+      : `Video chỉ được tạo sau khi bạn duyệt thẻ của nó, và chat dừng tối đa ${capability.minutes} phút trong lúc tạo.`;
+    showConsent();
+    // The opening picture is not used by a spoken clip, so it does not shape its frame either.
+    if (talk.checked && !framed) size.value = "0";
+    else frameLikePicture();
   }
 
   function showPictures(chosen) {
@@ -59,6 +88,17 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
     picture.value = chosen;
     consent.checked = false;
     showConsent();
+    frameLikePicture();
+  }
+
+  /** A tall picture in a wide frame loses its top and bottom. */
+  async function frameLikePicture() {
+    const chosen = listed.find((item) => item.id === picture.value);
+    if (!chosen || framed || !measure || talk.checked) return;
+    const real = await measure(chosen).catch(() => null);
+    if (!real || framed || talk.checked || picture.value !== chosen.id || real.width === real.height) return;
+    const place = sizes.findIndex((item) => (item.height > item.width) === (real.height > real.width));
+    if (place >= 0) size.value = String(place);
   }
 
   function say(text) {
@@ -87,30 +127,36 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
   });
 
   showPictures(listed.some((item) => item.id === values.pictureId) ? values.pictureId : NO_PICTURE);
+  showTalk();
   return {
     node: h("div", { class: "edit-image-form video-form" },
       note,
       h("label", { class: "field" }, h("span", { text: "Mô tả video (tiếng Việt hoặc tiếng Anh)" }), prompt),
+      speaking ? h("label", { class: "checkbox-row" }, talk, h("span", { text: "Có lời thoại" })) : null,
+      speaking ? talkNote : null,
       h("div", { class: "video-form-row" },
         h("label", { class: "field" }, h("span", { text: "Khung hình" }), size),
-        h("label", { class: "field" }, h("span", { text: "Độ dài" }), length)),
-      h("label", { class: "field" }, h("span", { text: "Ảnh mở đầu (không bắt buộc)" }), picture),
-      upload ? h("div", { class: "button-row" }, uploadButton, fileInput) : null,
+        lengthField),
+      pictureField,
+      uploadRow,
       consentRow,
-      h("p", { class: "muted", text: `Video chỉ được tạo sau khi bạn duyệt thẻ của nó, và chat dừng tối đa ${capability.minutes} phút trong lúc tạo.` }),
+      waiting,
       local ? null : h("p", { class: "note", text: HOST_ONLY_TEXT })),
     read() {
       const chosen = sizes[Number(size.value)] || {};
+      const silent = !talk.checked;
       return {
         prompt: prompt.value,
         width: chosen.width,
         height: chosen.height,
+        framed,
         seconds: Number(length.value),
-        pictureId: picture.value === NO_PICTURE ? null : picture.value,
-        picture: listed.find((item) => item.id === picture.value) || null,
+        talk: talk.checked,
+        pictureId: silent && picture.value !== NO_PICTURE ? picture.value : null,
+        picture: silent ? listed.find((item) => item.id === picture.value) || null : null,
         pictures: [...listed],
         consent: consent.checked,
-        uploading,
+        uploading: silent && uploading,
       };
     },
   };
@@ -120,6 +166,14 @@ function button(act, text, onClick, extra = {}) {
   return h("button", { type: "button", class: "secondary", text, dataset: { act }, on: { click: onClick }, ...extra });
 }
 
+/** The lines of a spoken clip and who reads them, for the owner to read before the approval. */
+export function scriptView(script) {
+  return h("div", { class: "video-script" },
+    script.title ? h("strong", { text: script.title }) : null,
+    h("ul", {}, script.lines.map((line) => h("li", {}, h("b", { text: `${line.name}: ` }), h("span", { text: line.text })))),
+    script.people.length ? h("small", { class: "muted", text: `Giọng đọc: ${script.people.map((person) => `${person.name} (${person.voice})`).join(", ")}` }) : null);
+}
+
 /** The live line of a video message, or null for other messages and once the clip is in the answer. */
 export function videoCard(message, { local = true, blocked = false, onReview, onCancel, onRetry, onCheck }) {
   const record = message.video;
@@ -127,7 +181,7 @@ export function videoCard(message, { local = true, blocked = false, onReview, on
   const stored = Array.isArray(message.artifacts) && message.artifacts.some((item) => item?.tool === VIDEO_TOOL);
   const line = videoLine(record, { local, stored, shared: ERRORS });
   if (!line) return null;
-  const about = [record.width && record.height ? sizeLabel(record) : null, record.seconds ? `${record.seconds} giây` : null, record.picture?.name ? `ảnh mở đầu ${record.picture.name}` : null].filter(Boolean).join(" · ");
+  const about = [record.width && record.height ? sizeLabel(record) : null, record.talk ? "có lời thoại" : record.seconds ? `${record.seconds} giây` : null, record.picture?.name ? `ảnh mở đầu ${record.picture.name}` : null].filter(Boolean).join(" · ");
   const actions = [
     line.review ? button("video-review", "Xem và duyệt", () => onReview(record.gpuJobId), { class: "primary" }) : null,
     line.check ? button("video-check", "Kiểm tra lại", () => onCheck()) : null,
@@ -139,6 +193,7 @@ export function videoCard(message, { local = true, blocked = false, onReview, on
     h("div", { class: "video-job-text" },
       h("p", { text: line.text }),
       line.hostOnly ? h("p", { class: "note", text: HOST_ONLY_TEXT }) : null,
-      about ? h("small", { class: "muted", text: about }) : null),
+      about ? h("small", { class: "muted", text: about }) : null,
+      record.script ? scriptView(record.script) : null),
     actions.length ? h("div", { class: "video-job-actions" }, actions) : null);
 }

@@ -59,11 +59,11 @@ STRICT_PERSON_CHECK = (
     " individual, private people included, famous or not;"
 )
 # Kinds whose visual output must pass L1 and L2 before it is kept (the safety substitute).
-REVIEW_KINDS = frozenset({"image_edit", "video", "lipsync"})
+REVIEW_KINDS = frozenset({"image_edit", "video", "dialogue", "lipsync"})
 # Kinds never admitted without the L0 prompt screen (prompt and speech text), even when
 # translation is off: the reviewed kinds plus speech, whose words are spoken as written.
 SCREEN_KINDS = REVIEW_KINDS | {"speech"}
-VISUAL_KINDS = frozenset({"image", "image_edit", "video", "lipsync"})
+VISUAL_KINDS = frozenset({"image", "image_edit", "video", "dialogue", "lipsync"})
 CLASSIFIERS = ("sd15_safety_checker", "falconsai_nsfw")
 # BFL's FLUX.2 reference refuses an image whose "nsfw" probability is above this.
 NSFW_THRESHOLD = 0.85

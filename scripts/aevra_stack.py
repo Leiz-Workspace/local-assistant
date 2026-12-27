@@ -251,6 +251,7 @@ APP_FLAGS = {
     "ASSISTANT_VIDEO_GENERATION_ENABLED": frozenset({"", "0", "1"}),
     # Lip sync was dropped (ADR-227 §16): only "off" is accepted, so an old line is noticed.
     "ASSISTANT_LIPSYNC_ENABLED": frozenset({"", "0"}),
+    "ASSISTANT_DIALOGUE_VIDEO_ENABLED": frozenset({"", "0", "1"}),
     "ASSISTANT_SPEECH_SYNTHESIS_ENABLED": frozenset({"", "0", "1"}),
     # ADR-234: songs from the chat tool music.generate.
     "ASSISTANT_MUSIC_GENERATION_ENABLED": frozenset({"", "0", "1"}),

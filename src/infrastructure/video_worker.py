@@ -30,7 +30,7 @@ def native(command, limit):
         raise VideoError(code) from None
 
 
-def probe(entries, *, frames=False):
+def probe(entries, *, frames=False, seconds=30):
     """Read finite fixed metadata fields without tags, filenames, network protocols or arbitrary demuxers."""
     from src.application.services.vision_chat_policy import strict_json
 
@@ -46,7 +46,9 @@ def probe(entries, *, frames=False):
         "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2",
     ]
     if frames:
-        command += ["-select_streams", "v:0", "-show_frames", "-read_intervals", "%+31"]
+        # One second past the longest clip of the profile, so its last frame is listed.
+        command += ["-select_streams", "v:0", "-show_frames"]
+        command += ["-read_intervals", f"%+{seconds + 1}"]
     else:
         command += ["-show_streams", "-show_format"]
     command += ["-show_entries", entries, "-of", "json", "/payload"]
@@ -62,11 +64,13 @@ def process(targets, profile="chat"):
         MAX_FRAME,
         VIDEO_CODECS,
         VideoError,
+        profile_limits,
         resolve_video,
         schedule,
     )
 
     schedule(targets, profile)
+    limits = profile_limits(profile)
     metadata = probe(
         "stream=index,codec_type,codec_name,width,height,time_base,start_pts,sample_rate,channels:stream_disposition=attached_pic:format=duration,format_name"
     )
@@ -82,7 +86,7 @@ def process(targets, profile="chat"):
         stream["codec_name"] not in VIDEO_CODECS
         or stream["disposition"]["attached_pic"]
         or not math.isfinite(duration)
-        or not 0 < duration <= 30
+        or not 0 < duration <= limits["seconds"]
         or not 1 <= width <= 1920
         or not 1 <= height <= 1920
         or width * height > 2073600
@@ -111,8 +115,10 @@ def process(targets, profile="chat"):
     timebase = Fraction(stream["time_base"])
     if not 0 < timebase.numerator <= 10**9 or not 0 < timebase.denominator <= 10**9:
         raise VideoError("video_invalid_content")
-    frames = probe("frame=best_effort_timestamp", frames=True)["frames"]
-    if not 1 <= len(frames) <= 900:
+    frames = probe(
+        "frame=best_effort_timestamp", frames=True, seconds=limits["seconds"]
+    )["frames"]
+    if not 1 <= len(frames) <= limits["frames"]:
         raise VideoError("video_limits_exceeded")
     points = [int(f["best_effort_timestamp"]) for f in frames]
     if any(b <= a for a, b in zip(points, points[1:])):

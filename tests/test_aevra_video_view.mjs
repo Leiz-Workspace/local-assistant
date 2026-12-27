@@ -36,7 +36,7 @@ test("the form says that chat stops and that the clip needs approval", () => {
   assert.deepEqual(byTag(field(form, "video-size"), "option").map((item) => item.textContent), ["Ngang (832×480)", "Dọc (480×832)"]);
   assert.equal(byTag(field(form, "video-seconds"), "option").length, 5);
   const { pictures, ...read } = form.read();
-  assert.deepEqual(read, { prompt: "con mèo", width: 832, height: 480, seconds: 5, pictureId: null, picture: null, consent: false, uploading: false });
+  assert.deepEqual(read, { prompt: "con mèo", width: 832, height: 480, seconds: 5, talk: false, pictureId: null, picture: null, consent: false, uploading: false, framed: false });
 });
 
 test("the form keeps what the sentence or an earlier try asked for", () => {
@@ -64,6 +64,42 @@ test("the consent box shows only with a picture and is asked again for another o
   assert.equal(chosen.read().consent, false);
   // A picture that is not offered any more is not kept.
   assert.equal(videoForm({ capability: READY, values: { pictureId: uuid(9) } }).read().pictureId, null);
+});
+
+test("the frame stands like the chosen picture until the user picks one", async () => {
+  const tall = async () => ({ width: 768, height: 1024 });
+  const shape = async (options, act = () => {}) => {
+    const form = videoForm({ capability: READY, pictures: PICTURES, measure: tall, ...options });
+    act(form);
+    await wait();
+    return [form.read().width, form.read().height];
+  };
+  assert.deepEqual(await shape({ values: { pictureId: uuid(1) } }), [480, 832]);
+  assert.deepEqual(await shape({}, (form) => choose(field(form, "video-picture"), uuid(1))), [480, 832]);
+  // Named in the message, or chosen in the form: the picture changes nothing.
+  assert.deepEqual(await shape({ values: { pictureId: uuid(1), portrait: false } }), [832, 480]);
+  assert.deepEqual(await shape({ values: { pictureId: uuid(1) } }, (form) => choose(field(form, "video-size"), "0")), [832, 480]);
+  // Unknown, unreadable or no picture: the first size stays.
+  assert.deepEqual(await shape({ values: { pictureId: uuid(1) }, measure: async () => null }), [832, 480]);
+  assert.deepEqual(await shape({ values: { pictureId: uuid(1) }, measure: async () => { throw new Error("x"); } }), [832, 480]);
+  assert.deepEqual(await shape({}), [832, 480]);
+  // A form that reopens after an error has not been given a frame by the user yet.
+  const [kept] = [videoForm({ capability: READY, pictures: PICTURES, measure: tall }).read()];
+  assert.equal(kept.framed, false);
+  assert.deepEqual(await shape({ values: { ...kept, pictureId: uuid(1) } }), [480, 832]);
+  // A spoken clip does not use the picture, so its frame stays wide; without the tick it follows again.
+  const both = videoCapability({ video: { available: true, reason: "configured", sizes: [[832, 480], [480, 832]], seconds: 5, fps: 16, minutes: 13, dialogue: { available: true, reason: "configured", people: 6, lines: 12, minutes: 46 } } });
+  assert.deepEqual(await shape({ capability: both, values: { pictureId: uuid(1), talk: true } }), [832, 480]);
+  const form = videoForm({ capability: both, pictures: PICTURES, measure: tall, values: { pictureId: uuid(1) } });
+  await wait();
+  const tick = field(form, "video-talk");
+  tick.checked = true;
+  tick.dispatch("change");
+  assert.equal(form.read().width, 832);
+  tick.checked = false;
+  tick.dispatch("change");
+  await wait();
+  assert.equal(form.read().width, 480);
 });
 
 test("an uploaded picture is chosen; a failed upload says why and leaves the form usable", async () => {
@@ -240,4 +276,57 @@ test("app.js wires the form, the poller and the pause handling", () => {
   // Approval stays with the card of gpu_jobs.js; the video code never decides one.
   const video = fs.readFileSync(new URL(`${AEVRA}/video_job.js`, import.meta.url), "utf8");
   assert.ok(!/\/decision|scope_digest|\/gpu\/jobs/.test(video));
+});
+
+// --- spoken clips (ADR-235) ---
+const TALKING = videoCapability({ video: { available: true, reason: "configured", sizes: [[832, 480], [480, 832]], seconds: 5, fps: 16, minutes: 13, dialogue: { available: true, reason: "configured", people: 6, lines: 12, minutes: 44 } } });
+
+test("the spoken option hides the length and the picture and says what to expect", () => {
+  assert.equal(field(videoForm({ capability: READY }), "video-talk"), undefined);
+  const form = videoForm({ capability: TALKING, values: { prompt: "gia đình nói chuyện" }, pictures: PICTURES });
+  const talk = field(form, "video-talk");
+  choose(field(form, "video-picture"), uuid(1));
+  assert.match(form.node.textContent, /video không có tiếng/);
+  talk.checked = true;
+  talk.dispatch("change");
+  assert.match(form.node.textContent, /tối đa 6 người, 12 câu/);
+  assert.match(form.node.textContent, /không khớp từng chữ/);
+  assert.match(form.node.textContent, /dừng tối đa 44 phút/);
+  const hidden = byClass(form.node, "field").filter((node) => node.hidden);
+  assert.equal(hidden.length, 2);
+  assert.ok(byClass(form.node, "checkbox-row").some((node) => node.hidden));
+  assert.deepEqual([form.read().talk, form.read().pictureId, form.read().picture], [true, null, null]);
+  talk.checked = false;
+  talk.dispatch("change");
+  assert.equal(form.read().pictureId, uuid(1));
+  assert.equal(videoForm({ capability: TALKING, values: { talk: true } }).read().talk, true);
+});
+
+test("a picture still uploading does not hold back a spoken clip", () => {
+  const form = videoForm({ capability: TALKING, upload: () => new Promise(() => {}) });
+  const input = find(form.node, (node) => node.attrs.type === "file")[0];
+  input.files = [{ name: "moi.png" }];
+  input.dispatch("change");
+  assert.equal(form.read().uploading, true);
+  const talk = field(form, "video-talk");
+  talk.checked = true;
+  talk.dispatch("change");
+  assert.equal(form.read().uploading, false);
+});
+
+test("a host that cannot make spoken clips says why and never sends one", () => {
+  const capability = { ...TALKING, talk: { ...TALKING.talk, available: false, reason: "dialogue_voice_unavailable" } };
+  const form = videoForm({ capability, values: { talk: true } });
+  assert.equal(field(form, "video-talk").disabled, true);
+  assert.equal(form.read().talk, false);
+  assert.match(form.node.textContent, /chưa sẵn sàng phần giọng đọc/);
+});
+
+test("the live line shows the script and who reads it", () => {
+  const script = { title: "Cuối tuần", people: [{ name: "Bố", voice: "Minh Đức" }], lines: [{ name: "Bố", text: "Mình đi đâu <b>nhỉ</b>?" }] };
+  const card = videoCard({ id: "m", video: { state: "awaiting_approval", gpuJobId: uuid(5), talk: true, width: 832, height: 480, script } }, {});
+  assert.match(card.textContent, /Bố: Mình đi đâu <b>nhỉ<\/b>\?/);
+  assert.match(card.textContent, /Giọng đọc: Bố \(Minh Đức\)/);
+  assert.match(card.textContent, /có lời thoại/);
+  assert.ok(act(card, "video-review"));
 });
