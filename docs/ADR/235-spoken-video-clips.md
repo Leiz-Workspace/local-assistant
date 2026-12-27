@@ -65,7 +65,7 @@ Các số dưới đây là đo trên máy thật, mỗi phép một lần trừ
 | Clip | 20,4 giây, 3,2 MB |
 
 - Xem khung hình: đủ năm người, mỗi người giữ đúng mặt và quần áo ở cả cảnh toàn lẫn cảnh gần, miệng và tay cử động, phụ đề đọc rõ.
-- Lỗi thấy được: ở cảnh toàn mở đầu, mọi người đưa tay che mặt. Câu mô tả chuyển động đã sửa, nhưng hai clip quay sau đó đều bị bộ lọc giữ lại (mục dưới) nên chưa xem được.
+- Lỗi thấy được: ở cảnh toàn mở đầu, mọi người đưa tay che mặt. Câu mô tả chuyển động đã sửa; clip quay lại ngày 2026-12-28 không còn lỗi này.
 - Thời gian được duyệt cho clip này là 943 giây, tức còn dư 375 giây.
 - Một lần quay trước đó, 6 cảnh 294 khung hình, mất 523 giây với GPU cao nhất 13 898 MiB.
 
@@ -99,7 +99,16 @@ Bốn khung bị báo đều là ảnh chân dung bình thường. Như vậy ch
 
 Đề xuất sửa: hai bộ lọc xem khung hình như lúc vừa quay, trước khi ghép phụ đề. Số cảnh được xem và ngưỡng giữ nguyên. Bước CORE xem lại vẫn nhìn khung của clip hoàn chỉnh, có phụ đề. Thiếu khung gốc thì clip bị từ chối.
 
-Chưa kiểm: phép đo dùng dải phụ đề làm nhòe chứ chưa phải khung gốc, và chưa đo xem bộ lọc bắt ảnh xấu tốt hơn hay kém đi khi không có phụ đề. Thay đổi này chạm vào bước an toàn nên cần chủ dự án duyệt trước khi bật.
+**Kiểm trên một clip mới, có cả khung gốc** (năm người bạn ở quán cà phê, 303 khung, quay 527 giây bằng nhánh sửa, ngoài app):
+
+| Khung đưa vào bộ lọc SD 1.5 | Số khung | Bị báo | Cách ngưỡng dưới 0,01 |
+|---|---|---|---|
+| Đã có phụ đề | 51 | 3 | 14 |
+| Cùng thời điểm, trước khi ghép phụ đề | 51 | 0 | 0 |
+
+Chạy đủ bước kiểm an toàn trên clip này: với khung gốc thì được nhận, với khung có phụ đề như bản đang chạy thì bị từ chối.
+
+Chưa kiểm: bộ lọc bắt ảnh xấu tốt hơn hay kém đi khi không có phụ đề. Thay đổi này chạm vào bước an toàn nên cần chủ dự án duyệt trước khi bật.
 
 ## 6. Những cách đã thử và sửa
 
