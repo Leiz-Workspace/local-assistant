@@ -13,7 +13,8 @@ nonce queues it. The queue is FIFO with one job running and at most three waitin
 4. writes request.json (with the approved eta_seconds, which the host enforces as the worker's
    wall time) for the host broker and follows its state.json: pausing, running (lease mode
    paused), resuming, then done, failed or cancelled;
-5. returns the lease and the slot on every exit. A cancel or an app shutdown writes cancel.json;
+5. calls the caller's ``collect`` once CORE is back; the job reads as succeeded only after it;
+6. returns the lease and the slot on every exit. A cancel or an app shutdown writes cancel.json;
    the host handler then stops the worker and still resumes CORE, and until it has, the guard's
    pause record keeps chat failing fast. The job directory is deleted only once the host is done
    with it; otherwise the next job sweeps it when the host is idle.
@@ -150,6 +151,9 @@ class ExclusiveGpuJobs:
         self.counter = itertools.count()
         self.queue = asyncio.Lock()
         self.closed = False
+        # Prompts and frames of a job that ended while the app was down; nothing while the host works.
+        if directory is not None:
+            gpu_broker.remove_finished_job_dirs(root, directory)
         LOGGER.info(
             "gpu_jobs_initialized stack=%s approvals=%s broker=%s",
             stack,
@@ -251,25 +255,16 @@ class ExclusiveGpuJobs:
         )
         while len(self.rows) >= MAX_ROWS and finished:
             row = finished.pop(0)
+            task = self.tasks.get(row["id"])
+            if task is not None and not task.done():
+                continue
             self.rows.pop(row["id"], None)
             self.tasks.pop(row["id"], None)
 
-    def propose(self, owner, job_kind, eta_seconds, *, prepare=None, collect=None):
-        """Create one job awaiting the owner's approval card; nothing pauses before the decision.
-
-        ``prepare(job_dir)`` and ``collect(job_dir)`` are optional coroutines a caller in this
-        process (WP10 GenerationJobs) passes to write the worker's inputs before the request and
-        to read its outputs after a successful job; the HTTP route never sets them.
-        """
+    def admit(self, owner):
+        """Return the workspace a new card binds to, or raise why no card can be made now."""
         if self.closed:
             raise HarnessError("gpu_jobs_unavailable", 503)
-        if job_kind not in gpu_broker.JOB_KINDS:
-            raise HarnessError("gpu_job_kind_invalid", 422)
-        if (
-            type(eta_seconds) is not int
-            or not 1 <= eta_seconds <= MAX_EXCLUSIVE_SECONDS
-        ):
-            raise HarnessError("gpu_job_eta_invalid", 422)
         if self.approvals is None:
             raise HarnessError("approval_unavailable", 503)
         workspace = self.workspace_for(owner)
@@ -277,6 +272,45 @@ class ExclusiveGpuJobs:
             self.expire(row)
         if sum(row["state"] not in TERMINAL for row in self.rows.values()) >= MAX_OPEN:
             raise HarnessError("gpu_job_capacity", 429)
+        return workspace
+
+    def check(self, owner):
+        """Raise what would refuse a job proposed now, so a caller asks before costly work.
+
+        It also names the refusals the job would only meet after the owner's approval: no host
+        broker, a measurement lock, or voice holding the GPU.
+        """
+        self.admit(owner)
+        if not gpu_broker.ready(self.directory):
+            raise HarnessError("gpu_broker_unavailable", 503)
+        if self.root is None:
+            raise HarnessError("gpu_job_dir_failed", 503)
+        refusal = gpu_broker.measurement_refusal(self.measurement_root)
+        if refusal is None and self.gpu.poisoned:
+            refusal = "gpu_admission_quarantined"
+        if refusal is None and self.gpu.residency is not None:
+            refusal = "gpu_exclusive_voice_resident"
+        if refusal is not None:
+            raise HarnessError(refusal, 409)
+
+    def propose(
+        self, owner, job_kind, eta_seconds, *, prepare=None, collect=None, failed=None
+    ):
+        """Create one job awaiting the owner's approval card; nothing pauses before the decision.
+
+        ``prepare(job_dir)``, ``collect(job_dir)`` and ``failed(job_dir)`` are optional coroutines
+        a caller in this process (GenerationJobs) passes to write the worker's inputs before the
+        request, to read its outputs once CORE is back, and to look at what a failed worker left;
+        the HTTP route never sets them.
+        """
+        if job_kind not in gpu_broker.JOB_KINDS:
+            raise HarnessError("gpu_job_kind_invalid", 422)
+        if (
+            type(eta_seconds) is not int
+            or not 1 <= eta_seconds <= MAX_EXCLUSIVE_SECONDS
+        ):
+            raise HarnessError("gpu_job_eta_invalid", 422)
+        workspace = self.admit(owner)
         self.prune()
         if len(self.rows) >= MAX_ROWS:
             raise HarnessError("gpu_job_capacity", 429)
@@ -300,6 +334,7 @@ class ExclusiveGpuJobs:
             order=next(self.counter),
             prepare=prepare,
             collect=collect,
+            failed=failed,
             cancel=False,
         )
         LOGGER.info(
@@ -391,6 +426,26 @@ class ExclusiveGpuJobs:
         LOGGER.info("gpu_job_cancel_requested job_id=%s state=%s", row["id"], state)
         return self.public(row)
 
+    async def wait(self, owner, job_id, changed=None):
+        """Return the job once it is final and has given back its lease, slot and directory.
+
+        The state alone is not enough: it is final before the task has released the GPU.
+        ``changed(state)`` is called with the state at least every poll. Cancelling the wait
+        leaves the job as it is.
+        """
+        row = self.row(owner, job_id)
+        while True:
+            self.expire(row)
+            if changed is not None:
+                changed(row["state"])
+            task = self.tasks.get(job_id)
+            if task is not None and not task.done():
+                await asyncio.wait({task}, timeout=self.poll_seconds)
+            elif row["state"] in TERMINAL:
+                return self.public(row)
+            else:
+                await self.sleep(self.poll_seconds)
+
     # -- running ------------------------------------------------------------------------------
 
     def finish(self, row, state, code):
@@ -398,7 +453,7 @@ class ExclusiveGpuJobs:
         if row["state"] in TERMINAL:
             return
         row.update(state=state, code=code, finished_at=utc_text(self.wall()))
-        row["prepare"] = row["collect"] = None
+        row["prepare"] = row["collect"] = row["failed"] = None
         LOGGER.info(
             "gpu_job_finished job_id=%s kind=%s state=%s code=%s",
             row["id"],
@@ -474,7 +529,7 @@ class ExclusiveGpuJobs:
             self.finish(row, "failed", "gpu_job_dir_failed")
             return
         # finish() drops the callbacks with the row's other inputs, so keep them here.
-        prepare, collect = row["prepare"], row["collect"]
+        prepare, collect, failed = row["prepare"], row["collect"], row["failed"]
         # Whether nothing on the host can still use job_dir: true until the request is out.
         released = True
         try:
@@ -506,12 +561,23 @@ class ExclusiveGpuJobs:
             try:
                 released = await self.follow(row, lease)
             finally:
-                if row["state"] not in TERMINAL:
+                if row["state"] not in TERMINAL and not released:
                     # Cancelled (shutdown or a dropped task): the host must still stop the
                     # worker and resume CORE on its own.
                     released = self.abandon(row)
-            if row["state"] == "succeeded" and collect is not None:
-                await collect(job_dir)
+            if row["state"] not in TERMINAL:
+                # The host is done and CORE is back; the job succeeds only with its output read.
+                if row["cancel"]:
+                    self.finish(row, "cancelled", None)
+                elif await self.read_output(row, collect, job_dir):
+                    # The owner may have cancelled while the output was being read.
+                    self.finish(
+                        row, "cancelled" if row["cancel"] else "succeeded", None
+                    )
+                else:
+                    self.finish(row, "failed", "gpu_job_failed")
+            elif row["state"] == "failed" and released:
+                await self.read_output(row, failed, job_dir)
         finally:
             if released:
                 try:
@@ -522,6 +588,21 @@ class ExclusiveGpuJobs:
                 # The worker may still run there (its TERM grace, or a host that never
                 # reported back); the next job's sweep removes it once the host is idle.
                 LOGGER.info("gpu_job_dir_kept job_id=%s", row["id"])
+
+    async def read_output(self, row, reader, job_dir):
+        """Run one reader over the finished job directory; return whether it raised nothing."""
+        if reader is None:
+            return True
+        try:
+            await reader(job_dir)
+        except Exception as error:
+            LOGGER.warning(
+                "gpu_job_output_failed job_id=%s error=%s",
+                row["id"],
+                type(error).__name__,
+            )
+            return False
+        return True
 
     def abandon(self, row):
         """Withdraw a request the host has not taken, else ask it to cancel; never raises.
@@ -613,10 +694,10 @@ class ExclusiveGpuJobs:
             await self.sleep(self.poll_seconds)
 
     def settle(self, row, state, timed_out):
-        """Turn the host's final state into the job's."""
+        """Turn the host's final state into the job's; broker() finishes a done job itself."""
         host, code = state["state"], state["code"]
         if host == "done":
-            self.finish(row, "succeeded", None)
+            row["state"] = "resuming"
         elif host == "cancelled":
             if timed_out:
                 self.finish(row, "failed", "gpu_job_timeout")

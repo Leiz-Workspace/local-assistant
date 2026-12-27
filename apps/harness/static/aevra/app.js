@@ -26,6 +26,8 @@ import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
 import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, visibleJobs } from "./gpu_jobs.js";
+import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, applyVideo, createVideoTracker, firstFramePictures, onHost, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest } from "./video_job.js";
+import { uploadFirstFrame, videoForm } from "./ui/video_view.js";
 
 const DRAFT = "draft";
 const state = {
@@ -58,7 +60,11 @@ let stackProfile = null;
 let switching = null;
 // ADR-228 §5: the last GET /gpu/state (disabled while the flag is off) and its poll.
 let gpuState = GPU_DISABLED;
-const gpuPoll = { timer: 0, on: false, busy: new Set() };
+const gpuPoll = { timer: 0, on: false, busy: new Set(), errors: 0 };
+// The server answers approval cards only on the host itself, never over the tailnet.
+const local = onHost(location.hostname);
+// The /status video block, or null while the server has none (then nothing about video is shown).
+let videoAbility = null;
 
 loadSettings();
 
@@ -139,6 +145,7 @@ const chatView = createChatView({
   onConnectorApproval: (id, callId, choice) => decideConnectorApproval(id, callId, choice),
   onMemoryUndo: (id, changeId) => undoMemory(id, changeId),
   onMemoryProposal: (id, proposalId, choice) => decideMemoryProposal(id, proposalId, choice),
+  video: { local, onReview: (jobId) => reviewJob({ id: jobId }).then(() => videos.wake()), onCancel: (id) => cancelVideo(id), onRetry: (id) => regenerate(id), onCheck: () => videos.wake() },
   // "Tóm tắt thay vì bỏ" under a fallback notice (ADR-208 §6.4).
   onCompact: () => contextController.compactNow(),
   readAloud: {
@@ -155,6 +162,7 @@ const composer = createComposer({
   getPreset: () => state.active?.conversation.preset || state.draftPreset || settings.preset,
   getSystemPrompt: () => (state.active ? state.active.conversation.systemPrompt || "" : state.draftSystemPrompt ?? defaultSystemPrompt(settings)),
   onSend: (draft) => send(draft),
+  onVideo: (draft) => openVideoForm({ ...draft, draft: true }),
   // Stop ends a running turn; otherwise it cancels a manual compaction of this conversation.
   onStop: () => {
     const stream = state.streams.get(activeId());
@@ -1007,6 +1015,12 @@ async function runPlanCommand(command) {
 function send({ text, attachments, skill }) {
   const key = activeId() || DRAFT;
   if (isBusy(key) || state.sessionLost) return false;
+  const description = videoAbility ? videoCommand(text) : null;
+  if (description !== null) {
+    // The draft stays until the server accepts the job.
+    openVideoForm({ prompt: description, attachments, draft: true });
+    return false;
+  }
   const planCommand = parsePlanCommand(text);
   if (planCommand) {
     if (state.pending.has(key)) return false;
@@ -1057,6 +1071,10 @@ async function regenerate(assistantId) {
   const old = nodes.get(assistantId);
   const user = old?.parent ? nodes.get(old.parent) : null;
   if (!user) return;
+  if (old.video) {
+    openVideoForm({ ...old.video, prompt: videoCommand(user.content) ?? user.content, attachments: user.attachments, parent: user.parent });
+    return;
+  }
   if (tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), user.attachments || [], user.content)) return;
   state.pending.add(conversation.id);
   try {
@@ -1080,6 +1098,11 @@ function editMessage(userId, text) {
   const { conversation, nodes } = active;
   const original = nodes.get(userId);
   if (!original) return false;
+  const description = videoAbility ? videoCommand(text) : null;
+  if (description !== null) {
+    openVideoForm({ prompt: description, attachments: original.attachments, parent: original.parent });
+    return false;
+  }
   if (tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), original.attachments || [], text)) return false;
   state.pending.add(conversation.id);
   (async () => {
@@ -1504,6 +1527,7 @@ async function openConversation(id) {
   state.active = { conversation, nodes };
   chatView.resetFollow();
   showChat({ reveal: true });
+  followVideos(id, nodes);
 }
 
 function showSessionRequired(message) {
@@ -1542,6 +1566,7 @@ async function reconnect() {
   loadAttachmentCapabilities();
   composer.refreshModels();
   await route(true, { resume: true });
+  videos.wake();
   title.focus();
   migrateInstructions();
   checkWorkspace();
@@ -1859,13 +1884,17 @@ async function refreshGpu() {
   let next = GPU_DISABLED;
   try {
     next = normalizeGpuState(await api("/gpu/state", { cache: "no-store" }));
+    gpuPoll.errors = 0;
   } catch {
+    gpuPoll.errors = Math.min(gpuPoll.errors + 1, 5);
     // Keep the last known state: a paused CORE must not unlock the composer on a failed poll.
     next = gpuState;
   }
   if (!gpuPoll.on) return;
   applyGpuState(next);
-  gpuPoll.timer = window.setTimeout(refreshGpu, nextGpuPoll(gpuState) || 5000);
+  clearTimeout(gpuPoll.timer);
+  // A server that does not answer is asked less and less often, at least every 60 seconds.
+  gpuPoll.timer = window.setTimeout(refreshGpu, gpuPoll.errors ? Math.min(60000, 2500 * 2 ** gpuPoll.errors) : nextGpuPoll(gpuState) || 5000);
 }
 
 function applyGpuState(next) {
@@ -1888,8 +1917,10 @@ function renderGpu() {
     const view = gpuJobView(job);
     const busy = gpuPoll.busy.has(job.id);
     const buttons = [];
-    if (view.review) buttons.push(h("button", { type: "button", class: "primary", disabled: busy, text: "Xem và duyệt", on: { click: () => reviewJob(job) } }));
-    if (view.cancel) buttons.push(h("button", { type: "button", class: "danger", disabled: busy, text: view.review ? "Bỏ" : "Hủy tác vụ", on: { click: () => cancelJob(job) } }));
+    // Over the tailnet these buttons would only answer 403.
+    if (!local && view.review) buttons.push(h("span", { class: "muted", text: HOST_ONLY_TEXT }));
+    if (local && view.review) buttons.push(h("button", { type: "button", class: "primary", disabled: busy, text: "Xem và duyệt", on: { click: () => reviewJob(job) } }));
+    if (local && view.cancel) buttons.push(h("button", { type: "button", class: "danger", disabled: busy, text: view.review ? "Bỏ" : "Hủy tác vụ", on: { click: () => cancelJob(job) } }));
     nodes.push(h("div", { class: "gpu-job", dataset: { tone: view.tone } }, h("strong", { text: view.title }), h("span", { text: view.line }), ...(buttons.length ? [h("span", { class: "gpu-job-actions" }, ...buttons)] : [])));
   }
   gpuStrip.replaceChildren(...nodes);
@@ -1999,6 +2030,134 @@ async function editImage(artifact, trigger, messageId) {
   }
 }
 
+// --- video from a description (ADR-227 §17) -------------------------------------------------------
+const videos = createVideoTracker({
+  client: { get: (path) => api(path, { cache: "no-store" }), post },
+  apply: async ({ conversationId, messageId }, view) => {
+    let before = null;
+    const kept = await updateMessage(conversationId, messageId, (message) => {
+      before = message.video?.state;
+      return applyVideo(message, view, attachEdited);
+    }, { load: true, stored: true, failure: "Không lưu được trạng thái video trên thiết bị này." });
+    if (kept && view.state && view.state !== before) {
+      if (activeId() === conversationId) announce(VIDEO_STATE_TEXT[view.state]);
+      // The approval card and the pause banner should follow the job at once.
+      if (gpuPoll.on) refreshGpu();
+    }
+    return kept;
+  },
+  storage: localStorage,
+  setTimer: (callback, delay) => window.setTimeout(callback, delay),
+  clearTimer: (timer) => window.clearTimeout(timer),
+  asleep: () => state.sessionLost || session.signedOut,
+});
+
+/** Follow the unfinished jobs of an opened conversation; one already followed is left alone. */
+function followVideos(conversationId, nodes) {
+  for (const message of nodes.values()) {
+    if (message.video && !videoDone(message.video)) videos.follow({ conversationId, messageId: message.id, jobId: message.video.id });
+  }
+}
+
+async function cancelVideo(messageId) {
+  try {
+    await videos.cancel(messageId);
+  } catch (error) {
+    if (error?.code !== "session_required") toast(`Chưa hủy được. ${error?.code ? videoErrorText(error.code, ERRORS) : describe(error)}`, "error", 8000);
+  }
+}
+
+/**
+ * The /video form. The clip becomes a question and an answer of the chat only after the server took the
+ * job. `parent` is set when an earlier question is asked again, `draft` when the composer's draft asks.
+ */
+async function openVideoForm({ attachments = [], parent = null, draft = false, picture = null, ...values }) {
+  const capability = videoAbility;
+  if (!capability?.available) {
+    toast(videoErrorText(capability?.reason ?? "video_generation_disabled", ERRORS), "error");
+    return;
+  }
+  const active = state.active;
+  const key = activeId() || DRAFT;
+  if (isBusy(key)) {
+    toast("Đợi câu trả lời hiện tại xong rồi tạo video.", "error");
+    return;
+  }
+  if (state.sessionLost || !writable(active?.conversation || null)) return;
+  let pictures = firstFramePictures(activePath(), attachments);
+  if (picture && !pictures.some((item) => item.id === picture.id)) pictures = [{ ...picture, file: null }, ...pictures];
+  // A picture attached to this very message is what the clip most likely starts from.
+  let filled = { ...values, pictureId: picture?.id ?? pictures.find((item) => item.file)?.id ?? null };
+  let error = null;
+  let answer = null;
+  let request = null;
+  while (!request) {
+    const uploads = new AbortController();
+    const form = videoForm({ capability, values: filled, pictures, local, error, upload: (file) => uploadFirstFrame(file, uploads.signal) });
+    answer = await dialog({
+      title: "Tạo video",
+      body: form.node,
+      actions: [{ label: "Hủy", value: null, role: "cancel" }, { label: "Tạo video", tone: "primary", submit: true, value: () => form.read() }],
+    });
+    uploads.abort();
+    if (!answer) return;
+    const built = answer.uploading ? { error: "video_picture_pending" } : videoRequest({ ...answer, capability });
+    request = built.body;
+    error = built.error ? videoErrorText(built.error, ERRORS) : null;
+    pictures = answer.pictures;
+    filled = answer;
+  }
+  // The dialog may have stayed open while another tab, a link or a GPU job changed the page.
+  if ((activeId() || DRAFT) !== key || state.active !== active) {
+    toast("Hội thoại đã đổi trong lúc bạn điền, nên chưa tạo video.", "error");
+    return;
+  }
+  if (isBusy(key) || state.sessionLost || !writable(active?.conversation || null)) return;
+  state.pending.add(key);
+  composer.setBusy(true);
+  let jobId = null;
+  let conversationId = null;
+  let message = null;
+  try {
+    const row = await post("/generations", request);
+    const view = videoJobView(row);
+    jobId = row?.id ?? null;
+    if (!view || !isUuid(jobId)) throw new ApiError("generation_failed", 502);
+    const { conversation, nodes } = active || await ensureConversation();
+    conversationId = conversation.id;
+    state.pending.add(conversationId);
+    const now = Date.now();
+    const userId = newId();
+    const file = answer.picture?.file;
+    const { artifact, ...shown } = view;
+    addNode(nodes, { id: userId, convId: conversationId, parent: parent ?? (draft ? conversation.currNode : null), children: [], role: "user", content: `/video ${request.prompt}`, attachments: file ? [file] : [], skill: null, createdAt: now });
+    const assistantId = newId();
+    addNode(nodes, { id: assistantId, convId: conversationId, parent: userId, children: [], role: "assistant", content: "", reasoning: "", status: "done", createdAt: now + 1, video: { ...shown, id: jobId, width: request.width, height: request.height, seconds: request.seconds, minutes: capability.minutes, picture: answer.picture ? { id: answer.picture.id, name: answer.picture.name } : null } });
+    message = nodes.get(assistantId);
+    conversation.currNode = assistantId;
+    if (conversation.title === "Hội thoại mới") conversation.title = titleFrom(request.prompt);
+    await saveMessages([nodes.get(userId), nodes.get(assistantId)]);
+    await saveConversation(conversation);
+    videos.follow({ conversationId, messageId: assistantId, jobId });
+    chatView.discardEdit(conversationId);
+    if (draft && activeId() === conversationId) composer.finishVideo(file?.fileId);
+    await refreshConversations();
+    announce(VIDEO_STATE_TEXT.created);
+  } catch (failure) {
+    // A job no message shows could not be followed or cancelled here, so it must not go on.
+    if (jobId && !videos.follows(jobId)) {
+      post(`/generations/${jobId}/cancel`, {}).catch(() => {});
+      if (message) applyVideo(message, { state: "cancelled", code: null }, attachEdited);
+    }
+    if (failure?.code !== "session_required") toast(failure?.code ? videoErrorText(failure.code, ERRORS) : describe(failure), "error", 8000);
+  } finally {
+    state.pending.delete(key);
+    if (conversationId) state.pending.delete(conversationId);
+    if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat({ reveal: Boolean(conversationId) });
+    else composer.setBusy(isBusy(activeId()));
+  }
+}
+
 // The composer offers PDF and image input only after /status says the server supports it.
 let attachmentsKnown = false;
 let statusLoad = null;
@@ -2017,6 +2176,8 @@ function applyStatus(status) {
   } else imageEditCapability = edit;
   composer.setAttachmentCapabilities(status?.attachments || null);
   composer.setToolCapabilities(status?.chat_tools || null);
+  videoAbility = videoCapability(status);
+  composer.setVideoCapability(videoAbility);
   voice.setCapabilities(status?.voice || null);
   if (status?.gpu?.exclusive_jobs === true) startGpuPoll();
   else stopGpuPoll();
@@ -2074,4 +2235,5 @@ checkStatus().then(() => {
   migrateInstructions();
   checkWorkspace();
 });
+videos.resume();
 resumeSwitch();

@@ -12,6 +12,7 @@ import { siblings } from "../tree.js";
 import { codeRunView } from "./code_run_view.js";
 import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon } from "./dom.js";
 import { summaryView } from "./summary_view.js";
+import { videoCard } from "./video_view.js";
 
 // Focus that was on a control which disappears after the action moves to the matching message action.
 const FOCUS_ALIAS = { "edit-save": "edit", "edit-cancel": "edit", editor: "edit", retry: "refresh" };
@@ -478,6 +479,7 @@ export function createChatView(handlers) {
     const article = h("article", { class: `message assistant${streaming ? " streaming" : ""}${compacted ? " compacted" : ""}`, dataset: { id: message.id }, "aria-busy": streaming ? "true" : null },
       speaker("Aevra"),
       tools.length ? h("div", { class: "tool-cards" }, tools.map(toolCard)) : null,
+      handlers.video ? videoCard(message, { ...handlers.video, blocked: busy }) : null,
       agentSteps(message),
       planCard(message),
       memoryChanges(message),

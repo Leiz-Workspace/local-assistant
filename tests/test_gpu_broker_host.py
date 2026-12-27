@@ -764,9 +764,16 @@ def test_the_example_worker_list_is_accepted_once_private(tmp_path):
     assert error.value.code == "config_invalid"
     copy.chmod(0o600)
     workers = broker.load_workers(copy)
-    assert set(workers) == {"video", "lipsync"}
-    assert workers["video"].argv[-1] == broker.JOB_DIR_PLACEHOLDER
-    assert all(item.max_seconds <= broker.MAX_JOB_SECONDS for item in workers.values())
+    # Lip sync was dropped (ADR-227 §16), so video is the only worker.
+    assert set(workers) == {"video"}
+    worker = workers["video"]
+    assert worker.argv.count(broker.JOB_DIR_PLACEHOLDER) == 1
+    script = Path(worker.argv[2])
+    assert (PROJECT / "scripts" / script.name).is_file()
+    # The host's ceiling is never below the bound the approval card prints.
+    from src.infrastructure.video_generation import EXCLUSIVE_SECONDS
+
+    assert EXCLUSIVE_SECONDS <= worker.max_seconds <= broker.MAX_JOB_SECONDS
 
 
 def test_install_units_renders_this_checkout(tmp_path):

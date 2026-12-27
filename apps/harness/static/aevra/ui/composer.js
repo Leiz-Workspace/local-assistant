@@ -10,6 +10,7 @@ import { formatBytes, h, icon, menu, popover, promptDialog, toast } from "./dom.
 import { loadModels, loadSwitch } from "./status_views.js";
 import { activeModel, modelNote, profileName } from "../profile.js";
 import { UNKNOWN_SWITCH, canSwitch } from "../stack.js";
+import { videoSlashCommand, videoWish } from "../video_job.js";
 import { joinDictation, voiceOffNote } from "../voice/voice.js";
 import { badgeNode, indexButton, indexErrorText, indexState, startIndex } from "./files_panel.js";
 
@@ -104,10 +105,10 @@ function ring(percent, level) {
 }
 
 export function createComposer(handlers) {
-  const state = { attachments: [], skill: null, busy: false, readOnly: null, context: null, usage: null, completionTokens: 0, models: null, historyTokens: 0, documents: null, tools: null };
+  const state = { attachments: [], skill: null, busy: false, readOnly: null, context: null, usage: null, completionTokens: 0, models: null, historyTokens: 0, documents: null, tools: null, video: null };
   // Pre-router: the suggestions for the current draft, the last non-empty ones (reported when the
   // message is sent) and the suggestion set the owner dismissed.
-  const route = { current: { rules: [], suggestions: [] }, shown: null, dismissed: "", timer: 0 };
+  const route = { current: { rules: [], suggestions: [] }, shown: null, dismissed: "", timer: 0, video: null };
   // The server extracts one document at a time, so uploads run one after another.
   let uploads = Promise.resolve();
   const progressNodes = new Map();
@@ -205,7 +206,7 @@ export function createComposer(handlers) {
   }
 
   function routeKey(result) {
-    return result.suggestions.map((item) => item.command).join("\u0000");
+    return [...result.suggestions.map((item) => item.command), ...(route.video ? ["video"] : [])].join("\u0000");
   }
 
   /** Recompute the suggestion chips for the draft; they never change the draft until one is picked. */
@@ -215,6 +216,7 @@ export function createComposer(handlers) {
     const available = state.readOnly ? null : availableTools(state.tools);
     route.current = suggestTools(textarea.value, { attachments: state.attachments, available });
     if (route.current.suggestions.length) route.shown = route.current;
+    route.video = !state.readOnly && state.video?.available ? videoWish(textarea.value) : null;
     renderRoute();
   }
 
@@ -225,7 +227,7 @@ export function createComposer(handlers) {
 
   function renderRoute() {
     const { suggestions } = route.current;
-    const visible = suggestions.length > 0 && routeKey(route.current) !== route.dismissed;
+    const visible = (suggestions.length > 0 || route.video !== null) && routeKey(route.current) !== route.dismissed;
     suggestionRow.hidden = !visible;
     if (!visible) {
       suggestionRow.replaceChildren();
@@ -234,6 +236,7 @@ export function createComposer(handlers) {
     suggestionRow.replaceChildren(
       h("span", { class: "suggestion-label", text: "Gợi ý:" }),
       ...suggestions.map((item) => h("button", { type: "button", class: "suggestion-chip", title: `Dùng ${item.label} (chưa gửi; bạn xem lại rồi bấm Gửi)`, dataset: { tool: item.tool }, on: { click: () => acceptSuggestion(item) } }, icon("tool"), h("span", { class: "chip-name", text: item.label }))),
+      ...(route.video ? [h("button", { type: "button", class: "suggestion-chip", title: "Mở khung tạo video (chưa gửi gì)", dataset: { tool: "video" }, on: { click: () => openVideo(route.video) } }, icon("runs"), h("span", { class: "chip-name", text: "Tạo video" }))] : []),
       h("button", { type: "button", class: "chip-remove", title: "Ẩn gợi ý", "aria-label": "Ẩn gợi ý công cụ", on: { click: () => dismissRoute() } }, icon("close")));
   }
 
@@ -248,8 +251,14 @@ export function createComposer(handlers) {
     updateRoute();
   }
 
+  /** Open the video form over this draft; the draft stays until the job is accepted. */
+  function openVideo(wish) {
+    if (state.readOnly || pendingUpload()) return;
+    handlers.onVideo?.({ ...wish, attachments: sentAttachments() });
+  }
+
   function dismissRoute() {
-    reportRouteHint(routeHint("dismissed", route.current, { attachments: state.attachments.length }));
+    if (route.current.suggestions.length) reportRouteHint(routeHint("dismissed", route.current, { attachments: state.attachments.length }));
     route.dismissed = routeKey(route.current);
     renderRoute();
     textarea.focus();
@@ -260,6 +269,7 @@ export function createComposer(handlers) {
     route.timer = 0;
     route.current = { rules: [], suggestions: [] };
     route.shown = null;
+    route.video = null;
     route.dismissed = "";
     renderRoute();
   }
@@ -647,6 +657,17 @@ export function createComposer(handlers) {
     renderVoice();
   }
 
+  /** Whether a file of this draft is still being read; says so, because it cannot be used yet. */
+  function pendingUpload() {
+    if (!state.attachments.some((attachment) => attachment.pending)) return false;
+    toast("Tệp đính kèm đang được xử lý. Chờ xong hoặc bỏ tệp đó trước khi gửi.", "error");
+    return true;
+  }
+
+  function sentAttachments() {
+    return state.attachments.map(({ name, content, size, fileId, truncated }) => ({ name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}), ...(truncated && keptFileId(fileId) ? { truncated: true } : {}) }));
+  }
+
   function submit() {
     if (state.busy) {
       handlers.onStop();
@@ -658,11 +679,8 @@ export function createComposer(handlers) {
       textarea.focus();
       return;
     }
-    if (state.attachments.some((attachment) => attachment.pending)) {
-      toast("Tệp đính kèm đang được xử lý. Chờ xong hoặc bỏ tệp đó trước khi gửi.", "error");
-      return;
-    }
-    const attachments = state.attachments.map(({ name, content, size, fileId, truncated }) => ({ name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}), ...(truncated && keptFileId(fileId) ? { truncated: true } : {}) }));
+    if (pendingUpload()) return;
+    const attachments = sentAttachments();
     const accepted = handlers.onSend({ text, attachments, skill: state.skill ? { ...state.skill } : null });
     if (accepted === false) return;
     if (availableTools(state.tools)) reportRouteHint(routeHint("sent", route.shown || route.current, { text, attachments: attachments.length }));
@@ -764,7 +782,7 @@ export function createComposer(handlers) {
 
   /** Open, filter or close the menu for the current draft; it opens only while the whole draft is one "/name" line. */
   function updateSlash() {
-    const items = state.readOnly ? [] : slashItems(textarea.value, { skills: slash.skills, preset: preset(), tools: state.tools });
+    const items = state.readOnly ? [] : slashItems(textarea.value, { skills: slash.skills, preset: preset(), tools: state.tools, video: videoSlashCommand(state.video) });
     if (!items.length) {
       closeSlash();
       return;
@@ -786,7 +804,7 @@ export function createComposer(handlers) {
     closeSlash();
     if (!item || state.readOnly) return;
     if (item.disabled) {
-      toast(`${item.label.split(" ")[0]}: máy chủ chưa bật công cụ này.`, "error");
+      toast(item.reason || `${item.label.split(" ")[0]}: máy chủ chưa bật công cụ này.`, "error");
       return;
     }
     const action = item.action;
@@ -809,6 +827,8 @@ export function createComposer(handlers) {
       chooseFiles(fileAccept());
     } else if (action.type === "system") {
       await editSystemPrompt();
+    } else if (action.type === "video") {
+      openVideo({ prompt: "" });
     } else if (action.type === "preset") {
       await handlers.setPreset(action.value);
       renderReasoning();
@@ -1004,6 +1024,21 @@ export function createComposer(handlers) {
       state.tools = capabilities && typeof capabilities === "object" ? { ...capabilities, tools: { ...(capabilities.tools || {}) } } : null;
       if (slash.close) updateSlash();
       scheduleRoute(0);
+    },
+    /** Apply the /status video capability (video_job.js), or null when the server has none. */
+    setVideoCapability(capability) {
+      state.video = capability;
+      if (slash.close) updateSlash();
+      scheduleRoute(0);
+    },
+    /** Drop the text of a draft that became a video job, and the picture it used; other files stay. */
+    finishVideo(fileId = null) {
+      closeSlash();
+      resetRoute();
+      textarea.value = "";
+      state.attachments = state.attachments.filter((attachment) => !fileId || attachment.fileId !== fileId);
+      renderChips();
+      resize();
     },
     /** Hand the current draft to a key without swapping, for a new chat that just got its conversation id. */
     rekeyDraft(from, to) {

@@ -18,6 +18,11 @@ A timeout or a cancellation kills the whole worker group and waits until it is g
 GPU is returned; the job directory is always removed. Model files come only from the pinned
 config (configs/video-model-<id>.json); a request never names a model, a path or a step count.
 Logs carry codes, sizes and durations only, never prompts.
+
+``generate()`` runs all four steps here and is what the benchmark uses while CORE is stopped. The
+app never holds the GPU for a video itself (ADR-227 §17): GenerationJobs calls ``exclusive_plan``,
+``with_first_frame`` and ``write_inputs``, the host broker runs scripts/video_job_run.py as its own
+child while CORE is paused, and ``finish`` turns the job directory into the MP4.
 """
 
 import asyncio
@@ -31,7 +36,7 @@ import secrets
 import shutil
 import stat
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from src.application.ports.media_generation import (
@@ -101,6 +106,14 @@ GROUP_EXIT_SECONDS = 10
 # The disk floor of media jobs (media_mux.DISK_FLOOR_BYTES) plus this job's own files.
 DISK_FLOOR_BYTES = 42 * 1024**3
 MAX_FIRST_FRAME_BYTES = 20 * MIB
+# The worker's wall time in an approved host job; the approval card prints it and the host
+# enforces it (ADR-227 §17). The longest measured worker took 293 s (VID-001).
+EXCLUSIVE_SECONDS = 600
+# Files of one job directory, shared by the app and scripts/video_job_run.py.
+JOB_REQUEST = "request.json"
+JOB_FIRST_FRAME = "first_frame"
+JOB_FRAMES = "frames.rgb"
+JOB_RECEIPT = "receipt.jsonl"
 WORKER_PHASES = frozenset({"encoding_prompt", "loading", "denoising", "decoding"})
 WORKER_CODES = frozenset(
     {
@@ -189,6 +202,26 @@ class VideoModelConfig:
         """Return the image size (multiples of 64) asked of the image backend for text to video."""
         value = self.envelope["first_frame_sizes"].get(f"{width}x{height}")
         return None if value is None else tuple(value)
+
+
+@dataclass(frozen=True)
+class VideoPlan:
+    """One checked video job: the request, its pinned files and, once drawn, its first frame."""
+
+    request: GenerationRequest = field(repr=False)
+    config: VideoModelConfig = field(repr=False)
+    dirs: dict = field(repr=False)
+    command: str
+    frames: int
+    seed: int
+    mode: str
+    picture: bytes | None = field(default=None, repr=False)
+    image_model: str | None = None
+
+    @property
+    def frames_bytes(self):
+        """Return the exact size of the worker's rgb24 frame file."""
+        return self.request.width * self.request.height * 3 * self.frames
 
 
 def safe_relative(value):
@@ -543,6 +576,28 @@ def parse_receipt(value, returncode, body, device):
     return value
 
 
+def read_receipt(path):
+    """Return the receipt in a job's bounded receipt.jsonl, or None when the worker wrote none."""
+    try:
+        if not regular_file(path, 0, STDOUT_BYTES):
+            raise GenerationError("video_output_invalid")
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(descriptor, "rb") as stream:
+            raw = stream.read(STDOUT_BYTES + 1)
+    except OSError:
+        raise GenerationError("video_output_invalid") from None
+    if len(raw) > STDOUT_BYTES:
+        raise GenerationError("video_output_invalid")
+    receipt = None
+    for line in raw.splitlines():
+        event = parse_event(line)
+        if receipt is not None:
+            raise GenerationError("video_output_invalid")
+        if event[0] == "receipt":
+            receipt = event[1]
+    return receipt
+
+
 def write_private(path, data):
     """Write bytes to a new 0600 file in the job directory without following links."""
     descriptor = os.open(
@@ -587,6 +642,10 @@ class WanVideoBackend:
     # The CORE prompt step writes one English paragraph (media_prompt target "video").
     prompt_language = "en"
     prompt_words = 200
+    # The host broker's job kind and approved wall time: the job manager runs this kind only as
+    # an exclusive job behind the owner's approval card, never through generate().
+    exclusive_kind = "video"
+    exclusive_seconds = EXCLUSIVE_SECONDS
 
     def __init__(
         self,
@@ -701,8 +760,10 @@ class WanVideoBackend:
 
     @staticmethod
     def free_bytes(path):
-        """Return the free bytes of the filesystem holding path."""
-        return shutil.disk_usage(path).free
+        """Return the free bytes of the filesystem holding path or its nearest existing parent."""
+        from src.infrastructure.media_mux import free_bytes_near
+
+        return free_bytes_near(path)
 
     async def probe_gpus(self):
         """Read per-GPU free memory from nvidia-smi; any failure means no usable GPU."""
@@ -769,10 +830,8 @@ class WanVideoBackend:
             LOGGER.warning("video_progress_sink_failed")
 
     async def first_frame(self, request, config, seed, progress):
-        """Return (PNG bytes, mode, image model) of the text-to-video first frame from the image backend."""
+        """Return (PNG bytes, image model) of the text-to-video first frame from the image backend."""
         size = config.first_frame_size(request.width, request.height)
-        if self.image_backend is None or size is None:
-            raise GenerationError("video_first_frame_unavailable")
         self.report(progress, "first_frame")
         try:
             image_request = GenerationRequest(
@@ -799,7 +858,7 @@ class WanVideoBackend:
             or not 1 <= len(result.content) <= MAX_FIRST_FRAME_BYTES
         ):
             raise GenerationError("video_first_frame_failed")
-        return result.content, "t2v", str(result.model_id)[:64]
+        return result.content, str(result.model_id)[:64]
 
     async def release_grant(self, grant):
         """Return an exclusive grant to the broker; a broker failure is logged, not raised."""
@@ -1028,8 +1087,18 @@ class WanVideoBackend:
             # Shielded like the other joins so repeated cancellation cannot skip it.
             await join_task(asyncio.ensure_future(wait_group_gone(child)))
 
-    def make_job_dir(self, frames_bytes):
-        """Create a private job directory under the media work root after the disk floor check."""
+    def check_disk(self, root, frames_bytes):
+        """Refuse when root's filesystem lacks the disk floor plus this job's frames."""
+        try:
+            free = self.disk_probe(root)
+        except OSError:
+            free = 0
+        if free < DISK_FLOOR_BYTES + 2 * frames_bytes:
+            LOGGER.warning("video_generation_refused reason=disk")
+            raise GenerationError("video_disk_insufficient")
+
+    def check_work_root(self, frames_bytes):
+        """Return the media work root once it is private and has room for this job."""
         from src.infrastructure.media_mux import MediaMuxError, private_dir
 
         root = self.media_work_root()
@@ -1039,13 +1108,12 @@ class WanVideoBackend:
             LOGGER.warning("video_generation_refused reason=workdir")
             raise GenerationError("video_workdir_unavailable") from None
         os.close(descriptor)
-        try:
-            free = self.disk_probe(root)
-        except OSError:
-            free = 0
-        if free < DISK_FLOOR_BYTES + 2 * frames_bytes:
-            LOGGER.warning("video_generation_refused reason=disk")
-            raise GenerationError("video_disk_insufficient")
+        self.check_disk(root, frames_bytes)
+        return root
+
+    def make_job_dir(self, frames_bytes):
+        """Create a private job directory under the media work root after the disk floor check."""
+        root = self.check_work_root(frames_bytes)
         workdir = Path(tempfile.mkdtemp(prefix="video-", dir=root))
         os.chmod(workdir, 0o700)
         return workdir
@@ -1090,8 +1158,8 @@ class WanVideoBackend:
             raise GenerationError("video_mux_failed") from None
         return result.content, result.receipt
 
-    async def run_job(self, request, inputs, progress):
-        """Prepare the first frame, hold the GPU, run the worker, label and mux; return the media."""
+    async def plan(self, request, inputs=()):
+        """Check the request, the pinned files, uv and the first-frame source; draw nothing yet."""
         try:
             config = self.config()
         except ConfigError:
@@ -1099,6 +1167,11 @@ class WanVideoBackend:
         if config is None:
             raise GenerationError("video_unavailable")
         frames, frame_input = self.check_request(request, config, inputs)
+        if frame_input is None and (
+            self.image_backend is None
+            or config.first_frame_size(request.width, request.height) is None
+        ):
+            raise GenerationError("video_first_frame_unavailable")
         dirs = await asyncio.to_thread(self.find_files, config)
         if dirs is None:
             LOGGER.warning("video_generation_refused reason=video_weights_missing")
@@ -1106,40 +1179,150 @@ class WanVideoBackend:
         command = self.uv()
         if not command:
             raise GenerationError("video_unavailable")
-        seed = request.seed if request.seed is not None else self.randbelow(2**32)
-        frame_bytes = request.width * request.height * 3
-        workdir = self.make_job_dir(frame_bytes * frames)
+        return VideoPlan(
+            request=request,
+            config=config,
+            dirs=dirs,
+            command=command,
+            frames=frames,
+            seed=request.seed if request.seed is not None else self.randbelow(2**32),
+            mode="t2v" if frame_input is None else "i2v",
+            picture=None if frame_input is None else frame_input.content,
+        )
+
+    async def exclusive_plan(self, request, inputs, job_root):
+        """Plan a job for the host broker; every refusal known before drawing leaves here."""
+        readiness = await asyncio.to_thread(self.readiness)
+        if not readiness.ready:
+            LOGGER.warning("video_generation_refused reason=%s", readiness.reason)
+            raise GenerationError("video_unavailable")
+        plan = await self.plan(request, inputs)
+        # The frames are written under job_root and muxed under the media work root.
+        self.check_disk(job_root, plan.frames_bytes)
+        self.check_work_root(plan.frames_bytes)
+        return plan
+
+    async def with_first_frame(self, plan, progress=None):
+        """Return the plan with its first frame, drawn by the image backend for text to video."""
+        if plan.picture is not None:
+            return plan
+        picture, image_model = await self.first_frame(
+            plan.request, plan.config, plan.seed, progress
+        )
+        return replace(plan, picture=picture, image_model=image_model)
+
+    def body(self, plan):
+        """Return the exact worker request of a plan."""
+        return self.request_body(plan.request, plan.config, plan.frames, plan.seed)
+
+    def write_inputs(self, plan, job_dir):
+        """Write the first frame and the worker request into a private job directory."""
+        write_private(job_dir / JOB_FIRST_FRAME, plan.picture)
+        write_private(
+            job_dir / JOB_REQUEST,
+            json.dumps(self.body(plan), ensure_ascii=False).encode("utf-8"),
+        )
+
+    async def finish(self, plan, job_dir, progress=None):
+        """Build the MP4 from the job directory of a worker that exited with success."""
+        receipt = parse_receipt(
+            read_receipt(job_dir / JOB_RECEIPT), 0, self.body(plan), "cuda"
+        )
+        return await self.package(plan, receipt, job_dir / JOB_FRAMES, progress)
+
+    @staticmethod
+    def failure_code(job_dir):
+        """Return the finite code a failed worker or its host wrapper left, or None."""
+        try:
+            receipt = read_receipt(job_dir / JOB_RECEIPT)
+        except GenerationError:
+            return None
+        code = receipt.get("code") if receipt is not None else None
+        return code if isinstance(code, str) and code in CODES else None
+
+    def offer(self):
+        """Return the sizes, longest clip and frame rate a request may ask for."""
+        envelope = self.config().envelope
+        return dict(
+            sizes=[list(size) for size in envelope["sizes"]],
+            seconds=envelope["max_seconds"],
+            fps=envelope["fps"],
+        )
+
+    async def package(self, plan, receipt, frames_path, progress):
+        """Check, label and mux the raw frames; return the media with its run details."""
+        request, frames = plan.request, plan.frames
+        if not frames_ready(frames_path, plan.frames_bytes):
+            raise GenerationError("video_output_invalid")
+        if self.label:
+            await self.label_frames(frames_path, request.width, request.height, frames)
+        self.report(progress, "muxing")
         loop = asyncio.get_running_loop()
         started = loop.time()
-        code, mode = "video_worker_failed", "i2v"
+        content, mux_receipt = await self.encode(
+            frames_path, request, plan.config, frames
+        )
+        details = dict(
+            width=request.width,
+            height=request.height,
+            frames=frames,
+            fps=request.fps,
+            duration_seconds=round(frames / request.fps, 4),
+            mode=plan.mode,
+            steps=plan.config.sampling["steps"],
+            seed=plan.seed,
+            device="cuda",
+            seconds=round(float(receipt["seconds"]), 3),
+            mux_seconds=round(loop.time() - started, 3),
+            ai_label=bool(self.label),
+            peak_cuda_reserved_mib=receipt["peak_cuda_reserved_mib"],
+            peak_rss_mib=receipt["peak_rss_mib"],
+            mp4_bytes=int(mux_receipt.get("bytes", len(content))),
+        )
+        if plan.image_model is not None:
+            details["first_frame_model"] = plan.image_model
+        return GeneratedMedia(
+            content,
+            "video/mp4",
+            plan.config.model_id,
+            plan.config.revision,
+            details=details,
+        )
+
+    async def run_job(self, request, inputs, progress):
+        """Prepare the first frame, hold the GPU, run the worker, label and mux; return the media."""
+        plan = await self.plan(request, inputs)
+        config = plan.config
+        workdir = self.make_job_dir(plan.frames_bytes)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        code = "video_worker_failed"
         try:
-            image_model = None
-            if frame_input is not None:
-                picture = frame_input.content
-            else:
-                picture, mode, image_model = await self.first_frame(
-                    request, config, seed, progress
-                )
-            first_path = workdir / "first_frame"
-            frames_path = workdir / "frames.rgb"
-            write_private(first_path, picture)
-            body = self.request_body(request, config, frames, seed)
+            plan = await self.with_first_frame(plan, progress)
+            write_private(workdir / JOB_FIRST_FRAME, plan.picture)
+            body = self.body(plan)
             encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
             index, free, lease, grant = await self.hold_gpu(config)
             LOGGER.info(
                 "video_generation_started mode=%s gpu=%s free_mib=%d width=%d height=%d frames=%d steps=%d",
-                mode,
+                plan.mode,
                 index,
                 free,
                 request.width,
                 request.height,
-                frames,
+                plan.frames,
                 body["steps"],
             )
             try:
                 self.report(progress, "loading")
                 stdout, returncode = await self.run_worker(
-                    self.argv(command, dirs, config, first_path, frames_path),
+                    self.argv(
+                        plan.command,
+                        plan.dirs,
+                        config,
+                        workdir / JOB_FIRST_FRAME,
+                        workdir / JOB_FRAMES,
+                    ),
                     self.child_env(index, workdir),
                     encoded,
                     config.envelope["worker_seconds"],
@@ -1151,19 +1334,9 @@ class WanVideoBackend:
                 if grant is not None:
                     await join_task(asyncio.ensure_future(self.release_grant(grant)))
             receipt = parse_receipt(stdout, returncode, body, "cuda")
-            if not frames_ready(frames_path, frame_bytes * frames):
-                raise GenerationError("video_output_invalid")
-            if self.label:
-                await self.label_frames(
-                    frames_path, request.width, request.height, frames
-                )
-            self.report(progress, "muxing")
-            mux_started = loop.time()
-            content, mux_receipt = await self.encode(
-                frames_path, request, config, frames
-            )
-            mux_seconds = round(loop.time() - mux_started, 3)
+            media = await self.package(plan, receipt, workdir / JOB_FRAMES, progress)
             code = "ok"
+            return media
         except GenerationError as error:
             code = error.code
             raise
@@ -1177,31 +1350,9 @@ class WanVideoBackend:
             LOGGER.info(
                 "video_generation_finished code=%s mode=%s ms=%d",
                 code,
-                mode,
+                plan.mode,
                 int((loop.time() - started) * 1000),
             )
-        details = dict(
-            width=request.width,
-            height=request.height,
-            frames=frames,
-            fps=request.fps,
-            duration_seconds=round(frames / request.fps, 4),
-            mode=mode,
-            steps=body["steps"],
-            seed=seed,
-            device="cuda",
-            seconds=round(float(receipt["seconds"]), 3),
-            mux_seconds=mux_seconds,
-            ai_label=bool(self.label),
-            peak_cuda_reserved_mib=receipt["peak_cuda_reserved_mib"],
-            peak_rss_mib=receipt["peak_rss_mib"],
-            mp4_bytes=int(mux_receipt.get("bytes", len(content))),
-        )
-        if image_model is not None:
-            details["first_frame_model"] = image_model
-        return GeneratedMedia(
-            content, "video/mp4", config.model_id, config.revision, details=details
-        )
 
     async def generate(self, request, *, inputs=(), progress=None):
         """Generate one verified MP4 or raise a finite GenerationError; cancellation kills the worker."""
