@@ -11,6 +11,7 @@ import apps.harness.inference as inference_module
 from apps.harness.inference import ProductInference
 from src.application.services import context_composer
 from src.application.services.agent_loop import (
+    LINK_NUDGE,
     AgentError,
     AgentLoop,
     has_call_markup,
@@ -804,3 +805,65 @@ def test_code_failed_not_counted_as_infra_failure():
     assert keep_repeatable(catalog, (), [raised] * 5, repeatable) == tuple(catalog)
     assert keep_repeatable(catalog, (), [infra], repeatable) == tuple(catalog)
     assert keep_repeatable(catalog, (), [infra, infra], repeatable) == ()
+
+
+# --- a typed link the model did not open (ADR-067) ------------------------------------------
+
+PDF = "https://example.org/bao-cao.pdf"
+ASK_PDF = [
+    {"role": "user", "content": f"Đọc tệp {PDF} và cho biết nhiệt độ tăng bao nhiêu"}
+]
+
+
+def fetch_reply(url=PDF):
+    call = tool_call(1, name="web.fetch")
+    call["function"]["arguments"] = json.dumps({"url": url})
+    return {
+        "finish_reason": "tool_calls",
+        "message": {"content": "", "tool_calls": [call]},
+    }
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_skipped_the_typed_link_is_reminded_once(core):
+    core["replies"] += [
+        answer_reply("Tôi không đọc được PDF, nhưng tôi nhớ là 9 độ."),
+        fetch_reply(),
+        answer_reply("Tăng 1,1 độ, ở trang 5."),
+    ]
+    registry = Registry(core["executed"], names=("web.fetch",))
+    result = await o3_loop(core["inference"], registry).run(ASK_PDF)
+    assert result.answer == "Tăng 1,1 độ, ở trang 5."
+    assert core["executed"] == [("web.fetch", {"url": PDF})]
+    said = [str(item["content"]) for item in core["bodies"][1]["messages"]]
+    assert LINK_NUDGE.format(urls=PDF) in said[-1]
+    # The invented draft is gone once the page was read.
+    assert "9 độ" not in json.dumps(core["bodies"][2], ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_a_second_answer_without_the_link_stands(core):
+    core["replies"] += [answer_reply("Thư của bạn đây."), answer_reply("Thư đây.")]
+    registry = Registry(core["executed"], names=("web.fetch",))
+    result = await o3_loop(core["inference"], registry).run(ASK_PDF)
+    assert result.answer == "Thư đây." and core["executed"] == []
+    assert len(core["bodies"]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ask", "names"),
+    [
+        ("Nhiệt độ trái đất tăng bao nhiêu", ("web.fetch",)),
+        ("So sánh Node.js và report.md", ("web.fetch",)),
+        (f"Đọc {PDF}", ("file.search",)),
+    ],
+    ids=["no-link", "file-names", "tool-not-offered"],
+)
+async def test_no_link_reminder_when_it_is_not_due(core, ask, names):
+    core["replies"].append(answer_reply("Trả lời."))
+    registry = Registry(core["executed"], names=names)
+    result = await o3_loop(core["inference"], registry).run(
+        [{"role": "user", "content": ask}]
+    )
+    assert result.answer == "Trả lời." and len(core["bodies"]) == 1

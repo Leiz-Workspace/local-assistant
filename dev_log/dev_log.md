@@ -10062,3 +10062,5 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Cách đọc:** `pdftotext` chạy trong hộp cát không mạng, giới hạn 5 giây và 1 GiB, không ghi tệp ra ổ đĩa.
 - **Thử thật:** 20 liên kết PDF công khai, 13 tệp đọc được trong 0,4 đến 5,1 giây, chữ tiếng Việt đúng dấu; 7 liên kết còn lại không tải được (lỗi máy chủ, chứng chỉ hoặc quá giờ).
 - **Còn lại:** bản quét không có chữ (báo rõ, gợi ý đính kèm vào chat), bảng mất cột, chỉ dùng khoảng 128 KiB chữ đầu.
+- **Đã bật** 2026-12-27 20:29 sau khi merge PR #362. Câu thử đầu tiên trên web trả lời sai: model nói không đọc được liên kết rồi đưa số liệu theo trí nhớ, dù công cụ đã sẵn.
+- **Sửa** (nhánh `fix/read-typed-link`): khi câu hỏi có liên kết mà model trả lời luôn, máy chủ nhắc một lần là công cụ đọc được cả trang web lẫn PDF. Thử với model thật, sau ba kiểu lịch sử trò chuyện: mở liên kết 20/24 lần khi chưa nhắc, 24/24 khi có nhắc; 3 câu chỉ nhắc tới liên kết thì vẫn không mở.
