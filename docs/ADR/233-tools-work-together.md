@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-27
 
-**Trạng thái:** Merge ngày 2026-12-28 qua PR #367 (`cb45108a`), chạy thật từ 00:34 cùng ngày. Không có cờ riêng. Mục 2.1 là các sửa đổi sau lần thử web đầu tiên. Chủ dự án duyệt hướng làm ngày 2026-12-27.
+**Trạng thái:** Merge ngày 2026-12-28 qua PR #367 (`cb45108a`), chạy thật từ 00:34 cùng ngày. Không có cờ riêng. Mục 2.1 là các sửa đổi sau lần thử web đầu tiên, mục 2.2 là việc kiểm tra dòng tổng của bảng tính. Chủ dự án duyệt hướng làm ngày 2026-12-27.
 
 **Liên quan:** ADR-203 (tạo tệp Office), ADR-212 (vòng lặp O3), ADR-227 (FLUX.2), ADR-232 (kho mẫu).
 
@@ -118,11 +118,42 @@ Ba câu thử trên app thật: slide có hai ảnh FLUX.2 (206 giây) và bản
 - **Ngày đã qua bị dời năm.** Ngày thành lập 15/01/2017 thành 15/01/2027, và quỹ tháng 11 vừa thu thành tháng 11/2027. Nay chỉ dời ngày bị ghi lùi đúng một năm, và báo cáo về việc vừa qua thì giữ nguyên cả nhóm ngày.
 - Tên tệp kết thúc bằng "với các cột sau", ngoặc "[Link đăng ký/Website]", và câu nhắc về "dữ liệu cung cấp trong yêu cầu".
 
-Đo lại bằng model thật, bảy lượt: bốn lượt xin hai tệp (ba câu khác nhau) đều đủ tệp; ngày thành lập và tháng 11 được giữ. Việc bỏ trang chép chỉ kiểm bằng cách dựng lại kế hoạch đã lưu. Bộ lọc liên kết, ngoặc liên kết và câu nhắc chỉ có test. Bảng dự toán của câu tờ trình có dòng "dự phòng 10%" ghi `=SUM(D2:D9)*10%`, tức cộng cột số lượng: 18,2 triệu đồng chi phí mà dự phòng ra 8 đồng. Nay ô ở cột tiền chỉ gồm một phép cộng cột số lượng (có hoặc không có tỉ lệ phần trăm) được đổi sang cộng chính cột tiền, từ dòng đầu đến dòng ngay trên (`mend_money_sums`); tổng số lượng nhân đơn giá thì giữ nguyên.
+Đo lại bằng model thật, bảy lượt: bốn lượt xin hai tệp (ba câu khác nhau) đều đủ tệp; ngày thành lập và tháng 11 được giữ. Việc bỏ trang chép chỉ kiểm bằng cách dựng lại kế hoạch đã lưu. Bộ lọc liên kết, ngoặc liên kết và câu nhắc chỉ có test. Bảng dự toán của câu tờ trình có dòng "dự phòng 10%" ghi `=SUM(D2:D9)*10%`, tức cộng cột số lượng: 18,2 triệu đồng chi phí mà dự phòng ra 8 đồng. PR #370 sửa riêng dạng này; mục 2.2 thay luật đó.
 
 Thử web sau khi có các sửa đổi trên (01:14): giấy mời kèm danh sách ra đủ hai tệp; thư mời kỷ niệm giữ ngày thành lập 15/01/2017 và ghi ngày lễ 15/01/2027. Còn thấy: bảng ký tên có thêm hai cột "Ngày họp" và "Địa điểm" chỉ điền ở dòng đầu. Lỗi này chưa sửa; trong 101 trang tính đã lưu không trang nào có dạng đó.
 
 Còn sót: câu tả chủ đề kết thúc bằng "và file Excel công nợ" mà không có dấu hiệu liệt kê vẫn được hiểu là xin thêm tệp; ngược lại, dấu phẩy đứng trước một chi tiết không phải giờ, ngày hay nơi chốn có thể che mất tệp thứ hai.
+
+### 2.2. Dòng tổng và dòng phần trăm của bảng tính, 2026-12-28
+
+Thử web sau PR #370 (02:05): tờ trình kèm dự toán đủ hai tệp, nhưng dòng "Dự phòng 10%" chỉ tính trên khoản cuối (`=E8*10%`). Đo 8 bảng mới có dòng phần trăm: 6 bảng sai số tiền, mỗi bảng một kiểu. Hai nguyên nhân:
+
+- **Harness đổi tên sai.** `[^Tổng chi phí 7 khoản]` thành ô ngay phía trên, `[@VAT 10%]` thành 0, tên dòng ở cột thứ hai không tìm ra, `SUMIF` theo tên cột đọc một ô.
+- **Model viết sai.** Cộng cột số lượng, bỏ sót khoản cuối, lấy một dòng hai lần, quên nhân tỉ lệ.
+
+Quyết định:
+
+- **Tính xem công thức lấy mỗi khoản bao nhiêu lần** (`plan_totals.py`), thay cho so mẫu chữ. Luật `mend_money_sums` của PR #370 bị bỏ.
+- **Chỉ sửa lỗi chắc chắn.** Bản đầu coi "không lấy đủ mọi khoản" là sai. Người đọc mã độc lập cho thấy nó làm hỏng bảng đúng: bảng lãi lỗ, tiền cọc, phí giao hàng, tỉ giá. Nay chỉ sửa khi cộng số lượng, đơn giá hoặc tỉ lệ thành tiền, cộng cột toàn chữ, bỏ sót khoản cuối, lấy hai lần, cộng chiết khấu thay vì trừ, quên tỉ lệ; và nhãn dòng phải nói rõ là tổng hoặc phần trăm của mọi khoản.
+- **Dòng khác đã tự bù thì giữ nguyên.** Tổng chưa trừ giảm giá là đúng khi dòng "Còn phải trả" trừ sau.
+- **Số 0 dễ thấy tốt hơn số sai trông hợp lý.** Không rõ thì để nguyên.
+- **Tên dòng và tên cột** (`plan_formulas.py`): tên dòng tổng tìm được ở mọi cột chữ; tên trùng hai dòng thì không đoán; cột "Bảo hiểm (10,5%)" quên nhân tỉ lệ thì được nhân; công thức lệch một hàng vì quên dòng tiêu đề thì được dời, chỉ khi mọi công thức của trang cho thấy điều đó.
+- **Dấu tiếng Việt.** Bỏ dấu thì "thuê" giống "thuế", "vật tư" chứa "VAT", "công nợ" giống "cộng"; các luật này nay tính đến điều đó.
+- Dòng tổng bỏ trống được báo trong câu trả lời.
+
+| Đo với model thật, mỗi câu một lần, tự chấm | Số câu | Phép tính đúng |
+|---|---|---|
+| Trên mã PR #370 | 8 | 2 |
+| Bản đầu của mục này | 8 | 5 |
+| Sau khi viết lại | 8 | 3 |
+| Câu mới khác | 8 | 2 |
+| Câu mới, bản gần cuối | 8 | 6 |
+
+Năm bộ câu khác nhau nên không so trực tiếp được; nhiều câu ở hai lượt 3/8 và 2/8 là dạng chia phần, trả góp, lãi lỗ và hóa đơn. Sau lượt cuối chỉ thêm các điều kiện chặn và test, kiểm bằng cách dựng lại kế hoạch đã lưu, chưa đo lại với model.
+
+Kiểm chứng khác: dựng lại 135 kế hoạch bảng tính đã lưu, 4 kế hoạch bị từ chối và được lập lại; ba lượt đọc mã độc lập, các ca bảng đúng của họ giữ nguyên. Lượt cuối kết luận chưa đủ điều kiện merge vì năm lỗi; cả năm đã sửa đúng theo góp ý và chạy lại bộ ca của lượt đó, không có lượt đọc thứ tư.
+
+Còn sót, do model: bảng chia nhiều phần có cộng riêng, bảng trả góp, báo cáo lãi lỗ và hóa đơn có khối tổng nằm rời hay sai địa chỉ ô; danh sách khoản có lúc bị xoay thành cột. Harness không sửa được các dạng này một cách chắc chắn.
 
 ### Số đo
 
