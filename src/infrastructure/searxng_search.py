@@ -1,4 +1,4 @@
-"""Query the owned fixed-loopback SearXNG instance: Yandex first, Mojeek only when Yandex fails."""
+"""Query the owned fixed-loopback SearXNG instance: Yandex first, Mwmbl only when Yandex fails."""
 
 import asyncio
 import json
@@ -18,15 +18,16 @@ from src.application.services.search_pipeline import (
 
 logger = logging.getLogger(__name__)
 ENDPOINT = "http://127.0.0.1:8889/search"
-# Owner choice 2026-12-05 ("Yandex trước, Mojeek dự phòng"): on six Vietnamese and English
-# queries from this host Yandex gave 48/60 hits sharing the query's topic words, Mojeek
-# 38/60 and Bing 11/60. Brave returned only host-less /go/v1 links (searxng#6987) or "too many
-# requests", and DuckDuckGo, Google, Qwant and Startpage refused this host. Mojeek is asked
-# only when Yandex is unavailable or returns no usable relevant hit, never merged into its rows.
+# Yandex first (owner choice 2026-12-05). Mwmbl replaces Mojeek, which no longer answers this
+# host: it has an open JSON API without a key, and gave 166/194 rows sharing the query's topic
+# words on 24 Vietnamese and English queries (Yandex 239/240, Bing 101/240). The "duckduckgo web"
+# engine is not used: it solves DuckDuckGo's bot challenge by itself, which this project does not
+# do. Mwmbl is asked only when Yandex is unavailable or returns no usable relevant hit, never
+# merged into its rows.
 PRIMARY_ENGINE = "yandex"
-FALLBACK_ENGINE = "mojeek"
+FALLBACK_ENGINE = "mwmbl"
 ENGINES = (PRIMARY_ENGINE, FALLBACK_ENGINE)
-# Outcomes of the Yandex request that send the query on to Mojeek. A timeout does not: the
+# Outcomes of the Yandex request that send the query on to Mwmbl. A timeout does not: the
 # fallback would double the wait; HTTP and response errors come from the instance itself,
 # except a page whose every row was refused, which has no usable hit (rows_refused).
 FALLBACK_CODES = frozenset({"searxng_upstream_unavailable", "searxng_no_hits"})
@@ -34,7 +35,8 @@ FALLBACK_CODES = frozenset({"searxng_upstream_unavailable", "searxng_no_hits"})
 # The adapter accepts only direct HTTPS result URLs, so the instance must enable engines
 # that emit direct links.
 MAX_BODY_BYTES = 131072
-MAX_WIRE_RESULTS = 50
+# Mwmbl answers with up to about 60 rows in one page; the body limit still bounds the reply.
+MAX_WIRE_RESULTS = 100
 REQUEST_SECONDS = 10
 
 
@@ -163,7 +165,7 @@ class SearxNGSearchAdapter:
         logger.info("search_searxng_constructed reviewed=%s", self._instance_reviewed)
 
     async def search(self, *, query, max_results):
-        """Ask Yandex, then Mojeek once when Yandex is unavailable or has no usable relevant hit."""
+        """Ask Yandex, then Mwmbl once when Yandex is unavailable or has no usable relevant hit."""
         if not self._instance_reviewed:
             raise SearxNGError("searxng_instance_unreviewed")
         try:

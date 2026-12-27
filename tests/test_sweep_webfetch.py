@@ -1,4 +1,4 @@
-"""Regression tests for static web text extraction, Content-Type parameters and the Mojeek fallback."""
+"""Regression tests for static web text extraction, Content-Type parameters and the Mwmbl fallback."""
 
 import logging
 from urllib.parse import parse_qs
@@ -223,7 +223,7 @@ def engines_asked(requests):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["plain_http", "empty_snippet"])
-async def test_yandex_page_of_only_refused_rows_falls_back_to_mojeek(kind, caplog):
+async def test_yandex_page_of_only_refused_rows_falls_back_to_mwmbl(kind, caplog):
     caplog.set_level(logging.INFO)
     adapter, requests, _ = fixture_adapter(
         payload=refused_rows(kind), fallback=fallback_body()
@@ -232,20 +232,20 @@ async def test_yandex_page_of_only_refused_rows_falls_back_to_mojeek(kind, caplo
     assert [hit.url for hit in result.hits] == [
         f"https://example.net/{index}" for index in range(3)
     ]
-    assert engines_asked(requests) == ["yandex", "mojeek"]
+    assert engines_asked(requests) == ["yandex", "mwmbl"]
     assert all(stream.closed for stream in adapter.streams)
-    assert "search_searxng_fallback engine=mojeek reason=searxng_rows_refused" in (
+    assert "search_searxng_fallback engine=mwmbl reason=searxng_rows_refused" in (
         caplog.text
     )
     assert "atlas" not in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_refused_yandex_rows_stay_invalid_when_mojeek_is_unavailable():
+async def test_refused_yandex_rows_stay_invalid_when_mwmbl_is_unavailable():
     adapter, requests, _ = fixture_adapter(payload=refused_rows("plain_http"))
     with pytest.raises(SearxNGError, match="searxng_response_invalid"):
         await adapter.search(query="atlas", max_results=5)
-    assert engines_asked(requests) == ["yandex", "mojeek"]
+    assert engines_asked(requests) == ["yandex", "mwmbl"]
 
 
 @pytest.mark.asyncio
@@ -256,29 +256,29 @@ async def test_refused_rows_from_both_engines_stay_invalid():
     )
     with pytest.raises(SearxNGError, match="searxng_response_invalid"):
         await adapter.search(query="atlas", max_results=5)
-    assert engines_asked(requests) == ["yandex", "mojeek"]
+    assert engines_asked(requests) == ["yandex", "mwmbl"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["plain_http", "empty_snippet"])
-async def test_refused_yandex_rows_stay_invalid_when_mojeek_has_no_hit(kind):
+async def test_refused_yandex_rows_stay_invalid_when_mwmbl_has_no_hit(kind):
     """Yandex found rows the adapter refused: that is not "no sources"."""
     adapter, requests, _ = fixture_adapter(
         payload=refused_rows(kind), fallback=fallback_body(0)
     )
     with pytest.raises(SearxNGError, match="searxng_response_invalid"):
         await adapter.search(query="atlas", max_results=5)
-    assert engines_asked(requests) == ["yandex", "mojeek"]
+    assert engines_asked(requests) == ["yandex", "mwmbl"]
     assert all(stream.closed for stream in adapter.streams)
 
 
 @pytest.mark.asyncio
-async def test_empty_yandex_page_with_empty_mojeek_page_still_reports_no_hits():
+async def test_empty_yandex_page_with_empty_mwmbl_page_still_reports_no_hits():
     """Without refused rows an empty answer from both engines stays a truthful 0-hit result."""
     adapter, requests, _ = fixture_adapter(payload=body(0), fallback=fallback_body(0))
     result = await adapter.search(query="atlas", max_results=5)
     assert result.hits == ()
-    assert engines_asked(requests) == ["yandex", "mojeek"]
+    assert engines_asked(requests) == ["yandex", "mwmbl"]
 
 
 @pytest.mark.asyncio

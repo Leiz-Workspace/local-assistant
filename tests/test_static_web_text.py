@@ -1,11 +1,16 @@
 """Exercise complete static HTML/plain extraction, canonical metadata and parser resource denial without network/model access."""
 
 import logging
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 import pytest
 
 from src.application.services.web_fetch_policy import WebFetchError
 from src.infrastructure.static_web_text import (
+    BYTES_PER_DAMAGE,
     MAX_TEXT_BYTES,
     TRUNCATED_MARKER,
     extract_static,
@@ -97,9 +102,51 @@ def test_unsupported_invalid_or_overbudget_body_is_refused(body, media, encoding
     ],
 )
 def test_ambiguous_private_or_base_dependent_canonical_is_not_source_authority(head):
-    """Deny unsupported canonical metadata without fetching a claimed URL or replacing actual page identity."""
-    with pytest.raises(WebFetchError, match="web_fetch_canonical_invalid"):
-        extract("<html><head>" + head + "</head><body>Public text.</body></html>")
+    """Ignore an unsupported claim: it is metadata, so it neither names the source nor refuses the page."""
+    page = "<html><head>" + head + "</head><body>Public text.</body></html>"
+    assert extract(page) == (None, "Public text.", None)
+
+
+def test_a_repeated_equal_canonical_is_one_claim():
+    """The AWS documentation repeats its canonical link (2026-12-27)."""
+    link = '<link rel="canonical" href="https://example.org/one">'
+    assert extract(f"<html><head>{link}{link}</head><body>Text</body></html>") == (
+        None,
+        "Text",
+        "https://example.org/one",
+    )
+
+
+@pytest.mark.parametrize(
+    "content", ["text/xhtml; charset=utf-8", "application/xhtml+xml", "", "utf-8"]
+)
+def test_a_page_cannot_change_the_media_type_of_its_response(content):
+    """postgresql.org names text/xhtml inside a page it serves as text/html (2026-12-27)."""
+    meta = f"<meta http-equiv='Content-Type' content='{content}'>"
+    page = f"<html><head>{meta}</head><body>Text</body></html>"
+    assert extract(page)[1] == "Text"
+
+
+@pytest.mark.parametrize("damage", [b"\xac", b"\x00", b"\xe1\xba"])
+def test_a_long_page_with_little_damage_is_read_and_marked(damage):
+    """A recipe page held one stray byte and a price page one NUL (2026-12-27)."""
+    words = "phở bò ".encode() * 2500
+    page = b"<html><body>" + words + b"[" + damage + b"]" + words + b"</body></html>"
+    assert len(page) > BYTES_PER_DAMAGE
+    text = extract(page)[1]
+    assert "phở bò [\ufffd]phở bò" in text and text.count("\ufffd") == 1
+
+
+@pytest.mark.parametrize("bad", ["é".encode("latin1"), b"\x00"])
+def test_a_page_in_another_encoding_or_binary_is_still_refused(bad):
+    """More than one damaged place in ten thousand bytes is not a UTF-8 page."""
+    short = b"<html><body>caf" + bad + b"</body></html>"
+    dense = b"<html><body>" + (b"word " * 100 + bad) * 200 + b"</body></html>"
+    for page in (short, dense):
+        with pytest.raises(WebFetchError, match="web_fetch_html_invalid"):
+            extract(page)
+    with pytest.raises(WebFetchError, match="web_fetch_html_invalid"):
+        extract(dense, encoding="ascii")
 
 
 @pytest.mark.parametrize(
@@ -107,7 +154,7 @@ def test_ambiguous_private_or_base_dependent_canonical_is_not_source_authority(h
     [
         "<html><body>" + "<div>" * 300 + "secret" + "</div>" * 300 + "</body></html>",
         "<html><body>" + "<div>" * 255 + "secret" + "</div>" * 255 + "</body></html>",
-        "<html><body>" + "<p>x</p>" * 32769 + "</body></html>",
+        "<html><body>" + "<p>x</p>" * 65536 + "</body></html>",
         "<html><body>a</body><body>b</body></html>",
     ],
 )
@@ -115,6 +162,120 @@ def test_deep_or_excessive_dom_is_rejected_without_recovery_or_truncation(body):
     """Bound parser structure so recovery can never silently drop a deep page tail or merge bodies."""
     with pytest.raises(WebFetchError, match="web_fetch_html_invalid"):
         extract(body)
+
+
+@pytest.mark.parametrize("content", ["text/html, {}", "text/html {}", "{}", "x; {}"])
+def test_a_charset_named_anywhere_in_the_meta_is_checked(content):
+    """ISO-2022-JP bytes are valid ASCII, so only the declaration can refuse them."""
+    meta = f"<meta http-equiv='Content-Type' content='{content}'>"
+    page = f"<html><head>{meta}</head><body>日本語</body></html>"
+    raw = page.format("charset=iso-2022-jp").encode("iso-2022-jp")
+    with pytest.raises(WebFetchError, match="web_fetch_encoding_unsupported"):
+        extract(raw)
+    assert extract(page.format("charset=UTF-8"))[1] == "日本語"
+
+
+@pytest.mark.parametrize("encoding", ["latin1", "gbk", "shift_jis"])
+def test_a_long_script_does_not_excuse_unreadable_text(encoding):
+    """The damage allowance also holds for the text alone, not only for the whole page."""
+    body = {
+        "latin1": "Déjà vu à Noël",
+        "gbk": "中国人民银行",
+        "shift_jis": "本日の営業",
+    }
+    head = "<head><script>" + "var a=1;" * 40000 + "</script></head>"
+    page = f"<html>{head}<body>{body[encoding]}</body></html>".encode(encoding)
+    with pytest.raises(WebFetchError, match="web_fetch_html_invalid"):
+        extract(page)
+
+
+@pytest.mark.parametrize(
+    "page,text",
+    [
+        ("<html hidden><body>Text</body></html>", "Text"),
+        ("<html aria-hidden=true><body>Text</body></html>", "Text"),
+        (
+            "<html><head><main><body><header>Head</header>Text</body></html>",
+            "Head Text",
+        ),
+        ("<html><head><x><body hidden>no</body><body>Text</body></html>", "Text"),
+        ("<html><head></head></html><body hidden>no</body>Text", None),
+        ("<html><head></head></html><body><nav>no</nav>Text</body>", "Text"),
+        ("<!DOCTYPE html><html lang=vi /><body>Text</body></html>", "Text"),
+        ("<html></html><p hidden>no</p><script>no</script>Text", "Text"),
+        ("<html><body>One</body></html><html><body>Two</body></html>", None),
+    ],
+)
+def test_the_body_is_found_like_before(page, text):
+    """The root is never dropped, an article above the body counts, and two bodies are refused."""
+    if text is None:
+        with pytest.raises(WebFetchError, match="web_fetch_html_invalid"):
+            extract(page)
+    else:
+        assert extract(page)[1] == text
+
+
+def test_a_page_of_forty_thousand_elements_is_read():
+    """luatvietnam.vn has 40,947 (2026-12-27)."""
+    assert (
+        extract("<html><body>" + "<p>x</p>" * 40000 + "</body></html>")[1][:3] == "x x"
+    )
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        b"<html><head>" + b"<x>" * 250 + b"<body hidden></body>" * 60000 + b"<body>x",
+        b"<html><head>" + b"<x>" * 250 + b"<body>x</body>" * 60000,
+        b"<html><head>"
+        + b"<meta http-equiv=content-type content=x>" * 60000
+        + b"</head><body>x",
+        b"<html><body>" + b"<div>" * 240 + b"<header>x</header>" * 60000,
+        b"<html><body><form>" + b"<div>" * 240 + b"<input>" * 60000,
+    ],
+    ids=["hidden-bodies", "bodies", "metas", "headers", "inputs"],
+)
+def test_hostile_pages_near_the_element_limit_stay_quick(page):
+    """Each once took between one and nine seconds."""
+    start = time.process_time()
+    try:
+        assert extract(page)[1] == "x"
+    except WebFetchError:
+        pass
+    assert time.process_time() - start < 1.5
+
+
+def test_text_beside_dropped_elements_is_joined_as_before():
+    """A dropped element leaves one run of text; a kept one separates its neighbours."""
+    page = (
+        "<body>a<nav>no</nav>b<script>no</script>c<span>d</span>e<i hidden>no</i>"
+        "<p>f<form>g<input>h<button>no</button></form><button>i</button></p>"
+        "<header>no</header><main><header>j</header>k<nav>no<main>no</main></nav></main></body>"
+    )
+    assert extract(f"<html>{page}</html>")[1] == "abc d e f gh i j k"
+
+
+def test_many_dropped_elements_do_not_copy_the_text_behind_them():
+    """This page once took more memory than the host has and closed the desktop app (2026-12-27).
+
+    libxml2 allocates outside Python, so a child process with a memory limit is the check.
+    """
+    code = """
+import resource
+resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+from src.infrastructure.static_web_text import extract_static
+page = "<html><body>" + "y " * 50 + "<nav></nav>" * 20000 + "x " * 50000 + "</body></html>"
+print(len(extract_static(page.encode(), "text/html", "utf-8", "https://example.org/")[1]))
+"""
+    root = Path(__file__).resolve().parents[1]
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.stdout.strip() == "100099", run.stderr[-300:]
 
 
 def test_external_entity_cannot_read_a_local_canary(tmp_path):
