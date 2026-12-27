@@ -231,8 +231,8 @@ const CHAT_TOOLS = { enabled: true, tools: { search: true, fetch: true, time: tr
 test("phase 1 tools join the menu after the built-ins and before skills", () => {
   const items = slashItems("/", { tools: CHAT_TOOLS, skills: [SKILL] });
   // The server runs /time, so the device-clock /time gives way to the tool.
-  // With /pdf and /pptx (ADR-209) built-ins and tools fill 20 rows; MAX_SLASH_ITEMS keeps room for skills.
-  assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "plan", "search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "image", "deploy-notes"]);
+  // With /pdf and /pptx (ADR-209) and /music (ADR-233) built-ins and tools fill 22 rows; MAX_SLASH_ITEMS keeps room for skills.
+  assert.deepEqual(names(items), ["file", "system", "preset fast", "preset balanced", "preset deep", "plan", "search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "music", "image", "deploy-notes"]);
   assert.ok(items.length <= MAX_SLASH_ITEMS);
   assert.deepEqual(names(slashItems("/dep", { tools: CHAT_TOOLS, skills: [SKILL] })), ["deploy-notes"]);
   assert.equal(items.find((item) => item.name === "time").action.type, "tool");

@@ -1,4 +1,4 @@
-/** Live O2 agent steps in the web UI: event validation, step merging, Vietnamese labels and image thumbnails (no DOM, unit-tested in Node). */
+/** Live O2 agent steps in the web UI: event validation, step merging, Vietnamese labels, image thumbnails and media players (no DOM, unit-tested in Node). */
 import { agentStepMessage } from "./codes.js";
 import { CONNECTOR_APPROVAL_LABELS, CONNECTOR_CLASS_LABELS, CONNECTOR_DANGER_TEXT, CONNECTOR_TOOL_BADGES, connectorActionClass, isConnectorAction } from "./connector_tools.js";
 import { storableMemory } from "./memory.js";
@@ -12,6 +12,10 @@ export const MAX_AGENT_STEPS = 20;
 export const THUMBNAIL_MEDIA = Object.freeze(["image/png", "image/jpeg", "image/webp"]);
 // Larger images keep their card only; a thumbnail never downloads more than this.
 export const MAX_THUMBNAIL_BYTES = 16 * 1024 * 1024;
+// Stored media the page can play, with the element each one needs.
+export const PLAYER_MEDIA = Object.freeze({ "audio/mpeg": "audio", "audio/wav": "audio", "video/mp4": "video" });
+// The artifact store's own cap for one file.
+export const MAX_PLAYER_BYTES = 50 * 1024 * 1024;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // O2 ids are integers; O3 ids are "<step>.<position>" with the same bounds (ADR-212 §3.2).
@@ -588,6 +592,18 @@ export function artifactContentUrl(id) {
 /** The thumbnails a message shows, in artifact order. */
 export function thumbnailArtifacts(artifacts) {
   return (Array.isArray(artifacts) ? artifacts : []).filter(hasThumbnail);
+}
+
+/** "audio" or "video" for a stored artifact the page can play (valid id, bounded size), else null. */
+export function playerKind(artifact) {
+  if (!plainObject(artifact) || typeof artifact.id !== "string" || !UUID.test(artifact.id)) return null;
+  if (!Number.isInteger(artifact.size) || artifact.size <= 0 || artifact.size > MAX_PLAYER_BYTES) return null;
+  return Object.hasOwn(PLAYER_MEDIA, artifact.media_type) ? PLAYER_MEDIA[artifact.media_type] : null;
+}
+
+/** The artifacts a message can play, in artifact order. */
+export function playerArtifacts(artifacts) {
+  return (Array.isArray(artifacts) ? artifacts : []).filter((artifact) => playerKind(artifact) !== null);
 }
 
 /** The closed plan-progress record of one `plan.update` frame (ADR-212 §6.1): ids and counters only. */

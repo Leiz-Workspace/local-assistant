@@ -8,7 +8,8 @@ the caller holds the CORE admission, then makes one model call with the result a
 ADR-202 D10) store a new artifact first; the four creation tools and ``/edit-docx`` get their
 content from one typed JSON plan call. ``/image`` (``image_tool``, ADR-204) stores one PNG made by
 the local image backend as a new artifact; it calls the backend directly because the caller already
-holds the CORE admission that the generation job manager would wait for. CORE never receives a ``tools``
+holds the CORE admission that the generation job manager would wait for. ``/music`` (``music_tool``,
+ADR-233) stores one MP3 song the same way. CORE never receives a ``tools``
 key: the seal and its sites are unchanged. Audit logs carry tool names, states, codes and sizes only, never
 queries, URLs, expressions, file names or content.
 """
@@ -32,7 +33,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 import idna
 
 from apps.api.services.files import file_io
-from apps.harness import docx_edit_tool, document_tools, image_tool
+from apps.harness import docx_edit_tool, document_tools, image_tool, music_tool
 from apps.harness.inference import sse
 from src.application.services import capabilities, host_clock
 from src.application.services.assistant_prompt import quote_host_markers
@@ -78,7 +79,7 @@ TOOLS = {
     )
     for name in capabilities.COMMAND_ORDER
 }
-# The document creation commands; /image has its own readiness (image_tool).
+# The document creation commands; /image and /music have their own readiness.
 CREATION_TOOLS = tuple(
     capabilities.BY_ID[name].command
     for name in capabilities.names(group="document", order=capabilities.CREATE_ORDER)
@@ -169,6 +170,22 @@ STATUS = {
     "image_worker_failed": 502,
     "image_timeout": 504,
     "image_output_invalid": 502,
+    # Songs (ADR-233): the backend's codes and those of music_tool.
+    "music_disabled": 503,
+    "music_unavailable": 503,
+    "music_busy": 429,
+    "music_request_invalid": 422,
+    "music_gpu_unavailable": 503,
+    "music_vram_insufficient": 503,
+    "music_memory_insufficient": 503,
+    "music_disk_insufficient": 503,
+    "music_workdir_unavailable": 503,
+    "music_worker_failed": 502,
+    "music_timeout": 504,
+    "music_output_invalid": 502,
+    "music_refused": 422,
+    "music_text_invalid": 422,
+    "music_plan_failed": 503,
     # Media prompt translation, L0 screen and output safety (ADR-227 WP5, WP12).
     "media_prompt_refused": 422,
     "media_prompt_failed": 503,
@@ -1620,6 +1637,8 @@ class ChatTools:
         planner = hasattr(getattr(service, "inference", None), "plan")
         for name in (*CREATION_TOOLS, "image"):
             available[name] = self.creation_ready(name)
+        if music_tool.flag_on(self.app):
+            available["music"] = self.creation_ready("music")
         available["convert"] = store is not None and office_create.ready("convert")
         available["edit-docx"] = store is not None and planner and sandbox_ready()
         return dict(
@@ -1630,7 +1649,7 @@ class ChatTools:
         )
 
     def creation_ready(self, name):
-        """Report whether one creation tool (docx, xlsx, md, csv, pdf, pptx or image) can run now.
+        """Report whether one creation tool can run now.
 
         /status and the O2 registry both read this, so a model-selected creation tool is offered
         exactly when the explicit command would be reported available.
@@ -1642,10 +1661,14 @@ class ChatTools:
             return image_tool.backend_ready(
                 getattr(self.app.state, "image_backend", None)
             )
-        if name not in CREATION_TOOLS:
-            return False
         service = getattr(self.app.state, "product_harness", None)
         planner = hasattr(getattr(service, "inference", None), "plan")
+        if name == "music":
+            return planner and image_tool.backend_ready(
+                getattr(self.app.state, "music_backend", None)
+            )
+        if name not in CREATION_TOOLS:
+            return False
         if name == "pdf":
             # A PDF is a Word plan rendered and then converted by LibreOffice.
             return (
@@ -2037,3 +2060,7 @@ class ChatTools:
     async def tool_image(self, owner, call, run_id):
         """Generate one PNG with the local image backend and keep it as a new artifact (image.generate)."""
         return await image_tool.create_image(self, owner, call, run_id)
+
+    async def tool_music(self, owner, call, run_id):
+        """Generate one MP3 song with the local music backend and keep it as a new artifact."""
+        return await music_tool.create_music(self, owner, call, run_id)

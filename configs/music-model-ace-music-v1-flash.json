@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "model_id": "ace-music-v1-flash",
+  "name": "ACE Music V1 Flash for audio.cpp (GGUF Q8_0)",
+  "license": "ACE Music V1 Flash Community License Agreement; products must credit ACE Music",
+  "model": {
+    "repository": "audio-cpp/ACE-Music-V1-Flash-GGUF",
+    "revision": "61ee69f3f79198fad2618a53cb94059f6c5697f7",
+    "dir": "ace-music-v1-flash-q8-gguf",
+    "file": "ace-music-v1-flash-q8_0.gguf",
+    "bytes": 6772988896,
+    "sha256": "3b4269826d5229b4a7dfa0dabc31fed0a88217a99372372e7e0062f343fba2c6"
+  },
+  "runtime": {
+    "repository": "https://github.com/0xShug0/audio.cpp",
+    "commit": "cc4fc23255d8184e4d1ce1a4a20fe79a17cc8ae4",
+    "backend": "cuda",
+    "cuda_architectures": "89",
+    "binary": "audiocpp_cli"
+  },
+  "envelope": {
+    "measured": false,
+    "min_free_vram_mib": 4608,
+    "min_available_mib": 8192,
+    "min_seconds": 15,
+    "max_seconds": 120,
+    "worker_seconds": 170,
+    "threads": 6
+  }
+}

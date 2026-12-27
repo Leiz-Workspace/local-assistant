@@ -32,7 +32,7 @@ function frame(over = {}) {
 }
 
 test("the catalog names every phase 1 server tool once, in menu order", () => {
-  assert.deepEqual(TOOL_NAMES, ["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "image"]);
+  assert.deepEqual(TOOL_NAMES, ["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "music", "image"]);
   assert.deepEqual(TOOL_CATALOG.map((item) => item.name), [...TOOL_NAMES]);
   assert.ok(Object.isFrozen(TOOL_NAMES) && Object.isFrozen(TOOL_CATALOG));
   for (const item of TOOL_CATALOG) {
@@ -40,7 +40,7 @@ test("the catalog names every phase 1 server tool once, in menu order", () => {
     assert.ok(["R", "A"].includes(item.effect), item.name);
   }
   // Class A: the tools that write a new artifact.
-  assert.deepEqual(TOOL_CATALOG.filter((item) => item.effect === "A").map((item) => item.name), ["docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "image"]);
+  assert.deepEqual(TOOL_CATALOG.filter((item) => item.effect === "A").map((item) => item.name), ["docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "music", "image"]);
 });
 
 test("slash entries follow /status chat_tools: enabled, disabled with a reason, or absent", () => {
@@ -164,6 +164,15 @@ test("search, fetch, time, calc and read cards summarize their result as text", 
   assert.equal(image.summary, "anh-con-meo.png");
   assert.deepEqual(image.rows, [["Kích thước", "512×512 px"], ["Số bước", "25"], ["Seed", "4294967295"], ["Thiết bị", "cuda"]]);
   assert.ok(image.notes.some((note) => note.startsWith("Công cụ lớp A")));
+  const music = toolSummary(normalizeTool(frame({ name: "music", effect: "A", result: { artifact_id: ARTIFACT, name: "nhac-que-huong.mp3", title: "Quê hương", duration_seconds: 89.6, seed: 7, instrumental: false, model: "ACE Music V1 Flash", lyrics: "Dòng sông quê hương" } })));
+  assert.equal(music.title, "/music");
+  assert.equal(music.summary, "Quê hương");
+  assert.deepEqual(music.rows, [["Thời lượng", "1:30"], ["Seed", "7"]]);
+  // The lyrics are in the answer; the card never repeats them.
+  assert.ok(!JSON.stringify(music).includes("Dòng sông"));
+  const instrumental = toolSummary(normalizeTool(frame({ name: "music", effect: "A", result: { name: "nhac-nen.mp3", title: "", duration_seconds: 30, seed: 0, instrumental: true, lyrics: "" } })));
+  assert.equal(instrumental.summary, "nhac-nen.mp3");
+  assert.deepEqual(instrumental.rows, [["Thời lượng", "0:30"], ["Loại", "Nhạc không lời"], ["Seed", "0"]]);
   const read = toolSummary(normalizeTool(frame({ name: "read", result: { name: "a.pdf", unit: "page", first: 2, last: 4, total: 9 } })));
   assert.deepEqual(read.rows, [["Phạm vi", "trang 2–4 / 9"]]);
   assert.equal(toolSummary(normalizeTool(frame({ name: "read", result: { listing: true } }))).summary, "Danh sách tệp đã lưu");

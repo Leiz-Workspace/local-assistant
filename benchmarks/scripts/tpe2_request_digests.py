@@ -67,7 +67,7 @@ def oracle_args(case, position, tool):
         return {"file_id": runner.FIXTURE_FILE_ID, "pattern": "Ba Be"}
     if tool == "calc":
         return {"expression": "2+2"}
-    if tool == "image.generate":
+    if tool in {"image.generate", "music.generate"}:
         return {"prompt": case.prompt[:900]}
     if tool.startswith(("doc.", "sheet.", "deck.", "file.create_")):
         return {"request": prompt[:3900]}

@@ -6,7 +6,7 @@
 import { TOOL_NAMES, commandTool } from "./tools.js";
 
 // Rule identifiers in evaluation order; route_hints.py accepts exactly these.
-export const ROUTE_RULES = Object.freeze(["url", "attachment_edit", "create_word", "create_excel", "create_image", "date_question", "kb_documents", "search_keyword"]);
+export const ROUTE_RULES = Object.freeze(["url", "attachment_edit", "create_word", "create_excel", "create_image", "date_question", "kb_documents", "search_keyword", "create_music"]);
 export const MAX_SUGGESTIONS = 3;
 // Longer drafts get no suggestion, so the rules stay cheap on every keystroke.
 export const MAX_ROUTE_TEXT = 4000;
@@ -45,6 +45,12 @@ const CREATE_IMAGE = object(IMAGE_TARGET, "(?:tạo|create|make|generate)");
 // Creating a document, slide deck or table whose content may mention pictures: no /image chip then.
 const DOCUMENT_TARGET = "(?:slides?|trình chiếu|powerpoint|pptx|báo cáo|tài liệu|văn bản|bảng|document|report|presentation|spreadsheet|table)";
 const CREATE_DOCUMENT = object(DOCUMENT_TARGET, "(?:tạo|create|make|generate|soạn|viết|write)", `(?:${FILLER}|file|tệp|bài|bản|bộ)`);
+// "tạo bài hát", "sáng tác một bản nhạc", "make some background music"; not "nhạc sĩ" (composer),
+// "nhạc cụ" (instrument) or a music video.
+const MUSIC_TARGET = "(?:(?:bài|bản|đoạn|khúc) (?:hát|nhạc)|bài ca(?! dao)|ca khúc|nhạc(?! sĩ| sỹ| cụ| viện| công| trưởng| kịch| lý)|(?:background |instrumental )?music(?! videos?| players?| playlists?| apps?)|songs?|instrumental|jingle)";
+const CREATE_MUSIC = object(MUSIC_TARGET, "(?:tạo|create|make|generate|sáng tác|soạn|viết|làm|write|compose)");
+// With this many lines after the first one, the server takes them as the owner's own lyrics.
+const LYRIC_LINES = 3;
 const DRAW = words("vẽ|draw|sketch|paint");
 const CHART = words("biểu đồ|đồ thị|sơ đồ|lưu đồ|bảng|chart|graph|diagram|plot|table|flowchart");
 
@@ -96,6 +102,13 @@ export function searchQuery(text) {
 }
 
 const KEPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The /music draft: one line, or the request line followed by the owner's lyrics line by line. */
+function musicCommand(draft) {
+  const [head, ...rest] = draft.split(/\r?\n/);
+  if (rest.filter((line) => line.trim()).length < LYRIC_LINES) return `/music ${oneLine(draft)}`;
+  return `/music ${oneLine(head)}\n${rest.join("\n")}`;
+}
 
 /** The draft's .docx attachments as { name, id }; id is the kept upload's UUID or null. */
 function docxAttachments(attachments) {
@@ -168,6 +181,7 @@ export function suggestTools(text, { attachments = [], available = null } = {}) 
     const rest = query === oneLine(draft) && !draft.includes("\n") ? "" : `\n${draft}`;
     offer("search_keyword", "search", `/search ${query}${rest}`, `/search ${query}`);
   }
+  if (noFiles && !documentTask && CREATE_MUSIC.test(lower)) offer("create_music", "music", musicCommand(draft), "/music: tạo bài nhạc");
   return { rules, suggestions: suggestions.slice(0, MAX_SUGGESTIONS) };
 }
 

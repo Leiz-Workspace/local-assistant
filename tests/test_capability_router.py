@@ -71,8 +71,11 @@ def entry(name, scope="user"):
 
 
 def test_document_kinds_come_from_the_create_tools_mapping():
-    assert ALL_KINDS == tuple(c for c in CREATE_TOOLS.values() if c != "image")
-    assert "image" not in ALL_KINDS and len(ALL_KINDS) == len(CREATE_TOOLS) - 1
+    """Pictures have their own group; songs are never offered by the router (ADR-233)."""
+    others = ("image", "music")
+    assert ALL_KINDS == tuple(c for c in CREATE_TOOLS.values() if c not in others)
+    assert not set(others) & set(ALL_KINDS)
+    assert len(ALL_KINDS) == len(CREATE_TOOLS) - 2
 
 
 def test_enum_always_has_none_and_only_offerable_groups():
@@ -328,7 +331,9 @@ def test_widen_table():
     assert w("image").empty  # image tool not allowed by CreationFlags
     assert w("image", image_allowed=True).requested == {"image.generate"}
     for name, command in CREATE_TOOLS.items():
-        if command != "image":
+        if command == "music":
+            assert w("document:music").empty
+        elif command != "image":
             assert w(f"document:{command}").requested == {name}
     assert w("document:image").empty and w("document:nope").empty
     assert w("compute").code is True

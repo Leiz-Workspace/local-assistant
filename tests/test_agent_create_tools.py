@@ -42,7 +42,9 @@ from src.application.services.tool_registry import (
     IMAGE_TOOL_ENV,
     MAX_CREATE_ITEMS,
     MAX_ITEMS,
+    MUSIC_TOOL_ENV,
     PROMPT_CHARS,
+    PROMPT_TOOLS,
     REQUEST_CHARS,
     CreationFlags,
     ToolRegistry,
@@ -50,6 +52,7 @@ from src.application.services.tool_registry import (
 )
 from src.infrastructure import image_generation, office_create
 from src.infrastructure.artifact_store import ArtifactStore
+from src.infrastructure.music_generation import MUSIC_FLAG
 from tests.test_chat_tool_image import FakeBackend
 from tests.test_product_harness import PREFIX, FixtureInference, bearer, fixture_assets
 
@@ -65,7 +68,7 @@ READ_TOOLS = [
     "file.grep",
     "time.now",
 ]
-ALL_ON = CreationFlags(documents=True, image=True)
+ALL_ON = CreationFlags(documents=True, image=True, music=True)
 # The five creation tools measured before ADR-209. A catalog not narrowed by request offers
 # at most MAX_CREATE_ITEMS of them in order, so doc.create_pdf and deck.create_pptx (appended
 # after image.generate) are offered only when a message asks for them.
@@ -100,6 +103,7 @@ class ReadyTools:
         return SimpleNamespace(
             failed=False,
             code=None,
+            result=None,
             evidence=f"created {call.name}".encode(),
             artifacts=[row],
         )
@@ -319,7 +323,7 @@ class FakeReads:
 
 
 def test_creation_flags_are_off_by_default_and_image_needs_both():
-    """Only the exact value "1" enables a flag; the image flag alone enables nothing."""
+    """Only the exact value "1" enables a flag; the image or music flag alone enables nothing."""
     assert CreationFlags() == CreationFlags.from_environ({})
     assert (CREATE_TOOLS_ENV, IMAGE_TOOL_ENV) == (
         "ASSISTANT_AGENT_CREATE_TOOLS",
@@ -331,7 +335,11 @@ def test_creation_flags_are_off_by_default_and_image_needs_both():
     documents = CreationFlags.from_environ({CREATE_TOOLS_ENV: "1"})
     assert documents == CreationFlags(documents=True, image=False)
     both = CreationFlags.from_environ({CREATE_TOOLS_ENV: "1", IMAGE_TOOL_ENV: "1"})
-    assert both == ALL_ON
+    assert both == CreationFlags(documents=True, image=True)
+    every = {CREATE_TOOLS_ENV: "1", IMAGE_TOOL_ENV: "1", MUSIC_TOOL_ENV: "1"}
+    assert CreationFlags.from_environ(every) == ALL_ON
+    assert CreationFlags.from_environ({MUSIC_TOOL_ENV: "1"}) == CreationFlags()
+    assert MUSIC_TOOL_ENV == MUSIC_FLAG
     ready = ReadyTools(CREATE_TOOLS.values())
 
     def offered(creation):
@@ -343,7 +351,8 @@ def test_creation_flags_are_off_by_default_and_image_needs_both():
 
     assert offered(CreationFlags()) == []
     assert offered(CreationFlags(image=True)) == ["image.generate"]
-    documents_only = [name for name in CREATE_TOOLS if name != "image.generate"]
+    assert offered(CreationFlags(music=True)) == ["music.generate"]
+    documents_only = [name for name in CREATE_TOOLS if name not in PROMPT_TOOLS]
     assert offered(documents) == documents_only[:MAX_CREATE_ITEMS]
     assert offered(both) == MEASURED_CREATE
     # The default registry, as any caller that does not pass the flags, offers none.
@@ -373,14 +382,14 @@ def test_descriptions_are_distinct_and_bilingual():
 
 
 def test_creation_schemas_and_grammar():
-    """Documents take {request}, images take {prompt}; the grammar has one variant each."""
+    """Documents take {request}, images and songs take {prompt}; the grammar has one variant each."""
     for name in CREATE_TOOLS:
         # One ready tool per catalog, so every creation tool gets its grammar variant.
         catalog = full_registry(ReadyTools({CREATE_TOOLS[name]})).catalog()
         schema = build_action_schema(catalog)
         key, limit = (
             ("prompt", PROMPT_CHARS)
-            if name == "image.generate"
+            if name in PROMPT_TOOLS
             else ("request", REQUEST_CHARS)
         )
         assert ARGS_SCHEMAS[name] == {
@@ -409,9 +418,7 @@ async def test_validator_agrees_with_schema(name):
     tools = ReadyTools({CREATE_TOOLS[name]})
     registry = full_registry(tools)
     key, limit = (
-        ("prompt", PROMPT_CHARS)
-        if name == "image.generate"
-        else ("request", REQUEST_CHARS)
+        ("prompt", PROMPT_CHARS) if name in PROMPT_TOOLS else ("request", REQUEST_CHARS)
     )
     result = await registry.execute(name, {key: "x" * limit})
     assert result.text == f"created {CREATE_TOOLS[name]}"
@@ -486,7 +493,7 @@ def test_creation_seconds_cover_the_slowest_ready_tool():
     assert creation_seconds(every, CreationFlags(documents=True)) == max(
         chat_tools.TOOLS[explicit].seconds
         for explicit in CREATE_TOOLS.values()
-        if explicit != "image"
+        if explicit not in ("image", "music")
     )
     assert creation_seconds(ReadyTools({"image"}), CreationFlags(documents=True)) == 0
     registry = full_registry(ReadyTools({"md", "csv"}))

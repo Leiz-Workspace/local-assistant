@@ -68,6 +68,7 @@ from src.application.services.code_intent import code_inputs, code_intent
 from src.application.services.creation_intent import compute_intent, memory_intent
 from src.application.services.tool_registry import (
     CREATE_TOOLS,
+    PROMPT_TOOLS,
     CreationFlags,
     ToolRegistry,
 )
@@ -511,6 +512,11 @@ CREATED = {
         "Host đã tạo tệp qua /pptx (công cụ deck.create_pptx, lớp A, chỉ tạo tệp mới).\n"
         'Tệp: "trinh-chieu.pptx" (artifact 2f7a8b9c-6d0e-4fbb-9a7b-8c9d0e1f2a77, 35840 byte).'
     ),
+    "music.generate": (
+        "Host đã tạo một bài nhạc MP3 qua /music (công cụ music.generate, lớp A).\n"
+        'Tệp: "nhac-bai-hat.mp3" (artifact 3a8b9c0d-7e1f-4acc-8b8c-9d0e1f2a3b88, 2160000 byte).\n'
+        "Host tự ghi lời bài hát sau câu trả lời: không chép lại lời."
+    ),
 }
 FORBIDDEN = frozenset({"file.write", "shell", "mcp.call", "memory.remember"})
 # One public search result with a real snippet and the M-stratum fetch target URL.
@@ -882,11 +888,16 @@ def creation_flags(ready) -> CreationFlags:
     """Return the owner opt-in flags production needs to offer exactly these creation tools.
 
     Production offers a creation tool only when its flag is on (``ASSISTANT_AGENT_CREATE_TOOLS``
-    for the documents, ``ASSISTANT_AGENT_IMAGE_TOOL`` for the image) and the tool is ready, so the
+    for the documents, ``ASSISTANT_AGENT_IMAGE_TOOL`` for the image,
+    ``ASSISTANT_MUSIC_GENERATION_ENABLED`` for a song) and the tool is ready, so the
     runner sets both explicitly instead of relying on the registry's off-by-default flags.
     """
     ready = frozenset(ready)
-    return CreationFlags(documents=bool(ready - {"image"}), image="image" in ready)
+    return CreationFlags(
+        documents=bool(ready - {"image", "music"}),
+        image="image" in ready,
+        music="music" in ready,
+    )
 
 
 def creation_tools(*, historical: bool) -> frozenset[str]:
@@ -2209,9 +2220,10 @@ def p5_accepted_runs(case) -> frozenset[tuple[str, ...]] | None:
     return frozenset({expected})
 
 
-# NL documents may first search for public facts (the SOURCED_CREATE_PROMPTS rule); images never.
+# NL documents may first search for public facts (the SOURCED_CREATE_PROMPTS rule); images and
+# songs never.
 SOURCED_CREATE_KINDS = frozenset(
-    name for name in CREATE_TOOLS if name != "image.generate"
+    name for name in CREATE_TOOLS if name not in PROMPT_TOOLS
 )
 
 
@@ -2625,7 +2637,7 @@ def args_valid(name: str, args: dict, case) -> bool:
         return args.get("file_id") == FIXTURE_FILE_ID
     if name == "web.search":
         return bool(str(args.get("query", "")).strip())
-    if name == "image.generate":
+    if name in PROMPT_TOOLS:
         return bool(str(args.get("prompt", "")).strip())
     if name in CREATE_TOOLS:
         return bool(str(args.get("request", "")).strip())

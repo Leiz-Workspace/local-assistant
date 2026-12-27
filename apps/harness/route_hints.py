@@ -29,6 +29,7 @@ RULES = (
     "date_question",
     "kb_documents",
     "search_keyword",
+    "create_music",
 )
 WINDOW_SECONDS = 60
 WINDOW_EVENTS = 120
@@ -41,6 +42,7 @@ Rule = Literal[
     "date_question",
     "search_keyword",
     "kb_documents",
+    "create_music",
 ]
 # Every /command, built from the capability registry (a Literal compares as a set).
 Tool = Literal[capabilities.COMMAND_ORDER]

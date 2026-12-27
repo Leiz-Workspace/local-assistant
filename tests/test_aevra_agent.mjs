@@ -14,6 +14,7 @@ const {
   AGENT_TOOLS,
   API_ROOT,
   MAX_AGENT_STEPS,
+  MAX_PLAYER_BYTES,
   MAX_THUMBNAIL_BYTES,
   agentStepView,
   artifactContentUrl,
@@ -21,6 +22,8 @@ const {
   mergeAgentStep,
   normalizeAgentEvent,
   normalizeStoredStep,
+  playerArtifacts,
+  playerKind,
   settleAgentSteps,
   thumbnailArtifacts,
 } = agent;
@@ -166,6 +169,30 @@ test("only bounded raster images of an allowed type get a thumbnail", () => {
   const docx = { id: "8f14e45f-ceea-467a-9575-6f7d2f9f2c11", name: "bao-cao.docx", media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", size: 9000 };
   assert.deepEqual(thumbnailArtifacts([docx, image()]).map((item) => item.id), [ID]);
   assert.deepEqual(thumbnailArtifacts(undefined), []);
+});
+
+test("only bounded stored audio and video of a known type get a player", () => {
+  const song = (over = {}) => image({ name: "nhac.mp3", media_type: "audio/mpeg", tool: "music.generate", ...over });
+  assert.equal(playerKind(song()), "audio");
+  assert.equal(playerKind(song({ media_type: "audio/wav" })), "audio");
+  assert.equal(playerKind(song({ media_type: "video/mp4" })), "video");
+  assert.equal(playerKind(song({ size: MAX_PLAYER_BYTES })), "audio");
+  for (const over of [
+    { media_type: "audio/ogg" },
+    { media_type: "AUDIO/MPEG" },
+    { media_type: "toString" },
+    { media_type: "text/html" },
+    { size: 0 },
+    { size: 1.5 },
+    { size: MAX_PLAYER_BYTES + 1 },
+    { id: "../../status" },
+    { id: ID.toUpperCase() },
+  ]) assert.equal(playerKind(song(over)), null, JSON.stringify(over));
+  assert.equal(playerKind(null), null);
+  assert.deepEqual(playerArtifacts([image(), song()]).map((item) => item.name), ["nhac.mp3"]);
+  assert.deepEqual(playerArtifacts(undefined), []);
+  // A player never joins the thumbnails, which feed <img>.
+  assert.equal(hasThumbnail(song()), false);
 });
 
 test("thumbnails load from the same-origin artifact content route only", () => {

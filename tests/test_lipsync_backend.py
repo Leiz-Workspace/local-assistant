@@ -563,6 +563,8 @@ def test_the_committed_config_pins_the_planned_files():
         ["--cuda-arch", "8"],
         ["--cuda-arch"],
         ["--offline"],
+        ["--model-set", "all"],
+        ["--model-set"],
     ],
 )
 def test_the_build_script_refuses_bad_arguments_before_any_work(argv, tmp_path):
@@ -575,6 +577,26 @@ def test_the_build_script_refuses_bad_arguments_before_any_work(argv, tmp_path):
     )
     assert completed.returncode == 2 and completed.stdout == ""
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_build_script_keeps_the_music_build_in_its_own_root():
+    """ADR-233: the model set changes one flag and the root, nothing else."""
+
+    def printed(*argv):
+        return subprocess.run(
+            ["/bin/bash", str(ROOT / "scripts/build_audio_cpp.sh"), *argv, "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+            env={"HOME": "/home/fixture", "PATH": "/usr/bin:/bin"},
+        ).stdout
+
+    default = printed()
+    assert printed("--model-set", "latentsync") == default
+    assert printed("--model-set", "ace_music") == default.replace(
+        "/aevra/audio-cpp/", "/aevra/audio-cpp-music/"
+    ).replace("AUDIOCPP_MODELS=latentsync", "AUDIOCPP_MODELS=ace_music")
 
 
 def mutate(value, path, new):

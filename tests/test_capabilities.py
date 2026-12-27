@@ -4,6 +4,7 @@ import ast
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -164,6 +165,7 @@ def test_taint_lists_are_derived_and_d3_is_fixed():
         "image.generate",
         "doc.create_pdf",
         "deck.create_pptx",
+        "music.generate",
     }
     assert memory_policy.UNTAINTED_EXPLICIT_TOOLS == {
         "time",
@@ -175,6 +177,7 @@ def test_taint_lists_are_derived_and_d3_is_fixed():
         "image",
         "pdf",
         "pptx",
+        "music",
     }
     # ADR-210 §19 question 3 (owner, 2026-12-10): PDF and PowerPoint carry the same flags
     # as Word and Excel.
@@ -210,6 +213,13 @@ def test_status_order_is_pinned():
     tools = chat_tools.ChatTools(
         type("App", (), {"state": State()})(), fetcher=object(), office=object()
     )
+    # ADR-233: "music" is listed only while its flag is on, so /status stays as it was.
+    assert tuple(tools.capabilities(False)["tools"]) == tuple(
+        name for name in capabilities.STATUS_ORDER if name != "music"
+    )
+    for reason, listed in (("music_disabled", False), ("music_weights_missing", True)):
+        tools.app.state.music_readiness = SimpleNamespace(ready=False, reason=reason)
+        assert ("music" in tools.capabilities(True)["tools"]) is listed
     assert tuple(tools.capabilities(False)["tools"]) == capabilities.STATUS_ORDER
 
 

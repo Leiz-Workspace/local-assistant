@@ -411,6 +411,10 @@ EXECUTED: frozenset[str] = frozenset({"completed", "failed"})
 # The built-in creation tools (tool_registry.CREATE_TOOLS; a test keeps them equal) and the
 # file kind each makes, as the host names it in UNMADE_NOTE.
 CREATION_KINDS: dict[str, str] = capabilities.creation_kinds()
+# The creation tools that write a document, unlike a picture or a song.
+DOCUMENT_KINDS: frozenset[str] = frozenset(
+    capabilities.names(group="document", order=capabilities.CREATE_ORDER)
+)
 
 # At most this many web.fetch steps run in one turn. A completed fetch is followed by another
 # only while a page the owner's latest message names is still unread (round 13 audit: a
@@ -1203,7 +1207,8 @@ EDIT_NUDGE = (
     "khi thật sự không có gì để sửa, và không nói là đã sửa hay đã lưu."
 )
 # ADR-203 §29: the same single reminder when the user asked for a new document and the model
-# wrote its content in the chat. An image is left out: nobody wants one made by a reminder.
+# wrote its content in the chat. An image or a song is left out: nobody wants one made by a
+# reminder.
 CREATE_NUDGE = (
     "[Host] Chưa có tệp nào được tạo: bạn chưa gọi {tools}. Người dùng yêu cầu một tệp mới; "
     "hãy gọi tool đó ngay bây giờ với đúng yêu cầu của họ, chỗ thiếu thông tin riêng thì để "
@@ -1234,7 +1239,7 @@ def documents_due(requested, offered, previous):
     """
     if set(previous) - (CREATE_AFTER - {EDIT_TOOL, CHART_TOOL}):
         return []
-    return [name for name in requested if name in offered and name != "image.generate"]
+    return [name for name in requested if name in offered and name in DOCUMENT_KINDS]
 
 
 def earlier_run(action_history, tool, args):

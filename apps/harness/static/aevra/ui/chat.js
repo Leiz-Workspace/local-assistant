@@ -1,5 +1,5 @@
-/** Conversation view: messages, tool cards, live agent steps, artifact chips and thumbnails, reasoning, statistics, actions and version navigation. */
-import { agentStepView, stepsSummaryView, artifactContentUrl, connectorApprovalNotice, connectorApprovalView, memoryApprovalNotice, memoryApprovalView, planCardView, thumbnailArtifacts } from "../agent.js";
+/** Conversation view: messages, tool cards, live agent steps, artifact chips, thumbnails and media players, reasoning, statistics, actions and version navigation. */
+import { agentStepView, stepsSummaryView, artifactContentUrl, connectorApprovalNotice, connectorApprovalView, memoryApprovalNotice, memoryApprovalView, planCardView, playerArtifacts, playerKind, thumbnailArtifacts } from "../agent.js";
 import { ERRORS, describe } from "../api.js";
 import { droppedPairs, fallbackText } from "../context.js";
 import { uploadPicture } from "../image_edit.js";
@@ -7,7 +7,7 @@ import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
 import { renderMarkdown } from "../markdown.js";
 import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
 import { settings } from "../settings.js";
-import { previewKind, toolSpec, toolSummary } from "../tools.js";
+import { MUSIC_TOOL, previewKind, toolSpec, toolSummary } from "../tools.js";
 import { siblings } from "../tree.js";
 import { codeRunView } from "./code_run_view.js";
 import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon } from "./dom.js";
@@ -51,6 +51,8 @@ function hostOf(url) {
 const ARTIFACT_ICONS = { table: "table", image: "image", svg: "image" };
 // Thumbnail elements kept across re-renders so an image is fetched once per page, not on every render.
 const MAX_THUMBNAILS = 48;
+// Players that hold their file in memory; the oldest one that is not playing gives it back.
+const MAX_PLAYERS = 8;
 
 function stats(message) {
   const parts = [];
@@ -78,6 +80,10 @@ export function createChatView(handlers) {
   const toolOpen = new Map();
   // Message id + artifact id -> thumbnail button; oldest entries are dropped first.
   const thumbnails = new Map();
+  // Message id + artifact id -> started player. Reusing the element keeps playback across re-renders.
+  const players = new Map();
+  // Answers this page saw streaming; the newest one loads its audio by itself once it finishes.
+  const live = new Set();
   let streamingNodes = null;
   let pendingFocus = null;
   let pendingFrame = 0;
@@ -231,7 +237,7 @@ export function createChatView(handlers) {
   function artifactChip(artifact, messageId) {
     const kind = previewKind(artifact);
     return h("div", { class: "artifact-chip", dataset: { artifact: artifact.id } },
-      icon(ARTIFACT_ICONS[kind] || "file"),
+      icon(ARTIFACT_ICONS[kind] || (playerKind(artifact) === "audio" ? "music" : "file")),
       h("span", { class: "artifact-info" }, h("span", { class: "chip-name", text: artifact.name, title: artifact.name }), h("small", { text: formatBytes(artifact.size) })),
       h("span", { class: "artifact-actions" },
         h("button", { type: "button", class: "chip-action", dataset: { act: "download" }, "aria-label": `Tải về ${artifact.name}`, on: { click: () => handlers.onDownload?.(artifact) } }, icon("download"), h("span", { text: "Tải về" })),
@@ -404,6 +410,106 @@ export function createChatView(handlers) {
     return button;
   }
 
+  /**
+   * One media player: a button until its file is loaded, then the audio or video element over a blob URL.
+   * onStart registers it before each load; drop() frees the file and shows the button again.
+   */
+  function createPlayer(artifact, onStart) {
+    const kind = playerKind(artifact);
+    const act = `player-${artifact.id}`;
+    const slot = h("div", { class: "player-slot" });
+    // The model licence asks for this visible credit.
+    const credit = kind === "audio" && artifact.tool === MUSIC_TOOL
+      ? h("small", { class: "player-credit" }, "Tạo bằng ", h("a", { href: "https://acemusic.ai", target: "_blank", rel: "noopener noreferrer", text: "ACE Music" }))
+      : null;
+    let request = null;
+    let media = null;
+    let url = null;
+
+    function show(...content) {
+      const hadFocus = slot.contains(document.activeElement);
+      slot.replaceChildren(...content);
+      if (hadFocus) slot.querySelector("[data-act]")?.focus({ preventScroll: true });
+    }
+
+    function button(iconName, text, extra) {
+      return h("button", { type: "button", class: "chip-action", dataset: { act }, "aria-label": `${text} ${artifact.name}`, ...extra }, icon(iconName), h("span", { text }));
+    }
+
+    function release() {
+      request?.abort();
+      if (url) URL.revokeObjectURL(url);
+      request = media = url = null;
+    }
+
+    function idle() {
+      show(button("runs", kind === "audio" ? "Nghe" : "Xem video", { on: { click: () => start(true) } }));
+    }
+
+    function fail(text) {
+      release();
+      show(h("span", { class: "tool-error-text", role: "alert", text }), button("refresh", "Thử lại", { on: { click: () => start(true) } }));
+    }
+
+    async function start(play) {
+      onStart();
+      release();
+      const current = request = new AbortController();
+      show(button("refresh", "Đang tải…", { "aria-disabled": "true" }));
+      let blob;
+      try {
+        blob = await handlers.loadMedia(artifact, current.signal);
+      } catch (error) {
+        if (request !== current) return;
+        // The session overlay already explains a lost session.
+        if (error?.code === "session_required") idle();
+        else fail(error?.status === 404 ? "Tệp này không còn trên máy chủ nên không phát được." : describe(error));
+        return;
+      }
+      if (request !== current) return;
+      request = null;
+      // The type comes from PLAYER_MEDIA, never from the response.
+      url = URL.createObjectURL(blob.slice(0, blob.size, artifact.media_type));
+      const element = media = h(kind, { controls: true, preload: "metadata", playsinline: kind === "video", "aria-label": artifact.name, dataset: { act }, src: url });
+      element.addEventListener("error", () => {
+        if (media === element) fail("Trình duyệt không phát được tệp này; hãy bấm Tải về để mở bằng ứng dụng khác.");
+      });
+      show(element);
+      // The browser may refuse to start by itself; the controls still work.
+      if (play) element.play?.()?.catch(() => {});
+    }
+
+    idle();
+    return {
+      node: h("div", { class: `media-player ${kind}`, title: artifact.name }, slot, credit),
+      start,
+      playing: () => media?.paused === false,
+      drop() { release(); idle(); },
+    };
+  }
+
+  /** The player of one artifact; autoLoad fetches an audio file without a click and does not play it. */
+  function mediaPlayer(message, artifact, autoLoad) {
+    const key = `${message.id}:${artifact.id}`;
+    const kept = players.get(key);
+    if (kept) {
+      players.delete(key);
+      players.set(key, kept);
+      return kept.node;
+    }
+    const player = createPlayer(artifact, () => {
+      players.delete(key);
+      while (players.size >= MAX_PLAYERS) {
+        const [oldest, entry] = [...players].find(([, item]) => !item.playing()) || players.entries().next().value;
+        players.delete(oldest);
+        entry.drop();
+      }
+      players.set(key, player);
+    });
+    if (autoLoad && playerKind(artifact) === "audio") player.start(false);
+    return player.node;
+  }
+
   /** Under an answer whose context lost old pairs: the count, and on the latest answer "Tóm tắt thay vì bỏ". */
   function fallbackNotice(message, busy, latest) {
     const count = droppedPairs(message.context);
@@ -456,6 +562,9 @@ export function createChatView(handlers) {
     const toolRunning = tools.some((record) => record.state === "running")
       || (Array.isArray(message.agentSteps) && message.agentSteps.some((step) => step?.state === "running"));
     const images = thumbnailArtifacts(artifacts);
+    const playable = handlers.loadMedia ? playerArtifacts(artifacts) : [];
+    if (streaming) live.add(message.id);
+    const fresh = latest && !streaming && live.delete(message.id);
     const notices = [];
     if (streaming && !message.content && !message.reasoning && !toolRunning) notices.push(h("p", { class: "pending", text: message.waiting || "Aevra đang xử lý…" }));
     if (message.status === "stopped") notices.push(h("div", { class: "message-note" }, h("p", { class: "note", text: "Đã dừng theo yêu cầu." }), retryButton(message, busy)));
@@ -483,6 +592,7 @@ export function createChatView(handlers) {
       memoryChanges(message),
       artifacts.length ? h("div", { class: "artifact-chips", role: "group", "aria-label": "Tệp Aevra đã tạo" }, artifacts.map((artifact) => artifactChip(artifact, message.id))) : null,
       images.length ? h("div", { class: "artifact-thumbs", role: "group", "aria-label": "Ảnh Aevra đã tạo" }, images.map((artifact) => thumbnail(message, artifact))) : null,
+      playable.length ? h("div", { class: "artifact-players", role: "group", "aria-label": "Nhạc và video Aevra đã tạo" }, playable.map((artifact) => mediaPlayer(message, artifact, fresh))) : null,
       reasoningBlock(message, streaming),
       body,
       notices,

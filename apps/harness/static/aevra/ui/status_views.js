@@ -1,5 +1,5 @@
 /** Server status views for Settings: running models with the stack switch, capabilities and chat services. */
-import { api, describe, request } from "../api.js";
+import { ERRORS, api, describe, request } from "../api.js";
 import { serviceRows } from "../capabilities.js";
 import { NO_TOOLS_TEXT, modelNote, profileBadge, profileName } from "../profile.js";
 import { UNKNOWN_SWITCH, canSwitch, recentFailure, switchBusy, switchBusyText, switchFailureText, switchFooter } from "../stack.js";
@@ -82,10 +82,14 @@ export function capabilityRows(status) {
   const ragDetail = rag.ready === true
     ? `index ${rag.indexing ? "bật" : "tắt"} · tìm ${rag.search ? "bật" : "tắt"}`
     : (Array.isArray(rag.reasons) && rag.reasons.length ? rag.reasons.slice(0, 3).join(", ") : "not_wired");
-  const imageDetail = status.image_capability?.chat === true ? "SD 1.5 cục bộ · /image trong chat" : (status.image_capability?.reason || (status.image_generation ? "configured" : "not_configured"));
+  const imageDetail = status.image_capability?.chat === true ? "Tạo ảnh trên máy · /image trong chat" : (status.image_capability?.reason || (status.image_generation ? "configured" : "not_configured"));
+  const musicReason = status.music_capability?.reason || "";
+  const musicDetail = status.music_capability?.chat === true ? "Tạo nhạc trên máy · /music trong chat" : ERRORS[musicReason] || musicReason;
   return [
     capabilityRow("Workspace tools (chỉ đọc)", status.workspace_tools, status.tools_authorized === false ? NO_TOOLS_TEXT : ""),
     capabilityRow("Tạo ảnh", status.image_generation, imageDetail),
+    // Older servers do not report music at all.
+    ...(status.music_generation === undefined ? [] : [capabilityRow("Tạo nhạc", status.music_generation, musicDetail)]),
     capabilityRow("Tạo video", status.video_generation),
     capabilityRow("Tự chọn tool", status.autonomous_tool_selection),
     capabilityRow("RAG tài liệu (index + knowledge.search)", rag.ready === true, ragDetail),

@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
-from apps.harness import chat_tools
+from apps.harness import chat_tools, music_tool
 from src.application.services import capabilities, capability_router
 from src.application.ports.skill_source import (
     MAX_LOADED_SKILLS,
@@ -258,6 +258,9 @@ MAX_CREATE_ITEMS = 5
 # tool needs both flags, on top of the image backend's readiness.
 CREATE_TOOLS_ENV = "ASSISTANT_AGENT_CREATE_TOOLS"
 IMAGE_TOOL_ENV = "ASSISTANT_AGENT_IMAGE_TOOL"
+# Songs have one switch for the command and the agent (ADR-233): the backend's own flag.
+MUSIC_TOOL_ENV = "ASSISTANT_MUSIC_GENERATION_ENABLED"
+MUSIC_TOOL = "music.generate"
 # Effect A creation tools (ADR-203 §5): registry name -> the explicit chat tool it runs. Each
 # writes one new validated artifact and never overwrites an input.
 CREATE_TOOLS = capabilities.create_tools()
@@ -265,6 +268,8 @@ REQUEST_CHARS = 4000
 # Files of running text: planned from the user's own line when the model's wording is wrong.
 PROSE_CREATE = ("docx", "md", "pdf")
 PROMPT_CHARS = 1000
+# Tools that take a short "prompt"; the others take the user's full "request".
+PROMPT_TOOLS = ("image.generate", MUSIC_TOOL)
 CREATE_DESCRIPTIONS = capabilities.descriptions(capabilities.CREATE_ORDER)
 # Distinct, bilingual descriptions: the model chooses between these by description only.
 FILE_DESCRIPTIONS = capabilities.descriptions(
@@ -340,9 +345,12 @@ ARGS_SCHEMAS: dict[str, dict[str, Any]] = {
     **{
         name: _object_args({"request": _text(REQUEST_CHARS)}, ("request",))
         for name in CREATE_TOOLS
-        if name != "image.generate"
+        if name not in PROMPT_TOOLS
     },
-    "image.generate": _object_args({"prompt": _text(PROMPT_CHARS)}, ("prompt",)),
+    **{
+        name: _object_args({"prompt": _text(PROMPT_CHARS)}, ("prompt",))
+        for name in PROMPT_TOOLS
+    },
     # The form of a turn without data inputs: no "files" property at all, so the closed
     # object cannot carry an invented file id (code_run_args_schema adds it per turn).
     "code.run": _object_args({"code": _text(CODE_CHARS)}, ("code",)),
@@ -681,13 +689,15 @@ class CreationFlags:
     # Creation tools the current user message asks for (creation_intent). None means the
     # caller did not narrow by request; production always narrows with for_request().
     requested: frozenset | None = None
+    music: bool = False
 
     @classmethod
     def from_environ(cls, environ):
-        """Read the two opt-in flags; only the exact value "1" enables a flag."""
+        """Read the opt-in flags; only the exact value "1" enables a flag."""
         documents = environ.get(CREATE_TOOLS_ENV, "0") == "1"
         image = documents and environ.get(IMAGE_TOOL_ENV, "0") == "1"
-        return cls(documents=documents, image=image)
+        music = documents and environ.get(MUSIC_TOOL_ENV, "0") == "1"
+        return cls(documents=documents, image=image, music=music)
 
     def for_request(self, text, previous=None):
         """Narrow to the kinds of artifact the user's own message asks to create.
@@ -695,11 +705,16 @@ class CreationFlags:
         ``previous`` is the assistant turn right before that message, if any: a short
         agreeing reply ("Có, làm đi") then asks for exactly the kinds that turn offered.
         """
-        from src.application.services.creation_intent import creation_intent
-
-        return CreationFlags(
-            self.documents, self.image, creation_intent(text, previous)
+        from src.application.services.creation_intent import (
+            creation_intent,
+            music_intent,
         )
+
+        song, rest = music_intent(text, previous) if self.music else (False, text)
+        requested = creation_intent(rest, previous)
+        if song:
+            requested |= {MUSIC_TOOL}
+        return replace(self, requested=requested)
 
     def allows(self, name):
         """Say whether one registry creation tool may enter the O2 catalog."""
@@ -707,6 +722,8 @@ class CreationFlags:
             return False
         if self.requested is not None and name not in self.requested:
             return False
+        if name == MUSIC_TOOL:
+            return self.music
         return self.image if name == "image.generate" else self.documents
 
 
@@ -932,6 +949,8 @@ class ToolRegistry:
         self.file_edit = file_edit is True and self.file_code
         if self.file_code:
             self.code_requested = True
+        # What the host itself adds after the turn's answer: the lyrics of a new song (ADR-233).
+        self.host_texts = []
         # Files earlier code.run steps of this turn stored, newest first; later runs find
         # them in the working directory too, read-only (ADR-222).
         self.file_outputs = []
@@ -1955,7 +1974,7 @@ class ToolRegistry:
         explicit = CREATE_TOOLS[name]
         key, limit = (
             ("prompt", PROMPT_CHARS)
-            if name == "image.generate"
+            if name in PROMPT_TOOLS
             else ("request", REQUEST_CHARS)
         )
 
@@ -1963,7 +1982,7 @@ class ToolRegistry:
             args = self._fitting_arguments(name, args)
             creation_text(args, key, limit)
             argument = self._argument(name, args)
-            if name == "image.generate":
+            if name in PROMPT_TOOLS:
                 argument = " ".join(argument.split())
             elif self.after_failed_read:
                 argument = argument.strip() + "\n\n" + UNSOURCED_NOTE
@@ -1978,7 +1997,7 @@ class ToolRegistry:
                 # (ADR-210 §9.3); no creation tool opens a file by them today.
                 attachments=self.attachments,
                 attachment_ids=self.attachment_ids,
-                sources=None if name == "image.generate" else self.sources,
+                sources=None if name in PROMPT_TOOLS else self.sources,
                 owner_text=self._owner_text(),
                 given=self.given,
                 read=self.read,
@@ -1988,6 +2007,8 @@ class ToolRegistry:
                 error = RuntimeError(outcome.code or "tool_failed")
                 error.code = outcome.code or "tool_failed"
                 raise error
+            if name == MUSIC_TOOL:
+                self.host_texts.append(music_tool.host_text(outcome.result))
             return ToolResult(
                 outcome.evidence.decode("utf-8", "replace"),
                 tuple(outcome.artifacts),
@@ -2241,7 +2262,7 @@ class ToolRegistry:
             return str(args.get("query", ""))
         if name == "web.fetch":
             return str(args.get("url", ""))
-        if name == "image.generate":
+        if name in PROMPT_TOOLS:
             return str(args.get("prompt", ""))
         if name == "file.read_range":
             return " ".join(

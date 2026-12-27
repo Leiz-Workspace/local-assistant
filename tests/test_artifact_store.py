@@ -653,3 +653,11 @@ def test_tool_write_at_the_item_limit_evicts_only_tool_artifacts(state, monkeypa
     store.put(owner, b"u", name="fourth.pdf", kind="files", source="upload")
     assert uploads[0]["id"] not in {row["id"] for row in store.list(owner, "files")}
     store.close()
+
+
+def test_a_song_is_kept_as_an_mp3(state):
+    """ADR-233: music.generate keeps audio/mpeg under its own suffix."""
+    store = open_store(state)
+    row = store.put(uuid4(), b"ID3", name="nhac-mua-he.mp3", tool="music.generate")
+    assert row["media_type"] == "audio/mpeg" and row["name"] == "nhac-mua-he.mp3"
+    store.close()

@@ -385,8 +385,10 @@ def skill_catalog_block(skill_catalog):
     return SKILL_CATALOG_HEAD + json.dumps(rows, ensure_ascii=False)
 
 
-# The creation tools that write a document; an image carries no sourced facts.
-DOCUMENT_CREATE_TOOLS = CREATE_TOOL_NAMES - {"image.generate"}
+# The creation tools that write a document; an image or a song carries no sourced facts.
+DOCUMENT_CREATE_TOOLS = frozenset(
+    capabilities.names(group="document", order=capabilities.CREATE_ORDER)
+)
 
 # Sent only when the step catalog offers a creation tool (agent creation flags on).
 CREATE_ACTION_POLICY = (
