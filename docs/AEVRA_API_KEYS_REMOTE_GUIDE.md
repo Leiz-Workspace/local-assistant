@@ -331,7 +331,7 @@ def attach(path, media_type):
     """Send one file for extraction; return the attachment for a chat turn."""
     with open(path, "rb") as handle:
         response = httpx.post(
-            f"{AEVRA}/attachments/extract", content=handle.read(), timeout=960,
+            f"{AEVRA}/attachments/extract", content=handle.read(), timeout=1020,
             headers={**HEADERS, "Content-Type": media_type,
                      "X-Aevra-Filename": quote(os.path.basename(path))},
         )

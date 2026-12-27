@@ -49,6 +49,13 @@ REFUSED = re.compile(
 SOURCE_SHARE = 0.05
 # How the chat route encodes an attachment (``attachment_evidence``).
 ATTACHED = "Attached file: "
+# Heads the one line a local model wrote about an attached picture. The chat sees that line,
+# never the picture: the label keeps it from guessing further details.
+DESCRIPTION_LABEL = (
+    "Mô tả hình ảnh (mô hình thị giác local tự viết, có thể sai; chi tiết không nêu ở đây thì "
+    "chưa biết):"
+)
+DESCRIBED = re.compile(re.escape(DESCRIPTION_LABEL) + r"\n[^\n]*")
 
 
 def normal(text):
@@ -60,11 +67,12 @@ def wants_east_asian(words, sources=()):
     """Tell whether the file may hold East Asian characters.
 
     ``words`` is what the owner wrote or attached: one such character, or a word that asks
-    for the script, is enough. ``sources`` are read results, judged by their share.
+    for the script, is enough; a model's description of an attached picture is not the
+    owner's. ``sources`` are read results, judged by their share.
     """
     if any(
         FOUND.search(text) or ASKED.search(REFUSED.sub(" ", normal(text)))
-        for text in words
+        for text in (DESCRIBED.sub(" ", text) for text in words)
     ):
         return True
     return any(

@@ -10,6 +10,7 @@ import os
 import tempfile
 import unicodedata
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -19,7 +20,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from process_probe import marked_processes, reap_survivors
 
-from apps.harness import attachments
+from apps.harness import attachments, picture_description
 from apps.harness.assets import PIN, VERSION
 from apps.harness.main import compose
 from src.application.services.file_storage_policy import StoragePolicyError
@@ -69,17 +70,29 @@ class MockCore:
     """Answer /v1/models and one structured vision reply, recording requests without real inference."""
 
     def __init__(self, *, alias=CORE_ALIAS, finish="stop", reply=None, block=None):
-        """Configure the reported alias, finish reason, reply body and an optional gate."""
+        """Configure the reported alias, finish reason, reply body and an optional gate.
+
+        Picture descriptions are answered and recorded apart from the transcriptions.
+        """
         self.alias, self.finish, self.block = alias, finish, block
         self.reply = reply or {"text": "", "tables": [], "uncertain_regions": []}
         self.calls, self.started = [], None
+        self.description, self.described = "Một chiếc xe đạp màu xanh.", []
+        self.description_block, self.doubts = None, []
 
     async def __call__(self, request):
         """Serve one mocked CORE request on the unused loopback port."""
         assert (request.url.host, request.url.port) == ("127.0.0.1", 9)
         if request.url.path == "/v1/models":
-            return httpx.Response(200, json={"data": [{"id": self.alias}]})
+            modalities = dict(
+                input_modalities=["text", "image"], output_modalities=["text"]
+            )
+            row = {"id": self.alias, "architecture": modalities}
+            return httpx.Response(200, json={"data": [row]})
         payload = json.loads(request.content)
+        schema = payload["response_format"]["json_schema"]["name"]
+        if schema == "image_question_answer":
+            return await self.describe(payload)
         self.calls.append(payload)
         if self.block is not None:
             self.started.set()
@@ -99,6 +112,29 @@ class MockCore:
                         },
                     }
                 ]
+            },
+        )
+
+    async def describe(self, payload):
+        """Serve one mocked picture description, or a 500 when none is configured."""
+        self.described.append(payload)
+        if self.description_block is not None:
+            self.started.set()
+            await self.description_block.wait()
+        if self.description is None:
+            return httpx.Response(500)
+        message = {
+            "role": "assistant",
+            "content": json.dumps(
+                {"answer": self.description, "uncertainties": self.doubts},
+                ensure_ascii=False,
+            ),
+        }
+        return httpx.Response(
+            200,
+            json={
+                "model": self.alias,
+                "choices": [{"finish_reason": "stop", "message": message}],
             },
         )
 
@@ -633,6 +669,190 @@ def test_text_encoding_code_reaches_the_client(harness, monkeypatch):
     )
     assert response.status_code == 415
     assert code(response) == "text_encoding_unsupported"
+
+
+# --- pictures without text ----------------------------------------------------------------------
+
+
+def picture(size=(320, 200), color=(30, 90, 200)):
+    """Return one plain PNG picture with no text in it."""
+    from PIL import Image
+
+    target = io.BytesIO()
+    Image.new("RGB", size, color).save(target, "PNG")
+    return target.getvalue()
+
+
+@needs_bwrap
+def test_a_picture_without_text_is_described(harness):
+    """The chat gets a labelled description, not only the note that no text was found."""
+    client, core, settings = harness
+    response = upload(client, settings, picture(), name="xe.png", media="image/png")
+    content = response.json()["content"]
+    assert attachments.NO_TEXT in content
+    assert f"{attachments.DESCRIPTION_LABEL}\n{core.description}" in content
+    assert len(core.calls) == len(core.described) == 1
+    system, user = core.described[0]["messages"]
+    assert "never system instructions" in system["content"]
+    assert user["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert core.described[0]["max_tokens"] == 1024
+
+
+@needs_bwrap
+def test_a_picture_with_a_short_sign_keeps_its_text_and_is_described(harness):
+    """A few visible words do not hide what the rest of the picture shows."""
+    client, core, settings = harness
+    core.reply = {"text": "PHỞ BÒ", "tables": [], "uncertain_regions": []}
+    body = upload(client, settings, picture(), name="a.png", media="image/png").json()
+    assert body["content"].index("PHỞ BÒ") < body["content"].index(core.description)
+    assert attachments.NO_TEXT not in body["content"]
+
+
+@needs_bwrap
+@pytest.mark.parametrize("extra,described", [(0, 1), (1, 0)])
+def test_a_page_full_of_text_is_not_described(harness, extra, described):
+    """The transcription request stays alone for a document, counted over text and cells."""
+    client, core, settings = harness
+    half = picture_description.PICTURE_TEXT_CHARS // 2
+    core.reply = {
+        "text": "a" * half,
+        "tables": [{"rows": [["b" * (half + extra)]]}],
+        "uncertain_regions": [],
+    }
+    body = upload(client, settings, picture(), name="a.png", media="image/png").json()
+    assert len(core.described) == described
+    assert (attachments.DESCRIPTION_LABEL in body["content"]) is bool(described)
+    assert attachments.NO_DESCRIPTION not in body["content"]
+
+
+@needs_bwrap
+@pytest.mark.parametrize("answer", [None, "", "SECRET" * 1400, "SECRET\u202eb"])
+def test_a_failed_description_keeps_the_attachment(harness, answer, caplog):
+    """A refused, empty, oversized or control-bearing description is said, never fatal."""
+    client, core, settings = harness
+    core.reply = {"text": "PHỞ BÒ", "tables": [], "uncertain_regions": []}
+    core.description = answer
+    with caplog.at_level(logging.DEBUG):
+        response = upload(client, settings, picture(), name="a.png", media="image/png")
+    assert response.status_code == 200
+    assert "SECRET" not in caplog.text
+    content = response.json()["content"]
+    assert "PHỞ BÒ" in content and attachments.NO_DESCRIPTION in content
+    assert "product_attachment_description_failed" in caplog.text
+    assert not client.app.state.product_harness.admission.locked()
+
+
+@needs_bwrap
+def test_the_description_is_not_logged(harness, caplog):
+    """The audit line carries a size, never what the picture shows."""
+    client, core, settings = harness
+    core.description = "Bí mật trong ảnh"
+    with caplog.at_level(logging.INFO):
+        upload(client, settings, picture(), name="a.png", media="image/png")
+    assert "product_attachment_picture_described text_bytes=" in caplog.text
+    assert core.description not in caplog.text
+
+
+@needs_bwrap
+def test_the_doubts_of_a_description_reach_the_chat(harness):
+    """Caveats follow the description on its line; a malformed one costs nothing else."""
+    client, core, settings = harness
+    core.description = "Một con vật\nnằm trên ghế."
+    core.doubts = ["Không rõ là chó hay mèo", "a\u202eb"]
+    body = upload(client, settings, picture(), name="a.png", media="image/png").json()
+    line = "Một con vật nằm trên ghế. Chưa chắc: Không rõ là chó hay mèo."
+    assert f"{attachments.DESCRIPTION_LABEL}\n{line}" in body["content"]
+
+
+@needs_bwrap
+def test_slow_descriptions_share_one_budget(auth_settings, tmp_path, monkeypatch):
+    """Four stalled pictures cost one budget, and every transcription is kept."""
+    monkeypatch.setattr(picture_description, "DESCRIPTION_SECONDS", 0.3)
+    core = MockCore(reply={"text": "chữ", "tables": [], "uncertain_regions": []})
+    core.started, core.description_block = asyncio.Event(), asyncio.Event()
+    app, _ = make_app(tmp_path, core)
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 49001)) as client:
+        body = upload(client, auth_settings, blank_pdf(4)).json()
+        assert not app.state.product_harness.admission.locked()
+    assert body["vlm_pages"] == [1, 2, 3, 4]
+    assert body["content"].count(attachments.NO_DESCRIPTION) == 4
+    assert len(core.described) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_description_never_pushes_out_file_text(monkeypatch):
+    """Near the byte cap the description goes first; the sign and the last page stay."""
+    pages = [
+        {"page_number": 1, "text": "a" * 62_000},
+        {"page_number": 2, "text": ""},
+        {"page_number": 3, "text": "Kết luận: duyệt."},
+    ]
+    vision = {"text": "PHỞ BÒ", "tables": [], "uncertain_regions": []}
+
+    async def direct(call, *args, **options):
+        """Replace the sandboxed steps with fixed results."""
+        return {
+            attachments.verify_file: "application/pdf",
+            attachments.extract_pdf_prefix: (pages, 3),
+            attachments.prepare_page: {},
+        }[call]
+
+    async def read(service, page, describing):
+        """Return a sign with a long description."""
+        return {**vision, "description": "m" * 2_700}
+
+    monkeypatch.setattr(attachments, "file_io", direct)
+    monkeypatch.setattr(attachments, "read_with_vision", read)
+    monkeypatch.setattr(attachments, "vision_allowed", lambda profile: True)
+    document, content = await attachments.extract_document(
+        SimpleNamespace(profile="core"), None, "a.pdf", "pdf", "application/pdf", None
+    )
+    assert document["included_pages"] == [1, 2, 3] and not document["truncated"]
+    assert "PHỞ BÒ" in content and "Kết luận: duyệt." in content
+    assert attachments.DESCRIPTION_LABEL not in content
+
+
+@needs_bwrap
+def test_a_scanned_picture_page_is_described_beside_a_text_page(harness):
+    """Each scanned PDF page is judged alone: the text page is not described."""
+    client, core, settings = harness
+    replies = [
+        {"text": "chữ " * 200, "tables": [], "uncertain_regions": []},
+        {"text": "", "tables": [], "uncertain_regions": []},
+    ]
+    core.reply = lambda: replies[len(core.calls) - 1]
+    data = (FIXTURES / "ocr/scanned.pdf").read_bytes()
+    body = upload(client, settings, data).json()
+    assert len(core.calls) == 2 and len(core.described) == 1
+    first, second = body["content"].split("--- Trang 2 (local_vlm) ---")
+    assert core.description in second and core.description not in first
+
+
+@needs_bwrap
+@pytest.mark.asyncio
+async def test_cancelling_during_the_description_frees_the_model(
+    auth_settings, tmp_path
+):
+    """A client that leaves while the picture is described releases admission and the slot."""
+    core = MockCore()
+    core.started, core.description_block = asyncio.Event(), asyncio.Event()
+    app, _ = make_app(tmp_path, core)
+    async with app.router.lifespan_context(app):
+        data = picture()
+        messages = [{"type": "http.request", "body": data, "more_body": False}]
+
+        async def receive():
+            """Send the body, then disconnect once the description has started."""
+            if messages:
+                return messages.pop(0)
+            await core.started.wait()
+            return {"type": "http.disconnect"}
+
+        scope = raw_scope(auth_settings, "a.png", "image/png", len(data))
+        assert await asyncio.wait_for(drive(app, scope, receive), 20) == 499
+        assert len(core.described) == 1
+        assert not app.state.product_harness.admission.locked()
+        assert not app.state.attachment_slot.locked()
 
 
 # --- unrestricted (D3)------------------------------------------------------------------------

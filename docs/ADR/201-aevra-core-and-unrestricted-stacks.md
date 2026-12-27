@@ -152,6 +152,10 @@ Voice is composed into `apps.harness.main`. The process is the same one that ser
 
 **Pipeline.**
 - **Images (PNG, JPG, WEBP):** `verify_file`, then `prepare_page(..., "vlm")`, then `transcribe_image` on the active model's vision.
+  - Since 2026-12-27: an image or scanned page whose transcription has at most 400 characters (text and table cells together) is a picture, and `describe_picture` (`apps/harness/picture_description.py`) also asks the same local model for a short Vietnamese description. Before this, the chat could not say what a photo without text showed.
+  - The transcription request is unchanged. The second request reuses `CoreVisionChatAdapter` (1024 tokens, 45 s, strict JSON) inside the same model admission; all descriptions of one upload share 45 s, and one that does not fit the byte cap is left out before any page is. The text carries a label that says a model wrote it and that details not named are unknown. It does not count as the owner's words, so a stray East Asian word in it does not lift the script guard (`plan_script.py`).
+  - A failed description is logged by code and said in the text; it never refuses the attachment. Longer pages are documents and are not described, so a photo inside a full page of text stays undescribed.
+  - The description is written before the question is known, and the chat still never receives the picture. Questions about details it does not mention stay unanswered; image passthrough remains out of scope (§8).
 - **PDF:** `verify_file`, then `extract_pdf`.
   - A page counts as scanned when its text is empty, has `�` above 1 %, contains `(cid:` runs, or has no letters.
   - At most 4 scanned pages per file (`MAX_VLM_PAGES`) go to VLM. The rest are listed in `omitted_pages`.
