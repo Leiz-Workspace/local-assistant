@@ -189,6 +189,12 @@ TELLS_AUTHOR = re.compile(
     r"(?:dien|bo sung|cap nhat)\b.*\b(?:van ban|tai lieu|tep|truoc khi|hoan thien)\b"
     r"|^(?:luu y:? ?|chu thich:? ?)?(?:hay|vui long|can) dien (?:day du )?(?:cac )?thong tin\b"
     r".{0,20}\b(?:vao|o) cac (?:phan|muc|o|cho|dong)\b"
+    # "Các con số trên được tính toán dựa trên dữ liệu cung cấp trong yêu cầu. Vui lòng kiểm tra
+    # lại số liệu thực tế trước khi in ấn và phát hành chính thức."
+    r"|^(?:luu y:? ?)?(?:cac )?(?:con so|so lieu|du lieu|thong tin)\b.*"
+    r"\b(?:cung cap|neu|dua ra) trong yeu cau\b"
+    r"(?=\W*$|[.,;)]| cua (?:ban|nguoi dung)\b)"
+    r"|^(?:luu y:? ?)?vui long kiem tra lai (?:cac )?(?:so lieu|du lieu|con so)\b.{0,60}\btruoc khi (?:in an|phat hanh|ban hanh)\b"
 )
 
 

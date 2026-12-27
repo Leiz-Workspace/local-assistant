@@ -72,6 +72,14 @@ def test_the_target_name_stays_when_nothing_was_stored():
         ("code.run", "![Biểu đồ](a.png)", "*Biểu đồ*"),
         ("code.run", "[Nguồn.pdf](https://congty.vn/n.pdf)", None),
         ("web.search", f"[{NAME}](sandbox:/a.xlsx)", None),
+        # Live 2026-12-28: a new deck was offered as "[a.pptx](sandbox:/mnt/data/a.pptx)".
+        (
+            "deck.create_pptx",
+            f"Xong: **[{NAME}](sandbox:/a b.xlsx)**.",
+            f"Xong: **{NAME}**.",
+        ),
+        ("doc.create_docx", "[a.docx](https://artifact-viewer.internal/1)", "a.docx"),
+        ("sheet.create_xlsx", "[Nguồn.pdf](https://congty.vn/n.pdf)", None),
         # Nothing would be left to show: the answer path decides, as before.
         ("code.run", "![](a.png)", None),
     ],
@@ -84,6 +92,22 @@ def test_only_file_turns_are_cleaned(tool, answer, cleaned):
     )
     messages = [{"role": "user", "content": "Theo https://congty.vn, sửa giúp"}]
     assert routes.answer_without_made_up_links(result, messages) == cleaned
+
+
+def test_a_link_of_an_earlier_answer_stays():
+    link = "[Nghị định 30.pdf](https://vanban.example.vn/nd30.pdf)"
+    result = SimpleNamespace(
+        answer=f"Tệp đã tạo. Nguồn: {link}",
+        observations=(SimpleNamespace(tool="doc.create_docx", text="ok"),),
+        artifacts=("a",),
+    )
+    messages = [
+        {"role": "user", "content": "Tìm nghị định 30"},
+        {"role": "assistant", "content": f"Đây: {link}"},
+        {"role": "user", "content": "Tạo file Word tóm tắt, nhắc lại link"},
+    ]
+    assert routes.answer_without_made_up_links(result, messages) is None
+    assert routes.answer_without_made_up_links(result, messages[-1:])
 
 
 STREAMED = (

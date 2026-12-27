@@ -1251,6 +1251,12 @@ FILE_ORDER = re.compile(
     re.IGNORECASE,
 )
 TITLE_CHARS = 70
+# "Bảng so sánh doanh thu với các cột sau" (live 2026-12-28) leads to a list, not to a name.
+LEADS_TO_LIST = re.compile(
+    r"\s+(?:(?:với|gồm|có|theo)(?:\s+các)?|các)\s+(?:cột|mục|phần|nội dung|thông tin)"
+    r"\s+(?:sau(?: đây)?|như sau|dưới đây)\s*:?$",
+    re.IGNORECASE,
+)
 
 
 def _lost_accents(title, wordings):
@@ -1273,6 +1279,7 @@ def readable_title(title, *wordings):
     Measured 2026-12-27: "Dự toán tiệc tất niên" was saved as "Duy_an_tiet_tat_nien_2026". The
     first accented line of the request takes its place, without "Tạo file Excel".
     """
+    title = LEADS_TO_LIST.sub("", title) or title
     if not title.isascii() or not ("_" in title or _lost_accents(title, wordings)):
         return title
     for wording in wordings:
@@ -1281,7 +1288,7 @@ def readable_title(title, *wordings):
         line = re.split(
             r"[.:;,(]| - | gồm | có (?:cột|bảng)| và (?:viết|tạo|làm)", line
         )[0]
-        line = line.strip()
+        line = LEADS_TO_LIST.sub("", line.strip())
         words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", title).lower()
         shared = set(re.findall(r"[a-z]+", words)) & set(fold(line).split())
         if len(shared) < 2 and "_" not in title:
@@ -1290,6 +1297,53 @@ def readable_title(title, *wordings):
         if 2 <= len(line.split()) and len(line) <= TITLE_CHARS and not line.isascii():
             return _started(line)
     return title.replace("_", " ")
+
+
+# Words of a letter, a petition or a notice, never of a table.
+LETTER_WORDS = re.compile(
+    r"\bkinh (?:gui|moi|trinh)\b|\btran trong\b|\bcong hoa xa hoi chu nghia\b"
+)
+
+
+def _is_letter(sheet):
+    """True for a sheet that is only the text of a letter: no number, one row or one column."""
+    rows = [
+        [
+            cell
+            for cell in (c.get("value") if type(c) is dict else c for c in row)
+            if cell not in (None, "")
+        ]
+        if not any(type(c) is dict and c.get("formula") for c in row)
+        else [0]
+        for row in sheet["rows"]
+    ]
+    rows = [row for row in rows if row]
+    cells = [cell for row in rows for cell in row]
+    return (
+        len(cells) >= 3
+        and all(type(cell) is str for cell in cells)
+        and (len(rows) == 1 or all(len(row) == 1 for row in rows))
+        and len(LETTER_WORDS.findall(fold("\n".join(cells)))) >= 1
+    )
+
+
+def without_letter_sheets(plan):
+    """The workbook without a sheet that repeats the document the user gets as another file.
+
+    Measured 2026-12-28: "tờ trình … và file Excel dự toán" gave a workbook whose first sheet
+    was the petition, squeezed into one row, although the planner was told to leave it out.
+    """
+    sheets = plan["sheets"]
+    kept = [sheet for sheet in sheets if not _is_letter(sheet)]
+    if len(kept) == len(sheets) or not any(
+        max(map(len, sheet["rows"]), default=0) > 1 for sheet in kept
+    ):
+        return plan
+    gone = [sheet["name"] for sheet in sheets if sheet not in kept]
+    formulas = str(kept)
+    if any(f"{name}!" in formulas or f"{name}'!" in formulas for name in gone):
+        return plan
+    return {**plan, "sheets": kept}
 
 
 def _joined(value):

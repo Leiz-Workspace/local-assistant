@@ -129,3 +129,25 @@ def test_a_whole_paragraph_is_not_set_in_italics():
         False,
         True,
     ]
+
+
+@pytest.mark.parametrize(
+    ("owner", "kind", "other"),
+    [
+        (
+            "Tạo file Word giấy mời họp và file Excel danh sách hộ",
+            "xlsx",
+            "a Word document",
+        ),
+        # A report and its workbook may hold the same figures; Word and PDF the same text.
+        ("Tạo file Word giấy mời họp và file Excel danh sách hộ", "docx", None),
+        ("Tạo file Word và PDF giấy mời họp phụ huynh", "pdf", None),
+        ("Tạo file Word báo cáo và slide tóm tắt báo cáo đó", "pptx", None),
+        ("Tạo file Excel hoặc Word danh sách hộ", "xlsx", None),
+        ("Tạo file Excel danh sách hộ", "xlsx", None),
+        ("", "docx", None),
+    ],
+)
+def test_the_plan_of_one_file_leaves_the_other_file_out(owner, kind, other):
+    note = document_tools.other_files_note(owner, kind)
+    assert (other in note and "made separately" in note) if other else note == ""

@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-27
 
-**Trạng thái:** Mã xong trên nhánh `feat/tools-work-together` (nền `6a4fdcd7`). Không có cờ riêng: có hiệu lực ở lần khởi động CORE đầu tiên sau khi merge. Chủ dự án duyệt hướng làm ngày 2026-12-27.
+**Trạng thái:** Merge ngày 2026-12-28 qua PR #367 (`cb45108a`), chạy thật từ 00:34 cùng ngày. Không có cờ riêng. Mục 2.1 là các sửa đổi sau lần thử web đầu tiên. Chủ dự án duyệt hướng làm ngày 2026-12-27.
 
 **Liên quan:** ADR-203 (tạo tệp Office), ADR-212 (vòng lặp O3), ADR-227 (FLUX.2), ADR-232 (kho mẫu).
 
@@ -107,6 +107,20 @@ Test của phần này ở `tests/test_only_sure_corrections.py`.
 **Tên tệp mất dấu.** Tên bảng tính như "Bao cao khau hao thi bi" được lấy lại từ câu yêu cầu. Tên tiếng Anh và tên người dùng tự gõ không dấu được giữ (`readable_title`).
 
 **Thời gian.** Các bước phụ (đối chiếu chi tiết, điền mẫu lần hai, vẽ ảnh) chỉ chạy khi còn đủ thời gian để dựng tệp (`tool_time.py`).
+
+### 2.1. Sửa sau khi thử trên web, 2026-12-28
+
+Ba câu thử trên app thật: slide có hai ảnh FLUX.2 (206 giây) và bảng tăng trưởng đúng công thức; câu thứ ba chỉ ra một trong hai tệp. Các lỗi tìm được:
+
+- **Thiếu tệp thứ hai.** "Tạo file Word giấy mời … và file Excel danh sách 10 hộ" chỉ ra tệp Word: loại tệp thứ hai nằm quá 60 ký tự sau động từ và không có chữ "một". Nay "và file Excel" theo sau bởi nội dung cần làm là một yêu cầu; tệp đang có ("và file Excel mình gửi") và mục cuối của một danh sách ("bàn giao gồm máy tính, hồ sơ và file Excel theo dõi kho") thì không (`creation_intent.py`).
+- **Tệp nọ chép tệp kia.** Trang đầu của tệp Excel là cả giấy mời. Lời dặn cho model không đủ (đo lại vẫn còn 1/2), nên harness bỏ trang chỉ có lời văn của thư khi người dùng xin thêm tệp văn bản và còn trang bảng khác (`without_letter_sheets`). Trên 86 kế hoạch bảng tính đã lưu, luật này chỉ bỏ đúng 3 trang chép.
+- **Liên kết giả** `sandbox:/mnt/data/…` trong câu trả lời về tệp vừa tạo: bộ lọc có sẵn trước đây chỉ chạy cho lượt chạy mã và lượt sửa tệp.
+- **Ngày đã qua bị dời năm.** Ngày thành lập 15/01/2017 thành 15/01/2027, và quỹ tháng 11 vừa thu thành tháng 11/2027. Nay chỉ dời ngày bị ghi lùi đúng một năm, và báo cáo về việc vừa qua thì giữ nguyên cả nhóm ngày.
+- Tên tệp kết thúc bằng "với các cột sau", ngoặc "[Link đăng ký/Website]", và câu nhắc về "dữ liệu cung cấp trong yêu cầu".
+
+Đo lại bằng model thật, bảy lượt: bốn lượt xin hai tệp (ba câu khác nhau) đều đủ tệp; ngày thành lập và tháng 11 được giữ. Việc bỏ trang chép chỉ kiểm bằng cách dựng lại kế hoạch đã lưu. Bộ lọc liên kết, ngoặc liên kết và câu nhắc chỉ có test. Bảng dự toán của câu tờ trình còn một dòng "dự phòng 10%" cộng nhầm cột số lượng: đây là lỗi công thức chưa sửa.
+
+Còn sót: câu tả chủ đề kết thúc bằng "và file Excel công nợ" mà không có dấu hiệu liệt kê vẫn được hiểu là xin thêm tệp; ngược lại, dấu phẩy đứng trước một chi tiết không phải giờ, ngày hay nơi chốn có thể che mất tệp thứ hai.
 
 ### Số đo
 

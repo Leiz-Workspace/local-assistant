@@ -25,7 +25,10 @@ from apps.harness import assistant_flags
 from apps.harness.inference import IncompleteCompletion
 from apps.harness.tool_time import seconds_left
 from src.application.ports.inference import InferenceFailure
-from src.application.services.agent_loop import COMPACT_EVIDENCE_BYTES
+from src.application.services.agent_loop import (
+    COMPACT_EVIDENCE_BYTES,
+    alternative_files,
+)
 from src.application.services import (
     author_words,
     detail_check,
@@ -310,6 +313,41 @@ def drafted_request(call, kind, now):
     return task
 
 
+FILE_NAMES = {
+    "doc.create_docx": "a Word document",
+    "doc.create_pdf": "a PDF",
+    "deck.create_pptx": "a slide deck",
+    "sheet.create_xlsx": "an Excel workbook",
+}
+
+
+def other_files_note(owner, kind):
+    """What a workbook leaves to the document the message also asks for.
+
+    Measured 2026-12-28: "giấy mời … và file Excel danh sách 10 hộ" gave a workbook whose first
+    sheet was the invitation.
+    """
+    asked = creation_intent(owner or "")
+    if (
+        kind != "xlsx"
+        or TOOL_NAMES[kind] not in asked
+        or alternative_files([{"role": "user", "content": owner}])
+    ):
+        return ""
+    others = [
+        name
+        for tool, name in FILE_NAMES.items()
+        if tool in asked and tool != TOOL_NAMES[kind]
+    ]
+    if not others:
+        return ""
+    return (
+        f"\nThe message also asks for {' and '.join(others)}, made separately. Give "
+        "this workbook no sheet that repeats the text of that document, such as its letterhead, "
+        "greeting or paragraphs. Every table and figure the message asks for stays here."
+    )
+
+
 def planned_request(call, kind, now):
     """The request the planner reads: the model's wording, or the user's line it misread.
 
@@ -487,6 +525,7 @@ def planner_messages(call, kind, images, now):
     request = planned_request(call, kind, now)
     task += "\n\nUser request:\n" + request
     task += plan_review.request_note(getattr(call, "owner_text", ""), request)
+    task += other_files_note(getattr(call, "owner_text", ""), kind)
     if (
         kind == "xlsx"
         and getattr(call, "owner_text", "")
@@ -984,6 +1023,8 @@ def mend_plan(call, kind, decoded, plan, images, now):
         with contextlib.suppress(OfficePlanError):
             checked = validate_plan(kind, mended, allow_images=bool(images))
             mended = plan_review.mend_named_columns(mended, checked) or mended
+        if other_files_note(getattr(call, "owner_text", ""), kind):
+            mended = plan_review.without_letter_sheets(mended)
         mended["title"] = plan_review.readable_title(
             mended["title"], request_text(call), request
         )

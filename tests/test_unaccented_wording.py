@@ -179,6 +179,41 @@ def test_a_moved_date_moves_everywhere_but_not_the_date_of_issue():
         ("Biên bản họp ngày 05/01/2026", FEE, False, None),
         ("ngày 05/01/2026", f"{FEE}/2026", True, None),
         ("Luật ngày 15/10/2020", FEE, True, None),
+        # A founding day and a month just closed are facts.
+        ("Thành lập ngày 15/01/2017", "Thư mời lễ kỷ niệm ngày 15/1", True, None),
+        ("Lễ kỷ niệm 15/01/2026", "Thư mời ngày 15/1", True, "Lễ kỷ niệm 15/01/2027"),
+        ("Thu từ 1/11/2026", "Thông báo kết quả thu quỹ từ 1/11", True, None),
+        ("Mất điện 24/12/2026", "Thông báo xin lỗi mất điện 24/12", True, None),
+        (
+            "từ 20/12/2026 đến 05/01/2026",
+            "Thông báo sửa đường từ 20/12 đến 5/1",
+            True,
+            "từ 20/12/2026 đến 05/01/2027",
+        ),
+        (
+            "Lễ tổng kết 20/08/2026",
+            "Viết thư mời dự lễ tổng kết trại hè 20/8",
+            True,
+            "Lễ tổng kết 20/08/2027",
+        ),
+        (
+            "Họp tổng kết 5/1/2026",
+            "Thông báo họp tổng kết 5/1",
+            True,
+            "Họp tổng kết 5/1/2027",
+        ),
+        (
+            "Lễ cưới 18/07/2026",
+            "Viết thiệp mời cưới ngày 18/7",
+            True,
+            "Lễ cưới 18/07/2027",
+        ),
+        (
+            "Khai giảng 25/06/2026, bế giảng 05/07/2026",
+            "Thông báo lớp hè, khai giảng 25/6, bế giảng 5/7",
+            True,
+            "Khai giảng 25/06/2027, bế giảng 05/07/2027",
+        ),
     ],
 )
 def test_a_day_without_a_year_is_the_coming_one(text, request_text, coming, right):
@@ -210,6 +245,13 @@ RUBBISH = "tao file word thong bao thu tien rac thang 1 cua to dan pho 5"
         ("tháng 1/2027, tháng 2/2026, tháng 1/2015", RUBBISH, None),
         ("tháng 1 năm 2026", f"{RUBBISH} nam 2026", None),
         ("tháng 12/2026", "thông báo thu phí tháng 12", None),
+        ("tháng 11/2026", "thông báo kết quả thu quỹ tháng 11", None),
+        ("tháng 11/2026", "thông báo hộ chưa đóng quỹ tháng 11", None),
+        (
+            "từ tháng 5/2026 đến tháng 7/2026",
+            "thông báo lớp hè từ tháng 5 đến tháng 7",
+            "từ tháng 5/2027 đến tháng 7/2027",
+        ),
         ("ngày 05/01/2026", FEE, None),
     ],
 )
