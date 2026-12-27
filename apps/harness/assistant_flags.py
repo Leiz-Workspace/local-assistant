@@ -25,7 +25,7 @@ MEDIA_AI_LABEL_ENV = "ASSISTANT_MEDIA_AI_LABEL"
 MEDIA_AI_LABEL_MODES = ("off", "metadata", "visible")
 
 # (reader name, variable) in the order of ADR-210 §17, then ADR-211 §17, ADR-222, ADR-223, ADR-232,
-# ADR-201 §2.4.
+# ADR-201 §2.3.
 FLAGS = (
     ("skills_claude_dir", SKILLS_CLAUDE_DIR_ENV),
     ("skill_catalog", SKILL_CATALOG_ENV),
@@ -96,7 +96,7 @@ def doc_templates(environ=None):
 
 
 def picture_look(environ=None):
-    """Read ASSISTANT_PICTURE_LOOK: read an attached original again for a detail (ADR-201 §2.4)."""
+    """Read ASSISTANT_PICTURE_LOOK: read an attached original again for a detail (ADR-201 §2.3)."""
     return _flag("picture_look", PICTURE_LOOK_ENV, environ)
 
 

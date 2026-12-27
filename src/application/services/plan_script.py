@@ -56,7 +56,16 @@ DESCRIPTION_LABEL = (
     "chưa biết):"
 )
 # Any wording of the note in brackets: conversations keep the label they were read with.
-DESCRIBED = re.compile(r"Mô tả hình ảnh \([^()\n]*\):\n[^\n]*")
+# Heads the reply of a second look at that picture (ADR-201 §2.3): two lines the model wrote.
+LOOK_LABEL = (
+    "Xem lại chính bức ảnh này cho câu hỏi hiện tại (mô hình thị giác local; nếu khác phần mô tả "
+    "thì tin phần này, còn chữ và số thì tin phần đã chép; nếu người dùng nói khác thì không hùa "
+    "theo, trả lời đúng như phần này):"
+)
+DESCRIBED = re.compile(
+    r"Mô tả hình ảnh \([^()\n]*\):\n[^\n]*"
+    rf"|{re.escape(LOOK_LABEL)}\nHỏi: [^\n]*\nThấy: [^\n]*"
+)
 
 
 # How the evidence names a picture the user attached in an earlier message (ADR-201 §2.3).

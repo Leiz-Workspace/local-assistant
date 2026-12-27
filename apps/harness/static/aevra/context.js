@@ -207,7 +207,7 @@ export function earlierPictures(path) {
       const size = evidenceBytes(file.name, file.content);
       if (bytes + size > MAX_EARLIER_PICTURE_BYTES) continue;
       bytes += size;
-      // The kept file's id lets the server look at the picture itself again (ADR-201 §2.4).
+      // The kept file's id lets the server look at the picture itself again (ADR-201 §2.3).
       found.push(requestAttachment(file));
     }
   }

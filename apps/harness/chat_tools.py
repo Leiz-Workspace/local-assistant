@@ -475,9 +475,9 @@ def status_frame(holder):
     return sse(dict(state="waiting", holder=holder), event="status")
 
 
-def looking_frame():
-    """Encode the ``event: status`` frame shown while a picture is read again (ADR-201 §2.4)."""
-    return sse(dict(state="looking"), event="status")
+def looking_frame(done=False):
+    """Encode the ``event: status`` frame that shows, then clears, "looking at the picture"."""
+    return sse(dict(state="looked" if done else "looking"), event="status")
 
 
 # ---------------------------------------------------------------------------------------------

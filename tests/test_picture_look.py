@@ -1,4 +1,4 @@
-"""A second look at an attached picture for a detail its text does not hold (ADR-201 §2.4)."""
+"""A second look at an attached picture for a detail its text does not hold (ADR-201 §2.3)."""
 
 import asyncio
 import json
@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 
 from apps.harness import chat_tools, picture_look, routes
+from src.application.services.plan_script import chat_wants_east_asian
 from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
 from tests.test_agent_create_tools import agent_client, answer
 from tests.test_product_harness import PREFIX, bearer
@@ -40,8 +41,11 @@ class Asked:
         return self.reply, {}
 
 
-def reply(look_at, question=ASK):
-    return json.dumps({"look_at": look_at, "question": question})
+def reply(pictures, question=ASK, kind=picture_look.ABOUT, stated=""):
+    return json.dumps(
+        {"kind": kind, "pictures": pictures, "question": question, "stated": stated},
+        ensure_ascii=False,
+    )
 
 
 def decide(asked, items, request=ASK):
@@ -59,7 +63,7 @@ def test_the_model_names_the_picture_and_the_question():
     asked = Asked(reply([2], " Mắt con mèo\nmàu gì? "))
     assert decide(asked, items) == ((2,), ASK)
     ((messages, schema, evidence),) = asked.calls
-    assert schema["properties"]["look_at"]["items"]["enum"] == [1, 2]
+    assert schema["properties"]["pictures"]["items"]["enum"] == [1, 2]
     assert evidence == (b"Picture 1: b.jpg\n\nB", b"Picture 2: c.webp\n\nC")
     assert "Đây là con mèo." in messages[0]["content"]
     assert f'"user_request": "{ASK}"' in messages[0]["content"]
@@ -68,9 +72,13 @@ def test_the_model_names_the_picture_and_the_question():
 @pytest.mark.parametrize(
     "answer_text",
     [
-        reply([]),
         reply([1], ""),
         reply([1], "  "),
+        reply([1], kind="other"),
+        reply([1], kind="make_or_change"),
+        reply([1], kind="written_text"),
+        reply([1], stated=SECRET),
+        reply([1], stated=f" {SECRET.lower()}. "),
         reply([2]),
         reply([0]),
         reply([True]),
@@ -95,6 +103,20 @@ def test_nothing_is_asked_without_a_kept_picture(items):
     asked = Asked(reply([1]))
     assert decide(asked, items) == ((), "")
     assert asked.calls == []
+
+
+@pytest.mark.parametrize("stated", ["", "...", "mắt màu xanh", "meo-trang-ben-cua"])
+def test_a_quote_the_text_does_not_hold_is_not_believed(stated):
+    # The last quote ends inside a word of the text, so it is not a quote of it.
+    text = "MEO-TRANG-BEN-CUASO"
+    asked = Asked(reply([], stated=stated))
+    assert decide(asked, [item(content=text)]) == ((0,), ASK)
+
+
+def test_a_quote_from_another_picture_does_not_answer_for_the_one_asked_about():
+    items = [item("a.jpg", "bánh xe màu đen"), item("b.jpg", "một chiếc ghế")]
+    asked = Asked(reply([2], stated="Bánh xe màu đen"))
+    assert decide(asked, items) == ((1,), ASK)
 
 
 def test_a_cancelled_decision_stops_the_turn():
@@ -133,6 +155,17 @@ def test_what_was_seen_joins_the_text_of_that_picture_only(monkeypatch, caplog):
     assert (second.name, second.file_id) == ("b.jpg", items[1].file_id)
     assert items[1].content == "B"
     assert SEEN not in caplog.text and ASK not in caplog.text
+
+
+def test_a_slip_in_what_was_seen_does_not_open_the_script_guard(monkeypatch):
+    slip = "Con mèo nằm trên 沙发 màu xám."
+    (seen,) = second_look(monkeypatch, [item()], (0,), [slip])
+    asked = [{"role": "user", "content": "Con mèo nằm ở đâu?"}]
+    for encode in (routes.attachment_evidence, routes.earlier_picture_evidence):
+        assert slip in encode(seen).decode()
+        assert not chat_wants_east_asian(asked, [encode(seen)])
+    sign = seen.model_copy(update={"content": f"重慶火鍋\n\n{seen.content}"})
+    assert chat_wants_east_asian(asked, [routes.attachment_evidence(sign)])
 
 
 def test_a_failed_look_keeps_the_others(monkeypatch, caplog):
@@ -265,5 +298,47 @@ def test_the_answer_reads_what_the_second_look_saw(
     for evidence in (steps[0]["attachments"], steps[0]["evidence"]):
         (raw,) = evidence
         assert SECRET.encode() in raw and SEEN.encode() in raw
-    looking = chat_tools.looking_frame().decode()
-    assert (looking in response.text) == (path == "/chat/stream")
+    assert steps[0]["instructions"].endswith(picture_look.RULE)
+    shown, cleared = (chat_tools.looking_frame(done).decode() for done in (False, True))
+    assert (shown + cleared in response.text) == (path == "/chat/stream")
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+def test_a_failed_look_leaves_the_turn_without_the_rule(
+    path, tmp_path, monkeypatch, auth_settings
+):
+    monkeypatch.setenv("ASSISTANT_PICTURE_LOOK", "1")
+
+    async def look(*args, **options):
+        raise ArtifactStoreError("file_not_found", 404)
+
+    monkeypatch.setattr(picture_look, "look", look)
+    client, inference = agent_client(
+        tmp_path, monkeypatch, [answer("Không rõ.")], documents=False, image=False
+    )
+    steps, original = [], inference.action
+
+    async def action(messages, *, catalog=(), **options):
+        steps.append(options)
+        return await original(messages, catalog=catalog, **options)
+
+    inference.action = action
+    inference.plan = Asked(reply([1])).plan
+    sent = {
+        "messages": [{"role": "user", "content": ASK}],
+        "attachments": [item().model_dump(mode="json")],
+    }
+    with client:
+        response = client.post(PREFIX + path, headers=bearer(auth_settings), json=sent)
+    assert response.status_code == 200, response.text
+    assert picture_look.RULE not in (steps[0].get("instructions") or "")
+    assert picture_look.LOOK_LABEL.encode() not in steps[0]["evidence"][0]
+    cleared = chat_tools.looking_frame(done=True).decode()
+    assert (cleared in response.text) == (path == "/chat/stream")
+
+
+def test_the_rule_follows_the_owners_instructions():
+    turn = {"preset": "balanced", "instructions": "OWNER"}
+    assert picture_look.with_rule(turn)["instructions"] == "OWNER" + picture_look.RULE
+    assert picture_look.with_rule({})["instructions"] == picture_look.RULE
+    assert turn["instructions"] == "OWNER"

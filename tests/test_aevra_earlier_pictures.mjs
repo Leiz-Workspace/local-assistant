@@ -36,7 +36,7 @@ test("the kept file's id travels with the picture, so the server can look at it 
 
 test("the status line says a picture is being looked at", () => {
   assert.equal(waitingText({ state: "looking" }), "Đang xem lại ảnh…");
-  assert.equal(waitingText({ state: "other" }), "");
+  assert.equal(waitingText({ state: "looked" }), "");
 });
 
 test("only pictures are carried, once each, and none from an answer", () => {

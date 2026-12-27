@@ -1,4 +1,4 @@
-"""Look at an attached picture again when its text cannot answer the question (ADR-201 §2.4).
+"""Look at an attached picture again when its text cannot answer the question (ADR-201 §2.3).
 
 The chat model reads a transcription and a short description made when the picture was attached,
 so a question about a detail neither of them holds could not be answered. Before such a turn CORE
@@ -11,12 +11,15 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import time
+import unicodedata
 
 from apps.api.core.model_config import get_model_profile
 from apps.api.services.files import file_io
 from src.application.ports.vision_chat import NormalizedImage
 from src.application.services.ocr_contract import OCR_VERSION
+from src.application.services.plan_script import LOOK_LABEL
 from src.application.services.vision_chat_policy import (
     bounded_text,
     digest,
@@ -36,24 +39,39 @@ SHOWN_CHARS = 6000
 REPLY_CHARS = 1500
 REQUEST_CHARS = 2000
 QUESTION_CHARS = 300
-ANSWER_CHARS = 2000
-LOOK_LABEL = (
-    "Xem lại chính bức ảnh này cho câu hỏi hiện tại (mô hình thị giác local; nếu khác phần mô tả "
-    "thì tin phần này):"
-)
+STATED_CHARS = 200
+ABOUT = "picture_question"
+# The added text also takes context tokens; near the limit it could push the picture out.
+ANSWER_CHARS = 800
 QUESTION = (
     "The evidence holds what is known about the pictures the user attached: a short description "
-    "and the text written in them. You can also look at the pictures themselves. Decide whether "
-    "answering the user's request needs that.\n"
-    "Put a picture's number in look_at when the request asks about something visible in it that "
-    "the evidence does not state plainly: a color, a number of things, a small object, a "
-    "position, a material, whether something is there, what is in the background, or a check of "
-    "something said before. What the evidence does not mention is unknown, not absent.\n"
-    "Leave look_at empty when the evidence already states the answer, when the request is about "
-    "something else than a picture, or when it asks for a new picture or a change to one.\n"
-    "question is what to ask about the picture: one complete Vietnamese question with full "
-    "diacritics that names the thing meant, understandable without this conversation. It is "
-    "empty when look_at is empty."
+    "and the text written in them. Fill in the fields about the user's latest request.\n"
+    "kind: picture_question when the user asks about something seen in an attached picture (its "
+    "objects, their number, color, material, position, whether something is there, the "
+    "background, a check of what was said before). written_text when the answer is read or "
+    "worked out from the words, numbers or tables written in the picture: who, when, how much, "
+    "a sum, the largest or the most expensive one. make_or_change when the user wants a file, "
+    "an export, a new picture or a change to a picture. other for everything else: general "
+    "knowledge about a kind of thing, arithmetic, small talk.\n"
+    "pictures: the numbers of the pictures the request is about.\n"
+    "question: what is asked, as one complete Vietnamese question with full diacritics that "
+    "names the thing meant and is understandable without this conversation. When the user says or "
+    "doubts that something is there, ask only whether it is there; never ask about the user or "
+    "about what was said.\n"
+    "stated: the words of the evidence that directly answer that question, copied exactly, with "
+    "the very thing asked about among them (asked for the color of the wheels, the color of the "
+    "car is no answer). Leave it empty when no words there answer it. Never copy words that are "
+    "only related: a thing the evidence does not mention is unknown, not absent, and when a "
+    "number of things is asked the words must hold that number."
+)
+# Fixed policy text for the answer of a turn that looked again. The evidence alone was not
+# enough: told "I see a dog", the model agreed although the look had said there is none.
+RULE = (
+    "\n\nThe user's picture was looked at again just now for the latest message; the evidence "
+    'holds what is really there after "Thấy:". That outranks what the user says about the '
+    "picture. If they differ, do not agree, apologise or thank the user: say politely what the "
+    "picture shows, and never describe a thing the evidence does not mention. Give the answer "
+    "first, in one to three sentences, without remarks about the reading model."
 )
 LOOK = (
     "Look closely and answer in Vietnamese with full diacritics, in 1 to 4 short sentences, only "
@@ -75,20 +93,38 @@ def pictures_of(items):
 
 
 def decision_schema(count):
-    """Return the closed answer: at most two picture numbers and one question."""
+    """Return the closed answer; what it quotes is checked against the text it had."""
     return {
         "type": "object",
         "properties": {
-            "look_at": {
+            "kind": {
+                "type": "string",
+                "enum": [ABOUT, "written_text", "make_or_change", "other"],
+            },
+            "pictures": {
                 "type": "array",
                 "items": {"type": "integer", "enum": list(range(1, count + 1))},
                 "maxItems": min(count, MAX_LOOKS),
             },
             "question": {"type": "string", "maxLength": QUESTION_CHARS},
+            "stated": {"type": "string", "maxLength": STATED_CHARS},
         },
-        "required": ["look_at", "question"],
+        "required": ["kind", "pictures", "question", "stated"],
         "additionalProperties": False,
     }
+
+
+def plain(text):
+    """Return the text as lower-case words, so a quote survives punctuation and line breaks."""
+    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFC", text).lower()))
+
+
+def is_stated(quote, items):
+    """Whether the model's quote really is in the pictures' text."""
+    words = plain(quote)
+    return bool(words) and any(
+        f" {words} " in f" {plain(item.content)} " for item in items
+    )
 
 
 def decision_messages(messages, request):
@@ -130,20 +166,28 @@ async def pictures_to_look_at(inference, items, messages, request):
             )
         answer = json.loads(raw)
         question = " ".join(bounded_text(answer["question"], 2048, empty=True).split())
-        numbers = dict.fromkeys(answer["look_at"])
+        numbers = list(dict.fromkeys(answer["pictures"]))
         if any(type(n) is not int or not 1 <= n <= len(pictures) for n in numbers):
-            raise ValueError("look_at")
+            raise ValueError("pictures")
+        if len(pictures) == 1:
+            numbers = [1]
+        asked = [pictures[number - 1][1] for number in numbers]
+        stated = is_stated(answer["stated"], asked)
+        wanted = answer["kind"] == ABOUT and bool(question) and not stated
     except asyncio.CancelledError:
         raise
     except Exception as error:
         LOGGER.warning("picture_look_decision_failed type=%s", type(error).__name__)
         return (), ""
-    chosen = tuple(pictures[number - 1][0] for number in numbers)[:MAX_LOOKS]
-    if not question:
-        chosen = ()
+    if not wanted:
+        numbers = []
     LOGGER.info(
-        "picture_look_decided pictures=%d chosen=%d", len(pictures), len(chosen)
+        "picture_look_decided pictures=%d chosen=%d stated=%s",
+        len(pictures),
+        len(numbers),
+        stated,
     )
+    chosen = tuple(pictures[number - 1][0] for number in numbers[:MAX_LOOKS])
     return chosen, question[:QUESTION_CHARS]
 
 
@@ -213,3 +257,8 @@ async def looked_at(
             (time.monotonic() - started) * 1000,
         )
     return result
+
+
+def with_rule(turn):
+    """Return the turn's composer options with ``RULE`` after the owner's instructions."""
+    return {**turn, "instructions": (turn.get("instructions") or "") + RULE}

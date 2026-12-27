@@ -2164,7 +2164,7 @@ def chat_options(body, owner, service, request=None):
 
 
 async def pictures_to_look_at(body, service, request, call):
-    """Decide which of the turn's pictures to see again (ADR-201 §2.4); None for none.
+    """Decide which of the turn's pictures to see again (ADR-201 §2.3); None for none.
 
     An explicit /tool turn, a plain greeting or thanks, a profile without vision and a turn
     without a kept picture ask nothing. The caller holds the model admission.
@@ -2189,7 +2189,10 @@ async def pictures_to_look_at(body, service, request, call):
 
 
 async def with_looked_at(body, owner, service, request, wanted):
-    """Return a copy of ``body`` whose chosen pictures also carry what a second look showed."""
+    """Return a copy of ``body`` whose chosen pictures also carry what a second look showed.
+
+    ``body`` itself comes back when no look gave an answer, so the turn stays as it was.
+    """
     chosen, question = wanted
     field = "attachments" if body.attachments else "earlier_pictures"
     items = await picture_look.looked_at(
@@ -2202,6 +2205,8 @@ async def with_looked_at(body, owner, service, request, wanted):
         ATTACHMENT_BYTES - 1024,
         transport=getattr(service.inference, "transport", None),
     )
+    if all(new is old for new, old in zip(items, getattr(body, field))):
+        return body
     return body.model_copy(update={field: items})
 
 
@@ -4453,8 +4458,11 @@ async def answer_chat(
                 turn = with_host_clock(options)
                 wanted = await pictures_to_look_at(body, service, request, call)
                 if wanted:
+                    asked = body
                     body = await with_looked_at(body, owner, service, request, wanted)
                     turn["evidence"] = turn_evidence(body)
+                    if body is not asked:
+                        turn = picture_look.with_rule(turn)
                 if agent_turn(service, body, call):
                     authorize_skill(service, owner, body, installed)
                     agent = await run_agent(
@@ -5183,7 +5191,10 @@ async def chat_stream(body: ChatInput, request: Request):
             if wanted:
                 yield chat_tools.looking_frame()
                 seen = await with_looked_at(body, owner, service, request, wanted)
+                yield chat_tools.looking_frame(done=True)
                 turn["evidence"] = turn_evidence(seen)
+                if seen is not body:
+                    turn = picture_look.with_rule(turn)
             authorize_skill(service, owner, body, installed)
             if agent_turn(service, body, call):
                 # Each step's frames reach the client as the loop closes them; a loop failure
