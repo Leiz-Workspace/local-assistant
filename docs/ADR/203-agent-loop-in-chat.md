@@ -1222,6 +1222,28 @@ Rollback: revert the commit. No flag and no migration.
 
 **Checks.** `tests/test_file_title_email_streets.py`. Development turns with the real model while the rules were written, not a registered measurement. The first rules missed names such as "Thong_bao_hop_to_dan_pho.docx" and a telephone number behind its label in a row; both were added. In the last seven turns (three of them on the final code) every file had a readable name, and no file held an e-mail address or a telephone number that the user had not given. A number the user gave stayed.
 
-**Limits.** A title whose wrong word is not in the document stays. A place the model misread keeps its name: "sua duong khu pho tu thu hai" gave a notice of the "khu phố Tự Thu Hai". A street written without "đường", "phố" or "đại lộ" is not seen, nor is one in a line in capitals.
+**Limits.** A title whose wrong word is not in the document stays. A street written without "đường", "phố" or "đại lộ" is not seen, nor is one in a line in capitals.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 46. The day a work starts, behind a place, is not its name (2026-12-27)
+
+**Defect.** In a development turn for §45, "viet file word thong bao sua duong khu pho tu thu hai" made a notice of the "khu phố Tự Thu Hai". The day the work starts was lost.
+
+**Cause.** The same as in §44: without accents, "tu thu hai" stands behind a word that often has a name. §44 read only the parts of a day.
+
+**Decision** (`plan_review.py`, for an unaccented request).
+
+- *Reading.* "tu thu hai" to "tu thu bay" is read as "từ thứ hai" to "từ thứ bảy" wherever it stands. "tu" before a date, an hour, Sunday, today or tomorrow is read as "từ".
+- *Comparison.* A wording that has the day the user typed with other accents, or as a name behind a place, is a wrong one.
+- *Mending* (`right_weekdays`). Behind a place the name goes: "khu phố Tự Thu Hai" becomes "khu phố". Elsewhere, in small letters or in a heading in capitals, the words get their accents. "Khu Phố Từ Thứ Hai" in a title stays.
+
+- *Cells for the author* (`plan_wording.with_open_cells`). One of these turns left "Cần kiểm tra và điền tên đường cụ thể tại đây" in three cells of a table. A cell that tells its author to fill it in becomes dots in every column, and the answer names the row ("dòng Tên đường cần sửa"). The model did not write such a cell again in the turns after the change, so only the tests cover it.
+
+"dau tu thu hai", "phan tu thu hai", "dien tu thu hai" and "thu tu thu hai" are other words and stay. A user who types "khu pho Tu Thu Hai" has given a name.
+
+**Checks.** `tests/test_from_weekday_after_place.py`. Seven development turns with the real model, not a registered measurement: in all seven the files had the right day ("từ thứ Hai" four times, "Thứ Tư - Thứ Sáu", 5/1, Sunday morning) and no place named after it. The last two turns ran on the final code; their pages were looked at.
+
+**Limits.** When the mend is all that helps, the file can lack the day. "den thu sau" is left for the model to read. A remark behind words in a cell, "Từ thứ Hai tuần tới (cần xác nhận ngày chính xác)", stays.
 
 Rollback: revert the commit. No flag and no migration.

@@ -808,6 +808,15 @@ CHECK_CELL = re.compile(
     r"(?: (?:lai|them|sau|vao))*\W*$"
 )
 
+# "Cần kiểm tra và điền tên đường cụ thể tại đây": for the author, in whichever column.
+FILL_CELL = re.compile(
+    r"^\W*(?:can |vui long |hay |xin )*(?:(?:kiem tra|xac nhan) (?:va|roi|de) )?"
+    r"(?:dien|bo sung|nhap|ghi)\b[^.;\n]{0,80}\b(?:tai|vao|o) (?:day|o nay|cho nay)\W*$"
+    r"|^\W*can (?:kiem tra|xac nhan) (?:va|roi|de) (?:dien|bo sung)\b[^.;\n]{0,80}$"
+)
+# "Thông tin chi tiết" says nothing about a cell; the label before it does.
+PLAIN_COLUMN = re.compile(r"^(?:thong tin|chi tiet|noi dung|gia tri)\b")
+
 
 def with_open_cells(blocks, request, source):
     """The blocks with dots where a table names or reaches a person and nobody gave the detail.
@@ -816,7 +825,8 @@ def with_open_cells(blocks, request, source):
     five rows, and in a development run a telephone column held "0901.234.567" and the like.
     The place is known by the title of its column, by the label of a row of two cells, or for
     a number by a label in the cell before it. In any other column the words or the number may
-    be what the table has to say. Without a ``source`` the numbers stay: the user asked for
+    be what the table has to say. A cell that tells the author to fill it in is open in every
+    column. Without a ``source`` the numbers stay: the user asked for
     made-up people.
     """
     checks = re.search(CHECK, fold(request))
@@ -834,6 +844,8 @@ def with_open_cells(blocks, request, source):
             return {**cell, "value": mended(text, names)} if type(text) is str else cell
         if type(cell) is not str:
             return cell
+        if not checks and FILL_CELL.search(fold(cell)):
+            return OPEN_NAME
         if not checks and CHECK_CELL.search(fold(cell)) and any(map(is_place, names)):
             return OPEN_NAME
         if source is not None and any(map(NUMBER_COLUMN.search, names)):
@@ -876,7 +888,7 @@ def with_open_cells(blocks, request, source):
 
 
 def open_people(blocks):
-    """The table columns whose names or numbers are left open, for the answer."""
+    """The table columns and labelled rows that are left open, for the answer."""
     found = {}
     for block in blocks:
         if type(block) is not dict or block.get("type") != "table":
@@ -888,6 +900,15 @@ def open_people(blocks):
                 for row in block.get("rows") or []
             ):
                 found[f"cột {title}"] = None
+            elif column and PLAIN_COLUMN.search(fold(str(title))):
+                for row in block.get("rows") or []:
+                    label = row[column - 1] if column < len(row) else None
+                    if (
+                        type(label) is str
+                        and re.search(r"[^\W\d_]", label)
+                        and row[column] == OPEN_NAME
+                    ):
+                        found[f"dòng {label}"] = None
     return list(found)
 
 

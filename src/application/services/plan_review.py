@@ -408,6 +408,61 @@ def day_part_is_a_name(request, text):
     )
 
 
+# "khu pho tu thu hai": the day a work starts became the "khu phố Tự Thu Hai".
+WEEKDAYS = {
+    "hai": "hai",
+    "ba": "ba",
+    "tu": "tư",
+    "nam": "năm",
+    "sau": "sáu",
+    "bay": "bảy",
+}
+# "dau tu thu hai" is a second investment and "phan tu thu hai" a second element.
+FROM_WEEKDAY = re.compile(
+    r"(?<!\bdau )(?<!\bphan )(?<!\bdien )(?<!\bthu )\btu"
+    rf" (?i:thu (?P<day>{'|'.join(WEEKDAYS)}))\b"
+)
+FROM_TIME = re.compile(
+    r"\btu(?= (?:(?:sang |chieu |toi )?(?:chu nhat|(?:ngay )?mai|hom nay|ngay \d)|\d{1,2} ?(?:gio|h))\b)"
+)
+FROM_WEEKDAY_SHOWN = re.compile(
+    rf"(?:(?<!\w)(?P<place>{PLACE}) )?(?<!đầu )(?<!phần )(?<!điện )(?<!thứ )(?<!\w)"
+    r"(?P<words>t[uùúủũụưừứửữự] th[uùúủũụưừứửữự] (?:hai|ba|t[uư]|n[aă]m|s[aá]u|b[aả]y))(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def right_weekdays(request, text):
+    """``text`` with "từ thứ hai" where the user typed "tu thu hai" and it reads otherwise.
+
+    A development run of 2026-12-27 made a notice of the "khu phố Tự Thu Hai" from "sua duong khu
+    pho tu thu hai". Behind a place the capitals make it a name, which goes; other words get
+    their accents. A user who typed "khu pho Tu" gave a name.
+    """
+    line = flat(request)
+    if not is_unaccented(line):
+        return text
+    days = {match["day"].lower() for match in FROM_WEEKDAY.finditer(line)}
+
+    def mended(match):
+        shown = match["words"].split()
+        day = fold(shown[2]).lower()
+        if day not in days:
+            return match[0]
+        place = match["place"]
+        named = all(word[0].isupper() and not word.isupper() for word in shown)
+        right = ["từ", "thứ", WEEKDAYS[day]]
+        wrong = match["words"].lower() != " ".join(right)
+        # "Sửa Đường Khu Phố Từ Thứ Hai" is a title in capitals, not a name.
+        if place and named and (wrong or place.split()[-1].islower()):
+            return place
+        if not wrong:
+            return match[0]
+        return " ".join([*([place] if place else []), *same_case(right, shown)])
+
+    return FROM_WEEKDAY_SHOWN.sub(mended, text) if days else text
+
+
 def reworded_wrongly(request, argument):
     """True when the model's wording of an unaccented request lost what the user typed.
 
@@ -422,6 +477,8 @@ def reworded_wrongly(request, argument):
     if any(words not in said for _, words in office_words(line)):
         return True
     if day_part_is_a_name(line, argument):
+        return True
+    if right_weekdays(line, argument) != argument:
         return True
     if set(UNIT_NUMBER.findall(fold(argument))) - set(UNIT_NUMBER.findall(fold(line))):
         return True
@@ -496,7 +553,8 @@ def deck_words(request):
 def read_words(request):
     """The user's own text with the accents of its office words, the rest as typed.
 
-    "khu pho sang chu nhat" gets a "vào", so that the morning is not read as a name.
+    "khu pho sang chu nhat" gets a "vào", so that the morning is not read as a name, and
+    "khu pho tu thu hai" is "khu phố từ thứ hai".
     """
     if not is_unaccented(flat(request)):
         return request
@@ -504,6 +562,10 @@ def read_words(request):
     request = DAY_PART.sub(
         lambda m: f"{m['place']} vào {DAY_PARTS[m['part']]}", request
     )
+    request = FROM_WEEKDAY.sub(
+        lambda m: f"từ thứ {WEEKDAYS[m['day'].lower()]}", request
+    )
+    request = FROM_TIME.sub("từ", request)
     for typed, words in found:
         request = re.sub(rf"\b{typed}\b", words, request, flags=re.IGNORECASE)
     for pattern, words in COMMON_WORDS:
@@ -587,6 +649,7 @@ def right_accents(text, request=""):
         return text
     if day_part_is_a_name(request, text):
         text = DAY_PART_NAME.sub(lambda m: m["place"], text)
+    text = right_weekdays(request, text)
     for typed, words in office_words(request):
         text = _accented(text, typed.split(), words.split())
     return text
