@@ -28,6 +28,7 @@ from src.application.services.office_plan_contract import (
     character_class,
     formula_tokens,
 )
+from src.application.services.plan_formulas import NOT_COUNTED
 from tests.test_document_tools import WORKBOOK_PLAN
 from tests.test_plan_truncated_retry import Sequence
 
@@ -82,8 +83,17 @@ async def test_a_formula_outside_the_grammar_is_retried_once_with_the_note(caplo
 
 
 @pytest.mark.asyncio
-async def test_a_second_refused_formula_still_ends_as_formula_refused():
+async def test_a_second_unreadable_formula_costs_its_cell_and_not_the_file():
+    """ADR-233: the answer names the cell; before, the user got no workbook at all."""
     planner = Sequence(OUTSIDE, OUTSIDE)
+    _, plan = await plan_with(planner)
+    assert plan["sheets"][0]["rows"][3][1]["value"] == NOT_COUNTED
+    assert len(planner.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_second_refused_formula_still_ends_as_formula_refused():
+    planner = Sequence(OUTSIDE, workbook('=WEBSERVICE("https://example.com")'))
     with pytest.raises(CreationFailure) as error:
         await plan_with(planner)
     assert error.value.code == "formula_refused"
@@ -123,18 +133,22 @@ async def test_a_dangerous_formula_is_retried_and_never_kept():
 
 
 @pytest.mark.asyncio
-async def test_other_refusals_are_not_retried():
+async def test_a_plan_in_the_wrong_form_is_retried_once_and_checked_in_full():
+    """2026-12-27: one refused workbook ended the turn without a file (ADR-233)."""
     bad = copy.deepcopy(GOOD)
     bad["sheets"][0]["unknown"] = 1
     planner = Sequence(bad, GOOD)
+    await plan_with(planner)
+    assert len(planner.calls) == 2
+    planner = Sequence(bad, bad)
     with pytest.raises(CreationFailure) as error:
         await plan_with(planner)
     assert error.value.code != "formula_refused"
-    assert len(planner.calls) == 1
+    assert len(planner.calls) == 2
 
 
 @pytest.mark.asyncio
-async def test_unparsable_json_is_not_retried():
+async def test_unparsable_json_is_retried_only_once():
     class Raw(Sequence):
         async def plan(self, messages, *, schema, evidence=(), now=None):
             self.calls.append(dict(messages=messages, schema=schema))
@@ -144,7 +158,7 @@ async def test_unparsable_json_is_not_retried():
     with pytest.raises(CreationFailure) as error:
         await plan_with(planner)
     assert error.value.code == "plan_invalid"
-    assert len(planner.calls) == 1
+    assert len(planner.calls) == 2
 
 
 @pytest.mark.asyncio
@@ -221,3 +235,18 @@ async def test_the_accepted_log_counts_the_accepted_plan(caplog):
     ]
     size = len(json.dumps(GOOD).encode("utf-8"))
     assert len(accepted) == 1 and accepted[0].endswith(f"plan_bytes={size}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "working", ["Tổng là cộng các khoản chi: 10 + 20.", "", None, []]
+)
+async def test_the_working_of_a_workbook_is_asked_for_first_and_not_kept(working):
+    """ADR-233: the model works a calculation out before the cells; the file has none of it."""
+    planner = Sequence({"working": working, **GOOD})
+    _, plan = await plan_with(planner)
+    assert len(planner.calls) == 1
+    assert "working" not in plan
+    schema = json.dumps(planner.calls[0]["schema"])
+    assert schema.index('"working"') < schema.index('"sheets"')
+    assert '"working"' in tasks(planner)[0]

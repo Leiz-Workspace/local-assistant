@@ -27,7 +27,6 @@ from apps.harness.code_tool import (
 )
 from src.application.services.agent_loop import (
     REPEAT_NOTE,
-    AgentError,
     AgentLoop,
     ToolObservation,
     repeat_exit,
@@ -1353,14 +1352,13 @@ class Echo:
 
 
 @pytest.mark.asyncio
-async def test_o3_repeats_of_other_tools_still_end_as_agent_repeat():
+async def test_o3_repeats_of_other_tools_end_with_an_answer_too():
     step = ("", [{"name": "calc", "arguments": {"expression": "1+1"}}])
     model = O3Model([step, step, step])
     loop = AgentLoop(model, Echo(), mode="auto", engine="o3", decision_only=True)
-    with pytest.raises(AgentError) as error:
-        await loop.run([{"role": "user", "content": "1+1"}])
-    assert error.value.code == "agent_repeat"
-    # Flag-off bytes: a rejected repeat of a non-repeatable tool never enters the history.
+    result = await loop.run([{"role": "user", "content": "1+1"}])
+    assert (result.exit, result.answer) == ("repeat", "")
+    # Only a repeatable tool gets the note about its earlier program.
     assert all(
         message.get("role") != "tool" or "already ran" not in message["content"]
         for message in model.conversations[-1]

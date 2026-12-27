@@ -17,16 +17,27 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
-from src.application.services import plan_wording
+from src.application.services import author_words, plan_wording
+from src.application.services.plan_shape import (
+    grouped_clauses,
+    named_once,
+    open_slots,
+    open_values,
+)
 from src.application.services.plan_review import right_accents
 from src.application.services.stated_details import (
     coming_months,
+    lost_parts,
     missing_details,
     move_dates,
-    moved_dates,
     only_moment,
     stated_moment,
     weekdays,
+)
+from src.application.services.vietnam_calendar import (
+    named_days,
+    planned_moves,
+    with_named_date,
 )
 from src.application.services.vietnamese_money import amounts, in_words, money_text
 
@@ -83,6 +94,8 @@ TEMPLATE_OPTIONAL = {
     "valid_until",
     # Legal ceilings the host warns about: [{"field", "max", "text"}].
     "limits",
+    # Folded words of a request that this form does not fit ("dam cuoi", "cho con").
+    "not_for",
 }
 OPTIONS = {
     "without",
@@ -122,6 +135,12 @@ OVERVIEW = re.compile(
     r"(?<!\w)(?:tong hop|danh sach|danh muc|liet ke|thong ke|huong dan|cach|so sanh|gioi thieu|"
     r"phan tich|tom tat|giai thich|tim hieu|bai giang|bai viet|bai van|thuyet trinh|"
     r"thuyet minh|tieu luan|cac|nhung|summary|list|guide|compare)(?!\w)"
+)
+# "Biên bản" alone means the minutes of a meeting; a stocktake written on that form of
+# 2026-12-27 had a chair and a vote but no table of goods.
+OTHER_RECORD = re.compile(
+    r"bien ban (?:ve )?(?:viec )?(?:kiem ke|su co|vi pham|thanh ly|tieu huy|giao|thoa thuan|"
+    r"doi chieu|xac nhan|ghi nhan|hien truong|lam viec|kiem tra|mat|hu hong|tai nan|khao sat)(?!\w)"
 )
 # Everyday words ("báo cáo", "kế hoạch") are official documents only with one of these.
 FORMAL = re.compile(
@@ -223,6 +242,8 @@ def check_template(template, source):
     require(template["frame"] in FRAMES, f"{where}: frame")
     require(template["status"] in STATUSES, f"{where}: status")
     require(template["aliases"], f"{where}: aliases")
+    for words in template.get("not_for", ()):
+        require(words == fold(words) and words, f"{where}: not_for {words}")
     for item in template["basis"]:
         require({"text", "url", "checked"} == set(item), f"{where}: basis {item}")
         require(item["url"].startswith("https://"), f"{where}: url")
@@ -321,6 +342,11 @@ def best_name(templates, text, bare, formal, first):
     for template in templates.values():
         if template.get("formal_only") and not formal:
             continue
+        if any(
+            re.search(rf"(?<!\w){re.escape(words)}(?!\w)", fold(text))
+            for words in template.get("not_for", ())
+        ):
+            continue
         for alias in template["aliases"]:
             name = unicodedata.normalize("NFC", alias.lower())
             if bare:
@@ -331,6 +357,10 @@ def best_name(templates, text, bare, formal, first):
                 if not bare and ABOUT.search(text, 0, match.start()):
                     continue
                 if OVERVIEW.search(fold(text[: match.start()])):
+                    continue
+                if fold(name) == "bien ban" and OTHER_RECORD.match(
+                    fold(text[match.start() :])
+                ):
                     continue
                 key = (match.start(), -len(name.replace("~", " ").split()))
                 if best is None or key < best[0]:
@@ -717,7 +747,8 @@ def clean_values(template, raw, source, today):
     notice = plan_wording.is_notice(template["name"])
 
     def own_words(text):
-        text = plan_wording.without_asides(right_accents(text, source), source)
+        text = author_words.without_author_words(right_accents(text, source), source)
+        text = plan_wording.without_asides(text, source)
         text = plan_wording.without_doubts(text, source) or text
         text = plan_wording.without_false_committee(text, source)
         text = plan_wording.without_invented_contact(text, source)
@@ -756,6 +787,11 @@ def clean_values(template, raw, source, today):
                     ] or value
         elif kind in PART_KEYS:
             value = clean_parts(value, PART_KEYS[kind])
+            if kind != "sections":
+                value = [
+                    {**part, "paragraphs": grouped_clauses(part["paragraphs"])}
+                    for part in named_once(value)
+                ]
         elif kind == "grid":
             value, unknown = clean_grid(field, value, source)
             if unknown:
@@ -775,6 +811,8 @@ def clean_values(template, raw, source, today):
             text = clean_text(value)
             if known:
                 value = money_text(max(known))
+                if not total and re.search(r"\bgia tri\b", fold(field["label"])):
+                    value += price_unit(source, max(known))
             else:
                 # Money said without a figure ("2 tháng tiền thuê") stays as the user said it.
                 wordy = not stated and re.search(r"\w", text)
@@ -827,7 +865,7 @@ def clean_values(template, raw, source, today):
                 if not known:
                     value = own_paper(value, source) if key.endswith("giay_to") else ""
                     if key == "thoi_gian":
-                        value = only_moment(source)
+                        value = only_moment(source) or spoken_day(source, today)
                     if not value:
                         dropped.append(field["label"])
         if "unless" in field and values.get(field["unless"][0]) == field["unless"][1]:
@@ -840,14 +878,25 @@ def clean_values(template, raw, source, today):
             value = clean_prose(value, template)
         if field["key"] == "can_cu" and kind == "text":
             value = [blank_references(item, source) for item in value]
+        if key == "thoi_gian" and value:
+            # "Chủ nhật, ngày 10 tháng 01" for "tối chủ nhật 10/1".
+            for part in lost_parts(source, value)[:1]:
+                value = f"{part.removeprefix('buổi ').capitalize()} {value}"
+            value = with_named_date(value, source, today)
         if field.get("write") and value:
             value = plan_wording.rewrite(value, own_words)
+        if value:
+            value = plan_wording.rewrite(
+                value,
+                lambda text: "" if NOT_GIVEN.search(fold(text)) else text,
+            )
+        value = open_values(value, source)
         if not value and "default" in field:
             value = field["default"]
         if not value and field.get("required"):
             missing.append(field["label"])
         values[key] = value
-    moves = moved_dates(plan_wording.all_texts(values), source, today, notice)
+    moves = planned_moves(plan_wording.all_texts(values), source, today, notice)
     for field in fields:
         if moves and field.get("write"):
             values[field["key"]] = plan_wording.rewrite(
@@ -865,6 +914,30 @@ def clean_values(template, raw, source, today):
     return values, missing, dropped
 
 
+PER_UNIT = re.compile(
+    r"(?:/|\s(?:một|mỗi|1|mot|moi)\s|\s*/\s*)(?P<unit>buổi|giờ|ngày|tuần|tháng|người|suất|bộ|cái|"
+    r"chiếc|kg|m2|hộ|ca|buoi|gio|ngay|tuan|thang|nguoi|suat)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def price_unit(source, amount):
+    """ " cho mỗi buổi" when the user gave the amount as a price, else "".
+
+    Measured 2026-12-27: "200 nghìn một buổi" became the whole value of a tutoring contract.
+    """
+    for match in PER_UNIT.finditer(source):
+        before = source[max(0, match.start() - 24) : match.start()]
+        near = re.search(r"\d[\d.,]*\s*(?:[^\W\d_]+\s*){0,2}$", before)
+        if near and amount in amounts(near[0]):
+            return f" cho mỗi {match['unit'].lower()}"
+    return ""
+
+
+# "Yêu cầu người dùng chưa nêu lý do cụ thể" stood as the reason in an application.
+NOT_GIVEN = re.compile(
+    r"\bnguoi (?:dung|yeu cau) (?:chua|khong) (?:neu|cung cap|cho biet|noi)\b"
+)
 # The planner sometimes copies the label in front of the value.
 LABEL_PREFIX = re.compile(
     r"^(?:(?:thẩm quyền|quyền hạn)(?: của)?:?|kính gửi:?|tôi (?:tên )?là:?)\s+(?=\S)",
@@ -988,6 +1061,12 @@ def sign_for_body(template, values, source):
         values["quyen_han"] = values["chuc_vu_cap_tren"] = ""
 
 
+DATE_FIGURES = re.compile(
+    r"(?<![\d/])0?(\d{1,2})(?:[/.-]| tháng | thang )0?(\d{1,2})(?!\d)"
+)
+COUNTED = re.compile(r"(?<![\d/.,])(\d{1,3}) ([a-z]+)(?: [a-z]+)?")
+
+
 def blank_head(template, values):
     """The parts of the document head left dotted, so the answer never says they are filled."""
     names = dict(
@@ -1064,10 +1143,72 @@ def clean_parts(value, names):
             )
             for name in names
         }
-        part["paragraphs"] = texts(item["paragraphs"])
+        part["paragraphs"] = [open_slots(text) for text in texts(item["paragraphs"])]
         if part["heading"] or part["paragraphs"]:
             parts.append(part)
     return parts
+
+
+ASKING_WORDS = frozenset(
+    "tao soan viet lap lam xuat thao can muon xin giup mau cho toi minh em anh chi hay file word "
+    "docx tep van ban mot cai ban don to giay bieu theo ve cua va voi co gom bang la de cac nhung "
+    "nay do trong tai duoc nhe nha gium ho nhu mot moi vui long hien tai kem them ra vao ngay thang "
+    "nam gio sang trua chieu toi thu hai ba tu sau bay chu nhat".split()
+)
+
+
+LOST_NOTE = (
+    "Các chi tiết sau người dùng đã nêu nhưng biểu mẫu vừa điền không có. Điền lại toàn bộ biểu "
+    "mẫu, đưa từng chi tiết vào đúng ô của nó, giữ nguyên những ô đã đúng và không thêm chi "
+    "tiết nào người dùng không nêu:\n"
+)
+
+
+def lost_details(request, text, today):
+    """What the user said that a filled form does not hold, for a second try.
+
+    Measured 2026-12-27: "gồm 3 máy tính và 2 máy in" left both quantities open, "từ thứ tư"
+    left the dates open and "xác nhận tạm trú" never named the residence.
+    """
+    page, asked = fold(text), fold(request)
+    page_words = set(re.findall(r"[a-z]+", page))
+    lost = [
+        item
+        for item in missing_details(request, [text])
+        if item.startswith(("ngày ", "buổi "))
+    ]
+    page_dates = {(d.day, d.month) for _, d in named_days(text, today)}
+    for match in DATE_FIGURES.finditer(text.lower()):
+        page_dates.add((int(match[1]), int(match[2])))
+    for words, day in named_days(request, today):
+        if (day.day, day.month) not in page_dates and fold(words) not in page:
+            lost.append(f"{words} ({day.day}/{day.month}/{day.year})")
+    for match in COUNTED.finditer(asked):
+        shown = re.search(rf"(?<!\d)0*{int(match[1])}(?!\d)", page)
+        if not shown and match[2] not in ("trieu", "nghin", "ngan", "ty", "gio", "nam"):
+            lost.append(request[match.start() : match.end()])
+    said = " ".join(unicodedata.normalize("NFC", request).split())
+    phrase = []
+    for word in [*re.findall(r"\w+", said), ""]:
+        if word and not word.isdigit() and fold(word) not in ASKING_WORDS:
+            phrase.append(word)
+            continue
+        # A phrase counts as lost when the page misses one of its words.
+        if len(phrase) >= 2 and not {fold(item) for item in phrase} <= page_words:
+            lost.append(" ".join(phrase))
+        phrase = []
+    return list(dict.fromkeys(lost))
+
+
+def spoken_day(request, today):
+    """The one day a user names without an hour: "tối thứ sáu, ngày 1/1/2027"."""
+    days = named_days(request, today)
+    if len(days) != 1:
+        return ""
+    ((words, day),) = days
+    part = re.search(rf"(sáng|trưa|chiều|tối|đêm) {re.escape(words)}", request.lower())
+    said = f"{part[1]} {words}" if part else words
+    return f"{said}, ngày {day.day}/{day.month}/{day.year}"
 
 
 def over_limits(template, values):
@@ -1093,9 +1234,21 @@ def priced(field, known, cells, source, alone):
     ("20 bộ", "1,2 triệu một bộ").
     """
     at = {column["key"]: index for index, column in enumerate(field["columns"])}
+    known, cells = list(known), list(cells)
+    name = next((at[key] for key in ("ten", "noi_dung", "hang") if key in at), None)
+    if "sl" in at and name is not None and not known[at["sl"]] and known[name]:
+        # "3 máy tính và 2 máy in": the count stands before the name of the row.
+        item = r"\s+".join(map(re.escape, known[name].lower().split()))
+        counts = set(
+            re.findall(
+                rf"(?<![\w.,/])(\d{{1,6}})\s+(?:(?:cái|chiếc|bộ|con|quyển|tờ)\s+)?{item}(?!\w)",
+                source.lower(),
+            )
+        )
+        if len(counts) == 1:
+            known[at["sl"]] = cells[at["sl"]] = counts.pop()
     if not {"dv", "sl", "gia", "tien"} <= set(at):
         return known, cells
-    known, cells = list(known), list(cells)
     unit = re.escape(known[at["dv"]].lower())
     if alone and unit:
         counts = set(re.findall(rf"(?<![\w.,])(\d+)\s+{unit}(?!\w)", source.lower()))

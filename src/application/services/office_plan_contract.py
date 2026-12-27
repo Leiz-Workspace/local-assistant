@@ -1217,6 +1217,14 @@ def slide_table(value):
     return rows
 
 
+def slide_image(value):
+    """The id of a stored or drawn picture, or a refusal."""
+    try:
+        return str(UUID(value))
+    except (TypeError, ValueError, AttributeError):
+        refuse("plan_image_invalid")
+
+
 def deck_slide(slide, allow_images):
     """Validate one slide: a closed layout, its title and exactly the content its layout takes."""
     if type(slide) is not dict:
@@ -1226,6 +1234,9 @@ def deck_slide(slide, allow_images):
         refuse()
     content = SLIDE_CONTENT[layout]
     optional = ("notes",) + (("subtitle",) if layout == "title" else ())
+    if layout == "bullets" and allow_images:
+        # A picture beside the points; only the host adds one, the planner never sees it.
+        optional += ("image",)
     keys(slide, ("layout", "title", *content), optional)
     clean = dict(
         layout=layout,
@@ -1236,6 +1247,8 @@ def deck_slide(slide, allow_images):
         clean["subtitle"] = text(slide.get("subtitle", ""), SLIDE_TEXT_CHARS)
     elif layout == "bullets":
         clean["bullets"] = slide_items(slide["bullets"])
+        if "image" in slide:
+            clean["image"] = slide_image(slide["image"])
     elif layout == "two_column":
         clean["left"] = slide_items(slide["left"], empty=True)
         clean["right"] = slide_items(slide["right"], empty=True)
@@ -1244,10 +1257,7 @@ def deck_slide(slide, allow_images):
     elif layout == "table":
         clean["table"] = slide_table(slide["table"])
     else:
-        try:
-            clean["image"] = str(UUID(slide["image"]))
-        except (TypeError, ValueError, AttributeError):
-            refuse("plan_image_invalid")
+        clean["image"] = slide_image(slide["image"])
     return clean
 
 

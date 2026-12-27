@@ -8,7 +8,9 @@ misunderstood the user, then offered a file about something else.
 import re
 
 from src.application.services.file_claim_guard import fold
+from src.application.services.stated_details import flat
 from src.application.services.unaccented_request import is_unaccented
+from src.application.services.vietnamese_money import amounts
 
 DENIAL = re.compile(
     r"\b(?:cong cu|he thong|host|harness|tool|may|toi|minh)\b.{0,60}"
@@ -121,7 +123,66 @@ def with_right_counts(answer, told):
     return shown if shown != answer else None
 
 
-def with_proposal_note(answer, proposed, places=(), figures=(), duties=()):
+FULL_DATE = re.compile(
+    r"(?<![\w/.-])(?:ngay )?0?(\d{1,2})(?:/| thang )0?(\d{1,2})(?:/| nam )(\d{4})(?![\w/-])"
+)
+MONEY = re.compile(
+    r"(?<![\w.,-])\d[\d.,]*(?: ?(?:-|–|đến) ?\d[\d.,]*)? ?"
+    r"(?:nghìn|ngàn|triệu|tỷ|tỉ)? ?(?:đồng|vnđ|vnd|đ)(?!\w)|"
+    r"(?<![\w.,-])\d[\d.,]* ?(?:triệu|tỷ|tỉ)(?!\w)",
+    re.IGNORECASE,
+)
+# "ngày 28/12" of a file is the 28/12/2026 of the answer.
+SHORT_DATE = re.compile(
+    r"(?<![\w/.,-])0?(\d{1,2})(?:/| thang )0?(\d{1,2})(?![\d/]| nam \d|/\d)"
+)
+ITEM = re.compile(r"^\s*(?:[-*•+]\s|\d{1,2}[.)]\s|\*(?!\*))")
+
+
+def _figures(text):
+    """The whole dates and the sums of money of a text, as {key: label}."""
+    plain, found = fold(text), {}
+    for match in FULL_DATE.finditer(plain):
+        found[tuple(map(int, match.groups()))] = "/".join(match.groups())
+    for match in MONEY.finditer(text):
+        for value in amounts(flat(match[0])):
+            if value >= 1000:
+                found[value] = f"{value:,} đồng".replace(",", ".")
+    return found
+
+
+def without_unheld_figures(answer, known, today):
+    """The answer without dates and sums that neither the file nor the user has, or None.
+
+    Measured 2026-12-27: an answer gave a budget of 3.500.000 - 6.000.000 for a plan that held
+    none, and dated an order 25/12/2026 that was dated 27/12/2026. A list item or a remark with
+    such a figure goes; in running text it stays and the user is told.
+    """
+    held = set(_figures(known)) | amounts(flat(known))
+    held.add((today.day, today.month, today.year))
+    for match in SHORT_DATE.finditer(fold(known)):
+        day, month = map(int, match.groups())
+        held |= {(day, month, today.year + shift) for shift in (-1, 0, 1)}
+    kept, told = [], {}
+    for line in answer.split("\n"):
+        wrong = {key: label for key, label in _figures(line).items() if key not in held}
+        if not wrong or re.search(r"\bvi du\b", fold(line)):
+            kept.append(line)
+        elif not ITEM.match(line):
+            kept.append(line)
+            told |= wrong
+    if len(kept) == len(answer.split("\n")) and not told:
+        return None
+    shown = "\n".join(kept).rstrip()
+    if told:
+        shown += (
+            f"\n\nLưu ý: {', '.join(told.values())} nêu ở trên không có trong tệp. Hãy theo "
+            "nội dung trong tệp."
+        )
+    return shown.strip() or None
+
+
+def with_proposal_note(answer, proposed, places=(), figures=(), duties=(), details=()):
     """The answer with a line on the times, places, duties and figures nobody gave, or None.
 
     The model is told to say it and does so in most answers, not in all: live 2026-12-26 one
@@ -129,7 +190,7 @@ def with_proposal_note(answer, proposed, places=(), figures=(), duties=()):
     """
     if not answer.strip():
         return None
-    names = {place: _names(place) for place in places}
+    names, told = {place: _names(place) for place in places}, len(details)
     said = set()
     for text in SENTENCE.split(answer):
         words = fold(text or "")
@@ -148,6 +209,7 @@ def with_proposal_note(answer, proposed, places=(), figures=(), duties=()):
             duties = ()
         if FIGURES.search(words):
             figures = ()
+        details = [item for item in details if fold(item) not in words]
     left = [item for item in (*proposed, *places) if item not in said]
     notes = []
     if left:
@@ -167,5 +229,12 @@ def with_proposal_note(answer, proposed, places=(), figures=(), duties=()):
         notes.append(
             f"Lưu ý: số liệu {shown} trong tệp là do tôi tự đặt, chưa có nguồn. Hãy thay bằng "
             "số thật hoặc bỏ đi trước khi dùng."
+        )
+    # An answer that already owned up to most of them has told the user what to check.
+    if details and 2 * len(details) >= told:
+        shown = ", ".join(f"“{item}”" for item in details)
+        notes.append(
+            f"Lưu ý: tôi tự đặt các chi tiết {shown} trong tệp vì bạn chưa cho. Hãy sửa lại "
+            "cho đúng hoặc bỏ đi trước khi dùng."
         )
     return "\n\n".join([answer.rstrip(), *notes]) if notes else None

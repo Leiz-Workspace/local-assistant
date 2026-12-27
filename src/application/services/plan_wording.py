@@ -13,6 +13,7 @@ import re
 from datetime import date, timedelta
 
 from src.application.services.file_claim_guard import fold
+from src.application.services.plan_shape import is_place
 from src.application.services.source_check import folded, name_spans
 from src.application.services.stated_details import (
     DAYS,
@@ -166,6 +167,38 @@ def without_asides(text, request):
     return shown if shown == text or re.search(r"\w", shown) else "………………"
 
 
+# "Người dùng cần điền các thông tin này dựa trên chương trình thực tế" ended 3 of 17 files
+# (measured 2026-12-27). A rule may tell users of a room what to do, so it needs a cue.
+TELLS_AUTHOR = re.compile(
+    rf"^(?:luu y:? ?)?(?:rang )?(?:nguoi (?:dung|soan)|vui long|hay|ban)(?: (?:can|vui long|nen|hay))?\b"
+    rf".{{0,40}}{FILL}.*\b(?:(?:cac )?thong tin (?:nay|tren|con thieu|con trong)|"
+    r"(?:muc|o|cho|dong|phan) (?:con )?trong|bang tren|(?:tep|tai lieu|ke hoach|mau) nay)\b"
+    r"|\bnguoi (?:dung|soan) (?:can|vui long|nen) (?:dien|bo sung|nhap)\b"
+    r"|\bcan (?:duoc )?(?:kiem tra va )?(?:dien|bo sung)\b.{0,20}\b(?:vao|o) (?:cac )?"
+    r"(?:phan|muc|o|cho|dong) (?:trong|tuong ung|con trong)\b"
+    r"|\bcan (?:duoc )?(?:kiem tra|xac minh|xac nhan)\b.*\btruoc khi (?:dua vao|hoan thien) "
+    r"(?:bao cao|tai lieu|van ban|ke hoach)\b"
+    r"|\b(?:bang|muc|phan) tren (?:deu |dang )?(?:de trong|con trong|chua duoc xac dinh)\b"
+    # "Phần này cần được cập nhật với các con số thực tế", "Các ô trống trong bảng trên cần
+    # được điền đầy đủ", "Hãy điền đầy đủ thông tin vào các phần ……".
+    r"|^(?:luu y:? ?|chu thich:? ?)?(?:cac |nhung )?(?:o|cho|dong|muc|phan|gia tri|con so|so lieu)"
+    r"(?: (?:trong|nay|tren|cu the|con trong|du kien))+\b.{0,30}\bcan (?:duoc |phai )?"
+    r"(?:dien|bo sung|cap nhat|kiem tra|nhap|thay)\b"
+    # "Các thông tin về họ tên và chữ ký cần được điền đầy đủ khi hoàn thiện văn bản".
+    r"|^(?:luu y:? ?|chu thich:? ?)?(?:cac |nhung )?thong tin\b.{0,80}\bcan (?:duoc |phai )?"
+    r"(?:dien|bo sung|cap nhat)\b.*\b(?:van ban|tai lieu|tep|truoc khi|hoan thien)\b"
+    r"|^(?:luu y:? ?|chu thich:? ?)?(?:hay|vui long|can) dien (?:day du )?(?:cac )?thong tin\b"
+    r".{0,20}\b(?:vao|o) cac (?:phan|muc|o|cho|dong)\b"
+)
+
+
+# These tell their reader to fill things in: that is what they are for.
+GUIDE = re.compile(
+    r"\b(?:huong dan|quy trinh|cach (?:dung|lam|dien|nhap|su dung)|bieu mau|so tay|noi quy|"
+    r"quy (?:dinh|che)|phan mem|ung dung|dao tao|tap huan|cac buoc)\b"
+)
+
+
 def without_doubts(text, request):
     """``text`` without the sentences that say a detail of the file must be checked again.
 
@@ -177,13 +210,13 @@ def without_doubts(text, request):
     if UNSURE_CELL.search(fold(text.strip())):
         return "………………"
     parts = re.split(r"(?<=[.!?])([ \t]+|\n+)", text)
+    patterns = [UNSURE_SENTENCE, UNSURE_PLACE, NOT_IN_REQUEST]
+    if not GUIDE.search(fold(request)):
+        patterns.append(TELLS_AUTHOR)
     kept = [
         part + gap
         for part, gap in zip(parts[::2], [*parts[1::2], ""], strict=True)
-        if not any(
-            pattern.search(fold(part))
-            for pattern in (UNSURE_SENTENCE, UNSURE_PLACE, NOT_IN_REQUEST)
-        )
+        if not any(pattern.search(fold(part)) for pattern in patterns)
     ]
     return text if len(kept) == len(parts[::2]) else "".join(kept).strip()
 
@@ -331,7 +364,9 @@ def without_invented_contact(text, source):
 CONTACT_LABEL = re.compile(
     r"^(?P<head>\W*(?:địa chỉ|website|trang web|e-?mail|facebook|fanpage|instagram|zalo|tiktok|"
     r"hotline|điện thoại|số điện thoại|sđt|giờ mở cửa|giờ hoạt động|giờ làm việc)"
-    r"[^:\n]{0,30}:\s*)(?P<said>[^\n]*[^\W_][^\n]*)$",
+    # "Giờ mở cửa 7:00-22:00" has no colon after its label but one inside its value.
+    r"(?:[^:\d\n]{0,30}:\s*|[^:\d\n]{0,30}[ \t]+(?=\d)|[^:\n]{0,30}:\s*))"
+    r"(?P<said>[^\n]*[^\W_][^\n]*)$",
     re.IGNORECASE | re.MULTILINE,
 )
 # "Liên hệ: 0909.xxx.xxx", but not "Liên hệ: Ban quản lý tổ dân phố".
@@ -377,7 +412,9 @@ def with_open_contacts(text, source):
         given = 2 * sum(word in words for word in said) >= len(said)
         return match[0] if said and given else f"{match['head']}{BLANK}"
 
-    text = SLOT.sub(lambda match: match[0] if match[0] in source else BLANK, text)
+    text = SLOT.sub(
+        lambda m: BLANK if m[0] not in source and is_place(m[0]) else m[0], text
+    )
     if not re.search(CHECK, fold(source)):
         text = OPEN_ASIDE.sub(f": {BLANK}", text)
         text = OPEN_TAIL.sub(rf"\g<head>: {BLANK}", text)
@@ -406,7 +443,7 @@ def without_invented_email(text, source):
 
 
 FIGURE = re.compile(
-    r"(?<![\w.,/:])(?P<number>\d[\d.,]*) ?(?:%|(?:hộ(?: dân| gia đình)?|nhân khẩu|người|cư dân|"
+    r"(?<![\w.,/:])(?P<number>\d(?:[\d.,]*\d)?) ?(?:%|(?:hộ(?: dân| gia đình)?|nhân khẩu|người|cư dân|"
     r"khách(?: hàng)?|thành viên|vụ(?: án| việc)?|căn(?: hộ)?|buổi|giải(?: thưởng)?|chi nhánh|"
     r"dự án|năm kinh nghiệm)(?!\w))",
     re.IGNORECASE,
@@ -967,7 +1004,7 @@ NUMBER_LABEL = re.compile(
 )
 CELL_NUMBER = re.compile(rf"(?<![\w./-]){DIGITS}", re.IGNORECASE)
 CHECK_CELL = re.compile(
-    r"^\W*can (?:duoc )?(?:kiem tra|bo sung|dien|cap nhat|xac nhan|xac minh)"
+    r"^\W*(?:can|chua) (?:duoc )?(?:kiem tra|bo sung|dien|cap nhat|xac nhan|xac minh|xac dinh)"
     r"(?: (?:lai|them|sau|vao))*\W*$"
 )
 
@@ -975,7 +1012,12 @@ CHECK_CELL = re.compile(
 FILL_CELL = re.compile(
     r"^\W*(?:can |vui long |hay |xin )*(?:(?:kiem tra|xac nhan) (?:va|roi|de) )?"
     r"(?:dien|bo sung|nhap|ghi)\b[^.;\n]{0,80}\b(?:tai|vao|o) (?:day|o nay|cho nay)\W*$"
-    r"|^\W*can (?:kiem tra|xac nhan) (?:va|roi|de) (?:dien|bo sung)\b[^.;\n]{0,80}$"
+    r"|^\W*can (?:kiem tra|xac nhan) (?:va|roi|de) (?:dien|bo sung|cap nhat)\b[^.;\n]{0,80}$"
+)
+# A date, a place or a sum is a fact to fill in: there "Cần kiểm tra" says nothing else.
+FACT_COLUMN = re.compile(
+    r"^(?:ngay|gio|thoi gian|dia diem|loai|doi tuong|muc(?! do)|so tien|so luong|don gia|gia|don vi|"
+    r"ten|lop|phong)\b"
 )
 # "Thông tin chi tiết" says nothing about a cell; the label before it does.
 PLAIN_COLUMN = re.compile(r"^(?:thong tin|chi tiet|noi dung|gia tri)\b")
@@ -1001,15 +1043,23 @@ def with_open_cells(blocks, request, source):
     def is_place(title):
         return PERSON_COLUMN.search(title) and not STATE_COLUMN.search(title)
 
-    def mended(cell, names):
+    def mended(cell, names, empty=False):
+        """``empty``: every cell of the row only says that it is to be checked."""
+        names = names or [""]
         if type(cell) is dict:
             text = cell.get("value")
-            return {**cell, "value": mended(text, names)} if type(text) is str else cell
+            if type(text) is not str:
+                return cell
+            return {**cell, "value": mended(text, names, empty)}
         if type(cell) is not str:
             return cell
         if not checks and FILL_CELL.search(fold(cell)):
             return OPEN_NAME
-        if not checks and CHECK_CELL.search(fold(cell)) and any(map(is_place, names)):
+        if (
+            not checks
+            and CHECK_CELL.search(fold(cell))
+            and (empty or any(map(is_place, names)) or FACT_COLUMN.search(names[0]))
+        ):
             return OPEN_NAME
         if source is not None and any(map(NUMBER_COLUMN.search, names)):
             return CELL_NUMBER.sub(
@@ -1028,16 +1078,33 @@ def with_open_cells(blocks, request, source):
         rows = block.get("rows") or []
         # Without a header the first row holds the titles, if anything does.
         titles = [words(cell) for cell in block.get("header") or (rows or [[]])[0]]
+        # A column with nothing but "Cần kiểm tra", or with nothing, is one to fill in.
+        blank = {
+            column
+            for column, title in enumerate(titles)
+            if block.get("header")
+            and len(rows) > 1
+            and not STATE_COLUMN.search(title)
+            and all(
+                column >= len(row)
+                or not words(row[column]).strip()
+                or (not checks and CHECK_CELL.search(words(row[column])))
+                for row in rows
+            )
+        }
         return {
             **block,
             "rows": [
                 [
-                    mended(
+                    OPEN_NAME
+                    if column in blank and type(cell) is not dict
+                    else mended(
                         cell,
                         [
                             *titles[column : column + 1],
                             *labels(row, column),
                         ],
+                        len(row) > 1 and all(CHECK_CELL.search(words(c)) for c in row),
                     )
                     for column, cell in enumerate(row)
                 ]

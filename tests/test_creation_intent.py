@@ -1399,3 +1399,34 @@ def test_question_tail_check_matches_the_tail_pattern(sentence):
     assert creation_intent._ends_as_question(sentence) is bool(
         creation_intent._MEMORY_TAIL.search(sentence)
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Soạn thông báo thay đổi giờ mở cửa thư viện từ 2/1, mở từ 7 rưỡi đến 17 giờ, ra file word",
+        "Tạo giấy mời sinh nhật con gái 5 tuổi lúc 5 giờ chiều chủ nhật tuần sau, file word",
+        "Viết thư cho phụ huynh giải thích lý do nhà trường đổi lịch học buổi chiều, file word",
+        "Lập chương trình văn nghệ cuối năm cho trường mầm non, file word",
+        "soan thong bao thay doi gio mo cua thu vien tu ngay 2 thang 1, mo tu 7 ruoi den 17 gio, "
+        "ra file word",
+    ],
+)
+def test_a_long_request_that_ends_in_the_file_type_gets_the_tool(text):
+    """Measured 2026-12-27: past 60 characters no tool was offered (ADR-233)."""
+    assert creation_intent(text) == {"doc.create_docx"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tạo cho tôi một đoạn giải thích ngắn gọn về cách chia sẻ tài liệu giữa nhiều người "
+        "trong file word",
+        "Viết chương trình python đọc dữ liệu từ nhiều nguồn rồi tổng hợp lại, file excel",
+        "Viết chương trình xuất dữ liệu ra file excel",
+        "Soạn thông báo nghỉ tết cho nhân viên toàn công ty trong năm nay, không cần file word",
+        "Tóm tắt giúp tôi nội dung bản hợp đồng thuê nhà mà tôi đã gửi hôm qua, file word",
+    ],
+)
+def test_a_long_message_about_a_file_type_gets_no_tool(text):
+    assert not creation_intent(text)

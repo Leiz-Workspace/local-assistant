@@ -122,6 +122,9 @@ def test_an_open_telephone_column_is_named():
         (["Việc", "Số điện thoại"], ["Dọn cỏ", "(cần bổ sung sau)"], DOTS),
         (["Mục", "Thông tin chi tiết"], ["Địa chỉ", "Cần xác nhận lại."], DOTS),
         ([], ["Người phụ trách", "Cần điền"], DOTS),
+        (["Việc", "Người phụ trách"], ["Y tế", "Cần xác định"], DOTS),
+        (["Mũi", "Ngày tiêm"], ["Mũi 1", "Cần kiểm tra"], DOTS),
+        (["Nội dung", "Địa chỉ"], ["Ban quản lý", "Cần kiểm tra và cập nhật"], DOTS),
         # What a table of checks has to say.
         (["Thiết bị", "Tình trạng"], ["Bình chữa cháy", "Cần kiểm tra"], None),
         (["Hộ", "Tình trạng liên hệ"], ["Số 5", "Cần kiểm tra"], None),
@@ -256,3 +259,48 @@ async def test_the_live_notice_is_ready_for_print(tmp_path, monkeypatch):
     assert "BẢNG PHÂN CÔNG" in texts and DOTS in texts
     evidence = outcome.evidence.decode()
     assert "cột Số điện thoại liên hệ" in evidence and "cột Người liên hệ" in evidence
+
+
+def test_a_row_that_only_says_to_check_is_open():
+    """Measured 2026-12-27: every cell of a vaccination table held "Cần kiểm tra"."""
+    header = ["Ngày tiêm", "Loại vắc-xin", "Ghi chú"]
+    table = {"type": "table", "header": header, "rows": [["Cần kiểm tra"] * 3]}
+    [result] = plan_wording.with_open_cells([table], ASK, ASK)
+    assert result["rows"] == [[DOTS] * 3]
+
+
+def test_an_empty_column_is_open_and_a_partly_filled_one_is_not():
+    header = ["Hạng mục", "Ngân sách", "Ghi chú", "Môn"]
+    rows = [["In ấn", "", "", "Cần kiểm tra"], ["Quà", "", "Gấp", "Cần kiểm tra"]]
+    table = {"type": "table", "header": header, "rows": rows}
+    [result] = plan_wording.with_open_cells([table], ASK, ASK)
+    assert result["rows"] == [["In ấn", DOTS, "", DOTS], ["Quà", DOTS, "Gấp", DOTS]]
+
+
+@pytest.mark.parametrize(
+    "text,shown",
+    [
+        ("Người dùng cần điền cụ thể nội dung học và khung giờ vào các mục trống.", ""),
+        ("Vui lòng bổ sung các thông tin này để hoàn thiện bảng lịch trình.", ""),
+        (
+            "Bảng chưa đủ. Người dùng cần điền các thông tin này trước khi sử dụng kế hoạch.",
+            "Bảng chưa đủ.",
+        ),
+        (
+            "Báo cáo tổng hợp tháng 12. Các số liệu cụ thể cần được kiểm tra và điền vào "
+            "các phần tương ứng dựa trên dữ liệu thực tế.",
+            "Báo cáo tổng hợp tháng 12.",
+        ),
+        ("Con số cần được xác minh từ sổ kế toán trước khi đưa vào báo cáo.", ""),
+        ("Lưu ý: các con số trong bảng trên đều để trống.", ""),
+        # Words to the readers of the file.
+        ("Đơn cần được điền vào buổi sáng.", None),
+        ("Hồ sơ cần được kiểm tra trước khi nộp.", None),
+        ("Người dùng cần kiểm tra máy chiếu trước khi rời phòng.", None),
+        ("Vui lòng điền phiếu khảo sát và nộp cho tổ trưởng.", None),
+        ("Bạn cần cập nhật phần mềm hằng tuần.", None),
+    ],
+)
+def test_a_sentence_to_the_author_is_left_out(text, shown):
+    ask = "Viết kế hoạch ôn thi"
+    assert plan_wording.without_doubts(text, ask) == (text if shown is None else shown)

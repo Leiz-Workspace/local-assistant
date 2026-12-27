@@ -1,6 +1,5 @@
 """Check the host review of valid plans: wrong formulas, lost details, open places (ADR-203 §30)."""
 
-import json
 from datetime import date
 from uuid import uuid4
 
@@ -118,6 +117,8 @@ def test_an_unclear_table_is_not_mended(titles):
             ["19 giờ 30", "thứ bảy", "ngày 27/12", "0912 345 678", "200.000"],
         ),
         ("Họp 7 giờ tối chủ nhật", ["7 giờ tối", "chủ nhật"]),
+        ("Mở từ 7 rưỡi đến 17 giờ", ["7 giờ 30", "17 giờ"]),
+        ("Mua 7 rưỡi triệu", []),
         ("Nghỉ từ 25/12/2026 đến ngày 3 tháng 1", ["ngày 25/12/2026", "ngày 3/1"]),
         ("hop luc 19 gio 25/12", ["19 giờ", "ngày 25/12"]),
         # Not details of the file: a year, a size, a length of time, a phrase, an order.
@@ -358,7 +359,9 @@ async def test_a_notice_without_the_given_time_is_planned_again(
     evidence = outcome.evidence.decode()
     if said:
         assert f"tệp chưa có: {said}." in evidence
-        assert "Chỗ còn để trống trong tệp: [Giờ]" in evidence
+        # The file shows dots, not the planner's "[Giờ]" (ADR-233).
+        assert "Chỗ còn để trống trong tệp: " in evidence and "[Giờ]" not in evidence
+        assert "……" in evidence
     else:
         assert "tệp chưa có" not in evidence and "để trống" not in evidence
     if calls == 2:
@@ -421,5 +424,109 @@ async def test_the_second_plan_never_passes_the_time_bound(tmp_path, monkeypatch
         "docx",
         [],
     )
-    assert json.dumps(decoded) == json.dumps(notice("[Giờ]"))
+    assert decoded == notice("………………")
     assert len(planner.calls) == 2
+
+
+def test_a_wish_for_pictures_typed_without_accents_is_no_name():
+    asked = "lam powerpoint gioi thieu quan ca phe co anh minh hoa"
+    assert "cà phê co ảnh minh họa" in plan_review.read_words(asked)
+
+
+@pytest.mark.parametrize(
+    "title,wordings,shown",
+    [
+        (
+            "Duy_an_tiet_tat_nien_2026",
+            ["Dự toán tiệc tất niên công ty 2026 - 20 người.\nCột A: STT"],
+            "Dự toán tiệc tất niên công ty 2026",
+        ),
+        (
+            "So_sanh_lai_suat",
+            ["", "Tạo file Excel so sánh lãi suất tiết kiệm của 5 ngân hàng"],
+            "So sánh lãi suất tiết kiệm của 5 ngân hàng",
+        ),
+        ("Sales_2026", ["Create an Excel file of sales"], "Sales 2026"),
+        ("Dự toán", ["Tạo file Excel thu chi"], "Dự toán"),
+        ("Budget", ["Tạo file Excel thu chi"], "Budget"),
+    ],
+)
+def test_a_workbook_title_is_words_not_a_file_name(title, wordings, shown):
+    assert plan_review.readable_title(title, *wordings) == shown
+
+
+@pytest.mark.parametrize(
+    "label,formula,expected",
+    [
+        # Measured 2026-12-27 on a comparison of savings rates.
+        (
+            "Lãi suất trung bình kỳ hạn 12 tháng",
+            "=AVERAGE('Lãi suất'!B2:B3)",
+            "=AVERAGE('Lãi suất'!C2:C3)",
+        ),
+        (
+            "Ngân hàng có lãi suất kỳ hạn 24 tháng cao nhất",
+            "=INDEX('Lãi suất'!A2:A3, MATCH(MAX('Lãi suất'!$C$2:$C$3), 'Lãi suất'!C2:C3, 0))",
+            "=INDEX('Lãi suất'!A2:A3, MATCH(MAX('Lãi suất'!$D$2:$D$3), 'Lãi suất'!D2:D3, 0))",
+        ),
+        ("Trung bình kỳ hạn 3 tháng", "=AVERAGE('Lãi suất'!B2:B3)", None),
+        ("Trung bình các kỳ hạn", "=AVERAGE('Lãi suất'!B2:B3)", None),
+        ("Kỳ hạn 3 tháng và kỳ hạn 12 tháng", "=MAX('Lãi suất'!D2:D3)", None),
+        ("Lũy kế kỳ hạn 24 tháng", "=SUM('Lãi suất'!B2:D3)", None),
+        (
+            "Chênh lệch kỳ hạn 24 tháng",
+            "=MAX('Lãi suất'!D2:D3)-MAX('Lãi suất'!B2:B3)",
+            None,
+        ),
+        ("Kỳ hạn 24 tháng so với trước", "=MAX('Lãi suất'!C2:C3)", None),
+        ("Kỳ hạn 36 tháng", "=MAX('Lãi suất'!C2:C3)", None),
+    ],
+)
+def test_a_formula_reads_the_column_its_label_names(label, formula, expected):
+    titles = ["Ngân hàng", "Kỳ hạn 3 tháng", "Kỳ hạn 12 tháng", "Kỳ hạn 24 tháng"]
+    rates = [titles, ["Một", 2.9, 5.4, 6.5], ["Hai", 2.9, 5.7, 5.7]]
+    decoded = {
+        "title": "Lãi suất",
+        "sheets": [
+            {"name": "Lãi suất", "header": True, "rows": rates},
+            {
+                "name": "Phân tích",
+                "header": True,
+                "rows": [["Chỉ tiêu", "Kết quả"], [label, formula]],
+            },
+        ],
+    }
+    mended = plan_review.mend_named_columns(decoded, validate_plan("xlsx", decoded))
+    if expected is None:
+        assert mended is None
+    else:
+        assert mended["sheets"][1]["rows"][1][1] == {"formula": expected}
+        validate_plan("xlsx", mended)
+
+
+@pytest.mark.parametrize(
+    ("title", "said", "right"),
+    [
+        (
+            "Bao cao khau hao thi bi",
+            "Lập file Excel tính khấu hao 4 thiết bị văn phòng, có nguyên giá",
+            "Tính khấu hao 4 thiết bị văn phòng",
+        ),
+        (
+            "BaoCaoKhauHaoThietBiVanPhong",
+            "Lập file Excel tính khấu hao 4 thiết bị văn phòng, có nguyên giá",
+            "Tính khấu hao 4 thiết bị văn phòng",
+        ),
+        ("Theo doi cong no", "Chào bạn, mình cần theo dõi công nợ khách hàng", None),
+        (
+            "Bao cao doanh thu 6 thang",
+            "Tạo file Excel so sánh doanh thu 6 tháng, có cột tăng trưởng",
+            "So sánh doanh thu 6 tháng",
+        ),
+        ("Marketing Plan 2027", "Lập file Excel kế hoạch marketing năm 2027", None),
+        ("Bang Luong Cong Ty", "Tạo file Excel tên Bang Luong Cong Ty, có lương", None),
+        ("Bang luong thang 12", "Lap bang luong thang 12", None),
+    ],
+)
+def test_a_title_that_lost_its_accents_is_taken_from_the_request(title, said, right):
+    assert plan_review.readable_title(title, said) == (right or title)

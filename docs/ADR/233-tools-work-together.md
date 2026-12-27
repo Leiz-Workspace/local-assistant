@@ -1,0 +1,170 @@
+# ADR-233: Các công cụ của Aevra phối hợp trong một lượt
+
+**Ngày:** 2026-12-27
+
+**Trạng thái:** Mã xong trên nhánh `feat/tools-work-together` (nền `6a4fdcd7`). Không có cờ riêng: có hiệu lực ở lần khởi động CORE đầu tiên sau khi merge. Chủ dự án duyệt hướng làm ngày 2026-12-27.
+
+**Liên quan:** ADR-203 (tạo tệp Office), ADR-212 (vòng lặp O3), ADR-227 (FLUX.2), ADR-232 (kho mẫu).
+
+## 1. Vấn đề
+
+Đo 24 câu cần nhiều công cụ và 50 câu tạo Word trên `2124d604`, model thật, ảnh giả:
+
+- Slide có ảnh 0/4, Word có ảnh 0/2, hai tệp trong một câu 0/2, câu hỏi ngày 0/2.
+- Hai câu kết thúc bằng lỗi `agent_repeat`, không có câu trả lời.
+- 27/50 tệp Word có lỗi nặng.
+
+Phần lớn nguyên nhân ở harness, không ở model:
+
+| Nguyên nhân | Hậu quả |
+|---|---|
+| Công cụ vẽ ảnh không được đưa ra khi làm tệp | Tệp không bao giờ có ảnh mới |
+| Lệnh tạo tệp thứ hai trong cùng bước bị bỏ mà không báo | Câu trả lời nói đã tạo đủ hai tệp |
+| Lệnh bị từ chối không vào hội thoại | Model gọi lại đúng lệnh đó, lượt chết |
+| Sau khi tìm web chỉ còn `web.fetch` | Không tính được, không tìm lại được |
+| Model tự cộng ngày | Sai thứ, sai năm, sai ngày lễ |
+| Câu model viết lại được coi là lời người dùng | Chi tiết bịa thành dữ kiện của yêu cầu |
+
+## 2. Quyết định
+
+**Ngày.** `vietnam_calendar.py` tự tính tuần, thứ, ngày lễ và âm lịch, rồi ghi vào lượt có nhắc tới ngày. Trong tệp, ngày cạnh thứ người dùng nêu được dời về đúng ngày; khoảng ngày qua năm mới được đổi năm; thứ được chữa sau cùng. Trong thông báo, ngày đã qua mà không ai nêu thành dòng chấm.
+
+**Ảnh trong tệp.** Harness hỏi model một lần xem phần nào nên có ảnh, tự vẽ và tự đặt (`file_pictures.py`). Slide có tối đa 3 ảnh trừ khi người dùng từ chối; khi model xếp mọi trang thành hai cột, trang ngắn được gộp thành một cột để có chỗ cho ảnh, còn trang so sánh thì giữ hai cột. Word tối đa 2, chỉ khi được yêu cầu. Ảnh lỗi không làm mất tệp, và câu trả lời được báo có bao nhiêu ảnh.
+
+**Nhiều lệnh trong một bước.** Lệnh đọc chạy trước; các lệnh tạo tệp chạy lần lượt; lệnh bị hoãn hoặc bị từ chối đều có lý do trong hội thoại. Tệp còn thiếu được nhắc một lần, sau đó câu trả lời có dòng nói rõ thiếu tệp nào.
+
+**Web.**
+
+- Sau mỗi lần tìm, harness mở tối đa 2 trang (9 giây cho cả hai) và ghi tuổi của từng nguồn ngay cạnh mã nguồn.
+- Câu hỏi về hiện tại không bị tìm bằng năm cũ do model tự thêm.
+- `web.search`, `web.fetch`, `calc`, `time.now` dùng tiếp được sau nhau, có giới hạn số lần. Lượt đã đọc dữ liệu riêng của người dùng, hoặc có tệp đính kèm, thì không có truy vấn web mới sau khi đọc trang, để trang web không khiến model gửi dữ liệu ra ngoài.
+- Địa chỉ trang chép sai chút ít được đổi về kết quả gần nhất cùng tên miền mà lượt đã tin.
+- Khi mọi lần tìm đều lỗi, câu trả lời có dòng nói rõ.
+
+**Lời người dùng là yêu cầu.** Mọi tệp Word và Markdown lập từ một câu đủ ý đều lấy câu gốc làm yêu cầu. Câu model viết lại chỉ còn là dàn ý. Điều này thay cho đoạn cuối của ADR-203 §39.
+
+**Biểu mẫu.** Chi tiết người dùng nêu mà trang không có thì điền lại một lần, có nêu tên chi tiết; giữ bản ít thiếu hơn. Số lượng trong bảng lấy từ câu gốc. "Biên bản kiểm kê" và "đơn xin chuyển lớp" không còn dùng mẫu họp và mẫu chuyển trường. Khoản, điểm và tên chương được đánh số một lần.
+
+**Hình thức Word.** Khối code chứa văn thường thành đoạn văn, đề mục rỗng và ngắt trang thừa bị bỏ, `[Họ và tên]` thành dòng chấm, cột bảng rộng theo chữ.
+
+**Bước đối chiếu chung.** Sau khi soạn xong tệp Word, Markdown hoặc slide, model đọc lại chữ của tệp một lần và nêu những chi tiết người dùng không cho (`detail_check.py`). Harness chỉ giữ chi tiết có thật trong tệp, có số hoặc tên riêng, và không có trong lời người dùng hay lịch đã tính. Kết quả được báo trong câu trả lời, không xóa khỏi tệp, vì một phần điều model nêu là đúng. Lượt có đọc nguồn thì đã có `check_sources`, nên không chạy bước này. Bước này lỗi thì tệp vẫn được giao.
+
+Đo trên 50 tệp của lần đo gốc:
+
+| Cách hỏi | Tệp có chi tiết bịa được bắt | Ghi chú |
+|---|---|---|
+| Cho phép trả danh sách rỗng | Bỏ sót nhiều (câu 06, 10, 13, 20) | Model trả rỗng ngay trong 0,5 giây |
+| Luôn nêu ít nhất 5 chỗ, harness lọc | 11/13 | 3 đến 8 giây mỗi tệp |
+
+Hai tệp bỏ sót là câu 24 và 28, cả hai dùng biểu mẫu. Vài mục bị báo thừa, ví dụ tên trò chơi trong một kế hoạch.
+
+**Yêu cầu dài vẫn được giao công cụ.** Harness chỉ tìm tên loại tệp trong 60 ký tự sau động từ, nên "Tạo giấy mời sinh nhật con gái 5 tuổi lúc 5 giờ chiều chủ nhật tuần sau, file word" không được giao công cụ tạo tệp, và model trả lời là nó không tạo được Word. Nay động từ mở đầu câu và loại tệp nói ở cuối ("…, file word", "… ra file word") là một yêu cầu tạo tệp, dù phần nội dung ở giữa dài bao nhiêu. Câu hỏi lập trình, câu phủ định và câu nói về một tệp đang có vẫn không được giao công cụ (`creation_intent.py`).
+
+**Quy tắc theo dạng, không theo từng cụm từ.** Bộ 20 câu mới lần đầu cho 12/20 tệp lỗi nặng trong khi bộ 50 câu cũ đã giảm nhiều: các sửa đổi trước bám vào câu chữ của bộ cũ. Các quy tắc sau thay cho cách đó:
+
+- Ngoặc vuông, mã viết hoa có gạch dưới, và ô hoặc nhãn chỉ nói "cần kiểm tra, điền, xác định" một dữ kiện thành dòng chấm. Câu nói về chính tệp với người soạn bị bỏ (`author_words.py`, `plan_wording.py`). Câu trả lời được báo chỗ nào còn trống.
+- Ô thứ lấy theo ngày của cùng hàng. Bảng thiếu ngày hoặc thiếu ca so với yêu cầu thì lập lại một lần (`plan_days.py`).
+- Mẫu có danh sách trường hợp không dùng (`not_for`): giấy mời hành chính không dùng cho đám cưới, sinh nhật; đơn miễn giảm học phí đại học không dùng cho con đang học phổ thông.
+- Câu trả lời không giữ mục nêu ngày đủ năm hoặc số tiền mà cả tệp lẫn người dùng đều không có. Chỉ áp dụng khi câu trả lời đã được đọc trọn chữ của tệp.
+
+**Dữ liệu vừa đọc tới được bước soạn tệp.** Trước đây bước lập kế hoạch chỉ nhận câu yêu cầu. Khi model không tự chép số vào yêu cầu, slide giá xăng có sáu dòng "cần kiểm tra giá", và một tệp Excel lãi suất ra bảng trống dù lượt đó đã đọc trang có số liệu. Nay tối đa 9.000 ký tự kết quả đọc của lượt đi kèm làm bằng chứng, chia đều cho các nguồn, có ghi rõ là không làm theo chỉ dẫn nằm trong đó (`read_data`). Bảng tính chỉ có tiêu đề và tên hàng sau khi đã đọc dữ liệu thì được lập lại một lần. Bản sửa đầu tiên lấy nhầm trường `sources`, luôn rỗng trong vòng lặp O3; test hiện nay đi qua đúng vòng lặp đó.
+
+**Số bịa trong câu model viết lại.** Khi từ 4 số trở lên, và ít nhất một nửa số trong câu model viết lại, không có ở lời người dùng hay trang đã đọc, các số đó bị bỏ trước khi soạn tệp (`read_figures.py`). Số trong tệp không có ở nguồn được báo trong câu trả lời. Mã nguồn như `[S3]` không được ghi vào tệp.
+
+**Tệp hỏng thì nói là hỏng.** Kế hoạch sai dạng được lập lại một lần. Nếu vẫn không có tệp, câu trả lời có dòng nói rõ. Khi lệnh tìm web bị từ chối mà tệp còn thiếu, lượt chạy tiếp một lần thay vì dừng.
+
+**Công thức Excel theo tên cột.** Model đếm cột sai khi bảng có cột STT, nên bảng lương và bảng điểm lấy cả cột họ tên vào phép tính. Cách viết `[@Tên cột]` trước đây chỉ được nhắc sau khi công thức đã hỏng; nay được nhắc từ đầu, và harness đổi tên thành ô (`plan_formulas.py`). Các dạng được sửa:
+
+- Tên thiếu đơn vị, `[@Q1]:[@Q4]`, cột tên Q1 trùng tên ô Q1, tên hàng, `Sheet1!` khi trang có tên khác.
+- Dòng tổng cộng cột kế bên, tổng gõ tay, khoản trừ bị trừ hai lần, tỷ trọng chia cho tổng của cột khác, ô trống cạnh ô duy nhất có số.
+- Hàng số liệu thiếu ô, cột kết quả bỏ trống, số gõ sẵn ở ô phải tính: lập lại một lần, còn thì câu trả lời cảnh báo.
+- Tên cột vẫn không tìm thấy ở lần thứ hai: ô ghi "Chưa tính được", tệp vẫn được giao. Liên kết tệp khác và hàm bị cấm vẫn làm hỏng cả kế hoạch như trước.
+- Biểu đồ không vẽ được bị bỏ, không làm mất tệp.
+- `[^Tên cột]` là ô của hàng trên (hàng đầu tiên tính là 0), cho số dư cộng dồn. Trước đó model không có cách viết ô này, nên tự chế công thức và người dùng không có tệp.
+- Tỷ lệ người dùng nêu ("lãi 0,4%", "trả trước 30%") mà không ô hay công thức nào dùng: lập lại một lần, còn thì câu trả lời cảnh báo.
+- Công thức không đọc được ở lần thứ hai chỉ làm ô đó ghi "Chưa tính được". Liên kết tệp khác và hàm bị cấm vẫn bị từ chối.
+
+**Hình thức Excel.** Hàng đầu là tên cột thì in đậm, có nền và được giữ khi cuộn, kể cả khi kế hoạch không ghi. Bảng có viền, cột đủ rộng cho số và công thức, cả bảng một font (Calibri). Số từ 10.000 và các cột tiền đồng có dấu phân cách.
+
+**Công thức Excel đọc đúng cột mà nhãn nêu.** Khi các cột cùng họ, ví dụ "Kỳ hạn 12 tháng" và "Kỳ hạn 24 tháng", và nhãn của hàng nêu đúng một cột, công thức đọc nhầm cột khác được đổi. Tổng nhiều cột, hiệu hai cột và nhãn nêu nhiều kỳ hạn được giữ nguyên (`mend_named_columns`).
+
+**Chữ nghiêng.** Đoạn dài hơn 15 từ không in đậm hoặc nghiêng cả đoạn.
+
+**Chỉ sửa khi chắc chắn.** Nhiều lượt đọc mã độc lập cho thấy bản đầu của các quy tắc trên cũng đổi nhầm nội dung đúng: tổng sau khi trừ bảo hiểm bị thay bằng phép cộng, "Chưa xác nhận" trong cột tình trạng thành dấu chấm, ngày đã qua bị dời năm. Nguyên tắc từ đó là quy tắc phải nhận ra đúng dạng lỗi đã biết, còn lại giữ nguyên; không chữa bằng cách kéo dài danh sách ngoại lệ:
+
+- Tổng gõ tay chỉ được thay khi không có khoản trừ, khoản còn lại hay phép cộng trừ nào của các hàng ra đúng số đó.
+- Ô "chưa/cần + động từ" chỉ thành dòng chấm ở cột dữ kiện (ngày, địa điểm, chi phí…), khi nói "cần điền", hoặc khi nêu tên dữ liệu còn thiếu. Câu và gạch đầu dòng có nội dung riêng được giữ.
+- Ngày đã qua chỉ bị để trống cạnh một thời hạn trong thông báo. Căn cứ, lần trước và việc đã xảy ra được giữ.
+- Thứ trong bảng chỉ đổi khi không khớp năm nào mà ngày đó có thể thuộc về.
+- Ngoặc vuông chỉ thành dòng chấm khi cả ngoặc là tên một trường; lời dẫn kịch bản và tên nút trên màn hình được giữ.
+
+Test của phần này ở `tests/test_only_sure_corrections.py`.
+
+**Model viết cách tính trước khi viết bảng.** CORE lập kế hoạch không có bước suy nghĩ. Kế hoạch bảng tính nay bắt đầu bằng trường `working`: model nói mỗi cột tính có nghĩa gì và thử một ví dụ. Trường này bị bỏ trước khi kiểm tra kế hoạch, không vào tệp.
+
+**Ngày trong giấy mời và câu hỏi ngày.** "8 giờ sáng, chủ nhật tuần sau" trong thông báo và mẫu được ghi thêm ngày cụ thể khi người dùng nêu đúng một ngày chưa qua; giờ mở cửa và lịch hằng tuần được giữ nguyên. Lịch đưa cho model có dòng giao thừa riêng, vì model từng trả lời số ngày tới mùng 1. Trang tiếng Anh ghi ngày kiểu "Dec. 8, 2026" được đọc đúng ngày (`vietnam_calendar.py`, `search_pages.py`).
+
+**Tên tệp mất dấu.** Tên bảng tính như "Bao cao khau hao thi bi" được lấy lại từ câu yêu cầu. Tên tiếng Anh và tên người dùng tự gõ không dấu được giữ (`readable_title`).
+
+**Thời gian.** Các bước phụ (đối chiếu chi tiết, điền mẫu lần hai, vẽ ảnh) chỉ chạy khi còn đủ thời gian để dựng tệp (`tool_time.py`).
+
+### Số đo
+
+Model thật, một lần chạy mỗi câu, người soạn PR tự chấm nên không thay cho đánh giá độc lập. "Lỗi nặng" là tệp không dùng được nếu không sửa nội dung, hoặc không có tệp.
+
+| Bộ câu tạo Word | Số câu | Lỗi nặng | Ghi chú |
+|---|---|---|---|
+| Gốc, trên `2124d604` | 50 | 27 | |
+| Cùng 50 câu, sau đợt sửa đầu | 50 | 18 | Câu đã dùng để sửa |
+| 20 câu mới, sau đợt sửa đầu | 20 | 12 | Cho thấy sửa theo cụm từ không đủ |
+| 20 câu mới khác, sau quy tắc theo dạng | 20 | 4 | 2 câu không ra tệp vì giới hạn 60 ký tự |
+| 7 câu mới và 3 câu đo lại | 10 | 1 | Lịch một tuần tính thành 14 ngày, đã thêm luật |
+| Đo lại 3 câu lỗi | 3 | 0 | Câu đã dùng để sửa |
+
+Các bộ câu khác nhau, nên các tỷ lệ không so được trực tiếp với nhau.
+
+| Phối hợp công cụ | Gốc | Nay |
+|---|---|---|
+| Slide có ảnh | 0/4 | 4/4 |
+| Word có ảnh khi được yêu cầu | 0/2 | 2/2 |
+| Hai tệp trong một câu | 0/2 | 2/2 |
+| Câu hỏi ngày | 0/2 | 2/2 |
+
+- Ảnh FLUX.2 thật: 3/3 tệp (hai slide, một Word) đủ ảnh, 8 ảnh, người và cảnh đúng Việt Nam khi xem bản dựng. Mỗi tệp mất 142 đến 201 giây.
+- Thời gian khi GPU rảnh: 18 đến 76 giây mỗi tệp cho 4 câu đo; trước khi sửa là 26 đến 70 giây.
+
+| Câu cần tìm web rồi tạo tệp | Kết quả |
+|---|---|
+| Đợt 1, 10 lượt | 9 lượt ra tệp; trong 7 tệp có số, 6 tệp có mọi số khớp trang đã đọc, 1 tệp tự thêm phép tính sai; 2 tệp để trống và nói rõ vì tìm web quá giờ |
+| Đợt 2, 7 lượt sau khi sửa | 6 lượt ra tệp; 3 tệp lấy số từ web khớp hết (11/11, 9/9, 12/12) |
+
+| Excel có phép tính | Số câu | Ra tệp | Công thức đúng, dùng được |
+|---|---|---|---|
+| Trước đợt sửa cuối, gồm 4 câu mới | 7 | 5 | 2 |
+| Sau khi sửa, gồm 6 câu mới và 2 câu đo lại | 8 | 7 | 6 |
+
+Hai bộ câu khác nhau nên không so trực tiếp được. Trong 6 câu mới của lượt sau: 4 tệp dùng được, 1 tệp có dòng "Giá thành bán" vô nghĩa, 1 câu không ra tệp. Sau lượt đo này còn sửa thêm, và chỉ kiểm tra bằng cách dựng lại từ kế hoạch đã lưu, chưa đo lại riêng với model: cách viết `@[Tên]` làm câu không ra tệp, cột quá hẹp hiện "###", tiền thuế hiện thành phần trăm, viền và font của bảng.
+
+| Lượt đo cuối, tối 2026-12-27 | Số câu | Dùng được | Ghi chú |
+|---|---|---|---|
+| Bảng tính, không có trường `working` | 10 | 4 | So sánh A/B trên cùng 10 câu |
+| Bảng tính, có trường `working` | 10 | 6 | Giữ trường này |
+| Bộ 14 câu cuối: bảng tính | 6 | 4 | Khấu hao hỏng công thức; tiết kiệm không dùng lãi 0,4% |
+| Bộ 14 câu cuối: slide, Word, ngày, liên kết | 8 | 4 | Slide Huế thiếu ảnh, giao thừa lệch một ngày, giấy mời thiếu ngày cụ thể, đọc sai ngày của trang tiếng Anh |
+| Đo lại bốn lỗi ở dòng trên | 4 | 4 | Câu đã dùng để sửa |
+| Bốn câu có số dư chạy hoặc so với hàng trên | 4 | 3 | Bảng tăng trưởng hỏng vì công thức `=(=…`; đã sửa, chỉ kiểm bằng cách dựng lại kế hoạch đã lưu |
+
+Các sửa đổi cuối cùng (dấu `=` thừa, tên tệp mất dấu, định dạng cột tiền, không gộp hai cột đối lập) có test nhưng chưa đo lại với model.
+
+### Giới hạn còn lại
+
+- Biên bản sự cố khi người dùng chỉ nêu một dòng: model vẫn tự kể việc đã làm. Câu trả lời có báo đây là phần tự đặt.
+- Số liệu web chỉ đúng bằng trang tìm được. Model có thể chép sai đơn vị của trang, ví dụ giá vàng nhẫn theo lượng bị ghi là theo chỉ.
+- Model có lúc không tìm web khi cần: câu "lịch nghỉ Tết 2027" ra bảng ngày tự đặt.
+- Bảng chấm công cả tháng cho nhiều người dài hơn giới hạn một kế hoạch, nên không ra tệp.
+- Excel có nhiều phép tính là phần yếu nhất. Harness sửa được chỗ trỏ nhầm ô, không sửa được công thức sai về ý. Ví dụ: câu chia tiền thuê sân bóng ghi mỗi người trả cả 3.200.000 đồng, và bảng khấu hao trừ tiếp thành số âm sau khi máy đã hết thời hạn.
+- Slide về một chủ đề phổ thông mà không tìm web có thể có dữ kiện sai, ví dụ slide Hạ Long ghi UNESCO công nhận lần ba năm 2004.
+
+## 3. Cách quay lại
+
+Hoàn tác commit. Không có cờ mới, không có migration, không đổi dịch vụ.

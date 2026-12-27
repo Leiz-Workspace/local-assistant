@@ -326,16 +326,16 @@ def test_a_template_gets_the_same_mends():
 @needs_sandbox
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "ask,argument,own",
+    "ask,argument,own,misread",
     [
-        (ASK, "Thông báo hợp tác lúc 19 giờ thứ Bảy", True),
-        (ASK, "Thông báo họp tổ dân phố lúc 19 giờ thứ Bảy", False),
+        (ASK, "Thông báo hợp tác lúc 19 giờ thứ Bảy", True, True),
+        (ASK, "Thông báo họp tổ dân phố lúc 19 giờ thứ Bảy", True, False),
         # Two files in one message: the wording of one leaves out the other.
-        (f"{ASK} va file excel chi phi lien hoan", "Chi phí liên hoan", False),
+        (f"{ASK} va file excel chi phi lien hoan", "Chi phí liên hoan", False, False),
     ],
 )
 async def test_the_file_is_planned_from_the_users_own_line(
-    tmp_path, ask, argument, own
+    tmp_path, ask, argument, own, misread
 ):
     planner = Plans(
         document("Họp lúc 19 giờ thứ Bảy."), document("Họp lúc 19 giờ thứ Bảy.")
@@ -343,7 +343,7 @@ async def test_the_file_is_planned_from_the_users_own_line(
     outcome = await create(tmp_path, planner, "docx", ask, argument)
     assert outcome.state == "done"
     said = "soạn đúng theo câu của người dùng" in outcome.evidence.decode()
-    assert said is own
+    assert said is misread
     task = planner.calls[0]["messages"][-1]["content"]
     request = task.split("User request:\n", 1)[1].split("\n\n", 1)[0]
     assert (
@@ -415,7 +415,8 @@ async def test_a_template_answer_names_the_users_line(tmp_path, monkeypatch):
     ask = "viet file word quyet dinh thanh lap to tu quan khu pho 3"
     # Live 2026-12-26: the wording named another group, and so did the answer.
     wording = "Quyết định thành lập Tổ công tác Quận Phú Nhuận"
-    planner = Plans(template_answer("quyet-dinh"))
+    # The empty form lost the group's name, so it is asked for once more (ADR-233).
+    planner = Plans(template_answer("quyet-dinh"), template_answer("quyet-dinh"))
     outcome = await create(tmp_path, planner, "docx", ask, wording)
     assert outcome.state == "done"
     evidence = outcome.evidence.decode()

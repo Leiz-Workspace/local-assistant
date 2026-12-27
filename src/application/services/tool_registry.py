@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
-from apps.harness import chat_tools, music_tool
+from apps.harness import chat_tools, music_tool, search_pages
 from src.application.services import capabilities, capability_router
 from src.application.ports.skill_source import (
     MAX_LOADED_SKILLS,
@@ -1929,7 +1929,13 @@ class ToolRegistry:
 
             async def execute(args, _name=name, _explicit=explicit):
                 call = chat_tools.ToolCall(_explicit, self._argument(_name, args))
-                outcome = await self.tools.run(self.owner, call, run_id=uuid4())
+                opening = search_pages.OPEN_PAGES.set(
+                    _name in ("web.search", "web.fetch")
+                )
+                try:
+                    outcome = await self.tools.run(self.owner, call, run_id=uuid4())
+                finally:
+                    search_pages.OPEN_PAGES.reset(opening)
                 if outcome.failed:
                     error = RuntimeError(outcome.code or "tool_failed")
                     error.code = outcome.code or "tool_failed"
@@ -1955,6 +1961,9 @@ class ToolRegistry:
                     {
                         "text": outcome.evidence.decode("utf-8", "replace"),
                         "urls": urls,
+                        "pages": result.get("pages", 0)
+                        if isinstance(result, dict)
+                        else 0,
                     },
                 )()
 
@@ -2306,7 +2315,13 @@ class ToolRegistry:
         if name == "calc":
             return str(args.get("expression", ""))
         if name == "web.search":
-            return str(args.get("query", ""))
+            query, clock = (
+                str(args.get("query", "")),
+                getattr(self.tools, "clock", None),
+            )
+            if clock is None:
+                return query
+            return search_pages.current_query(query, self._owner_text(), clock().date())
         if name == "web.fetch":
             return str(args.get("url", ""))
         if name in PROMPT_TOOLS:

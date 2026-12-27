@@ -1076,6 +1076,7 @@
     "giấy mời họp",
     "thư mời họp"
    ],
+   "not_for": ["dam cuoi", "le cuoi", "tiec cuoi", "dam hoi", "le an hoi", "thoi noi", "day thang", "sinh nhat", "tan gia", "dam gio", "mung tho"],
    "frame": "hanh_chinh",
    "status": "the_thuc",
    "symbol": "{so}/GM-{vt}",
