@@ -117,18 +117,28 @@ NUMBER_NOTE = (
     "'3.359,84' is 3359.84 and '8.855.946' is 8855946; English text writes the same "
     "figures as '3,359.84' and '8,855,946'. Convert every figure to its value this way. "
 )
+# Measured 2026-12-27 on ten Vietnamese requests: headings typed in capitals were misspelled in
+# four files ("SỬ ĐƯỜNG", "BIÊN BẢN HOEP"), headings in sentence case in none. Told that the host
+# prints the main heading in capitals, the model typed that one in capitals again.
+HEADING_NOTE = (
+    "Write each heading, the first one too, like an ordinary sentence with a capital at its "
+    "start and in names, as in 'Cách pha cà phê ở Đà Lạt'; never write a whole heading in "
+    "capitals. "
+)
 INSTRUCTIONS = {
     "docx": (
         "Host task: write the plan of a Word document (.docx) for the user request below. "
         "Blocks, in reading order: heading (level 1-3), paragraph (optional style quote, "
         "bold, italic, align), list (ordered true or false, items), table (header, rows of "
         "text cells), code, page_break and image. Paragraph text is plain text, not Markdown. "
+        + HEADING_NOTE
     ),
     "md": (
         "Host task: write the plan of a Markdown file (.md) for the user request below. "
         "Blocks, in reading order: heading (level 1-3), paragraph (Markdown inline emphasis "
         "allowed, optional style quote), list (ordered true or false, items), table (header, "
         "rows of text cells), code (language, text) and page_break (a horizontal rule). "
+        + HEADING_NOTE
     ),
     "xlsx": (
         "Host task: write the plan of an Excel workbook (.xlsx) for the user request below. "
@@ -688,6 +698,7 @@ def mend_plan(call, kind, decoded, plan, images, now):
         today = now.date()
         notice = plan_wording.is_notice(f"{request}\n{mended['title']}")
         made_up = plan_wording.names_made_up_people(request)
+        once = plan_wording.tells_when(f"{request}\n{mended['title']}")
         own_only = own_facts_only(call, kind)
         moves = moved_dates(content_texts(kind, mended), request, today, notice)
 
@@ -704,6 +715,8 @@ def mend_plan(call, kind, decoded, plan, images, now):
                 text = plan_wording.without_invented_email(text, source)
                 text = plan_wording.without_invented_people(text, people, notice)
             text = move_dates(text, moves, today)
+            if once:
+                text = plan_wording.without_repeat(text, source, today)
             if own_only:
                 text = plan_wording.with_open_contacts(text, people)
             if notice:
@@ -725,6 +738,7 @@ def mend_plan(call, kind, decoded, plan, images, now):
         mended["title"] = plan_review.right_title(
             mended["title"], mended["blocks"], request
         )
+        mended = plan_review.with_heading_case(mended, request, kind == "docx")
     if mended == decoded:
         return decoded, plan
     try:
