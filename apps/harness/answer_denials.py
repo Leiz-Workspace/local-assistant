@@ -56,7 +56,7 @@ PROPOSAL = re.compile(
 HOUR = re.compile(r"\b(?:gio|thoi gian|khung|lich)\b|\d ?h(?:\d\d)?\b|\d:\d\d")
 DAY = re.compile(r"\b(?:ngay|thoi gian|lich)\b")
 WHERE = re.compile(r"\b(?:dia diem|noi (?:tap trung|to chuc|hop)|vi tri)\b")
-DATE_ITEM = re.compile(r"\bthang\b|\d[/-]\d")
+DATE_ITEM = re.compile(r"\bthang\b|\d[/-]\d|^(?:thu \w+|chu nhat)\b")
 NAME_WORDS = 3
 
 
@@ -139,6 +139,7 @@ def with_proposal_note(answer, proposed, places=(), figures=(), duties=()):
             item
             for item in proposed
             if (DAY if DATE_ITEM.search(fold(item)) else HOUR).search(words)
+            or fold(item) in words
         )
         # "địa điểm (hẻm 1) là do tôi đề xuất" is about that place, not about every one.
         named = {place for place, name in names.items() if name.search(words)}

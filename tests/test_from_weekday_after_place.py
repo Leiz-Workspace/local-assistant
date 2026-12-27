@@ -41,6 +41,11 @@ def test_a_line_with_accents_is_left_as_it_is():
         ("Sửa đường khu phố tự thu hai", "Sửa đường khu phố từ thứ hai"),
         ("SỬA ĐƯỜNG KHU PHỐ TỰ THU HAI", "SỬA ĐƯỜNG KHU PHỐ TỪ THỨ HAI"),
         ("Tự thu hai, xe đi đường khác", "Từ thứ hai, xe đi đường khác"),
+        # Another run: the second block.
+        ("Báo cáo sửa đường khu phố thứ hai", "Báo cáo sửa đường khu phố từ thứ hai"),
+        ("SỬA ĐƯỜNG KHU PHỐ THỨ HAI", "SỬA ĐƯỜNG KHU PHỐ TỪ THỨ HAI"),
+        ("sửa đường khu phố thứ Hai tuần tới", None),
+        ("sửa đường khu phố thứ ba", None),
         # Right as they are.
         ("Sửa đường khu phố từ thứ Hai", None),
         ("Sửa Đường Khu Phố Từ Thứ Hai", None),
@@ -67,6 +72,25 @@ def test_the_day_is_no_name_in_a_file(text, right):
 def test_a_name_the_user_gave_stays(ask):
     text = "Ban quản lý khu phố Tự Thu Hai"
     assert plan_review.right_accents(text, ask) == text
+
+
+@pytest.mark.parametrize(
+    "ask,wording,wrong",
+    [
+        (ASK, "Thông báo sửa đường khu phố thứ hai", True),
+        (ASK, "Báo cáo sửa đường khu phố từ thứ Hai", True),
+        (ASK, "Thông báo sửa đường khu phố thứ Hai tuần tới", False),
+        ("viet file word thong bao sua duong tu thu hai", "Báo cáo sửa đường", True),
+        # Two kinds of paper: either may be the subject.
+        (
+            "viet file word thong bao ke hoach sua duong",
+            "Thông báo kế hoạch sửa đường",
+            False,
+        ),
+    ],
+)
+def test_another_paper_or_block_is_not_followed(ask, wording, wrong):
+    assert plan_review.misread_request(ask, wording) == wrong
 
 
 def test_a_wording_with_the_wrong_name_is_not_followed():

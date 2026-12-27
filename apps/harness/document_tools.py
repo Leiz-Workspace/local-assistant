@@ -802,11 +802,17 @@ def reviewed(call, kind, decoded, plan, today):
         duties = plan_wording.proposed_duties(decoded["blocks"], people_source(call))
         lines = plan_review.duty_lines(duties) + list(lines)
         lines = mended_date_note(call, today) + lines
-        if plan_wording.is_notice(f"{owner_request(call)}\n{decoded.get('title', '')}"):
+        subject = f"{owner_request(call)}\n{decoded.get('title', '')}"
+        if plan_wording.tells_when(subject):
             texts, source = content_texts(kind, decoded), template_source(call)
             facts = plan_wording.event_facts(texts, source, today)
             places = plan_wording.proposed_places(texts, source)
-            lines = plan_review.event_lines(*facts, places) + lines
+            days = plan_wording.proposed_weekdays(texts, source, today)
+            lines = (
+                plan_review.event_lines(*facts, places)
+                + plan_review.weekday_lines(days)
+                + lines
+            )
     if (kind == "pptx" and whole_request(call)) or (
         kind in PROSE_KINDS and plan_wording.states_facts(owner_request(call))
     ):
