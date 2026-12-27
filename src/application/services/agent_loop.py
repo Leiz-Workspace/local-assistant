@@ -1223,6 +1223,15 @@ CHART_RETRY = (
     "lỗi đó và gọi code.run thêm một lần; chỉ dùng numpy, pandas và matplotlib. Không nói là "
     "đã có biểu đồ khi chưa có ảnh."
 )
+# ADR-067: the same single reminder when the user typed a link and the model answered without
+# opening it. Live 2026-12-27: for a link to a PDF it said it cannot read links, then gave
+# figures and page numbers from memory.
+LINK_NUDGE = (
+    "[Host] Bạn chưa mở {urls}. web.fetch đọc được cả trang web lẫn tệp PDF. Nếu câu trả lời "
+    "cần nội dung ở đó, hãy gọi web.fetch với đúng địa chỉ ấy ngay bây giờ. Nếu người dùng "
+    "không cần hoặc bảo không mở, hãy viết lại câu trả lời, và không nói là đã đọc hay không "
+    "đọc được liên kết."
+)
 REPEAT_STATUS_CHARS = 120
 REPEAT_ERROR_CHARS = 200
 
@@ -1780,8 +1789,9 @@ class AgentLoop:
             forced=forced,
         )
         nudged = False
-        # The draft a create reminder answered, and that reminder: the user never saw them.
-        unseen = []
+        # The draft a create or link reminder answered, and that reminder: the user never saw
+        # them. They leave once one of ``served`` has run.
+        unseen, served = [], frozenset()
         chart_due = bool(getattr(self.registry, "code_inputs", ())) and chart_request(
             latest_user_text(conversation)
         )
@@ -1846,11 +1856,11 @@ class AgentLoop:
                 ",".join(item["name"] for item in catalog) or "-",
             )
             if unseen and any(
-                item["tool"] in CREATION_KINDS and item["state"] != "rejected"
+                item["tool"] in served and item["state"] != "rejected"
                 for item in action_history
             ):
-                # The file step ran, so the draft has served. Left in, an answer told the
-                # user to copy the text from "câu trả lời trước" (live 2026-12-26).
+                # The step ran, so the draft has served. Left in, an answer told the user to
+                # copy the text from "câu trả lời trước" (live 2026-12-26).
                 conversation[:] = [
                     turn
                     for turn in conversation
@@ -1925,6 +1935,13 @@ class AgentLoop:
                     due := documents_due(requested, offered, previous)
                 ):
                     reminder = ("create", CREATE_NUDGE.format(tools=" hoặc ".join(due)))
+                elif (
+                    "web.fetch" in offered
+                    and not previous
+                    and not has_call_markup(text)
+                    and (unread := unread_typed(owner_urls, action_history))
+                ):
+                    reminder = ("link", LINK_NUDGE.format(urls=", ".join(unread)))
                 if reminder is not None:
                     nudged = True
                     logger.info(
@@ -1937,8 +1954,13 @@ class AgentLoop:
                     if text.strip():
                         said.insert(0, {"role": "assistant", "content": text})
                     conversation.extend(said)
-                    if reminder[0] == "create":
+                    if reminder[0] in ("create", "link"):
                         unseen = said
+                        served = (
+                            frozenset(CREATION_KINDS)
+                            if reminder[0] == "create"
+                            else frozenset({"web.fetch"})
+                        )
                     continue
             elif not calls and nudged and index < self.max_steps - 1:
                 source = self.skipped_edit(text, offered, previous)

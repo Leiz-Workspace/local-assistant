@@ -101,3 +101,12 @@ The owner asked for web PDFs in the list approved on 2026-12-27. `/fetch` and th
 - **Review.** Three faults found and fixed with tests: a cancel in the first milliseconds left a sandbox process that blocked every later fetch; a body sent in one-byte chunks kept the event loop busy for 11 s (now refused after 256 KiB of framing, for pages too); a passage from the middle of a long PDF lost its page number.
 - **Limits.** A scanned PDF has no text and gets its own message (`web_fetch_pdf_no_text`) that suggests attaching the file, which does read pictures. Tables lose their columns. Only about the first 128 KiB of text is available to a question.
 - **Rollback.** Remove `pdf=True` in `apps/harness/chat_tools.py` and restart the app.
+- **Live** since 2026-12-27 20:29 (PR #362).
+
+### A typed link the model does not open
+
+The first question on the live site failed. The tool was offered, but the model wrote that it cannot read links and then gave figures and page numbers from memory. In a new conversation this did not happen; it depends on the earlier turns.
+
+**Decision.** When the user's message holds a link, `web.fetch` is offered, and the model answers without calling any tool, the loop reminds it once that `web.fetch` reads pages and PDF files (`LINK_NUDGE`, the same single reminder as for skipped file edits, charts and documents). The model still decides, so a link that is only mentioned stays unopened. The first draft is removed once the page has been read.
+
+**Check with the live model** (own sentences, a stub instead of the page, not a registered run): eight requests after three kinds of earlier turns opened the link 20 of 24 times without the reminder and 24 of 24 with it. Three requests that only mention a link opened nothing, before and after; such a turn costs one more answer.
