@@ -1,0 +1,130 @@
+"""The closed questions about what a message wants (ADR-234 §4, ADR-227 §17, ADR-226 §18)."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from apps.harness import request_intent, routes
+from src.application.ports.inference import InferenceFailure
+
+CLIP = dict(
+    wants_clip=True, scene=" mưa  rơi ", seconds=3, shape="tall", from_picture=True
+)
+
+
+class Reader:
+    """Fake CORE: one fixed answer, or an error; keeps what it was asked."""
+
+    def __init__(self, reply):
+        self.reply, self.asked = reply, []
+
+    async def plan(self, messages, *, schema, **options):
+        self.asked.append((messages[0]["content"], schema))
+        if isinstance(self.reply, BaseException):
+            raise self.reply
+        text = self.reply if isinstance(self.reply, str) else json.dumps(self.reply)
+        return text, {}
+
+
+@pytest.mark.asyncio
+async def test_each_question_returns_its_answer():
+    reader = Reader({"kind": "change_song"})
+    assert await request_intent.wants_song(reader, "Bớt đoạn 2 đi")
+    assert "Bớt đoạn 2 đi" in reader.asked[0][0]
+    for kind in ("song_question", "other_text", "chat"):
+        assert not await request_intent.wants_song(Reader({"kind": kind}), "x")
+    wish = await request_intent.clip_wish(Reader(CLIP), "Biến ảnh này thành video")
+    assert wish == request_intent.ClipWish("mưa rơi", 3, True, True)
+    plain = CLIP | {"seconds": 0, "shape": "not_said", "from_picture": False}
+    wish = await request_intent.clip_wish(Reader(plain), "Quay một clip mưa")
+    assert (wish.seconds, wish.portrait, wish.from_picture) == (None, None, False)
+    assert await request_intent.picture_shape(Reader({"shape": "wide"}), "x") == "wide"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply",
+    [
+        InferenceFailure("x", code="gateway", status_code=503),
+        TimeoutError(),
+        "not json",
+        "[]",
+        "{}",
+        {"other": 1},
+        None,
+    ],
+)
+async def test_a_failed_question_counts_as_nothing_asked(reply, caplog):
+    reader = None if reply is None else Reader(reply)
+    assert await request_intent.wants_song(reader, "bí mật") is False
+    assert await request_intent.clip_wish(reader, "bí mật") is None
+    assert await request_intent.picture_shape(reader, "bí mật") == "not_said"
+    assert "bí mật" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_picture_being_drawn_is_named_when_it_says_more_than_the_user():
+    reader = Reader({"shape": "tall"})
+    await request_intent.picture_shape(reader, "Có, làm đi", "poster khổ dọc")
+    await request_intent.picture_shape(reader, "", "poster khổ dọc")
+    asked = [text.rsplit("\n", 1)[-1] for text, _ in reader.asked]
+    assert json.loads(asked[0]) == {
+        "user_message": "Có, làm đi",
+        "this_picture": "poster khổ dọc",
+    }
+    assert json.loads(asked[1]) == {"user_message": "poster khổ dọc"}
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_question_stays_cancelled():
+    with pytest.raises(asyncio.CancelledError):
+        await request_intent.wants_song(Reader(asyncio.CancelledError()), "x")
+
+
+def request_for(monkeypatch, reader, available=True):
+    """A request whose app has a clip maker, and the service that reads messages."""
+    service = SimpleNamespace(inference=reader, admission=asyncio.Lock())
+
+    async def owner_service(request):
+        return "owner", service
+
+    monkeypatch.setattr(routes, "owner_service", owner_service)
+    monkeypatch.setattr(
+        routes, "video_capability", lambda app, jobs: {"available": available}
+    )
+    state = SimpleNamespace(generation_jobs=object())
+    return SimpleNamespace(app=SimpleNamespace(state=state)), service
+
+
+@pytest.mark.asyncio
+async def test_the_route_reads_a_message_and_frees_the_model(monkeypatch):
+    body = routes.ClipWishInput(text="Biến ảnh này thành video dọc 3 giây")
+    request, service = request_for(monkeypatch, Reader(CLIP))
+    assert await routes.read_clip_wish(body, request) == {
+        "clip": {
+            "prompt": "mưa rơi",
+            "seconds": 3,
+            "portrait": True,
+            "from_picture": True,
+        }
+    }
+    assert not service.admission.locked()
+    other = Reader(CLIP | {"wants_clip": False})
+    request, service = request_for(monkeypatch, other)
+    assert await routes.read_clip_wish(body, request) == {"clip": None}
+    assert not service.admission.locked()
+
+
+@pytest.mark.asyncio
+async def test_the_route_asks_nothing_while_it_cannot_help(monkeypatch):
+    body = routes.ClipWishInput(text="Tạo video mưa")
+    reader = Reader(CLIP)
+    request, _ = request_for(monkeypatch, reader, available=False)
+    assert await routes.read_clip_wish(body, request) == {"clip": None}
+    request, service = request_for(monkeypatch, reader)
+    monkeypatch.setattr(routes, "CLIP_WISH_WAIT_SECONDS", 0.01)
+    await service.admission.acquire()
+    assert await routes.read_clip_wish(body, request) == {"clip": None}
+    assert service.admission.locked() and not reader.asked

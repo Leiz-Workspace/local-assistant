@@ -220,6 +220,27 @@ export function videoWish(text) {
   };
 }
 
+// --- a sent message that may ask for a clip ---------------------------------------------------------
+export const WISH_CHARS = 2000;
+const CLIP_WORDS = /(?<![\p{L}\p{N}_])(?:video|clip|phim|ảnh động|anh dong|(?:chuyển|cử) động|(?:chuyen|cu) dong|động đậy|dong day|animat(?:e|ed|ion)|hoạt hình|hoat hinh)(?![\p{L}\p{N}_])/iu;
+
+/** Whether a message speaks of clips at all; only then the server is asked what it wants. */
+export function mentionsClip(text) {
+  return typeof text === "string" && !text.trim().startsWith("/") && CLIP_WORDS.test(text.normalize("NFC"));
+}
+
+/** The form values of the server's reading, or null when the message asks for no clip. */
+export function clipWish(answer) {
+  const wish = answer && typeof answer === "object" ? answer.clip : null;
+  if (!wish || typeof wish !== "object" || typeof wish.prompt !== "string") return null;
+  return {
+    prompt: wish.prompt,
+    seconds: whole(wish.seconds, 60) ? wish.seconds : null,
+    portrait: typeof wish.portrait === "boolean" ? wish.portrait : null,
+    fromPicture: wish.from_picture === true,
+  };
+}
+
 // --- the form's data -------------------------------------------------------------------------------
 
 /**

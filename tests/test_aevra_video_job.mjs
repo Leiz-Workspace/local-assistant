@@ -10,7 +10,7 @@ const AEVRA = "../apps/harness/static/aevra";
 const {
   HOST_ONLY_TEXT, LOST, LOST_CONTACT_ERRORS, MAX_ERROR_POLL_MS, MAX_PICTURE_BYTES, MAX_POLL_MS, STATE_TEXT, VIDEO_JOBS_KEY,
   applyVideo, createVideoTracker, firstFramePictures, nextVideoPoll, onHost, sizeLabel, videoCapability, videoCommand,
-  videoErrorText, videoJobView, videoLine, videoRequest, videoSlashCommand, videoWish,
+  videoErrorText, videoJobView, videoLine, videoRequest, videoSlashCommand, videoWish, clipWish, mentionsClip,
 } = await import(`${AEVRA}/video_job.js`);
 const { ERRORS } = await import(`${AEVRA}/api.js`);
 const { MAX_SLASH_ITEMS, slashItems } = await import(`${AEVRA}/slash.js`);
@@ -115,6 +115,28 @@ test("the wish keeps words before the request and reads the length and the shape
   assert.equal(videoWish("tạo video về mưa, khổ ngang").portrait, false);
   // "dọc bờ biển" is a place, not a shape.
   assert.equal(videoWish("tạo video người chạy dọc bờ biển").portrait, null);
+});
+
+test("the server is asked only about a message that speaks of clips", () => {
+  for (const text of ["Làm ảnh này thành video 3 giây", "bien anh nay thanh clip", "Cho ảnh này chuyển động", "cho anh nay cu dong", "animate this photo", "Làm phim ngắn về mưa"]) assert.equal(mentionsClip(text), true, text);
+  for (const text of ["Tạo ảnh con mèo", "/video mưa", "", null, "videocall mấy giờ"]) assert.equal(mentionsClip(text), false, String(text));
+});
+
+test("the server's reading fills the form, anything else means no clip", () => {
+  assert.deepEqual(clipWish({ clip: { prompt: "mưa rơi", seconds: 3, portrait: true, from_picture: true } }), { prompt: "mưa rơi", seconds: 3, portrait: true, fromPicture: true });
+  assert.deepEqual(clipWish({ clip: { prompt: "", seconds: null, portrait: null, from_picture: false } }), { prompt: "", seconds: null, portrait: null, fromPicture: false });
+  for (const answer of [null, undefined, {}, { clip: null }, { clip: "x" }, { clip: { seconds: 3 } }]) assert.equal(clipWish(answer), null);
+});
+
+test("a sent message is read first and can still go to the chat", () => {
+  const app = source("apps/harness/static/aevra/app.js");
+  assert.match(app, /if \(!plain && !skill && videoAbility\?\.available && mentionsClip\(text\)\)/);
+  assert.match(app, /onPlain: \(\) => composer\.sendPlain\(\{ text, attachments \}\)/);
+  assert.match(app, /else composer\.sendPlain\(\{ text, attachments \}\);/);
+  // Stop ends the question, and a draft edited meanwhile is neither sent nor filmed.
+  assert.match(app, /else if \(reading\) reading\.abort\("stopped"\);/);
+  assert.match(app, /controller\.signal\.reason === "stopped" \|\| \(activeId\(\) \|\| DRAFT\) !== key \|\| !composer\.holds\(\{ text, attachments \}\)/);
+  assert.match(app, /label: "Gửi như tin nhắn", value: "plain"/);
 });
 
 const NOT_ASKS = [

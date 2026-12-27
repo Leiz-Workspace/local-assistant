@@ -668,7 +668,11 @@ export function createComposer(handlers) {
     return state.attachments.map(({ name, content, size, fileId, truncated }) => ({ name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}), ...(truncated && keptFileId(fileId) ? { truncated: true } : {}) }));
   }
 
-  function submit() {
+  function holds({ text, attachments }) {
+    return textarea.value.trim() === text && JSON.stringify(sentAttachments()) === JSON.stringify(attachments);
+  }
+
+  function submit({ plain = false } = {}) {
     if (state.busy) {
       handlers.onStop();
       return;
@@ -681,7 +685,7 @@ export function createComposer(handlers) {
     }
     if (pendingUpload()) return;
     const attachments = sentAttachments();
-    const accepted = handlers.onSend({ text, attachments, skill: state.skill ? { ...state.skill } : null });
+    const accepted = handlers.onSend({ text, attachments, skill: state.skill ? { ...state.skill } : null, plain });
     if (accepted === false) return;
     if (availableTools(state.tools)) reportRouteHint(routeHint("sent", route.shown || route.current, { text, attachments: attachments.length }));
     resetRoute();
@@ -1031,6 +1035,13 @@ export function createComposer(handlers) {
       if (slash.close) updateSlash();
       scheduleRoute(0);
     },
+    /** Send the draft to the chat although it reads like a request for a clip. */
+    sendPlain(asked = null) {
+      // While an answer runs, submitting would stop it; a draft edited meanwhile is not sent.
+      if (!state.busy && (!asked || holds(asked))) submit({ plain: true });
+    },
+    /** Whether the box still holds the message a question was asked about. */
+    holds,
     /** Drop the text of a draft that became a video job, and the picture it used; other files stay. */
     finishVideo(fileId = null) {
       closeSlash();
