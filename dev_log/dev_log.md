@@ -10033,3 +10033,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **"Ảnh đầu tiên" chỉ nhầm ảnh** (có từ PR #359, thấy khi đo lại): web gửi ảnh cũ theo thứ tự mới nhất trước nên câu trả lời đếm ngược. Nay mỗi ảnh ghi rõ thứ tự đính kèm; 6/6 câu có hai ảnh chỉ đúng ảnh, 5/6 trả lời đúng.
 - **Đo lại sau các sửa này:** quyết định 66/72 (22, 23, 21 trên 24). Câu "có ống khói không" khi có hai ảnh: bước xem lại luôn thấy, câu trả lời vẫn nói không 2/14 lần; đưa kết quả xem lại lên trước phần mô tả thì tệ hơn (5/14) nên không dùng; viết lại đoạn chỉ dẫn còn 1/14, khác biệt này nhỏ so với số lần thử. Với đoạn chỉ dẫn cuối, 17/17 câu người dùng nói sai hoặc đúng về ảnh có nội dung đúng (một câu mở đầu bằng "xin lỗi, bạn đúng" rồi vẫn nói đúng là không có chó); 3/3 câu hỏi hai phần làm đủ cả hai phần.
 - **Còn lại:** câu gõ không dấu có thể bị hiểu sai ("xe co may cua" thành hỏi máy xe), đọc giờ trên đồng hồ kim chưa tin được, đếm vật nhỏ chỉ gần đúng; khi có hai ảnh, câu trả lời thỉnh thoảng bỏ qua kết quả xem lại; ảnh quá 5 lượt trước vẫn không hỏi tiếp được.
+
+## 2026-12-27 — ADR-226 §17: FLUX 3 nạp từng khối, chạy cạnh CORE (tắt)
+
+- **Kết quả đo:** một bộ slide 3 ảnh mất 143,7 s với FLUX 3, 120,2 s với FLUX.2; FLUX 3 cần thêm 4,8 GB VRAM và 15,6 GB RAM khả dụng.
+- **Quyết định của chủ dự án:** giữ cả hai, FLUX.2 mặc định, FLUX 3 tắt cho tới khi chủ dự án muốn mở.
+- **Đính chính ghi chép cũ:** nguyên nhân vòng ASR r2 STOP là `git reset --hard`, không phải commit (ADR-094); hai arm Nemotron của MODEL-EVAL-002 chưa có số đo (roadmap 9.4); sửa ảnh đã bật (ADR-227 §16).
