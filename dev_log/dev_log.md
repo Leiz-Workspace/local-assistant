@@ -10022,6 +10022,22 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Còn lại:** ảnh quá 5 lượt trước, và chi tiết không có trong phần mô tả, vẫn chưa trả lời được.
 - **Đã bật** 2026-12-27 15:35 sau khi merge PR #359; thử web 9/9 lượt đúng.
 
+## 2026-12-27 — ADR-083: Mwmbl thay Mojeek làm nguồn tìm kiếm dự phòng
+
+- **Lý do:** Mojeek không còn kết nối được từ máy này, nên tìm kiếm web không có dự phòng.
+- **Không dùng DuckDuckGo:** chủ dự án chọn trước, nhưng bộ `duckduckgo web` của SearXNG tự giải thử thách chống bot, và 12/12 câu thử qua adapter đều rỗng rồi quay về Yandex.
+- **Sửa:** Yandex trước, Mwmbl dự phòng (chủ dự án chọn). Mwmbl trả tới khoảng 60 dòng một trang, adapter từ chối trang quá 50 dòng, nên nâng giới hạn lên 100.
+- **Thử với Yandex bị tắt giả lập:** 17/18 câu có kết quả (trước khi nâng giới hạn là 15/18); một câu tiếng Việt không dấu không ra kết quả.
+- **Còn lại:** chưa bật. Phải đổi `settings.yml` ở kho máy chủ, tạo lại container SearXNG và khởi động lại app cùng lúc. Mwmbl ít kết quả, chỉ hợp làm dự phòng.
+
+## 2026-12-27 — ADR-067: bỏ Trafilatura, sửa lỗi không mở được trang
+
+- **Quyết định của chủ dự án:** "Bỏ, sửa lỗi trang". Trafilatura đã gỡ khỏi mã nguồn và `uv.lock`: 43/56 câu đúng, so với 52/56 của cách đọc hiện tại.
+- **Nguyên nhân:** 10 trang bị chính quy tắc của Aevra từ chối: trang nén gzip, liên kết canonical lặp lại, thẻ meta ghi sai loại tệp, một byte hỏng trong trang dài, trang quá nhiều thẻ, trang trả lời chậm hơn 3 giây.
+- **Kết quả đo:** mở 97 trang thật hai lần mỗi bản, xen kẽ: bản cũ được 75 và 73, bản mới 84 và 83; chữ đọc ra giống hệt cách cũ trên 74 trang lưu và 20.000 trang sinh ngẫu nhiên.
+- **Lỗi trang cố ý phá (có cả trong bản đang chạy):** một trang 450 KB làm bộ đọc trang dùng 17,5 GB RAM và app Claude bị tắt lúc 18:42; một thẻ có rất nhiều thuộc tính làm app đứng 19 giây. Đã sửa: đọc một lượt, trong tiến trình riêng có giới hạn 5 giây và 1 GiB.
+- **Còn lại:** trang chặn robot, trang chỉ hiện chữ bằng JavaScript, chứng chỉ hết hạn, máy chủ chết.
+
 ## 2026-12-27 — ADR-201: xem lại ảnh gốc khi được hỏi chi tiết
 
 - **Thiếu gì:** chat chỉ đọc phần chữ và mô tả viết lúc đính kèm, nên hỏi chi tiết ngoài phần đó thì trả lời là không biết, hoặc đoán. Khi thử tắt tính năng mới, chat nói ngôi nhà có ống khói là "không có ống khói".

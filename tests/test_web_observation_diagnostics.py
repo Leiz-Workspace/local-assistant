@@ -71,7 +71,7 @@ async def test_diagnostic_reason_does_not_change_original_whole_response_accepta
     elif mutation == "query":
         v["query"] = "different"
     elif mutation == "count":
-        v["results"] *= 51
+        v["results"] *= 101
     elif mutation == "root":
         v = []
     elif mutation == "upstream":

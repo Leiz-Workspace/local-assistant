@@ -1,6 +1,7 @@
 """Verify pinned HTTPS request/framing/budget/cleanup behavior with controlled raw-byte streams and no external request."""
 
 import asyncio
+import gzip
 import logging
 import socket
 import ssl
@@ -10,6 +11,7 @@ import pytest
 from src.application.services.web_fetch_policy import WebFetchError
 from src.infrastructure import public_https as module
 from src.infrastructure.public_https import PublicHTTPSClient
+from src.infrastructure.web_fetch import BoundedWebFetcher
 
 logger = logging.getLogger(__name__)
 
@@ -323,6 +325,76 @@ async def test_supported_close_chunked_and_informational_framing(raw, expected):
     """Recognize complete h11 bodies and bounded informational replies without treating an empty prefix as EOF."""
     client, _, writer, _, _ = https_fixture(raw, size=7)
     assert (await client.get("https://example.org/")).body == expected and writer.closed
+
+
+def gzip_response(body, *extra):
+    """Answer with a compressed page although the request asked for none."""
+    fields = [(b"Content-Type", b"text/html"), (b"Content-Encoding", b"gzip"), *extra]
+    return response_bytes(body, headers=fields)
+
+
+@pytest.mark.asyncio
+async def test_an_unasked_gzip_page_is_decoded_once():
+    """baoquangninh.vn and tuoitre.vn compress every answer (2026-12-27)."""
+    page = "<html><body>Thủ tục cấp lại thẻ</body></html>".encode()
+    packed = gzip.compress(page)
+    raw = gzip_response(packed, (b"Content-Length", str(len(packed)).encode()))
+    client, _, writer, _, _ = https_fixture(raw, size=7)
+    response = await client.get("https://example.org/")
+    assert response.body == page and writer.closed
+    assert response.headers == (("Content-Type", "text/html"),)
+    fetched = await BoundedWebFetcher(client=https_fixture(raw)[0]).fetch(
+        "https://example.org/"
+    )
+    assert fetched.text == "Thủ tục cấp lại thẻ"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body,code",
+    [
+        (gzip.compress(b"x" * 5242881), "web_fetch_body_limit"),
+        (gzip.compress(b"x" * 90)[:-9], "web_fetch_encoding_unsupported"),
+        (gzip.compress(b"x") + b"tail", "web_fetch_encoding_unsupported"),
+        (gzip.compress(b"x") * 2, "web_fetch_encoding_unsupported"),
+        (b"plain", "web_fetch_encoding_unsupported"),
+        (b"", "web_fetch_encoding_unsupported"),
+    ],
+    ids=["bomb", "cut", "tail", "two", "plain", "empty"],
+)
+async def test_an_expanding_or_broken_gzip_page_is_refused(body, code):
+    """Decompression stays within the body limit and never returns part of a page."""
+    client, _, writer, _, _ = https_fixture(gzip_response(body))
+    with pytest.raises(WebFetchError, match=code):
+        await client.get("https://example.org/")
+    assert writer.closed
+
+
+@pytest.mark.asyncio
+async def test_only_the_first_answer_may_take_longer_than_a_stage(monkeypatch):
+    """A slow site may build its page; a site that stalls midway still ends at the stage limit."""
+    monkeypatch.setattr(module, "STAGE_SECONDS", 0.05)
+    monkeypatch.setattr(module, "RESPONSE_SECONDS", 5)
+
+    async def answer(first, later):
+        """Delay the first read and every later one by the given seconds."""
+        client, reader, writer, _, _ = https_fixture(size=20)
+        original, waits = reader.read, iter([first])
+
+        async def slow(maximum):
+            """Wait before handing over the next authored bytes."""
+            await asyncio.sleep(next(waits, later))
+            return await original(maximum)
+
+        reader.read = slow
+        try:
+            return await client.get("https://example.org/")
+        finally:
+            assert writer.closed
+
+    assert (await answer(0.2, 0)).status == 200
+    with pytest.raises(WebFetchError, match="web_fetch_timeout"):
+        await answer(0, 0.2)
 
 
 @pytest.mark.asyncio

@@ -51,3 +51,41 @@ TLS tests use real loopback sockets and disposable certificates. Their positive 
 ## Actual completion
 
 [Acceptance](../evidence/d49-public-fetch-acceptance.json), [scope/failures](../progress/D49_BOUNDED_PUBLIC_FETCH.md), [observed actual fetch](../evidence/d49-observed-public-fetch.json), [audit](../evidence/d49-final-readonly-audit.json).219 controlled/1859 related PASS/117.93s/0SKIP,462 source/config/932 hashes,11 Python files/141 described functions/classes. First IPv6 two-test failure and first HTTP200/closed-writer observer AttributeError retained; observer-only separate cohort .242s/one DNS/TLS/HTTP/final4825byte static text/actual FD retirement, unchanged production adapter/source URL/content oracle. All451 accepted D48 source/config bytes remain current; its full3010 is historical, no new full claim. D50 NEXT.
+
+## Trial — 2026-12-27 (Trafilatura in the page reader; not adopted)
+
+The owner asked for Trafilatura, saw the results and chose to drop it ("Bỏ, sửa lỗi trang"). Nothing of it is in the source or the lock file.
+
+- 56 questions with known answers on 28 real pages, answered by CORE at temperature 0: the current reader 52, a line-by-line reader of our own 52, Trafilatura's text alone 43. It drops tables and figures (9 of 14 table questions against 14).
+- With the current reader the answer was inside the excerpt for all 56 questions, so the set can show a loss but hardly a gain.
+- A hostile page within the reader's limits held the event loop for 15 seconds inside Trafilatura, and its caches kept page text in memory.
+
+## Fewer wrongful refusals — 2026-12-27
+
+97 result pages of real searches were opened. 74 could be read; ten of the refusals came from this ADR's own rules, not from the site. The rules below replace the ones above where they differ.
+
+| Page | Old rule | New rule |
+|---|---|---|
+| baoquangninh.vn, tuoitre.vn | compressed answer refused | one complete gzip layer is decoded, within the 5 MiB body limit; the request still asks for none; a cut, repeated or trailing stream is refused |
+| AWS documentation | two canonical links refused | equal claims count once; an invalid or conflicting claim is ignored, since it is metadata and never the source identity |
+| postgresql.org | page's meta tag names another media type | the response header decides the media type; the meta charset is still checked, wherever the tag names it |
+| tiki.vn, bitget.com | one damaged byte or NUL refused | HTML keeps at most one damaged place per 10,000 bytes of page and 1,000 bytes of visible text, marked U+FFFD; anything denser, and plain text, is still refused |
+| luatvietnam.vn | 40,947 elements over 32,768 | limit 65,536 |
+| nxbtre.com.vn | first byte after 3 s | 8 s for the first bytes of an answer; every other stage stays 3 s, the whole fetch 15 s |
+
+Address checks, pinning, TLS verification, redirects, header limits and the 128 KiB text limit are unchanged.
+
+**Result.** The 97 pages were opened twice with each version, alternating, on a quiet host: 75 and 73 before, 84 and 83 after. Median time stays 0.3 s. Text is identical to the old walk on 74 saved pages and 20,000 random ones. On 30,000 random pages with misplaced `html` tags it differs in one way only: menus, hidden text and scripts after an early `</html>` are now dropped too; the old walk kept them. The rest fail at the site: bot checks (not bypassed), dead hosts, an expired certificate, a missing page, text that only JavaScript writes, or connections the site delays past 3 s. In one earlier run beside five test suites only 78 opened, because connections timed out.
+
+## Pages are read in their own process — 2026-12-27
+
+Review of this change used hostile pages and found faults the live version has too:
+
+- Removing an element copied the text behind it. A 450 KB page of empty `nav` elements took 17.5 GB in a review script and the kernel closed the desktop app. The text is now collected in one pass that leaves the tree as it is.
+- libxml2 compares every attribute name of a tag with all earlier ones. One tag in a 1 MB page held the event loop for 19 seconds; the time grows with the square of the size, and the fetch timeout cannot stop it.
+
+**Decision.** `src/infrastructure/static_page_worker.py` runs `extract_static` in a process of its own: 5 s, 1 GiB of address space, an empty environment, no core file. It costs about 0.03 s per page. A stopped page is `web_fetch_timeout`; a process that dies otherwise is `web_fetch_html_invalid`. A thread was tried and does not help, since the parser keeps Python's lock.
+
+**Still in the main process:** `source_dates` and `publisher_links`, on pages of at most 1 MiB, used by the research API and not by chat.
+
+**Rollback.** Revert the change; no data, model or service depends on it.
