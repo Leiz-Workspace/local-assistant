@@ -77,6 +77,11 @@ export const PANEL_ERRORS = Object.freeze({
   generation_input_missing: "Không tìm thấy tệp đầu vào trong kho của bạn (có thể đã bị xoá).",
   generation_input_unsupported: "Tệp đầu vào không đúng loại cho vai trò này (ảnh PNG, JPG, WEBP, video MP4 hoặc âm thanh WAV).",
   generation_input_too_large: "Tệp đầu vào vượt giới hạn dung lượng cho phép.",
+  generation_output_invalid: "Kết quả tạo ra không hợp lệ nên không lưu.",
+  generation_prepare_timeout: "Kiểm tra mô tả quá thời gian cho phép (model có thể đang bận) nên chưa tạo gì; hãy thử lại.",
+  generation_prepare_invalid: "Bước kiểm tra mô tả trả về kết quả không hợp lệ nên chưa tạo gì; hãy thử lại.",
+  generation_input_unavailable: "Tệp đầu vào không còn trong kho của bạn nên không tạo được; hãy tải lại tệp.",
+  generation_input_changed: "Tệp đầu vào đã thay đổi trong lúc chờ nên không tạo; hãy chọn lại tệp.",
   generation_artifact_stored: "Kết quả này đã được lưu thành artifact; hãy mở nó từ danh sách tệp.",
   // Video generation (ADR-227 WP15): codes a video job row can end with.
   video_unavailable: "Máy chủ chưa bật tạo video (cần ASSISTANT_VIDEO_GENERATION_ENABLED=1, đủ trọng số Wan2.2 đã ghim, worker và sandbox FFmpeg).",

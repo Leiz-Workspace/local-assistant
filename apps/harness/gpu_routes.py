@@ -32,9 +32,13 @@ JOB_ID = r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
 
 
 class GpuJobInput(Contract):
-    """One exclusive job request: a kind from the allowlist and its bound; nothing else."""
+    """One exclusive job request: a kind from the allowlist and its bound; nothing else.
 
-    job_kind: Literal["image", "image_edit", "video", "lipsync"]
+    Video is named but refused by the route: it starts only through POST /generations, which
+    writes the worker's inputs; a card without inputs would pause CORE for nothing.
+    """
+
+    job_kind: Literal["image", "image_edit", "lipsync", "video"]
     eta_seconds: int = Field(ge=1, le=MAX_EXCLUSIVE_SECONDS)
 
 
@@ -73,7 +77,10 @@ async def list_gpu_jobs(request: Request):
 async def propose_gpu_job(body: GpuJobInput, request: Request):
     """Create a job awaiting the owner's approval card; nothing pauses before the decision."""
     owner, _ = await owner_service(request)
-    return gpu_jobs(request).propose(owner, body.job_kind, body.eta_seconds)
+    service = gpu_jobs(request)
+    if body.job_kind == "video":
+        raise HarnessError("gpu_job_request_invalid", 422)
+    return service.propose(owner, body.job_kind, body.eta_seconds)
 
 
 @router.get("/gpu/jobs/{identifier}")

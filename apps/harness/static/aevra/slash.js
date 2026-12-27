@@ -91,27 +91,28 @@ export function skillCommands(skills) {
   }));
 }
 
-/** Commands whose name starts with the query, then those containing it (two characters or more), in list order, at most MAX_SLASH_ITEMS. */
-export function filterCommands(commands, query) {
+/** Commands whose name starts with the query, then those containing it (two characters or more), in list order, at most `limit`. */
+export function filterCommands(commands, query, limit = MAX_SLASH_ITEMS) {
   if (typeof query !== "string" || !Array.isArray(commands)) return [];
   const ranked = [];
   commands.forEach((command, index) => {
     const rank = command.name.startsWith(query) ? 0 : query.length >= MIN_INNER_MATCH && command.name.includes(query) ? 1 : -1;
     if (rank >= 0) ranked.push({ command, rank, index });
   });
-  return ranked.sort((a, b) => a.rank - b.rank || a.index - b.index).slice(0, MAX_SLASH_ITEMS).map(({ command }) => command);
+  return ranked.sort((a, b) => a.rank - b.rank || a.index - b.index).slice(0, limit).map(({ command }) => command);
 }
 
 /**
  * The menu items for a draft, or an empty list when the draft is not a slash command.
  * tools is the /status chat_tools object; when the server runs /time, it replaces the device-clock /time.
+ * video is the /video entry (video_job.js videoSlashCommand), or null when the server has none.
  */
-export function slashItems(text, { skills = [], preset = null, tools = null } = {}) {
+export function slashItems(text, { skills = [], preset = null, tools = null, video = null } = {}) {
   const query = slashQuery(text);
   if (query === null) return [];
   const serverTime = availableTools(tools)?.has("time") === true;
   const builtins = builtinCommands(preset).filter((command) => !(serverTime && command.action.type === "time"));
-  return filterCommands([...builtins, ...toolCommands(tools), ...skillCommands(skills)], query);
+  return filterCommands([...builtins, ...(video ? [video] : []), ...toolCommands(tools), ...skillCommands(skills)], query, MAX_SLASH_ITEMS + (video ? 1 : 0));
 }
 
 /** Keep the highlighted command when the list changes (for example when skills arrive); otherwise the first. */

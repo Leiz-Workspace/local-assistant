@@ -13,12 +13,13 @@ import logging
 import os
 import re
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from PIL import Image
 
 from apps.harness.generation import GenerationJobs, screening
+from apps.harness.service import HarnessError
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
@@ -1410,42 +1411,29 @@ def test_parse_event_accepts_only_the_worker_phases():
 
 
 @pytest.mark.asyncio
-async def test_the_job_manager_stores_the_labelled_mp4(layout, tmp_path):
+async def test_the_job_manager_never_runs_the_backend_without_the_approval_path(
+    layout, tmp_path
+):
+    """The whole approved path is tested in test_video_exclusive_flow.py."""
     root = tmp_path / "state"
     root.mkdir(mode=0o700)
     store = ArtifactStore(root, free_reserve_bytes=0)
+    spawner = FakeSpawner(success())
     try:
-        backend = backend_for(layout, FakeSpawner(success()))
-        reviewed = []
-
-        async def review(request, result, inputs):
-            reviewed.append((result.details["ai_label"], result.details["frames"]))
-            return result
-
-        owner = uuid4()
-        upload = store.put(
-            owner, FIRST_PNG, name="khung.png", kind="files", source="upload"
-        )
         jobs = GenerationJobs(
             asyncio.Lock(),
-            backends={"video": backend},
+            backends={"video": backend_for(layout, spawner, image_backend=FakeImage())},
             enabled_kinds={"image", "video"},
             store=store,
             prepare=screening(keep_request),
-            review=review,
+            review=keep_request,
+            screen=keep_request,
         )
-        request = video(
-            inputs=[MediaInput(artifact_id=upload["id"], role="first_frame")]
-        )
-        row = jobs.start(owner, request)
-        await asyncio.gather(*jobs.tasks.values(), return_exceptions=True)
-        row = jobs.get(owner, UUID(row["id"]))
-        assert row["state"] == "succeeded", row
-        assert row["mime_type"] == "video/mp4" and row["name"].startswith("video-")
-        assert row["details"]["mode"] == "i2v" and reviewed == [(True, FPS + 1)]
-        meta, stream = store.open(owner, UUID(row["artifact_id"]), "artifacts")
-        with stream:
-            assert stream.read() == MP4
+        assert not jobs.available("video")
+        with pytest.raises(HarnessError) as error:
+            jobs.start(uuid4(), video())
+        assert error.value.code == "generation_capability_unavailable"
+        assert spawner.calls == [] and jobs.jobs == {}
         await jobs.close()
     finally:
         store.close()

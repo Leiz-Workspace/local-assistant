@@ -111,6 +111,17 @@ select, textarea, input[type="text"], input[type="number"], input[type="search"]
 .field > span { font-weight: 600; color: var(--text); }
 .edit-image-form .checkbox-row { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; }
 .edit-image-form .checkbox-row input { margin-top: 3px; }
+.edit-image-form .checkbox-row[hidden], .video-form .note[hidden] { display: none; }
+.video-form .note { margin: 0 0 10px; }
+.video-form-row { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.video-form-row .field { flex: 1 1 160px; }
+.video-form select { width: 100%; min-width: 0; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--field-line); background: var(--surface); color: var(--text); }
+.video-job { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.video-job[data-tone="error"] { border-color: var(--danger-line); }
+.video-job.running > .icon { color: var(--accent); }
+.video-job-text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.video-job-text p { margin: 0; }
+.video-job-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .toggle { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 14px; cursor: pointer; }
 .toggle input { margin-top: 4px; width: 16px; height: 16px; accent-color: var(--accent); }
 .toggle span { display: grid; }

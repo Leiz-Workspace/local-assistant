@@ -925,6 +925,48 @@ def image_edit_capability(generation):
     )
 
 
+def video_capability(app, generation):
+    """The /status video block, or {} while ASSISTANT_VIDEO_GENERATION_ENABLED is off.
+
+    ``reason`` is "configured" or the first thing missing; ``minutes`` is the longest time one
+    clip keeps chat away, as its approval card prints it.
+    """
+    if "video" not in getattr(generation, "enabled", ()):
+        return {}
+    from apps.harness.gpu_jobs import downtime_minutes
+    from src.infrastructure.video_generation import EXCLUSIVE_SECONDS
+
+    backend = generation.backends.get("video")
+    jobs = generation.exclusive_jobs
+    offer = dict(sizes=[], seconds=None, fps=None)
+    if backend is None:
+        reason = app.state.video_readiness.reason
+    elif jobs is None:
+        reason = "gpu_exclusive_disabled"
+    elif generation.review is None:
+        reason = "media_safety_disabled"
+    elif not generation.available("video"):
+        reason = "generation_capability_unavailable"
+    elif jobs.approvals is None:
+        reason = "approval_unavailable"
+    elif not stack_switch.available(jobs.directory):
+        reason = "gpu_broker_unavailable"
+    else:
+        reason = "configured"
+    if backend is not None:
+        try:
+            offer = backend.offer()
+        except ValueError:
+            reason = "video_config_invalid"
+    return dict(
+        available=reason == "configured",
+        reason=reason,
+        **offer,
+        consent_required=True,
+        minutes=downtime_minutes(EXCLUSIVE_SECONDS),
+    )
+
+
 def artifact_capabilities(app):
     """Report whether the disk artifact store is open and its per-owner limits (ADR-202)."""
     from src.infrastructure import artifact_store
@@ -1935,6 +1977,10 @@ async def status(request: Request):
     if edit:
         # ADR-227 WP14: present only while an edit backend is wired (ASSISTANT_IMAGE_EDIT=1).
         extra["image_edit"] = edit
+    video = video_capability(request.app, generation)
+    if video:
+        # ADR-227 §17: present only with ASSISTANT_VIDEO_GENERATION_ENABLED=1.
+        extra["video"] = video
     return dict(
         schema_version=1,
         product="Aevra",

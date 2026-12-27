@@ -10064,3 +10064,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Còn lại:** bản quét không có chữ (báo rõ, gợi ý đính kèm vào chat), bảng mất cột, chỉ dùng khoảng 128 KiB chữ đầu.
 - **Đã bật** 2026-12-27 20:29 sau khi merge PR #362. Câu thử đầu tiên trên web trả lời sai: model nói không đọc được liên kết rồi đưa số liệu theo trí nhớ, dù công cụ đã sẵn.
 - **Sửa** (nhánh `fix/read-typed-link`): khi câu hỏi có liên kết mà model trả lời luôn, máy chủ nhắc một lần là công cụ đọc được cả trang web lẫn PDF. Thử với model thật, sau ba kiểu lịch sử trò chuyện: mở liên kết 20/24 lần khi chưa nhắc, 24/24 khi có nhắc; 3 câu chỉ nhắc tới liên kết thì vẫn không mở.
+
+## 2026-12-27 — ADR-227 §17, ADR-228 §8: tạo video trong app (cờ tắt)
+
+- **Quyết định của chủ dự án:** nối Wan2.2 vào app, chấp nhận hai số bộ nhớ vượt giới hạn của VID-001 (GPU vượt 44 MiB, swap tăng 5096 MiB), thử dừng và bật lại chat thật rồi mới bật. Mỗi clip vẫn phải bấm duyệt.
+- **Làm** (nhánh `feat/video-live`): lệnh `/video` và nút gợi ý khi câu nhờ nói tới video; biểu mẫu chọn khổ, số giây, ảnh khung đầu; thẻ duyệt; chat dừng trong lúc tạo rồi tự bật lại; clip được xem lại trước khi lưu.
+- **Đo dừng và bật lại chat:** 20/20 lần chat khỏe lại. Dừng khoảng 0,8 s; bật lại 6,3 s khi tệp model còn trong bộ nhớ, 26,2 s khi phải đọc lại từ ổ đĩa.
+- **Rà soát mã** (2 lượt độc lập với host giả): không có đường nào để chat không bật lại hay clip chạy khi chưa duyệt. Năm lỗi nhỏ đã sửa và có test (ADR-227 §17).
+- **Còn lại:** chưa tạo clip thật qua app; worker cần 20 GiB RAM khả dụng nên có thể bị từ chối khi máy đang chạy việc nặng.
