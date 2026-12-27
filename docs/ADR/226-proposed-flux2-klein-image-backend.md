@@ -654,6 +654,27 @@ Theo chủ dự án, `sd15` không còn là giá trị hợp lệ của `ASSISTA
 - **Giới hạn:** ổ biến mất giữa một job thì job đó hỏng (`image_worker_failed`), job sau dùng bản dự phòng.
 - **Rollback:** bỏ dòng `ASSISTANT_MODEL_STORE` rồi `aevra-stack down core`, `aevra-stack up core`.
 
+## 17. FLUX 3 nạp từng khối cạnh CORE (đo khi phát triển, 2026-12-27)
+
+- **Chế độ `cuda-blocks` của worker FLUX 3:** hai model nằm trong RAM. Mỗi lớp của text encoder lên GPU đúng lúc chạy; các khối của transformer nằm trong bộ nhớ ghim và được chép trước một khối trên luồng CUDA riêng. Transformer nhả GPU trước khi VAE giải mã; ảnh giống từng điểm so với giải mã khi transformer còn trên GPU. Giải mã theo ô cũng vừa bộ nhớ nhưng làm lệch màu nên không dùng.
+- **Một ảnh 1024 px, 16 bước, cạnh CORE:** 36 đến 41 s, đỉnh 4 470 MiB reserved trong worker. FLUX.2 (`cuda-sequential`, 4 bước) 33 s, 2 612 MiB. Đọc từ ổ SATA thì ảnh 768 px mất 70 đến 73 s, từ ổ Games 34 s.
+- **Một bộ slide 6 trang, 3 ảnh 1024 px, cùng nội dung và cùng mô tả ảnh, có chat ngắn gửi liên tục:**
+
+| | FLUX.2 | FLUX 3 |
+|---|---|---|
+| Mỗi ảnh | 41,4 / 43,5 / 35,2 s | 47,9 / 47,2 / 48,6 s |
+| Đủ 3 ảnh | 120,2 s | 143,7 s |
+| VRAM tăng thêm (lấy mẫu 0,2 s) | 2 112 MiB | 4 793 MiB |
+| RAM khả dụng thấp nhất | 16 849 MiB | 9 884 MiB |
+| Chat 64 token (lúc rảnh 0,84 s) | chậm nhất 1,34 s | chậm nhất 2,35 s |
+
+- **Giới hạn của phép đo:** mỗi model một bộ slide, ba ảnh; không phải vòng đăng ký; chất lượng ảnh chưa được chủ dự án chấm.
+- **Quyết định của chủ dự án (2026-12-27):** giữ cả hai model. FLUX.2 là mặc định; FLUX 3 tắt, chỉ mở khi chủ dự án muốn.
+- **Envelope:** `cuda-blocks`, chạy cạnh CORE, tối đa 1024 px. `min_free_mib` 5 376 thấp hơn công thức §10 (4 793 × 1,15 + 512, làm tròn thành 6 144), vì CORE chỉ để trống khoảng 5 800 đến 6 300 MiB; đỉnh lấy mẫu khớp với đỉnh `torch` cộng khoảng 304 MiB context, nên phần dư còn khoảng 580 MiB. `timeout_seconds` 176 = 2 × 72,9 + 30, tính theo lần chậm nhất (đọc từ SATA).
+- **RAM:** `min_available_mib` 15 616 = 10 437 + 5 120, làm tròn lên bội số 256. Hai ảnh 1024 px liên tiếp làm MemAvailable giảm 8 665 và 10 437 MiB (thấp nhất còn 7 714 MiB), mỗi ảnh 59 đến 60 s. Có phiên khác cùng dùng máy nên mức giảm lớn hơn có thể gồm cả phần của phiên đó; giữ số lớn cho an toàn. Khi RAM khả dụng dưới mức này, FLUX 3 bị từ chối với `image_memory_insufficient`.
+- **Worker:** `scripts/image_generation_worker_flux3.py` nay có SHA-256 `a8637b9de5191b7fbe8b1c0ba858d08c4dce8be8ce56008f11394a597506090a`. Các số của IMG-001 (§10.6) đo trên bản worker trước; hai chế độ cũ giữ nguyên lệnh.
+- **Mở FLUX 3:** đặt `ASSISTANT_IMAGE_MODEL=flux3-klein` rồi dừng và khởi động lại stack; quay lại bằng `flux2-klein-4b`. Khi FLUX 3 mở, sửa ảnh bị từ chối (`image_exclusive_required`), vì chưa đo sửa ảnh ở chế độ này.
+
 ## Kiểm thử phần mềm
 
 Toàn bộ dùng tiến trình giả và PNG giả; không nói gì về chất lượng ảnh hay tài nguyên.

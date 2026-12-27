@@ -835,7 +835,7 @@ def test_the_flux3_arm_sends_the_flux3_worker_body_and_devices():
     assert set(body) == {"prompt", "width", "height", "steps", "seed", "references"}
     assert (body["steps"], body["references"]) == (16, 0)
     spec = image_eval.ARMS["flux3-klein"]
-    assert spec["devices"] == ("cuda", "cuda-encoder-cpu")
+    assert spec["devices"] == ("cuda", "cuda-encoder-cpu", "cuda-blocks")
     assert spec["worker"].name == "image_generation_worker_flux3.py"
     assert spec["model_id"] == "flux3-klein" and len(spec["revision"]) == 40
 

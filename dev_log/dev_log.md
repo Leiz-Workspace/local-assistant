@@ -10020,6 +10020,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Rà soát mã** (hai vòng, mỗi vòng 2 lượt độc lập có lượt kiểm chứng): vòng đầu 8 lỗi, đã sửa hết và có test. Vòng hai cho thấy danh sách từ để đoán "tệp này có dùng ảnh không" sai cả hai chiều, nên thay bằng câu hỏi có/không cho model. Đáng kể: lệnh `/docx` nói tới ảnh nhưng không nhận được ảnh; ảnh cũ lọt vào tệp mới khi xin hình minh họa; ảnh cũ chiếm chỗ của kết quả công cụ; chữ Hán trên biển hiệu bị chặn ở lượt hỏi tiếp.
 - **Đo câu hỏi có/không** với model thật (đo khi phát triển, câu tự soạn, không phải vòng đăng ký): bộ dùng để chỉnh lời nhắc 22/24 rồi 24/24; bộ giữ riêng 23/24 ở lần đầu, 24/24 sau khi nới lời nhắc cho chính câu sai. Mỗi câu khoảng 0,4 s.
 - **Còn lại:** ảnh quá 5 lượt trước, và chi tiết không có trong phần mô tả, vẫn chưa trả lời được.
+- **Đã bật** 2026-12-27 15:35 sau khi merge PR #359; thử web 9/9 lượt đúng.
 
 ## 2026-12-27 — ADR-083: Mwmbl thay Mojeek làm nguồn tìm kiếm dự phòng
 
@@ -10036,3 +10037,21 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Kết quả đo:** mở 97 trang thật hai lần mỗi bản, xen kẽ: bản cũ được 75 và 73, bản mới 84 và 83; chữ đọc ra giống hệt cách cũ trên 74 trang lưu và 20.000 trang sinh ngẫu nhiên.
 - **Lỗi trang cố ý phá (có cả trong bản đang chạy):** một trang 450 KB làm bộ đọc trang dùng 17,5 GB RAM và app Claude bị tắt lúc 18:42; một thẻ có rất nhiều thuộc tính làm app đứng 19 giây. Đã sửa: đọc một lượt, trong tiến trình riêng có giới hạn 5 giây và 1 GiB.
 - **Còn lại:** trang chặn robot, trang chỉ hiện chữ bằng JavaScript, chứng chỉ hết hạn, máy chủ chết.
+
+## 2026-12-27 — ADR-201: xem lại ảnh gốc khi được hỏi chi tiết
+
+- **Thiếu gì:** chat chỉ đọc phần chữ và mô tả viết lúc đính kèm, nên hỏi chi tiết ngoài phần đó thì trả lời là không biết, hoặc đoán. Khi thử tắt tính năng mới, chat nói ngôi nhà có ống khói là "không có ống khói".
+- **Làm** (nhánh `feat/look-at-attached-picture`, cờ `ASSISTANT_PICTURE_LOOK`, mặc định tắt): trước khi trả lời, model trả lời một câu hỏi đóng là phần chữ đã có trả lời được chưa và phải trích đúng chữ đó; máy chủ kiểm lại câu trích. Chưa có thì mở ảnh gốc đã lưu, hỏi model thị giác đúng chi tiết đó, và ghép câu trả lời vào phần chữ của ảnh cho riêng lượt này. Lỗi ở bước nào thì lượt chat vẫn chạy như cũ.
+- **Đo với model thật** (đo khi phát triển, câu tự soạn, ảnh do AI tạo, không phải vòng đăng ký): câu hỏi đóng bản đầu 12/24; bắt trích dẫn thì 21/24. Ba nhãn của bộ câu bị sửa sau khi xem kết quả, vì phần mô tả có sẵn câu trả lời (mắt mèo, mũi mèo, ngoài cửa sổ). Bộ thứ hai đã dùng để chỉnh lời nhắc, nên soạn bộ thứ ba trên ảnh chưa dùng: 21/24 ở lần đầu. Lời nhắc cuối: 67/72 trên cả ba bộ; 4 trong 5 câu sai là xem lại khi không cần. Khoảng 0,9 s mỗi quyết định, 1,8 s mỗi lần nhìn.
+- **Không hùa theo người dùng:** với câu "tôi thấy có con chó trước cửa mà" (ảnh không có chó), bước nhìn luôn đúng nhưng câu trả lời vẫn gật theo 2/9 lần. Thêm một đoạn chỉ dẫn cố định cho lượt có xem lại ảnh thì 17/17 câu người dùng nói sai hoặc nói đúng về ảnh đều được trả lời đúng.
+- **Rà soát mã** (2 lượt độc lập, có lượt kiểm chứng): 3 lỗi, đã sửa và có test: dòng "Đang xem lại ảnh…" không mất đi; chữ Hán lạc trong câu trả lời của model thị giác làm tắt bộ chặn; phần chữ thêm vào có thể đẩy cả ảnh ra ngoài khi lượt chat gần đầy (giảm còn 800 ký tự, vẫn còn khả năng này khi có tài liệu rất lớn).
+- **Rà soát lần hai:** đoạn chỉ dẫn cố định bó mọi câu trả lời còn 1 đến 3 câu và lấn việc gọi công cụ; ảnh vừa xem lại bị bỏ khi có từ 4 kết quả công cụ; ảnh cũ bị đánh số ngược; câu trích có ở một ảnh làm bỏ xem cả hai ảnh; không nêu ảnh nào thì không xem ảnh nào. Đã sửa, có test.
+- **"Ảnh đầu tiên" chỉ nhầm ảnh** (có từ PR #359, thấy khi đo lại): web gửi ảnh cũ theo thứ tự mới nhất trước nên câu trả lời đếm ngược. Nay mỗi ảnh ghi rõ thứ tự đính kèm; 6/6 câu có hai ảnh chỉ đúng ảnh, 5/6 trả lời đúng.
+- **Đo lại sau các sửa này:** quyết định 66/72 (22, 23, 21 trên 24). Câu "có ống khói không" khi có hai ảnh: bước xem lại luôn thấy, câu trả lời vẫn nói không 2/14 lần; đưa kết quả xem lại lên trước phần mô tả thì tệ hơn (5/14) nên không dùng; viết lại đoạn chỉ dẫn còn 1/14, khác biệt này nhỏ so với số lần thử. Với đoạn chỉ dẫn cuối, 17/17 câu người dùng nói sai hoặc đúng về ảnh có nội dung đúng (một câu mở đầu bằng "xin lỗi, bạn đúng" rồi vẫn nói đúng là không có chó); 3/3 câu hỏi hai phần làm đủ cả hai phần.
+- **Còn lại:** câu gõ không dấu có thể bị hiểu sai ("xe co may cua" thành hỏi máy xe), đọc giờ trên đồng hồ kim chưa tin được, đếm vật nhỏ chỉ gần đúng; khi có hai ảnh, câu trả lời thỉnh thoảng bỏ qua kết quả xem lại; ảnh quá 5 lượt trước vẫn không hỏi tiếp được.
+
+## 2026-12-27 — ADR-226 §17: FLUX 3 nạp từng khối, chạy cạnh CORE (tắt)
+
+- **Kết quả đo:** một bộ slide 3 ảnh mất 143,7 s với FLUX 3, 120,2 s với FLUX.2; FLUX 3 cần thêm 4,8 GB VRAM và 15,6 GB RAM khả dụng.
+- **Quyết định của chủ dự án:** giữ cả hai, FLUX.2 mặc định, FLUX 3 tắt cho tới khi chủ dự án muốn mở.
+- **Đính chính ghi chép cũ:** nguyên nhân vòng ASR r2 STOP là `git reset --hard`, không phải commit (ADR-094); hai arm Nemotron của MODEL-EVAL-002 chưa có số đo (roadmap 9.4); sửa ảnh đã bật (ADR-227 §16).

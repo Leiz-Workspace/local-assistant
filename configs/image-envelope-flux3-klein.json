@@ -10,6 +10,13 @@
       "min_free_mib": 14336,
       "min_available_mib": 7936,
       "timeout_seconds": 141
+    },
+    "cuda-blocks": {
+      "residency": "shared",
+      "max_pixels": 1048576,
+      "min_free_mib": 5376,
+      "min_available_mib": 15616,
+      "timeout_seconds": 176
     }
   }
 }
