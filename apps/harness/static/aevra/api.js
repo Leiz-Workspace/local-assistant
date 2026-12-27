@@ -492,7 +492,7 @@ export async function request(url, options = {}) {
 }
 
 export const api = (path, options) => request(API + path, options);
-export const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body ?? {}) });
+export const post = (path, body, options) => api(path, { ...options, method: "POST", body: JSON.stringify(body ?? {}) });
 export const remove = (path) => api(path, { method: "DELETE" });
 export const put = (path, body) => api(path, { method: "PUT", body: JSON.stringify(body ?? {}) });
 export const patch = (path, body) => api(path, { method: "PATCH", body: JSON.stringify(body ?? {}) });

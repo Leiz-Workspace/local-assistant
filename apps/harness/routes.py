@@ -36,6 +36,7 @@ from apps.harness import (
     edit_choices,
     music_tool,
     picture_look,
+    request_intent,
     stack_switch,
 )
 from apps.harness.answer_denials import (
@@ -227,6 +228,7 @@ PRIVATE_VALIDATION = {
     "/api/v1/harness/context/usage": "invalid_context_request",
     "/api/v1/harness/context/compact": "compact_input_invalid",
     # ADR-228 §5: exclusive GPU job requests and their approval decisions.
+    "/api/v1/harness/generations/wish": "invalid_context_request",
     "/api/v1/harness/gpu/jobs": "gpu_job_request_invalid",
     "/api/v1/harness/gpu/jobs/{identifier}/decision": "gpu_job_request_invalid",
 }
@@ -432,6 +434,12 @@ class ApprovalDecisionInput(Contract):
     decision: Literal["approve", "reject"]
     scope_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     review_nonce: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class ClipWishInput(Contract):
+    """One chat message that speaks of a clip, before it is sent (ADR-227 §17)."""
+
+    text: str = Field(min_length=1, max_length=2000)
 
 
 class CheckpointReference(Contract):
@@ -932,6 +940,8 @@ def image_edit_capability(generation):
     )
 
 
+# How long a message waits for the model before it is sent to the chat unread.
+CLIP_WISH_WAIT_SECONDS = 10
 # ADR-227 §17: the chat model cannot film, and said so while naming paid services, although the
 # host makes clips through its own form. Added only to a message that speaks of making a clip.
 VIDEO_NOTE = (
@@ -3884,6 +3894,10 @@ async def run_agent_registry(
             )
         return None
 
+    async def song_check(text):
+        """Whether a message after a song asks for it again, changed (ADR-234 §4)."""
+        return await request_intent.wants_song(service.inference, text)
+
     loop = AgentLoop(
         service.inference,
         registry,
@@ -3896,6 +3910,7 @@ async def run_agent_registry(
         approval=request_approval,
         engine=agent_engine_of(service),
         text_with_calls=text_with_calls_of(service),
+        song_check=song_check,
     )
     # Artifacts stored by completed steps; /chat reports them even when a later step fails.
     created = []
@@ -3970,7 +3985,7 @@ async def run_agent_registry(
             result.answer = noted
         if getattr(registry, "host_texts", None):
             # ADR-234 §4: the host writes the lyrics itself, right after these words.
-            own_words = without_copied_lyrics(result.answer)
+            own_words = without_copied_lyrics(result.answer, registry.host_texts)
             if own_words is not None:
                 LOGGER.info("answer_copied_lyrics_removed")
                 result.answer = own_words
@@ -5747,6 +5762,41 @@ async def start_generation(body: GenerationRequest, request: Request):
     """Admit generation only when the host explicitly supplied an approved backend."""
     owner, _ = await owner_service(request)
     return request.app.state.generation_jobs.start(owner, body)
+
+
+@router.post("/generations/wish")
+async def read_clip_wish(body: ClipWishInput, request: Request):
+    """Say whether a message asks for a clip, with the values of the clip form (ADR-227 §17).
+
+    Nothing is made or stored here. ``clip`` is null for any other message, when this host
+    makes no clips, when the model stays busy, and when the question fails.
+    """
+    _, service = await owner_service(request)
+    generation = getattr(request.app.state, "generation_jobs", None)
+    if generation is None or not video_capability(request.app, generation).get(
+        "available"
+    ):
+        return {"clip": None}
+    try:
+        async with asyncio.timeout(CLIP_WISH_WAIT_SECONDS):
+            await service.admission.acquire()
+    except TimeoutError:
+        LOGGER.info("clip_wish_skipped reason=inference_busy")
+        return {"clip": None}
+    try:
+        wish = await request_intent.clip_wish(service.inference, body.text)
+    finally:
+        service.admission.release()
+    if wish is None:
+        return {"clip": None}
+    return {
+        "clip": {
+            "prompt": wish.scene,
+            "seconds": wish.seconds,
+            "portrait": wish.portrait,
+            "from_picture": wish.from_picture,
+        }
+    }
 
 
 @router.get("/generations")

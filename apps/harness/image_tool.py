@@ -13,6 +13,7 @@ import re
 import unicodedata
 
 from apps.api.services.files import file_io
+from apps.harness import request_intent
 from apps.harness.document_tools import CreationFailure
 from apps.harness.generation import REVIEW_SECONDS, job_seconds
 from src.application.ports.media_generation import (
@@ -22,7 +23,7 @@ from src.application.ports.media_generation import (
 )
 from src.application.services.media_prompt import MediaPromptError
 from src.application.services.media_safety import MediaSafetyError
-from src.application.services.picture_shape import shaped_size
+from src.application.services.picture_shape import mentions_shape, shaped_size
 from src.infrastructure.artifact_store import ArtifactStoreError
 from src.infrastructure.image_generation import CODES, MAX_PNG_BYTES, PNG_SIGNATURE
 
@@ -242,6 +243,20 @@ def detail_lines(details):
     return ("Thông số: " + ", ".join(parts) + ".") if parts else ""
 
 
+async def asked_size(tools, call, size, prompt):
+    """The picture size in the shape the user names (ADR-226 §18); ``size`` when none is named."""
+    # The user's own words: the model's shorter description may leave the shape out, or name
+    # it when the user only said yes to an offer.
+    said = getattr(call, "owner_text", "") or ""
+    if size is None or not (mentions_shape(said) or mentions_shape(prompt)):
+        return size
+    service = getattr(tools.app.state, "product_harness", None)
+    shape = await request_intent.picture_shape(
+        getattr(service, "inference", None), said, prompt
+    )
+    return shaped_size(size, shape)
+
+
 async def create_image(tools, owner, call, run_id):
     """Run one /image turn: generate, verify, store as a new artifact, and frame the evidence."""
     backend = getattr(tools.app.state, "image_backend", None)
@@ -251,10 +266,7 @@ async def create_image(tools, owner, call, run_id):
     prompt = image_prompt(call.argument)
     translator = getattr(tools.app.state, "media_prompt", None)
     review = getattr(tools.app.state, "media_review", None)
-    # The user's own words: the model's shorter description may leave the shape out.
-    size = shaped_size(
-        request_size(backend), f"{getattr(call, 'owner_text', '') or ''}\n{prompt}"
-    )
+    size = await asked_size(tools, call, request_size(backend), prompt)
     if translator is None:
         english = (
             prompt if multilingual(backend) else await english_prompt(tools, prompt)

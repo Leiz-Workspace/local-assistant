@@ -10087,7 +10087,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 
 ## 2026-12-27 — ADR-234 §4, ADR-227 §17, ADR-226 §18: sửa lỗi thấy khi thử nhạc và video trên web
 
-- **Báo đã đổi bài mà không làm:** nay máy chủ tự gọi công cụ khi người dùng xin đổi bài rõ ràng. Đo lại với hội thoại giống thật: 21/21 (trước 16/21), 12 câu hỏi khác không tạo bài thừa.
-- **Lời bài hát hiện hai lần:** máy chủ cắt phần model tự chép.
+- **Báo đã đổi bài mà không làm:** nay máy chủ tự gọi công cụ khi người dùng xin đổi bài. Đo lại với hội thoại giống thật: 21/21 (trước 16/21).
+- **Lời bài hát hiện hai lần:** máy chủ cắt phần model tự chép hoặc tự bịa.
 - **Nhắn "làm ảnh này thành video" thì model giới thiệu dịch vụ trả tiền:** nay câu đó mở biểu mẫu video, chọn sẵn ảnh.
 - **"Ảnh dọc" ra ảnh vuông:** nay khổ ảnh lấy từ câu của người dùng.
+- **Hỏi model thay cho danh sách từ:** bản đầu của bốn chỗ trên nhận câu bằng danh sách từ; rà soát độc lập cho thấy nhận nhầm hơn nửa số câu lạ. Nay ba chỗ dùng một câu hỏi ngắn, đáp án đóng cho CORE (`request_intent.py`).
+- **Còn lại:** hỏi "Bài này dài bao lâu?" sau một bài hát thì đôi khi model tự làm thêm bài (ADR-234 §4).

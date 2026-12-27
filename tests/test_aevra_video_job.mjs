@@ -10,7 +10,7 @@ const AEVRA = "../apps/harness/static/aevra";
 const {
   HOST_ONLY_TEXT, LOST, LOST_CONTACT_ERRORS, MAX_ERROR_POLL_MS, MAX_PICTURE_BYTES, MAX_POLL_MS, STATE_TEXT, VIDEO_JOBS_KEY,
   applyVideo, createVideoTracker, firstFramePictures, nextVideoPoll, onHost, sizeLabel, videoCapability, videoCommand,
-  videoErrorText, videoJobView, videoLine, videoRequest, videoSlashCommand, videoWish,
+  videoErrorText, videoJobView, videoLine, videoRequest, videoSlashCommand, videoWish, clipWish, mentionsClip,
 } = await import(`${AEVRA}/video_job.js`);
 const { ERRORS } = await import(`${AEVRA}/api.js`);
 const { MAX_SLASH_ITEMS, slashItems } = await import(`${AEVRA}/slash.js`);
@@ -117,39 +117,29 @@ test("the wish keeps words before the request and reads the length and the shape
   assert.equal(videoWish("tạo video người chạy dọc bờ biển").portrait, null);
 });
 
-const FROM_PICTURES = [
-  ["Làm ảnh này thành video 3 giây, chú mèo chớp mắt", "chú mèo chớp mắt"],
-  ["biến bức ảnh vừa tạo thành video, mưa rơi", "mưa rơi"],
-  ["bien anh nay thanh video", ""],
-  ["Bạn có thể biến ảnh này thành video được không?", ""],
-  ["Chuyển giúp mình tấm hình trên sang clip nhé", ""],
-  ["cho ảnh này chuyển động", ""],
-  ["tạo video từ ảnh này, máy quay lùi lại", "máy quay lùi lại"],
-  ["turn this picture into a video of falling snow", "falling snow"],
-  ["animate this photo", ""],
-];
-
-test("a clip made from a picture of the chat is recognized", () => {
-  for (const [text, prompt] of FROM_PICTURES) {
-    const wish = videoWish(text);
-    assert.equal(wish?.fromPicture, true, text);
-    assert.equal(wish.prompt, prompt, text);
-  }
-  assert.equal(videoWish("Làm ảnh này thành video 3 giây").seconds, 3);
-  assert.equal(videoWish("tạo video về ảnh hưởng của mưa").fromPicture, false);
+test("the server is asked only about a message that speaks of clips", () => {
+  for (const text of ["Làm ảnh này thành video 3 giây", "bien anh nay thanh clip", "Cho ảnh này chuyển động", "cho anh nay cu dong", "animate this photo", "Làm phim ngắn về mưa"]) assert.equal(mentionsClip(text), true, text);
+  for (const text of ["Tạo ảnh con mèo", "/video mưa", "", null, "videocall mấy giờ"]) assert.equal(mentionsClip(text), false, String(text));
 });
 
-test("the form opens when such a sentence is sent, and the sentence can still go to the chat", () => {
+test("the server's reading fills the form, anything else means no clip", () => {
+  assert.deepEqual(clipWish({ clip: { prompt: "mưa rơi", seconds: 3, portrait: true, from_picture: true } }), { prompt: "mưa rơi", seconds: 3, portrait: true, fromPicture: true });
+  assert.deepEqual(clipWish({ clip: { prompt: "", seconds: null, portrait: null, from_picture: false } }), { prompt: "", seconds: null, portrait: null, fromPicture: false });
+  for (const answer of [null, undefined, {}, { clip: null }, { clip: "x" }, { clip: { seconds: 3 } }]) assert.equal(clipWish(answer), null);
+});
+
+test("a sent message is read first and can still go to the chat", () => {
   const app = source("apps/harness/static/aevra/app.js");
-  assert.match(app, /const wish = !plain && !skill && videoAbility\?\.available \? videoWish\(text\) : null;/);
-  assert.match(app, /onPlain: \(\) => composer\.sendPlain\(\)/);
+  assert.match(app, /if \(!plain && !skill && videoAbility\?\.available && mentionsClip\(text\)\)/);
+  assert.match(app, /onPlain: \(\) => composer\.sendPlain\(\{ text, attachments \}\)/);
+  assert.match(app, /else composer\.sendPlain\(\{ text, attachments \}\);/);
+  // Stop ends the question, and a draft edited meanwhile is neither sent nor filmed.
+  assert.match(app, /else if \(reading\) reading\.abort\("stopped"\);/);
+  assert.match(app, /controller\.signal\.reason === "stopped" \|\| \(activeId\(\) \|\| DRAFT\) !== key \|\| !composer\.holds\(\{ text, attachments \}\)/);
   assert.match(app, /label: "Gửi như tin nhắn", value: "plain"/);
 });
 
 const NOT_ASKS = [
-  // Pictures that become something else, or a question about them.
-  "biến ảnh này thành tranh vẽ", "làm ảnh này sáng hơn", "cách biến ảnh thành video", "biến ảnh thành video có khó không", "ứng dụng nào biến ảnh thành video?", "làm ảnh bìa cho video", "tôi đã biến ảnh này thành video", "chuyển video này thành ảnh",
-
   // Questions about videos.
   "cách tạo video", "làm sao để tạo video?", "làm thế nào để làm video", "lam the nao de lam video", "tạo video thế nào", "tao video the nao",
   "video là gì", "tạo video là gì", "làm video mất bao lâu", "lam video mat bao lau", "tạo video tốn bao nhiêu tiền", "ai tạo video này?", "tạo video có khó không",

@@ -97,16 +97,23 @@ async def test_sd15_and_unlabelled_backends_keep_the_rewrite_and_evidence(tmp_pa
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "asked, size",
-    [("Tạo ảnh dọc một con mèo", (576, 768)), ("Tạo ảnh một con mèo", (768, 768))],
+    [
+        ("Tạo ảnh dọc một con mèo", (576, 768)),
+        ("Tạo ảnh một con mèo", (768, 768)),
+    ],
 )
 async def test_the_users_own_words_choose_the_shape(tmp_path, asked, size):
     """The model's shorter description left "dọc" out (live 2026-12-27)."""
     backend = FluxLikeBackend()
-    tools = tools_for(backend=backend, store=ArtifactStore(tmp_path / "state"))
+    reader = EnglishPlanner('{"shape": "tall"}')
+    tools = tools_for(
+        backend=backend, store=ArtifactStore(tmp_path / "state"), planner=reader
+    )
     call = ToolCall("image", "một con mèo", owner_text=asked)
     outcome = await tools.run(uuid4(), call, run_id=uuid4())
     assert outcome.state == "done"
     assert (backend.calls[-1].width, backend.calls[-1].height) == size
+    assert len(reader.calls) == ("dọc" in asked)
 
 
 def test_real_backends_declare_their_prompt_language_and_label():

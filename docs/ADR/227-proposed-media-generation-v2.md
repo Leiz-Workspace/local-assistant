@@ -908,14 +908,16 @@ Kết quả của VID-001 giữ nguyên là G3 không đạt; đây là quyết 
 |---|---|
 | Không duyệt | thẻ hết hạn sau 5 phút, không có gì chạy, chat trả lời bình thường trong lúc chờ |
 | Clip 5 giây, 832×480 (con thuyền gỗ lúc bình minh) | worker chạy 3 phút 30 giây; chat dừng tổng cộng 4 phút 6 giây; MP4 652 KB, 81 khung, qua cả hai lớp kiểm nội dung; hình đúng yêu cầu và ổn định |
+| Clip 3 giây, 480×832, khung đầu là ảnh con mèo do Aevra vẽ (bản `3e9d3093`) | chat dừng 3 phút 27 giây; từ lúc duyệt tới lúc có tệp 3 phút 54 giây; 49 khung; mèo chớp mắt, ngoảnh ra cửa sổ như yêu cầu; xem được ngay trong chat |
 | Hủy sau 43 giây | worker dừng trong 2 giây, chat bật lại, không giữ clip |
 
 Vẽ khung đầu mất khoảng 50 giây ở lần sau một clip, vì Wan đẩy tệp FLUX.2 ra khỏi bộ nhớ đệm. Thẻ vẫn ghi mức chặn trên là 13 phút.
 
 **Nhắn bằng câu thường (sửa sau khi thử trên web):** câu "Làm ảnh này thành video 3 giây, chú mèo chớp mắt…" không mở biểu mẫu. Model chat trả lời là không làm được và giới thiệu ba dịch vụ trả tiền bên ngoài. Nay:
 
-- Gửi một câu xin tạo clip thì biểu mẫu video mở ngay, điền sẵn mô tả, số giây và khổ. Nút "Gửi như tin nhắn" gửi câu đó vào chat nếu app hiểu nhầm. Trước đây chỉ có nút gợi ý.
-- "Biến ảnh này thành video", "tạo video từ ảnh này", "cho ảnh này chuyển động" chọn sẵn ảnh mới nhất trong hội thoại. Người dùng vẫn phải đánh dấu có quyền dùng ảnh và duyệt thẻ.
+- Tin nhắn có nhắc tới video, clip hay ảnh chuyển động thì trang web hỏi máy chủ trước khi gửi (`POST /generations/wish`). CORE đọc câu đó và trả lời theo mẫu đóng: có xin làm clip không, cảnh gì, mấy giây, khổ nào, có từ ảnh trong hội thoại không. Mất khoảng 0,6 giây.
+- Xin làm clip thì biểu mẫu video mở ngay, điền sẵn, chọn sẵn ảnh mới nhất nếu câu nói tới ảnh. Người dùng vẫn phải đánh dấu có quyền dùng ảnh và duyệt thẻ. Nút "Gửi như tin nhắn" gửi câu đó vào chat nếu app hiểu nhầm. Mọi câu khác, kể cả khi hỏi không được hoặc CORE bận quá 10 giây, đi vào chat như thường. Trong lúc chờ, bấm Dừng hoặc sửa tin nhắn thì không có gì được gửi, chữ vẫn nằm trong ô nhập.
+- Bản đầu dùng danh sách từ, và một lượt rà soát độc lập cho thấy nó chặn nhầm 40 trên 68 câu ("viết kịch bản video giúp mình"). Hỏi CORE thì đúng 124 trên 129 câu của lượt rà soát, không chặn nhầm câu nào; và 17 trên 17 câu soạn sau khi chốt. Năm câu sai là "Tôi muốn một video về mưa", "Cho tôi một video về mưa" (vào chat) và ba câu dùng "nó" thay cho ảnh (biểu mẫu mở nhưng chưa chọn ảnh).
 - Khi tin nhắn nói tới việc làm clip mà vẫn đi vào chat (app khác, câu lạ), model được báo máy chủ tự làm được video bằng `/video`.
 
 **Rollback:** `ASSISTANT_VIDEO_GENERATION_ENABLED=0` rồi khởi động lại core. Gỡ hẳn broker theo ADR-228 §7.1.

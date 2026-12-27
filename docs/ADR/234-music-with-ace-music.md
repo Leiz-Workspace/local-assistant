@@ -41,9 +41,9 @@ Chủ dự án muốn nhờ chat tạo bài hát ngay trên máy. ADR-227 đã c
 **Tin nhắn sau một bài hát**
 
 - Khi một trong ba câu trả lời gần nhất có bài hát, công cụ nhạc được đưa thêm bên cạnh các công cụ khác, còn mọi thứ khác giữ như khi không có bài hát. Model tự chọn có dùng hay không. Mô tả của công cụ lúc này nói rõ nó cũng dùng để đổi bài vừa làm.
-- Người dùng xin đổi bài rõ ràng ("rút ngắn còn 30 giây", "bo doan 2 di") mà model chỉ trả lời bằng chữ, thì máy chủ tự gọi công cụ với đúng câu của người dùng và bỏ câu trả lời đó. "Đặt lại tên bài" mà không nói tên mới thì để model hỏi lại.
+- Khi model trả lời chỉ bằng chữ, máy chủ hỏi CORE một câu ngắn với đáp án đóng (`request_intent.py`): tin nhắn này là lệnh đổi bài, lệnh làm bài khác, câu hỏi về bài hát, việc với văn bản khác, hay trò chuyện. Hai loại đầu thì máy chủ tự gọi công cụ với đúng câu của người dùng và bỏ câu trả lời đó. Câu hỏi này mất khoảng 0,3 giây và chỉ có sau một bài hát; hỏi không được thì lượt chat đi tiếp như thường.
 - Với các câu khác, nếu model nói bài hát đã được đổi mà không có bài nào được làm lại, máy chủ nhắc một lần. Câu trả lời chỉ có lời bài hát, như bản dịch, thì không bị nhắc.
-- Model đôi khi chép lại lời dù đã được dặn. Máy chủ cắt phần chép đó, vì lời đúng đã do máy chủ ghi ngay bên dưới.
+- Model đôi khi chép lại lời bài hát, dù lời đúng đã do máy chủ ghi ngay bên dưới. Máy chủ cắt các dòng trùng với lời bài mới, và cắt cả bài mà model tự viết theo đúng khuôn của máy chủ (tên bài kèm độ dài, rồi "Lời bài hát:"). Khi giữa các dòng đó có chữ khác, như hợp âm hoặc bản dịch từng dòng, câu trả lời được giữ nguyên.
 - CORE nhận bài vừa làm và cho biết đây là bài mới, đổi cách hát, đổi tên, viết lại, thêm hay bỏ một phần.
 - Bài mới không giữ gì của bài cũ. Với các trường hợp còn lại, CORE chỉ viết phần mới. Máy chủ tự chép tên bài, các dòng không được nhắc tới và độ dài cũ.
 
@@ -106,9 +106,22 @@ Lần đo trước khi bật không thấy hai lỗi này, có thể vì hội t
 | Bản đang chạy | 16/21 | 5 | 12 |
 | Đưa lời ra khỏi câu trả lời cũ, thành một ghi chú riêng | 17 đến 19/21 | 1 đến 3 | hỏng câu hỏi về lời bài hát (5 đến 10/12 đúng) |
 | Nhắc model rồi mới tự gọi | 18/21 | 1 | 12 |
-| Máy chủ tự gọi khi xin đổi rõ ràng, cắt lời chép thừa | 21/21 | 0 | 12 |
+| Máy chủ tự gọi khi xin đổi, nhận câu bằng danh sách từ | 21/21 | 0 | 12 |
+| Máy chủ tự gọi khi xin đổi, nhận câu bằng cách hỏi CORE (**bản được dùng**) | 21/21 | 3, xem dưới | 12 |
 
-Đây là phép thử khi phát triển, mỗi câu một lần, và luật nhận câu xin đổi được viết sau khi xem các câu này.
+Ba lần thừa lời ở dòng cuối là khi xin viết lại hoặc thêm một đoạn: model tự viết một bản khác với bài đã làm. Phép đo này dùng tệp nhạc giả với lời khác hẳn, nên không cho biết ở app thật còn thừa bao nhiêu.
+
+Hỏi "Bài này dài bao lâu?" tổng cộng 33 lần thì 3 lần chính model tự gọi công cụ và làm thêm một bài. Lỗi này có sẵn từ trước và chưa sửa.
+
+**Vì sao bỏ danh sách từ:** một lượt rà soát độc lập soạn 131 câu để thử phá. Danh sách từ nhận nhầm 48 trên 63 câu không liên quan; "Đổi 90 phút ra giây" ngay sau một bài hát cũng làm ra bài mới và câu trả lời đúng bị bỏ. Đo lại với CORE đang chạy:
+
+| Cách hỏi CORE | Nhận nhầm | Bỏ sót | Số câu |
+|---|---|---|---|
+| Có hay không | 7 | 5 | 131 |
+| Chọn một trong năm loại (**được dùng**) | 4 | 3 | 142 |
+| Cùng cách đó, 27 câu soạn sau khi chốt câu hỏi | 0 | 2 | 27 |
+
+Đây là phép thử khi phát triển, mỗi câu một lần. Riêng 27 câu cuối không được dùng để chỉnh câu hỏi.
 
 ## 5. Rà soát trước khi bật
 
@@ -136,6 +149,7 @@ Bốn lượt rà soát độc lập, mọi lỗi được chứng minh bằng c
 - Bài thơ gõ không dấu được hát đúng như đã gõ, nên có thể khó nghe.
 - "Thêm một đoạn điệp khúc ở cuối" có thể thêm cả đoạn 1 cùng điệp khúc.
 - Hủy đúng lúc bài vừa lưu xong thì tệp vẫn nằm trong danh sách tệp.
+- Khi xin viết lại một đoạn, câu trả lời có thể kèm một bản lời do model tự viết; lời đúng là phần dưới cùng, ngay dưới trình phát.
 - Trong lúc làm nhạc, app không cho biết đang ở bước nào.
 - Phong cách và lời nằm trong dòng lệnh của tiến trình, nên người dùng khác trên cùng máy có thể đọc được trong lúc bài đang được tạo. Máy này chỉ có một người dùng.
 

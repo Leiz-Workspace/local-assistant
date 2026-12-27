@@ -26,10 +26,13 @@ import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
 import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, visibleJobs } from "./gpu_jobs.js";
-import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, applyVideo, createVideoTracker, firstFramePictures, onHost, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest, videoWish } from "./video_job.js";
+import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, WISH_CHARS, applyVideo, clipWish, createVideoTracker, firstFramePictures, mentionsClip, onHost, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest } from "./video_job.js";
 import { uploadFirstFrame, videoForm } from "./ui/video_view.js";
 
 const DRAFT = "draft";
+// Questions about a message that speaks of a clip, by conversation; after this long it goes to the chat.
+const clipChecks = new Map();
+const CLIP_CHECK_MS = 25_000;
 const state = {
   conversations: [],
   projects: [],
@@ -168,7 +171,9 @@ const composer = createComposer({
   // Stop ends a running turn; otherwise it cancels a manual compaction of this conversation.
   onStop: () => {
     const stream = state.streams.get(activeId());
+    const reading = clipChecks.get(activeId() || DRAFT);
     if (stream) stream.controller.abort();
+    else if (reading) reading.abort("stopped");
     else contextController.cancelCompact();
   },
   onOpenContext: () => navigate("#/panel/context"),
@@ -1015,6 +1020,33 @@ async function runPlanCommand(command) {
   toast(planRunView(await planRunStatus(command.runId), null, { planErrors: PLAN_ERRORS, describe }), "info");
 }
 
+/**
+ * The chat model cannot film. A message that speaks of a clip is first read by the server: a request for
+ * one opens the form, filled in; anything else, also after a failure, goes to the chat as it is.
+ */
+async function checkClip({ key, text, attachments }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort("late"), CLIP_CHECK_MS);
+  clipChecks.set(key, controller);
+  state.pending.add(key);
+  composer.setBusy(true);
+  let wish = null;
+  try {
+    wish = clipWish(await post("/generations/wish", { text: text.slice(0, WISH_CHARS) }, { signal: controller.signal }));
+  } catch (error) {
+    if (error?.code === "session_required") return;
+  } finally {
+    clearTimeout(timer);
+    clipChecks.delete(key);
+    state.pending.delete(key);
+    composer.setBusy(isBusy(activeId()));
+  }
+  // Stopped, edited meanwhile, or another conversation is open: the draft stays for the user to send.
+  if (controller.signal.reason === "stopped" || (activeId() || DRAFT) !== key || !composer.holds({ text, attachments })) return;
+  if (wish) openVideoForm({ ...wish, attachments, draft: true, onPlain: () => composer.sendPlain({ text, attachments }) });
+  else composer.sendPlain({ text, attachments });
+}
+
 function send({ text, attachments, skill, plain = false }) {
   const key = activeId() || DRAFT;
   if (isBusy(key) || state.sessionLost) return false;
@@ -1024,10 +1056,8 @@ function send({ text, attachments, skill, plain = false }) {
     openVideoForm({ prompt: description, attachments, draft: true });
     return false;
   }
-  // The chat model cannot film, so a plain request opens the same form; the user may still send it.
-  const wish = !plain && !skill && videoAbility?.available ? videoWish(text) : null;
-  if (wish) {
-    openVideoForm({ ...wish, attachments, draft: true, onPlain: () => composer.sendPlain() });
+  if (!plain && !skill && videoAbility?.available && mentionsClip(text)) {
+    if (!state.pending.has(key)) checkClip({ key, text, attachments });
     return false;
   }
   const planCommand = parsePlanCommand(text);

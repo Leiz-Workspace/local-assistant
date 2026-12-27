@@ -18,7 +18,6 @@ from src.application.services.code_intent import chart_request
 from src.application.services.song_answers import (
     SONG_NUDGE,
     SONG_TOOL,
-    asks_song_change,
     tells_new_song,
 )
 from src.application.services.source_check import owner_words
@@ -1255,6 +1254,15 @@ REPEAT_STATUS_CHARS = 120
 REPEAT_ERROR_CHARS = 200
 
 
+SONG_PROMPT_UNITS = 1000
+
+
+def song_prompt(asked):
+    """The user's message, cut to the tool's limit, which counts UTF-16 units."""
+    units = asked.encode("utf-16-le", "surrogatepass")[: SONG_PROMPT_UNITS * 2]
+    return units.decode("utf-16-le", "ignore")
+
+
 def song_offered(catalog):
     """Whether the song tool is only offered, because a recent answer holds a song."""
     return any(item["name"] == SONG_TOOL and item.get("optional") for item in catalog)
@@ -1464,6 +1472,7 @@ class AgentLoop:
         approval=None,
         engine="o2",
         text_with_calls="answer",
+        song_check=None,
     ):
         """``decision_only`` marks a caller that writes the reply itself afterwards.
 
@@ -1486,6 +1495,9 @@ class AgentLoop:
         (ADR-212 Amendment 1): ``"answer"`` (default, the measured §5.1 step 6) runs the
         calls and returns the text as the answer; ``"continue"`` runs the calls, drops the
         text (written before any result, so it is a preamble) and goes on to the next step.
+
+        ``song_check`` is an optional host callback ``song_check(text)`` awaited at most once a
+        run, when the model answers a message after a song in words only (ADR-234 §4).
         """
         if approval is not None and not callable(approval):
             raise ValueError("invalid_approval_callback")
@@ -1515,6 +1527,18 @@ class AgentLoop:
         self.approval = approval
         self.engine = engine
         self.text_with_calls = text_with_calls
+        self.song_check = song_check
+
+    async def wants_song(self, asked, deadline):
+        """Ask the host callback within the run's time; no answer in time keeps the model's text."""
+        if self.song_check is None:
+            return False
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await self.song_check(asked)
+        except TimeoutError:
+            logger.info("agent_song_check_late engine=o3")
+            return False
 
     async def request_approval(self, tool, args):
         """Ask the host callback once for a stopped step; return (code, status, host fields)."""
@@ -1814,7 +1838,6 @@ class AgentLoop:
         )
         nudged = False
         asked = latest_user_text(conversation)
-        song_due = asks_song_change(asked)
         # The draft a create or link reminder answered, and that reminder: the user never saw
         # them. They leave once one of ``served`` has run.
         unseen, served = [], frozenset()
@@ -1942,6 +1965,23 @@ class AgentLoop:
                 )
             text, calls, _report = raw
             had_calls = bool(calls)
+            if (
+                not calls
+                and song_offered(catalog)
+                and not action_history
+                and not nudged
+                and index < self.max_steps - 1
+                and await self.wants_song(asked, deadline)
+            ):
+                # ADR-234 §4: a change of the song just made, answered in words only. The tool
+                # plans from the user's own message and only adds a file, so the host runs it
+                # and drops the model's text; a reminder made the model argue (measured).
+                logger.info("agent_song_host_call engine=o3 step=%d", index)
+                text, calls = (
+                    "",
+                    [{"name": SONG_TOOL, "arguments": {"prompt": song_prompt(asked)}}],
+                )
+                had_calls = True
             if not calls and not nudged and index < self.max_steps - 1:
                 reminder = None
                 if (
@@ -1975,7 +2015,6 @@ class AgentLoop:
                     and not action_history
                     and not has_call_markup(text)
                     and tells_new_song(text)
-                    and not song_due
                 ):
                     reminder = ("song", SONG_NUDGE)
                 if reminder is not None:
@@ -2010,22 +2049,6 @@ class AgentLoop:
                         [{"name": EDIT_TOOL, "arguments": {"source": source}}],
                     )
                     had_calls = True
-            if (
-                not calls
-                and song_due
-                and song_offered(catalog)
-                and not action_history
-                and index < self.max_steps - 1
-            ):
-                # ADR-234 §4: a plain change of the song just made, answered in words only. The
-                # tool plans from the user's own message and only adds a file, so the host runs
-                # it and drops the model's text; a reminder made the model argue (measured).
-                logger.info("agent_song_host_call engine=o3 step=%d", index)
-                text, calls = (
-                    "",
-                    [{"name": SONG_TOOL, "arguments": {"prompt": asked[:1000]}}],
-                )
-                had_calls = True
             if text.strip() and calls and self.text_with_calls == "continue":
                 # Text beside calls was written before any of their results: a preamble,
                 # not an answer (ADR-212 Amendment 1). Run the calls and go on, so only a

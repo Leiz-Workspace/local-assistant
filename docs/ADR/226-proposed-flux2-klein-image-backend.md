@@ -678,17 +678,19 @@ Theo chủ dự án, `sd15` không còn là giá trị hợp lệ của `ASSISTA
 ## 18. Khổ ảnh theo lời người dùng (2026-12-27)
 
 - **Lỗi:** "Tạo ảnh dọc một chú mèo cam…" ra ảnh vuông 1024×1024. App luôn xin ảnh vuông, và mô tả model viết lại đã bỏ chữ "dọc".
-- **Sửa:** máy chủ đọc khổ ảnh từ chính câu của người dùng (`picture_shape.py`). Cạnh dài giữ mức đã đo, cạnh ngắn nhỏ lại, nên không cần thêm bộ nhớ.
+- **Sửa:** khi câu của người dùng có chữ có thể chỉ khổ ảnh ("dọc", "ngang", "khổ", "16:9"…), máy chủ hỏi CORE một câu ngắn với đáp án đóng (`request_intent.py`), khoảng 0,2 giây, rồi đổi kích thước (`picture_shape.py`). Cạnh dài giữ mức đã đo, cạnh ngắn nhỏ lại, nên không cần thêm bộ nhớ. Hỏi không được thì ảnh vuông như cũ. Khi người dùng chỉ đồng ý với một lời đề nghị ("Có, làm đi") hoặc xin nhiều ảnh, câu hỏi kèm mô tả của ảnh đang vẽ.
 
 | Người dùng nói | Khổ khi mức đã đo là 1024 |
 |---|---|
 | ảnh dọc, khổ dọc, portrait photo | 768×1024 |
 | ảnh ngang, ảnh bìa Facebook, banner | 1024×768 |
-| 9:16, hình nền điện thoại, story | 576×1024 |
+| 9:16, hình nền điện thoại | 576×1024 |
 | 16:9, hình nền máy tính, thumbnail | 1024×576 |
 | không nói gì | 1024×1024 như cũ |
 
 - "Đi dọc bờ biển" và "đọc sách" không đổi khổ. Ảnh trong slide và tài liệu không thuộc phần này.
+- **Độ đúng** (CORE đang chạy, mỗi câu một lần): 61 trên 82 câu do lượt rà soát soạn để thử phá, so với 33 khi dùng danh sách từ. 10 trên 11 câu soạn sau khi chốt.
+- **Còn sai:** chữ "dọc" gõ không dấu ("anh doc") có lúc không được nhận; "cầm banner" hay "đồng hồ chỉ 9:16" có lúc bị hiểu là khổ ảnh. Khi đó nhắn lại khổ mong muốn.
 
 ## Kiểm thử phần mềm
 

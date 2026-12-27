@@ -4,50 +4,9 @@ import pytest
 
 from src.application.services.song_answers import (
     MADE,
-    asks_song_change,
     tells_new_song,
     without_copied_lyrics,
 )
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Đổi sang giọng nam trầm, chậm hơn một chút",
-        "Rút ngắn bài hát còn 30 giây",
-        "bo doan 2 di",
-        "Thêm một đoạn điệp khúc ở cuối",
-        "Viết lại lời 2 cho buồn hơn",
-        "Hay quá, giờ đặt lại tên bài là Phố Cổ",
-        "Bạn đổi giọng nữ giúp mình được không?",
-        "Make it slower",
-        "Can you remove the bridge?",
-    ],
-)
-def test_a_plain_change_is_recognised(text):
-    assert asks_song_change(text)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Dịch lời bài này sang tiếng Anh",
-        "Lời bài hát có ý nghĩa gì vậy",
-        "Bài này dài bao lâu?",
-        "Hay quá, cảm ơn bạn",
-        "Thêm một đoạn giới thiệu vào thư mời",
-        "Sửa bài văn này giúp mình",
-        "Đổi lời mở đầu trong file Word",
-        "Đặt lại tên bài",
-        "Đổi tên khác cho bài này đi nhé!",
-        "Đổi 100 USD ra tiền Việt",
-        "Xóa bảng ở phút cuối cuộc họp",
-        "Vì sao trời mưa làm nhịp sống chậm lại?",
-        "",
-    ],
-)
-def test_other_requests_are_left_alone(text):
-    assert not asks_song_change(text)
 
 
 def test_a_claim_is_recognised_and_plain_facts_are_not():
@@ -57,22 +16,49 @@ def test_a_claim_is_recognised_and_plain_facts_are_not():
     assert not tells_new_song("Bản dịch: Autumn in Hanoi")
 
 
+SONG = (
+    "**Thu** (1 phút)\n\nLời bài hát:\n\n**Đoạn 1**\n\nChữ của bài\nMột dòng khác\n\n"
+    "**Điệp khúc**\n\nDòng điệp khúc"
+)
+COPY = "Chữ của bài\nMột dòng khác"
 CLOSING = "Nếu bạn muốn điều chỉnh thêm giọng hát hoặc nhạc cụ, cứ bảo tôi nhé!"
 
 
 @pytest.mark.parametrize(
     "answer, kept",
     [
-        ("Xong.\n\n**Thu** (1 phút)\n\nLời bài hát:\n\nLá rơi\nGió bay", "Xong."),
+        (f"Xong.\n\n**Thu** (1 phút)\n\nLời bài hát:\n\n{COPY}", "Xong."),
         (
-            f"Xong.\n\n**Đoạn 2 (đã sửa):**\nLá rơi\nGió bay\n\n{CLOSING}",
+            f"Xong.\n\n**Đoạn 1 (đã sửa):**\n{COPY}\n\n{CLOSING}",
             f"Xong.\n\n{CLOSING}",
         ),
-        ("**Verse 1**\n\nLeaves fall\nWind blows", MADE),
+        (f"Xong.\n\n[Verse 1]\n{COPY}\n\nChorus:\n> Dòng điệp khúc", "Xong."),
+        (f"**Đoạn 1**\n\n{COPY}", MADE),
         ("Đã tạo bài hát.", None),
-        ("Đoạn 2 đã được viết lại.\n\nBạn nghe thử nhé.\nCảm ơn bạn.", None),
         ("Lời bài hát:\n\nở ngay dưới", None),
+        # Lyrics the model made up under the host's heading, up to its next sentence.
+        (
+            "Xong.\n\n**Phố Cổ** (30 giây)\n\n*Lời bài hát:*\n\n**Đoạn 1**\nDòng bịa một\n"
+            f"Dòng bịa hai...\n\n{CLOSING}",
+            f"Xong.\n\n{CLOSING}",
+        ),
+        ("Lời bài hát tiếng Anh:\nWords of it\nAnother line", None),
+        # Words of the model's own stay: a translation, chords, one quoted line.
+        ("Bản dịch tiếng Anh:\n\n**Đoạn 1**\nWords of it\nAnother line", None),
+        ("**Đoạn 1**: Am - F - C - G\n**Điệp khúc**: F - G - Am", None),
+        ("Câu “Chữ của bài” ý nói về mùa thu.", None),
+        ("Am F\nChữ của bài\nC G\nMột dòng khác", None),
+        ("Bản dịch bạn cần:\n\n**Lời bài hát:**\nWords of it\nAnother line", None),
+        (
+            f"**Thu** (1 phút)\n\nLời bài hát:\n{COPY}\n\n**Thư gửi mẹ**\n\nMẹ kính yêu,\n"
+            "Con viết thư này",
+            "**Thư gửi mẹ**\n\nMẹ kính yêu,\nCon viết thư này",
+        ),
     ],
 )
-def test_only_a_copy_of_the_lyrics_is_cut(answer, kept):
-    assert without_copied_lyrics(answer) == kept
+def test_only_lines_of_the_song_are_cut(answer, kept):
+    assert without_copied_lyrics(answer, [SONG]) == kept
+
+
+def test_without_a_song_nothing_is_cut():
+    assert without_copied_lyrics(f"Xong.\n{COPY}", []) is None

@@ -168,11 +168,33 @@ test("a plain request offers the form as a chip and stays an ordinary message", 
   const { composer, textarea, type } = composerWith(READY, { onVideo: (draft) => asked.push(draft), onSend: (draft) => { sent.push(draft.text); return true; } });
   await type("tạo cho tôi video 3 giây về mèo");
   chip(composer).click();
-  assert.deepEqual(asked, [{ prompt: "mèo", seconds: 3, portrait: null, fromPicture: false, attachments: [] }]);
+  assert.deepEqual(asked, [{ prompt: "mèo", seconds: 3, portrait: null, attachments: [] }]);
   assert.equal(textarea.value, "tạo cho tôi video 3 giây về mèo");
   composer.node.dispatch("submit");
   assert.deepEqual(sent, ["tạo cho tôi video 3 giây về mèo"]);
   assert.equal(chip(composer), undefined);
+});
+
+test("a message that was read first is sent once, unless it changed meanwhile or an answer runs", async () => {
+  const sent = [];
+  let stops = 0;
+  const { composer, textarea, type } = composerWith(READY, { onStop: () => { stops += 1; }, onSend: (draft) => { sent.push([draft.text, draft.plain]); return draft.plain; } });
+  await type("viết kịch bản video");
+  composer.node.dispatch("submit");
+  const asked = { text: "viết kịch bản video", attachments: [] };
+  assert.equal(composer.holds(asked), true);
+  textarea.value = "viết kịch bản video, à khoan";
+  composer.sendPlain(asked);
+  assert.equal(textarea.value, "viết kịch bản video, à khoan");
+  textarea.value = "viết kịch bản video";
+  assert.equal(composer.holds({ ...asked, attachments: [{ name: "a.png" }] }), false);
+  composer.setBusy(true);
+  composer.sendPlain(asked);
+  composer.setBusy(false);
+  composer.sendPlain(asked);
+  assert.deepEqual(sent, [["viết kịch bản video", false], ["viết kịch bản video", true]]);
+  assert.equal(textarea.value, "");
+  assert.equal(stops, 0);
 });
 
 test("the chip can be hidden and never shows for other sentences or without the capability", async () => {

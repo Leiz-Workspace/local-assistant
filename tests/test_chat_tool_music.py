@@ -20,12 +20,16 @@ from apps.harness.main import compose
 from src.application.ports.media_generation import GeneratedMedia, GenerationError
 from src.application.services import capabilities
 from src.application.services.agent_loop import (
+    SONG_PROMPT_UNITS,
+    AgentLoop,
     next_catalog,
     next_catalog_o3,
+    song_prompt,
 )
 from src.application.services.plan_script import FOUND
 from src.application.services.song_answers import SONG_NUDGE
 from src.application.services.tool_registry import (
+    creation_text,
     CREATE_TOOLS_ENV,
     IMAGE_TOOL_ENV,
     SONG_AGAIN,
@@ -877,9 +881,14 @@ class MusicInference(FixtureInference):
     def __init__(self, actions=()):
         super().__init__()
         self.actions, self.catalogs, self.plans = list(actions), [], 0
-        self.seen, self.tools = [], []
+        self.seen, self.tools, self.song_asked = [], [], []
 
     async def plan(self, messages, *, schema, **options):
+        if "kind" in schema["properties"]:
+            data = json.loads(messages[-1]["content"].rsplit("\n", 1)[-1])
+            self.song_asked.append(data["user_message"])
+            wanted = data["user_message"].startswith(("Bỏ", "Rút"))
+            return json.dumps({"kind": "change_song" if wanted else "chat"}), {}
         self.plans += 1
         if "change" in schema["properties"]:
             return change_json("title"), {}
@@ -1171,6 +1180,7 @@ def test_the_host_makes_the_change_the_model_only_talks_about(
     with client:
         response = after_song_chat(client, auth_settings, lock, asked)
     answer = answer_of(response, False)
+    assert inference.song_asked == [asked]
     assert len(backend.calls) == made
     if not made:
         assert answer == said
@@ -1179,19 +1189,36 @@ def test_the_host_makes_the_change_the_model_only_talks_about(
     assert all(said not in text for text in inference.seen[1])
 
 
+@pytest.mark.asyncio
+async def test_a_late_song_check_keeps_the_answer():
+    """The question about a song may not outlast the run."""
+
+    async def slow(text):
+        await asyncio.sleep(5)
+
+    loop = AgentLoop(None, None, engine="o3", song_check=slow)
+    now = asyncio.get_running_loop().time()
+    assert await asyncio.wait_for(loop.wants_song("Bỏ đoạn 2", now + 0.02), 1) is False
+    loop = AgentLoop(None, None, engine="o3")
+    assert await loop.wants_song("Bỏ đoạn 2", now + 5) is False
+
+
+def test_the_message_given_to_the_song_tool_fits_its_limit():
+    text = song_prompt("Bỏ đoạn 2 đi 😀 " + "a" * 2000)
+    assert creation_text({"prompt": text}, "prompt", SONG_PROMPT_UNITS) == text
+    assert song_prompt("x" * 999 + "😀") == "x" * 999
+
+
 def test_lyrics_the_model_copied_are_shown_once(auth_settings, tmp_path, monkeypatch):
     """The host writes the lyrics after the answer, so the model's own copy goes."""
-    copied = (
-        "Đã làm xong bài hát.\n\n**Mẹ** (1 phút)\n\nLời bài hát:\n\n**Đoạn 1**\n\n"
-        "Chữ của mô hình\nMột dòng khác"
-    )
+    copied = "Đã làm xong bài hát.\n\n" + SHOWN.split("\n\n", 1)[1]
     client, _, _, lock = music_client(
         tmp_path, monkeypatch, actions=[O3[0], (copied, [])], engine="o3"
     )
     with client:
         response = after_song_chat(client, auth_settings, lock, "Đổi giọng nam")
     answer = answer_of(response, False)
-    assert answer.startswith("Đã làm xong bài hát.") and "Chữ của mô hình" not in answer
+    assert answer.startswith("Đã làm xong bài hát.")
     assert answer.count("Lời bài hát:") == 1
 
 
