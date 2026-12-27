@@ -35,6 +35,7 @@ from src.application.services import (
     dictated_content,
     document_templates,
     plan_formulas,
+    plan_totals,
     plan_review,
     plan_shape,
     plan_wording,
@@ -780,9 +781,9 @@ def workbook_lines(call, plan):
         )
     if blank:
         lines.append(
-            "CẢNH BÁO: các cột kết quả sau còn trống và chưa có công thức: "
+            "CẢNH BÁO: các cột hoặc dòng kết quả sau còn trống và chưa có công thức: "
             + "; ".join(blank[:8])
-            + ". Hãy nói rõ điều này; không nói tệp đã có công thức cho các cột đó."
+            + ". Hãy nói rõ điều này; không nói tệp đã có công thức ở đó."
         )
     rates = plan_formulas.unused_rates(plan, owner_request(call))
     if rates:
@@ -910,6 +911,7 @@ async def write_plan(tools, owner, call, kind, images):
                 decoded = plan_formulas.with_counted_totals(
                     decoded, given_numbers(owner_request(call))
                 )
+            decoded = plan_totals.with_right_totals(decoded)
             if last:
                 with contextlib.suppress(AttributeError, KeyError, TypeError):
                     decoded = plan_formulas.without_broken_formulas(decoded)
@@ -1023,7 +1025,6 @@ def mend_plan(call, kind, decoded, plan, images, now):
         with contextlib.suppress(OfficePlanError):
             checked = validate_plan(kind, mended, allow_images=bool(images))
             mended = plan_review.mend_named_columns(mended, checked) or mended
-            mended = plan_review.mend_money_sums(mended, checked) or mended
         if other_files_note(getattr(call, "owner_text", ""), kind):
             mended = plan_review.without_letter_sheets(mended)
         mended["title"] = plan_review.readable_title(
