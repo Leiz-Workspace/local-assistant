@@ -138,6 +138,31 @@ def test_a_bare_check_becomes_dots_where_a_person_is_named(header, row, shown):
     ]
 
 
+@pytest.mark.parametrize(
+    "cell,shown",
+    [
+        # A development run, 2026-12-27.
+        ("Cần kiểm tra và điền tên đường cụ thể tại đây", DOTS),
+        ("Cần xác nhận và bổ sung đơn vị thi công", DOTS),
+        ("(Điền số điện thoại vào đây)", DOTS),
+        ("Vui lòng nhập ngày bắt đầu tại đây", DOTS),
+        # Work that somebody has to do.
+        ("Cần kiểm tra và sửa bình chữa cháy", None),
+        ("Điền phiếu khảo sát tại nhà văn hóa", None),
+        ("Bổ sung nước uống", None),
+        ("Ghi tên đăng ký tham gia", None),
+    ],
+)
+def test_a_cell_that_asks_its_author_to_fill_it_becomes_dots(cell, shown):
+    header = ["STT", "Nội dung", "Thông tin chi tiết"]
+    rows = [["1", "Tên đường cần sửa", cell]]
+    table = {"type": "table", "header": header, "rows": rows}
+    [result] = plan_wording.with_open_cells([table], ASK, ASK)
+    assert result["rows"] == [["1", "Tên đường cần sửa", shown or cell]]
+    named = ["dòng Tên đường cần sửa"] if shown else []
+    assert plan_wording.open_people([result]) == named
+
+
 def test_a_cell_with_a_value_keeps_its_form():
     cell = {"value": "Cần kiểm tra", "bold": True}
     table = {"type": "table", "header": ["STT", "Họ tên"], "rows": [["1", cell], ["2"]]}
