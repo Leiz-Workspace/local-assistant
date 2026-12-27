@@ -10,6 +10,7 @@ every exit path. Logs carry counts and codes only.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -231,6 +232,19 @@ def parse_receipt(stdout, returncode, frames, label, sheet):
     ):
         raise MediaSafetyError("media_safety_unavailable")
     return value
+
+
+async def hand_over(workdir, frames, letter="f"):
+    """Write the frames in a thread; when cancelled, wait for it so the caller can clean up."""
+    work = asyncio.ensure_future(
+        asyncio.to_thread(write_frames, workdir, frames, letter)
+    )
+    try:
+        await asyncio.shield(work)
+    except asyncio.CancelledError:
+        with contextlib.suppress(OSError):
+            await join_task(work)
+        raise
 
 
 class MediaSafetyClassifier:
@@ -473,8 +487,8 @@ class MediaSafetyClassifier:
             ).encode("utf-8")
             workdir = self.make_workdir()
             try:
-                await asyncio.to_thread(write_frames, workdir, frames)
-                await asyncio.to_thread(write_frames, workdir, shown, "s")
+                await hand_over(workdir, frames)
+                await hand_over(workdir, shown, "s")
                 stdout, returncode = await self.run_worker(
                     self.argv(command, filters, workdir), body, workdir
                 )

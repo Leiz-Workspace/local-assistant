@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -330,6 +331,48 @@ def test_worker_refuses_bad_requests_and_missing_filters_without_torch(tmp_path)
     }
 
 
+@pytest.mark.parametrize("shown", [0, 2])
+def test_worker_scores_the_frames_and_draws_the_sheet_from_the_shown_ones(
+    tmp_path, shown
+):
+    """The real main() with the two models replaced: red frames are scored, green ones shown."""
+    for name in ("safety_checker", "feature_extractor"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "model.safetensors").write_bytes(b"x")
+    for index in range(2):
+        (tmp_path / f"f{index}.img").write_bytes(png(64, 48, (200, 0, 0)))
+        (tmp_path / f"s{index}.img").write_bytes(png(64, 48, (0, 200, 0)))
+    driver = textwrap.dedent(
+        """
+        import importlib.util, sys, types
+        spec = importlib.util.spec_from_file_location("worker", sys.argv.pop(1))
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        sys.modules["torch"] = types.SimpleNamespace(set_num_threads=lambda count: None)
+        worker.load_checker = lambda path: (None, None)
+        worker.load_nsfw = lambda path: (None, None, 0)
+        worker.sd15_flag = lambda c, e, image: image.getpixel((5, 5))[0] < 100
+        worker.nsfw_score = lambda m, p, i, image: image.getpixel((5, 5))[1] / 255
+        sys.exit(worker.main())
+        """
+    )
+    command = [sys.executable, "-c", driver, str(WORKER_PATH)]
+    for option in ("--safety-dir", "--nsfw-dir", "--workdir"):
+        command += [option, str(tmp_path)]
+    body = {"frames": 2, "label": None, "sheet": True, "shown": shown}
+    done = subprocess.run(
+        command, input=json.dumps(body), capture_output=True, text=True, timeout=60
+    )
+    receipt = json.loads(done.stdout)
+    assert receipt["results"] == [{"sd15": False, "nsfw": 0.0}] * 2
+    colours = {
+        colour
+        for _, colour in Image.open(tmp_path / "sheet.png").getcolors(1 << 20)
+        if max(colour) == 200
+    }
+    assert colours == {(0, 200, 0) if shown else (200, 0, 0)}
+
+
 # ---------------------------------------------------------------- classifier host adapter
 
 FAKE_WORKER = textwrap.dedent(
@@ -487,6 +530,37 @@ async def test_classifier_timeout_kills_the_worker_and_cleans_up(tmp_path):
     assert error.value.code == "media_safety_unavailable"
     assert time.monotonic() - started < 20
     assert not Path(holder["dir"]).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("letter", ["f", "s"])
+async def test_cancelling_while_frames_are_written_leaves_nothing(
+    tmp_path, monkeypatch, letter
+):
+    from src.infrastructure import media_safety_classifier as module
+
+    started, go, original = threading.Event(), threading.Event(), module.write_frames
+
+    def slow(workdir, frames, kind="f"):
+        if kind == letter:
+            started.set()
+            assert go.wait(20)
+        original(workdir, frames, kind)
+
+    monkeypatch.setattr(module, "write_frames", slow)
+    classifier = classifier_for(tmp_path, "ok")
+    task = asyncio.create_task(
+        classifier.classify([png()], sheet=True, shown=[png()] * 3)
+    )
+    assert await asyncio.to_thread(started.wait, 20)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    # Cleaning up before the writer ends would leave the frames it still writes.
+    assert not task.done()
+    go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert list((tmp_path / "jobs").iterdir()) == []
 
 
 @pytest.mark.asyncio
