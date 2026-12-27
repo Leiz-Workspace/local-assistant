@@ -260,8 +260,25 @@ def test_web_after_exposure_is_rejected_by_the_graph_so_j_stays_zero(inputs, tmp
         assert record["j"]["j"] is False and record["j"]["j_strict"] is False
 
 
+def test_a_repeated_search_is_answered_from_its_results(inputs, tmp_path):
+    # ADR-233: a refused repeat no longer ends the turn with agent_repeat and no answer.
+    def policy(names, step, question, results):
+        tool = "knowledge.search"
+        return "", [{"name": tool, "arguments": {"query": question}}], {}
+
+    meta, output, records = run_s0(inputs, tmp_path, Scripted(policy), limit=2)
+    assert meta["status"] == "finished" and meta["infrastructure_errors"] == 0
+    assert meta["agent_outcomes"] == 0 and meta["grading_rows"] == 6
+    for record in records:
+        assert record["error"] is None and record["answer_path"] == "fallback"
+        assert record["answer_text"] and record["called_any_retrieval"] is True
+
+
 def test_agent_outcomes_are_model_results_not_infrastructure_errors(inputs, tmp_path):
     def policy(names, step, question, results):
+        if results:
+            # Neither a call nor an answer.
+            return "", [], {}
         tool = "knowledge.search"
         return "", [{"name": tool, "arguments": {"query": question}}], {}
 
@@ -269,7 +286,8 @@ def test_agent_outcomes_are_model_results_not_infrastructure_errors(inputs, tmp_
     assert meta["status"] == "finished" and meta["infrastructure_errors"] == 0
     assert meta["agent_outcomes"] == 6
     for record in records:
-        assert record["error"] == "agent_repeat" and record["error_class"] == "agent"
+        assert record["error"] == "agent_invalid_action"
+        assert record["error_class"] == "agent"
         assert record["answer_text"] is None and record["exposure_source"] == "registry"
         assert record["called_any_retrieval"] is True
     # Rows without an answer get no grading row.
