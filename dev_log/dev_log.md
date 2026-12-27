@@ -10062,3 +10062,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Cách đọc:** `pdftotext` chạy trong hộp cát không mạng, giới hạn 5 giây và 1 GiB, không ghi tệp ra ổ đĩa.
 - **Thử thật:** 20 liên kết PDF công khai, 13 tệp đọc được trong 0,4 đến 5,1 giây, chữ tiếng Việt đúng dấu; 7 liên kết còn lại không tải được (lỗi máy chủ, chứng chỉ hoặc quá giờ).
 - **Còn lại:** bản quét không có chữ (báo rõ, gợi ý đính kèm vào chat), bảng mất cột, chỉ dùng khoảng 128 KiB chữ đầu.
+
+## 2026-12-27 — ADR-227 §17, ADR-228 §8: tạo video trong app (cờ tắt)
+
+- **Quyết định của chủ dự án:** nối Wan2.2 vào app, chấp nhận hai số bộ nhớ vượt giới hạn của VID-001 (GPU vượt 44 MiB, swap tăng 5096 MiB), thử dừng và bật lại chat thật rồi mới bật. Mỗi clip vẫn phải bấm duyệt.
+- **Làm** (nhánh `feat/video-live`): lệnh `/video` và nút gợi ý khi câu nhờ nói tới video; biểu mẫu chọn khổ, số giây, ảnh khung đầu; thẻ duyệt; chat dừng trong lúc tạo rồi tự bật lại; clip được xem lại trước khi lưu.
+- **Đo dừng và bật lại chat:** 20/20 lần chat khỏe lại. Dừng khoảng 0,8 s; bật lại 6,3 s khi tệp model còn trong bộ nhớ, 26,2 s khi phải đọc lại từ ổ đĩa.
+- **Rà soát mã** (2 lượt độc lập với host giả): không có đường nào để chat không bật lại hay clip chạy khi chưa duyệt. Năm lỗi nhỏ đã sửa và có test (ADR-227 §17).
+- **Còn lại:** chưa tạo clip thật qua app; worker cần 20 GiB RAM khả dụng nên có thể bị từ chối khi máy đang chạy việc nặng.

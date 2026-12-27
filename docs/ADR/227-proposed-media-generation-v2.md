@@ -865,7 +865,7 @@ Mục này thay bảng §3 ở phần chọn model và thay D1, D3 ở phần li
 | Tạo ảnh | FLUX.2 [klein] 4B | đang chạy (ADR-226 §14) |
 | Sửa ảnh | FLUX.2 [klein] 4B | đang chạy từ 2026-12-27 (§11.4.5) |
 | Nhạc | ACE Music V1 Flash Q8 | chủ dự án nghe và chấp nhận; chưa có mã |
-| Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | đã đo; chưa dùng được trong app |
+| Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | mã đã có, cờ tắt (§17) |
 
 - **Bỏ lip sync.** Chủ dự án xem năm clip LatentSync 1.6 và đánh giá chưa đạt (miệng mờ, nhấp nháy, sai khẩu hình). App không còn dựng backend này, cờ cũ bị preflight từ chối. Mã nguồn, runner đo và số đo cũ còn trong kho; tệp model còn trên đĩa cho tới khi chủ dự án cho xóa.
 - **Bỏ SD 1.5 làm model tạo ảnh** (ADR-226 §15). Thư mục `safety_checker/` và `feature_extractor/` của snapshot vẫn bắt buộc vì mọi ảnh đều qua bộ lọc này.
