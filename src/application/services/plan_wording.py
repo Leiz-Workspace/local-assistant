@@ -679,6 +679,46 @@ def proposed_weekdays(texts, source, today):
     return list(found.values())
 
 
+# Said by the user, the event does come back.
+REPEATED = re.compile(
+    r"\b(?:dinh ky|thuong xuyen|thuong ky|lap lai|(?:hang|moi|cac) (?:ngay|tuan|thang|quy|nam|thu|chu nhat))\b"
+)
+EVERY_WEEK = re.compile(r",? (?:hang|moi) tuan\b")
+REGULAR = re.compile(r"\b(\w+ \w+) dinh ky\b")
+
+
+def without_repeat(text, source, today):
+    """``text`` without "hàng tuần" and "định kỳ" for an event the user named once.
+
+    Live 2026-12-27 "cắt nước chung cư từ thứ tư đến thứ sáu" became a cut "định kỳ ... vào các
+    ngày thứ Tư, thứ Năm và thứ Sáu hàng tuần". Other days, such as office hours from Monday to
+    Friday, keep theirs, and so does work the user did not name ("bảo trì định kỳ").
+    """
+    words, given = fold(source), _given_days(source, today)
+    if not given or REPEATED.search(words):
+        return text
+    return "\n".join(_said_once(line, words, given) for line in text.split("\n"))
+
+
+def _said_once(line, words, given):
+    plain, cuts = fold(line), []
+    if len(plain) != len(line):
+        return line
+    for match in EVERY_WEEK.finditer(plain):
+        # The days said right before it, up to the start of its sentence or cell.
+        start = max(plain.rfind(mark, 0, match.start()) for mark in ".;:(") + 1
+        days = list(DAY_SPAN.finditer(plain, start, match.start()))
+        said = set().union(*(_span_days(*day.groups()) for day in days))
+        if days and days[-1].end() == match.start() and said <= given:
+            cuts.append(match.span())
+    for match in REGULAR.finditer(plain):
+        if re.search(rf"\b{re.escape(match[1])}\b", words):
+            cuts.append((match.end(1), match.end()))
+    for start, end in sorted(cuts, reverse=True):
+        line = line[:start] + line[end:]
+    return line
+
+
 PLACE_LABEL = re.compile(
     r"^\W*(?:địa điểm|nơi)(?: (?:tập trung|tập kết|tổ chức|thực hiện|họp|diễn ra))?[\s*_]*:"
     r"[\s*_]*(?P<said>.+)$",

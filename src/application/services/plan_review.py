@@ -926,6 +926,114 @@ def without_remark(decoded):
     return {**decoded, "blocks": blocks[:-1]}
 
 
+# "1. ", "II. ", "a) " and "2.1. " in front of a heading.
+HEADING_MARK = re.compile(r"^(?:\W*(?:\d+(?:\.\d+)*|[IVXivx]+|[a-zđ])[.)]\s+)?\W*")
+OWN_HEADING = re.compile(r"\b(?:tieu de|de muc|title|heading)\b")
+
+
+def _started(text):
+    """``text`` with a capital at its start, behind its number; "iPhone" stays."""
+    at = HEADING_MARK.match(text).end()
+    word = re.match(r"[^\W\d_]+", text[at:])
+    if not word or not word[0].islower():
+        return text
+    return text[:at] + text[at].upper() + text[at + 1 :]
+
+
+def _right_heading(text, sources, known):
+    """``text`` with the word a source has where the heading has a mistyped one.
+
+    A measurement of 2026-12-27 had "BIÊN BẢN HOẰP TỔ DÂN PHỐ" over the minutes of a "họp". A
+    word is mistyped when the document has it nowhere else, and a source has a close word with
+    the same first letter next to the same neighbour.
+    """
+    words = list(WORD.finditer(text))
+    plain = [word[0].lower() for word in words]
+    for source in sources:
+        # "BIÊN BẢN HOEP TO DAN PHO VE VIET SUA DUONG": the whole line lost its accents.
+        pairs = list(zip(map(fold, plain), map(fold, source)))
+        same = sum(said == meant for said, meant in pairs)
+        if (
+            len(plain) == len(source) > TITLE_WORDS
+            and plain != source
+            and same * 3 >= len(source) * 2
+            and all(SequenceMatcher(None, *pair).ratio() > 0.6 for pair in pairs)
+        ):
+            for word, meant in reversed(list(zip(words, source))):
+                shown = same_case([meant], [word[0]])[0]
+                text = text[: word.start()] + shown + text[word.end() :]
+            return text
+    for at in reversed(range(len(words))):
+        said = plain[at]
+        if said in known:
+            continue
+        near = {
+            source[place]
+            for source in sources
+            for place in range(len(source))
+            if source[place] != said
+            and fold(source[place])[0] == fold(said)[0]
+            and SequenceMatcher(None, fold(source[place]), fold(said)).ratio() > 0.6
+            and (
+                (at and place and source[place - 1] == plain[at - 1])
+                or source[place + 1 : place + 2] == plain[at + 1 : at + 2] != []
+            )
+        }
+        if len(near) == 1:
+            start, end = words[at].span()
+            text = text[:start] + same_case([*near], [text[start:end]])[0] + text[end:]
+    return text
+
+
+def _opens_page(blocks, title):
+    """True when the first block is the document's own title, not one of several chapters."""
+    first, *rest = blocks
+    if first.get("type") != "heading":
+        return False
+    words = set(fold(first["text"]).split())
+    shared = words & set(re.findall(r"\w+", fold(title).replace("_", " ")))
+    return len(shared) * 2 >= len(words) or all(
+        block.get("type") != "heading" or block["level"] > first["level"]
+        for block in rest
+    )
+
+
+def with_heading_case(decoded, request, capitals):
+    """The document with a capital at the start of its headings and its main one in capitals.
+
+    The planner writes headings in small letters, since it misspells Vietnamese capitals: live
+    2026-12-27 "THÔNG BÁO VỀ VIỆC SỬ ĐƯỜNG KHU PHỐ". A heading the user gave stays as typed.
+    ``capitals`` is for Word, where the title stands large at the top of the page.
+    """
+    own = flat(request) if OWN_HEADING.search(fold(request)) else ""
+    sources = [
+        [word.lower() for word in WORD.findall(text)]
+        for text in (decoded["title"], read_words(request))
+        if not text.isascii()
+    ]
+    rest = content_texts(
+        "docx",
+        {"blocks": [b for b in decoded["blocks"] if b.get("type") != "heading"]},
+    )
+    known = {word for source in sources for word in source}
+    known |= set(WORD.findall("\n".join(rest).lower()))
+    blocks = [
+        {
+            **block,
+            "text": _started(_right_heading(block["text"], sources, known)),
+        }
+        if block.get("type") == "heading" and flat(block["text"]) not in own
+        else block
+        for block in decoded["blocks"]
+    ]
+    if capitals and blocks and _opens_page(blocks, decoded["title"]):
+        text = blocks[0]["text"]
+        # An English title keeps its small letters.
+        if flat(text) not in own and not text.isascii():
+            blocks[0] = {**blocks[0], "text": text.upper()}
+    return {**decoded, "title": _started(decoded["title"]), "blocks": blocks}
+
+
 def _joined(value):
     """A text on one line; any other value is left for the plan check."""
     return " ".join(value.split()) if type(value) is str and "\n" in value else value

@@ -126,7 +126,7 @@ def test_docx_turn_streams_tool_and_artifact_frames_then_answers(
         assert content.status_code == 200
         assert content.headers["content-disposition"].startswith("attachment")
         texts = [p.text for p in Document(io.BytesIO(content.content)).paragraphs]
-        assert texts == ["Biên bản họp", "Thống nhất lịch triển khai."]
+        assert texts == ["BIÊN BẢN HỌP", "Thống nhất lịch triển khai."]
     plan, answer = core.payloads
     # The plan call: non-stream, fast, temperature 0, schema-bound, sealed, with the attachment as evidence.
     assert plan["stream"] is False and plan["temperature"] == 0

@@ -183,7 +183,7 @@ async def test_docx_turn_plans_once_builds_and_stores_a_new_artifact(store, capl
     assert record["effect"] == "A" and record["result"]["artifact_id"] == row["id"]
     assert record["result"]["blocks"] == 5 and record["result"]["tables"] == 1
     evidence = outcome.evidence.decode()
-    assert row["id"] in evidence and "- Kế hoạch dự án" in evidence
+    assert row["id"] in evidence and "- KẾ HOẠCH DỰ ÁN" in evidence
     assert document_tools.UNTRUSTED in evidence and "Tool result: /docx" in evidence
     # One plan call: history kept, host task and the whole request in the last turn.
     (call,) = planner.calls
@@ -199,7 +199,7 @@ async def test_docx_turn_plans_once_builds_and_stores_a_new_artifact(store, capl
     with stream:
         document = Document(io.BytesIO(stream.read()))
     assert [p.text for p in document.paragraphs if p.text][:2] == [
-        "Kế hoạch dự án",
+        "KẾ HOẠCH DỰ ÁN",
         "Mục tiêu quý 1.",
     ]
     # Logs carry codes and sizes, never the request or the plan.

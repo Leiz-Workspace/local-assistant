@@ -270,7 +270,7 @@ async def test_pdf_end_to_end_in_the_sandbox_is_a_clean_pdf(store):
     with stream:
         reader = PdfReader(io.BytesIO(stream.read()))
     assert len(reader.pages) == outcome.result["pages"] >= 1
-    assert "Báo cáo quý 3" in reader.pages[0].extract_text()
+    assert "BÁO CÁO QUÝ 3" in reader.pages[0].extract_text()
 
 
 # --- /pptx -----------------------------------------------------------------------------------------
