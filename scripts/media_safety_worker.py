@@ -5,7 +5,8 @@ frames f0.img .. f<n-1>.img the host wrote into the work directory, runs the Sta
 1.5 safety checker and the Falconsai NSFW ViT (BFL's FLUX.2 reference filter) on every frame in
 float32 on the CPU, and prints one JSON receipt. On request it also writes labeled.png (the
 single frame with the host's AI label rectangles painted after classification) and sheet.png
-(a contact sheet for the CORE vision review). It never downloads, never contacts the network and
+(a contact sheet for the CORE vision review, of the frames or, when the host also wrote
+s0.img .. s<m-1>.img, of those). It never downloads, never contacts the network and
 prints no content, path or exception text. Same locked dependencies as the image worker.
 """
 # /// script
@@ -42,7 +43,7 @@ MAX_RECTS = 128
 NSFW_LABEL = "nsfw"
 SHEET_WIDTH = 1280
 SHEET_MAX_HEIGHT = 1280
-REQUEST_KEYS = frozenset({"frames", "label", "sheet"})
+REQUEST_KEYS = frozenset({"frames", "label", "sheet", "shown"})
 
 
 def fail(code):
@@ -67,6 +68,10 @@ def read_request(raw):
         raise ValueError("frames")
     if type(value["sheet"]) is not bool:
         raise ValueError("sheet")
+    if not plain_int(value["shown"], 0, MAX_FRAMES) or (
+        value["shown"] and not value["sheet"]
+    ):
+        raise ValueError("shown")
     label = value["label"]
     if label is not None:
         if value["frames"] != 1 or type(label) is not list:
@@ -264,6 +269,10 @@ def main():
             load_frame(os.path.join(args.workdir, f"f{index}.img"))
             for index in range(request["frames"])
         ]
+        shown = [
+            load_frame(os.path.join(args.workdir, f"s{index}.img"))
+            for index in range(request["shown"])
+        ]
     except Exception:
         return fail("media_safety_input_invalid")
     try:
@@ -293,7 +302,7 @@ def main():
             write_png(os.path.join(args.workdir, "labeled.png"), labeled)
             receipt["labeled"] = {"width": labeled.width, "height": labeled.height}
         if request["sheet"]:
-            sheet = contact_sheet(images)
+            sheet = contact_sheet(shown or images)
             write_png(os.path.join(args.workdir, "sheet.png"), sheet)
             receipt["sheet"] = {"width": sheet.width, "height": sheet.height}
     except Exception:

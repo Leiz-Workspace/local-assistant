@@ -23,6 +23,8 @@ import json
 import logging
 import os
 import secrets
+import struct
+import zlib
 from dataclasses import dataclass, field, replace
 from uuid import uuid4
 
@@ -108,6 +110,37 @@ def middle_frames(shots):
         places.append(start + shot.frames // 2)
         start += shot.frames
     return places
+
+
+def png_picture(raw, width, height):
+    """Return one RGB24 frame as a PNG without metadata."""
+    if len(raw) != 3 * width * height:
+        raise ValueError("frame")
+    step = 3 * width
+    # Filter type 0 in front of every row.
+    rows = b"".join(b"\0" + raw[at : at + step] for at in range(0, len(raw), step))
+
+    def chunk(kind, data):
+        checksum = zlib.crc32(kind + data)
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", checksum)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows, 1))
+        + chunk(b"IEND", b"")
+    )
+
+
+def clean_frames(path, places, width, height):
+    """Return these frames of the filmed clip as PNG files, before anything is written on them."""
+    size, found = 3 * width * height, []
+    with open(path, "rb") as stream:
+        for place in places:
+            stream.seek(place * size)
+            found.append(png_picture(stream.read(size), width, height))
+    return tuple(found)
 
 
 @dataclass(frozen=True)
@@ -418,6 +451,13 @@ class DialogueVideoBackend:
             audio=job_dir / SOUND_NAME,
             subtitles=job_dir / SUBTITLE_NAME,
         )
+        places = middle_frames(plan.shots)
+        try:
+            clean = await asyncio.to_thread(
+                clean_frames, frames_path, places, request.width, request.height
+            )
+        except (OSError, ValueError):
+            raise GenerationError("video_output_invalid") from None
         details = dict(
             width=request.width,
             height=request.height,
@@ -434,8 +474,9 @@ class DialogueVideoBackend:
             peak_cuda_reserved_mib=receipt["peak_cuda_reserved_mib"],
             peak_rss_mib=receipt["peak_rss_mib"],
             mp4_bytes=int(muxed.get("bytes", len(content))),
-            # For the safety review only: a list is never part of the published details.
-            review_frames=middle_frames(plan.shots),
+            # For the safety review only: neither is ever part of the published details.
+            review_frames=places,
+            clean_frames=clean,
         )
         return GeneratedMedia(
             content, "video/mp4", MODEL_ID, plan.config.revision, details=details

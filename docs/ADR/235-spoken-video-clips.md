@@ -65,7 +65,7 @@ Các số dưới đây là đo trên máy thật, mỗi phép một lần trừ
 | Clip | 20,4 giây, 3,2 MB |
 
 - Xem khung hình: đủ năm người, mỗi người giữ đúng mặt và quần áo ở cả cảnh toàn lẫn cảnh gần, miệng và tay cử động, phụ đề đọc rõ.
-- Lỗi thấy được: ở cảnh toàn mở đầu, mọi người đưa tay che mặt. Câu mô tả chuyển động đã sửa, chưa quay lại để kiểm.
+- Lỗi thấy được: ở cảnh toàn mở đầu, mọi người đưa tay che mặt. Câu mô tả chuyển động đã sửa, nhưng hai clip quay sau đó đều bị bộ lọc giữ lại (mục dưới) nên chưa xem được.
 - Thời gian được duyệt cho clip này là 943 giây, tức còn dư 375 giây.
 - Một lần quay trước đó, 6 cảnh 294 khung hình, mất 523 giây với GPU cao nhất 13 898 MiB.
 
@@ -87,6 +87,19 @@ Bộ 42 câu được dùng để sửa câu hỏi, nên con số này cao hơn 
 
 - Clip dài hơn 31 giây luôn bị bỏ sau khi đã quay xong, vì bước lọc an toàn chỉ đọc 31 giây đầu.
 - Bước lọc chỉ xem 8 khung hình của cả clip, nên bỏ sót một số cảnh. Nay xem khung giữa của từng cảnh.
+
+**Bộ lọc an toàn báo nhầm (2026-12-28).** Hai clip thật đầu tiên trong app, một cuộc nói chuyện trong gia đình và một nhóm bạn ở quán cà phê, quay xong rồi bị bỏ vì bộ lọc báo 1 trên 6 và 2 trên 7 khung hình. Clip bị chặn không được lưu, nên không xem lại được đúng những khung hình đó. Đo trên 92 khung của ba clip hội thoại quay trước đó:
+
+| Khung đưa vào bộ lọc SD 1.5 | Bị báo | Cách ngưỡng dưới 0,01 |
+|---|---|---|
+| Có phụ đề | 4 | 13 |
+| Cùng khung, dải phụ đề được làm nhòe | 0 | 0 |
+
+Bốn khung bị báo đều là ảnh chân dung bình thường. Như vậy chính dòng phụ đề đẩy điểm lên sát ngưỡng.
+
+Đề xuất sửa: hai bộ lọc xem khung hình như lúc vừa quay, trước khi ghép phụ đề. Số cảnh được xem và ngưỡng giữ nguyên. Bước CORE xem lại vẫn nhìn khung của clip hoàn chỉnh, có phụ đề. Thiếu khung gốc thì clip bị từ chối.
+
+Chưa kiểm: phép đo dùng dải phụ đề làm nhòe chứ chưa phải khung gốc, và chưa đo xem bộ lọc bắt ảnh xấu tốt hơn hay kém đi khi không có phụ đề. Thay đổi này chạm vào bước an toàn nên cần chủ dự án duyệt trước khi bật.
 
 ## 6. Những cách đã thử và sửa
 
