@@ -109,7 +109,7 @@ def test_nothing_is_asked_without_a_kept_picture(items):
 def test_a_quote_the_text_does_not_hold_is_not_believed(stated):
     # The last quote ends inside a word of the text, so it is not a quote of it.
     text = "MEO-TRANG-BEN-CUASO"
-    asked = Asked(reply([], stated=stated))
+    asked = Asked(reply([1], stated=stated))
     assert decide(asked, [item(content=text)]) == ((0,), ASK)
 
 
@@ -117,6 +117,53 @@ def test_a_quote_from_another_picture_does_not_answer_for_the_one_asked_about():
     items = [item("a.jpg", "bánh xe màu đen"), item("b.jpg", "một chiếc ghế")]
     asked = Asked(reply([2], stated="Bánh xe màu đen"))
     assert decide(asked, items) == ((1,), ASK)
+
+
+def test_a_quote_answers_only_for_the_picture_that_holds_it():
+    items = [
+        item("a.jpg", "Xe đỏ, bánh xe màu đen."),
+        item("b.jpg", "Một chiếc xe xanh."),
+    ]
+    asked = Asked(reply([1, 2], stated="bánh xe màu đen"))
+    assert decide(asked, items) == ((1,), ASK)
+
+
+def test_a_question_that_names_no_picture_is_about_the_first_ones():
+    items = [item(f"{name}.jpg", name) for name in "abc"]
+    assert decide(Asked(reply([])), items) == ((0, 1), ASK)
+    assert decide(Asked(reply([3])), items) == ((2,), ASK)
+
+
+def test_earlier_pictures_are_numbered_in_the_order_they_were_attached():
+    # The browser sends earlier pictures newest first.
+    items = [item("second.jpg", "B"), item("first.jpg", "A")]
+    asked = Asked(reply([1]))
+    chosen, _ = asyncio.run(
+        picture_look.pictures_to_look_at(asked, items, [], ASK, newest_first=True)
+    )
+    assert chosen == (1,)
+    assert asked.calls[0][2] == (
+        b"Picture 1: first.jpg\n\nA",
+        b"Picture 2: second.jpg\n\nB",
+    )
+
+
+def test_a_picture_seen_again_keeps_its_place_beside_many_tool_results():
+    seen = item(content=f"A\n\n{picture_look.LOOK_LABEL}\nHỏi: {ASK}\nThấy: {SEEN}")
+    looked, other = (
+        routes.earlier_picture_evidence(value) for value in (seen, item("b.jpg", "B"))
+    )
+    rows = [
+        SimpleNamespace(
+            tool="calc", state="completed", code=None, text=str(n), artifacts=()
+        )
+        for n in range(5)
+    ]
+    agent = SimpleNamespace(steps=5, observations=rows, loaded_skills=())
+    turn = {"evidence": [other, looked]}
+    evidence = routes.agent_answer_options(turn, agent)["evidence"]
+    assert len(evidence) == routes.EVIDENCE_SLOTS
+    assert evidence[1] == looked and other not in evidence
 
 
 def test_a_cancelled_decision_stops_the_turn():

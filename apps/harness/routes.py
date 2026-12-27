@@ -129,6 +129,7 @@ from src.application.services.created_files import (
 )
 from src.application.services.plan_script import (
     EARLIER_PICTURE,
+    LOOK_LABEL,
     split_earlier_pictures,
 )
 from src.application.services.file_claim_guard import (
@@ -699,7 +700,7 @@ class ChatInput(Contract):
         ):
             raise ValueError("attachment_too_large")
         if (
-            sum(len(earlier_picture_evidence(item)) for item in self.earlier_pictures)
+            sum(len(item) for item in earlier_evidence(self.earlier_pictures))
             > ATTACHMENT_BYTES
         ):
             raise ValueError("attachment_too_large")
@@ -2050,9 +2051,27 @@ def agent_attachment_evidence(attachment):
     return raw[:room].decode("utf-8", "ignore").encode("utf-8") + marker
 
 
-def earlier_picture_evidence(picture):
+def earlier_picture_evidence(picture, place=""):
     """Encode one earlier picture's extracted text, naming it as sent before this message."""
-    return (f"{EARLIER_PICTURE}{picture.name}\n\n{picture.content}").encode("utf-8")
+    return (f"{EARLIER_PICTURE}{picture.name}{place}\n\n{picture.content}").encode(
+        "utf-8"
+    )
+
+
+def earlier_evidence(pictures):
+    """Encode the earlier pictures, newest first as sent, each with its place when several.
+
+    The newest comes first so that a full context drops the oldest; the place lets "ảnh đầu
+    tiên" mean the first one attached.
+    """
+    count = len(pictures)
+    return [
+        earlier_picture_evidence(
+            item,
+            f"\nAttached as picture {count - index} of {count}" if count > 1 else "",
+        )
+        for index, item in enumerate(pictures)
+    ]
 
 
 def earlier_pictures(body):
@@ -2079,16 +2098,16 @@ def outside_texts(body):
 
 def turn_evidence(body):
     """Return the answer's evidence: the turn's attachments, else its earlier pictures."""
-    return [attachment_evidence(item) for item in body.attachments] or [
-        earlier_picture_evidence(item) for item in earlier_pictures(body)
-    ]
+    return [attachment_evidence(item) for item in body.attachments] or (
+        earlier_evidence(earlier_pictures(body))
+    )
 
 
 def agent_evidence(body):
     """Return the attachments, or the earlier pictures, as an agent step reads them."""
     return [
         *(agent_attachment_evidence(item) for item in body.attachments),
-        *(earlier_picture_evidence(item) for item in earlier_pictures(body)),
+        *earlier_evidence(earlier_pictures(body)),
     ]
 
 
@@ -2183,7 +2202,12 @@ async def pictures_to_look_at(body, service, request, call):
     if not items or passive_retrieval.only_courtesy(latest):
         return None
     chosen, question = await picture_look.pictures_to_look_at(
-        service.inference, items, messages, latest
+        service.inference,
+        items,
+        messages,
+        latest,
+        # The browser sends earlier pictures newest first.
+        newest_first=not body.attachments,
     )
     return (chosen, question) if chosen else None
 
@@ -4130,6 +4154,10 @@ def agent_answer_options(turn, agent):
     if not agent.steps:
         return turn
     attachments, pictures = split_earlier_pictures(turn.get("evidence") or ())
+    # A picture seen again for this very question counts like an attachment.
+    label = LOOK_LABEL.encode("utf-8")
+    attachments += [item for item in pictures if label in item]
+    pictures = [item for item in pictures if label not in item]
     results = [item for item in agent.observations if item.state in ANSWER_STATES]
     if not results:
         return turn
@@ -4349,7 +4377,7 @@ def tool_turn(body, request, service, owner=None):
     # An earlier picture is text only: it names no file to edit.
     call.evidence = tuple(
         attachment_evidence(item) for item in body.attachments
-    ) or tuple(earlier_picture_evidence(item) for item in earlier_pictures(body))
+    ) or tuple(earlier_evidence(earlier_pictures(body)))
     call.attachments = tuple(item.name for item in body.attachments)
     call.attachment_ids = tuple(item.file_id for item in body.attachments)
     return call, tools

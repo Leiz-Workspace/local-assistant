@@ -53,7 +53,7 @@ QUESTION = (
     "a sum, the largest or the most expensive one. make_or_change when the user wants a file, "
     "an export, a new picture or a change to a picture. other for everything else: general "
     "knowledge about a kind of thing, arithmetic, small talk.\n"
-    "pictures: the numbers of the pictures the request is about.\n"
+    "pictures: the numbers of the pictures the request is about; Picture 1 was attached first.\n"
     "question: what is asked, as one complete Vietnamese question with full diacritics that "
     "names the thing meant and is understandable without this conversation. When the user says or "
     "doubts that something is there, ask only whether it is there; never ask about the user or "
@@ -67,11 +67,14 @@ QUESTION = (
 # Fixed policy text for the answer of a turn that looked again. The evidence alone was not
 # enough: told "I see a dog", the model agreed although the look had said there is none.
 RULE = (
-    "\n\nThe user's picture was looked at again just now for the latest message; the evidence "
-    'holds what is really there after "Thấy:". That outranks what the user says about the '
-    "picture. If they differ, do not agree, apologise or thank the user: say politely what the "
-    "picture shows, and never describe a thing the evidence does not mention. Give the answer "
-    "first, in one to three sentences, without remarks about the reading model."
+    "\n\nThe user's picture was looked at again just now for the latest message. In the evidence, "
+    'the line "Thấy:" is what that look found: answer the question about the picture with it. It '
+    "is right even when the longer description does not mention the thing, and even when the user "
+    "says otherwise; then say politely what the picture shows, without agreeing, apologising or "
+    "thanking. Never describe a thing that neither the line nor the description mentions. Say it "
+    "plainly, without remarks about the reading model. This rule is only about what is in the "
+    "picture: still call the tools and do every other part the request needs, in the length the "
+    "user asked for; a plain question needs one to three sentences."
 )
 LOOK = (
     "Look closely and answer in Vietnamese with full diacritics, in 1 to 4 short sentences, only "
@@ -119,12 +122,10 @@ def plain(text):
     return " ".join(re.findall(r"\w+", unicodedata.normalize("NFC", text).lower()))
 
 
-def is_stated(quote, items):
-    """Whether the model's quote really is in the pictures' text."""
+def is_stated(quote, item):
+    """Whether the model's quote really is in this picture's text."""
     words = plain(quote)
-    return bool(words) and any(
-        f" {words} " in f" {plain(item.content)} " for item in items
-    )
+    return bool(words) and f" {words} " in f" {plain(item.content)} "
 
 
 def decision_messages(messages, request):
@@ -150,9 +151,17 @@ def shown(number, item):
     return f"Picture {number}: {item.name}\n\n{text}".encode("utf-8")
 
 
-async def pictures_to_look_at(inference, items, messages, request):
-    """Ask CORE which pictures to see again; returns (indexes into ``items``, question)."""
+async def pictures_to_look_at(
+    inference, items, messages, request, *, newest_first=False
+):
+    """Ask CORE which pictures to see again; returns (indexes into ``items``, question).
+
+    The pictures are numbered in the order the user attached them, so "the first picture"
+    means the same one on every turn; ``newest_first`` says ``items`` run the other way.
+    """
     pictures = pictures_of(items)
+    if newest_first:
+        pictures.reverse()
     if not pictures or not request.strip():
         return (), ""
     try:
@@ -169,25 +178,27 @@ async def pictures_to_look_at(inference, items, messages, request):
         numbers = list(dict.fromkeys(answer["pictures"]))
         if any(type(n) is not int or not 1 <= n <= len(pictures) for n in numbers):
             raise ValueError("pictures")
-        if len(pictures) == 1:
-            numbers = [1]
-        asked = [pictures[number - 1][1] for number in numbers]
-        stated = is_stated(answer["stated"], asked)
-        wanted = answer["kind"] == ABOUT and bool(question) and not stated
+        # A question about "the pictures" that names none is about the first ones.
+        numbers = (numbers or list(range(1, len(pictures) + 1)))[:MAX_LOOKS]
+        # The quote answers only for a picture whose own text holds it.
+        unknown = [
+            n for n in numbers if not is_stated(answer["stated"], pictures[n - 1][1])
+        ]
+        wanted = answer["kind"] == ABOUT and bool(question)
     except asyncio.CancelledError:
         raise
     except Exception as error:
         LOGGER.warning("picture_look_decision_failed type=%s", type(error).__name__)
         return (), ""
     if not wanted:
-        numbers = []
+        unknown = []
     LOGGER.info(
-        "picture_look_decided pictures=%d chosen=%d stated=%s",
+        "picture_look_decided pictures=%d chosen=%d kind=%s",
         len(pictures),
-        len(numbers),
-        stated,
+        len(unknown),
+        answer["kind"],
     )
-    chosen = tuple(pictures[number - 1][0] for number in numbers[:MAX_LOOKS])
+    chosen = tuple(pictures[number - 1][0] for number in unknown)
     return chosen, question[:QUESTION_CHARS]
 
 
@@ -236,6 +247,7 @@ async def looked_at(
                 seen = await look(
                     store, owner, item, question, profile_name, transport=transport
                 )
+            # After the older text: put before it, 5 of 14 answers missed the look, not 1.
             content = f"{item.content}\n\n{LOOK_LABEL}\nHỏi: {question}\nThấy: {seen}"
             if len(content.encode("utf-8")) <= limit:
                 result[index] = item.model_copy(update={"content": content})
