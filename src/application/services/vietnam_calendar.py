@@ -20,6 +20,7 @@ from src.application.services.stated_details import (
     DATE,
     DATE_CUE,
     SPELLED_DATE,
+    looks_back,
     dates,
     moved_dates,
     weekdays,
@@ -573,17 +574,7 @@ AHEAD = re.compile(
 )
 # "mới" (new) and "mời" (invite) look the same without their marks, "đã" and "đá" too.
 INVITES = re.compile(r"\bmời\b", re.IGNORECASE)
-DONE = re.compile(r"\bđã\b|\bvừa rồi\b", re.IGNORECASE)
-BACK = re.compile(
-    r"\b(?:bao cao|bien ban|tong ket|so ket|nhat ky|lich su|thong ke|tom tat|ket qua|quyet toan|"
-    r"nghiem thu|tuong thuat|cam nhan|vua qua|nam ngoai|(?:tuan|thang|quy|nam) (?:truoc|roi))\b"
-)
 SOON_DAYS = 60
-
-
-def looks_back(subject):
-    """True for a report or a record, whose days are past."""
-    return bool(BACK.search(fold(subject)) or DONE.search(subject))
 
 
 def looks_ahead(subject):

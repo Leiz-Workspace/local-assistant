@@ -28,7 +28,11 @@ FIELD = re.compile(
     r"(?! \w+(?: \w+){4})(?: [^\W\d]+)*\W*\]|"
     # "[Ngày hội kết thúc]" is a stage direction.
     r"\[\W*(?:ngày(?:[ ,/]+tháng)?(?:[ ,/]+năm)?|giờ|thời (?:gian|hạn)|nội dung|lý do|chữ ký|ký tên)"
-    r"(?: (?:cụ thể|họp|ký|lập|tổ chức|bắt đầu|kết thúc))?\W*\]",
+    r"(?: (?:cụ thể|họp|ký|lập|tổ chức|bắt đầu|kết thúc))?\W*\]|"
+    # "[Link đăng ký tham gia/Website]", never the text of a real link.
+    r"\[\W*(?:(?:điền|nhập|chèn|gắn) )?(?:(?:link|liên kết|đường dẫn|url|mã qr)"
+    # "[Website Bộ Y tế]" is the name of a source.
+    r"(?:[ /,]+[^\W\d]+){0,6}|website(?: (?:công ty|chính thức|đăng ký))?)\W*\](?!\()",
     re.IGNORECASE,
 )
 # "Bấm [Tên khách hàng]": a button or a column of a program.

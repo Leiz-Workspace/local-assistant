@@ -10025,11 +10025,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 ## 2026-12-27 — ADR-233: các công cụ phối hợp trong một lượt
 
 - **Vấn đề** (đo trên `2124d604`, model thật): slide có ảnh 0/4, hai tệp trong một câu 0/2, câu hỏi ngày 0/2, 27/50 tệp Word lỗi nặng. Phần lớn do harness.
-- **Sửa** (nhánh `feat/tools-work-together`, nền `6a4fdcd7`; không có cờ riêng, có hiệu lực ở lần khởi động CORE đầu tiên sau khi merge): harness tự tính ngày, tự vẽ và đặt ảnh vào tệp, chạy nhiều lệnh tạo tệp trong một bước, mở trang sau khi tìm web, chuyển dữ liệu vừa đọc cho bước soạn tệp, đối chiếu chi tiết tự đặt, và sửa lời dặn người soạn, bảng thiếu ngày, công thức sai cột theo dạng.
+- **Sửa** (PR #367, `cb45108a`; không có cờ riêng, chạy thật từ 00:34 ngày 2026-12-28): harness tự tính ngày, tự vẽ và đặt ảnh vào tệp, chạy nhiều lệnh tạo tệp trong một bước, mở trang sau khi tìm web, chuyển dữ liệu vừa đọc cho bước soạn tệp, đối chiếu chi tiết tự đặt, và sửa lời dặn người soạn, bảng thiếu ngày, công thức sai cột theo dạng.
 - **Đo:** hai bộ câu mới gần nhất 4/20 và 1/10 tệp lỗi nặng, tự chấm; slide có ảnh 4/4; ảnh FLUX.2 thật 3/3 tệp. Bảng đầy đủ và giới hạn ở ADR-233.
 - **Test:** trên nền `6a4fdcd7`: văn phòng 2026 và 1416 (2 skip); vòng lặp 4183 và 2765 (3 skip); ý định, công cụ tệp, web và nhạc 2986; lõi CORE, ảnh và video 2822; giao diện 769; đều đạt, các nhóm có trùng một số test. Lượt CI đầu của PR #367 đỏ ở một test của `benchmarks/tests/test_rag_s0_tool_path.py` chốt lỗi `agent_repeat` cũ; test nay kiểm hành vi mới (lượt tìm lặp có câu trả lời) và giữ ca lỗi của model bằng `agent_invalid_action`. `test_aevra_stack_guard.py::test_a_signal_pending_after_a_failed_up_rollback_still_interrupts` hỏng 4/4 lần ở máy này, trên cả `b5e29d3e` không có thay đổi của nhánh. Không chạy full suite cục bộ.
 - **Excel có phép tính** (tự chấm): 2/7 rồi 6/8 tệp dùng được, hai bộ câu khác nhau. Lượt cuối tối 2026-12-27: trường `working` cho 6/10 so với 4/10 khi không có; bộ 14 câu cuối 8/14 dùng được, bốn lỗi ngoài bảng tính đo lại đều hết. Vài sửa đổi sau cùng có test nhưng chưa đo lại với model, ghi ở ADR-233.
 - **Đọc mã độc lập:** tám lượt; các lỗi đổi nhầm nội dung đúng đã sửa và có test, lượt cuối kết luận đủ điều kiện merge.
+- **Thử web 2026-12-28:** slide có ảnh và bảng Excel đúng; câu xin Word và Excel chỉ ra Word. Đã sửa cùng năm lỗi nhỏ khác, ghi ở ADR-233 mục 2.1; model thật ra đủ hai tệp 4/4 lượt.
 
 ## 2026-12-27 — ADR-083: Mwmbl thay Mojeek làm nguồn tìm kiếm dự phòng
 

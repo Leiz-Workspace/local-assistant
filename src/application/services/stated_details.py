@@ -200,6 +200,34 @@ def right_weekdays(text, request):
     return text
 
 
+DONE = re.compile(r"\bđã\b|\bvừa rồi\b", re.IGNORECASE)
+BACK = re.compile(
+    r"\b(?:bao cao|bien ban|tong ket|so ket|nhat ky|lich su|thong ke|tom tat|ket qua|quyet toan|"
+    r"nghiem thu|tuong thuat|cam nhan|vua qua|nam ngoai|(?:tuan|thang|quy|nam) (?:truoc|roi))\b"
+)
+
+
+# A power cut four days ago is news, not a date worked out wrongly.
+RECENT_DAYS = 60
+
+
+def looks_back(subject):
+    """True for a report or a record, whose days are past."""
+    return bool(BACK.search(fold(subject)) or DONE.search(subject))
+
+
+def happened(candidates, request, today):
+    """True when a report's days have gone by: one of them is nearer than its return.
+
+    "Kết quả thu quỹ tháng 11", written in December, is about the month just gone, while
+    "họp tổng kết ngày 5/1" is still to come.
+    """
+    invited = re.search(r"\bmời\b", request, re.IGNORECASE)
+    return (looks_back(request) and not invited) and any(
+        today - wrong < right - today for wrong, right in candidates.items()
+    )
+
+
 def moved_dates(texts, request, today, coming=False):
     """Whole dates the planner worked out wrongly, as {wrong: right}.
 
@@ -207,6 +235,8 @@ def moved_dates(texts, request, today, coming=False):
     the day and no date, so the date is the planner's and moves to the nearest such day that
     is not past. Only a date written next to that day counts. With ``coming``, for a notice, a
     day and month the user gave without a year is the next one: "5/1" was dated 05/01/2026.
+    That holds for a date one year behind: a company founded on 15/01/2017 keeps its date, and
+    so do the days of a report that has them behind it.
     """
     named, given = list(weekdays(request)), dates(request)
     moves = {}
@@ -223,17 +253,19 @@ def moved_dates(texts, request, today, coming=False):
                         week = timedelta(days=0 if right >= today else 7)
                         moves[wrong] = right + week
     if coming and given and not re.search(r"(?<!\d)(?:19|20)\d\d(?!\d)", request):
+        behind = {}
         for text in texts:
             for match in SPELLED_DATE.finditer(text):
                 wrong = _whole_date(match)
                 if wrong and wrong < today and (wrong.day, wrong.month) in given:
-                    for year in (today.year, today.year + 1):
-                        right = _whole_date(
-                            {"day": wrong.day, "month": wrong.month, "year": year}
-                        )
-                        if right and right >= today:
-                            moves[wrong] = right
-                            break
+                    right = _whole_date(
+                        {"day": wrong.day, "month": wrong.month, "year": wrong.year + 1}
+                    )
+                    recent = (today - wrong).days <= RECENT_DAYS
+                    if right and right >= today and not recent:
+                        behind[wrong] = right
+        if not happened(behind, request, today):
+            moves.update(behind)
     return moves
 
 
@@ -328,11 +360,16 @@ def coming_months(text, request, today):
     if not months:
         return text
 
+    gone = {(today.month - month) % 12 for month in months}
+    if looks_back(request) and any(0 < behind < 6 for behind in gone):
+        return text
+
     def right(match):
         month, year = int(match["month"]), int(match["year"])
-        # Only the last twelve months: an older one is a fact, such as the date of a law.
+        # Only the last twelve months, the month just gone left out: an older one is a fact,
+        # such as the date of a law.
         behind = (today.year - year) * 12 + today.month - month
-        if month not in months or not 0 < behind < 12:
+        if month not in months or not 1 < behind < 12:
             return match[0]
         return match[0][: match.start("year") - match.start()] + str(year + 1)
 

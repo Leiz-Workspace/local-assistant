@@ -18,6 +18,7 @@ from src.application.services.author_words import (
         ("NEEDS_CHECK", OPEN),
         ("[Chức vụ, cần kiểm tra]", f"Chức vụ: {OPEN}"),
         ("Tôi là [Tên Công Ty] tại đây", f"Tôi là {OPEN} tại đây"),
+        ("đăng tại [Link đăng ký tham gia/Website].", f"đăng tại {OPEN}."),
         ("Địa điểm: Cần xác định cụ thể", f"Địa điểm: {OPEN}"),
         ("Lập ngày 2026-12-27", "Lập ngày 27/12/2026"),
         ("Chưa cập nhật số liệu", OPEN),
@@ -40,6 +41,9 @@ def test_notes_to_the_author_become_open_places(text, wanted):
         "Nhân viên cập nhật số liệu vào cuối ngày",
         "Theo tiêu chuẩn ISO 9001 và TCVN",
         "Xem [tài liệu](https://example.org)",
+        "Xem [Link đăng ký](https://example.org)",
+        "Bấm [Link tải về] để nhận tệp",
+        "Theo [Website Tổng cục Thống kê], dân số tăng 1%.",
     ],
 )
 def test_content_for_the_reader_stays(text):
@@ -109,3 +113,22 @@ def test_bare_wishes_to_fill_in_are_open():
     ((cleaned),) = without_author_cells([table], "Viết thư")
     assert cleaned["rows"][0][1] == OPEN
     assert without_author_cells([state], "Viết thư") == [state]
+
+
+@pytest.mark.parametrize(
+    "text, left",
+    [
+        (
+            "Lưu ý: Các con số trên được tính toán dựa trên dữ liệu cung cấp trong yêu cầu. "
+            "Vui lòng kiểm tra lại số liệu thực tế trước khi in ấn và phát hành chính thức.",
+            "",
+        ),
+        ("Vui lòng kiểm tra lại hồ sơ trước khi nộp cho nhà trường.", None),
+        ("Hồ sơ gồm dữ liệu nêu trong yêu cầu báo giá của bên A.", None),
+        ("Giá dựa trên số liệu nêu trong yêu cầu.", None),
+        ("Vui lòng kiểm tra lại số điện thoại và địa chỉ trước khi in ấn.", None),
+    ],
+)
+def test_a_remark_about_the_request_is_not_content(text, left):
+    shown = without_doubts(text, "Viết thông báo kết quả thu quỹ")
+    assert shown.strip() == (text if left is None else left)

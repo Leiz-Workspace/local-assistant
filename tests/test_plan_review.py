@@ -523,6 +523,15 @@ def test_a_formula_reads_the_column_its_label_names(label, formula, expected):
             "Tạo file Excel so sánh doanh thu 6 tháng, có cột tăng trưởng",
             "So sánh doanh thu 6 tháng",
         ),
+        (
+            "Doanh thu 6 tháng với các cột sau",
+            "Lập bảng doanh thu",
+            "Doanh thu 6 tháng",
+        ),
+        ("Bảng lương gồm các mục sau:", "Lập bảng lương", "Bảng lương"),
+        ("Chăm sóc trước và sau", "Lập bảng chăm sóc", None),
+        ("Thu chi tháng sau", "Lập bảng thu chi", None),
+        ("Kiểm tra thông tin sau", "Lập bảng kiểm tra", None),
         ("Marketing Plan 2027", "Lập file Excel kế hoạch marketing năm 2027", None),
         ("Bang Luong Cong Ty", "Tạo file Excel tên Bang Luong Cong Ty, có lương", None),
         ("Bang luong thang 12", "Lap bang luong thang 12", None),
@@ -530,3 +539,26 @@ def test_a_formula_reads_the_column_its_label_names(label, formula, expected):
 )
 def test_a_title_that_lost_its_accents_is_taken_from_the_request(title, said, right):
     assert plan_review.readable_title(title, said) == (right or title)
+
+
+LETTER = [{"value": "TỜ TRÌNH", "bold": True}, "Kính gửi: Ban Chấp hành", "Trân trọng!"]
+COSTS = {"name": "Dự toán", "rows": [["Khoản", "Tiền"], ["Hoa", 200000]]}
+
+
+@pytest.mark.parametrize(
+    ("rows", "others", "left"),
+    [
+        ([LETTER], [COSTS], ["Dự toán"]),
+        ([[cell] for cell in LETTER], [COSTS], ["Dự toán"]),
+        # Notes about the table, a table with a greeting, and the only sheet stay.
+        ([["Đơn giá theo báo giá"], ["Chưa gồm thuế"], ["Xem cột D"]], [COSTS], None),
+        ([["Tên", "Lời mời"], ["An", "Kính mời"], ["Bình", "Kính mời"]], [COSTS], None),
+        ([LETTER], [], None),
+        ([LETTER], [{"name": "B", "rows": [[{"formula": "='Thư'!A1"}, 2]]}], None),
+    ],
+)
+def test_a_sheet_that_repeats_the_letter_goes(rows, others, left):
+    plan = {"title": "Dự toán", "sheets": [{"name": "Thư", "rows": rows}, *others]}
+    names = [sheet["name"] for sheet in plan["sheets"]]
+    shown = plan_review.without_letter_sheets(plan)["sheets"]
+    assert [sheet["name"] for sheet in shown] == (left or names)

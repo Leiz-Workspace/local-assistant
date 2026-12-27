@@ -399,6 +399,36 @@ _JOINED = re.compile(
     r"\s+(?:(?:file|tệp|bản|báo cáo|bảng)\s+)?\Z",
     re.IGNORECASE,
 )
+# Without the article the kind must be followed by what the new file holds: "… và file Excel danh
+# sách 10 hộ" (live 2026-12-28 only the Word file was made), not "và file Excel mình gửi".
+_JOINED_BARE = re.compile(
+    r"(?:\b(?:và|cùng|kèm|and|plus)|,)\s+(?P<verb>(?:tạo|làm|lập|viết|soạn)\s+)?"
+    r"(?P<file>(?:file|tệp|bản|bảng|bộ)\s+)?\Z",
+    re.IGNORECASE,
+)
+# These name a new thing by themselves: "… và slide 5 trang", "… và bảng tính chi phí".
+_BY_ITSELF = re.compile(r"slides?|bài|bản|bảng", re.IGNORECASE)
+# The last item of a list the file is about: "hướng dẫn dùng máy in, máy chiếu và bảng tính
+# Excel", "bàn giao gồm máy tính, hồ sơ và file Excel theo dõi kho". A comma before a time or a
+# place ("lúc 19 giờ, ngày 2/1") makes no list.
+_LISTS = re.compile(
+    rf"(?<!{LETTER})(?:gồm|bao gồm|dùng|sử dụng|bàn giao|nộp|thống nhất|là|như|cách|hướng dẫn|"
+    rf"kèm|cung cấp|using|including|such as)(?!{LETTER})|"
+    r",(?!\s*(?:\d|ngày|thứ|chủ nhật|tại|lúc|ở|từ|cho|sáng|chiều|tối))",
+    re.IGNORECASE,
+)
+# A verb right before the kind, or its number of pages, asks for it whatever stands before.
+_ASKED = re.compile(
+    r"\s+(?:\d+\s+(?:trang|slides?|tờ)|tóm tắt|tóm lược)\b", re.IGNORECASE
+)
+_HOLDS = re.compile(
+    rf"\s+(?!(?:này|đó|kia|ấy|trên|dưới|sau|trước|cũ|gốc|sẵn|có|đã|vừa|mới|được|đang|của|mà|để|"
+    r"mình|tôi|em|anh|chị|bạn|tớ|họ|chúng|gửi|đính|là|thì|không|với|và|hay|hoặc|trong|từ|"
+    r"nào|ở|khi|vào|ra|sang|bằng|cho|như|bị|nhé|nha|đi|ạ|luôn|ngay|"
+    rf"i|we|you|my|our|that|this|is|are|was|to|for|from|in|on|with|and|or)(?!{LETTER}))"
+    rf"[^\W_]",
+    re.IGNORECASE,
+)
 # Anywhere between the two kinds, these words decline, compare or name a source instead of
 # asking for another file: "không cần Excel và một file CSV", "dựa trên ... và một file Excel".
 _JOIN_BLOCK = re.compile(
@@ -410,10 +440,18 @@ _JOIN_BLOCK = re.compile(
 )
 
 
-def _joined(line, start, accepted):
-    """Whether the kind starting at ``start`` is joined to an accepted kind in its sentence."""
-    if not _JOINED.search(line[max(0, start - 40) : start]):
-        return False
+def _joined(line, match, accepted):
+    """Whether the kind of ``match`` is joined to an accepted kind in its sentence."""
+    start = match.start()
+    before = line[max(0, start - 40) : start]
+    strict = False
+    if not _JOINED.search(before):
+        bare = _JOINED_BARE.search(before)
+        named = _BY_ITSELF.match(match[0]) or (bare and bare["file"])
+        if not (bare and named and _HOLDS.match(line, match.end())):
+            return False
+        strict = not (bare["verb"] or _ASKED.match(line, match.end()))
+        start = start - len(before) + bare.start()
     for end in accepted:
         between = line[end:start]
         if (
@@ -422,6 +460,7 @@ def _joined(line, start, accepted):
             and not re.search(r"[.!?;]", between)
             and not _JOIN_BLOCK.search(between)
             and not _READ.search(between)
+            and not (strict and _LISTS.search(between))
         ):
             return True
     return False
@@ -522,7 +561,7 @@ def _document_kinds(line):
                 break
             pending.append((name, match))
     for name, match in sorted(pending, key=lambda item: item[1].start()):
-        if name not in found and _joined(line, match.start(), accepted_ends):
+        if name not in found and _joined(line, match, accepted_ends):
             found.add(name)
             accepted_ends.append(match.end())
     return found

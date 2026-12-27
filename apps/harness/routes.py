@@ -2599,12 +2599,22 @@ def link_sources(agent, messages):
     """What tells a real address from an invented one, or None when links are not cleaned.
 
     (text the user wrote and the tools returned, whether a file was stored), only on a turn
-    that ran a program or an edit; other answers keep every link (ADR-230 §22).
+    that ran a program, an edit or made a file; other answers keep every link (ADR-230 §22).
     """
     seen = getattr(agent, "observations", None) or ()
-    if not any(item.tool in ("code.run", "file.edit_plan") for item in seen):
+    made = ("code.run", "file.edit_plan", *DOCUMENT_CREATE_TOOLS)
+    if not any(item.tool in made for item in seen):
         return None
-    known = "\n".join((*raw_user_texts(messages), *(item.text or "" for item in seen)))
+    earlier = (
+        item["content"]
+        for item in messages
+        if isinstance(item, dict)
+        and item.get("role") == "assistant"
+        and isinstance(item.get("content"), str)
+    )
+    known = "\n".join(
+        (*raw_user_texts(messages), *earlier, *(item.text or "" for item in seen))
+    )
     return known, bool(getattr(agent, "artifacts", None))
 
 
