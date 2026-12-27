@@ -436,7 +436,7 @@ test("nothing left to summarize sends the turn as it is", async () => {
 // --- the controller the Context panel codes against (ADR-208 §5.8) ---
 
 function harness({ path = pathOf(3, { current: false }), conversation = { id: CONV, title: "Hội thoại", preset: "auto" }, settings = { autoCompact: "off", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" }, records = [], profileCore = true, readOnly = false, busy = false, usageReply = usage(), compactReply = covering(1), saveError = null } = {}) {
-  const log = { usage: [], compact: [], saved: [], deleted: [], toasts: [], settings: [], conversations: [], busy: [], changes: 0 };
+  const log = { reserved: [], usage: [], compact: [], saved: [], deleted: [], toasts: [], settings: [], conversations: [], busy: [], changes: 0 };
   const stored = [...records];
   const view = { conversation, path, busy, readOnly };
   const controller = createContextController();
@@ -475,7 +475,10 @@ function harness({ path = pathOf(3, { current: false }), conversation = { id: CO
       return reply;
     },
     system: () => "",
-    maxBytes: () => 1e9,
+    maxBytes: (system, attachments) => {
+      log.reserved.push(attachments.map((item) => item.name));
+      return 1e9;
+    },
     getDraft: () => view.draft || null,
     isUuid: (value) => value === CONV,
     toast: (text, tone) => log.toasts.push([text, tone || "info"]),
@@ -914,4 +917,16 @@ test("every new context code has Vietnamese text", () => {
     assert.ok(api.ERRORS[code].length > 10, code);
     assert.match(api.describe({ code }), new RegExp(`\\(${code}\\)$`));
   }
+});
+
+test("the usage request carries earlier pictures and reserves their bytes", async () => {
+  const picture = { name: "a.jpg", content: "Một ngôi nhà." };
+  const path = [
+    { id: "u1", role: "user", content: "Mô tả ảnh", attachments: [picture] },
+    { id: "a1", role: "assistant", content: "Một ngôi nhà.", status: "done" },
+  ];
+  const { controller, log } = harness({ path });
+  await controller.refreshUsage();
+  assert.deepEqual(log.usage[0].earlier_pictures, [picture]);
+  assert.deepEqual(log.reserved.at(-1), ["a.jpg"]);
 });

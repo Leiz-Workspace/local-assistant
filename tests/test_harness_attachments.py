@@ -550,7 +550,9 @@ def test_mixed_pdf_reads_only_the_empty_page_with_vision(harness):
     assert body["vlm_pages"] == [3] and body["review_required"] is True
     assert "--- Trang 1 (native_pdf) ---\nPage one: Alpha 123" in body["content"]
     assert "--- Trang 2 (native_pdf) ---\nXin ệ" in body["content"]
-    assert "--- Trang 3 (local_vlm) ---\nTrang ba" in body["content"]
+    page = body["content"].split("--- Trang 3 (local_vlm) ---\n")[1]
+    assert page.startswith(attachments.DESCRIPTION_LABEL)
+    assert f"{attachments.SEEN_TEXT_LABEL}\n\nTrang ba" in page
     assert "cần kiểm tra lại: 3." in body["content"]
     assert len(core.calls) == 1
     assert core.calls[0]["max_tokens"] == attachments.PAGE_MAX_TOKENS
@@ -683,6 +685,30 @@ def picture(size=(320, 200), color=(30, 90, 200)):
     return target.getvalue()
 
 
+def test_the_scene_comes_before_the_words_written_in_it():
+    """The words of a sign are introduced as part of the described picture."""
+    vision = {
+        "text": "PHỞ BÒ",
+        "tables": [{"rows": [["a", "b"]]}],
+        "uncertain_regions": ["góc trái"],
+    }
+    plain = attachments.vision_text(vision)
+    assert plain.startswith("PHỞ BÒ\n\nBảng 1:")
+    assert attachments.SEEN_TEXT_LABEL not in plain
+    order = [
+        attachments.DESCRIPTION_LABEL + "\nMột xe đạp.",
+        attachments.SEEN_TEXT_LABEL,
+        "PHỞ BÒ",
+        "Bảng 1:",
+        "Vùng chưa chắc: góc trái",
+    ]
+    described = attachments.vision_text({**vision, "description": "Một xe đạp."})
+    places = [described.index(part) for part in order]
+    assert places[0] == 0 and places == sorted(places)
+    failed = attachments.vision_text({**vision, "description": None})
+    assert failed == f"{plain}\n\n{attachments.NO_DESCRIPTION}"
+
+
 @needs_bwrap
 def test_a_picture_without_text_is_described(harness):
     """The chat gets a labelled description, not only the note that no text was found."""
@@ -704,7 +730,8 @@ def test_a_picture_with_a_short_sign_keeps_its_text_and_is_described(harness):
     client, core, settings = harness
     core.reply = {"text": "PHỞ BÒ", "tables": [], "uncertain_regions": []}
     body = upload(client, settings, picture(), name="a.png", media="image/png").json()
-    assert body["content"].index("PHỞ BÒ") < body["content"].index(core.description)
+    words = f"{attachments.SEEN_TEXT_LABEL}\n\nPHỞ BÒ"
+    assert body["content"].index(core.description) < body["content"].index(words)
     assert attachments.NO_TEXT not in body["content"]
 
 

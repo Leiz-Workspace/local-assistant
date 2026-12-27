@@ -174,10 +174,19 @@ async def test_write_plan_sends_the_closed_schema():
     "line",
     ["Một chiếc xe đạp màu 蓝色 dựng cạnh tường.", "Biển hiệu có vẻ là chữ Hán."],
 )
-def test_a_model_description_is_not_the_owners_words(line):
+@pytest.mark.parametrize(
+    "label",
+    [
+        DESCRIPTION_LABEL,
+        # The label of 2026-12-27, kept in conversations saved with it.
+        "Mô tả hình ảnh (mô hình thị giác local tự viết, có thể sai; chi tiết không nêu ở đây "
+        "thì chưa biết):",
+    ],
+)
+def test_a_model_description_is_not_the_owners_words(line, label):
     """Only what the picture really holds, or the owner writes, lifts the rule."""
     head = "Attached file: a.png\n\n"
-    described = f"\n\n{DESCRIPTION_LABEL}\n{line}"
+    described = f"\n\n{label}\n{line}"
     assert not wants_east_asian(["tả ảnh", f"{head}PHỞ BÒ{described}\n\nTrang 2"])
     assert wants_east_asian(["tả ảnh", f"{head}牛肉面{described}"])
     assert wants_east_asian(["tả ảnh", f"{head}PHỞ BÒ{described}\n\n牛肉面"])

@@ -120,6 +120,10 @@ from src.application.services.created_files import (
     offers_unknown_file,
     plain_messages,
 )
+from src.application.services.plan_script import (
+    EARLIER_PICTURE,
+    split_earlier_pictures,
+)
 from src.application.services.file_claim_guard import (
     append_notice,
     file_claim_notice,
@@ -675,6 +679,9 @@ class ChatInput(Contract):
     # ADR-222 §14: files the assistant created on the active branch, newest first. Mounted
     # only when the message asks to edit one; an empty list changes nothing.
     conversation_artifact_ids: list[UUID] = Field(default_factory=list, max_length=8)
+    # ADR-201 §2.3: the extracted text of pictures attached on earlier user turns of the
+    # active branch, newest first, for a follow-up question; an empty list changes nothing.
+    earlier_pictures: list[ChatAttachment] = Field(default_factory=list, max_length=2)
 
     @model_validator(mode="after")
     def bound_attachments(self):
@@ -682,6 +689,11 @@ class ChatInput(Contract):
         sizes = [len(attachment_evidence(item)) for item in self.attachments]
         if any(size > ATTACHMENT_BYTES for size in sizes) or (
             sum(sizes) > ATTACHMENTS_TOTAL_BYTES
+        ):
+            raise ValueError("attachment_too_large")
+        if (
+            sum(len(earlier_picture_evidence(item)) for item in self.earlier_pictures)
+            > ATTACHMENT_BYTES
         ):
             raise ValueError("attachment_too_large")
         if self.compact is not None and self.history_policy is not None:
@@ -2031,6 +2043,41 @@ def agent_attachment_evidence(attachment):
     return raw[:room].decode("utf-8", "ignore").encode("utf-8") + marker
 
 
+def earlier_picture_evidence(picture):
+    """Encode one earlier picture's extracted text, naming it as sent before this message."""
+    return (f"{EARLIER_PICTURE}{picture.name}\n\n{picture.content}").encode("utf-8")
+
+
+def earlier_pictures(body):
+    """Return the earlier pictures this turn may read as untrusted evidence, or ().
+
+    The turn's own attachments replace them. The ``/image`` command and a plain "cảm ơn",
+    once answered with a summary of the picture, do not read them. Any other message does:
+    "Bức tranh vẽ gì?" looks like a request to draw, and whether a new file needs the picture
+    is asked where the file is planned (``earlier_picture_need``).
+    """
+    pictures = tuple(getattr(body, "earlier_pictures", None) or ())
+    if not pictures or body.attachments:
+        return ()
+    latest = latest_user_text([item.model_dump() for item in body.messages])
+    if passive_retrieval.only_courtesy(latest) or re.match(r"\s*/image\b", latest):
+        return ()
+    return pictures
+
+
+def outside_texts(body):
+    """Count the turn's texts that are not the user's own words, for the memory taint gate."""
+    return len(body.attachments) + len(earlier_pictures(body))
+
+
+def agent_evidence(body):
+    """Return the attachments, or the earlier pictures, as an agent step reads them."""
+    return [
+        *(agent_attachment_evidence(item) for item in body.attachments),
+        *(earlier_picture_evidence(item) for item in earlier_pictures(body)),
+    ]
+
+
 def chat_options(body, owner, service, request=None):
     """Build composer options shared by /chat and /chat/stream, resolving a selected skill.
 
@@ -2060,6 +2107,12 @@ def chat_options(body, owner, service, request=None):
             )
     if body.attachments:
         options["evidence"] = [attachment_evidence(item) for item in body.attachments]
+    pictures = earlier_pictures(body)
+    if pictures:
+        options["evidence"] = [earlier_picture_evidence(item) for item in pictures]
+        LOGGER.info(
+            "product_earlier_pictures_read owner_id=%s count=%d", owner, len(pictures)
+        )
     # ADR-208 fields reach the composer only when the browser sends them, so a request
     # without them keeps its measured bytes.
     if body.compact is not None:
@@ -2719,7 +2772,7 @@ def schedule_memory(request, service, owner, body, call, agent=None):
         user_text=text,
         previous_user_text=previous_user_text(messages),
         tainted=turn_tainted(
-            attachments=len(body.attachments),
+            attachments=outside_texts(body),
             explicit_tool=None,
             agent_steps=getattr(agent, "steps", None) or (),
         )
@@ -2917,9 +2970,7 @@ async def turn_route(
                 messages,
                 groups=groups,
                 skill_rows=getattr(skill_view, "catalog", ()) or (),
-                attachments=[
-                    agent_attachment_evidence(item) for item in body.attachments
-                ],
+                attachments=agent_evidence(body),
                 **context,
             )
     except asyncio.CancelledError:
@@ -3533,7 +3584,7 @@ async def run_agent_registry(
             owner,
             body.conversation_id,
             body.turn_id,
-            len(body.attachments),
+            outside_texts(body),
             memory_intent(latest),
             (latest, previous_user_text(messages)),
             # schedule_memory hands this turn to the extractor only on core with jobs.
@@ -3588,7 +3639,7 @@ async def run_agent_registry(
     # turn does. The skill catalog hint is shown only on steps that offer skill.load.
     options = {
         **options,
-        "attachments": [agent_attachment_evidence(item) for item in body.attachments],
+        "attachments": agent_evidence(body),
         # The trimmed catalog rows (ADR-210 §6.2); shown only on steps offering skill.load.
         "skill_catalog": skill_view.catalog if skill_view is not None else (),
     }
@@ -3728,7 +3779,12 @@ async def run_agent_registry(
             result.answer = noted
         if fileless_turn(body, inputs, registry, result):
             honest = await answer_without_unmade_file(
-                service, messages, latest, turn_options, result
+                service,
+                messages,
+                latest,
+                turn_options,
+                result,
+                earlier_pictures(body),
             )
             if honest is not None:
                 result.answer = honest
@@ -3834,16 +3890,19 @@ def fileless_turn(body, inputs, registry, result):
     return not any(effect != "R" for _, _, effect in effects)
 
 
-async def answer_without_unmade_file(service, messages, latest, options, result):
+async def answer_without_unmade_file(
+    service, messages, latest, options, result, pictures=()
+):
     """The answer of a fileless turn that claims a file, put right; None as it is.
 
     An asked edit gets the host's text. On any other question the model only copied the
-    pattern of earlier edits, so it is asked once more without that pattern.
+    pattern of earlier edits, so it is asked once more without that pattern. A file name that
+    can be read in one of the earlier ``pictures`` is known.
     """
     if claims_file_edit(latest, result.answer):
         LOGGER.info("answer_unmade_file outcome=edit")
         return NO_FILE_ANSWER
-    texts = [item["content"] for item in messages]
+    texts = [item["content"] for item in messages] + [item.content for item in pictures]
     if not offers_unknown_file(result.answer, texts):
         return None
     answer = ""
@@ -4009,7 +4068,7 @@ def agent_answer_options(turn, agent):
     """
     if not agent.steps:
         return turn
-    attachments = list(turn.get("evidence") or ())
+    attachments, pictures = split_earlier_pictures(turn.get("evidence") or ())
     results = [item for item in agent.observations if item.state in ANSWER_STATES]
     if not results:
         return turn
@@ -4042,6 +4101,8 @@ def agent_answer_options(turn, agent):
         *attachments,
         *(encode(item) for item in kept[:-1]),
     ]
+    # Earlier pictures come last: they may not matter to this question, the results do.
+    evidence.extend(pictures[: EVIDENCE_SLOTS - len(evidence)])
     turn = {**turn, "evidence": evidence, "required_evidence": (0,)}
     if loaded:
         selected = skill_items(turn.get("skill"))
@@ -4224,7 +4285,10 @@ def tool_turn(body, request, service, owner=None):
     if len(body.attachments) >= 4:
         raise HarnessError("tool_evidence_full", 409)
     # The creation tools write their plan from the same attachments the answer will see.
-    call.evidence = tuple(attachment_evidence(item) for item in body.attachments)
+    # An earlier picture is text only: it names no file to edit.
+    call.evidence = tuple(
+        attachment_evidence(item) for item in body.attachments
+    ) or tuple(earlier_picture_evidence(item) for item in earlier_pictures(body))
     call.attachments = tuple(item.name for item in body.attachments)
     call.attachment_ids = tuple(item.file_id for item in body.attachments)
     return call, tools

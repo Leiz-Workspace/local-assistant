@@ -84,6 +84,7 @@ MAX_VLM_PAGES = 4
 UNREAD_PAGE_CODES = frozenset({"vision_incomplete_result", "vision_invalid_result"})
 NO_TEXT = "(Không nhận ra chữ trên trang này.)"
 NO_DESCRIPTION = "(Chưa mô tả được hình ảnh; đính kèm lại để thử lần nữa.)"
+SEEN_TEXT_LABEL = "Chữ viết nhìn thấy trong chính bức ảnh này (chép nguyên văn):"
 ADMISSION_SECONDS = routes.ADMISSION_SECONDS
 SANDBOX_TOOLS = ("/usr/bin/bwrap", "/usr/bin/pdftoppm")
 KINDS = {
@@ -577,21 +578,25 @@ def table_rows(table):
 
 
 def vision_text(vision):
-    """Join model-read text, tables, uncertain regions and a picture description into one body."""
+    """Join a picture description, model-read text, tables and uncertain regions into one body.
+
+    The description comes first and the text is introduced as written in that same picture:
+    the other order made CORE report a sign and its street scene as a contradiction.
+    """
     parts = [vision["text"].strip()] if vision["text"].strip() else []
     for index, table in enumerate(vision["tables"], 1):
         if table["rows"]:
             parts.append(f"Bảng {index}:\n{table_rows(table)}")
+    if parts and vision.get("description"):
+        parts.insert(0, SEEN_TEXT_LABEL)
     if vision["uncertain_regions"]:
         parts.append("Vùng chưa chắc: " + "; ".join(vision["uncertain_regions"]))
     if not parts:
         parts.append(NO_TEXT)
-    if "description" in vision:
-        parts.append(
-            f"{DESCRIPTION_LABEL}\n{vision['description']}"
-            if vision["description"]
-            else NO_DESCRIPTION
-        )
+    if vision.get("description"):
+        parts.insert(0, f"{DESCRIPTION_LABEL}\n{vision['description']}")
+    elif "description" in vision:
+        parts.append(NO_DESCRIPTION)
     return "\n\n".join(parts)
 
 

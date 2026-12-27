@@ -35,12 +35,14 @@ QUESTION = (
     "reader who cannot see it. Cover the main subjects with their number, colors and positions, "
     "what is happening, the setting, the light, and the kind of picture (photo, drawing, "
     "screenshot, chart). For a chart, map or diagram, say what it shows. The visible text is "
-    "transcribed separately, so do not copy it out; if the picture is only a page of text, answer "
-    "with one sentence that says so. Say how many people are visible, or that there are none. "
-    "Describe people only by clothing, pose and action; never say who a person is. Never state a "
-    "place, brand, date or purpose that is not written in the picture. If the picture is blank, say only that. Leave "
-    "uncertainties empty unless a visible object is too blurred, dark or cut off to recognize; "
-    "never list there what is absent or unknown."
+    "transcribed separately, so do not copy it out, but whenever text is visible one sentence must "
+    "say what carries it (a sign, a label, a screen, a page) with its color and where it is in the "
+    "picture. If the picture is only a page of text, answer with one sentence that says so. Say how many "
+    "people are visible, or that there are none. Describe people only by clothing, pose and "
+    "action; never say who a person is. Never state a place, brand, date or purpose that is not "
+    "written in the picture. If the picture is blank, say only that. Leave uncertainties "
+    "empty unless a visible object is too blurred, dark or cut off to recognize; never list there "
+    "what is absent or unknown."
 )
 
 

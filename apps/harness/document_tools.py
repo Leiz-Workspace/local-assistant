@@ -33,6 +33,7 @@ from src.application.services import (
 )
 from src.application.services.creation_intent import creation_intent
 from src.application.services.file_claim_guard import fold
+from apps.harness.earlier_picture_need import keep_needed_pictures
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.form_compose import compose, layout_text
 from src.application.services.office_plan_contract import (
@@ -52,6 +53,7 @@ from src.application.services.office_plan_contract import (
 from src.application.services.plan_script import (
     wants_east_asian,
     without_east_asian,
+    split_earlier_pictures,
 )
 from src.application.services.source_check import (
     folded,
@@ -1560,6 +1562,8 @@ async def templated_file(tools, owner, call, template):
 
 async def planned_file(tools, owner, call, kind):
     """Plan, source-check and render one file of ``kind``; return (content, plan, unsourced)."""
+    if split_earlier_pictures(call.evidence or ())[1]:
+        await keep_needed_pictures(planner(tools), call, owner_request(call))
     if kind == "docx" and assistant_flags.doc_templates():
         template = document_templates.choose_template(owner_request(call))
         if template is not None:
