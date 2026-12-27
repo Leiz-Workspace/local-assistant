@@ -44,7 +44,7 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
     : typeof values.portrait === "boolean" && (size.height > size.width) === values.portrait));
   const seconds = Math.min(capability.seconds, Math.max(1, values.seconds || capability.seconds));
   let uploading = false;
-  let framed = wanted >= 0;
+  let framed = values.framed ?? wanted >= 0;
 
   const prompt = h("textarea", { rows: 4, maxlength: PROMPT_CHARS, autofocus: true, placeholder: PLAIN_HINT, value: values.prompt || "" });
   const size = h("select", { name: "video-size", value: String(Math.max(0, wanted)), on: { change: () => { framed = true; } } }, sizes.map((item, index) => option(String(index), sizeLabel(item), index === Math.max(0, wanted))));
@@ -78,6 +78,9 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
       ? `Bạn được đọc lời thoại trước khi duyệt. Chat dừng tối đa ${speaking.minutes} phút trong lúc quay, đoạn ngắn thì ít hơn.`
       : `Video chỉ được tạo sau khi bạn duyệt thẻ của nó, và chat dừng tối đa ${capability.minutes} phút trong lúc tạo.`;
     showConsent();
+    // The opening picture is not used by a spoken clip, so it does not shape its frame either.
+    if (talk.checked && !framed) size.value = "0";
+    else frameLikePicture();
   }
 
   function showPictures(chosen) {
@@ -91,9 +94,9 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
   /** A tall picture in a wide frame loses its top and bottom. */
   async function frameLikePicture() {
     const chosen = listed.find((item) => item.id === picture.value);
-    if (!chosen || framed || !measure) return;
+    if (!chosen || framed || !measure || talk.checked) return;
     const real = await measure(chosen).catch(() => null);
-    if (!real || framed || picture.value !== chosen.id || real.width === real.height) return;
+    if (!real || framed || talk.checked || picture.value !== chosen.id || real.width === real.height) return;
     const place = sizes.findIndex((item) => (item.height > item.width) === (real.height > real.width));
     if (place >= 0) size.value = String(place);
   }
@@ -146,6 +149,7 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
         prompt: prompt.value,
         width: chosen.width,
         height: chosen.height,
+        framed,
         seconds: Number(length.value),
         talk: talk.checked,
         pictureId: silent && picture.value !== NO_PICTURE ? picture.value : null,

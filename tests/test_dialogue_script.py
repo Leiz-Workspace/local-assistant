@@ -118,6 +118,83 @@ def test_a_finished_conversation_is_kept_word_for_word():
         module.parse_script(copied, "Bố: a\nBà: b\n" * 7)
 
 
+def talk(*rows):
+    """CORE's plan of a conversation the user wrote."""
+    return plan(
+        lines_given=True,
+        lines=[line(name, words) for name, words in rows],
+    )
+
+
+@pytest.mark.parametrize(
+    "request_text,rows,expected",
+    [
+        # A cast list in front of the conversation is not read aloud.
+        (
+            "Nhân vật:\nBố: 45 tuổi, áo xanh\nBà: 70 tuổi\nLời thoại:\nBố: Con ăn cơm chưa?\nBà: Rồi.",
+            [("Bố", "Con ăn cơm chưa?"), ("Bà", "Rồi.")],
+            ["Con ăn cơm chưa?", "Rồi."],
+        ),
+        # Nor when the conversation has another form.
+        (
+            "Bố: 45 tuổi\nBà: 70 tuổi\nBố nói: Đi thôi.\nBà đáp: Ừ, đi.",
+            [("Bố", "Đi thôi."), ("Bà", "Ừ, đi.")],
+            ["Đi thôi.", "Ừ, đi."],
+        ),
+        # A row in another form stays, between the user's own words.
+        (
+            "Bố: Một nhé.\nBà: Hai  nhé.\nBố nói: Ba nhé.\nBà: Bốn nhé.",
+            [("Bố", "Một nhé."), ("Bà", "Hai nhé!"), ("Bố", "Ba nhé."), ("Bà", "Bốn.")],
+            ["Một nhé.", "Hai nhé.", "Ba nhé.", "Bốn nhé."],
+        ),
+        # The second row of a line, as its own line or joined to the first.
+        (
+            "Bố: Một.\nCòn nữa.\nBà: Hai.",
+            [("Bố", "Một."), ("Bố", "Còn nữa."), ("Bà", "Hai.")],
+            ["Một.", "Còn nữa.", "Hai."],
+        ),
+        (
+            "Bố: Một.\nCòn nữa.\nBà: Hai.",
+            [("Bố", "Một. Còn nữa."), ("Bà", "Hai.")],
+            ["Một. Còn nữa.", "Hai."],
+        ),
+        # A row CORE lost comes back in its place.
+        (
+            "Bố: Một.\nBà: Hai.\nBố: Ba.\nBà: Bốn.",
+            [("Bố", "Một."), ("Bà", "Bốn.")],
+            ["Một.", "Hai.", "Ba.", "Bốn."],
+        ),
+        # Stage directions are not spoken, and a line of dots has no sound.
+        (
+            "Bố: (cười) Ăn cơm chưa?\nBà: ...\nBà: Rồi (gật đầu)\nBố: [thở dài] Tốt.",
+            [
+                ("Bố", "(cười) Ăn cơm chưa?"),
+                ("Bà", "..."),
+                ("Bà", "Rồi"),
+                ("Bố", "Tốt."),
+            ],
+            ["Ăn cơm chưa?", "Rồi", "Tốt."],
+        ),
+    ],
+)
+def test_the_users_lines_and_cores_lines_are_put_together(request_text, rows, expected):
+    script = module.parse_script(talk(*rows), request_text)
+    assert [item.text for item in script.lines] == expected
+
+
+def test_lines_over_the_limits_are_the_users_fault_only_when_the_user_wrote_them():
+    long = "a " * 90
+    with pytest.raises(module.ScriptInvalid, match="written_line_long"):
+        module.parse_script(talk(("Bố", long), ("Bà", "ừ")), f"Bố: {long}\nBà: ừ")
+    with pytest.raises(module.ScriptInvalid, match="line_long"):
+        module.parse_script(plan(lines=[line(text=long)]), REQUEST)
+    # CORE stops at twelve; the user hears that there were more.
+    pairs = [("Bố" if n % 2 else "Bà", f"câu số {n}") for n in range(14)]
+    written = "\n".join(f"{name}: {words}" for name, words in pairs)
+    with pytest.raises(module.ScriptInvalid, match="too_many_lines"):
+        module.parse_script(talk(*pairs[:12]), written)
+
+
 @pytest.mark.parametrize(
     "over,reason",
     [
@@ -165,6 +242,8 @@ def test_a_refusal_is_not_a_bad_answer():
         ("video 20 giay", 6),
         ("a 15 seconds talk", 4),
         ("dài 1 phút", 12),
+        ("clip 0,5 phút", 9),
+        ("vay 1.500 s", None),
         ("2 giây", 1),
         ("bé 5 tuổi rửa tay", None),
         ("3 sinh viên", None),
@@ -172,8 +251,7 @@ def test_a_refusal_is_not_a_bad_answer():
     ],
 )
 def test_the_wished_length_becomes_a_number_of_lines(text, count):
-    found = module.asked_lines(text)
-    assert (found and found[1]) == count
+    assert list(module.asked_lines(text).values()) == ([count] if count else [])
     message = dialogue_writer.plan_messages(text, count)[0]["content"]
     assert (f"Write {count} lines" in message) is (count is not None)
     assert "{count}" not in message
@@ -195,6 +273,28 @@ def test_core_says_whether_a_duration_is_the_length_of_the_clip(answer, count, c
     assert (lines["minItems"], lines["maxItems"]) == (count or 1, 12)
     assert '"45 giây"' in core.calls[0][0][0]["content"] and len(script.lines) == 2
     assert "PRIVATE" not in caplog.text and "Bố" not in caplog.text
+
+
+def test_every_duration_is_asked_about_until_one_is_the_length():
+    core = Core('{"clip_length": false}', '{"clip_length": true}', plan())
+    write(core, "Bố về muộn 30 phút, làm clip 20 giây")
+    assert '"30 phút"' in core.calls[0][0][0]["content"]
+    assert '"20 giây"' in core.calls[1][0][0]["content"]
+    assert core.calls[2][1]["schema"]["properties"]["lines"]["minItems"] == 6
+
+
+def test_a_named_length_never_cuts_or_pads_the_users_own_lines():
+    given = plan(lines_given=True)
+    core = Core('{"clip_length": true}', given, plan(people=[]), given)
+    assert len(write(core, "Clip 30 giây. Bố hỏi Bà về Tết").lines) == 3
+    forced, free, again = (
+        call[1]["schema"]["properties"]["lines"] for call in core.calls[1:]
+    )
+    assert (
+        forced["minItems"] == 9
+        and free == again == module.plan_schema()["properties"]["lines"]
+    )
+    assert "the length of the clip" not in core.calls[2][0][0]["content"]
 
 
 def test_a_very_short_clip_still_has_a_line_for_everyone():
@@ -286,7 +386,10 @@ def test_everyone_named_gets_a_line_when_that_is_possible():
     )
     core = Core(short, full)
     assert len(write(core).people) == 3
-    assert core.calls[1][1]["schema"]["properties"]["lines"]["minItems"] == 3
+    asked = core.calls[1][1]["schema"]["properties"]["lines"]
+    # Room for everyone, without making the conversation shorter.
+    assert (asked["minItems"], asked["maxItems"]) == (3, module.MAX_LINES)
+    assert "the length of the clip" not in core.calls[1][0][0]["content"]
     # A second answer that is no better, or none at all, still leaves the first one.
     for second in (short, plan(lines=[]), RuntimeError("PRIVATE")):
         assert len(write(Core(short, second)).people) == 2

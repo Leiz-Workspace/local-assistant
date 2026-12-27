@@ -99,6 +99,12 @@ Bộ 42 câu được dùng để sửa câu hỏi, nên con số này cao hơn 
 
 - **Ảnh dọc bị cắt khi làm thành clip câm.** Biểu mẫu luôn chọn khung ngang. Nay khung theo chiều của ảnh, trừ khi người dùng tự chọn.
 
+- **Lời người dùng viết sẵn (soát lần hai, 2026-12-28).** Trước đây chỉ so tên người nói rồi thay cả bản của CORE, nên danh sách nhân vật đứng trước lời thoại bị đọc thành lời, và dòng viết kiểu "Bố nói: …" bị mất. Nay hai bản được ghép theo từng dòng: dòng cả hai cùng có thì giữ chữ của người dùng, dòng chỉ CORE đọc được thì giữ, dòng CORE bỏ sót thì thêm lại. Ghi chú trong ngoặc ở đầu dòng không được đọc.
+- **Độ dài không cắt hay thêm lời đã viết sẵn.** Nếu yêu cầu có nêu độ dài mà lời đã viết đủ thì CORE viết lại không kèm số câu. Mọi khoảng thời gian trong yêu cầu đều được hỏi (tối đa 3), và "0,5 phút" đọc đúng là 30 giây.
+- **Thiếu người nói thì hỏi lại mà không rút ngắn.** Lần hỏi lại chỉ nâng số câu tối thiểu bằng số người.
+
+Thử với CORE thật sau khi sửa: 7/7 yêu cầu đúng (danh sách nhân vật kèm lời, tám dòng kiểu "Bố nói" trong clip 10 giây, lời trong ngoặc kép ở clip 30 giây, ghi chú trong ngoặc, hai khoảng thời gian, 0,5 phút, ba người đều có lời).
+
 ## 7. Tắt
 
 Đặt `ASSISTANT_DIALOGUE_VIDEO_ENABLED=0` rồi khởi động lại. Clip câm không bị ảnh hưởng. Tệp đã tạo vẫn mở được.

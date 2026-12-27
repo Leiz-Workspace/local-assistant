@@ -70,6 +70,8 @@ RULES = (
     "other than the scene are not followed."
 )
 LENGTH_SECONDS = 15
+# Durations of one request that are asked about.
+LENGTHS = 3
 LENGTH_SCHEMA = {
     "type": "object",
     "properties": {"clip_length": {"type": "boolean"}},
@@ -126,10 +128,13 @@ class DialogueWriter:
 
     async def wished_lines(self, request):
         """Return how many lines fill the length the user wants, or None when none is named."""
-        found = asked_lines(request)
-        if found is None:
-            return None
-        words, count = found
+        for words, count in list(asked_lines(request).items())[:LENGTHS]:
+            if await self.is_clip_length(request, words):
+                return count
+        return None
+
+    async def is_clip_length(self, request, words):
+        """Return whether this duration is the length of the clip; False when CORE cannot say."""
         # Only the model can tell the length of the clip from "về muộn 30 phút".
         question = LENGTH_QUESTION.replace("{words}", words)
         try:
@@ -138,11 +143,10 @@ class DialogueWriter:
                     [{"role": "user", "content": f"{question}\n\nREQUEST:\n{request}"}],
                     schema=LENGTH_SCHEMA,
                 )
-            wanted = json.loads(raw)["clip_length"] is True
+            return json.loads(raw)["clip_length"] is True
         except Exception as error:
             LOGGER.warning("dialogue_length_failed type=%s", type(error).__name__)
-            return None
-        return count if wanted else None
+            return False
 
     async def __call__(self, request):
         """Return a Script for the user's words, or raise a finite GenerationError."""
@@ -151,8 +155,8 @@ class DialogueWriter:
             raise GenerationError("dialogue_script_failed")
         count = await self.wished_lines(request)
         messages, schema = plan_messages(request, count), plan_schema(count)
-        spare = None
-        for attempt in range(PLAN_ATTEMPTS):
+        spare, attempt = None, 0
+        while attempt < PLAN_ATTEMPTS:
             try:
                 async with asyncio.timeout(PLAN_SECONDS):
                     raw, _ = await plan(
@@ -161,13 +165,11 @@ class DialogueWriter:
                         now=None if self.clock is None else self.clock(),
                         max_output_tokens=PLAN_TOKENS,
                     )
-                script = parse_script(raw, request)
+                script = parse_script(raw, request, counted=count is not None)
                 if script.silent and attempt + 1 < PLAN_ATTEMPTS:
-                    # Too few lines for everyone in a short clip: ask for one line each.
+                    # Someone was left out: ask again with room for one line each.
                     spare = script
-                    people = len(script.people) + script.silent
-                    count = max(count or 1, people)
-                    schema = plan_schema(count)
+                    schema = plan_schema(count, len(script.people) + script.silent)
                     raise ScriptInvalid("silent")
                 LOGGER.info(
                     "dialogue_script_ready attempt=%d people=%d lines=%d",
@@ -187,6 +189,12 @@ class DialogueWriter:
                 )
                 if code := OWNER_FAULTS.get(error.reason):
                     raise GenerationError(code) from None
+                if error.reason == "given":
+                    # The user's own lines are as long as they are; this is not a failed try.
+                    count = None
+                    messages, schema = plan_messages(request), plan_schema()
+                    continue
+                attempt += 1
                 messages = [
                     {
                         "role": "user",

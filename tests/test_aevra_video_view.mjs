@@ -36,7 +36,7 @@ test("the form says that chat stops and that the clip needs approval", () => {
   assert.deepEqual(byTag(field(form, "video-size"), "option").map((item) => item.textContent), ["Ngang (832×480)", "Dọc (480×832)"]);
   assert.equal(byTag(field(form, "video-seconds"), "option").length, 5);
   const { pictures, ...read } = form.read();
-  assert.deepEqual(read, { prompt: "con mèo", width: 832, height: 480, seconds: 5, talk: false, pictureId: null, picture: null, consent: false, uploading: false });
+  assert.deepEqual(read, { prompt: "con mèo", width: 832, height: 480, seconds: 5, talk: false, pictureId: null, picture: null, consent: false, uploading: false, framed: false });
 });
 
 test("the form keeps what the sentence or an earlier try asked for", () => {
@@ -83,6 +83,23 @@ test("the frame stands like the chosen picture until the user picks one", async 
   assert.deepEqual(await shape({ values: { pictureId: uuid(1) }, measure: async () => null }), [832, 480]);
   assert.deepEqual(await shape({ values: { pictureId: uuid(1) }, measure: async () => { throw new Error("x"); } }), [832, 480]);
   assert.deepEqual(await shape({}), [832, 480]);
+  // A form that reopens after an error has not been given a frame by the user yet.
+  const [kept] = [videoForm({ capability: READY, pictures: PICTURES, measure: tall }).read()];
+  assert.equal(kept.framed, false);
+  assert.deepEqual(await shape({ values: { ...kept, pictureId: uuid(1) } }), [480, 832]);
+  // A spoken clip does not use the picture, so its frame stays wide; without the tick it follows again.
+  const both = videoCapability({ video: { available: true, reason: "configured", sizes: [[832, 480], [480, 832]], seconds: 5, fps: 16, minutes: 13, dialogue: { available: true, reason: "configured", people: 6, lines: 12, minutes: 46 } } });
+  assert.deepEqual(await shape({ capability: both, values: { pictureId: uuid(1), talk: true } }), [832, 480]);
+  const form = videoForm({ capability: both, pictures: PICTURES, measure: tall, values: { pictureId: uuid(1) } });
+  await wait();
+  const tick = field(form, "video-talk");
+  tick.checked = true;
+  tick.dispatch("change");
+  assert.equal(form.read().width, 832);
+  tick.checked = false;
+  tick.dispatch("change");
+  await wait();
+  assert.equal(form.read().width, 480);
 });
 
 test("an uploaded picture is chosen; a failed upload says why and leaves the form usable", async () => {

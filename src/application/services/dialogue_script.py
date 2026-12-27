@@ -9,6 +9,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
 from src.application.services.media_safety import CATEGORIES, l0_code
 from src.application.services.plan_script import FOUND
@@ -77,10 +78,15 @@ CLOSING_SECONDS = 1.5
 MIN_SHOT_FRAMES = 33
 # One close shot of an ordinary line, measured on 60 lines of the live scripts.
 LINE_SECONDS = 3.0
-# "30 giây", "45s", "1 phút", "20 seconds".
+# "30 giây", "45s", "0,5 phút", "20 seconds".
 LENGTH = re.compile(
-    r"(?<!\d)(\d{1,3}) ?(giây|giay|s|seconds?|phút|phut|minutes?)(?!\w)", re.IGNORECASE
+    r"(?<![\d.,])(\d{1,3}(?:[.,]\d{1,2})?) ?(giây|giay|s|seconds?|phút|phut|minutes?)(?!\w)",
+    re.IGNORECASE,
 )
+# "(cười) Con ăn cơm chưa?": a stage direction in front of the words.
+DIRECTION = re.compile(r"^(?:[(\[][^()\[\]]*[)\]]\s*)+")
+# How much two texts must agree to be the same line; CORE may drop a remark or fix a slip.
+SAME_LINE = 0.7
 
 
 class ScriptInvalid(ValueError):
@@ -153,8 +159,11 @@ class Shot:
     frames: int
 
 
-def plan_schema(count=None):
-    """Return the closed JSON schema of CORE's plan; ``count`` lines fill the wished length."""
+def plan_schema(count=None, least=1):
+    """Return the closed JSON schema of CORE's plan.
+
+    ``count`` lines fill the wished length; ``least`` is one line for each person.
+    """
     text = {"type": "string"}
     english = {"type": "string", "pattern": ENGLISH}
     person = dict(
@@ -188,7 +197,7 @@ def plan_schema(count=None):
         },
         lines={
             "type": "array",
-            "minItems": 1 if count is None else count,
+            "minItems": max(count or 1, least),
             # Everyone still gets a line in a very short clip.
             "maxItems": MAX_LINES if count is None else max(count, MAX_PEOPLE),
             "items": closed(line),
@@ -250,19 +259,32 @@ def name_key(name):
 
 
 def asked_lines(request):
-    """Return (the words, how many lines fill that time) of the first duration, or None."""
-    found = LENGTH.search(unicodedata.normalize("NFC", request))
-    if found is None:
-        return None
-    seconds = int(found[1]) * (60 if found[2].casefold()[0] in "pm" else 1)
-    lines = round((seconds - OPENING_SECONDS - CLOSING_SECONDS) / LINE_SECONDS)
-    return found[0], min(max(lines, 1), MAX_LINES)
+    """Return {the words: how many lines fill that time} of every duration in the request."""
+    asked = {}
+    for found in LENGTH.finditer(unicodedata.normalize("NFC", request)):
+        seconds = float(found[1].replace(",", "."))
+        seconds *= 60 if found[2].casefold()[0] in "pm" else 1
+        lines = round((seconds - OPENING_SECONDS - CLOSING_SECONDS) / LINE_SECONDS)
+        asked[found[0]] = min(max(lines, 1), MAX_LINES)
+    return asked
+
+
+def plain_words(text):
+    """Return a line for comparing: letters and digits only, remarks in brackets left out."""
+    text = unicodedata.normalize("NFC", re.sub(r"[(\[][^()\[\]]*[)\]]", " ", text))
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+def said(words):
+    """Return the words without a stage direction in front; empty when nothing can be spoken."""
+    words = DIRECTION.sub("", words).strip()
+    return words if re.search(r"\w", words) else ""
 
 
 def written_lines(request, names):
     """Return the ``Name: words`` lines of the request whose name is one of the people, in order.
 
-    Two or more of them are a finished conversation: its words are used exactly as written.
+    One such line is a hint, not a conversation.
     """
     known = {name_key(name): index for index, name in enumerate(names)}
     found = []
@@ -272,7 +294,7 @@ def written_lines(request, names):
         # "Bé Na (con gái): ..." is a line of Bé Na.
         plain = re.sub(r"\s*\([^()]*\)$", "", head)
         speaker = known.get(name_key(head), known.get(name_key(plain)))
-        words = " ".join(words.split()).strip('"“”* ')
+        words = said(" ".join(words.split()).strip('"“”* '))
         if colon and words and speaker is not None:
             found.append((speaker, unicodedata.normalize("NFC", words)))
     return found if len(found) >= 2 else []
@@ -306,8 +328,12 @@ def pick_voices(rows):
     return [chosen[index] for index in range(len(rows))]
 
 
-def parse_script(raw, request):
-    """Return the Script of CORE's plan for this request; raise ScriptInvalid or ScriptRefused."""
+def parse_script(raw, request, counted=False):
+    """Return the Script of CORE's plan for this request; raise ScriptInvalid or ScriptRefused.
+
+    ``counted`` says that CORE was made to write a fixed number of lines. That must not cut or
+    pad a conversation the user wrote, so such a plan is refused as "given".
+    """
     try:
         value = json.loads(raw, object_pairs_hook=unique_pairs)
     except (TypeError, ValueError, RecursionError):
@@ -318,6 +344,8 @@ def parse_script(raw, request):
         raise ScriptRefused()
     if value["language"] not in LANGUAGES or type(value["lines_given"]) is not bool:
         raise ScriptInvalid("json")
+    if value["lines_given"] and counted:
+        raise ScriptInvalid("given")
     rows, people = value["people"], []
     if type(rows) is not list or not 1 <= len(rows) <= MAX_PEOPLE:
         raise ScriptInvalid("people")
@@ -342,11 +370,16 @@ def parse_script(raw, request):
     if len({name_key(name) for name in names}) != len(names):
         raise ScriptInvalid("people")
     voices = pick_voices([(r["gender"], r["age"], r["region"]) for _, r, _ in people])
-    lines = check_lines(value["lines"], names)
     written = written_lines(request, names) if value["lines_given"] else []
-    # Someone CORE gave a line to is missing: a name did not match, and no line may get lost.
-    if written and {who for who, _ in written} >= {item.speaker for item in lines}:
-        lines = keep_written(written, lines)
+    try:
+        lines = check_lines(value["lines"], names)
+    except ScriptInvalid as error:
+        long = any(len(words) > LINE_CHARS for _, words in written)
+        if error.reason == "line_long" and long:
+            raise ScriptInvalid("written_line_long") from None
+        raise
+    if written:
+        lines = keep_written(written, lines, request)
     if any(FOUND.search(item.text) for item in lines) and not FOUND.search(request):
         # A stray Chinese character inside Vietnamese speech is a known slip of CORE.
         raise ScriptInvalid("script")
@@ -378,8 +411,8 @@ def spoken_words(value, names):
     text = one_line(value, LINE_CHARS, "line_long")
     head, colon, words = text.partition(":")
     if colon and words.strip() and name_key(head) in names:
-        return words.strip()
-    return text
+        text = words.strip()
+    return said(text)
 
 
 def check_lines(rows, people):
@@ -396,33 +429,111 @@ def check_lines(rows, people):
             or name_key(row["speaker"].strip(": ")) not in names
         ):
             raise ScriptInvalid("lines")
-        lines.append(
-            Line(
-                names[name_key(row["speaker"].strip(": "))],
-                spoken_words(row["text"], names),
-                english_line(row["action"], ACTION_CHARS, "lines"),
+        words = spoken_words(row["text"], names)
+        action = english_line(row["action"], ACTION_CHARS, "lines")
+        # "..." or "(im lặng)" would be a line without a sound.
+        if words:
+            lines.append(
+                Line(names[name_key(row["speaker"].strip(": "))], words, action)
             )
-        )
+    if not lines:
+        raise ScriptInvalid("lines")
     return lines
 
 
-def keep_written(written, planned):
-    """Return the user's own lines, each with the action CORE planned for that place or speaker."""
-    if len(written) > MAX_LINES:
-        raise ScriptInvalid("too_many_lines")
-    lines = []
-    for index, (speaker, words) in enumerate(written):
+def same_lines(written, planned):
+    """Return the (written, planned) index pairs that hold the same line, in order.
+
+    The best alignment of the two lists, like a text comparison: a row both sides have is an
+    anchor, whatever stands between them.
+    """
+
+    def score(row, item):
+        if row[0] != item.speaker:
+            return 0
+        ours, theirs = plain_words(row[1]), plain_words(item.text)
+        if ours == theirs:
+            return 1
+        # One is the start of the other: a line over two rows, or one CORE cut short.
+        if f"{theirs} ".startswith(f"{ours} ") or f"{ours} ".startswith(f"{theirs} "):
+            return 0.9
+        ratio = SequenceMatcher(None, ours, theirs, autojunk=False).ratio()
+        return ratio if ratio >= SAME_LINE else 0
+
+    best = {}
+    for a in range(len(written), -1, -1):
+        for b in range(len(planned), -1, -1):
+            if a == len(written) or b == len(planned):
+                best[a, b] = (0, ())
+                continue
+            choices = [best[a + 1, b], best[a, b + 1]]
+            if value := score(written[a], planned[b]):
+                total, pairs = best[a + 1, b + 1]
+                choices.append((total + value, ((a, b), *pairs)))
+            best[a, b] = max(choices, key=lambda item: item[0])
+    return best[0, 0][1]
+
+
+def keep_written(written, planned, request):
+    """Return the conversation the user wrote, in their words, with the actions CORE planned.
+
+    ``written`` are the rows in the exact form "Name: words"; CORE also reads other forms ("Bố
+    nói: ..."), and leaves out a cast list in front. So a row both have takes the user's words, a
+    row only CORE has stays, and a row CORE lost comes back.
+    """
+
+    def ours(row, item=None):
+        speaker, words = row
         if len(words) > LINE_CHARS:
             raise ScriptInvalid("written_line_long")
-        same = [item.action for item in planned if item.speaker == speaker]
-        action = (
-            planned[index].action
-            if index < len(planned) and planned[index].speaker == speaker
-            else same[0]
-            if same
-            else "talking calmly"
+        if item is None:
+            same = [other.action for other in planned if other.speaker == speaker]
+            return Line(speaker, words, same[0] if same else "talking calmly")
+        mine, theirs = plain_words(words), plain_words(item.text)
+        # The same words without a remark, or with the rest of the line from the next row.
+        longer = theirs != mine and f"{theirs} ".startswith(f"{mine} ")
+        if longer or (theirs == mine and re.search(r"[(\[]", words)):
+            return item
+        return Line(speaker, words, item.action)
+
+    endings = tuple(f" {plain_words(row)}" for row in request.splitlines())
+
+    def copied(items):
+        """Return whether CORE took all of these from some other form in the request."""
+        return bool(items) and all(
+            any(row.endswith(f" {plain_words(item.text)}") for row in endings)
+            for item in items
         )
-        lines.append(Line(speaker, words, action))
+
+    def between(rows, items):
+        """Merge what stands between two shared rows."""
+        if copied(items) and len(items) >= len(rows):
+            return list(items)
+        if [row[0] for row in rows] == [item.speaker for item in items]:
+            return [ours(row, item) for row, item in zip(rows, items, strict=True)]
+        return list(items) if len(items) > len(rows) else [ours(row) for row in rows]
+
+    pairs = same_lines(written, planned)
+    if not pairs:
+        # Someone CORE gave a line to is missing: a name did not match, and no line may get lost.
+        known = {who for who, _ in written} >= {item.speaker for item in planned}
+        if not known or copied(planned):
+            return planned
+        actions = planned + [None] * len(written)
+        lines = [
+            ours(row, item if item and item.speaker == row[0] else None)
+            for row, item in zip(written, actions, strict=False)
+        ]
+    else:
+        first, start = pairs[0]
+        # Rows in front of the first shared one are the cast list, unless CORE has some there too.
+        lines = between(written[:first], planned[:start]) if start else []
+        ends = [*pairs[1:], (len(written), len(planned))]
+        for (row, item), (next_row, next_item) in zip(pairs, ends, strict=True):
+            lines.append(ours(written[row], planned[item]))
+            lines += between(written[row + 1 : next_row], planned[item + 1 : next_item])
+    if len(lines) > MAX_LINES:
+        raise ScriptInvalid("too_many_lines")
     return lines
 
 
