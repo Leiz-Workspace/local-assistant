@@ -313,8 +313,8 @@ def test_real_flux3_manifest_pins_every_loaded_file_and_no_upsampler():
     assert document["local_dir"] == "models/image/flux3-image-klein-fp8r"
 
 
-def test_real_flux3_envelope_is_exclusive_only_and_the_worker_lock_matches_flux2():
-    # IMG-001 (ADR-226 §10.6): run A gave the exclusive cuda mode; run B was refused.
+def test_real_flux3_envelope_and_the_worker_lock_matches_flux2():
+    # IMG-001 (ADR-226 §10.6) gave the exclusive cuda mode; §17 the shared cuda-blocks mode.
     evidence = "docs/evidence/image-eval-001-flux3-klein-cuda-paused.json"
     assert flux.load_envelope(
         flux3.ENVELOPE, flux3.MODEL_ID, flux3.MODEL_REVISION, flux3.DEVICES
@@ -328,7 +328,14 @@ def test_real_flux3_envelope_is_exclusive_only_and_the_worker_lock_matches_flux2
                 "min_free_mib": 14336,
                 "min_available_mib": 7936,
                 "timeout_seconds": 141,
-            }
+            },
+            "cuda-blocks": {
+                "residency": "shared",
+                "max_pixels": 1048576,
+                "min_free_mib": 5376,
+                "min_available_mib": 15616,
+                "timeout_seconds": 176,
+            },
         },
     }
     assert (ROOT / evidence).is_file()
@@ -1061,6 +1068,83 @@ def test_flux3_worker_filters_fail_closed(monkeypatch, fail, code):
     fake_filters(monkeypatch, worker, fail=fail)
     stats = {}
     assert worker.filter_image(Args, object(), stats) == code
+
+
+def test_real_flux3_draws_beside_core_but_does_not_edit_there():
+    modes = flux.load_envelope(
+        flux3.ENVELOPE, flux3.MODEL_ID, flux3.MODEL_REVISION, flux3.DEVICES
+    )["modes"]
+
+    def device(free, references=0):
+        plan = flux.choose_mode(
+            ((0, free),), modes, 1024 * 1024, False, flux3.DEVICES, references
+        )
+        return plan and plan.device
+
+    assert device(5800) == "cuda-blocks"
+    assert device(5375) is None
+    # Editing was not measured in this mode.
+    assert device(5800, references=1) is None
+
+
+class FakeModule:
+    """Holds tensors and hooks like a torch module, without torch."""
+
+    def __init__(self, *values):
+        self.held = [SimpleNamespace(data=FakeData(value)) for value in values]
+        self.before, self.after = [], []
+
+    def parameters(self):
+        return self.held[:1]
+
+    def buffers(self):
+        return self.held[1:]
+
+    def register_forward_pre_hook(self, hook):
+        self.before.append(hook)
+
+    def register_forward_hook(self, hook):
+        self.after.append(hook)
+
+
+class FakeData:
+    def __init__(self, value, device="cpu"):
+        self.value, self.device = value, device
+
+    def to(self, device):
+        return FakeData(self.value, device)
+
+
+def test_flux3_blocks_visit_the_gpu_only_while_they_run():
+    worker = flux3_worker()
+    module = FakeModule("weight", "scale")
+    host = [tensor.data for tensor in module.held]
+    worker.visit_once(module)
+    for _ in range(2):
+        module.before[0](module, ())
+        assert [tensor.data.device for tensor in module.held] == ["cuda", "cuda"]
+        module.after[0](module, (), None)
+        # The very same host tensors come back, so no second copy stays in memory.
+        assert all(t.data is kept for t, kept in zip(module.held, host))
+
+
+def test_flux3_transformer_memory_is_released_before_the_picture_is_decoded(
+    monkeypatch,
+):
+    worker = flux3_worker()
+    order = []
+    transformer = FakeModule("weight", "scale")
+    vae = SimpleNamespace(
+        decode=lambda latents, return_dict: (
+            order.append(("decode", latents, return_dict)) or "picture"
+        )
+    )
+    monkeypatch.setattr(worker, "free", lambda torch: order.append("free"))
+    worker.decode_alone(SimpleNamespace(empty=lambda size: "empty"), vae, transformer)
+    assert [t.data.value for t in transformer.held] == ["weight", "scale"]
+    assert vae.decode("latents", return_dict=False) == "picture"
+    assert [t.data for t in transformer.held] == ["empty", "empty"]
+    assert order == ["free", ("decode", "latents", False)]
 
 
 def test_flux3_worker_refuses_paths_before_loading(tmp_path, monkeypatch, capsys):
