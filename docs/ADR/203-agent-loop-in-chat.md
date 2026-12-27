@@ -1265,6 +1265,40 @@ Rollback: revert the commit. No flag and no migration.
 
 **Checks.** `tests/test_proposed_weekdays.py`. Nine development turns with the real model, not a registered measurement. The first three showed the two faults above. In the six after the changes every file was the right paper with the right days, and the answers named the hours and streets that nobody gave; pages of three files were looked at. No file held a day of the week that needed the new note, so only the tests cover it.
 
-**Limits.** The model still misspells a heading in capitals now and then ("SỬ ĐƯỜNG", "CẮT NƯỚC CUNG CẤP"), and nothing mends it. Plans and timetables are asked to propose days, so nothing is listed there. A day typed without accents that could be another word ("thu nam") counts as given.
+**Limits.** Plans and timetables are asked to propose days, so nothing is listed there. A day typed without accents that could be another word ("thu nam") counts as given.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 48. The planner writes headings in small letters, the host sets the capitals (2026-12-27)
+
+**Defect.** Word files for print had misspelled headings: "THÔNG BÁO VỀ VIỆC SỬ ĐƯỜNG KHU PHỐ", "THÔNG BÁO CẮT NƯỚC CUNG CẤP" (for "chung cư").
+
+**Cause.** The model typed the headings in capitals by itself, and it misspells Vietnamese capitals. The same words in small letters, in the title of the same plan, were right. Ten requests planned with the prompt as it was gave four files with a broken heading: "SỬ ĐƯỜNG", "KHI PHỐ", "BIÊN BẢN HOEP", "TẬP DỪNG".
+
+**Decision.**
+
+- *Prompt* (`HEADING_NOTE`, Word and Markdown). Each heading, the first one too, is written like an ordinary sentence. The note does not say that the host prints capitals: told so, the model typed the main heading in capitals again in all ten files.
+- *Capitals* (`plan_review.with_heading_case`). In a Word file, and in a PDF, which is made from one, the heading that opens the page as its title is put in capitals, when it has Vietnamese letters. Every other heading, and the title of the file, starts with a capital, behind "1." or "II." too. The first of several chapters is no title. A heading the user gave with "tiêu đề" stays as typed.
+- *Mistyped words* (`_right_heading`). A heading with as many words as the title, two thirds of them the same and the others close, takes the words of the title. Otherwise a word that the document has nowhere else takes the close word with the same first letter that stands next to the same neighbour in the title or the request.
+
+**Checks.** `tests/test_heading_case.py`. Development measurements with the real model at temperature 0, planning step only, not registered. The ten requests above, on the final code: no misspelled heading. They were also used to write the rules, so ten new requests were planned once on the same code: none misspelled there either. Pages of two of the three files made in whole turns were looked at.
+
+**Consequence.** Section headings that used to be in capitals are now in small letters, still bold.
+
+**Limits.** A wrong word that is a word of the document, or that has no close one in the title or the request, stays. Decks are not changed.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 49. An event the user named once does not become a weekly one (2026-12-27)
+
+**Defect.** The web check of §47 asked for a notice on a water cut "từ thứ tư đến thứ sáu". The file spoke of a cut "định kỳ", "vào các ngày thứ Tư, thứ Năm và thứ Sáu hàng tuần", and the answer repeated it. Residents would expect one every week.
+
+**Cause.** The model filled in a repeat; nothing compared it with the request.
+
+**Decision** (`plan_wording.without_repeat`, notices, when the request names a day and no repeat). "Hàng tuần" and "mỗi tuần" go when they stand right behind days that the user's words cover. "Định kỳ" goes when it stands right behind two words of the request ("cắt nước định kỳ"). Office hours "Thứ 2 - Thứ 6 hàng tuần" and "bảo trì định kỳ" stay, and so does every repeat when the user named one.
+
+**Checks.** `tests/test_event_named_once.py`. Development turns with the real model, not a registered measurement: the first turn still had "cắt nước định kỳ" in a paragraph with line breaks, which the rule skipped; after the fix the same request had neither word.
+
+**Limits.** Other wordings of a repeat ("cứ thứ Tư là") are not seen.
 
 Rollback: revert the commit. No flag and no migration.

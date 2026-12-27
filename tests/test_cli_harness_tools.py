@@ -94,7 +94,7 @@ def test_cli_docx_saves_the_artifact_and_assets_commands_find_it(
         assert stat.S_IMODE(written.stat().st_mode) == 0o600
         document = Document(BytesIO(written.read_bytes()))
         assert [p.text for p in document.paragraphs][:2] == [
-            "Biên bản họp",
+            "BIÊN BẢN HỌP",
             "Thống nhất lịch triển khai.",
         ]
         # The plan call and the answer call both stayed sealed.
