@@ -1,0 +1,269 @@
+"""A second look at an attached picture for a detail its text does not hold (ADR-201 §2.4)."""
+
+import asyncio
+import json
+import logging
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from apps.harness import chat_tools, picture_look, routes
+from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
+from tests.test_agent_create_tools import agent_client, answer
+from tests.test_product_harness import PREFIX, bearer
+
+SECRET = "MEO-TRANG-BEN-CUA-SO"
+ASK = "Mắt con mèo màu gì?"
+SEEN = "Mắt mèo màu vàng lục."
+
+
+def item(name="meo.jpg", content=SECRET, kept=True):
+    """One attached picture as the browser sends it."""
+    return routes.ChatAttachment(
+        name=name, content=content, file_id=uuid4() if kept else None
+    )
+
+
+class Asked:
+    """Inference whose closed question gets one scripted reply."""
+
+    transport = None
+
+    def __init__(self, reply):
+        self.reply, self.calls = reply, []
+
+    async def plan(self, messages, *, schema, evidence=(), **options):
+        self.calls.append((messages, schema, evidence))
+        if isinstance(self.reply, BaseException):
+            raise self.reply
+        return self.reply, {}
+
+
+def reply(look_at, question=ASK):
+    return json.dumps({"look_at": look_at, "question": question})
+
+
+def decide(asked, items, request=ASK):
+    messages = [
+        {"role": "assistant", "content": "Đây là con mèo."},
+        {"role": "user", "content": request},
+    ]
+    return asyncio.run(
+        picture_look.pictures_to_look_at(asked, items, messages, request)
+    )
+
+
+def test_the_model_names_the_picture_and_the_question():
+    items = [item("a.pdf"), item("b.jpg", "B"), item("c.webp", "C")]
+    asked = Asked(reply([2], " Mắt con mèo\nmàu gì? "))
+    assert decide(asked, items) == ((2,), ASK)
+    ((messages, schema, evidence),) = asked.calls
+    assert schema["properties"]["look_at"]["items"]["enum"] == [1, 2]
+    assert evidence == (b"Picture 1: b.jpg\n\nB", b"Picture 2: c.webp\n\nC")
+    assert "Đây là con mèo." in messages[0]["content"]
+    assert f'"user_request": "{ASK}"' in messages[0]["content"]
+
+
+@pytest.mark.parametrize(
+    "answer_text",
+    [
+        reply([]),
+        reply([1], ""),
+        reply([1], "  "),
+        reply([2]),
+        reply([0]),
+        reply([True]),
+        reply(["1"]),
+        "{}",
+        "[]",
+        "not json",
+        RuntimeError(SECRET),
+        TimeoutError(),
+    ],
+)
+def test_no_look_or_a_failed_decision_changes_nothing(answer_text, caplog):
+    caplog.set_level(logging.INFO)
+    assert decide(Asked(answer_text), [item()])[0] == ()
+    assert SECRET not in caplog.text and "meo.jpg" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "items", [[], [item(kept=False)], [item("bao-cao.docx")], [item("khong-duoi")]]
+)
+def test_nothing_is_asked_without_a_kept_picture(items):
+    asked = Asked(reply([1]))
+    assert decide(asked, items) == ((), "")
+    assert asked.calls == []
+
+
+def test_a_cancelled_decision_stops_the_turn():
+    with pytest.raises(asyncio.CancelledError):
+        decide(Asked(asyncio.CancelledError()), [item()])
+
+
+def test_a_long_text_is_shortened_for_the_decision_only():
+    asked = Asked(reply([1]))
+    decide(asked, [item(content="ạ" * 20000)])
+    shown = asked.calls[0][2][0].decode()
+    assert len(shown) < 6100 and shown.endswith("[...]")
+
+
+def second_look(monkeypatch, items, chosen, answers, limit=64000):
+    replies = iter(answers)
+
+    async def look(store, owner, picture, question, profile, *, transport=None):
+        value = next(replies)
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+    monkeypatch.setattr(picture_look, "look", look)
+    return asyncio.run(
+        picture_look.looked_at(None, uuid4(), items, chosen, ASK, "core", limit)
+    )
+
+
+def test_what_was_seen_joins_the_text_of_that_picture_only(monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    items = [item("a.jpg", "A"), item("b.jpg", "B")]
+    first, second = second_look(monkeypatch, items, (1,), [SEEN])
+    assert first is items[0]
+    assert second.content == f"B\n\n{picture_look.LOOK_LABEL}\nHỏi: {ASK}\nThấy: {SEEN}"
+    assert (second.name, second.file_id) == ("b.jpg", items[1].file_id)
+    assert items[1].content == "B"
+    assert SEEN not in caplog.text and ASK not in caplog.text
+
+
+def test_a_failed_look_keeps_the_others(monkeypatch, caplog):
+    items = [item("a.jpg", "A"), item("b.jpg", "B")]
+    answers = [ArtifactStoreError("file_not_found", 404), SEEN]
+    first, second = second_look(monkeypatch, items, (0, 1), answers)
+    assert first is items[0] and SEEN in second.content
+    assert "file_not_found" in caplog.text
+
+
+def test_an_answer_that_does_not_fit_is_left_out(monkeypatch):
+    items = [item("a.jpg", "A" * 100)]
+    assert second_look(monkeypatch, items, (0,), [SEEN], limit=150) == items
+
+
+def test_a_cancelled_look_stops_the_turn(monkeypatch):
+    with pytest.raises(asyncio.CancelledError):
+        second_look(monkeypatch, [item()], (0,), [asyncio.CancelledError()])
+
+
+def test_the_kept_original_is_read_with_the_question(monkeypatch, tmp_path):
+    owner, sent = uuid4(), []
+    root = tmp_path / "store"
+    root.mkdir(mode=0o700)
+    store = ArtifactStore(root)
+    row = store.put(owner, b"RAW", name="meo.jpg", kind="files", source="upload")
+    picture = routes.ChatAttachment(name="meo.jpg", content="A", file_id=row["id"])
+
+    def prepare(source, suffix, number, mode, limit):
+        assert (source.read(), suffix, number, mode) == (b"RAW", "jpg", 1, "vlm")
+        return {"image_base64": "UE5H", "width": 10, "height": 20}
+
+    class Adapter:
+        def __init__(self, **options):
+            sent.append(options["transport"])
+
+        async def complete_image(self, *, image, question):
+            sent.append((image.png, image.width, image.height, question))
+            return SimpleNamespace(
+                content=json.dumps({"answer": f" {SEEN}\n", "uncertainties": []})
+            )
+
+    monkeypatch.setattr(picture_look, "prepare_page", prepare)
+    monkeypatch.setattr(picture_look, "CoreVisionChatAdapter", Adapter)
+    look = picture_look.look(store, owner, picture, ASK, "core", transport="T")
+    assert asyncio.run(look) == SEEN
+    assert sent == ["T", (b"PNG", 10, 20, picture_look.LOOK + ASK)]
+    with pytest.raises(ArtifactStoreError):
+        asyncio.run(picture_look.look(store, uuid4(), picture, ASK, "core"))
+
+
+def test_the_longest_question_fits_the_vision_request():
+    longest = picture_look.LOOK + "ộ" * picture_look.QUESTION_CHARS
+    assert len(longest.encode()) <= 2048
+
+
+def chat_body(latest=ASK, field="earlier_pictures", **fields):
+    return routes.ChatInput(
+        messages=[{"role": "user", "content": latest}], **{field: [item()]}, **fields
+    )
+
+
+def gate(body, monkeypatch, *, flag="1", profile="core", store=object(), call=None):
+    monkeypatch.setenv("ASSISTANT_PICTURE_LOOK", flag)
+    asked = Asked(reply([1]))
+    service = SimpleNamespace(profile=profile, inference=asked)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(artifact_store=store))
+    )
+    wanted = asyncio.run(routes.pictures_to_look_at(body, service, request, call))
+    return wanted, len(asked.calls)
+
+
+@pytest.mark.parametrize("field", ["earlier_pictures", "attachments"])
+def test_a_turn_with_a_picture_is_decided_once(field, monkeypatch):
+    assert gate(chat_body(field=field), monkeypatch) == (((0,), ASK), 1)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"flag": "0"}, {"profile": "agent"}, {"store": None}, {"call": object()}],
+)
+def test_the_decision_is_skipped_where_no_look_is_possible(options, monkeypatch):
+    assert gate(chat_body(), monkeypatch, **options) == (None, 0)
+
+
+@pytest.mark.parametrize(
+    "latest, field",
+    [
+        ("Cảm ơn bạn", "earlier_pictures"),
+        ("Cảm ơn bạn", "attachments"),
+        ("/image một con mèo", "earlier_pictures"),
+    ],
+)
+def test_thanks_and_a_new_image_ask_nothing(latest, field, monkeypatch):
+    assert gate(chat_body(latest, field), monkeypatch) == (None, 0)
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+@pytest.mark.parametrize("field", ["earlier_pictures", "attachments"])
+def test_the_answer_reads_what_the_second_look_saw(
+    path, field, tmp_path, monkeypatch, auth_settings
+):
+    monkeypatch.setenv("ASSISTANT_PICTURE_LOOK", "1")
+
+    async def look(*args, **options):
+        return SEEN
+
+    monkeypatch.setattr(picture_look, "look", look)
+    client, inference = agent_client(
+        tmp_path, monkeypatch, [answer("Màu vàng lục.")], documents=False, image=False
+    )
+    steps, original = [], inference.action
+
+    async def action(messages, *, catalog=(), **options):
+        steps.append(options)
+        return await original(messages, catalog=catalog, **options)
+
+    inference.action = action
+    asked = Asked(reply([1]))
+    inference.plan = asked.plan
+    sent = {
+        "messages": [{"role": "user", "content": ASK}],
+        field: [item().model_dump(mode="json")],
+    }
+    with client:
+        response = client.post(PREFIX + path, headers=bearer(auth_settings), json=sent)
+    assert response.status_code == 200, response.text
+    assert len(asked.calls) == 1
+    for evidence in (steps[0]["attachments"], steps[0]["evidence"]):
+        (raw,) = evidence
+        assert SECRET.encode() in raw and SEEN.encode() in raw
+    looking = chat_tools.looking_frame().decode()
+    assert (looking in response.text) == (path == "/chat/stream")

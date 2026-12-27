@@ -475,6 +475,11 @@ def status_frame(holder):
     return sse(dict(state="waiting", holder=holder), event="status")
 
 
+def looking_frame():
+    """Encode the ``event: status`` frame shown while a picture is read again (ADR-201 §2.4)."""
+    return sse(dict(state="looking"), event="status")
+
+
 # ---------------------------------------------------------------------------------------------
 # /calc: a bounded arithmetic evaluator over a closed AST subset.
 

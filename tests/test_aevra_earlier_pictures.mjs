@@ -8,6 +8,8 @@ const { EARLIER_PICTURE_TURNS, MAX_EARLIER_PICTURES, MAX_EARLIER_PICTURE_BYTES, 
 
 const { classifyOmitted } = await import(`${AEVRA}/limits.js`);
 
+const { waitingText } = await import(`${AEVRA}/tools.js`);
+
 const user = (attachments) => ({ role: "user", content: "x", attachments });
 const assistant = { role: "assistant", content: "y" };
 const picture = (name, content = `text of ${name}`) => ({ name, content, fileId: "nope", kind: "image" });
@@ -24,6 +26,17 @@ test("a follow-up turn carries the earlier pictures' text, newest first and capp
 
 test("a message without an attachments field still counts as the current turn", () => {
   assert.deepEqual(earlierPictures([user([picture("a.jpg")]), assistant, { role: "user", content: "?" }]), [sent("a.jpg")]);
+});
+
+test("the kept file's id travels with the picture, so the server can look at it again", () => {
+  const id = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+  const path = [user([{ ...picture("a.jpg"), fileId: id }]), assistant, user([])];
+  assert.deepEqual(earlierPictures(path), [{ ...sent("a.jpg"), file_id: id.toLowerCase() }]);
+});
+
+test("the status line says a picture is being looked at", () => {
+  assert.equal(waitingText({ state: "looking" }), "Đang xem lại ảnh…");
+  assert.equal(waitingText({ state: "other" }), "");
 });
 
 test("only pictures are carried, once each, and none from an answer", () => {

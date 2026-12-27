@@ -27,9 +27,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
 from apps.api.core.conversation_auth import authenticate_principal
+from apps.api.core.deployment import vision_allowed
 from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
-from apps.harness import assistant_flags, chat_tools, edit_choices, stack_switch
+from apps.harness import (
+    assistant_flags,
+    chat_tools,
+    edit_choices,
+    picture_look,
+    stack_switch,
+)
 from apps.harness.answer_denials import (
     with_proposal_note,
     with_right_counts,
@@ -2070,6 +2077,13 @@ def outside_texts(body):
     return len(body.attachments) + len(earlier_pictures(body))
 
 
+def turn_evidence(body):
+    """Return the answer's evidence: the turn's attachments, else its earlier pictures."""
+    return [attachment_evidence(item) for item in body.attachments] or [
+        earlier_picture_evidence(item) for item in earlier_pictures(body)
+    ]
+
+
 def agent_evidence(body):
     """Return the attachments, or the earlier pictures, as an agent step reads them."""
     return [
@@ -2105,11 +2119,11 @@ def chat_options(body, owner, service, request=None):
             options.update(
                 summary_cache=BoundSummaryCache(service.summary_cache, owner),
             )
-    if body.attachments:
-        options["evidence"] = [attachment_evidence(item) for item in body.attachments]
+    evidence = turn_evidence(body)
+    if evidence:
+        options["evidence"] = evidence
     pictures = earlier_pictures(body)
     if pictures:
-        options["evidence"] = [earlier_picture_evidence(item) for item in pictures]
         LOGGER.info(
             "product_earlier_pictures_read owner_id=%s count=%d", owner, len(pictures)
         )
@@ -2147,6 +2161,48 @@ def chat_options(body, owner, service, request=None):
             LOGGER.warning("product_skill_selection_refused code=%s", error.code)
             raise HarnessError(error.code, 409) from None
     return options, None
+
+
+async def pictures_to_look_at(body, service, request, call):
+    """Decide which of the turn's pictures to see again (ADR-201 §2.4); None for none.
+
+    An explicit /tool turn, a plain greeting or thanks, a profile without vision and a turn
+    without a kept picture ask nothing. The caller holds the model admission.
+    """
+    if (
+        call is not None
+        or not assistant_flags.picture_look()
+        or not vision_allowed(service.profile)
+        or getattr(request.app.state, "artifact_store", None) is None
+        or not hasattr(service.inference, "plan")
+    ):
+        return None
+    items = tuple(body.attachments) or earlier_pictures(body)
+    messages = [item.model_dump() for item in body.messages]
+    latest = latest_user_text(messages)
+    if not items or passive_retrieval.only_courtesy(latest):
+        return None
+    chosen, question = await picture_look.pictures_to_look_at(
+        service.inference, items, messages, latest
+    )
+    return (chosen, question) if chosen else None
+
+
+async def with_looked_at(body, owner, service, request, wanted):
+    """Return a copy of ``body`` whose chosen pictures also carry what a second look showed."""
+    chosen, question = wanted
+    field = "attachments" if body.attachments else "earlier_pictures"
+    items = await picture_look.looked_at(
+        request.app.state.artifact_store,
+        owner,
+        getattr(body, field),
+        chosen,
+        question,
+        service.profile,
+        ATTACHMENT_BYTES - 1024,
+        transport=getattr(service.inference, "transport", None),
+    )
+    return body.model_copy(update={field: items})
 
 
 def workspace_catalog(request):
@@ -4395,6 +4451,10 @@ async def answer_chat(
         async with asyncio.timeout(seconds) as bound:
             try:
                 turn = with_host_clock(options)
+                wanted = await pictures_to_look_at(body, service, request, call)
+                if wanted:
+                    body = await with_looked_at(body, owner, service, request, wanted)
+                    turn["evidence"] = turn_evidence(body)
                 if agent_turn(service, body, call):
                     authorize_skill(service, owner, body, installed)
                     agent = await run_agent(
@@ -5118,12 +5178,18 @@ async def chat_stream(body: ChatInput, request: Request):
                     yield error_frame(code)
                     return
                 turn = with_tool_evidence(turn, outcome)
+            seen = body
+            wanted = await pictures_to_look_at(body, service, request, call)
+            if wanted:
+                yield chat_tools.looking_frame()
+                seen = await with_looked_at(body, owner, service, request, wanted)
+                turn["evidence"] = turn_evidence(seen)
             authorize_skill(service, owner, body, installed)
             if agent_turn(service, body, call):
                 # Each step's frames reach the client as the loop closes them; a loop failure
                 # propagates after them to the single error frame below.
                 async with contextlib.aclosing(
-                    agent_frames(body, owner, service, turn, request, installed, holder)
+                    agent_frames(seen, owner, service, turn, request, installed, holder)
                 ) as frames:
                     async for frame in frames:
                         if frame == b"data: [DONE]\n\n":
