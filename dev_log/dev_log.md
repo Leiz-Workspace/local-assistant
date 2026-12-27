@@ -10020,3 +10020,19 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Rà soát mã** (hai vòng, mỗi vòng 2 lượt độc lập có lượt kiểm chứng): vòng đầu 8 lỗi, đã sửa hết và có test. Vòng hai cho thấy danh sách từ để đoán "tệp này có dùng ảnh không" sai cả hai chiều, nên thay bằng câu hỏi có/không cho model. Đáng kể: lệnh `/docx` nói tới ảnh nhưng không nhận được ảnh; ảnh cũ lọt vào tệp mới khi xin hình minh họa; ảnh cũ chiếm chỗ của kết quả công cụ; chữ Hán trên biển hiệu bị chặn ở lượt hỏi tiếp.
 - **Đo câu hỏi có/không** với model thật (đo khi phát triển, câu tự soạn, không phải vòng đăng ký): bộ dùng để chỉnh lời nhắc 22/24 rồi 24/24; bộ giữ riêng 23/24 ở lần đầu, 24/24 sau khi nới lời nhắc cho chính câu sai. Mỗi câu khoảng 0,4 s.
 - **Còn lại:** ảnh quá 5 lượt trước, và chi tiết không có trong phần mô tả, vẫn chưa trả lời được.
+
+## 2026-12-27 — ADR-083: Mwmbl thay Mojeek làm nguồn tìm kiếm dự phòng
+
+- **Lý do:** Mojeek không còn kết nối được từ máy này, nên tìm kiếm web không có dự phòng.
+- **Không dùng DuckDuckGo:** chủ dự án chọn trước, nhưng bộ `duckduckgo web` của SearXNG tự giải thử thách chống bot, và 12/12 câu thử qua adapter đều rỗng rồi quay về Yandex.
+- **Sửa:** Yandex trước, Mwmbl dự phòng (chủ dự án chọn). Mwmbl trả tới khoảng 60 dòng một trang, adapter từ chối trang quá 50 dòng, nên nâng giới hạn lên 100.
+- **Thử với Yandex bị tắt giả lập:** 17/18 câu có kết quả (trước khi nâng giới hạn là 15/18); một câu tiếng Việt không dấu không ra kết quả.
+- **Còn lại:** chưa bật. Phải đổi `settings.yml` ở kho máy chủ, tạo lại container SearXNG và khởi động lại app cùng lúc. Mwmbl ít kết quả, chỉ hợp làm dự phòng.
+
+## 2026-12-27 — ADR-067: bỏ Trafilatura, sửa lỗi không mở được trang
+
+- **Quyết định của chủ dự án:** "Bỏ, sửa lỗi trang". Trafilatura đã gỡ khỏi mã nguồn và `uv.lock`: 43/56 câu đúng, so với 52/56 của cách đọc hiện tại.
+- **Nguyên nhân:** 10 trang bị chính quy tắc của Aevra từ chối: trang nén gzip, liên kết canonical lặp lại, thẻ meta ghi sai loại tệp, một byte hỏng trong trang dài, trang quá nhiều thẻ, trang trả lời chậm hơn 3 giây.
+- **Kết quả đo:** mở 97 trang thật hai lần mỗi bản, xen kẽ: bản cũ được 75 và 73, bản mới 84 và 83; chữ đọc ra giống hệt cách cũ trên 74 trang lưu và 20.000 trang sinh ngẫu nhiên.
+- **Lỗi trang cố ý phá (có cả trong bản đang chạy):** một trang 450 KB làm bộ đọc trang dùng 17,5 GB RAM và app Claude bị tắt lúc 18:42; một thẻ có rất nhiều thuộc tính làm app đứng 19 giây. Đã sửa: đọc một lượt, trong tiến trình riêng có giới hạn 5 giây và 1 GiB.
+- **Còn lại:** trang chặn robot, trang chỉ hiện chữ bằng JavaScript, chứng chỉ hết hạn, máy chủ chết.

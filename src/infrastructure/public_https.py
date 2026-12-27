@@ -4,6 +4,7 @@ import asyncio
 import logging
 import socket
 import ssl
+import zlib
 
 import h11
 
@@ -21,10 +22,27 @@ from src.application.services.web_fetch_tasks import finish_owned, spawn_owned
 
 logger = logging.getLogger(__name__)
 STAGE_SECONDS = 3
+# A site that builds its page on request often starts to answer after more than one stage.
+RESPONSE_SECONDS = 8
 CLOSE_SECONDS = 1
 MAX_WIRE_BYTES = FETCH_BODY_BYTES
 MAX_BODY_BYTES = FETCH_BODY_BYTES
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def gunzip(body):
+    """Undo the one complete gzip layer some servers send unasked, within the same body limit."""
+    stream = zlib.decompressobj(wbits=31)
+    try:
+        plain = stream.decompress(body, MAX_BODY_BYTES + 1)
+    except zlib.error:
+        raise WebFetchError("web_fetch_encoding_unsupported") from None
+    if len(plain) > MAX_BODY_BYTES:
+        raise WebFetchError("web_fetch_body_limit")
+    if not stream.eof or stream.unused_data:
+        raise WebFetchError("web_fetch_encoding_unsupported")
+    logger.info("web_fetch_gzip_decoded wire=%d bytes=%d", len(body), len(plain))
+    return plain
 
 
 async def system_lookup(host):
@@ -120,9 +138,9 @@ class WireReader:
         self.reader = reader
         self.received = 0
 
-    async def read(self):
+    async def read(self, seconds=None):
         """Read at most8192bytes under a stage deadline and reject the complete2MiB wire ceiling."""
-        async with asyncio.timeout(STAGE_SECONDS):
+        async with asyncio.timeout(STAGE_SECONDS if seconds is None else seconds):
             chunk = await self.reader.read(8192)
         self.received += len(chunk)
         if self.received > MAX_WIRE_BYTES:
@@ -155,7 +173,7 @@ class WireReader:
                 return event, bytes(raw[end:]), tuple(headers)
             if len(raw) > 16384:
                 raise WebFetchError("web_fetch_header_limit")
-            chunk = await self.read()
+            chunk = await self.read(None if raw else RESPONSE_SECONDS)
             if not chunk:
                 raise WebFetchError("web_fetch_http_invalid")
             raw.extend(chunk)
@@ -259,8 +277,17 @@ class PublicHTTPSClient:
                 return PublicResponse(event.status_code, headers, b"", pin)
             if event.status_code != 200:
                 raise WebFetchError("web_fetch_http_status")
-            representation(headers, MAX_BODY_BYTES)
+            gzipped = header_map(headers).get("content-encoding", "").lower() == "gzip"
+            representation(headers, MAX_BODY_BYTES, gzip=gzipped)
             body = await wire.body(connection, initial)
+            if gzipped:
+                body = gunzip(body)
+                # These two describe the compressed bytes, not the returned ones.
+                headers = tuple(
+                    row
+                    for row in headers
+                    if row[0].lower() not in {"content-encoding", "content-length"}
+                )
             logger.info("web_fetch_https_complete")
             return PublicResponse(200, headers, body, pin)
         except asyncio.CancelledError:

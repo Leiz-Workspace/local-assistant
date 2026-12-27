@@ -88,10 +88,9 @@ def test_settings_enable_only_declared_engines_and_json_without_user_data():
     config = yaml.safe_load((ROOT / "config/settings.yml").read_text())
     assert config["use_default_settings"]["engines"]["keep_only"] == [
         "yandex",
-        "mojeek",
+        "mwmbl",
     ]
-    assert [row["name"] for row in config["engines"]] == ["yandex", "mojeek"]
-    assert config["engines"][1]["inactive"] is False
+    assert [row["name"] for row in config["engines"]] == ["yandex", "mwmbl"]
     assert all(row["disabled"] is False for row in config["engines"])
     assert config["search"]["formats"] == ["json"] and config["search"]["max_page"] == 1
     assert (

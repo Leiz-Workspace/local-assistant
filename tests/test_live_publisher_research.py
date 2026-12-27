@@ -380,9 +380,11 @@ async def test_deadline_joins_dependency_cleanup_before_failure(stage, monkeypat
     held = research if stage == "discovery" else client
     held.hold = True
     held.release.set()
-    monkeypatch.setattr(
-        module, "TOTAL_SECONDS" if stage == "discovery" else "SOURCE_SECONDS", 0.01
-    )
+    if stage == "discovery":
+        monkeypatch.setattr(module, "TOTAL_SECONDS", 0.01)
+    else:
+        # Long enough for the parent page to be read in its own process.
+        monkeypatch.setattr(module, "SOURCE_SECONDS", 1)
     service = LivePublisherResearchService(research, number=9112, client=client)
     expected = (
         "live_research_timeout" if stage == "discovery" else "live_source_timeout"

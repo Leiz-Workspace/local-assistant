@@ -234,12 +234,14 @@ def header_map(headers):
     return result
 
 
-def representation(headers, max_bytes=DEFAULT_BODY_BYTES):
-    """Require one static identity-encoded UTF-8/ASCII representation without guessing another codec or media type."""
+def representation(headers, max_bytes=DEFAULT_BODY_BYTES, *, gzip=False):
+    """Require one static UTF-8/ASCII representation; gzip only for the client that decodes it itself."""
     if type(max_bytes) is not int or not 1 <= max_bytes <= FETCH_BODY_BYTES:
         raise WebFetchError("web_fetch_internal")
     values = header_map(headers)
-    if values.get("content-encoding", "identity").lower() != "identity":
+    if values.get("content-encoding", "identity").lower() != (
+        "gzip" if gzip else "identity"
+    ):
         raise WebFetchError("web_fetch_encoding_unsupported")
     if "transfer-encoding" in values and "content-length" in values:
         raise WebFetchError("web_fetch_http_invalid")
