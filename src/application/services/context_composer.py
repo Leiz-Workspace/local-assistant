@@ -36,7 +36,12 @@ from src.application.services.context_reduction import (
     reduce_history,
     input_limit,
 )
-from src.application.services.host_clock import asks_time, date_line, time_line
+from src.application.services.host_clock import (
+    asks_time,
+    date_line,
+    local_time,
+    time_line,
+)
 from src.application.services.compact_summary import (
     escape_summary_tag,
     render_carrier,
@@ -46,6 +51,7 @@ from src.application.services.compact_summary import (
 from src.application.services.context_stubs import apply_tool_stubs
 from src.application.services.source_output_contract import NAME, INSTRUCTIONS
 from src.application.services.special_literals import require_current_binding
+from src.application.services.vietnam_calendar import calendar_note
 from src.application.services.passive_retrieval import PASSIVE_NOTE
 from src.application.services.review_output_contract import (
     NAME as REVIEW_NAME,
@@ -157,7 +163,12 @@ def writes_english(text):
 
 
 def with_time_line(messages, now):
-    """Close the current user turn with the clock time line; other rows stay as sent.
+    """Close the current user turn with the clock time line; other rows stay as sent."""
+    return with_host_line(messages, time_line(now))
+
+
+def with_host_line(messages, line):
+    """Close the current user turn with one host line; other rows stay as sent.
 
     A text turn ends at the user message; an O3 agent turn (ADR-212 §5.1) carries
     assistant tool-call and role `tool` rows after it, and the line still lands on
@@ -167,7 +178,7 @@ def with_time_line(messages, now):
     if messages and messages[-1]["role"] == "user":
         current = messages[-1]
         return messages[:-1] + [
-            {"role": "user", "content": current["content"] + "\n\n" + time_line(now)}
+            {"role": "user", "content": current["content"] + "\n\n" + line}
         ]
     agent_turn = False
     for index in range(len(messages) - 1, -1, -1):
@@ -185,7 +196,7 @@ def with_time_line(messages, now):
                 + [
                     {
                         "role": "user",
-                        "content": current["content"] + "\n\n" + time_line(now),
+                        "content": current["content"] + "\n\n" + line,
                     }
                 ]
                 + messages[index + 1 :]
@@ -295,6 +306,7 @@ async def compose_context(
     memory=None,
     answer_language=False,
     clock_time=None,
+    calendar=None,
     identity=False,
     instructions=None,
     compact=None,
@@ -433,6 +445,13 @@ async def compose_context(
         if asked:
             messages = with_time_line(messages, now)
             time_chars = len(messages[-1]["content"]) - len(query)
+        # ADR-233: the dates the message is about, worked out by the host. A caller that
+        # decides ``clock_time`` itself (a measured decision request) gets none unless it asks.
+        wanted = clock_time is None if calendar is None else calendar
+        note = calendar_note(query, local_time(now).date()) if wanted else ""
+        if note:
+            messages = with_host_line(messages, note)
+            time_chars += len(note) + 2
         if identity:
             # Answer requests of a live turn only (they always carry the host clock):
             # decision and plan requests, and answers composed without a clock (benchmarks,

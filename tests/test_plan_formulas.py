@@ -1,0 +1,487 @@
+"""Workbook formulas mended from the shape of their table (ADR-233)."""
+
+import json
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from apps.harness import document_tools
+from apps.harness.chat_tools import ToolCall
+from src.application.services import plan_formulas, plan_review
+from src.application.services.office_plan_contract import validate_plan
+from src.application.services.plan_formulas import (
+    mended_formulas,
+    only_a_name_is_wrong,
+    with_counted_totals,
+)
+from tests.test_planner_read_data import NOW
+
+
+def book(*rows, header=True, **more):
+    sheet = {"name": "Bảng", "header": header, "rows": [list(row) for row in rows]}
+    return {"title": "Bảng tính", "sheets": [{**sheet, **more}]}
+
+
+def formula(decoded, row, column):
+    return mended_formulas(decoded)["sheets"][0]["rows"][row][column]["formula"]
+
+
+def test_a_name_of_a_row_means_the_cell_beside_it():
+    """2026-12-27: interest on 100 million was kept as text and showed no number."""
+    plan = book(
+        ["Số tiền gửi (VND)", 100000000],
+        ["Kỳ hạn (tháng)", 12],
+        ["Lãi suất (%/năm)", 5.4],
+        [
+            "Lãi (VND)",
+            "=ROUND([@Số tiền gửi (VND)] * [@Lãi suất (%/năm)] / 100 * [@Kỳ hạn (tháng)] / 12, 0)",
+        ],
+        ["Tổng", "=[@Số tiền gửi (VND)] + [@Lãi (VND)]"],
+        header=False,
+    )
+    assert formula(plan, 3, 1) == "=ROUND(B1 * B3 / 100 * B2 / 12, 0)"
+    assert formula(plan, 4, 1) == "=B1 + B4"
+    cells = validate_plan("xlsx", mended_formulas(plan))["sheets"][0]["rows"]
+    assert all(plan_review.formula_of(cells[row][1]) for row in (3, 4))
+
+
+def test_a_name_of_a_column_is_found_under_a_title_line():
+    plan = book(
+        ["DỰ TOÁN"],
+        ["Món", "Đơn giá", "Số suất", "Thành tiền"],
+        ["Gỏi", 250000, 20, "=[@Đơn giá]*[@Số suất]"],
+    )
+    assert formula(plan, 2, 3) == "=B3*C3"
+
+
+def test_a_name_that_is_unclear_is_left_alone():
+    plan = book(["A", "Giá", "Giá", "B"], ["x", 1, 2, {"formula": "=[@Giá]*2"}])
+    assert formula(plan, 1, 3) == "=[@Giá]*2"
+
+
+@pytest.mark.parametrize(
+    "net,expected",
+    [
+        ("=B2-C2-E2", "=B2-E2"),
+        ("=B2-E2", "=B2-E2"),
+        ("=B2+C2-E2", "=B2+C2-E2"),
+        ("=B2-C2-D2", "=B2-C2-D2"),
+        ("=ROUND(B2-C2-E2, 0)", "=ROUND(B2-C2-E2, 0)"),
+    ],
+)
+@pytest.mark.parametrize("total", ["=C2+D2", "=SUM(C2:D2)"])
+def test_a_deduction_is_not_taken_twice(net, expected, total):
+    """2026-12-27: a pay sheet subtracted the insurance and then the total that holds it."""
+    plan = book(
+        ["Tên", "Thu nhập", "BHXH", "BHYT", "Tổng khấu trừ", "Thực lĩnh"],
+        ["An", 100, "=B2*0.08", "=B2*0.015", total, {"formula": net}],
+    )
+    assert formula(plan, 1, 5) == expected
+
+
+def test_the_unit_is_not_multiplied_behind_value():
+    plan = book(
+        ["Hạng mục", "Đơn vị tính", "Đơn giá", "Tổng số lượng", "Thành tiền"],
+        ["Thực đơn", "Bàn", 5000000, 2, "=IFERROR(VALUE(B2)*VALUE(D2),0)"],
+    )
+    checked = validate_plan("xlsx", plan)
+    faults = plan_review.formula_faults(checked)
+    assert [(fault.cell, fault.why) for fault in faults] == [("E2", "text")]
+    mended = plan_review.mend_products(plan, checked, faults)
+    assert mended["sheets"][0]["rows"][1][4]["formula"] == "=C2*D2"
+
+
+@pytest.mark.asyncio
+async def test_a_chart_that_cannot_be_drawn_does_not_cost_the_file(monkeypatch):
+    chart = {"type": "column", "data": "B2:Z90"}
+    decoded = book(["Tên", "Lãi"], ["An", 5.4], ["Bình", 6], charts=[chart])
+
+    class Planner:
+        async def plan(self, messages, **_):
+            return json.dumps(decoded), {}
+
+    monkeypatch.setattr(document_tools, "planner", lambda tools: Planner())
+    call = ToolCall("xlsx", "Bảng lãi", messages=(), owner_text="Bảng lãi có biểu đồ")
+    tools = SimpleNamespace(clock=lambda: NOW)
+    _, plan = await document_tools.write_plan(tools, uuid4(), call, "xlsx", [])
+    assert plan["sheets"][0]["charts"] == [] and len(plan["sheets"][0]["rows"]) == 3
+
+
+def test_a_typed_total_becomes_a_sum():
+    """2026-12-27: costs of 16.500.000 đ stood over a typed total of 17.000.000 đ."""
+    plan = book(
+        ["Mục", "Số lượng", "Tổng"],
+        ["Vé", 4, 8000000],
+        ["Phòng", 3, "=B3*800000"],
+        ["TỔNG CHI PHÍ", None, 17000000],
+    )
+    rows = with_counted_totals(plan)["sheets"][0]["rows"]
+    assert rows[3][2] == {"formula": "=SUM(C2:C3)"}
+    assert rows[1:3] == plan["sheets"][0]["rows"][1:3]
+    assert plan["sheets"][0]["rows"][3][2] == 17000000
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [["Chức vụ", "Tuổi"], ["An", 40], ["Bình", 41], ["Tổng giám đốc", 50]],
+        [["Mục", "Tiền"], ["Vé", 5], ["Tổng cộng", 9]],
+        [["Tổng chi phí", 17000000], ["Số người", 4], ["Mỗi người", 4250000]],
+    ],
+)
+def test_other_typed_numbers_are_kept(rows):
+    assert with_counted_totals(book(*rows)) == book(*rows)
+
+
+def test_a_mean_over_a_name_and_a_row_below_the_table_are_faults():
+    plan = book(
+        ["STT", "Tên", "Toán", "Văn", "Anh", "ĐTB", "Thưởng"],
+        [1, "An", 9.5, 8, 7.5, "=AVERAGE(B2:D2)", "=C9*2"],
+    )
+    faults = plan_review.formula_faults(validate_plan("xlsx", plan))
+    assert [(fault.cell, fault.why) for fault in faults] == [
+        ("F2", "text"),
+        ("G2", "outside"),
+    ]
+    plan["sheets"][0]["rows"][1][5:] = ["=AVERAGE(C2:E2)", "=C2*2"]
+    assert plan_review.formula_faults(validate_plan("xlsx", plan)) == []
+
+
+def test_the_planner_is_told_to_name_columns_from_the_start():
+    """Told only after a refusal, it counted columns and missed the one with the row number."""
+    assert "[@Header]" in document_tools.INSTRUCTIONS["xlsx"]
+
+
+@pytest.mark.parametrize(
+    "written,right",
+    [
+        ("=[@Đơn giá]*[@Số lượng]*(1-[@Giảm giá]/100)", "=B2*C2*(1-D2/100)"),
+        ("=Table1[@Đơn giá]*2", "=B2*2"),
+        ("=[@[Giảm giá (%)]]*2", "=D2*2"),
+        ('=IF([@Đơn giá]>0,"[@Đơn giá]","")', '=IF(B2>0,"[@Đơn giá]","")'),
+        ("=[1]Sheet1!A1", "=[1]Sheet1!A1"),
+        ("=[@Không có]*2", "=[@Không có]*2"),
+    ],
+)
+def test_a_column_name_may_lack_its_unit(written, right):
+    plan = book(
+        ["Mặt hàng", "Đơn giá", "Số lượng", "Giảm giá (%)", "Thành tiền"],
+        ["Bút", 5000, 50, 10, {"formula": written}],
+    )
+    assert formula(plan, 1, 4) == right
+
+
+@pytest.mark.parametrize("name", ["[@Thành tiền]", "[Thành tiền]", "Bang[Thành tiền]"])
+def test_a_column_name_in_a_total_row_means_the_column(name):
+    plan = book(
+        ["Mặt hàng", "Thành tiền"],
+        ["Bút", 5000],
+        ["Vở", 7000],
+        ["Tổng doanh thu", {"formula": f"=SUM({name})"}],
+    )
+    assert formula(plan, 3, 1) == "=SUM(B2:B3)"
+
+
+@pytest.mark.parametrize(
+    "cell,right",
+    [
+        ({"formula": "B2*2", "bold": True}, {"formula": "=B2*2", "bold": True}),
+        ({"formula": 5400000}, {"value": 5400000}),
+        ({"formula": "5400000"}, {"value": 5400000.0}),
+        ({"formula": ""}, {"value": None}),
+    ],
+)
+def test_a_formula_slot_is_put_in_order(cell, right):
+    plan = book(["Tên", "Số", "Kết quả"], ["An", 5, cell])
+    assert mended_formulas(plan)["sheets"][0]["rows"][1][2] == right
+
+
+@pytest.mark.asyncio
+async def test_a_formula_broken_twice_does_not_cost_the_file(monkeypatch):
+    """2026-12-27: two of six workbooks were lost to one name the host could not place."""
+    decoded = book(["Tên", "Lãi", "Cộng"], ["An", 5.4, "=B2*2"], ["Bình", 6, None])
+    decoded["sheets"][0]["rows"][2][2] = {"formula": "=[@Không có]*2", "bold": True}
+    asked = []
+
+    class Planner:
+        async def plan(self, messages, **_):
+            asked.append(messages)
+            return json.dumps(decoded), {}
+
+    monkeypatch.setattr(document_tools, "planner", lambda tools: Planner())
+    call = ToolCall("xlsx", "Bảng lãi", messages=(), owner_text="Bảng lãi")
+    tools = SimpleNamespace(clock=lambda: NOW)
+    decoded, plan = await document_tools.write_plan(tools, uuid4(), call, "xlsx", [])
+    rows = plan["sheets"][0]["rows"]
+    assert len(asked) == 2 and rows[2][2]["value"] == "Chưa tính được"
+    assert rows[1][2]["formula"] == "=B2*2" or rows[1][2]["value"] == "=B2*2"
+    lines = document_tools.workbook_lines(call, plan)
+    assert any("Chưa tính được" in line and "Bảng!C3" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "=[1]Sheet1!A1",
+        '=WEBSERVICE("http://x")',
+        "=cmd|'/c calc'!A1",
+        "=[@Tên]&[b.xlsx]S!A1",
+    ],
+)
+def test_only_a_wrong_name_is_forgiven(formula):
+    assert not only_a_name_is_wrong(formula, ["Bảng"])
+
+
+QUARTERS = ["Chi nhánh", "Q1", "Q2", "Q3", "Q4", "Tổng"]
+
+
+@pytest.mark.parametrize("written", ["=SUM([@Q1]:[@Q4])", "=SUM(Q1:Q4)", "=SUM(B2:E2)"])
+def test_a_column_titled_like_a_cell_is_the_column(written):
+    plan = book(QUARTERS, ["A", 100, 120, 130, 150, {"formula": written}])
+    assert formula(plan, 1, 5) == "=SUM(B2:E2)"
+
+
+def test_a_total_reads_its_own_column():
+    plan = book(
+        QUARTERS[:4],
+        ["A", 100, 120, 130],
+        ["B", 80, 90, 95],
+        ["Tổng", *({"formula": f"=SUM({c}2:{c}3)"} for c in "ABC")],
+        ["Cao nhất", {"formula": "=MAX(C2:C3)"}, None, None],
+    )
+    assert [formula(plan, 3, place) for place in (1, 2, 3)] == [
+        "=SUM(B2:B3)",
+        "=SUM(C2:C3)",
+        "=SUM(D2:D3)",
+    ]
+    assert formula(plan, 4, 1) == "=MAX(C2:C3)"
+
+
+def test_a_default_sheet_name_and_a_blank_neighbour_are_found():
+    plan = book(
+        ["Mục", "Tiền", "Ghi chú"],
+        ["Vé", 16],
+        ["Tổng chi phí", {"formula": "=SUM(B2:B2)"}],
+        ["Mỗi người", {"formula": "=C3/4"}],
+    )
+    plan["sheets"].append(
+        {"name": "Tóm tắt", "rows": [["Tổng", {"formula": "=Sheet1!C3"}]]}
+    )
+    mended = mended_formulas(plan)["sheets"]
+    assert mended[0]["rows"][3][1]["formula"] == "=B3/4"
+    assert mended[1]["rows"][0][1]["formula"] == "='Bảng'!B3"
+
+
+def test_crossed_brackets_and_a_table_further_up():
+    plan = book(
+        ["Giá", "Giảm giá (%)", "Tiền"],
+        [100, 10, {"formula": "=[@[Giá]]*(1-[@[Giảm giá (%]])/100)"}],
+        ["Kết quả", "Sau thuế", "Ghi chú"],
+        [None, {"formula": "=[@Tiền]*2"}, None],
+    )
+    assert formula(plan, 1, 2) == "=A2*(1-B2/100)"
+    assert formula(plan, 3, 1) == "=C2*2"
+
+
+def test_a_right_formula_and_an_empty_form_stay_as_they_are():
+    plan = book(
+        ["Khoản", "Số tiền", "Ghi chú"],
+        ["Điện", None, None],
+        ["Nước", None, None],
+        ["Tổng cộng", {"formula": "=SUM(B2:B3)"}, None],
+        ["Mỗi người", {"formula": "=B2/4"}, None],
+    )
+    assert mended_formulas(plan) == plan
+
+
+def test_a_row_with_a_cell_left_out_is_not_guessed():
+    """2026-12-27: 12 months stood under "Số tiền gửi"; a guess would have shown a wrong sum."""
+    plan = book(
+        ["Thông tin", "Số tiền gửi", "Kỳ hạn"],
+        [100000000, 12],
+        ["Kết quả", "Tiền lãi", "Ghi chú"],
+        [None, {"value": "=[@Số tiền gửi]*2"}, None],
+    )
+    assert mended_formulas(plan) == plan
+    call = ToolCall("xlsx", "Tính lãi", messages=(), owner_text="Tính lãi")
+    checked = validate_plan("xlsx", plan)
+    note, faults = document_tools.plan_faults(call, "xlsx", plan, checked)
+    # The short row and the name that would have read it.
+    assert faults == 2 and "Bảng!B4" in note and "Bảng!2" in note
+
+
+def test_a_column_named_twice_is_the_whole_column():
+    """2026-12-27: "SUM([@Vật liệu]:[@Vật liệu])" was refused twice and the file was lost."""
+    plan = book(
+        ["Mô tả", "Vật liệu (VNĐ)", "Nhân công (VNĐ)", "Phát sinh"],
+        ["Bê tông", None, None, None],
+        ["Gạch", None, None, None],
+        ["Tổng chi phí", "=SUM([@Vật liệu (VNĐ)]:[@Vật liệu (VNĐ)])", None, None],
+        ["Phát sinh 10%", None, None, "=[@Tổng chi phí]*0.1"],
+    )
+    assert formula(plan, 3, 1) == "=SUM(B2:B3)"
+    assert formula(plan, 4, 3) == "=B4*0.1"
+
+
+def workbook_faults(plan):
+    call = ToolCall("xlsx", "Bảng", messages=(), owner_text="Lập bảng")
+    checked = validate_plan("xlsx", plan)
+    note, count = document_tools.plan_faults(call, "xlsx", plan, checked)
+    return note, count, " ".join(document_tools.workbook_lines(call, checked))
+
+
+def test_numbers_under_the_wrong_titles_are_a_fault():
+    plan = book(["Thông tin", "Số tiền gửi", "Kỳ hạn"], [100000000, 12])
+    note, count, lines = workbook_faults(plan)
+    assert count == 1 and "Bảng!2" in note and "sai cột" in lines
+    plan = book(["Thông tin", "Số tiền gửi", "Kỳ hạn"], [None, 100000000, 12])
+    assert workbook_faults(plan) == ("", 0, "")
+    plan = book(["STT", "Giá", "Ghi chú"], [1, 5000], [2, 6000])
+    assert workbook_faults(plan) == ("", 0, "")
+
+
+def test_an_empty_result_column_is_a_fault():
+    """2026-12-27: the answer said the formulas were there; the columns held nothing."""
+    titles = ["Tháng", "Doanh thu", "Chi phí", "Lợi nhuận"]
+    plan = book(titles, *([f"Tháng {n}", None, None, None] for n in (1, 2)))
+    note, count, lines = workbook_faults(plan)
+    assert count == 1 and "Lợi nhuận" in note and "chưa có công thức" in lines
+    rows = [[f"Tháng {n}", None, None, f"=B{n + 1}-C{n + 1}"] for n in (1, 2)]
+    plan = book(titles, *rows)
+    note, _, lines = workbook_faults(plan)
+    assert (
+        "hold a result and are empty" not in note and "chưa có công thức" not in lines
+    )
+
+
+@pytest.mark.parametrize(
+    "title,written,right",
+    [
+        ("Tỷ trọng (%)", "=D2/SUM(B2:B3)*100", "=D2/SUM(D2:D3)*100"),
+        ("Tỷ trọng (%)", "=D2/SUM(D2:D3)*100", "=D2/SUM(D2:D3)*100"),
+        ("So với quý 1", "=D2/SUM(B2:B3)*100", "=D2/SUM(B2:B3)*100"),
+    ],
+)
+def test_a_share_is_of_its_own_total(title, written, right):
+    plan = book(
+        ["Chi nhánh", "Q1", "Q2", "Tổng", title],
+        ["A", 1, 2, "=B2+C2", {"formula": written}],
+        ["B", 3, 4, "=B3+C3", None],
+    )
+    assert formula(plan, 1, 4) == right
+
+
+def test_a_total_reads_the_rows_it_names_and_not_itself():
+    plan = book(
+        ["Mô tả", "Vật liệu", "Phát sinh 10%", "Tổng cộng"],
+        ["Gạch", None, None, "=[@Vật liệu]+[@Phát sinh 10%]"],
+        ["Tổng chi phí", "=SUM(B2:B2)", None, None],
+        ["Phát sinh 10%", None, "=[@Tổng chi phí]*0.1", None],
+        ["Tổng dự toán", None, None, "=[@Tổng chi phí]+[@Phát sinh 10%]"],
+    )
+    assert formula(plan, 1, 3) == "=B2+C2"
+    assert formula(plan, 4, 3) == "=B3+C4"
+
+
+@pytest.mark.parametrize(
+    "written,right",
+    [
+        ("=[@[Nguyên giá (VNĐ)]-@[Thanh lý (VNĐ)]]/[@[Số năm]]", "=(B2-C2)/D2"),
+        ("=[@[Nguyên giá (VNĐ)] - @[Thanh lý (VNĐ)]] / @[Số năm]", "=(B2-C2) / D2"),
+        ("=([@Nguyên giá (VNĐ)] / @[Số năm]) * 100", "=(B2 / D2) * 100"),
+    ],
+)
+def test_an_at_sign_outside_the_brackets_is_understood(written, right):
+    plan = book(
+        ["Thiết bị", "Nguyên giá (VNĐ)", "Thanh lý (VNĐ)", "Số năm", "Khấu hao"],
+        ["Máy in", 9000000, 1000000, 4, {"formula": written}],
+    )
+    assert formula(plan, 1, 4) == right
+
+
+@pytest.mark.parametrize(
+    "written,shown",
+    [
+        ("=B2*5%", "#,##0"),
+        ("=(B2+C2)*0.08", "#,##0"),
+        ("=C2/B2*100", "0.00"),
+        ("=ROUND(C2/B2*100, 2)", "0.00"),
+        ("=C2/B2", "0.00%"),
+    ],
+)
+def test_money_is_not_shown_as_a_percentage(written, shown):
+    cell = {"formula": written, "number_format": "0.00%"}
+    plan = book(["Hộ", "Tiền", "Phí", "Thuế"], ["An", 90000, 10000, cell])
+    kept = mended_formulas(plan)["sheets"][0]["rows"][1][3]
+    assert kept == {"formula": written, "number_format": shown}
+
+
+SAVINGS = ["Tháng", "Tiền gửi", "Lãi", "Số dư"]
+
+
+def savings(interest, balance, months=4):
+    """The formulas of a savings plan whose rows all hold the same two formulas."""
+    rows = [
+        [month, 5000000, {"formula": interest}, {"formula": balance}]
+        for month in range(1, months + 1)
+    ]
+    plan = {
+        "title": "Tiết kiệm",
+        "sheets": [{"name": "Bảng", "header": True, "rows": [SAVINGS, *rows]}],
+    }
+    mended = plan_formulas.mended_formulas(plan)["sheets"][0]["rows"][1:]
+    return [[cell["formula"] for cell in row[2:]] for row in mended]
+
+
+@pytest.mark.parametrize(
+    ("interest", "balance"),
+    [
+        ("=[^Số dư]*0.4%", "=[^Số dư]+[@Tiền gửi]+[@Lãi]"),
+        ("=[@Số dư]-1]*0.4%", "=[@Số dư]-1]+[@Tiền gửi]+[@Lãi]"),
+        ("=[@[^Số dư]]*0.4%", "=[@Số dư]+[@Tiền gửi]+[@Lãi]"),
+        ("=^[[Số dư]]*0.4%", "=^[Số dư]+[@Tiền gửi]+[@Lãi]"),
+        ("=[^[[Số dư]]]*0.4%", "=[^[Số dư]]+[@[Tiền gửi]]+[@Lãi]"),
+    ],
+)
+def test_the_row_above_has_a_name(interest, balance):
+    """2026-12-27: a plan for a running balance could not name the month before."""
+    assert savings(interest, balance)[:3] == [
+        ["=0*0.4%", "=0+B2+C2"],
+        ["=D2*0.4%", "=D2+B3+C3"],
+        ["=D3*0.4%", "=D3+B4+C4"],
+    ]
+
+
+def test_a_total_over_its_own_column_is_not_the_row_above():
+    rows = [["Tên", "Tiền"], ["A", 5], ["B", 6], ["Tổng", {"formula": "=SUM([@Tiền])"}]]
+    plan = {"title": "A", "sheets": [{"name": "B", "header": True, "rows": rows}]}
+    last = plan_formulas.mended_formulas(plan)["sheets"][0]["rows"][3][1]
+    assert last["formula"] == "=SUM(B2:B3)"
+
+
+def test_a_formula_nobody_can_read_costs_its_cell_and_a_link_the_plan():
+    def kept(formula):
+        rows = [["Tên", "Tiền"], ["A", {"formula": formula}]]
+        plan = {"title": "A", "sheets": [{"name": "B", "header": True, "rows": rows}]}
+        return plan_formulas.without_broken_formulas(plan)["sheets"][0]["rows"][1][1]
+
+    assert kept("=5]+3") == {"value": plan_formulas.NOT_COUNTED}
+    for refused in ("=[Book.xlsx]Sheet!A1", "=[1]Sheet!A1]", '=WEBSERVICE("a")'):
+        assert kept(refused) == {"formula": refused}
+
+
+def test_the_growth_of_the_first_row_is_empty_and_not_an_error():
+    growth = "=([@Tiền gửi]-[^Tiền gửi])/[^Tiền gửi]"
+    first, second, *_ = savings(growth, "=[@Lãi]")
+    assert first[0] == '=IFERROR((B2-0)/0,"")' and second[0] == "=(B3-B2)/B2"
+
+
+def test_a_second_equals_sign_inside_a_formula_is_dropped():
+    first, second, *_ = savings("=(=B3-B2)/B2*100", '=IF(B2>=5,"a=b",1)')
+    assert second[0] == "=(B3-B2)/B2*100"
+    assert second[1] == '=IF(B2>=5,"a=b",1)'
+    assert savings("=IF(B2>=5,1,2)", "=IF(B2=5,1,2)")[1] == [
+        "=IF(B2>=5,1,2)",
+        "=IF(B2=5,1,2)",
+    ]

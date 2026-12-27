@@ -1,0 +1,174 @@
+"""One shared check names the details of a file that nobody gave (ADR-233)."""
+
+import json
+from datetime import date, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from apps.harness import document_tools
+from src.application.services import detail_check
+from apps.harness.answer_denials import with_proposal_note
+from src.application.services.detail_check import (
+    STORY,
+    check_task,
+    file_lines,
+    unsupplied,
+)
+from src.application.services.plan_review import (
+    PROPOSED_DETAILS,
+    detail_lines,
+    proposed_in,
+)
+
+TODAY = date(2026, 12, 27)
+LINES = [
+    "Kính gửi toàn thể phụ huynh lớp 3B",
+    "Buổi học lúc 08:00 ngày 28/12/2026 tại Nhà văn hóa khu dân cư",
+    "Thiệt hại khoảng 15.000.000 VND, đã sửa xong trong 2 ngày",
+    "Ban quản lý chịu trách nhiệm",
+]
+ASK = "Viết file word thông báo lịch học lớp 3B lúc 8 giờ ngày 28/12"
+
+
+def item(line, quote, kind="khac"):
+    return {"line": line, "quote": quote, "kind": kind}
+
+
+def found(*items, source=ASK, told=()):
+    return unsupplied(items, LINES, source, TODAY, told)
+
+
+def test_only_details_in_the_file_and_in_no_source_are_kept():
+    assert found(
+        item(3, "15.000.000 VND", "so_lieu"),
+        item(2, "Nhà văn hóa khu dân cư", "dia_diem"),
+        # Given by the user, written another way.
+        item(2, "08:00 ngày 28/12/2026", "ngay_gio"),
+        item(1, "lớp 3B", "ten"),
+        # Anybody's office, a quote the file does not have, a line it does not have.
+        item(4, "Ban quản lý", "ten"),
+        item(2, "Trường Tiểu học", "ten"),
+        item(9, "2 ngày", "so_lieu"),
+        # A time without a number says nothing to check.
+        item(3, "đã sửa xong", "ngay_gio"),
+    ) == ["Nhà văn hóa khu dân cư", "15.000.000 VND"]
+
+
+def test_a_detail_is_named_once_and_not_after_another_rule_named_it():
+    place = item(2, "Nhà văn hóa khu dân cư", "dia_diem")
+    assert found(place, item(2, "Nhà văn hóa", "dia_diem")) == [
+        "Nhà văn hóa khu dân cư"
+    ]
+    assert found(place, told=["Địa điểm: Nhà văn hóa khu dân cư. Hãy nói rõ"]) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "ngày 27 tháng 12 năm 2026",
+        "27/12/2026",
+        "Cần tăng cường thu gom rác hữu cơ ở các ngõ nhỏ",
+        "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
+        "đèn đường bị hỏng nên không chiếu sáng, gây khó khăn cho việc đi lại của bà con",
+    ],
+)
+def test_what_nobody_has_to_give_is_not_reported(line):
+    assert unsupplied([item(1, line)], [line], "Viết file", TODAY) == []
+
+
+def test_a_report_says_that_its_story_is_made_up():
+    lines = ["Rác thải tồn đọng, có mùi hôi và nước đọng ở cống"]
+    items = [item(1, text) for text in ("Rác thải tồn đọng", "mùi hôi", "nước đọng")]
+    ask = "Viết báo cáo vệ sinh khu phố"
+    assert unsupplied(items, lines, ask, TODAY, report=True) == [STORY]
+    assert unsupplied(items, lines, ask, TODAY) == []
+
+
+def test_dates_inside_the_users_span_are_given():
+    lines = ["Ca đêm 31/12 và 01/01 do tổ 2 trực, tổ 3 trực 10/01"]
+    items = [item(1, "31/12 và 01/01"), item(1, "10/01")]
+    ask = "Viết lịch trực từ 28/12 đến 3/1"
+    assert unsupplied(items, lines, ask, TODAY) == ["10/01"]
+
+
+def test_open_places_are_not_read():
+    assert file_lines(["Địa điểm: ……………\n\nThời gian: 8 giờ", "Ngày ...... tháng"]) == [
+        "Thời gian: 8 giờ"
+    ]
+    task = check_task(ASK, ["a", "b"], TODAY)
+    assert "1. a\n2. b" in task and "27/12/2026" in task and ASK in task
+
+
+def test_the_answer_says_which_details_were_made_up():
+    told = "\n".join(detail_lines(["Tầng 1", "30cm; 2 ngày"]))
+    details = proposed_in(told, PROPOSED_DETAILS)
+    assert details == ["Tầng 1", "30cm, 2 ngày"]
+    note = with_proposal_note("Đã tạo tệp.", [], details=details)
+    assert "“Tầng 1”" in note and "bạn chưa cho" in note
+    said = "Đã tạo tệp. Tôi tự đề xuất Tầng 1 và 30cm, 2 ngày."
+    assert with_proposal_note(said, [], details=details) is None
+
+
+def tools_answering(reply):
+    asked = []
+
+    async def plan(messages, **_):
+        asked.append(messages)
+        if isinstance(reply, Exception):
+            raise reply
+        return json.dumps(reply), None
+
+    inference = SimpleNamespace(plan=plan)
+    state = SimpleNamespace(product_harness=SimpleNamespace(inference=inference))
+    tools = SimpleNamespace(
+        app=SimpleNamespace(state=state), clock=lambda: datetime(2026, 12, 27, 15)
+    )
+    return tools, asked
+
+
+def call(**changes):
+    fields = dict(
+        owner_text=ASK, argument=ASK, messages=[], evidence=(), identifier="c1"
+    )
+    return SimpleNamespace(**{**fields, **changes})
+
+
+@pytest.mark.asyncio
+async def test_the_check_costs_one_reading_and_never_the_file():
+    reply = {"items": [item(3, "15.000.000 VND", "so_lieu")]}
+    tools, asked = tools_answering(reply)
+    (line,) = await document_tools.detail_notes(tools, call(), LINES)
+    assert proposed_in(line, PROPOSED_DETAILS) == ["15.000.000 VND"] and len(asked) == 1
+    for broken in (RuntimeError("down"), {"nothing": []}):
+        tools, _ = tools_answering(broken)
+        assert await document_tools.detail_notes(tools, call(), LINES) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"owner_text": ""},
+        {"read": True},
+        {"sources": ("web",)},
+        {"owner_text": "Viết file word một câu chuyện giả định về lớp 3B"},
+    ],
+)
+async def test_turns_with_sources_or_a_story_are_not_checked(changes):
+    tools, asked = tools_answering({"items": []})
+    assert await document_tools.detail_notes(tools, call(**changes), LINES) == []
+    assert asked == []
+
+
+def test_a_record_is_read_for_what_nobody_told():
+    task = detail_check.check_task("Tạo biên bản sự cố", ["Dòng"], date(2026, 12, 27))
+    assert detail_check.RECORD_NOTE in task and task.index("Tệp:\n1. Dòng")
+    other = detail_check.check_task("Tạo nội quy", ["Dòng"], date(2026, 12, 27))
+    assert detail_check.RECORD_NOTE not in other
+
+
+def test_empty_places_of_a_report_are_no_story():
+    lines = ["Công việc ưu tiên", "Sự cố kỹ thuật", "Đề xuất cải tiến"]
+    items = [item(number, line) for number, line in enumerate(lines, 1)]
+    assert unsupplied(items, lines, "Viết báo cáo tuần", TODAY, report=True) == []

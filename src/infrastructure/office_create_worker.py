@@ -92,6 +92,9 @@ def build_docx(plan, images):
     from docx.shared import Cm, Pt
 
     from src.infrastructure.docx_style import (
+        own_numbering,
+        set_columns,
+        short_dots,
         space_tables,
         style_document,
         style_title,
@@ -112,7 +115,7 @@ def build_docx(plan, images):
     section.left_margin = section.right_margin = Cm(2.2)
     section.top_margin = section.bottom_margin = Cm(2.2)
     styles = {style.name for style in document.styles}
-    expected, tables, title = [], 0, title_index(plan)
+    expected, tables, title, numbering = [], 0, title_index(plan), None
     for index, block in enumerate(plan["blocks"]):
         kind = block["type"]
         if kind == "heading":
@@ -129,9 +132,17 @@ def build_docx(plan, images):
             expected.append(block["text"])
         elif kind == "list":
             style = "List Number" if block["ordered"] else "List Bullet"
-            for item in block["items"]:
-                document.add_paragraph(item, style=style)
-                expected.append(item)
+            items = [
+                document.add_paragraph(item, style=style) for item in block["items"]
+            ]
+            expected.extend(block["items"])
+            if block["ordered"]:
+                before = [b["type"] for b in plan["blocks"][:index]]
+                while before and before[-1] in ("image", "code"):
+                    before.pop()
+                # Steps go on across a picture or a listing; any other list starts at 1.
+                split = len(before) < index and before[-1:] == ["list"]
+                numbering = own_numbering(document, items, numbering if split else None)
         elif kind == "table":
             rows = ([block["header"]] if block["header"] else []) + block["rows"]
             table = document.add_table(rows=len(rows), cols=block["columns"])
@@ -145,9 +156,13 @@ def build_docx(plan, images):
                 for column_index in range(block["columns"]):
                     value = row[column_index] if column_index < len(row) else ""
                     cell = table.cell(row_index, column_index)
-                    run = cell.paragraphs[0].add_run(value)
+                    run = cell.paragraphs[0].add_run(
+                        short_dots(value, block["columns"])
+                    )
                     if block["header"] and row_index == 0:
                         run.bold = True
+            if rows and block["columns"] <= 10:
+                set_columns(table, rows, 16.6)
             tables += 1
         elif kind == "code":
             paragraph = document.add_paragraph()
@@ -162,9 +177,11 @@ def build_docx(plan, images):
             # Keep the picture within the 16.6 x 25 cm text area.
             width_cm = min(block["width_cm"], 16.6, 25 * width / max(height, 1))
             document.add_picture(io.BytesIO(data), width=Cm(width_cm))
+            document.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
             if block["caption"]:
                 style = "Caption" if "Caption" in styles else None
                 paragraph = document.add_paragraph(style=style)
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
                 run = paragraph.add_run(block["caption"])
                 if style is None:
                     run.italic = True
@@ -523,6 +540,69 @@ def formula_text_cells(plan):
     return found
 
 
+FORMULA_WIDTH = 16
+WIDEST = 60
+
+
+def has_titles(sheet):
+    """True when the first row holds the column titles, also where the plan did not say so."""
+    rows = sheet["rows"]
+    if sheet["header"] or len(rows) < 2:
+        return sheet["header"] and bool(rows)
+    first = [cell["value"] for cell in rows[0]]
+    return (
+        len(first) >= 2
+        and all(isinstance(value, str) and value.strip() for value in first)
+        and not any(value.startswith("=") for value in first)
+        and len(rows[1]) <= len(first)
+    )
+
+
+MONEY_TITLE = re.compile(
+    r"\bvn[dđ]\b|\((?:đ|đồng)\)|\btiền\b|(?<!đánh )\bgiá\b(?! trị)|\bphí\b|\blương\b|\bthuế\b|"
+    r"\bcòn nợ\b|\bdoanh thu\b",
+    re.IGNORECASE,
+)
+OTHER_UNIT = re.compile(
+    r"%|\b(?:triệu|tr|nghìn|ngàn|tỷ|tỉ|usd|eur|số lượng|tỷ lệ|hệ số|thuế suất|lãi suất|số (?:tháng|năm|ngày))\b|\$",
+    re.IGNORECASE,
+)
+
+
+def money_columns(rows, titled):
+    """The number format of each column of dong, whose figures are hard to read ungrouped.
+
+    Measured 2026-12-27: a table of fees showed "5000000.00".
+    """
+    formats = {}
+    for column, cell in enumerate(rows[0]) if titled else ():
+        title = str(cell["value"] or "")
+        if not MONEY_TITLE.search(title) or OTHER_UNIT.search(title):
+            continue
+        values = [row[column]["value"] for row in rows[1:] if column < len(row)]
+        parts = any(type(value) is float and value % 1 for value in values)
+        formats[column] = "#,##0.00" if parts else "#,##0"
+    return formats
+
+
+def shown_width(cell, formula, header):
+    """How wide the column must be to show this cell; Excel draws "###" in a narrower one."""
+    value = cell["value"]
+    if formula is not None:
+        return FORMULA_WIDTH
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        longest = max(map(len, str(value).split("\n")), default=0)
+        return longest + (3 if header else 2)
+    digits = len(str(value))
+    if "," in (cell["number_format"] or "") or abs(value) >= 10000:
+        digits += len(str(int(abs(value)))) // 3
+    if ".00" in (cell["number_format"] or ""):
+        digits += 3
+    return digits + 2
+
+
 def build_xlsx(plan):
     """Build a workbook with openpyxl: typed values, styles, allowlisted formulas and native charts."""
     from openpyxl import Workbook
@@ -538,11 +618,13 @@ def build_xlsx(plan):
     from openpyxl.chart.marker import Marker
     from openpyxl.chart.shapes import GraphicalProperties
     from openpyxl.drawing.line import LineProperties
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     from src.application.services.office_plan_contract import plain_range
 
+    thin = Side(style="thin", color="BFBFBF")
+    grid = Border(left=thin, right=thin, top=thin, bottom=thin)
     workbook = Workbook()
     workbook.remove(workbook.active)
     formulas = charts = 0
@@ -554,8 +636,11 @@ def build_xlsx(plan):
     for sheet in plan["sheets"]:
         worksheet = worksheets[sheet["name"]]
         widths = {}
+        titled = has_titles(sheet)
+        money = money_columns(sheet["rows"], titled)
         for row_index, row in enumerate(sheet["rows"], 1):
-            header = sheet["header"] and row_index == 1
+            header = titled and row_index == 1
+            filled = any(cell["value"] is not None or cell["formula"] for cell in row)
             for column_index, cell in enumerate(row, 1):
                 target = worksheet.cell(row=row_index, column=column_index)
                 formula = cell_formula(cell, names)
@@ -572,31 +657,51 @@ def build_xlsx(plan):
                     if isinstance(cell["value"], str):
                         # Text that is not an allowed formula stays text, even with "=".
                         target.data_type = "s"
-                shown = "" if cell["value"] is None else str(cell["value"])
-                widths[column_index] = max(widths.get(column_index, 0), len(shown))
+                widths[column_index] = max(
+                    widths.get(column_index, 0), shown_width(cell, formula, header)
+                )
+                if titled and filled:
+                    target.border = grid
                 bold = cell["bold"] or header
                 if bold or cell["italic"] or cell["color"]:
+                    # Without a name the title row came out in another font than the rest.
                     target.font = Font(
-                        bold=bold, italic=cell["italic"], color=cell["color"]
+                        name="Calibri",
+                        size=11,
+                        bold=bold,
+                        italic=cell["italic"],
+                        color=cell["color"],
                     )
                 fill = cell["fill"] or (HEADER_FILL if header else None)
                 if fill:
                     target.fill = PatternFill("solid", fgColor=fill)
-                if cell["number_format"]:
-                    target.number_format = cell["number_format"]
+                shown = cell["number_format"]
+                if shown in (None, "General", "0", "0.00") and not header:
+                    value = cell["value"]
+                    figure = type(value) in (int, float) and abs(value) >= 1000
+                    if formula is not None or figure:
+                        shown = money.get(column_index - 1, shown)
+                if shown:
+                    target.number_format = shown
+                elif type(cell["value"]) is int and abs(cell["value"]) >= 10000:
+                    target.number_format = "#,##0"
                 if cell["align"] or cell["wrap"]:
                     target.alignment = Alignment(
                         horizontal=cell["align"], wrap_text=cell["wrap"] or None
                     )
         for column_index in range(1, max(widths, default=0) + 1):
+            width = min(WIDEST, max(8, widths.get(column_index, 0)))
             if column_index <= len(sheet["column_widths"]):
-                width = sheet["column_widths"][column_index - 1]
-            else:
-                width = min(60, max(8, widths.get(column_index, 0) + 2))
+                # The planner's width may be too narrow for the numbers of the column.
+                wanted = sheet["column_widths"][column_index - 1]
+                wraps = any(
+                    row[column_index - 1]["wrap"]
+                    for row in sheet["rows"]
+                    if column_index <= len(row)
+                )
+                width = wanted if wraps else max(wanted, width)
             worksheet.column_dimensions[get_column_letter(column_index)].width = width
-        freeze = sheet["freeze"] or (
-            "A2" if sheet["header"] and sheet["rows"] else None
-        )
+        freeze = sheet["freeze"] or ("A2" if titled else None)
         if freeze:
             worksheet.freeze_panes = freeze
         for spec in sheet["charts"]:
@@ -1042,6 +1147,22 @@ def slide_text(frame, items):
         paragraph.text = item
 
 
+def place_picture(slide, content, corner, box):
+    """Fit a picture inside a box of a slide, keeping its aspect ratio, centered across it."""
+    from pptx.util import Emu
+
+    data, wide, high = png_bytes(content)
+    scale = min(box[0] / max(wide, 1), box[1] / max(high, 1))
+    shown = int(wide * scale), int(high * scale)
+    slide.shapes.add_picture(
+        io.BytesIO(data),
+        Emu(corner[0] + (box[0] - shown[0]) // 2),
+        Emu(corner[1]),
+        Emu(shown[0]),
+        Emu(shown[1]),
+    )
+
+
 def build_pptx(plan, images):
     """Build a colored 16:9 deck from typed slides; every text gets a size that fits its box."""
     from pptx import Presentation
@@ -1087,12 +1208,23 @@ def build_pptx(plan, images):
         elif layout == "bullets":
             slide = deck.slides.add_slide(layouts[1])
             slide.shapes.title.text = item["title"]
-            slide_text(slide.placeholders[1].text_frame, item["bullets"])
+            body = slide.placeholders[1]
+            slide_text(body.text_frame, item["bullets"])
+            room = width
+            if "image" in item:
+                room = Emu(width - style.PICTURE_WIDTH - style.COLUMN_GAP)
+                body.left, body.top, body.width, body.height = margin, top, room, height
+                place_picture(
+                    slide,
+                    images[item["image"]],
+                    (margin + room + style.COLUMN_GAP, top),
+                    (style.PICTURE_WIDTH, height),
+                )
             fit(
-                slide.placeholders[1],
+                body,
                 item["bullets"],
                 style.BODY_SIZES,
-                (width, height),
+                (room, height),
                 indent=style.BULLET_INDENT,
             )
         elif layout == "two_column":
@@ -1136,19 +1268,8 @@ def build_pptx(plan, images):
                         cell.text = row[column_index] if column_index < len(row) else ""
                         style.set_size(cell.text_frame, size)
             else:
-                data, pixels_wide, pixels_high = png_bytes(images[item["image"]])
-                # Fit the picture inside the content area, keeping its aspect ratio.
-                scale = min(width / max(pixels_wide, 1), height / max(pixels_high, 1))
-                shown_wide, shown_high = (
-                    int(pixels_wide * scale),
-                    int(pixels_high * scale),
-                )
-                slide.shapes.add_picture(
-                    io.BytesIO(data),
-                    Emu(margin + (width - shown_wide) // 2),
-                    top,
-                    Emu(shown_wide),
-                    Emu(shown_high),
+                place_picture(
+                    slide, images[item["image"]], (margin, top), (width, height)
                 )
         if layout != "title":
             fit(

@@ -21,8 +21,9 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
+from difflib import SequenceMatcher
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 # A pasted address in the owner's text: an http(s) URL, or a bare host with an optional path.
 # A token stops before "](", so the label and the target of a markdown link
@@ -158,6 +159,34 @@ def fetch_url_trusted(url: Any, trusted: set[str]) -> bool:
     """True when the fetch tool would send exactly one of the trusted addresses."""
     target = fetch_target(url)
     return target is not None and target in trusted
+
+
+NEAR = 0.85
+
+
+def nearest_target(url: Any, trusted: set[str]) -> str | None:
+    """The one trusted address a mistyped address stands for, or None (ADR-233).
+
+    Live 2026-12-27 the model copied two search results with a wrong ending and was refused
+    twice. Only an address the turn already trusts is returned, and only for the same site.
+    """
+    target = fetch_target(url)
+    if target is None or target in trusted:
+        return None
+    host = urlsplit(target).netloc
+    ranked = sorted(
+        (
+            (SequenceMatcher(None, target, known, autojunk=False).ratio(), known)
+            for known in trusted
+            if urlsplit(known).netloc == host
+        ),
+        reverse=True,
+    )
+    if not ranked or ranked[0][0] < NEAR:
+        return None
+    if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < 0.05:
+        return None
+    return ranked[0][1]
 
 
 # Bounding a fetched page for the agent loop (audit round 13, finding 9).

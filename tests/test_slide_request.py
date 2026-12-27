@@ -126,9 +126,12 @@ def test_an_introduction_in_word_is_planned_like_a_deck():
     assert mended["blocks"][0]["text"] == "Địa chỉ: ……"
 
 
-def test_a_notice_keeps_the_models_wording():
+def test_a_notice_is_planned_from_the_users_line_too():
+    """ADR-233: the model's additions are an outline to read, not the user's facts."""
     call = replace(call_for("Viết file word thông báo họp", WORDING), name="docx")
-    assert "123 Đường Nghệ Thuật" in planned_request(call, "docx", NOW)
+    task = planned_request(call, "docx", NOW)
+    assert task.startswith("Viết file word thông báo họp\n\nBefore this step")
+    assert "123 Đường Nghệ Thuật" not in task and "<outline>" in task
 
 
 @pytest.mark.parametrize(

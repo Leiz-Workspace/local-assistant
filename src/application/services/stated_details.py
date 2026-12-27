@@ -22,6 +22,9 @@ TIME = re.compile(
     r"(?: ?(?P<minute>[0-5]\d)(?![\d/.]| ?(?:/|-|thang\b|nguoi\b))(?: ?(?:phut|p)\b)?)?"
     r"(?P<half> ruoi)?(?: (?P<part>sang|trua|chieu|toi|dem)\b)?"
 )
+HALF_PAST = re.compile(
+    r"(?<![\w.,/])((?:0?\d|1\d|2[0-4])) ruoi\b(?! (?:trieu|ty|nghin|ngan|thang|nam|tuoi|can|m))"
+)
 # "trong 2 giờ", "8 giờ làm việc" are lengths, not times of day.
 LENGTH_BEFORE = re.compile(
     r"\b(?:trong|suot|them|moi|khoang|keo dai|dai|toi da|du)\s*$"
@@ -91,7 +94,8 @@ def times(text, stated=False):
 
     ``stated`` leaves out lengths of time, for the user's own words.
     """
-    plain, found = fold(text), []
+    # "mở từ 7 rưỡi" is half past seven, as "7 giờ rưỡi" is.
+    plain, found = HALF_PAST.sub(r"\1 gio ruoi", fold(text)), []
     for match in TIME.finditer(plain):
         if stated and (
             LENGTH_BEFORE.search(plain[: match.start()])
@@ -350,6 +354,21 @@ def money(text):
     }
 
 
+PART_OF_DAY = re.compile(
+    r"(?<!\w)(?P<part>sang|trua|chieu|toi|dem) (?=(?:thu (?:hai|ba|tu|nam|sau|bay|[2-7])|chu nhat|"
+    r"ngay (?:mai )?\d|mai|mung|\d{1,2}[/-]\d)(?!\w))"
+)
+
+
+def lost_parts(request, page):
+    """ "tối" of "tối chủ nhật 10/1" when the page neither says it nor gives a time."""
+    said = {PARTS[match["part"]][0] for match in PART_OF_DAY.finditer(fold(request))}
+    if not said or times(request) or times(page):
+        return []
+    shown = set(re.findall(r"\w+", flat(page).lower()))
+    return [f"buổi {part}" for part in sorted(said - shown)]
+
+
 def missing_details(request, texts):
     """Times, days, dates, telephone numbers and amounts of the request the file lacks."""
     page = "\n".join(texts)
@@ -359,6 +378,7 @@ def missing_details(request, texts):
         for time in times(request, stated=True)
         if not any(same_time(time, other) for other in shown)
     ]
+    missing += lost_parts(request, page)
     for stated, shown in (
         (weekdays(request), weekdays(page)),
         (dates(request, stated=True), dates(page)),

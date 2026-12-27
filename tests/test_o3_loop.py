@@ -300,7 +300,8 @@ def test_an_unknown_text_with_calls_value_is_refused():
 async def test_a_repeated_pair_is_rejected_and_a_third_identical_call_ends_the_run(
     core,
 ):
-    """Step 1 runs the call; step 2 repeats it (rejected); step 3 repeats again → agent_repeat."""
+    """Step 1 runs the call; step 2 repeats it (rejected); step 3 repeats again: the caller
+    answers from the one result (ADR-233)."""
     core["replies"].append(
         {
             "finish_reason": "stop",
@@ -320,9 +321,9 @@ async def test_a_repeated_pair_is_rejected_and_a_third_identical_call_ends_the_r
         }
     )
     registry = Registry(core["executed"])
-    with pytest.raises(AgentError) as error:
-        await o3_loop(core["inference"], registry).run(MESSAGES)
-    assert error.value.code == "agent_repeat"
+    result = await o3_loop(core["inference"], registry).run(MESSAGES)
+    assert (result.exit, result.answer) == ("repeat", "")
+    assert len(core["executed"]) == 1
 
 
 @pytest.mark.asyncio

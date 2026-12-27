@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+from datetime import date
 import unicodedata
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -43,6 +44,7 @@ from apps.harness.answer_denials import (
     with_proposal_note,
     with_right_counts,
     without_denial,
+    without_unheld_figures,
 )
 from apps.harness.answer_links import LinkStream, without_made_up_links
 from apps.harness.chart_units import without_answer_units
@@ -180,6 +182,7 @@ from src.infrastructure.summary_cache import BoundSummaryCache
 from src.infrastructure.artifact_store import canonical_uuid
 from src.application.services.plan_review import (
     PROPOSED,
+    PROPOSED_DETAILS,
     PROPOSED_DUTIES,
     PROPOSED_FIGURES,
     PROPOSED_PLACES,
@@ -2640,6 +2643,30 @@ def answer_for_unaccented(result, messages):
     return answer if answer != result.answer else None
 
 
+def answer_with_held_figures(result, messages, today=None):
+    """The answer without dates and sums that no source of the turn has, or None as it is.
+
+    Only for a turn that made files whose whole text the answer was given.
+    """
+    if not getattr(result, "artifacts", None):
+        return None
+    told = "\n".join(
+        str(observation.text)
+        for observation in getattr(result, "observations", None) or ()
+        if observation.state == "completed"
+    )
+    if not re.search(r"Phần chữ trong tệp|Toàn văn phần thân", told) or re.search(
+        r"\(phần (?:chữ sau đó|xem trước còn lại) (?:đã )?được lược", told
+    ):
+        return None
+    said = "\n".join(str(message.get("content") or "") for message in messages)
+    today = today or date.today()
+    shown = without_unheld_figures(result.answer, f"{told}\n{said}", today)
+    if shown is not None:
+        LOGGER.info("answer_unheld_figure_removed")
+    return shown
+
+
 def answer_with_proposed_details(result):
     """The answer with right counts that also says what nobody gave, or None as it is."""
     if not getattr(result, "artifacts", None):
@@ -2654,6 +2681,7 @@ def answer_with_proposed_details(result):
     places = proposed_in(told, PROPOSED_PLACES)
     figures = proposed_in(told, PROPOSED_FIGURES)
     duties = proposed_in(told, PROPOSED_DUTIES)
+    details = proposed_in(told, PROPOSED_DETAILS)
     # Two new decks both have a slide 2: only the answer about one deck is counted.
     counted = (
         with_right_counts(result.answer, told) if len(result.artifacts) == 1 else None
@@ -2661,15 +2689,16 @@ def answer_with_proposed_details(result):
     if counted is not None:
         LOGGER.info("answer_slide_count_corrected")
     answer = with_proposal_note(
-        counted or result.answer, proposed, places, figures, duties
+        counted or result.answer, proposed, places, figures, duties, details
     )
     if answer is not None:
         LOGGER.info(
-            "answer_proposal_note_added times=%d places=%d figures=%d duties=%d",
+            "answer_proposal_note_added times=%d places=%d figures=%d duties=%d details=%d",
             len(proposed),
             len(places),
             len(figures),
             len(duties),
+            len(details),
         )
     return answer or counted
 
@@ -4016,6 +4045,9 @@ async def run_agent_registry(
         own_terms = answer_for_unaccented(result, messages)
         if own_terms is not None:
             result.answer = own_terms
+        held = answer_with_held_figures(result, messages)
+        if held is not None:
+            result.answer = held
         noted = answer_with_proposed_details(result)
         if noted is not None:
             result.answer = noted
