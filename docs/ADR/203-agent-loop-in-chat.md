@@ -1244,6 +1244,27 @@ Rollback: revert the commit. No flag and no migration.
 
 **Checks.** `tests/test_from_weekday_after_place.py`. Seven development turns with the real model, not a registered measurement: in all seven the files had the right day ("từ thứ Hai" four times, "Thứ Tư - Thứ Sáu", 5/1, Sunday morning) and no place named after it. The last two turns ran on the final code; their pages were looked at.
 
-**Limits.** When the mend is all that helps, the file can lack the day. "den thu sau" is left for the model to read. A remark behind words in a cell, "Từ thứ Hai tuần tới (cần xác nhận ngày chính xác)", stays.
+**Limits.** When the mend is all that helps, the file can lack the day. "den thu sau" is left for the model to read.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 47. Days of the week nobody gave are named, and remarks behind words go (2026-12-27)
+
+**Defects.** The web check of §46 made a notice whose table shared the work out to "Thứ Hai - Thứ Tư", "Thứ Năm - Thứ Bảy" and "Chủ Nhật". The user had only said that it starts on Monday, and the answer did not call the rest a proposal. A development turn for §46 left "Từ thứ Hai tuần tới (cần xác nhận ngày chính xác)" in a table for print. Two more showed in the turns for this section: the same request typed without accents made a "Báo cáo sửa đường khu phố thứ hai", a report on the second block, and a notice "có bảng lịch từng tòa" had made-up hours that the answer did not own.
+
+**Cause.** The note on proposed details read hours and dates, not days of the week. A bracketed remark went only with a cue such as "cụ thể", "sau" or "trước khi", or when it began with the detail. §46 did not look for the day without its "từ". A request that says "lịch" was not taken for a notice.
+
+**Decision.**
+
+- *Days* (`plan_wording.proposed_weekdays`, notices only). A day or a span of days that the user's words do not cover is told to the answer step, and the host adds its line when the answer does not say it. The user's span counts with the days inside it, and so do a date, "mai" and "cuối tuần". Nothing is listed when the user gave a length of time or "hằng ngày", since any day can follow from it. A day beside a date is named with the date. "Lần thứ hai" and "người thứ ba" are counts.
+- *Remarks* (`without_asides`). "(cần xác nhận ngày chính xác)" and "(cần kiểm tra danh sách chi tiết)" become an open place wherever they stand. A remark behind a figure that is not a date stays, as before, and so does one that tells the reader whom to ask ("cần xác nhận của công an phường").
+- *Second block* (`plan_review.right_weekdays`). When the user typed "khu pho tu thu hai", "khu phố thứ hai" gets its "từ" back, and a wording that has it is not followed. "Khu phố thứ Hai tuần tới" is a day and stays.
+- *Kind of paper* (`reworded_wrongly`). A wording of an unaccented request that names one kind of paper (notice, report, invitation, decision, plan) and lacks it is a wrong one.
+- *Notices with a timetable* (`tells_when`). Hours, dates, days and streets nobody gave are now named there too. Their deadlines are still not turned into dots.
+- *Open rows* (`open_people`). A cell that ends in dots behind words names its row in the answer. "Cần kiểm tra tên đơn vị thi công" and "Cần kiểm tra theo tiến độ thực tế" alone in a cell become dots.
+
+**Checks.** `tests/test_proposed_weekdays.py`. Nine development turns with the real model, not a registered measurement. The first three showed the two faults above. In the six after the changes every file was the right paper with the right days, and the answers named the hours and streets that nobody gave; pages of three files were looked at. No file held a day of the week that needed the new note, so only the tests cover it.
+
+**Limits.** The model still misspells a heading in capitals now and then ("SỬ ĐƯỜNG", "CẮT NƯỚC CUNG CẤP"), and nothing mends it. Plans and timetables are asked to propose days, so nothing is listed there. A day typed without accents that could be another word ("thu nam") counts as given.
 
 Rollback: revert the commit. No flag and no migration.

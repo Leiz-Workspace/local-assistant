@@ -15,6 +15,7 @@ from datetime import date, timedelta
 from src.application.services.file_claim_guard import fold
 from src.application.services.source_check import folded, name_spans
 from src.application.services.stated_details import (
+    DAYS,
     dates,
     money,
     same_time,
@@ -66,9 +67,11 @@ UNSURE_PLACE = re.compile(
     rf"{DETAIL}.{{0,60}}?\b(?:trong|o) (?:cac )?(?:bang|van ban|thong bao|tai lieu|tep|file)\b"
     rf".{{0,30}}?{CHECK}(?=.*\btruoc khi (?:gui|phat hanh|ban hanh|in|su dung)\b)"
 )
-# A whole table cell: "Cần kiểm tra số điện thoại cụ thể của Ban Quản lý".
+# A whole table cell: "Cần kiểm tra số điện thoại cụ thể của Ban Quản lý", "Cần kiểm tra tên đơn
+# vị thi công", "Cần kiểm tra theo tiến độ thực tế".
 UNSURE_CELL = re.compile(
-    rf"^can (?:kiem tra|bo sung|dien|xac nhan|cap nhat) (?:lai )?{DETAIL}.{{0,60}}$"
+    r"^can (?:kiem tra|bo sung|dien|xac nhan|cap nhat) (?:lai )?"
+    rf"(?:{DETAIL}|\bten\b|theo (?:\w+ ){{0,3}}thuc te\b).{{0,60}}$"
 )
 
 LEAD = (
@@ -117,19 +120,41 @@ SCHEDULE = re.compile(
     r"thoi gian bieu|thoi khoa bieu)\b"
 )
 
+# "(cần xác nhận ngày chính xác)", "(cần kiểm tra danh sách chi tiết)": what is written before
+# it is not sure. "(cần xác nhận của công an phường)" tells the reader what to bring.
+AUTHOR_DAY = re.compile(
+    r"^can (?:duoc )?(?:kiem tra|xac nhan|xac minh) (?:lai )?(?:ngay|gio|thoi gian)\b"
+    r"(?!.*\bvoi\b)[^,;]{0,40}$"
+)
+AUTHOR_CHECK = re.compile(
+    r"^can (?:duoc )?(?:kiem tra|xac nhan|xac minh|bo sung|cap nhat)\b(?!.*\bvoi\b)"
+    r"[^,;]{0,60}\b(?:chinh xac|cu the|chi tiet)$"
+    r"|^can (?:duoc )?(?:kiem tra|xac nhan|xac minh) (?:lai )?"
+    r"(?:dia diem|dia chi|so dien thoai|danh sach)\b(?!.*\bvoi\b)[^,;]{0,40}$"
+)
+FIGURE_END = re.compile(r"(?:\d|%|\dđ| đồng)$")
+
 
 def without_asides(text, request):
     """``text`` without a bracketed note that asks its author to fill something in.
 
     Dots take the note's place when nothing else in the text shows the open place. A user who
-    writes about "người dùng" may want such a sentence, so then nothing is dropped.
+    writes about "người dùng" may want such a sentence, so then nothing is dropped. A note to
+    check a figure stays behind it: it is the only sign that the figure is a guess.
     """
     if re.search(r"\bnguoi (?:dung|soan)\b", fold(request)):
         return text
 
+    asked = re.search(CHECK, fold(request))
+
     def drop(match):
         note = re.sub(r"^(?:luu y|ghi chu|chu y)\W*", "", fold(match["note"]))
-        if not any(
+        unsure = not asked and (
+            AUTHOR_DAY.search(note)
+            or AUTHOR_CHECK.search(note)
+            and not FIGURE_END.search(text[: match.start()].rstrip())
+        )
+        if not unsure and not any(
             pattern.search(note) for pattern in (TO_AUTHOR, MAYBE_AUTHOR, UNSURE)
         ):
             return match[0]
@@ -183,7 +208,7 @@ def without_check_marks(text, request):
 
     def fill(match):
         before = match.string[: match.start()].rstrip()
-        return match[0] if re.search(r"(?:\d|%|\dđ| đồng)$", before) else "………………"
+        return match[0] if FIGURE_END.search(before) else "………………"
 
     def end(match):
         head = match["head"]
@@ -453,6 +478,15 @@ def is_notice(subject):
     return bool(NOTICE.search(words)) and not SCHEDULE.search(words)
 
 
+def tells_when(subject):
+    """True for a notice also when it holds a timetable, whose times the answer must own.
+
+    A development run of 2026-12-27 asked for a notice "có bảng lịch từng tòa": the hours were
+    left in it, as they should be, and the answer did not say that they were made up.
+    """
+    return bool(NOTICE.search(fold(subject)))
+
+
 def _invented(source, today):
     """Return the two tests for a deadline's time and for its date."""
     words = fold(source)
@@ -554,6 +588,95 @@ def event_facts(texts, source, today):
                 if by_day(match) and match[0].strip() not in made_up:
                     made_up.append(match[0].strip())
     return list(lines)[:EVENT_LINES], made_up
+
+
+NAMED_DAY = r"(?:thu (?:hai|ba|tu|nam|sau|bay|[2-7])|chu nhat)"
+DAY_SPAN = re.compile(
+    rf"\b({NAMED_DAY})(?: ?(?:-|–|—|den|toi) ?(?:het )?({NAMED_DAY}))?\b"
+)
+# "lần thứ hai" and "người thứ ba" count; a day stands first or behind one of these words.
+DAY_LEAD = re.compile(
+    r"(?:^|[^\w\s]|\b(?:tu|den|toi|vao|sang|trua|chieu|dem|va|cac|hang|moi|het|la|hom))\s*$"
+)
+DATE_AFTER = re.compile(r"^,? ?\(?(?:ngay )?\d{1,2}(?:[/-]| thang )\d")
+DATE_BEFORE = re.compile(r"\d(?:[/-]| nam | thang )\d{1,4},? ?\(?$")
+# The user's days follow from these words, one after the other or every day.
+MANY_DAYS = re.compile(
+    r"\b(?:trong vong|\d+ ngay|(?:hang|moi) ngay|ca tuan|hom sau|ngay hom sau)\b"
+)
+NEAR_DAYS = (("hom nay", 0), ("ngay mai", 1), ("ngay kia", 2), ("ngay mot", 2))
+
+
+def _day_number(name):
+    word = name.split()[-1]
+    return 8 if word == "nhat" else int(word) if word.isdigit() else DAYS[word]
+
+
+def _span_days(first, last):
+    """The numbers from one day of the week to another, "thứ sáu đến thứ hai" included."""
+    start = _day_number(first)
+    end = _day_number(last) if last else start
+    return {2 + (start - 2 + step) % 7 for step in range((end - start) % 7 + 1)}
+
+
+def _given_days(source, today):
+    """The days of the week a source names or says otherwise, None when it can be any."""
+    words = fold(source)
+    if MANY_DAYS.search(words):
+        return None
+    given = set()
+    # Also "tu thu hai" of a line typed without accents, which may be read as other words.
+    for match in DAY_SPAN.finditer(words):
+        given |= _span_days(*match.groups())
+    for name, later in NEAR_DAYS:
+        if name in words or (
+            later == 1 and re.search(r"\b(?:sang|chieu|toi) mai\b", words)
+        ):
+            given.add((today + timedelta(days=later)).weekday() + 2)
+    if "cuoi tuan" in words:
+        given |= {7, 8}
+    if "dau tuan" in words:
+        given.add(2)
+    for line in source.splitlines():
+        for day, month in dates(line):
+            for year in (today.year, today.year + 1):
+                try:
+                    given.add(date(year, month, day).weekday() + 2)
+                except ValueError:
+                    continue
+    return given
+
+
+def proposed_weekdays(texts, source, today):
+    """The days of the week in a notice that no source gives, as the file has them, each once.
+
+    Live 2026-12-27 a table shared the work out to "Thứ Năm - Thứ Bảy" when the user had only
+    said that it starts on Monday, and the answer did not say so. A day beside a date is named
+    with the date.
+    """
+    given = _given_days(source, today)
+    if given is None or any("thu nhat" in fold(text) for text in texts):
+        return []
+    found = {}
+    for text in texts:
+        for line in text.splitlines():
+            line = " ".join(line.split())
+            words = fold(line)
+            if len(words) != len(line):
+                continue
+            for match in DAY_SPAN.finditer(words):
+                before, after = words[: match.start()], words[match.end() :]
+                ends = {_day_number(name) for name in match.groups() if name}
+                if (
+                    not DAY_LEAD.search(before)
+                    or DATE_AFTER.search(after)
+                    or DATE_BEFORE.search(before)
+                    or ends <= given
+                ):
+                    continue
+                shown = line[match.start() : match.end()]
+                found.setdefault(shown.lower(), shown)
+    return list(found.values())
 
 
 PLACE_LABEL = re.compile(
@@ -909,6 +1032,15 @@ def open_people(blocks):
                         and row[column] == OPEN_NAME
                     ):
                         found[f"dòng {label}"] = None
+        for row in block.get("rows") or []:
+            cells = [cell for cell in row if type(cell) is str]
+            label = next((cell for cell in cells if re.search(r"[^\W\d_]", cell)), "")
+            # "Từ thứ Hai tuần tới ……": an open place behind words.
+            if any(
+                cell not in (label, OPEN_NAME) and re.search(r"\w.* ……\W*$", cell)
+                for cell in cells
+            ):
+                found[f"dòng {label}"] = None
     return list(found)
 
 

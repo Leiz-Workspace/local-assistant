@@ -431,13 +431,22 @@ FROM_WEEKDAY_SHOWN = re.compile(
     re.IGNORECASE,
 )
 
+# "khu phố thứ hai" is a second block, "khu phố thứ Hai tuần tới" a day.
+FROM_WEEKDAY_PLACE = re.compile(rf"\b(?i:{fold(PLACE)}) $")
+COUNTED_PLACE = re.compile(
+    rf"(?<!\w)(?P<place>{PLACE}) (?P<words>thứ (?:hai|ba|tư|năm|sáu|bảy))(?!\w)"
+    r"(?!,? (?:tuần|tới|này|sau|ngày|\d))",
+    re.IGNORECASE,
+)
+
 
 def right_weekdays(request, text):
     """``text`` with "từ thứ hai" where the user typed "tu thu hai" and it reads otherwise.
 
     A development run of 2026-12-27 made a notice of the "khu phố Tự Thu Hai" from "sua duong khu
     pho tu thu hai". Behind a place the capitals make it a name, which goes; other words get
-    their accents. A user who typed "khu pho Tu" gave a name.
+    their accents. A user who typed "khu pho Tu" gave a name. Another run left out the "từ" and
+    wrote about the "khu phố thứ hai", the second one.
     """
     line = flat(request)
     if not is_unaccented(line):
@@ -460,7 +469,25 @@ def right_weekdays(request, text):
             return match[0]
         return " ".join([*([place] if place else []), *same_case(right, shown)])
 
+    def starting(match):
+        shown = match["words"].split()
+        if fold(shown[1]).lower() not in placed:
+            return match[0]
+        start = "TỪ" if match[0].isupper() else "từ"
+        return f"{match['place']} {start} {match['words']}"
+
+    placed = {
+        match["day"].lower()
+        for match in FROM_WEEKDAY.finditer(line)
+        if FROM_WEEKDAY_PLACE.search(line[: match.start()])
+    }
+    if placed:
+        text = COUNTED_PLACE.sub(starting, text)
     return FROM_WEEKDAY_SHOWN.sub(mended, text) if days else text
+
+
+# "Báo cáo sửa đường" for "thong bao sua duong": another kind of paper.
+PAPER_KINDS = ("thong bao", "bao cao", "giay moi", "quyet dinh", "ke hoach")
 
 
 def reworded_wrongly(request, argument):
@@ -479,6 +506,9 @@ def reworded_wrongly(request, argument):
     if day_part_is_a_name(line, argument):
         return True
     if right_weekdays(line, argument) != argument:
+        return True
+    asked = [kind for kind in PAPER_KINDS if re.search(rf"\b{kind}\b", line.lower())]
+    if len(asked) == 1 and asked[0] not in fold(flat(argument)):
         return True
     if set(UNIT_NUMBER.findall(fold(argument))) - set(UNIT_NUMBER.findall(fold(line))):
         return True
@@ -930,6 +960,7 @@ PROPOSED = "Trong đó, phần này do bạn tự đề xuất, người dùng c
 PROPOSED_END = ". Hãy nói rõ để người dùng kiểm tra lại trước khi dùng."
 PROPOSED_PLACES = "Địa điểm do bạn tự đề xuất, người dùng chưa cho: "
 PROPOSED_DUTIES = "Người, đơn vị phụ trách do bạn tự đề xuất, người dùng chưa cho: "
+PROPOSED_WEEKDAYS = "Thứ trong tuần do bạn tự đề xuất, người dùng chưa cho: "
 PROPOSED_FIGURES = "Số liệu do bạn tự đặt, không có nguồn: "
 
 
@@ -946,6 +977,13 @@ def figure_lines(figures):
     if not figures:
         return []
     return [PROPOSED_FIGURES + "; ".join(figures[:SHOWN]) + PROPOSED_END]
+
+
+def weekday_lines(days):
+    """What the answer is told about the days of the week that no source names."""
+    if not days:
+        return []
+    return [PROPOSED_WEEKDAYS + "; ".join(days[:SHOWN]) + PROPOSED_END]
 
 
 def duty_lines(duties):
