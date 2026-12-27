@@ -394,6 +394,63 @@ def mend_named_columns(decoded, plan):
     return mended
 
 
+MONEY = re.compile(
+    r"\b(?:thanh tien|so tien|tong tien|chi phi|kinh phi|doanh thu|gia tri|vnd|dong|amount|"
+    r"cost)\b"
+)
+# The whole formula is one sum of one column, with or without a rate: "=SUM(D2:D9)*10%". A
+# number of things times a price, "=SUM(D2:D9)*50000", is right as it is.
+COLUMN_SUM = re.compile(
+    r"=\s*SUM\(\s*\$?([A-Z]{1,3})\$?(\d+)\s*:\s*\$?([A-Z]{1,3})\$?(\d+)\s*\)"
+    r"(\s*\*\s*(?:[\d.]+\s*%|0?\.\d+))?\s*",
+    re.IGNORECASE,
+)
+
+
+def money_sum(rows, row, column, formula):
+    """The formula adding up its own money column where it added up quantities, or None.
+
+    Measured 2026-12-28: the reserve of 10% in a cost estimate was ``=SUM(D2:D9)*10%``, with
+    the quantities in D, so 18.2 million of costs got a reserve of 8 dong.
+    """
+    match = COLUMN_SUM.fullmatch(formula)
+    titles = title_row(rows, row, column)
+    if not match or titles is None or match[1].upper() != match[3].upper():
+        return None
+    read = column_number(match[1].upper()) - 1
+    names = [fold(label_of(cell)) for cell in titles]
+    if read == column or read >= len(names) or not QUANTITY.search(names[read]):
+        return None
+    if not MONEY.search(names[column]) or QUANTITY.search(names[column]):
+        return None
+    top, bottom = int(match[2]) - 1, min(int(match[4]) - 1, row - 1)
+    above = [cell_at(rows, place, column) for place in range(top, bottom + 1)]
+    if len(above) < 2 or any(
+        cell is None or is_blank(cell) or label_of(cell) for cell in above
+    ):
+        return None
+    letters = column_letters(column + 1)
+    return f"=SUM({letters}{top + 1}:{letters}{bottom + 1}){match[5] or ''}"
+
+
+def mend_money_sums(decoded, plan):
+    """A copy of the decoded plan whose money sums add up money, or None when all do."""
+    mended = None
+    for number, sheet in enumerate(plan["sheets"]):
+        for row, cells in enumerate(sheet["rows"]):
+            for column, cell in enumerate(cells):
+                formula = formula_of(cell)
+                right = formula and money_sum(sheet["rows"], row, column, formula)
+                if not right:
+                    continue
+                mended = copy.deepcopy(decoded) if mended is None else mended
+                line = mended["sheets"][number]["rows"][row]
+                style = dict(line[column]) if type(line[column]) is dict else {}
+                style.pop("value", None)
+                line[column] = {**style, "formula": right}
+    return mended
+
+
 FAULT_REASONS = {
     "self": "reads its own cell",
     "empty": "reads a column that holds nothing",

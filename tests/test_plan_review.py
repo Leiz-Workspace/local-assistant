@@ -562,3 +562,28 @@ def test_a_sheet_that_repeats_the_letter_goes(rows, others, left):
     names = [sheet["name"] for sheet in plan["sheets"]]
     shown = plan_review.without_letter_sheets(plan)["sheets"]
     assert [sheet["name"] for sheet in shown] == (left or names)
+
+
+@pytest.mark.parametrize(
+    ("titles", "formula", "right"),
+    [
+        (["Khoản", "Số lượng", "Thành tiền"], "=SUM(B2:B4)*10%", "=SUM(C2:C3)*10%"),
+        (["Khoản", "Số lượng", "Tổng chi phí (VNĐ)"], "=SUM(B2:B3)", "=SUM(C2:C3)"),
+        (["Khoản", "Số lượng", "Thành tiền"], "=SUM(C2:C3)*10%", None),
+        # Another amount, a count of things, and a sum the rule cannot be sure of.
+        (["Khoản", "Tiền công", "Thành tiền"], "=SUM(B2:B3)", None),
+        (["Khoản", "Số lượng", "Tổng số lượng"], "=SUM(B2:B3)", None),
+        (["Khoản", "Số lượng", "Thành tiền"], "=SUM(B2:B3)*50000", None),
+        (["Khoản", "Số lượng", "Thành tiền"], "=SUM(B2:B3)*C2", None),
+    ],
+)
+def test_a_money_total_adds_up_money(titles, formula, right):
+    rows = [titles, ["Hoa", 2, 100000], ["Nước", 5, 50000]]
+    decoded = {
+        "title": "Dự toán",
+        "sheets": [
+            {"name": "A", "rows": [*rows, ["Dự phòng", 10, {"formula": formula}]]}
+        ],
+    }
+    mended = plan_review.mend_money_sums(decoded, validate_plan("xlsx", decoded))
+    assert (mended and mended["sheets"][0]["rows"][3][2]["formula"]) == right
