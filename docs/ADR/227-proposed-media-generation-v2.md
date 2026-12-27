@@ -709,6 +709,7 @@ Nếu bật theo luật đã đăng ký: `edit_max_references` = 4, `min_free_mi
   - Không đọc được cỡ ảnh thì báo lỗi, không còn sửa ở 512x512; khung xem trước đang bận thì chờ tối đa khoảng 15 s.
   - Hội thoại chỉ đọc không bị sửa; tin nhắn đã xóa ở tab khác không bị ghi lại; ảnh sửa không bị ghi là kết quả của công cụ khác khi nén hội thoại.
   - Khi bật bộ viết lại prompt, câu trả lời của `/image` không còn nói "mô hình ảnh chỉ hiểu tiếng Anh" với FLUX.2.
+- **Đã bật** trên máy chủ 2026-12-27 12:35 (PR #355, bốn cờ dưới đây). Thử trên web: 3/3 lần sửa đúng yêu cầu khi xem ảnh (37, 34 và 46 s kể cả kiểm tra an toàn); tạo ảnh 61 s ngay sau khi khởi động lại, 29 s lần sau. Ảnh thử đều do AI tạo, chưa thử ảnh chụp thật trên web.
 - **Chưa có:** sửa bằng câu nhắn thường trong chat, vẽ vùng cần sửa, và ghép nhiều ảnh trên giao diện.
 - **Cờ cần bật cùng nhau:** `ASSISTANT_IMAGE_EDIT=1`, `ASSISTANT_MEDIA_SAFETY=1`, `ASSISTANT_MEDIA_PROMPT_TRANSLATE=always`, `ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1`. Ba cờ sau áp dụng cả cho tạo ảnh. Rollback: bỏ bốn dòng rồi stop và start core.
 

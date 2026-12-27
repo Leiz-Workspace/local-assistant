@@ -25,6 +25,11 @@ from apps.api.routes.conversations import require_local_client
 from apps.api.services.files import file_io
 from apps.api.services.vision_ocr import PAGE_MAX_TOKENS, transcribe_image
 from apps.harness import assistant_flags, office_text, routes
+from apps.harness.picture_description import (
+    DescriptionTime,
+    describe_picture,
+    is_picture,
+)
 from apps.harness.routes import (
     ATTACHMENT_BYTES,
     HarnessRoute,
@@ -41,6 +46,7 @@ from src.application.services.file_storage_policy import (
     normalize_filename,
 )
 from src.application.services.harness_index import INDEX_TYPES
+from src.application.services.plan_script import DESCRIPTION_LABEL
 from src.infrastructure.artifact_store import ArtifactStoreError
 from src.infrastructure.docx_processor import process_docx
 from src.infrastructure.file_verifier import verify_file
@@ -76,6 +82,8 @@ SLOT_SECONDS = 15
 MAX_VLM_PAGES = 4
 # The page itself was the problem: cut at the token budget, or a table past the contract limits.
 UNREAD_PAGE_CODES = frozenset({"vision_incomplete_result", "vision_invalid_result"})
+NO_TEXT = "(Không nhận ra chữ trên trang này.)"
+NO_DESCRIPTION = "(Chưa mô tả được hình ảnh; đính kèm lại để thử lần nữa.)"
 ADMISSION_SECONDS = routes.ADMISSION_SECONDS
 SANDBOX_TOOLS = ("/usr/bin/bwrap", "/usr/bin/pdftoppm")
 KINDS = {
@@ -515,8 +523,14 @@ async def until_disconnect(request, work):
     return task.result()
 
 
-async def read_with_vision(service, image_base64):
-    """Transcribe one sanitized raster under the shared model admission; a cancel ends the request."""
+async def read_with_vision(service, page, describing):
+    """Transcribe one prepared raster under the shared model admission; a cancel ends the request.
+
+    A raster with little or no text is a picture: it is also described, inside the same admission,
+    so the chat has something to answer from. "description" is None when that second read failed
+    and absent when the page is a document. ``describing`` is the time all pictures of one
+    upload share, so a slow description cannot hold back the pages that were read.
+    """
     try:
         async with asyncio.timeout(ADMISSION_SECONDS):
             await service.admission.acquire()
@@ -524,12 +538,18 @@ async def read_with_vision(service, image_base64):
         LOGGER.warning("product_attachment_vision_busy")
         raise HarnessError("inference_busy", 503) from None
     try:
-        return await transcribe_image(
-            image_base64,
-            transport=getattr(service.inference, "transport", None),
+        transport = getattr(service.inference, "transport", None)
+        result = await transcribe_image(
+            page["image_base64"],
+            transport=transport,
             profile=service.profile,
             max_tokens=PAGE_MAX_TOKENS,
         )
+        if is_picture(result):
+            result["description"] = await describe_picture(
+                page, service.profile, describing, transport=transport
+            )
+        return result
     finally:
         service.admission.release()
 
@@ -557,14 +577,22 @@ def table_rows(table):
 
 
 def vision_text(vision):
-    """Join model-read text, tables and uncertain regions into one page body."""
+    """Join model-read text, tables, uncertain regions and a picture description into one body."""
     parts = [vision["text"].strip()] if vision["text"].strip() else []
     for index, table in enumerate(vision["tables"], 1):
         if table["rows"]:
             parts.append(f"Bảng {index}:\n{table_rows(table)}")
     if vision["uncertain_regions"]:
         parts.append("Vùng chưa chắc: " + "; ".join(vision["uncertain_regions"]))
-    return "\n\n".join(parts) or "(Không nhận ra chữ trên trang này.)"
+    if not parts:
+        parts.append(NO_TEXT)
+    if "description" in vision:
+        parts.append(
+            f"{DESCRIPTION_LABEL}\n{vision['description']}"
+            if vision["description"]
+            else NO_DESCRIPTION
+        )
+    return "\n\n".join(parts)
 
 
 def section(number, method, body):
@@ -793,14 +821,14 @@ async def extract_document(service, source, name, suffix, declared, held):
         image_note=image_note(image, name, original) if image else None,
     )
     budget = ATTACHMENT_BYTES - evidence_bytes(name, "") - HEADER_RESERVE
-    sections, used = [], 0
+    sections, used, describing = [], 0, DescriptionTime()
     if document["kind"] == "image":
         if not vision:
             raise HarnessError("vision_unavailable", 503)
         page = await file_io(
             prepare_page, source, suffix, 1, "vlm", SOURCE_POLICY.max_file_bytes
         )
-        result = await read_with_vision(service, page["image_base64"])
+        result = await read_with_vision(service, page, describing)
         sections.append(section(1, "local_vlm", vision_text(result)))
         document["included_pages"].append(1)
         document["vlm_pages"].append(1)
@@ -814,7 +842,7 @@ async def extract_document(service, source, name, suffix, declared, held):
     reads = 0
     for page in pages:
         number = page["page_number"]
-        method, body = "native_pdf", page["text"]
+        method, body, result = "native_pdf", page["text"], {}
         if is_scanned(body):
             if not vision or reads >= MAX_VLM_PAGES:
                 document["omitted_pages"].append(number)
@@ -827,7 +855,7 @@ async def extract_document(service, source, name, suffix, declared, held):
                 prepare_page, source, "pdf", number, "vlm", SOURCE_POLICY.max_file_bytes
             )
             try:
-                result = await read_with_vision(service, raster["image_base64"])
+                result = await read_with_vision(service, raster, describing)
             except StoragePolicyError as error:
                 if error.code not in UNREAD_PAGE_CODES:
                     raise
@@ -838,6 +866,10 @@ async def extract_document(service, source, name, suffix, declared, held):
             method, body = "local_vlm", vision_text(result)
         block = section(number, method, body)
         size = len(block.encode("utf-8")) + 2
+        if used + size > budget and result.pop("description", None):
+            # The description is an extra: it never pushes out text the file really holds.
+            block = section(number, method, vision_text(result))
+            size = len(block.encode("utf-8")) + 2
         if used + size > budget:
             document["truncated"] = True
             break

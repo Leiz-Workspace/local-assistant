@@ -14,6 +14,7 @@ from src.application.services.document_templates import fields_schema, library
 from src.application.services.edit_plan_contract import response_schema as edit_schema
 from src.application.services.office_plan_contract import response_schema
 from src.application.services.plan_script import (
+    DESCRIPTION_LABEL,
     PATTERN,
     wants_east_asian,
     without_east_asian,
@@ -167,3 +168,16 @@ async def test_write_plan_sends_the_closed_schema():
         await write_plan(tools, uuid4(), call, call.name, [])
         nodes = list(strings(planner.calls[-1]["schema"]))
         assert all(("pattern" in node) is closed for node in nodes)
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Một chiếc xe đạp màu 蓝色 dựng cạnh tường.", "Biển hiệu có vẻ là chữ Hán."],
+)
+def test_a_model_description_is_not_the_owners_words(line):
+    """Only what the picture really holds, or the owner writes, lifts the rule."""
+    head = "Attached file: a.png\n\n"
+    described = f"\n\n{DESCRIPTION_LABEL}\n{line}"
+    assert not wants_east_asian(["tả ảnh", f"{head}PHỞ BÒ{described}\n\nTrang 2"])
+    assert wants_east_asian(["tả ảnh", f"{head}牛肉面{described}"])
+    assert wants_east_asian(["tả ảnh", f"{head}PHỞ BÒ{described}\n\n牛肉面"])

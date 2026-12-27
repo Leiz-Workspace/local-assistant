@@ -10001,4 +10001,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Thử thêm ngoài phép đo:** 5 ảnh giống ảnh chụp (do FLUX.2 tạo, một ảnh có EXIF xoay ngang), yêu cầu tiếng Việt: 5/5 đúng yêu cầu khi tôi xem ảnh; 44 đến 56 s mỗi ảnh khi worker bị giới hạn `MemoryHigh=14G`. Lần chạy trước đó, trong cgroup của ứng dụng Claude, bị systemd-oomd dừng.
 - **Giao diện:** nút "Sửa ảnh" trên ảnh đính kèm, ảnh đã sửa nằm dưới câu trả lời, báo đang sửa (§11.4.5).
 - **Rà soát mã trước khi bật:** 12 lỗi, đã sửa hết và có test cho phần máy chủ và các hàm của web; danh sách ở §11.4.5.
-- **Chưa bật** `ASSISTANT_IMAGE_EDIT` khi viết mục này.
+- **Đã bật** 2026-12-27 12:35 sau khi merge PR #355; thử web 3/3 lần sửa đúng, 34 đến 46 s (ADR-227 §11.4.5).
+
+## 2026-12-27 — ADR-201: chat mô tả được ảnh đính kèm không có chữ
+
+- **Lỗi** (gặp khi thử sửa ảnh trên web, có từ ADR-201): ảnh đính kèm chỉ được chép chữ, nên với ảnh không có chữ chat trả lời là không mô tả được.
+- **Sửa** (nhánh `fix/describe-attached-pictures`): ảnh hoặc trang quét có tối đa 400 ký tự chữ được model local mô tả thêm bằng tiếng Việt, trong cùng lượt giữ model. Bước chép chữ giữ nguyên request. Mô tả lỗi thì vẫn đính kèm được phần chữ.
+- **Thử với model thật** (CORE đang chạy, không phải vòng đo đăng ký): 10 ảnh thử và 7 tệp qua đúng đường chuẩn bị ảnh của app đều có mô tả, thêm khoảng 2 đến 4 s mỗi ảnh. Bốn câu hỏi chat với phần mô tả: ba câu trả lời đúng theo mô tả, không bịa địa điểm; tệp Word soạn từ ảnh giấy mời không lẫn phần mô tả.
+- **Rà soát mã** (3 lượt độc lập, mỗi lượt có lượt kiểm chứng): 6 lỗi, đã sửa hết và có test cho phần máy chủ. Các mô tả của một tệp dùng chung 45 s; mô tả bị bỏ trước khi mất chữ của tệp; chữ Hán lạc trong mô tả không tắt bộ chặn của câu trả lời và tệp Word; CLI chờ 1020 s; phần chưa chắc của model được giữ; test chống lộ nội dung trong log được siết. Sau khi sửa, đọc lại 8 ảnh (một ảnh mờ, một ảnh chèn lệnh, một trang trắng): 8/8 đúng khi xem.
+- **Còn lại:** chat không xem lại ảnh gốc, nên câu hỏi về chi tiết ngoài phần mô tả chưa trả lời được.
