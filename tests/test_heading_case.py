@@ -102,3 +102,17 @@ def test_a_document_without_a_heading_stays():
 @pytest.mark.parametrize("kind", ["docx", "md"])
 def test_the_planner_is_told_to_write_small_letters(kind):
     assert document_tools.HEADING_NOTE in document_tools.INSTRUCTIONS[kind]
+
+
+@pytest.mark.parametrize(
+    "text,shown",
+    [
+        # Measured 2026-12-27: the last word of the heading was nobody's.
+        ("Thông báo cúp điện tòa THỜI", "THÔNG BÁO CÚP ĐIỆN TÒA B"),
+        ("Thông báo cúp điện tòa nhà B", "THÔNG BÁO CÚP ĐIỆN TÒA NHÀ B"),
+        ("Thông báo cúp điện khẩn", "THÔNG BÁO CÚP ĐIỆN KHẨN"),
+    ],
+)
+def test_a_last_word_nobody_said_takes_the_one_of_the_title(text, shown):
+    title = "Thông báo cúp điện tòa B ngày 5-1"
+    assert headings([(1, text)], title=title) == [shown]

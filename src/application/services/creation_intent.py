@@ -81,7 +81,12 @@ SUBJECT_END = (
 # CSV", "Viết công thức Excel"): code may or may not be wanted, so no file tool is offered.
 CODE_WORDS = (
     r"code|script|query|truy vấn|sql|mysql|postgres|python|javascript|typescript|regex|pandas|"
-    r"vba|bash|shell|lệnh|command|chương trình|program|function|hàm|macro|công thức|formula"
+    r"vba|bash|shell|lệnh|command|"
+    # "Kịch bản chương trình tất niên", "chương trình họp": an event, not software.
+    r"(?<!kịch bản )(?<!nội dung )(?<!về )chương trình(?!\s+(?:họp|văn nghệ|lễ|hội|tất niên|"
+    r"sự kiện|khuyến mãi|khuyến mại|đào tạo|học|giảng dạy|du lịch|tham quan|giao lưu|"
+    r"tổng kết|kỷ niệm|khai|thiện nguyện|từ thiện|tập huấn|tri ân|năm|tết|trung thu|noel|"
+    r"giáng sinh|sinh nhật|cưới))|program|function|hàm|macro|công thức|formula"
 )
 # An existing file: "file Excel này", "the attached Word document", "this spreadsheet".
 EXISTING_BEFORE = (
@@ -422,6 +427,40 @@ def _joined(line, start, accepted):
     return False
 
 
+# The verb the message opens with: "Soạn …", "Bạn giúp mình viết …".
+_OPENING = re.compile(
+    r"^\W*(?:(?:hãy|bạn|em|anh|chị|ơi|vui lòng|nhờ|giúp|hộ|mình|tôi|please|can you|could you|"
+    r"cho|cần|muốn|bây giờ|giờ|tiếp theo|ok|now)\W+){0,6}$",
+    re.IGNORECASE,
+)
+# The kind as the form of the result, said last: "…, file word", "… ra file word nhé".
+_OUTPUT_BEFORE = re.compile(
+    r"(?:[,;:(–-]\s*|(?<!\w)(?:ra|bằng|dạng|sang|thành|định dạng|as|in|into|to)\s+)"
+    r"(?:(?:ra|bằng|dưới|dạng|định dạng|thành|là|một|1|bản|cái|file|tệp|a|an|the)\s+)*$",
+    re.IGNORECASE,
+)
+_OUTPUT_AFTER = re.compile(
+    r"\s*(?:(?:document|file|nhé|nha|nhá|đi|ạ|với|giúp|hộ|cho|tôi|mình|em|luôn|ngay|please)"
+    r"\b\s*)*(?:[.,;:!?)…]|$)",
+    re.IGNORECASE,
+)
+
+
+def _is_output(line, verb, match):
+    """True when the message opens with the verb and names the kind as the form of the result.
+
+    What lies between is the content, however long it is and whatever it is about. Measured
+    2026-12-27: "Tạo giấy mời sinh nhật con gái 5 tuổi lúc 5 giờ chiều chủ nhật tuần sau, file
+    word" stood more than WINDOW characters apart, so no tool was offered and the model said it
+    could not make Word files.
+    """
+    return bool(
+        _OPENING.match(line[: verb.start()])
+        and _OUTPUT_BEFORE.search(line, verb.end(), match.start())
+        and _OUTPUT_AFTER.match(line, match.end())
+    )
+
+
 def _document_kinds(line):
     verbs = (
         [(match, "create") for match in _CREATE.finditer(line)]
@@ -448,7 +487,12 @@ def _document_kinds(line):
             # Excel") never pairs with it.
             low = bisect.bisect_left(ends, match.start() - WINDOW)
             high = bisect.bisect_right(ends, match.start())
-            for verb, kind in verbs[low:high]:
+            far = [
+                item
+                for item in verbs[: min(low, high, 1)]
+                if item[1] == "create" and _is_output(line, item[0], match)
+            ]
+            for verb, kind in [*far, *verbs[low:high]]:
                 gap = line[verb.end() : match.start()]
                 if _GAP_NEGATION.search(gap):
                     continue
@@ -467,7 +511,9 @@ def _document_kinds(line):
                         and not _READ.search(gap)
                     )
                 else:
-                    accepted = not (_READ.search(gap) or _SUBJECT_END.search(gap))
+                    accepted = _is_output(line, verb, match) or not (
+                        _READ.search(gap) or _SUBJECT_END.search(gap)
+                    )
                 if accepted:
                     found.add(name)
                     accepted_ends.append(match.end())

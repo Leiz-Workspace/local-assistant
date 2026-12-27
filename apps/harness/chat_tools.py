@@ -33,7 +33,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 import idna
 
 from apps.api.services.files import file_io
-from apps.harness import docx_edit_tool, document_tools, image_tool, music_tool
+from apps.harness import (
+    docx_edit_tool,
+    document_tools,
+    image_tool,
+    music_tool,
+    search_pages,
+)
 from apps.harness.inference import sse
 from src.application.services import capabilities, host_clock
 from src.application.services.assistant_prompt import quote_host_markers
@@ -272,6 +278,8 @@ class ToolCall:
     given: tuple = ()
     # True once a step of the turn read a source (see ToolRegistry.read).
     read: bool = False
+    # When the bound of the running tool ends, on the clock of the event loop (tool_time).
+    ends: float | None = None
 
 
 @dataclass
@@ -1689,6 +1697,7 @@ class ChatTools:
         handler = getattr(self, "tool_" + call.name.replace("-", "_"))
         loop = asyncio.get_running_loop()
         started = loop.time()
+        call.ends = started + spec.seconds
         outcome = ToolOutcome(call, "failed")
         self.current = call.name
         LOGGER.info(
@@ -1807,6 +1816,7 @@ class ChatTools:
         service = getattr(self.app.state, "web_search_service", None)
         if service is None:
             raise ToolFailure("search_unavailable")
+        started = asyncio.get_running_loop().time()
         try:
             payload = await service.snippets(owner, call.argument)
         except WebSearchError as error:
@@ -1819,10 +1829,30 @@ class ChatTools:
         ]
         if not hits:
             lines.append("\nKhông có kết quả.")
+        pages, today = {}, None
+        if hits and search_pages.OPEN_PAGES.get():
+            today = self.clock().date()
+            lines[1] = "Đoạn trích của nhà cung cấp và vài trang đã mở. " + UNTRUSTED
+            lines.append(search_pages.date_warning(today))
+            if fetch_enabled():
+                pages = await search_pages.opened_pages(
+                    self.fetcher,
+                    hits,
+                    payload["query"],
+                    today,
+                    # The pages never cost the turn its search result.
+                    TOOLS["search"].seconds
+                    - 2
+                    - (asyncio.get_running_loop().time() - started),
+                )
         for index, hit in enumerate(hits, 1):
             # Provider text stays on its own line, so it cannot pose as a "URL:" line.
             title, snippet = " ".join(hit.title.split()), " ".join(hit.snippet.split())
-            lines.append(f"\n[S{index}] {title}\nURL: {hit.url}\n{snippet}")
+            opened = pages.get(index - 1, "")
+            age = f" ({search_pages.age_label(hit, opened, today)})" if today else ""
+            lines.append(f"\n[S{index}]{age} {title}\nURL: {hit.url}\n{snippet}")
+            if opened:
+                lines.append(f"Nội dung trang [S{index}] đã mở:\n{opened}")
         result = dict(
             query=payload["query"],
             count=len(hits),
@@ -1831,6 +1861,8 @@ class ChatTools:
                 for index, hit in enumerate(hits, 1)
             ],
         )
+        if pages:
+            result["pages"] = len(pages)
         return "\n".join(lines), result, []
 
     async def tool_fetch(self, owner, call, run_id):
@@ -1873,6 +1905,10 @@ class ChatTools:
         ]
         if page.title:
             lines.append(f"Tiêu đề: {page.title}")
+        if search_pages.OPEN_PAGES.get():
+            today = self.clock().date()
+            lines.append(f"Ngày của trang: {search_pages.page_age(page, today)}")
+            lines.append(search_pages.date_warning(today))
         lines.append("")
         # The agent loop's step names the owner's fragments and request words (page_focus);
         # an explicit /fetch has only its own #fragment.

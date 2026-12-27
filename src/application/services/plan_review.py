@@ -90,7 +90,7 @@ def title_row(rows, row, column):
 
 
 PRICE = re.compile(r"^(?:don gia|gia(?: ban| tien| mua)?|unit price|price)\b")
-QUANTITY = re.compile(r"^(?:so luong|sl|quantity|qty)\b")
+QUANTITY = re.compile(r"^(?:(?:tong )?so (?:luong|suat|nguoi|ban)|sl|quantity|qty)\b")
 LINE_TOTAL = re.compile(r"^(?:thanh tien|line total|amount)\b")
 # With one of these columns the line total is not a plain product.
 ADJUSTED = re.compile(
@@ -160,14 +160,29 @@ def formula_fault(sheets, names, sheet, row, column, formula):
             not is_blank(cell) for line in rows for cell in line[left : right + 1]
         ):
             return token, "empty"
+        if target == sheet and top == bottom == row and left < right:
+            line = [cell_at(rows, row, place) for place in range(left, right + 1)]
+            if line[0] is not None and label_of(line[0]) and line[-1] is not None:
+                if not label_of(line[-1]):
+                    # AVERAGE(B2:D2) over a name and two of three marks (2026-12-27).
+                    return token, "text"
         if (top, left) != (bottom, right):
             continue
+        if top >= len(rows):
+            return token, "outside"
         if target == sheet and top == row:
             singles.add(left)
         cell = cell_at(rows, top, left)
+        before, after = index - 1, index + 1
+        if [item[1].upper() for item in tokens[max(0, index - 2) : index]] in (
+            ["VALUE", "("],
+            ["VALUE("],
+        ):
+            # VALUE("Bàn") is an error that IFERROR turns into 0 (2026-12-27).
+            before, after = index - 3, index + 2
         around = {
             tokens[place][1]
-            for place in (index - 1, index + 1)
+            for place in (before, after)
             if 0 <= place < len(tokens) and tokens[place][0] == "operator"
         }
         if cell is not None and label_of(cell) and around & set("*/+-^"):
@@ -218,16 +233,179 @@ def mend_products(decoded, plan, faults):
     return mended
 
 
+RESULT = re.compile(
+    r"^\W*(?:\d+[.)]? )?(?:tong|thanh tien|trung binh|binh quan|chenh lech|(?:so )?tien lai|"
+    r"lai nhan|con (?:no|thieu|lai|phai (?:thu|tra|dong|nop))|thuc (?:linh|nhan)|ton cuoi)\b"
+)
+# "Tổng giám đốc" and "Tổng quan" are no sums.
+NO_RESULT = re.compile(r"\btong (?:giam doc|quan|bien tap|cuc|cong ty|hop)\b")
+
+
+def typed_results(plan):
+    """Cells that hold a typed number where the row or the column names a calculated one.
+
+    Measured 2026-12-27: an estimate summed five dishes of 5.000.000 đ to 5.000.000 đ, and
+    5,4 % of 100 million came out as 15,4 million. Both were numbers the planner had typed.
+    """
+    found = []
+    for number, sheet in enumerate(plan["sheets"]):
+        rows = sheet["rows"]
+        for row, cells in enumerate(rows):
+            numbers = [
+                place
+                for place, cell in enumerate(cells)
+                if formula_of(cell) is None and type(cell["value"]) in (int, float)
+            ]
+            for column in numbers:
+                titles = title_row(rows, row, column) or []
+                title = label_of(titles[column]) if column < len(titles) else ""
+                left = [label_of(cell) for cell in cells[:column] if label_of(cell)]
+                # A column needs something in its row to be calculated from.
+                names = [title] if len(numbers) > 1 else []
+                names += left[-1:]
+                if any(
+                    RESULT.search(fold(name)) and not NO_RESULT.search(fold(name))
+                    for name in names
+                ):
+                    found.append(
+                        f"{sheet['name']}!{column_letters(column + 1)}{row + 1}"
+                    )
+    return found
+
+
+JOINED_NAME = re.compile(r"[A-Za-z]+(?:_[A-Za-z0-9]+)+")
+
+
+def bare_titles(plan, request):
+    """Names such as "Ten_thiet_bi" in a workbook for a reader of Vietnamese, each once.
+
+    Measured 2026-12-27: a table of depreciation had every title and name typed that way. A
+    request that has such names itself, or is not in Vietnamese, gets what it asked for.
+    """
+    plain = request.lower()
+    if "_" in request or (is_unaccented(plain) and with_accents(plain) == plain):
+        return []
+    texts = [
+        cell["value"].strip()
+        for sheet in plan["sheets"]
+        for row in sheet["rows"]
+        for cell in row
+        if type(cell["value"]) is str
+    ]
+    found = list(dict.fromkeys(t for t in texts if JOINED_NAME.fullmatch(t)))
+    return found if len(found) >= 3 else []
+
+
+BEFORE_OR_AFTER = re.compile(r"\b(?:truoc|sau|dau ky|ke tiep|so voi)\b")
+
+
+def named_column(titles, column, label):
+    """The column of the same family as ``column`` that ``label`` names, or None.
+
+    "Kỳ hạn 12 tháng" and "Kỳ hạn 24 tháng" are one family: titles that differ in one number.
+    """
+    title = titles[column]
+    if len(re.findall(r"\d+", title)) != 1:
+        return None
+    pattern = re.compile(
+        r"\b"
+        + r"(\d+)".join(re.escape(part) for part in re.split(r"\d+", title))
+        + r"\b"
+    )
+    named = set(pattern.findall(label))
+    if len(named) != 1 or BEFORE_OR_AFTER.search(label):
+        return None
+    number = named.pop()
+    places = [
+        index
+        for index, other in enumerate(titles)
+        if (found := pattern.fullmatch(other)) and found[1] == number
+    ]
+    return places[0] if len(places) == 1 else None
+
+
+def column_named_by_label(sheets, names, sheet, row, column, formula):
+    """The formula reading the column its row label names, or None when it is right or unclear.
+
+    Measured 2026-12-27: "Lãi suất trung bình kỳ hạn 12 tháng" averaged the column of 3
+    months, and the highest rate of 24 months was looked up among those of 12 months. Only
+    a range of one column is changed, and only when the formula reads one column of the
+    family: a sum of several months or a difference of two years is left alone.
+    """
+    try:
+        tokens = formula_tokens(formula.removeprefix("="))
+    except OfficePlanError:
+        return None
+    label = " ".join(
+        fold(label_of(cell)) for cell in sheets[sheet]["rows"][row][:column]
+    )
+    read, swaps = set(), {}
+    for index, (kind, token) in enumerate(tokens):
+        if kind != "range":
+            continue
+        target = sheet
+        if index and tokens[index - 1][0] == "sheet":
+            name = tokens[index - 1][1][:-1].strip("'").replace("''", "'").casefold()
+            target = names.get(name)
+        bounds = reference_bounds(token)
+        if target is None or bounds is None:
+            continue
+        top, left, bottom, right = bounds
+        if not sheets[target]["header"] or not sheets[target]["rows"]:
+            continue
+        titles = [fold(label_of(cell)) for cell in sheets[target]["rows"][0]]
+        if left >= len(titles):
+            continue
+        wanted = named_column(titles, left, label)
+        if wanted is None:
+            continue
+        read.add((target, left))
+        if left != right or top == bottom:
+            return None
+        if wanted != left:
+            letters = column_letters(wanted + 1)
+            swaps[index] = re.sub(r"[A-Za-z]+", letters, token)
+    if len(read) != 1 or not swaps:
+        return None
+    return "=" + "".join(
+        swaps.get(index, token) for index, (_, token) in enumerate(tokens)
+    )
+
+
+def mend_named_columns(decoded, plan):
+    """A copy of the decoded plan whose formulas read the column their label names, or None."""
+    sheets = plan["sheets"]
+    names = {sheet["name"].casefold(): index for index, sheet in enumerate(sheets)}
+    mended = None
+    for number, sheet in enumerate(sheets):
+        for row, cells in enumerate(sheet["rows"]):
+            for column, cell in enumerate(cells):
+                formula = formula_of(cell)
+                right = formula and column_named_by_label(
+                    sheets, names, number, row, column, formula
+                )
+                if not right:
+                    continue
+                mended = copy.deepcopy(decoded) if mended is None else mended
+                line = mended["sheets"][number]["rows"][row]
+                style = dict(line[column]) if type(line[column]) is dict else {}
+                style.pop("value", None)
+                line[column] = {**style, "formula": right}
+    return mended
+
+
 FAULT_REASONS = {
     "self": "reads its own cell",
     "empty": "reads a column that holds nothing",
     "text": "calculates with a text cell",
+    "outside": "reads a row below the table",
     "product": "does not multiply the price by the quantity",
 }
 FAULT_REASONS_VI = {
     "self": "đọc chính ô đó",
     "empty": "đọc cột trống",
     "text": "tính với ô chữ",
+    "outside": "đọc hàng nằm ngoài bảng",
     "product": "không nhân đơn giá với số lượng",
 }
 
@@ -323,10 +501,15 @@ COMMON_WORDS = tuple(
         "thông báo|theo dõi|chi phí|danh sách|kế hoạch|báo cáo|quyết định|chung cư|"
         "đám cưới|đơn xin|đơn giá|số lượng|thành tiền|họ tên|tổng cộng|khách hàng|"
         "nhân viên|học sinh|sáng chủ nhật|chiều chủ nhật|tối chủ nhật|chủ nhật|vệ sinh|"
-        "an ninh|quản lý|nội quy|giới thiệu|văn minh|trung thu|an toàn giao thông"
+        "an ninh|quản lý|nội quy|giới thiệu|văn minh|trung thu|an toàn giao thông|"
+        # "quan ca phe 4 slide co anh minh hoa" named the shop "Có Anh Minh Hoa".
+        "ảnh minh họa|hình minh họa|hình ảnh|cà phê"
     ).split("|")
 )
 ROWS = re.compile(r"\b(\d+) dong\b", re.IGNORECASE)
+# "quy 1" was read as "Quy định số 1" (measured 2026-12-27).
+QUARTER = re.compile(r"\bquy ([1-4]|i{1,3}|iv)\b", re.IGNORECASE)
+QUARTER_SHOWN = re.compile(r"(?<!\w)(q)uy (?=(?:[1-4]|i{1,3}|iv)(?!\w))", re.IGNORECASE)
 
 
 # Words that ask for a file and say nothing about its content.
@@ -596,6 +779,7 @@ def read_words(request):
         lambda m: f"từ thứ {WEEKDAYS[m['day'].lower()]}", request
     )
     request = FROM_TIME.sub("từ", request)
+    request = QUARTER.sub(lambda m: f"quý {m[1]}", request)
     for typed, words in found:
         request = re.sub(rf"\b{typed}\b", words, request, flags=re.IGNORECASE)
     for pattern, words in COMMON_WORDS:
@@ -680,6 +864,10 @@ def right_accents(text, request=""):
     if day_part_is_a_name(request, text):
         text = DAY_PART_NAME.sub(lambda m: m["place"], text)
     text = right_weekdays(request, text)
+    if is_unaccented(flat(request)) and QUARTER.search(request):
+        text = QUARTER_SHOWN.sub(
+            lambda m: "QUÝ " if m[0].isupper() else f"{m[1]}uý ", text
+        )
     for typed, words in office_words(request):
         text = _accented(text, typed.split(), words.split())
     return text
@@ -870,13 +1058,20 @@ def without_invented_number(text, source):
     return OWN_NUMBER.sub(mend, text)
 
 
+# "bắt đầu lúc ………………": the words before an open place say what is missing there.
+OPEN_PLACE = re.compile(r"(?:[^\s….;,]+[ \t]+){1,5}…{5,}")
+
+
 def placeholders(texts):
-    """The bracketed places and the open document number of a file, each once."""
+    """The bracketed or dotted places and the open document number of a file, each once."""
     found = {}
     for text in texts:
         found |= dict.fromkeys(m[1] for m in OPEN_NUMBER.finditer(text))
         found |= dict.fromkeys(open_labels(text))
         found |= dict.fromkeys(m[0] for m in PLACEHOLDER.finditer(text))
+        found |= dict.fromkeys(
+            m[0].rstrip("…") + "……" for m in OPEN_PLACE.finditer(text)
+        )
     return list(found)
 
 
@@ -940,7 +1135,7 @@ def _started(text):
     return text[:at] + text[at].upper() + text[at + 1 :]
 
 
-def _right_heading(text, sources, known):
+def _right_heading(text, sources, known, pairs_said=()):
     """``text`` with the word a source has where the heading has a mistyped one.
 
     A measurement of 2026-12-27 had "BIÊN BẢN HOẰP TỔ DÂN PHỐ" over the minutes of a "họp". A
@@ -963,6 +1158,19 @@ def _right_heading(text, sources, known):
                 shown = same_case([meant], [word[0]])[0]
                 text = text[: word.start()] + shown + text[word.end() :]
             return text
+    for source in sources:
+        # "Thông báo cúp điện tòa THỜI" for "tòa B": right up to a last word that neither the
+        # user nor the rest of the document puts there.
+        at = len(plain) - 1
+        if (
+            5 <= at < len(source)
+            and plain[:at] == source[:at]
+            and plain[at] != source[at]
+            and not any(plain[at] in other for other in sources)
+            and (plain[at - 1], plain[at]) not in pairs_said
+        ):
+            shown = same_case([source[at]], [words[at][0]])[0]
+            return text[: words[at].start()] + shown + text[words[at].end() :]
     for at in reversed(range(len(words))):
         said = plain[at]
         if said in known:
@@ -1016,11 +1224,13 @@ def with_heading_case(decoded, request, capitals):
         {"blocks": [b for b in decoded["blocks"] if b.get("type") != "heading"]},
     )
     known = {word for source in sources for word in source}
-    known |= set(WORD.findall("\n".join(rest).lower()))
+    body = WORD.findall("\n".join(rest).lower())
+    known |= set(body)
+    pairs_said = set(zip(body, body[1:]))
     blocks = [
         {
             **block,
-            "text": _started(_right_heading(block["text"], sources, known)),
+            "text": _started(_right_heading(block["text"], sources, known, pairs_said)),
         }
         if block.get("type") == "heading" and flat(block["text"]) not in own
         else block
@@ -1032,6 +1242,54 @@ def with_heading_case(decoded, request, capitals):
         if flat(text) not in own and not text.isascii():
             blocks[0] = {**blocks[0], "text": text.upper()}
     return {**decoded, "title": _started(decoded["title"]), "blocks": blocks}
+
+
+FILE_ORDER = re.compile(
+    r"^(?:(?:hãy|giúp (?:tôi|mình)|cho (?:tôi|mình))\s+)*(?:tạo|lập|làm|viết|xuất|soạn)\s+"
+    r"(?:(?:cho|giúp) (?:tôi|mình)\s+)?(?:(?:một|1)\s+)?(?:(?:file|tệp|bảng tính)\s+)?"
+    r"(?:excel|xlsx)?\s*",
+    re.IGNORECASE,
+)
+TITLE_CHARS = 70
+
+
+def _lost_accents(title, wordings):
+    """True for "Bao cao khau hao thiet bi": words of the request without their accents.
+
+    "Marketing Plan 2027" and a name the user typed that way are no such title.
+    """
+    words = re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", title).lower())
+    source = " ".join(wordings)
+    if title.casefold() in source.casefold() or len(words) < 3:
+        return False
+    accented = {fold(w) for w in re.findall(r"\w+", source.lower()) if not w.isascii()}
+    said = {fold(w) for w in re.findall(r"\w+", source.lower())}
+    return any(w in accented for w in words) and sum(w in said for w in words) >= 2
+
+
+def readable_title(title, *wordings):
+    """A workbook title in words; the planner writes some as a file name without accents.
+
+    Measured 2026-12-27: "Dự toán tiệc tất niên" was saved as "Duy_an_tiet_tat_nien_2026". The
+    first accented line of the request takes its place, without "Tạo file Excel".
+    """
+    if not title.isascii() or not ("_" in title or _lost_accents(title, wordings)):
+        return title
+    for wording in wordings:
+        line = next((line for line in wording.splitlines() if line.strip()), "")
+        line = FILE_ORDER.sub("", " ".join(line.split()))
+        line = re.split(
+            r"[.:;,(]| - | gồm | có (?:cột|bảng)| và (?:viết|tạo|làm)", line
+        )[0]
+        line = line.strip()
+        words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", title).lower()
+        shared = set(re.findall(r"[a-z]+", words)) & set(fold(line).split())
+        if len(shared) < 2 and "_" not in title:
+            # "Chào bạn, mình cần theo dõi công nợ" starts with a greeting.
+            continue
+        if 2 <= len(line.split()) and len(line) <= TITLE_CHARS and not line.isascii():
+            return _started(line)
+    return title.replace("_", " ")
 
 
 def _joined(value):
@@ -1070,6 +1328,7 @@ PROPOSED_PLACES = "Địa điểm do bạn tự đề xuất, người dùng ch�
 PROPOSED_DUTIES = "Người, đơn vị phụ trách do bạn tự đề xuất, người dùng chưa cho: "
 PROPOSED_WEEKDAYS = "Thứ trong tuần do bạn tự đề xuất, người dùng chưa cho: "
 PROPOSED_FIGURES = "Số liệu do bạn tự đặt, không có nguồn: "
+PROPOSED_DETAILS = "Chi tiết khác do bạn tự đặt, người dùng chưa cho: "
 
 
 def proposed_in(observation, lead=PROPOSED):
@@ -1085,6 +1344,14 @@ def figure_lines(figures):
     if not figures:
         return []
     return [PROPOSED_FIGURES + "; ".join(figures[:SHOWN]) + PROPOSED_END]
+
+
+def detail_lines(details):
+    """What the answer is told about the details the shared check found (ADR-233)."""
+    if not details:
+        return []
+    shown = [detail.replace("; ", ", ") for detail in details[: SHOWN * 2]]
+    return [PROPOSED_DETAILS + "; ".join(shown) + PROPOSED_END]
 
 
 def weekday_lines(days):

@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
+import itertools
 import json
 import re
 import logging
 import unicodedata
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -28,6 +30,7 @@ from src.application.services.fetch_provenance import (
     URL_TOKEN,
     fetch_target,
     fetch_url_trusted,
+    nearest_target,
     message_text,
     newest,
     owner_targets,
@@ -58,6 +61,7 @@ HOST_CALL_ID = "0.9"
 AGENT_TOOLS_SPEC = "{type: function, function: {name, description, parameters}}"
 OBSERVATION_BYTES = 16384
 COMPACT_EVIDENCE_BYTES = 8192
+SEARCH_BYTES = 12288
 # A failed creation step must not read as a created file in the model's next step.
 FAILED_CREATION = (
     "Tool failed; nothing was created. Tell the user the file or image was not created. "
@@ -1226,6 +1230,10 @@ CREATE_NUDGE = (
     "trống cho họ điền. Chỉ trả lời bằng chữ khi thật sự không cần tệp hoặc phải hỏi lại, và "
     "không nói là đã tạo tệp."
 )
+CREATE_MORE_NUDGE = (
+    "[Host] Người dùng yêu cầu nhiều tệp và vẫn còn thiếu: bạn chưa gọi {tools}. Hãy gọi tool "
+    "đó ngay bây giờ, nội dung khớp với tệp đã tạo. Không nói là đã tạo tệp còn thiếu."
+)
 
 
 # ADR-230 §19: the same single reminder when the user asked for a chart of an attached data
@@ -1268,14 +1276,51 @@ def song_offered(catalog):
     return any(item["name"] == SONG_TOOL and item.get("optional") for item in catalog)
 
 
-def documents_due(requested, offered, previous):
-    """The document tools the user's message asked for, while the turn has only read.
+UNAVAILABLE_NOTE = (
+    "[Host] This tool cannot be called at this step. Tools you can call now: {tools}. Call "
+    "one of them, or answer with what you have."
+)
+NOT_RUN_NOTE = (
+    "[Host] NOT RUN YET: only the earlier call of this step ran. Nothing was created by this "
+    "call. Make this call again now if it is still needed."
+)
 
-    After an edit, a program or a creation the turn may already hold the file.
+
+def split_calls(specs):
+    """(calls to run now, calls to make again) of a step with a call that is not a read.
+
+    A reading step before a file is finished first, so the file is written from what it read.
+    New files (built-in creation tools) run one after another; any other write runs alone.
     """
-    if set(previous) - (CREATE_AFTER - {EDIT_TOOL, CHART_TOOL}):
+    reads = list(
+        itertools.takewhile(
+            lambda item: effective_effect(item[1]) not in {"A", "W", "X"}, specs
+        )
+    )
+    if reads:
+        return reads, specs[len(reads) :]
+    if specs[0][1].name not in CREATION_KINDS:
+        return specs[:1], specs[1:]
+    files = [item for item in specs if item[1].name in CREATION_KINDS]
+    return files, [item for item in specs if item not in files]
+
+
+def documents_due(requested, offered, previous, several=False):
+    """The document tools the user's message asked for and the turn has not used.
+
+    After an edit or a program the turn may already hold the file, and so it may after one
+    creation, unless the message asks for ``several`` files.
+    """
+    made = set(previous) & set(CREATION_KINDS)
+    if made and not several:
         return []
-    return [name for name in requested if name in offered and name in DOCUMENT_KINDS]
+    if set(previous) - made - (CREATE_AFTER - {EDIT_TOOL, CHART_TOOL}):
+        return []
+    return [
+        name
+        for name in requested
+        if name in offered and name not in made and name in DOCUMENT_KINDS
+    ]
 
 
 def earlier_run(action_history, tool, args):
@@ -1340,7 +1385,12 @@ def repeat_exit(action_history, repeatable):
 
 
 def next_catalog_o3(
-    catalog, action_history, calc_after_reads=False, owner_urls=(), more_files=False
+    catalog,
+    action_history,
+    calc_after_reads=False,
+    owner_urls=(),
+    more_files=False,
+    private=False,
 ):
     """The O3 catalog narrowing (ADR-212 §5.2, siết after TPE-2-O3 2026-12-15).
 
@@ -1382,6 +1432,7 @@ def next_catalog_o3(
                 calc_after_reads,
                 owner_urls,
                 more_files,
+                private,
             )
             if item["name"] in {entry["name"] for entry in remaining}
         )
@@ -1393,7 +1444,118 @@ def next_catalog_o3(
             catalog, action_history, calc_after_reads, owner_urls, more_files
         )
     }
+    allowed |= together(action_history, private)
     return tuple(item for item in remaining if item["name"] in allowed)
+
+
+# Tools that combine freely in one O3 turn, and how often each may run (ADR-233). After a search
+# the graph above offered only web.fetch, so a price was multiplied in the model's head and a
+# poor query was never tried again.
+TOGETHER = {"web.search": 3, "web.fetch": 3, "calc": 3, "time.now": 1}
+# A step that read the owner's own data: after it the web gets no new query, so that text on a
+# web page cannot make the model send that data out.
+PRIVATE_READS = ("file.", "knowledge.", "memory.", "google.", "workspace.", "mcp")
+
+
+def together(action_history, private=False):
+    """The combining tools still offered after the last completed step of an O3 turn.
+
+    ``private`` says the turn holds attached files, which count like a private read.
+    """
+    last = action_history[-1]
+    if last.get("tool") not in TOGETHER or last.get("state") != "completed":
+        return set()
+    counts = Counter(
+        item.get("tool") for item in action_history if item.get("state") in EXECUTED
+    )
+    private = private or any(
+        str(item.get("tool")).startswith(PRIVATE_READS)
+        for item in action_history
+        if item.get("state") in EXECUTED
+    )
+    return {
+        tool
+        for tool, most in TOGETHER.items()
+        if counts[tool] < most and not (private and tool in ("web.search", "web.fetch"))
+    }
+
+
+def unmade(action_history, requested, alternatives=False):
+    """The requested file kinds no step tried; one made kind satisfies ``alternatives``."""
+    tried = {
+        item.get("tool") for item in action_history if item.get("state") in EXECUTED
+    }
+    missing = [name for name in requested if name not in tried]
+    return [] if alternatives and len(missing) < len(requested) else missing
+
+
+# Closes an answer the model already wrote when it made one requested file and not the other:
+# such an answer reported both (ADR-233). Nothing is added when no file was made at all, since
+# the model then usually asks something back.
+UNMADE_LABELS = {
+    "doc.create_docx": "tệp Word",
+    "sheet.create_xlsx": "tệp Excel",
+    "deck.create_pptx": "tệp slide",
+    "doc.create_pdf": "tệp PDF",
+    "file.create_md": "tệp Markdown",
+    "file.create_csv": "tệp CSV",
+    "image.generate": "ảnh",
+    "music.generate": "bài nhạc",
+}
+UNMADE_ANSWER = (
+    "\n\n**Lưu ý:** lượt này chưa tạo được {kinds}. Bạn nhắn lại để tôi tạo tiếp."
+)
+
+
+NO_FILE_SAID = re.compile(
+    r"(?:chưa|không|không thể|chưa thể) tạo được|(?:chưa|không) thể tạo|tạo (?:tệp|file) (?:không thành công|thất bại|bị lỗi)",
+    re.IGNORECASE,
+)
+
+
+def with_unmade(text, action_history, requested, alternatives=False):
+    """``text`` with a closing line that names the requested files that do not exist."""
+    missing = unmade(action_history, requested, alternatives)
+    made = any(
+        item.get("tool") in CREATION_KINDS and item.get("state") == "completed"
+        for item in action_history
+    )
+    states = {}
+    for item in action_history:
+        states.setdefault(item.get("tool"), set()).add(item.get("state"))
+    failed = [
+        name
+        for name in requested
+        if "failed" in states.get(name, ()) and "completed" not in states[name]
+    ]
+    silent = failed and text.strip() and not NO_FILE_SAID.search(text)
+    if silent and not (made and alternatives):
+        # 2026-12-27: the workbook failed and the answer listed its rates without a word of it.
+        missing = list(dict.fromkeys([*(missing if made else ()), *failed]))
+    elif not missing or not made:
+        return text
+    kinds = ", ".join(UNMADE_LABELS.get(name, CREATION_KINDS[name]) for name in missing)
+    return text.rstrip() + UNMADE_ANSWER.format(kinds=kinds)
+
+
+# Closes an answer after a turn whose every web search failed: such an answer called what the
+# model remembered "current public information" (ADR-233).
+UNSEARCHED_ANSWER = (
+    "\n\n**Lưu ý:** lượt này tìm trên web không thành công, nên nội dung trên không dựa trên "
+    "nguồn mới và có thể đã cũ."
+)
+
+
+def with_unsearched(text, action_history):
+    """``text`` with a closing line when the web was asked and never answered."""
+    states = [
+        item.get("state")
+        for item in action_history
+        if item.get("tool") in ("web.search", "web.fetch")
+    ]
+    if not text.strip() or "failed" not in states or "completed" in states:
+        return text
+    return text.rstrip() + UNSEARCHED_ANSWER
 
 
 def note_unmade(observations, action_history, requested, alternatives=False):
@@ -1404,11 +1566,8 @@ def note_unmade(observations, action_history, requested, alternatives=False):
     message offers the kinds as ``alternatives``, one created kind satisfies it and no note
     is added; otherwise the note names the kinds as alternatives.
     """
-    tried = {
-        item.get("tool") for item in action_history if item.get("state") in EXECUTED
-    }
-    missing = [name for name in requested if name not in tried]
-    if not missing or (alternatives and len(missing) < len(requested)):
+    missing = unmade(action_history, requested, alternatives)
+    if not missing:
         return
     for position in range(len(observations) - 1, -1, -1):
         observation = observations[position]
@@ -1837,10 +1996,11 @@ class AgentLoop:
             forced=forced,
         )
         nudged = False
+        refused_steps = 0
         asked = latest_user_text(conversation)
         # The draft a create or link reminder answered, and that reminder: the user never saw
-        # them. They leave once one of ``served`` has run.
-        unseen, served = [], frozenset()
+        # them. They leave once one of ``served`` has run after it.
+        unseen, unseen_from, served = [], 0, frozenset()
         chart_due = bool(getattr(self.registry, "code_inputs", ())) and chart_request(
             latest_user_text(conversation)
         )
@@ -1870,6 +2030,7 @@ class AgentLoop:
                         is True,
                         owner_urls=owner_urls,
                         more_files=len(requested) > 1 and not alternatives,
+                        private=bool(getattr(self.registry, "evidence", None)),
                     ),
                     action_history,
                     getattr(self.registry, "repeatable_tools", frozenset()),
@@ -1908,7 +2069,7 @@ class AgentLoop:
             )
             if unseen and any(
                 item["tool"] in served and item["state"] != "rejected"
-                for item in action_history
+                for item in action_history[unseen_from:]
             ):
                 # The step ran, so the draft has served. Left in, an answer told the user to
                 # copy the text from "câu trả lời trước" (live 2026-12-26).
@@ -2000,9 +2161,22 @@ class AgentLoop:
                 ):
                     reminder = ("chart_retry", CHART_RETRY)
                 elif not has_call_markup(text) and (
-                    due := documents_due(requested, offered, previous)
+                    due := documents_due(
+                        requested,
+                        offered,
+                        previous,
+                        several=len(requested) > 1 and not alternatives,
+                    )
                 ):
-                    reminder = ("create", CREATE_NUDGE.format(tools=" hoặc ".join(due)))
+                    made = any(
+                        item["tool"] in CREATION_KINDS for item in action_history
+                    )
+                    reminder = (
+                        "create",
+                        (CREATE_MORE_NUDGE if made else CREATE_NUDGE).format(
+                            tools=" và ".join(due) if made else " hoặc ".join(due)
+                        ),
+                    )
                 elif (
                     "web.fetch" in offered
                     and not previous
@@ -2030,7 +2204,7 @@ class AgentLoop:
                         said.insert(0, {"role": "assistant", "content": text})
                     conversation.extend(said)
                     if reminder[0] in ("create", "link", "song"):
-                        unseen = said
+                        unseen, unseen_from = said, len(action_history)
                         served = (
                             frozenset(CREATION_KINDS)
                             if reminder[0] != "link"
@@ -2084,6 +2258,14 @@ class AgentLoop:
                         index,
                         len(text),
                     )
+                    refused_steps = 0
+                    continue
+                due = documents_due(requested, offered, previous)
+                if due and not (ran or last or late or refused_steps):
+                    # "Tôi sẽ tìm kiếm…" beside a refused repeat was shown as the answer and
+                    # the deck was never made (2026-12-27): the model reads why once first.
+                    refused_steps = 1
+                    logger.info("agent_preamble_refused engine=o3 step=%d", index)
                     continue
                 # The calls ran once above; the stop below must not run them again.
                 calls = []
@@ -2141,7 +2323,10 @@ class AgentLoop:
                         "", steps, observations, artifacts, exit="markup"
                     )
                 return AgentResult(
-                    text,
+                    with_unsearched(
+                        with_unmade(text, action_history, requested, alternatives),
+                        action_history,
+                    ),
                     steps,
                     observations,
                     artifacts,
@@ -2169,41 +2354,49 @@ class AgentLoop:
                 options,
                 conversation,
             )
+            refused_steps = 0 if ran else refused_steps + 1
             if not ran:
                 # Every call in this step was rejected; the loop continues so the model
                 # reads the rejections and answers or calls differently. Two fully
                 # rejected steps in a row end the run (the repeat guard's own bound).
-                if (
-                    action_history[-2:]
-                    and all(
-                        item.get("state") == "rejected" for item in action_history[-2:]
+                due = documents_due(requested, offered, previous)
+                if refused_steps >= 2 and due and not nudged:
+                    # The file the user asked for is still to be made (ADR-233): a deck was
+                    # lost because the model asked for two wrong page addresses in a row.
+                    nudged, refused_steps = True, 0
+                    said = [
+                        {
+                            "role": "user",
+                            "content": CREATE_NUDGE.format(tools=" hoặc ".join(due)),
+                        }
+                    ]
+                    conversation.extend(said)
+                    unseen, unseen_from = said, len(action_history)
+                    served = frozenset(CREATION_KINDS)
+                    logger.info("agent_create_nudge engine=o3 step=%d refused=1", index)
+                    continue
+                if refused_steps >= 2:
+                    # ADR-222 §10, ADR-233: answer from the results, or without any, instead
+                    # of failing the turn.
+                    logger.info(
+                        "agent_repeat_answer engine=o3 step=%d steps=%d",
+                        index,
+                        len(action_history),
                     )
-                    and len(action_history) >= 2
-                ):
-                    if repeat_exit(action_history, self.repeatable()):
-                        # ADR-222 §10: answer from the results instead of failing the turn.
-                        logger.info(
-                            "agent_repeat_answer engine=o3 step=%d steps=%d",
-                            index,
-                            len(action_history),
-                        )
-                        await self._o3_memory_exit(
-                            index,
-                            deadline,
-                            observations,
-                            steps,
-                            action_history,
-                            on_event,
-                            host_history,
-                        )
-                        note_unmade(
-                            observations, action_history, requested, alternatives
-                        )
-                        note_unread(observations, action_history, owner_urls)
-                        return AgentResult(
-                            "", steps, observations, artifacts, exit="repeat"
-                        )
-                    raise AgentError("agent_repeat", 422)
+                    await self._o3_memory_exit(
+                        index,
+                        deadline,
+                        observations,
+                        steps,
+                        action_history,
+                        on_event,
+                        host_history,
+                    )
+                    note_unmade(observations, action_history, requested, alternatives)
+                    note_unread(observations, action_history, owner_urls)
+                    return AgentResult(
+                        "", steps, observations, artifacts, exit="repeat"
+                    )
         if cancel is not None and cancel.is_set():
             raise AgentError("agent_cancelled", 499)
         # Budget exhausted: like the O2 decision_only exit, the caller answers from the
@@ -2247,13 +2440,13 @@ class AgentLoop:
         """Validate and run one step's calls; return True when at least one executed.
 
         Calls run in the order the model named them. Reads run concurrently; a step with
-        an A/W/X call runs that call alone (ADR-212 §5.4). Rejections append their
+        an A/W/X call runs ``split_calls`` of it, one after another. Rejections append their
         observation and continue with the next call, like an O2 rejected repeat.
         """
         if len(calls) > MAX_CALLS_PER_STEP:
             calls = calls[:MAX_CALLS_PER_STEP]
         specs, rejected = [], []
-        # Rejected repeats of a repeatable tool: their call and note join the conversation.
+        # Rejected calls whose reason the model must read: they join the conversation.
         shown = []
         for position, call in enumerate(calls):
             name = call.get("name")
@@ -2270,10 +2463,19 @@ class AgentLoop:
             spec = self.registry.get(name)
             if spec is None or name not in offered:
                 observation = ToolObservation(
-                    f"{index}.{position}", name, "rejected", "agent_unknown_tool"
+                    f"{index}.{position}",
+                    name,
+                    "rejected",
+                    "agent_unknown_tool",
+                    UNAVAILABLE_NOTE.format(tools=", ".join(sorted(offered)) or "none"),
                 )
                 rejected.append(observation)
+                shown.append((position, name, args, observation))
                 continue
+            if spec.name == "web.fetch":
+                # A long address copied with a slip is the search result it nearly is.
+                near = nearest_target(args.get("url"), trusted_urls)
+                args = {**args, "url": near} if near else args
             canonical = (
                 spec.name,
                 json.dumps(
@@ -2291,7 +2493,6 @@ class AgentLoop:
                         "repeated_action",
                         repeat_note(action_history, spec.name, args),
                     )
-                    shown.append((position, spec.name, args, observation))
                 else:
                     observation = ToolObservation(
                         f"{index}.{position}",
@@ -2301,6 +2502,7 @@ class AgentLoop:
                         "Repeated action rejected; it was not executed. Answer with the "
                         "evidence you already have or choose a different listed action.",
                     )
+                shown.append((position, spec.name, args, observation))
                 rejected.append(observation)
                 continue
             if forced is not None and index == 0 and spec.name != forced:
@@ -2321,6 +2523,7 @@ class AgentLoop:
                     "fetch_url_untrusted",
                     FETCH_URL_UNTRUSTED,
                 )
+                shown.append((position, spec.name, args, observation))
                 rejected.append(observation)
                 continue
             seen[canonical] = repeats + 1
@@ -2349,8 +2552,8 @@ class AgentLoop:
         if conversation is not None and (specs or shown):
             # The assistant turn the model just produced: its native calls, in the order
             # it named them, become the history the next step reads (ADR-212 §3.2). A
-            # rejected repeat of a repeatable tool joins it with its host note (ADR-222 §10),
-            # so the model reads why; other rejections stay out, as before.
+            # rejected call joins it with its host note, so the model reads why: left out, it
+            # asked for the same refused page again and the turn ended in an error (ADR-233).
             named = sorted(
                 [(position, spec.name, args) for position, spec, args in specs]
                 + [(position, name, args) for position, name, args, _ in shown],
@@ -2401,23 +2604,42 @@ class AgentLoop:
                 owner = owner_given(conversation or (), options)
                 read = turn_sources(action_history, owner)
                 self.registry.given, self.registry.read = read or (owner,), bool(read)
-            # Sequential: the step's calls reduce to the one non-read call; anything else
-            # the model named in this step waits for a later step.
-            await self._run_o3_one(
-                index,
-                specs[0][0],
-                specs[0][1],
-                specs[0][2],
-                deadline,
-                observations,
-                steps,
-                artifacts,
-                action_history,
-                on_event,
-                options,
-                trusted_urls,
-                conversation,
-            )
+            now, later = split_calls(specs)
+            for position, spec, args in later:
+                # Told, or the model takes a call it made for a finished one: asked for a Word
+                # file and slides, it got the Word file and reported both (ADR-233).
+                key = json.dumps(
+                    args, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                )
+                seen[(spec.name, key)] -= 1
+                if conversation is not None:
+                    conversation.append(
+                        {
+                            "role": "tool",
+                            "content": f"<tool_result>\n{NOT_RUN_NOTE}\n</tool_result>",
+                            "tool_call_id": f"{index}.{position}",
+                        }
+                    )
+            if later:
+                logger.info(
+                    "agent_calls_deferred engine=o3 step=%d count=%d", index, len(later)
+                )
+            for position, spec, args in now:
+                await self._run_o3_one(
+                    index,
+                    position,
+                    spec,
+                    args,
+                    deadline,
+                    observations,
+                    steps,
+                    artifacts,
+                    action_history,
+                    on_event,
+                    options,
+                    trusted_urls,
+                    conversation,
+                )
             return True
         # Parallel reads (ADR-212 §5.1): independent I/O calls run concurrently.
         await asyncio.gather(
@@ -2479,6 +2701,14 @@ class AgentLoop:
                     "approval": "none",
                 },
             )
+        # The part of a page the request is about, as in the O2 loop (ADR-233): the native loop
+        # kept only a page's head and tail, whatever the user had asked for.
+        focus = (
+            page_focus(args.get("url"), conversation or ())
+            if spec.name == "web.fetch"
+            else None
+        )
+        focus_token, opened = FETCH_FOCUS.set(focus), 0
         try:
             result = await asyncio.wait_for(
                 self.registry.execute(spec.name, args),
@@ -2486,6 +2716,7 @@ class AgentLoop:
             )
             text = result.text if hasattr(result, "text") else str(result)
             state, code = "completed", None
+            opened = getattr(result, "pages", 0)
             memory = getattr(result, "memory_change", None)
             # code.run and (ADR-230 §10) file.edit_plan publish the bounded host display
             # record; the answer policy reads it from the observation, the client does not.
@@ -2513,9 +2744,19 @@ class AgentLoop:
                 False,
             )
             memory, display, stored = None, None, []
-        text, cut = bound_observation(text)
-        truncated = truncated or cut
-        text, compacted = compact_tool_result(text)
+        finally:
+            FETCH_FOCUS.reset(focus_token)
+        if focus is not None and state == "completed":
+            text, compacted = compact_tool_result(text, SEARCH_BYTES, page=focus)
+        else:
+            text, cut = bound_observation(text)
+            truncated = truncated or cut
+            text, compacted = compact_tool_result(
+                text,
+                SEARCH_BYTES
+                if spec.name == "web.search" and opened
+                else COMPACT_EVIDENCE_BYTES,
+            )
         observation = ToolObservation(
             call_id,
             spec.name,
@@ -2942,6 +3183,7 @@ class AgentLoop:
                 # The validated hit URLs of a search, never URLs parsed back out of its text.
                 # A result without the attribute reports no count, so it is never "empty".
                 hits = getattr(result, "urls", None)
+                opened = getattr(result, "pages", 0)
                 if spec.name == "web.search" and isinstance(hits, (list, tuple)):
                     trusted_urls |= search_targets(hits)
                     found = len(hits)
@@ -2949,6 +3191,7 @@ class AgentLoop:
                 raise
             except Exception as error:
                 found = None
+                opened = 0
                 memory = None
                 display = None
                 # The observation text is the measured one (TPE-2 2026-12-03), except a
@@ -2975,7 +3218,13 @@ class AgentLoop:
             else:
                 text, cut = bound_observation(text)
                 truncated = truncated or cut
-                text, compacted = compact_tool_result(text)
+                # A search that opened pages holds more than its snippets (ADR-233).
+                text, compacted = compact_tool_result(
+                    text,
+                    SEARCH_BYTES
+                    if spec.name == "web.search" and opened
+                    else COMPACT_EVIDENCE_BYTES,
+                )
             observation = ToolObservation(
                 str(index),
                 spec.name,

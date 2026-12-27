@@ -257,16 +257,20 @@ async def asked_size(tools, call, size, prompt):
     return shaped_size(size, shape)
 
 
-async def create_image(tools, owner, call, run_id):
-    """Run one /image turn: generate, verify, store as a new artifact, and frame the evidence."""
+async def drawn_media(tools, prompt, call=None):
+    """Translate one description, draw it and review the picture; return (media, description).
+
+    ``call`` is the picture turn itself, whose user may name a shape; pictures of a file have
+    the shape the file gives them.
+    """
     backend = getattr(tools.app.state, "image_backend", None)
-    store = getattr(tools.app.state, "artifact_store", None)
-    if backend is None or store is None:
+    if backend is None:
         raise CreationFailure("image_unavailable")
-    prompt = image_prompt(call.argument)
     translator = getattr(tools.app.state, "media_prompt", None)
     review = getattr(tools.app.state, "media_review", None)
-    size = await asked_size(tools, call, request_size(backend), prompt)
+    size = request_size(backend)
+    if call is not None:
+        size = await asked_size(tools, call, size, prompt)
     if translator is None:
         english = (
             prompt if multilingual(backend) else await english_prompt(tools, prompt)
@@ -294,6 +298,18 @@ async def create_image(tools, owner, call, run_id):
         ) from None
     if review is not None:
         media = await reviewed_media(review, media)
+    return media, english
+
+
+async def create_image(tools, owner, call, run_id):
+    """Run one /image turn: generate, verify, store as a new artifact, and frame the evidence."""
+    backend = getattr(tools.app.state, "image_backend", None)
+    store = getattr(tools.app.state, "artifact_store", None)
+    if backend is None or store is None:
+        raise CreationFailure("image_unavailable")
+    prompt = image_prompt(call.argument)
+    review = getattr(tools.app.state, "media_review", None)
+    media, english = await drawn_media(tools, prompt, call)
     try:
         # Off the event loop: the write, its syncs and any eviction must not stall other streams.
         row = await file_io(

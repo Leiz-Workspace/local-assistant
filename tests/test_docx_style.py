@@ -9,7 +9,12 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt
 
 from src.application.services.office_plan_contract import validate_plan
-from src.infrastructure.docx_style import BODY_SIZE, restyle_text, title_index
+from src.infrastructure.docx_style import (
+    BODY_SIZE,
+    column_widths,
+    restyle_text,
+    title_index,
+)
 from src.infrastructure.office_create_worker import create
 from src.infrastructure.office_theme import FONT
 
@@ -178,3 +183,53 @@ def test_a_table_row_stays_on_one_page_and_its_header_repeats():
     titled, plain = marks
     assert titled[0] == ["cantSplit", "tblHeader"]
     assert all(row == ["cantSplit"] for row in [*titled[1:], *plain])
+
+
+def test_a_counting_column_is_narrow_and_long_text_gets_more_room():
+    rows = [["STT", "Công việc", "Ghi chú"], ["1", "Kiểm tra hệ thống điện " * 4, "Có"]]
+    count, work, note = column_widths(rows, 16.6)
+    assert count == 1.5 and work > note >= 1.8
+    assert round(count + work + note, 3) == 16.6
+
+
+def test_columns_without_a_count_or_of_equal_text_stay_equal():
+    assert column_widths([["Ngày", "Ca"], ["28/", "Sán"]], 16) == [8, 8]
+    assert column_widths([["Tên"]], 16) == [16]
+    assert column_widths([["STT", "Tên"], ["Phòng hành chính", "A"]], 16)[0] > 2
+
+
+def numbers_of(document):
+    """The numbering each numbered item is drawn with, in order."""
+    return [
+        p._p.pPr.numPr.numId.val
+        for p in document.paragraphs
+        if p.style.name == "List Number"
+    ]
+
+
+def test_each_numbered_list_starts_at_one():
+    """Measured 2026-12-27: the second list of a plan was numbered 6 to 10."""
+    first = {"type": "list", "ordered": True, "items": ["A", "B"]}
+    between = {"type": "paragraph", "text": "Lịch"}
+    document = built("Kế hoạch", [first, between, {**first, "items": ["C", "D"]}])
+    a, b, c, d = numbers_of(document)
+    assert a == b and c == d and a != c
+    numbering = document.part.numbering_part.numbering_definitions._numbering
+    for used in (a, c):
+        override = numbering.num_having_numId(used).lvlOverride_lst[0]
+        assert override.startOverride.val == 1
+
+
+def test_steps_go_on_across_a_listing():
+    steps = {"type": "list", "ordered": True, "items": ["Mở tệp"]}
+    listing = {"type": "code", "language": "bash", "text": "ls"}
+    a, b = numbers_of(built("Kế hoạch", [steps, listing, {**steps, "items": ["Lưu"]}]))
+    assert a == b
+
+
+def test_open_places_stay_on_one_line_in_a_wide_table():
+    row = ["1", "………………", "Phòng 2", "", "Tổ…"]
+    table = {"type": "table", "header": ["STT", "A", "B", "C", "D"], "rows": [row]}
+    document = built("Lịch", [table])
+    shown = [cell.text for cell in document.tables[0].rows[1].cells]
+    assert shown == ["1", "………", "Phòng 2", "", "Tổ…"]

@@ -1,0 +1,860 @@
+"""Repair workbook formulas from the shape of the table they stand in (ADR-233).
+
+The planner names a cell better than it counts columns. Measured 2026-12-27: two of six
+workbooks with calculations subtracted one deduction twice or kept a formula as text, because
+"[@Số tiền gửi]" named a row and not a column.
+
+Pure functions on the decoded plan, before it is checked: no store, no logging, no I/O.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+
+from src.application.services.file_claim_guard import fold
+from src.application.services.office_plan_contract import (
+    OfficePlanError,
+    check_formula,
+    column_letters,
+    column_number,
+)
+
+NOT_COUNTED = "Chưa tính được"
+# "[@Name]", "[@[Name (đ)]]", "[Name]", "Bảng1[Name]" and "Bảng1[@Name]". A number or a path in
+# the brackets, or a "!" before them, may mean another workbook, so it is no name.
+COLUMN_NAME = re.compile(
+    r'(?P<string>"(?:[^"]|"")*")'
+    r"|(?P<sheet>!)?(?<![\w.$'\]:])(?:[^\W\d]\w*)?"
+    r"\[(?P<own>@?)\[?(?P<name>[^\[\]'@#|\\!]*[^\W\d][^\[\]'@#|\\!]*)\]{1,2}(?P<tail>\))?(?![\w'!])"
+)
+PAIR_IN_BRACKETS = re.compile(r"\[@\[([^\[\]]+)\]\s*([-+*/])\s*@\[([^\[\]]+)\]\]")
+AT_OUTSIDE = re.compile(r"(?<![\[\w])@\[([^\[\]]+)\]")
+# "[^Số dư]" is the cell of the row above. Without a way to write it, plans of 2026-12-27 made
+# up "[@Số dư]-1]" and "OFFSET(CELL(ROW()-1,2),1,0)" and the user got no file.
+ROW_ABOVE = re.compile(
+    r"\[@?\[?\^\[{0,2}@?([^\[\]'@#|\\!^]+)\]{1,3}|\[@\[?([^\[\]'@#|\\!^]+)\]{1,2}-1\]"
+    # "=^[[Số dư]]": no number stands before the "^", so it is no power.
+    r"|(?<=[=(+*/,;-])\^\[{1,3}@?([^\[\]'@#|\\!^]+)\]{1,3}"
+)
+SELF_NAME = re.compile(r"(?<![\w.$'\]:])\[@\[?([^\[\]'@#|\\!^]+)\]{1,2}(?!\s*:|\])")
+ROW_RANGE = re.compile(
+    r"\[@\[?([^\[\]'@#|\\!]+)\]{1,2}\s*:\s*\[@\[?([^\[\]'@#|\\!]+)\]{1,2}"
+)
+CELL = re.compile(r"\$?([A-Z]{1,2})\$?(\d{1,5})")
+REMARK_TITLE = re.compile(r"\b(?:ghi chu|luu y|note)\b")
+PLAIN_RESULT = re.compile(
+    r"\W*(?:tong(?: cong)?|cong|trung binh(?: cong)?|binh quan)\W*"
+)
+COLUMN_RESULT = re.compile(
+    r"=\s*(SUM|AVERAGE|MAX|MIN)\(\s*([A-Z]{1,2})(\d+)\s*:\s*([A-Z]{1,2})(\d+)\s*\)\s*"
+)
+SHARE = re.compile(
+    r"=\s*(?P<part>[A-Z]{1,2})(?P<row>\d+)\s*/\s*SUM\(\s*\$?(?P<column>[A-Z]{1,2})\$?(?P<first>\d+)"
+    r"\s*:\s*\$?(?P<other>[A-Z]{1,2})\$?(?P<last>\d+)\s*\)(?P<rest>(?:\s*\*\s*100)?)\s*"
+)
+DEFAULT_SHEET = re.compile(r"(?:sheet|trang)\s*(\d{1,2})", re.IGNORECASE)
+OVER_COLUMN = re.compile(r"\b(?:SUM|AVERAGE|MAX|MIN|COUNT|COUNTA)\(\s*$", re.IGNORECASE)
+
+CHAIN = re.compile(r"=\s*[A-Z]{1,2}\d+(?:\s*[+-]\s*[A-Z]{1,2}\d+)+\s*")
+SUM_OF = re.compile(r"=\s*SUM\(\s*([A-Z]{1,2})(\d+)\s*:\s*([A-Z]{1,2})(\d+)\s*\)\s*")
+TERM = re.compile(r"([+-]?)\s*([A-Z]{1,2}\d+)")
+
+
+def value_of(cell):
+    """The plain value of a decoded cell."""
+    return cell.get("value") if type(cell) is dict else cell
+
+
+def formula_of(cell):
+    """The formula text of a decoded cell from either slot, or None."""
+    formula = cell.get("formula") if type(cell) is dict else None
+    if type(formula) is str and formula.strip():
+        return "=" + formula.strip().removeprefix("=")
+    value = value_of(cell)
+    return value.strip() if type(value) is str and value.strip()[:1] == "=" else None
+
+
+def name_of(cell):
+    """The folded text of a cell that holds a plain name, or an empty string."""
+    value = value_of(cell)
+    if type(value) is not str or formula_of(cell) is not None:
+        return ""
+    return " ".join(fold(value).split())
+
+
+def with_formula(cell, formula):
+    """The cell with ``formula`` and its own style."""
+    style = dict(cell) if type(cell) is dict else {}
+    style.pop("value", None)
+    return {**style, "formula": formula}
+
+
+def bare(name):
+    """A folded name without its unit and without punctuation."""
+    short = re.sub(r"\([^)]*\)", " ", name)
+    return " ".join(re.findall(r"\w+", short)) or " ".join(re.findall(r"\w+", name))
+
+
+def same_name(names, wanted):
+    """The one place in ``names`` that ``wanted`` means, or None.
+
+    The planner drops a unit or a word of the header it names: "[@Giảm giá]" for
+    "Giảm giá (%)". Each step needs exactly one match.
+    """
+    wanted = " ".join(fold(wanted).split())
+    for close in (
+        lambda name: name == wanted,
+        lambda name: bare(name) == bare(wanted),
+        lambda name: f" {bare(wanted)} " in f" {bare(name)} ",
+        lambda name: f" {bare(name)} " in f" {bare(wanted)} ",
+    ):
+        places = [place for place, name in enumerate(names) if name and close(name)]
+        if places:
+            return places[0] if len(places) == 1 else None
+    return None
+
+
+def header_above(rows, row):
+    """The index of the nearest row above ``row`` that holds two names or more and no number."""
+    for above in range(min(row, len(rows)) - 1, -1, -1):
+        cells = rows[above]
+        if sum(1 for cell in cells if name_of(cell)) >= 2 and not any(
+            is_number(cell) or formula_of(cell) for cell in cells
+        ):
+            return above
+    return None
+
+
+def row_labelled(rows, row, column, name):
+    """The cell of ``column`` in the one row above that is called exactly ``name``, or None."""
+    places = [
+        place
+        for place, cells in enumerate(rows[:row])
+        if cells
+        and column
+        and bare(name_of(cells[0])) == bare(" ".join(fold(name).split()))
+    ]
+    return f"{column_letters(column + 1)}{places[0] + 1}" if len(places) == 1 else None
+
+
+def named_cells(rows, row, column, name, own, over):
+    """The A1 cell or range ``name`` means in the formula at ``row``, ``column``, or None."""
+    header = header_above(rows, row)
+    if header is not None:
+        place = same_name([name_of(cell) for cell in rows[header]], name)
+        if place is not None:
+            letters = column_letters(place + 1)
+            beside = rows[row][place] if place < len(rows[row]) else None
+            here = place != column and (is_number(beside) or formula_of(beside))
+            label = own and not here and row_labelled(rows, row, column, name)
+            if label:
+                return label
+            if own and here:
+                return f"{letters}{row + 1}"
+            if over or not own:
+                last = header
+                while last + 1 < row and place < len(rows[last + 1]):
+                    cell = rows[last + 1][place]
+                    if not (is_number(cell) or formula_of(cell)):
+                        break
+                    last += 1
+                if last > header:
+                    return f"{letters}{header + 2}:{letters}{last + 1}"
+            if place != column:
+                return f"{letters}{row + 1}"
+    # A table of one row further up: "Số tiền gửi | Kỳ hạn" over "100000000 | 12".
+    while header is not None:
+        first, header = header, header_above(rows, header)
+        if header is None:
+            break
+        place = same_name([name_of(cell) for cell in rows[header]], name)
+        values = [
+            other
+            for other in range(header + 1, first)
+            if place is not None and place < len(rows[other])
+            if is_number(rows[other][place]) or formula_of(rows[other][place])
+        ]
+        # A row with a cell left out holds its numbers under the wrong titles.
+        if len(values) == 1 and len(rows[values[0]]) == len(rows[header]):
+            return f"{column_letters(place + 1)}{values[0] + 1}"
+    # The first cell of a row names the row: "Số tiền gửi | 100000000".
+    labels = [
+        name_of(cells[0]) if cells and other != row and len(cells) > column else ""
+        for other, cells in enumerate(rows)
+    ]
+    place = same_name(labels, name) if column else None
+    return None if place is None else f"{column_letters(column + 1)}{place + 1}"
+
+
+def column_above(rows, row, name):
+    """The rows of the table above ``row`` in the column ``name``, up to its first total."""
+    header = header_above(rows, row)
+    if header is None:
+        return None
+    place = same_name([name_of(cell) for cell in rows[header]], name)
+    last = header
+    while last + 1 < row and not TOTAL_ROW.search(
+        next((name_of(cell) for cell in rows[last + 1] if name_of(cell)), "")
+    ):
+        last += 1
+    if place is None or last == header:
+        return None
+    letters = column_letters(place + 1)
+    return f"{letters}{header + 2}:{letters}{last + 1}"
+
+
+def with_plain_brackets(formula):
+    """ "[@[A]-@[B]]/@[C]" written as "([@[A]]-[@[B]])/[@[C]]" (2026-12-27: a lost file)."""
+    if '"' in formula:
+        return formula
+    # "=(=B3-B2)/B2": a second "=" after a bracket or a sign means nothing.
+    formula = re.sub(r"(?<=[(+*/,;-])\s*=(?!=)", "", formula)
+    formula = PAIR_IN_BRACKETS.sub(r"([@[\1]]\2[@[\3]])", formula)
+    return AT_OUTSIDE.sub(r"[@[\1]]", formula)
+
+
+def with_row_above(rows, row, column, formula):
+    """``formula`` with "[^Name]" written as the cell of the row above, 0 in the first row.
+
+    A column cannot read its own cell, so "[@Số dư]" inside "Số dư" is the row above too.
+    """
+    header = header_above(rows, row)
+    if header is None or '"' in formula or "!" in formula:
+        return formula
+    titles = [name_of(cell) for cell in rows[header]]
+    first = next((name_of(cell) for cell in rows[row] if name_of(cell)), "")
+
+    def above(name):
+        place = same_name(titles, name)
+        if place is None:
+            return None
+        return f"{column_letters(place + 1)}{row}" if row - 1 > header else "0"
+
+    formula = ROW_ABOVE.sub(lambda m: above(m[1] or m[2] or m[3]) or m[0], formula)
+    if row - 1 == header and re.search(r"/\s*0(?![\d.])", formula):
+        # The growth of the first month has nothing to compare with.
+        formula = f'=IFERROR({formula.lstrip("= ")},"")'
+    if TOTAL_ROW.search(first):
+        return formula
+
+    def own(match):
+        name = match[1]
+        if same_name(titles, name) != column or row_labelled(rows, row, column, name):
+            return match[0]
+        if OVER_COLUMN.search(formula[: match.start()]):
+            return match[0]
+        return above(name) or match[0]
+
+    return SELF_NAME.sub(own, formula)
+
+
+def with_named_cells(rows, row, column, formula):
+    """``formula`` with each column or row name that is clear written as its cells."""
+
+    def replace(match):
+        if match["string"] is not None or match["sheet"]:
+            return match[0]
+        over = OVER_COLUMN.search(formula[: match.start()]) is not None
+        over = over and bool(match["tail"])
+        found = named_cells(rows, row, column, match["name"], bool(match["own"]), over)
+        # "[@[Giảm giá (%]])" has its brackets crossed: the ")" belongs to the name.
+        crossed = "(" in match["name"] and ")" not in match["name"]
+        tail = "" if crossed else match["tail"] or ""
+        return found + tail if found else match[0]
+
+    def replace_range(match):
+        if fold(match[1]).split() == fold(match[2]).split():
+            if formula[: match.start()].rstrip()[-1:] not in tuple("(,;"):
+                # "=[@Nguyên giá]:[@Nguyên giá]/[@Số năm]" of a row means its own cell.
+                return f"[@{match[1]}]"
+            # "SUM([@Vật liệu]:[@Vật liệu])" under a column means that column.
+            whole = column_above(rows, row, match[1])
+            if whole:
+                return whole
+        ends = [
+            named_cells(rows, row, column, name, True, False) for name in match.groups()
+        ]
+        if None in ends or any(":" in end for end in ends):
+            return match[0]
+        return ":".join(ends)
+
+    return COLUMN_NAME.sub(replace, ROW_RANGE.sub(replace_range, formula))
+
+
+def with_header_cells(rows, row, column, formula):
+    """``formula`` with "Q1:Q4" read as the columns titled Q1 to Q4, not as cells of column Q.
+
+    Only when every such cell lies outside the table and is the exact title of one column.
+    """
+    header = header_above(rows, row)
+    if header is None or '"' in formula or "!" in formula:
+        return formula
+    titles = [name_of(cell) for cell in rows[header]]
+    width = max(len(cells) for cells in rows)
+
+    def replace(match):
+        name = f"{match[1]}{match[2]}".lower()
+        if column_number(match[1]) <= width or titles.count(name) != 1:
+            return match[0]
+        return f"{column_letters(titles.index(name) + 1)}{row + 1}"
+
+    return CELL.sub(replace, formula)
+
+
+def of_own_column(rows, row, column, formula):
+    """A result under a column of numbers, reading that column and not the one beside it.
+
+    Measured 2026-12-27: the totals of four quarters each added up the column before theirs.
+    """
+    found = COLUMN_RESULT.fullmatch(formula)
+    name = next((name_of(cell) for cell in rows[row] if name_of(cell)), "")
+    if not found or not re.match(r"\W*(?:tong|cong|trung binh|binh quan)\b", name):
+        return formula
+    function, left, first, right, last = found.groups()
+    first, last, own = int(first), int(last), column_letters(column + 1)
+    if left != right or left == own or not first < last <= row:
+        return formula
+    # "Tổng số lượng" with its result under the prices reads the quantities on purpose: one
+    # such cell is only moved when the row is a plain total, several in a row always are.
+    shifted = [
+        place
+        for place, cell in enumerate(rows[row])
+        if (other := COLUMN_RESULT.fullmatch(formula_of(cell) or ""))
+        and other[2] == other[4] == column_letters(place)
+    ]
+    if len(shifted) < 2 and not PLAIN_RESULT.fullmatch(name):
+        return formula
+    above = [
+        cells[column] if column < len(cells) else None
+        for cells in rows[first - 1 : last]
+    ]
+    if not all(is_number(cell) or formula_of(cell) for cell in above):
+        return formula
+    return f"={function}({own}{first}:{own}{last})"
+
+
+def with_known_sheets(formula, names):
+    """``formula`` with "Sheet1!" written as the name of the first sheet, when none has it."""
+
+    def replace(match):
+        name = (match["quoted"] or match["bare"]).strip()
+        number = DEFAULT_SHEET.fullmatch(name)
+        if name.casefold() in {n.casefold() for n in names} or not number:
+            return match[0]
+        place = int(number[1])
+        if not 1 <= place <= len(names):
+            return match[0]
+        return "'" + names[place - 1].replace("'", "''") + "'!"
+
+    return re.sub(
+        r"(?<![\w\]'])(?:'(?P<quoted>[^'\[\]]+)'|(?P<bare>[^\W\d]\w*))!",
+        replace,
+        formula,
+    )
+
+
+def as_share(rows, row, column, formula):
+    """A share divided by the total of the column its own part stands in.
+
+    Measured 2026-12-27: the share of a branch was its year over the total of one quarter.
+    """
+    found = SHARE.fullmatch(formula)
+    title = title_of(rows, row, column)
+    if not found or not re.match(r"ty (?:trong|le)\b", title):
+        return formula
+    part, over = found["part"], found["column"]
+    if found["other"] != over or over == part:
+        return formula
+    first, last = int(found["first"]), int(found["last"])
+    place = column_number(part) - 1
+    whole = [
+        cells[place] if place < len(cells) else None for cells in rows[first - 1 : last]
+    ]
+    if not first <= row + 1 <= last or not all(
+        is_number(cell) or formula_of(cell) for cell in whole
+    ):
+        return formula
+    # Only a part that is itself a sum over that column: "nữ so với toàn trường" divides one
+    # typed column by another and is right.
+    cell = f"{over}{found['row']}"
+    if cell not in added_cells(formula_of(whole[row + 1 - first]) or ""):
+        return formula
+    return f"={part}{found['row']}/SUM({part}{first}:{part}{last}){found['rest']}"
+
+
+def title_of(rows, row, column):
+    """The folded title of ``column`` in the table that ``row`` stands in."""
+    header = header_above(rows, row)
+    if header is None or column >= len(rows[header]):
+        return ""
+    return name_of(rows[header][column])
+
+
+def with_filled_cells(sheets, names, sheet, own_row, formula):
+    """``formula`` with a blank cell read as the only value of its row.
+
+    Measured 2026-12-27: "=C7/4" stood under a total in B7, and showed 0 đ for each person.
+    """
+    if '"' in formula or ":" in formula:
+        return formula
+
+    def replace(match):
+        target = sheet
+        if match["sheet"]:
+            name = match["sheet"][:-1].strip("'").replace("''", "'").casefold()
+            if name not in names:
+                return match[0]
+            target = names[name]
+        rows = sheets[target]["rows"]
+        row, column = int(match["row"]) - 1, column_number(match["letters"]) - 1
+        if not 0 <= row < len(rows):
+            return match[0]
+        cells = rows[row]
+        if column < len(cells) and (
+            formula_of(cells[column]) or value_of(cells[column]) not in (None, "")
+        ):
+            return match[0]
+        filled = [
+            place
+            for place, cell in enumerate(cells)
+            if is_number(cell) or formula_of(cell)
+        ]
+        if len(filled) != 1 or (target == sheet and row == own_row):
+            return match[0]
+        # A blank cell of a titled column is still to be filled in ("Thực chi"), unless the row
+        # holds one result worked out from other rows ("Tổng chi phí"). A formula that reads
+        # the filled cell too compares the two on purpose.
+        beside = f"{match['sheet'] or ''}{column_letters(filled[0] + 1)}{row + 1}"
+        if re.search(rf"(?<![\w$.!']){re.escape(beside)}(?!\d)", formula):
+            return match[0]
+        title = title_of(rows, row, column)
+        result = {
+            number for _, number in CELL.findall(formula_of(cells[filled[0]]) or "")
+        }
+        if title and not REMARK_TITLE.search(title) and not result - {str(row + 1)}:
+            return match[0]
+        return f"{match['sheet'] or ''}{column_letters(filled[0] + 1)}{row + 1}"
+
+    return re.sub(
+        r"(?P<sheet>(?:'(?:[^']|'')+'|[^\W\d][\w.]*)!)?(?<![\w$.])(?P<letters>[A-Z]{1,2})(?P<row>\d{1,5})(?![\w(!])",
+        replace,
+        formula,
+    )
+
+
+def added_cells(formula):
+    """The cells a plain sum adds up, or an empty set for any other formula."""
+    found = SUM_OF.fullmatch(formula)
+    if found:
+        first, last = column_number(found[1]), column_number(found[3])
+        rows = range(int(found[2]), int(found[4]) + 1)
+        return {f"{column_letters(c)}{r}" for c in range(first, last + 1) for r in rows}
+    if CHAIN.fullmatch(formula) and "-" not in formula:
+        return {cell for _sign, cell in TERM.findall(formula)}
+    return set()
+
+
+def without_double_terms(rows, formula):
+    """``formula`` without a term that another term of the same sign already holds.
+
+    "=H2-I2-L2" with L2 = I2+J2+K2 takes the deduction of I2 twice.
+    """
+    if not CHAIN.fullmatch(formula):
+        return formula
+    terms = [(sign or "+", cell) for sign, cell in TERM.findall(formula)]
+    held = {}
+    for _sign, name in terms:
+        letters, number = re.fullmatch(r"([A-Z]+)(\d+)", name).groups()
+        row, column = int(number) - 1, column_number(letters) - 1
+        if 0 <= row < len(rows) and column < len(rows[row]):
+            held[name] = added_cells(formula_of(rows[row][column]) or "")
+    kept = [
+        (sign, name)
+        for sign, name in terms
+        if not any(
+            other == sign and total != name and name in held.get(total, ())
+            for other, total in terms
+        )
+    ]
+    if len(kept) == len(terms) or not kept:
+        return formula
+    return "=" + "".join(sign + name for sign, name in kept).removeprefix("+")
+
+
+def plain_formula(cell):
+    """The cell with its formula slot in order: "=" before a formula, a number as a value."""
+    if type(cell) is not dict or "formula" not in cell or cell["formula"] is None:
+        return cell
+    formula, rest = cell["formula"], {k: v for k, v in cell.items() if k != "formula"}
+    if type(formula) in (int, float) or formula == "":
+        return {**rest, "value": rest.get("value", formula or None)}
+    if type(formula) is str and not formula.startswith("="):
+        try:
+            return {**rest, "value": float(formula)}
+        except ValueError:
+            return with_formula(cell, "=" + formula.strip())
+    return cell
+
+
+def only_a_name_is_wrong(formula, sheets):
+    """True when a refused formula would be right if its column names were cells.
+
+    A link to another workbook, a denied function and any other syntax stay refused.
+    """
+    if type(formula) is not str or not COLUMN_NAME.search(formula):
+        return False
+    cells = COLUMN_NAME.sub(
+        lambda match: match[0] if match["string"] or match["sheet"] else "A1", formula
+    )
+    try:
+        check_formula(cells, sheets)
+    except OfficePlanError:
+        return False
+    return True
+
+
+def only_misspelled(formula, error):
+    """True for a formula that cannot be read, such as "=[@Tổng]-1]", and links to nothing."""
+    return str(getattr(error, "check", "")).startswith(
+        "formula_tokens"
+    ) and not re.search(r"!|\.xl|[\\/]{2}|\[\d", formula)
+
+
+def without_broken_formulas(decoded):
+    """The plan with "Chưa tính được" for each formula that names a column nobody can find.
+
+    Used on the second plan only: one wrong name must not cost the user the whole file.
+    """
+    names = [str(sheet.get("name")) for sheet in decoded["sheets"]]
+    kept = copy.deepcopy(decoded)
+    for sheet in kept["sheets"]:
+        for cells in sheet["rows"]:
+            for column, cell in enumerate(cells):
+                formula = cell.get("formula") if type(cell) is dict else None
+                if formula is None:
+                    continue
+                try:
+                    check_formula(formula, names)
+                except OfficePlanError as error:
+                    if only_a_name_is_wrong(formula, names) or only_misspelled(
+                        formula, error
+                    ):
+                        style = {k: v for k, v in cell.items() if k != "formula"}
+                        cells[column] = {**style, "value": NOT_COUNTED}
+    return kept
+
+
+def unknown_names(plan):
+    """The cells of a checked plan kept as text because they name a column nobody can find."""
+    return [
+        f"{sheet['name']}!{column_letters(column + 1)}{row + 1}"
+        for sheet in plan["sheets"]
+        for row, cells in enumerate(sheet["rows"])
+        for column, cell in enumerate(cells)
+        if type(cell["value"]) is str
+        and cell["value"].startswith("=")
+        and any(not match["string"] for match in COLUMN_NAME.finditer(cell["value"]))
+    ]
+
+
+ROW_NUMBER = re.compile(r"^(?:stt|so thu tu|no|thang|nam|ngay|quy|tuan)\b")
+RESULT_TITLE = re.compile(
+    r"^(?:tong|thanh tien|loi nhuan|ty (?:suat|trong|le)|con (?:lai|thieu|no)|thuc (?:linh|nhan)|"
+    r"trung binh|chenh lech|ton cuoi)\b"
+)
+
+
+def short_rows(plan):
+    """The rows of numbers that have fewer cells than the titles right above them.
+
+    Measured twice on 2026-12-27: the cell under "Thông tin đầu tư" was left out, so
+    100.000.000 stood there and 12 months stood under "Số tiền gửi".
+    """
+    found = []
+    for sheet in plan["sheets"]:
+        rows = sheet["rows"]
+        for row in range(1, len(rows)):
+            titles = [name_of(cell) for cell in rows[row - 1]]
+            cells = rows[row]
+            if (
+                len(titles) > len(cells) > 0
+                and len(titles) >= 2
+                and all(titles)
+                and not ROW_NUMBER.search(titles[0])
+                and all(is_number(cell) or formula_of(cell) for cell in cells)
+            ):
+                found.append(f"{sheet['name']}!{row + 1}")
+    return found
+
+
+def blank_results(plan):
+    """The titles of the columns that should hold a result and hold nothing at all."""
+    found = []
+    for sheet in plan["sheets"]:
+        rows = sheet["rows"]
+        if len(rows) < 3 or sum(1 for cell in rows[0] if name_of(cell)) < 3:
+            continue
+        for column, title in enumerate(rows[0]):
+            below = [cells[column] for cells in rows[1:] if column < len(cells)]
+            if RESULT_TITLE.search(name_of(title)) and not any(
+                formula_of(cell) or value_of(cell) not in (None, "") for cell in below
+            ):
+                found.append(" ".join(str(value_of(title)).split()))
+    return found
+
+
+RATE = re.compile(r"(?<![\w.,])(\d{1,3}(?:[.,]\d{1,3})?)\s*%")
+FIGURE = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)?(?![\w])")
+
+
+def unused_rates(plan, request):
+    """The rates the user gave ("0,4%") that no cell or formula of the workbook holds.
+
+    Measured 2026-12-27: a savings plan at "lãi 0,4% một tháng" had a column of interest whose
+    formulas never read the rate, so every month earned 0.
+    """
+    held = set()
+    for sheet in plan["sheets"]:
+        for cell in (cell for cells in sheet["rows"] for cell in cells):
+            value = cell.get("value") if type(cell) is dict else cell
+            for part in (value, formula_of(cell)):
+                if part is None or type(part) is bool:
+                    continue
+                found = (
+                    [part] if type(part) in (int, float) else FIGURE.findall(str(part))
+                )
+                held.update(float(str(item).replace(",", ".")) for item in found)
+    missing = []
+    for text in dict.fromkeys(RATE.findall(request)):
+        rate = float(text.replace(",", "."))
+        ways = (
+            rate,
+            rate / 100,
+            1 + rate / 100,
+            1 - rate / 100,
+            100 - rate,
+            100 + rate,
+        )
+        if not any(abs(way - number) < 1e-9 for way in ways for number in held):
+            missing.append(f"{text}%")
+    return missing
+
+
+def not_counted(plan):
+    """The names of the cells of a checked plan that hold "Chưa tính được"."""
+    return [
+        f"{sheet['name']}!{column_letters(column + 1)}{row + 1}"
+        for sheet in plan["sheets"]
+        for row, cells in enumerate(sheet["rows"])
+        for column, cell in enumerate(cells)
+        if cell["value"] == NOT_COUNTED
+    ]
+
+
+PART_OF = re.compile(
+    r"=\s*\(?\s*[A-Z]{1,2}\d+(?:\s*[+-]\s*[A-Z]{1,2}\d+)*\s*\)?\s*\*\s*(?:\d+(?:\.\d+)?%|0?\.\d+)\s*"
+)
+
+
+def is_share(cell):
+    """True for a cell that holds a part of one: a percent format or a figure below one."""
+    if cell is None:
+        return False
+    if type(cell) is dict and "%" in str(cell.get("number_format") or ""):
+        return True
+    formula = formula_of(cell)
+    if formula:
+        # A quotient is a rate more often than an amount: its format is left alone.
+        return "/" in formula
+    return is_number(cell) and 0 < abs(value_of(cell)) <= 1
+
+
+def right_format(cell, rows=()):
+    """The cell without a percent format on an amount of money or on a figure times 100.
+
+    Measured 2026-12-27: "=D2*5%" is 4.500 đ of tax and was shown as 450000.00%. Half of a
+    percentage stays a percentage.
+    """
+    formula = formula_of(cell)
+    if type(cell) is not dict or formula is None:
+        return cell
+    if "%" not in str(cell.get("number_format") or ""):
+        return cell
+    if PART_OF.fullmatch(formula):
+        for letters, number in CELL.findall(formula):
+            row, column = int(number) - 1, column_number(letters) - 1
+            if 0 <= row < len(rows) and column < len(rows[row]):
+                if is_share(rows[row][column]):
+                    return cell
+        return {**cell, "number_format": "#,##0"}
+    if re.search(r"\*\s*100\s*(?:,\s*\d+\s*)?\)*\s*$", formula):
+        return {**cell, "number_format": "0.00"}
+    return cell
+
+
+def mended_formulas(decoded):
+    """The decoded workbook plan with its named cells resolved and no term counted twice."""
+    if type(decoded) is not dict or type(decoded.get("sheets")) is not list:
+        return decoded
+    mended = copy.deepcopy(decoded)
+    if not all(
+        type(sheet) is dict and type(sheet.get("name")) is str
+        for sheet in mended["sheets"]
+    ):
+        return decoded
+    titles = [sheet["name"] for sheet in mended["sheets"]]
+    places = {name.casefold(): place for place, name in enumerate(titles)}
+    if not all(
+        type(sheet.get("rows")) is list
+        and all(type(row) is list for row in sheet["rows"])
+        for sheet in mended["sheets"]
+    ):
+        return decoded
+    for number, sheet in enumerate(mended["sheets"]):
+        rows = sheet.get("rows") if type(sheet) is dict else None
+        if type(rows) is not list or not all(type(row) is list for row in rows):
+            continue
+        for cells in rows:
+            for column, cell in enumerate(cells):
+                cells[column] = plain_formula(cell)
+        for mend in (
+            lambda r, c, text: with_plain_brackets(text),
+            lambda r, c, text: with_known_sheets(text, titles),
+            lambda r, c, text, rows=rows: with_row_above(rows, r, c, text),
+            lambda r, c, text, rows=rows: with_named_cells(rows, r, c, text),
+            lambda r, c, text, rows=rows: with_header_cells(rows, r, c, text),
+            lambda r, c, text, rows=rows: of_own_column(rows, r, c, text),
+            lambda r, c, text, number=number: with_filled_cells(
+                mended["sheets"], places, number, r, text
+            ),
+            lambda r, c, text, rows=rows: as_share(rows, r, c, text),
+            lambda r, c, text, rows=rows: without_double_terms(rows, text),
+        ):
+            for row, cells in enumerate(rows):
+                for column, cell in enumerate(cells):
+                    formula = formula_of(cell)
+                    if formula is None:
+                        continue
+                    better = mend(row, column, formula)
+                    if better != formula:
+                        cells[column] = with_formula(cell, better)
+        for cells in rows:
+            cells[:] = [right_format(cell, rows) for cell in cells]
+    return mended
+
+
+TOTAL_ROW = re.compile(r"^\W*(?:tong\b|cong\W*$)")
+PLAIN_TOTAL = re.compile(r"\W*(?:tong(?: cong)?|cong)\W*")
+# "Số khách" and "Đơn giá" are factors.
+NO_PART = re.compile(
+    r"^\W*(?:so (?!tien\b)|don gia\b|gia\b|muc\b|ty le\b|ty gia\b|he so\b|lai suat\b|thue suat\b|"
+    r"dien tich\b)"
+)
+# What is taken off, left over or set against each other is no plain sum.
+NET = re.compile(
+    r"\b(?:giam|tru|khau tru|chiet khau|hoan|no|con|thuc|loi nhuan|doanh thu|thu nhap|xuat|ton|"
+    r"vang|nghi|lo|hao|hong|tra lai|thanh toan|sau (?:thue|giam)|net|tam tinh|tam ung|dat coc)\b"
+)
+MONEY_TOTAL = re.compile(r"^\W*tong (?:chi phi|so tien|tien|thu|chi)\b")
+# A total worked out in the head is wrong by a little; one that is far off counts other things.
+NEAR = 0.25
+MOST_SIGNS = 10
+NO_TOTAL = re.compile(r"\btong (?:giam doc|quan|bien tap|cuc|cong ty|hop)\b")
+
+
+def is_number(cell):
+    """True for a cell that holds a typed number."""
+    return formula_of(cell) is None and type(value_of(cell)) in (int, float)
+
+
+def by_signs(total, numbers):
+    """True when ``total`` is the numbers added and subtracted in some way but the plain sum."""
+    reached = {0}
+    for number in numbers[:MOST_SIGNS]:
+        reached = {part + sign * number for part in reached for sign in (1, -1)}
+    return len(numbers) <= MOST_SIGNS and total in reached and total != sum(numbers)
+
+
+def adds_up(rows, first, last, column):
+    """True when the rows ``first`` to ``last`` of a column can be parts of one sum.
+
+    A count over a price over their product is a calculation, not a list.
+    """
+    letters = column_letters(column + 1)
+    for cells in rows[first : last + 1]:
+        name = " ".join(name_of(cell) for cell in cells if name_of(cell))
+        if NO_PART.search(name) or NET.search(name):
+            return False
+    for cells in rows[first:last]:
+        read = {letter for letter, _ in CELL.findall(formula_of(cells[column]) or "")}
+        if letters in read:
+            return False
+    return True
+
+
+def with_counted_totals(decoded, stated=()):
+    """The decoded workbook plan with SUM in each total row where a number was typed.
+
+    Measured 2026-12-27: six costs that add up to 16.500.000 đ stood over a typed 17.000.000 đ.
+    Only the first total under a column of numbers is changed, and only when the row is named
+    a total by its first text. "Tổng kinh phí" under "Số lớp" and "Số học sinh" adds up nothing
+    above it, and an amount the user gave (``stated``) is the user's.
+    """
+    if type(decoded) is not dict or type(decoded.get("sheets")) is not list:
+        return decoded
+    counted = copy.deepcopy(decoded)
+    for sheet in counted["sheets"]:
+        rows = sheet.get("rows") if type(sheet) is dict else None
+        if type(rows) is not list or not all(type(row) is list for row in rows):
+            continue
+        for row, cells in enumerate(rows):
+            name = next((name_of(cell) for cell in cells if name_of(cell)), "")
+            if not TOTAL_ROW.search(name) or NO_TOTAL.search(name):
+                continue
+            for column, cell in enumerate(cells):
+                if not is_number(cell):
+                    continue
+                first = row
+                while first and column < len(rows[first - 1]):
+                    above = rows[first - 1]
+                    title = next((name_of(c) for c in above if name_of(c)), "")
+                    if TOTAL_ROW.search(title) or not (
+                        is_number(above[column]) or formula_of(above[column])
+                    ):
+                        break
+                    first -= 1
+                above = [cells[column] for cells in rows[first:row]]
+                if not adds_up(rows, first, row, column) or any(
+                    value_of(other) == value_of(cell) for other in above
+                ):
+                    continue
+                typed = [value_of(cell) for cell in above if is_number(cell)]
+                if by_signs(value_of(cell), typed):
+                    continue
+                near = (
+                    abs(sum(typed) - value_of(cell)) <= NEAR * abs(value_of(cell))
+                    if len(typed) == len(above)
+                    else MONEY_TOTAL.search(name)
+                )
+                if (
+                    row - first >= 2
+                    and value_of(cell) not in stated
+                    and (near or PLAIN_TOTAL.fullmatch(name))
+                ):
+                    letters = column_letters(column + 1)
+                    cells[column] = with_formula(
+                        cell, f"=SUM({letters}{first + 1}:{letters}{row})"
+                    )
+    return counted
+
+
+def without_charts(decoded):
+    """The plan without its charts: a chart that cannot be drawn must not cost the file."""
+    return {
+        **decoded,
+        "sheets": [
+            {key: value for key, value in sheet.items() if key != "charts"}
+            for sheet in decoded["sheets"]
+        ],
+    }

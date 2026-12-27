@@ -121,7 +121,9 @@ async def test_the_answer_step_does_not_read_the_unseen_draft(core, fails):
     result = await o3_loop(core["inference"], registry, text_with_calls="continue").run(
         MESSAGES
     )
-    assert result.answer == "Xong." and len(core["executed"]) == 1
+    # After a failed file the answer always says that there is none (ADR-233).
+    assert result.answer.startswith("Xong.") and len(core["executed"]) == 1
+    assert ("chưa tạo được tệp Word" in result.answer) is fails
     drafted, answered = (str(body["messages"]) for body in core["bodies"][1:3])
     # The call is written with the draft at hand; the answer only sees the call and its result.
     assert "BẢN NHÁP DÀI" in drafted and "Chưa có tệp nào được tạo" in drafted

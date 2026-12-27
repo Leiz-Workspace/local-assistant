@@ -114,8 +114,7 @@
    "group": "Trường học",
    "aliases": [
     "đơn xin chuyển trường",
-    "đơn chuyển trường",
-    "đơn xin chuyển lớp"
+    "đơn chuyển trường"
    ],
    "frame": "don",
    "status": "thong_dung",
@@ -321,6 +320,7 @@
     "đơn xin miễn học phí",
     "đơn xin giảm học phí"
    ],
+   "not_for": ["cho con", "cho chau", "mam non", "tieu hoc", "trung hoc", "thcs", "thpt"],
    "frame": "don",
    "status": "bat_buoc",
    "basis": [
