@@ -131,7 +131,7 @@ def test_no_tpe2_runner_prompt_asks_for_a_pdf_or_deck():
 
 def test_registry_loop_and_inference_name_the_same_creation_tools():
     """The new tools are appended after image.generate, so the measured order does not move."""
-    assert list(CREATE_TOOLS)[-2:] == [PDF, PPTX]
+    assert list(CREATE_TOOLS)[-3:] == [PDF, PPTX, "music.generate"]
     assert list(CREATE_TOOLS)[:5] == [
         "doc.create_docx",
         "sheet.create_xlsx",

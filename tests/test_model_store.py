@@ -7,6 +7,7 @@ import shutil
 import pytest
 
 from src.infrastructure import image_generation_flux3 as flux3
+from src.infrastructure.music_generation import AceMusicBackend
 from src.infrastructure.model_store import STORE_ENV, store_root
 from tests.test_image_generation_flux import base, flux_for, layout, request  # noqa: F401
 from tests.test_video_generation_backend import backend_for as video_backend
@@ -74,3 +75,28 @@ def test_video_files_come_from_the_store_and_fall_back(tmp_path):
     assert backend.find_files(config)["base"] == store / "video/fake-base"
     shutil.rmtree(store / "video/fake-base")
     assert files["models"] in backend.find_files(config)["base"].parents
+
+
+def test_music_weights_come_from_the_store_and_a_changed_copy_is_skipped(tmp_path):
+    """ADR-234: store before models/, music/ before the candidate directories."""
+    store, models = tmp_path / "store", tmp_path / "models"
+    backend = AceMusicBackend(environ={STORE_ENV: str(store)}, models_root=models)
+    entry = backend.config.model
+    assert backend.find_model() is None
+
+    def copy(root, subdir, size=entry["bytes"]):
+        path = root / subdir / entry["dir"] / entry["file"]
+        path.parent.mkdir(parents=True)
+        with open(path, "wb") as stream:
+            stream.truncate(size)
+        return path
+
+    local = copy(models, "candidates/tts")
+    assert backend.find_model() == local
+    copy(store, "music", size=10)
+    assert backend.find_model() == local
+    candidate = copy(store, "candidates/music")
+    assert backend.find_model() == candidate
+    candidate.unlink()
+    promoted = copy(models, "music")
+    assert backend.find_model() == promoted

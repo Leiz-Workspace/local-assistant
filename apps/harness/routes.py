@@ -34,6 +34,7 @@ from apps.harness import (
     assistant_flags,
     chat_tools,
     edit_choices,
+    music_tool,
     picture_look,
     stack_switch,
 )
@@ -45,6 +46,7 @@ from apps.harness.answer_denials import (
 from apps.harness.answer_links import LinkStream, without_made_up_links
 from apps.harness.chart_units import without_answer_units
 from apps.harness.inference import (
+    DOCUMENT_CREATE_TOOLS,
     EVIDENCE_SLOTS,
     IncompleteCompletion,
     decision_history_policy,
@@ -885,7 +887,11 @@ def tool_capabilities(app, service):
     if tools is None:
         report = dict(
             enabled=False,
-            tools={name: False for name in chat_tools.TOOLS},
+            tools={
+                name: False
+                for name in chat_tools.TOOLS
+                if name != "music" or music_tool.flag_on(app)
+            },
             max_evidence_bytes=chat_tools.TOOL_EVIDENCE_BYTES,
             running=None,
         )
@@ -1977,6 +1983,8 @@ async def status(request: Request):
     if edit:
         # ADR-227 WP14: present only while an edit backend is wired (ASSISTANT_IMAGE_EDIT=1).
         extra["image_edit"] = edit
+    # ADR-234: present only while the music flag is on, so /status keeps its bytes otherwise.
+    extra.update(music_tool.capability(request.app, tools))
     video = video_capability(request.app, generation)
     if video:
         # ADR-227 §17: present only with ASSISTANT_VIDEO_GENERATION_ENABLED=1.
@@ -2123,8 +2131,8 @@ def earlier_evidence(pictures):
 def earlier_pictures(body):
     """Return the earlier pictures this turn may read as untrusted evidence, or ().
 
-    The turn's own attachments replace them. The ``/image`` command and a plain "cảm ơn",
-    once answered with a summary of the picture, do not read them. Any other message does:
+    The turn's own attachments replace them. The ``/image`` and ``/music`` commands and a plain
+    "cảm ơn", once answered with a summary of the picture, do not read them. Any other message does:
     "Bức tranh vẽ gì?" looks like a request to draw, and whether a new file needs the picture
     is asked where the file is planned (``earlier_picture_need``).
     """
@@ -2132,7 +2140,9 @@ def earlier_pictures(body):
     if not pictures or body.attachments:
         return ()
     latest = latest_user_text([item.model_dump() for item in body.messages])
-    if passive_retrieval.only_courtesy(latest) or re.match(r"\s*/image\b", latest):
+    if passive_retrieval.only_courtesy(latest) or re.match(
+        r"\s*/(?:image|music)\b", latest
+    ):
         return ()
     return pictures
 
@@ -2543,8 +2553,7 @@ def answer_for_unaccented(result, messages):
         not asked
         or not getattr(result, "artifacts", None)
         or not any(
-            item.state == "completed"
-            and tool_registry.CREATE_TOOLS.get(item.tool, "image") != "image"
+            item.state == "completed" and item.tool in DOCUMENT_CREATE_TOOLS
             for item in getattr(result, "observations", None) or ()
         )
     ):
@@ -2564,7 +2573,7 @@ def answer_with_proposed_details(result):
         observation.text
         for observation in getattr(result, "observations", None) or ()
         if observation.state == "completed"
-        and tool_registry.CREATE_TOOLS.get(observation.tool, "image") != "image"
+        and observation.tool in DOCUMENT_CREATE_TOOLS
     )
     proposed = proposed_in(told, PROPOSED) + proposed_in(told, PROPOSED_WEEKDAYS)
     places = proposed_in(told, PROPOSED_PLACES)
@@ -2668,6 +2677,25 @@ def stream_delta_text(chunk):
         if isinstance(content, str):
             text.append(content)
     return "".join(text)
+
+
+def with_host_addition(result, text):
+    """The /chat completion with the host's own text (a new song's lyrics) after the answer."""
+    if not text:
+        return result
+    answer = completion_text(result).rstrip()
+    return with_completion_text(result, f"{answer}\n\n{text}" if answer else text)
+
+
+def host_addition(request):
+    """The host's own part of this turn's answer: the lyrics of the songs it made (ADR-234)."""
+    texts = getattr(request.state, "host_texts", None) or ()
+    return "\n\n".join(text for text in texts if text)
+
+
+def host_addition_frame(text):
+    """The host's own text as the last content delta of an answer stream."""
+    return chat_tools.sse({"choices": [{"delta": {"content": "\n\n" + text}}]})
 
 
 def loop_completion(agent):
@@ -3705,6 +3733,7 @@ async def run_agent_registry(
         creation=creation_flags().for_request(
             messages[-1]["content"] if messages else "",
             previous_offer(messages),
+            music_tool.recent_answers(messages[:-1]),
         ),
         # memory.remember gains a place beyond the measured cap only when the user's own
         # latest message asks to remember something (ADR-203 §16); its catalog entry keeps
@@ -3843,6 +3872,8 @@ async def run_agent_registry(
     created = []
     if request is not None:
         request.state.tool_artifacts = created
+        # The lyrics of a new song: the route adds them, also when the answer fails (ADR-234).
+        request.state.host_texts = getattr(registry, "host_texts", ())
 
     async def publish_event(kind, payload):
         """Publish bounded O2 events and a safe plan card without exposing prompt/result bodies."""
@@ -4496,6 +4527,10 @@ async def chat(body: ChatInput, request: Request):
             # Same status and code as before; the body also lists the stopped step and
             # the pending approval request the host created for it (ADR-203 §16).
             return agent_approval_reply(error, stored)
+        shown = host_addition(request)
+        if shown and stored:
+            # The song is made and kept; its lyrics are nowhere but in this answer.
+            return dict(result=host_completion(shown), context={}, artifacts=stored)
         raise
     # The admission is released here; the extractor never delays this reply.
     schedule_memory(
@@ -4599,6 +4634,7 @@ async def answer_chat(
                         notice = file_notice(agent, completion_text(result))
                     if notice is not None:
                         result = with_completion_notice(result, notice)
+                    result = with_host_addition(result, host_addition(request))
                     authorize_skill(service, owner, body, installed)
                     LOGGER.info(
                         "product_cli_chat_completed owner_id=%s attachments=%d skill=%s agent_steps=%d agent_decision=%s",
@@ -4633,6 +4669,7 @@ async def answer_chat(
                     if outcome.failed:
                         raise HarnessError(outcome.code, outcome.status)
                     request.state.tool_artifacts = list(outcome.artifacts)
+                    request.state.host_texts = [music_tool.host_text(outcome.result)]
                     turn = with_tool_evidence(turn, outcome)
                 turn = await with_passive_retrieval(
                     request, owner, body, turn, searched=call_searched(call)
@@ -4644,6 +4681,7 @@ async def answer_chat(
                     **turn,
                 )
                 result = await clean_completion(service, body, turn, result)
+                result = with_host_addition(result, host_addition(request))
                 authorize_skill(service, owner, body, installed)
             finally:
                 service.admission.release()
@@ -5259,6 +5297,7 @@ async def chat_stream(body: ChatInput, request: Request):
                     LOGGER.warning("product_chat_stream_failed code=%s", code)
                     yield error_frame(code)
                     return
+                request.state.host_texts = [music_tool.host_text(outcome.result)]
                 turn = with_tool_evidence(turn, outcome)
             seen = body
             wanted = await pictures_to_look_at(body, service, request, call)
@@ -5279,6 +5318,8 @@ async def chat_stream(body: ChatInput, request: Request):
                     async for frame in frames:
                         if frame == b"data: [DONE]\n\n":
                             completed = True
+                            if added := host_addition(request):
+                                yield host_addition_frame(added)
                         yield frame
                 return
             turn = await with_passive_retrieval(
@@ -5299,6 +5340,8 @@ async def chat_stream(body: ChatInput, request: Request):
                             None if call is None else call.name,
                         )
                         completed = True
+                        if added := host_addition(request):
+                            yield host_addition_frame(added)
                     yield chunk
         except (asyncio.CancelledError, GeneratorExit):
             LOGGER.info("product_chat_stream_cancelled owner_id=%s", owner)
@@ -5306,6 +5349,9 @@ async def chat_stream(body: ChatInput, request: Request):
         except Exception as error:
             code = stream_error_code(error, policy, started)
             LOGGER.warning("product_chat_stream_failed code=%s", code)
+            if not completed and (added := host_addition(request)):
+                # The song is made and kept: its lyrics still reach the owner.
+                yield host_addition_frame(added)
             yield error_frame(code)
         finally:
             if acquired:

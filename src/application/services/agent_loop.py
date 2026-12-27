@@ -411,6 +411,10 @@ EXECUTED: frozenset[str] = frozenset({"completed", "failed"})
 # The built-in creation tools (tool_registry.CREATE_TOOLS; a test keeps them equal) and the
 # file kind each makes, as the host names it in UNMADE_NOTE.
 CREATION_KINDS: dict[str, str] = capabilities.creation_kinds()
+# The creation tools that write a document, unlike a picture or a song.
+DOCUMENT_KINDS: frozenset[str] = frozenset(
+    capabilities.names(group="document", order=capabilities.CREATE_ORDER)
+)
 
 # At most this many web.fetch steps run in one turn. A completed fetch is followed by another
 # only while a page the owner's latest message names is still unread (round 13 audit: a
@@ -1110,11 +1114,17 @@ def next_catalog(
         allowed.add("code.run")
     if tool == "web.fetch" and last.get("state") == "completed" and more_pages:
         allowed.add("web.fetch")
+    # An optional creation tool is only for the first step: after a read or a file the rules
+    # "create it now" would speak of a file nobody asked for. The files the message did ask
+    # for are still due after it.
+    optional = {item["name"] for item in catalog if item.get("optional")}
     creation = {
-        name for name, effect in effects.items() if effect == "A" and name in FOLLOW_UPS
+        name
+        for name, effect in effects.items()
+        if effect == "A" and name in FOLLOW_UPS and name not in optional
     }
     if last.get("state") in EXECUTED and (
-        tool in CREATE_AFTER or (more_files and tool in creation)
+        tool in CREATE_AFTER or tool in optional or (more_files and tool in creation)
     ):
         # Built-in creation tools only: an MCP or skill entry never gains a place here. A
         # failed read keeps them too (ADR-203 §19 item 8): they are in the catalog only when
@@ -1203,13 +1213,37 @@ EDIT_NUDGE = (
     "khi thật sự không có gì để sửa, và không nói là đã sửa hay đã lưu."
 )
 # ADR-203 §29: the same single reminder when the user asked for a new document and the model
-# wrote its content in the chat. An image is left out: nobody wants one made by a reminder.
+# wrote its content in the chat. An image or a song is left out: nobody wants one made by a
+# reminder.
 CREATE_NUDGE = (
     "[Host] Chưa có tệp nào được tạo: bạn chưa gọi {tools}. Người dùng yêu cầu một tệp mới; "
     "hãy gọi tool đó ngay bây giờ với đúng yêu cầu của họ, chỗ thiếu thông tin riêng thì để "
     "trống cho họ điền. Chỉ trả lời bằng chữ khi thật sự không cần tệp hoặc phải hỏi lại, và "
     "không nói là đã tạo tệp."
 )
+# ADR-234 §4: after a song the model may say that the song was changed without making one. The
+# reminder asks for the tool or for an answer that does not say so. Lyrics in the answer alone
+# are no such claim: the reminder spoiled a translation and an explanation (measured).
+SONG_TOOL = "music.generate"
+SONG_NUDGE = (
+    "[Host] Chưa có bài nhạc nào được tạo lại: bạn chưa gọi music.generate, nên tệp MP3 vẫn "
+    "như cũ. Nếu người dùng muốn đổi bài hát vừa làm (tên, lời, thêm hay bỏ đoạn, giọng, nhạc, "
+    "độ dài) hoặc muốn bài khác, hãy gọi music.generate ngay bây giờ với đúng yêu cầu đó. Nếu "
+    "họ chỉ hỏi, nhờ dịch hay trò chuyện, hãy trả lời lại bằng chữ và không nói là đã đổi bài "
+    "hát."
+)
+SONG_TOLD = re.compile(
+    r"\bđã (?:được )?(?:cập nhật|đổi|đặt lại|thêm|viết lại|tạo lại|làm lại|sửa|bỏ|xóa|chỉnh|"
+    r"điều chỉnh|rút|chuyển|tạo thành)\b[^.!?\n]{0,80}\b(?:bài|lời|đoạn|nhạc|mp3|câu)\b|"
+    r"\b(?:bài|lời|đoạn|nhạc|câu)\b[^.!?\n]{0,40}\bđã được (?:cập nhật|đổi|đặt lại|thêm|"
+    r"viết lại|tạo lại|làm lại|sửa|bỏ|xóa|chỉnh|điều chỉnh|rút|chuyển|tạo thành)\b|"
+    r"\bbài hát mới này\b|"
+    r"\b(?:i(?:'ve| have)|has been|have been) (?:\w+ ){0,2}(?:updated|changed|remade|renamed|"
+    r"removed|added|shortened)\b",
+    re.IGNORECASE,
+)
+
+
 # ADR-230 §19: the same single reminder when the user asked for a chart of an attached data
 # file and the model answered with a table, or said it cannot draw.
 CHART_TOOL = "code.run"
@@ -1243,7 +1277,7 @@ def documents_due(requested, offered, previous):
     """
     if set(previous) - (CREATE_AFTER - {EDIT_TOOL, CHART_TOOL}):
         return []
-    return [name for name in requested if name in offered and name != "image.generate"]
+    return [name for name in requested if name in offered and name in DOCUMENT_KINDS]
 
 
 def earlier_run(action_history, tool, args):
@@ -1807,7 +1841,9 @@ class AgentLoop:
                 requested = [
                     item["name"]
                     for item in catalog
-                    if item.get("effect") == "A" and item["name"] in CREATION_KINDS
+                    if item.get("effect") == "A"
+                    and item["name"] in CREATION_KINDS
+                    and not item.get("optional")
                 ]
             else:
                 catalog = keep_repeatable(
@@ -1942,6 +1978,16 @@ class AgentLoop:
                     and (unread := unread_typed(owner_urls, action_history))
                 ):
                     reminder = ("link", LINK_NUDGE.format(urls=", ".join(unread)))
+                elif (
+                    not action_history
+                    and any(
+                        item["name"] == SONG_TOOL and item.get("optional")
+                        for item in catalog
+                    )
+                    and not has_call_markup(text)
+                    and SONG_TOLD.search(text)
+                ):
+                    reminder = ("song", SONG_NUDGE)
                 if reminder is not None:
                     nudged = True
                     logger.info(
@@ -1954,11 +2000,11 @@ class AgentLoop:
                     if text.strip():
                         said.insert(0, {"role": "assistant", "content": text})
                     conversation.extend(said)
-                    if reminder[0] in ("create", "link"):
+                    if reminder[0] in ("create", "link", "song"):
                         unseen = said
                         served = (
                             frozenset(CREATION_KINDS)
-                            if reminder[0] == "create"
+                            if reminder[0] != "link"
                             else frozenset({"web.fetch"})
                         )
                     continue
@@ -2601,7 +2647,9 @@ class AgentLoop:
                 requested = [
                     item["name"]
                     for item in catalog
-                    if item.get("effect") == "A" and item["name"] in CREATION_KINDS
+                    if item.get("effect") == "A"
+                    and item["name"] in CREATION_KINDS
+                    and not item.get("optional")
                 ]
             else:
                 # calc follows a read only when the user's message asks to compute.

@@ -216,6 +216,36 @@ test("the server status shows capabilities and chat services with their reasons 
   assert.ok(find(view, (node) => /\bdot\b/.test(node.className)).every((node) => node.attrs["aria-hidden"] === "true"));
 });
 
+test("the server status shows music only when the server reports it, with the reason in words", async () => {
+  const text = async (status) => {
+    bodies = { "/status": status };
+    const view = serverStatusView();
+    await view.ready;
+    return view.textContent;
+  };
+  assert.doesNotMatch(await text({ image_generation: false }), /Tạo nhạc/);
+  assert.match(await text({ music_generation: true, music_capability: { enabled: true, chat: true, reason: "configured" } }), /Tạo nhạcbật · Tạo nhạc trên máy · \/music trong chat/);
+  assert.match(await text({ music_generation: false, music_capability: { enabled: false, chat: false, reason: "music_weights_missing" } }), /Tạo nhạctắt · Máy chủ thiếu tệp mô hình nhạc/);
+  assert.match(await text({ music_generation: false }), /Tạo nhạctắt/);
+  // The picture row names no model: the server may run any of them.
+  const images = await text({ image_generation: true, image_capability: { chat: true } });
+  assert.match(images, /Tạo ảnhbật · Tạo ảnh trên máy · \/image trong chat/);
+  assert.doesNotMatch(images, /SD 1\.5/);
+});
+
+test("the video row says how a video starts, or why it cannot", async () => {
+  const text = async (video) => {
+    bodies = { "/status": { video_generation: Boolean(video?.available), ...(video ? { video } : {}) } };
+    const view = serverStatusView();
+    await view.ready;
+    return view.textContent;
+  };
+  const video = { available: true, reason: "configured", sizes: [[832, 480]], seconds: 5, fps: 16, minutes: 13 };
+  assert.match(await text(video), /Tạo videobật · Tạo video trên máy, mỗi video cần bạn duyệt · \/video trong chat/);
+  assert.match(await text({ ...video, available: false, reason: "video_weights_missing" }), /Tạo videotắt · Máy chủ thiếu tệp mô hình video/);
+  assert.match(await text(null), /Tạo videotắt(?! ·)/);
+});
+
 test("a failed status read shows the error and a retry that loads again", async () => {
   failures = { "/status": "upstream_unavailable" };
   const view = serverStatusView();

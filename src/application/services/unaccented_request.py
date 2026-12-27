@@ -94,6 +94,46 @@ WORD = re.compile(
     r"\b(?:" + "|".join(sorted(map(re.escape, WORDS), key=len, reverse=True)) + r")\b"
 )
 _READINGS = tuple((re.compile(pattern), word) for pattern, word in READINGS)
+# Music words; the readings run after PLAIN, which already gave "nên", "cả" and "bạn".
+MUSIC = re.compile(
+    r"\b(?:nhac|bai (?:hat|ca|ru|rap|tinh ca|bolero|ballad)|ca khuc|khuc (?:hat|ca)|sang tac|"
+    r"giai dieu|hat cho (?:toi|minh|em|to|anh|chi) nghe|hat (?:mot|1) (?:bai|khuc))\b"
+)
+_MUSIC_READINGS = tuple(
+    (re.compile(rf"\b(?:{pattern})\b"), word)
+    for pattern, word in (
+        (r"nhac n[eê]n", "nhạc nền"),
+        (r"b[aạ]n nhac", "bản nhạc"),
+        (r"nhac s[iy]", "nhạc sĩ"),
+        (r"nhac cu", "nhạc cụ"),
+        (r"nhac vien", "nhạc viện"),
+        (r"nhac truong", "nhạc trưởng"),
+        (r"nhac kich", "nhạc kịch"),
+        (r"nhac ly", "nhạc lý"),
+        (r"pho nhac", "phổ nhạc"),
+        (r"nhac", "nhạc"),
+        (r"c[aả] khuc", "ca khúc"),
+        (r"khuc c[aả]", "khúc ca"),
+        (r"khuc", "khúc"),
+        (r"tinh c[aả]", "tình ca"),
+        (r"dan c[aả]", "dân ca"),
+        (r"bai c[aả] dao", "bài ca dao"),
+        (r"bai c[aả]", "bài ca"),
+        (r"bai", "bài"),
+        (r"doan", "đoạn"),
+        (r"hat", "hát"),
+        (r"sang tac", "sáng tác"),
+        (r"giai dieu", "giai điệu"),
+        (r"loi", "lời"),
+        (r"tang", "tặng"),
+        (r"nho", "nhờ"),
+        (r"gium", "giùm"),
+        (r"thu(?= (?:mot|một|1|tạo|viết|làm|sáng))", "thử"),
+        (r"vua (?:roi|rồi|nay|này)", "vừa rồi"),
+        (r"lai", "lại"),
+        (r"noi tieng", "nổi tiếng"),
+    )
+)
 # Known words that are English words too, so they do not show that the line is Vietnamese.
 ENGLISH = frozenset(
     "can the lap ham gi ca va nen dang lay kem bien doi me nay do on may phai".split()
@@ -125,9 +165,26 @@ def with_accents(line):
     known = {match[0] for match in WORD.finditer(line)} - ENGLISH
     if not STRONG.search(line) and len(known) < ENOUGH_WORDS:
         return line
+    return _accented(line)
+
+
+def _accented(line):
     for pattern, word in _READINGS:
         line = pattern.sub(word, line)
     return WORD.sub(lambda match: WORDS[match[0]], line)
+
+
+def with_music_accents(line):
+    """``with_accents`` for a request about a song (ADR-234): its music words are read too.
+
+    Kept apart so that every other reader of a line without accents stays as it is.
+    """
+    if not is_unaccented(line) or not MUSIC.search(line):
+        return with_accents(line)
+    line = _accented(line)
+    for pattern, word in _MUSIC_READINGS:
+        line = pattern.sub(word, line)
+    return line
 
 
 def says_yes(text):

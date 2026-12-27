@@ -1,7 +1,7 @@
 /** Tool names, slash menu entries and agent step labels. Generated from src/application/services/capabilities.py by scripts/gen_tool_capabilities_js.py; do not edit. */
 
 // Same names as chat_tools.TOOLS on the server, in menu order.
-export const TOOL_NAMES = Object.freeze(["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "image"]);
+export const TOOL_NAMES = Object.freeze(["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "music", "image"]);
 
 /** One entry per tool: usage shown in the menu, the text a pick inserts, and what the card calls it. */
 export const TOOL_CATALOG = Object.freeze([
@@ -19,6 +19,7 @@ export const TOOL_CATALOG = Object.freeze([
   { name: "pptx", effect: "A", icon: "file", usage: "/pptx <yêu cầu>", title: "Tạo bài trình chiếu", description: "Tạo PowerPoint (PPTX) mới" },
   { name: "convert", effect: "A", icon: "refresh", usage: "/convert <tệp> <pdf|docx|xlsx|csv>", title: "Chuyển định dạng", description: "Chuyển tệp bằng LibreOffice ra bản mới; tệp gốc giữ nguyên" },
   { name: "edit-docx", effect: "A", icon: "edit", usage: "/edit-docx [tệp] <yêu cầu>", title: "Sửa tệp Word", description: "Sửa chữ trong DOCX ra bản mới; bản gốc giữ nguyên" },
+  { name: "music", effect: "A", icon: "music", usage: "/music <mô tả>", title: "Tạo nhạc", description: "Tạo một bài nhạc MP3 có lời hoặc không lời bằng mô hình nhạc trên máy chủ" },
   { name: "image", effect: "A", icon: "image", usage: "/image <mô tả>", title: "Tạo ảnh", description: "Tạo một ảnh PNG bằng mô hình ảnh chạy trên máy chủ" },
 ]);
 
@@ -41,6 +42,7 @@ export const AGENT_TOOLS = Object.freeze({
   "file.create_md": { icon: "file", title: "Tạo tệp Markdown", running: "Đang tạo tệp Markdown…" },
   "file.create_csv": { icon: "table", title: "Tạo tệp CSV", running: "Đang tạo tệp CSV…" },
   "image.generate": { icon: "image", title: "Vẽ ảnh", running: "Đang vẽ ảnh…" },
+  "music.generate": { icon: "music", title: "Tạo bài nhạc", running: "Đang tạo bài nhạc…" },
   "doc.create_pdf": { icon: "file", title: "Tạo tệp PDF", running: "Đang tạo tệp PDF…" },
   "deck.create_pptx": { icon: "file", title: "Tạo bài trình chiếu", running: "Đang tạo bài trình chiếu PowerPoint…" },
   "file.edit_plan": { icon: "edit_plan", title: "Sửa tệp theo kế hoạch", running: "Đang đề xuất kế hoạch sửa tệp…" },

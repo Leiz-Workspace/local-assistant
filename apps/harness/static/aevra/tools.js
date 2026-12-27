@@ -8,6 +8,8 @@ export const MAX_TOOLS_PER_MESSAGE = 4;
 export const MAX_ARTIFACTS_PER_MESSAGE = 32;
 // The tool name the server stores with an edited picture (KIND_LIMITS image_edit).
 export const IMAGE_EDIT_TOOL = "image.edit";
+// The tool name the server stores with a song (ADR-234).
+export const MUSIC_TOOL = "music.generate";
 const MAX_TEXT = 500;
 const MAX_LIST = 20;
 const MAX_KEYS = 32;
@@ -32,7 +34,8 @@ export function availableTools(chatTools) {
 export function toolCommands(chatTools) {
   if (!chatTools || typeof chatTools !== "object" || chatTools.enabled !== true) return [];
   const available = availableTools(chatTools) || new Set();
-  return TOOL_CATALOG.map((spec) => {
+  // The server names music only when its flag is on; without it the menu stays as before.
+  return TOOL_CATALOG.filter((spec) => spec.name !== "music" || Object.hasOwn(chatTools.tools || {}, "music")).map((spec) => {
     const enabled = available.has(spec.name);
     return {
       key: `tool:${spec.name}`,
@@ -169,6 +172,12 @@ function plural(count, word) {
   return `${Number(count).toLocaleString("vi-VN")} ${word}`;
 }
 
+/** Minutes and seconds of a playing time: 90 -> "1:30". */
+function playingTime(seconds) {
+  const total = Math.round(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
 const STATE_TEXT = { running: "Đang chạy…", done: "Xong", failed: "Lỗi" };
 const TEXT_FORMULA_ROWS = [
   ["text_formulas", "Ô \"=\" ghi dạng văn bản"],
@@ -241,6 +250,13 @@ export function toolSummary(record) {
       if (text(result.device)) rows.push(["Thiết bị", text(result.device)]);
       break;
     }
+    case "music":
+      // The lyrics are part of the answer, so the card does not repeat them.
+      summary = text(result.title) || text(result.name);
+      if (Number.isFinite(result.duration_seconds) && result.duration_seconds > 0) rows.push(["Thời lượng", playingTime(result.duration_seconds)]);
+      if (result.instrumental === true) rows.push(["Loại", "Nhạc không lời"]);
+      if (Number.isInteger(result.seed)) rows.push(["Seed", String(result.seed)]);
+      break;
     default:
       if (text(result.name)) summary = text(result.name);
       for (const [key, label] of [["blocks", "Khối"], ["slides", "Slide"], ["tables", "Bảng"], ["images", "Ảnh"], ["sheets", "Trang tính"], ["formulas", "Công thức"], ["charts", "Biểu đồ"], ["rows", "Dòng"], ["columns", "Cột"], ["pages", "Trang"], ["paragraphs", "Đoạn đã sửa"], ["run_edits", "Lượt sửa run"]]) {

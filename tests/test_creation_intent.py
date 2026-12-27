@@ -171,7 +171,7 @@ def test_no_frozen_corpus_prompt_inherits_an_offer():
 
 
 def test_flags_narrow_to_the_requested_kinds():
-    flags = CreationFlags(documents=True, image=True)
+    flags = CreationFlags(documents=True, image=True, music=True)
     assert all(flags.allows(name) for name in CREATE_TOOLS)
     narrowed = flags.for_request("Tạo file Excel theo dõi chi tiêu")
     assert [name for name in CREATE_TOOLS if narrowed.allows(name)] == [

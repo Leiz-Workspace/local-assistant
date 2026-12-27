@@ -348,7 +348,7 @@ def sha256_file(path, limit):
     return digest.hexdigest()
 
 
-def model_path(config, models_root, full=False):
+def model_path(config, models_root, full=False, subdirs=MODEL_SUBDIRS):
     """Return the pinned GGUF under models/lipsync or models/candidates/lipsync, or None.
 
     The file must be a regular non-symlink file of exactly its pinned size, reached without
@@ -356,7 +356,7 @@ def model_path(config, models_root, full=False):
     """
     entry = config.model
     root = Path(models_root)
-    for subdir in MODEL_SUBDIRS:
+    for subdir in subdirs:
         directory, ok = root, plain_dir(root)
         for part in (*subdir.split("/"), entry["dir"]):
             directory = directory / part
@@ -404,7 +404,7 @@ BUILD_KEYS = frozenset(
 SONAME = re.compile(r"lib[A-Za-z0-9_+-]+(\.[A-Za-z0-9_+-]+)*\.so(\.[0-9]+)*")
 
 
-def required_flags(config):
+def required_flags(config, model_set="latentsync"):
     """Return the configure flags a usable build must have been made with (see the build script)."""
     arch = config.runtime["cuda_architectures"]
     return (
@@ -412,13 +412,13 @@ def required_flags(config):
         f"-DCMAKE_CUDA_ARCHITECTURES={arch}-real",
         "-DENGINE_ENABLE_CUDA=ON",
         "-DAUDIOCPP_MODEL_SET=custom",
-        "-DAUDIOCPP_MODELS=latentsync",
+        f"-DAUDIOCPP_MODELS={model_set}",
         "-DAUDIOCPP_DEPLOYMENT_BUILD=ON",
         "-DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF",
     )
 
 
-def check_build_details(value, config):
+def check_build_details(value, config, model_set="latentsync"):
     """Validate the schema-2 build facts: build type, configure flags, toolchain and needed libraries."""
     configure, toolchain, needed = (
         value["configure"],
@@ -433,7 +433,7 @@ def check_build_details(value, config):
             not isinstance(flag, str) or not 1 <= len(flag) <= 256 or not flag.isascii()
             for flag in configure
         )
-        or any(flag not in configure for flag in required_flags(config))
+        or any(flag not in configure for flag in required_flags(config, model_set))
         or not isinstance(toolchain, dict)
         or set(toolchain) != {"cmake", "nvcc", "cxx"}
         or any(
@@ -450,7 +450,7 @@ def check_build_details(value, config):
         raise ConfigError("build_details")
 
 
-def parse_build(value, config):
+def parse_build(value, config, model_set="latentsync"):
     """Validate the build receipt scripts/build_audio_cpp.sh wrote (schema 2); return its file table."""
     runtime = config.runtime
     if (
@@ -461,10 +461,10 @@ def parse_build(value, config):
         or value["commit"] != runtime["commit"]
         or value["backend"] != runtime["backend"]
         or value["cuda_architectures"] != runtime["cuda_architectures"]
-        or value["model_set"] != "latentsync"
+        or value["model_set"] != model_set
     ):
         raise ConfigError("build")
-    check_build_details(value, config)
+    check_build_details(value, config, model_set)
     files = value["files"]
     if (
         not isinstance(files, dict)
@@ -486,7 +486,7 @@ def parse_build(value, config):
     return files
 
 
-def runtime_bin(config, root, full=False):
+def runtime_bin(config, root, full=False, model_set="latentsync"):
     """Return the verified bin/ directory of the pinned audio.cpp build, or None.
 
     BUILD.json must match the config's commit, backend and arch; bin/ must hold exactly the
@@ -497,7 +497,8 @@ def runtime_bin(config, root, full=False):
     try:
         if not plain_dir(root) or not owner_only_writable(os.lstat(root)):
             return None
-        files = parse_build(read_json(root / BUILD_RECEIPT, RECEIPT_BYTES), config)
+        receipt = read_json(root / BUILD_RECEIPT, RECEIPT_BYTES)
+        files = parse_build(receipt, config, model_set)
         directory = root / "bin"
         if not plain_dir(directory) or not owner_only_writable(os.lstat(directory)):
             return None
@@ -615,6 +616,7 @@ def sandbox_prefix(
     max_file_bytes,
     binds=(),
     workdir="/tmp",
+    model_target="/model/latentsync.gguf",
 ):
     """Return the bubblewrap + prlimit prefix that every audio.cpp run shares; only host paths appear.
 
@@ -664,7 +666,7 @@ def sandbox_prefix(
         "/opt/audiocpp",
         "--ro-bind",
         str(model),
-        "/model/latentsync.gguf",
+        model_target,
     ]
     for flag, source, target in binds:
         command += [flag, str(source), target]

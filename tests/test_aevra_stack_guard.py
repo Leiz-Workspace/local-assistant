@@ -4390,6 +4390,10 @@ def test_agent_loop_edited_during_the_llama_wait_fails_before_the_app(layout, ca
         ("ASSISTANT_WEB_FETCH_ENABLED=false", "ASSISTANT_WEB_FETCH_ENABLED"),
         ("ASSISTANT_KEEP_UPLOADS=", "ASSISTANT_KEEP_UPLOADS"),
         ("ASSISTANT_IMAGE_MODEL=flux", "ASSISTANT_IMAGE_MODEL"),
+        (
+            "ASSISTANT_MUSIC_GENERATION_ENABLED=on",
+            "ASSISTANT_MUSIC_GENERATION_ENABLED",
+        ),
         ("ASSISTANT_IMAGE_MODEL=FLUX2-KLEIN-4B", "ASSISTANT_IMAGE_MODEL"),
         ("ASSISTANT_IMAGE_MODEL=flux4-klein", "ASSISTANT_IMAGE_MODEL"),
     ],
@@ -4405,6 +4409,7 @@ def test_features_accept_plain_app_flag_values(layout):
         "ASSISTANT_AGENT_CREATE_TOOLS=1",
         "ASSISTANT_AGENT_IMAGE_TOOL=0",
         "ASSISTANT_IMAGE_GENERATION_ENABLED=",
+        "ASSISTANT_MUSIC_GENERATION_ENABLED=1",
         "ASSISTANT_WEB_FETCH_ENABLED=0",
         "ASSISTANT_KEEP_UPLOADS=1",
     )

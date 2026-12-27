@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Build the pinned audio.cpp CLI for LatentSync 1.6 lip sync (ADR-227 WP17, ADR-227 §WP17-build).
+# Build the pinned audio.cpp CLI for LatentSync 1.6 lip sync (ADR-227 WP17, ADR-227 §WP17-build),
+# or with --model-set ace_music for ACE Music V1 Flash songs (ADR-234) into
+# ~/.cache/aevra/audio-cpp-music; everything below holds for both, with that directory.
 #
 # Operator tool, never run by the app. It fetches exactly one commit of audio.cpp (Apache-2.0,
 # the runtime the audio-cpp/LatentSync-1.6-GGUF model card points to) into
@@ -26,7 +28,7 @@
 # SASS for exactly one CUDA architecture, no NCCL, no cuDNN, no tests, no examples, no model
 # manager, specs compiled in (deployment build).
 #
-# Usage: scripts/build_audio_cpp.sh [--jobs N] [--cuda-arch 89] [--dry-run]
+# Usage: scripts/build_audio_cpp.sh [--model-set latentsync|ace_music] [--jobs N] [--cuda-arch 89] [--dry-run]
 # --jobs is 1 to 4 (host policy). An existing install directory is never overwritten: remove it
 # first to rebuild. Every run reconfigures build-<commit> from scratch (cmake --fresh, cleared
 # environment); to also drop the object files, remove both directories:
@@ -49,6 +51,10 @@ DRY_RUN=0
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --model-set)
+            MODEL_SET="${2-}"
+            shift 2 || { echo "build_audio_cpp: --model-set needs a value" >&2; exit 2; }
+            ;;
         --jobs)
             JOBS="${2-}"
             shift 2 || { echo "build_audio_cpp: --jobs needs a value" >&2; exit 2; }
@@ -68,6 +74,14 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+case "$MODEL_SET" in
+    latentsync) ROOT="${HOME}/.cache/aevra/audio-cpp" ;;
+    ace_music) ROOT="${HOME}/.cache/aevra/audio-cpp-music" ;;
+    *)
+        echo "build_audio_cpp: --model-set must be latentsync or ace_music" >&2
+        exit 2
+        ;;
+esac
 case "$JOBS" in
     1 | 2 | 3 | 4) ;;
     *)
@@ -83,7 +97,6 @@ case "$CUDA_ARCH" in
         ;;
 esac
 
-ROOT="${HOME}/.cache/aevra/audio-cpp"
 SOURCE="${ROOT}/src-${COMMIT}"
 BUILD="${ROOT}/build-${COMMIT}"
 INSTALL="${ROOT}/${COMMIT}"

@@ -10049,6 +10049,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **"Ảnh đầu tiên" chỉ nhầm ảnh** (có từ PR #359, thấy khi đo lại): web gửi ảnh cũ theo thứ tự mới nhất trước nên câu trả lời đếm ngược. Nay mỗi ảnh ghi rõ thứ tự đính kèm; 6/6 câu có hai ảnh chỉ đúng ảnh, 5/6 trả lời đúng.
 - **Đo lại sau các sửa này:** quyết định 66/72 (22, 23, 21 trên 24). Câu "có ống khói không" khi có hai ảnh: bước xem lại luôn thấy, câu trả lời vẫn nói không 2/14 lần; đưa kết quả xem lại lên trước phần mô tả thì tệ hơn (5/14) nên không dùng; viết lại đoạn chỉ dẫn còn 1/14, khác biệt này nhỏ so với số lần thử. Với đoạn chỉ dẫn cuối, 17/17 câu người dùng nói sai hoặc đúng về ảnh có nội dung đúng (một câu mở đầu bằng "xin lỗi, bạn đúng" rồi vẫn nói đúng là không có chó); 3/3 câu hỏi hai phần làm đủ cả hai phần.
 - **Còn lại:** câu gõ không dấu có thể bị hiểu sai ("xe co may cua" thành hỏi máy xe), đọc giờ trên đồng hồ kim chưa tin được, đếm vật nhỏ chỉ gần đúng; khi có hai ảnh, câu trả lời thỉnh thoảng bỏ qua kết quả xem lại; ảnh quá 5 lượt trước vẫn không hỏi tiếp được.
+- **Đã bật** 2026-12-27 20:02 sau khi merge PR #361.
 
 ## 2026-12-27 — ADR-226 §17: FLUX 3 nạp từng khối, chạy cạnh CORE (tắt)
 
@@ -10072,3 +10073,13 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đo dừng và bật lại chat:** 20/20 lần chat khỏe lại. Dừng khoảng 0,8 s; bật lại 6,3 s khi tệp model còn trong bộ nhớ, 26,2 s khi phải đọc lại từ ổ đĩa.
 - **Rà soát mã** (2 lượt độc lập với host giả): không có đường nào để chat không bật lại hay clip chạy khi chưa duyệt. Năm lỗi nhỏ đã sửa và có test (ADR-227 §17).
 - **Còn lại:** chưa tạo clip thật qua app; worker cần 20 GiB RAM khả dụng nên có thể bị từ chối khi máy đang chạy việc nặng.
+- **Đã bật** 2026-12-27 21:02 sau khi merge PR #364, chủ dự án đã duyệt trước. Clip thật đầu tiên: chat dừng 4 phút 6 giây, hình đúng yêu cầu. Thẻ không duyệt thì hết hạn và không có gì chạy; hủy giữa chừng thì chat bật lại (ADR-227 §17).
+
+## 2026-12-27 — ADR-234: tạo nhạc trong chat bằng ACE Music V1 Flash
+
+- **Làm** (nhánh `feat/music`, cờ `ASSISTANT_MUSIC_GENERATION_ENABLED`, mặc định tắt): lệnh `/music` hoặc câu nhờ bình thường tạo bài hát MP3 dài 15 đến 120 giây. CORE viết lời, model nhạc hát; lời hiện trong câu trả lời. Chat không phải dừng.
+- **Đo trên máy thật:** bài 89 giây tạo trong 37 giây, dùng thêm khoảng 3,3 GiB GPU lúc cao nhất.
+- **Đổi bài vừa làm:** nhờ đổi giọng, tên, lời, độ dài bằng câu nói thường. 18/18 câu thử làm lại đúng bài; 24 câu không xin nhạc thì không lần nào làm nhạc nhầm.
+- **Rà soát mã:** bốn lượt độc lập, danh sách lỗi đã sửa ở ADR-234 §5. Đáng kể nhất: model nói đã đổi bài mà không làm, và lời bài bị hát hai lần khi xin rút ngắn.
+- **Kèm theo:** nhạc và video nghe, xem được ngay trong câu trả lời; trang trạng thái nói rõ vì sao video tắt; thẻ GPU gọi người dùng là "bạn".
+- **Còn lại:** một số câu hát tiếng Việt chưa rõ chữ; không chọn được giọng của một người cụ thể (ADR-234 §6).

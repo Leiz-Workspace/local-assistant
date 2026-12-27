@@ -19,6 +19,7 @@ Group = Literal[
     "file",
     "document",
     "image",
+    "music",
     "compute",
     "memory",
     "skill",
@@ -31,6 +32,9 @@ After = Literal["create", "code", "calc"]
 # The image backend's whole-job bound (TOTAL_SECONDS: 900 s CPU worker plus probe and
 # verify, 930 s) plus 30 s for the artifact write, so the inner bound always fires first.
 IMAGE_TOOL_SECONDS = 960
+# Two CORE calls of 60 s, the music backend's whole-job bound (240 s) and 60 s for the artifact
+# write, so every inner bound fires first (ADR-234).
+MUSIC_TOOL_SECONDS = 420
 
 
 @dataclass(frozen=True)
@@ -472,6 +476,35 @@ CAPABILITIES: tuple[Capability, ...] = (
         ),
     ),
     _tool(
+        "music.generate",
+        "music",
+        "A",
+        "music",
+        UiText(
+            "music",
+            "Tạo bài nhạc",
+            "Đang tạo bài nhạc…",
+            usage="/music <mô tả>",
+            command_title="Tạo nhạc",
+            menu_description=(
+                "Tạo một bài nhạc MP3 có lời hoặc không lời bằng mô hình nhạc trên máy chủ"
+            ),
+        ),
+        slot="create",
+        description=(
+            "Tạo bài hát hoặc nhạc nền mới (tệp MP3) từ mô tả; host tự viết lời và hiển thị "
+            "lời. Create a new song or background music (MP3) from a description; "
+            "put its topic, mood, genre, voice and length in prompt, not the lyrics."
+        ),
+        seconds=MUSIC_TOOL_SECONDS,
+        needs_argument=True,
+        follow_ups=(),
+        creation_kind="music / bài nhạc",
+        untainted_agent=True,
+        untainted_explicit=True,
+        plan_budget=True,
+    ),
+    _tool(
         "doc.create_pdf",
         "pdf",
         "A",
@@ -677,6 +710,7 @@ CREATE_ORDER: tuple[str, ...] = (
     "image.generate",
     "doc.create_pdf",
     "deck.create_pptx",
+    "music.generate",
 )
 # The /commands in menu order (chat_tools.TOOLS, tools.js TOOL_NAMES).
 COMMAND_ORDER: tuple[str, ...] = (
@@ -694,9 +728,11 @@ COMMAND_ORDER: tuple[str, ...] = (
     "pptx",
     "convert",
     "edit-docx",
+    "music",
     "image",
 )
-# Key order of chat_tools.ChatTools.capabilities() in /status.
+# Key order of chat_tools.ChatTools.capabilities() in /status; "music" is listed only while
+# its flag is on.
 STATUS_ORDER: tuple[str, ...] = (
     "search",
     "fetch",
@@ -711,6 +747,7 @@ STATUS_ORDER: tuple[str, ...] = (
     "pdf",
     "pptx",
     "image",
+    "music",
     "convert",
     "edit-docx",
 )

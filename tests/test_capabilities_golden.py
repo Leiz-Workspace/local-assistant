@@ -1,4 +1,4 @@
-"""Every tool list and 4416 O2 catalogs equal the committed capabilities golden (ADR-210 §8.4).
+"""Every tool list and 7680 O2 catalogs equal the committed capabilities golden (ADR-210 §8.4).
 
 The fixture was captured from a clean copy of the base commit (C1), matched byte for byte after
 the derivation (C2), and was then updated on purpose for the drift fixes and the P5 rows (C3).
@@ -33,7 +33,7 @@ def test_capture_equals_the_committed_golden(captured):
 
 def test_the_matrix_is_complete(captured):
     keys = [key for key, _ in golden.matrix()]
-    assert len(keys) == len(set(keys)) == len(captured["catalogs"]["cases"]) == 4416
+    assert len(keys) == len(set(keys)) == len(captured["catalogs"]["cases"]) == 7680
     assert captured["catalogs"]["matrix"] == golden.digest(keys)
     # The matrix reaches every built-in tool, the creation cap and the promoted entries.
     names = set()

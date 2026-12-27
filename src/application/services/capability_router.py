@@ -39,8 +39,11 @@ ROUTER_OUTCOMES = ("ok", "timeout", "invalid", "busy", "error")
 DELIBERATE_RAISES = frozenset({"fast", "balanced", "auto"})
 DELIBERATE_PRESET = "deep"
 # The explicit command of the image creation tool in CREATE_TOOLS; every other creation
-# command is a document kind.
+# command but MUSIC_COMMAND is a document kind.
 IMAGE_COMMAND = "image"
+# Songs are recognized from the user's words only (ADR-234): the router never offers a group for
+# them, so its measured vocabulary stays as it is.
+MUSIC_COMMAND = "music"
 # Characters of the skill-name digest an audit line carries instead of the name.
 AUDIT_NAME_HASH_CHARS = 12
 # The router answer is a tiny JSON object; anything larger is invalid, never parsed.
@@ -104,9 +107,11 @@ NO_WIDENING = Widening()
 
 
 def document_kinds(create_tools: Mapping[str, str]) -> tuple[str, ...]:
-    """Return the document kinds of a CREATE_TOOLS mapping, in its order (image excluded)."""
+    """Return the document kinds of a CREATE_TOOLS mapping, in its order (no image, no song)."""
     return tuple(
-        command for command in create_tools.values() if command != IMAGE_COMMAND
+        command
+        for command in create_tools.values()
+        if command not in (IMAGE_COMMAND, MUSIC_COMMAND)
     )
 
 
@@ -234,7 +239,7 @@ def widen(
         return Widening(requested=names)
     kind = route.document_kind
     if kind is not None:
-        if kind == IMAGE_COMMAND:
+        if kind in (IMAGE_COMMAND, MUSIC_COMMAND):
             return NO_WIDENING
         names = frozenset(
             name for name, command in create_tools.items() if command == kind

@@ -252,6 +252,8 @@ APP_FLAGS = {
     # Lip sync was dropped (ADR-227 §16): only "off" is accepted, so an old line is noticed.
     "ASSISTANT_LIPSYNC_ENABLED": frozenset({"", "0"}),
     "ASSISTANT_SPEECH_SYNTHESIS_ENABLED": frozenset({"", "0", "1"}),
+    # ADR-234: songs from the chat tool music.generate.
+    "ASSISTANT_MUSIC_GENERATION_ENABLED": frozenset({"", "0", "1"}),
     # ADR-227 WP15: the pinned video model (configs/video-model-<id>.json); empty is the default.
     "ASSISTANT_VIDEO_MODEL": frozenset({"", "wan22-i2v-a14b"}),
     "ASSISTANT_LIPSYNC_MODEL": frozenset({""}),

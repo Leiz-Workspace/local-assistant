@@ -184,6 +184,8 @@ REQUESTED = (
     ("pdf", ("doc.create_pdf",)),
     ("pptx", ("deck.create_pptx",)),
     ("pdf+pptx", ("doc.create_pdf", "deck.create_pptx")),
+    ("music", ("music.generate",)),
+    ("docx+music", ("doc.create_docx", "music.generate")),
     (
         "all",
         (
@@ -197,14 +199,20 @@ REQUESTED = (
         ),
     ),
 )
-CREATION = (("off", False, False), ("docs", True, False), ("docs+image", True, True))
+# The owner's flags of each setting: documents, image, music.
+CREATION = (
+    ("off", False, False, False),
+    ("docs", True, False, False),
+    ("docs+image", True, True, False),
+    ("docs+image+music", True, True, True),
+)
 CODE = ("off", "on", "inputs")
 FILES = ("store+retrieval", "store", "retrieval", "none")
 
 
 def matrix():
     """Yield (key, settings) for every catalog input combination of ADR-210 §8.4."""
-    for creation, documents, image in CREATION:
+    for creation, documents, image, music in CREATION:
         for requested, kinds in REQUESTED if documents else REQUESTED[:1]:
             for memory, skill, code, rag, workspace, files in itertools.product(
                 (False, True), (False, True), CODE, (False, True), (False, True), FILES
@@ -218,6 +226,7 @@ def matrix():
                     dict(
                         documents=documents,
                         image=image,
+                        music=music,
                         requested=None if kinds is None else frozenset(kinds),
                         memory=memory,
                         skill=skill,
@@ -254,7 +263,10 @@ def registry(m, settings):
             else None
         ),
         creation=tr.CreationFlags(
-            settings["documents"], settings["image"], settings["requested"]
+            settings["documents"],
+            settings["image"],
+            settings["requested"],
+            music=settings["music"],
         ),
         memory_requested=settings["memory"],
         code_runner=SimpleNamespace(ready=True) if settings["code"] != "off" else None,

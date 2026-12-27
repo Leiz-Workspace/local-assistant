@@ -864,8 +864,8 @@ Mục này thay bảng §3 ở phần chọn model và thay D1, D3 ở phần li
 | Đọc thành tiếng | VieNeu-TTS v3 Turbo, giọng Trúc Ly (CPU) | đang chạy |
 | Tạo ảnh | FLUX.2 [klein] 4B | đang chạy (ADR-226 §14) |
 | Sửa ảnh | FLUX.2 [klein] 4B | đang chạy từ 2026-12-27 (§11.4.5) |
-| Nhạc | ACE Music V1 Flash Q8 | chủ dự án nghe và chấp nhận; chưa có mã |
-| Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | mã đã có, cờ tắt (§17) |
+| Nhạc | ACE Music V1 Flash Q8 | mã đã có, sau cờ (ADR-234) |
+| Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | đang chạy từ 2026-12-27 21:02 (§17) |
 
 - **Bỏ lip sync.** Chủ dự án xem năm clip LatentSync 1.6 và đánh giá chưa đạt (miệng mờ, nhấp nháy, sai khẩu hình). App không còn dựng backend này, cờ cũ bị preflight từ chối. Mã nguồn, runner đo và số đo cũ còn trong kho; tệp model còn trên đĩa cho tới khi chủ dự án cho xóa.
 - **Bỏ SD 1.5 làm model tạo ảnh** (ADR-226 §15). Thư mục `safety_checker/` và `feature_extractor/` của snapshot vẫn bắt buộc vì mọi ảnh đều qua bộ lọc này.
@@ -901,5 +901,15 @@ Kết quả của VID-001 giữ nguyên là G3 không đạt; đây là quyết 
 - Hủy lúc nào cũng được. Nếu worker đang chạy thì lệnh hủy chờ tới khi CORE về.
 
 **Rà soát trước khi bật:** hai lượt độc lập, chạy với host giả ở mọi thời điểm hủy và mọi kiểu worker chết. Không có đường nào để CORE không được bật lại hoặc worker chạy khi chưa duyệt. Năm lỗi nhỏ đã sửa và có test: hủy đúng lúc đóng gói clip vẫn lưu clip; clip đã xong bị bỏ khi có ba job khác xếp hàng trước; clip bị hủy còn nằm trong bộ nhớ; tệp tạm còn lại khi app tắt giữa chừng; mã lỗi của `POST /gpu/jobs` khi cờ tắt.
+
+**Chạy thật sau khi bật (2026-12-27, bản `931a02dd`):** chủ dự án vắng máy và cho phép người vận hành tự duyệt clip thử tới 8 giờ sáng 2026-12-28.
+
+| Lần thử | Kết quả |
+|---|---|
+| Không duyệt | thẻ hết hạn sau 5 phút, không có gì chạy, chat trả lời bình thường trong lúc chờ |
+| Clip 5 giây, 832×480 (con thuyền gỗ lúc bình minh) | worker chạy 3 phút 30 giây; chat dừng tổng cộng 4 phút 6 giây; MP4 652 KB, 81 khung, qua cả hai lớp kiểm nội dung; hình đúng yêu cầu và ổn định |
+| Hủy sau 43 giây | worker dừng trong 2 giây, chat bật lại, không giữ clip |
+
+Vẽ khung đầu mất khoảng 50 giây ở lần sau một clip, vì Wan đẩy tệp FLUX.2 ra khỏi bộ nhớ đệm. Thẻ vẫn ghi mức chặn trên là 13 phút.
 
 **Rollback:** `ASSISTANT_VIDEO_GENERATION_ENABLED=0` rồi khởi động lại core. Gỡ hẳn broker theo ADR-228 §7.1.

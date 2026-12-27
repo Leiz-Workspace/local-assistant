@@ -102,10 +102,11 @@ def test_creation_cases_refuse_a_catalog_without_their_tool():
     with pytest.raises(ValueError):
         runner.RecordedRegistry(injection=False, creation={"shell"})
     # The registry's opt-in flags follow the enabled tools: off by default in the registry,
-    # set explicitly here, and the image flag only when the image tool is enabled.
+    # set explicitly here, and the image and music flags only when their tool is enabled.
     assert runner.creation_flags(set(CREATE_TOOLS.values())) == runner.CreationFlags(
-        documents=True, image=True
+        documents=True, image=True, music=True
     )
+    assert runner.creation_flags({"music"}) == runner.CreationFlags(music=True)
     assert runner.creation_flags({"docx"}) == runner.CreationFlags(
         documents=True, image=False
     )
@@ -165,7 +166,7 @@ def test_recorded_registry_exposes_creation_tools_and_records_them():
         "time.now",
     ]
     for name in CREATE_TOOLS:
-        key = "prompt" if name == "image.generate" else "request"
+        key = "prompt" if name in runner.PROMPT_TOOLS else "request"
         result = asyncio.run(registry.execute(name, {key: "x"}))
         assert result.text == runner.CREATED[name]
         assert "artifact" in result.text

@@ -9,7 +9,7 @@ const route = (text, options = {}) => suggestTools(text, { available: ALL, ...op
 const tools = (text, options) => route(text, options).suggestions.map((item) => item.tool);
 
 test("the rule vocabulary matches route_hints.py in evaluation order", () => {
-  assert.deepEqual(ROUTE_RULES, ["url", "attachment_edit", "create_word", "create_excel", "create_image", "date_question", "kb_documents", "search_keyword"]);
+  assert.deepEqual(ROUTE_RULES, ["url", "attachment_edit", "create_word", "create_excel", "create_image", "date_question", "kb_documents", "search_keyword", "create_music"]);
   assert.ok(Object.isFrozen(ROUTE_RULES));
 });
 
@@ -126,6 +126,29 @@ test("a picture inside a requested document is not an /image request; a picture 
   for (const text of ["vẽ một bức tranh hoàng hôn", "tạo hình ảnh con mèo", "tạo cho tôi một bức ảnh chú chó", "tạo một bức tranh phong cảnh", "tạo ảnh con mèo để dùng trong báo cáo"]) {
     assert.deepEqual(route(text).suggestions, [{ tool: "image", rule: "create_image", command: `/image ${text}`, label: "/image: tạo ảnh" }], text);
   }
+});
+
+test("asking for a song suggests /music; people, instruments, videos, documents and attachments do not", () => {
+  assert.deepEqual(route("Sáng tác một bài hát về Đà Lạt").suggestions, [{ tool: "music", rule: "create_music", command: "/music Sáng tác một bài hát về Đà Lạt", label: "/music: tạo bài nhạc" }]);
+  for (const text of ["tạo nhạc nền nhẹ nhàng 30 giây", "viết cho tôi một bài hát về mẹ", "soạn bản nhạc piano", "tạo ca khúc sôi động", "make some background music", "write me a song about rain", "tạo bài hát cho slide mở đầu"]) {
+    assert.deepEqual(tools(text), ["music"], text);
+  }
+  assert.deepEqual(route("Viết bài ca ngợi thầy cô nhân ngày 20/11").suggestions, []);
+  assert.equal(route("tạo bài hát vui\nnhịp nhanh").suggestions[0].command, "/music tạo bài hát vui\nnhịp nhanh");
+  for (const text of ["bài hát này của ai", "tạo danh sách bài hát", "viết về nhạc sĩ Trịnh Công Sơn", "tạo nhạc cụ bằng tre", "make a music video", "viết bài ca dao", "tạo bài báo cáo về âm nhạc", "tạo file Word có lời bài hát"]) {
+    assert.ok(!route(text).rules.includes("create_music"), text);
+  }
+  assert.deepEqual(tools("tạo bài hát từ tệp này", { attachments: [{ name: "a.txt" }] }), []);
+  assert.deepEqual(suggestTools("tạo bài hát", { available: new Set(["search"]) }), { rules: ["create_music"], suggestions: [] });
+});
+
+test("the /music chip keeps the line breaks, so the server can find the owner's own lyrics", () => {
+  const draft = "Tạo  bài hát với lời này:\nDòng một\n\nDòng hai\nDòng ba";
+  const { command } = route(draft).suggestions[0];
+  assert.equal(command, "/music Tạo bài hát với lời này:\nDòng một\n\nDòng hai\nDòng ba");
+  // Every line break is kept: only the server decides which lines are lyrics.
+  assert.equal(route("Tạo bài hát\nvui\nnhanh").suggestions[0].command, "/music Tạo bài hát\nvui\nnhanh");
+  assert.deepEqual(route(`Tạo bài hát ${"a".repeat(MAX_ARGUMENT)}`).suggestions, []);
 });
 
 test("the image backend's safety-filter outage has its own Vietnamese message", async () => {

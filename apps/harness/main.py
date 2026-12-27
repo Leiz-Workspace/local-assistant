@@ -72,6 +72,7 @@ from src.application.services.mcp_runtime import build_registry, load_server_spe
 from src.application.services.phase5_planning import PlanManager
 from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
 from src.infrastructure.image_generation import create_image_backend
+from src.infrastructure.music_generation import create_music_backend
 from src.infrastructure.gpu_pause_state import HostPauseState, exclusive_jobs_enabled
 from apps.harness import gpu_broker
 from apps.harness.gpu_routes import router as gpu_router
@@ -336,6 +337,8 @@ def compose(
             app.state.rag_deployment = None
             app.state.image_backend = None
             app.state.image_readiness = None
+            app.state.music_backend = None
+            app.state.music_readiness = None
             app.state.gpu_admission = None
             app.state.gpu_jobs = None
             app.state.video_readiness = None
@@ -613,6 +616,13 @@ def compose(
                     product.admission.pause_gate = gpu_admission.core_paused
                 app.state.gpu_admission = gpu_admission
                 app.state.image_backend = image_backend
+                # Songs (ADR-234) stay off unless ASSISTANT_MUSIC_GENERATION_ENABLED=1 and the
+                # pinned weights and audio.cpp build are present; a job shares the image lease.
+                app.state.music_backend, app.state.music_readiness = (
+                    create_music_backend(
+                        gpu_coordinator=gpu_admission, label=label_mode != "off"
+                    )
+                )
                 # ADR-224 §9: a reranker with ASSISTANT_RAG_RERANK_DEVICE=gpu-lease takes its
                 # short lease from this admission; with the rerank flag off nothing reads it.
                 if getattr(app.state, "index_service", None) is not None:
@@ -779,6 +789,7 @@ def compose(
                         app.state.retrieval_service = base_retrieval
                         app.state.rag_deployment = None
                         app.state.image_backend = None
+                        app.state.music_backend = None
                         app.state.gpu_admission = None
                         app.state.media_prompt = None
                         app.state.media_review = None

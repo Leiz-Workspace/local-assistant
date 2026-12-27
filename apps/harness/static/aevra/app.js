@@ -137,6 +137,8 @@ const chatView = createChatView({
   canOpen: (artifact) => canOpenInApp(artifact),
   onOpen: (artifact, trigger) => openArtifactInApp(artifact, trigger),
   onPreview: (artifact, trigger) => previewPanel.open(artifact, trigger),
+  // Media goes through the session-aware client: a plain src would miss the X-Harness-UI header.
+  loadMedia: (artifact, signal) => downloadItem(artifact.id, { signal }),
   // ADR-227 WP14: offered only while /status reports an edit backend.
   canEdit: (artifact) => canEdit(artifact, imageEditCapability),
   isEditingImage: (artifact) => editingImages.has(artifact.id),

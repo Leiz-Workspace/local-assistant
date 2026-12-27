@@ -385,8 +385,10 @@ def skill_catalog_block(skill_catalog):
     return SKILL_CATALOG_HEAD + json.dumps(rows, ensure_ascii=False)
 
 
-# The creation tools that write a document; an image carries no sourced facts.
-DOCUMENT_CREATE_TOOLS = CREATE_TOOL_NAMES - {"image.generate"}
+# The creation tools that write a document; an image or a song carries no sourced facts.
+DOCUMENT_CREATE_TOOLS = frozenset(
+    capabilities.names(group="document", order=capabilities.CREATE_ORDER)
+)
 
 # Sent only when the step catalog offers a creation tool (agent creation flags on).
 CREATE_ACTION_POLICY = (
@@ -663,7 +665,11 @@ def compute_first_step(messages, catalog, action_history):
     """
     if last_executed(action_history) is not None:
         return False
-    offered = {item.get("name") for item in catalog if isinstance(item, Mapping)}
+    offered = {
+        item.get("name")
+        for item in catalog
+        if isinstance(item, Mapping) and not item.get("optional")
+    }
     if "calc" not in offered or offered & CREATE_TOOL_NAMES:
         return False
     text = latest_user_text(messages)
