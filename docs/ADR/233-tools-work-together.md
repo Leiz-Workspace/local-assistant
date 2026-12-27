@@ -118,7 +118,9 @@ Ba câu thử trên app thật: slide có hai ảnh FLUX.2 (206 giây) và bản
 - **Ngày đã qua bị dời năm.** Ngày thành lập 15/01/2017 thành 15/01/2027, và quỹ tháng 11 vừa thu thành tháng 11/2027. Nay chỉ dời ngày bị ghi lùi đúng một năm, và báo cáo về việc vừa qua thì giữ nguyên cả nhóm ngày.
 - Tên tệp kết thúc bằng "với các cột sau", ngoặc "[Link đăng ký/Website]", và câu nhắc về "dữ liệu cung cấp trong yêu cầu".
 
-Đo lại bằng model thật, bảy lượt: bốn lượt xin hai tệp (ba câu khác nhau) đều đủ tệp; ngày thành lập và tháng 11 được giữ. Việc bỏ trang chép chỉ kiểm bằng cách dựng lại kế hoạch đã lưu. Bộ lọc liên kết, ngoặc liên kết và câu nhắc chỉ có test. Bảng dự toán của câu tờ trình còn một dòng "dự phòng 10%" cộng nhầm cột số lượng: đây là lỗi công thức chưa sửa.
+Đo lại bằng model thật, bảy lượt: bốn lượt xin hai tệp (ba câu khác nhau) đều đủ tệp; ngày thành lập và tháng 11 được giữ. Việc bỏ trang chép chỉ kiểm bằng cách dựng lại kế hoạch đã lưu. Bộ lọc liên kết, ngoặc liên kết và câu nhắc chỉ có test. Bảng dự toán của câu tờ trình có dòng "dự phòng 10%" ghi `=SUM(D2:D9)*10%`, tức cộng cột số lượng: 18,2 triệu đồng chi phí mà dự phòng ra 8 đồng. Nay ô ở cột tiền chỉ gồm một phép cộng cột số lượng (có hoặc không có tỉ lệ phần trăm) được đổi sang cộng chính cột tiền, từ dòng đầu đến dòng ngay trên (`mend_money_sums`); tổng số lượng nhân đơn giá thì giữ nguyên.
+
+Thử web sau khi có các sửa đổi trên (01:14): giấy mời kèm danh sách ra đủ hai tệp; thư mời kỷ niệm giữ ngày thành lập 15/01/2017 và ghi ngày lễ 15/01/2027. Còn thấy: bảng ký tên có thêm hai cột "Ngày họp" và "Địa điểm" chỉ điền ở dòng đầu. Lỗi này chưa sửa; trong 101 trang tính đã lưu không trang nào có dạng đó.
 
 Còn sót: câu tả chủ đề kết thúc bằng "và file Excel công nợ" mà không có dấu hiệu liệt kê vẫn được hiểu là xin thêm tệp; ngược lại, dấu phẩy đứng trước một chi tiết không phải giờ, ngày hay nơi chốn có thể che mất tệp thứ hai.
 
