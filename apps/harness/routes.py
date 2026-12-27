@@ -105,7 +105,6 @@ from src.application.services.tool_registry import (
 )
 from src.application.services.creation_intent import (
     compute_intent,
-    creation_intent,
     memory_fact,
     memory_intent,
 )
@@ -2052,21 +2051,18 @@ def earlier_picture_evidence(picture):
 def earlier_pictures(body):
     """Return the earlier pictures this turn may read as untrusted evidence, or ().
 
-    The turn's own attachments replace them. A request for a new image never reads them, and
-    neither does a plain "cảm ơn", which was answered with a summary of the picture.
-    Whether a new file needs them is asked where the file is planned
-    (``earlier_picture_need``), since only the request's meaning tells.
+    The turn's own attachments replace them. The ``/image`` command and a plain "cảm ơn",
+    once answered with a summary of the picture, do not read them. Any other message does:
+    "Bức tranh vẽ gì?" looks like a request to draw, and whether a new file needs the picture
+    is asked where the file is planned (``earlier_picture_need``).
     """
     pictures = tuple(getattr(body, "earlier_pictures", None) or ())
     if not pictures or body.attachments:
         return ()
-    messages = [item.model_dump() for item in body.messages]
-    latest = latest_user_text(messages)
-    if creation_intent(latest, previous_offer(messages)) == {"image.generate"}:
+    latest = latest_user_text([item.model_dump() for item in body.messages])
+    if passive_retrieval.only_courtesy(latest) or re.match(r"\s*/image\b", latest):
         return ()
-    if passive_retrieval.only_courtesy(latest):
-        return ()
-    return () if re.match(r"\s*/image\b", latest) else pictures
+    return pictures
 
 
 def outside_texts(body):

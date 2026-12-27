@@ -39,6 +39,8 @@ def body(latest="Trong ảnh có mấy người?", previous="Ảnh chụp ngôi 
         "Trong ảnh có mấy người, và ảnh này chụp ở đâu?",
         "co may nguoi",
         "Màu gì?",
+        "Bức tranh vẽ gì?",
+        "Ảnh này là ảnh chụp hay tranh vẽ?",
         "Xuất ra Excel",
         "Viết file Word thông báo họp, chèn ảnh minh họa",
         "/docx Tả bức ảnh trên",
@@ -67,11 +69,8 @@ def test_an_answer_or_a_question_still_reads_the_earlier_picture(latest):
     assert len(routes.earlier_pictures(body(latest))) == 1
 
 
-@pytest.mark.parametrize(
-    "latest", ["Tạo cho tôi ảnh một tô phở", "/image một tô phở giống ảnh trên"]
-)
-def test_a_new_image_does_not_read_the_earlier_picture(latest):
-    assert routes.earlier_pictures(body(latest)) == ()
+def test_the_image_command_does_not_read_the_earlier_picture():
+    assert routes.earlier_pictures(body("/image một tô phở giống ảnh trên")) == ()
 
 
 class Asked:
