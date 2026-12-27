@@ -10,6 +10,7 @@ from urllib.parse import urljoin
 from src.application.ports.web_fetch import FetchedPage, PublicResponse
 from src.application.services.web_fetch_policy import (
     FETCH_BODY_BYTES,
+    PDF_MEDIA,
     WebFetchError,
     header_map,
     public_address,
@@ -19,6 +20,7 @@ from src.application.services.web_fetch_policy import (
 from src.application.services.web_fetch_tasks import finish_owned
 from src.infrastructure.public_https import REDIRECT_STATUSES, PublicHTTPSClient
 from src.infrastructure.static_page_worker import read_page
+from src.infrastructure.web_pdf import read_pdf
 from src.infrastructure.static_web_text import MAX_TEXT_BYTES, TRUNCATED_MARKER
 
 logger = logging.getLogger(__name__)
@@ -86,11 +88,15 @@ create_task = asyncio.create_task
 class BoundedWebFetcher:
     """Retain one nonqueued fetch until owned DNS/TLS/request cleanup finishes, without API or model startup."""
 
-    def __init__(self, *, client=None, result_bytes=RESULT_BYTES):
-        """Bind an inert trusted network port and finite in-memory ownership state without opening a socket."""
+    def __init__(self, *, client=None, result_bytes=RESULT_BYTES, pdf=False):
+        """Bind an inert trusted network port and finite in-memory ownership state without opening a socket.
+
+        ``pdf`` also reads PDF files; the evidence paths, which pin HTML and plain text, leave it off.
+        """
         if type(result_bytes) is not int or not 4096 <= result_bytes <= RESULT_BYTES:
             raise ValueError("invalid_result_limit")
-        self.client = client if client is not None else PublicHTTPSClient()
+        self.client = client if client is not None else PublicHTTPSClient(pdf=pdf)
+        self.pdf = pdf
         self.result_bytes = result_bytes
         self.admission = asyncio.Lock()
         self.operations = set()
@@ -138,10 +144,16 @@ class BoundedWebFetcher:
                     continue
                 if response.status != 200:
                     raise WebFetchError("web_fetch_http_status")
-                media, encoding = representation(response.headers, FETCH_BODY_BYTES)
-                title, text, canonical = await read_page(
-                    response.body, media, encoding, target.url
+                media, encoding = representation(
+                    response.headers, FETCH_BODY_BYTES, pdf=self.pdf
                 )
+                if media == PDF_MEDIA:
+                    title, canonical = None, None
+                    text = await read_pdf(response.body)
+                else:
+                    title, text, canonical = await read_page(
+                        response.body, media, encoding, target.url
+                    )
                 result = FetchedPage(
                     requested,
                     target.url,

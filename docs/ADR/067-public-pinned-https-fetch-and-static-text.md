@@ -89,3 +89,14 @@ Review of this change used hostile pages and found faults the live version has t
 **Still in the main process:** `source_dates` and `publisher_links`, on pages of at most 1 MiB, used by the research API and not by chat.
 
 **Rollback.** Revert the change; no data, model or service depends on it.
+
+## PDF files — 2026-12-27
+
+The owner asked for web PDFs in the list approved on 2026-12-27. `/fetch` and the chat tool `web.fetch` now read them; the evidence and research paths keep refusing everything but HTML and plain text (`BoundedWebFetcher(pdf=False)`, the default).
+
+- **What counts as a PDF.** `application/pdf`, `application/x-pdf`, or `application/octet-stream`, and the body must carry the `%PDF-` signature. Limit 20 MiB; pages keep 5 MiB.
+- **Reader.** `src/infrastructure/web_pdf.py` pipes the bytes to `pdftotext` (already on the host with `pdftoppm`) in bubblewrap: no network, no host files but `/usr`, 5 s, 1 GiB, nothing written to disk. Pages are labelled `[Trang n]` and the text is clipped like a long web page (128 KiB).
+- **Why not the stored-file reader.** Its verifier refuses files with an open action, a script or an attachment. That is right for a file Aevra keeps and hands back, but only text leaves this reader.
+- **Check.** 20 public links from ten searches: 13 read in 0.4 to 5.1 s, including a 26-page draft circular from the Ministry of Education and a 37-page annual report, both with correct Vietnamese. The other seven never arrived: two HTTP errors, one TLS failure, four timeouts.
+- **Limits.** A scanned PDF has no text and gets its own message (`web_fetch_pdf_no_text`) that suggests attaching the file, which does read pictures. Tables lose their columns. Only about the first 128 KiB of text is available to a question.
+- **Rollback.** Remove `pdf=True` in `apps/harness/chat_tools.py` and restart the app.

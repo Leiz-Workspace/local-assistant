@@ -1597,7 +1597,7 @@ class ChatTools:
     def __init__(self, app, *, fetcher=None, clock=None, office=None):
         """Bind the app state, an inert fetcher and the creation worker; nothing is contacted."""
         self.app = app
-        self.fetcher = fetcher if fetcher is not None else BoundedWebFetcher()
+        self.fetcher = fetcher if fetcher is not None else BoundedWebFetcher(pdf=True)
         self.clock = clock if clock is not None else host_clock.host_now
         self.office = office if office is not None else OfficeWorker()
         self.current = None

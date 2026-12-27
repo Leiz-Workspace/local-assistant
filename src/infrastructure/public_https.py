@@ -11,6 +11,8 @@ import h11
 from src.application.ports.web_fetch import PublicResponse
 from src.application.services.web_fetch_policy import (
     FETCH_BODY_BYTES,
+    PDF_BODY_BYTES,
+    PDF_MEDIA,
     WebFetchError,
     header_map,
     public_address,
@@ -30,14 +32,14 @@ MAX_BODY_BYTES = FETCH_BODY_BYTES
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
-def gunzip(body):
+def gunzip(body, limit=MAX_BODY_BYTES):
     """Undo the one complete gzip layer some servers send unasked, within the same body limit."""
     stream = zlib.decompressobj(wbits=31)
     try:
-        plain = stream.decompress(body, MAX_BODY_BYTES + 1)
+        plain = stream.decompress(body, limit + 1)
     except zlib.error:
         raise WebFetchError("web_fetch_encoding_unsupported") from None
-    if len(plain) > MAX_BODY_BYTES:
+    if len(plain) > limit:
         raise WebFetchError("web_fetch_body_limit")
     if not stream.eof or stream.unused_data:
         raise WebFetchError("web_fetch_encoding_unsupported")
@@ -137,13 +139,14 @@ class WireReader:
         """Bind one owned TLS reader and an initially empty wire counter."""
         self.reader = reader
         self.received = 0
+        self.wire_limit, self.body_limit = MAX_WIRE_BYTES, MAX_BODY_BYTES
 
     async def read(self, seconds=None):
         """Read at most8192bytes under a stage deadline and reject the complete2MiB wire ceiling."""
         async with asyncio.timeout(STAGE_SECONDS if seconds is None else seconds):
             chunk = await self.reader.read(8192)
         self.received += len(chunk)
-        if self.received > MAX_WIRE_BYTES:
+        if self.received > self.wire_limit:
             raise WebFetchError("web_fetch_body_limit")
         return chunk
 
@@ -179,7 +182,7 @@ class WireReader:
             raw.extend(chunk)
 
     async def body(self, connection, initial):
-        """Collect a complete bounded (MAX_BODY_BYTES) framed body, denying trailers, early EOF and protocol upgrades."""
+        """Collect a complete bounded (body_limit) framed body, denying trailers, early EOF and protocol upgrades."""
         if initial:
             connection.receive_data(initial)
         body = bytearray()
@@ -189,7 +192,7 @@ class WireReader:
                 connection.receive_data(await self.read())
             elif type(event) is h11.Data:
                 body.extend(event.data)
-                if len(body) > MAX_BODY_BYTES:
+                if len(body) > self.body_limit:
                     raise WebFetchError("web_fetch_body_limit")
             elif type(event) is h11.EndOfMessage:
                 if event.headers:
@@ -203,8 +206,9 @@ class WireReader:
 class PublicHTTPSClient:
     """Own one-hop DNS/pin/TLS/framing with trusted test seams and no implicit URL, credential or retry authority."""
 
-    def __init__(self, *, resolver=None, connector=None):
+    def __init__(self, *, resolver=None, connector=None, pdf=False):
         """Bind inert trusted dependencies without resolving a hostname, loading a model or opening a socket."""
+        self.pdf = pdf
         self.resolver = resolver if resolver is not None else system_lookup
         self.connector = connector if connector is not None else open_pinned_tls
         logger.info("web_fetch_https_client_constructed")
@@ -256,7 +260,12 @@ class PublicHTTPSClient:
                         b"User-Agent",
                         b"Aevra/0.1 (+https://github.com/Leiz-Workspace/local-assistant/issues)",
                     ),
-                    (b"Accept", b"text/html, text/plain"),
+                    (
+                        b"Accept",
+                        b"text/html, text/plain, application/pdf"
+                        if self.pdf
+                        else b"text/html, text/plain",
+                    ),
                     (b"Accept-Encoding", b"identity"),
                     (b"Connection", b"close"),
                 ],
@@ -278,10 +287,16 @@ class PublicHTTPSClient:
             if event.status_code != 200:
                 raise WebFetchError("web_fetch_http_status")
             gzipped = header_map(headers).get("content-encoding", "").lower() == "gzip"
-            representation(headers, MAX_BODY_BYTES, gzip=gzipped)
+            media, _ = representation(
+                headers, MAX_BODY_BYTES, gzip=gzipped, pdf=self.pdf
+            )
+            if media == PDF_MEDIA:
+                # Headers and chunk framing also count against the wire budget.
+                wire.wire_limit = PDF_BODY_BYTES + 262144
+                wire.body_limit = PDF_BODY_BYTES
             body = await wire.body(connection, initial)
             if gzipped:
-                body = gunzip(body)
+                body = gunzip(body, wire.body_limit)
                 # These two describe the compressed bytes, not the returned ones.
                 headers = tuple(
                     row
