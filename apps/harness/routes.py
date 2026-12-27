@@ -167,6 +167,7 @@ from src.application.services.plan_review import (
     PROPOSED_DUTIES,
     PROPOSED_FIGURES,
     PROPOSED_PLACES,
+    PROPOSED_WEEKDAYS,
     proposed_in,
     right_accents,
 )
@@ -2381,7 +2382,8 @@ def answer_with_proposed_details(result):
         if observation.state == "completed"
         and tool_registry.CREATE_TOOLS.get(observation.tool, "image") != "image"
     )
-    proposed, places = proposed_in(told, PROPOSED), proposed_in(told, PROPOSED_PLACES)
+    proposed = proposed_in(told, PROPOSED) + proposed_in(told, PROPOSED_WEEKDAYS)
+    places = proposed_in(told, PROPOSED_PLACES)
     figures = proposed_in(told, PROPOSED_FIGURES)
     duties = proposed_in(told, PROPOSED_DUTIES)
     # Two new decks both have a slide 2: only the answer about one deck is counted.
