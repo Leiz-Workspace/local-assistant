@@ -381,6 +381,8 @@ async def plan_and_rewrite(
         for name, raw in zip(call.attachments, call.evidence)
         if name != source["name"]
     )
+    # What has no attachment name is an earlier picture (ADR-201 §2.3).
+    others += tuple(call.evidence[len(call.attachments) :])
     evidence = (listing_evidence(source, view, listing, shown, truncated), *others)
     decoded = await write_plan(tools, owner, call, request, evidence)
     try:

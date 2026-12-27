@@ -3,7 +3,7 @@ import { isConnectorAction } from "./connector_tools.js";
 import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi, previewItem } from "./api.js";
 import { HOST_NOTICES, memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
 import { planCommand as parsePlanCommand, planRunView } from "./plan_command.js";
-import { chatBody, contextController, conversationArtifactIds, conversationFileIds, droppedPairs, fallbackText, ragFileIds } from "./context.js";
+import { chatBody, contextController, conversationArtifactIds, conversationFileIds, droppedPairs, earlierPictures, fallbackText, ragFileIds } from "./context.js";
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
 import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, utf8Bytes, workspaceGate } from "./memory.js";
 import { classifyOmitted, composeSystemPrompt, evidenceLayout, MAX_PROJECT_INSTRUCTIONS_BYTES, requestAttachment } from "./limits.js";
@@ -793,6 +793,8 @@ async function generate(active, assistantId) {
   const assistant = nodes.get(assistantId);
   const user = nodes.get(assistant.parent);
   const attachments = (user.attachments || []).map(requestAttachment);
+  // Pictures of earlier turns, only when this turn attaches nothing (ADR-201 §2.3).
+  const pictures = earlierPictures(pathTo(nodes, user.id));
   const system = composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) });
   const controller = new AbortController();
   state.streams.set(conversation.id, { controller, messageId: assistant.id, active });
@@ -809,10 +811,10 @@ async function generate(active, assistantId) {
       conversation,
       path: pathTo(nodes, user.id),
       system,
-      maxBytes: MAX_BYTES - envelopeBytes(system, attachments),
+      maxBytes: MAX_BYTES - envelopeBytes(system, [...attachments, ...pictures]),
       attachments,
       skill: user.skill,
-      draftTokens: estimateTokens(user.content) + attachments.reduce((total, file) => total + estimateTokens(file.content), 0),
+      draftTokens: estimateTokens(user.content) + [...attachments, ...pictures].reduce((total, file) => total + estimateTokens(file.content), 0),
       signal: controller.signal,
       abort: controller,
       onWaiting: (text) => {
@@ -853,6 +855,7 @@ async function generate(active, assistantId) {
       conversationFileIds: conversationFileIds(pathTo(nodes, user.id)),
       // Files earlier answers created on this branch, for a follow-up edit (ADR-222 §14).
       conversationArtifactIds: conversationArtifactIds(pathTo(nodes, user.id)),
+      earlierPictures: pictures,
     });
     // Learn the feed cursor before the turn runs, so its extraction event is never behind it.
     if (shouldFollowFeed(state.memoryStatus, user.content)) feed.prime();

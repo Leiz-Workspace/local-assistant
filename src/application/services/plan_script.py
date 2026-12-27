@@ -55,7 +55,24 @@ DESCRIPTION_LABEL = (
     "Mô tả hình ảnh (mô hình thị giác local tự viết, có thể sai; chi tiết không nêu ở đây thì "
     "chưa biết):"
 )
-DESCRIBED = re.compile(re.escape(DESCRIPTION_LABEL) + r"\n[^\n]*")
+# Any wording of the note in brackets: conversations keep the label they were read with.
+DESCRIBED = re.compile(r"Mô tả hình ảnh \([^()\n]*\):\n[^\n]*")
+
+
+# How the evidence names a picture the user attached in an earlier message (ADR-201 §2.3).
+EARLIER_PICTURE = (
+    "Picture the user attached in an earlier message, for questions about it only: "
+)
+
+
+def split_earlier_pictures(evidence):
+    """Split encoded evidence into (everything else, earlier pictures), each in its order."""
+    head = EARLIER_PICTURE.encode("utf-8")
+    items = [bytes(item) for item in evidence]
+    return (
+        [item for item in items if not item.startswith(head)],
+        [item for item in items if item.startswith(head)],
+    )
 
 
 def normal(text):
@@ -91,13 +108,14 @@ def chat_wants_east_asian(messages, evidence=(), rules=()):
         item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
         for item in evidence or ()
     ]
-    attached = [text for text in texts if text.startswith(ATTACHED)]
+    own = (ATTACHED, EARLIER_PICTURE)
+    attached = [text for text in texts if text.startswith(own)]
     asked = owner_words(messages)
     if TOPIC.search(normal(REFUSED.sub(" ", normal(asked)))):
         return True
     return wants_east_asian(
         [asked, *attached, *(str(rule) for rule in rules if rule)],
-        [text for text in texts if not text.startswith(ATTACHED)],
+        [text for text in texts if not text.startswith(own)],
     )
 
 

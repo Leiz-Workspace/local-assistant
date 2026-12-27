@@ -6,6 +6,7 @@
  */
 import { AUTO_COMPACT_RATIO, DEFAULT_AUTO_COMPACT, validAutoCompact } from "./preferences.js";
 import { SEND_TURN_TOOLS, buildRequest, compactDigests, compactRequest, sendablePairs } from "./history.js";
+import { documentKind, evidenceBytes } from "./limits.js";
 import { validSummary } from "./store.js";
 
 // Kill switch (ADR-208 §12): false stops sending compact, turn_tools and auto_compact, and turns
@@ -113,7 +114,7 @@ export function requestFor(path, { record = null, threshold, system, maxBytes })
  * The /chat/stream (or /context/usage) body for one request. A history policy is sent only on the legacy
  * path; the server refuses it together with a summary (compact_policy_conflict).
  */
-export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [], conversationArtifactIds = [] }) {
+export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [], conversationArtifactIds = [], earlierPictures = [] }) {
   const body = { messages: request.messages, preset, context_strategy: strategy };
   if (request.compact) body.compact = request.compact;
   else if (history) body.history_policy = { mode: history };
@@ -132,6 +133,8 @@ export function chatBody(request, { preset, strategy, history, threshold, attach
   if (conversationFileIds?.length) body.conversation_file_ids = conversationFileIds;
   // Files earlier answers created; the server opens one only on an edit request (ADR-222 §14).
   if (conversationArtifactIds?.length) body.conversation_artifact_ids = conversationArtifactIds;
+  // What earlier pictures showed, so a follow-up question can still be answered (ADR-201 §2.3).
+  if (earlierPictures?.length) body.earlier_pictures = earlierPictures;
   return body;
 }
 
@@ -178,6 +181,36 @@ export function conversationArtifactIds(path) {
     }
   }
   return ids;
+}
+
+// Earlier pictures a request carries, and their UTF-8 bytes together, within the server's bounds.
+export const MAX_EARLIER_PICTURES = 2;
+export const MAX_EARLIER_PICTURE_BYTES = 32768;
+// How many user turns back a picture is still carried; later turns rely on the answers given.
+export const EARLIER_PICTURE_TURNS = 5;
+
+/**
+ * The extracted text of the pictures attached on the last few user turns of the path, newest first.
+ * Empty when the current turn has its own attachments: those are what the message is about.
+ * A picture that does not fit the byte bound is left out whole.
+ */
+export function earlierPictures(path) {
+  const users = (path || []).filter((message) => message?.role === "user");
+  if (users.at(-1)?.attachments?.length) return [];
+  const found = [];
+  let bytes = 0;
+  for (const message of users.slice(0, -1).slice(-EARLIER_PICTURE_TURNS).reverse()) {
+    for (const file of [...(message.attachments || [])].reverse()) {
+      if (found.length >= MAX_EARLIER_PICTURES) return found;
+      if (documentKind(file) !== "image" || typeof file.content !== "string" || !file.content) continue;
+      if (found.some((item) => item.name === file.name && item.content === file.content)) continue;
+      const size = evidenceBytes(file.name, file.content);
+      if (bytes + size > MAX_EARLIER_PICTURE_BYTES) continue;
+      bytes += size;
+      found.push({ name: file.name, content: file.content });
+    }
+  }
+  return found;
 }
 
 // RAG scope of a turn (ADR-209 §10.3): at most this many kept file ids, as the server accepts.
@@ -494,7 +527,8 @@ export function createContextController() {
     const draft = deps.getDraft?.();
     const level = threshold(conversation);
     const system = deps.system(conversation);
-    const maxBytes = deps.maxBytes(system, []);
+    const pictures = earlierPictures([...path, { id: "next", role: "user", content: "" }]);
+    const maxBytes = deps.maxBytes(system, pictures);
     let request;
     if (typeof draft?.text === "string" && draft.text.trim()) {
       request = requestFor([...path, { id: "draft", role: "user", content: draft.text }], { record, threshold: level, system, maxBytes });
@@ -505,6 +539,7 @@ export function createContextController() {
     }
     if (!request || !request.messages.some((message) => message.role !== "system")) return null;
     return chatBody(request, {
+      earlierPictures: pictures,
       preset: conversation.preset || deps.settings.preset,
       strategy: deps.settings.strategy,
       history: deps.settings.history,
@@ -685,7 +720,7 @@ export function createContextController() {
         record,
         threshold: level,
         build,
-        body: (request) => chatBody(request, { preset: conversation.preset || deps.settings.preset, strategy: deps.settings.strategy, history: deps.settings.history, threshold: level, attachments, skill, conversationId: conversation.id, workspace: deps.workspace?.() || null, isUuid: deps.isUuid || (() => false) }),
+        body: (request) => chatBody(request, { preset: conversation.preset || deps.settings.preset, strategy: deps.settings.strategy, history: deps.settings.history, threshold: level, attachments, earlierPictures: earlierPictures(path), skill, conversationId: conversation.id, workspace: deps.workspace?.() || null, isUuid: deps.isUuid || (() => false) }),
         draftTokens,
         preset: conversation.preset || deps.settings.preset,
         conversationId: conversation.id,

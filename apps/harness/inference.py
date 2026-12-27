@@ -28,6 +28,7 @@ from apps.api.services.llama_gateway import GatewayError, LlamaGateway
 from apps.harness.compact import CompactSummarizer
 from apps.harness.summarizer import GatewaySummarizer
 from src.application.services import capabilities, compact_summary
+from src.application.services.plan_script import split_earlier_pictures
 from src.application.services.agent_loop import (
     CALC_AFTER,
     CREATE_AFTER,
@@ -1333,6 +1334,8 @@ def append_host_blocks(
     if len(attachments) > EVIDENCE_SLOTS:
         # The chat contract allows four attachments; anything more is refused, not cut.
         raise ValueError("evidence_limit")
+    # Earlier pictures only take the slots that the attachments and the results leave free.
+    attachments, pictures = split_earlier_pictures(attachments)
     room = EVIDENCE_SLOTS - len(attachments)
     evidence = []
     # Keep the latest observations in the slots the attachments leave free, oldest first as
@@ -1346,6 +1349,7 @@ def append_host_blocks(
         head = f"Tool result: {tool} ({state}):\n" if tool else "Tool result:\n"
         evidence.append((head + text).encode())
     evidence.extend(bytes(item) for item in attachments)
+    evidence.extend(pictures[: EVIDENCE_SLOTS - len(evidence)])
     # The context composer keeps one whole user turn, so consecutive user messages would be
     # collapsed to the last one and the request itself would be lost. Every host block is
     # therefore appended to the final user message, after the user's own words.
@@ -1519,7 +1523,7 @@ def action_required_evidence(observations, attachments=()):
     the step fails with ``tool_evidence_omitted`` instead of deciding without it. Empty when
     there is no observation or no slot for one.
     """
-    room = EVIDENCE_SLOTS - len(list(attachments))
+    room = EVIDENCE_SLOTS - len(split_earlier_pictures(attachments)[0])
     kept = min(len(list(observations)), max(room, 0))
     return (kept - 1,) if kept else ()
 
