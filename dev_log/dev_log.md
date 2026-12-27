@@ -10030,7 +10030,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Test:** trên nền `6a4fdcd7`: văn phòng 2026 và 1416 (2 skip); vòng lặp 4183 và 2765 (3 skip); ý định, công cụ tệp, web và nhạc 2986; lõi CORE, ảnh và video 2822; giao diện 769; đều đạt, các nhóm có trùng một số test. Lượt CI đầu của PR #367 đỏ ở một test của `benchmarks/tests/test_rag_s0_tool_path.py` chốt lỗi `agent_repeat` cũ; test nay kiểm hành vi mới (lượt tìm lặp có câu trả lời) và giữ ca lỗi của model bằng `agent_invalid_action`. `test_aevra_stack_guard.py::test_a_signal_pending_after_a_failed_up_rollback_still_interrupts` hỏng 4/4 lần ở máy này, trên cả `b5e29d3e` không có thay đổi của nhánh. Không chạy full suite cục bộ.
 - **Excel có phép tính** (tự chấm): 2/7 rồi 6/8 tệp dùng được, hai bộ câu khác nhau. Lượt cuối tối 2026-12-27: trường `working` cho 6/10 so với 4/10 khi không có; bộ 14 câu cuối 8/14 dùng được, bốn lỗi ngoài bảng tính đo lại đều hết. Vài sửa đổi sau cùng có test nhưng chưa đo lại với model, ghi ở ADR-233.
 - **Đọc mã độc lập:** tám lượt; các lỗi đổi nhầm nội dung đúng đã sửa và có test, lượt cuối kết luận đủ điều kiện merge.
-- **Thử web 2026-12-28:** slide có ảnh và bảng Excel đúng; câu xin Word và Excel chỉ ra Word. Đã sửa cùng năm lỗi nhỏ khác, ghi ở ADR-233 mục 2.1; model thật ra đủ hai tệp 4/4 lượt.
+- **Thử web 2026-12-28:** slide có ảnh và bảng Excel đúng; câu xin Word và Excel chỉ ra Word. Đã sửa cùng năm lỗi nhỏ khác, ghi ở ADR-233 mục 2.1; model thật ra đủ hai tệp 4/4 lượt. Thử web lại lúc 01:14 đạt 2/2; dòng "dự phòng 10%" cộng nhầm cột số lượng được sửa sau đó (`mend_money_sums`, dựng lại 82 kế hoạch đã lưu chỉ đổi đúng dòng này).
 
 ## 2026-12-27 — ADR-083: Mwmbl thay Mojeek làm nguồn tìm kiếm dự phòng
 

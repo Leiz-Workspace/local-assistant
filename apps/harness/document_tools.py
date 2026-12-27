@@ -1023,6 +1023,7 @@ def mend_plan(call, kind, decoded, plan, images, now):
         with contextlib.suppress(OfficePlanError):
             checked = validate_plan(kind, mended, allow_images=bool(images))
             mended = plan_review.mend_named_columns(mended, checked) or mended
+            mended = plan_review.mend_money_sums(mended, checked) or mended
         if other_files_note(getattr(call, "owner_text", ""), kind):
             mended = plan_review.without_letter_sheets(mended)
         mended["title"] = plan_review.readable_title(
