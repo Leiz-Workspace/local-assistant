@@ -33,8 +33,10 @@ export async function uploadFirstFrame(file, signal, send = uploadAttachment) {
  * The form of one clip: {node, read}. `values` prefills it ({prompt, seconds, portrait, width, height,
  * pictureId}), `pictures` are {id, name} rows and `upload(file)` resolves one more or throws Error(text).
  * The consent box exists only while a picture is chosen, and another picture needs a new tick.
+ * `measure(picture)` resolves its {width, height} or null: the frame then stands like the picture, unless
+ * the user chose one.
  */
-export function videoForm({ capability, values = {}, pictures = [], upload = null, local = true, error = null }) {
+export function videoForm({ capability, values = {}, pictures = [], upload = null, measure = null, local = true, error = null }) {
   const listed = [...pictures];
   const sizes = capability.sizes;
   const speaking = capability.talk;
@@ -42,11 +44,12 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
     : typeof values.portrait === "boolean" && (size.height > size.width) === values.portrait));
   const seconds = Math.min(capability.seconds, Math.max(1, values.seconds || capability.seconds));
   let uploading = false;
+  let framed = wanted >= 0;
 
   const prompt = h("textarea", { rows: 4, maxlength: PROMPT_CHARS, autofocus: true, placeholder: PLAIN_HINT, value: values.prompt || "" });
-  const size = h("select", { name: "video-size", value: String(Math.max(0, wanted)) }, sizes.map((item, index) => option(String(index), sizeLabel(item), index === Math.max(0, wanted))));
+  const size = h("select", { name: "video-size", value: String(Math.max(0, wanted)), on: { change: () => { framed = true; } } }, sizes.map((item, index) => option(String(index), sizeLabel(item), index === Math.max(0, wanted))));
   const length = h("select", { name: "video-seconds", value: String(seconds) }, Array.from({ length: capability.seconds }, (_, index) => option(String(index + 1), `${index + 1} giây`, index + 1 === seconds)));
-  const picture = h("select", { name: "video-picture", on: { change: () => { consent.checked = false; showConsent(); } } });
+  const picture = h("select", { name: "video-picture", on: { change: () => { consent.checked = false; showConsent(); frameLikePicture(); } } });
   const talk = h("input", { type: "checkbox", name: "video-talk", checked: Boolean(speaking?.available && values.talk), disabled: !speaking?.available, on: { change: () => showTalk() } });
   const talkNote = h("p", { class: "muted" });
   const waiting = h("p", { class: "muted" });
@@ -82,6 +85,17 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
     picture.value = chosen;
     consent.checked = false;
     showConsent();
+    frameLikePicture();
+  }
+
+  /** A tall picture in a wide frame loses its top and bottom. */
+  async function frameLikePicture() {
+    const chosen = listed.find((item) => item.id === picture.value);
+    if (!chosen || framed || !measure) return;
+    const real = await measure(chosen).catch(() => null);
+    if (!real || framed || picture.value !== chosen.id || real.width === real.height) return;
+    const place = sizes.findIndex((item) => (item.height > item.width) === (real.height > real.width));
+    if (place >= 0) size.value = String(place);
   }
 
   function say(text) {

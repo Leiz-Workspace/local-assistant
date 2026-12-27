@@ -66,6 +66,25 @@ test("the consent box shows only with a picture and is asked again for another o
   assert.equal(videoForm({ capability: READY, values: { pictureId: uuid(9) } }).read().pictureId, null);
 });
 
+test("the frame stands like the chosen picture until the user picks one", async () => {
+  const tall = async () => ({ width: 768, height: 1024 });
+  const shape = async (options, act = () => {}) => {
+    const form = videoForm({ capability: READY, pictures: PICTURES, measure: tall, ...options });
+    act(form);
+    await wait();
+    return [form.read().width, form.read().height];
+  };
+  assert.deepEqual(await shape({ values: { pictureId: uuid(1) } }), [480, 832]);
+  assert.deepEqual(await shape({}, (form) => choose(field(form, "video-picture"), uuid(1))), [480, 832]);
+  // Named in the message, or chosen in the form: the picture changes nothing.
+  assert.deepEqual(await shape({ values: { pictureId: uuid(1), portrait: false } }), [832, 480]);
+  assert.deepEqual(await shape({ values: { pictureId: uuid(1) } }, (form) => choose(field(form, "video-size"), "0")), [832, 480]);
+  // Unknown, unreadable or no picture: the first size stays.
+  assert.deepEqual(await shape({ values: { pictureId: uuid(1) }, measure: async () => null }), [832, 480]);
+  assert.deepEqual(await shape({ values: { pictureId: uuid(1) }, measure: async () => { throw new Error("x"); } }), [832, 480]);
+  assert.deepEqual(await shape({}), [832, 480]);
+});
+
 test("an uploaded picture is chosen; a failed upload says why and leaves the form usable", async () => {
   let answer = async () => ({ id: uuid(3), name: "moi.png", file: { name: "moi.png" } });
   const form = videoForm({ capability: READY, pictures: PICTURES, upload: () => answer() });

@@ -97,6 +97,8 @@ Bộ 42 câu được dùng để sửa câu hỏi, nên con số này cao hơn 
 - **Sai độ dài.** Xin 45 giây chỉ được khoảng 18 giây. Nay CORE cho biết số giây đó có phải độ dài clip không, rồi máy chủ đổi thành số câu và ép số câu trong khuôn trả lời.
 - **CORE hiểu "làm video hai người nói chuyện" là xin kịch bản.** Câu hỏi nhận ý định đã nói rõ máy tự viết lời và tự quay.
 
+- **Ảnh dọc bị cắt khi làm thành clip câm.** Biểu mẫu luôn chọn khung ngang. Nay khung theo chiều của ảnh, trừ khi người dùng tự chọn.
+
 ## 7. Tắt
 
 Đặt `ASSISTANT_DIALOGUE_VIDEO_ENABLED=0` rồi khởi động lại. Clip câm không bị ảnh hưởng. Tệp đã tạo vẫn mở được.

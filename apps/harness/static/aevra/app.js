@@ -2136,7 +2136,7 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
   let request = null;
   while (!request) {
     const uploads = new AbortController();
-    const form = videoForm({ capability, values: filled, pictures, local, error, upload: (file) => uploadFirstFrame(file, uploads.signal) });
+    const form = videoForm({ capability, values: filled, pictures, local, error, upload: (file) => uploadFirstFrame(file, uploads.signal), measure: imageNaturalSize });
     answer = await dialog({
       title: "Tạo video",
       body: form.node,

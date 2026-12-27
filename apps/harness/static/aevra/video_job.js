@@ -280,7 +280,7 @@ export function firstFramePictures(path, attachments = []) {
   const add = (picture, file = null) => {
     if (!picture || found.length >= MAX_PICTURES || found.some((item) => item.id === picture.id)) return;
     if (!UUID.test(picture.id) || !EDIT_MEDIA.includes(picture.media_type) || picture.size > MAX_PICTURE_BYTES) return;
-    found.push({ id: picture.id, name: picture.name, file });
+    found.push({ id: picture.id, name: picture.name, file, ...(picture.kind ? { kind: picture.kind } : {}) });
   };
   for (const file of attachments || []) add(uploadPicture(file), file);
   for (const message of [...(path || [])].reverse()) {

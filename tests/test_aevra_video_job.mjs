@@ -204,9 +204,9 @@ test("first-frame pictures come from the draft, then the newest of the conversat
     { role: "user", attachments: [draft] },
   ];
   assert.deepEqual(firstFramePictures(path, [draft, { name: "chua-luu.png", size: 1 }]), [
-    { id: uuid(10), name: "a.png", file: draft },
+    { id: uuid(10), name: "a.png", file: draft, kind: "files" },
     { id: uuid(13), name: "ve.png", file: null },
-    { id: uuid(11), name: "cu.jpg", file: null },
+    { id: uuid(11), name: "cu.jpg", file: null, kind: "files" },
   ]);
   assert.deepEqual(firstFramePictures(null), []);
 });
