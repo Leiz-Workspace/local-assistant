@@ -57,8 +57,8 @@ def fixture_adapter(
 ):
     """Record fixed requests and expose streamed response cleanup without contacting any instance.
 
-    The Yandex request gets payload/raw/status; a Mojeek request gets ``fallback`` (by default
-    Mojeek is unavailable too). The returned stream is the first request's.
+    The Yandex request gets payload/raw/status; a Mwmbl request gets ``fallback`` (by default
+    Mwmbl is unavailable too). The returned stream is the first request's.
     """
     requests = []
     stream = FixtureStream(
@@ -74,10 +74,10 @@ def fixture_adapter(
         requests.append(request)
         if error is not None:
             raise error
-        if parse_qs(request.content.decode()).get("engines") == ["mojeek"]:
+        if parse_qs(request.content.decode()).get("engines") == ["mwmbl"]:
             later = FixtureStream(
                 json.dumps(
-                    fallback if fallback is not None else unavailable("mojeek")
+                    fallback if fallback is not None else unavailable("mwmbl")
                 ).encode()
             )
             streams.append(later)
@@ -174,7 +174,7 @@ async def test_legal_windows_preserve_order_and_complete_rows(count):
     assert [hit.url for hit in result.hits] == [
         f"https://example.org/{index}" for index in range(min(count, 5))
     ]
-    # An empty Yandex window asks Mojeek once (unavailable here), then stays empty.
+    # An empty Yandex window asks Mwmbl once (unavailable here), then stays empty.
     assert len(requests) == (2 if count == 0 else 1) and stream.closed
 
 
@@ -195,7 +195,7 @@ async def test_legal_windows_preserve_order_and_complete_rows(count):
 )
 async def test_invalid_whole_response_including_omitted_rows_is_rejected(change):
     """Prevent invalid late rows or malformed failure metadata from being hidden by the five-result projection."""
-    payload = body(51 if change == "too_many" else 6)
+    payload = body(101 if change == "too_many" else 6)
     if change == "query":
         payload["query"] = "rewritten"
     if change == "missing":
@@ -209,7 +209,7 @@ async def test_invalid_whole_response_including_omitted_rows_is_rejected(change)
     if change == "failure_reason":
         payload["unresponsive_engines"] = [["yandex", "x" * 257]]
     if change == "failure_shape":
-        payload["unresponsive_engines"] = [["mojeek"]]
+        payload["unresponsive_engines"] = [["mwmbl"]]
     if change == "failure_count":
         payload["unresponsive_engines"] = [["yandex", "error"]] * 4
     adapter, requests, stream = fixture_adapter(payload=payload)
@@ -315,13 +315,13 @@ async def test_every_row_engine_provenance_is_bound_before_projection(rank, chan
     if change == "engine_missing":
         del row["engine"]
     if change == "engine_unknown":
-        row["engine"] = "mojeek"
+        row["engine"] = "mwmbl"
     if change == "merged_missing":
         del row["engines"]
     if change == "merged_empty":
         row["engines"] = []
     if change == "merged_unknown":
-        row["engines"] = ["mojeek"]
+        row["engines"] = ["mwmbl"]
     if change == "merged_type":
         row["engines"] = "yandex"
     if change == "merged_duplicate":
@@ -449,19 +449,19 @@ async def test_cancellation_closes_stream_before_owning_operation_returns():
 
 
 def fallback_body(count=3):
-    """Mojeek rows for the fallback request."""
+    """Mwmbl rows for the fallback request."""
     payload = body(count)
     for row in payload["results"]:
-        row["engine"] = "mojeek"
-        row["engines"] = ["mojeek"]
+        row["engine"] = "mwmbl"
+        row["engines"] = ["mwmbl"]
         row["url"] = row["url"].replace("example.org", "example.net")
     return payload
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("yandex", ["unavailable", "empty", "wrappers_only"])
-async def test_mojeek_answers_when_yandex_fails_or_has_no_usable_hit(yandex, caplog):
-    """Owner 2026-12-05: Yandex first, Mojeek when Yandex has no usable relevant hit."""
+async def test_mwmbl_answers_when_yandex_fails_or_has_no_usable_hit(yandex, caplog):
+    """Yandex first, Mwmbl when Yandex has no usable relevant hit."""
     caplog.set_level(logging.INFO)
     payload = {"unavailable": unavailable("yandex"), "empty": body(0)}.get(yandex)
     if yandex == "wrappers_only":
@@ -475,18 +475,33 @@ async def test_mojeek_answers_when_yandex_fails_or_has_no_usable_hit(yandex, cap
     ]
     assert [parse_qs(item.content.decode())["engines"] for item in requests] == [
         ["yandex"],
-        ["mojeek"],
+        ["mwmbl"],
     ]
     assert all(stream.closed for stream in adapter.streams)
     reason = (
         "searxng_upstream_unavailable" if yandex == "unavailable" else "searxng_no_hits"
     )
-    assert f"search_searxng_fallback engine=mojeek reason={reason}" in caplog.text
+    assert f"search_searxng_fallback engine=mwmbl reason={reason}" in caplog.text
     assert "atlas" not in caplog.text and "too many requests" not in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_yandex_hits_never_ask_mojeek():
+@pytest.mark.parametrize("count,accepted", [(59, True), (100, True), (101, False)])
+async def test_a_long_mwmbl_page_is_read_up_to_the_row_limit(count, accepted):
+    """Live 2026-12-27: Mwmbl sent 59 rows and the whole page was refused at 50."""
+    adapter, _, _ = fixture_adapter(
+        payload=unavailable("yandex"), fallback=fallback_body(count)
+    )
+    if accepted:
+        result = await adapter.search(query="atlas", max_results=5)
+        assert len(result.hits) == 5
+    else:
+        with pytest.raises(SearxNGError, match="searxng_response_invalid"):
+            await adapter.search(query="atlas", max_results=5)
+
+
+@pytest.mark.asyncio
+async def test_yandex_hits_never_ask_mwmbl():
     adapter, requests, _ = fixture_adapter(fallback=fallback_body())
     result = await adapter.search(query="atlas", max_results=5)
     assert len(requests) == 1 and result.hits[0].url == "https://example.org/0"
@@ -514,8 +529,8 @@ async def test_a_yandex_timeout_does_not_double_the_wait(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("engine", ["yandex", "other"])
-async def test_mojeek_rows_must_name_mojeek(engine):
-    """Each request binds its own engine: Yandex rows in a Mojeek answer are refused."""
+async def test_mwmbl_rows_must_name_mwmbl(engine):
+    """Each request binds its own engine: Yandex rows in a Mwmbl answer are refused."""
     rows = fallback_body(2)
     for row in rows["results"]:
         row["engine"] = engine
@@ -534,7 +549,7 @@ async def test_both_engines_unavailable_is_reported_unavailable():
 
 
 @pytest.mark.asyncio
-async def test_yandex_no_hit_stays_the_answer_when_mojeek_fails():
+async def test_yandex_no_hit_stays_the_answer_when_mwmbl_fails():
     adapter, requests, _ = fixture_adapter(payload=body(0))
     result = await adapter.search(query="atlas", max_results=5)
     assert result.hits == () and len(requests) == 2
@@ -550,7 +565,7 @@ def unrelated(payload):
 
 
 @pytest.mark.asyncio
-async def test_unrelated_yandex_rows_are_dropped_and_mojeek_answers(caplog):
+async def test_unrelated_yandex_rows_are_dropped_and_mwmbl_answers(caplog):
     """Live 2026-12-05: the engine answered a book question with unrelated pages."""
     caplog.set_level(logging.INFO)
     adapter, requests, _ = fixture_adapter(
@@ -562,7 +577,7 @@ async def test_unrelated_yandex_rows_are_dropped_and_mojeek_answers(caplog):
     ]
     assert len(requests) == 2
     assert "search_searxng_unrelated_rows_skipped count=4" in caplog.text
-    assert "search_searxng_fallback engine=mojeek reason=searxng_no_hits" in caplog.text
+    assert "search_searxng_fallback engine=mwmbl reason=searxng_no_hits" in caplog.text
     assert "calculator" not in caplog.text.casefold()
 
 
@@ -570,7 +585,7 @@ async def test_unrelated_yandex_rows_are_dropped_and_mojeek_answers(caplog):
 async def test_only_unrelated_rows_from_both_engines_is_an_empty_search():
     fallback = unrelated(fallback_body())
     for row in fallback["results"]:
-        row["engine"], row["engines"] = "mojeek", ["mojeek"]
+        row["engine"], row["engines"] = "mwmbl", ["mwmbl"]
     adapter, requests, _ = fixture_adapter(
         payload=unrelated(body(3)), fallback=fallback
     )

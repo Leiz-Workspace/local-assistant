@@ -227,7 +227,7 @@ Không có worker nào khởi động khi dịch thất bại.
 
 **UX:** prompt tiếng Anh hiển thị trên thẻ kết quả hoặc thẻ job ("Prompt tiếng Anh đã dùng"), không ghi log.
 
-**TPE-2:** bộ dịch là lời gọi `harness_structured` riêng, nên byte của request chat không đổi. Nhưng sửa văn bản catalog (`capabilities.py`, `tool_capabilities.js` còn ghi "Stable Diffusion 1.5") **có** đổi byte, nên PR nào sửa catalog phải đo lại identity TPE-2 (ADR-226 O5).
+**TPE-2:** bộ dịch là lời gọi `harness_structured` riêng, nên byte của request chat không đổi. Nhưng sửa văn bản catalog (`capabilities.py`, `tool_capabilities.js`; tên "Stable Diffusion 1.5" trong đó đã bỏ ở PR #347) **có** đổi byte, nên PR nào sửa catalog phải đo lại identity TPE-2 (ADR-226 O5).
 
 ## 7. Cơ chế an toàn thay thế (thay NO-GO), luôn fail-closed
 
@@ -863,7 +863,7 @@ Mục này thay bảng §3 ở phần chọn model và thay D1, D3 ở phần li
 | Giọng nói thành chữ | Qwen3-ASR-0.6B (CUDA) và Silero VAD v5 (CPU) | đang chạy, chỉ đọc chính tả |
 | Đọc thành tiếng | VieNeu-TTS v3 Turbo, giọng Trúc Ly (CPU) | đang chạy |
 | Tạo ảnh | FLUX.2 [klein] 4B | đang chạy (ADR-226 §14) |
-| Sửa ảnh | FLUX.2 [klein] 4B | đo đạt ngày 2026-12-27 (§11.4.4); bật theo §11.4.5 |
+| Sửa ảnh | FLUX.2 [klein] 4B | đang chạy từ 2026-12-27 (§11.4.5) |
 | Nhạc | ACE Music V1 Flash Q8 | chủ dự án nghe và chấp nhận; chưa có mã |
 | Video | Wan2.2 I2V A14B Q4_K_M và LoRA lightx2v | đã đo; chưa dùng được trong app |
 

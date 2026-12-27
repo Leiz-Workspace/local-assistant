@@ -54,3 +54,16 @@ A live "sách hay" request produced wrong book authors. Its search had returned 
 - **Live.** Through the adapter, "Việt Nam sử lược tác giả" returned pages naming Trần Trọng Kim, the gold-price and Python queries returned on-topic pages, and news front pages that shared only "Việt Nam" with a book question were dropped.
 - **Limits.** Yandex rows vary between identical calls, and a query-biased snippet can let a front page through: the gate is a lexical floor, not a relevance judgment. Mojeek rows for Vietnamese queries were mostly keyword-stuffed spam on the same day, so the fallback keeps search answering but is weak for Vietnamese. No licensed API, coverage or availability guarantee; queries reach Yandex (and Mojeek on fallback) from the server's IP under their terms and rate limits. D60's searched-source gate is not re-scored by this change.
 - **Rollback.** Revert `8cfaa16` in the application and `93ee74f` in the server repository, then recreate the SearXNG container; the Brave and Bing configuration returns.
+
+## Owner resolution — 2026-12-27 (Mwmbl replaces Mojeek)
+
+Mojeek no longer answers this host (connection timeout), so searches had no working fallback.
+
+- **Panel.** Throwaway containers from the same cached digest on another loopback port. 24 public Vietnamese and English queries, top 10 rows, counting only rows of the asked engine that name the query's topic: Yandex 239/240, Mwmbl 166/194, Bing 101/240, Mojeek 0. Google, Brave and Qwant refused this host.
+- **DuckDuckGo rejected.** The owner first chose DuckDuckGo with Yandex behind it. SearXNG's `duckduckgo web` engine contains code that solves DuckDuckGo's bot challenge by itself, which this project does not do; the plain `duckduckgo` engine meets a CAPTCHA here. Through the adapter (`language=auto`) all 12 test queries also came back empty and fell back to Yandex. It gave 239/239 only when the probe named a language.
+- **Decision.** The owner chose Mwmbl ("Dùng Mwmbl trước đi"). Yandex stays first; Mwmbl is asked only when Yandex is unavailable or has no usable relevant hit. It has an open JSON API without a key.
+- **Row limit.** Mwmbl sends up to about 60 rows in one page and the adapter refused pages above 50, so `MAX_WIRE_RESULTS` is now 100; the 128 KiB body limit is unchanged.
+- **Check.** With Yandex forced unavailable, 17 of 18 public queries returned hits through the adapter (15 of 18 before the row limit changed); one unaccented Vietnamese query returned none.
+- **Limits.** Mwmbl's index is small: many queries give two or three usable hits, unaccented Vietnamese may give none, and it does not support languages or safe search. Queries reach Mwmbl from the server's IP on fallback. No availability guarantee.
+- **Not live yet.** It needs the new `settings.yml` in the server repository, a recreated SearXNG container and a restarted app, together.
+- **Rollback.** Revert both changes and recreate the SearXNG container; Mojeek returns as the (unreachable) fallback.

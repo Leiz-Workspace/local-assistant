@@ -6,7 +6,7 @@
  */
 import { AUTO_COMPACT_RATIO, DEFAULT_AUTO_COMPACT, validAutoCompact } from "./preferences.js";
 import { SEND_TURN_TOOLS, buildRequest, compactDigests, compactRequest, sendablePairs } from "./history.js";
-import { documentKind, evidenceBytes } from "./limits.js";
+import { documentKind, evidenceBytes, requestAttachment } from "./limits.js";
 import { validSummary } from "./store.js";
 
 // Kill switch (ADR-208 §12): false stops sending compact, turn_tools and auto_compact, and turns
@@ -207,7 +207,8 @@ export function earlierPictures(path) {
       const size = evidenceBytes(file.name, file.content);
       if (bytes + size > MAX_EARLIER_PICTURE_BYTES) continue;
       bytes += size;
-      found.push({ name: file.name, content: file.content });
+      // The kept file's id lets the server look at the picture itself again (ADR-201 §2.3).
+      found.push(requestAttachment(file));
     }
   }
   return found;
