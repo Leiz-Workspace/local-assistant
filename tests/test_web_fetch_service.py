@@ -511,6 +511,7 @@ async def test_socket_deadline_closes_and_service_deadline_cleans_controlled_por
 ):
     """Map both fixed network and total-operation deadlines only after their owned resources are cleaned."""
     monkeypatch.setattr(public_https, "STAGE_SECONDS", 0.01)
+    monkeypatch.setattr(public_https, "RESPONSE_SECONDS", 0.01)
     client, reader, writer, _, _ = https_fixture()
     reader.release = asyncio.Event()
     with pytest.raises(WebFetchError, match="web_fetch_timeout"):

@@ -18,11 +18,8 @@ from src.application.services.web_fetch_policy import (
 )
 from src.application.services.web_fetch_tasks import finish_owned
 from src.infrastructure.public_https import REDIRECT_STATUSES, PublicHTTPSClient
-from src.infrastructure.static_web_text import (
-    MAX_TEXT_BYTES,
-    TRUNCATED_MARKER,
-    extract_static,
-)
+from src.infrastructure.static_page_worker import read_page
+from src.infrastructure.static_web_text import MAX_TEXT_BYTES, TRUNCATED_MARKER
 
 logger = logging.getLogger(__name__)
 TOTAL_SECONDS = 15
@@ -142,7 +139,7 @@ class BoundedWebFetcher:
                 if response.status != 200:
                     raise WebFetchError("web_fetch_http_status")
                 media, encoding = representation(response.headers, FETCH_BODY_BYTES)
-                title, text, canonical = extract_static(
+                title, text, canonical = await read_page(
                     response.body, media, encoding, target.url
                 )
                 result = FetchedPage(
