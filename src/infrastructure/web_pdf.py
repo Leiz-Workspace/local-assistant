@@ -5,7 +5,9 @@ other; the stored-file verifier, which refuses those, guards files that are kept
 """
 
 import asyncio
+import contextlib
 import logging
+import os
 import signal
 
 from src.application.services.web_fetch_policy import WebFetchError
@@ -21,7 +23,6 @@ COMMAND = (
     "/usr/bin/bwrap",
     "--unshare-all",
     "--die-with-parent",
-    "--new-session",
     "--cap-drop",
     "ALL",
     "--clearenv",
@@ -112,7 +113,10 @@ async def read_pdf(body):
         raise WebFetchError("web_fetch_timeout") from None
     finally:
         if process.returncode is None:
-            process.kill()
+            # The whole group: killed this early, the outer bwrap alone would leave its child,
+            # which holds the pipes and so this wait.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
             await finish_owned(spawn_owned(process.wait()))
     cut = len(raw) > MAX_RAW_BYTES
     # bwrap reports a command killed by a signal as 128 + the signal.

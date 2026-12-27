@@ -11,6 +11,7 @@ from pypdf import PdfReader, PdfWriter
 from apps.harness.chat_tools import ChatTools
 from src.application.ports.web_fetch import PublicResponse
 from src.application.services import web_fetch_policy as policy
+from src.application.services.fetch_provenance import page_excerpt
 from src.application.services.web_fetch_policy import WebFetchError, representation
 from src.infrastructure import public_https, web_pdf
 from src.infrastructure.static_web_text import MAX_TEXT_BYTES, TRUNCATED_MARKER
@@ -157,6 +158,42 @@ async def test_cancelling_ends_the_reader(monkeypatch, started):
     assert gone(started[0])
 
 
+@pytest.mark.asyncio
+async def test_cancelling_at_any_moment_leaves_the_fetcher_usable(started):
+    """Cancelled a few milliseconds in, the inner sandbox used to survive and hold the pipes."""
+
+    class HTTP:
+        """Answer with a file larger than the pipe, so that the reader waits for more input."""
+
+        async def get(self, url):
+            body = SAMPLE + b"\n" * (2 << 20)
+            return PublicResponse(200, PDF, body, "8.8.8.8")
+
+    fetcher = BoundedWebFetcher(client=HTTP(), pdf=True)
+    for step in range(60):
+        task = asyncio.create_task(fetcher.fetch(URL))
+        await asyncio.sleep(step / 10000)
+        task.cancel()
+        async with asyncio.timeout(5):
+            await asyncio.gather(task, return_exceptions=True)
+    assert len(started) > 20 and all(map(gone, started))
+    assert "Page one" in (await fetcher.fetch(URL)).text
+
+
+def test_a_passage_from_a_long_pdf_keeps_its_page_number():
+    pages = [f"[Trang {n}]\n" + "chữ khác nhau. " * 300 for n in range(1, 25)]
+    pages[16] += "Thời hạn bảo hành là 36 tháng. " + "phần sau. " * 300
+    text = "\n\n".join(pages)
+    kept, cut = page_excerpt(text, 32000, (), ("bảo hành", "36 tháng"))
+    assert cut and len(kept.encode()) <= 32000
+    before = kept[: kept.index("bảo hành")]
+    assert before.rindex("[Trang 17]") > before.rindex("[Trang 3]")
+    # The agent loop cuts the same text again to its smaller slot.
+    again, _ = page_excerpt(kept, 16000, (), ("bảo hành", "36 tháng"))
+    assert before[before.rindex("[Trang") :][:10] == "[Trang 17]"
+    assert again[: again.index("bảo hành")].rindex("[Trang 17]") > 0
+
+
 @pytest.mark.parametrize(
     "declared", ["application/pdf", "Application/PDF; charset=x", "application/x-pdf"]
 )
@@ -196,6 +233,20 @@ async def test_only_a_pdf_may_be_larger_than_a_page(monkeypatch):
     for size, media in ((30001, b"application/pdf"), (1001, b"text/html")):
         with pytest.raises(WebFetchError, match="web_fetch_body_limit"):
             await get(size, media)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("media", [b"application/pdf", b"text/html"])
+async def test_a_body_sent_in_tiny_chunks_is_refused_early(media):
+    """One byte per chunk makes the event loop parse six bytes for each byte of the file."""
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: " + media
+    raw = head + b"\r\nTransfer-Encoding: chunked\r\n\r\n" + b"1\r\nx\r\n" * 300000
+    client, reader, *_ = https_fixture(raw + b"0\r\n\r\n")
+    client.pdf = True
+    began = asyncio.get_running_loop().time()
+    with pytest.raises(WebFetchError, match="web_fetch_body_limit"):
+        await client.get(URL)
+    assert asyncio.get_running_loop().time() - began < 2
 
 
 @pytest.mark.asyncio

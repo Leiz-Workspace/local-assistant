@@ -29,6 +29,7 @@ RESPONSE_SECONDS = 8
 CLOSE_SECONDS = 1
 MAX_WIRE_BYTES = FETCH_BODY_BYTES
 MAX_BODY_BYTES = FETCH_BODY_BYTES
+MAX_FRAMING_BYTES = 262144
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
@@ -192,7 +193,11 @@ class WireReader:
                 connection.receive_data(await self.read())
             elif type(event) is h11.Data:
                 body.extend(event.data)
-                if len(body) > self.body_limit:
+                # Framing is bounded too: h11 parses every tiny chunk on the event loop.
+                if (
+                    len(body) > self.body_limit
+                    or self.received - len(body) > MAX_FRAMING_BYTES
+                ):
                     raise WebFetchError("web_fetch_body_limit")
             elif type(event) is h11.EndOfMessage:
                 if event.headers:
@@ -291,8 +296,7 @@ class PublicHTTPSClient:
                 headers, MAX_BODY_BYTES, gzip=gzipped, pdf=self.pdf
             )
             if media == PDF_MEDIA:
-                # Headers and chunk framing also count against the wire budget.
-                wire.wire_limit = PDF_BODY_BYTES + 262144
+                wire.wire_limit = PDF_BODY_BYTES + MAX_FRAMING_BYTES
                 wire.body_limit = PDF_BODY_BYTES
             body = await wire.body(connection, initial)
             if gzipped:
