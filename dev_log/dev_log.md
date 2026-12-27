@@ -10028,7 +10028,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Không dùng DuckDuckGo:** chủ dự án chọn trước, nhưng bộ `duckduckgo web` của SearXNG tự giải thử thách chống bot, và 12/12 câu thử qua adapter đều rỗng rồi quay về Yandex.
 - **Sửa:** Yandex trước, Mwmbl dự phòng (chủ dự án chọn). Mwmbl trả tới khoảng 60 dòng một trang, adapter từ chối trang quá 50 dòng, nên nâng giới hạn lên 100.
 - **Thử với Yandex bị tắt giả lập:** 17/18 câu có kết quả (trước khi nâng giới hạn là 15/18); một câu tiếng Việt không dấu không ra kết quả.
-- **Còn lại:** chưa bật. Phải đổi `settings.yml` ở kho máy chủ, tạo lại container SearXNG và khởi động lại app cùng lúc. Mwmbl ít kết quả, chỉ hợp làm dự phòng.
+- **Đã bật** 2026-12-27 cùng PR #360; thử web một câu tìm kiếm và một câu mở trang đều đúng. Mwmbl ít kết quả hơn Yandex, nhất là tiếng Việt không dấu.
 
 ## 2026-12-27 — ADR-067: bỏ Trafilatura, sửa lỗi không mở được trang
 
@@ -10055,3 +10055,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Kết quả đo:** một bộ slide 3 ảnh mất 143,7 s với FLUX 3, 120,2 s với FLUX.2; FLUX 3 cần thêm 4,8 GB VRAM và 15,6 GB RAM khả dụng.
 - **Quyết định của chủ dự án:** giữ cả hai, FLUX.2 mặc định, FLUX 3 tắt cho tới khi chủ dự án muốn mở.
 - **Đính chính ghi chép cũ:** nguyên nhân vòng ASR r2 STOP là `git reset --hard`, không phải commit (ADR-094); hai arm Nemotron của MODEL-EVAL-002 chưa có số đo (roadmap 9.4); sửa ảnh đã bật (ADR-227 §16).
+
+## 2026-12-27 — ADR-067: đọc tệp PDF trên web
+
+- **Làm:** `/fetch` và công cụ mở trang trong chat đọc được PDF tới 20 MiB, ghi rõ số trang. Các đường lấy bằng chứng nghiên cứu vẫn chỉ nhận HTML và văn bản.
+- **Cách đọc:** `pdftotext` chạy trong hộp cát không mạng, giới hạn 5 giây và 1 GiB, không ghi tệp ra ổ đĩa.
+- **Thử thật:** 20 liên kết PDF công khai, 13 tệp đọc được trong 0,4 đến 5,1 giây, chữ tiếng Việt đúng dấu; 7 liên kết còn lại không tải được (lỗi máy chủ, chứng chỉ hoặc quá giờ).
+- **Còn lại:** bản quét không có chữ (báo rõ, gợi ý đính kèm vào chat), bảng mất cột, chỉ dùng khoảng 128 KiB chữ đầu.

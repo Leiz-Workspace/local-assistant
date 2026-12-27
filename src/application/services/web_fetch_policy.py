@@ -11,6 +11,9 @@ logger = logging.getLogger(__name__)
 # static extractor. Other evidence paths keep their own smaller limits through the default below.
 FETCH_BODY_BYTES = 5242880
 DEFAULT_BODY_BYTES = 1048576
+# A PDF carries its fonts and pictures along with its text.
+PDF_BODY_BYTES = 20971520
+PDF_MEDIA = "application/pdf"
 ERROR_CODES = frozenset(
     {
         "web_fetch_url_invalid",
@@ -31,6 +34,8 @@ ERROR_CODES = frozenset(
         "web_fetch_redirect_invalid",
         "web_fetch_redirect_limit",
         "web_fetch_html_invalid",
+        "web_fetch_pdf_invalid",
+        "web_fetch_pdf_no_text",
         "web_fetch_text_limit",
         "web_fetch_text_empty",
         "web_fetch_canonical_invalid",
@@ -234,8 +239,22 @@ def header_map(headers):
     return result
 
 
-def representation(headers, max_bytes=DEFAULT_BODY_BYTES, *, gzip=False):
-    """Require one static UTF-8/ASCII representation; gzip only for the client that decodes it itself."""
+def media_type(headers):
+    """The lower-case media type a response declares, a PDF under any of its usual names."""
+    value = header_map(headers).get("content-type", "").split(";")[0].strip().lower()
+    # Many sites serve every download as octet-stream; the PDF reader checks the signature.
+    return (
+        PDF_MEDIA
+        if value in {"application/x-pdf", "application/octet-stream"}
+        else value
+    )
+
+
+def representation(headers, max_bytes=DEFAULT_BODY_BYTES, *, gzip=False, pdf=False):
+    """Require one static UTF-8/ASCII representation; gzip only for the client that decodes it itself.
+
+    ``pdf`` also accepts a PDF up to PDF_BODY_BYTES, reported as (PDF_MEDIA, None).
+    """
     if type(max_bytes) is not int or not 1 <= max_bytes <= FETCH_BODY_BYTES:
         raise WebFetchError("web_fetch_internal")
     values = header_map(headers)
@@ -245,12 +264,18 @@ def representation(headers, max_bytes=DEFAULT_BODY_BYTES, *, gzip=False):
         raise WebFetchError("web_fetch_encoding_unsupported")
     if "transfer-encoding" in values and "content-length" in values:
         raise WebFetchError("web_fetch_http_invalid")
+    pdf = pdf and media_type(headers) == PDF_MEDIA
+    if pdf:
+        max_bytes = PDF_BODY_BYTES
     length = values.get("content-length")
     if length is not None:
         if not length.isascii() or not length.isdigit() or len(length) > 10:
             raise WebFetchError("web_fetch_http_invalid")
         if int(length) > max_bytes:
             raise WebFetchError("web_fetch_body_limit")
+    if pdf:
+        logger.info("web_fetch_representation_validated media=pdf")
+        return PDF_MEDIA, None
     fields = values.get("content-type", "").split(";")
     media = fields[0].strip().lower()
     if media not in {"text/html", "text/plain"}:
