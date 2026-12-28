@@ -10143,3 +10143,4 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đo trên máy thật:** bài 5 phút mất khoảng 2 phút; nhạc cho clip 19 giây mất 13 giây; nhận đúng ý muốn có nhạc ở 31/32 câu tự soạn.
 - **Không làm:** video dài 5 phút, vì quay khoảng 2 giờ và chat phải dừng suốt thời gian đó.
 - **Còn lại:** chưa quay clip mới có nhạc trong app; clip không có tiếng động.
+- **Đã bật** 2026-12-28 15:04 sau khi chủ dự án duyệt merge PR #378. Thử trên web thấy một số câu xin video có nhắc nhạc không mở khung tạo video; sửa câu hỏi cho CORE ở nhánh `fix/clip-request-with-music`, 5/41 câu sai còn 0 (ADR-235 §3.1).

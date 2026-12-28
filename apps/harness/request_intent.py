@@ -85,6 +85,19 @@ CLIP_QUESTION = (
     "interview, a sketch, someone telling or introducing something, or lines to be said. False "
     "when nobody has to be heard."
 )
+# For a host that adds background music: without this CORE took "có nhạc nền" for another
+# kind of request, or put the music into the scene, where the video model would draw it.
+CLIP_QUESTION_WITH_MUSIC = CLIP_QUESTION.replace(
+    "It is also true when it is asked politely",
+    "The host can put background music under any clip, so a clip to be made with music is true "
+    "as well. It is also true when it is asked politely",
+).replace(
+    "its length or its shape, and without 'this picture'; empty when the message does not say.",
+    "its length, its shape or its background music, and without 'this picture'; empty when the "
+    "message does not say. Music that is added to the clip is never part of the scene: 'mưa "
+    "rơi, có nhạc nền buồn' gives 'mưa rơi'. Keep music that people in the clip play, sing or "
+    "dance to.",
+)
 CLIP_MUSIC_SCHEMA = {
     "type": "object",
     "properties": {
@@ -207,7 +220,7 @@ async def clip_wish(inference, text, talk=False, music=False):
     answer = await ask(
         inference,
         "clip",
-        CLIP_QUESTION,
+        CLIP_QUESTION_WITH_MUSIC if music else CLIP_QUESTION,
         CLIP_SCHEMA,
         {"user_message": text[:MESSAGE_CHARS]},
     )
