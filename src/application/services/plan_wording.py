@@ -904,6 +904,21 @@ def open_labels(text):
     ]
 
 
+def worked_out(given):
+    """What the amounts of a source come to: sums of neighbours, and what is left of them.
+
+    Measured 2026-12-29: the right total of three months of sales was called made up.
+    """
+    if not 2 <= len(given) <= 24:
+        return set()
+    sums = {
+        sum(given[start:end])
+        for start in range(len(given))
+        for end in range(start + 2, len(given) + 1)
+    }
+    return sums | {abs(whole - part) for whole in {*sums, *given} for part in given}
+
+
 def invented_amounts(texts, source):
     """Amounts of money of a file that no source gives, as labels."""
 
@@ -914,6 +929,7 @@ def invented_amounts(texts, source):
         )
 
     known = amounts(spaced(source)) | amounts(source)
+    known |= worked_out(list(money(spaced(source))))
     return list(
         dict.fromkeys(
             label

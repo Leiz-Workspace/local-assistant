@@ -268,7 +268,10 @@
        "title": "Chênh lệch",
        "kind": "money",
        "width": 18,
-       "formula": "{tt}-{kh}"
+       "formula": "IF(SUM({tt:all})=0,\"\",{tt}-{kh})",
+       "when": [
+        "tt"
+       ]
       },
       {
        "key": "ghi_chu",
@@ -287,19 +290,25 @@
        {
         "id": "v1",
         "cells": {
-         "ten": "Lương chồng"
+         "ten": "Thu nhập chính (lương, tiền gia đình gửi)"
         }
        },
        {
         "id": "v2",
         "cells": {
-         "ten": "Lương vợ"
+         "ten": "Lương, thu nhập của chồng"
+        }
+       },
+       {
+        "id": "v4",
+        "cells": {
+         "ten": "Lương, thu nhập của vợ"
         }
        },
        {
         "id": "v3",
         "cells": {
-         "ten": "Thu nhập khác"
+         "ten": "Thu nhập khác (làm thêm, thưởng)"
         }
        },
        {
@@ -368,6 +377,12 @@
         "id": "r9",
         "cells": {
          "ten": "Giải trí, du lịch"
+        }
+       },
+       {
+        "id": "r11",
+        "cells": {
+         "ten": "Gửi cha mẹ, người thân"
         }
        },
        {
@@ -690,10 +705,121 @@
    ]
   },
   {
+   "id": "so-cho-vay",
+   "name": "Sổ cho vay, cho mượn",
+   "group": "Cá nhân, gia đình",
+   "use": "theo dõi nhiều người mượn tiền của mình: ai mượn, ngày mượn, số tiền, lãi mỗi tháng, hẹn trả, đã trả, còn nợ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "cv",
+     "name": "Cho vay",
+     "title": "SỔ CHO VAY, CHO MƯỢN",
+     "marks": [
+      {
+       "column": "qua",
+       "if": "AND({qua}<>\"\",{qua}>0)",
+       "color": "red"
+      }
+     ],
+     "notes": [
+      "Số ngày quá hẹn tính theo ngày mở tệp; tiền lãi một tháng tính trên số còn nợ."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Người mượn",
+       "width": 24
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày mượn",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "title": "Số tiền",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "lai",
+       "title": "Lãi một tháng (%)",
+       "kind": "rate"
+      },
+      {
+       "key": "han",
+       "title": "Hẹn trả",
+       "kind": "date"
+      },
+      {
+       "key": "tra",
+       "title": "Đã trả",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn nợ",
+       "kind": "money",
+       "formula": "{so}-{tra}",
+       "when": [
+        "so"
+       ],
+       "total": true
+      },
+      {
+       "key": "tl",
+       "title": "Tiền lãi một tháng",
+       "kind": "money",
+       "formula": "ROUND({con}*{lai},0)",
+       "when": [
+        "con",
+        "lai"
+       ],
+       "total": true
+      },
+      {
+       "key": "qua",
+       "title": "Số ngày quá hẹn",
+       "kind": "int",
+       "width": 10,
+       "formula": "IF({con}>0,MAX(0,TODAY()-{han}),0)",
+       "when": [
+        "con",
+        "han"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
    "id": "dien-nuoc",
    "name": "Bảng theo dõi tiền điện, nước",
    "group": "Cá nhân, gia đình",
-   "use": "chỉ số điện nước từng tháng của gia đình, số dùng, tiền",
+   "use": "chỉ số điện nước từng tháng của một nhà, số dùng, tiền",
    "editions": [
     "ca_nhan"
    ],
@@ -1738,7 +1864,10 @@
        "title": "Thay đổi",
        "kind": "money",
        "width": 18,
-       "formula": "{b}-{a}"
+       "formula": "IF(SUM({b:all})=0,\"\",{b}-{a})",
+       "when": [
+        "b"
+       ]
       },
       {
        "key": "ghi_chu",
@@ -1860,6 +1989,7 @@
      }
     }
    ]
-  }
+  },
+  {"id": "lich-uong-thuoc", "name": "Lịch uống thuốc", "group": "Cá nhân, gia đình", "use": "nhắc uống thuốc theo đơn: tên thuốc, liều sáng trưa chiều tối, số ngày, ngày hết thuốc", "editions": ["ca_nhan"], "sheets": [{"id": "u", "name": "Uống thuốc", "title": "LỊCH UỐNG THUỐC", "inputs": [{"key": "ai", "label": "Người uống", "kind": "text"}], "notes": ["Ghi đúng theo đơn của bác sĩ; không tự đổi liều."], "columns": [{"key": "stt", "title": "STT", "kind": "index"}, {"key": "ten", "title": "Tên thuốc", "width": 28}, {"key": "sang", "title": "Sáng", "kind": "number", "width": 8}, {"key": "trua", "title": "Trưa", "kind": "number", "width": 8}, {"key": "chieu", "title": "Chiều", "kind": "number", "width": 8}, {"key": "toi", "title": "Tối", "kind": "number", "width": 8}, {"key": "ngay", "title": "Mỗi ngày", "kind": "number", "width": 9, "formula": "{sang}+{trua}+{chieu}+{toi}", "when": ["ten"]}, {"key": "an", "title": "Trước hay sau ăn", "kind": "choice", "width": 14, "options": ["Trước ăn", "Sau ăn", "Lúc đói", "Trước khi ngủ"]}, {"key": "tu", "title": "Từ ngày", "kind": "date"}, {"key": "so", "title": "Số ngày uống", "kind": "int", "width": 9}, {"key": "het", "title": "Uống đến ngày", "kind": "date", "formula": "{tu}+{so}-1", "when": ["tu", "so"]}, {"key": "can", "title": "Số viên cần", "kind": "number", "width": 10, "formula": "{ngay}*{so}", "when": ["so"]}, {"key": "ghi_chu", "title": "Ghi chú", "width": 24}], "rows": {"open": 12}}]}
  ]
 }

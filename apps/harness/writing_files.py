@@ -17,6 +17,7 @@ from apps.harness.inference import IncompleteCompletion
 from src.application.services import (
     cost_sheet,
     dictated_content,
+    file_answers,
     plan_review,
     template_catalog,
     verse,
@@ -33,10 +34,20 @@ OTHER = "khac"
 PICK_SECONDS, WRITE_SECONDS, BOOK_SECONDS = 30, 150, 700
 # A story or a poem read flat at temperature zero; facts and school work stay at zero.
 FREE = 0.7
+# A scene that came out too short, or told again, is drawn once more a little warmer.
+FREER = 0.9
+SCENE_TAIL = 90
 POEM_TRIES = 4
 # A paired poem: lines asked for at once, askings, and pairs CORE chooses from.
 PAIR_LINES, PAIR_TRIES, PAIR_CHOICES, PAIR_SECONDS = 12, 3, 12, 400
 TAIL_WORDS = 350
+PARAGRAPH_WORDS = 100
+UNKNOWN = (
+    "Người dùng CHƯA đưa số liệu hay kết quả cho mục này. Không viết như đã khảo sát, đã đo hay đã "
+    "chứng minh: không nêu phát hiện, xu hướng, tương quan, mức độ, so sánh nào là kết quả của "
+    "nghiên cứu. Chỉ viết mục này sẽ trình bày những gì, cần số liệu nào, lấy từ đâu, đưa vào bảng "
+    "hay biểu đồ nào, và mỗi khả năng của kết quả sẽ được hiểu ra sao."
+)
 # A request this long, or a page read for it, holds text a work may quote.
 GIVEN_CHARS = 300
 COUPLETS, COUPLET_TRIES = 4, 4
@@ -53,6 +64,8 @@ PICK_TASK = (
     + OTHER
     + "” too, whatever they are called: a company profile, a project description (thuyết minh dự "
     "án), a product manual, the agenda or programme of a meeting.\n"
+    "question: true only when the user also asks something to be answered in the chat, besides "
+    "the file.\n"
 )
 
 
@@ -69,9 +82,16 @@ def pick_question(templates, request):
 
 
 async def picked(inference, templates, request, now):
-    """The id CORE picks, or ``khac``; a text that already exists needs no template."""
+    """The id CORE picks, or ``khac``, and whether the user also asks something in the chat.
+
+    A text that already exists needs no template.
+    """
     schema = writing.strict(
-        {"words": {"enum": ["new", "given"]}, "template": {"enum": [*templates, OTHER]}}
+        {
+            "words": {"enum": ["new", "given"]},
+            "template": {"enum": [*templates, OTHER]},
+            "question": {"type": "boolean"},
+        }
     )
     async with asyncio.timeout(PICK_SECONDS):
         raw, _ = await inference.plan(
@@ -80,7 +100,8 @@ async def picked(inference, templates, request, now):
             now=now,
         )
     answer = json.loads(raw)
-    return answer["template"] if answer["words"] == "new" else OTHER
+    key = answer["template"] if answer["words"] == "new" else OTHER
+    return key, answer["question"]
 
 
 class Writer:
@@ -152,12 +173,7 @@ class Writer:
         low, high = writing.length(self.template, self.size)
         count = writing.word_count(self.parts(best[0]))
         asked = "words" in self.size or "pages" in self.size
-        ends = writing.finished(self.template, answer)
-        if (
-            not ends
-            or count < low * (0.85 if asked else 0.6)
-            or (asked and count > high * 1.2)
-        ):
+        if count < low * (0.85 if asked else 0.6) or (asked and count > high * 1.2):
             again = [
                 *first,
                 dict(role="assistant", content=raw),
@@ -165,27 +181,69 @@ class Writer:
                     role="user",
                     content=f"Host note: bài đang có {count} chữ, cần từ {low} đến {high} chữ. "
                     "Viết lại toàn bộ đối tượng JSON với độ dài đúng, thêm hoặc bớt ý và chi "
-                    "tiết cụ thể, không nhắc lại ý đã có."
-                    + ("" if ends else " Các cảnh sau đang kể lại cảnh trước: ")
-                    + (
-                        ""
-                        if ends
-                        else "mỗi cảnh phải là việc mới, cảnh cuối là cái kết."
-                    ),
+                    "tiết cụ thể, không nhắc lại ý đã có.",
                 ),
             ]
-            answer, _ = await self.ask(again, schema, heat=None if ends else FREE)
+            answer, _ = await self.ask(again, schema)
             second = writing.clean_answer(self.template, answer, self.source)
             other = writing.word_count(self.parts(second[0]))
             middle = (low + high) / 2
-            if not ends or abs(other - middle) < abs(count - middle):
+            if abs(other - middle) < abs(count - middle):
                 best = second
-                ends = writing.finished(self.template, answer)
+        return best
+
+    # -- stories ---------------------------------------------------------------------------
+
+    async def story(self):
+        """A story, one answer for each scene.
+
+        In one answer CORE copied its own earlier scenes: live 2026-12-28 a postman set out twice
+        in the same words, and 587 words were left. A scene of its own sees what will happen
+        and only the last lines written, so there is nothing to copy.
+        """
+        count = writing.scene_count(self.template, self.size)
+        low, high = writing.length(self.template, self.size)
+        plan, _ = await self.ask(
+            [
+                dict(
+                    role="user",
+                    content=self.task(writing.story_plan_task(self.template, count)),
+                )
+            ],
+            writing.story_plan(self.template, count),
+        )
+        title = writing.clean_title(plan["title"])
+        facts, missing = writing.clean_facts(self.template, plan, self.source)
+        lines, seen, ends = [], [], False
+        for index in range(count):
+            last = index + 1 == count
+            schema = writing.scene(low // count, high // count, last)
+            before = " ".join(" ".join(lines).split()[-SCENE_TAIL:])
+            text = writing.scene_task(
+                self.template, plan, index, before, (low + high) // 2 // count
+            )
+            best = None
+            for heat in (None, FREER):
+                answer, _ = await self.ask(
+                    [dict(role="user", content=self.task(text))], schema, heat
+                )
+                marks = list(seen)
+                body = [line for key in answer for line in answer[key]]
+                told = writing.story_lines(writing.plain_list(body), marks)
+                if best is None or writing.word_count(told) > writing.word_count(
+                    best[0]
+                ):
+                    best = told, marks
+                    ends = last and writing.told_end(told, answer[writing.ENDING])
+                if writing.word_count(told) >= low / count * 0.5:
+                    break
+            lines, seen = [*lines, *best[0]], best[1]
         if not ends:
             self.notes.append(
-                "Truyện dừng khi chưa có cái kết rõ ràng. Hãy nói rõ và đề nghị viết tiếp."
+                "Truyện dừng khi chưa có cái kết rõ ràng, bạn có thể nhờ viết tiếp."
             )
-        return best
+        key = self.template["parts"][0]["key"]
+        return {"title": title, "facts": facts, key: lines}, missing
 
     async def couplets(self, first, schema, best):
         """Câu đối that keep the rule, asked for again until there are enough."""
@@ -200,7 +258,7 @@ class Writer:
         if len(sound) < 2:
             self.notes.append(
                 "Một số câu đối chưa đúng luật (hai vế bằng số tiếng, vế trên kết thanh trắc, "
-                "vế dưới kết thanh bằng). Hãy nói rõ."
+                "vế dưới kết thanh bằng)."
             )
         best[0]["cau_doi"] = (sound if len(sound) >= 2 else rows)[: COUPLETS + 2]
         return best
@@ -374,7 +432,7 @@ class Writer:
         found = verse.faults(form, lines)
         if left := [item for item in found if item[0] > verse.TONE]:
             self.notes.append(
-                "Bài thơ còn chỗ chưa đúng luật, hãy nói rõ: "
+                "Bài thơ còn chỗ chưa đúng luật: "
                 + "; ".join(f"câu {line} {text}" for _, line, text in left[:4])
                 + "."
             )
@@ -393,7 +451,12 @@ class Writer:
         people = writing.strict({"name": writing.TEXT, "who": writing.TEXT})
         story = self.template["look"] == "truyen"
         chapter = {"title": writing.TEXT, "plot": writing.TEXT}
-        chapter["sections"] = writing.texts(3, 5) if story else writing.texts(2, 4)
+        section = writing.strict({"name": writing.TEXT, "found": {"type": "boolean"}})
+        chapter["sections"] = (
+            writing.texts(3, 5)
+            if story
+            else {"type": "array", "items": section, "minItems": 2, "maxItems": 4}
+        )
         shape = {"title": writing.TEXT}
         for fact in self.template.get("facts", ()):
             shape[fact["key"]] = writing.TEXT
@@ -428,7 +491,9 @@ class Writer:
                 "chương theo thứ tự, mỗi cảnh một việc mới, khác nơi hoặc khác lúc, trong một câu."
                 if story
                 else "các ý sẽ viết trong chương, hai ba câu, không trùng chương khác; sections là "
-                "tên hai đến bốn mục của chương, cụ thể, không lặp tên chương. Chương đầu nêu vấn "
+                "hai đến bốn mục của chương: name là tên mục, cụ thể, không lặp tên chương; found "
+                "là true khi mục nêu số liệu, thực trạng đo được, kết quả, phát hiện hoặc kết luận "
+                "rút ra từ chính nghiên cứu này mà người dùng chưa đưa số liệu. Chương đầu nêu vấn "
                 "đề và khái niệm, chương cuối có kết luận. Không lập mục lục, tài liệu tham khảo."
             )
             + writing.describe_facts(self.template)
@@ -449,10 +514,12 @@ class Writer:
             f"{number}. {item['title']}: {item['plot']}"
             for number, item in enumerate(chapters, 1)
         )
+        story = self.template["look"] == "truyen"
+        whole = "viết trọn chương" if story else "viết từng mục của chương"
         task = (
-            f"Host task: viết trọn chương {index + 1} của “{outline['title']}”. Chỉ trả về một "
+            f"Host task: {whole} {index + 1} của “{outline['title']}”. Chỉ trả về một "
             f"đối tượng JSON.\n{writing.COMMON}\nCách viết: {self.template['guide']}\n"
-            f"Độ dài của chương: khoảng {low} đến {high} chữ.\n"
+            f"Độ dài của cả chương: khoảng {low} đến {high} chữ.\n"
         )
         if people:
             task += f"\nNhân vật:\n{people}\n"
@@ -475,12 +542,6 @@ class Writer:
             )
             task += f" {writing.ENDING} là một đến ba đoạn khép lại chương."
             task += f" {writing.SCENE_NOTE} {writing.STORY_NOTE}"
-        else:
-            task += " Các mục: " + "; ".join(
-                f"muc_{number} là “{name}”"
-                for number, name in enumerate(current["sections"], 1)
-            )
-            task += ". Mỗi mục là danh sách đoạn văn, không ghi lại tên mục."
         if index + 1 < len(chapters):
             task += " Không viết sang việc của chương sau."
         else:
@@ -501,16 +562,44 @@ class Writer:
             answer, _ = await self.ask(messages, shape)
             told = [text for scene in answer.values() for text in scene]
             return writing.story_lines(writing.plain_list(told), seen)
-        keys = [f"muc_{number}" for number in range(1, len(headings) + 1)]
-        shape = writing.strict({key: writing.texts(2, 12) for key in keys})
-        answer, _ = await self.ask(messages, shape)
-        return [
-            dict(
-                heading=writing.clean_heading(heading),
-                paragraphs=writing.plain_list(answer[key]),
-            )
-            for heading, key in zip(headings, keys)
-        ]
+        # Asked for all sections in one answer, CORE told them all in the first and again in
+        # their own places (measured 2026-12-29).
+        body = []
+        for number in range(len(headings)):
+            paragraphs = await self.section(messages, headings, number, body, seen)
+            name = writing.clean_heading(headings[number]["name"])
+            body.append(dict(heading=name, paragraphs=paragraphs))
+        return body
+
+    async def section(self, messages, sections, number, body, seen):
+        """The paragraphs of one section of a paper."""
+        low, high = (words // len(sections) for words in self.template["words"])
+        name, others = sections[number]["name"], [item["name"] for item in sections]
+        task = (
+            f"Host task: chương này có các mục: {'; '.join(others)}. Bây giờ chỉ viết mục "
+            f"“{name}”, khoảng {low} đến {high} chữ, là danh sách đoạn văn; không ghi tên mục, "
+            "không nói ý của mục khác, không tóm tắt lại."
+        )
+        if sections[number]["found"]:
+            task += " " + UNKNOWN
+        if body:
+            told = " ".join(writing.all_text(body)).split()[-SCENE_TAIL:]
+            task += "\nMục trước kết như sau, không nhắc lại:\n…" + " ".join(told)
+        asked = [*messages, dict(role="user", content=task)]
+        most = max(2, round(high / PARAGRAPH_WORDS))
+        for least, limit in ((min(2, most), most), (1, 2)):
+            shape = writing.strict({"paragraphs": writing.texts(least, limit)})
+            try:
+                answer, _ = await self.ask(asked, shape)
+                break
+            except IncompleteCompletion:
+                # A section cut off is asked for shorter; it does not end the whole work.
+                if limit == 2:
+                    raise
+        lines = writing.plain_list(answer["paragraphs"])
+        fresh = [line for line in dict.fromkeys(lines) if line not in seen]
+        seen += fresh
+        return fresh or lines
 
     async def book(self):
         """A long work; the chapters written before the time runs out are kept."""
@@ -541,10 +630,22 @@ class Writer:
                 count,
                 type(error).__name__,
             )
+        waiting = [
+            writing.clean_heading(section["name"])
+            for chapter in outline["chapters"][: len(chapters)]
+            if self.template["look"] != "truyen"
+            for section in chapter["sections"]
+            if section["found"]
+        ]
+        if waiting:
+            self.notes.append(
+                "Các mục sau chưa có số liệu của người dùng nên chỉ nêu cách trình bày, phải tự "
+                "bổ sung kết quả thật: " + "; ".join(waiting) + "."
+            )
         if len(chapters) < count:
             self.notes.append(
-                f"CẢNH BÁO: mới viết được {len(chapters)} trên {count} chương. Hãy nói rõ và "
-                "đề nghị viết tiếp phần còn lại."
+                f"Mới viết được {len(chapters)} trên {count} chương, bạn có thể nhờ viết tiếp "
+                "phần còn lại."
             )
         return dict(title=title, facts=facts, chapters=chapters), missing
 
@@ -554,14 +655,19 @@ class Writer:
         if way == "chapters":
             return await self.book()
         paired = way == "poem" and verse.FORMS[self.template["form"]].pairs
+        slow = paired or writing.is_story(self.template)
         async with asyncio.timeout(
             document_tools.seconds_left(
-                self.call, PAIR_SECONDS if paired else WRITE_SECONDS
+                self.call, PAIR_SECONDS if slow else WRITE_SECONDS
             )
         ):
             if paired:
                 return await self.paired()
-            return await (self.poem() if way == "poem" else self.whole())
+            if way == "poem":
+                return await self.poem()
+            if writing.is_story(self.template):
+                return await self.story()
+            return await self.whole()
 
 
 def review(template, values, missing, writer):
@@ -586,7 +692,33 @@ def review(template, values, missing, writer):
         )
     if template.get("note"):
         lines.append("Hãy nhắc người dùng: " + template["note"])
-    return lines + writer.notes
+    return lines + [f"Hãy nói rõ: {note}" for note in writer.notes]
+
+
+def told(template, values, missing, writer):
+    """The host's own answer about the file (ADR-240)."""
+    chapters, verses = values.get("chapters") or (), values.get("verses") or ()
+    if chapters:
+        headings = [chapter["title"] for chapter in chapters]
+    else:
+        headings = [
+            part["label"]
+            for part in template.get("parts", ())
+            if len(template["parts"]) > 1 and values.get(part["key"])
+        ]
+    notes = [*writer.notes]
+    if text := writing.shortened(template, writer.size):
+        notes.insert(0, f"Bạn xin {text}.")
+    if template.get("note"):
+        notes.append(template["note"])
+    return file_answers.work_answer(
+        writing.word_count(Writer.parts(values)),
+        len(chapters),
+        sum(map(len, verses)),
+        headings,
+        [*(missing if template.get("dots") else ()), *writer.gaps[:8]],
+        notes,
+    )
 
 
 async def drawn(tools, template, values, now):
@@ -618,7 +750,7 @@ async def written_file(tools, call):
     A file never fails over its template: any trouble leaves the request to the ordinary plan.
     """
     now, request = tools.clock(), document_tools.owner_request(call)
-    outcome, template, built = "other", None, None
+    outcome, template, built, question = "other", None, None, False
     try:
         templates = template_catalog.usable("writing")
         words = plan_review.read_words(request)
@@ -626,7 +758,8 @@ async def written_file(tools, call):
         given = dictated_content.dictated(request)
         if not cost_sheet.is_english(request) and not (given and given.lines):
             inference = document_tools.planner(tools)
-            template = templates.get(await picked(inference, templates, words, now))
+            key, question = await picked(inference, templates, words, now)
+            template = templates.get(key)
         if template is not None:
             outcome = "failed"
             writer = Writer(inference, call, template, now)
@@ -641,6 +774,9 @@ async def written_file(tools, call):
                     review=review(template, values, missing, writer),
                 ),
             )
+            if not question:
+                text = told(template, values, missing, writer)
+                built[1]["told"] = dict(template=template["name"], text=text)
             outcome = "built"
     except asyncio.CancelledError:
         raise

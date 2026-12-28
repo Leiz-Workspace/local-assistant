@@ -1,0 +1,228 @@
+{
+ "templates": [
+  {
+   "id": "luan-van",
+   "name": "Luận văn, khóa luận tốt nghiệp",
+   "group": "Học tập",
+   "use": "Luận văn, khóa luận tốt nghiệp, đồ án tốt nghiệp, luận án: bìa, lời cam đoan, mục lục, các chương, tài liệu tham khảo",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "chapters",
+   "look": "tai_lieu",
+   "guide": "Văn phong học thuật, khách quan, không xưng tôi. Trình tự các chương: mở đầu (lý do chọn đề tài, mục tiêu, câu hỏi, đối tượng, phạm vi, phương pháp nghiên cứu); cơ sở lý luận; phương pháp và thực trạng hoặc thiết kế; kết quả và bàn luận; giải pháp, kiến nghị và kết luận. Không bịa số liệu, kết quả khảo sát, tên nghiên cứu, tên tác giả, năm xuất bản; chỗ cần số liệu hoặc trích dẫn thì viết “cần bổ sung số liệu từ khảo sát thật” hoặc “cần bổ sung trích dẫn”.",
+   "words": [
+    1000,
+    1500
+   ],
+   "chapters": [
+    5,
+    5
+   ],
+   "contents": true,
+   "facts": [
+    {
+     "key": "truong",
+     "label": "Trường"
+    },
+    {
+     "key": "khoa",
+     "label": "Khoa, viện"
+    },
+    {
+     "key": "nganh",
+     "label": "Ngành, chuyên ngành"
+    },
+    {
+     "key": "sinh_vien",
+     "label": "Sinh viên, học viên thực hiện"
+    },
+    {
+     "key": "ma_so",
+     "label": "Mã số sinh viên, lớp"
+    },
+    {
+     "key": "giang_vien",
+     "label": "Giảng viên hướng dẫn"
+    },
+    {
+     "key": "nam",
+     "label": "Nơi và năm"
+    }
+   ],
+   "cover": {
+    "top": [
+     "{truong}",
+     "{khoa}"
+    ],
+    "middle": [
+     "Khóa luận, luận văn tốt nghiệp",
+     "Ngành: {nganh}"
+    ],
+    "bottom": [
+     "Giảng viên hướng dẫn: {giang_vien}",
+     "Người thực hiện: {sinh_vien}",
+     "Mã số, lớp: {ma_so}",
+     "{nam}"
+    ]
+   },
+   "front": [
+    {
+     "heading": "LỜI CAM ĐOAN",
+     "text": [
+      "Tôi xin cam đoan đây là công trình nghiên cứu của tôi, dưới sự hướng dẫn của giảng viên. Số liệu, kết quả nêu trong bài là trung thực; tài liệu tham khảo được trích dẫn đầy đủ. Tôi chịu trách nhiệm về lời cam đoan này."
+     ]
+    },
+    {
+     "heading": "LỜI CẢM ƠN",
+     "text": [
+      "Tôi xin cảm ơn giảng viên hướng dẫn, các thầy cô trong khoa, gia đình và bạn bè đã giúp đỡ tôi trong thời gian học tập và thực hiện đề tài này."
+     ]
+    }
+   ],
+   "back": [
+    {
+     "heading": "TÀI LIỆU THAM KHẢO",
+     "text": [
+      "1. ……………………",
+      "2. ……………………",
+      "3. ……………………"
+     ]
+    },
+    {
+     "heading": "PHỤ LỤC",
+     "text": [
+      "……………………"
+     ]
+    }
+   ],
+   "note": "Đây là bản nháp để phát triển tiếp: số liệu, trích dẫn và tài liệu tham khảo phải tự bổ sung từ nguồn thật; trình bày theo quy định của trường."
+  },
+  {
+   "id": "de-cuong-luan-van",
+   "name": "Đề cương luận văn, đề tài nghiên cứu",
+   "group": "Học tập",
+   "use": "Đề cương luận văn, khóa luận, đề tài nghiên cứu khoa học nộp trước khi viết",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Văn phong học thuật, ngắn gọn, đúng đề tài. Không bịa số liệu, tên nghiên cứu, tên tác giả; chỗ cần trích dẫn thì viết “cần bổ sung trích dẫn”.",
+   "words": [
+    900,
+    1300
+   ],
+   "facts": [
+    {
+     "key": "truong",
+     "label": "Trường"
+    },
+    {
+     "key": "khoa",
+     "label": "Khoa, viện"
+    },
+    {
+     "key": "nganh",
+     "label": "Ngành, chuyên ngành"
+    },
+    {
+     "key": "sinh_vien",
+     "label": "Sinh viên, học viên thực hiện"
+    },
+    {
+     "key": "ma_so",
+     "label": "Mã số sinh viên, lớp"
+    },
+    {
+     "key": "giang_vien",
+     "label": "Giảng viên hướng dẫn"
+    },
+    {
+     "key": "nam",
+     "label": "Nơi và năm"
+    }
+   ],
+   "under": [
+    "{truong}",
+    "Ngành: {nganh}",
+    "Người thực hiện: {sinh_vien}",
+    "Giảng viên hướng dẫn: {giang_vien}"
+   ],
+   "parts": [
+    {
+     "key": "ly_do",
+     "label": "Lý do chọn đề tài",
+     "heading": "1. LÝ DO CHỌN ĐỀ TÀI",
+     "least": 2
+    },
+    {
+     "key": "tong_quan",
+     "label": "Tổng quan tình hình nghiên cứu",
+     "heading": "2. TỔNG QUAN NGHIÊN CỨU",
+     "hint": "các hướng nghiên cứu chính và khoảng trống, không nêu tên tác giả"
+    },
+    {
+     "key": "muc_tieu",
+     "label": "Mục tiêu, câu hỏi nghiên cứu",
+     "heading": "3. MỤC TIÊU, CÂU HỎI NGHIÊN CỨU",
+     "kind": "dashes",
+     "least": 3
+    },
+    {
+     "key": "pham_vi",
+     "label": "Đối tượng, phạm vi",
+     "heading": "4. ĐỐI TƯỢNG, PHẠM VI",
+     "kind": "dashes"
+    },
+    {
+     "key": "phuong_phap",
+     "label": "Phương pháp nghiên cứu",
+     "heading": "5. PHƯƠNG PHÁP NGHIÊN CỨU",
+     "kind": "dashes",
+     "least": 2
+    },
+    {
+     "key": "y_nghia",
+     "label": "Ý nghĩa, đóng góp dự kiến",
+     "heading": "6. Ý NGHĨA, ĐÓNG GÓP DỰ KIẾN"
+    },
+    {
+     "key": "bo_cuc",
+     "label": "Bố cục dự kiến",
+     "heading": "7. BỐ CỤC DỰ KIẾN",
+     "kind": "dashes",
+     "least": 3,
+     "hint": "mỗi chương một dòng, nêu các mục chính"
+    },
+    {
+     "key": "ke_hoach",
+     "label": "Kế hoạch thực hiện",
+     "heading": "8. KẾ HOẠCH THỰC HIỆN",
+     "kind": "grid",
+     "columns": [
+      {
+       "key": "viec",
+       "label": "Công việc",
+       "width": 75
+      },
+      {
+       "key": "tg",
+       "label": "Thời gian",
+       "width": 40
+      },
+      {
+       "key": "kq",
+       "label": "Kết quả",
+       "width": 45
+      }
+     ],
+     "hint": "thời gian ghi theo tuần thứ mấy, không ghi ngày"
+    }
+   ],
+   "note": "Tài liệu tham khảo cần tự bổ sung từ nguồn thật."
+  }
+ ]
+}

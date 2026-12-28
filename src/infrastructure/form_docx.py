@@ -277,6 +277,7 @@ def add_page_numbers(document, mode):
 def build_form(layout):
     """Return the Word bytes, the texts a reopened file must contain and its table count."""
     from docx import Document
+    from docx.enum.text import WD_LINE_SPACING
     from docx.shared import Mm, Pt
 
     document = Document()
@@ -322,6 +323,14 @@ def build_form(layout):
         add_columns(document, block) if kind == "columns" else add_grid(document, block)
         tables += 1
         after_table = True
+    if after_table:
+        # Word wants a paragraph after the last table. In the size of the text it opened a blank
+        # page after a signature at the foot of one (measured 2026-12-29).
+        last = document.add_paragraph()
+        last.paragraph_format.space_after = Pt(0)
+        last.paragraph_format.line_spacing = Pt(1)
+        last.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+        last.add_run().font.size = Pt(1)
     add_page_numbers(document, layout["page_numbers"])
     properties = document.core_properties
     properties.title = layout["title"]

@@ -1190,8 +1190,24 @@
      "inputs": [
       {
        "key": "so",
-       "label": "Số tiền vay",
+       "label": "Số tiền vay, hoặc giá mua",
        "kind": "money"
+      },
+      {
+       "key": "truoc",
+       "label": "Trả trước, nếu mua trả góp",
+       "kind": "money",
+       "optional": true,
+       "said": [
+        "tra truoc",
+        "dua truoc",
+        "dong truoc",
+        "tra ngay",
+        "coc",
+        "co san",
+        "da co",
+        "tra lan dau"
+       ]
       },
       {
        "key": "r",
@@ -1204,6 +1220,17 @@
        "label": "Số tháng vay",
        "kind": "int",
        "months": 600
+      },
+      {
+       "key": "an",
+       "label": "Số tháng đầu chưa trả gốc (ân hạn)",
+       "kind": "int",
+       "optional": true
+      },
+      {
+       "key": "ngay",
+       "label": "Ngày bắt đầu vay",
+       "kind": "date"
       }
      ],
      "charts": [
@@ -1228,22 +1255,33 @@
        "formula": "IF({#}<={$n},{#},\"\")"
       },
       {
+       "key": "han",
+       "title": "Ngày trả",
+       "kind": "date",
+       "width": 12,
+       "formula": "EDATE({$ngay},{#})",
+       "when": [
+        "ky",
+        "$ngay"
+       ]
+      },
+      {
        "key": "dau",
        "title": "Dư nợ đầu kỳ",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "{cuoi:prev}",
        "when": [
         "ky"
        ],
-       "first": "{$so}"
+       "first": "{$so}-{$truoc}"
       },
       {
        "key": "goc",
        "title": "Trả gốc",
        "kind": "money",
-       "width": 18,
-       "formula": "IF({#}={$n},{dau},ROUND({$so}/{$n},0))",
+       "width": 16,
+       "formula": "IF({#}<={$an},0,IF({#}={$n},{dau},ROUND(({$so}-{$truoc})/({$n}-{$an}),0)))",
        "when": [
         "ky"
        ],
@@ -1253,7 +1291,7 @@
        "key": "lai",
        "title": "Trả lãi",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "ROUND({dau}*{$r}/12,0)",
        "when": [
         "ky"
@@ -1264,7 +1302,7 @@
        "key": "tra",
        "title": "Tổng trả trong kỳ",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "{goc}+{lai}",
        "when": [
         "ky"
@@ -1275,7 +1313,7 @@
        "key": "cuoi",
        "title": "Dư nợ cuối kỳ",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "{dau}-{goc}",
        "when": [
         "ky"
@@ -1306,8 +1344,24 @@
      "inputs": [
       {
        "key": "so",
-       "label": "Số tiền vay",
+       "label": "Số tiền vay, hoặc giá mua",
        "kind": "money"
+      },
+      {
+       "key": "truoc",
+       "label": "Trả trước, nếu mua trả góp",
+       "kind": "money",
+       "optional": true,
+       "said": [
+        "tra truoc",
+        "dua truoc",
+        "dong truoc",
+        "tra ngay",
+        "coc",
+        "co san",
+        "da co",
+        "tra lan dau"
+       ]
       },
       {
        "key": "r",
@@ -1325,12 +1379,17 @@
        "key": "deu",
        "label": "Số tiền trả mỗi tháng",
        "kind": "money",
-       "formula": "IF({$r}=0,ROUND({$so}/{$n},0),ROUND(-PMT({$r}/12,{$n},{$so}),0))",
+       "formula": "IF({$r}=0,ROUND(({$so}-{$truoc})/{$n},0),ROUND(-PMT({$r}/12,{$n},{$so}-{$truoc}),0))",
        "when": [
         "$so",
         "$r",
         "$n"
        ]
+      },
+      {
+       "key": "ngay",
+       "label": "Ngày bắt đầu vay",
+       "kind": "date"
       }
      ],
      "charts": [
@@ -1352,21 +1411,32 @@
        "formula": "IF({#}<={$n},{#},\"\")"
       },
       {
+       "key": "han",
+       "title": "Ngày trả",
+       "kind": "date",
+       "width": 12,
+       "formula": "EDATE({$ngay},{#})",
+       "when": [
+        "ky",
+        "$ngay"
+       ]
+      },
+      {
        "key": "dau",
        "title": "Dư nợ đầu kỳ",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "{cuoi:prev}",
        "when": [
         "ky"
        ],
-       "first": "{$so}"
+       "first": "{$so}-{$truoc}"
       },
       {
        "key": "goc",
        "title": "Trả gốc",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "IF({#}={$n},{dau},{$deu}-ROUND({dau}*{$r}/12,0))",
        "when": [
         "ky"
@@ -1377,7 +1447,7 @@
        "key": "lai",
        "title": "Trả lãi",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "ROUND({dau}*{$r}/12,0)",
        "when": [
         "ky"
@@ -1388,7 +1458,7 @@
        "key": "tra",
        "title": "Tổng trả trong kỳ",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "{goc}+{lai}",
        "when": [
         "ky"
@@ -1399,7 +1469,7 @@
        "key": "cuoi",
        "title": "Dư nợ cuối kỳ",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "{dau}-{goc}",
        "when": [
         "ky"
@@ -1449,6 +1519,11 @@
        "label": "Số tháng gửi",
        "kind": "int",
        "months": 600
+      },
+      {
+       "key": "ngay",
+       "label": "Ngày gửi",
+       "kind": "date"
       }
      ],
      "charts": [
@@ -1462,7 +1537,7 @@
       }
      ],
      "notes": [
-      "Lãi nhập gốc mỗi tháng. Tiền gửi thêm bắt đầu có lãi từ tháng sau."
+      "Gửi một lần: lãi tính trên số tiền gửi ban đầu, nhận khi đến hạn. Có gửi thêm hằng tháng: lãi nhập gốc mỗi tháng, tiền gửi thêm có lãi từ tháng sau."
      ],
      "columns": [
       {
@@ -1473,10 +1548,21 @@
        "formula": "IF({#}<={$n},{#},\"\")"
       },
       {
+       "key": "han",
+       "title": "Ngày",
+       "kind": "date",
+       "width": 12,
+       "formula": "EDATE({$ngay},{#})",
+       "when": [
+        "ky",
+        "$ngay"
+       ]
+      },
+      {
        "key": "dau",
        "title": "Số dư đầu tháng",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "{cuoi:prev}",
        "when": [
         "ky"
@@ -1487,7 +1573,7 @@
        "key": "gui",
        "title": "Gửi thêm",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "{$them}",
        "when": [
         "ky"
@@ -1498,8 +1584,8 @@
        "key": "lai",
        "title": "Tiền lãi",
        "kind": "money",
-       "width": 18,
-       "formula": "ROUND({dau}*{$r}/12,0)",
+       "width": 16,
+       "formula": "IF({$them}=\"\",{$so}*{$r}/12,ROUND({dau}*{$r}/12,0))",
        "when": [
         "ky"
        ],
@@ -1509,7 +1595,7 @@
        "key": "cuoi",
        "title": "Số dư cuối tháng",
        "kind": "money",
-       "width": 18,
+       "width": 16,
        "formula": "{dau}+{gui}+{lai}",
        "when": [
         "ky"
@@ -1686,9 +1772,8 @@
        "key": "tien",
        "title": "Thành tiền",
        "kind": "money",
-       "formula": "{sl}*{gia}",
+       "formula": "IF({sl}=\"\",1,{sl})*{gia}",
        "when": [
-        "sl",
         "gia"
        ],
        "total": true

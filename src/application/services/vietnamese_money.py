@@ -22,6 +22,43 @@ AMOUNT = re.compile(
     re.IGNORECASE,
 )
 LIMIT = 10**15
+UNIT_LIST = re.compile(
+    r"(?P<before>[^\W\d]+\s+)?(?<![\w.,/])(?P<list>\d{1,3}(?:[.,]\d{1,2})?"
+    r"(?:(?:\s*[,;]\s+|\s+(?:và|va)\s+|\s*,\s+(?:và|va)\s+)\d{1,3}(?:[.,]\d{1,2})?)+)"
+    r"\s*(?P<unit>nghìn|ngàn|triệu|trieu|tr|tỷ|tỉ|ty)(?!\w)",
+    re.IGNORECASE,
+)
+# "phòng 1, 2, 3 triệu" counts rooms, not money.
+NUMBERED = {
+    "phòng",
+    "tháng",
+    "ngày",
+    "số",
+    "lớp",
+    "quý",
+    "năm",
+    "tổ",
+    "ốt",
+    "kỳ",
+    "căn",
+}
+
+
+def with_units(text):
+    """Every figure of a list with the unit said once: "10, 12 và 15 triệu"."""
+
+    def spelled(match):
+        before, figures = (
+            match["before"] or "",
+            re.findall(r"\d+(?:[.,]\d+)?", match["list"]),
+        )
+        word = before.strip().lower()
+        if word in NUMBERED or len(figures) < 3 and word != "lượt":
+            return match[0]
+        listed = re.sub(r"\d+(?:[.,]\d+)?", rf"\g<0> {match['unit']}", match["list"])
+        return before + listed
+
+    return UNIT_LIST.sub(spelled, text)
 
 
 def plain_number(text):

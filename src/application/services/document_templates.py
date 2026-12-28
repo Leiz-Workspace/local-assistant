@@ -29,6 +29,7 @@ from src.application.services.stated_details import (
     coming_months,
     lost_parts,
     missing_details,
+    money,
     move_dates,
     only_moment,
     stated_moment,
@@ -175,8 +176,13 @@ def require(condition, message):
 # Loading.
 
 
-# "mark" is a column of X marks, "blank" one that is filled by hand, such as a signature.
-COLUMN_KEYS = {"key", "label", "width", "mark", "blank", "stated"}
+# "mark" is a column of X marks, "blank" one that is filled by hand, such as a signature,
+# "share" one of percentages the host works out from the amounts of the column it names.
+COLUMN_KEYS = {"key", "label", "width", "mark", "blank", "stated", "share"}
+
+
+# "after" is the heading of the article a fixed one follows; without it, it is last but one.
+FIXED_KEYS = {"heading", "paragraphs", "after"}
 
 
 def asked(field):
@@ -191,11 +197,22 @@ def check_field(field, where):
     # "stated" is the wording the user must have used for the value to stand; a choice maps
     # each option to its own. "differs" names a field whose value must not be repeated here,
     # "unless" a field and the value of it that leaves this one empty.
-    allowed |= {"required", "numbered", "stated", "differs", "unless"}
+    # "least" is how many articles a text can not do without.
+    # "fixed" are the articles the law words: the host writes them, never the planner.
+    allowed |= {"required", "numbered", "stated", "differs", "unless", "least", "fixed"}
     require({"key", "label"} <= set(field) <= allowed, f"{where}: field keys {field}")
     require(re.fullmatch(r"[a-z][a-z0-9_]{0,40}", field["key"]), f"{where}: key")
     kind = field.get("kind", "line")
     require(kind in FIELD_KINDS, f"{where}: kind {kind}")
+    if "least" in field:
+        counted = kind in PART_KEYS and type(field["least"]) is int
+        require(counted and 1 < field["least"] <= 20, f"{where}: least")
+    for part in field.get("fixed", ()):
+        require(kind in ("articles", "chapters"), f"{where}: fixed")
+        require({"heading", "paragraphs"} <= set(part) <= FIXED_KEYS, f"{where}: fixed")
+        require(
+            all(type(text) is str for text in part["paragraphs"]), f"{where}: fixed"
+        )
     require(
         type(field.get("stated", "")) is str or kind == "choice", f"{where}: stated"
     )
@@ -214,6 +231,8 @@ def check_field(field, where):
                 {"key", "label", "width"} <= set(column) <= COLUMN_KEYS,
                 f"{where}: column {column}",
             )
+            keys = {other["key"] for other in columns}
+            require(column.get("share", column["key"]) in keys, f"{where}: share")
 
 
 def field_names(text):
@@ -275,7 +294,7 @@ def check_template(template, source):
         require(kind != "row" or " | " in text, f"{where}: {line}")
         require(set(names) <= known, f"{where}: unknown field in {line}")
     for cell in template.get("sign", ()):
-        optional = {"title", "note", "name", "below"}
+        optional = {"title", "note", "name", "below", "each"}
         require({"title"} <= set(cell) <= optional, f"{where}: sign")
         names = field_names(cell["title"]) + cell.get("name", "").split()
         require(set(names) <= known, f"{where}: unknown field in sign")
@@ -476,6 +495,7 @@ def all_fields(template):
     return own + shared
 
 
+MOST_TEXTS = 60
 # The text keys of one part of a structured field, before its paragraphs.
 PART_KEYS = {
     "sections": ("heading",),
@@ -484,10 +504,78 @@ PART_KEYS = {
 }
 
 
+def same_heading(first, second):
+    """True when two articles are about the same thing by their names."""
+    words, others = (set(fold(text).split()) for text in (first, second))
+    return bool(words and others) and (
+        len(words & others) >= 0.6 * min(len(words), len(others))
+    )
+
+
+def own_articles(field, parts):
+    """The planner's articles without the ones the host writes from the law.
+
+    The last article is the one on taking effect, which no fixed one replaces.
+    """
+    fixed = [item["heading"] for item in field.get("fixed", ())]
+    return [
+        part
+        for number, part in enumerate(parts, 1)
+        if number == len(parts)
+        or not any(same_heading(part.get("heading", ""), name) for name in fixed)
+    ]
+
+
+def without_printed(template, parts):
+    """The planner's articles without what the form prints on its own: copies and effect.
+
+    Measured 2026-12-29: a sale of a flat said "02 bản" and "hiệu lực từ ngày ký" right above the
+    printed "03 bản" and "hiệu lực từ khi công chứng".
+    """
+    printed = fold(" ".join(template["body"]))
+    marks = [mark for mark in ("lap thanh", "co hieu luc") if mark in printed]
+    kept = []
+    for part in parts:
+        lines = [
+            line
+            for line in part["paragraphs"]
+            if not (
+                re.search(r"\bhop dong\b", fold(line)[:40])
+                and any(mark in fold(line) for mark in marks)
+                and not re.search(r"\d/\d|ngày \d", line)
+            )
+        ]
+        if lines or not part["paragraphs"]:
+            kept.append({**part, "paragraphs": lines})
+    return kept
+
+
+def with_fixed(field, parts):
+    """The planner's articles with the ones the law words put in their place.
+
+    Measured 2026-12-29: the rules of a company named fines and cut wages as discipline, which
+    the Labour Code forbids. What a law fixes is written by the host.
+    """
+    if not field.get("fixed") or not parts:
+        return parts
+    parts = own_articles(field, parts)
+    for item in field["fixed"]:
+        place = max(len(parts) - 1, 0)
+        for number, part in enumerate(parts, 1):
+            if "after" in item and same_heading(part.get("heading", ""), item["after"]):
+                place = number
+                break
+        parts.insert(
+            place, dict(heading=item["heading"], paragraphs=item["paragraphs"])
+        )
+    return parts
+
+
 def field_schema(field):
     """The JSON schema of one field value; an empty string or list means "not given"."""
     text = {"type": "string"}
-    texts = {"type": "array", "items": text}
+    # A CV came to no end (measured 2026-12-29); a list of the longest forms is well below.
+    texts = {"type": "array", "items": text, "maxItems": MOST_TEXTS}
     kind = field.get("kind", "line")
     if kind == "choice":
         return {"enum": list(dict.fromkeys(["", *field["options"]]))}
@@ -495,11 +583,18 @@ def field_schema(field):
         return texts
     if kind in PART_KEYS:
         shape = {key: text for key in PART_KEYS[kind]}
-        return {"type": "array", "items": strict(dict(shape, paragraphs=texts))}
+        # Measured 2026-12-29: rules for a company held one article of the ten the law wants.
+        parts = {
+            "type": "array",
+            "items": strict(dict(shape, paragraphs=texts)),
+            "maxItems": MAX_ITEMS,
+        }
+        return parts | ({"minItems": field["least"]} if "least" in field else {})
     if kind == "grid":
         return {
             "type": "array",
             "items": strict({column["key"]: text for column in asked(field)}),
+            "maxItems": MAX_ITEMS,
         }
     return text
 
@@ -546,7 +641,10 @@ def instructions(template):
             columns = ", ".join(
                 f"{column['key']}: {column['label']}" for column in asked(field)
             )
-            line += f" (danh sách dòng của bảng; {columns})"
+            line += (
+                f" (danh sách dòng của bảng; {columns}; ô người dùng chưa nêu thì để rỗng, "
+                "không ghi lời giải thích)"
+            )
         elif kind == "text":
             line += " (danh sách đoạn văn)"
         elif kind == "date":
@@ -558,6 +656,9 @@ def instructions(template):
             )
         if field.get("hint"):
             line += f". Gợi ý: {field['hint']}"
+        if field.get("fixed"):
+            names = "; ".join(part["heading"] for part in field["fixed"])
+            line += f". Host tự viết các điều sau theo luật, không viết lại: {names}"
         if field.get("write") and field.get("required"):
             line += ". BẮT BUỘC soạn khi yêu cầu đã nêu chủ đề, không để rỗng"
         (prose if field.get("write") else facts).append(line)
@@ -653,6 +754,20 @@ def supported(value, source):
     ]
     known = set(plain_words(source))
     return not words or sum(word in known for word in words) * 3 >= len(words) * 2
+
+
+def own_parts(value, source):
+    """The parts between commas that the user did say, for a value that is not all theirs."""
+    parts = [part.strip() for part in re.split(r"[,;]", value)]
+    kept = [part for part in parts if len(part.split()) > 1 and supported(part, source)]
+    return ", ".join(kept) if len(parts) > 1 else ""
+
+
+def spoken(text):
+    """An amount in folded words with one word for each digit: "hai mươi tư" is "bốn"."""
+    heard = {"tu": "bon", "lam": "nam", "nham": "nam", "linh": "le"}
+    words = [heard.get(word, word) for word in fold(text).split()]
+    return " ".join(word for word in words if word != "le")
 
 
 PAPER = (
@@ -789,10 +904,12 @@ def clean_values(template, raw, source, today):
                     ] or value
         elif kind in PART_KEYS:
             value = clean_parts(value, PART_KEYS[kind])
+            if kind == "articles":
+                value = without_printed(template, value)
             if kind != "sections":
                 value = [
                     {**part, "paragraphs": grouped_clauses(part["paragraphs"])}
-                    for part in named_once(value)
+                    for part in own_articles(field, named_once(value))
                 ]
         elif kind == "grid":
             value, unknown = clean_grid(field, value, source)
@@ -806,8 +923,10 @@ def clean_values(template, raw, source, today):
             known = stated if total else stated & amounts(source)
             if not stated:
                 # "Năm mươi triệu đồng" is the "50 triệu" of the user, spelled out.
-                spelled = re.sub(r" dong(?: chan)?$", "", fold(clean_text(value)))
-                known = {n for n in amounts(source) if fold(in_words(n)) == spelled}
+                spelled = spoken(
+                    re.sub(r" dong(?: chan)?$", "", fold(clean_text(value)))
+                )
+                known = {n for n in amounts(source) if spoken(in_words(n)) == spelled}
             if stated and not known:
                 dropped.append(field["label"])
             text = clean_text(value)
@@ -865,10 +984,13 @@ def clean_values(template, raw, source, today):
                     known = not days or set(weekdays(value)) <= set(days)
                     known = known and not (moment and missing_details(moment, [value]))
                 if not known:
+                    given = value
                     value = own_paper(value, source) if key.endswith("giay_to") else ""
                     if key == "thoi_gian":
                         value = only_moment(source) or spoken_day(source, today)
                     if not value:
+                        # "Tiền mặt hoặc chuyển khoản, trả làm 2 đợt": only the second is said.
+                        value = own_parts(given, source) if kind == "line" else ""
                         dropped.append(field["label"])
         if "unless" in field and values.get(field["unless"][0]) == field["unless"][1]:
             value = [] if kind in LIST_KINDS else ""
@@ -970,7 +1092,11 @@ def blank_references(text, source):
     return re.sub(r"\s+của[\s.…;]*$", "", REFERENCE.sub(replace, text))
 
 
-FIGURE = re.compile(r"(?<![\w])(\d+(?:[.,/]\d+)*)(?:\s*([^\W\d_]+))?")
+FIGURE = re.compile(r"(?<![\w])(\d+(?:[.,/]\d+)*)(?:\s*(m[23](?!\w)|[^\W\d_]+))?")
+PAIRED_MONEY = re.compile(
+    r"(?<!\w)\d+(?:[.,]\d+)?\s*(?:tỷ|tỉ|ty|ti)\s*\d+\s*(?:triệu|trieu|tr)(?!\w)",
+    re.IGNORECASE,
+)
 UNITS = {"h": "gio", "g": "gio", "tr": "trieu", "k": "nghin", "ngan": "nghin"}
 
 
@@ -991,6 +1117,13 @@ def unused_figures(request, page):
             number = value.strip().lstrip("0")
             pairs |= {(number, word) for word in fold(label).split()}
     missed = []
+    # "5 tỷ 200 triệu" is one amount; its first half alone stands nowhere.
+    request = PAIRED_MONEY.sub(
+        lambda match: (
+            money_text(max(amounts(match[0]))) if amounts(match[0]) else match[0]
+        ),
+        request,
+    )
     for match in FIGURE.finditer(request):
         stated = {str(item) for item in amounts(match[0])}
         groups = {group.lstrip("0") for group in re.findall(r"\d+", match[1])}
@@ -1166,7 +1299,7 @@ LOST_NOTE = (
 )
 
 
-def lost_details(request, text, today):
+def lost_details(request, text, today, template=None):
     """What the user said that a filled form does not hold, for a second try.
 
     Measured 2026-12-27: "gồm 3 máy tính và 2 máy in" left both quantities open, "từ thứ tư"
@@ -1174,10 +1307,12 @@ def lost_details(request, text, today):
     """
     page, asked = fold(text), fold(request)
     page_words = set(re.findall(r"[a-z]+", page))
+    # Measured 2026-12-29: the price of a motorbike, "24 triệu", stayed an open line.
+    sums = set(money(request).values())
     lost = [
-        item
+        f"{item} đồng" if item in sums else item
         for item in missing_details(request, [text])
-        if item.startswith(("ngày ", "buổi "))
+        if item.startswith(("ngày ", "buổi ")) or item in sums
     ]
     page_dates = {(d.day, d.month) for _, d in named_days(text, today)}
     for match in DATE_FIGURES.finditer(text.lower()):
@@ -1189,16 +1324,26 @@ def lost_details(request, text, today):
         shown = re.search(rf"(?<!\d)0*{int(match[1])}(?!\d)", page)
         if not shown and match[2] not in ("trieu", "nghin", "ngan", "ty", "gio", "nam"):
             lost.append(request[match.start() : match.end()])
+    if template:
+        # "Làm CV ứng tuyển" names the form, not a detail of it.
+        names = " ".join([template["name"], *template.get("aliases", ())])
+        page_words |= set(re.findall(r"[a-z]+", fold(names)))
     said = " ".join(unicodedata.normalize("NFC", request).split())
-    phrase = []
-    for word in [*re.findall(r"\w+", said), ""]:
-        if word and not word.isdigit() and fold(word) not in ASKING_WORDS:
-            phrase.append(word)
-            continue
-        # A phrase counts as lost when the page misses one of its words.
-        if len(phrase) >= 2 and not {fold(item) for item in phrase} <= page_words:
-            lost.append(" ".join(phrase))
-        phrase = []
+    for clause in re.split(r"[,;:.!?]\s+", said):
+        words, phrases = re.findall(r"\w+", clause), [[]]
+        for word in words:
+            if word.isdigit() or fold(word) in ASKING_WORDS:
+                phrases.append([])
+            else:
+                phrases[-1].append(fold(word))
+        # A phrase counts as lost when the page misses one of its words. The whole clause is
+        # named: told "dùng thành" and "MISA sđt", CORE wrote just that into a CV it had filled
+        # in well (measured 2026-12-29).
+        if any(len(p) >= 2 and not set(p) <= page_words for p in phrases):
+            while words and fold(words[0]) in ASKING_WORDS:
+                clause = clause[clause.index(words[0]) + len(words[0]) :].lstrip()
+                words = words[1:]
+            lost.append(clause.rstrip(" .,;:!?"))
     return list(dict.fromkeys(lost))
 
 
@@ -1227,6 +1372,28 @@ def over_limits(template, values):
         if number > limit["max"]:
             found.append(limit["text"])
     return found
+
+
+def fill_shares(rows, index, columns, of):
+    """Work out the share of each row in a total, when every amount is known and no share is."""
+    at = [column["key"] for column in columns].index(of)
+    for row in rows:
+        # "góp 300 triệu" stands under what is given; its worth is the same amount.
+        money_cells = [i for i, cell in enumerate(row) if amounts(cell)]
+        if (
+            not row[at]
+            and len(money_cells) == 1
+            and len(amounts(row[money_cells[0]])) == 1
+        ):
+            worth = max(amounts(row[money_cells[0]]))
+            row[at] = f"{worth:,}".replace(",", ".")
+            row[money_cells[0]] = "Tiền"
+    sums = [max(amounts(row[at]), default=0) for row in rows]
+    if len(rows) < 2 or not all(sums) or any(row[index] for row in rows):
+        return
+    for row, amount in zip(rows, sums):
+        share = f"{100 * amount / sum(sums):.2f}".rstrip("0").rstrip(".")
+        row[index] = share.replace(".", ",") + "%"
 
 
 def priced(field, known, cells, source, alone):
@@ -1381,6 +1548,8 @@ def clean_grid(field, value, source):
                 cells[index] = "X"
             rows.append(cells)
     for index, column in enumerate(field["columns"]):
+        if "share" in column:
+            fill_shares(rows, index, field["columns"], column["share"])
         if column.get("mark"):
             # The only row is the marked one; two marks would contradict each other.
             alone = len(rows) == 1 or sum(bool(row[index]) for row in rows) > 1

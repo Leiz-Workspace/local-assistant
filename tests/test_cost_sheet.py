@@ -382,7 +382,7 @@ def test_only_other_sheets_are_planned_cell_by_cell(monkeypatch, built):
     async def cost_plan(tools, call):
         return (sheet, validate_plan("xlsx", sheet)) if built else None
 
-    async def write_plan(tools, owner, call, kind, images):
+    async def write_plan(tools, owner, call, kind, images, chosen=None):
         asked.append(kind)
         return sheet, validate_plan("xlsx", sheet)
 

@@ -160,7 +160,11 @@ async def test_only_a_sound_template_is_saved():
 def test_the_administrative_edition_sees_only_its_templates(monkeypatch):
     """The split asked for on 2026-12-28 is one setting away."""
     monkeypatch.setenv("ASSISTANT_EDITION", "hanh_chinh")
-    assert set(template_catalog.usable("word")) == set(document_templates.library())
+    # A person's CV and a company profile are no papers of an office.
+    own = {"cv-xin-viec", "ho-so-nang-luc"}
+    assert (
+        set(template_catalog.usable("word")) == set(document_templates.library()) - own
+    )
     assert set(template_catalog.usable("writing")) == {
         "giao-an-trung-hoc",
         "giao-an-tieu-hoc",

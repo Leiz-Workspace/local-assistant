@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import zipfile
 from datetime import date
 
@@ -23,7 +24,12 @@ from src.application.services.document_templates import (
     unused_figures,
     written_numbers,
 )
-from src.application.services.form_compose import compose, date_text, date_words
+from src.application.services.form_compose import (
+    compose,
+    date_text,
+    date_words,
+    layout_text,
+)
 from src.application.services.office_plan_contract import (
     OfficePlanError,
     validate_plan,
@@ -100,8 +106,9 @@ def page_text(layout):
 def test_every_template_draws_a_valid_page_empty_and_full(identifier):
     template = TEMPLATES[identifier]
     for answer in (empty_answer(template), full_answer(template)):
-        # The words that let the home addresses of the business form stand.
-        source = json.dumps(answer, ensure_ascii=False) + " thường trú, nơi ở"
+        # The words that let the home addresses of the business form and the use of a plot stand.
+        words = " thường trú, nơi ở, mục đích"
+        source = json.dumps(answer, ensure_ascii=False) + words
         values, _, dropped = clean_values(template, answer, source, TODAY)
         assert dropped == []
         layout = compose(template, values, 2026)
@@ -335,10 +342,59 @@ def test_an_everyday_file_never_becomes_an_official_form(request_text):
         ("Viết đơn khiếu nại quyết định thu hồi đất", "don-khieu-nai"),
         ("Tạo word đơn đăng ký tạm trú", "ct01"),
         ("Tạo quyết định ban hành quy chế làm việc", "quyet-dinh-ban-hanh"),
+        ("soạn hợp đồng mua bán nhà tại Gò Vấp giá 3 tỷ", "hop-dong-mua-ban-nha"),
+        ("viết giấy bán xe máy Honda Vision", "hop-dong-mua-ban-xe"),
+        ("soan hop dong mua ban xe o to cu", "hop-dong-mua-ban-xe"),
+        ("làm hợp đồng mua bán đất 120m2", "hop-dong-chuyen-nhuong-dat"),
+        ("hợp đồng mua bán hàng hóa 200 bao gạo", "hop-dong-mua-ban"),
+        ("hợp đồng mua bán nhà hàng Biển Xanh", "hop-dong-mua-ban"),
+        ("hợp đồng đặt cọc mua bán nhà đất", "hop-dong-dat-coc"),
+        ("lập hợp đồng góp vốn mở quán cà phê 3 người", "hop-dong-gop-von"),
+        ("soạn hợp đồng thuê xe", "hop-dong-chung"),
+        ("lam cv ung tuyen lap trinh vien", "cv-xin-viec"),
+        ("viết sơ yếu lý lịch", "so-yeu-ly-lich"),
+        ("làm hồ sơ năng lực công ty xây dựng", "ho-so-nang-luc"),
+        ("soạn JD nhân viên kho", "mo-ta-cong-viec"),
+        ("soạn nội quy công ty may", "noi-quy-lao-dong"),
+        ("viết nội quy phòng trọ", "noi-quy-chung"),
+        ("soạn quyết định ban hành nội quy lao động", "quyet-dinh-ban-hanh"),
     ],
 )
 def test_the_named_document_picks_its_own_template(request_text, identifier):
     assert choose_template(request_text)["id"] == identifier
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "viết CV tiếng Anh vị trí marketing",
+        # "cv" also stands for "công văn".
+        "soạn cv gửi sở giáo dục",
+        "viết bài văn tả lớp học của em",
+    ],
+)
+def test_a_cv_form_is_only_for_a_vietnamese_cv(request_text):
+    assert choose_template(request_text) is None
+
+
+def test_a_house_is_sold_under_the_law_on_housing():
+    """Điều 163 and 164 of the Law on Housing 2023, read on 2026-12-29."""
+    template = TEMPLATES["hop-dong-mua-ban-nha"]
+    layout = compose(
+        template, clean_values(template, empty_answer(template), "", TODAY)[0], 2026
+    )
+    text = page_text(layout)
+    for part in (
+        "Địa chỉ nhà",
+        "Diện tích",
+        "Thửa đất gắn với nhà",
+        "Giá mua bán",
+        "Phương thức, thời hạn thanh toán",
+        "Thời gian giao nhà",
+        "công chứng hoặc chứng thực",
+    ):
+        assert part in text
+    assert "Phần sở hữu chung" not in text
 
 
 def filled(identifier, source, **given):
@@ -1225,3 +1281,212 @@ def test_the_tax_address_is_kept_only_when_it_differs(street, kept):
     given |= dict(thue_nha=street, thue_tinh="Nghệ An")
     _, values, _, _ = filled("ho-kinh-doanh", said, **given)
     assert values["thue_tinh"] == kept
+
+
+def test_an_amount_left_out_of_a_form_is_asked_for_again():
+    """Measured 2026-12-29: the price of a motorbike stayed an open line."""
+    ask = "viết giấy bán xe máy giá 24 triệu, người bán Phạm Văn Nam"
+    page = "GIẤY BÁN XE MÁY\nBên bán: Phạm Văn Nam\nGiá: ……"
+    today = date(2026, 12, 29)
+    assert "24.000.000 đồng" in library_module.lost_details(ask, page, today)
+    page = page.replace("……", "24.000.000 đồng")
+    assert not any(
+        "24" in item for item in library_module.lost_details(ask, page, today)
+    )
+
+
+def test_an_amount_of_two_parts_and_an_area_are_one_figure_each():
+    ask = "bán nhà 60m2 giá 5 tỷ 200 triệu"
+    page = "Diện tích: 60 m2\nGiá: 5.200.000.000 đồng"
+    assert library_module.unused_figures(ask, page) == []
+    assert library_module.unused_figures(ask, "Diện tích: ……") == [
+        "60m2",
+        "5.200.000.000 đồng",
+    ]
+
+
+def test_the_shares_of_partners_are_worked_out_from_their_amounts():
+    columns = [
+        dict(key="tien", label="Trị giá", width=30),
+        dict(key="ty_le", label="Tỷ lệ"),
+    ]
+    rows = [["200.000.000", ""], ["200.000.000", ""], ["100.000.000", ""]]
+    library_module.fill_shares(rows, 1, columns, "tien")
+    assert [row[1] for row in rows] == ["40%", "40%", "20%"]
+    given = [["200.000.000", "50%"], ["100.000.000", ""]]
+    library_module.fill_shares(given, 1, columns, "tien")
+    assert given[1][1] == ""
+    unknown = [["200.000.000", ""], ["", ""]]
+    library_module.fill_shares(unknown, 1, columns, "tien")
+    assert unknown[0][1] == ""
+
+
+@pytest.mark.parametrize(
+    "said,words",
+    [("24 triệu", "Hai mươi tư triệu đồng"), ("25 triệu", "Hai mươi nhăm triệu đồng")],
+)
+def test_an_amount_the_planner_spells_out_is_read(said, words):
+    form = TEMPLATES["hop-dong-mua-ban-xe"]
+    source = f"viết giấy bán xe máy giá {said}"
+    values, _, _ = clean_values(form, dict(gia=words), source, date(2026, 12, 29))
+    assert values["gia"].startswith(said[:2] + ".000.000 đồng")
+
+
+def test_the_part_of_a_value_the_user_said_is_kept():
+    source = "bán nhà 60m2 trả làm 2 đợt"
+    assert (
+        library_module.own_parts("Tiền mặt, trả làm 2 đợt", source) == "trả làm 2 đợt"
+    )
+    assert library_module.own_parts("Chuyển khoản, trả làm 3 đợt", source) == ""
+
+
+def test_rules_for_a_company_can_not_be_one_article():
+    """Measured 2026-12-29: only the working hours were written."""
+    schema = library_module.fields_schema(TEMPLATES["noi-quy-lao-dong"])
+    assert schema["properties"]["noi_dung"]["minItems"] == 7
+    schema = library_module.fields_schema(TEMPLATES["noi-quy-chung"])
+    assert schema["properties"]["dieu"]["minItems"] == 6
+
+
+def test_land_in_a_commune_is_not_land_for_a_house():
+    """Measured 2026-12-29: "đất 120m2 ở xã Tân Phú" became "đất ở"."""
+    form, today = TEMPLATES["hop-dong-chuyen-nhuong-dat"], date(2026, 12, 29)
+    for source, kept in [
+        ("bán đất 120m2 ở xã Tân Phú", ""),
+        ("bán đất thổ cư", "Đất thổ cư"),
+    ]:
+        value = kept or "đất ở"
+        values, _, _ = clean_values(form, dict(muc_dich=value), source, today)
+        assert values["muc_dich"] == kept
+
+
+def test_a_heading_and_a_signature_are_not_parted_from_what_follows():
+    """Measured 2026-12-29: the name under one signature stood alone on a third page."""
+    values = {}
+    for name in ("ho-so-nang-luc", "hop-dong-mua-ban-nha"):
+        form = TEMPLATES[name]
+        values, _, _ = clean_values(form, empty_answer(form), "", TODAY)
+        blocks = compose(form, values, 2026)["blocks"]
+        table = [block for block in blocks if block["type"] == "columns"][-1]
+        assert all(item["keep_next"] for part in table["rows"][0] for item in part)
+        for block in blocks:
+            text = "".join(run["text"] for run in block.get("runs", ()))
+            assert not text.startswith("LỜI CHỨNG") or block["keep_next"]
+
+
+def test_a_signature_at_the_foot_of_a_page_opens_no_blank_page():
+    from docx import Document
+
+    form = TEMPLATES["ho-so-nang-luc"]
+    values, _, _ = clean_values(form, empty_answer(form), "", TODAY)
+    content = build_form(validate_plan("form", compose(form, values, 2026)))[0]
+    last = Document(io.BytesIO(content)).paragraphs[-1]
+    assert not last.text and last.paragraph_format.line_spacing.pt == 1
+
+
+def test_the_law_words_the_discipline_of_a_company():
+    """Measured 2026-12-29: CORE wrote fines and cut wages, which the Labour Code forbids."""
+    form = TEMPLATES["noi-quy-lao-dong"]
+    raw = empty_answer(form)
+    headings = [
+        "Quy định chung",
+        "Thời giờ làm việc, thời giờ nghỉ ngơi",
+        "Hành vi vi phạm và hình thức xử lý kỷ luật",
+        "Người có thẩm quyền xử lý kỷ luật và điều khoản thi hành",
+    ]
+    raw["noi_dung"] = [
+        dict(chapter="", heading=heading, paragraphs=["Phạt tiền 50.000 đồng."])
+        if number == 2
+        else dict(chapter="", heading=heading, paragraphs=["Nội dung."])
+        for number, heading in enumerate(headings)
+    ]
+    values, _, _ = clean_values(form, raw, "", TODAY)
+    page = layout_text(compose(form, values, 2026))
+    found = re.findall(r"Điều \d+\. ([^\n]+)", page)
+    assert found == [
+        "Quy định chung",
+        "Thời giờ làm việc, thời giờ nghỉ ngơi",
+        "Nghỉ lễ, tết",
+        "Tạm thời chuyển người lao động làm công việc khác",
+        "Hành vi vi phạm và hình thức xử lý kỷ luật lao động",
+        "Trách nhiệm vật chất",
+        "Người có thẩm quyền xử lý kỷ luật và điều khoản thi hành",
+    ]
+    assert "Khiển trách" in page and "Phạt tiền" not in page
+    # The planner is told which articles are not its own, and none of them is its invention.
+    assert "Host tự viết các điều sau theo luật" in instructions(form)
+    assert not written_numbers(form, values, "")
+
+
+@pytest.mark.parametrize(
+    "request_text, form",
+    [
+        ("soạn hợp đồng bán căn hộ chung cư 68m2 tầng 9", "hop-dong-mua-ban-nha"),
+        ("làm hợp đồng sang nhượng căn hộ", "hop-dong-mua-ban-nha"),
+        ("hợp đồng bán lô đất 100m2", "hop-dong-chuyen-nhuong-dat"),
+        ("viết giấy bán xe máy cũ", "hop-dong-mua-ban-xe"),
+        ("hợp đồng bán bánh mì cho quán", "hop-dong-chung"),
+    ],
+)
+def test_a_sale_of_property_takes_its_own_contract(request_text, form):
+    assert choose_template(request_text)["id"] == form
+
+
+@pytest.mark.parametrize("key", ["hop-dong-mua-ban-nha", "hop-dong-chuyen-nhuong-dat"])
+def test_the_parties_sign_before_the_notary_writes(key):
+    form = TEMPLATES[key]
+    values, _, _ = clean_values(form, empty_answer(form), "", TODAY)
+    blocks = compose(form, values, 2026)["blocks"]
+    texts = [
+        "".join(run["text"] for run in block.get("runs", ())) or block["type"]
+        for block in blocks
+    ]
+    notary = next(i for i, text in enumerate(texts) if text.startswith("LỜI CHỨNG"))
+    assert "columns" in texts[:notary] and "columns" not in texts[notary:]
+
+
+def test_every_member_who_puts_in_capital_has_a_place_to_sign():
+    """Measured 2026-12-29: three partners shared one line, and their amounts had no column."""
+    form = TEMPLATES["hop-dong-gop-von"]
+    said = (
+        "góp vốn: anh Tùng góp 300 triệu, chị Vân góp 200 triệu, anh Đức góp 100 triệu"
+    )
+    people = ["Anh Tùng", "Chị Vân", "Anh Đức"]
+    answer = empty_answer(form)
+    answer["thanh_vien"] = [dict(ten=n, giay_to="", dia_chi="") for n in people]
+    answer["phan_gop"] = [
+        dict(ten=name, gop=f"{much} triệu đồng", tien="", ty_le="")
+        for name, much in zip(people, (300, 200, 100))
+    ]
+    values, _, _ = clean_values(form, answer, said, TODAY)
+    assert values["phan_gop"][0][1:] == ["Tiền", "300.000.000", "50%"]
+    blocks = compose(form, values, 2026)["blocks"]
+    signed = [block for block in blocks if block["type"] == "columns"][-1]
+    names = [cell[0]["runs"][0]["text"] for cell in signed["rows"][-1]]
+    assert names == people
+
+
+def test_articles_do_not_repeat_what_the_form_prints():
+    """Measured 2026-12-29: a sale of a flat had both two and three copies."""
+    form = TEMPLATES["hop-dong-mua-ban-nha"]
+    parts = [
+        dict(heading="Giao nhà", paragraphs=["Bên bán giao nhà."]),
+        dict(
+            heading="Điều khoản chung",
+            paragraphs=[
+                "Hợp đồng này được lập thành 02 bản.",
+                "Hợp đồng có hiệu lực kể từ ngày ký.",
+            ],
+        ),
+    ]
+    assert library_module.without_printed(form, parts) == parts[:1]
+    dated = dict(heading="", paragraphs=["Hợp đồng có hiệu lực từ ngày 1/2/2027."])
+    assert library_module.without_printed(form, [dated]) == [dated]
+
+
+def test_a_lost_detail_is_named_with_its_whole_clause():
+    """Measured 2026-12-29: told "dùng thành" and "MISA sđt", CORE wrote just that in a CV."""
+    form = TEMPLATES["cv-xin-viec"]
+    said = "làm cv ứng tuyển kế toán cho Hoa, dùng thành thạo Excel và MISA, sđt 0901234567"
+    lost = library_module.lost_details(said, "Hoa kế toán", TODAY, form)
+    assert lost == ["dùng thành thạo Excel và MISA"]

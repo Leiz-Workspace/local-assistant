@@ -53,13 +53,18 @@ SLIDE_TABLE_ROWS = 10
 SLIDE_TABLE_COLUMNS = 8
 SLIDE_CELL_CHARS = 200
 NOTES_CHARS = 2000
-SLIDE_LAYOUTS = ("title", "bullets", "two_column", "table", "image")
+# A chart on a slide (ADR-242).
+SLIDE_CHARTS = ("column", "bar", "line", "pie")
+SLIDE_CHART_ROWS, SLIDE_CHART_SERIES, SLIDE_CHART_POINTS = 12, 4, 3
+SLIDE_NAME_CHARS, SLIDE_UNIT_CHARS = 60, 30
+SLIDE_LAYOUTS = ("title", "bullets", "two_column", "table", "chart", "image")
 # The content key each layout requires; any other content key is refused.
 SLIDE_CONTENT = {
     "title": (),
     "bullets": ("bullets",),
     "two_column": ("left", "right"),
     "table": ("table",),
+    "chart": ("chart",),
     "image": ("image",),
 }
 MAX_ROW = 1048576
@@ -1305,6 +1310,44 @@ def slide_image(value):
         refuse("plan_image_invalid")
 
 
+def slide_chart(chart):
+    """Validate the chart of a slide: named rows with one finite number for every series."""
+    keys(chart, ("kind", "series", "rows"), ("unit",))
+    series, rows = chart["series"], chart["rows"]
+    if chart["kind"] not in SLIDE_CHARTS or type(series) is not list:
+        refuse()
+    if not 1 <= len(series) <= SLIDE_CHART_SERIES or type(rows) is not list:
+        refuse()
+    if not 2 <= len(rows) <= SLIDE_CHART_ROWS:
+        refuse()
+
+    def name(value, limit=SLIDE_NAME_CHARS):
+        return text(value, limit, empty=False, single_line=True)
+
+    clean = []
+    for row in rows:
+        keys(row, ("name", "values"))
+        values = row["values"]
+        if type(values) is not list or len(values) != len(series):
+            refuse()
+        for value in values:
+            if type(value) not in (int, float) or not abs(value) < 1e15:
+                refuse()
+        clean.append(dict(name=name(row["name"]), values=list(values)))
+    figures = [value for row in clean for value in row["values"]]
+    if chart["kind"] == "pie" and (
+        len(series) > 1 or min(figures) < 0 or not sum(figures)
+    ):
+        refuse()
+    return dict(
+        kind=chart["kind"],
+        unit=text(chart.get("unit", ""), SLIDE_UNIT_CHARS, single_line=True),
+        # The name of a lone series may be the title of its slide.
+        series=[name(item, TITLE_CHARS) for item in series],
+        rows=clean,
+    )
+
+
 def deck_slide(slide, allow_images):
     """Validate one slide: a closed layout, its title and exactly the content its layout takes."""
     if type(slide) is not dict:
@@ -1317,6 +1360,8 @@ def deck_slide(slide, allow_images):
     if layout == "bullets" and allow_images:
         # A picture beside the points; only the host adds one, the planner never sees it.
         optional += ("image", "fill_image")
+    if layout == "chart":
+        optional += ("points",)
     keys(slide, ("layout", "title", *content), optional)
     clean = dict(
         layout=layout,
@@ -1340,6 +1385,12 @@ def deck_slide(slide, allow_images):
             refuse()
     elif layout == "table":
         clean["table"] = slide_table(slide["table"])
+    elif layout == "chart":
+        clean["chart"] = slide_chart(slide["chart"])
+        points = slide_items(slide.get("points", []), empty=True)
+        if len(points) > SLIDE_CHART_POINTS:
+            refuse()
+        clean["points"] = points
     else:
         clean["image"] = slide_image(slide["image"])
     return clean
@@ -1752,6 +1803,45 @@ def deck_schema(allow_images, image_ids=()):
             },
             ("layout", "title", "table"),
         ),
+        strict(
+            {
+                "layout": {"const": "chart"},
+                "title": STRING,
+                "chart": strict(
+                    {
+                        "kind": {"enum": list(SLIDE_CHARTS)},
+                        "unit": STRING,
+                        "series": {
+                            "type": "array",
+                            "items": STRING,
+                            "minItems": 1,
+                            "maxItems": SLIDE_CHART_SERIES,
+                        },
+                        "rows": {
+                            "type": "array",
+                            "items": strict(
+                                {
+                                    "name": STRING,
+                                    "values": {
+                                        "type": "array",
+                                        "items": {"type": "number"},
+                                        "minItems": 1,
+                                        "maxItems": SLIDE_CHART_SERIES,
+                                    },
+                                },
+                                ("name", "values"),
+                            ),
+                            "minItems": 2,
+                            "maxItems": SLIDE_CHART_ROWS,
+                        },
+                    },
+                    ("kind", "unit", "series", "rows"),
+                ),
+                "points": {**items, "maxItems": SLIDE_CHART_POINTS},
+                **notes,
+            },
+            ("layout", "title", "chart"),
+        ),
     ]
     if allow_images:
         slides.append(
@@ -1909,7 +1999,7 @@ def map_content(kind, value, change):
 
     Content text is every text a reader sees in the body: heading, paragraph and list text,
     table header and body cells, every workbook cell that is not a formula, CSV cells and
-    slide subtitles, bullets, columns and table cells.
+    slide subtitles, bullets, columns, table cells and the names in a chart.
     The source check marks every copy of a name, so a workbook lookup that compares cells
     still finds its match (review 2026-12-05). Document titles, sheet names, code blocks,
     styles, formulas and chart references are left alone. A shape the validator would
@@ -1970,13 +2060,18 @@ def map_content(kind, value, change):
                 continue
             if type(slide.get("subtitle")) is str:
                 slide["subtitle"] = change(slide["subtitle"])
-            for key in ("bullets", "left", "right"):
+            for key in ("bullets", "left", "right", "points"):
                 if type(slide.get(key)) is list:
                     slide[key] = [
                         change(item) if type(item) is str else item
                         for item in slide[key]
                     ]
             rows(slide.get("table"))
+            chart = slide.get("chart")
+            if type(chart) is dict and type(chart.get("rows")) is list:
+                for row in chart["rows"]:
+                    if type(row) is dict and type(row.get("name")) is str:
+                        row["name"] = change(row["name"])
     return value
 
 

@@ -2,7 +2,12 @@
 
 import pytest
 
-from src.application.services.vietnamese_money import amounts, in_words, money_text
+from src.application.services.vietnamese_money import (
+    amounts,
+    in_words,
+    money_text,
+    with_units,
+)
 
 
 @pytest.mark.parametrize(
@@ -56,3 +61,18 @@ def test_amounts_are_read_out_as_contracts_write_them(number, words):
 def test_an_amount_is_written_in_figures_and_words():
     text = "15.000.000 đồng (bằng chữ: Mười lăm triệu đồng)"
     assert money_text(15_000_000) == text
+
+
+@pytest.mark.parametrize(
+    "text, spelled",
+    [
+        ("lần lượt 10, 12 và 20 triệu", "lần lượt 10 triệu, 12 triệu và 20 triệu"),
+        ("lần lượt 2,5 và 3 triệu", "lần lượt 2,5 triệu và 3 triệu"),
+        ("giá 100, 200, 300 nghìn/kg", "giá 100 nghìn, 200 nghìn, 300 nghìn/kg"),
+        ("phòng 1, 2, 3 triệu", "phòng 1, 2, 3 triệu"),
+        ("tháng 1 và 2 triệu", "tháng 1 và 2 triệu"),
+        ("vay 2,5 triệu, 3 triệu", "vay 2,5 triệu, 3 triệu"),
+    ],
+)
+def test_a_unit_said_once_belongs_to_the_whole_list(text, spelled):
+    assert with_units(text) == spelled

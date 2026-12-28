@@ -3,9 +3,121 @@
  "templates": [
   {
    "id": "bang-luong",
+   "name": "Bảng lương",
+   "group": "Nhân sự, tiền lương",
+   "use": "bảng lương khi người dùng không nhắc bảo hiểm hay thuế: quán, cửa hàng, bảo vệ, nhóm nhỏ; lương, phụ cấp, tăng ca, thưởng, tạm ứng, thực lĩnh",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "sheets": [
+    {
+     "id": "bl",
+     "name": "Bảng lương",
+     "title": "BẢNG LƯƠNG",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "cong",
+       "label": "Số ngày công chuẩn trong tháng",
+       "kind": "int",
+       "value": 26
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người duyệt"
+     ],
+     "notes": [
+      "Để trống ngày công thực tế nghĩa là đi làm đủ ngày công chuẩn."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "lcb",
+       "title": "Lương tháng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "cong",
+       "title": "Ngày công thực tế",
+       "kind": "number",
+       "width": 10
+      },
+      {
+       "key": "ltg",
+       "title": "Lương theo ngày công",
+       "kind": "money",
+       "formula": "ROUND({lcb}/{$cong}*IF({cong}=\"\",{$cong},{cong}),0)",
+       "when": [
+        "lcb"
+       ],
+       "total": true
+      },
+      {
+       "key": "pc",
+       "title": "Phụ cấp",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "thuong",
+       "title": "Thưởng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tu",
+       "title": "Tạm ứng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tru",
+       "title": "Khấu trừ khác",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Thực lĩnh",
+       "kind": "money",
+       "formula": "{ltg}+{pc}+{thuong}-{tu}-{tru}",
+       "when": [
+        "ltg"
+       ],
+       "total": true
+      },
+      {
+       "key": "ky",
+       "title": "Ký nhận",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "bang-luong-bao-hiem-thue",
    "name": "Bảng lương có bảo hiểm và thuế TNCN",
    "group": "Nhân sự, tiền lương",
-   "use": "bảng lương nhân viên hằng tháng đầy đủ: ngày công, phụ cấp, bảo hiểm, thuế thu nhập cá nhân, thực lĩnh",
+   "use": "bảng lương có trừ bảo hiểm, thuế thu nhập cá nhân: ngày công, phụ cấp, người phụ thuộc, thực lĩnh",
    "editions": [
     "ca_nhan",
     "hanh_chinh"
@@ -209,118 +321,6 @@
    ]
   },
   {
-   "id": "bang-luong-don-gian",
-   "name": "Bảng lương đơn giản",
-   "group": "Nhân sự, tiền lương",
-   "use": "bảng lương quán, cửa hàng, nhóm nhỏ: lương, phụ cấp, thưởng, tạm ứng, thực lĩnh; không bảo hiểm, không thuế",
-   "editions": [
-    "ca_nhan",
-    "hanh_chinh"
-   ],
-   "sheets": [
-    {
-     "id": "bl",
-     "name": "Bảng lương",
-     "title": "BẢNG LƯƠNG",
-     "unit": true,
-     "period": "Tháng ... năm ...",
-     "inputs": [
-      {
-       "key": "cong",
-       "label": "Số ngày công chuẩn trong tháng",
-       "kind": "int",
-       "value": 26
-      }
-     ],
-     "signs": [
-      "Người lập biểu",
-      "Người duyệt"
-     ],
-     "notes": [
-      "Để trống ngày công thực tế nghĩa là đi làm đủ ngày công chuẩn."
-     ],
-     "columns": [
-      {
-       "key": "stt",
-       "title": "STT",
-       "kind": "index"
-      },
-      {
-       "key": "ten",
-       "title": "Họ và tên",
-       "width": 26
-      },
-      {
-       "key": "lcb",
-       "title": "Lương tháng",
-       "kind": "money",
-       "total": true
-      },
-      {
-       "key": "cong",
-       "title": "Ngày công thực tế",
-       "kind": "number",
-       "width": 10
-      },
-      {
-       "key": "ltg",
-       "title": "Lương theo ngày công",
-       "kind": "money",
-       "formula": "ROUND({lcb}/{$cong}*IF({cong}=\"\",{$cong},{cong}),0)",
-       "when": [
-        "lcb"
-       ],
-       "total": true
-      },
-      {
-       "key": "pc",
-       "title": "Phụ cấp",
-       "kind": "money",
-       "total": true
-      },
-      {
-       "key": "thuong",
-       "title": "Thưởng",
-       "kind": "money",
-       "total": true
-      },
-      {
-       "key": "tu",
-       "title": "Tạm ứng",
-       "kind": "money",
-       "total": true
-      },
-      {
-       "key": "tru",
-       "title": "Khấu trừ khác",
-       "kind": "money",
-       "total": true
-      },
-      {
-       "key": "con",
-       "title": "Thực lĩnh",
-       "kind": "money",
-       "formula": "{ltg}+{pc}+{thuong}-{tu}-{tru}",
-       "when": [
-        "ltg"
-       ],
-       "total": true
-      },
-      {
-       "key": "ky",
-       "title": "Ký nhận",
-       "kind": "short",
-       "width": 12,
-       "ask": false
-      }
-     ],
-     "rows": {
-      "open": 12
-     }
-    }
-   ]
-  },
-  {
    "id": "bang-luong-theo-gio",
    "name": "Bảng lương theo giờ",
    "group": "Nhân sự, tiền lương",
@@ -361,7 +361,8 @@
        "key": "gia",
        "title": "Tiền một giờ",
        "kind": "money",
-       "width": 14
+       "width": 14,
+       "most": 1000000
       },
       {
        "key": "them",
@@ -516,9 +517,9 @@
   },
   {
    "id": "thuong-tet",
-   "name": "Bảng tính thưởng tết, lương tháng 13",
+   "name": "Bảng tính thưởng Tết",
    "group": "Nhân sự, tiền lương",
-   "use": "thưởng tết, lương tháng 13 theo số tháng làm việc",
+   "use": "chỉ khi người dùng nói tới thưởng Tết, thưởng cuối năm: tính theo số tháng làm việc trong năm",
    "editions": [
     "ca_nhan",
     "hanh_chinh"
@@ -1894,6 +1895,7 @@
      }
     }
    ]
-  }
+  },
+  {"id": "bao-hiem-xa-hoi", "name": "Bảng tính đóng bảo hiểm xã hội, y tế, thất nghiệp", "group": "Nhân sự, tiền lương", "use": "tính tiền đóng BHXH, BHYT, BHTN hằng tháng của từng nhân viên: phần người lao động, phần công ty, tổng phải nộp", "editions": ["ca_nhan", "hanh_chinh"], "basis": ["Luật Bảo hiểm xã hội 2024"], "check": "tỷ lệ đóng và mức trần trong bảng là của năm 2026 (trần BHXH, BHYT từ 01/7/2026, trần BHTN theo lương tối thiểu vùng I); đổi các ô thông số khi quy định thay đổi. Kinh phí công đoàn 2% tính trên lương đóng bảo hiểm xã hội.", "sheets": [{"id": "bh", "name": "Bảo hiểm", "title": "BẢNG TÍNH ĐÓNG BẢO HIỂM BẮT BUỘC", "unit": true, "period": "Tháng ... năm ...", "inputs": [{"key": "n_xh", "label": "Người lao động đóng BHXH", "kind": "rate", "value": 0.08, "ask": false}, {"key": "n_yt", "label": "Người lao động đóng BHYT", "kind": "rate", "value": 0.015, "ask": false}, {"key": "n_tn", "label": "Người lao động đóng BHTN", "kind": "rate", "value": 0.01, "ask": false}, {"key": "c_xh", "label": "Công ty đóng BHXH (gồm ốm đau, thai sản, tai nạn lao động)", "kind": "rate", "value": 0.175, "ask": false}, {"key": "c_yt", "label": "Công ty đóng BHYT", "kind": "rate", "value": 0.03, "ask": false}, {"key": "c_tn", "label": "Công ty đóng BHTN", "kind": "rate", "value": 0.01, "ask": false}, {"key": "c_cd", "label": "Công ty đóng kinh phí công đoàn", "kind": "rate", "value": 0.02, "ask": false}, {"key": "tran", "label": "Mức lương cao nhất tính BHXH, BHYT", "kind": "money", "value": 50600000, "ask": false}, {"key": "tran_tn", "label": "Mức lương cao nhất tính BHTN (vùng I)", "kind": "money", "value": 106200000, "ask": false}], "signs": ["Người lập biểu", "Kế toán trưởng", "Giám đốc"], "columns": [{"key": "stt", "title": "STT", "kind": "index"}, {"key": "ten", "title": "Họ và tên", "width": 26}, {"key": "so", "title": "Mã số BHXH", "kind": "short", "width": 14}, {"key": "luong", "title": "Lương đóng bảo hiểm", "kind": "money", "total": true}, {"key": "n_xh", "title": "BHXH", "kind": "money", "width": 13, "group": "Người lao động đóng", "formula": "ROUND(MIN({luong},{$tran})*{$n_xh},0)", "when": ["luong"], "total": true}, {"key": "n_yt", "title": "BHYT", "kind": "money", "width": 13, "group": "Người lao động đóng", "formula": "ROUND(MIN({luong},{$tran})*{$n_yt},0)", "when": ["luong"], "total": true}, {"key": "n_tn", "title": "BHTN", "kind": "money", "width": 13, "group": "Người lao động đóng", "formula": "ROUND(MIN({luong},{$tran_tn})*{$n_tn},0)", "when": ["luong"], "total": true}, {"key": "c_xh", "title": "BHXH", "kind": "money", "width": 13, "group": "Công ty đóng", "formula": "ROUND(MIN({luong},{$tran})*{$c_xh},0)", "when": ["luong"], "total": true}, {"key": "c_yt", "title": "BHYT", "kind": "money", "width": 13, "group": "Công ty đóng", "formula": "ROUND(MIN({luong},{$tran})*{$c_yt},0)", "when": ["luong"], "total": true}, {"key": "c_tn", "title": "BHTN", "kind": "money", "width": 13, "group": "Công ty đóng", "formula": "ROUND(MIN({luong},{$tran_tn})*{$c_tn},0)", "when": ["luong"], "total": true}, {"key": "c_cd", "title": "Công đoàn", "kind": "money", "width": 13, "group": "Công ty đóng", "formula": "ROUND(MIN({luong},{$tran})*{$c_cd},0)", "when": ["luong"], "total": true}, {"key": "tn", "title": "Trừ vào lương", "kind": "money", "width": 14, "formula": "{n_xh}+{n_yt}+{n_tn}", "when": ["luong"], "total": true}, {"key": "tc", "title": "Công ty chịu", "kind": "money", "width": 14, "formula": "{c_xh}+{c_yt}+{c_tn}+{c_cd}", "when": ["luong"], "total": true}, {"key": "tong", "title": "Tổng phải nộp", "kind": "money", "formula": "{tn}+{tc}", "when": ["luong"], "total": true}], "rows": {"open": 15}}]}
  ]
 }

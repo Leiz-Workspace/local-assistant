@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-28
 
-**Trạng thái:** Chủ dự án duyệt lưu song song JSON và PostgreSQL ngày 2026-12-28. Đã thử trên PostgreSQL 17.10 tạm; chưa áp dụng lên cơ sở dữ liệu của app.
+**Trạng thái:** Chủ dự án duyệt lưu song song JSON và PostgreSQL ngày 2026-12-28. Đã thử trên PostgreSQL 17.10 tạm; đã áp dụng lên cơ sở dữ liệu của app ngày 2026-12-28 (lược đồ 0007).
 
 **Liên quan:** ADR-021 (quy trình nâng lược đồ), ADR-232 (văn bản), ADR-236 (slide), ADR-237 (Excel), ADR-238 (bài viết).
 

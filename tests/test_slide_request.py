@@ -233,7 +233,9 @@ async def test_a_deck_and_a_report_name_their_made_up_figures(tmp_path):
     for name in ("deck", "report"):
         (tmp_path / name).mkdir(mode=0o700)
     slides = deck("Giảm 30% vi phạm", "b", "c")
-    outcome = await create(tmp_path / "deck", Plans(slides), "pptx", CAFE, WORDING)
+    outline = dict(outline="khong", user_parts=[], sample_figures=False)
+    plans = Plans(outline, slides)
+    outcome = await create(tmp_path / "deck", plans, "pptx", CAFE, WORDING)
     assert outcome.state == "done", outcome
     assert proposed_in(outcome.evidence.decode(), PROPOSED_FIGURES) == ["30%"]
     report = {

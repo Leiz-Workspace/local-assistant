@@ -428,7 +428,15 @@
      "rows": {
       "open": 12,
       "suggest": 7
-     }
+     },
+     "inputs": [
+      {
+       "key": "tran",
+       "label": "Ngân sách cho cả chuyến",
+       "kind": "money",
+       "hint": "the most the user will spend; it is no expense"
+      }
+     ]
     }
    ]
   },
@@ -447,14 +455,9 @@
      "title": "CHIA TIỀN NHÓM",
      "marks": [
       {
-       "column": "lech",
-       "if": "AND({lech}<>\"\",{lech}<0)",
-       "color": "red"
-      },
-      {
-       "column": "lech",
-       "if": "AND({lech}<>\"\",{lech}>0)",
-       "color": "green"
+       "column": "dong",
+       "color": "red",
+       "if": "AND({dong}<>\"\",{dong}>0)"
       }
      ],
      "notes": [
@@ -469,7 +472,8 @@
       {
        "key": "ten",
        "title": "Họ và tên",
-       "width": 26
+       "width": 26,
+       "others": "Người"
       },
       {
        "key": "da",
@@ -490,11 +494,22 @@
        "total": true
       },
       {
-       "key": "lech",
-       "title": "Được nhận lại (+), phải đóng thêm (-)",
+       "key": "nhan",
+       "title": "Được nhận lại",
        "kind": "money",
-       "width": 20,
-       "formula": "{da}-{phai}",
+       "width": 16,
+       "formula": "MAX(0,{da}-{phai})",
+       "when": [
+        "phai"
+       ],
+       "total": true
+      },
+      {
+       "key": "dong",
+       "title": "Phải đóng thêm",
+       "kind": "money",
+       "width": 16,
+       "formula": "MAX(0,{phai}-{da})",
        "when": [
         "phai"
        ],

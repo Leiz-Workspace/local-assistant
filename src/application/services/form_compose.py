@@ -15,6 +15,7 @@ from src.application.services.document_templates import (
     TemplateError,
     all_fields,
     parse_line,
+    with_fixed,
 )
 from src.application.services.vietnamese_money import in_words
 
@@ -280,8 +281,9 @@ class Page:
                 block["keep_next"] = True
 
     def add_center(self, text):
-        """A centred line."""
-        self.paragraph(self.runs(text), align="center", first_line_mm=0)
+        """A centred line; one that is all bold is a heading and stays with what it heads."""
+        shape = dict(align="center", first_line_mm=0)
+        self.paragraph(self.runs(text), keep_next=text.startswith("**"), **shape)
 
     def add_right(self, text):
         """A right-aligned line."""
@@ -405,7 +407,8 @@ class Page:
 
     def add_articles(self, key):
         """Articles numbered Điều 1, Điều 2 and, inside one, clauses numbered 1, 2, 3."""
-        for index, part in enumerate(self.values.get(key) or [{}] * 2, 1):
+        parts = with_fixed(self.kinds.get(key, {}), self.values.get(key))
+        for index, part in enumerate(parts or [{}] * 2, 1):
             heading, paragraphs = part.get("heading", ""), part.get("paragraphs", [])
             label = run(f"Điều {index}. ", bold=True)
             if heading:
@@ -428,7 +431,8 @@ class Page:
     def add_chapters(self, key):
         """Articles numbered through the document, under chapters numbered I, II, III."""
         chapter = 0
-        for index, part in enumerate(self.values.get(key) or [{}] * 3, 1):
+        parts = with_fixed(self.kinds.get(key, {}), self.values.get(key))
+        for index, part in enumerate(parts or [{}] * 3, 1):
             if part.get("chapter"):
                 shape = dict(align="center", first_line_mm=0, keep_next=True, spacing=1)
                 label = ROMAN[chapter] if chapter < len(ROMAN) else str(chapter + 1)
@@ -594,8 +598,38 @@ class Page:
         return right
 
     def sign_parties(self):
+        """The signature cells; a party marked ``each`` signs once for every row of a table."""
+        party, *others = self.template["sign"]
+        rows = self.values.get(party.get("each")) or []
+        column = next(
+            (
+                place
+                for field in all_fields(self.template)
+                if field["key"] == party.get("each")
+                for place, c in enumerate(field["columns"])
+                if c["key"] == "ten"
+            ),
+            0,
+        )
+        names = [row[column] for row in rows if row[column]]
+        if others or len(names) < 2:
+            return self.sign_cells(self.template["sign"])
+        wide = 2 if len(names) in (2, 4) else 3
+        for start in range(0, len(names), wide):
+            signers = names[start : start + wide]
+            signers += [None] * (2 - len(signers))
+            self.sign_cells(
+                [
+                    dict(title="THÀNH VIÊN", signer=name)
+                    if name
+                    else dict(title="", note="", signer=" ")
+                    for name in signers
+                ]
+            )
+        return None
+
+    def sign_cells(self, parties):
         """Up to four signature cells side by side, each with its title and note."""
-        parties = self.template["sign"]
         dots = DOTS[:9] if len(parties) > 2 else DOTS[:24]
         size = 11 if len(parties) == 4 else 13
         cells, names = [], []
@@ -618,6 +652,7 @@ class Page:
             cells.append([dict(item, keep_next=True) for item in lines])
             parts = [self.values.get(key, "") for key in party.get("name", "").split()]
             name = bare_name(" ".join(parts).strip()) if all(parts) else ""
+            name = party.get("signer") or name
             under = [cell(name or dots, size, bold=bool(name), before_pt=60)]
             under += [cell(text, 9, align="left") for text in party.get("below", ())]
             names.append(under)
@@ -625,7 +660,9 @@ class Page:
         rows = [cells, names]
         widths = {2: [70, 90], 3: [round(160 / 3, 1)] * 3, 4: [37, 43, 43, 37]}
         if len(cells) == 1:
-            rows = [[[cell("", 13)], *row] for row in rows]
+            # Every line of a row must hold on to the next one, or the name slips to a new page.
+            blanks = [cell("", 13, keep_next=True), cell("", 13)]
+            rows = [[[blank], *row] for blank, row in zip(blanks, rows)]
             # The right cell also holds the place and date, which need 90 mm on one line.
             widths = [50, 110] if self.date_line == "made_at" else widths[2]
             return self.sign_block(rows, widths)
@@ -649,6 +686,11 @@ class Page:
         self.body()
         if not self.signed:
             self.add_sign()
+        last = self.blocks[-1]
+        if last["type"] == "text" and not any(run["text"] for run in last["runs"]):
+            # The gap under a signature is only for a form that goes on; at the end of the
+            # file it could open a blank page.
+            self.blocks.pop()
         frame = self.template["frame"]
         return dict(
             title=self.values["title"],

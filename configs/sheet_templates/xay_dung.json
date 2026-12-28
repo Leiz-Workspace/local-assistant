@@ -872,11 +872,18 @@
        "width": 7
       },
       {
+       "key": "biet",
+       "title": "Số công, nếu chỉ biết tổng",
+       "kind": "number",
+       "width": 11,
+       "hint": "the days worked, when the user only gives their number"
+      },
+      {
        "key": "cong",
        "title": "Tổng công",
        "kind": "number",
        "width": 9,
-       "formula": "SUM({d1}:{d7})",
+       "formula": "IF({biet}<>\"\",{biet},SUM({d1}:{d7}))",
        "when": [
         "ten"
        ],

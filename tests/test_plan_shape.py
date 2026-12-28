@@ -187,3 +187,15 @@ async def test_a_form_that_lost_a_detail_gets_one_more_try(tmp_path, replies, tr
     if tries == 2:
         assert "xác nhận tạm trú" in planner.calls[1]["messages"][-1]["content"]
         assert json.loads(planner.calls[1]["messages"][-2]["content"]) == EMPTY
+
+
+@pytest.mark.asyncio
+async def test_a_form_that_was_cut_off_is_asked_for_once_more():
+    """Measured 2026-12-29: a CV ran past the output limit and there was no file at all."""
+    cut = document_tools.IncompleteCompletion("INCOMPLETE")
+    planner, plan = await fill(None, [cut, WHOLE])
+    assert plan["title"] and len(planner.calls) == 2
+    assert "ran past the output limit" in planner.calls[1]["messages"][-1]["content"]
+    with pytest.raises(document_tools.CreationFailure) as failure:
+        await fill(None, [cut, cut])
+    assert failure.value.code == "plan_truncated"

@@ -56,6 +56,26 @@ def book(chapters=3):
     )
 
 
+def test_a_thesis_has_its_fixed_pages_before_and_after_the_chapters():
+    template = LIBRARY["luan-van"]
+    body = [dict(heading="Khái niệm", paragraphs=[PROSE])]
+    chapters = [dict(title="Cơ sở lý luận", body=body)]
+    values = dict(title="Mạng xã hội", facts={}, chapters=chapters)
+    layout = writing.compose(template, values, 2026)
+    validate_plan("form", layout)
+    (contents,) = [block for block in layout["blocks"] if block["type"] == "contents"]
+    assert [entry["text"] for entry in contents["entries"]] == [
+        "LỜI CAM ĐOAN",
+        "LỜI CẢM ƠN",
+        "Chương 1. Cơ sở lý luận",
+        "1.1. Khái niệm",
+        "TÀI LIỆU THAM KHẢO",
+        "PHỤ LỤC",
+    ]
+    with pytest.raises(TemplateError):
+        writing.check_template({**template, "back": [dict(heading="A")]}, "t")
+
+
 @pytest.mark.parametrize("key", LIBRARY)
 def test_every_template_makes_a_sound_word_file(key):
     """The schema can be answered, the answer read back and the page drawn and checked."""
@@ -245,7 +265,7 @@ def written(monkeypatch, request_text, *answers):
 
 def pick(key, words="new"):
     """CORE's answer to the choice."""
-    return dict(words=words, template=key)
+    return dict(words=words, template=key, question=False)
 
 
 def test_a_poem_is_corrected_until_it_keeps_its_form(monkeypatch):
@@ -303,33 +323,26 @@ def test_a_six_eight_poem_pairs_the_lines_that_rhyme(monkeypatch):
     assert "vần với “chiều”" in core.asked[6]["messages"][-1]["content"]
 
 
-def test_a_story_is_told_scene_by_scene():
-    """The people and the plot come first, a bounded slot follows for each event of the plot."""
+def test_a_story_is_planned_before_its_scenes():
+    """Who tells it, the people and one event for each scene; only the last scene has an end."""
     template = LIBRARY["truyen-ngan"]
-    schema = writing.schema(template, {})
-    keys = list(schema["properties"])
-    assert keys[-3:] == [writing.PEOPLE, writing.PLOT, "noi_dung"]
-    slots = schema["properties"]["noi_dung"]["properties"]
-    assert len(slots) == schema["properties"][writing.PLOT]["maxItems"] + 1
-    assert list(slots)[-1] == writing.ENDING
-    assert list(slots)[0] == "canh_1"
-    assert all(slot["maxItems"] <= 16 for slot in slots.values())
-    assert not re.search(slots["canh_1"]["items"]["pattern"], "a\nb")
-    closed = without_east_asian(schema)["properties"]["noi_dung"]["properties"]
-    closed = closed["canh_1"]["items"]["pattern"]
-    assert (
-        re.search(closed, "Cơn mưa đêm nay.")
-        and not re.search(closed, "- 'Ai?'")
-        and not re.search(closed, "mưa 雨")
-    )
-    values, _ = writing.clean_answer(template, sample(schema), "")
-    assert writing.PLOT not in values and writing.PEOPLE not in values
-    assert values["noi_dung"] and all(type(text) is str for text in values["noi_dung"])
+    count = writing.scene_count(template, {})
+    plan = writing.story_plan(template, count)["properties"]
+    assert plan[writing.PLOT]["minItems"] == plan[writing.PLOT]["maxItems"] == count
+    assert set(plan[writing.TELLER]["enum"]) == set(writing.TELLERS)
+    event = plan[writing.PLOT]["items"]["properties"]
+    assert all(set(line) == {"type", "pattern"} for line in event.values())
+    middle, last = (writing.scene(220, 340, end) for end in (False, True))
+    assert list(middle["properties"]) == ["doan"]
+    assert list(last["properties"]) == ["doan", writing.ENDING]
+    pattern = without_east_asian(last)["properties"]["doan"]["items"]["pattern"]
+    assert re.search(pattern, "Cơn mưa đêm nay.")
+    assert not re.search(pattern, "- 'Ai?'") and not re.search(pattern, "mưa 雨")
 
 
 def test_a_paragraph_that_met_the_cap_ends_with_a_sentence():
     """Nothing longer can be answered, and what was cut goes back to a full stop."""
-    line = "Mưa rơi trên mái tôn suốt đêm dài. " * 40
+    line = "".join(f"Mưa rơi trên mái tôn số {n} suốt đêm dài. " for n in range(40))
     assert not re.search(NO_QUOTES, line) and re.search(NO_QUOTES, line[:900])
     (kept,) = writing.story_lines([line[:900]])
     assert kept.endswith("dài.") and len(kept) > 800
@@ -404,6 +417,17 @@ def test_the_subject_the_user_typed_short_is_kept():
     assert facts["mon"] == "Hóa"
 
 
+def paper_outline(count):
+    """An outline of a paper; the second section of each chapter waits for figures."""
+    plan = outline(count)
+    for chapter in plan["chapters"]:
+        chapter["sections"] = [
+            dict(name=name, found=place == 1)
+            for place, name in enumerate(chapter["sections"])
+        ]
+    return plan
+
+
 def outline(count):
     """An outline of a novel or a paper."""
     chapters = [
@@ -449,16 +473,20 @@ def test_a_novel_is_written_chapter_by_chapter(monkeypatch):
 
 def test_a_paper_keeps_the_sections_of_its_outline(monkeypatch):
     """The sections are named once, in the outline, and only their text is asked for."""
-    body = {"muc_1": [PROSE, PROSE + "a"], "muc_2": [PROSE + "b", PROSE + "c"]}
+    told = [dict(paragraphs=[f"{PROSE}{n}", PROSE + "x"]) for n in range(6)]
     built, core, _ = written(
         monkeypatch,
         "viết tiểu luận 3 chương về làng nghề",
         pick("tieu-luan"),
-        outline(3),
-        *[body] * 3,
+        paper_outline(3),
+        *told,
     )
-    assert "1.2. Thực trạng" in built[1]["page"]
-    assert "muc_1 là “Khái niệm”" in core.asked[2]["messages"][-1]["content"]
+    page = built[1]["page"]
+    assert "1.2. Thực trạng" in page and page.count(PROSE + "x") == 1
+    first, second = [asked["messages"][-1]["content"] for asked in core.asked[2:4]]
+    assert "chỉ viết mục “Khái niệm”" in first
+    assert "CHƯA đưa số liệu" in second and "CHƯA đưa số liệu" not in first
+    assert any("chưa có số liệu của người dùng" in n for n in built[1]["review"])
 
 
 def test_a_story_told_twice_is_told_once():
@@ -504,32 +532,75 @@ def test_an_exercise_prints_the_sentences_it_asks_about():
     assert "a) Em ăn cơm" in text and "b) Mẹ ơi" in text
 
 
-def test_a_story_that_lost_its_last_scene_is_told_again(monkeypatch):
-    """The last scene repeated an earlier one, so the story had no end."""
-    count = writing.scene_count(LIBRARY["truyen-ngan"], {})
-    events = [
-        "Ông Nam dắt xe ra khỏi ngõ lúc trời còn tối.",
-        "Người khách đầu tiên quên chiếc túi vải trên yên.",
-        "Cả buổi trưa ông đi dọc bến tàu hỏi thăm chủ túi.",
-        "Mưa ập xuống đúng lúc cây cầu cũ hiện ra trước mặt.",
-        "Bà cụ bán nước nhận ra nét chữ của con trai mình.",
-        "Hai người già ngồi uống trà tới khi phố lên đèn.",
-        "Sáng hôm sau, trước cửa nhà ông có một chậu mai.",
-        "Đứa cháu đặt tên chậu mai là Bình An.",
-    ]
-    told = {f"canh_{n}": [text, "- Vâng."] for n, text in enumerate(events[:count], 1)}
-    base = dict(title="Chiếc túi", nhan_vat_chinh=["Nam"], dien_bien=events[:count])
-    told[writing.ENDING] = ["Từ đó, sáng nào ông Nam cũng tưới cây trước khi nổ máy."]
-    round_ = {**told, f"canh_{count}": [events[1]], writing.ENDING: [events[0]]}
+EVENTS = [
+    "Ông Nam dắt xe ra khỏi ngõ lúc trời còn tối.",
+    "Người khách đầu tiên quên chiếc túi vải trên yên.",
+    "Cả buổi trưa ông đi dọc bến tàu hỏi thăm chủ túi.",
+    "Mưa ập xuống đúng lúc cây cầu cũ hiện ra trước mặt.",
+    "Bà cụ bán nước nhận ra nét chữ của con trai mình.",
+]
+END = "Từ đó, sáng nào ông Nam cũng tưới cây trước khi nổ máy."
+
+
+def story_plan():
+    """The plan of a story of five scenes."""
+    events = [dict(o_dau="Bến tàu", viec=text, thay_doi="Trời sáng") for text in EVENTS]
+    return dict(
+        title="Chiếc túi",
+        tac_gia="",
+        nhan_vat_chinh=[
+            dict(
+                ten="Nam", goi="ông Nam", thay_ten="ông", la_ai="Xe ôm", muon="Trả túi"
+            )
+        ],
+        xung_ho=[dict(ai="ông Nam", voi="bà cụ", tu_xung="tôi", goi_nguoi_kia="bà")],
+        chi_tiet=[dict(ten="túi thư", ta="vải bạt xanh, đeo bên vai trái")],
+        nguoi_ke="ngoi_ba",
+        dien_bien=events,
+    )
+
+
+def told_scene(number):
+    """A scene of a hundred and twenty words that no other scene shares."""
+    more = [" ".join(f"{word}{number}{n}" for n in range(30)) for word in "abcd"]
+    return [EVENTS[number], *more]
+
+
+def test_a_scene_sees_the_plan_and_only_the_last_lines(monkeypatch):
+    """With the whole text before it CORE copied its own scenes (live 2026-12-28)."""
+    scenes = [dict(doan=told_scene(n)) for n in range(5)]
+    scenes[4][writing.ENDING] = [END]
     built, core, _ = written(
         monkeypatch,
         "viết truyện ngắn về người chạy xe ôm",
         pick("truyen-ngan"),
-        dict(**base, noi_dung=round_),
-        dict(**base, noi_dung=told),
+        story_plan(),
+        *scenes,
     )
-    assert "cái kết" in core.asked[2]["messages"][-1]["content"]
-    assert "tưới cây" in built[1]["page"]
+    page = built[1]["page"]
+    assert all(text in page for text in EVENTS) and END in page
+    third = core.asked[4]["messages"][-1]["content"]
+    assert "không xưng “tôi”" in third and "Chỉ viết cảnh 3" in third
+    assert "d129" in third and "a10" not in third
+    assert not any("cái kết" in line for line in built[1]["review"])
+
+
+def test_a_scene_told_again_is_drawn_once_more(monkeypatch):
+    """A story whose end only repeats is said to have none."""
+    scenes = [dict(doan=told_scene(n)) for n in range(5)]
+    scenes[4][writing.ENDING] = [EVENTS[0]]
+    built, core, _ = written(
+        monkeypatch,
+        "viết truyện ngắn về người chạy xe ôm",
+        pick("truyen-ngan"),
+        story_plan(),
+        scenes[0],
+        dict(doan=told_scene(0)),
+        *scenes[1:],
+    )
+    heats = [item["temperature"] for item in core.asked]
+    assert len(heats) == 8 and heats[4] > heats[3]
+    assert any("cái kết" in line for line in built[1]["review"])
 
 
 def test_the_answer_of_a_choice_is_worked_out_first():
@@ -708,3 +779,120 @@ def test_the_choice_lists_every_template_once():
     assert verse.FORMS.keys() >= {
         item["form"] for item in LIBRARY.values() if "form" in item
     }
+
+
+def test_the_host_describes_the_work(monkeypatch):
+    """Live 2026-12-28 the answer called written parts of a lesson plan empty."""
+    scenes = [dict(doan=told_scene(n)) for n in range(5)]
+    scenes[4][writing.ENDING] = [END]
+    request = "viết truyện ngắn về người chạy xe ôm"
+    answers = story_plan(), *scenes
+    built, *_ = written(monkeypatch, request, pick("truyen-ngan"), *answers)
+    assert re.search(r"Độ dài: khoảng \d+ chữ", built[1]["told"]["text"])
+    asked = {**pick("truyen-ngan"), "question": True}
+    built, *_ = written(monkeypatch, request, asked, *answers)
+    assert "told" not in built[1]
+
+
+def test_a_story_keeps_one_name_and_one_address_for_each_person():
+    """Measured 2026-12-28: one man was "thầy Tu", "ông Tu" and "anh Thằng Tu" on a page."""
+    task = writing.scene_task(LIBRARY["truyen-ngan"], story_plan(), 0, "", 300)
+    assert "chỉ gọi là “ông Nam” hoặc “ông”" in task
+    assert "ông Nam nói với bà cụ: xưng “tôi”, gọi “bà”" in task
+
+
+@pytest.mark.parametrize(
+    "told, lines",
+    [
+        (
+            "- Anh về đi nhé, chị sẽ đợi anh, đừng lo gì cả, chị sẽ đợi anh, đừng lo gì cả, "
+            "chị sẽ đợi anh, đừng lo gì cả",
+            ["- Anh về đi nhé, chị sẽ đợi anh, đừng lo gì cả."],
+        ),
+        ("Cảnh 3 kết thúc khi ông Nam đứng trước cửa.", ["Ông Nam đứng trước cửa."]),
+        ("- Chúc cháu may mắn,", ["- Chúc cháu may mắn."]),
+        (
+            "Ông hỏi: - Ai đó? Bà cụ đáp: - Tôi đây.",
+            ["Ông hỏi:", "- Ai đó? Bà cụ đáp:", "- Tôi đây."],
+        ),
+        ("Mưa rơi, gió thổi. Mưa rơi, ông Nam đi tiếp.", None),
+        ("Hết", []),
+    ],
+)
+def test_what_is_no_part_of_a_story_is_taken_out(told, lines):
+    """A speech that went round until the limit, and the words of the plan (2026-12-28)."""
+    assert writing.story_lines(writing.plain_list([told])) == (
+        [told] if lines is None else lines
+    )
+
+
+def test_a_long_sentence_is_told_once():
+    """The end of a story said a whole sentence of the scene before it again (2026-12-28)."""
+    said = "Ông Nam không còn thấy lạnh nữa vì trong lòng đã ấm lại."
+    new = "Xe lăn bánh xuống dốc, đèn pha quét qua hàng thông im lìm bên con đường đất."
+    lines = writing.story_lines([f"Trời tối dần. {said}", f"{new} {said}"])
+    assert lines == [f"Trời tối dần. {said}", new]
+
+
+def test_a_scene_is_told_what_stays_the_same():
+    """A gold ring was a silver one two scenes later (measured 2026-12-28)."""
+    told = writing.cast(story_plan())
+    assert "túi thư: vải bạt xanh, đeo bên vai trái. Giữ đúng như vậy" in told
+
+
+@pytest.mark.parametrize(
+    "before, after, whole",
+    [("lóe b", "a dưới ánh sáng.", "lóe ba dưới"), ("vào bộ", "máy cũ.", "bộ máy cũ.")],
+)
+def test_a_paragraph_cut_at_the_limit_is_put_together(before, after, whole):
+    """One item holds LINE_CAP characters; CORE went on in the next one inside a word."""
+    first = "x" * (writing.LINE_CAP - len(before) - 1) + " " + before
+    (line,) = writing.rejoined([first, after])
+    assert whole in line
+    assert len(writing.rejoined([first[1:], after])) == 2
+
+
+def test_a_paragraph_nobody_goes_on_with_ends_at_a_sentence():
+    """Measured 2026-12-28: a page showed "như sợ làm v" and then a lone "+"."""
+    head = "Mẹ dừng tay. "
+    cut = head + "x" * (writing.LINE_CAP - len(head) - 2) + " v"
+    assert writing.rejoined([cut, "+", "Tối đến."]) == ["Mẹ dừng tay.", "Tối đến."]
+    assert writing.rejoined(["Hết.", "#ket", "***"]) == ["Hết.", "***"]
+
+
+def test_the_plan_of_a_story_names_nobody_as_an_example():
+    """Both stories measured 2026-12-28 had a Tu, the name in the example of the task."""
+    task = writing.story_plan_task(LIBRARY["truyen-ngan"], 5)
+    assert "Tu”" not in task and "cô giáo là nữ" in task
+
+
+def test_an_answer_in_speech_has_its_own_line():
+    """Turns run together are parted; the same person goes on after the narrator's words."""
+    assert writing.story_lines(["– Cháu đợi ngoài kia. – Vâng ạ. – Về đi."]) == [
+        "– Cháu đợi ngoài kia.",
+        "– Vâng ạ.",
+        "– Về đi.",
+    ]
+    aside = "– Cháu xem này, – ông Tu bảo. – Có gì lạ không?"
+    assert writing.story_lines([aside]) == [aside]
+    asked = "– Đi đâu đấy? – Bà cụ hỏi. – Dạ, cháu về."
+    assert writing.story_lines([asked])[0] == "– Đi đâu đấy? – Bà cụ hỏi."
+
+
+def test_a_section_that_was_cut_off_is_written_shorter(monkeypatch):
+    """Measured 2026-12-29: one long chapter ended a thesis after two of its five chapters."""
+    told = [dict(paragraphs=[f"{PROSE}{n}"]) for n in range(6)]
+    cut = writing_files.IncompleteCompletion("INCOMPLETE")
+    built, core, _ = written(
+        monkeypatch,
+        "viết tiểu luận 3 chương về làng nghề",
+        pick("tieu-luan"),
+        paper_outline(3),
+        told[0],
+        cut,
+        cut,
+        *told[1:],
+    )
+    assert not any("trên 3 chương" in line for line in built[1]["review"])
+    lists = [a["schema"]["properties"]["paragraphs"] for a in core.asked[2:]]
+    assert [shape["minItems"] for shape in lists[:5]] == [2, 2, 2, 1, 2]
