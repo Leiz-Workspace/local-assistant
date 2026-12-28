@@ -10115,9 +10115,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Còn lại:** miệng không khớp từng chữ, không có giọng trẻ em, không có nhạc nền.
 - **Đã bật** 2026-12-28 00:34 sau khi merge PR #368, theo ủy quyền đêm của chủ dự án. Hai clip thật đầu tiên quay xong, chat bật lại bình thường, nhưng cả hai bị bộ lọc an toàn chặn nên không có clip nào được lưu.
 
-## 2026-12-28 — ADR-235 §5: phụ đề làm bộ lọc an toàn báo nhầm (chờ duyệt)
+## 2026-12-28 — ADR-235 §5: phụ đề làm bộ lọc an toàn báo nhầm
 
 - **Nguyên nhân có khả năng nhất:** bộ lọc xem khung hình đã có phụ đề. Trên 92 khung của ba clip cũ, 4 khung bị báo khi có phụ đề, 0 khung khi làm nhòe dải phụ đề.
 - **Làm** (nhánh `fix/subtitles-and-safety-filter`): bộ lọc xem khung hình trước khi ghép phụ đề; CORE vẫn xem khung có phụ đề. Ngưỡng và số cảnh không đổi.
-- **Kiểm trên clip mới có khung gốc:** 3/51 khung bị báo khi có phụ đề, 0/51 trước khi ghép. Cả bước kiểm: bản sửa nhận clip, bản đang chạy từ chối.
-- **Còn lại:** chủ dự án duyệt vì thay đổi chạm vào bước an toàn; chưa đo khả năng bắt ảnh xấu.
+- **Kiểm trên clip mới có khung gốc:** 3/51 khung bị báo khi có phụ đề, 0/51 trước khi ghép. Cả bước kiểm: bản sửa nhận clip, bản trước khi sửa từ chối.
+- **Đã bật** 2026-12-28 11:23 sau khi chủ dự án duyệt merge PR #371.
+- **Thử trong app** 12:46 đến 12:56, một clip, cùng câu yêu cầu và lời thoại với clip bị chặn đêm trước: 0/7 khung bị báo, clip được lưu, chat tự chạy lại (ADR-235 §5).
+- **Còn lại:** chưa đo khả năng bắt ảnh xấu khi không có phụ đề; mới thử một clip. Thẻ duyệt hết hạn sau 5 phút, dễ lỡ vì soạn clip mất 2 đến 4,5 phút.
