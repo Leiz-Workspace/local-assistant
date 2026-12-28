@@ -184,12 +184,16 @@ def _is_today(quote, today):
 
 
 def _is_given_sum(quote, source):
-    """True for "1.200.000 đồng" of "1,2 triệu", and for that price times a given count."""
+    """True for "1.200.000 đồng" of "1,2 triệu", and for that price times a given count.
+
+    Measured 2026-12-29: "153 triệu", the three costs of the user together, was called made up.
+    """
     said, given = amounts(quote), amounts(source)
     if not said or not given:
         return False
     counts = {int(n) for n in re.findall(r"(?<![\d.,])\d{1,4}(?![\d.,])", source)}
-    return said <= given | {price * count for price in given for count in counts}
+    products = {price * count for price in given for count in counts}
+    return said <= given | products | worked_out(list(money(source)))
 
 
 def _is_worked_out(quote, source):

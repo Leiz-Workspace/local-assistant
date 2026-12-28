@@ -279,6 +279,8 @@ class ToolCall:
     given: tuple = ()
     # True once a step of the turn read a source (see ToolRegistry.read).
     read: bool = False
+    # The web pages the host looked up for this file (knowledge.gathered), as evidence.
+    pages: tuple = ()
     # When the bound of the running tool ends, on the clock of the event loop (tool_time).
     ends: float | None = None
 

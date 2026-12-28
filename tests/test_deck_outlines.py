@@ -334,6 +334,18 @@ def test_a_chart_of_zeros_is_a_chart_without_figures():
     assert {cell for row in slide["table"][1:] for cell in row[1:]} == {"……"}
 
 
+def test_a_zero_nobody_said_is_not_a_figure():
+    """Measured 2026-12-29: one month was given and the line fell to 0 for the others."""
+    body = rows(("Tháng 11", 210), ("Tháng 10", 0), ("Tháng 9", 0))
+    plan = plan_of(chart_slide(body=body))
+    told = "doanh thu tháng 11 là 210"
+    slide = deck_figures.with_given_figures(plan, told)[0]["slides"][0]
+    assert [row[1] for row in slide["table"][1:]] == ["210", "……", "……"]
+    told += ", tháng 10 và tháng 9 đóng cửa không bán"
+    kept, lines = deck_figures.with_given_figures(plan, told)
+    assert kept == plan and lines == []
+
+
 def test_choices_that_are_all_the_same_are_a_fault():
     """Measured 2026-12-29: "Cá heo" stood for A, B, C and D."""
     good = dict(title="Câu 1", bullets=["Con nào biết bay?", "A. Chim", "B. Cá"])

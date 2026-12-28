@@ -14,7 +14,7 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
-from src.application.services import editions, verse
+from src.application.services import editions, story_speech, verse
 from src.application.services.document_templates import (
     TemplateError,
     clean_text,
@@ -394,6 +394,8 @@ def story_plan(template, count):
     person = strict(
         {
             "la_ai": line,
+            "gioi": {"enum": list(story_speech.GENDERS)},
+            "tuoi": {"type": "integer"},
             "ten": line,
             "goi": line,
             "thay_ten": {"enum": PRONOUNS},
@@ -406,20 +408,14 @@ def story_plan(template, count):
         "minItems": 1,
         "maxItems": 4,
     }
-    pair = strict({key: line for key in ("ai", "voi", "tu_xung", "goi_nguoi_kia")})
-    properties[SPEECH_PAIRS] = {
-        "type": "array",
-        "items": pair,
-        "minItems": 0,
-        "maxItems": 8,
-    }
     properties[THINGS] = {
         "type": "array",
         "items": strict({"ten": line, "ta": line}),
         "minItems": 1,
-        "maxItems": 6,
+        "maxItems": 3,
     }
     properties[TELLER] = {"enum": list(TELLERS)}
+    properties[TELLER_NAME] = TEXT
     properties[PLOT] = {
         "type": "array",
         "items": scene,
@@ -437,17 +433,16 @@ def story_plan_task(template, count):
         f"Cách viết: {template['guide']}\n"
         '- "title" là nhan đề, không ghi loại văn bản, không nhắc tới tệp hay Word.\n'
         f'- "{PEOPLE}": trước hết là mọi người mà yêu cầu nhắc tới, đúng nam nữ, tuổi, nghề như '
-        "yêu cầu (cô giáo là nữ, ông lão là nam và già), rồi mới tới người thêm. la_ai là nam "
-        "hay nữ, tuổi, việc làm, quan hệ; ten là tên riêng người Việt hợp với người đó, một hai "
+        "yêu cầu (cô giáo là nữ, ông lão là nam và già), rồi mới tới người thêm; mỗi người một mục riêng. la_ai là "
+        "việc làm, quan hệ; gioi, tuoi là giới tính và số tuổi, yêu cầu không nói thì chọn cho "
+        "hợp; ten là tên riêng người Việt hợp với người đó, một hai "
         "tiếng, không ai trùng tên; goi là cách duy nhất lời kể gọi người đó: ông, bà, cô, chú, "
         "anh, chị, thằng hoặc cái, rồi tới tên; thay_ten là một từ thay cho tên trong lời kể, "
         "đúng nam nữ và tuổi; muon là điều đang muốn.\n"
-        f'- "{SPEECH_PAIRS}": hai nhân vật nói chuyện với nhau thì hai dòng, mỗi người một dòng: '
-        "ai nói với voi, tu_xung và goi_nguoi_kia là hai từ xưng hô khớp nhau theo tuổi và quan "
-        "hệ (cháu – ông, con – mẹ, em – anh).\n"
-        f'- "{THINGS}": đồ vật, nơi chốn, con vật có mặt trong nhiều cảnh; ta là điều không '
+        f'- "{THINGS}": một đến ba đồ vật, nơi chốn, con vật mà cốt truyện cần tới hơn một lần; ta là điều không '
         "đổi suốt truyện: chất liệu, màu, đeo hay để ở đâu, của ai, từ bao giờ.\n"
-        f'- "{TELLER}": ai kể truyện, giữ tới cuối.\n'
+        f'- "{TELLER}": ai kể truyện, giữ tới cuối; yêu cầu muốn kể bằng lời một nhân vật thì '
+        f'là xung_toi. "{TELLER_NAME}": ten của người kể đó, hoặc để rỗng khi là ngoi_ba.\n'
         f'- "{PLOT}": {count} cảnh theo thứ tự. o_dau là nơi và lúc; viec là một việc mới, nêu '
         "ai làm gì và vì sao; thay_doi là điều khác đi sau cảnh đó. Mỗi cảnh một nơi hoặc một "
         "lúc khác, việc sau do việc trước mà ra, không cảnh nào lặp việc của cảnh khác. Giữa "
@@ -465,21 +460,51 @@ def scene(low, high, last):
     return strict(shape)
 
 
-def cast(plan):
-    """The people of a story, with one name each and the words they use to one another."""
-    lines = [
-        f"- {person['goi']} (tên {person['ten']}): {person['la_ai']}; muốn {person['muon']}. "
-        f"Lời kể chỉ gọi là “{person['goi']}” hoặc “{person['thay_ten']}”."
-        for person in plan[PEOPLE]
-    ]
-    lines += [
+def pair_line(pair):
+    """How one person addresses another, as a line of the sheet."""
+    return (
         f"- {pair['ai']} nói với {pair['voi']}: xưng “{pair['tu_xung']}”, gọi "
         f"“{pair['goi_nguoi_kia']}”."
-        for pair in plan[SPEECH_PAIRS]
-    ]
+    )
+
+
+def speech_note(pairs):
+    """The words of address once more, where CORE reads them last before it writes.
+
+    Two friends of the tenth grade were "tớ" and "cậu" in the sheet and "tôi" and "cô" in
+    every scene (measured 2026-12-29).
+    """
+    said = "; ".join(
+        f"{pair['ai']} nói với {pair['voi']} xưng “{pair['tu_xung']}”, gọi "
+        f"“{pair['goi_nguoi_kia']}”"
+        for pair in pairs
+    )
+    return f" Trong mọi câu thoại: {said}." if said else ""
+
+
+def cast(plan):
+    """The people of a story, with one name each and the words they use to one another."""
+    teller = plan.get(TELLER_NAME) if plan[TELLER] == "xung_toi" else None
+    lines = []
+    for person in plan[PEOPLE]:
+        who = f"- {person['goi']} (tên {person['ten']}): {person['la_ai']}"
+        if "tuoi" in person:
+            who += f", {person['gioi']}, {person['tuoi']} tuổi"
+        if teller and fold(teller) in (fold(person["ten"]), fold(person["goi"])):
+            told = (
+                "Đây là người kể: lời kể chỉ xưng “tôi”, không gọi người này bằng tên"
+            )
+        else:
+            named = story_speech.pronoun(person)
+            told = f"Lời kể chỉ gọi là “{person['goi']}” hoặc “{named}”"
+        lines.append(f"{who}; muốn {person['muon']}. {told}.")
+    lines += [pair_line(pair) for pair in plan[SPEECH_PAIRS]]
     # A scene sees only the last lines before it: a gold ring was a silver one two scenes later.
     lines += [
-        f"- {thing['ten']}: {thing['ta']}. Giữ đúng như vậy ở mọi cảnh."
+        # Told to keep them in every scene, CORE told of the bell and the paper in every
+        # paragraph (measured 2026-12-29).
+        f"- {thing['ten']}: {thing['ta']}. Chỉ nhắc khi việc của cảnh cần tới, và khi nhắc "
+        "thì đúng như vậy."
         for thing in plan[THINGS]
     ]
     return "\n".join(lines)
@@ -504,6 +529,7 @@ def scene_task(template, plan, index, before, words):
         f"\nChỉ viết cảnh {index + 1}. Nơi và lúc: {current['o_dau']}. Việc: {current['viec']}. "
         f"Sau cảnh này: {current['thay_doi']}.\n"
         f'"doan" là các đoạn của cảnh, khoảng {words} chữ. {STORY_NOTE}'
+        + speech_note(plan[SPEECH_PAIRS])
     )
     if last:
         return (
@@ -718,6 +744,7 @@ SPEECH_PAIRS = "xung_ho"
 THINGS = "chi_tiet"
 PRONOUNS = ["anh", "chị", "cô", "cậu", "em", "ông", "bà", "nó", "tôi"]
 TELLER = "nguoi_ke"
+TELLER_NAME = "ten_nguoi_ke"
 TELLERS = {
     "xung_toi": "một nhân vật trong truyện, xưng “tôi” từ đầu tới cuối",
     "ngoi_ba": "người ngoài truyện, gọi nhân vật bằng tên hoặc “anh”, “cô”, “ông”, “bà”; "

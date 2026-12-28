@@ -12,13 +12,14 @@ import logging
 import re
 import tempfile
 
-from apps.harness import document_tools
+from apps.harness import document_tools, knowledge
 from apps.harness.inference import IncompleteCompletion
 from src.application.services import (
     cost_sheet,
     dictated_content,
     file_answers,
     plan_review,
+    story_speech,
     template_catalog,
     verse,
 )
@@ -39,6 +40,8 @@ FREER = 0.9
 SCENE_TAIL = 90
 POEM_TRIES = 4
 # A paired poem: lines asked for at once, askings, and pairs CORE chooses from.
+FREE_LOOKS = ("truyen", "tho", "kich")
+CHECK_SECONDS = 40
 PAIR_LINES, PAIR_TRIES, PAIR_CHOICES, PAIR_SECONDS = 12, 3, 12, 400
 TAIL_WORDS = 350
 PARAGRAPH_WORDS = 100
@@ -115,7 +118,7 @@ class Writer:
         self.source = document_tools.template_source(call)
         self.evidence = (*call.evidence, *document_tools.read_data(call))
         self.history = document_tools.planner_messages(call, "docx", [], now)[:-1]
-        free = template["look"] in ("truyen", "tho", "kich")
+        free = template["look"] in FREE_LOOKS
         self.temperature = FREE if free else 0
         self.notes, self.gaps = [], []
 
@@ -156,7 +159,9 @@ class Writer:
 
     async def whole(self):
         """A work that fits one answer; a text far too short is asked for once more."""
-        given = bool(self.evidence) or len(self.request) > GIVEN_CHARS
+        # The pages the host looked up are no material of the user's.
+        own = len(self.evidence) - len(getattr(self.call, "pages", ()))
+        given = own > 0 or len(self.request) > GIVEN_CHARS
         schema = writing.schema(self.template, self.size, given)
         first = [
             dict(
@@ -203,14 +208,25 @@ class Writer:
         """
         count = writing.scene_count(self.template, self.size)
         low, high = writing.length(self.template, self.size)
-        plan, _ = await self.ask(
-            [
-                dict(
-                    role="user",
-                    content=self.task(writing.story_plan_task(self.template, count)),
-                )
-            ],
+        task, shape = (
+            writing.story_plan_task(self.template, count),
             writing.story_plan(self.template, count),
+        )
+        plan, _ = await self.ask([dict(role="user", content=self.task(task))], shape)
+        if away := story_speech.left_out(plan[writing.PEOPLE], self.request):
+            # The neighbour who takes the boy to sea was in the plot and in no list.
+            task += f"\nTrong {writing.PEOPLE} phải có: {', '.join(away)}."
+            plan, _ = await self.ask(
+                [dict(role="user", content=self.task(task))], shape
+            )
+        plan[writing.PEOPLE] = story_speech.apart(plan[writing.PEOPLE])
+        for person in plan[writing.PEOPLE]:
+            person["goi"] = story_speech.called(person, self.request)
+        plan[writing.SPEECH_PAIRS] = await self.pairs(
+            [
+                (one["goi"], one["gioi"], one["tuoi"], one["la_ai"])
+                for one in plan[writing.PEOPLE]
+            ]
         )
         title = writing.clean_title(plan["title"])
         facts, missing = writing.clean_facts(self.template, plan, self.source)
@@ -225,7 +241,9 @@ class Writer:
             best = None
             for heat in (None, FREER):
                 answer, _ = await self.ask(
-                    [dict(role="user", content=self.task(text))], schema, heat
+                    [dict(role="user", content=self.task(text))],
+                    schema,
+                    heat,
                 )
                 marks = list(seen)
                 body = [line for key in answer for line in answer[key]]
@@ -244,6 +262,32 @@ class Writer:
             )
         key = self.template["parts"][0]["key"]
         return {"title": title, "facts": facts, key: lines}, missing
+
+    async def pairs(self, people):
+        """How every two people of a story speak to each other; none when CORE can not say."""
+        people = list({row[0]: row for row in people}.values())
+        if len(people) < 2:
+            return []
+        told = [
+            (name, gender, age, f"{gender}, {age} tuổi, {who}")
+            for name, gender, age, who in people
+        ]
+        task = story_speech.pair_task(told, plan_review.read_words(self.request))
+        try:
+            async with asyncio.timeout(CHECK_SECONDS):
+                raw, _ = await self.inference.plan(
+                    [dict(role="user", content=task)],
+                    schema=story_speech.pair_schema(told),
+                    now=self.now,
+                )
+            return story_speech.pairs_from(told, json.loads(raw))
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            LOGGER.warning(
+                "chat_tool_speech_pairs_failed error=%s", type(error).__name__
+            )
+            return []
 
     async def couplets(self, first, schema, best):
         """Câu đối that keep the rule, asked for again until there are enough."""
@@ -448,7 +492,14 @@ class Writer:
 
     async def outline(self, count):
         """The title, the people and what happens in each chapter."""
-        people = writing.strict({"name": writing.TEXT, "who": writing.TEXT})
+        people = writing.strict(
+            {
+                "name": writing.TEXT,
+                "gioi": {"enum": list(story_speech.GENDERS)},
+                "tuoi": {"type": "integer"},
+                "who": writing.TEXT,
+            }
+        )
         story = self.template["look"] == "truyen"
         chapter = {"title": writing.TEXT, "plot": writing.TEXT}
         section = writing.strict({"name": writing.TEXT, "found": {"type": "boolean"}})
@@ -480,6 +531,7 @@ class Writer:
             '"title" là nhan đề hoặc tên đề tài, không ghi loại văn bản, không nhắc tới Word. '
             + (
                 '"people" là các nhân vật: tên, rồi tuổi, tính cách, điều họ muốn, trong một câu. '
+                "gioi, tuoi là giới tính và số tuổi lúc truyện bắt đầu. "
                 if story
                 else ""
             )
@@ -501,15 +553,26 @@ class Writer:
         answer, _ = await self.ask(
             [dict(role="user", content=self.task(task))], writing.strict(shape)
         )
+        if story:
+            answer[writing.SPEECH_PAIRS] = await self.pairs(
+                [
+                    (one["name"], one["gioi"], one["tuoi"], one["who"])
+                    for one in answer["people"]
+                ]
+            )
         return answer
+
+    @staticmethod
+    def sheet(outline):
+        """The people of a novel and how they address each other."""
+        people = [f"- {item['name']}: {item['who']}" for item in outline["people"]]
+        pairs = outline.get(writing.SPEECH_PAIRS, ())
+        return "\n".join([*people, *map(writing.pair_line, pairs)])
 
     def chapter_task(self, outline, index, before):
         """What CORE is told for one chapter: the outline, the last lines, and the length."""
         chapters = outline["chapters"]
         low, high = self.template["words"]
-        people = "\n".join(
-            f"- {item['name']}: {item['who']}" for item in outline.get("people", ())
-        )
         listed = "\n".join(
             f"{number}. {item['title']}: {item['plot']}"
             for number, item in enumerate(chapters, 1)
@@ -521,8 +584,8 @@ class Writer:
             f"đối tượng JSON.\n{writing.COMMON}\nCách viết: {self.template['guide']}\n"
             f"Độ dài của cả chương: khoảng {low} đến {high} chữ.\n"
         )
-        if people:
-            task += f"\nNhân vật:\n{people}\n"
+        if story:
+            task += f"\nNhân vật:\n{self.sheet(outline)}\n"
         task += f"\nĐề cương:\n{listed}\n"
         if before:
             task += (
@@ -542,6 +605,7 @@ class Writer:
             )
             task += f" {writing.ENDING} là một đến ba đoạn khép lại chương."
             task += f" {writing.SCENE_NOTE} {writing.STORY_NOTE}"
+            task += writing.speech_note(outline.get(writing.SPEECH_PAIRS, ()))
         if index + 1 < len(chapters):
             task += " Không viết sang việc của chương sau."
         else:
@@ -744,7 +808,7 @@ async def drawn(tools, template, values, now):
         return content, layout
 
 
-async def written_file(tools, call):
+async def written_file(tools, call, owner=None):
     """The Word bytes and plan of a written work, or None for any other document.
 
     A file never fails over its template: any trouble leaves the request to the ordinary plan.
@@ -762,8 +826,16 @@ async def written_file(tools, call):
             template = templates.get(key)
         if template is not None:
             outcome = "failed"
+            found = None
+            if template["look"] not in FREE_LOOKS:
+                found = await knowledge.gathered(tools, owner, call, inference, now)
             writer = Writer(inference, call, template, now)
             values, missing = await writer.write()
+            if found:
+                text = "\n".join(writing.all_text(Writer.parts(values)))
+                changes = await knowledge.checked(call, inference, found, text, now)
+                values = knowledge.corrected(values, changes)
+                writer.notes += knowledge.notes(found)
             content, layout = await drawn(tools, template, values, now)
             built = (
                 content,

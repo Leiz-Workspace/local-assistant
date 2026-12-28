@@ -7,10 +7,10 @@ import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
 import { renderMarkdown } from "../markdown.js";
 import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
 import { settings } from "../settings.js";
-import { MUSIC_TOOL, previewKind, toolSpec, toolSummary } from "../tools.js";
+import { downloadFormats, MUSIC_TOOL, previewKind, toolSpec, toolSummary } from "../tools.js";
 import { siblings } from "../tree.js";
 import { codeRunView } from "./code_run_view.js";
-import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon } from "./dom.js";
+import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon, menu } from "./dom.js";
 import { summaryView } from "./summary_view.js";
 import { videoCard } from "./video_view.js";
 
@@ -237,11 +237,13 @@ export function createChatView(handlers) {
    * desktop app Mở bằng ứng dụng. */
   function artifactChip(artifact, messageId) {
     const kind = previewKind(artifact);
+    const formats = downloadFormats(artifact);
     return h("div", { class: "artifact-chip", dataset: { artifact: artifact.id } },
       icon(ARTIFACT_ICONS[kind] || (playerKind(artifact) === "audio" ? "music" : "file")),
       h("span", { class: "artifact-info" }, h("span", { class: "chip-name", text: artifact.name, title: artifact.name }), h("small", { text: formatBytes(artifact.size) })),
       h("span", { class: "artifact-actions" },
         h("button", { type: "button", class: "chip-action", dataset: { act: "download" }, "aria-label": `Tải về ${artifact.name}`, on: { click: () => handlers.onDownload?.(artifact) } }, icon("download"), h("span", { text: "Tải về" })),
+        formats.length ? h("button", { type: "button", class: "chip-action", dataset: { act: "download-as" }, "aria-haspopup": "menu", "aria-label": `Tải ${artifact.name} về dạng khác`, on: { click: (event) => menu(event.currentTarget, formats.map(([format, label, description]) => ({ label, description, onSelect: () => handlers.onDownload?.(artifact, format) }))) } }, h("span", { text: "Dạng khác" })) : null,
         kind ? h("button", { type: "button", class: "chip-action", dataset: { act: "preview" }, "aria-label": `Xem trước ${artifact.name}`, "aria-controls": "preview-panel", on: { click: (event) => handlers.onPreview?.(artifact, event.currentTarget) } }, icon("eye"), h("span", { text: "Xem trước" })) : null,
         handlers.canOpen?.(artifact) ? h("button", { type: "button", class: "chip-action", dataset: { act: "open" }, "aria-label": `Mở ${artifact.name} bằng ứng dụng`, on: { click: (event) => handlers.onOpen?.(artifact, event.currentTarget) } }, icon("external"), h("span", { text: "Mở bằng ứng dụng" })) : null,
         editButton(artifact, messageId)));

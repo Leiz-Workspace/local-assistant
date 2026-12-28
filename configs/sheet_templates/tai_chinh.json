@@ -1488,7 +1488,7 @@
    "id": "tiet-kiem",
    "name": "Bảng tính gửi tiết kiệm, lãi kép",
    "group": "Tài chính, đầu tư",
-   "use": "gửi tiết kiệm hằng tháng, lãi kép, bao lâu đủ tiền",
+   "use": "một khoản gửi, hoặc gửi thêm hằng tháng, lãi kép, bao lâu đủ tiền",
    "editions": [
     "ca_nhan"
    ],
@@ -1606,6 +1606,102 @@
       "count": "n",
       "else": 24,
       "most": 360
+     }
+    }
+   ]
+  },
+  {
+   "id": "tiet-kiem-nhieu-khoan",
+   "name": "Bảng tính lãi nhiều khoản gửi tiết kiệm",
+   "group": "Tài chính, đầu tư",
+   "use": "hai khoản gửi trở lên, mỗi khoản có số tiền, lãi suất, kỳ hạn riêng: tiền lãi và tiền nhận khi đến hạn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "kg",
+     "name": "Khoản gửi",
+     "title": "BẢNG TÍNH LÃI TIẾT KIỆM",
+     "notes": [
+      "Lãi tính trên số tiền gửi, nhận một lần khi đến hạn: tiền gửi × lãi suất một năm × số tháng / 12."
+     ],
+     "totals": [
+      {
+       "label": "Tổng cộng",
+       "sums": true
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Khoản gửi",
+       "width": 24,
+       "write": true,
+       "hint": "the bank, or a short name such as “Khoản 1”"
+      },
+      {
+       "key": "so",
+       "title": "Số tiền gửi",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "r",
+       "title": "Lãi suất một năm",
+       "kind": "rate"
+      },
+      {
+       "key": "n",
+       "title": "Số tháng gửi",
+       "kind": "int"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày gửi",
+       "kind": "date"
+      },
+      {
+       "key": "han",
+       "title": "Ngày đến hạn",
+       "kind": "date",
+       "formula": "EDATE({ngay},{n})",
+       "when": [
+        "ngay",
+        "n"
+       ]
+      },
+      {
+       "key": "lai",
+       "title": "Tiền lãi",
+       "kind": "money",
+       "formula": "ROUND({so}*{r}*{n}/12,0)",
+       "when": [
+        "so",
+        "r",
+        "n"
+       ],
+       "total": true
+      },
+      {
+       "key": "nhan",
+       "title": "Nhận khi đến hạn",
+       "kind": "money",
+       "formula": "{so}+{lai}",
+       "when": [
+        "so",
+        "lai"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 10
      }
     }
    ]

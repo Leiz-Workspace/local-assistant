@@ -716,6 +716,8 @@ def read_data(call):
         texts = getattr(call, "given", ())
     texts = [str(text) for text in dict.fromkeys(texts) if str(text).strip()]
     # The composer takes four items, and the attachments of the turn come first.
+    if not texts and len(call.evidence) < MAX_EVIDENCE:
+        return tuple(getattr(call, "pages", ()))
     if not texts or len(call.evidence) >= MAX_EVIDENCE:
         return ()
     # An equal part for each source: one long page must not push out the others.
@@ -739,7 +741,22 @@ def known_texts(call):
         *(getattr(call, "sources", None) or getattr(call, "given", ())),
         getattr(call, "owner_text", ""),
         *(message["content"] for message in call.messages),
+        *looked_up(call),
     ]
+
+
+def looked_up(call):
+    """The web pages the host read for the file (ADR-243); a fact on them has a source."""
+    return [page.decode() for page in getattr(call, "pages", None) or ()]
+
+
+def review_source(call):
+    """What the user gave and what was looked up, for the checks on made-up details.
+
+    Measured 2026-12-29: the size of Hạ Long, corrected from its own page, was told to the user
+    as made up.
+    """
+    return "\n".join([template_source(call), *looked_up(call)])
 
 
 def stated_text(call):
@@ -1111,6 +1128,7 @@ async def cost_plan(tools, call):
         given_numbers(source) | cost_sheet.numbers(source),
         request,
         cost_sheet.asked_rates(source),
+        cost_sheet.counts(source) | cost_sheet.numbers(source),
     )
     decoded = map_content(
         "xlsx",
@@ -1420,13 +1438,11 @@ def reviewed(call, kind, decoded, plan, today):
         if kind in ("docx", "md", "pptx")
         else (),
         plan_wording.invented_deadlines(
-            content_texts(kind, decoded), template_source(call), today
+            content_texts(kind, decoded), review_source(call), today
         )
         if kind in ("docx", "md")
         else (),
-        plan_wording.invented_amounts(
-            content_texts(kind, decoded), template_source(call)
-        )
+        plan_wording.invented_amounts(content_texts(kind, decoded), review_source(call))
         if kind in ("docx", "md", "pptx")
         else (),
         # A turn that read a source has its names checked by check_sources.
@@ -1455,7 +1471,8 @@ def reviewed(call, kind, decoded, plan, today):
         kind in PROSE_KINDS and plan_wording.states_facts(owner_request(call))
     ):
         figures = plan_wording.invented_figures(
-            content_texts(kind, decoded), people_source(call)
+            content_texts(kind, decoded),
+            "\n".join([people_source(call), *looked_up(call)]),
         )
         lines = plan_review.figure_lines(figures) + list(lines)
     lines = own_line_note(call) + list(lines)
@@ -1492,7 +1509,7 @@ async def detail_notes(tools, call, texts, review=()):
                 [dict(role="user", content=task)], schema=detail_check.SCHEMA, now=now
             )
         items = decode_plan(raw)["items"]
-        source = "\n".join([template_source(call), calendar_note(ask, today) or ""])
+        source = "\n".join([review_source(call), calendar_note(ask, today) or ""])
         found = detail_check.unsupplied(
             items,
             lines,
@@ -2313,6 +2330,7 @@ async def planned_file(tools, owner, call, kind):
         deck_designs,
         deck_outlines,
         file_pictures,
+        knowledge,
         sheet_files,
         writing_files,
     )
@@ -2327,7 +2345,7 @@ async def planned_file(tools, owner, call, kind):
             document_templates.fold(request)
         )
         if written and not wants_image(call):
-            if built := await writing_files.written_file(tools, call):
+            if built := await writing_files.written_file(tools, call, owner):
                 return *built, ((), ())
         if template is not None:
             return await templated_file(tools, owner, call, template)
@@ -2354,9 +2372,28 @@ async def planned_file(tools, owner, call, kind):
         chosen = await deck_outlines.chosen_outline(
             tools, call, owner_request(call), source
         )
+    found = None
+    if kind == "pptx":
+        now = tools.clock()
+        found = await knowledge.gathered(tools, owner, call, planner(tools), now)
     decoded, plan = built or await write_plan(tools, owner, call, kind, images, chosen)
+    if found:
+        text = "\n".join(content_texts(kind, decoded))
+        changes = await knowledge.checked(call, planner(tools), found, text, now)
+        fixed = knowledge.corrected(decoded, changes)
+        with contextlib.suppress(OfficePlanError):
+            plan = validate_plan(kind, fixed, allow_images=bool(images))
+            decoded = fixed
     charted = []
     if kind == "pptx":
+        # Only from the user: a deck on dengue fever for one quarter gave the hot line of a
+        # hospital in another province, read on the web (measured 2026-12-29).
+        decoded = map_content(
+            kind,
+            decoded,
+            lambda text: plan_wording.without_invented_phone(text, source),
+        )
+        plan = validate_plan(kind, decoded, allow_images=bool(images))
         decoded, charted = deck_figures.with_given_figures(
             decoded, source, chosen.sample
         )
@@ -2372,6 +2409,7 @@ async def planned_file(tools, owner, call, kind):
     decoded, plan, unsourced = check_sources(call, kind, decoded, plan, images)
     plan = reviewed(call, kind, decoded, plan, tools.clock().date())
     lines = [*charted, *unread_figures(call, kind, decoded, plan)]
+    lines += knowledge.notes(found)
     if kind == "xlsx":
         lines += workbook_lines(call, plan)
     if invented:

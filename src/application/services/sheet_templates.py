@@ -27,7 +27,12 @@ from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 
-from src.application.services import document_templates, editions
+from src.application.services import (
+    cost_sheet,
+    document_templates,
+    editions,
+    sheet_pivot,
+)
 from src.application.services.document_templates import supported_date
 from src.application.services.sheet_values import Results
 from src.application.services.file_claim_guard import fold
@@ -53,6 +58,8 @@ TEXTS = ("text", "short", "choice")
 COLORS = ("red", "yellow", "green", "gray")
 MOST_ROWS, MOST_GIVEN = 400, 60
 MOST_LEFT = 8
+# The amounts one person paid for a group, in one cell.
+MOST_ADDED = 12
 TEXT_CHARS = 200
 TOTAL_FILL, SECTION_FILL, INPUT_FILL = "F2F2F2", "EAF1FB", "FFF9E5"
 CHART_ROWS = 17
@@ -62,7 +69,17 @@ TOKEN = re.compile(
     r"(?::(?P<part>all|up|prev|sum))?(?:@(?P<code>\w+))?\}"
     r"|\[(?:(?P<other>\w+)!)?(?P<row>\w+)\]"
 )
-TEMPLATE_KEYS = {"id", "name", "group", "use", "editions", "sheets", "basis", "check"}
+TEMPLATE_KEYS = {
+    "id",
+    "name",
+    "group",
+    "use",
+    "editions",
+    "sheets",
+    "basis",
+    "check",
+    "pivot",
+}
 SHEET_KEYS = {
     "id",
     "name",
@@ -103,6 +120,7 @@ COLUMN_KEYS = {
     "typed",
     "most",
     "others",
+    "adds",
 }
 INPUT_KEYS = {
     "key",
@@ -179,6 +197,15 @@ def check_template(template, source):
         check_sheet(sheet, f"{where}.{sheet.get('id')}")
     ids = [sheet["id"] for sheet in template["sheets"]]
     require(len(set(ids)) == len(ids), f"{where}: a sheet id is there twice")
+    if pivot := template.get("pivot"):
+        require(set(pivot) == sheet_pivot.KEYS, f"{where}: pivot keys")
+        data = {s["id"]: s for s in template["sheets"]}.get(pivot["data"], {})
+        kept = {c["key"]: c for c in data.get("columns", ())}
+        for key in ("row", "column", "value"):
+            require(pivot[key] in kept, f"{where}: pivot {pivot[key]}")
+        # The host adds up what the user gave; a formula has no value before Excel runs.
+        require("formula" not in kept[pivot["value"]], f"{where}: pivot value")
+        require(pivot["id"] not in ids, f"{where}: pivot id")
     workbook(template, {})
 
 
@@ -274,6 +301,8 @@ def value_schema(field, named=False):
         shape = {"type": "string", "maxLength": 12 if kind == "date" else TEXT_CHARS}
     else:
         shape = {"type": "number"}
+        if field.get("adds"):
+            shape = {"type": "array", "items": shape, "maxItems": MOST_ADDED}
     return {"anyOf": [shape, {"type": "null"}]}
 
 
@@ -335,6 +364,8 @@ def described(field, title, names_row=False):
         notes.append("10 means 10%")
     if kind == "money":
         notes.append("whole dong")
+    if field.get("adds"):
+        notes.append("a list: every amount the user gives for this row, not added up")
     if field.get("write"):
         notes.append("you may suggest it")
     if field.get("hint"):
@@ -889,6 +920,7 @@ def contents(template, values):
         for row in part["rows"]:
             cells = [
                 f"{column['title']} = {read_value(column, row[column['key']])}"
+                + parts_of(values, column, row[column["key"]])
                 for column in asked_columns(sheet)
                 if row.get(column["key"]) is not None
             ]
@@ -900,6 +932,14 @@ def contents(template, values):
         if values.get(key):
             lines.append(f"{key} = {values[key]}")
     return "\n".join(lines)
+
+
+def parts_of(values, column, value):
+    """What a sum in a cell is made of, as the reader of the table is told."""
+    parts = values.get("added", {}).get(value) if column.get("adds") else None
+    return (
+        f" ({' + '.join(shown_value(column, one) for one in parts)})" if parts else ""
+    )
 
 
 DAY_NAMES = ("Hai", "Ba", "Tư", "Năm", "Sáu", "Bảy", "Chủ nhật")
@@ -1014,6 +1054,21 @@ def is_total(value):
     )
 
 
+def added(cleaner, column, amounts_given, values):
+    """The sum of the amounts of one row; what it is made of is kept beside the values.
+
+    Measured 2026-12-29: "xe 4 triệu Nam trả, … ăn uống 3 triệu 500 nghìn Nam trả" has one row
+    for Nam and one cell, so the second amount was left out of what everybody owes.
+    """
+    if not isinstance(amounts_given, list):
+        amounts_given = [amounts_given]
+    parts = [cleaner.held(column, value) for value in amounts_given]
+    parts = [value for value in parts if value is not None]
+    if len(parts) > 1:
+        values.setdefault("added", {})[sum(parts)] = parts
+    return sum(parts) if parts else None
+
+
 def clean_values(template, raw, source, given, today, request=None):
     """The answer of CORE without the facts nobody gave: (values, how many were dropped).
 
@@ -1050,7 +1105,12 @@ def clean_values(template, raw, source, given, today, request=None):
                 values["left"].append(words)
         rows, columns = [], asked_columns(sheet)
         for row in part.get("rows", ()):
-            clean = {c["key"]: cleaner.held(c, row.get(c["key"])) for c in columns}
+            clean = {
+                c["key"]: added(cleaner, c, row.get(c["key"]), values)
+                if c.get("adds")
+                else cleaner.held(c, row.get(c["key"]))
+                for c in columns
+            }
             for column in columns:
                 if column.get("until"):
                     last = row.get(f"{column['key']}_den")
@@ -1064,6 +1124,7 @@ def clean_values(template, raw, source, given, today, request=None):
                         clean[key] = max(last - first + more, 1)
             cleaner.without_repeats(clean, columns)
             cleaner.with_plain_unit(clean, columns)
+            without_money_counts(clean, columns, request)
             kept = [v for v in clean.values() if v is not None]
             if len(kept) == 1 and is_total(kept[0]):
                 continue
@@ -1193,6 +1254,26 @@ def sums_in_notes(template, values):
     return found
 
 
+def without_money_counts(row, columns, request):
+    """Empty a quantity that is the money of its own row ("bán 120 triệu" sold no 120000000).
+
+    Measured 2026-12-29 in a summary by region, which then added up 485000000 pieces.
+    """
+    money = {row[c["key"]] for c in columns if c.get("kind") == "money"} - {None, 0}
+    for column in columns:
+        value = row[column["key"]]
+        if column.get("kind") in ("number", "int") and value in money:
+            if value not in cost_sheet.counts(request):
+                row[column["key"]] = None
+
+
+def summed(values, phrase):
+    """Whether every amount of a phrase is a part of a sum the host made (``added``)."""
+    parts = {one for sums in values.get("added", {}).values() for one in sums}
+    said = amounts(phrase)
+    return bool(said) and {float(one) for one in said} <= {float(p) for p in parts}
+
+
 def not_repeated(template, values):
     """What CORE left over without the facts it wrote into a cell as well."""
     text = accented(contents(template, values))
@@ -1200,6 +1281,8 @@ def not_repeated(template, values):
     kept = []
     for phrase in values["left"]:
         figures = {float(a) for a in amounts(phrase)}
+        if summed(values, phrase):
+            continue
         first = next(iter(re.findall(r"[^\W_]+", phrase.casefold())), "")
         if not (figures and figures <= held and first in text):
             kept.append(phrase)
@@ -1556,10 +1639,10 @@ def list_groups(template, values):
         keys = [(c["key"], c["like"].partition("!")[2]) for c in columns]
         part, groups = values["sheets"][sheet["id"]], {}
         data = values["sheets"][others.pop()]["rows"]
-        for row in [
-            *({key: row.get(theirs) for key, theirs in keys} for row in data),
-            *part["rows"],
-        ]:
+        named = [{key: row.get(theirs) for key, theirs in keys} for row in data]
+        named = [row for row in named if all(row.values())]
+        # A group of CORE's own ("Tháng 10" among the regions) adds nothing up.
+        for row in named or part["rows"]:
             if all(row.get(key) for key, _ in keys):
                 name = tuple(str(row[key]).casefold() for key, _ in keys)
                 groups.setdefault(name, row)
@@ -2056,10 +2139,12 @@ def workbook(template, values):
     if values.get("left") and not pages[0].sheet.get("form"):
         pages[0].notes.append(f"Thông tin khác: {'; '.join(values['left'])}.")
     writer = Writer(pages)
-    return {
-        "title": values.get("title") or template["name"],
-        "sheets": [write_sheet(page, writer) for page in pages],
-    }
+    sheets = [write_sheet(page, writer) for page in pages]
+    if pivot := template.get("pivot"):
+        data = next(page for page in pages if page.sheet["id"] == pivot["data"])
+        table = sheet_pivot.pivot_sheet(pivot, data)
+        sheets += [table] if table else []
+    return {"title": values.get("title") or template["name"], "sheets": sheets}
 
 
 # ---------------------------------------------------------------------------------------------

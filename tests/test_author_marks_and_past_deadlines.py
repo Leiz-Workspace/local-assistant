@@ -304,3 +304,19 @@ def test_an_empty_column_is_open_and_a_partly_filled_one_is_not():
 def test_a_sentence_to_the_author_is_left_out(text, shown):
     ask = "Viết kế hoạch ôn thi"
     assert plan_wording.without_doubts(text, ask) == (text if shown is None else shown)
+
+
+@pytest.mark.parametrize(
+    ("text", "source", "told"),
+    [
+        ("Cục Y tế: 024 3845 5555", "", "Cục Y tế: ……"),
+        ("Tổng đài 1900 9095.", "gọi 19009095 khi cần", "Tổng đài 1900 9095."),
+        ("Tổng đài 1900 9095", "", "Tổng đài ……"),
+        ("Gọi 0912.345.678 ngay", "", "Gọi …… ngay"),
+        ("Gọi 115, năm 1954, 131.500 viên", "", "Gọi 115, năm 1954, 131.500 viên"),
+        ("Giai đoạn 1900 1975 và 1900-1975", "", "Giai đoạn 1900 1975 và 1900-1975"),
+    ],
+)
+def test_a_telephone_number_needs_a_source(text, source, told):
+    """A deck on dengue fever gave a health office a number of its own (2026-12-29)."""
+    assert plan_wording.without_invented_phone(text, source) == told

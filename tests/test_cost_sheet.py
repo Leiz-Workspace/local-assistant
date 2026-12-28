@@ -439,3 +439,19 @@ def test_cost_plan_asks_again_with_the_fault(monkeypatch):
 def test_other_sheets_and_failures_keep_the_old_path(monkeypatch, answers):
     found, _ = planned(monkeypatch, REQUEST, *answers)
     assert found is None
+
+
+def test_a_price_is_no_quantity():
+    """Thirty cups were bought for 35 people because a cup costs "30 nghìn"."""
+    request = "dự toán liên hoan lớp 35 người: trà sữa 30 nghìn một ly, bánh 1,2 triệu"
+    counted = cost_sheet.counts(request)
+    assert counted == {35}
+    listed = bill(
+        [item("Trà sữa", quantity=30, price=30000), item("Ly", quantity=35)],
+        [row("total", "Tổng")],
+    )
+    found = cost_sheet.with_given_numbers(listed, {30, 35, 30000}, request, (), counted)
+    first, second = cost_sheet.items_of(found)
+    assert (first["quantity"], first["price"]) == (None, 30000)
+    assert second["quantity"] == 35
+    assert cost_sheet.counts("3 cái ghế 250k, giảm 10%, bàn 2tr5") == {3}

@@ -9,6 +9,7 @@ import copy
 import math
 import re
 
+from src.application.services.file_claim_guard import fold
 from src.application.services.read_figures import WORDED
 from src.application.services.vietnamese_money import amounts
 
@@ -187,8 +188,21 @@ def with_given_figures(plan, text, sample=False):
         def known(value):
             return given.holds(value, unit)
 
-        rows = [row for row in chart["rows"] if all(map(known, row["values"]))]
-        whole = sum(row["values"][0] for row in chart["rows"])
+        for row in chart["rows"]:
+            # "Tháng 10: 0" for a month the user never named is "not known", drawn as a fall
+            # to nothing (measured 2026-12-29, in both decks of a shop).
+            if (
+                not sample
+                and not any(row["values"])
+                and fold(row["name"]) not in fold(text)
+            ):
+                row["values"] = [None] * len(row["values"])
+        rows = [
+            row
+            for row in chart["rows"]
+            if None not in row["values"] and all(map(known, row["values"]))
+        ]
+        whole = sum(row["values"][0] or 0 for row in chart["rows"])
         if not any(value for row in chart["rows"] for value in row["values"]):
             # Nothing but zeros is how the model writes "not known" (measured 2026-12-29).
             rows = []

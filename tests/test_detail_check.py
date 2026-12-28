@@ -247,3 +247,13 @@ def test_a_time_is_reported_once_when_another_rule_or_the_model_names_it():
     model = item(1, "Tháng 12/2026", "ngay_gio")
     assert unsupplied([model], [line], FEAST, TODAY) == ["Tháng 12/2026"]
     assert unsupplied([], [line], FEAST, TODAY, told=["tháng 12/2026"]) == []
+
+
+def test_the_total_of_the_costs_given_is_not_made_up():
+    """Measured 2026-12-29: "153 triệu" is what three given costs come to."""
+    source = (
+        "doanh thu 210 triệu, nhập hàng 95 triệu, mặt bằng 20 triệu, lương 38 triệu"
+    )
+    lines = ["Tổng chi phí: 153 triệu", "Mục tiêu: 250 triệu"]
+    items = [item(1, "153 triệu"), item(2, "250 triệu")]
+    assert unsupplied(items, lines, source, TODAY) == ["250 triệu"]

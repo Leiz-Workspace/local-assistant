@@ -168,6 +168,27 @@ export function previewKind(item) {
   return PREVIEW_BY_SUFFIX[name.slice(dot + 1).toLowerCase()] || null;
 }
 
+const FORMATS_BY_SUFFIX = {
+  docx: [["pdf", "PDF", "Giữ nguyên trình bày, để gửi hoặc in"]],
+  pptx: [["pdf", "PDF", "Mỗi slide một trang"]],
+  xlsx: [["csv", "CSV", "Chỉ số liệu; nhiều trang tính thì tải một tệp ZIP"], ["pdf", "PDF", "Để xem hoặc in"]],
+  csv: [["xlsx", "Excel (XLSX)", "Mở bằng Excel"], ["pdf", "PDF", "Để xem hoặc in"]],
+  md: [["docx", "Word (DOCX)", "Mở bằng Word"], ["pdf", "PDF", "Để xem hoặc in"]],
+  txt: [["docx", "Word (DOCX)", "Mở bằng Word"], ["pdf", "PDF", "Để xem hoặc in"]],
+};
+
+/** The other formats the server can turn a stored file into while it is downloaded (CONVERT_PAIRS). */
+export function downloadFormats(item) {
+  const name = typeof item?.name === "string" ? item.name : "";
+  const dot = name.lastIndexOf(".");
+  return (dot < 1 ? null : FORMATS_BY_SUFFIX[name.slice(dot + 1).toLowerCase()]) || [];
+}
+
+/** The name of a converted download; several sheets as CSV arrive as one ZIP. */
+export function convertedName(name, format, type = "") {
+  return `${name.slice(0, name.lastIndexOf("."))}.${type.startsWith("application/zip") ? "zip" : format}`;
+}
+
 function plural(count, word) {
   return `${Number(count).toLocaleString("vi-VN")} ${word}`;
 }

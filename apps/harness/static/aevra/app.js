@@ -14,7 +14,7 @@ import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, 
 import { canOpenInApp, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
 import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, saveProject, storage, validProfile, watchConversations } from "./store.js";
-import { IMAGE_EDIT_TOOL, attachEdited, mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
+import { IMAGE_EDIT_TOOL, attachEdited, convertedName, mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
@@ -136,7 +136,7 @@ const chatView = createChatView({
   onFork: (id) => forkFrom(id),
   onSwitch: (id, delta) => switchVersion(id, delta),
   onRerender: () => renderChat(),
-  onDownload: (artifact) => downloadArtifact(artifact),
+  onDownload: (artifact, format) => downloadArtifact(artifact, "artifacts", format),
   canOpen: (artifact) => canOpenInApp(artifact),
   onOpen: (artifact, trigger) => openArtifactInApp(artifact, trigger),
   onPreview: (artifact, trigger) => previewPanel.open(artifact, trigger),
@@ -756,11 +756,13 @@ function tooLarge(system, attachments, text) {
 }
 
 /** Save one stored artifact through the session-aware client; the browser names the file as the server did. */
-async function downloadArtifact(artifact, kind = "artifacts") {
+async function downloadArtifact(artifact, kind = "artifacts", format = "") {
+  if (format) toast(`Đang chuyển ${artifact.name} sang ${format.toUpperCase()}…`);
   try {
-    const blob = await downloadItem(artifact.id, { kind });
+    const blob = await downloadItem(artifact.id, { kind, format });
     const url = URL.createObjectURL(blob);
-    const link = h("a", { href: url, download: artifact.name });
+    const name = format ? convertedName(artifact.name, format, blob.type) : artifact.name;
+    const link = h("a", { href: url, download: name });
     document.body.append(link);
     link.click();
     link.remove();

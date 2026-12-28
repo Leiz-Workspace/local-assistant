@@ -448,6 +448,23 @@ def without_invented_email(text, source):
     return EMAIL.sub(mend, text)
 
 
+# A line of nine to eleven digits that starts like a Vietnamese one, or a 1800 or 1900 line.
+PHONE = re.compile(
+    r"(?<![\w.,/+-])(?:(?:\+84|\(?0\d{1,3}\)?)(?:[ .-]?\d){6,9}|1[89]00(?![ .-]?(?:19|20)\d\d(?!\d))(?:[ .-]?\d){4,6})(?![\w/]|[.,]\d)"
+)
+
+
+def without_invented_phone(text, source):
+    """``text`` with dots for a telephone number that no source gives."""
+    known = [re.sub(r"\D", "", found) for found in PHONE.findall(source)]
+
+    def mend(match):
+        number = re.sub(r"\D", "", match[0])
+        return match[0] if number in known else BLANK
+
+    return PHONE.sub(mend, text)
+
+
 FIGURE = re.compile(
     r"(?<![\w.,/:])(?P<number>\d(?:[\d.,]*\d)?) ?(?:%|(?:hộ(?: dân| gia đình)?|nhân khẩu|người|cư dân|"
     r"khách(?: hàng)?|thành viên|vụ(?: án| việc)?|căn(?: hộ)?|buổi|giải(?: thưởng)?|chi nhánh|"

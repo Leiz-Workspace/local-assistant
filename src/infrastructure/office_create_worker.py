@@ -951,6 +951,12 @@ def build_xlsx(plan):
         if layout:
             formulas += draw_layout(worksheet, sheet)
         set_print_layout(worksheet)
+    for sheet in plan["sheets"]:
+        if sheet.get("pivot"):
+            from src.infrastructure.pivot_table import add_pivot
+
+            source = worksheets[sheet["pivot"]["source"]]
+            add_pivot(worksheets[sheet["name"]], source, sheet["pivot"])
     workbook.properties.creator = ""
     workbook.properties.lastModifiedBy = ""
     workbook.properties.title = plan["title"]
@@ -976,7 +982,13 @@ def verify_xlsx(data, plan, formulas, charts):
             for name in package.namelist()
             if re.fullmatch(r"xl/charts/chart[0-9]+\.xml", name)
         ]
-    if len(stored) != charts:
+        pivots = [
+            name
+            for name in package.namelist()
+            if re.fullmatch(r"/?xl/pivotTables/pivotTable[0-9]+\.xml", name)
+        ]
+    wanted = sum(bool(sheet.get("pivot")) for sheet in plan["sheets"])
+    if len(stored) != charts or len(pivots) != wanted:
         reject()
     reopened = load_workbook(io.BytesIO(data), read_only=True)
     try:
@@ -1565,7 +1577,7 @@ def verify_pptx(data, plan):
 
 def convert(source_bytes, source, target, root):
     """Convert one verified file with fixed LibreOffice filters and a private profile, then verify."""
-    from src.application.services.office_plan_contract import convert_pair
+    from src.application.services.office_plan_contract import SHEETS, convert_pair
     from src.infrastructure import office_output_checks as checks
 
     infilter, convert_to = convert_pair(source, target)
@@ -1602,6 +1614,10 @@ def convert(source_bytes, source, target, root):
         except subprocess.TimeoutExpired:
             raise WorkerTimeout() from None
     produced = list(outbox.iterdir())
+    if target == SHEETS:
+        if result.returncode != 0:
+            checks.reject("convert_failed")
+        return sheet_tables(source_bytes, outbox)
     expected = outbox / f"source.{target}"
     if result.returncode != 0 or produced != [expected] or not expected.is_file():
         checks.reject("convert_failed")
@@ -1622,6 +1638,40 @@ def convert(source_bytes, source, target, root):
         return data, checks.verify_xlsx_output(data)
     data, guarded = guard_csv(data)
     return data, dict(checks.verify_csv_output(data), guarded_cells=guarded)
+
+
+def sheet_tables(source_bytes, outbox):
+    """Every visible sheet of a workbook as guarded CSV: the CSV itself, or a ZIP of several."""
+    import zipfile
+
+    from openpyxl import load_workbook
+
+    from src.infrastructure import office_output_checks as checks
+
+    workbook = load_workbook(io.BytesIO(source_bytes), read_only=True)
+    try:
+        names = [s.title for s in workbook.worksheets if s.sheet_state == "visible"]
+    finally:
+        workbook.close()
+    tables, rows, guarded = [], 0, 0
+    for name in names:
+        path = outbox / f"source-{name}.csv"
+        if not path.is_file() or path.stat().st_size > MAX_OUTPUT_BYTES:
+            checks.reject("convert_failed")
+        data, marked = guard_csv(path.read_bytes())
+        rows += checks.verify_csv_output(data)["rows"]
+        guarded += marked
+        tables.append((name, data))
+    if not tables:
+        checks.reject("convert_failed")
+    found = dict(sheets=len(tables), rows=rows, guarded_cells=guarded)
+    if len(tables) == 1:
+        return tables[0][1], found
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as package:
+        for name, data in tables:
+            package.writestr(f"{name}.csv", data)
+    return output.getvalue(), found
 
 
 # ---------------------------------------------------------------------------------------------

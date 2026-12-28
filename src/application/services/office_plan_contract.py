@@ -1203,6 +1203,48 @@ def sheet_layout(value, rows, sheets):
     return clean
 
 
+PIVOT_KEYS = (
+    "source",
+    "range",
+    "at",
+    "row",
+    "column",
+    "value",
+    "rows",
+    "columns",
+    "caption",
+    "blank",
+)
+
+
+def sheet_pivot(value, sizes, own):
+    """Check a PivotTable the host made (ADR-243): both ranges on their sheets, fields in it."""
+    keys(value, PIVOT_KEYS)
+    if value["source"] not in sizes or value["source"] == own:
+        refuse()
+    for name, sheet in (("range", value["source"]), ("at", own)):
+        area = plain_range(value[name])
+        if area[2] > sizes[sheet][0] or area[3] > sizes[sheet][1]:
+            refuse()
+    source = plain_range(value["range"])
+    chosen = [value["row"], value["value"]]
+    chosen += [value["column"]] if value["column"] is not None else []
+    if source[1] != 1 or source[0] == source[2] or len(set(chosen)) != len(chosen):
+        refuse()
+    if any(type(place) is not int or not 0 <= place < source[3] for place in chosen):
+        refuse()
+    listed = (value["rows"], value["columns"])
+    if any(type(names) is not list or len(names) > 400 for names in listed):
+        refuse()
+    if not value["rows"] or bool(value["columns"]) != (value["column"] is not None):
+        refuse()
+    clean = dict(value, blank=boolean(value["blank"]))
+    for key in ("rows", "columns"):
+        clean[key] = [text(name, 2000, empty=False) for name in value[key]]
+    clean["caption"] = text(value["caption"], 120, empty=False, single_line=True)
+    return clean
+
+
 def validate_workbook_plan(value):
     """Validate a whole workbook plan: sheets, cells, formulas and charts."""
     keys(value, ("title", "sheets"))
@@ -1214,7 +1256,7 @@ def validate_workbook_plan(value):
         keys(
             sheet,
             ("name", "rows"),
-            ("header", "column_widths", "freeze", "charts", "layout"),
+            ("header", "column_widths", "freeze", "charts", "layout", "pivot"),
         )
         names.append(sheet_name(sheet["name"]))
     if len({name.casefold() for name in names}) != len(names):
@@ -1262,6 +1304,8 @@ def validate_workbook_plan(value):
         )
         if sheet.get("layout") is not None:
             clean[-1]["layout"] = sheet_layout(sheet["layout"], normalized, names)
+        if sheet.get("pivot") is not None:
+            clean[-1]["pivot"] = sheet["pivot"]
     if cells == 0:
         refuse()
     # Charts are checked once every sheet's size is known, since one may read a later sheet.
@@ -1271,6 +1315,8 @@ def validate_workbook_plan(value):
             workbook_chart(chart, entry["name"], sizes, rows_by_sheet)
             for chart in entry["charts"]
         ]
+        if entry.get("pivot"):
+            entry["pivot"] = sheet_pivot(entry["pivot"], sizes, entry["name"])
         # A default chart goes right of the sheet's own data.
         column = column_letters(min(sizes[entry["name"]][1] + 2, MAX_COLUMN))
         place_default_charts(entry["charts"], column)
@@ -1980,11 +2026,22 @@ CONVERT_PAIRS = {
     ("csv", "xlsx"): (CSV_IMPORT, "xlsx:Calc MS Excel 2007 XML"),
     ("xlsx", "csv"): (None, "csv:Text - txt - csv (StarCalc):44,34,76,1"),
 }
+# Pairs only a download asks for: one CSV for each sheet of a workbook, in a ZIP. A workbook of
+# one sheet comes back as that CSV.
+SHEETS = "sheets"
+DOWNLOAD_PAIRS = {
+    ("xlsx", SHEETS): (
+        None,
+        "csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,-1",
+    ),
+}
 
 
 def convert_pair(source, target):
     """Return the fixed LibreOffice filters for an allowlisted pair, or refuse."""
     pair = (source, target)
+    if pair in DOWNLOAD_PAIRS:
+        return DOWNLOAD_PAIRS[pair]
     if pair not in CONVERT_PAIRS:
         refuse("convert_pair_unsupported")
     return CONVERT_PAIRS[pair]

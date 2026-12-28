@@ -127,7 +127,7 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
     })],
     model: () => [
       modelStatusView({ switchStack }),
-      field("Mức reasoning mặc định", select(PRESETS, settings.preset, (value) => updateSettings({ preset: value })), "Mỗi hội thoại có thể đổi riêng ngay ở khung chat."),
+      field("Mức reasoning mặc định", select(PRESETS, settings.preset, (value) => updateSettings({ preset: value })), "Áp dụng cho câu trả lời; tệp Word, Excel, slide luôn soạn ở mức Fast. Mỗi hội thoại có thể đổi riêng ngay ở khung chat."),
       autoCompactField(),
       h("p", { class: "muted", text: "Quy tắc cho mọi cuộc trò chuyện nằm ở mục Hướng dẫn tùy chỉnh (AEVRA.md). Mỗi hội thoại vẫn có thể thêm system message riêng bằng nút + trong khung chat." }),
     ],

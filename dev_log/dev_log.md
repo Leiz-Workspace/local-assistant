@@ -10232,3 +10232,13 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đã sửa:** tiếng động là một bản liền cho cả clip, cộng một lớp nền không nhìn hình; clip hội thoại chỉ dùng lớp không nhìn hình; ảnh gần là chân dung đầu và vai, không cử chỉ; clip chỉ quay một nơi thì mọi góc cắt từ một ảnh lớn; giữ dấu "?" và "!" ở câu ngắn, ưu tiên giọng nói chuyện tự nhiên.
 - **Chưa sửa được bằng model đang có:** nhấn nhá trong lời nói và khẩu hình tiếng Việt. Chờ chủ dự án quyết định có thử model mới không.
 - **Còn lại:** chưa bật trên máy chủ; chưa quay clip mới với các ảnh kiểu mới.
+
+## 2026-12-29 — ADR-243: tra web khi soạn tệp, xưng hô, tải nhiều định dạng, PivotTable
+
+- **Yêu cầu của chủ dự án:** đo xem Balanced, Deep có làm tệp đúng hơn Fast không; truyện còn sai xưng hô không; sai kiến thức thì tra web rồi tự sửa; PivotTable thật; tải tệp ở định dạng khác.
+- **Đo ba mức với model thật:** suy luận lâu hơn không làm tệp đúng hơn. Balanced làm sai 4/5 bảng Excel, Deep chậm gấp nhiều lần và sai kiến thức nặng nhất. Tệp vẫn soạn ở mức Fast, trang cài đặt nói rõ điều đó.
+- **Làm** (nhánh `feat/checked-facts`): tra web trước khi viết và đối chiếu sau khi viết cho bài viết, slide; app định cặp xưng hô của truyện; tải CSV, PDF và định dạng khác; PivotTable gốc của Excel; thêm mẫu tiết kiệm nhiều khoản, lương theo ngày công (kho Excel 167 mẫu); số lượng không lấy từ số tiền; số điện thoại trên slide chỉ lấy từ lời người dùng.
+- **Đã làm thử rồi bỏ:** nối mức suy luận vào bước soạn tệp; soát từng câu thoại sau khi viết (sửa hỏng nhiều hơn sửa đúng).
+- **Test:** 207 tệp test liên quan: 9.332 đạt, 27 bỏ qua, 60 trượt. Cả 60 thuộc nhóm cần dữ liệu riêng hoặc dịch vụ thật không có trong bản sao này (52 oracle, 4 integration, 4 TTS). Giao diện 757/757 đạt. Không chạy cả bộ test trên máy này.
+- **Giới hạn:** truyện là bản nháp, bốn trên bảy truyện còn vài câu lẫn xưng hô; bài viết vẫn có thể sót lỗi kiến thức; PivotTable đã mở bằng LibreOffice, chưa mở bằng Microsoft Excel.
+- **Còn lại:** duyệt merge, khởi động lại, thử trên web.
