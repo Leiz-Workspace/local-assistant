@@ -41,6 +41,7 @@ from apps.harness import (
     stack_switch,
 )
 from apps.harness.answer_denials import (
+    with_own_name,
     with_proposal_note,
     with_right_counts,
     without_denial,
@@ -2653,6 +2654,16 @@ def answer_for_unaccented(result, messages):
     return answer if answer != result.answer else None
 
 
+def answer_in_own_name(result, messages):
+    """The answer about a new file without the word "Host" for Aevra, or None as it is."""
+    if not getattr(result, "artifacts", None):
+        return None
+    shown = with_own_name(result.answer, "\n".join(raw_user_texts(messages)))
+    if shown is not None:
+        LOGGER.info("answer_own_name_corrected")
+    return shown
+
+
 def answer_with_held_figures(result, messages, today=None):
     """The answer without dates and sums that no source of the turn has, or None as it is.
 
@@ -4055,6 +4066,9 @@ async def run_agent_registry(
         own_terms = answer_for_unaccented(result, messages)
         if own_terms is not None:
             result.answer = own_terms
+        own_name = answer_in_own_name(result, messages)
+        if own_name is not None:
+            result.answer = own_name
         held = answer_with_held_figures(result, messages)
         if held is not None:
             result.answer = held

@@ -50,6 +50,25 @@ def without_denial(answer, request):
     return shown if dropped and shown else None
 
 
+# The notes a tool leaves for the model call the program "host"; a person knows it as Aevra.
+OWN_NAME = re.compile(
+    r"(?<![\w./:@`-])(?:host|harness)(?=\**[ \t]+(?:đã|đang|sẽ|vừa|tự|chưa|không|cũng)\b)",
+    re.IGNORECASE,
+)
+
+
+def with_own_name(answer, said):
+    """The answer with "Aevra" where it calls the program "Host", or None as it is.
+
+    Live 2026-12-28 an answer began "Host đã tạo thành công 2 tệp", words of the tool's own
+    note. ``said`` is what the user wrote: in a talk about a host the word keeps its meaning.
+    """
+    if re.search(r"host|harness", said, re.IGNORECASE):
+        return None
+    shown = OWN_NAME.sub("Aevra", answer)
+    return shown if shown != answer else None
+
+
 PROPOSAL = re.compile(
     r"\b(?:de xuat|goi y|mac dinh|gia dinh|uoc tinh|tam dat|tu (?:dong )?(?:dat|dien|them|chon)|"
     r"(?:chua|khong) (?:cho|cung cap|neu|noi)|(?:la|du lieu) mau|(?:dien|ghi) tu dong|tam ghi|"
