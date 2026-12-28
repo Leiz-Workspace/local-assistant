@@ -69,8 +69,9 @@ GPU_ROW_STATES = {
     "resuming": "running",
 }
 # The injected review hook (L1 classifiers, L2 CORE vision review, AI label) runs under its own
-# bound: this long for each shot of a silent clip, which is reviewed shot by shot.
-REVIEW_SECONDS = 420
+# bound: this long for each shot of a silent clip, which is reviewed shot by shot. It covers the
+# sampler, the classifiers and the longest wait for a busy CORE (media_review.VISION_WAIT_SECONDS).
+REVIEW_SECONDS = 720
 # The job a prepare or review hook is running for (audit lines only; set per job task).
 CURRENT_JOB = contextvars.ContextVar("generation_job", default=None)
 DETAIL_KEYS = 16

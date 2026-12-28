@@ -10173,3 +10173,4 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Còn lại:** chưa quay clip 30 giây thật. Thời gian của câu chuyện ("chạy bộ 5 phút") còn bị đọc thành độ dài clip.
 - **Tiếng động:** đã đo Stable Audio 3 Medium, MOSS-SoundEffect v2 và HunyuanVideo-Foley cạnh chat; chờ chủ dự án nghe và chọn, chưa nối vào app.
 - Clip thử lại có nhạc trên bản `948e0fb6`: nhạc nghe rõ từ giây 0,05 (ADR-235 §3.1).
+- **Đã bật** 18:26 (PR #384). Clip 30 giây thật đầu tiên quay xong trong 16 phút nhưng không lưu được: bước xem lại hết giờ ở cảnh 4 vì một phiên khác đang dùng CORE. Sửa ở nhánh `fix/clip-review-waits`: bước xem lại chờ tới 5 phút mỗi cảnh, bộ lọc giữ nguyên (ADR-227 §17.2). Chưa quay lại clip.

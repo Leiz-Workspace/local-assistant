@@ -475,7 +475,9 @@ export function videoLine(record, { local = true, stored = false, shared = {} } 
   line.cancel = !record.cancelRequested;
   if (record.unreachable) return { ...line, text: "Mất liên lạc với máy chủ nên chưa biết video tới đâu.", tone: "error", running: false, check: true };
   if (record.cancelRequested) return { ...line, text: "Đang hủy. Nếu máy đang tạo video, chat chỉ chạy lại sau ít phút." };
-  if (record.phase) line.text = PHASE_TEXT[record.talk && record.phase === "first_frame" ? "scenes" : record.phase];
+  // The last phase stays on the job after filming; from then on the state says what happens.
+  const phased = record.phase && !["reviewing", "publishing"].includes(record.state);
+  if (phased) line.text = PHASE_TEXT[record.talk && record.phase === "first_frame" ? "scenes" : record.phase];
   else if (record.talk && record.state === "preparing") line.text = PHASE_TEXT.scenes;
   else if (record.shots > 1 && record.state === "preparing") line.text = `Đang kiểm tra mô tả và chia thành ${record.shots} cảnh quay…`;
   if (record.phase === "first_frame" && !record.talk && record.total > 1) line.text = `Đang vẽ ảnh mở đầu cho cảnh ${record.step} trên ${record.total}…`;

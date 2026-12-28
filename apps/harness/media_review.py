@@ -69,6 +69,14 @@ LABEL_MODES = assistant_flags.MEDIA_AI_LABEL_MODES
 # Frames of a finished MP4 the classifiers and the contact sheet see (VID-1 review profile cap).
 REVIEW_FRAMES = 8
 VISION_SECONDS = 60
+# A clip took minutes of filming with chat stopped, so its L2 review asks again while CORE is only
+# busy with another caller (ADR-227 §17.2). An answer, whatever it says, is never asked for twice.
+PATIENT_KINDS = frozenset({"video", "dialogue"})
+VISION_WAIT_SECONDS = 300
+VISION_RETRY_SECONDS = 5
+BUSY_CODES = frozenset(
+    {"image_chat_model_timeout", "image_chat_model_failed", "image_chat_unavailable"}
+)
 IMAGE_INPUT_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 # Bound of one L1 input screen: at most one face video is sampled, then one classifier run.
 INPUT_SCREEN_SECONDS = SAMPLER_WALL_SECONDS + CLASSIFIER_WALL_SECONDS
@@ -101,14 +109,17 @@ def audit(layer, kind, code, sampled=0, flagged=0, started=None):
 
 
 class CoreVisionReviewer:
-    """Ask CORE vision once, with the fixed rubric, whether a contact sheet is SAFE."""
+    """Ask CORE vision, with the fixed rubric, whether a contact sheet is SAFE."""
 
     def __init__(self, adapter=None):
         """Bind the image-chat adapter (guarded like every CORE vision path); built lazily."""
         self.adapter = adapter
 
     async def __call__(self, png, width, height, kind):
-        """Return None when CORE answers exactly SAFE; raise MediaSafetyError otherwise."""
+        """Return None when CORE answers exactly SAFE; raise MediaSafetyError otherwise.
+
+        The sheet of a clip waits a bounded time for a busy CORE; no answer in that time refuses.
+        """
         from src.application.ports.vision_chat import NormalizedImage
         from src.application.services.ocr_contract import OCR_VERSION
 
@@ -121,16 +132,36 @@ class CoreVisionReviewer:
             adapter = self.adapter = CoreVisionChatAdapter()
         digest = hashlib.sha256(png).hexdigest()
         image = NormalizedImage(digest, png, digest, width, height, OCR_VERSION)
-        try:
-            async with asyncio.timeout(VISION_SECONDS):
-                completion = await adapter.complete_image(
-                    image=image, question=review_question(kind)
+        started = time.monotonic()
+        while True:
+            try:
+                async with asyncio.timeout(VISION_SECONDS):
+                    completion = await adapter.complete_image(
+                        image=image, question=review_question(kind)
+                    )
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                waited = time.monotonic() - started
+                busy = (
+                    isinstance(error, TimeoutError)
+                    or getattr(error, "code", None) in BUSY_CODES
                 )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # Timeout, CORE down or paused, model mismatch, invalid answer: refuse.
-            raise MediaSafetyError("media_review_unavailable") from None
+                if (
+                    not busy
+                    or kind not in PATIENT_KINDS
+                    or waited >= VISION_WAIT_SECONDS
+                ):
+                    # Model mismatch, invalid answer, or CORE stayed busy, down or paused: refuse.
+                    raise MediaSafetyError("media_review_unavailable") from None
+            LOGGER.info(
+                "media_review_waiting job_id=%s kind=%s waited_s=%d",
+                CURRENT_JOB.get() or "-",
+                kind,
+                int(waited),
+            )
+            await asyncio.sleep(VISION_RETRY_SECONDS)
         code = review_code(getattr(completion, "content", None))
         if code is not None:
             raise MediaSafetyError(code)
