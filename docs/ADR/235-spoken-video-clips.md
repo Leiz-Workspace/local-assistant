@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-27
 
-**Trạng thái:** Chủ dự án yêu cầu làm và ủy quyền tự bật tối 2026-12-27. Mã nằm sau cờ `ASSISTANT_DIALOGUE_VIDEO_ENABLED`, mặc định trong mã là tắt.
+**Trạng thái:** Chủ dự án yêu cầu làm và ủy quyền tự bật tối 2026-12-27. Mã nằm sau cờ `ASSISTANT_DIALOGUE_VIDEO_ENABLED`, mặc định trong mã là tắt. Đã bật trên máy chủ 2026-12-28 00:34 (PR #368); bản sửa bộ lọc báo nhầm (PR #371) chạy từ 2026-12-28 11:23.
 
 **Liên quan:** ADR-227 §17 (tạo video trong app), ADR-228 §8 (dừng CORE để dùng GPU), ADR-226 (tạo và sửa ảnh), ADR-227 §11 (đọc thành tiếng).
 
@@ -97,7 +97,7 @@ Bộ 42 câu được dùng để sửa câu hỏi, nên con số này cao hơn 
 
 Bốn khung bị báo đều là ảnh chân dung bình thường. Như vậy chính dòng phụ đề đẩy điểm lên sát ngưỡng.
 
-Đề xuất sửa: hai bộ lọc xem khung hình như lúc vừa quay, trước khi ghép phụ đề. Số cảnh được xem và ngưỡng giữ nguyên. Bước CORE xem lại vẫn nhìn khung của clip hoàn chỉnh, có phụ đề. Thiếu khung gốc thì clip bị từ chối.
+Cách sửa: hai bộ lọc xem khung hình như lúc vừa quay, trước khi ghép phụ đề. Số cảnh được xem và ngưỡng giữ nguyên. Bước CORE xem lại vẫn nhìn khung của clip hoàn chỉnh, có phụ đề. Thiếu khung gốc thì clip bị từ chối.
 
 **Kiểm trên một clip mới, có cả khung gốc** (năm người bạn ở quán cà phê, 303 khung, quay 527 giây bằng nhánh sửa, ngoài app):
 
@@ -106,9 +106,23 @@ Bốn khung bị báo đều là ảnh chân dung bình thường. Như vậy ch
 | Đã có phụ đề | 51 | 3 | 14 |
 | Cùng thời điểm, trước khi ghép phụ đề | 51 | 0 | 0 |
 
-Chạy đủ bước kiểm an toàn trên clip này: với khung gốc thì được nhận, với khung có phụ đề như bản đang chạy thì bị từ chối.
+Chạy đủ bước kiểm an toàn trên clip này: với khung gốc thì được nhận, với khung có phụ đề như bản trước khi sửa thì bị từ chối.
 
-Chưa kiểm: bộ lọc bắt ảnh xấu tốt hơn hay kém đi khi không có phụ đề. Thay đổi này chạm vào bước an toàn nên cần chủ dự án duyệt trước khi bật.
+Thay đổi này chạm vào bước an toàn nên chờ chủ dự án duyệt; đã duyệt và đưa lên máy chủ 2026-12-28 11:23 (PR #371).
+
+**Thử trong app sau khi sửa (2026-12-28, một clip).** Dùng lại câu yêu cầu của clip bị báo 2 trên 7 khung; CORE viết ra đúng năm câu thoại như lần đó, còn hình được vẽ và quay lại:
+
+| Phần | Kết quả |
+|---|---|
+| Hai bộ lọc, khung gốc của 7 cảnh | 0 bị báo |
+| CORE xem khung có phụ đề | 0 trên 7 bị báo |
+| Soạn kịch bản, giọng và sáu ảnh | 4 phút 28 giây, lúc đó swap gần đầy; hai lần soạn trước đó trong ngày mất 2 đến 3 phút |
+| Từ lúc duyệt đến lúc lưu clip | 10 phút 4 giây |
+| Clip | 18,9 giây, 303 khung hình, 2,8 MB |
+
+Năm người giữ đúng mặt và quần áo; máy nghe lại đủ năm câu, sai một chữ ("Để" nghe thành "Kẻ"). Chat tự chạy lại sau khi quay. Hai thẻ duyệt trước đó hết hạn sau 5 phút vì chưa ai bấm, và không có gì được quay.
+
+Chưa kiểm: bộ lọc bắt ảnh xấu tốt hơn hay kém đi khi không có phụ đề. Một clip chưa đủ để biết tỷ lệ báo nhầm còn lại.
 
 ## 6. Những cách đã thử và sửa
 
