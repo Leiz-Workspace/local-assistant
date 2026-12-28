@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import re
 
+from src.application.services import deck_figures
 from src.application.services.file_claim_guard import fold
+from src.application.services.plan_wording import worked_out
+from src.application.services.stated_details import money
 from src.application.services.vietnam_calendar import make_date
 from src.application.services.vietnamese_money import amounts
 
@@ -85,6 +88,7 @@ SCHEMA = {
         }
     },
 }
+PERIOD = re.compile(r"(?:tháng|năm) \d{1,2}", re.IGNORECASE)
 # Words that name anybody's office, people or premises; nobody has to give them.
 GENERAL = re.compile(
     r"(?:(?:ban|bo phan|phong|don vi|to) (?:quan ly|giam doc|giam hieu|to chuc|lanh dao|"
@@ -188,6 +192,34 @@ def _is_given_sum(quote, source):
     return said <= given | {price * count for price in given for count in counts}
 
 
+def _is_worked_out(quote, source):
+    """True for a total, a rest or a share that follows from the figures of the source.
+
+    Measured 2026-12-29: "175" (435 less 260 million) and "90%" (60% and 30%) were called made
+    up. A bare figure stands under a title that holds its unit.
+    """
+    figures = deck_figures.NUMBER.findall(quote)
+    shares = [
+        float(share.replace(",", "."))
+        for share in re.findall(r"(\d{1,3}(?:[.,]\d+)?)\s*%", source)
+    ]
+    if "%" in quote:
+        found, scales = worked_out(shares) | {100.0}, (1,)
+    elif figures == [quote]:
+        found, scales = worked_out(list(money(source))), (1, 1e3, 1e6, 1e9)
+    else:
+        return False
+    return bool(figures) and all(
+        any(
+            abs(value * scale - one) < 1e-6 * max(1, one)
+            for value in deck_figures.readings(figure)
+            for scale in scales
+            for one in found
+        )
+        for figure in figures
+    )
+
+
 def _days(text, today):
     """The dates of a text; without a year, the next time that day comes."""
     found = []
@@ -259,12 +291,16 @@ def unsupplied(items, lines, source, today, told=(), report=False):
         words = re.findall(r"\w+", fold(quote))
         if not words or GENERAL.fullmatch(" ".join(words)):
             continue
+        if PERIOD.fullmatch(quote) and lines[line - 1].startswith(quote):
+            # The name of a row to fill in, not a time that was set.
+            continue
         numbers = _numbers(quote, years)
         if numbers:
             if (
                 numbers <= known_numbers
                 or _between(quote, source, today)
                 or _is_given_sum(quote, source)
+                or _is_worked_out(quote, source)
             ):
                 continue
         elif item["kind"] in COUNTED:

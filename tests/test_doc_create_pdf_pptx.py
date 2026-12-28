@@ -295,8 +295,14 @@ async def test_pptx_plans_a_deck_and_stores_a_verified_artifact(store, caplog):
     assert outcome.result["slides"] == 4 and outcome.result["tables"] == 1
     assert outcome.result["notes"] == 1 and outcome.result["tool"] == "deck.create_pptx"
     assert office.calls == [("create", "pptx", ())]
-    # The second question picks the look of the deck (ADR-236).
-    call, look = planner.calls
+    # The first question picks the outline (ADR-242), the last one the look (ADR-236).
+    outline, call, look = planner.calls
+    assert set(outline["schema"]["properties"]) == {
+        "about",
+        "outline",
+        "user_parts",
+        "sample_figures",
+    }
     assert set(look["schema"]["properties"]) == {
         "designs",
         "look_asked",
@@ -349,7 +355,8 @@ async def test_pptx_places_only_offered_images(store, monkeypatch):
     )
     assert outcome.code == "create_failed"
     assert office.calls == [("create", "pptx", (image["id"],))]
-    schema = planner.calls[0]["schema"]
+    # The first question picks the outline (ADR-242).
+    schema = planner.calls[1]["schema"]
     assert schema == without_east_asian(
         response_schema("pptx", allow_images=True, image_ids=(image["id"],))
     )
@@ -532,6 +539,7 @@ def test_deck_schema_is_closed_per_layout():
         "bullets",
         "two_column",
         "table",
+        "chart",
     ]
     assert all(item["additionalProperties"] is False for item in variants)
     assert schema["properties"]["slides"]["maxItems"] == MAX_SLIDES

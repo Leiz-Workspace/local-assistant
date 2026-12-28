@@ -13,6 +13,7 @@ from src.application.services.sheet_templates import (
     waiting,
     without_count,
 )
+from src.application.services.sheet_charts import told as told_charts
 
 MOST_NAMES, MOST_WAITING, MOST_COLUMNS, MOST_RESULTS = 6, 10, 16, 8
 
@@ -91,6 +92,8 @@ def sheet_answer(template, values, lost=(), doubtful=(), results=(), reply=""):
     if results:
         told = [f"{name}: {value}" for name, value in results]
         lines.append(f"- Kết quả hiện tại: {listed(told, MOST_RESULTS)}.")
+    if charts := told_charts(values.get("charts") or {}):
+        lines.append(f"- Đã vẽ theo yêu cầu: {'; '.join(charts)}.")
     if left := values.get("left"):
         lines.append(
             "- **Mẫu không có ô riêng cho:** "

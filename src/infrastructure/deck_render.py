@@ -691,6 +691,27 @@ def draw_table(page, rows):
                     run._r.get_or_add_rPr().insert(0, parse_xml(color))
 
 
+def draw_chart_page(page, item):
+    """The chart of a slide, with its few points in a panel beside it."""
+    from src.infrastructure.deck_charts import draw_chart, with_points
+
+    box = tuple(map(int, page.body))
+    if item["points"]:
+        box, side = with_points(box, GAP)
+        size = style.fitting_size(
+            item["points"], CARD_SIZES, side[2] - 2 * PAD, side[3] - 2 * PAD
+        )
+        fill = page.design["card"]["fill"]
+        color = ink(page.colors, fill) if fill else "dk1"
+        page.write(
+            side,
+            [(point, size, False, color) for point in item["points"]],
+            fill=fill,
+            anchor="ctr",
+        )
+    draw_chart(page.slide, item["chart"], box, colors=page.colors)
+
+
 DRAWN = {
     "cards": draw_cards,
     "tiles": draw_cards,
@@ -737,6 +758,8 @@ def draw_deck(deck, plan, images):
             page = Page(deck, design, TITLE_ONLY, item["title"], TITLE_SIZES)
             if form == "table":
                 draw_table(page, item["table"])
+            elif form == "chart":
+                draw_chart_page(page, item)
             elif form == "image":
                 left, top, width, height = page.body
                 place_picture(

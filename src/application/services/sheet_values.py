@@ -181,6 +181,33 @@ def middle(items):
     return float(statistics.median(values))
 
 
+def place_of(wanted, cells, kind=1.0):
+    """MATCH for an exact match; the first cell that is the same, counted from 1."""
+    if number(kind):
+        raise NoResult("MATCH")
+    for place, value in enumerate(cells, 1):
+        if value is not None and wanted is not None and compared("=", value, wanted):
+            return float(place)
+    raise SheetError("na")
+
+
+def cell_at(cells, place):
+    """INDEX of one column or one row."""
+    place = int(number(place))
+    if not isinstance(cells, list) or not 1 <= place <= len(cells):
+        raise SheetError("ref")
+    return cells[place - 1]
+
+
+def all_met(pairs):
+    """For each row whether it meets every pair of a range and its condition."""
+    ranges, wanted = pairs[::2], pairs[1::2]
+    return [
+        all(meets(value, one) for value, one in zip(row, wanted, strict=True))
+        for row in zip(*ranges, strict=True)
+    ]
+
+
 FUNCTIONS = {
     "SUM": lambda *a: float(sum(figures(a))),
     "MAX": lambda *a: max(figures(a), default=0.0),
@@ -204,6 +231,16 @@ FUNCTIONS = {
             if meets(a, wanted) and not isinstance(b, str)
         )
     ),
+    "SUMIFS": lambda sums, *pairs: float(
+        sum(
+            number(value)
+            for value, met in zip(sums, all_met(pairs), strict=True)
+            if met and not isinstance(value, str)
+        )
+    ),
+    "COUNTIFS": lambda *pairs: float(sum(all_met(pairs))),
+    "MATCH": place_of,
+    "INDEX": cell_at,
     "RANK": lambda value, cells: 1.0 + sum(v > number(value) for v in figures([cells])),
     "EDATE": month_later,
     "YEAR": lambda day: float((DAY_ZERO + timedelta(days=int(number(day)))).year),

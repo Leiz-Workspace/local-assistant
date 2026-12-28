@@ -1498,3 +1498,22 @@ def review_lines(
             + ". Hãy nêu ngắn gọn để người dùng điền."
         )
     return lines
+
+
+def repeated_points(plan):
+    """The titles of slides with the same point twice, a letter or number before it aside.
+
+    Measured 2026-12-29: two questions of a quiz had "Cá heo" for all four choices.
+    """
+    titles = []
+    for slide in plan["slides"]:
+        points = [
+            fold(re.sub(r"^\s*(?:[A-Ha-h]|\d{1,2})[.):]\s*", "", point))
+            for point in slide.get("bullets") or ()
+        ]
+        # Lines left open for the user, "1. ……" and "2. ……", are no repetition: they had a whole
+        # deck planned twice, in 112 seconds.
+        points = [point for point in points if re.search(r"\w", point)]
+        if len(set(points)) < len(points):
+            titles.append(slide["title"])
+    return titles

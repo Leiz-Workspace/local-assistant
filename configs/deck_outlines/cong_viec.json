@@ -1,0 +1,220 @@
+{
+ "about": "Khung nội dung slide theo công việc, soạn riêng cho kho này (ADR-242).",
+ "outlines": [
+  {"id": "khung-bao-cao-kinh-doanh", "name": "Báo cáo kết quả kinh doanh", "group": "Công việc, kinh doanh", "use": "báo cáo doanh thu, lợi nhuận theo quý, tháng, năm cho lãnh đạo", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên báo cáo, kỳ báo cáo, đơn vị", "own": true},
+   {"title": "Kết quả chính", "form": "numbers", "say": "hai đến bốn con số quan trọng nhất của kỳ", "own": true},
+   {"title": "Doanh thu theo thời gian", "form": "chart", "say": "doanh thu từng tháng hoặc từng kỳ", "own": true},
+   {"title": "Cơ cấu doanh thu", "form": "chart", "say": "tỷ trọng theo sản phẩm, khu vực hoặc kênh bán", "own": true},
+   {"title": "Thực hiện so với kế hoạch", "form": "table", "say": "chỉ tiêu, kế hoạch, thực hiện, tỷ lệ đạt", "own": true},
+   {"title": "Chi phí và lợi nhuận", "form": "table", "say": "các khoản chi chính, lợi nhuận", "own": true},
+   {"title": "Điều làm tốt và chưa tốt", "form": "two_column", "say": "nhận xét rút ra từ số liệu đã cho; trái là làm tốt, phải là chưa tốt"},
+   {"title": "Nguyên nhân", "form": "cards", "say": "nguyên nhân có thể có, viết “có thể do”, và cách kiểm tra"},
+   {"title": "Kế hoạch kỳ tới", "form": "steps", "say": "việc sẽ làm theo mốc thời gian"},
+   {"title": "Đề xuất", "form": "bullets", "say": "điều cần lãnh đạo quyết định hoặc hỗ trợ"}
+  ]},
+  {"id": "khung-bao-cao-cong-viec", "name": "Báo cáo công việc", "group": "Công việc, kinh doanh", "use": "báo cáo tuần, tháng của cá nhân hoặc phòng ban", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên phòng hoặc người báo cáo, kỳ báo cáo", "own": true},
+   {"title": "Tóm tắt", "form": "bullets", "say": "ba ý quan trọng nhất của kỳ", "own": true},
+   {"title": "Việc đã xong", "form": "table", "say": "việc, người làm, kết quả", "own": true},
+   {"title": "Việc đang làm", "form": "table", "say": "việc, tiến độ, ngày dự kiến xong", "own": true},
+   {"title": "Số liệu", "form": "chart", "say": "chỉ số chính của kỳ, so với kỳ trước", "own": true},
+   {"title": "Khó khăn", "form": "cards", "say": "mỗi khó khăn kèm ảnh hưởng", "own": true},
+   {"title": "Việc kỳ tới", "form": "steps", "say": "việc và thời hạn", "own": true},
+   {"title": "Cần hỗ trợ", "form": "bullets", "say": "điều cần cấp trên hoặc phòng khác giúp", "own": true}
+  ]},
+  {"id": "khung-tong-ket-nam", "name": "Tổng kết năm", "group": "Công việc, kinh doanh", "use": "hội nghị tổng kết cuối năm của công ty, đội nhóm", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên hội nghị, năm, đơn vị", "own": true},
+   {"title": "Một năm nhìn lại", "form": "bullets", "say": "bối cảnh và điều đáng nhớ", "own": true},
+   {"title": "Những con số của năm", "form": "numbers", "say": "hai đến bốn con số nổi bật", "own": true},
+   {"title": "Kết quả theo từng quý", "form": "chart", "say": "một chỉ số chính qua bốn quý", "own": true},
+   {"title": "Việc lớn đã hoàn thành", "form": "cards", "say": "tên việc và kết quả", "own": true},
+   {"title": "Khen thưởng", "form": "table", "say": "tập thể, cá nhân, thành tích", "own": true},
+   {"title": "Bài học", "form": "two_column", "say": "trái là nên giữ, phải là cần đổi"},
+   {"title": "Mục tiêu năm tới", "form": "numbers", "say": "các chỉ tiêu chính", "own": true},
+   {"title": "Lộ trình năm tới", "form": "steps", "say": "việc theo từng quý"},
+   {"title": "Lời cảm ơn", "form": "bullets", "say": "cảm ơn đội ngũ, đối tác"}
+  ]},
+  {"id": "khung-ke-hoach-kinh-doanh", "name": "Kế hoạch kinh doanh", "group": "Công việc, kinh doanh", "use": "trình bày kế hoạch mở cửa hàng, công ty, ngành hàng mới", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên kế hoạch, người trình bày", "own": true},
+   {"title": "Ý tưởng kinh doanh", "form": "bullets", "say": "bán gì, cho ai, vì sao bây giờ"},
+   {"title": "Khách hàng", "form": "cards", "say": "từng nhóm khách và điều họ cần"},
+   {"title": "Thị trường và đối thủ", "form": "table", "say": "đối thủ, điểm mạnh, điểm yếu, khác biệt của mình", "own": true},
+   {"title": "Sản phẩm và giá", "form": "table", "say": "sản phẩm, giá bán, giá vốn", "own": true},
+   {"title": "Kế hoạch bán hàng", "form": "cards", "say": "kênh bán và cách thu hút khách"},
+   {"title": "Vận hành", "form": "steps", "say": "các bước từ chuẩn bị tới phục vụ khách"},
+   {"title": "Vốn đầu tư", "form": "chart", "say": "các khoản đầu tư ban đầu", "own": true},
+   {"title": "Doanh thu và lợi nhuận dự kiến", "form": "chart", "say": "dự kiến theo tháng hoặc năm", "own": true},
+   {"title": "Rủi ro và cách xử lý", "form": "two_column", "say": "trái là rủi ro, phải là cách xử lý tương ứng"},
+   {"title": "Lộ trình", "form": "steps", "say": "các mốc triển khai"}
+  ]},
+  {"id": "khung-goi-von", "name": "Gọi vốn khởi nghiệp", "group": "Công việc, kinh doanh", "use": "trình bày với nhà đầu tư, cuộc thi khởi nghiệp, pitch deck", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên công ty, một câu nói rõ làm gì", "own": true},
+   {"title": "Vấn đề", "form": "cards", "say": "nỗi khổ của khách hàng, ai gặp phải"},
+   {"title": "Giải pháp", "form": "bullets", "say": "sản phẩm giải quyết vấn đề thế nào"},
+   {"title": "Sản phẩm hoạt động ra sao", "form": "steps", "say": "các bước khách dùng sản phẩm"},
+   {"title": "Quy mô thị trường", "form": "numbers", "say": "số khách, giá trị thị trường", "own": true},
+   {"title": "Mô hình doanh thu", "form": "cards", "say": "nguồn thu và cách tính giá"},
+   {"title": "Kết quả tới nay", "form": "chart", "say": "số khách hoặc doanh thu theo thời gian", "own": true},
+   {"title": "Đối thủ", "form": "table", "say": "tiêu chí so sánh, mình và đối thủ", "own": true},
+   {"title": "Đội ngũ", "form": "cards", "say": "tên, vai trò, kinh nghiệm", "own": true},
+   {"title": "Kế hoạch tài chính", "form": "chart", "say": "doanh thu dự kiến theo năm", "own": true},
+   {"title": "Số vốn cần và cách dùng", "form": "chart", "say": "tỷ lệ dùng vốn cho từng việc", "own": true},
+   {"title": "Liên hệ", "form": "bullets", "say": "tên người liên hệ, điện thoại, email", "own": true}
+  ]},
+  {"id": "khung-gioi-thieu-cong-ty", "name": "Giới thiệu công ty", "group": "Công việc, kinh doanh", "use": "hồ sơ năng lực, giới thiệu doanh nghiệp, cửa hàng, thương hiệu", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên công ty, câu giới thiệu", "own": true},
+   {"title": "Chúng tôi là ai", "form": "bullets", "say": "lĩnh vực, nơi hoạt động, thành lập năm nào", "own": true},
+   {"title": "Tầm nhìn và giá trị", "form": "cards", "say": "mỗi giá trị một câu giải thích"},
+   {"title": "Các mốc phát triển", "form": "steps", "say": "năm và việc chính", "own": true},
+   {"title": "Sản phẩm, dịch vụ", "form": "cards", "say": "tên và lợi ích cho khách"},
+   {"title": "Năng lực", "form": "numbers", "say": "nhân sự, dự án, khách hàng", "own": true},
+   {"title": "Dự án tiêu biểu", "form": "table", "say": "dự án, khách hàng, kết quả", "own": true},
+   {"title": "Đội ngũ", "form": "cards", "say": "tên và vai trò", "own": true},
+   {"title": "Vì sao chọn chúng tôi", "form": "cards", "say": "điểm khác biệt kèm giải thích"},
+   {"title": "Liên hệ", "form": "bullets", "say": "địa chỉ, điện thoại, trang web", "own": true}
+  ]},
+  {"id": "khung-gioi-thieu-san-pham", "name": "Giới thiệu sản phẩm", "group": "Công việc, kinh doanh", "use": "ra mắt hoặc bán một sản phẩm, dịch vụ, ứng dụng", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên sản phẩm, một câu lợi ích", "own": true},
+   {"title": "Khách hàng đang gặp gì", "form": "bullets", "say": "tình huống quen thuộc mà sản phẩm giúp được"},
+   {"title": "Sản phẩm là gì", "form": "bullets", "say": "mô tả ngắn, dành cho ai", "own": true},
+   {"title": "Tính năng chính", "form": "cards", "say": "tính năng và lợi ích"},
+   {"title": "Cách dùng", "form": "steps", "say": "từng bước đơn giản"},
+   {"title": "So với cách cũ", "form": "two_column", "say": "trái là trước đây, phải là khi có sản phẩm"},
+   {"title": "Bảng giá", "form": "table", "say": "gói, giá, gồm những gì", "own": true},
+   {"title": "Câu hỏi hay gặp", "form": "cards", "say": "câu hỏi và trả lời ngắn"},
+   {"title": "Bước tiếp theo", "form": "bullets", "say": "cách mua, dùng thử, liên hệ", "own": true}
+  ]},
+  {"id": "khung-chao-dich-vu", "name": "Đề xuất cho khách hàng", "group": "Công việc, kinh doanh", "use": "chào dịch vụ, báo giá, đề xuất hợp tác gửi khách hàng hoặc đối tác", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên đề xuất, gửi ai, từ ai", "own": true},
+   {"title": "Hiểu nhu cầu của khách", "form": "bullets", "say": "điều khách đang cần", "own": true},
+   {"title": "Giải pháp đề xuất", "form": "cards", "say": "từng phần việc và lợi ích"},
+   {"title": "Phạm vi công việc", "form": "table", "say": "hạng mục, nội dung, kết quả bàn giao", "own": true},
+   {"title": "Tiến độ", "form": "steps", "say": "các giai đoạn và thời gian", "own": true},
+   {"title": "Chi phí", "form": "table", "say": "hạng mục, số tiền", "own": true},
+   {"title": "Quyền lợi hai bên", "form": "two_column", "say": "trái là bên mình, phải là phía khách"},
+   {"title": "Cam kết", "form": "cards", "say": "cam kết về chất lượng, bảo hành, hỗ trợ", "own": true},
+   {"title": "Bước tiếp theo", "form": "steps", "say": "việc cần làm để bắt đầu"}
+  ]},
+  {"id": "khung-ke-hoach-marketing", "name": "Kế hoạch tiếp thị", "group": "Công việc, kinh doanh", "use": "chiến dịch quảng cáo, truyền thông, mạng xã hội", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên chiến dịch, thời gian", "own": true},
+   {"title": "Mục tiêu", "form": "numbers", "say": "chỉ tiêu cụ thể của chiến dịch", "own": true},
+   {"title": "Khách hàng mục tiêu", "form": "cards", "say": "nhóm khách, thói quen, điều họ quan tâm"},
+   {"title": "Thông điệp", "form": "quote", "say": "một câu thông điệp chính"},
+   {"title": "Kênh truyền thông", "form": "table", "say": "kênh, nội dung, tần suất"},
+   {"title": "Lịch triển khai", "form": "steps", "say": "việc theo từng tuần hoặc giai đoạn"},
+   {"title": "Ngân sách", "form": "chart", "say": "chi phí cho từng kênh", "own": true},
+   {"title": "Đo kết quả", "form": "table", "say": "chỉ số, cách đo, mục tiêu"},
+   {"title": "Rủi ro", "form": "two_column", "say": "trái là rủi ro, phải là phương án dự phòng"}
+  ]},
+  {"id": "khung-phan-tich-swot", "name": "Phân tích SWOT", "group": "Công việc, kinh doanh", "use": "điểm mạnh, điểm yếu, cơ hội, thách thức của đơn vị, sản phẩm, bản thân", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "đối tượng phân tích", "own": true},
+   {"title": "Bối cảnh", "form": "bullets", "say": "vì sao cần phân tích lúc này"},
+   {"title": "Điểm mạnh và điểm yếu", "form": "two_column", "say": "trái là điểm mạnh, phải là điểm yếu"},
+   {"title": "Cơ hội và thách thức", "form": "two_column", "say": "trái là cơ hội, phải là thách thức"},
+   {"title": "Dùng điểm mạnh để nắm cơ hội", "form": "cards", "say": "mỗi hướng làm một câu giải thích"},
+   {"title": "Khắc phục điểm yếu", "form": "cards", "say": "điểm yếu và cách khắc phục"},
+   {"title": "Việc ưu tiên", "form": "steps", "say": "ba đến năm việc theo thứ tự"},
+   {"title": "Kết luận", "form": "bullets", "say": "điều rút ra và lựa chọn đề nghị"}
+  ]},
+  {"id": "khung-khoi-dong-du-an", "name": "Khởi động dự án", "group": "Công việc, kinh doanh", "use": "họp bắt đầu dự án, kick-off, giao việc cho nhóm", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên dự án, ngày khởi động", "own": true},
+   {"title": "Vì sao làm dự án này", "form": "bullets", "say": "vấn đề và lợi ích"},
+   {"title": "Mục tiêu", "form": "cards", "say": "mục tiêu kèm cách biết là đã đạt", "own": true},
+   {"title": "Phạm vi", "form": "two_column", "say": "trái là có làm, phải là không làm"},
+   {"title": "Nhóm dự án", "form": "table", "say": "tên, vai trò, việc phụ trách", "own": true},
+   {"title": "Kế hoạch theo giai đoạn", "form": "steps", "say": "giai đoạn và thời gian", "own": true},
+   {"title": "Ngân sách", "form": "table", "say": "hạng mục, số tiền", "own": true},
+   {"title": "Rủi ro", "form": "cards", "say": "rủi ro và cách phòng"},
+   {"title": "Cách làm việc chung", "form": "bullets", "say": "lịch họp, nơi trao đổi, cách báo cáo"},
+   {"title": "Việc tuần đầu", "form": "table", "say": "việc, người làm, hạn", "own": true}
+  ]},
+  {"id": "khung-tien-do-du-an", "name": "Báo cáo tiến độ dự án", "group": "Công việc, kinh doanh", "use": "cập nhật tình hình dự án cho khách hàng, lãnh đạo", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên dự án, ngày báo cáo", "own": true},
+   {"title": "Tình hình chung", "form": "numbers", "say": "phần trăm hoàn thành, ngân sách đã dùng, số ngày còn lại", "own": true},
+   {"title": "Tiến độ theo hạng mục", "form": "chart", "say": "phần trăm hoàn thành từng hạng mục", "own": true},
+   {"title": "Đã hoàn thành", "form": "bullets", "say": "việc xong trong kỳ", "own": true},
+   {"title": "Đang thực hiện", "form": "table", "say": "việc, người làm, hạn, tình trạng", "own": true},
+   {"title": "Vấn đề và cách xử lý", "form": "two_column", "say": "trái là vấn đề, phải là cách xử lý", "own": true},
+   {"title": "Chi phí", "form": "table", "say": "hạng mục, dự toán, đã chi", "own": true},
+   {"title": "Việc tiếp theo", "form": "steps", "say": "việc và mốc thời gian", "own": true},
+   {"title": "Cần quyết định", "form": "bullets", "say": "điều cần người nghe chốt", "own": true}
+  ]},
+  {"id": "khung-de-xuat-y-tuong", "name": "Đề xuất ý tưởng, cải tiến", "group": "Công việc, kinh doanh", "use": "thuyết phục lãnh đạo duyệt một thay đổi, sáng kiến, mua sắm", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên đề xuất, người đề xuất", "own": true},
+   {"title": "Hiện trạng", "form": "bullets", "say": "đang làm thế nào, bất tiện ở đâu", "own": true},
+   {"title": "Hậu quả nếu giữ nguyên", "form": "cards", "say": "từng hậu quả và ảnh hưởng"},
+   {"title": "Đề xuất", "form": "bullets", "say": "thay đổi cụ thể là gì"},
+   {"title": "Cách làm", "form": "steps", "say": "các bước thực hiện"},
+   {"title": "Lợi ích", "form": "cards", "say": "lợi ích và người được lợi"},
+   {"title": "Chi phí và thời gian", "form": "table", "say": "hạng mục, chi phí, thời gian", "own": true},
+   {"title": "So sánh các phương án", "form": "table", "say": "phương án, ưu điểm, nhược điểm"},
+   {"title": "Rủi ro", "form": "two_column", "say": "trái là rủi ro, phải là cách phòng"},
+   {"title": "Xin ý kiến", "form": "bullets", "say": "điều cần duyệt, thử nghiệm từ khi nào", "own": true}
+  ]},
+  {"id": "khung-dao-tao-nhan-vien", "name": "Đào tạo nhân viên", "group": "Công việc, kinh doanh", "use": "hướng dẫn nhân viên mới, tập huấn kỹ năng, hội nhập", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên khóa học, dành cho ai", "own": true},
+   {"title": "Học xong bạn làm được gì", "form": "bullets", "say": "ba đến năm việc cụ thể"},
+   {"title": "Vì sao kỹ năng này quan trọng", "form": "cards", "say": "lý do và ví dụ ngắn"},
+   {"title": "Kiến thức cần nhớ", "form": "cards", "say": "khái niệm và giải thích dễ hiểu"},
+   {"title": "Các bước thực hiện", "form": "steps", "say": "quy trình từng bước"},
+   {"title": "Nên và không nên", "form": "two_column", "say": "trái là nên, phải là không nên"},
+   {"title": "Tình huống thực hành", "form": "bullets", "say": "một tình huống và câu hỏi thảo luận"},
+   {"title": "Lỗi hay gặp", "form": "table", "say": "lỗi, nguyên nhân, cách sửa"},
+   {"title": "Tóm tắt", "form": "bullets", "say": "những điều phải nhớ"},
+   {"title": "Câu hỏi và hỗ trợ", "form": "bullets", "say": "hỏi ai, tài liệu ở đâu", "own": true}
+  ]},
+  {"id": "khung-quy-trinh-noi-bo", "name": "Quy trình nội bộ, cách dùng phần mềm", "group": "Công việc, kinh doanh", "use": "các bước làm một việc trong cơ quan, công ty, cửa hàng, thủ tục nội bộ", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên quy trình", "own": true},
+   {"title": "Khi nào dùng quy trình này", "form": "bullets", "say": "trường hợp áp dụng, ai thực hiện"},
+   {"title": "Chuẩn bị", "form": "bullets", "say": "giấy tờ, dụng cụ, tài khoản cần có"},
+   {"title": "Các bước chính", "form": "steps", "say": "ba đến sáu bước theo thứ tự"},
+   {"title": "Chi tiết bước khó", "form": "cards", "say": "bước cần chú ý và cách làm đúng"},
+   {"title": "Ai làm việc gì", "form": "table", "say": "bước, người thực hiện, thời gian", "own": true},
+   {"title": "Lỗi thường gặp", "form": "table", "say": "lỗi, cách xử lý"},
+   {"title": "Lưu ý an toàn", "form": "bullets", "say": "điều tuyệt đối không làm"},
+   {"title": "Liên hệ khi cần", "form": "bullets", "say": "người hỗ trợ, số điện thoại", "own": true}
+  ]},
+  {"id": "khung-ket-qua-khao-sat", "name": "Kết quả khảo sát", "group": "Công việc, kinh doanh", "use": "trình bày số liệu khảo sát, thăm dò ý kiến, đánh giá", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên khảo sát, thời gian", "own": true},
+   {"title": "Mục đích khảo sát", "form": "bullets", "say": "muốn biết điều gì, để làm gì"},
+   {"title": "Cách làm", "form": "numbers", "say": "số người trả lời, số câu hỏi, số ngày", "own": true},
+   {"title": "Người tham gia", "form": "chart", "say": "cơ cấu theo tuổi, giới hoặc đơn vị", "own": true},
+   {"title": "Kết quả chính", "form": "chart", "say": "câu hỏi quan trọng nhất và tỷ lệ trả lời", "own": true},
+   {"title": "Kết quả chi tiết", "form": "table", "say": "câu hỏi, các lựa chọn, tỷ lệ", "own": true},
+   {"title": "Điều đáng chú ý", "form": "cards", "say": "nhận xét rút ra từ các tỷ lệ đã cho và ý nghĩa"},
+   {"title": "Ý kiến tiêu biểu", "form": "bullets", "say": "vài ý kiến được trích lại", "own": true},
+   {"title": "Kết luận", "form": "bullets", "say": "trả lời mục đích ban đầu"},
+   {"title": "Đề nghị", "form": "steps", "say": "việc nên làm tiếp"}
+  ]},
+  {"id": "khung-so-sanh-lua-chon", "name": "So sánh và chọn phương án", "group": "Công việc, kinh doanh", "use": "so sánh sản phẩm, nhà cung cấp, giải pháp để ra quyết định", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "cần chọn điều gì"},
+   {"title": "Nhu cầu", "form": "bullets", "say": "cần gì, giới hạn về tiền và thời gian", "own": true},
+   {"title": "Tiêu chí", "form": "cards", "say": "tiêu chí và vì sao quan trọng"},
+   {"title": "Các phương án", "form": "cards", "say": "tên phương án và mô tả ngắn", "own": true},
+   {"title": "Bảng so sánh", "form": "table", "say": "tiêu chí theo hàng, phương án theo cột"},
+   {"title": "Chi phí", "form": "chart", "say": "chi phí từng phương án", "own": true},
+   {"title": "Ưu và nhược của phương án đề nghị", "form": "two_column", "say": "trái là ưu điểm, phải là nhược điểm"},
+   {"title": "Đề nghị", "form": "bullets", "say": "chọn phương án nào, vì sao"}
+  ]},
+  {"id": "khung-tuyen-nhan-vien", "name": "Tuyển nhân viên, ngày hội việc làm", "group": "Công việc, kinh doanh", "use": "mời người ứng tuyển việc làm, ngày hội việc làm, giới thiệu vị trí đang tuyển", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên công ty, đợt tuyển", "own": true},
+   {"title": "Về chúng tôi", "form": "bullets", "say": "làm gì, quy mô, địa điểm", "own": true},
+   {"title": "Vị trí đang tuyển", "form": "table", "say": "vị trí, số lượng, yêu cầu chính", "own": true},
+   {"title": "Một ngày làm việc", "form": "steps", "say": "các khung giờ trong ngày"},
+   {"title": "Quyền lợi", "form": "cards", "say": "quyền lợi và mô tả", "own": true},
+   {"title": "Đường phát triển", "form": "steps", "say": "từ người mới tới các bậc cao hơn"},
+   {"title": "Quy trình tuyển", "form": "steps", "say": "nộp hồ sơ, phỏng vấn, thử việc"},
+   {"title": "Cách ứng tuyển", "form": "bullets", "say": "nơi nhận hồ sơ, hạn nộp, liên hệ", "own": true}
+  ]},
+  {"id": "khung-hop-doi-nhom", "name": "Họp đội nhóm", "group": "Công việc, kinh doanh", "use": "họp giao ban, sinh hoạt nhóm, động não", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên cuộc họp, ngày", "own": true},
+   {"title": "Nội dung hôm nay", "form": "bullets", "say": "các mục theo thứ tự"},
+   {"title": "Việc từ lần trước", "form": "table", "say": "việc, người làm, tình trạng", "own": true},
+   {"title": "Vấn đề cần bàn", "form": "cards", "say": "vấn đề và câu hỏi cần trả lời"},
+   {"title": "Các ý kiến, phương án", "form": "two_column", "say": "hai hướng để cả nhóm cân nhắc"},
+   {"title": "Quyết định", "form": "bullets", "say": "điều cả nhóm chốt, để trống nếu chưa có", "own": true},
+   {"title": "Phân công", "form": "table", "say": "việc, người làm, hạn", "own": true}
+  ]}
+ ]
+}

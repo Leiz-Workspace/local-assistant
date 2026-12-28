@@ -28,18 +28,20 @@ Kho mẫu Word của ADR-232 chỉ có văn bản và đơn từ. Bài văn, gi�
 - **Hỏng thì về cách cũ.** Model không trả lời được đúng khung thì tệp được lập như trước.
 - **Trình bày:** Times New Roman, đề mục là Heading của Word, mục lục thật có số trang và liên kết.
 
-## 3. Các mẫu (57)
+## 3. Các mẫu (57, từ 2026-12-29 là 59)
 
 | Nhóm | Số mẫu | Bản |
 |---|---|---|
 | Bài văn | 11 | cá nhân |
 | Giáo án (THCS/THPT, tiểu học, mầm non, hoạt động trải nghiệm) | 4 | cả hai |
-| Học tập (đề kiểm tra, phiếu bài tập, đề cương, tiểu luận…) | 6 | tùy mẫu |
+| Học tập (đề kiểm tra, phiếu bài tập, đề cương, tiểu luận, luận văn, đề cương luận văn…) | 8 | tùy mẫu |
 | Truyện và văn xuôi | 14 | cá nhân |
 | Thơ, câu đối | 12 | cá nhân |
 | Lời nói, kịch bản, thư | 10 | tùy mẫu |
 
 Khung giáo án trung học theo Phụ lục IV Công văn 5512/BGDĐT-GDTrH; tiểu học theo Phụ lục 3 Công văn 2345/BGDĐT-GDTH. Khung tiểu học được dựng từ trang hướng dẫn thuật lại, chưa đối chiếu với phụ lục gốc.
+
+Hai mẫu luận văn có thêm trang riêng ở đầu và cuối (lời cam đoan, tóm tắt, tài liệu tham khảo), khai báo bằng `front` và `back`. Phần kết quả nghiên cứu và tài liệu tham khảo để trống cho người viết: model không được tự đặt số liệu khảo sát hay tên tài liệu.
 
 ## 4. Đo với model thật
 
@@ -54,3 +56,11 @@ Khung giáo án trung học theo Phụ lục IV Công văn 5512/BGDĐT-GDTrH; ti
 - Truyện và thơ là bản nháp: đúng khung và luật, nhưng câu chữ còn sáo, có đoạn lặp ý, đôi khi lẫn một từ tiếng Anh. Đây là sức của model 9B.
 - Kiến thức do model nhớ có thể sai (năm sáng tác, chi tiết tác phẩm, lịch sử, đáp án). Bài nghị luận, đề kiểm tra và giáo án có lời nhắc đối chiếu.
 - Cảnh báo truyện thiếu đoạn kết dựa trên việc đoạn cuối có bị bỏ vì trùng hay không, không đánh giá được cái kết có hợp lý hay không.
+
+## Bổ sung 2026-12-29: khóa luận, tiểu luận viết từng mục
+
+Thêm nhóm `hoc_tap_nghien_cuu` (kho bài viết có 59 mẫu). Khóa luận thử lần đầu chỉ ra 2 trong 5 chương vì một chương vượt giới hạn độ dài của câu trả lời. Giới hạn số đoạn thì đủ 5 chương, nhưng model viết hết các mục vào mục đầu rồi chép lại ở mục sau.
+
+- **Mỗi mục là một câu trả lời riêng.** Mục bị cắt được viết lại ngắn hơn, không làm dừng cả bài. Đoạn đã có ở mục trước bị bỏ.
+- **Mục cần kết quả nghiên cứu mà người dùng chưa đưa** được đánh dấu ngay trong đề cương. Model chỉ viết mục đó sẽ trình bày gì, cần số liệu nào, đọc kết quả ra sao. Bản trước từng ghi "tương quan có ý nghĩa thống kê" khi chưa có khảo sát nào.
+- Câu trả lời kể tên các mục còn chờ số liệu.

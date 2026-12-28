@@ -851,6 +851,423 @@
      }
     }
    ]
+  },
+  {
+   "id": "nha-thuoc",
+   "name": "Sổ kho nhà thuốc theo lô và hạn dùng",
+   "group": "Ngành nghề",
+   "use": "nhà thuốc, quầy thuốc: tên thuốc, số lô, hạn dùng, nhập, bán, tồn, báo sắp hết hạn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "t",
+     "name": "Kho thuốc",
+     "title": "SỔ KHO THUỐC THEO LÔ, HẠN DÙNG",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "marks": [
+      {
+       "column": "tt",
+       "if": "OR({tt}=\"Hết hạn\",{tt}=\"Hết hàng\")",
+       "color": "red"
+      },
+      {
+       "column": "tt",
+       "if": "{tt}=\"Sắp hết hạn\"",
+       "color": "yellow"
+      }
+     ],
+     "notes": [
+      "Thuốc còn từ 90 ngày trở xuống được báo “Sắp hết hạn”. Mỗi lô ghi một dòng."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Tên thuốc, hàm lượng",
+       "width": 28
+      },
+      {
+       "key": "hc",
+       "title": "Hoạt chất",
+       "width": 20
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "lo",
+       "title": "Số lô",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "han",
+       "title": "Hạn dùng",
+       "kind": "date"
+      },
+      {
+       "key": "dau",
+       "title": "Tồn đầu",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "nhap",
+       "title": "Nhập",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "ban",
+       "title": "Bán ra",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "ton",
+       "title": "Tồn cuối",
+       "kind": "number",
+       "formula": "{dau}+{nhap}-{ban}",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      },
+      {
+       "key": "von",
+       "title": "Giá nhập",
+       "kind": "money",
+       "width": 13
+      },
+      {
+       "key": "gia",
+       "title": "Giá bán",
+       "kind": "money",
+       "width": 13
+      },
+      {
+       "key": "dt",
+       "title": "Tiền bán",
+       "kind": "money",
+       "formula": "{ban}*{gia}",
+       "when": [
+        "ban",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "gt",
+       "title": "Giá trị tồn",
+       "kind": "money",
+       "formula": "{ton}*{von}",
+       "when": [
+        "ton",
+        "von"
+       ],
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn hạn (ngày)",
+       "kind": "int",
+       "width": 10,
+       "formula": "{han}-TODAY()",
+       "when": [
+        "han"
+       ]
+      },
+      {
+       "key": "tt",
+       "title": "Tình trạng",
+       "kind": "short",
+       "width": 14,
+       "formula": "IF({ton}<=0,\"Hết hàng\",IF({han}=\"\",\"Chưa ghi hạn\",IF({han}<TODAY(),\"Hết hạn\",IF({han}-TODAY()<=90,\"Sắp hết hạn\",\"Còn hạn\"))))",
+       "when": [
+        "ten"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "phong-kham",
+   "name": "Sổ khám bệnh và thu tiền phòng khám",
+   "group": "Ngành nghề",
+   "use": "phòng khám tư, nha khoa: bệnh nhân, tuổi, chẩn đoán, tiền khám, tiền thuốc, còn thu, hẹn tái khám",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "k",
+     "name": "Khám bệnh",
+     "title": "SỔ KHÁM BỆNH VÀ THU TIỀN",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}>0)",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày khám",
+       "kind": "date"
+      },
+      {
+       "key": "ten",
+       "title": "Bệnh nhân",
+       "width": 24
+      },
+      {
+       "key": "tuoi",
+       "title": "Tuổi",
+       "kind": "int",
+       "width": 8
+      },
+      {
+       "key": "cd",
+       "title": "Lý do khám, chẩn đoán",
+       "width": 28
+      },
+      {
+       "key": "kham",
+       "title": "Tiền khám",
+       "kind": "money",
+       "width": 14,
+       "total": true,
+       "hint": "the price said for the patient"
+      },
+      {
+       "key": "xn",
+       "title": "Xét nghiệm, chụp chiếu",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "thuoc",
+       "title": "Tiền thuốc",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "tong",
+       "title": "Tổng tiền",
+       "kind": "money",
+       "formula": "{kham}+{xn}+{thuoc}",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      },
+      {
+       "key": "thu",
+       "title": "Đã thu",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn thu",
+       "kind": "money",
+       "width": 14,
+       "formula": "{tong}-{thu}",
+       "when": [
+        "tong"
+       ],
+       "total": true
+      },
+      {
+       "key": "bs",
+       "title": "Bác sĩ",
+       "width": 18
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "hen",
+       "title": "Hẹn tái khám",
+       "kind": "date"
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "cho-thue",
+   "name": "Bảng theo dõi cho thuê xe, đồ dùng",
+   "group": "Ngành nghề",
+   "use": "cho thuê xe máy, ô tô, máy móc, trang phục, bàn ghế: người thuê, số ngày, giá một ngày, tiền cọc, còn thu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "t",
+     "name": "Cho thuê",
+     "title": "THEO DÕI CHO THUÊ",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "marks": [
+      {
+       "column": "tra",
+       "if": "AND({tra}<>\"\",{tt}<>\"Đã trả\",{tra}<TODAY())",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Người thuê",
+       "width": 24
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "mon",
+       "title": "Xe, đồ thuê",
+       "width": 22
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number",
+       "width": 9,
+       "hint": "để trống nghĩa là một"
+      },
+      {
+       "key": "tu",
+       "title": "Ngày thuê",
+       "kind": "date"
+      },
+      {
+       "key": "ngay",
+       "title": "Số ngày thuê",
+       "kind": "number",
+       "until": "tu",
+       "apart": true,
+       "width": 9,
+       "total": true
+      },
+      {
+       "key": "tra",
+       "title": "Ngày trả đồ",
+       "kind": "date",
+       "formula": "{tu}+{ngay}",
+       "when": [
+        "tu",
+        "ngay"
+       ]
+      },
+      {
+       "key": "gia",
+       "title": "Giá một ngày",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "phu",
+       "title": "Phụ thu",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "tien",
+       "title": "Tiền thuê",
+       "kind": "money",
+       "formula": "IF({sl}=\"\",1,{sl})*{ngay}*{gia}+{phu}",
+       "when": [
+        "ngay",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "coc",
+       "title": "Tiền cọc",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "thu",
+       "title": "Khách đã thanh toán",
+       "kind": "money",
+       "width": 14,
+       "total": true,
+       "hint": "chỉ khi người dùng nói khách đã trả tiền; ngày trả đồ không phải là trả tiền"
+      },
+      {
+       "key": "con",
+       "title": "Còn thu",
+       "kind": "money",
+       "width": 14,
+       "formula": "{tien}-{thu}",
+       "when": [
+        "tien"
+       ],
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Tình trạng",
+       "kind": "choice",
+       "width": 13,
+       "options": [
+        "Đang thuê",
+        "Đã trả",
+        "Đặt trước"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
   }
  ]
 }

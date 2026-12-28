@@ -37,6 +37,12 @@ Thử 7 câu trên web với bản `0f979d89`: cả 7 đều ra tệp, nhưng
 14. **Đơn vị nói một lần cho cả dãy:** "lần lượt 10, 12, 15 và 20 triệu" là bốn số tiền triệu.
 15. **Mã mẫu phải đúng nghĩa,** vì CORE trả lời bằng mã. `bang-luong` nay là bảng lương thường; bản có bảo hiểm và thuế là `bang-luong-bao-hiem-thue`. PostgreSQL tự bỏ mã cũ khi app khởi động.
 16. **Sửa mẫu:** gửi tiết kiệm một lần tính lãi trên số gốc, nhận cuối kỳ (trước đây luôn nhập gốc hằng tháng); chia tiền nhóm tính cả người chưa có tên, tách cột nhận lại và đóng thêm; hợp đồng có cột thời hạn và bảo hành; phòng trọ tính được khi không có tiền phòng; công tác phí không ghi số lượng thì tính là một. Dòng có đơn giá mà thiếu số lượng được nêu là chưa có trong tổng.
+17. **Vẽ biểu đồ theo yêu cầu cho mẫu chưa có biểu đồ** (`sheet_charts`). Trước đây 140 mẫu không có biểu đồ, người dùng xin thì mất cả mẫu. Nay CORE trả một câu hỏi đóng: loại biểu đồ, cột tên, cột số, phần nào của bảng. Harness vẽ từ ô, chỉ đưa ra các cột đã có dữ liệu, không đưa dòng tổng vào biểu đồ. Không vẽ được thì về cách cũ.
+18. **Tỷ lệ có cột riêng không phải là thiếu** ("hoa hồng 5%" vào "Tỷ lệ hoa hồng"). Thương số ("Chi phí một đơn") không còn bị báo là chưa có trong tổng.
+19. **Ngân sách gia đình** có dòng riêng cho lương chồng và lương vợ. Tên của một dòng bị cắt khỏi ô tiêu đề ("Đám cưới gia đình chú Tám" còn "Đám cưới").
+20. **Câu trả lời kèm** chỉ giữ các câu có số, và không xuất hiện khi điều được "hỏi" thật ra là xin biểu đồ.
+21. **In biểu đồ:** biểu đồ sắp bị cắt giữa hai trang thì sang trang mới.
+22. **Truyện:** dàn ý ghi thêm chi tiết cố định của đồ vật và mọi cảnh đều thấy; người trong yêu cầu phải có mặt đúng nam nữ, tuổi, nghề. Đoạn bị cắt vì chạm giới hạn được nối lại hoặc lùi về câu trọn; lời đối đáp dồn một dòng được tách.
 
 ## 3. Đo
 
@@ -52,17 +58,16 @@ Thử 7 câu trên web với bản `0f979d89`: cả 7 đều ra tệp, nhưng
 | Kết quả công thức, 157 mẫu trống và có dữ liệu | 314 tệp: 8.841 ô khớp LibreOffice, 0 ô lệch, 2 ô `IRR` không đọc; không ô nào báo lỗi |
 | Truyện ngắn | 1.947 đến 2.252 chữ ở các lượt trước, 1.978 chữ ở lượt cuối (trước khi sửa: 587), 50 đến 69 giây |
 
-Đã thử và không dùng, vì không hơn: chọn mẫu bằng hai câu hỏi (114/116 so với 113/116, chậm gấp gần năm lần, làm hỏng hai câu đang đúng); câu dặn "chọn mẫu đơn giản hơn" (113/116); cách hỏi khác về phần mẫu còn thiếu (bỏ sót các cột người dùng đòi).
+Đã thử và không dùng, vì không hơn: chọn mẫu bằng hai câu hỏi (114/116 so với 113/116, chậm gấp gần năm lần, làm hỏng hai câu đang đúng); câu dặn "chọn mẫu đơn giản hơn" (113/116); cách hỏi khác về phần mẫu còn thiếu (bỏ sót các cột người dùng đòi); để model tự soát mâu thuẫn trong truyện (4 đề xuất, không cái nào dùng được: viết lại cả đoạn, đổi chỗ đang đúng).
 
 
 ## 4. Giới hạn
 
 - Mỗi tệp Excel mất thêm một hoặc vài câu hỏi cho CORE. Câu ngắn thường từ 4 đến 30 giây.
 - Bước so bảng là phán đoán của model: có thể bỏ sót một dữ kiện sai chỗ mà harness không kiểm được. Ví dụ đã gặp: ngày họp lớp nằm ở ô "Hạn đóng".
-- "Chồng 18 triệu, vợ 12 triệu": có lượt lương chồng nằm ở dòng "Thu nhập khác"; tổng vẫn đúng.
-- "Đám cưới: gia đình chú Tám 5 người": có lượt tên khách lẫn vào tên sự kiện.
-- Câu trả lời cho câu hỏi kèm theo do model viết: số được kiểm, còn lời giải thích quanh số có thể vụng hoặc thừa.
-- Truyện là bản nháp. Mạch truyện liền hơn trước, nhưng model 9B vẫn có chỗ đổi xưng hô, sai chính tả, tả cảnh sáo và quên chi tiết (chiếc nhẫn vàng thành bạc).
+- Câu trả lời cho câu hỏi kèm theo do model viết: số được kiểm, còn câu chữ có thể vụng.
+- Không dùng macro (VBA). Bảng tổng hợp hai chiều là công thức `SUMIFS`, không phải PivotTable gốc (ADR-237 §3).
+- Truyện là bản nháp. Mạch truyện liền hơn trước, nhưng model 9B vẫn có chỗ đổi xưng hô, sai chính tả, tả cảnh sáo và tình tiết chưa khớp.
 - Biểu theo Thông tư 99/2025, 152/2025 và khung giáo án tiểu học vẫn chưa đối chiếu với phụ lục gốc.
 
 ## 5. Quay lui

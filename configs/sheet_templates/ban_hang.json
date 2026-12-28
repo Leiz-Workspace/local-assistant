@@ -499,7 +499,7 @@
    "id": "doanh-so-nhan-vien",
    "name": "Bảng doanh số và hoa hồng nhân viên",
    "group": "Bán hàng, khách hàng",
-   "use": "doanh số từng nhân viên bán hàng, chỉ tiêu, tỷ lệ đạt, tiền hoa hồng",
+   "use": "tổng doanh số cuối kỳ của từng nhân viên bán hàng, chỉ tiêu, tỷ lệ đạt, tiền hoa hồng; không tách theo sản phẩm",
    "editions": [
     "ca_nhan"
    ],
@@ -1368,6 +1368,7 @@
      }
     }
    ]
-  }
+  },
+  {"id": "ban-hang-tra-gia", "name": "Bán hàng tự điền giá theo mã hàng", "group": "Bán hàng, khách hàng", "use": "có danh mục giá riêng; gõ mã hàng hoặc tên hàng thì tên, đơn vị, đơn giá tự hiện ra, tự tính tiền, cộng theo từng mặt hàng", "editions": ["ca_nhan"], "sheets": [{"id": "dm", "name": "Danh mục giá", "title": "DANH MỤC HÀNG VÀ GIÁ BÁN", "unit": true, "notes": ["Thêm hoặc đổi giá ở bảng này; trang Bán hàng tự lấy giá theo mã hàng hoặc tên hàng."], "charts": [{"type": "bar", "title": "Doanh thu theo mặt hàng", "names": "ten", "values": ["dt"]}], "columns": [{"key": "stt", "title": "STT", "kind": "index"}, {"key": "ma", "title": "Mã hàng", "kind": "short", "width": 12}, {"key": "ten", "title": "Tên hàng", "width": 30}, {"key": "dvt", "title": "Đơn vị", "kind": "short", "width": 9}, {"key": "gia", "title": "Giá bán", "kind": "money", "width": 14}, {"key": "ban", "title": "Đã bán", "kind": "number", "formula": "SUMIF({bh!ten:all},{ten},{bh!sl:all})", "when": ["ten"], "total": true}, {"key": "dt", "title": "Doanh thu", "kind": "money", "formula": "SUMIF({bh!ten:all},{ten},{bh!tien:all})", "when": ["ten"], "total": true}], "rows": {"open": 20}}, {"id": "bh", "name": "Bán hàng", "title": "SỔ BÁN HÀNG", "unit": true, "period": "Tháng ... năm ...", "columns": [{"key": "stt", "title": "STT", "kind": "index"}, {"key": "ngay", "title": "Ngày", "kind": "date"}, {"key": "ma", "title": "Mã hàng hoặc tên hàng", "width": 24, "like": "dm!ten", "hint": "mã hàng, không có mã thì tên hàng, đúng như ở danh mục giá"}, {"key": "ten", "title": "Tên hàng", "width": 28, "formula": "IFERROR(INDEX({dm!ten:all},IFERROR(MATCH({ma},{dm!ma:all},0),MATCH({ma},{dm!ten:all},0))),\"\")", "when": ["ma"]}, {"key": "dvt", "title": "Đơn vị", "kind": "short", "width": 9, "formula": "IFERROR(INDEX({dm!dvt:all},IFERROR(MATCH({ma},{dm!ma:all},0),MATCH({ma},{dm!ten:all},0))),\"\")", "when": ["ma"]}, {"key": "gia", "title": "Đơn giá", "kind": "money", "width": 14, "formula": "IFERROR(INDEX({dm!gia:all},IFERROR(MATCH({ma},{dm!ma:all},0),MATCH({ma},{dm!ten:all},0))),\"\")", "when": ["ma"]}, {"key": "sl", "title": "Số lượng", "kind": "number", "total": true}, {"key": "giam", "title": "Giảm giá", "kind": "rate", "width": 10}, {"key": "tien", "title": "Thành tiền", "kind": "money", "formula": "ROUND({sl}*{gia}*(1-{giam}),0)", "when": ["sl", "gia"], "total": true}, {"key": "khach", "title": "Khách hàng", "width": 22}, {"key": "ghi_chu", "title": "Ghi chú", "width": 16}], "rows": {"open": 30}}]}
  ]
 }

@@ -41,6 +41,13 @@ POEM_TRIES = 4
 # A paired poem: lines asked for at once, askings, and pairs CORE chooses from.
 PAIR_LINES, PAIR_TRIES, PAIR_CHOICES, PAIR_SECONDS = 12, 3, 12, 400
 TAIL_WORDS = 350
+PARAGRAPH_WORDS = 100
+UNKNOWN = (
+    "Người dùng CHƯA đưa số liệu hay kết quả cho mục này. Không viết như đã khảo sát, đã đo hay đã "
+    "chứng minh: không nêu phát hiện, xu hướng, tương quan, mức độ, so sánh nào là kết quả của "
+    "nghiên cứu. Chỉ viết mục này sẽ trình bày những gì, cần số liệu nào, lấy từ đâu, đưa vào bảng "
+    "hay biểu đồ nào, và mỗi khả năng của kết quả sẽ được hiểu ra sao."
+)
 # A request this long, or a page read for it, holds text a work may quote.
 GIVEN_CHARS = 300
 COUPLETS, COUPLET_TRIES = 4, 4
@@ -444,7 +451,12 @@ class Writer:
         people = writing.strict({"name": writing.TEXT, "who": writing.TEXT})
         story = self.template["look"] == "truyen"
         chapter = {"title": writing.TEXT, "plot": writing.TEXT}
-        chapter["sections"] = writing.texts(3, 5) if story else writing.texts(2, 4)
+        section = writing.strict({"name": writing.TEXT, "found": {"type": "boolean"}})
+        chapter["sections"] = (
+            writing.texts(3, 5)
+            if story
+            else {"type": "array", "items": section, "minItems": 2, "maxItems": 4}
+        )
         shape = {"title": writing.TEXT}
         for fact in self.template.get("facts", ()):
             shape[fact["key"]] = writing.TEXT
@@ -479,7 +491,9 @@ class Writer:
                 "chương theo thứ tự, mỗi cảnh một việc mới, khác nơi hoặc khác lúc, trong một câu."
                 if story
                 else "các ý sẽ viết trong chương, hai ba câu, không trùng chương khác; sections là "
-                "tên hai đến bốn mục của chương, cụ thể, không lặp tên chương. Chương đầu nêu vấn "
+                "hai đến bốn mục của chương: name là tên mục, cụ thể, không lặp tên chương; found "
+                "là true khi mục nêu số liệu, thực trạng đo được, kết quả, phát hiện hoặc kết luận "
+                "rút ra từ chính nghiên cứu này mà người dùng chưa đưa số liệu. Chương đầu nêu vấn "
                 "đề và khái niệm, chương cuối có kết luận. Không lập mục lục, tài liệu tham khảo."
             )
             + writing.describe_facts(self.template)
@@ -500,10 +514,12 @@ class Writer:
             f"{number}. {item['title']}: {item['plot']}"
             for number, item in enumerate(chapters, 1)
         )
+        story = self.template["look"] == "truyen"
+        whole = "viết trọn chương" if story else "viết từng mục của chương"
         task = (
-            f"Host task: viết trọn chương {index + 1} của “{outline['title']}”. Chỉ trả về một "
+            f"Host task: {whole} {index + 1} của “{outline['title']}”. Chỉ trả về một "
             f"đối tượng JSON.\n{writing.COMMON}\nCách viết: {self.template['guide']}\n"
-            f"Độ dài của chương: khoảng {low} đến {high} chữ.\n"
+            f"Độ dài của cả chương: khoảng {low} đến {high} chữ.\n"
         )
         if people:
             task += f"\nNhân vật:\n{people}\n"
@@ -526,12 +542,6 @@ class Writer:
             )
             task += f" {writing.ENDING} là một đến ba đoạn khép lại chương."
             task += f" {writing.SCENE_NOTE} {writing.STORY_NOTE}"
-        else:
-            task += " Các mục: " + "; ".join(
-                f"muc_{number} là “{name}”"
-                for number, name in enumerate(current["sections"], 1)
-            )
-            task += ". Mỗi mục là danh sách đoạn văn, không ghi lại tên mục."
         if index + 1 < len(chapters):
             task += " Không viết sang việc của chương sau."
         else:
@@ -552,16 +562,44 @@ class Writer:
             answer, _ = await self.ask(messages, shape)
             told = [text for scene in answer.values() for text in scene]
             return writing.story_lines(writing.plain_list(told), seen)
-        keys = [f"muc_{number}" for number in range(1, len(headings) + 1)]
-        shape = writing.strict({key: writing.texts(2, 12) for key in keys})
-        answer, _ = await self.ask(messages, shape)
-        return [
-            dict(
-                heading=writing.clean_heading(heading),
-                paragraphs=writing.plain_list(answer[key]),
-            )
-            for heading, key in zip(headings, keys)
-        ]
+        # Asked for all sections in one answer, CORE told them all in the first and again in
+        # their own places (measured 2026-12-29).
+        body = []
+        for number in range(len(headings)):
+            paragraphs = await self.section(messages, headings, number, body, seen)
+            name = writing.clean_heading(headings[number]["name"])
+            body.append(dict(heading=name, paragraphs=paragraphs))
+        return body
+
+    async def section(self, messages, sections, number, body, seen):
+        """The paragraphs of one section of a paper."""
+        low, high = (words // len(sections) for words in self.template["words"])
+        name, others = sections[number]["name"], [item["name"] for item in sections]
+        task = (
+            f"Host task: chương này có các mục: {'; '.join(others)}. Bây giờ chỉ viết mục "
+            f"“{name}”, khoảng {low} đến {high} chữ, là danh sách đoạn văn; không ghi tên mục, "
+            "không nói ý của mục khác, không tóm tắt lại."
+        )
+        if sections[number]["found"]:
+            task += " " + UNKNOWN
+        if body:
+            told = " ".join(writing.all_text(body)).split()[-SCENE_TAIL:]
+            task += "\nMục trước kết như sau, không nhắc lại:\n…" + " ".join(told)
+        asked = [*messages, dict(role="user", content=task)]
+        most = max(2, round(high / PARAGRAPH_WORDS))
+        for least, limit in ((min(2, most), most), (1, 2)):
+            shape = writing.strict({"paragraphs": writing.texts(least, limit)})
+            try:
+                answer, _ = await self.ask(asked, shape)
+                break
+            except IncompleteCompletion:
+                # A section cut off is asked for shorter; it does not end the whole work.
+                if limit == 2:
+                    raise
+        lines = writing.plain_list(answer["paragraphs"])
+        fresh = [line for line in dict.fromkeys(lines) if line not in seen]
+        seen += fresh
+        return fresh or lines
 
     async def book(self):
         """A long work; the chapters written before the time runs out are kept."""
@@ -591,6 +629,18 @@ class Writer:
                 len(chapters),
                 count,
                 type(error).__name__,
+            )
+        waiting = [
+            writing.clean_heading(section["name"])
+            for chapter in outline["chapters"][: len(chapters)]
+            if self.template["look"] != "truyen"
+            for section in chapter["sections"]
+            if section["found"]
+        ]
+        if waiting:
+            self.notes.append(
+                "Các mục sau chưa có số liệu của người dùng nên chỉ nêu cách trình bày, phải tự "
+                "bổ sung kết quả thật: " + "; ".join(waiting) + "."
             )
         if len(chapters) < count:
             self.notes.append(

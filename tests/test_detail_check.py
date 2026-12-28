@@ -77,6 +77,32 @@ def test_what_nobody_has_to_give_is_not_reported(line):
     assert unsupplied([item(1, line)], [line], "Viết file", TODAY) == []
 
 
+def test_the_month_that_names_a_row_is_no_deadline():
+    lines = ["Tháng 5 | …… | ……", "Khai trương | Tháng 5"]
+    assert unsupplied([item(1, "Tháng 5")], lines, ASK, TODAY) == []
+    assert unsupplied([item(2, "Tháng 5")], lines, ASK, TODAY) == ["Tháng 5"]
+
+
+@pytest.mark.parametrize(
+    "quote,told",
+    [
+        ("175", []),
+        ("435", []),
+        ("90%", []),
+        ("100%", []),
+        ("77", ["77"]),
+        ("45%", ["45%"]),
+    ],
+)
+def test_a_figure_that_follows_from_those_given_is_not_made_up(quote, told):
+    source = (
+        "Doanh thu 120 triệu, 135 triệu, 180 triệu, chi phí 260 triệu; "
+        "60% rất hài lòng, 30% hài lòng, 10% không hài lòng"
+    )
+    lines = [f"Lợi nhuận | {quote}"]
+    assert unsupplied([item(1, quote)], lines, source, TODAY) == told
+
+
 def test_a_report_says_that_its_story_is_made_up():
     lines = ["Rác thải tồn đọng, có mùi hôi và nước đọng ở cống"]
     items = [item(1, text) for text in ("Rác thải tồn đọng", "mùi hôi", "nước đọng")]

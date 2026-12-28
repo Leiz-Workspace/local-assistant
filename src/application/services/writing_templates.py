@@ -52,6 +52,8 @@ OPTIONAL = {
     "dots",
 }
 OPTIONAL |= {"cover", "contents", "byline", "sign", "by_grade", "no_quotes"}
+# Fixed pages before the table of contents and after the last chapter: a heading and its text.
+OPTIONAL |= {"front", "back"}
 PART_KEYS = {"key", "label", "hint", "heading", "kind", "number", "columns", "fields"}
 PART_KEYS |= {"optional", "of", "options", "many", "new_page", "least"}
 # "above" is a wider heading that opens with this part, "prefix" stands before the numbers.
@@ -170,6 +172,8 @@ def check_template(template, source):
         require(
             set(re.findall(r"\{(\w+)\}", text)) <= {*names, "year"}, f"{where}: {text}"
         )
+    for page in [*template.get("front", ()), *template.get("back", ())]:
+        require(set(page) == {"heading", "text"}, f"{where}: {page}")
     if template["way"] == "poem":
         require(template.get("form") in verse.FORMS, f"{where}: form")
     else:
@@ -389,10 +393,10 @@ def story_plan(template, count):
         properties[fact["key"]] = TEXT
     person = strict(
         {
+            "la_ai": line,
             "ten": line,
             "goi": line,
             "thay_ten": {"enum": PRONOUNS},
-            "la_ai": line,
             "muon": line,
         }
     )
@@ -408,6 +412,12 @@ def story_plan(template, count):
         "items": pair,
         "minItems": 0,
         "maxItems": 8,
+    }
+    properties[THINGS] = {
+        "type": "array",
+        "items": strict({"ten": line, "ta": line}),
+        "minItems": 1,
+        "maxItems": 6,
     }
     properties[TELLER] = {"enum": list(TELLERS)}
     properties[PLOT] = {
@@ -426,13 +436,17 @@ def story_plan_task(template, count):
         f"{count} cảnh. Chỉ trả về một đối tượng JSON; chưa viết truyện.\n"
         f"Cách viết: {template['guide']}\n"
         '- "title" là nhan đề, không ghi loại văn bản, không nhắc tới tệp hay Word.\n'
-        f'- "{PEOPLE}": ten là tên riêng, một hai tiếng (“Tu”); goi là cách duy nhất lời kể gọi '
-        "người đó, hợp tuổi và nghề (“ông Tu”, “cô Lan”, “thằng Tí”); thay_ten là một từ thay "
-        "cho tên trong lời kể, đúng nam nữ và tuổi; la_ai là tuổi, việc làm, "
-        "quan hệ; muon là điều đang muốn.\n"
+        f'- "{PEOPLE}": trước hết là mọi người mà yêu cầu nhắc tới, đúng nam nữ, tuổi, nghề như '
+        "yêu cầu (cô giáo là nữ, ông lão là nam và già), rồi mới tới người thêm. la_ai là nam "
+        "hay nữ, tuổi, việc làm, quan hệ; ten là tên riêng người Việt hợp với người đó, một hai "
+        "tiếng, không ai trùng tên; goi là cách duy nhất lời kể gọi người đó: ông, bà, cô, chú, "
+        "anh, chị, thằng hoặc cái, rồi tới tên; thay_ten là một từ thay cho tên trong lời kể, "
+        "đúng nam nữ và tuổi; muon là điều đang muốn.\n"
         f'- "{SPEECH_PAIRS}": hai nhân vật nói chuyện với nhau thì hai dòng, mỗi người một dòng: '
         "ai nói với voi, tu_xung và goi_nguoi_kia là hai từ xưng hô khớp nhau theo tuổi và quan "
         "hệ (cháu – ông, con – mẹ, em – anh).\n"
+        f'- "{THINGS}": đồ vật, nơi chốn, con vật có mặt trong nhiều cảnh; ta là điều không '
+        "đổi suốt truyện: chất liệu, màu, đeo hay để ở đâu, của ai, từ bao giờ.\n"
         f'- "{TELLER}": ai kể truyện, giữ tới cuối.\n'
         f'- "{PLOT}": {count} cảnh theo thứ tự. o_dau là nơi và lúc; viec là một việc mới, nêu '
         "ai làm gì và vì sao; thay_doi là điều khác đi sau cảnh đó. Mỗi cảnh một nơi hoặc một "
@@ -462,6 +476,11 @@ def cast(plan):
         f"- {pair['ai']} nói với {pair['voi']}: xưng “{pair['tu_xung']}”, gọi "
         f"“{pair['goi_nguoi_kia']}”."
         for pair in plan[SPEECH_PAIRS]
+    ]
+    # A scene sees only the last lines before it: a gold ring was a silver one two scenes later.
+    lines += [
+        f"- {thing['ten']}: {thing['ta']}. Giữ đúng như vậy ở mọi cảnh."
+        for thing in plan[THINGS]
     ]
     return "\n".join(lines)
 
@@ -696,6 +715,7 @@ FILE_WORDS = re.compile(
 PLOT = "dien_bien"
 PEOPLE = "nhan_vat_chinh"
 SPEECH_PAIRS = "xung_ho"
+THINGS = "chi_tiet"
 PRONOUNS = ["anh", "chị", "cô", "cậu", "em", "ông", "bà", "nó", "tôi"]
 TELLER = "nguoi_ke"
 TELLERS = {
@@ -736,10 +756,40 @@ def plain(value):
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
+def rejoined(items):
+    """Paragraphs that met the limit of one item, put together again: "lóe b" and "a dưới".
+
+    A syllable has one group of vowels, so "bộ" and "máy" stay two words.
+    """
+    whole, cut = [], False
+    for item in items:
+        if item.strip() != "***" and (KEY_LINE.match(item) or not LETTER.search(item)):
+            continue
+        if cut and item.lstrip()[:1].islower():
+            seam = whole[-1].split(" ")[-1] + item.split(" ")[0]
+            whole[-1] += item if len(VOWELS.findall(fold(seam))) == 1 else f" {item}"
+        else:
+            if cut:
+                whole[-1] = whole_sentences(whole[-1])
+            whole.append(item)
+        cut = len(item) == LINE_CAP and not ENDED.search(item)
+    if cut:
+        whole[-1] = whole_sentences(whole[-1])
+    return whole
+
+
+def whole_sentences(text):
+    """A paragraph nobody went on with, up to its last full sentence."""
+    found = re.match(r".*[.!?…](?=\s)", text, re.S)
+    return found[0] if found else text
+
+
 def plain_list(value, bullets=False):
     """Clean paragraphs; one item with line breaks counts as several."""
     if type(value) is not list:
         raise TemplateError("value_type")
+    if all(type(item) is str for item in value):
+        value = rejoined(value)
     items = [part for item in value for part in plain(item).split("\n")]
     items = [BULLET.sub("", item) if bullets else item.strip() for item in items]
     return [item for item in items if item]
@@ -862,6 +912,17 @@ def told_before(line, seen):
 
 
 # "giọng run rẩy: - Anh ngủ quên à?" starts a line of its own each time.
+NEXT_TURN = re.compile(r"(?<=[.!?…]) (?=[–-] ?[^\W\d_])")
+# "– Lan hỏi, giọng run." tells who spoke.
+NARRATED = re.compile(
+    r"^[–-] ?(?:[^\W\d_]+ ){1,4}(?:hỏi|nói|đáp|bảo|kêu|gọi|gật|cười|thở dài|thì thầm|trả lời|"
+    r"lắc đầu|reo|quát|hét|ngắt lời)\b"
+)
+# The name of the next field written as text: "#ket".
+KEY_LINE = re.compile(r"\s*\W?(?:ket|doan|canh_\d+|title)\W*$")
+LETTER = re.compile(r"\w")
+ASIDE = re.compile(r"(?<=\S) [–-] ?")
+VOWELS, ENDED = re.compile(r"[aeiouy]+"), re.compile(r"[.!?…:”\"]\s*$")
 SAID_NEXT = re.compile(r"(?<=:)\s+(?=[-–—]\s)")
 # The plan's words are not the story's: "Cảnh 3 kết thúc khi con Tú đứng trước cửa".
 SCENE_LABEL = re.compile(
@@ -889,6 +950,23 @@ def first_upper(match):
     return match[1].upper()
 
 
+def turns(text):
+    """A line of speech cut where someone else answers: "– Đợi ông. – Vâng ạ."
+
+    After words of the narrator (“– Xem này, – ông Tu bảo. – Lạ không?”) the same person goes on.
+    """
+    parts = NEXT_TURN.split(text) if SPOKEN.match(text) else [text]
+    lines = parts[:1]
+    for part in parts[1:]:
+        *said, last = ASIDE.split(lines[-1])
+        aside = bool(said) and last[:1].islower()
+        if aside or NARRATED.match(part) or SPOKEN.sub("", part)[:1].islower():
+            lines[-1] += f" {part}"
+        else:
+            lines.append(part)
+    return lines
+
+
 def story_lines(items, seen=None):
     """The paragraphs of a story: speech on lines of its own, nothing said twice."""
     lines, seen = [], [] if seen is None else seen
@@ -896,7 +974,8 @@ def story_lines(items, seen=None):
         # In a line of speech a later dash brings the narrator back.
         (ANSWER if SPOKEN.match(text) else SPEECH).split(text, maxsplit=1)
         for item in items
-        for text in SAID_NEXT.split(SCENE_LABEL.sub(first_upper, unlooped(item)))
+        for said in SAID_NEXT.split(SCENE_LABEL.sub(first_upper, unlooped(item)))
+        for text in turns(said)
     )
     for item in (ended(part) for parts in parted for part in parts):
         # The narrator's words that belonged after this comma stand in a line of their own.
@@ -1113,6 +1192,14 @@ class Work:
                 before_pt=48 if index == 0 else 0,
                 after_pt=4,
             )
+
+    def pages_of(self, pages):
+        """Fixed pages such as a declaration or an empty list of sources."""
+        for page in pages:
+            shape = dict(align="center", size=16, new_page=True, after_pt=16)
+            self.heading(page["heading"], **shape)
+            for text in page["text"]:
+                self.add(text)
 
     def contents(self):
         """The table of contents; the headings are filled in once all are known."""
@@ -1336,6 +1423,7 @@ class Work:
         """The finished layout."""
         if self.template.get("cover"):
             self.cover()
+            self.pages_of(self.template.get("front", ()))
             if self.template.get("contents"):
                 self.contents()
         else:
@@ -1352,6 +1440,7 @@ class Work:
                 self.part(part)
                 if not started and len(self.blocks) > before:
                     self.blocks[before]["new_page"] = started = True
+        self.pages_of(self.template.get("back", ()))
         for text in self.template.get("sign", ()):
             self.add(
                 [run(text, bold=True)], align="right", first_line_mm=0, before_pt=12

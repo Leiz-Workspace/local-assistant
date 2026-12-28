@@ -56,6 +56,26 @@ def book(chapters=3):
     )
 
 
+def test_a_thesis_has_its_fixed_pages_before_and_after_the_chapters():
+    template = LIBRARY["luan-van"]
+    body = [dict(heading="Khái niệm", paragraphs=[PROSE])]
+    chapters = [dict(title="Cơ sở lý luận", body=body)]
+    values = dict(title="Mạng xã hội", facts={}, chapters=chapters)
+    layout = writing.compose(template, values, 2026)
+    validate_plan("form", layout)
+    (contents,) = [block for block in layout["blocks"] if block["type"] == "contents"]
+    assert [entry["text"] for entry in contents["entries"]] == [
+        "LỜI CAM ĐOAN",
+        "LỜI CẢM ƠN",
+        "Chương 1. Cơ sở lý luận",
+        "1.1. Khái niệm",
+        "TÀI LIỆU THAM KHẢO",
+        "PHỤ LỤC",
+    ]
+    with pytest.raises(TemplateError):
+        writing.check_template({**template, "back": [dict(heading="A")]}, "t")
+
+
 @pytest.mark.parametrize("key", LIBRARY)
 def test_every_template_makes_a_sound_word_file(key):
     """The schema can be answered, the answer read back and the page drawn and checked."""
@@ -397,6 +417,17 @@ def test_the_subject_the_user_typed_short_is_kept():
     assert facts["mon"] == "Hóa"
 
 
+def paper_outline(count):
+    """An outline of a paper; the second section of each chapter waits for figures."""
+    plan = outline(count)
+    for chapter in plan["chapters"]:
+        chapter["sections"] = [
+            dict(name=name, found=place == 1)
+            for place, name in enumerate(chapter["sections"])
+        ]
+    return plan
+
+
 def outline(count):
     """An outline of a novel or a paper."""
     chapters = [
@@ -442,16 +473,20 @@ def test_a_novel_is_written_chapter_by_chapter(monkeypatch):
 
 def test_a_paper_keeps_the_sections_of_its_outline(monkeypatch):
     """The sections are named once, in the outline, and only their text is asked for."""
-    body = {"muc_1": [PROSE, PROSE + "a"], "muc_2": [PROSE + "b", PROSE + "c"]}
+    told = [dict(paragraphs=[f"{PROSE}{n}", PROSE + "x"]) for n in range(6)]
     built, core, _ = written(
         monkeypatch,
         "viết tiểu luận 3 chương về làng nghề",
         pick("tieu-luan"),
-        outline(3),
-        *[body] * 3,
+        paper_outline(3),
+        *told,
     )
-    assert "1.2. Thực trạng" in built[1]["page"]
-    assert "muc_1 là “Khái niệm”" in core.asked[2]["messages"][-1]["content"]
+    page = built[1]["page"]
+    assert "1.2. Thực trạng" in page and page.count(PROSE + "x") == 1
+    first, second = [asked["messages"][-1]["content"] for asked in core.asked[2:4]]
+    assert "chỉ viết mục “Khái niệm”" in first
+    assert "CHƯA đưa số liệu" in second and "CHƯA đưa số liệu" not in first
+    assert any("chưa có số liệu của người dùng" in n for n in built[1]["review"])
 
 
 def test_a_story_told_twice_is_told_once():
@@ -519,6 +554,7 @@ def story_plan():
             )
         ],
         xung_ho=[dict(ai="ông Nam", voi="bà cụ", tu_xung="tôi", goi_nguoi_kia="bà")],
+        chi_tiet=[dict(ten="túi thư", ta="vải bạt xanh, đeo bên vai trái")],
         nguoi_ke="ngoi_ba",
         dien_bien=events,
     )
@@ -796,3 +832,67 @@ def test_a_long_sentence_is_told_once():
     new = "Xe lăn bánh xuống dốc, đèn pha quét qua hàng thông im lìm bên con đường đất."
     lines = writing.story_lines([f"Trời tối dần. {said}", f"{new} {said}"])
     assert lines == [f"Trời tối dần. {said}", new]
+
+
+def test_a_scene_is_told_what_stays_the_same():
+    """A gold ring was a silver one two scenes later (measured 2026-12-28)."""
+    told = writing.cast(story_plan())
+    assert "túi thư: vải bạt xanh, đeo bên vai trái. Giữ đúng như vậy" in told
+
+
+@pytest.mark.parametrize(
+    "before, after, whole",
+    [("lóe b", "a dưới ánh sáng.", "lóe ba dưới"), ("vào bộ", "máy cũ.", "bộ máy cũ.")],
+)
+def test_a_paragraph_cut_at_the_limit_is_put_together(before, after, whole):
+    """One item holds LINE_CAP characters; CORE went on in the next one inside a word."""
+    first = "x" * (writing.LINE_CAP - len(before) - 1) + " " + before
+    (line,) = writing.rejoined([first, after])
+    assert whole in line
+    assert len(writing.rejoined([first[1:], after])) == 2
+
+
+def test_a_paragraph_nobody_goes_on_with_ends_at_a_sentence():
+    """Measured 2026-12-28: a page showed "như sợ làm v" and then a lone "+"."""
+    head = "Mẹ dừng tay. "
+    cut = head + "x" * (writing.LINE_CAP - len(head) - 2) + " v"
+    assert writing.rejoined([cut, "+", "Tối đến."]) == ["Mẹ dừng tay.", "Tối đến."]
+    assert writing.rejoined(["Hết.", "#ket", "***"]) == ["Hết.", "***"]
+
+
+def test_the_plan_of_a_story_names_nobody_as_an_example():
+    """Both stories measured 2026-12-28 had a Tu, the name in the example of the task."""
+    task = writing.story_plan_task(LIBRARY["truyen-ngan"], 5)
+    assert "Tu”" not in task and "cô giáo là nữ" in task
+
+
+def test_an_answer_in_speech_has_its_own_line():
+    """Turns run together are parted; the same person goes on after the narrator's words."""
+    assert writing.story_lines(["– Cháu đợi ngoài kia. – Vâng ạ. – Về đi."]) == [
+        "– Cháu đợi ngoài kia.",
+        "– Vâng ạ.",
+        "– Về đi.",
+    ]
+    aside = "– Cháu xem này, – ông Tu bảo. – Có gì lạ không?"
+    assert writing.story_lines([aside]) == [aside]
+    asked = "– Đi đâu đấy? – Bà cụ hỏi. – Dạ, cháu về."
+    assert writing.story_lines([asked])[0] == "– Đi đâu đấy? – Bà cụ hỏi."
+
+
+def test_a_section_that_was_cut_off_is_written_shorter(monkeypatch):
+    """Measured 2026-12-29: one long chapter ended a thesis after two of its five chapters."""
+    told = [dict(paragraphs=[f"{PROSE}{n}"]) for n in range(6)]
+    cut = writing_files.IncompleteCompletion("INCOMPLETE")
+    built, core, _ = written(
+        monkeypatch,
+        "viết tiểu luận 3 chương về làng nghề",
+        pick("tieu-luan"),
+        paper_outline(3),
+        told[0],
+        cut,
+        cut,
+        *told[1:],
+    )
+    assert not any("trên 3 chương" in line for line in built[1]["review"])
+    lists = [a["schema"]["properties"]["paragraphs"] for a in core.asked[2:]]
+    assert [shape["minItems"] for shape in lists[:5]] == [2, 2, 2, 1, 2]

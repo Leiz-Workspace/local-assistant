@@ -28,7 +28,7 @@ from src.infrastructure.repositories.template_store import TemplateStore  # noqa
 def bodies(path):
     """The templates of one file."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    for key in ("templates", "designs"):
+    for key in ("templates", "designs", "outlines"):
         if key in data:
             return data[key]
     return [data]

@@ -149,7 +149,7 @@ def test_a_long_picture_is_shortened_for_the_question_only():
 def test_a_file_is_planned_with_the_picture_only_when_needed(needed, monkeypatch):
     seen_evidence = []
 
-    async def write_plan(tools, owner, call, kind, images):
+    async def write_plan(tools, owner, call, kind, images, chosen=None):
         seen_evidence.append(tuple(call.evidence))
         raise document_tools.CreationFailure("stop")
 

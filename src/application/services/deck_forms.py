@@ -24,6 +24,8 @@ CLOCK = re.compile(
     r"^(\d{1,2}(?::\d{2}|[hg]\d{0,2})(?:\s*[-–]\s*\d{1,2}(?::\d{2}|[hg]\d{0,2}))?)"
     r"\s*[:\-–]?\s+(\S.*)$"
 )
+# The answers of a question: numbered tiles made "2" of the answer "A".
+ANSWER = re.compile(r"^[A-Da-d]\s?[.)]\s+\S")
 IN_ORDER = re.compile(
     r"\b(?:quy trinh|cac buoc|lo trinh|lich trinh|trinh tu|tien do|cac giai doan|"
     r"timeline|roadmap|process|steps)\b"
@@ -63,6 +65,8 @@ def figures(pairs, items):
 
 def points_form(title, items, turn):
     """(form, pairs) of a list of points; ``turn`` counts the plain lists before it."""
+    if sum(bool(ANSWER.match(item)) for item in items) >= 2:
+        return "list", [("", item) for item in items]
     pairs = [headed(item) for item in items]
     count, heads = len(items), sum(bool(head) for head, _ in pairs)
     longest = max(map(len, items))
@@ -90,6 +94,20 @@ def points_form(title, items, turn):
     if choice == "split" and count > 6:
         choice = "checks"
     return choice, whole
+
+
+def chart_figures(chart):
+    """(names, [(series, values)], number format) of the chart of a slide."""
+    names = [row["name"] for row in chart["rows"]]
+    series = [
+        (name, [row["values"][place] for row in chart["rows"]])
+        for place, name in enumerate(chart["series"])
+    ]
+    values = [round(value, 2) for _, column in series for value in column]
+    places = 0
+    if any(value != int(value) for value in values):
+        places = 1 if all(round(value, 1) == value for value in values) else 2
+    return names, series, "#,##0" + ("." + "0" * places if places else "")
 
 
 def deck_forms(slides):
@@ -121,6 +139,6 @@ def shown_texts(slide, form, pairs):
     if form == "quote":
         return [part for part in reversed(pairs[0]) if part]
     texts = slide.get("subtitle", "").split("\n")
-    for key in ("bullets", "left", "right"):
+    for key in ("bullets", "left", "right", "points"):
         texts += slide.get(key, [])
     return texts + [cell for row in slide.get("table", ()) for cell in row if cell]

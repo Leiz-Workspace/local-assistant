@@ -1,15 +1,17 @@
 """Excel templates: the library, what a user's facts may become, the workbook and the choice."""
 
 import asyncio
+import io
 import json
 import re
+import zipfile
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from apps.harness import document_tools, sheet_files
-from src.application.services import editions, sheet_templates
+from src.application.services import editions, sheet_charts, sheet_templates
 from src.application.services.office_plan_contract import OfficePlanError, validate_plan
 from src.application.services.vietnamese_money import amounts
 from src.infrastructure import office_output_checks
@@ -514,9 +516,23 @@ def test_a_template_without_what_the_user_asks_is_not_used(monkeypatch):
     answers = (
         {"template": "ke-hoach-du-lich"},
         {"missing": ["dự phòng 10%"], "question": False},
+        {"template": sheet_files.OTHER},
     )
     got, core = ask(monkeypatch, request, *answers)
-    assert got is None and len(core.calls) == 2
+    assert got is None and len(core.calls) == 3
+
+
+def test_what_one_template_lacks_the_next_one_may_have(monkeypatch):
+    """Measured 2026-12-29: sales by seller and by goods ended without any template."""
+    lacking = {"missing": ["trả đều hằng tháng"], "question": False}
+    enough = {"missing": [], "question": False}
+    answers = {"template": "so-cho-vay"}, lacking, {"template": "vay-tra-deu"}, enough
+    (_, plan), core = ask(monkeypatch, LOAN, *answers, loan())
+    assert "Lịch trả góp đều" in plan["review"][0]
+    offered = core.calls[2][1]["properties"]["template"]["enum"]
+    assert "so-cho-vay" not in offered and "vay-tra-deu" in offered
+    got, core = ask(monkeypatch, LOAN, *answers[:3], lacking)
+    assert got is None and len(core.calls) == 4
 
 
 def test_a_template_that_loses_several_amounts_is_not_used(monkeypatch):
@@ -1072,3 +1088,230 @@ def test_a_price_without_a_count_is_told_or_counts_once():
     part = dict(inputs={}, rows=[empty | {name: "Bánh", "gia": 20000}], size=None)
     values = {"sheets": {sheet["id"]: part}}
     assert sheet_templates.without_count(template, values) == ["Bánh (thiếu số lượng)"]
+
+
+GUESTS = "Excel khách mời đám cưới: gia đình chú Tám 5 người, cô Lành 2 người"
+
+
+def guests(event="Đám cưới"):
+    """What CORE fills into the list of guests."""
+    names = [("Gia đình chú Tám", 5), ("Cô Lành", 2)]
+    empty = dict(qh=None, dt=None, ban=None, xn=None, qua=None, ghi_chu=None)
+    rows = [dict(empty, ten=name, so=count) for name, count in names]
+    part = dict(inputs=dict(sk=event, ngay=None, dd=None), rows=rows, size=None)
+    return dict(title="Khách mời", unit="", period="", left=[], sheets=dict(km=part))
+
+
+def chart(kind="column", **more):
+    """The answer about a chart of the guests."""
+    return dict(
+        type=kind,
+        names="Khách mời › Họ và tên",
+        values=["Khách mời › Số người đi"],
+        **more,
+    )
+
+
+def test_a_chart_the_user_asks_for_is_drawn_from_the_cells(monkeypatch):
+    """Most templates have no chart; asking for one no longer gives up the template."""
+    fit = {"missing": ["biểu đồ cột"], "question": False}
+    asks = {"facts": [dict(words="biểu đồ cột", label="", stands="asked")]}
+    answers = {"template": "khach-moi"}, fit, guests(), chart()
+    built, _ = ask(monkeypatch, GUESTS + ", vẽ biểu đồ cột", *answers, checks=[asks])
+    (drawn,) = built[0]["sheets"][0]["charts"]
+    assert drawn["type"] == "column" and drawn["titles_from_data"]
+    assert drawn["title"] == "Số người đi theo họ và tên"
+    assert "Đã vẽ theo yêu cầu: biểu đồ cột" in built[1]["told"]["text"]
+
+
+def test_a_chart_that_can_not_be_drawn_leaves_the_template(monkeypatch):
+    """The ordinary plan can still draw it."""
+    fit = {"missing": ["biểu đồ cột"], "question": False}
+    answers = {"template": "khach-moi"}, fit, guests(), TimeoutError()
+    built, _ = ask(monkeypatch, GUESTS + ", vẽ biểu đồ cột", *answers)
+    assert built is None
+
+
+def test_no_chart_is_drawn_when_the_user_wants_none(monkeypatch):
+    """ "Không cần biểu đồ" names a chart too."""
+    fit = {"missing": [], "question": False}
+    answers = {"template": "khach-moi"}, fit, guests(), chart("none")
+    built, _ = ask(monkeypatch, GUESTS + ", không cần biểu đồ", *answers)
+    assert built[0]["sheets"][0]["charts"] == []
+
+
+def test_a_chart_shows_one_part_and_only_filled_columns():
+    """A pie over the whole budget would count the totals; “Thực tế” was still empty."""
+    template = sheet_templates.library()["ngan-sach-gia-dinh"]
+    rows = [dict(row="r1", kh=5_000_000), dict(row="r2", kh=8_000_000)]
+    values = dict(sheets=dict(ns=dict(inputs={}, rows=rows)))
+    held = sheet_charts.choices(template, values)
+    assert not any("Thực tế" in label for label in held["values"])
+    assert [*held["parts"]] == ["Ngân sách › Thu nhập", "Ngân sách › Chi tiêu"]
+    answer = dict(
+        type="pie",
+        names="Ngân sách › Khoản mục",
+        values=["Ngân sách › Dự định"],
+        part="Ngân sách › Chi tiêu",
+    )
+    values["charts"] = sheet_charts.specs(template, held, answer)
+    (sheet,) = sheet_templates.workbook(template, values)["sheets"]
+    first, last = re.findall(r"\d+", sheet["charts"][0]["data"])
+    names = [sheet["rows"][n - 1][0]["value"] for n in range(int(first), int(last) + 1)]
+    assert names[0] == "Tiền nhà, trả góp" and names[-1] == "Chi khác"
+
+
+def test_every_template_with_figures_can_have_a_chart():
+    """What the host offers can always be written and passes the check of a workbook."""
+    for template in sheet_templates.library().values():
+        held = sheet_charts.choices(template, {})
+        if not held["values"]:
+            continue
+        label = next(iter(held["values"]))
+        home = held["values"][label][0]
+        names = next((k for k, v in held["names"].items() if v[0] == home), None)
+        part = next((k for k, v in held["parts"].items() if v[0] == home), None)
+        answer = dict(type="column", names=names, values=[label], part=part)
+        charts = sheet_charts.specs(template, held, answer)
+        if held["values"][label] != held["names"][names]:
+            assert charts, template["id"]
+        built(template, {"charts": charts})
+
+
+def test_a_guest_is_no_part_of_the_name_of_the_event(monkeypatch):
+    """ "Đám cưới: gia đình chú Tám 5 người" names a wedding, then its first guest."""
+    fit = {"missing": [], "question": False}
+    filled = guests("Đám cưới gia đình chú Tám")
+    built, _ = ask(monkeypatch, GUESTS, {"template": "khach-moi"}, fit, filled)
+    assert "Sự kiện: Đám cưới;" in built[1]["told"]["text"]
+
+
+def test_a_rate_with_its_own_column_is_not_missing():
+    """ "hoa hồng 5%" goes under “Tỷ lệ hoa hồng”; a VAT line has no place there."""
+    template = sheet_templates.library()["doanh-so-nhan-vien"]
+    assert sheet_templates.has_rate(template, "hoa hồng 5%")
+    assert not sheet_templates.has_rate(template, "VAT 8%")
+    assert not sheet_templates.has_rate(template, "10%")
+
+
+def test_a_quotient_is_no_amount_left_out_of_the_total():
+    """The cost of an advert was in the total although its orders were not counted."""
+    template = sheet_templates.library()["chi-phi-quang-cao"]
+    page = dict(inputs={}, rows=[dict(kenh="Google", cp=15_000_000)])
+    values = dict(sheets={template["sheets"][0]["id"]: page})
+    assert sheet_templates.without_count(template, values) == []
+
+
+def test_an_answer_keeps_the_sentences_with_figures():
+    """The others only comment on them."""
+    told = "Bạn còn dư 12.000.000 đồng. Đây là con số rất tốt."
+    assert sheet_files.to_the_point(told) == "Bạn còn dư 12.000.000 đồng."
+    assert sheet_files.to_the_point("Bạn cần điền giá.") == "Bạn cần điền giá."
+
+
+@pytest.mark.parametrize(
+    "source,counts",
+    [
+        ("thuốc ngủ nửa viên tối, canxi hai viên trưa", {0.5, 2.0}),
+        ("làm 2 tiếng rưỡi", {2.5}),
+        ("thuoc ngu nua vien toi, ba hop sua", {0.5, 3.0}),
+        ("bà Ba họp thứ ba năm 2026", set()),
+    ],
+)
+def test_counts_written_as_words_are_given(source, counts):
+    assert sheet_templates.spoken_counts(source) == counts
+
+
+def test_a_result_names_the_group_of_its_column():
+    """Measured 2026-12-29: "bhxh" was told twice, without saying who pays."""
+    column = dict(title="BHXH", group="Công ty đóng")
+    assert sheet_templates.spoken_title(column) == "BHXH (công ty đóng)"
+    assert sheet_templates.spoken_title(dict(title="Tiền thuê")) == "tiền thuê"
+
+
+def test_a_figure_that_fills_a_cell_is_no_number_of_rows():
+    """Measured 2026-12-29: pills for 30 days made a list of 30 medicines on two pages."""
+    source = "lịch uống thuốc: canxi 1 viên trưa, thuốc ngủ nửa viên tối, uống 30 ngày"
+    columns = sheet_templates.asked_columns(LIBRARY["lich-uong-thuoc"]["sheets"][0])
+    empty = {column["key"]: None for column in columns}
+    rows = [
+        empty | dict(ten="Canxi", trua=1, so=30),
+        empty | dict(ten="Thuốc ngủ", toi=0.5, so=30),
+    ]
+    sheets = {"u": dict(inputs={"ai": ""}, rows=rows, size=30)}
+    kept = cleaned("lich-uong-thuoc", {"sheets": sheets}, source)["sheets"]["u"]
+    assert kept["size"] is None
+    assert [(row["trua"], row["toi"]) for row in kept["rows"]] == [
+        (1, None),
+        (None, 0.5),
+    ]
+
+
+def test_the_line_of_a_chart_is_straight():
+    """A curve fell below zero between two months that had no loss."""
+    chart = dict(type="line", data="B1:B4", categories="A2:A4", anchor="D2")
+    rows = [["Tháng", "Lãi"], ["1", 5], ["2", 60], ["3", 0]]
+    cells = [[dict(value=value) for value in row] for row in rows]
+    plan = validate_plan(
+        "xlsx", dict(title="Lãi", sheets=[dict(name="Lãi", rows=cells, charts=[chart])])
+    )
+    data, _, _ = build_xlsx(plan)
+    with zipfile.ZipFile(io.BytesIO(data)) as package:
+        assert b'smooth val="0"' in package.read("xl/charts/chart1.xml")
+
+
+def test_a_day_the_table_works_out_has_its_place():
+    """Measured 2026-12-29: "trả 5/1" was said to have no cell beside a cell with 05/01."""
+    template = LIBRARY["cho-thue"]
+    sheet = template["sheets"][0]
+    columns = sheet_templates.asked_columns(sheet)
+    empty = {column["key"]: None for column in columns}
+    source = "váy cưới A thuê ngày 3/1 trả 5/1 giá 500 nghìn một ngày khách Hoa"
+    by_title = {column["title"]: column["key"] for column in columns}
+    row = {
+        by_title["Người thuê"]: "Hoa",
+        by_title["Ngày thuê"]: "03/01/2027",
+        "ngay_den": "05/01/2027",
+    }
+    part = dict(rows=[empty | row], size=None)
+    if inputs := sheet_templates.asked_inputs(sheet):
+        part["inputs"] = {item["key"]: None for item in inputs}
+    values = cleaned("cho-thue", {"sheets": {sheet["id"]: part}}, source)
+    assert values["sheets"][sheet["id"]]["rows"][0]["ngay"] == 2
+    found = sheet_templates.results(template, values, TODAY)
+    left = ["trả 5/1", "trả 6/1", "cọc 2 triệu ngày 5/1", "giao tận nhà"]
+    assert sheet_templates.without_reached_days(left, found) == left[1:]
+
+
+def test_a_summary_lists_every_pair_of_its_data():
+    """Measured 2026-12-29: two of four pairs were listed, 10 of 21 million."""
+    template = LIBRARY["tong-hop-hai-chieu"]
+    sold = [("Lan", "Áo", 5), ("Lan", "Quần", 3), ("Minh", "áo", 7), ("Lan", "áo", 2)]
+    rows = [dict(nhom=who, mon=what, tien=much) for who, what, much in sold]
+    values = {"sheets": {s["id"]: dict(rows=[]) for s in template["sheets"]}}
+    values["sheets"]["d"]["rows"] = rows
+    values["sheets"]["hc"]["rows"] = [
+        dict(nhom="Lan", mon="Quần"),
+        dict(nhom="Minh", mon=None),
+    ]
+    sheet_templates.list_groups(template, values)
+    pairs = [(r["nhom"], r["mon"]) for r in values["sheets"]["hc"]["rows"]]
+    assert pairs == [("Lan", "Áo"), ("Lan", "Quần"), ("Minh", "áo")]
+    assert [r["mon"] for r in values["sheets"]["mh"]["rows"]] == ["Áo", "Quần"]
+    assert values["sheets"]["d"]["rows"] == rows
+
+
+def test_a_figure_with_the_word_of_an_empty_column_is_missed():
+    """Measured 2026-12-29: the ages of three patients were left out without a word."""
+    template = LIBRARY["phong-kham"]
+    values = {"sheets": {s["id"]: dict(rows=[]) for s in template["sheets"]}}
+    rows = values["sheets"]["k"]["rows"]
+    said = "chị Lan 34 tuổi đau họng 200 nghìn, bé Bin 5 tuổi"
+    assert sheet_templates.lost_measures(template, values, said) == []
+    rows += [dict(ten="Chị Lan", kham=200000), dict(ten="Bé Bin")]
+    assert sheet_templates.lost_measures(template, values, said) == [
+        "34 tuổi",
+        "5 tuổi",
+    ]
+    rows[0]["tuoi"], rows[1]["tuoi"] = 34, 5
+    assert sheet_templates.lost_measures(template, values, said) == []

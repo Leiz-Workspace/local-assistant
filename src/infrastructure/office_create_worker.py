@@ -606,6 +606,7 @@ def shown_width(cell, formula, header):
 # Characters of 11 point Calibri between the margins of an upright and of a turned A4 page.
 PORTRAIT_CHARS, LANDSCAPE_CHARS = 90, 135
 CHART_CHARS = 60
+CHART_POINTS = 215
 
 
 def set_print_layout(worksheet):
@@ -636,6 +637,39 @@ def set_print_layout(worksheet):
         worksheet.page_setup.fitToWidth = 1
         # Any number of pages down.
         worksheet.page_setup.fitToHeight = 0
+        keep_charts_whole(worksheet, wide)
+
+
+def keep_charts_whole(worksheet, wide):
+    """Start a new page before a chart that would be cut by the end of the page.
+
+    Measured 2026-12-28: a pie under a long table was printed on two pages. Heights are in
+    points; a wide sheet is printed smaller, so more of it fits on a page.
+    """
+    from openpyxl.utils.cell import coordinate_from_string
+    from openpyxl.worksheet.pagebreak import Break
+
+    turned = worksheet.page_setup.orientation == "landscape"
+    room = LANDSCAPE_CHARS if turned else PORTRAIT_CHARS
+    page = (440 if turned else 690) * max(1.0, wide / room)
+    starts = [
+        coordinate_from_string(chart.anchor)[1]
+        for chart in worksheet._charts
+        if coordinate_column(chart.anchor) == 1
+    ]
+
+    def high(row):
+        return worksheet.row_dimensions[row].height or 15.0
+
+    top = 1
+    for start in sorted(starts):
+        used = sum(high(row) for row in range(top, start)) % page
+        if used and used + CHART_POINTS > page:
+            worksheet.row_breaks.append(Break(id=start - 1))
+            top = start
+            # Excel leaves out manual breaks on a sheet fitted to the page: scale it instead.
+            worksheet.sheet_properties.pageSetUpPr.fitToPage = False
+            worksheet.page_setup.scale = int(min(100, 100 * room / wide))
 
 
 def coordinate_column(anchor):
@@ -899,8 +933,19 @@ def build_xlsx(plan):
                 )
                 if categories is not None:
                     chart.set_categories(categories)
+                if spec["type"] == "line":
+                    for series in chart.series:
+                        # A curve between two months goes below zero where no figure does.
+                        series.smooth = False
             if spec["title"]:
                 chart.title = spec["title"]
+            if (
+                spec["type"] != "pie"
+                and not spec["titles_from_data"]
+                and len(chart.series) == 1
+            ):
+                # The title of the chart names the only series; a legend would say "Column C".
+                chart.legend = None
             worksheet.add_chart(chart, spec["anchor"])
             charts += 1
         if layout:
@@ -1296,9 +1341,11 @@ def place_picture(slide, content, corner, box):
 def build_pptx(plan, images):
     """Build a colored 16:9 deck from typed slides; every text gets a size that fits its box."""
     from pptx import Presentation
+    from pptx.enum.text import MSO_ANCHOR
     from pptx.util import Emu
 
     from src.infrastructure import deck_style as style
+    from src.infrastructure.deck_charts import draw_chart, with_points
 
     deck = Presentation()
     if plan.get("design"):
@@ -1402,6 +1449,19 @@ def build_pptx(plan, images):
                         cell = shape.table.cell(row_index, column_index)
                         cell.text = row[column_index] if column_index < len(row) else ""
                         style.set_size(cell.text_frame, size)
+            elif layout == "chart":
+                box = (margin, top, width, height)
+                if item["points"]:
+                    box, side = with_points(box, style.COLUMN_GAP)
+                    panel = slide.shapes.add_textbox(*map(Emu, side))
+                    panel.text_frame.word_wrap = True
+                    panel.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+                    slide_text(panel.text_frame, item["points"])
+                    size = style.fitting_size(
+                        item["points"], style.BODY_SIZES[3:], side[2], side[3]
+                    )
+                    style.set_size(panel.text_frame, size)
+                draw_chart(slide, item["chart"], box)
             else:
                 place_picture(
                     slide, images[item["image"]], (margin, top), (width, height)
@@ -1441,6 +1501,7 @@ def verify_pptx(data, plan):
     from src.infrastructure.office_output_checks import reject, verify_pptx_output
 
     from src.application.services.deck_forms import deck_forms, shown_texts
+    from src.infrastructure.deck_charts import shows
 
     checks = verify_pptx_output(data)
     reopened = Presentation(io.BytesIO(data))
@@ -1461,6 +1522,10 @@ def verify_pptx(data, plan):
                 )
         if slide.shapes.title is None or compact(slide.shapes.title.text) != compact(
             item["title"]
+        ):
+            reject()
+        if "chart" in item and not any(
+            shows(shape, item["chart"]) for shape in slide.shapes
         ):
             reject()
         if forms:
@@ -1487,6 +1552,7 @@ def verify_pptx(data, plan):
             for cell in row
             if compact(cell)
         ]
+        wanted += [compact(value) for value in item.get("points", []) if compact(value)]
         actual = [compact(value) for value in texts if compact(value)]
         if not subsequence(wanted, actual):
             reject()

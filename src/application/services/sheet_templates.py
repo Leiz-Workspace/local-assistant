@@ -22,6 +22,7 @@ import json
 import logging
 import math
 import re
+import unicodedata
 from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
@@ -82,6 +83,7 @@ COLUMN_KEYS = {
     "yearly",
     "months",
     "until",
+    "apart",
     "like",
     "key",
     "title",
@@ -236,7 +238,7 @@ def answer_columns(sheet):
             columns.append(
                 {
                     "key": f"{column['key']}_den",
-                    "title": "Ngày cuối",
+                    "title": "Ngày trả" if column.get("apart") else "Ngày cuối",
                     "kind": "date",
                     "hint": "the last day, when the user gives it",
                 }
@@ -455,6 +457,47 @@ def in_months(source):
     return {12.0 * int(count) for count in years}
 
 
+SPOKEN = {
+    "nửa": 0.5,
+    "hai": 2,
+    "ba": 3,
+    "bốn": 4,
+    "năm": 5,
+    "sáu": 6,
+    "bảy": 7,
+    "tám": 8,
+    "chín": 9,
+    "mười": 10,
+}
+# A count is said before what it counts; "bà Ba", "thứ ba" and "năm 2026" are none.
+COUNTED_THINGS = (
+    "viên gói ống lần cái chiếc bộ hộp chai ly suất kg cân mét giờ tiếng ngày người"
+)
+
+
+def spoken_counts(source):
+    """The counts the user writes as words: "nửa viên" is 0,5, "hai viên" is 2.
+
+    Measured 2026-12-29: half a pill in the evening was missing from a list of medicines.
+    """
+    text = unicodedata.normalize("NFC", source).lower()
+    # Without accents "ba hop" is read as "ba hộp" only when the whole text has none.
+    plain = text.isascii()
+    spoken = {fold(word) if plain else word: value for word, value in SPOKEN.items()}
+    things = "|".join((fold(COUNTED_THINGS) if plain else COUNTED_THINGS).split())
+    half = "ruoi" if plain else "rưỡi"
+    found = set()
+    for count, rest in re.findall(
+        rf"\b(\d{{1,2}}|{'|'.join(spoken)}) (?:{things})\b( {half}\b)?", text
+    ):
+        value = float(spoken.get(count) or count)
+        if rest:
+            found.add(value + 0.5)
+        elif count in spoken:
+            found.add(value)
+    return found
+
+
 LARGE_UNITS = {
     f"{scale}{tail}"
     for scale in ("nghin", "ngan", "trieu", "ty")
@@ -603,7 +646,7 @@ class Cleaner:
 
     def __init__(self, source, given, today):
         self.source, self.today = source, today
-        self.given = given | in_months(source)
+        self.given = given | in_months(source) | spoken_counts(source)
         self.given |= {item[-1] for item in priced_counts(source)}
         self.monthly = monthly_rates(source)
         self.reach = spans(source)
@@ -910,6 +953,22 @@ def accented(text):
     return set(re.findall(r"[^\W_]+", text.casefold()))
 
 
+def has_rate(template, phrase):
+    """Whether a rate of the user has its column or input: "hoa hồng 5%" is no missing line."""
+    if "%" not in phrase:
+        return False
+    said = {word for word in plain_words(phrase) if not word[0].isdigit()}
+    fields = [
+        (field.get("kind"), field.get("title") or field.get("label"))
+        for sheet in template["sheets"]
+        for field in (*asked_columns(sheet), *asked_inputs(sheet))
+    ]
+    return bool(said) and any(
+        kind in ("percent", "rate") and said <= set(plain_words(title))
+        for kind, title in fields
+    )
+
+
 def names_file(template, values, phrase):
     """Whether a phrase asks for the file: "Quản lý 6 ki ốt cho thuê tháng 1/2027"."""
     words = plain_words(phrase)
@@ -997,8 +1056,12 @@ def clean_values(template, raw, source, given, today, request=None):
                     last = row.get(f"{column['key']}_den")
                     last = cleaner.held({"kind": "date"}, last)
                     first, key = clean[column["until"]], column["key"]
-                    if clean[key] is None and first and last and last >= first:
-                        clean[key] = last - first + 1
+                    # Rented on the 3rd and back on the 5th is two days, not three: a column
+                    # with "apart" counts the days between, at least one.
+                    more = 0 if column.get("apart") else 1
+                    given = clean[key] is None or column.get("apart")
+                    if given and first and last and last >= first:
+                        clean[key] = max(last - first + more, 1)
             cleaner.without_repeats(clean, columns)
             cleaner.with_plain_unit(clean, columns)
             kept = [v for v in clean.values() if v is not None]
@@ -1009,18 +1072,47 @@ def clean_values(template, raw, source, given, today, request=None):
         if "open" in sheet["rows"] and not any(c.get("numbered") for c in columns):
             rows = without_echoes(rows)
         size = cleaner.held({"kind": "int"}, part.get("size"))
+        if size and any(size == value for row in rows for value in row.values()):
+            # "Uống 30 ngày" fills a cell; it is no list of 30 rows (measured 2026-12-29).
+            size = None
         number_rows(sheet, rows, size, request)
         values["sheets"][sheet["id"]] = dict(inputs=inputs, rows=rows, size=size)
+    names_out_of_inputs(template, values, request)
     prices_from_notes(template, values)
     days_by_word(template, values, request)
     prices_by_word(template, values, request)
     keep_amounts_once(template, values, request)
     keep_days_once(template, values, request)
     join_names(template, values)
+    list_groups(template, values)
     told = [p for p in raw.get("left") or () if not names_file(template, values, p)]
     values["left"] = without_place(values["left"], told, request)
     values["left"] = not_repeated(template, values)
     return values, cleaner.dropped
+
+
+def names_out_of_inputs(template, values, source):
+    """Take the name of a row out of an input: "Đám cưới gia đình chú Tám" is one wedding.
+
+    Measured 2026-12-28 on "khách mời đám cưới: gia đình chú Tám 5 người, …": the first guest
+    ended up in the name of the event. Words the user wrote in one piece stay.
+    """
+    said = " ".join(source.split()).casefold()
+    for sheet in template["sheets"]:
+        part, column = values["sheets"][sheet["id"]], goods_column(sheet)
+        names = [str(row.get(column["key"]) or "") for row in part["rows"] if column]
+        for item in asked_inputs(sheet):
+            held = part["inputs"].get(item["key"])
+            if item.get("kind", "text") != "text" or not isinstance(held, str):
+                continue
+            if held.casefold() in said:
+                continue
+            for name in names:
+                at = held.casefold().find(name.casefold())
+                if len(name.split()) > 1 and at > 0:
+                    held = held[:at].strip(" ,;:-–(")
+                    part["inputs"][item["key"]] = held or None
+                    break
 
 
 def other_unit(item, value, source):
@@ -1252,7 +1344,7 @@ def lost_days(template, values, source):
             for column in sheet["columns"]:
                 first, count = row.get(column.get("until")), row.get(column["key"])
                 if column.get("until") and first and count:
-                    held.add(first + count - 1)
+                    held.add(first + count - (0 if column.get("apart") else 1))
     days = {FIRST_DAY + timedelta(days=int(serial)) for serial in held if serial}
     known = {(day.day, day.month) for day in days}
     texts = [values["title"], values["period"], *values["left"]]
@@ -1450,6 +1542,51 @@ def join_names(template, values):
                     row[column["key"]] = near[0]
 
 
+def list_groups(template, values):
+    """Give a summary one row for each group that stands in the data it adds up.
+
+    Measured 2026-12-29: CORE listed two of the four pairs of seller and goods, and the summary
+    came to 10 million of the 21 million sold.
+    """
+    for sheet in template["sheets"]:
+        columns = asked_columns(sheet)
+        others = {(c.get("like") or "").partition("!")[0] for c in columns}
+        if "open" not in sheet["rows"] or len(others) != 1 or "" in others:
+            continue
+        keys = [(c["key"], c["like"].partition("!")[2]) for c in columns]
+        part, groups = values["sheets"][sheet["id"]], {}
+        data = values["sheets"][others.pop()]["rows"]
+        for row in [
+            *({key: row.get(theirs) for key, theirs in keys} for row in data),
+            *part["rows"],
+        ]:
+            if all(row.get(key) for key, _ in keys):
+                name = tuple(str(row[key]).casefold() for key, _ in keys)
+                groups.setdefault(name, row)
+        part["rows"] = list(groups.values())
+
+
+def lost_measures(template, values, request):
+    """The figures said with the word of a column that stands empty: "34 tuổi" under "Tuổi"."""
+    empty, held = set(), set()
+    for sheet in template["sheets"]:
+        rows = values["sheets"][sheet["id"]]["rows"]
+        for row in rows:
+            for value in row.values():
+                held.update(re.findall(r"\d+", str(value)))
+        for column in asked_columns(sheet) if rows else ():
+            if all(row.get(column["key"]) is None for row in rows):
+                empty.update(plain_words(column["title"]))
+    said = re.finditer(r"(?<![\d.,/])(\d{1,3})\s+([^\W\d_]+)", request)
+    return list(
+        dict.fromkeys(
+            match[0]
+            for match in said
+            if match[1] not in held and set(plain_words(match[2])) & empty
+        )
+    )
+
+
 # ---------------------------------------------------------------------------------------------
 # Writing the workbook.
 
@@ -1484,6 +1621,8 @@ class Page:
         self.wide = len(self.columns)
         self.unit, self.period = values.get("unit"), values.get("period")
         self.notes = list(sheet.get("notes", ()))
+        asked = (values.get("charts") or {}).get(sheet["id"]) or ()
+        self.charts = [*sheet.get("charts", ()), *asked]
         self.items = list(sheet.get("inputs", ()))
         self.rows = self.data_rows(part.get("rows") or [], part.get("size"))
         self.place()
@@ -1760,7 +1899,7 @@ def write_sheet(page, writer):
         heights.append([row, max(18.0, fixed_height(total["label"], room, True))])
     table = [page.header[0], row]
     charts = []
-    for chart in page.sheet.get("charts", ()):
+    for chart in page.charts:
         charts.append(drawn_chart(page, chart, f"A{row + 2}"))
         row += CHART_ROWS + 1
     notes = []
@@ -1892,8 +2031,10 @@ def write_signs(page, rows, merges, heights, row):
 
 def drawn_chart(page, chart, anchor):
     """A chart of some columns over the rows of the table that hold data."""
-    last = page.last
-    if "open" in page.sheet["rows"]:
+    start, last = page.first, page.last
+    if chart.get("rows"):
+        start, last = (page.first + place for place in chart["rows"])
+    elif "open" in page.sheet["rows"]:
         filled = [place for place, row in enumerate(page.rows) if row.get("cells")]
         last = page.first + filled[-1] if filled else page.last
     first, end = page.letters[chart["values"][0]], page.letters[chart["values"][-1]]
@@ -1901,9 +2042,9 @@ def drawn_chart(page, chart, anchor):
     return dict(
         type=chart["type"],
         title=chart["title"],
-        data=f"{first}{page.header[1]}:{end}{last}",
-        categories=f"{names}{page.first}:{names}{last}",
-        titles_from_data=True,
+        data=f"{first}{start if chart.get('rows') else page.header[1]}:{end}{last}",
+        categories=f"{names}{start}:{names}{last}",
+        titles_from_data=not chart.get("rows"),
         anchor=anchor,
     )
 
@@ -1923,6 +2064,36 @@ def workbook(template, values):
 
 # ---------------------------------------------------------------------------------------------
 # What the answer must say.
+
+
+def spoken_title(column):
+    """The title of a column inside a sentence: "BHXH (công ty đóng)", "tiền thuê"."""
+    title = " ".join(
+        word if len(word) > 1 and word.isupper() else word.lower()
+        for word in column["title"].split()
+    )
+    group = column.get("group")
+    return f"{title} ({group.lower()})" if group else title
+
+
+SHORT_DATE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?:/\d{4})?(?![\d/])")
+
+
+def without_reached_days(left, found):
+    """The phrases without a place, less the days a formula of the table comes to.
+
+    Measured 2026-12-29: "thuê 3/1 trả 5/1" is two days in the table, whose formula gives back
+    05/01, and the answer said that "trả 5/1" had no cell. ``found`` is what ``results`` gives.
+    """
+    shown = " ; ".join(str(value) for part in found for _, value in part)
+    reached = {(int(m[1]), int(m[2])) for m in SHORT_DATE.finditer(shown)}
+    kept = []
+    for phrase in left:
+        days = {(int(m[1]), int(m[2])) for m in SHORT_DATE.finditer(phrase)}
+        others = re.search(r"\d", SHORT_DATE.sub("", phrase))
+        if not days or others or not days <= reached:
+            kept.append(phrase)
+    return kept
 
 
 def results(template, values, today):
@@ -1953,12 +2124,12 @@ def results(template, values, today):
             at = page.first + place
             for number, column in enumerate(page.columns, 1):
                 if row.get("sum") and column.get("by_row"):
-                    title = f"{name}, {column['title'].lower()}"
+                    title = f"{name}, {spoken_title(column)}"
                     add(totals, title, page, column, at, number)
         for place, total in enumerate(page.totals, 1):
             for number, column in enumerate(page.columns, 1):
                 if column["key"] in total.get("cells", {}):
-                    name = f"{total['label']}, {column['title'].lower()}"
+                    name = f"{total['label']}, {spoken_title(column)}"
                     add(totals, name, page, column, page.last + place, number)
         if "count" in page.sheet["rows"]:
             # The balance of the savings at the end: the last amount of the last period.
@@ -1968,20 +2139,22 @@ def results(template, values, today):
                 if column.get("kind") == "money" and not column.get("total")
             ]
             for number, column in ends[-1:]:
-                title = f"Kỳ cuối, {column['title'].lower()}"
+                title = f"Kỳ cuối, {spoken_title(column)}"
                 add(totals, title, page, column, page.last, number)
         name = goods_column(page.sheet)
         given = values["sheets"][page.sheet["id"]]["rows"] if name else []
         for place, row in enumerate(given[:MOST_GIVEN]):
             for number, column in enumerate(page.columns, 1):
                 if column.get("formula") and row.get(name["key"]):
-                    title = f"{row[name['key']]}, {column['title'].lower()}"
+                    title = f"{row[name['key']]}, {spoken_title(column)}"
                     add(lines, title, page, column, page.first + place, number)
     return totals, lines
 
 
 def without_count(template, values):
     """The rows whose price is there and whose amount is not, and what they wait for.
+
+    Only a product is an amount of the total: the cost of one order is a quotient.
 
     Measured 2026-12-28: a flight of 3.200.000 without a count was not in the total.
     """
@@ -1994,6 +2167,7 @@ def without_count(template, values):
             for column in sheet["columns"]
             if column.get("kind") == "money"
             and column.get("when")
+            and "*" in str(column.get("formula"))
             and set(column["when"]) <= set(asked)
         ]
         for row in (values["sheets"].get(sheet["id"]) or {}).get("rows") or ():

@@ -1,0 +1,132 @@
+{
+ "about": "Khung nội dung slide theo công việc, soạn riêng cho kho này (ADR-242).",
+ "outlines": [
+  {"id": "khung-tuyen-truyen", "name": "Tuyên truyền, vận động", "group": "Đời sống, cộng đồng", "use": "an toàn giao thông, phòng cháy, bảo vệ môi trường, an toàn mạng, chấp hành quy định", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "chủ đề tuyên truyền, nơi tổ chức", "own": true},
+   {"title": "Vì sao cần quan tâm", "form": "bullets", "say": "tình hình và hậu quả, không bịa số liệu"},
+   {"title": "Hiểu đúng", "form": "cards", "say": "khái niệm hoặc quy định, giải thích dễ hiểu"},
+   {"title": "Nguyên nhân thường gặp", "form": "cards", "say": "nguyên nhân và ví dụ"},
+   {"title": "Nên làm và không nên làm", "form": "two_column", "say": "trái là nên, phải là không nên"},
+   {"title": "Khi có sự cố", "form": "steps", "say": "các bước xử lý theo thứ tự"},
+   {"title": "Số điện thoại cần nhớ", "form": "table", "say": "tên dịch vụ, số điện thoại khẩn cấp đang dùng ở Việt Nam"},
+   {"title": "Cùng hành động", "form": "bullets", "say": "việc mỗi gia đình có thể làm ngay"},
+   {"title": "Cam kết", "form": "quote", "say": "một câu cam kết chung"}
+  ]},
+  {"id": "khung-hop-dan-cu", "name": "Họp dân cư, chung cư", "group": "Đời sống, cộng đồng", "use": "họp khu phố, thôn, ban quản trị chung cư, hội nhóm", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên cuộc họp, ngày, địa điểm", "own": true},
+   {"title": "Nội dung cuộc họp", "form": "bullets", "say": "các mục theo thứ tự", "own": true},
+   {"title": "Việc đã làm", "form": "bullets", "say": "kết quả từ lần họp trước", "own": true},
+   {"title": "Thu chi", "form": "table", "say": "khoản, thu, chi, còn lại", "own": true},
+   {"title": "Vấn đề cần bàn", "form": "cards", "say": "vấn đề và đề nghị", "own": true},
+   {"title": "Các phương án", "form": "table", "say": "phương án, chi phí, ưu điểm, nhược điểm", "own": true},
+   {"title": "Việc cần mọi người làm", "form": "steps", "say": "việc và thời hạn", "own": true},
+   {"title": "Ý kiến và biểu quyết", "form": "bullets", "say": "nội dung xin ý kiến", "own": true},
+   {"title": "Liên hệ", "form": "bullets", "say": "người phụ trách, điện thoại", "own": true}
+  ]},
+  {"id": "khung-hoi-thao-workshop", "name": "Hội thảo, tọa đàm", "group": "Đời sống, cộng đồng", "use": "chia sẻ chuyên môn, hội thảo chuyên đề, workshop", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên hội thảo, diễn giả, ngày", "own": true},
+   {"title": "Diễn giả", "form": "bullets", "say": "giới thiệu ngắn", "own": true},
+   {"title": "Chương trình", "form": "steps", "say": "giờ và nội dung", "own": true},
+   {"title": "Vấn đề đặt ra", "form": "bullets", "say": "bối cảnh và câu hỏi chính"},
+   {"title": "Nội dung thứ nhất", "form": "cards", "say": "các ý và giải thích"},
+   {"title": "Nội dung thứ hai", "form": "cards", "say": "các ý và giải thích"},
+   {"title": "Kinh nghiệm thực tế", "form": "bullets", "say": "ví dụ, bài học"},
+   {"title": "Khuyến nghị", "form": "bullets", "say": "việc nên làm"},
+   {"title": "Hỏi đáp", "form": "bullets", "say": "gợi ý câu hỏi, cách gửi câu hỏi"}
+  ]},
+  {"id": "khung-to-chuc-su-kien", "name": "Kế hoạch sự kiện", "group": "Đời sống, cộng đồng", "use": "tổ chức tiệc, hội trại, khai trương, văn nghệ, họp mặt", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên sự kiện, ngày, địa điểm", "own": true},
+   {"title": "Mục đích", "form": "bullets", "say": "tổ chức để làm gì, cho ai"},
+   {"title": "Thông tin chung", "form": "table", "say": "thời gian, địa điểm, số khách", "own": true},
+   {"title": "Chương trình", "form": "steps", "say": "giờ và nội dung"},
+   {"title": "Phân công", "form": "table", "say": "việc, người phụ trách, hạn", "own": true},
+   {"title": "Ngân sách", "form": "chart", "say": "các khoản chi dự kiến", "own": true},
+   {"title": "Chuẩn bị", "form": "bullets", "say": "đồ dùng, âm thanh, trang trí"},
+   {"title": "Phương án dự phòng", "form": "two_column", "say": "trái là tình huống, phải là cách xử lý"},
+   {"title": "Liên hệ", "form": "bullets", "say": "người điều phối", "own": true}
+  ]},
+  {"id": "khung-ke-hoach-du-lich", "name": "Kế hoạch du lịch", "group": "Đời sống, cộng đồng", "use": "lịch trình chuyến đi của gia đình, nhóm bạn, công ty", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "điểm đến, thời gian", "own": true},
+   {"title": "Vì sao chọn nơi này", "form": "bullets", "say": "điều hấp dẫn"},
+   {"title": "Thông tin chuyến đi", "form": "table", "say": "ngày đi, ngày về, số người, phương tiện", "own": true},
+   {"title": "Lịch trình", "form": "steps", "say": "mỗi ngày một dòng: nơi đến và hoạt động"},
+   {"title": "Điểm tham quan", "form": "cards", "say": "tên và điều đáng xem"},
+   {"title": "Món nên thử", "form": "cards", "say": "món ăn và mô tả"},
+   {"title": "Chi phí dự kiến", "form": "chart", "say": "đi lại, ăn, ở, vé tham quan", "own": true},
+   {"title": "Đồ mang theo", "form": "bullets", "say": "giấy tờ, quần áo, thuốc"},
+   {"title": "Lưu ý", "form": "bullets", "say": "an toàn, thời tiết, giữ gìn cảnh quan"}
+  ]},
+  {"id": "khung-album-ky-niem", "name": "Album kỷ niệm", "group": "Đời sống, cộng đồng", "use": "sinh nhật, kỷ yếu, đám cưới, kỷ niệm ngày thành lập, chia tay", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên dịp kỷ niệm, ngày", "own": true},
+   {"title": "Lời mở đầu", "form": "quote", "say": "một câu ấm áp"},
+   {"title": "Ngày đầu tiên", "form": "bullets", "say": "chuyện hồi đầu", "own": true},
+   {"title": "Những dấu mốc", "form": "steps", "say": "thời gian và kỷ niệm", "own": true},
+   {"title": "Những người yêu thương", "form": "cards", "say": "tên và điều đáng nhớ", "own": true},
+   {"title": "Khoảnh khắc vui nhất", "form": "bullets", "say": "một hai câu chuyện", "own": true},
+   {"title": "Lời chúc", "form": "bullets", "say": "lời chúc của mọi người"},
+   {"title": "Hẹn ngày sau", "form": "quote", "say": "một câu kết"}
+  ]},
+  {"id": "khung-gioi-thieu-ban-than", "name": "Giới thiệu bản thân", "group": "Đời sống, cộng đồng", "use": "phỏng vấn, làm quen lớp mới, hồ sơ cá nhân, portfolio", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "họ tên, nghề hoặc lớp", "own": true},
+   {"title": "Về tôi", "form": "bullets", "say": "quê quán, tính cách, điều yêu thích", "own": true},
+   {"title": "Học tập và làm việc", "form": "steps", "say": "thời gian và nơi học, nơi làm", "own": true},
+   {"title": "Kỹ năng", "form": "cards", "say": "kỹ năng và mức độ, ví dụ", "own": true},
+   {"title": "Việc tôi tự hào", "form": "cards", "say": "việc đã làm và kết quả", "own": true},
+   {"title": "Điểm mạnh và điều đang rèn", "form": "two_column", "say": "trái là điểm mạnh, phải là điều đang rèn", "own": true},
+   {"title": "Mục tiêu", "form": "bullets", "say": "mục tiêu gần và xa", "own": true},
+   {"title": "Liên hệ", "form": "bullets", "say": "điện thoại, email", "own": true}
+  ]},
+  {"id": "khung-suc-khoe", "name": "Sức khỏe, phòng bệnh", "group": "Đời sống, cộng đồng", "use": "một bệnh và cách phòng, dinh dưỡng, luyện tập, sức khỏe tinh thần", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "chủ đề sức khỏe"},
+   {"title": "Vì sao quan trọng", "form": "bullets", "say": "lợi ích và hậu quả khi bỏ qua"},
+   {"title": "Dấu hiệu cần chú ý", "form": "cards", "say": "dấu hiệu và ý nghĩa"},
+   {"title": "Điều nên làm hằng ngày", "form": "steps", "say": "việc từ sáng tới tối"},
+   {"title": "Nên và không nên", "form": "two_column", "say": "trái là nên, phải là không nên"},
+   {"title": "Gợi ý thực đơn hoặc bài tập", "form": "table", "say": "ngày hoặc bữa, nội dung"},
+   {"title": "Hiểu lầm thường gặp", "form": "cards", "say": "hiểu lầm và điều đúng"},
+   {"title": "Khi nào cần gặp bác sĩ", "form": "bullets", "say": "dấu hiệu phải đi khám, nhắc rằng slide không thay lời bác sĩ"},
+   {"title": "Ghi nhớ", "form": "bullets", "say": "ba điều quan trọng"}
+  ]},
+  {"id": "khung-mon-an", "name": "Món ăn, cách nấu", "group": "Đời sống, cộng đồng", "use": "nấu một món ăn, giới thiệu ẩm thực, thực đơn quán", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên món hoặc chủ đề ẩm thực"},
+   {"title": "Câu chuyện của món ăn", "form": "bullets", "say": "nguồn gốc, dịp hay ăn, chỉ ghi điều chắc chắn"},
+   {"title": "Nguyên liệu", "form": "table", "say": "nguyên liệu, lượng dùng, số người ăn"},
+   {"title": "Cách làm", "form": "steps", "say": "các bước nấu"},
+   {"title": "Bí quyết", "form": "cards", "say": "mẹo và lý do"},
+   {"title": "Cách ăn và trình bày", "form": "bullets", "say": "ăn kèm gì, bày ra sao"},
+   {"title": "Biến tấu", "form": "cards", "say": "biến thể và điểm khác"},
+   {"title": "Chúc ngon miệng", "form": "quote", "say": "một câu mời"}
+  ]},
+  {"id": "khung-muc-tieu-ca-nhan", "name": "Kế hoạch cá nhân", "group": "Đời sống, cộng đồng", "use": "mục tiêu năm mới, kế hoạch học tập, tiết kiệm, rèn thói quen", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên kế hoạch, thời gian"},
+   {"title": "Nhìn lại", "form": "two_column", "say": "trái là đã làm được, phải là chưa làm được", "own": true},
+   {"title": "Mục tiêu", "form": "cards", "say": "mục tiêu và cách đo", "own": true},
+   {"title": "Vì sao tôi muốn điều này", "form": "bullets", "say": "động lực"},
+   {"title": "Các bước nhỏ", "form": "steps", "say": "việc theo từng tháng hoặc tuần"},
+   {"title": "Thói quen cần có", "form": "table", "say": "thói quen, bao lâu một lần, khi nào"},
+   {"title": "Trở ngại và cách vượt qua", "form": "two_column", "say": "trái là trở ngại, phải là cách vượt qua"},
+   {"title": "Theo dõi tiến độ", "form": "table", "say": "mốc, mục tiêu, kết quả để trống"}
+  ]},
+  {"id": "khung-gay-quy-tu-thien", "name": "Vận động ủng hộ, từ thiện", "group": "Đời sống, cộng đồng", "use": "quyên góp, hoạt động thiện nguyện, kêu gọi tài trợ", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên chương trình, đơn vị tổ chức", "own": true},
+   {"title": "Hoàn cảnh cần giúp", "form": "bullets", "say": "ai, ở đâu, cần gì", "own": true},
+   {"title": "Chương trình làm gì", "form": "cards", "say": "hoạt động và ý nghĩa"},
+   {"title": "Mục tiêu", "form": "numbers", "say": "số tiền, số người được giúp", "own": true},
+   {"title": "Dùng tiền vào đâu", "form": "chart", "say": "các khoản dự kiến", "own": true},
+   {"title": "Kế hoạch", "form": "steps", "say": "mốc thời gian", "own": true},
+   {"title": "Cách ủng hộ", "form": "bullets", "say": "góp tiền, góp đồ, góp sức; nơi nhận", "own": true},
+   {"title": "Công khai thu chi", "form": "bullets", "say": "công bố ở đâu, khi nào"},
+   {"title": "Lời cảm ơn", "form": "quote", "say": "một câu cảm ơn"}
+  ]},
+  {"id": "khung-trong-cay-nuoi-thu", "name": "Trồng cây, nuôi thú cưng", "group": "Đời sống, cộng đồng", "use": "trồng rau, trồng hoa, làm vườn, nuôi chó mèo, cá cảnh", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "loài vật hoặc cây, một câu giới thiệu"},
+   {"title": "Đặc điểm", "form": "cards", "say": "đặc điểm và ý nghĩa khi chăm sóc"},
+   {"title": "Chuẩn bị", "form": "table", "say": "đồ dùng, công dụng"},
+   {"title": "Chăm sóc hằng ngày", "form": "steps", "say": "việc theo thứ tự"},
+   {"title": "Thức ăn hoặc phân bón", "form": "table", "say": "loại, bao lâu một lần"},
+   {"title": "Bệnh thường gặp", "form": "cards", "say": "dấu hiệu và cách xử lý ban đầu"},
+   {"title": "Nên và không nên", "form": "two_column", "say": "trái là nên, phải là không nên"},
+   {"title": "Ghi nhớ", "form": "bullets", "say": "ba điều quan trọng"}
+  ]}
+ ]
+}

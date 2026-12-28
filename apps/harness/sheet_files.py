@@ -16,6 +16,7 @@ from src.application.services import (
     cost_sheet,
     file_answers,
     plan_review,
+    sheet_charts,
     sheet_templates,
     template_catalog,
 )
@@ -30,6 +31,9 @@ COST_USE = (
     "một danh sách khoản mục có số tiền rồi đến tổng, dự phòng, phí, thuế, giảm giá"
 )
 OTHER_USE = "Không mẫu nào ở trên hợp, hoặc người dùng tự nêu các cột của bảng"
+# The sales by seller have no place for the goods, and the table with both was never asked for
+# (measured 2026-12-29): what one template lacks, the next one may have.
+PICKS = 2
 PICK_TASK = (
     "Host task: choose the template for the Excel file the user asks for. Reply with one JSON "
     "object.\n"
@@ -194,7 +198,33 @@ async def replied(inference, template, values, results, request, now):
         return ""
     known = document_tools.given_numbers(f"{held}\n{request}") | amounts(request)
     said = document_tools.given_numbers(answer)
-    return answer if all(value in known for value in said if value >= 100) else ""
+    if any(value >= 100 and value not in known for value in said):
+        return ""
+    return to_the_point(answer)
+
+
+def to_the_point(answer):
+    """The sentences that hold a figure, when there are any: the others only comment on it."""
+    sentences = re.split(r"(?<=[.!?])\s+(?=[^\W\d_])", answer)
+    figures = [sentence for sentence in sentences if re.search(r"\d", sentence)]
+    return " ".join(figures or sentences)
+
+
+async def charted(inference, template, values, request, now):
+    """The charts the user asks for, as the host will draw them, or {}."""
+    held = sheet_charts.choices(template, values)
+    if not held["values"]:
+        return {}
+    try:
+        answer = await asked(
+            inference,
+            sheet_charts.question(template, held, request),
+            sheet_charts.schema(held),
+            now,
+        )
+        return sheet_charts.specs(template, held, answer)
+    except (TimeoutError, IncompleteCompletion, ValueError, KeyError, TypeError):
+        return {}
 
 
 async def same_meaning(inference, template, words, label, now):
@@ -342,17 +372,19 @@ async def filled(inference, call, template, now):
         ]
         lost += sheet_templates.lost_days(template, values, request)
         names = sheet_templates.nameless_rows(template, values)
+        # A template that has no use for an age is still the right one: these are only told.
+        small = sheet_templates.lost_measures(template, values, words)
         none, wrong, wanted = await misplaced(inference, template, values, words, now)
         wrong = [*wrong, *sheet_templates.sums_in_notes(template, values)]
         names_left = sheet_templates.lost_names(template, values, words)
         none = sheet_templates.without_place(none, names_left, words)
-        faults = len(lost) + len(none) + len(wrong) + len(names)
+        faults = len(lost) + len(small) + len(none) + len(wrong) + len(names)
         if best is None or faults < best[0]:
-            best = faults, (values, dropped, lost, none, wrong, wanted)
+            best = faults, (values, dropped, lost, none, wrong, wanted, small)
         if not faults:
             break
         note = ""
-        if missing := [*lost, *none]:
+        if missing := list(dict.fromkeys([*lost, *small, *none])):
             note += f"These facts of the user are missing: {'; '.join(missing)}. "
         if names:
             note += f"Rows stand without a name; fill in “{'”, “'.join(names)}”. "
@@ -385,13 +417,26 @@ async def templated_sheet(tools, call):
         inference = document_tools.planner(tools)
         templates = template_catalog.usable("sheet")
         words = plan_review.read_words(request)
+        wants_chart, undrawn = sheet_charts.about_chart(words), []
+        outcome, others = "other", dict(templates)
         # The templates are in Vietnamese.
-        if not cost_sheet.is_english(request):
-            template = templates.get(await picked(inference, templates, words, now))
-        outcome = "other"
-        if template is not None:
+        for _ in range(0 if cost_sheet.is_english(request) else PICKS):
+            chosen = others.pop(await picked(inference, others, words, now), None)
+            if chosen is None:
+                break
+            template = chosen
             missing, question = await unplaced(inference, template, words, now)
+            # The host can draw a chart on any table with figures.
+            undrawn = [phrase for phrase in missing if sheet_charts.about_chart(phrase)]
+            missing = [
+                phrase
+                for phrase in missing
+                if phrase not in undrawn
+                and not sheet_templates.has_rate(template, phrase)
+            ]
             outcome = "not_enough" if missing else "picked"
+            if outcome == "picked":
+                break
         if outcome == "picked":
             async with asyncio.timeout(FILL_SECONDS):
                 found = await filled(inference, call, template, now)
@@ -399,7 +444,6 @@ async def templated_sheet(tools, call):
                     template, found[0], found[3], 2
                 ):
                     # Four stalls to let stood empty in the meter readings of a home.
-                    others = {k: v for k, v in templates.items() if k != template["id"]}
                     other = others.get(await picked(inference, others, words, now))
                     again = other and await filled(inference, call, other, now)
                     if again and not sheet_templates.mostly_unplaced(
@@ -413,7 +457,9 @@ async def templated_sheet(tools, call):
                 # Several amounts without a place: the template is made for something else.
                 outcome = "not_enough"
         if outcome == "built":
-            values, dropped, lost, none, wrong, wanted = found
+            values, dropped, lost, none, wrong, wanted, small = found
+            # A chart is drawn, not told.
+            wanted = [text for text in wanted if not sheet_charts.about_chart(text)]
             question = question or bool(wanted)
             values["left"] = [
                 text
@@ -423,12 +469,25 @@ async def templated_sheet(tools, call):
             values["left"] = sheet_templates.without_place(
                 values["left"], none, plan_review.read_words(request)
             )
+            if values["left"]:
+                values["left"] = sheet_templates.without_reached_days(
+                    values["left"],
+                    sheet_templates.results(template, values, now.date()),
+                )
             lost = [
                 item
                 for item in lost
                 if not any(item in text for text in values["left"])
                 and not amounts(item) & amounts("; ".join(values["left"]))
             ]
+            lost += [item for item in small if item not in "; ".join(values["left"])]
+            own = any(sheet.get("charts") for sheet in template["sheets"])
+            if wants_chart and (undrawn or not own):
+                values["charts"] = await charted(
+                    inference, template, values, words, now
+                )
+                if undrawn and not values["charts"]:
+                    raise OfficePlanError("chart_not_drawn")
             decoded = sheet_templates.workbook(template, values)
             decoded["title"] = plan_review.readable_title(
                 decoded["title"], document_tools.request_text(call), request

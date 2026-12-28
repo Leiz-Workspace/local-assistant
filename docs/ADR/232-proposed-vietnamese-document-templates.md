@@ -86,3 +86,32 @@ Chi tiết từng mẫu và nguồn: `docs/DOCUMENT_TEMPLATE_REVIEW.md`. Bộ d�
 | Cột đánh dấu X, cột để ký tay (không hỏi model) | cột bảng có `mark`, `blank` | hộ kinh doanh |
 
 Harness cũng nhận ngày model viết năm trước (`1994/04/03`), và giữ lại số giấy tờ theo đúng lời người dùng khi model viết thêm chữ quanh số đó. Số tiền model viết bằng chữ được khớp lại với con số người dùng nêu. Ngày ký văn bản chỉ được giữ khi người dùng viết đúng ngày đó hoặc nói "hôm nay", "ngày mai"; các con số rời trong câu không đủ.
+
+## 9. Mẫu công việc và giao dịch tài sản (2026-12-29)
+
+Chín mẫu mới, cả kho có 111 mẫu:
+
+| Mẫu | Căn cứ đã đọc |
+|---|---|
+| Hợp đồng mua bán nhà ở | [Luật Nhà ở 2023, Điều 163](https://hethongphapluat.com/luat-nha-o-2023/dieu-163), [Điều 164](https://hethongphapluat.com/luat-nha-o-2023/dieu-164) |
+| Hợp đồng chuyển nhượng quyền sử dụng đất | [Luật Đất đai 2024, Điều 27](https://hethongphapluat.com/luat-dat-dai-2024/dieu-27), [Điều 45](https://hethongphapluat.com/luat-dat-dai-2024/dieu-45), [Điều 133](https://hethongphapluat.com/luat-dat-dai-2024/dieu-133); [Bộ luật Dân sự 2015, Điều 502](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-502) |
+| Hợp đồng mua bán xe | thông dụng; việc giấy bán xe có bắt buộc công chứng hay không chưa xác nhận được, mẫu nhắc hỏi cơ quan đăng ký xe |
+| Hợp đồng hợp tác, góp vốn | [Bộ luật Dân sự 2015, Điều 504](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-504), [Điều 505](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-505) |
+| Nội quy lao động | Bộ luật Lao động 2019: [Điều 29](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-29), [Điều 112](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-112), [Điều 118](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-118), [Điều 119](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-119), [Điều 122](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-122), [Điều 123](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-123), [Điều 124](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-124), [Điều 125](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-125), [Điều 127](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-127), [Điều 129](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-129) |
+| CV, hồ sơ năng lực, mô tả công việc, nội quy chung | thông dụng, không có mẫu luật định |
+
+Các điều luật đọc từ trang tra cứu trên, **chưa đối chiếu cổng văn bản chính thức**. Hợp đồng nhà, đất phải công chứng hoặc chứng thực; mẫu là bản nháp để mang đến nơi công chứng.
+
+**Điều do luật quy định thì harness viết, model không viết.** Lượt đo ngày 2026-12-29, model ghi hình thức kỷ luật là "Cảnh cáo, Kê tiền, Trừ lương, Sa thải"; phạt tiền và cắt lương thay kỷ luật là điều Bộ luật Lao động cấm. Ô loại `articles`, `chapters` nay nhận `fixed`: các điều có sẵn câu chữ, chèn đúng chỗ (`after`), thay điều cùng tên nếu model vẫn viết. Nội quy lao động có bốn điều như vậy: nghỉ lễ tết, tạm thời chuyển việc, kỷ luật, trách nhiệm vật chất. Danh sách hành vi vi phạm của từng công ty để trống cho người dùng điền.
+
+Điền thử bằng model làm lộ các lỗi chung sau, đã sửa cho mọi mẫu:
+
+- Số tiền người dùng nêu mà biểu mẫu thiếu thì được hỏi lại một lần. Model viết "hai mươi tư triệu", harness chỉ hiểu "hai mươi bốn"; nay hiểu cả "tư", "lăm", "nhăm", "linh".
+- Ô có một nửa là lời người dùng, một nửa model thêm ("chuyển khoản, trả làm 2 đợt") giữ lại nửa đúng thay vì bỏ cả ô.
+- Cột tỷ lệ góp vốn do harness tính từ số tiền (`share` ở cột bảng).
+- Khối chữ ký không bị tách sang hai trang; tiêu đề căn giữa in đậm đi cùng đoạn sau; cuối tệp không còn trang trắng. Hai bên ký trước lời chứng của công chứng viên.
+- Model viết quá giới hạn (gặp ở một CV) thì được hỏi lại một lần, và mỗi danh sách có số phần tử tối đa.
+- **Chi tiết bị sót được nhắc lại nguyên cả vế câu.** Trước đây harness cắt vế câu thành mảnh ("dùng thành", "MISA sđt") rồi bảo model điền lại, và model chép đúng các mảnh đó đè lên một CV đã điền tốt. Bản điền lại chỉ được dùng khi thiếu ít chi tiết và ít con số hơn bản đầu.
+- Điều khoản do model viết không lặp lại số bản và thời điểm có hiệu lực mà mẫu đã in sẵn.
+- "Góp 300 triệu" vào cột trị giá, từ đó harness tính được tỷ lệ; mỗi thành viên góp vốn có một ô ký.
+- "Hợp đồng bán căn hộ", "sang nhượng lô đất", "giấy bán xe máy" về đúng mẫu nhà, đất, xe thay vì hợp đồng chung.

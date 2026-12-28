@@ -1,0 +1,1021 @@
+{
+ "templates": [
+  {
+   "id": "hop-dong-mua-ban-nha",
+   "name": "Hợp đồng mua bán nhà ở",
+   "group": "Hợp đồng, giao dịch",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "aliases": [
+    "hợp đồng mua bán nhà",
+    "hợp đồng mua bán nhà ở",
+    "hợp đồng mua bán nhà đất",
+    "hợp đồng mua bán căn nhà",
+    "hợp đồng mua bán ngôi nhà",
+    "hợp đồng mua bán căn hộ",
+    "hợp đồng mua bán căn hộ chung cư",
+    "hợp đồng mua bán chung cư",
+    "hợp đồng bán nhà",
+    "hợp đồng mua nhà",
+    "giấy bán nhà",
+    "giấy mua bán nhà",
+    "hợp đồng bán nhà ở",
+    "hợp đồng bán căn nhà",
+    "hợp đồng bán ngôi nhà",
+    "hợp đồng bán căn hộ",
+    "hợp đồng bán căn hộ chung cư",
+    "hợp đồng bán chung cư",
+    "hợp đồng mua nhà ở",
+    "hợp đồng mua căn nhà",
+    "hợp đồng mua ngôi nhà",
+    "hợp đồng mua căn hộ",
+    "hợp đồng mua căn hộ chung cư",
+    "hợp đồng mua chung cư",
+    "hợp đồng chuyển nhượng nhà",
+    "hợp đồng chuyển nhượng nhà ở",
+    "hợp đồng chuyển nhượng căn nhà",
+    "hợp đồng chuyển nhượng ngôi nhà",
+    "hợp đồng chuyển nhượng căn hộ",
+    "hợp đồng chuyển nhượng căn hộ chung cư",
+    "hợp đồng chuyển nhượng chung cư",
+    "hợp đồng sang nhượng nhà",
+    "hợp đồng sang nhượng nhà ở",
+    "hợp đồng sang nhượng căn nhà",
+    "hợp đồng sang nhượng ngôi nhà",
+    "hợp đồng sang nhượng căn hộ",
+    "hợp đồng sang nhượng căn hộ chung cư",
+    "hợp đồng sang nhượng chung cư",
+    "giấy mua bán nhà ở",
+    "giấy mua bán căn nhà",
+    "giấy mua bán ngôi nhà",
+    "giấy mua bán căn hộ",
+    "giấy mua bán căn hộ chung cư",
+    "giấy mua bán chung cư",
+    "giấy bán nhà ở",
+    "giấy bán căn nhà",
+    "giấy bán ngôi nhà",
+    "giấy bán căn hộ",
+    "giấy bán căn hộ chung cư",
+    "giấy bán chung cư",
+    "giấy mua nhà",
+    "giấy mua nhà ở",
+    "giấy mua căn nhà",
+    "giấy mua ngôi nhà",
+    "giấy mua căn hộ",
+    "giấy mua căn hộ chung cư",
+    "giấy mua chung cư",
+    "giấy chuyển nhượng nhà",
+    "giấy chuyển nhượng nhà ở",
+    "giấy chuyển nhượng căn nhà",
+    "giấy chuyển nhượng ngôi nhà",
+    "giấy chuyển nhượng căn hộ",
+    "giấy chuyển nhượng căn hộ chung cư",
+    "giấy chuyển nhượng chung cư",
+    "giấy sang nhượng nhà",
+    "giấy sang nhượng nhà ở",
+    "giấy sang nhượng căn nhà",
+    "giấy sang nhượng ngôi nhà",
+    "giấy sang nhượng căn hộ",
+    "giấy sang nhượng căn hộ chung cư",
+    "giấy sang nhượng chung cư"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Luật Nhà ở 2023, Điều 163 (nội dung hợp đồng về nhà ở)",
+     "url": "https://hethongphapluat.com/luat-nha-o-2023/dieu-163",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Luật Nhà ở 2023, Điều 164 (công chứng, chứng thực và hiệu lực)",
+     "url": "https://hethongphapluat.com/luat-nha-o-2023/dieu-164",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Luật Đất đai 2024, Điều 133 (đăng ký biến động)",
+     "url": "https://hethongphapluat.com/luat-dat-dai-2024/dieu-133",
+     "checked": "2026-12-29"
+    }
+   ],
+   "fields": [
+    {
+     "key": "a_ten",
+     "label": "Bên bán",
+     "required": true,
+     "hint": "họ tên; vợ chồng cùng đứng tên thì ghi cả hai, hoặc tên tổ chức"
+    },
+    {
+     "key": "a_ngay_sinh",
+     "label": "Ngày sinh (Bên bán)"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên bán)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên bán)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên bán)",
+     "hint": "chỉ khi là tổ chức"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên bán)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên mua",
+     "required": true,
+     "hint": "họ tên; vợ chồng cùng đứng tên thì ghi cả hai, hoặc tên tổ chức"
+    },
+    {
+     "key": "b_ngay_sinh",
+     "label": "Ngày sinh (Bên mua)"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên mua)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên mua)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên mua)",
+     "hint": "chỉ khi là tổ chức"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên mua)"
+    },
+    {
+     "key": "nha_tai",
+     "label": "Địa chỉ nhà",
+     "required": true
+    },
+    {
+     "key": "loai_nha",
+     "label": "Loại nhà",
+     "hint": "nhà riêng lẻ, căn hộ chung cư, số tầng"
+    },
+    {
+     "key": "dien_tich",
+     "label": "Diện tích sàn, diện tích sử dụng riêng",
+     "required": true
+    },
+    {
+     "key": "chung_cu",
+     "label": "Phần sở hữu chung, thời hạn sử dụng, phí quản lý (căn hộ chung cư)",
+     "hint": "chỉ khi là căn hộ"
+    },
+    {
+     "key": "dien_tich_dat",
+     "label": "Diện tích đất",
+     "required": true
+    },
+    {
+     "key": "thua_dat",
+     "label": "Thửa đất số, tờ bản đồ số",
+     "required": true
+    },
+    {
+     "key": "giay_cn",
+     "label": "Giấy chứng nhận quyền sử dụng đất, quyền sở hữu nhà: số, nơi cấp, ngày cấp",
+     "required": true
+    },
+    {
+     "key": "trang_bi",
+     "label": "Trang thiết bị kèm theo"
+    },
+    {
+     "key": "gia",
+     "label": "Giá",
+     "required": true,
+     "kind": "money"
+    },
+    {
+     "key": "thanh_toan",
+     "label": "Phương thức, thời hạn thanh toán",
+     "required": true,
+     "hint": "chép lời người dùng về cách trả, số đợt; chưa nói tiền mặt hay chuyển khoản thì không ghi"
+    },
+    {
+     "key": "da_coc",
+     "label": "Số tiền đã đặt cọc",
+     "kind": "money"
+    },
+    {
+     "key": "ban_giao",
+     "label": "Thời gian giao nhà",
+     "required": true
+    },
+    {
+     "key": "thue_phi",
+     "label": "Bên chịu thuế, phí, lệ phí"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "required": true,
+     "kind": "articles",
+     "write": true,
+     "least": 5,
+     "hint": "đủ các điều: Quyền, nghĩa vụ Bên bán; Quyền, nghĩa vụ Bên mua; Cam kết về nhà ở không tranh chấp, không bị kê biên, thế chấp; Vi phạm hợp đồng; Giải quyết tranh chấp. Không thêm số liệu, mức phạt hay thời hạn người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG MUA BÁN NHÀ Ở",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN BÁN: {a_ten:upper}**",
+    "?a_ngay_sinh line: Ngày sinh: {a_ngay_sinh}",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN MUA: {b_ten:upper}**",
+    "?b_ngay_sinh line: Ngày sinh: {b_ngay_sinh}",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên tự nguyện thỏa thuận các nội dung sau:",
+    "heading: A. NHÀ Ở VÀ GIÁ MUA BÁN",
+    "p: Địa chỉ nhà: {nha_tai}",
+    "?loai_nha p: Loại nhà: {loai_nha}",
+    "p: Diện tích sàn, diện tích sử dụng: {dien_tich}",
+    "?chung_cu p: Phần sở hữu chung, thời hạn sử dụng: {chung_cu}",
+    "p: Diện tích đất: {dien_tich_dat}",
+    "p: Thửa đất gắn với nhà: {thua_dat}",
+    "p: Giấy chứng nhận: {giay_cn}",
+    "?trang_bi p: Trang thiết bị kèm theo: {trang_bi}",
+    "p: Giá mua bán: {gia}",
+    "?da_coc p: Số tiền đã đặt cọc, được trừ vào giá: {da_coc}",
+    "p: Phương thức, thời hạn thanh toán: {thanh_toan}",
+    "p: Thời gian giao nhà: {ban_giao}",
+    "p: Thuế, phí, lệ phí do bên sau chịu: {thue_phi}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Hợp đồng có hiệu lực từ khi hoàn thành việc công chứng hoặc chứng thực và được lập thành 03 bản có giá trị như nhau, mỗi bên giữ 01 bản, 01 bản lưu tại nơi công chứng, chứng thực.",
+    "sign:",
+    "center: **LỜI CHỨNG CỦA CÔNG CHỨNG VIÊN HOẶC NGƯỜI CHỨNG THỰC**",
+    "p: ……………………………………………………………………………………………………………………"
+   ],
+   "sign": [
+    {
+     "title": "BÊN BÁN",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên)"
+    },
+    {
+     "title": "BÊN MUA",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên)"
+    }
+   ],
+   "note": "Mẫu thông dụng, không thay tư vấn pháp lý. Mua bán nhà ở giữa cá nhân phải công chứng hoặc chứng thực mới có hiệu lực (Điều 164 Luật Nhà ở 2023); đăng ký sang tên trong 30 ngày.",
+   "options": {
+    "undated": true
+   },
+   "not_for": [
+    "nha hang"
+   ]
+  },
+  {
+   "id": "hop-dong-chuyen-nhuong-dat",
+   "name": "Hợp đồng chuyển nhượng quyền sử dụng đất",
+   "group": "Hợp đồng, giao dịch",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "aliases": [
+    "hợp đồng chuyển nhượng quyền sử dụng đất",
+    "hợp đồng chuyển nhượng đất",
+    "hợp đồng mua bán đất",
+    "hợp đồng mua bán lô đất",
+    "hợp đồng mua bán mảnh đất",
+    "hợp đồng mua bán thửa đất",
+    "hợp đồng bán đất",
+    "giấy bán đất",
+    "giấy mua bán đất",
+    "hợp đồng sang nhượng đất",
+    "hợp đồng mua bán đất nền",
+    "hợp đồng mua bán đất ở",
+    "hợp đồng mua bán đất vườn",
+    "hợp đồng mua bán quyền sử dụng đất",
+    "hợp đồng bán lô đất",
+    "hợp đồng bán mảnh đất",
+    "hợp đồng bán thửa đất",
+    "hợp đồng bán đất nền",
+    "hợp đồng bán đất ở",
+    "hợp đồng bán đất vườn",
+    "hợp đồng bán quyền sử dụng đất",
+    "hợp đồng mua đất",
+    "hợp đồng mua lô đất",
+    "hợp đồng mua mảnh đất",
+    "hợp đồng mua thửa đất",
+    "hợp đồng mua đất nền",
+    "hợp đồng mua đất ở",
+    "hợp đồng mua đất vườn",
+    "hợp đồng mua quyền sử dụng đất",
+    "hợp đồng chuyển nhượng lô đất",
+    "hợp đồng chuyển nhượng mảnh đất",
+    "hợp đồng chuyển nhượng thửa đất",
+    "hợp đồng chuyển nhượng đất nền",
+    "hợp đồng chuyển nhượng đất ở",
+    "hợp đồng chuyển nhượng đất vườn",
+    "hợp đồng sang nhượng lô đất",
+    "hợp đồng sang nhượng mảnh đất",
+    "hợp đồng sang nhượng thửa đất",
+    "hợp đồng sang nhượng đất nền",
+    "hợp đồng sang nhượng đất ở",
+    "hợp đồng sang nhượng đất vườn",
+    "hợp đồng sang nhượng quyền sử dụng đất",
+    "giấy mua bán lô đất",
+    "giấy mua bán mảnh đất",
+    "giấy mua bán thửa đất",
+    "giấy mua bán đất nền",
+    "giấy mua bán đất ở",
+    "giấy mua bán đất vườn",
+    "giấy mua bán quyền sử dụng đất",
+    "giấy bán lô đất",
+    "giấy bán mảnh đất",
+    "giấy bán thửa đất",
+    "giấy bán đất nền",
+    "giấy bán đất ở",
+    "giấy bán đất vườn",
+    "giấy bán quyền sử dụng đất",
+    "giấy mua đất",
+    "giấy mua lô đất",
+    "giấy mua mảnh đất",
+    "giấy mua thửa đất",
+    "giấy mua đất nền",
+    "giấy mua đất ở",
+    "giấy mua đất vườn",
+    "giấy mua quyền sử dụng đất",
+    "giấy chuyển nhượng đất",
+    "giấy chuyển nhượng lô đất",
+    "giấy chuyển nhượng mảnh đất",
+    "giấy chuyển nhượng thửa đất",
+    "giấy chuyển nhượng đất nền",
+    "giấy chuyển nhượng đất ở",
+    "giấy chuyển nhượng đất vườn",
+    "giấy chuyển nhượng quyền sử dụng đất",
+    "giấy sang nhượng đất",
+    "giấy sang nhượng lô đất",
+    "giấy sang nhượng mảnh đất",
+    "giấy sang nhượng thửa đất",
+    "giấy sang nhượng đất nền",
+    "giấy sang nhượng đất ở",
+    "giấy sang nhượng đất vườn",
+    "giấy sang nhượng quyền sử dụng đất"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Luật Đất đai 2024, Điều 27 (công chứng, chứng thực)",
+     "url": "https://hethongphapluat.com/luat-dat-dai-2024/dieu-27",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Luật Đất đai 2024, Điều 45 (điều kiện chuyển nhượng)",
+     "url": "https://hethongphapluat.com/luat-dat-dai-2024/dieu-45",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Luật Đất đai 2024, Điều 133 (đăng ký biến động)",
+     "url": "https://hethongphapluat.com/luat-dat-dai-2024/dieu-133",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 502",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-502",
+     "checked": "2026-12-29"
+    }
+   ],
+   "fields": [
+    {
+     "key": "a_ten",
+     "label": "Bên chuyển nhượng",
+     "required": true,
+     "hint": "họ tên; vợ chồng cùng đứng tên thì ghi cả hai, hoặc tên tổ chức"
+    },
+    {
+     "key": "a_ngay_sinh",
+     "label": "Ngày sinh (Bên chuyển nhượng)"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên chuyển nhượng)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên chuyển nhượng)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên chuyển nhượng)",
+     "hint": "chỉ khi là tổ chức"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên chuyển nhượng)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên nhận chuyển nhượng",
+     "required": true,
+     "hint": "họ tên; vợ chồng cùng đứng tên thì ghi cả hai, hoặc tên tổ chức"
+    },
+    {
+     "key": "b_ngay_sinh",
+     "label": "Ngày sinh (Bên nhận chuyển nhượng)"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên nhận chuyển nhượng)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên nhận chuyển nhượng)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên nhận chuyển nhượng)",
+     "hint": "chỉ khi là tổ chức"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên nhận chuyển nhượng)"
+    },
+    {
+     "key": "dia_chi_dat",
+     "label": "Địa chỉ thửa đất",
+     "required": true
+    },
+    {
+     "key": "thua_dat",
+     "label": "Thửa đất số, tờ bản đồ số",
+     "required": true
+    },
+    {
+     "key": "dien_tich",
+     "label": "Diện tích",
+     "required": true
+    },
+    {
+     "key": "muc_dich",
+     "label": "Mục đích sử dụng đất",
+     "required": true,
+     "hint": "đất ở, đất trồng cây lâu năm…; chỉ khi người dùng nói loại đất",
+     "stated": "thổ cư|đất ở (?:đô thị|nông thôn|lâu dài)|loại đất|mục đích|đất (?:vườn|ruộng|trồng|rẫy|lúa|rừng|nền)|trồng (?:lúa|cây)|nông nghiệp|lâm nghiệp|thương mại|sản xuất"
+    },
+    {
+     "key": "thoi_han",
+     "label": "Thời hạn sử dụng đất"
+    },
+    {
+     "key": "giay_cn",
+     "label": "Giấy chứng nhận quyền sử dụng đất: số, nơi cấp, ngày cấp",
+     "required": true
+    },
+    {
+     "key": "tai_san",
+     "label": "Tài sản gắn liền với đất"
+    },
+    {
+     "key": "gia",
+     "label": "Giá",
+     "required": true,
+     "kind": "money"
+    },
+    {
+     "key": "thanh_toan",
+     "label": "Phương thức, thời hạn thanh toán",
+     "required": true,
+     "hint": "chép lời người dùng về cách trả, số đợt; chưa nói tiền mặt hay chuyển khoản thì không ghi"
+    },
+    {
+     "key": "da_coc",
+     "label": "Số tiền đã đặt cọc",
+     "kind": "money"
+    },
+    {
+     "key": "ban_giao",
+     "label": "Thời gian giao đất",
+     "required": true
+    },
+    {
+     "key": "thue_phi",
+     "label": "Bên chịu thuế, phí, lệ phí"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "required": true,
+     "kind": "articles",
+     "write": true,
+     "least": 5,
+     "hint": "đủ các điều: Quyền, nghĩa vụ Bên chuyển nhượng; Quyền, nghĩa vụ Bên nhận chuyển nhượng; Cam kết đất có giấy chứng nhận, không tranh chấp, không bị kê biên, còn thời hạn sử dụng; Vi phạm hợp đồng; Giải quyết tranh chấp. Không thêm số liệu, mức phạt hay thời hạn người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG CHUYỂN NHƯỢNG QUYỀN SỬ DỤNG ĐẤT",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN CHUYỂN NHƯỢNG: {a_ten:upper}**",
+    "?a_ngay_sinh line: Ngày sinh: {a_ngay_sinh}",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN NHẬN CHUYỂN NHƯỢNG: {b_ten:upper}**",
+    "?b_ngay_sinh line: Ngày sinh: {b_ngay_sinh}",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên tự nguyện thỏa thuận các nội dung sau:",
+    "heading: A. THỬA ĐẤT VÀ GIÁ CHUYỂN NHƯỢNG",
+    "p: Địa chỉ thửa đất: {dia_chi_dat}",
+    "p: Thửa đất số, tờ bản đồ số: {thua_dat}",
+    "p: Diện tích: {dien_tich}",
+    "p: Mục đích sử dụng: {muc_dich}",
+    "p: Thời hạn sử dụng: {thoi_han}",
+    "p: Giấy chứng nhận: {giay_cn}",
+    "?tai_san p: Tài sản gắn liền với đất: {tai_san}",
+    "p: Giá chuyển nhượng: {gia}",
+    "?da_coc p: Số tiền đã đặt cọc, được trừ vào giá: {da_coc}",
+    "p: Phương thức, thời hạn thanh toán: {thanh_toan}",
+    "p: Thời gian giao đất: {ban_giao}",
+    "p: Thuế, phí, lệ phí do bên sau chịu: {thue_phi}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "sign:",
+    "center: **LỜI CHỨNG CỦA CÔNG CHỨNG VIÊN HOẶC NGƯỜI CHỨNG THỰC**",
+    "p: ……………………………………………………………………………………………………………………"
+   ],
+   "sign": [
+    {
+     "title": "BÊN CHUYỂN NHƯỢNG",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên)"
+    },
+    {
+     "title": "BÊN NHẬN CHUYỂN NHƯỢNG",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên)"
+    }
+   ],
+   "note": "Mẫu thông dụng, không thay tư vấn pháp lý. Chuyển nhượng đất phải công chứng hoặc chứng thực (Điều 27 Luật Đất đai 2024); đăng ký biến động trong 30 ngày.",
+   "options": {
+    "undated": true
+   }
+  },
+  {
+   "id": "hop-dong-mua-ban-xe",
+   "name": "Hợp đồng mua bán xe",
+   "group": "Hợp đồng, giao dịch",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "aliases": [
+    "hợp đồng mua bán xe",
+    "hợp đồng mua bán xe máy",
+    "hợp đồng mua bán xe ô tô",
+    "hợp đồng mua bán ô tô",
+    "hợp đồng mua bán ôtô",
+    "hợp đồng mua bán xe cũ",
+    "hợp đồng mua bán xe tải",
+    "hợp đồng bán xe",
+    "giấy bán xe",
+    "giấy bán xe máy",
+    "giấy mua bán xe",
+    "giấy mua bán xe máy",
+    "giấy sang nhượng xe",
+    "hợp đồng mua bán xe hơi",
+    "hợp đồng bán xe máy",
+    "hợp đồng bán ô tô",
+    "hợp đồng bán xe ô tô",
+    "hợp đồng bán xe hơi",
+    "hợp đồng bán xe tải",
+    "hợp đồng mua xe",
+    "hợp đồng mua xe máy",
+    "hợp đồng mua ô tô",
+    "hợp đồng mua xe ô tô",
+    "hợp đồng mua xe hơi",
+    "hợp đồng mua xe tải",
+    "hợp đồng chuyển nhượng xe",
+    "hợp đồng chuyển nhượng xe máy",
+    "hợp đồng chuyển nhượng ô tô",
+    "hợp đồng chuyển nhượng xe ô tô",
+    "hợp đồng chuyển nhượng xe hơi",
+    "hợp đồng chuyển nhượng xe tải",
+    "hợp đồng sang nhượng xe",
+    "hợp đồng sang nhượng xe máy",
+    "hợp đồng sang nhượng ô tô",
+    "hợp đồng sang nhượng xe ô tô",
+    "hợp đồng sang nhượng xe hơi",
+    "hợp đồng sang nhượng xe tải",
+    "giấy mua bán ô tô",
+    "giấy mua bán xe ô tô",
+    "giấy mua bán xe hơi",
+    "giấy mua bán xe tải",
+    "giấy bán ô tô",
+    "giấy bán xe ô tô",
+    "giấy bán xe hơi",
+    "giấy bán xe tải",
+    "giấy mua xe",
+    "giấy mua xe máy",
+    "giấy mua ô tô",
+    "giấy mua xe ô tô",
+    "giấy mua xe hơi",
+    "giấy mua xe tải",
+    "giấy chuyển nhượng xe",
+    "giấy chuyển nhượng xe máy",
+    "giấy chuyển nhượng ô tô",
+    "giấy chuyển nhượng xe ô tô",
+    "giấy chuyển nhượng xe hơi",
+    "giấy chuyển nhượng xe tải",
+    "giấy sang nhượng xe máy",
+    "giấy sang nhượng ô tô",
+    "giấy sang nhượng xe ô tô",
+    "giấy sang nhượng xe hơi",
+    "giấy sang nhượng xe tải"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Thông tư 79/2024/TT-BCA về đăng ký xe, Điều 16 và 17, sửa đổi bởi Thông tư 37/2026/TT-BCA",
+     "url": "https://voh.com.vn/phap-luat/tu-0862026-ho-so-dang-ky-sang-ten-xe-co-nhieu-diem-moi-655693.html",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 398",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-398",
+     "checked": "2026-12-25"
+    }
+   ],
+   "fields": [
+    {
+     "key": "a_ten",
+     "label": "Bên bán",
+     "required": true,
+     "hint": "họ tên; vợ chồng cùng đứng tên thì ghi cả hai, hoặc tên tổ chức"
+    },
+    {
+     "key": "a_ngay_sinh",
+     "label": "Ngày sinh (Bên bán)"
+    },
+    {
+     "key": "a_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên bán)",
+     "required": true
+    },
+    {
+     "key": "a_dia_chi",
+     "label": "Địa chỉ (Bên bán)",
+     "required": true
+    },
+    {
+     "key": "a_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên bán)",
+     "hint": "chỉ khi là tổ chức"
+    },
+    {
+     "key": "a_dien_thoai",
+     "label": "Điện thoại (Bên bán)"
+    },
+    {
+     "key": "b_ten",
+     "label": "Bên mua",
+     "required": true,
+     "hint": "họ tên; vợ chồng cùng đứng tên thì ghi cả hai, hoặc tên tổ chức"
+    },
+    {
+     "key": "b_ngay_sinh",
+     "label": "Ngày sinh (Bên mua)"
+    },
+    {
+     "key": "b_giay_to",
+     "label": "Số căn cước hoặc mã số thuế (Bên mua)",
+     "required": true
+    },
+    {
+     "key": "b_dia_chi",
+     "label": "Địa chỉ (Bên mua)",
+     "required": true
+    },
+    {
+     "key": "b_dai_dien",
+     "label": "Người đại diện, chức vụ (Bên mua)",
+     "hint": "chỉ khi là tổ chức"
+    },
+    {
+     "key": "b_dien_thoai",
+     "label": "Điện thoại (Bên mua)"
+    },
+    {
+     "key": "loai_xe",
+     "label": "Loại xe, nhãn hiệu, đời xe, màu sơn",
+     "required": true
+    },
+    {
+     "key": "bien_so",
+     "label": "Biển số",
+     "required": true
+    },
+    {
+     "key": "so_khung",
+     "label": "Số khung",
+     "required": true
+    },
+    {
+     "key": "so_may",
+     "label": "Số máy",
+     "required": true
+    },
+    {
+     "key": "dang_ky",
+     "label": "Giấy chứng nhận đăng ký xe: số, nơi cấp, ngày cấp",
+     "required": true
+    },
+    {
+     "key": "so_km",
+     "label": "Số km đã đi"
+    },
+    {
+     "key": "tinh_trang",
+     "label": "Tình trạng xe",
+     "hint": "chỉ theo lời người dùng"
+    },
+    {
+     "key": "gia",
+     "label": "Giá",
+     "required": true,
+     "kind": "money"
+    },
+    {
+     "key": "thanh_toan",
+     "label": "Phương thức, thời hạn thanh toán",
+     "required": true,
+     "hint": "chép lời người dùng về cách trả, số đợt; chưa nói tiền mặt hay chuyển khoản thì không ghi"
+    },
+    {
+     "key": "da_coc",
+     "label": "Số tiền đã đặt cọc",
+     "kind": "money"
+    },
+    {
+     "key": "ban_giao",
+     "label": "Thời gian, địa điểm giao xe",
+     "required": true
+    },
+    {
+     "key": "thue_phi",
+     "label": "Bên chịu lệ phí trước bạ, phí sang tên"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "required": true,
+     "kind": "articles",
+     "write": true,
+     "least": 5,
+     "hint": "đủ các điều: Quyền, nghĩa vụ Bên bán (giao xe, làm thủ tục thu hồi đăng ký, biển số); Quyền, nghĩa vụ Bên mua (trả tiền, đăng ký sang tên); Cam kết về nguồn gốc xe, xe không tranh chấp, cầm cố; Vi phạm hợp đồng; Giải quyết tranh chấp. Không thêm số liệu, mức phạt hay thời hạn người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG MUA BÁN XE",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "line: **BÊN BÁN: {a_ten:upper}**",
+    "?a_ngay_sinh line: Ngày sinh: {a_ngay_sinh}",
+    "line: Số căn cước hoặc mã số thuế: {a_giay_to}",
+    "line: Địa chỉ: {a_dia_chi}",
+    "?a_dai_dien line: Người đại diện, chức vụ: {a_dai_dien}",
+    "line: Điện thoại: {a_dien_thoai}",
+    "line: **BÊN MUA: {b_ten:upper}**",
+    "?b_ngay_sinh line: Ngày sinh: {b_ngay_sinh}",
+    "line: Số căn cước hoặc mã số thuế: {b_giay_to}",
+    "line: Địa chỉ: {b_dia_chi}",
+    "?b_dai_dien line: Người đại diện, chức vụ: {b_dai_dien}",
+    "line: Điện thoại: {b_dien_thoai}",
+    "p: Hai bên tự nguyện thỏa thuận các nội dung sau:",
+    "heading: A. XE VÀ GIÁ MUA BÁN",
+    "p: Loại xe: {loai_xe}",
+    "p: Biển số: {bien_so}",
+    "p: Số khung: {so_khung}",
+    "p: Số máy: {so_may}",
+    "p: Giấy chứng nhận đăng ký xe: {dang_ky}",
+    "?so_km p: Số km đã đi: {so_km}",
+    "?tinh_trang p: Tình trạng xe: {tinh_trang}",
+    "p: Giá mua bán: {gia}",
+    "?da_coc p: Số tiền đã đặt cọc, được trừ vào giá: {da_coc}",
+    "p: Phương thức, thời hạn thanh toán: {thanh_toan}",
+    "p: Thời gian, địa điểm giao xe: {ban_giao}",
+    "p: Lệ phí trước bạ, phí sang tên do bên sau chịu: {thue_phi}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Hợp đồng lập thành 03 bản có giá trị như nhau, mỗi bên giữ 01 bản, 01 bản nộp khi đăng ký sang tên xe."
+   ],
+   "sign": [
+    {
+     "title": "BÊN BÁN",
+     "name": "a_ten",
+     "note": "(Ký, ghi rõ họ tên)"
+    },
+    {
+     "title": "BÊN MUA",
+     "name": "b_ten",
+     "note": "(Ký, ghi rõ họ tên)"
+    }
+   ],
+   "note": "Mẫu thông dụng, không thay tư vấn pháp lý. Nên công chứng hoặc chứng thực chữ ký để làm thủ tục sang tên; hỏi cơ quan đăng ký xe về giấy tờ cần nộp trước khi giao xe.",
+   "options": {
+    "undated": true
+   },
+   "not_for": [
+    "xe dap"
+   ]
+  },
+  {
+   "id": "hop-dong-gop-von",
+   "name": "Hợp đồng hợp tác, góp vốn kinh doanh",
+   "group": "Hợp đồng, giao dịch",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "aliases": [
+    "hợp đồng góp vốn",
+    "hợp đồng góp vốn kinh doanh",
+    "hợp đồng góp vốn làm ăn",
+    "hợp đồng hợp tác kinh doanh",
+    "hợp đồng hợp tác",
+    "hợp đồng hợp tác góp vốn",
+    "thỏa thuận góp vốn",
+    "biên bản góp vốn",
+    "biên bản thỏa thuận góp vốn",
+    "giấy góp vốn"
+   ],
+   "frame": "don",
+   "status": "thong_dung",
+   "basis": [
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 504 (hợp đồng hợp tác lập thành văn bản)",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-504",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Dân sự 2015, Điều 505 (nội dung hợp đồng hợp tác)",
+     "url": "https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-505",
+     "checked": "2026-12-29"
+    }
+   ],
+   "fields": [
+    {
+     "key": "muc_dich",
+     "label": "Mục đích hợp tác",
+     "required": true,
+     "write": true,
+     "hint": "một câu: cùng làm việc gì, ở đâu"
+    },
+    {
+     "key": "thoi_han",
+     "label": "Thời hạn hợp tác",
+     "required": true
+    },
+    {
+     "key": "thanh_vien",
+     "label": "Các thành viên",
+     "required": true,
+     "kind": "grid",
+     "numbered": true,
+     "hint": "mỗi người hoặc tổ chức góp vốn một dòng",
+     "columns": [
+      {
+       "key": "ten",
+       "label": "Họ và tên",
+       "width": 48
+      },
+      {
+       "key": "giay_to",
+       "label": "Số căn cước hoặc mã số thuế",
+       "width": 40
+      },
+      {
+       "key": "dia_chi",
+       "label": "Địa chỉ",
+       "width": 60
+      }
+     ]
+    },
+    {
+     "key": "phan_gop",
+     "label": "Phần góp",
+     "required": true,
+     "kind": "grid",
+     "numbered": true,
+     "hint": "mỗi thành viên một dòng, đúng thứ tự trên; tỷ lệ chỉ ghi khi người dùng nêu, app tự tính từ số tiền",
+     "columns": [
+      {
+       "key": "ten",
+       "label": "Thành viên",
+       "width": 45
+      },
+      {
+       "key": "gop",
+       "label": "Tài sản hoặc công sức góp",
+       "width": 45
+      },
+      {
+       "key": "tien",
+       "label": "Trị giá (đồng)",
+       "width": 33
+      },
+      {
+       "key": "ty_le",
+       "label": "Tỷ lệ",
+       "width": 25,
+       "share": "tien"
+      }
+     ]
+    },
+    {
+     "key": "han_gop",
+     "label": "Thời hạn góp đủ",
+     "required": true
+    },
+    {
+     "key": "chia",
+     "label": "Cách chia lợi nhuận và chịu lỗ",
+     "required": true,
+     "hint": "chép nguyên lời người dùng, ví dụ “chia lãi theo tỷ lệ góp”; không thêm chữ khác"
+    },
+    {
+     "key": "dai_dien",
+     "label": "Người đại diện, quản lý"
+    },
+    {
+     "key": "ky_chia",
+     "label": "Kỳ quyết toán, chia lợi nhuận"
+    },
+    {
+     "key": "dieu_khoan",
+     "label": "Các điều khoản",
+     "required": true,
+     "kind": "articles",
+     "write": true,
+     "least": 5,
+     "hint": "đủ các điều: gọi là “các thành viên” hoặc “nhóm hợp tác”, đây không phải hợp tác xã hay công ty; Quyền, nghĩa vụ của thành viên; Quyền, nghĩa vụ của người đại diện; Quản lý thu chi, sổ sách; Tham gia và rút khỏi hợp đồng; Chấm dứt hợp tác và phân chia tài sản; Giải quyết tranh chấp. Không thêm số liệu, mức phạt hay thời hạn người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỢP ĐỒNG HỢP TÁC KINH DOANH",
+    "p: Hôm nay, {ngay_van_ban:long}, tại {dia_danh}, chúng tôi gồm:",
+    "grid: thanh_vien",
+    "p: Các thành viên tự nguyện hợp tác theo các nội dung sau:",
+    "heading: A. NỘI DUNG CHÍNH",
+    "p: Mục đích hợp tác: {muc_dich}",
+    "p: Thời hạn hợp tác: {thoi_han}",
+    "p: Tài sản, công sức đóng góp:",
+    "grid: phan_gop",
+    "p: Thời hạn góp đủ: {han_gop}",
+    "p: Chia lợi nhuận và chịu lỗ: {chia}",
+    "p: Kỳ quyết toán, chia lợi nhuận: {ky_chia}",
+    "p: Người đại diện, quản lý: {dai_dien}",
+    "heading: B. ĐIỀU KHOẢN",
+    "articles: dieu_khoan",
+    "p: Hợp đồng có hiệu lực từ ngày ký, được lập thành văn bản, mỗi thành viên giữ 01 bản có giá trị như nhau."
+   ],
+   "sign": [
+    {
+     "title": "CÁC THÀNH VIÊN GÓP VỐN",
+     "note": "(Từng người ký, ghi rõ họ tên)",
+     "each": "thanh_vien"
+    }
+   ],
+   "note": "Mẫu thông dụng, không thay tư vấn pháp lý. Dùng khi cùng góp vốn làm ăn mà không lập công ty; góp vốn vào công ty theo Luật Doanh nghiệp có thủ tục riêng.",
+   "options": {
+    "undated": true
+   }
+  }
+ ]
+}

@@ -296,7 +296,13 @@
        {
         "id": "v2",
         "cells": {
-         "ten": "Lương, thu nhập của vợ hoặc chồng"
+         "ten": "Lương, thu nhập của chồng"
+        }
+       },
+       {
+        "id": "v4",
+        "cells": {
+         "ten": "Lương, thu nhập của vợ"
         }
        },
        {
@@ -1983,6 +1989,7 @@
      }
     }
    ]
-  }
+  },
+  {"id": "lich-uong-thuoc", "name": "Lịch uống thuốc", "group": "Cá nhân, gia đình", "use": "nhắc uống thuốc theo đơn: tên thuốc, liều sáng trưa chiều tối, số ngày, ngày hết thuốc", "editions": ["ca_nhan"], "sheets": [{"id": "u", "name": "Uống thuốc", "title": "LỊCH UỐNG THUỐC", "inputs": [{"key": "ai", "label": "Người uống", "kind": "text"}], "notes": ["Ghi đúng theo đơn của bác sĩ; không tự đổi liều."], "columns": [{"key": "stt", "title": "STT", "kind": "index"}, {"key": "ten", "title": "Tên thuốc", "width": 28}, {"key": "sang", "title": "Sáng", "kind": "number", "width": 8}, {"key": "trua", "title": "Trưa", "kind": "number", "width": 8}, {"key": "chieu", "title": "Chiều", "kind": "number", "width": 8}, {"key": "toi", "title": "Tối", "kind": "number", "width": 8}, {"key": "ngay", "title": "Mỗi ngày", "kind": "number", "width": 9, "formula": "{sang}+{trua}+{chieu}+{toi}", "when": ["ten"]}, {"key": "an", "title": "Trước hay sau ăn", "kind": "choice", "width": 14, "options": ["Trước ăn", "Sau ăn", "Lúc đói", "Trước khi ngủ"]}, {"key": "tu", "title": "Từ ngày", "kind": "date"}, {"key": "so", "title": "Số ngày uống", "kind": "int", "width": 9}, {"key": "het", "title": "Uống đến ngày", "kind": "date", "formula": "{tu}+{so}-1", "when": ["tu", "so"]}, {"key": "can", "title": "Số viên cần", "kind": "number", "width": 10, "formula": "{ngay}*{so}", "when": ["so"]}, {"key": "ghi_chu", "title": "Ghi chú", "width": 24}], "rows": {"open": 12}}]}
  ]
 }

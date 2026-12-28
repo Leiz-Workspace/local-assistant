@@ -64,13 +64,18 @@ def picked(answer, seed):
     """The look to use: the one asked for, else one of the two that suit the topic best.
 
     Two decks on one topic then do not always look the same. The classic look has no colors
-    to change, so a deck with a color asked for takes the next look.
+    to change, so a deck with a color asked for takes the next look. It is plain, so it is
+    used only when it suits best: CORE often puts it second, and a shop report then came out
+    white and bare (measured 2026-12-29).
     """
     looks = list(dict.fromkeys(answer["designs"]))
     if answer["color"] != NO_COLOR:
         looks = [look for look in looks if look != deck_design.CLASSIC] or looks
     if answer["look_asked"]:
         return looks[0]
+    if looks[0] == deck_design.CLASSIC:
+        return looks[0]
+    looks = [look for look in looks if look != deck_design.CLASSIC]
     return looks[zlib.crc32(str(seed).encode()) % len(looks[:2])]
 
 

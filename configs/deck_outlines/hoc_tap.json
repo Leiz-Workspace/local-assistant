@@ -1,0 +1,156 @@
+{
+ "about": "Khung nội dung slide theo công việc, soạn riêng cho kho này (ADR-242).",
+ "outlines": [
+  {"id": "khung-bai-giang", "name": "Bài giảng", "group": "Học tập, giảng dạy", "use": "dạy một bài học trên lớp, mọi môn và mọi cấp", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên bài, môn, lớp", "own": true},
+   {"title": "Khởi động", "form": "bullets", "say": "một câu hỏi hoặc tình huống gợi mở"},
+   {"title": "Mục tiêu bài học", "form": "bullets", "say": "học xong biết gì, làm được gì"},
+   {"title": "Khái niệm chính", "form": "cards", "say": "khái niệm và định nghĩa dễ hiểu"},
+   {"title": "Tìm hiểu sâu", "form": "bullets", "say": "nội dung trọng tâm của bài"},
+   {"title": "Ví dụ", "form": "steps", "say": "giải một ví dụ từng bước"},
+   {"title": "So sánh hoặc phân loại", "form": "table", "say": "các loại và đặc điểm"},
+   {"title": "Luyện tập", "form": "bullets", "say": "ba đến năm câu hỏi, chưa ghi đáp án"},
+   {"title": "Đáp án", "form": "bullets", "say": "đáp án của phần luyện tập theo đúng thứ tự"},
+   {"title": "Ghi nhớ", "form": "cards", "say": "điều cần nhớ"},
+   {"title": "Bài về nhà", "form": "bullets", "say": "bài tập và chuẩn bị cho bài sau"}
+  ]},
+  {"id": "khung-bao-ve-luan-van", "name": "Bảo vệ luận văn, đồ án", "group": "Học tập, giảng dạy", "use": "trình bày khóa luận, luận văn, đồ án tốt nghiệp trước hội đồng", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên đề tài, người thực hiện, người hướng dẫn, trường", "own": true},
+   {"title": "Nội dung trình bày", "form": "bullets", "say": "các phần theo thứ tự"},
+   {"title": "Lý do chọn đề tài", "form": "bullets", "say": "vấn đề thực tế và khoảng trống nghiên cứu"},
+   {"title": "Mục tiêu và câu hỏi nghiên cứu", "form": "cards", "say": "từng mục tiêu hoặc câu hỏi"},
+   {"title": "Đối tượng và phạm vi", "form": "table", "say": "đối tượng, không gian, thời gian", "own": true},
+   {"title": "Cơ sở lý thuyết", "form": "cards", "say": "lý thuyết hoặc khái niệm chính"},
+   {"title": "Phương pháp nghiên cứu", "form": "steps", "say": "các bước thu thập và xử lý dữ liệu", "own": true},
+   {"title": "Kết quả chính", "form": "chart", "say": "số liệu quan trọng nhất", "own": true},
+   {"title": "Kết quả chi tiết", "form": "table", "say": "chỉ tiêu và kết quả", "own": true},
+   {"title": "Thảo luận", "form": "bullets", "say": "ý nghĩa của kết quả, so với nghiên cứu trước", "own": true},
+   {"title": "Đóng góp và hạn chế", "form": "two_column", "say": "trái là đóng góp, phải là hạn chế"},
+   {"title": "Kết luận và hướng phát triển", "form": "bullets", "say": "câu trả lời cho câu hỏi nghiên cứu, việc tiếp theo", "own": true},
+   {"title": "Cảm ơn", "form": "bullets", "say": "cảm ơn hội đồng, mời đặt câu hỏi"}
+  ]},
+  {"id": "khung-nghien-cuu-khoa-hoc", "name": "Báo cáo nghiên cứu, thí nghiệm", "group": "Học tập, giảng dạy", "use": "đề tài khoa học của học sinh, sinh viên, báo cáo thực hành", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên đề tài, nhóm thực hiện", "own": true},
+   {"title": "Câu hỏi nghiên cứu", "form": "bullets", "say": "điều muốn tìm hiểu và vì sao"},
+   {"title": "Giả thuyết", "form": "quote", "say": "một câu dự đoán kết quả"},
+   {"title": "Dụng cụ và vật liệu", "form": "table", "say": "tên, số lượng", "own": true},
+   {"title": "Cách tiến hành", "form": "steps", "say": "các bước thí nghiệm"},
+   {"title": "Số liệu thu được", "form": "table", "say": "lần đo và kết quả", "own": true},
+   {"title": "Biểu đồ kết quả", "form": "chart", "say": "số liệu đo được", "own": true},
+   {"title": "Giải thích", "form": "bullets", "say": "vì sao có kết quả như vậy"},
+   {"title": "Kết luận", "form": "bullets", "say": "giả thuyết đúng hay sai", "own": true},
+   {"title": "Ứng dụng và cải tiến", "form": "cards", "say": "dùng vào đâu, lần sau làm tốt hơn thế nào"}
+  ]},
+  {"id": "khung-thuyet-trinh-chu-de", "name": "Thuyết trình một chủ đề", "group": "Học tập, giảng dạy", "use": "bài thuyết trình nhóm, tìm hiểu một vấn đề xã hội, khoa học, đời sống", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên chủ đề, nhóm hoặc người trình bày", "own": true},
+   {"title": "Mở đầu", "form": "bullets", "say": "một sự thật hoặc câu hỏi gây chú ý"},
+   {"title": "Chủ đề này là gì", "form": "bullets", "say": "định nghĩa và phạm vi"},
+   {"title": "Các mặt chính", "form": "cards", "say": "từng mặt và giải thích"},
+   {"title": "Nguyên nhân hoặc nguồn gốc", "form": "bullets", "say": "vì sao có hiện tượng này"},
+   {"title": "Ảnh hưởng", "form": "two_column", "say": "trái là mặt tốt, phải là mặt chưa tốt"},
+   {"title": "Ví dụ thực tế", "form": "bullets", "say": "một hai ví dụ gần gũi"},
+   {"title": "Cách làm hoặc giải pháp", "form": "steps", "say": "việc mỗi người có thể làm"},
+   {"title": "Kết luận", "form": "bullets", "say": "ba ý cần nhớ"},
+   {"title": "Câu hỏi thảo luận", "form": "bullets", "say": "hai ba câu hỏi cho người nghe"}
+  ]},
+  {"id": "khung-tac-pham-van-hoc", "name": "Giới thiệu tác phẩm văn học", "group": "Học tập, giảng dạy", "use": "phân tích truyện, thơ, giới thiệu tác giả, tác phẩm", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên tác phẩm, tác giả"},
+   {"title": "Tác giả", "form": "bullets", "say": "cuộc đời và phong cách, chỉ ghi điều chắc chắn"},
+   {"title": "Hoàn cảnh ra đời", "form": "bullets", "say": "thời gian, bối cảnh"},
+   {"title": "Tóm tắt", "form": "steps", "say": "các chặng chính của câu chuyện hoặc mạch cảm xúc"},
+   {"title": "Nhân vật hoặc hình ảnh chính", "form": "cards", "say": "tên và đặc điểm"},
+   {"title": "Giá trị nội dung", "form": "bullets", "say": "điều tác phẩm muốn nói"},
+   {"title": "Giá trị nghệ thuật", "form": "bullets", "say": "cách kể, hình ảnh, ngôn ngữ"},
+   {"title": "Cảm nhận", "form": "quote", "say": "một câu cảm nhận của người trình bày"},
+   {"title": "Câu hỏi thảo luận", "form": "bullets", "say": "hai ba câu hỏi"}
+  ]},
+  {"id": "khung-gioi-thieu-sach", "name": "Giới thiệu sách, phim", "group": "Học tập, giảng dạy", "use": "review sách, phim, truyện cho lớp hoặc câu lạc bộ", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên sách hoặc phim, tác giả hoặc đạo diễn"},
+   {"title": "Vì sao tôi chọn", "form": "bullets", "say": "ấn tượng đầu tiên"},
+   {"title": "Nội dung chính", "form": "bullets", "say": "tóm tắt, không kể kết thúc"},
+   {"title": "Nhân vật đáng nhớ", "form": "cards", "say": "tên và điều đáng nhớ"},
+   {"title": "Bài học", "form": "cards", "say": "bài học và cách áp dụng"},
+   {"title": "Điểm hay và chưa hay", "form": "two_column", "say": "trái là hay, phải là chưa hay"},
+   {"title": "Ai nên đọc hoặc xem", "form": "bullets", "say": "nhóm người phù hợp"},
+   {"title": "Lời kết", "form": "quote", "say": "một câu mời đọc hoặc xem"}
+  ]},
+  {"id": "khung-su-kien-lich-su", "name": "Sự kiện, nhân vật lịch sử", "group": "Học tập, giảng dạy", "use": "bài thuyết trình lịch sử, danh nhân", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên sự kiện hoặc nhân vật"},
+   {"title": "Bối cảnh", "form": "bullets", "say": "tình hình trước đó"},
+   {"title": "Dòng thời gian", "form": "steps", "say": "mốc thời gian và việc xảy ra, chỉ ghi mốc chắc chắn"},
+   {"title": "Diễn biến chính", "form": "bullets", "say": "các việc quan trọng"},
+   {"title": "Nhân vật liên quan", "form": "cards", "say": "tên và vai trò"},
+   {"title": "Kết quả", "form": "bullets", "say": "điều thay đổi sau đó"},
+   {"title": "Ý nghĩa", "form": "cards", "say": "ý nghĩa và giải thích"},
+   {"title": "Bài học hôm nay", "form": "bullets", "say": "điều người nay học được"}
+  ]},
+  {"id": "khung-quoc-gia-dia-danh", "name": "Đất nước, tỉnh thành, quê hương", "group": "Học tập, giảng dạy", "use": "giới thiệu một nước, một tỉnh, thành phố, vùng đất: địa lý, văn hóa, con người", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên nơi giới thiệu"},
+   {"title": "Vị trí và khí hậu", "form": "bullets", "say": "ở đâu, thời tiết các mùa"},
+   {"title": "Con người và ngôn ngữ", "form": "bullets", "say": "dân cư, tiếng nói, nếp sống"},
+   {"title": "Địa danh nổi tiếng", "form": "cards", "say": "tên và điều đặc biệt"},
+   {"title": "Ẩm thực", "form": "cards", "say": "món ăn và mô tả"},
+   {"title": "Lễ hội và phong tục", "form": "cards", "say": "tên và ý nghĩa"},
+   {"title": "Kinh tế", "form": "bullets", "say": "ngành nghề, sản vật chính"},
+   {"title": "Nên và không nên khi đến đây", "form": "two_column", "say": "trái là nên, phải là không nên"},
+   {"title": "Kết", "form": "bullets", "say": "lý do nên đến một lần"}
+  ]},
+  {"id": "khung-on-tap", "name": "Ôn tập kiến thức", "group": "Học tập, giảng dạy", "use": "hệ thống hóa một chương, chuẩn bị thi", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên chương hoặc môn, lớp", "own": true},
+   {"title": "Phạm vi ôn tập", "form": "bullets", "say": "các bài và phần quan trọng"},
+   {"title": "Kiến thức cốt lõi", "form": "cards", "say": "khái niệm và công thức"},
+   {"title": "Bảng tổng hợp", "form": "table", "say": "nội dung, công thức hoặc quy tắc, ví dụ"},
+   {"title": "Dạng bài thường gặp", "form": "cards", "say": "dạng bài và cách nhận ra"},
+   {"title": "Cách giải", "form": "steps", "say": "các bước giải chung"},
+   {"title": "Lỗi hay mắc", "form": "two_column", "say": "trái là lỗi sai, phải là cách đúng"},
+   {"title": "Câu hỏi luyện tập", "form": "bullets", "say": "bốn đến sáu câu, chưa ghi đáp án"},
+   {"title": "Đáp án", "form": "bullets", "say": "đáp án theo đúng thứ tự"},
+   {"title": "Mẹo làm bài", "form": "bullets", "say": "cách phân bố thời gian, kiểm tra lại"}
+  ]},
+  {"id": "khung-tro-choi-cau-hoi", "name": "Trò chơi câu hỏi", "group": "Học tập, giảng dạy", "use": "đố vui, rung chuông vàng, trò chơi khởi động lớp học, sinh hoạt", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên trò chơi, chủ đề"},
+   {"title": "Luật chơi", "form": "steps", "say": "cách chơi, cách tính điểm"},
+   {"title": "Câu 1", "form": "bullets", "say": "câu hỏi, rồi A, B, C, D là bốn lựa chọn khác nhau; không ghi đáp án"},
+   {"title": "Đáp án câu 1", "form": "bullets", "say": "đáp án đúng và một câu giải thích"},
+   {"title": "Câu 2", "form": "bullets", "say": "câu hỏi, rồi A, B, C, D là bốn lựa chọn khác nhau; không ghi đáp án"},
+   {"title": "Đáp án câu 2", "form": "bullets", "say": "đáp án đúng và một câu giải thích"},
+   {"title": "Câu 3", "form": "bullets", "say": "câu hỏi, rồi A, B, C, D là bốn lựa chọn khác nhau; không ghi đáp án"},
+   {"title": "Đáp án câu 3", "form": "bullets", "say": "đáp án đúng và một câu giải thích"},
+   {"title": "Câu 4", "form": "bullets", "say": "câu hỏi, rồi A, B, C, D là bốn lựa chọn khác nhau; không ghi đáp án"},
+   {"title": "Đáp án câu 4", "form": "bullets", "say": "đáp án đúng và một câu giải thích"},
+   {"title": "Trao giải", "form": "bullets", "say": "cách xếp hạng và lời chúc"}
+  ]},
+  {"id": "khung-hop-phu-huynh", "name": "Họp phụ huynh", "group": "Học tập, giảng dạy", "use": "giáo viên chủ nhiệm trình bày đầu năm, cuối kỳ, cuối năm", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên lớp, trường, kỳ họp", "own": true},
+   {"title": "Nội dung cuộc họp", "form": "bullets", "say": "các mục theo thứ tự"},
+   {"title": "Tình hình lớp", "form": "numbers", "say": "sĩ số, số học sinh theo mức", "own": true},
+   {"title": "Kết quả học tập", "form": "chart", "say": "số học sinh theo từng mức", "own": true},
+   {"title": "Nền nếp và hoạt động", "form": "bullets", "say": "điều tốt và điều cần cố gắng", "own": true},
+   {"title": "Kế hoạch thời gian tới", "form": "steps", "say": "việc và thời gian", "own": true},
+   {"title": "Phối hợp với gia đình", "form": "cards", "say": "việc phụ huynh có thể giúp"},
+   {"title": "Các khoản thu chi", "form": "table", "say": "khoản, số tiền", "own": true},
+   {"title": "Trao đổi", "form": "bullets", "say": "câu hỏi thường gặp, cách liên hệ giáo viên", "own": true}
+  ]},
+  {"id": "khung-sinh-hoat-lop", "name": "Sinh hoạt lớp, câu lạc bộ", "group": "Học tập, giảng dạy", "use": "buổi sinh hoạt theo chủ điểm, giới thiệu câu lạc bộ, đoàn đội", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "chủ điểm, lớp hoặc câu lạc bộ", "own": true},
+   {"title": "Tuần qua của chúng ta", "form": "two_column", "say": "trái là làm tốt, phải là cần cố gắng", "own": true},
+   {"title": "Chủ điểm hôm nay", "form": "bullets", "say": "ý nghĩa của chủ điểm"},
+   {"title": "Câu chuyện nhỏ", "form": "bullets", "say": "một câu chuyện ngắn gắn với chủ điểm"},
+   {"title": "Cùng thảo luận", "form": "bullets", "say": "hai ba câu hỏi"},
+   {"title": "Trò chơi", "form": "steps", "say": "tên trò chơi và cách chơi"},
+   {"title": "Kế hoạch tuần tới", "form": "table", "say": "việc, người phụ trách", "own": true},
+   {"title": "Lời kết", "form": "quote", "say": "một câu nhắn gửi"}
+  ]},
+  {"id": "khung-tuyen-sinh", "name": "Tuyển sinh, giới thiệu trường, trung tâm", "group": "Học tập, giảng dạy", "use": "mời học sinh, học viên đăng ký trường học, trung tâm ngoại ngữ, khóa học", "editions": ["ca_nhan"], "slides": [
+   {"title": "Bìa", "form": "title", "say": "tên trường hoặc khóa học", "own": true},
+   {"title": "Vì sao nên học ở đây", "form": "cards", "say": "lý do và giải thích"},
+   {"title": "Chương trình học", "form": "table", "say": "môn hoặc học phần, thời lượng, nội dung", "own": true},
+   {"title": "Giáo viên", "form": "cards", "say": "tên, chuyên môn", "own": true},
+   {"title": "Cơ sở vật chất", "form": "bullets", "say": "phòng học, trang thiết bị", "own": true},
+   {"title": "Hoạt động ngoài giờ", "form": "cards", "say": "hoạt động và ý nghĩa"},
+   {"title": "Học phí và ưu đãi", "form": "table", "say": "khóa, học phí, ưu đãi", "own": true},
+   {"title": "Các bước đăng ký", "form": "steps", "say": "từ tìm hiểu tới nhập học"},
+   {"title": "Liên hệ", "form": "bullets", "say": "địa chỉ, điện thoại", "own": true}
+  ]}
+ ]
+}

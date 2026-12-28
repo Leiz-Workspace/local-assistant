@@ -2,7 +2,46 @@
 
 > Tệp này được sinh từ `configs/document_templates/` bằng `scripts/document_template_catalog.py`. Sửa mẫu ở tệp JSON rồi sinh lại.
 
-Có 102 mẫu. Cách hoạt động và giới hạn: ADR-232.
+Có 111 mẫu. Cách hoạt động và giới hạn: ADR-232.
+
+## Đơn từ cá nhân (13)
+
+| Mẫu | Mã | Loại | Căn cứ (ngày kiểm tra) |
+|---|---|---|---|
+| CV xin việc | `cv-xin-viec` | mẫu thông dụng | không có quy định riêng |
+| Đơn đề nghị (dùng chung) | `don-de-nghi` | mẫu thông dụng | không có quy định riêng |
+| Đơn xin xác nhận | `don-xin-xac-nhan` | mẫu thông dụng | không có quy định riêng |
+| Đơn khiếu nại (Mẫu số 01) | `don-khieu-nai` | biểu mẫu bắt buộc, đã so với bản gốc | [Mẫu số 01, Nghị định 155/2026/NĐ-CP (hiệu lực 01/7/2026)](https://vanban.chinhphu.vn/?docid=218102&pageid=27160) (2026-12-25) |
+| Đơn tố cáo | `don-to-cao` | mẫu thông dụng | [Điều 23 Luật Tố cáo (văn bản hợp nhất 29/VBHN-VPQH năm 2026): nội dung bắt buộc của đơn](https://luatvietnam.vn/hanh-chinh/van-ban-hop-nhat-29-vbhn-vpqh-2026-luat-to-cao-428651-d5.html) (2026-12-25) |
+| Đơn trình báo mất giấy tờ | `don-mat-giay-to` | mẫu thông dụng | không có quy định riêng |
+| Đơn trình báo mất hộ chiếu phổ thông (TK05) | `don-mat-ho-chieu` | biểu mẫu bắt buộc, đã so với bản gốc | [Mẫu TK05, Thông tư 69/2026/TT-BCA (hiệu lực 01/7/2026)](https://congbao.chinhphu.vn/van-ban/thong-tu-so-69-2026-tt-bca-469711/65703.htm) (2026-12-25) |
+| Giấy ủy quyền (cá nhân) | `giay-uy-quyen` | mẫu thông dụng | [Bộ luật Dân sự 2015, Điều 562](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-562) (2026-12-25)<br>[Bộ luật Dân sự 2015, Điều 563](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-563) (2026-12-25) |
+| Giấy ủy quyền khiếu nại (Mẫu số 02) | `uy-quyen-khieu-nai` | biểu mẫu bắt buộc, đã so với bản gốc | [Mẫu số 02, Nghị định 155/2026/NĐ-CP (hiệu lực 01/7/2026)](https://vanban.chinhphu.vn/?docid=218102&pageid=27160) (2026-12-25) |
+| Sơ yếu lý lịch (tự thuật) | `so-yeu-ly-lich` | mẫu thông dụng | không có quy định riêng |
+| Giấy cam kết | `giay-cam-ket` | mẫu thông dụng | không có quy định riêng |
+| Bản tường trình | `ban-tuong-trinh` | mẫu thông dụng | không có quy định riêng |
+| Di chúc | `di-chuc` | mẫu thông dụng | [Bộ luật Dân sự 2015, Điều 631](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-631) (2026-12-25)<br>[Bộ luật Dân sự 2015, Điều 633](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-633) (2026-12-25)<br>[Bộ luật Dân sự 2015, Điều 634](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-634) (2026-12-25)<br>[Bộ luật Dân sự 2015, Điều 632](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-632) (2026-12-25) |
+
+## Lao động, văn phòng (16)
+
+| Mẫu | Mã | Loại | Căn cứ (ngày kiểm tra) |
+|---|---|---|---|
+| Hồ sơ năng lực công ty | `ho-so-nang-luc` | mẫu thông dụng | không có quy định riêng |
+| Bản mô tả công việc | `mo-ta-cong-viec` | mẫu thông dụng | không có quy định riêng |
+| Nội quy lao động | `noi-quy-lao-dong` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 118 (nội dung nội quy lao động)](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-118) (2026-12-29)<br>[Bộ luật Lao động 2019, Điều 119 (đăng ký nội quy lao động)](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-119) (2026-12-29)<br>[Bộ luật Lao động 2019, Điều 29 (chuyển người lao động làm công việc khác)](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-29) (2026-12-29)<br>[Bộ luật Lao động 2019, Điều 112 (nghỉ lễ, tết)](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-112) (2026-12-29)<br>[Bộ luật Lao động 2019, Điều 122 (nguyên tắc xử lý kỷ luật)](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-122) (2026-12-29)<br>[Bộ luật Lao động 2019, Điều 123 (thời hiệu xử lý kỷ luật)](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-123) (2026-12-29)<br>[Bộ luật Lao động 2019, Điều 124 (hình thức xử lý kỷ luật)](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-124) (2026-12-29)<br>[Bộ luật Lao động 2019, Điều 125 (sa thải)](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-125) (2026-12-29)<br>[Bộ luật Lao động 2019, Điều 127 (hành vi bị nghiêm cấm khi xử lý kỷ luật)](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-127) (2026-12-29)<br>[Bộ luật Lao động 2019, Điều 129 (bồi thường thiệt hại)](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-129) (2026-12-29) |
+| Nội quy (lớp học, nhà trọ, thư viện, câu lạc bộ…) | `noi-quy-chung` | mẫu thông dụng | không có quy định riêng |
+| Đơn xin việc | `don-xin-viec` | mẫu thông dụng | không có quy định riêng |
+| Đơn xin nghỉ phép | `don-nghi-phep` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 113](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-113) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 115](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-115) (2026-12-25) |
+| Đơn xin nghỉ không hưởng lương | `don-nghi-khong-luong` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 115](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-115) (2026-12-25) |
+| Đơn xin thôi việc | `don-thoi-viec` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 35](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-35) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 48](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-48) (2026-12-25) |
+| Hợp đồng lao động | `hop-dong-lao-dong` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 21](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-21) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 20](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-20) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 14](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-14) (2026-12-25)<br>[Nghị định 399/2026/NĐ-CP về lương tối thiểu (từ 01/01/2027)](https://luatvietnam.vn/tin-van-ban-moi/da-co-nghi-dinh-399-2026-nd-cp-quy-dinh-muc-luong-toi-thieu-ap-dung-tu-nam-2027-186-115035-article.html) (2026-12-25) |
+| Hợp đồng thử việc | `hop-dong-thu-viec` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 24](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-24) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 25](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-25) (2026-12-25) |
+| Quyết định tuyển dụng | `quyet-dinh-tuyen-dung` | thể thức theo quy định | [Nghị định 30/2020/NĐ-CP, mẫu 1.2 Phụ lục III (trình bày quyết định)](https://phapluat.gov.vn/van-ban/chi-tiet/141142) (2026-12-25) |
+| Quyết định bổ nhiệm | `quyet-dinh-bo-nhiem` | thể thức theo quy định | [Nghị định 30/2020/NĐ-CP, mẫu 1.2 Phụ lục III (trình bày quyết định)](https://phapluat.gov.vn/van-ban/chi-tiet/141142) (2026-12-25) |
+| Quyết định chấm dứt hợp đồng lao động | `quyet-dinh-cham-dut-hop-dong` | thể thức theo quy định | [Nghị định 30/2020/NĐ-CP, mẫu 1.2 Phụ lục III (trình bày quyết định)](https://phapluat.gov.vn/van-ban/chi-tiet/141142) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 45](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-45) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 48](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-48) (2026-12-25) |
+| Biên bản bàn giao | `bien-ban-ban-giao` | mẫu thông dụng | không có quy định riêng |
+| Giấy đề nghị thanh toán | `de-nghi-thanh-toan` | mẫu thông dụng | [Mẫu hướng dẫn kèm Thông tư 99/2025/TT-BTC (doanh nghiệp được tự thiết kế chứng từ)](https://kpmg.com/vn/vi/insights/2025/11/key-changes-in-vietnamese-accounting-system-for-enterprises.html) (2026-12-25) |
+| Giấy đề nghị tạm ứng | `de-nghi-tam-ung` | mẫu thông dụng | [Mẫu hướng dẫn kèm Thông tư 99/2025/TT-BTC (doanh nghiệp được tự thiết kế chứng từ)](https://kpmg.com/vn/vi/insights/2025/11/key-changes-in-vietnamese-accounting-system-for-enterprises.html) (2026-12-25) |
 
 ## Văn bản của Đảng (12)
 
@@ -20,40 +59,6 @@ Có 102 mẫu. Cách hoạt động và giới hạn: ADR-232.
 | Công văn của cấp ủy, chi bộ | `cong-van-dang` | thể thức theo quy định | [Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng](https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm) (2026-12-25)<br>[Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng](https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html) (2026-12-25) |
 | Quyết định của cấp ủy, chi bộ | `quyet-dinh-dang` | thể thức theo quy định | [Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng](https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm) (2026-12-25)<br>[Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng](https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html) (2026-12-25) |
 | Biên bản họp chi bộ, hội nghị cấp ủy | `bien-ban-chi-bo` | thể thức theo quy định | [Hướng dẫn 05-HD/VPTW ngày 27/5/2026 của Văn phòng Trung ương Đảng về thể thức và kỹ thuật trình bày văn bản của Đảng](https://xaydungchinhsach.chinhphu.vn/huong-dan-so-05-hd-vptw-ve-the-thuc-va-ky-thuat-trinh-bay-van-ban-cua-dang-119260601101535274.htm) (2026-12-25)<br>[Quy định 399-QĐ/TW ngày 09/01/2026 của Ban Bí thư về thể loại, thẩm quyền ban hành và thể thức văn bản của Đảng](https://luatvietnam.vn/hanh-chinh/quy-dinh-399-qd-tw-2026-ve-the-loai-tham-quyen-ban-hanh-va-the-thuc-van-ban-cua-dang-424084-d6.html) (2026-12-25) |
-
-## Đơn từ cá nhân (12)
-
-| Mẫu | Mã | Loại | Căn cứ (ngày kiểm tra) |
-|---|---|---|---|
-| Đơn đề nghị (dùng chung) | `don-de-nghi` | mẫu thông dụng | không có quy định riêng |
-| Đơn xin xác nhận | `don-xin-xac-nhan` | mẫu thông dụng | không có quy định riêng |
-| Đơn khiếu nại (Mẫu số 01) | `don-khieu-nai` | biểu mẫu bắt buộc, đã so với bản gốc | [Mẫu số 01, Nghị định 155/2026/NĐ-CP (hiệu lực 01/7/2026)](https://vanban.chinhphu.vn/?docid=218102&pageid=27160) (2026-12-25) |
-| Đơn tố cáo | `don-to-cao` | mẫu thông dụng | [Điều 23 Luật Tố cáo (văn bản hợp nhất 29/VBHN-VPQH năm 2026): nội dung bắt buộc của đơn](https://luatvietnam.vn/hanh-chinh/van-ban-hop-nhat-29-vbhn-vpqh-2026-luat-to-cao-428651-d5.html) (2026-12-25) |
-| Đơn trình báo mất giấy tờ | `don-mat-giay-to` | mẫu thông dụng | không có quy định riêng |
-| Đơn trình báo mất hộ chiếu phổ thông (TK05) | `don-mat-ho-chieu` | biểu mẫu bắt buộc, đã so với bản gốc | [Mẫu TK05, Thông tư 69/2026/TT-BCA (hiệu lực 01/7/2026)](https://congbao.chinhphu.vn/van-ban/thong-tu-so-69-2026-tt-bca-469711/65703.htm) (2026-12-25) |
-| Giấy ủy quyền (cá nhân) | `giay-uy-quyen` | mẫu thông dụng | [Bộ luật Dân sự 2015, Điều 562](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-562) (2026-12-25)<br>[Bộ luật Dân sự 2015, Điều 563](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-563) (2026-12-25) |
-| Giấy ủy quyền khiếu nại (Mẫu số 02) | `uy-quyen-khieu-nai` | biểu mẫu bắt buộc, đã so với bản gốc | [Mẫu số 02, Nghị định 155/2026/NĐ-CP (hiệu lực 01/7/2026)](https://vanban.chinhphu.vn/?docid=218102&pageid=27160) (2026-12-25) |
-| Sơ yếu lý lịch (tự thuật) | `so-yeu-ly-lich` | mẫu thông dụng | không có quy định riêng |
-| Giấy cam kết | `giay-cam-ket` | mẫu thông dụng | không có quy định riêng |
-| Bản tường trình | `ban-tuong-trinh` | mẫu thông dụng | không có quy định riêng |
-| Di chúc | `di-chuc` | mẫu thông dụng | [Bộ luật Dân sự 2015, Điều 631](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-631) (2026-12-25)<br>[Bộ luật Dân sự 2015, Điều 633](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-633) (2026-12-25)<br>[Bộ luật Dân sự 2015, Điều 634](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-634) (2026-12-25)<br>[Bộ luật Dân sự 2015, Điều 632](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-632) (2026-12-25) |
-
-## Lao động, văn phòng (12)
-
-| Mẫu | Mã | Loại | Căn cứ (ngày kiểm tra) |
-|---|---|---|---|
-| Đơn xin việc | `don-xin-viec` | mẫu thông dụng | không có quy định riêng |
-| Đơn xin nghỉ phép | `don-nghi-phep` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 113](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-113) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 115](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-115) (2026-12-25) |
-| Đơn xin nghỉ không hưởng lương | `don-nghi-khong-luong` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 115](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-115) (2026-12-25) |
-| Đơn xin thôi việc | `don-thoi-viec` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 35](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-35) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 48](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-48) (2026-12-25) |
-| Hợp đồng lao động | `hop-dong-lao-dong` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 21](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-21) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 20](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-20) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 14](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-14) (2026-12-25)<br>[Nghị định 399/2026/NĐ-CP về lương tối thiểu (từ 01/01/2027)](https://luatvietnam.vn/tin-van-ban-moi/da-co-nghi-dinh-399-2026-nd-cp-quy-dinh-muc-luong-toi-thieu-ap-dung-tu-nam-2027-186-115035-article.html) (2026-12-25) |
-| Hợp đồng thử việc | `hop-dong-thu-viec` | mẫu thông dụng | [Bộ luật Lao động 2019, Điều 24](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-24) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 25](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-25) (2026-12-25) |
-| Quyết định tuyển dụng | `quyet-dinh-tuyen-dung` | thể thức theo quy định | [Nghị định 30/2020/NĐ-CP, mẫu 1.2 Phụ lục III (trình bày quyết định)](https://phapluat.gov.vn/van-ban/chi-tiet/141142) (2026-12-25) |
-| Quyết định bổ nhiệm | `quyet-dinh-bo-nhiem` | thể thức theo quy định | [Nghị định 30/2020/NĐ-CP, mẫu 1.2 Phụ lục III (trình bày quyết định)](https://phapluat.gov.vn/van-ban/chi-tiet/141142) (2026-12-25) |
-| Quyết định chấm dứt hợp đồng lao động | `quyet-dinh-cham-dut-hop-dong` | thể thức theo quy định | [Nghị định 30/2020/NĐ-CP, mẫu 1.2 Phụ lục III (trình bày quyết định)](https://phapluat.gov.vn/van-ban/chi-tiet/141142) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 45](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-45) (2026-12-25)<br>[Bộ luật Lao động 2019, Điều 48](https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-48) (2026-12-25) |
-| Biên bản bàn giao | `bien-ban-ban-giao` | mẫu thông dụng | không có quy định riêng |
-| Giấy đề nghị thanh toán | `de-nghi-thanh-toan` | mẫu thông dụng | [Mẫu hướng dẫn kèm Thông tư 99/2025/TT-BTC (doanh nghiệp được tự thiết kế chứng từ)](https://kpmg.com/vn/vi/insights/2025/11/key-changes-in-vietnamese-accounting-system-for-enterprises.html) (2026-12-25) |
-| Giấy đề nghị tạm ứng | `de-nghi-tam-ung` | mẫu thông dụng | [Mẫu hướng dẫn kèm Thông tư 99/2025/TT-BTC (doanh nghiệp được tự thiết kế chứng từ)](https://kpmg.com/vn/vi/insights/2025/11/key-changes-in-vietnamese-accounting-system-for-enterprises.html) (2026-12-25) |
 
 ## Văn bản hành chính (29)
 
@@ -89,7 +94,7 @@ Có 102 mẫu. Cách hoạt động và giới hạn: ADR-232.
 | Bản ghi nhớ | `ban-ghi-nho` | mẫu thông dụng | không có quy định riêng |
 | Bản thỏa thuận | `ban-thoa-thuan` | mẫu thông dụng | không có quy định riêng |
 
-## Hợp đồng, giao dịch (10)
+## Hợp đồng, giao dịch (14)
 
 | Mẫu | Mã | Loại | Căn cứ (ngày kiểm tra) |
 |---|---|---|---|
@@ -103,6 +108,10 @@ Có 102 mẫu. Cách hoạt động và giới hạn: ADR-232.
 | Biên bản thanh lý hợp đồng | `thanh-ly-hop-dong` | mẫu thông dụng | [Bộ luật Dân sự 2015, Điều 422](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-422) (2026-12-25) |
 | Biên bản nghiệm thu | `bien-ban-nghiem-thu` | mẫu thông dụng | [Điều 22 Nghị định 207/2026/NĐ-CP (nội dung bắt buộc với công việc xây dựng)](https://luatvietnam.vn/xay-dung/nghi-dinh-207-2026-nd-cp-quy-dinh-chi-tiet-luat-xay-dung-ve-quan-ly-chat-luong-va-bao-tri-cong-trinh-437635-d1.html) (2026-12-25) |
 | Giấy biên nhận | `giay-bien-nhan` | mẫu thông dụng | không có quy định riêng |
+| Hợp đồng mua bán nhà ở | `hop-dong-mua-ban-nha` | mẫu thông dụng | [Luật Nhà ở 2023, Điều 163 (nội dung hợp đồng về nhà ở)](https://hethongphapluat.com/luat-nha-o-2023/dieu-163) (2026-12-29)<br>[Luật Nhà ở 2023, Điều 164 (công chứng, chứng thực và hiệu lực)](https://hethongphapluat.com/luat-nha-o-2023/dieu-164) (2026-12-29)<br>[Luật Đất đai 2024, Điều 133 (đăng ký biến động)](https://hethongphapluat.com/luat-dat-dai-2024/dieu-133) (2026-12-29) |
+| Hợp đồng chuyển nhượng quyền sử dụng đất | `hop-dong-chuyen-nhuong-dat` | mẫu thông dụng | [Luật Đất đai 2024, Điều 27 (công chứng, chứng thực)](https://hethongphapluat.com/luat-dat-dai-2024/dieu-27) (2026-12-29)<br>[Luật Đất đai 2024, Điều 45 (điều kiện chuyển nhượng)](https://hethongphapluat.com/luat-dat-dai-2024/dieu-45) (2026-12-29)<br>[Luật Đất đai 2024, Điều 133 (đăng ký biến động)](https://hethongphapluat.com/luat-dat-dai-2024/dieu-133) (2026-12-29)<br>[Bộ luật Dân sự 2015, Điều 502](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-502) (2026-12-29) |
+| Hợp đồng mua bán xe | `hop-dong-mua-ban-xe` | mẫu thông dụng | [Thông tư 79/2024/TT-BCA về đăng ký xe, Điều 16 và 17, sửa đổi bởi Thông tư 37/2026/TT-BCA](https://voh.com.vn/phap-luat/tu-0862026-ho-so-dang-ky-sang-ten-xe-co-nhieu-diem-moi-655693.html) (2026-12-29)<br>[Bộ luật Dân sự 2015, Điều 398](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-398) (2026-12-25) |
+| Hợp đồng hợp tác, góp vốn kinh doanh | `hop-dong-gop-von` | mẫu thông dụng | [Bộ luật Dân sự 2015, Điều 504 (hợp đồng hợp tác lập thành văn bản)](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-504) (2026-12-29)<br>[Bộ luật Dân sự 2015, Điều 505 (nội dung hợp đồng hợp tác)](https://hethongphapluat.com/bo-luat-dan-su-2015/dieu-505) (2026-12-29) |
 
 ## Văn bản quy phạm pháp luật (10)
 

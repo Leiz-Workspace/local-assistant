@@ -126,3 +126,18 @@ def test_a_long_line_outside_a_table_is_left_alone():
     )
     sheet = sheet_of([[note], ["Số tiền gửi", 100000000]])
     assert not sheet["A1"].alignment.wrap_text
+
+
+def test_a_chart_is_not_cut_by_the_end_of_a_page():
+    """2026-12-28: a pie under a long table was printed on two pages."""
+    pie = dict(
+        type="pie", title="Chi", data="B1:B41", categories="A2:A41", anchor="A43"
+    )
+    rows = [["Khoản", "Số tiền"], *([f"Khoản {n}", n * 1000] for n in range(1, 41))]
+    sheet = sheet_of(rows, charts=[pie])
+    assert [item.id for item in sheet.row_breaks.brk] == [42]
+    # Excel leaves out manual breaks on a sheet fitted to the page.
+    assert not sheet.sheet_properties.pageSetUpPr.fitToPage
+    short = dict(pie, data="B1:B6", categories="A2:A6", anchor="A8")
+    sheet = sheet_of(rows[:6], charts=[short])
+    assert not sheet.row_breaks.brk and sheet.sheet_properties.pageSetUpPr.fitToPage

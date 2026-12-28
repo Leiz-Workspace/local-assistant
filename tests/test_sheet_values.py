@@ -46,6 +46,22 @@ def test_ranges_skip_text_and_empty_cells():
     assert result('=COUNTIF(B1:B3,">=4")', *rows) == 1.0
     assert result('=SUMPRODUCT(B1:B3*(B1:B3<>""))', *rows) == 7.0
     assert result("=RANK(B1,B1:B3)", *rows) == 2.0
+    assert result('=SUMIFS(B1:B3,A1:A3,"an",B1:B3,">3")', *rows) == 4.0
+    assert result('=COUNTIFS(A1:A3,"an",B1:B3,">=3")', *rows) == 2.0
+
+
+def test_a_price_is_looked_up_by_its_code():
+    """INDEX and MATCH, exact match only."""
+    rows = [["CF01", 25000.0], ["TS02", 30000.0], ["BM03", None]]
+    look = '=INDEX(B1:B3,MATCH("{}",A1:A3,0))'
+    assert result(look.format("ts02"), *rows) == 30000.0
+    assert result('=IFERROR(INDEX(B1:B3,MATCH("X",A1:A3,0)),"")', *rows) == ""
+    with pytest.raises(SheetError):
+        result(look.format("X"), *rows)
+    with pytest.raises(SheetError):
+        result("=INDEX(B1:B3,4)", *rows)
+    with pytest.raises(NoResult):
+        result('=MATCH("TS02",A1:A3,1)', *rows)
 
 
 @pytest.mark.parametrize(

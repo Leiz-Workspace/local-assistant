@@ -10204,3 +10204,13 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Test:** các nhóm test liên quan đều đạt, chạy theo nhóm; số đếm nằm trong mô tả PR. Không chạy cả bộ test trên máy này.
 - **Giới hạn:** truyện vẫn là bản nháp; bước so bảng là phán đoán của model (ADR-240 §4).
 - **Còn lại:** duyệt merge, khởi động lại, thử lại trên web.
+
+## 2026-12-29 — ADR-242 và phần còn thiếu của kho mẫu
+
+- **Yêu cầu của chủ dự án:** làm hết phần còn thiếu của slide, Excel, Word rồi mới gộp PR.
+- **Slide:** 44 khung nội dung, biểu đồ thật từ số người dùng cho, slide thiếu dữ kiện thì để trống và nói rõ (ADR-242).
+- **Excel:** thêm 8 mẫu, cả kho 165; trang tổng hợp do harness lập dòng (ADR-237 §3).
+- **Word:** thêm 9 mẫu, cả kho 111; điều do luật quy định thì harness viết (ADR-232 §9). Bài viết thêm nhóm học tập, nghiên cứu, cả kho 59; khóa luận viết từng mục (ADR-238).
+- **Lỗi harness tìm được khi đo:** nhắc lại chi tiết bị sót bằng mảnh câu làm hỏng CV đã điền tốt; coi dòng để trống là ý lặp; để model liệt kê dòng của bảng tổng hợp.
+- **Giới hạn:** căn cứ luật đọc từ trang tra cứu, chưa đối chiếu cổng chính thức; biểu đồ slide không sửa số được trong PowerPoint; bảng tổng hợp hai chiều là công thức, không phải PivotTable gốc; khóa luận, truyện là bản nháp.
+- **Còn lại:** duyệt merge, khởi động lại, thử trên web.

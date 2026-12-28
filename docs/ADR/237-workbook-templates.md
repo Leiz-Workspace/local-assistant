@@ -21,26 +21,39 @@ Model tự nghĩ ra cột, công thức và bố cục cho mỗi tệp Excel. K�
 - **Không hợp hoặc có lỗi thì về cách cũ.** Bảng chi phí/báo giá đi theo ADR-233 §2.5; còn lại model tự lập như trước. Mẫu làm mất từ hai số tiền của người dùng trở lên cũng về cách cũ.
 - **Nhãn bản.** Mẫu mới là `ca_nhan`. Báo cáo tài chính, các bảng lương và kế hoạch giảng dạy dùng cho cả hai bản (12 mẫu), theo quyết định của chủ dự án.
 
-## 3. Các mẫu (156, từ ADR-240 là 157)
+## 3. Các mẫu (156, từ ADR-240 là 165)
 
 | Nhóm | Số mẫu |
 |---|---|
 | Kế toán, sổ sách, báo cáo tài chính | 19 |
 | Hộ kinh doanh | 5 |
 | Thuế | 5 |
-| Nhân sự, tiền lương | 15 |
-| Bán hàng, khách hàng, quảng cáo | 12 |
+| Nhân sự, tiền lương | 16 |
+| Bán hàng, khách hàng, quảng cáo | 13 |
 | Kho, mua hàng, tài sản | 10 |
 | Tài chính, vay, đầu tư, kế hoạch kinh doanh | 14 |
 | Dự án, công việc | 9 |
 | Sản xuất | 6 |
 | Xây dựng | 6 |
 | Trường học | 10 |
-| Cá nhân, gia đình | 14 |
+| Cá nhân, gia đình | 16 |
 | Sự kiện, du lịch | 6 |
 | Văn phòng, tổ dân phố, hội nhóm | 12 |
-| Ngành nghề (phòng trọ, quán ăn, vận tải, nông nghiệp…) | 7 |
-| Phân tích số liệu | 6 |
+| Ngành nghề (phòng trọ, quán ăn, vận tải, nông nghiệp, nhà thuốc, phòng khám, cho thuê…) | 10 |
+| Phân tích số liệu | 8 |
+
+Thêm ngày 2026-12-29: `ban-hang-tra-gia` (gõ mã hàng, Excel tự điền tên và giá), `tong-hop-hai-chieu` (bảng tổng hợp hai chiều kiểu PivotTable), `tong-quan-kinh-doanh` (một trang nhiều biểu đồ), `bao-hiem-xa-hoi`, `nha-thuoc`, `phong-kham`, `cho-thue`, `lich-uong-thuoc`; và `so-cho-vay` từ ADR-240.
+
+Sửa cùng ngày, áp dụng cho mọi mẫu:
+
+- Mẫu CORE chọn mà thiếu chỗ cho điều người dùng xin thì CORE chọn thêm một lần trong các mẫu còn lại, trước khi về cách cũ.
+- "Thuê 3/1 trả 5/1": harness tự đếm số ngày từ hai ngày (`until` cùng `apart`). Ngày mà công thức tính ra không bị báo là "chưa có ô".
+- Trang tổng hợp do harness lập dòng từ trang dữ liệu, mỗi nhóm hoặc cặp nhóm một dòng. Khi để model liệt kê, bảng hai chiều thiếu 2 trong 4 cặp và tổng chỉ còn 10 trên 21 triệu.
+- Số đi với tên của một cột đang trống ("34 tuổi" và cột "Tuổi") được hỏi lại một lần, vẫn thiếu thì nói rõ trong câu trả lời.
+- "Uống 30 ngày" không bị hiểu là danh sách 30 dòng.
+- Biểu đồ đường vẽ thẳng giữa các điểm; đường cong từng xuống dưới 0 ở tháng không lỗ.
+
+Bảng tổng hợp hai chiều là **bảng công thức `SUMIFS`, không phải PivotTable gốc của Excel**: thư viện tạo tệp không dựng được PivotTable. Đổi số ở trang dữ liệu thì bảng tự cộng lại, nhưng không kéo thả được trường.
 
 ## 4. Cách giữ đúng dữ kiện
 

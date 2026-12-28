@@ -1,0 +1,750 @@
+{
+ "templates": [
+  {
+   "id": "cv-xin-viec",
+   "name": "CV xin việc",
+   "group": "Đơn từ cá nhân",
+   "editions": [
+    "ca_nhan"
+   ],
+   "frame": "tron",
+   "status": "thong_dung",
+   "basis": [],
+   "aliases": [
+    "cv xin việc",
+    "cv ứng tuyển",
+    "cv cá nhân",
+    "bản cv",
+    "mẫu cv",
+    "file cv",
+    "làm cv",
+    "viết cv",
+    "tạo cv",
+    "cv cho",
+    "cv của",
+    "cv vị trí",
+    "curriculum vitae",
+    "sơ yếu lý lịch xin việc"
+   ],
+   "not_for": [
+    "cv tieng anh",
+    "cv bang tieng anh",
+    "cv english",
+    "cv in english",
+    "cong van"
+   ],
+   "fields": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên",
+     "required": true
+    },
+    {
+     "key": "vi_tri",
+     "label": "Vị trí ứng tuyển",
+     "required": true
+    },
+    {
+     "key": "ngay_sinh",
+     "label": "Ngày sinh"
+    },
+    {
+     "key": "tuoi",
+     "label": "Tuổi",
+     "hint": "chỉ ghi số, khi người dùng nêu tuổi mà không nêu ngày sinh"
+    },
+    {
+     "key": "dien_thoai",
+     "label": "Điện thoại",
+     "required": true
+    },
+    {
+     "key": "email",
+     "label": "Email",
+     "required": true
+    },
+    {
+     "key": "dia_chi",
+     "label": "Nơi ở"
+    },
+    {
+     "key": "lien_ket",
+     "label": "Trang cá nhân, hồ sơ công việc"
+    },
+    {
+     "key": "muc_tieu",
+     "label": "Giới thiệu và mục tiêu nghề nghiệp",
+     "required": true,
+     "kind": "text",
+     "write": true,
+     "hint": "hai đến bốn câu, chỉ dựa vào kinh nghiệm, học vấn người dùng nêu; không tự tính số năm kinh nghiệm, không tự khen bằng thành tích không có"
+    },
+    {
+     "key": "kinh_nghiem",
+     "label": "Kinh nghiệm làm việc",
+     "required": true,
+     "kind": "grid",
+     "hint": "mới nhất trước; mỗi nơi làm một dòng; việc đã làm và kết quả chỉ theo lời người dùng, kỹ năng và ngoại ngữ không ghi ở đây",
+     "columns": [
+      {
+       "key": "tg",
+       "label": "Thời gian",
+       "width": 28
+      },
+      {
+       "key": "noi",
+       "label": "Nơi làm",
+       "width": 40
+      },
+      {
+       "key": "vt",
+       "label": "Vị trí",
+       "width": 36
+      },
+      {
+       "key": "viec",
+       "label": "Công việc, kết quả",
+       "width": 56
+      }
+     ]
+    },
+    {
+     "key": "hoc_van",
+     "label": "Học vấn",
+     "required": true,
+     "kind": "grid",
+     "hint": "chép lời người dùng; “sinh viên năm 2” vào cột trình độ dù chưa biết trường",
+     "columns": [
+      {
+       "key": "tg",
+       "label": "Thời gian",
+       "width": 28
+      },
+      {
+       "key": "noi",
+       "label": "Trường",
+       "width": 48
+      },
+      {
+       "key": "nganh",
+       "label": "Ngành",
+       "width": 42
+      },
+      {
+       "key": "td",
+       "label": "Trình độ, năm học, bằng cấp",
+       "width": 42
+      }
+     ]
+    },
+    {
+     "key": "ky_nang",
+     "label": "Kỹ năng",
+     "required": true,
+     "kind": "text",
+     "hint": "chép từng kỹ năng, phần mềm, ngoại ngữ người dùng kể, mỗi cái một dòng ngắn như “Excel”; không viết thành câu, không thêm kỹ năng khác"
+    },
+    {
+     "key": "chung_chi",
+     "label": "Chứng chỉ, giải thưởng",
+     "kind": "text",
+     "hint": "chép nguyên lời người dùng, mỗi cái một dòng ngắn"
+    },
+    {
+     "key": "hoat_dong",
+     "label": "Hoạt động, dự án",
+     "kind": "text",
+     "hint": "chép nguyên lời người dùng, mỗi cái một dòng ngắn"
+    },
+    {
+     "key": "so_thich",
+     "label": "Sở thích"
+    },
+    {
+     "key": "tham_chieu",
+     "label": "Người tham chiếu"
+    }
+   ],
+   "body": [
+    "title: {ho_ten:upper}",
+    "center: **{vi_tri}**",
+    "center: Điện thoại: {dien_thoai} | Email: {email}",
+    "?dia_chi center: Nơi ở: {dia_chi}",
+    "?ngay_sinh center: Ngày sinh: {ngay_sinh}",
+    "?tuoi center: Tuổi: {tuoi}",
+    "?lien_ket center: {lien_ket}",
+    "rule:",
+    "heading: GIỚI THIỆU, MỤC TIÊU NGHỀ NGHIỆP",
+    "many: muc_tieu",
+    "heading: KINH NGHIỆM LÀM VIỆC",
+    "grid: kinh_nghiem",
+    "heading: HỌC VẤN",
+    "grid: hoc_van",
+    "heading: KỸ NĂNG",
+    "dashes: ky_nang",
+    "?chung_chi heading: CHỨNG CHỈ, GIẢI THƯỞNG",
+    "?chung_chi dashes: chung_chi",
+    "?hoat_dong heading: HOẠT ĐỘNG, DỰ ÁN",
+    "?hoat_dong dashes: hoat_dong",
+    "?so_thich heading: SỞ THÍCH",
+    "?so_thich p: {so_thich}",
+    "?tham_chieu heading: NGƯỜI THAM CHIẾU",
+    "?tham_chieu p: {tham_chieu}"
+   ],
+   "note": "CV chỉ ghi điều người dùng nêu; chỗ trống tự điền trước khi gửi."
+  },
+  {
+   "id": "ho-so-nang-luc",
+   "name": "Hồ sơ năng lực công ty",
+   "group": "Lao động, văn phòng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "frame": "tron",
+   "status": "thong_dung",
+   "basis": [],
+   "aliases": [
+    "hồ sơ năng lực",
+    "hồ sơ năng lực công ty",
+    "hồ sơ năng lực doanh nghiệp",
+    "hồ sơ công ty",
+    "hồ sơ giới thiệu công ty",
+    "hồ sơ giới thiệu năng lực",
+    "company profile"
+   ],
+   "fields": [
+    {
+     "key": "cong_ty",
+     "label": "Tên công ty",
+     "required": true
+    },
+    {
+     "key": "mst",
+     "label": "Mã số thuế",
+     "required": true
+    },
+    {
+     "key": "dia_chi",
+     "label": "Trụ sở",
+     "required": true
+    },
+    {
+     "key": "dai_dien",
+     "label": "Người đại diện, chức vụ",
+     "required": true
+    },
+    {
+     "key": "nam_lap",
+     "label": "Năm thành lập"
+    },
+    {
+     "key": "von",
+     "label": "Vốn điều lệ",
+     "kind": "money"
+    },
+    {
+     "key": "lien_he",
+     "label": "Điện thoại, email, trang web",
+     "required": true
+    },
+    {
+     "key": "gioi_thieu",
+     "label": "Giới thiệu chung",
+     "required": true,
+     "kind": "text",
+     "write": true,
+     "hint": "hai đến ba đoạn: công ty làm gì, phục vụ ai, làm theo nguyên tắc nào; không tự nghĩ số năm, số khách, giải thưởng"
+    },
+    {
+     "key": "linh_vuc",
+     "label": "Lĩnh vực hoạt động, sản phẩm, dịch vụ",
+     "required": true,
+     "kind": "text",
+     "write": true,
+     "hint": "mỗi lĩnh vực một dòng, theo ngành người dùng nêu"
+    },
+    {
+     "key": "quy_trinh",
+     "label": "Quy trình làm việc, quản lý chất lượng",
+     "required": true,
+     "kind": "text",
+     "write": true,
+     "hint": "ba đến sáu bước, mỗi bước một dòng"
+    },
+    {
+     "key": "nhan_su",
+     "label": "Nhân sự chủ chốt",
+     "kind": "grid",
+     "numbered": true,
+     "columns": [
+      {
+       "key": "ten",
+       "label": "Họ và tên",
+       "width": 45
+      },
+      {
+       "key": "cv",
+       "label": "Chức vụ",
+       "width": 40
+      },
+      {
+       "key": "cm",
+       "label": "Chuyên môn, kinh nghiệm",
+       "width": 63
+      }
+     ]
+    },
+    {
+     "key": "thiet_bi",
+     "label": "Thiết bị, cơ sở vật chất",
+     "kind": "grid",
+     "numbered": true,
+     "columns": [
+      {
+       "key": "ten",
+       "label": "Tên",
+       "width": 80
+      },
+      {
+       "key": "sl",
+       "label": "Số lượng",
+       "width": 25
+      },
+      {
+       "key": "gc",
+       "label": "Tình trạng",
+       "width": 43
+      }
+     ]
+    },
+    {
+     "key": "du_an",
+     "label": "Dự án, hợp đồng tiêu biểu",
+     "kind": "grid",
+     "numbered": true,
+     "columns": [
+      {
+       "key": "ten",
+       "label": "Dự án, công việc",
+       "width": 60
+      },
+      {
+       "key": "kh",
+       "label": "Khách hàng",
+       "width": 42
+      },
+      {
+       "key": "nam",
+       "label": "Năm",
+       "width": 18
+      },
+      {
+       "key": "gt",
+       "label": "Giá trị",
+       "width": 28
+      }
+     ]
+    },
+    {
+     "key": "tai_chinh",
+     "label": "Doanh thu các năm gần đây",
+     "kind": "grid",
+     "columns": [
+      {
+       "key": "nam",
+       "label": "Năm",
+       "width": 40
+      },
+      {
+       "key": "dt",
+       "label": "Doanh thu (đồng)",
+       "width": 60
+      },
+      {
+       "key": "ln",
+       "label": "Lợi nhuận sau thuế (đồng)",
+       "width": 60
+      }
+     ]
+    },
+    {
+     "key": "giay_phep",
+     "label": "Giấy phép, chứng chỉ, giải thưởng",
+     "kind": "text"
+    },
+    {
+     "key": "cam_ket",
+     "label": "Cam kết với khách hàng",
+     "required": true,
+     "kind": "text",
+     "write": true,
+     "hint": "ba đến năm dòng, không hứa con số người dùng không nêu"
+    }
+   ],
+   "body": [
+    "title: HỒ SƠ NĂNG LỰC",
+    "center: **{cong_ty:upper}**",
+    "rule:",
+    "heading: I. THÔNG TIN CHUNG",
+    "line: Tên công ty: {cong_ty}",
+    "line: Mã số thuế: {mst}",
+    "line: Trụ sở: {dia_chi}",
+    "line: Người đại diện: {dai_dien}",
+    "?nam_lap line: Năm thành lập: {nam_lap}",
+    "?von line: Vốn điều lệ: {von}",
+    "line: Liên hệ: {lien_he}",
+    "heading: II. GIỚI THIỆU",
+    "many: gioi_thieu",
+    "heading: III. LĨNH VỰC HOẠT ĐỘNG",
+    "dashes: linh_vuc",
+    "heading: IV. NHÂN SỰ CHỦ CHỐT",
+    "grid: nhan_su",
+    "heading: V. THIẾT BỊ, CƠ SỞ VẬT CHẤT",
+    "grid: thiet_bi",
+    "heading: VI. DỰ ÁN, HỢP ĐỒNG TIÊU BIỂU",
+    "grid: du_an",
+    "heading: VII. NĂNG LỰC TÀI CHÍNH",
+    "grid: tai_chinh",
+    "heading: VIII. QUY TRÌNH LÀM VIỆC",
+    "dashes: quy_trinh",
+    "?giay_phep heading: IX. GIẤY PHÉP, CHỨNG CHỈ, GIẢI THƯỞNG",
+    "?giay_phep dashes: giay_phep",
+    "?giay_phep heading: X. CAM KẾT",
+    "!giay_phep heading: IX. CAM KẾT",
+    "dashes: cam_ket"
+   ],
+   "sign": [
+    {
+     "title": "ĐẠI DIỆN CÔNG TY",
+     "note": "(Ký, ghi rõ họ tên, đóng dấu)"
+    }
+   ],
+   "note": "Dự án, nhân sự, doanh thu chỉ ghi điều người dùng nêu. Hồ sơ dự thầu phải theo mẫu của hồ sơ mời thầu."
+  },
+  {
+   "id": "mo-ta-cong-viec",
+   "name": "Bản mô tả công việc",
+   "group": "Lao động, văn phòng",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "frame": "tron",
+   "status": "thong_dung",
+   "basis": [],
+   "aliases": [
+    "mô tả công việc",
+    "bản mô tả công việc",
+    "bảng mô tả công việc",
+    "bản mô tả vị trí",
+    "mô tả vị trí công việc",
+    "job description",
+    "jd"
+   ],
+   "fields": [
+    {
+     "key": "vi_tri",
+     "label": "Vị trí",
+     "required": true
+    },
+    {
+     "key": "don_vi",
+     "label": "Công ty, đơn vị",
+     "required": true
+    },
+    {
+     "key": "phong_ban",
+     "label": "Phòng ban"
+    },
+    {
+     "key": "bao_cao",
+     "label": "Báo cáo cho"
+    },
+    {
+     "key": "so_luong",
+     "label": "Số lượng"
+    },
+    {
+     "key": "dia_diem",
+     "label": "Nơi làm việc"
+    },
+    {
+     "key": "thoi_gian",
+     "label": "Thời gian làm việc"
+    },
+    {
+     "key": "luong",
+     "label": "Mức lương"
+    },
+    {
+     "key": "muc_dich",
+     "label": "Mục đích công việc",
+     "required": true,
+     "kind": "text",
+     "write": true,
+     "hint": "một đoạn hai đến ba câu"
+    },
+    {
+     "key": "nhiem_vu",
+     "label": "Nhiệm vụ chính",
+     "required": true,
+     "kind": "text",
+     "write": true,
+     "hint": "sáu đến mười dòng, mỗi dòng một việc cụ thể của đúng vị trí này, bắt đầu bằng động từ"
+    },
+    {
+     "key": "quyen_han",
+     "label": "Quyền hạn",
+     "required": true,
+     "kind": "text",
+     "write": true,
+     "hint": "ba đến năm dòng"
+    },
+    {
+     "key": "yeu_cau",
+     "label": "Yêu cầu",
+     "required": true,
+     "kind": "text",
+     "write": true,
+     "hint": "trình độ, kỹ năng, thái độ; số năm kinh nghiệm và bằng cấp chỉ ghi khi người dùng nêu"
+    },
+    {
+     "key": "danh_gia",
+     "label": "Tiêu chí đánh giá",
+     "required": true,
+     "kind": "text",
+     "write": true,
+     "hint": "ba đến sáu tiêu chí đo được, không tự đặt con số chỉ tiêu"
+    },
+    {
+     "key": "quyen_loi",
+     "label": "Quyền lợi",
+     "kind": "text"
+    }
+   ],
+   "body": [
+    "title: BẢN MÔ TẢ CÔNG VIỆC",
+    "subtitle: {vi_tri}",
+    "heading: I. THÔNG TIN CHUNG",
+    "line: Vị trí: {vi_tri}",
+    "line: Công ty, đơn vị: {don_vi}",
+    "line: Phòng ban: {phong_ban}",
+    "line: Báo cáo cho: {bao_cao}",
+    "?so_luong line: Số lượng: {so_luong}",
+    "line: Nơi làm việc: {dia_diem}",
+    "line: Thời gian làm việc: {thoi_gian}",
+    "?luong line: Mức lương: {luong}",
+    "heading: II. MỤC ĐÍCH CÔNG VIỆC",
+    "many: muc_dich",
+    "heading: III. NHIỆM VỤ CHÍNH",
+    "dashes: nhiem_vu",
+    "heading: IV. QUYỀN HẠN",
+    "dashes: quyen_han",
+    "heading: V. YÊU CẦU",
+    "dashes: yeu_cau",
+    "heading: VI. TIÊU CHÍ ĐÁNH GIÁ",
+    "dashes: danh_gia",
+    "?quyen_loi heading: VII. QUYỀN LỢI",
+    "?quyen_loi dashes: quyen_loi"
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI NHẬN VIỆC",
+     "note": "(Ký, ghi rõ họ tên)"
+    },
+    {
+     "title": "NGƯỜI PHÊ DUYỆT",
+     "note": "(Ký, ghi rõ họ tên)"
+    }
+   ]
+  },
+  {
+   "id": "noi-quy-lao-dong",
+   "name": "Nội quy lao động",
+   "group": "Lao động, văn phòng",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "frame": "hanh_chinh",
+   "status": "thong_dung",
+   "symbol": "{so}/NQLĐ-{vt}",
+   "aliases": [
+    "nội quy lao động",
+    "nội quy công ty",
+    "nội quy cơ quan",
+    "nội quy làm việc",
+    "nội quy văn phòng",
+    "nội quy doanh nghiệp",
+    "nội quy nhân viên",
+    "nội quy cửa hàng",
+    "nội quy xưởng"
+   ],
+   "basis": [
+    {
+     "text": "Bộ luật Lao động 2019, Điều 118 (nội dung nội quy lao động)",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-118",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 119 (đăng ký nội quy lao động)",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-119",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 29 (chuyển người lao động làm công việc khác)",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-29",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 112 (nghỉ lễ, tết)",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-112",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 122 (nguyên tắc xử lý kỷ luật)",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-122",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 123 (thời hiệu xử lý kỷ luật)",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-123",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 124 (hình thức xử lý kỷ luật)",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-124",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 125 (sa thải)",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-125",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 127 (hành vi bị nghiêm cấm khi xử lý kỷ luật)",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-127",
+     "checked": "2026-12-29"
+    },
+    {
+     "text": "Bộ luật Lao động 2019, Điều 129 (bồi thường thiệt hại)",
+     "url": "https://hethongphapluat.com/bo-luat-lao-dong-2019/dieu-129",
+     "checked": "2026-12-29"
+    }
+   ],
+   "fields": [
+    {
+     "key": "ap_dung",
+     "label": "Phạm vi áp dụng",
+     "write": true,
+     "hint": "một cụm ngắn, ví dụ Áp dụng cho toàn thể người lao động của công ty"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung nội quy",
+     "required": true,
+     "kind": "chapters",
+     "write": true,
+     "least": 7,
+     "fixed": [
+      {
+       "heading": "Nghỉ lễ, tết",
+       "after": "Thời giờ làm việc, thời giờ nghỉ ngơi",
+       "paragraphs": [
+        "Người lao động được nghỉ làm việc, hưởng nguyên lương trong những ngày lễ, tết sau đây:\na) Tết Dương lịch: 01 ngày;\nb) Tết Âm lịch: 05 ngày;\nc) Ngày Chiến thắng: 01 ngày (30 tháng 4 dương lịch);\nd) Ngày Quốc tế lao động: 01 ngày (01 tháng 5 dương lịch);\nđ) Quốc khánh: 02 ngày (02 tháng 9 dương lịch và 01 ngày liền kề trước hoặc sau);\ne) Ngày Giỗ Tổ Hùng Vương: 01 ngày (10 tháng 3 âm lịch)."
+       ]
+      },
+      {
+       "heading": "Tạm thời chuyển người lao động làm công việc khác",
+       "paragraphs": [
+        "Người sử dụng lao động được tạm thời chuyển người lao động làm công việc khác so với hợp đồng lao động khi gặp khó khăn đột xuất do thiên tai, hỏa hoạn, dịch bệnh nguy hiểm, áp dụng biện pháp ngăn ngừa, khắc phục tai nạn lao động, sự cố điện, nước hoặc do nhu cầu sản xuất, kinh doanh.",
+        "Thời gian chuyển không quá 60 ngày làm việc cộng dồn trong 01 năm; quá thời gian này phải được người lao động đồng ý bằng văn bản.",
+        "Người lao động được báo trước ít nhất 03 ngày làm việc, được biết rõ thời hạn làm tạm thời và được bố trí công việc phù hợp với sức khỏe, giới tính.",
+        "Tiền lương trả theo công việc mới. Nếu thấp hơn tiền lương của công việc cũ thì được giữ nguyên tiền lương cũ trong 30 ngày làm việc; tiền lương theo công việc mới ít nhất phải bằng 85% tiền lương của công việc cũ và không thấp hơn mức lương tối thiểu."
+       ]
+      },
+      {
+       "heading": "Hành vi vi phạm và hình thức xử lý kỷ luật lao động",
+       "paragraphs": [
+        "Hành vi vi phạm kỷ luật lao động là hành vi trái với các điều của nội quy này. Hình thức áp dụng cho từng hành vi: ………………………………",
+        "Các hình thức xử lý kỷ luật lao động:\na) Khiển trách;\nb) Kéo dài thời hạn nâng lương không quá 06 tháng;\nc) Cách chức;\nd) Sa thải.",
+        "Hình thức sa thải được áp dụng khi người lao động:\na) Trộm cắp, tham ô, đánh bạc, cố ý gây thương tích, sử dụng ma túy tại nơi làm việc;\nb) Tiết lộ bí mật kinh doanh, bí mật công nghệ, xâm phạm quyền sở hữu trí tuệ của người sử dụng lao động; gây thiệt hại nghiêm trọng hoặc đe dọa gây thiệt hại đặc biệt nghiêm trọng về tài sản, lợi ích của người sử dụng lao động; quấy rối tình dục tại nơi làm việc;\nc) Bị kéo dài thời hạn nâng lương hoặc cách chức mà tái phạm khi chưa được xóa kỷ luật;\nd) Tự ý bỏ việc 05 ngày cộng dồn trong 30 ngày hoặc 20 ngày cộng dồn trong 365 ngày, tính từ ngày đầu tiên tự ý bỏ việc, mà không có lý do chính đáng.",
+        "Mỗi hành vi vi phạm chỉ áp dụng một hình thức; nhiều hành vi vi phạm cùng lúc thì áp dụng hình thức cao nhất tương ứng với hành vi nặng nhất.",
+        "Khi xử lý kỷ luật, không xâm phạm sức khỏe, danh dự, tính mạng, uy tín, nhân phẩm của người lao động; không phạt tiền, cắt lương thay việc xử lý kỷ luật; không xử lý hành vi không được quy định trong nội quy này, hợp đồng lao động hoặc pháp luật về lao động.",
+        "Thời hiệu xử lý kỷ luật là 06 tháng kể từ ngày xảy ra hành vi vi phạm; hành vi liên quan trực tiếp đến tài chính, tài sản, tiết lộ bí mật công nghệ, bí mật kinh doanh là 12 tháng."
+       ]
+      },
+      {
+       "heading": "Trách nhiệm vật chất",
+       "paragraphs": [
+        "Người lao động làm hư hỏng dụng cụ, thiết bị hoặc có hành vi khác gây thiệt hại tài sản của người sử dụng lao động thì phải bồi thường theo quy định của pháp luật. Thiệt hại không nghiêm trọng do sơ suất, giá trị không quá 10 tháng lương tối thiểu vùng áp dụng tại nơi làm việc, thì bồi thường nhiều nhất 03 tháng tiền lương và khấu trừ hằng tháng vào lương.",
+        "Người lao động làm mất dụng cụ, thiết bị, tài sản hoặc tiêu hao vật tư quá định mức cho phép thì bồi thường một phần hoặc toàn bộ theo giá thị trường; có hợp đồng trách nhiệm thì bồi thường theo hợp đồng trách nhiệm.",
+        "Không phải bồi thường trong trường hợp thiên tai, hỏa hoạn, địch họa, dịch bệnh nguy hiểm, thảm họa hoặc sự kiện khách quan không thể lường trước và không thể khắc phục dù đã áp dụng mọi biện pháp cần thiết."
+       ]
+      }
+     ],
+     "hint": "bảy điều theo thứ tự, không chia chương: Quy định chung; Thời giờ làm việc, thời giờ nghỉ ngơi; Trật tự tại nơi làm việc; An toàn, vệ sinh lao động; Phòng, chống quấy rối tình dục tại nơi làm việc và trình tự xử lý; Bảo vệ tài sản, bí mật kinh doanh, bí mật công nghệ, sở hữu trí tuệ; Người có thẩm quyền xử lý kỷ luật và điều khoản thi hành. Giờ làm, ngày nghỉ chỉ ghi khi người dùng nêu. Không viết về ngày lễ, tết, tiền phạt hay trừ lương"
+    }
+   ],
+   "body": [
+    "title: NỘI QUY LAO ĐỘNG",
+    "?ap_dung subtitle: {ap_dung}",
+    "chapters: noi_dung"
+   ],
+   "note": "Từ 10 người lao động phải có nội quy bằng văn bản và nộp hồ sơ đăng ký trong 10 ngày từ ngày ban hành; hỏi ý kiến tổ chức đại diện người lao động (nếu có) trước khi ban hành."
+  },
+  {
+   "id": "noi-quy-chung",
+   "name": "Nội quy (lớp học, nhà trọ, thư viện, câu lạc bộ…)",
+   "group": "Lao động, văn phòng",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "frame": "tron",
+   "status": "thong_dung",
+   "basis": [],
+   "aliases": [
+    "nội quy",
+    "bảng nội quy",
+    "bản nội quy"
+   ],
+   "fields": [
+    {
+     "key": "noi",
+     "label": "Nơi áp dụng",
+     "required": true,
+     "hint": "tên lớp, nhà trọ, thư viện, câu lạc bộ người dùng nêu"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Lời mở đầu",
+     "write": true,
+     "hint": "một câu"
+    },
+    {
+     "key": "dieu",
+     "label": "Các điều",
+     "required": true,
+     "kind": "articles",
+     "write": true,
+     "least": 6,
+     "hint": "sáu đến mười hai điều ngắn, dễ nhớ, đúng nơi áp dụng: giờ giấc, trật tự, vệ sinh, tài sản, an toàn, khách, xử lý vi phạm; giờ cụ thể và mức tiền chỉ ghi khi người dùng nêu"
+    }
+   ],
+   "body": [
+    "title: NỘI QUY",
+    "subtitle: {noi}",
+    "?mo_dau p: {mo_dau}",
+    "articles: dieu",
+    "p: Mọi người có trách nhiệm thực hiện đúng nội quy này."
+   ],
+   "sign": [
+    {
+     "title": "NGƯỜI QUẢN LÝ",
+     "note": "(Ký, ghi rõ họ tên)"
+    }
+   ]
+  }
+ ]
+}

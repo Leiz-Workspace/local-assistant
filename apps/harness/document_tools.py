@@ -32,10 +32,12 @@ from src.application.services.agent_loop import (
 from src.application.services import (
     cost_sheet,
     author_words,
+    deck_figures,
     detail_check,
     dictated_content,
     document_templates,
     file_answers,
+    deck_outlines as outlines,
     plan_formulas,
     plan_totals,
     plan_review,
@@ -207,8 +209,14 @@ INSTRUCTIONS = {
         "Host task: write the plan of a PowerPoint slide deck (.pptx) for the user request "
         "below. Each slide has a layout and a short title: title (subtitle), bullets (1-8 "
         "short points), two_column (left and right lists of at most 8 points), table (at "
-        "most 10 rows of at most 8 short text cells, the first row the column names) or "
-        "image. Optional notes hold the speaker notes. Use 1-30 slides, usually a title "
+        "most 10 rows of at most 8 short text cells, the first row the column names), chart "
+        "(kind: column to compare, line over time, bar for long names, pie for the shares of "
+        "one whole; unit, such as “triệu đồng” or “%”; series: the name of each column of "
+        "figures; rows: a name and one JSON number for every series; up to 3 points beside "
+        "it) or "
+        "image. When the request or the evidence gives two or more figures to compare, show "
+        "them in one chart slide, copied exactly and not repeated in a table; never put a "
+        "figure in a chart that nobody gave. Optional notes hold the speaker notes. Use 1-30 slides, usually a title "
         "slide first; one idea per point, no paragraphs on a slide. Slide text is plain "
         "text, not Markdown. Facts and figures come only from the request and the attached "
         "evidence; never invent them. Mỗi slide một ý chính, gạch đầu dòng ngắn gọn, chỉ "
@@ -672,6 +680,19 @@ def plan_schema(call, schema):
     return without_east_asian(schema)
 
 
+def with_slide_count(schema, count):
+    """The schema of a deck with as many slides as the user asked for.
+
+    Told in words, the model wrote 11 slides for 10, and planned the whole deck twice for it
+    (measured 2026-12-29).
+    """
+    slides = schema["properties"]["slides"]
+    if not count or not slides["minItems"] <= count <= slides["maxItems"]:
+        return schema
+    slides = {**slides, "minItems": count, "maxItems": count}
+    return {**schema, "properties": {**schema["properties"], "slides": slides}}
+
+
 READ_DATA_CHARS = 9000
 MAX_EVIDENCE = 4
 READ_NOTE = (
@@ -719,6 +740,19 @@ def known_texts(call):
         getattr(call, "owner_text", ""),
         *(message["content"] for message in call.messages),
     ]
+
+
+def stated_text(call):
+    """A test whether the user or a source gives a text, a figure of it included."""
+    source = "\n".join([people_source(call), *known_texts(call)])
+    folded = f" {fold(source)} "
+    given = deck_figures.Given(source)
+
+    def known(text):
+        words = fold(text).strip()
+        return bool(words) and (f" {words} " in folded or given.gives(text))
+
+    return known
 
 
 def figures_not_read(call, kind, decoded, plan):
@@ -885,7 +919,7 @@ def with_working(schema):
     }
 
 
-async def write_plan(tools, owner, call, kind, images):
+async def write_plan(tools, owner, call, kind, images, chosen=None):
     """Ask CORE once for the typed plan and validate it; every failure is a finite code."""
     inference = planner(tools)
     schema = response_schema(
@@ -897,6 +931,12 @@ async def write_plan(tools, owner, call, kind, images):
         schema = with_working(schema)
     schema = plan_schema(call, schema)
     messages = planner_messages(call, kind, images, tools.clock())
+    outline = chosen.outline if chosen else None
+    if outline:
+        schema = outlines.shorter(schema, outline)
+    if kind == "pptx":
+        schema = with_slide_count(schema, plan_review.slide_count(owner_request(call)))
+        messages = noted_messages(messages, chosen.note)
     if kind == "xlsx":
         messages = noted_messages(messages, WORKING_NOTE)
     found = read_data(call)
@@ -917,6 +957,12 @@ async def write_plan(tools, owner, call, kind, images):
         if kind == "xlsx" and type(decoded) is dict:
             decoded.pop(WORKING, None)
         decoded = plan_review.one_line_titles(decoded)
+        if kind == "pptx":
+            decoded = deck_figures.squared(decoded)
+            if outline:
+                decoded = outlines.with_open_details(
+                    decoded, outline, chosen.empty, stated_text(call)
+                )
         if kind == "xlsx":
             decoded = plan_formulas.mended_formulas(decoded)
             if not keeps_typed_results(call):
@@ -1243,6 +1289,7 @@ def missing_details(call, kind, decoded):
     texts = [str(decoded.get("title", "")), *content_texts(kind, decoded)]
     if kind == "pptx":
         texts += [str(slide.get("title", "")) for slide in decoded["slides"]]
+        texts += deck_figures.chart_texts(decoded)
     return plan_review.missing_details(owner_request(call), texts)
 
 
@@ -1331,6 +1378,15 @@ def plan_faults(call, kind, decoded, plan, now=None):
             return "", 0
     missing = missing_details(call, kind, decoded)
     note = plan_review.missing_note(missing) if missing else ""
+    repeated = plan_review.repeated_points(plan) if kind == "pptx" else []
+    if repeated:
+        missing = [*missing, *repeated]
+        note += (
+            "\n\nHost note: these slides of the previous plan say the same thing more than once: "
+            + "; ".join(repeated[:6])
+            + ". Write the whole plan again with a different text in every point. The choices of "
+            "a question differ, and exactly one of them is right."
+        )
     if kind == "pptx":
         wanted, made = plan_review.slide_count(owner_request(call)), len(plan["slides"])
         if wanted and wanted != made:
@@ -1886,14 +1942,17 @@ def slide_sections(slides):
     sections = []
     for number, slide in enumerate(slides, 1):
         points = [
-            item for key in ("bullets", "left", "right") for item in slide.get(key, ())
+            item
+            for key in ("bullets", "left", "right", "points")
+            for item in slide.get(key, ())
         ]
         subtitle = [slide["subtitle"]] if slide.get("subtitle") else []
         label = f"Slide {number}: {slide['title']}"
         count = f"{len(points)} ý" if points else ""
         if slide.get("left") and slide.get("right"):
             count += f": cột trái {len(slide['left'])}, cột phải {len(slide['right'])}"
-        sections.append((label, subtitle + points, count))
+        drawn = [deck_figures.chart_words(slide)] if "chart" in slide else []
+        sections.append((label, subtitle + drawn + points, count))
     return sections
 
 
@@ -1944,7 +2003,9 @@ def describe_plan(
         lines.append(
             f"Nội dung: {len(slides)} slide ({count['title']} slide tiêu đề, "
             f"{count['bullets']} slide gạch đầu dòng, {count['two_column']} slide hai cột, "
-            f"{count['table']} slide bảng, {count['image']} slide ảnh)."
+            f"{count['table']} slide bảng, "
+            + (f"{count['chart']} slide biểu đồ, " if count["chart"] else "")
+            + f"{count['image']} slide ảnh)."
         )
         lines.append("Tiêu đề các slide:")
         lines.extend(
@@ -1962,6 +2023,7 @@ def describe_plan(
         stats = dict(
             slides=len(slides),
             tables=count["table"],
+            charts=count["chart"],
             images=count["image"],
             notes=sum(bool(slide["notes"]) for slide in slides),
         )
@@ -2153,12 +2215,28 @@ async def templated_file(tools, owner, call, template):
             )
             raise CreationFailure("plan_invalid") from None
         validate_plan("form", layout)
-        lost = document_templates.lost_details(request, layout_text(layout), today)
+        page = layout_text(layout)
+        lost = document_templates.lost_details(request, page, today, template)
         return raw, (values, missing, dropped, layout), lost
+
+    def absent(form, lost):
+        """How much of the request a filled form lacks: details and figures."""
+        page = layout_text(form[3])
+        return len(lost) + len(document_templates.unused_figures(request, page))
 
     with plan_failures(call, "form"):
         async with asyncio.timeout(PLAN_SECONDS):
-            raw, best, lost = await filled(messages)
+            try:
+                raw, best, lost = await filled(messages)
+            except IncompleteCompletion as error:
+                if error.status != "INCOMPLETE":
+                    raise
+                # As in write_plan: a form that ran past the cap is asked for once more.
+                LOGGER.warning(
+                    "chat_tool_plan_retry tool_call_id=%s kind=form reason=truncated",
+                    call.identifier,
+                )
+                raw, best, lost = await filled(compact_messages(messages))
     if lost:
         # A second try with the lost details named; the first page stays if it is no better.
         note = "\n".join(f"- {item}" for item in lost)
@@ -2167,12 +2245,12 @@ async def templated_file(tools, owner, call, template):
             dict(role="assistant", content=raw),
             dict(role="user", content=document_templates.LOST_NOTE + note),
         ]
-        before = len(lost)
+        before = absent(best, lost)
         try:
             with plan_failures(call, "form"):
                 async with asyncio.timeout(seconds_left(call, PLAN_SECONDS)):
                     _, second, left = await filled(again)
-            if len(left) < before:
+            if absent(second, left) < before:
                 best, lost = second, left
         except CreationFailure as error:
             LOGGER.warning(
@@ -2184,7 +2262,7 @@ async def templated_file(tools, owner, call, template):
             "chat_tool_template_retried tool_call_id=%s lost=%d left=%d",
             call.identifier,
             before,
-            len(lost),
+            absent(best, lost),
         )
     values, missing, dropped, layout = best
     LOGGER.info(
@@ -2231,7 +2309,13 @@ async def planned_file(tools, owner, call, kind):
     """Plan, source-check and render one file of ``kind``; return (content, plan, unsourced)."""
     if split_earlier_pictures(call.evidence or ())[1]:
         await keep_needed_pictures(planner(tools), call, owner_request(call))
-    from apps.harness import deck_designs, file_pictures, sheet_files, writing_files
+    from apps.harness import (
+        deck_designs,
+        deck_outlines,
+        file_pictures,
+        sheet_files,
+        writing_files,
+    )
 
     if kind == "docx" and assistant_flags.doc_templates():
         request = owner_request(call)
@@ -2264,11 +2348,30 @@ async def planned_file(tools, owner, call, kind):
     images = image_listing(store, owner) if asked and not drawing else []
     invented = drop_invented_figures(call)
     built = await cost_plan(tools, call) if kind == "xlsx" else None
-    decoded, plan = built or await write_plan(tools, owner, call, kind, images)
+    chosen, source = None, ""
+    if kind == "pptx":
+        source = "\n".join([people_source(call), *known_texts(call)])
+        chosen = await deck_outlines.chosen_outline(
+            tools, call, owner_request(call), source
+        )
+    decoded, plan = built or await write_plan(tools, owner, call, kind, images, chosen)
+    charted = []
+    if kind == "pptx":
+        decoded, charted = deck_figures.with_given_figures(
+            decoded, source, chosen.sample
+        )
+        if left := outlines.open_slides(decoded):
+            charted.append(
+                f"Các slide còn chỗ “{outlines.OPEN}” vì người dùng chưa cho thông tin: "
+                f"{'; '.join(left[:10])}. Hãy nói rõ, và mời người dùng gửi thông tin để app "
+                "điền và vẽ biểu đồ."
+            )
+        if charted:
+            plan = validate_plan(kind, decoded, allow_images=bool(images))
     decoded, plan = keep_dictated(call, kind, decoded, plan, images)
     decoded, plan, unsourced = check_sources(call, kind, decoded, plan, images)
     plan = reviewed(call, kind, decoded, plan, tools.clock().date())
-    lines = unread_figures(call, kind, decoded, plan)
+    lines = [*charted, *unread_figures(call, kind, decoded, plan)]
     if kind == "xlsx":
         lines += workbook_lines(call, plan)
     if invented:
