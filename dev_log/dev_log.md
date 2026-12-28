@@ -10156,7 +10156,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Sửa kèm:** slide bìa có phụ đề hai dòng trước đây làm cả tệp bị từ chối.
 - **Đo:** 48 câu tự soạn với model thật, 47 câu ra phong cách hợp; thường khoảng 1 giây mỗi câu.
 - **Nguồn:** đã xem bảy nơi có mẫu; hai nơi có giấy phép mở. Sáu phong cách vẽ lại theo ý tưởng của mẫu CC0, còn lại tự vẽ (ADR-236 §3).
-- **Còn lại:** thử trên web sau khi khởi động lại.
+- **Đã bật** 2026-12-28 17:56 (PR #382, cùng PR #381 của ADR-233). Thử trên web: slide 7 trang đúng số trang, đúng phong cách, có 3 ảnh; Excel dự toán đúng tổng. Slide có một lỗi kiến thức của model.
 
 ## 2026-12-28 — ADR-229 phụ lục 6: endpoint tìm web cho khóa `aevra-`
 
@@ -10174,3 +10174,24 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Tiếng động:** đã đo Stable Audio 3 Medium, MOSS-SoundEffect v2 và HunyuanVideo-Foley cạnh chat; chờ chủ dự án nghe và chọn, chưa nối vào app.
 - Clip thử lại có nhạc trên bản `948e0fb6`: nhạc nghe rõ từ giây 0,05 (ADR-235 §3.1).
 - **Đã bật** 18:26 (PR #384). Clip 30 giây thật đầu tiên quay xong trong 16 phút nhưng không lưu được: bước xem lại hết giờ ở cảnh 4 vì một phiên khác đang dùng CORE. Sửa ở nhánh `fix/clip-review-waits`: bước xem lại chờ tới 5 phút mỗi cảnh, bộ lọc giữ nguyên (ADR-227 §17.2). Chưa quay lại clip.
+
+## 2026-12-28 — ADR-237: kho mẫu Excel
+
+- **Yêu cầu của chủ dự án:** Excel dùng cho nhóm việc gì thì có đủ mẫu cho nhóm đó.
+- **Làm** (nhánh `feat/workbook-templates`): 156 mẫu ở 16 nhóm, lưu JSON trong `configs/sheet_templates/`, có nhãn bản. Harness viết mọi công thức; CORE chọn mẫu bằng câu hỏi đóng và chỉ chép dữ kiện người dùng nêu. Không mẫu nào hợp thì về cách cũ.
+- **Sửa kèm:** "40 triệu/tháng", "65.000/kg" được đọc là số tiền; số lẻ đứng trước dấu chấm câu ("9,5.") được đọc đúng. Hai bộ đọc này dùng chung cho cả Word và slide.
+- **Đo với model thật:** chọn đúng mẫu 104/104 câu sau khi sửa (lần đầu 103); 25 tệp từ câu mới chưa dùng để sửa: 19 đúng ngay lần đầu, 6 có lỗi và đã sửa; 40 câu dự toán/báo giá cũ vẫn về đúng đường cũ; mọi mẫu tính lại bằng LibreOffice không có ô lỗi (ADR-237 §5).
+- **Còn lại:** thử trên web sau khi khởi động lại. Biểu theo Thông tư 99 và 152 chưa đối chiếu với phụ lục gốc.
+
+## 2026-12-28 — ADR-238: mẫu Word cho bài viết
+
+- **Yêu cầu của chủ dự án:** thêm mẫu bài văn, giáo án, tiểu thuyết, thơ cho Word.
+- **Làm:** 57 mẫu ở 6 nhóm trong `configs/writing_templates/`, có nhãn bản. CORE chọn mẫu bằng câu hỏi đóng. Truyện viết theo từng cảnh, tiểu thuyết và tiểu luận theo từng chương, thơ được harness kiểm số tiếng, vần và thanh.
+- **Đo với model thật:** chọn đúng mẫu 46/48 câu; viết thật khoảng 60 lượt qua các vòng sửa, chi tiết và giới hạn ở ADR-238 §4 và §5.
+- **Còn lại:** thử trên web sau khi khởi động lại.
+
+## 2026-12-28 — ADR-239: kho mẫu lưu song song trong PostgreSQL
+
+- **Làm:** migration 0007 (bảng `assistant.office_templates`), app chép 345 mẫu khi khởi động và đọc thêm mẫu do người dùng tự thêm; `scripts/office_templates.py` để liệt kê, thêm, gỡ, xuất mẫu. Mất cơ sở dữ liệu hoặc chưa nâng thì app dùng JSON như cũ.
+- **Đã thử** trên PostgreSQL 17.10 tạm: nâng, chép, thêm, gỡ, hạ, nâng lại.
+- **Còn lại:** áp dụng lên cơ sở dữ liệu của app, sau khi bản này đã chạy và đã sao lưu.

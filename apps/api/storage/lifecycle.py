@@ -26,6 +26,7 @@ from src.infrastructure.database.connection import (
     create_session_factory,
 )
 from src.infrastructure.database.pool_telemetry import PoolTelemetry
+from src.infrastructure.repositories.template_store import TemplateStore
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ async def conversation_lifespan(app: FastAPI):
     app.state.retrieval_service = None
     app.state.grounded_service = None
     app.state.memory_service = None
+    app.state.template_store = None
     app.state.workspace_service = None
     app.state.workspace_explanation_service = None
     app.state.workspace_diagnosis_service = None
@@ -98,6 +100,9 @@ async def conversation_lifespan(app: FastAPI):
                 app.state.memory_service = await initialize_memory_service(
                     create_session_factory(engine)
                 )
+                # Never stops the app: the templates are in configs/ too (ADR-239).
+                app.state.template_store = TemplateStore(create_session_factory(engine))
+                await app.state.template_store.start()
                 telemetry = PoolTelemetry(engine)
                 app.state.pool_telemetry = telemetry
                 sampler = asyncio.create_task(telemetry.sample())

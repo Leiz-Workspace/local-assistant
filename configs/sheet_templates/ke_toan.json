@@ -1,0 +1,5329 @@
+{
+ "about": "Kế toán, báo cáo tài chính",
+ "templates": [
+  {
+   "id": "bao-cao-tinh-hinh-tai-chinh",
+   "name": "Báo cáo tình hình tài chính (B01-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "bảng cân đối kế toán, tài sản và nguồn vốn của công ty",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "check": "đối chiếu tên và mã chỉ tiêu với Phụ lục của Thông tư 99/2025/TT-BTC trước khi nộp.",
+   "sheets": [
+    {
+     "id": "ts",
+     "name": "Tình hình tài chính",
+     "title": "BÁO CÁO TÌNH HÌNH TÀI CHÍNH",
+     "unit": true,
+     "period": "Tại ngày ... tháng ... năm ...",
+     "form": "Mẫu số B 01 - DN, Thông tư 99/2025/TT-BTC",
+     "totals": [
+      {
+       "label": "Kiểm tra: tài sản trừ nguồn vốn (phải bằng 0)",
+       "cells": {
+        "k1": "{k1@280}-{k1@440}",
+        "k2": "{k2@280}-{k2@440}"
+       }
+      }
+     ],
+     "notes": [
+      "Đơn vị tính: đồng.",
+      "Chỉ tiêu có dấu (*) ghi bằng số âm."
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "chi_tieu",
+       "title": "Chỉ tiêu",
+       "width": 56,
+       "ask": false
+      },
+      {
+       "key": "ma_so",
+       "title": "Mã số",
+       "kind": "short",
+       "width": 9,
+       "ask": false
+      },
+      {
+       "key": "thuyet_minh",
+       "title": "Thuyết minh",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      },
+      {
+       "key": "k1",
+       "title": "Số cuối năm",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      },
+      {
+       "key": "k2",
+       "title": "Số đầu năm",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "chi_tieu": "A - TÀI SẢN NGẮN HẠN",
+         "ma_so": "100"
+        },
+        "id": "100",
+        "sum": "[110]+[120]+[130]+[140]+[150]+[160]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "I. Tiền và các khoản tương đương tiền",
+         "ma_so": "110"
+        },
+        "id": "110",
+        "sum": "[111]+[112]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tiền",
+         "ma_so": "111"
+        },
+        "id": "111"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Các khoản tương đương tiền",
+         "ma_so": "112"
+        },
+        "id": "112"
+       },
+       {
+        "cells": {
+         "chi_tieu": "II. Đầu tư tài chính ngắn hạn",
+         "ma_so": "120"
+        },
+        "id": "120",
+        "sum": "[121]+[122]+[123]+[124]+[125]+[126]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Chứng khoán kinh doanh",
+         "ma_so": "121"
+        },
+        "id": "121"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Dự phòng giảm giá chứng khoán kinh doanh (*)",
+         "ma_so": "122"
+        },
+        "id": "122"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Đầu tư nắm giữ đến ngày đáo hạn ngắn hạn",
+         "ma_so": "123"
+        },
+        "id": "123"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Dự phòng đầu tư nắm giữ đến ngày đáo hạn ngắn hạn (*)",
+         "ma_so": "124"
+        },
+        "id": "124"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Đầu tư ngắn hạn khác",
+         "ma_so": "125"
+        },
+        "id": "125"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Dự phòng tổn thất các khoản đầu tư ngắn hạn khác (*)",
+         "ma_so": "126"
+        },
+        "id": "126"
+       },
+       {
+        "cells": {
+         "chi_tieu": "III. Các khoản phải thu ngắn hạn",
+         "ma_so": "130"
+        },
+        "id": "130",
+        "sum": "[131]+[132]+[133]+[134]+[135]+[136]+[137]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Phải thu ngắn hạn của khách hàng",
+         "ma_so": "131"
+        },
+        "id": "131"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Trả trước cho người bán ngắn hạn",
+         "ma_so": "132"
+        },
+        "id": "132"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Phải thu nội bộ ngắn hạn",
+         "ma_so": "133"
+        },
+        "id": "133"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Phải thu theo tiến độ hợp đồng xây dựng",
+         "ma_so": "134"
+        },
+        "id": "134"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Phải thu ngắn hạn khác",
+         "ma_so": "135"
+        },
+        "id": "135"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Dự phòng phải thu ngắn hạn khó đòi (*)",
+         "ma_so": "136"
+        },
+        "id": "136"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Tài sản thiếu chờ xử lý",
+         "ma_so": "137"
+        },
+        "id": "137"
+       },
+       {
+        "cells": {
+         "chi_tieu": "IV. Hàng tồn kho",
+         "ma_so": "140"
+        },
+        "id": "140",
+        "sum": "[141]+[142]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Hàng tồn kho",
+         "ma_so": "141"
+        },
+        "id": "141"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Dự phòng giảm giá hàng tồn kho (*)",
+         "ma_so": "142"
+        },
+        "id": "142"
+       },
+       {
+        "cells": {
+         "chi_tieu": "V. Tài sản sinh học ngắn hạn",
+         "ma_so": "150"
+        },
+        "id": "150",
+        "sum": "[151]+[152]+[153]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Súc vật nuôi lấy sản phẩm một lần ngắn hạn",
+         "ma_so": "151"
+        },
+        "id": "151"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Cây trồng theo mùa vụ hoặc lấy sản phẩm một lần ngắn hạn",
+         "ma_so": "152"
+        },
+        "id": "152"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Dự phòng tổn thất tài sản sinh học ngắn hạn (*)",
+         "ma_so": "153"
+        },
+        "id": "153"
+       },
+       {
+        "cells": {
+         "chi_tieu": "VI. Tài sản ngắn hạn khác",
+         "ma_so": "160"
+        },
+        "id": "160",
+        "sum": "[161]+[162]+[163]+[164]+[165]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Chi phí chờ phân bổ ngắn hạn",
+         "ma_so": "161"
+        },
+        "id": "161"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Thuế GTGT được khấu trừ",
+         "ma_so": "162"
+        },
+        "id": "162"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Thuế và các khoản khác phải thu Nhà nước",
+         "ma_so": "163"
+        },
+        "id": "163"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Giao dịch mua bán lại trái phiếu Chính phủ",
+         "ma_so": "164"
+        },
+        "id": "164"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Tài sản ngắn hạn khác",
+         "ma_so": "165"
+        },
+        "id": "165"
+       },
+       {
+        "cells": {
+         "chi_tieu": "B - TÀI SẢN DÀI HẠN",
+         "ma_so": "200"
+        },
+        "id": "200",
+        "sum": "[210]+[220]+[230]+[240]+[250]+[260]+[270]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "I. Các khoản phải thu dài hạn",
+         "ma_so": "210"
+        },
+        "id": "210",
+        "sum": "[211]+[212]+[213]+[214]+[215]+[216]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Phải thu dài hạn của khách hàng",
+         "ma_so": "211"
+        },
+        "id": "211"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Trả trước cho người bán dài hạn",
+         "ma_so": "212"
+        },
+        "id": "212"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Vốn kinh doanh ở đơn vị trực thuộc",
+         "ma_so": "213"
+        },
+        "id": "213"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Phải thu nội bộ dài hạn",
+         "ma_so": "214"
+        },
+        "id": "214"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Phải thu dài hạn khác",
+         "ma_so": "215"
+        },
+        "id": "215"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Dự phòng phải thu dài hạn khó đòi (*)",
+         "ma_so": "216"
+        },
+        "id": "216"
+       },
+       {
+        "cells": {
+         "chi_tieu": "II. Tài sản cố định",
+         "ma_so": "220"
+        },
+        "id": "220",
+        "sum": "[221]+[224]+[227]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tài sản cố định hữu hình",
+         "ma_so": "221"
+        },
+        "id": "221",
+        "sum": "[222]+[223]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Nguyên giá",
+         "ma_so": "222"
+        },
+        "id": "222"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Giá trị hao mòn lũy kế (*)",
+         "ma_so": "223"
+        },
+        "id": "223"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tài sản cố định thuê tài chính",
+         "ma_so": "224"
+        },
+        "id": "224",
+        "sum": "[225]+[226]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Nguyên giá",
+         "ma_so": "225"
+        },
+        "id": "225"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Giá trị hao mòn lũy kế (*)",
+         "ma_so": "226"
+        },
+        "id": "226"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Tài sản cố định vô hình",
+         "ma_so": "227"
+        },
+        "id": "227",
+        "sum": "[228]+[229]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Nguyên giá",
+         "ma_so": "228"
+        },
+        "id": "228"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Giá trị hao mòn lũy kế (*)",
+         "ma_so": "229"
+        },
+        "id": "229"
+       },
+       {
+        "cells": {
+         "chi_tieu": "III. Tài sản sinh học dài hạn",
+         "ma_so": "230"
+        },
+        "id": "230",
+        "sum": "[231]+[236]+[237]+[238]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Súc vật nuôi cho sản phẩm định kỳ",
+         "ma_so": "231"
+        },
+        "id": "231",
+        "sum": "[232]+[233]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "a) Súc vật nuôi cho sản phẩm định kỳ chưa đến giai đoạn trưởng thành",
+         "ma_so": "232"
+        },
+        "id": "232"
+       },
+       {
+        "cells": {
+         "chi_tieu": "b) Súc vật nuôi cho sản phẩm định kỳ đến giai đoạn trưởng thành",
+         "ma_so": "233"
+        },
+        "id": "233",
+        "sum": "[234]+[235]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Nguyên giá",
+         "ma_so": "234"
+        },
+        "id": "234"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Giá trị khấu hao lũy kế (*)",
+         "ma_so": "235"
+        },
+        "id": "235"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Súc vật nuôi lấy sản phẩm một lần dài hạn",
+         "ma_so": "236"
+        },
+        "id": "236"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Cây trồng theo mùa vụ hoặc lấy sản phẩm một lần dài hạn",
+         "ma_so": "237"
+        },
+        "id": "237"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Dự phòng tổn thất tài sản sinh học dài hạn (*)",
+         "ma_so": "238"
+        },
+        "id": "238"
+       },
+       {
+        "cells": {
+         "chi_tieu": "IV. Bất động sản đầu tư",
+         "ma_so": "240"
+        },
+        "id": "240",
+        "sum": "[241]+[242]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Nguyên giá",
+         "ma_so": "241"
+        },
+        "id": "241"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Giá trị hao mòn lũy kế (*)",
+         "ma_so": "242"
+        },
+        "id": "242"
+       },
+       {
+        "cells": {
+         "chi_tieu": "V. Tài sản dở dang dài hạn",
+         "ma_so": "250"
+        },
+        "id": "250",
+        "sum": "[251]+[252]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Chi phí sản xuất, kinh doanh dở dang dài hạn",
+         "ma_so": "251"
+        },
+        "id": "251"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Chi phí xây dựng cơ bản dở dang",
+         "ma_so": "252"
+        },
+        "id": "252"
+       },
+       {
+        "cells": {
+         "chi_tieu": "VI. Đầu tư tài chính dài hạn",
+         "ma_so": "260"
+        },
+        "id": "260",
+        "sum": "[261]+[262]+[263]+[264]+[265]+[266]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Đầu tư vào công ty con",
+         "ma_so": "261"
+        },
+        "id": "261"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Đầu tư vào công ty liên doanh, liên kết",
+         "ma_so": "262"
+        },
+        "id": "262"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Đầu tư góp vốn vào đơn vị khác",
+         "ma_so": "263"
+        },
+        "id": "263"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Dự phòng tổn thất đầu tư vào đơn vị khác dài hạn (*)",
+         "ma_so": "264"
+        },
+        "id": "264"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Đầu tư nắm giữ đến ngày đáo hạn dài hạn",
+         "ma_so": "265"
+        },
+        "id": "265"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Dự phòng đầu tư nắm giữ đến ngày đáo hạn dài hạn (*)",
+         "ma_so": "266"
+        },
+        "id": "266"
+       },
+       {
+        "cells": {
+         "chi_tieu": "VII. Tài sản dài hạn khác",
+         "ma_so": "270"
+        },
+        "id": "270",
+        "sum": "[271]+[272]+[273]+[274]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Chi phí chờ phân bổ dài hạn",
+         "ma_so": "271"
+        },
+        "id": "271"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tài sản thuế thu nhập hoãn lại",
+         "ma_so": "272"
+        },
+        "id": "272"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Thiết bị, vật tư, phụ tùng thay thế dài hạn",
+         "ma_so": "273"
+        },
+        "id": "273"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Tài sản dài hạn khác",
+         "ma_so": "274"
+        },
+        "id": "274"
+       },
+       {
+        "cells": {
+         "chi_tieu": "TỔNG CỘNG TÀI SẢN (280 = 100 + 200)",
+         "ma_so": "280"
+        },
+        "id": "280",
+        "sum": "[100]+[200]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "C - NỢ PHẢI TRẢ",
+         "ma_so": "300"
+        },
+        "id": "300",
+        "sum": "[310]+[330]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "I. Nợ ngắn hạn",
+         "ma_so": "310"
+        },
+        "id": "310",
+        "sum": "SUM([311]:[325])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Phải trả người bán ngắn hạn",
+         "ma_so": "311"
+        },
+        "id": "311"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Người mua trả tiền trước ngắn hạn",
+         "ma_so": "312"
+        },
+        "id": "312"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Phải trả cổ tức, lợi nhuận",
+         "ma_so": "313"
+        },
+        "id": "313"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Thuế và các khoản phải nộp Nhà nước ngắn hạn",
+         "ma_so": "314"
+        },
+        "id": "314"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Phải trả người lao động",
+         "ma_so": "315"
+        },
+        "id": "315"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Chi phí phải trả ngắn hạn",
+         "ma_so": "316"
+        },
+        "id": "316"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Phải trả nội bộ ngắn hạn",
+         "ma_so": "317"
+        },
+        "id": "317"
+       },
+       {
+        "cells": {
+         "chi_tieu": "8. Phải trả theo tiến độ hợp đồng xây dựng ngắn hạn",
+         "ma_so": "318"
+        },
+        "id": "318"
+       },
+       {
+        "cells": {
+         "chi_tieu": "9. Doanh thu chờ phân bổ ngắn hạn",
+         "ma_so": "319"
+        },
+        "id": "319"
+       },
+       {
+        "cells": {
+         "chi_tieu": "10. Phải trả ngắn hạn khác",
+         "ma_so": "320"
+        },
+        "id": "320"
+       },
+       {
+        "cells": {
+         "chi_tieu": "11. Vay và nợ thuê tài chính ngắn hạn",
+         "ma_so": "321"
+        },
+        "id": "321"
+       },
+       {
+        "cells": {
+         "chi_tieu": "12. Dự phòng phải trả ngắn hạn",
+         "ma_so": "322"
+        },
+        "id": "322"
+       },
+       {
+        "cells": {
+         "chi_tieu": "13. Quỹ khen thưởng, phúc lợi",
+         "ma_so": "323"
+        },
+        "id": "323"
+       },
+       {
+        "cells": {
+         "chi_tieu": "14. Quỹ bình ổn giá",
+         "ma_so": "324"
+        },
+        "id": "324"
+       },
+       {
+        "cells": {
+         "chi_tieu": "15. Giao dịch mua bán lại trái phiếu Chính phủ",
+         "ma_so": "325"
+        },
+        "id": "325"
+       },
+       {
+        "cells": {
+         "chi_tieu": "II. Nợ dài hạn",
+         "ma_so": "330"
+        },
+        "id": "330",
+        "sum": "SUM([331]:[344])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Phải trả người bán dài hạn",
+         "ma_so": "331"
+        },
+        "id": "331"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Người mua trả tiền trước dài hạn",
+         "ma_so": "332"
+        },
+        "id": "332"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Thuế và các khoản phải nộp Nhà nước dài hạn",
+         "ma_so": "333"
+        },
+        "id": "333"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Chi phí phải trả dài hạn",
+         "ma_so": "334"
+        },
+        "id": "334"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Phải trả nội bộ về vốn kinh doanh",
+         "ma_so": "335"
+        },
+        "id": "335"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Phải trả nội bộ dài hạn",
+         "ma_so": "336"
+        },
+        "id": "336"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Doanh thu chờ phân bổ dài hạn",
+         "ma_so": "337"
+        },
+        "id": "337"
+       },
+       {
+        "cells": {
+         "chi_tieu": "8. Phải trả dài hạn khác",
+         "ma_so": "338"
+        },
+        "id": "338"
+       },
+       {
+        "cells": {
+         "chi_tieu": "9. Vay và nợ thuê tài chính dài hạn",
+         "ma_so": "339"
+        },
+        "id": "339"
+       },
+       {
+        "cells": {
+         "chi_tieu": "10. Trái phiếu chuyển đổi",
+         "ma_so": "340"
+        },
+        "id": "340"
+       },
+       {
+        "cells": {
+         "chi_tieu": "11. Cổ phiếu ưu đãi",
+         "ma_so": "341"
+        },
+        "id": "341"
+       },
+       {
+        "cells": {
+         "chi_tieu": "12. Thuế thu nhập hoãn lại phải trả",
+         "ma_so": "342"
+        },
+        "id": "342"
+       },
+       {
+        "cells": {
+         "chi_tieu": "13. Dự phòng phải trả dài hạn",
+         "ma_so": "343"
+        },
+        "id": "343"
+       },
+       {
+        "cells": {
+         "chi_tieu": "14. Quỹ phát triển khoa học và công nghệ",
+         "ma_so": "344"
+        },
+        "id": "344"
+       },
+       {
+        "cells": {
+         "chi_tieu": "D - VỐN CHỦ SỞ HỮU",
+         "ma_so": "400"
+        },
+        "id": "400",
+        "sum": "[411]+[412]+[413]+[414]+[415]+[416]+[417]+[418]+[419]+[420]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Vốn góp của chủ sở hữu",
+         "ma_so": "411"
+        },
+        "id": "411"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Trong đó: Cổ phiếu phổ thông có quyền biểu quyết",
+         "ma_so": "411a"
+        },
+        "id": "411a"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Trong đó: Cổ phiếu ưu đãi",
+         "ma_so": "411b"
+        },
+        "id": "411b"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Thặng dư vốn",
+         "ma_so": "412"
+        },
+        "id": "412"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Quyền chọn chuyển đổi trái phiếu",
+         "ma_so": "413"
+        },
+        "id": "413"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Vốn khác của chủ sở hữu",
+         "ma_so": "414"
+        },
+        "id": "414"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Cổ phiếu mua lại của chính mình (*)",
+         "ma_so": "415"
+        },
+        "id": "415"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Chênh lệch đánh giá lại tài sản",
+         "ma_so": "416"
+        },
+        "id": "416"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Chênh lệch tỷ giá hối đoái",
+         "ma_so": "417"
+        },
+        "id": "417"
+       },
+       {
+        "cells": {
+         "chi_tieu": "8. Quỹ đầu tư phát triển",
+         "ma_so": "418"
+        },
+        "id": "418"
+       },
+       {
+        "cells": {
+         "chi_tieu": "9. Quỹ khác thuộc vốn chủ sở hữu",
+         "ma_so": "419"
+        },
+        "id": "419"
+       },
+       {
+        "cells": {
+         "chi_tieu": "10. Lợi nhuận sau thuế chưa phân phối",
+         "ma_so": "420"
+        },
+        "id": "420",
+        "sum": "[420a]+[420b]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- LNST chưa phân phối lũy kế đến cuối kỳ trước",
+         "ma_so": "420a"
+        },
+        "id": "420a"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- LNST chưa phân phối kỳ này",
+         "ma_so": "420b"
+        },
+        "id": "420b"
+       },
+       {
+        "cells": {
+         "chi_tieu": "TỔNG CỘNG NGUỒN VỐN (440 = 300 + 400)",
+         "ma_so": "440"
+        },
+        "id": "440",
+        "sum": "[300]+[400]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "bao-cao-ket-qua-kinh-doanh",
+   "name": "Báo cáo kết quả hoạt động kinh doanh (B02-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "báo cáo lãi lỗ của công ty theo mẫu kế toán",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "check": "đối chiếu tên và mã chỉ tiêu với Phụ lục của Thông tư 99/2025/TT-BTC trước khi nộp.",
+   "sheets": [
+    {
+     "id": "kq",
+     "name": "Kết quả kinh doanh",
+     "title": "BÁO CÁO KẾT QUẢ HOẠT ĐỘNG KINH DOANH",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số B 02 - DN, Thông tư 99/2025/TT-BTC",
+     "totals": [],
+     "notes": [
+      "Đơn vị tính: đồng.",
+      "(*) Chỉ áp dụng tại công ty cổ phần."
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "chi_tieu",
+       "title": "Chỉ tiêu",
+       "width": 56,
+       "ask": false
+      },
+      {
+       "key": "ma_so",
+       "title": "Mã số",
+       "kind": "short",
+       "width": 9,
+       "ask": false
+      },
+      {
+       "key": "thuyet_minh",
+       "title": "Thuyết minh",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      },
+      {
+       "key": "k1",
+       "title": "Năm nay",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      },
+      {
+       "key": "k2",
+       "title": "Năm trước",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "chi_tieu": "1. Doanh thu bán hàng và cung cấp dịch vụ",
+         "ma_so": "01"
+        },
+        "id": "01"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Các khoản giảm trừ doanh thu",
+         "ma_so": "02"
+        },
+        "id": "02"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Doanh thu thuần về bán hàng và cung cấp dịch vụ (10 = 01 - 02)",
+         "ma_so": "10"
+        },
+        "id": "10",
+        "sum": "[01]-[02]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Giá vốn hàng bán",
+         "ma_so": "11"
+        },
+        "id": "11"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Lợi nhuận gộp về bán hàng và cung cấp dịch vụ (20 = 10 - 11)",
+         "ma_so": "20"
+        },
+        "id": "20",
+        "sum": "[10]-[11]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Lãi/lỗ của hoạt động bán, thanh lý bất động sản đầu tư",
+         "ma_so": "21"
+        },
+        "id": "21"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Doanh thu hoạt động tài chính",
+         "ma_so": "22"
+        },
+        "id": "22"
+       },
+       {
+        "cells": {
+         "chi_tieu": "8. Chi phí tài chính",
+         "ma_so": "23"
+        },
+        "id": "23"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Trong đó: Chi phí đi vay",
+         "ma_so": "24"
+        },
+        "id": "24"
+       },
+       {
+        "cells": {
+         "chi_tieu": "9. Chi phí bán hàng",
+         "ma_so": "25"
+        },
+        "id": "25"
+       },
+       {
+        "cells": {
+         "chi_tieu": "10. Chi phí quản lý doanh nghiệp",
+         "ma_so": "26"
+        },
+        "id": "26"
+       },
+       {
+        "cells": {
+         "chi_tieu": "11. Lợi nhuận thuần từ hoạt động kinh doanh {30 = 20 + 21 + 22 - (23 + 25 + 26)}",
+         "ma_so": "30"
+        },
+        "id": "30",
+        "sum": "[20]+[21]+[22]-([23]+[25]+[26])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "12. Thu nhập khác",
+         "ma_so": "31"
+        },
+        "id": "31"
+       },
+       {
+        "cells": {
+         "chi_tieu": "13. Chi phí khác",
+         "ma_so": "32"
+        },
+        "id": "32"
+       },
+       {
+        "cells": {
+         "chi_tieu": "14. Lợi nhuận khác (40 = 31 - 32)",
+         "ma_so": "40"
+        },
+        "id": "40",
+        "sum": "[31]-[32]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "15. Tổng lợi nhuận kế toán trước thuế (50 = 30 + 40)",
+         "ma_so": "50"
+        },
+        "id": "50",
+        "sum": "[30]+[40]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "16. Chi phí thuế TNDN hiện hành",
+         "ma_so": "51"
+        },
+        "id": "51"
+       },
+       {
+        "cells": {
+         "chi_tieu": "17. Chi phí thuế TNDN hoãn lại",
+         "ma_so": "52"
+        },
+        "id": "52"
+       },
+       {
+        "cells": {
+         "chi_tieu": "18. Lợi nhuận sau thuế thu nhập doanh nghiệp (60 = 50 - 51 - 52)",
+         "ma_so": "60"
+        },
+        "id": "60",
+        "sum": "[50]-[51]-[52]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "19. Lãi cơ bản trên cổ phiếu (*)",
+         "ma_so": "70"
+        },
+        "id": "70"
+       },
+       {
+        "cells": {
+         "chi_tieu": "20. Lãi suy giảm trên cổ phiếu (*)",
+         "ma_so": "71"
+        },
+        "id": "71"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "luu-chuyen-tien-te-truc-tiep",
+   "name": "Báo cáo lưu chuyển tiền tệ, trực tiếp (B03-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "lưu chuyển tiền tệ theo phương pháp trực tiếp, hoặc khi người dùng không nói phương pháp",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "check": "đối chiếu tên và mã chỉ tiêu với Phụ lục của Thông tư 99/2025/TT-BTC trước khi nộp.",
+   "sheets": [
+    {
+     "id": "tt",
+     "name": "Lưu chuyển tiền tệ",
+     "title": "BÁO CÁO LƯU CHUYỂN TIỀN TỆ",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số B 03 - DN (phương pháp trực tiếp), Thông tư 99/2025/TT-BTC",
+     "totals": [],
+     "notes": [
+      "Đơn vị tính: đồng.",
+      "Các khoản tiền chi ghi bằng số âm."
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "chi_tieu",
+       "title": "Chỉ tiêu",
+       "width": 56,
+       "ask": false
+      },
+      {
+       "key": "ma_so",
+       "title": "Mã số",
+       "kind": "short",
+       "width": 9,
+       "ask": false
+      },
+      {
+       "key": "thuyet_minh",
+       "title": "Thuyết minh",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      },
+      {
+       "key": "k1",
+       "title": "Năm nay",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      },
+      {
+       "key": "k2",
+       "title": "Năm trước",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "chi_tieu": "I. Lưu chuyển tiền từ hoạt động kinh doanh"
+        },
+        "section": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tiền thu từ bán hàng, cung cấp dịch vụ và doanh thu khác",
+         "ma_so": "01"
+        },
+        "id": "01"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tiền chi trả cho người cung cấp hàng hóa và dịch vụ",
+         "ma_so": "02"
+        },
+        "id": "02"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Tiền chi trả cho người lao động",
+         "ma_so": "03"
+        },
+        "id": "03"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Chi phí đi vay đã trả",
+         "ma_so": "04"
+        },
+        "id": "04"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Thuế thu nhập doanh nghiệp đã nộp",
+         "ma_so": "05"
+        },
+        "id": "05"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Tiền thu khác từ hoạt động kinh doanh",
+         "ma_so": "06"
+        },
+        "id": "06"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Tiền chi khác cho hoạt động kinh doanh",
+         "ma_so": "07"
+        },
+        "id": "07"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần từ hoạt động kinh doanh",
+         "ma_so": "20"
+        },
+        "id": "20",
+        "sum": "SUM([01]:[07])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "II. Lưu chuyển tiền từ hoạt động đầu tư"
+        },
+        "section": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tiền chi để mua sắm, xây dựng TSCĐ và các tài sản dài hạn khác",
+         "ma_so": "21"
+        },
+        "id": "21"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tiền thu từ thanh lý, nhượng bán TSCĐ và các tài sản dài hạn khác",
+         "ma_so": "22"
+        },
+        "id": "22"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Tiền chi cho vay, mua các công cụ nợ của đơn vị khác",
+         "ma_so": "23"
+        },
+        "id": "23"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Tiền thu hồi cho vay, bán lại các công cụ nợ của đơn vị khác",
+         "ma_so": "24"
+        },
+        "id": "24"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Tiền chi đầu tư góp vốn vào đơn vị khác",
+         "ma_so": "25"
+        },
+        "id": "25"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Tiền thu hồi đầu tư góp vốn vào đơn vị khác",
+         "ma_so": "26"
+        },
+        "id": "26"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Tiền thu lãi cho vay, cổ tức và lợi nhuận được chia",
+         "ma_so": "27"
+        },
+        "id": "27"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần từ hoạt động đầu tư",
+         "ma_so": "30"
+        },
+        "id": "30",
+        "sum": "SUM([21]:[27])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "III. Lưu chuyển tiền từ hoạt động tài chính"
+        },
+        "section": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tiền thu từ phát hành cổ phiếu, nhận vốn góp của chủ sở hữu",
+         "ma_so": "31"
+        },
+        "id": "31"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tiền trả lại vốn góp cho các chủ sở hữu, mua lại cổ phiếu đã phát hành",
+         "ma_so": "32"
+        },
+        "id": "32"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Tiền thu từ đi vay",
+         "ma_so": "33"
+        },
+        "id": "33"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Tiền trả nợ gốc vay",
+         "ma_so": "34"
+        },
+        "id": "34"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Tiền trả nợ gốc thuê tài chính",
+         "ma_so": "35"
+        },
+        "id": "35"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Cổ tức, lợi nhuận đã trả cho chủ sở hữu",
+         "ma_so": "36"
+        },
+        "id": "36"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần từ hoạt động tài chính",
+         "ma_so": "40"
+        },
+        "id": "40",
+        "sum": "SUM([31]:[36])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần trong kỳ (50 = 20 + 30 + 40)",
+         "ma_so": "50"
+        },
+        "id": "50",
+        "sum": "[20]+[30]+[40]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "Tiền và tương đương tiền đầu kỳ",
+         "ma_so": "60"
+        },
+        "id": "60"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Ảnh hưởng của thay đổi tỷ giá hối đoái quy đổi ngoại tệ",
+         "ma_so": "61"
+        },
+        "id": "61"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Tiền và tương đương tiền cuối kỳ (70 = 50 + 60 + 61)",
+         "ma_so": "70"
+        },
+        "id": "70",
+        "sum": "[50]+[60]+[61]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "luu-chuyen-tien-te-gian-tiep",
+   "name": "Báo cáo lưu chuyển tiền tệ, gián tiếp (B03-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "lưu chuyển tiền tệ theo phương pháp gián tiếp",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "check": "đối chiếu tên và mã chỉ tiêu với Phụ lục của Thông tư 99/2025/TT-BTC trước khi nộp.",
+   "sheets": [
+    {
+     "id": "tt",
+     "name": "Lưu chuyển tiền tệ",
+     "title": "BÁO CÁO LƯU CHUYỂN TIỀN TỆ",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số B 03 - DN (phương pháp gián tiếp), Thông tư 99/2025/TT-BTC",
+     "totals": [],
+     "notes": [
+      "Đơn vị tính: đồng.",
+      "Các khoản tiền chi ghi bằng số âm."
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "chi_tieu",
+       "title": "Chỉ tiêu",
+       "width": 56,
+       "ask": false
+      },
+      {
+       "key": "ma_so",
+       "title": "Mã số",
+       "kind": "short",
+       "width": 9,
+       "ask": false
+      },
+      {
+       "key": "thuyet_minh",
+       "title": "Thuyết minh",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      },
+      {
+       "key": "k1",
+       "title": "Năm nay",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      },
+      {
+       "key": "k2",
+       "title": "Năm trước",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "chi_tieu": "I. Lưu chuyển tiền từ hoạt động kinh doanh"
+        },
+        "section": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Lợi nhuận trước thuế",
+         "ma_so": "01"
+        },
+        "id": "01"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Điều chỉnh: Khấu hao TSCĐ và BĐSĐT",
+         "ma_so": "02"
+        },
+        "id": "02"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Các khoản dự phòng",
+         "ma_so": "03"
+        },
+        "id": "03"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Lãi, lỗ chênh lệch tỷ giá hối đoái do đánh giá lại các khoản mục tiền tệ có gốc ngoại tệ",
+         "ma_so": "04"
+        },
+        "id": "04"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Lãi, lỗ từ hoạt động đầu tư, tài chính",
+         "ma_so": "05"
+        },
+        "id": "05"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Chi phí đi vay",
+         "ma_so": "06"
+        },
+        "id": "06"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Các khoản điều chỉnh khác",
+         "ma_so": "07"
+        },
+        "id": "07"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Lợi nhuận từ hoạt động kinh doanh trước thay đổi vốn lưu động",
+         "ma_so": "08"
+        },
+        "id": "08",
+        "sum": "SUM([01]:[07])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tăng, giảm các khoản phải thu",
+         "ma_so": "09"
+        },
+        "id": "09"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tăng, giảm hàng tồn kho",
+         "ma_so": "10"
+        },
+        "id": "10"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tăng, giảm các khoản phải trả (không kể lãi vay phải trả, thuế thu nhập doanh nghiệp phải nộp)",
+         "ma_so": "11"
+        },
+        "id": "11"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tăng, giảm chi phí chờ phân bổ",
+         "ma_so": "12"
+        },
+        "id": "12"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tăng, giảm chứng khoán kinh doanh",
+         "ma_so": "13"
+        },
+        "id": "13"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Chi phí đi vay đã trả",
+         "ma_so": "14"
+        },
+        "id": "14"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Thuế thu nhập doanh nghiệp đã nộp",
+         "ma_so": "15"
+        },
+        "id": "15"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tiền thu khác từ hoạt động kinh doanh",
+         "ma_so": "16"
+        },
+        "id": "16"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tiền chi khác cho hoạt động kinh doanh",
+         "ma_so": "17"
+        },
+        "id": "17"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần từ hoạt động kinh doanh",
+         "ma_so": "20"
+        },
+        "id": "20",
+        "sum": "SUM([08]:[17])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "II. Lưu chuyển tiền từ hoạt động đầu tư"
+        },
+        "section": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tiền chi để mua sắm, xây dựng TSCĐ và các tài sản dài hạn khác",
+         "ma_so": "21"
+        },
+        "id": "21"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tiền thu từ thanh lý, nhượng bán TSCĐ và các tài sản dài hạn khác",
+         "ma_so": "22"
+        },
+        "id": "22"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Tiền chi cho vay, mua các công cụ nợ của đơn vị khác",
+         "ma_so": "23"
+        },
+        "id": "23"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Tiền thu hồi cho vay, bán lại các công cụ nợ của đơn vị khác",
+         "ma_so": "24"
+        },
+        "id": "24"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Tiền chi đầu tư góp vốn vào đơn vị khác",
+         "ma_so": "25"
+        },
+        "id": "25"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Tiền thu hồi đầu tư góp vốn vào đơn vị khác",
+         "ma_so": "26"
+        },
+        "id": "26"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Tiền thu lãi cho vay, cổ tức và lợi nhuận được chia",
+         "ma_so": "27"
+        },
+        "id": "27"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần từ hoạt động đầu tư",
+         "ma_so": "30"
+        },
+        "id": "30",
+        "sum": "SUM([21]:[27])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "III. Lưu chuyển tiền từ hoạt động tài chính"
+        },
+        "section": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tiền thu từ phát hành cổ phiếu, nhận vốn góp của chủ sở hữu",
+         "ma_so": "31"
+        },
+        "id": "31"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tiền trả lại vốn góp cho các chủ sở hữu, mua lại cổ phiếu đã phát hành",
+         "ma_so": "32"
+        },
+        "id": "32"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Tiền thu từ đi vay",
+         "ma_so": "33"
+        },
+        "id": "33"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Tiền trả nợ gốc vay",
+         "ma_so": "34"
+        },
+        "id": "34"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Tiền trả nợ gốc thuê tài chính",
+         "ma_so": "35"
+        },
+        "id": "35"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Cổ tức, lợi nhuận đã trả cho chủ sở hữu",
+         "ma_so": "36"
+        },
+        "id": "36"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần từ hoạt động tài chính",
+         "ma_so": "40"
+        },
+        "id": "40",
+        "sum": "SUM([31]:[36])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần trong kỳ (50 = 20 + 30 + 40)",
+         "ma_so": "50"
+        },
+        "id": "50",
+        "sum": "[20]+[30]+[40]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "Tiền và tương đương tiền đầu kỳ",
+         "ma_so": "60"
+        },
+        "id": "60"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Ảnh hưởng của thay đổi tỷ giá hối đoái quy đổi ngoại tệ",
+         "ma_so": "61"
+        },
+        "id": "61"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Tiền và tương đương tiền cuối kỳ (70 = 50 + 60 + 61)",
+         "ma_so": "70"
+        },
+        "id": "70",
+        "sum": "[50]+[60]+[61]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "bo-bao-cao-tai-chinh",
+   "name": "Bộ báo cáo tài chính năm",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "báo cáo tài chính đầy đủ: tình hình tài chính, kết quả kinh doanh, lưu chuyển tiền tệ trong một tệp",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "check": "đối chiếu tên và mã chỉ tiêu với Phụ lục của Thông tư 99/2025/TT-BTC trước khi nộp.",
+   "sheets": [
+    {
+     "id": "ts",
+     "name": "Tình hình tài chính",
+     "title": "BÁO CÁO TÌNH HÌNH TÀI CHÍNH",
+     "unit": true,
+     "period": "Tại ngày ... tháng ... năm ...",
+     "form": "Mẫu số B 01 - DN, Thông tư 99/2025/TT-BTC",
+     "totals": [
+      {
+       "label": "Kiểm tra: tài sản trừ nguồn vốn (phải bằng 0)",
+       "cells": {
+        "k1": "{k1@280}-{k1@440}",
+        "k2": "{k2@280}-{k2@440}"
+       }
+      }
+     ],
+     "notes": [
+      "Đơn vị tính: đồng.",
+      "Chỉ tiêu có dấu (*) ghi bằng số âm."
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "chi_tieu",
+       "title": "Chỉ tiêu",
+       "width": 56,
+       "ask": false
+      },
+      {
+       "key": "ma_so",
+       "title": "Mã số",
+       "kind": "short",
+       "width": 9,
+       "ask": false
+      },
+      {
+       "key": "thuyet_minh",
+       "title": "Thuyết minh",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      },
+      {
+       "key": "k1",
+       "title": "Số cuối năm",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      },
+      {
+       "key": "k2",
+       "title": "Số đầu năm",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "chi_tieu": "A - TÀI SẢN NGẮN HẠN",
+         "ma_so": "100"
+        },
+        "id": "100",
+        "sum": "[110]+[120]+[130]+[140]+[150]+[160]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "I. Tiền và các khoản tương đương tiền",
+         "ma_so": "110"
+        },
+        "id": "110",
+        "sum": "[111]+[112]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tiền",
+         "ma_so": "111"
+        },
+        "id": "111"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Các khoản tương đương tiền",
+         "ma_so": "112"
+        },
+        "id": "112"
+       },
+       {
+        "cells": {
+         "chi_tieu": "II. Đầu tư tài chính ngắn hạn",
+         "ma_so": "120"
+        },
+        "id": "120",
+        "sum": "[121]+[122]+[123]+[124]+[125]+[126]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Chứng khoán kinh doanh",
+         "ma_so": "121"
+        },
+        "id": "121"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Dự phòng giảm giá chứng khoán kinh doanh (*)",
+         "ma_so": "122"
+        },
+        "id": "122"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Đầu tư nắm giữ đến ngày đáo hạn ngắn hạn",
+         "ma_so": "123"
+        },
+        "id": "123"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Dự phòng đầu tư nắm giữ đến ngày đáo hạn ngắn hạn (*)",
+         "ma_so": "124"
+        },
+        "id": "124"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Đầu tư ngắn hạn khác",
+         "ma_so": "125"
+        },
+        "id": "125"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Dự phòng tổn thất các khoản đầu tư ngắn hạn khác (*)",
+         "ma_so": "126"
+        },
+        "id": "126"
+       },
+       {
+        "cells": {
+         "chi_tieu": "III. Các khoản phải thu ngắn hạn",
+         "ma_so": "130"
+        },
+        "id": "130",
+        "sum": "[131]+[132]+[133]+[134]+[135]+[136]+[137]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Phải thu ngắn hạn của khách hàng",
+         "ma_so": "131"
+        },
+        "id": "131"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Trả trước cho người bán ngắn hạn",
+         "ma_so": "132"
+        },
+        "id": "132"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Phải thu nội bộ ngắn hạn",
+         "ma_so": "133"
+        },
+        "id": "133"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Phải thu theo tiến độ hợp đồng xây dựng",
+         "ma_so": "134"
+        },
+        "id": "134"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Phải thu ngắn hạn khác",
+         "ma_so": "135"
+        },
+        "id": "135"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Dự phòng phải thu ngắn hạn khó đòi (*)",
+         "ma_so": "136"
+        },
+        "id": "136"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Tài sản thiếu chờ xử lý",
+         "ma_so": "137"
+        },
+        "id": "137"
+       },
+       {
+        "cells": {
+         "chi_tieu": "IV. Hàng tồn kho",
+         "ma_so": "140"
+        },
+        "id": "140",
+        "sum": "[141]+[142]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Hàng tồn kho",
+         "ma_so": "141"
+        },
+        "id": "141"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Dự phòng giảm giá hàng tồn kho (*)",
+         "ma_so": "142"
+        },
+        "id": "142"
+       },
+       {
+        "cells": {
+         "chi_tieu": "V. Tài sản sinh học ngắn hạn",
+         "ma_so": "150"
+        },
+        "id": "150",
+        "sum": "[151]+[152]+[153]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Súc vật nuôi lấy sản phẩm một lần ngắn hạn",
+         "ma_so": "151"
+        },
+        "id": "151"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Cây trồng theo mùa vụ hoặc lấy sản phẩm một lần ngắn hạn",
+         "ma_so": "152"
+        },
+        "id": "152"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Dự phòng tổn thất tài sản sinh học ngắn hạn (*)",
+         "ma_so": "153"
+        },
+        "id": "153"
+       },
+       {
+        "cells": {
+         "chi_tieu": "VI. Tài sản ngắn hạn khác",
+         "ma_so": "160"
+        },
+        "id": "160",
+        "sum": "[161]+[162]+[163]+[164]+[165]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Chi phí chờ phân bổ ngắn hạn",
+         "ma_so": "161"
+        },
+        "id": "161"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Thuế GTGT được khấu trừ",
+         "ma_so": "162"
+        },
+        "id": "162"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Thuế và các khoản khác phải thu Nhà nước",
+         "ma_so": "163"
+        },
+        "id": "163"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Giao dịch mua bán lại trái phiếu Chính phủ",
+         "ma_so": "164"
+        },
+        "id": "164"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Tài sản ngắn hạn khác",
+         "ma_so": "165"
+        },
+        "id": "165"
+       },
+       {
+        "cells": {
+         "chi_tieu": "B - TÀI SẢN DÀI HẠN",
+         "ma_so": "200"
+        },
+        "id": "200",
+        "sum": "[210]+[220]+[230]+[240]+[250]+[260]+[270]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "I. Các khoản phải thu dài hạn",
+         "ma_so": "210"
+        },
+        "id": "210",
+        "sum": "[211]+[212]+[213]+[214]+[215]+[216]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Phải thu dài hạn của khách hàng",
+         "ma_so": "211"
+        },
+        "id": "211"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Trả trước cho người bán dài hạn",
+         "ma_so": "212"
+        },
+        "id": "212"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Vốn kinh doanh ở đơn vị trực thuộc",
+         "ma_so": "213"
+        },
+        "id": "213"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Phải thu nội bộ dài hạn",
+         "ma_so": "214"
+        },
+        "id": "214"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Phải thu dài hạn khác",
+         "ma_so": "215"
+        },
+        "id": "215"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Dự phòng phải thu dài hạn khó đòi (*)",
+         "ma_so": "216"
+        },
+        "id": "216"
+       },
+       {
+        "cells": {
+         "chi_tieu": "II. Tài sản cố định",
+         "ma_so": "220"
+        },
+        "id": "220",
+        "sum": "[221]+[224]+[227]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tài sản cố định hữu hình",
+         "ma_so": "221"
+        },
+        "id": "221",
+        "sum": "[222]+[223]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Nguyên giá",
+         "ma_so": "222"
+        },
+        "id": "222"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Giá trị hao mòn lũy kế (*)",
+         "ma_so": "223"
+        },
+        "id": "223"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tài sản cố định thuê tài chính",
+         "ma_so": "224"
+        },
+        "id": "224",
+        "sum": "[225]+[226]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Nguyên giá",
+         "ma_so": "225"
+        },
+        "id": "225"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Giá trị hao mòn lũy kế (*)",
+         "ma_so": "226"
+        },
+        "id": "226"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Tài sản cố định vô hình",
+         "ma_so": "227"
+        },
+        "id": "227",
+        "sum": "[228]+[229]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Nguyên giá",
+         "ma_so": "228"
+        },
+        "id": "228"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Giá trị hao mòn lũy kế (*)",
+         "ma_so": "229"
+        },
+        "id": "229"
+       },
+       {
+        "cells": {
+         "chi_tieu": "III. Tài sản sinh học dài hạn",
+         "ma_so": "230"
+        },
+        "id": "230",
+        "sum": "[231]+[236]+[237]+[238]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Súc vật nuôi cho sản phẩm định kỳ",
+         "ma_so": "231"
+        },
+        "id": "231",
+        "sum": "[232]+[233]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "a) Súc vật nuôi cho sản phẩm định kỳ chưa đến giai đoạn trưởng thành",
+         "ma_so": "232"
+        },
+        "id": "232"
+       },
+       {
+        "cells": {
+         "chi_tieu": "b) Súc vật nuôi cho sản phẩm định kỳ đến giai đoạn trưởng thành",
+         "ma_so": "233"
+        },
+        "id": "233",
+        "sum": "[234]+[235]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Nguyên giá",
+         "ma_so": "234"
+        },
+        "id": "234"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Giá trị khấu hao lũy kế (*)",
+         "ma_so": "235"
+        },
+        "id": "235"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Súc vật nuôi lấy sản phẩm một lần dài hạn",
+         "ma_so": "236"
+        },
+        "id": "236"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Cây trồng theo mùa vụ hoặc lấy sản phẩm một lần dài hạn",
+         "ma_so": "237"
+        },
+        "id": "237"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Dự phòng tổn thất tài sản sinh học dài hạn (*)",
+         "ma_so": "238"
+        },
+        "id": "238"
+       },
+       {
+        "cells": {
+         "chi_tieu": "IV. Bất động sản đầu tư",
+         "ma_so": "240"
+        },
+        "id": "240",
+        "sum": "[241]+[242]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Nguyên giá",
+         "ma_so": "241"
+        },
+        "id": "241"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Giá trị hao mòn lũy kế (*)",
+         "ma_so": "242"
+        },
+        "id": "242"
+       },
+       {
+        "cells": {
+         "chi_tieu": "V. Tài sản dở dang dài hạn",
+         "ma_so": "250"
+        },
+        "id": "250",
+        "sum": "[251]+[252]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Chi phí sản xuất, kinh doanh dở dang dài hạn",
+         "ma_so": "251"
+        },
+        "id": "251"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Chi phí xây dựng cơ bản dở dang",
+         "ma_so": "252"
+        },
+        "id": "252"
+       },
+       {
+        "cells": {
+         "chi_tieu": "VI. Đầu tư tài chính dài hạn",
+         "ma_so": "260"
+        },
+        "id": "260",
+        "sum": "[261]+[262]+[263]+[264]+[265]+[266]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Đầu tư vào công ty con",
+         "ma_so": "261"
+        },
+        "id": "261"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Đầu tư vào công ty liên doanh, liên kết",
+         "ma_so": "262"
+        },
+        "id": "262"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Đầu tư góp vốn vào đơn vị khác",
+         "ma_so": "263"
+        },
+        "id": "263"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Dự phòng tổn thất đầu tư vào đơn vị khác dài hạn (*)",
+         "ma_so": "264"
+        },
+        "id": "264"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Đầu tư nắm giữ đến ngày đáo hạn dài hạn",
+         "ma_so": "265"
+        },
+        "id": "265"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Dự phòng đầu tư nắm giữ đến ngày đáo hạn dài hạn (*)",
+         "ma_so": "266"
+        },
+        "id": "266"
+       },
+       {
+        "cells": {
+         "chi_tieu": "VII. Tài sản dài hạn khác",
+         "ma_so": "270"
+        },
+        "id": "270",
+        "sum": "[271]+[272]+[273]+[274]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Chi phí chờ phân bổ dài hạn",
+         "ma_so": "271"
+        },
+        "id": "271"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tài sản thuế thu nhập hoãn lại",
+         "ma_so": "272"
+        },
+        "id": "272"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Thiết bị, vật tư, phụ tùng thay thế dài hạn",
+         "ma_so": "273"
+        },
+        "id": "273"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Tài sản dài hạn khác",
+         "ma_so": "274"
+        },
+        "id": "274"
+       },
+       {
+        "cells": {
+         "chi_tieu": "TỔNG CỘNG TÀI SẢN (280 = 100 + 200)",
+         "ma_so": "280"
+        },
+        "id": "280",
+        "sum": "[100]+[200]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "C - NỢ PHẢI TRẢ",
+         "ma_so": "300"
+        },
+        "id": "300",
+        "sum": "[310]+[330]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "I. Nợ ngắn hạn",
+         "ma_so": "310"
+        },
+        "id": "310",
+        "sum": "SUM([311]:[325])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Phải trả người bán ngắn hạn",
+         "ma_so": "311"
+        },
+        "id": "311"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Người mua trả tiền trước ngắn hạn",
+         "ma_so": "312"
+        },
+        "id": "312"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Phải trả cổ tức, lợi nhuận",
+         "ma_so": "313"
+        },
+        "id": "313"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Thuế và các khoản phải nộp Nhà nước ngắn hạn",
+         "ma_so": "314"
+        },
+        "id": "314"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Phải trả người lao động",
+         "ma_so": "315"
+        },
+        "id": "315"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Chi phí phải trả ngắn hạn",
+         "ma_so": "316"
+        },
+        "id": "316"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Phải trả nội bộ ngắn hạn",
+         "ma_so": "317"
+        },
+        "id": "317"
+       },
+       {
+        "cells": {
+         "chi_tieu": "8. Phải trả theo tiến độ hợp đồng xây dựng ngắn hạn",
+         "ma_so": "318"
+        },
+        "id": "318"
+       },
+       {
+        "cells": {
+         "chi_tieu": "9. Doanh thu chờ phân bổ ngắn hạn",
+         "ma_so": "319"
+        },
+        "id": "319"
+       },
+       {
+        "cells": {
+         "chi_tieu": "10. Phải trả ngắn hạn khác",
+         "ma_so": "320"
+        },
+        "id": "320"
+       },
+       {
+        "cells": {
+         "chi_tieu": "11. Vay và nợ thuê tài chính ngắn hạn",
+         "ma_so": "321"
+        },
+        "id": "321"
+       },
+       {
+        "cells": {
+         "chi_tieu": "12. Dự phòng phải trả ngắn hạn",
+         "ma_so": "322"
+        },
+        "id": "322"
+       },
+       {
+        "cells": {
+         "chi_tieu": "13. Quỹ khen thưởng, phúc lợi",
+         "ma_so": "323"
+        },
+        "id": "323"
+       },
+       {
+        "cells": {
+         "chi_tieu": "14. Quỹ bình ổn giá",
+         "ma_so": "324"
+        },
+        "id": "324"
+       },
+       {
+        "cells": {
+         "chi_tieu": "15. Giao dịch mua bán lại trái phiếu Chính phủ",
+         "ma_so": "325"
+        },
+        "id": "325"
+       },
+       {
+        "cells": {
+         "chi_tieu": "II. Nợ dài hạn",
+         "ma_so": "330"
+        },
+        "id": "330",
+        "sum": "SUM([331]:[344])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Phải trả người bán dài hạn",
+         "ma_so": "331"
+        },
+        "id": "331"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Người mua trả tiền trước dài hạn",
+         "ma_so": "332"
+        },
+        "id": "332"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Thuế và các khoản phải nộp Nhà nước dài hạn",
+         "ma_so": "333"
+        },
+        "id": "333"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Chi phí phải trả dài hạn",
+         "ma_so": "334"
+        },
+        "id": "334"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Phải trả nội bộ về vốn kinh doanh",
+         "ma_so": "335"
+        },
+        "id": "335"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Phải trả nội bộ dài hạn",
+         "ma_so": "336"
+        },
+        "id": "336"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Doanh thu chờ phân bổ dài hạn",
+         "ma_so": "337"
+        },
+        "id": "337"
+       },
+       {
+        "cells": {
+         "chi_tieu": "8. Phải trả dài hạn khác",
+         "ma_so": "338"
+        },
+        "id": "338"
+       },
+       {
+        "cells": {
+         "chi_tieu": "9. Vay và nợ thuê tài chính dài hạn",
+         "ma_so": "339"
+        },
+        "id": "339"
+       },
+       {
+        "cells": {
+         "chi_tieu": "10. Trái phiếu chuyển đổi",
+         "ma_so": "340"
+        },
+        "id": "340"
+       },
+       {
+        "cells": {
+         "chi_tieu": "11. Cổ phiếu ưu đãi",
+         "ma_so": "341"
+        },
+        "id": "341"
+       },
+       {
+        "cells": {
+         "chi_tieu": "12. Thuế thu nhập hoãn lại phải trả",
+         "ma_so": "342"
+        },
+        "id": "342"
+       },
+       {
+        "cells": {
+         "chi_tieu": "13. Dự phòng phải trả dài hạn",
+         "ma_so": "343"
+        },
+        "id": "343"
+       },
+       {
+        "cells": {
+         "chi_tieu": "14. Quỹ phát triển khoa học và công nghệ",
+         "ma_so": "344"
+        },
+        "id": "344"
+       },
+       {
+        "cells": {
+         "chi_tieu": "D - VỐN CHỦ SỞ HỮU",
+         "ma_so": "400"
+        },
+        "id": "400",
+        "sum": "[411]+[412]+[413]+[414]+[415]+[416]+[417]+[418]+[419]+[420]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Vốn góp của chủ sở hữu",
+         "ma_so": "411"
+        },
+        "id": "411"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Trong đó: Cổ phiếu phổ thông có quyền biểu quyết",
+         "ma_so": "411a"
+        },
+        "id": "411a"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Trong đó: Cổ phiếu ưu đãi",
+         "ma_so": "411b"
+        },
+        "id": "411b"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Thặng dư vốn",
+         "ma_so": "412"
+        },
+        "id": "412"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Quyền chọn chuyển đổi trái phiếu",
+         "ma_so": "413"
+        },
+        "id": "413"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Vốn khác của chủ sở hữu",
+         "ma_so": "414"
+        },
+        "id": "414"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Cổ phiếu mua lại của chính mình (*)",
+         "ma_so": "415"
+        },
+        "id": "415"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Chênh lệch đánh giá lại tài sản",
+         "ma_so": "416"
+        },
+        "id": "416"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Chênh lệch tỷ giá hối đoái",
+         "ma_so": "417"
+        },
+        "id": "417"
+       },
+       {
+        "cells": {
+         "chi_tieu": "8. Quỹ đầu tư phát triển",
+         "ma_so": "418"
+        },
+        "id": "418"
+       },
+       {
+        "cells": {
+         "chi_tieu": "9. Quỹ khác thuộc vốn chủ sở hữu",
+         "ma_so": "419"
+        },
+        "id": "419"
+       },
+       {
+        "cells": {
+         "chi_tieu": "10. Lợi nhuận sau thuế chưa phân phối",
+         "ma_so": "420"
+        },
+        "id": "420",
+        "sum": "[420a]+[420b]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- LNST chưa phân phối lũy kế đến cuối kỳ trước",
+         "ma_so": "420a"
+        },
+        "id": "420a"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- LNST chưa phân phối kỳ này",
+         "ma_so": "420b"
+        },
+        "id": "420b"
+       },
+       {
+        "cells": {
+         "chi_tieu": "TỔNG CỘNG NGUỒN VỐN (440 = 300 + 400)",
+         "ma_so": "440"
+        },
+        "id": "440",
+        "sum": "[300]+[400]",
+        "bold": true
+       }
+      ]
+     }
+    },
+    {
+     "id": "kq",
+     "name": "Kết quả kinh doanh",
+     "title": "BÁO CÁO KẾT QUẢ HOẠT ĐỘNG KINH DOANH",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số B 02 - DN, Thông tư 99/2025/TT-BTC",
+     "totals": [],
+     "notes": [
+      "Đơn vị tính: đồng.",
+      "(*) Chỉ áp dụng tại công ty cổ phần."
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "chi_tieu",
+       "title": "Chỉ tiêu",
+       "width": 56,
+       "ask": false
+      },
+      {
+       "key": "ma_so",
+       "title": "Mã số",
+       "kind": "short",
+       "width": 9,
+       "ask": false
+      },
+      {
+       "key": "thuyet_minh",
+       "title": "Thuyết minh",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      },
+      {
+       "key": "k1",
+       "title": "Năm nay",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      },
+      {
+       "key": "k2",
+       "title": "Năm trước",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "chi_tieu": "1. Doanh thu bán hàng và cung cấp dịch vụ",
+         "ma_so": "01"
+        },
+        "id": "01"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Các khoản giảm trừ doanh thu",
+         "ma_so": "02"
+        },
+        "id": "02"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Doanh thu thuần về bán hàng và cung cấp dịch vụ (10 = 01 - 02)",
+         "ma_so": "10"
+        },
+        "id": "10",
+        "sum": "[01]-[02]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Giá vốn hàng bán",
+         "ma_so": "11"
+        },
+        "id": "11"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Lợi nhuận gộp về bán hàng và cung cấp dịch vụ (20 = 10 - 11)",
+         "ma_so": "20"
+        },
+        "id": "20",
+        "sum": "[10]-[11]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Lãi/lỗ của hoạt động bán, thanh lý bất động sản đầu tư",
+         "ma_so": "21"
+        },
+        "id": "21"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Doanh thu hoạt động tài chính",
+         "ma_so": "22"
+        },
+        "id": "22"
+       },
+       {
+        "cells": {
+         "chi_tieu": "8. Chi phí tài chính",
+         "ma_so": "23"
+        },
+        "id": "23"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Trong đó: Chi phí đi vay",
+         "ma_so": "24"
+        },
+        "id": "24"
+       },
+       {
+        "cells": {
+         "chi_tieu": "9. Chi phí bán hàng",
+         "ma_so": "25"
+        },
+        "id": "25"
+       },
+       {
+        "cells": {
+         "chi_tieu": "10. Chi phí quản lý doanh nghiệp",
+         "ma_so": "26"
+        },
+        "id": "26"
+       },
+       {
+        "cells": {
+         "chi_tieu": "11. Lợi nhuận thuần từ hoạt động kinh doanh {30 = 20 + 21 + 22 - (23 + 25 + 26)}",
+         "ma_so": "30"
+        },
+        "id": "30",
+        "sum": "[20]+[21]+[22]-([23]+[25]+[26])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "12. Thu nhập khác",
+         "ma_so": "31"
+        },
+        "id": "31"
+       },
+       {
+        "cells": {
+         "chi_tieu": "13. Chi phí khác",
+         "ma_so": "32"
+        },
+        "id": "32"
+       },
+       {
+        "cells": {
+         "chi_tieu": "14. Lợi nhuận khác (40 = 31 - 32)",
+         "ma_so": "40"
+        },
+        "id": "40",
+        "sum": "[31]-[32]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "15. Tổng lợi nhuận kế toán trước thuế (50 = 30 + 40)",
+         "ma_so": "50"
+        },
+        "id": "50",
+        "sum": "[30]+[40]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "16. Chi phí thuế TNDN hiện hành",
+         "ma_so": "51"
+        },
+        "id": "51"
+       },
+       {
+        "cells": {
+         "chi_tieu": "17. Chi phí thuế TNDN hoãn lại",
+         "ma_so": "52"
+        },
+        "id": "52"
+       },
+       {
+        "cells": {
+         "chi_tieu": "18. Lợi nhuận sau thuế thu nhập doanh nghiệp (60 = 50 - 51 - 52)",
+         "ma_so": "60"
+        },
+        "id": "60",
+        "sum": "[50]-[51]-[52]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "19. Lãi cơ bản trên cổ phiếu (*)",
+         "ma_so": "70"
+        },
+        "id": "70"
+       },
+       {
+        "cells": {
+         "chi_tieu": "20. Lãi suy giảm trên cổ phiếu (*)",
+         "ma_so": "71"
+        },
+        "id": "71"
+       }
+      ]
+     }
+    },
+    {
+     "id": "tt",
+     "name": "Lưu chuyển tiền tệ",
+     "title": "BÁO CÁO LƯU CHUYỂN TIỀN TỆ",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số B 03 - DN (phương pháp gián tiếp), Thông tư 99/2025/TT-BTC",
+     "totals": [
+      {
+       "label": "Kiểm tra: tiền cuối kỳ trừ mã 110 của báo cáo tình hình tài chính (phải bằng 0)",
+       "cells": {
+        "k1": "{k1@70}-{ts!k1@110}",
+        "k2": "{k2@70}-{ts!k2@110}"
+       }
+      }
+     ],
+     "notes": [
+      "Đơn vị tính: đồng.",
+      "Các khoản tiền chi ghi bằng số âm."
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "chi_tieu",
+       "title": "Chỉ tiêu",
+       "width": 56,
+       "ask": false
+      },
+      {
+       "key": "ma_so",
+       "title": "Mã số",
+       "kind": "short",
+       "width": 9,
+       "ask": false
+      },
+      {
+       "key": "thuyet_minh",
+       "title": "Thuyết minh",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      },
+      {
+       "key": "k1",
+       "title": "Năm nay",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      },
+      {
+       "key": "k2",
+       "title": "Năm trước",
+       "kind": "money",
+       "width": 19,
+       "by_row": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "chi_tieu": "I. Lưu chuyển tiền từ hoạt động kinh doanh"
+        },
+        "section": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Lợi nhuận trước thuế",
+         "ma_so": "01",
+         "k1": "=[kq!50]",
+         "k2": "=[kq!50]"
+        },
+        "id": "01"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Điều chỉnh: Khấu hao TSCĐ và BĐSĐT",
+         "ma_so": "02"
+        },
+        "id": "02"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Các khoản dự phòng",
+         "ma_so": "03"
+        },
+        "id": "03"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Lãi, lỗ chênh lệch tỷ giá hối đoái do đánh giá lại các khoản mục tiền tệ có gốc ngoại tệ",
+         "ma_so": "04"
+        },
+        "id": "04"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Lãi, lỗ từ hoạt động đầu tư, tài chính",
+         "ma_so": "05"
+        },
+        "id": "05"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Chi phí đi vay",
+         "ma_so": "06"
+        },
+        "id": "06"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Các khoản điều chỉnh khác",
+         "ma_so": "07"
+        },
+        "id": "07"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Lợi nhuận từ hoạt động kinh doanh trước thay đổi vốn lưu động",
+         "ma_so": "08"
+        },
+        "id": "08",
+        "sum": "SUM([01]:[07])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tăng, giảm các khoản phải thu",
+         "ma_so": "09"
+        },
+        "id": "09"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tăng, giảm hàng tồn kho",
+         "ma_so": "10"
+        },
+        "id": "10"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tăng, giảm các khoản phải trả (không kể lãi vay phải trả, thuế thu nhập doanh nghiệp phải nộp)",
+         "ma_so": "11"
+        },
+        "id": "11"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tăng, giảm chi phí chờ phân bổ",
+         "ma_so": "12"
+        },
+        "id": "12"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tăng, giảm chứng khoán kinh doanh",
+         "ma_so": "13"
+        },
+        "id": "13"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Chi phí đi vay đã trả",
+         "ma_so": "14"
+        },
+        "id": "14"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Thuế thu nhập doanh nghiệp đã nộp",
+         "ma_so": "15"
+        },
+        "id": "15"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tiền thu khác từ hoạt động kinh doanh",
+         "ma_so": "16"
+        },
+        "id": "16"
+       },
+       {
+        "cells": {
+         "chi_tieu": "- Tiền chi khác cho hoạt động kinh doanh",
+         "ma_so": "17"
+        },
+        "id": "17"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần từ hoạt động kinh doanh",
+         "ma_so": "20"
+        },
+        "id": "20",
+        "sum": "SUM([08]:[17])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "II. Lưu chuyển tiền từ hoạt động đầu tư"
+        },
+        "section": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tiền chi để mua sắm, xây dựng TSCĐ và các tài sản dài hạn khác",
+         "ma_so": "21"
+        },
+        "id": "21"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tiền thu từ thanh lý, nhượng bán TSCĐ và các tài sản dài hạn khác",
+         "ma_so": "22"
+        },
+        "id": "22"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Tiền chi cho vay, mua các công cụ nợ của đơn vị khác",
+         "ma_so": "23"
+        },
+        "id": "23"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Tiền thu hồi cho vay, bán lại các công cụ nợ của đơn vị khác",
+         "ma_so": "24"
+        },
+        "id": "24"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Tiền chi đầu tư góp vốn vào đơn vị khác",
+         "ma_so": "25"
+        },
+        "id": "25"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Tiền thu hồi đầu tư góp vốn vào đơn vị khác",
+         "ma_so": "26"
+        },
+        "id": "26"
+       },
+       {
+        "cells": {
+         "chi_tieu": "7. Tiền thu lãi cho vay, cổ tức và lợi nhuận được chia",
+         "ma_so": "27"
+        },
+        "id": "27"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần từ hoạt động đầu tư",
+         "ma_so": "30"
+        },
+        "id": "30",
+        "sum": "SUM([21]:[27])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "III. Lưu chuyển tiền từ hoạt động tài chính"
+        },
+        "section": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "1. Tiền thu từ phát hành cổ phiếu, nhận vốn góp của chủ sở hữu",
+         "ma_so": "31"
+        },
+        "id": "31"
+       },
+       {
+        "cells": {
+         "chi_tieu": "2. Tiền trả lại vốn góp cho các chủ sở hữu, mua lại cổ phiếu đã phát hành",
+         "ma_so": "32"
+        },
+        "id": "32"
+       },
+       {
+        "cells": {
+         "chi_tieu": "3. Tiền thu từ đi vay",
+         "ma_so": "33"
+        },
+        "id": "33"
+       },
+       {
+        "cells": {
+         "chi_tieu": "4. Tiền trả nợ gốc vay",
+         "ma_so": "34"
+        },
+        "id": "34"
+       },
+       {
+        "cells": {
+         "chi_tieu": "5. Tiền trả nợ gốc thuê tài chính",
+         "ma_so": "35"
+        },
+        "id": "35"
+       },
+       {
+        "cells": {
+         "chi_tieu": "6. Cổ tức, lợi nhuận đã trả cho chủ sở hữu",
+         "ma_so": "36"
+        },
+        "id": "36"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần từ hoạt động tài chính",
+         "ma_so": "40"
+        },
+        "id": "40",
+        "sum": "SUM([31]:[36])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "Lưu chuyển tiền thuần trong kỳ (50 = 20 + 30 + 40)",
+         "ma_so": "50"
+        },
+        "id": "50",
+        "sum": "[20]+[30]+[40]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "chi_tieu": "Tiền và tương đương tiền đầu kỳ",
+         "ma_so": "60",
+         "k1": "={k2@70}"
+        },
+        "id": "60"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Ảnh hưởng của thay đổi tỷ giá hối đoái quy đổi ngoại tệ",
+         "ma_so": "61"
+        },
+        "id": "61"
+       },
+       {
+        "cells": {
+         "chi_tieu": "Tiền và tương đương tiền cuối kỳ (70 = 50 + 60 + 61)",
+         "ma_so": "70"
+        },
+        "id": "70",
+        "sum": "[50]+[60]+[61]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "nhat-ky-chung",
+   "name": "Sổ nhật ký chung (S03a-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "ghi các nghiệp vụ theo ngày với Nợ, Có; sổ nhật ký chung",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "nk",
+     "name": "Nhật ký chung",
+     "title": "SỔ NHẬT KÝ CHUNG",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số S03a-DN, Thông tư 99/2025/TT-BTC",
+     "totals": [
+      {
+       "label": "Cộng số phát sinh",
+       "sums": true
+      },
+      {
+       "label": "Chênh lệch Nợ - Có (phải bằng 0)",
+       "cells": {
+        "no": "{no:sum}-{co:sum}"
+       }
+      }
+     ],
+     "signs": [
+      "Người ghi sổ",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "ngay_gs",
+       "title": "Ngày, tháng ghi sổ",
+       "kind": "date"
+      },
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 36
+      },
+      {
+       "key": "so_cai",
+       "title": "Đã ghi Sổ Cái",
+       "kind": "short",
+       "width": 9,
+       "ask": false
+      },
+      {
+       "key": "dong",
+       "title": "STT dòng",
+       "kind": "short",
+       "width": 7,
+       "ask": false
+      },
+      {
+       "key": "tk_du",
+       "title": "Số hiệu TK đối ứng",
+       "kind": "short",
+       "width": 11
+      },
+      {
+       "key": "no",
+       "title": "Nợ",
+       "kind": "money",
+       "group": "Số phát sinh",
+       "total": true
+      },
+      {
+       "key": "co",
+       "title": "Có",
+       "kind": "money",
+       "group": "Số phát sinh",
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ],
+   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+  },
+  {
+   "id": "dinh-khoan",
+   "name": "Bảng hạch toán, định khoản",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "bảng hạch toán nghiệp vụ: mỗi dòng có tài khoản Nợ, tài khoản Có và số tiền; tổng hợp theo tài khoản",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "nv",
+     "name": "Hạch toán",
+     "title": "BẢNG HẠCH TOÁN NGHIỆP VỤ KẾ TOÁN",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "signs": [
+      "Người ghi sổ",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày chứng từ",
+       "kind": "date"
+      },
+      {
+       "key": "so_ct",
+       "title": "Số chứng từ",
+       "kind": "short"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 36
+      },
+      {
+       "key": "tk_no",
+       "title": "TK Nợ",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "tk_co",
+       "title": "TK Có",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "doi_tuong",
+       "title": "Đối tượng",
+       "width": 22
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    },
+    {
+     "id": "th",
+     "name": "Tổng hợp tài khoản",
+     "title": "TỔNG HỢP PHÁT SINH THEO TÀI KHOẢN",
+     "unit": true,
+     "notes": [
+      "Gõ số hiệu tài khoản vào cột đầu; hai cột phát sinh tự cộng từ bảng hạch toán."
+     ],
+     "columns": [
+      {
+       "key": "tk",
+       "title": "Số hiệu tài khoản",
+       "kind": "short",
+       "width": 12,
+       "hint": "only accounts the user names"
+      },
+      {
+       "key": "ten",
+       "title": "Tên tài khoản",
+       "width": 34
+      },
+      {
+       "key": "no",
+       "title": "Phát sinh Nợ",
+       "kind": "money",
+       "formula": "SUMIF({nv!tk_no:all},{tk},{nv!tien:all})",
+       "when": [
+        "tk"
+       ],
+       "total": true
+      },
+      {
+       "key": "co",
+       "title": "Phát sinh Có",
+       "kind": "money",
+       "formula": "SUMIF({nv!tk_co:all},{tk},{nv!tien:all})",
+       "when": [
+        "tk"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "so-cai",
+   "name": "Sổ cái (S03b-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "sổ cái của một tài khoản",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "sc",
+     "name": "Sổ cái",
+     "title": "SỔ CÁI",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số S03b-DN (dùng cho hình thức Nhật ký chung), Thông tư 99/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "ten_tk",
+       "label": "Tên tài khoản"
+      },
+      {
+       "key": "so_tk",
+       "label": "Số hiệu tài khoản",
+       "kind": "short"
+      },
+      {
+       "key": "dau",
+       "label": "Số dư đầu kỳ (bên Có ghi số âm)",
+       "kind": "money"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Cộng số phát sinh",
+       "sums": true
+      },
+      {
+       "label": "Số dư cuối kỳ",
+       "cells": {
+        "no": "MAX(0,{$dau}+{no:sum}-{co:sum})",
+        "co": "MAX(0,-({$dau}+{no:sum}-{co:sum}))"
+       }
+      }
+     ],
+     "signs": [
+      "Người ghi sổ",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "ngay_gs",
+       "title": "Ngày, tháng ghi sổ",
+       "kind": "date"
+      },
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 36
+      },
+      {
+       "key": "trang",
+       "title": "Trang sổ",
+       "kind": "short",
+       "width": 8,
+       "group": "Nhật ký chung",
+       "ask": false
+      },
+      {
+       "key": "dong",
+       "title": "STT dòng",
+       "kind": "short",
+       "width": 8,
+       "group": "Nhật ký chung",
+       "ask": false
+      },
+      {
+       "key": "tk_du",
+       "title": "Số hiệu TK đối ứng",
+       "kind": "short",
+       "width": 11
+      },
+      {
+       "key": "no",
+       "title": "Nợ",
+       "kind": "money",
+       "group": "Số tiền",
+       "total": true
+      },
+      {
+       "key": "co",
+       "title": "Có",
+       "kind": "money",
+       "group": "Số tiền",
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ],
+   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+  },
+  {
+   "id": "can-doi-phat-sinh",
+   "name": "Bảng cân đối số phát sinh (S06-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "bảng cân đối tài khoản: số dư đầu, phát sinh, số dư cuối của các tài khoản",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "cd",
+     "name": "Cân đối phát sinh",
+     "title": "BẢNG CÂN ĐỐI SỐ PHÁT SINH",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "form": "Mẫu số S06-DN, Thông tư 99/2025/TT-BTC",
+     "totals": [
+      {
+       "label": "Tổng cộng",
+       "sums": true
+      },
+      {
+       "label": "Chênh lệch Nợ - Có (phải bằng 0)",
+       "cells": {
+        "dn": "{dn:sum}-{dc:sum}",
+        "pn": "{pn:sum}-{pc:sum}",
+        "cn": "{cn:sum}-{cc:sum}"
+       }
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "notes": [
+      "Bảng in sẵn các tài khoản thường dùng; thêm dòng khi đơn vị có tài khoản khác."
+     ],
+     "columns": [
+      {
+       "key": "tk",
+       "title": "Số hiệu tài khoản",
+       "kind": "short",
+       "width": 11,
+       "ask": false
+      },
+      {
+       "key": "ten",
+       "title": "Tên tài khoản kế toán",
+       "width": 38,
+       "ask": false
+      },
+      {
+       "key": "dn",
+       "title": "Nợ",
+       "kind": "money",
+       "group": "Số dư đầu tháng",
+       "total": true
+      },
+      {
+       "key": "dc",
+       "title": "Có",
+       "kind": "money",
+       "group": "Số dư đầu tháng",
+       "total": true
+      },
+      {
+       "key": "pn",
+       "title": "Nợ",
+       "kind": "money",
+       "group": "Số phát sinh trong tháng",
+       "total": true
+      },
+      {
+       "key": "pc",
+       "title": "Có",
+       "kind": "money",
+       "group": "Số phát sinh trong tháng",
+       "total": true
+      },
+      {
+       "key": "cn",
+       "title": "Nợ",
+       "kind": "money",
+       "formula": "MAX(0,{dn}-{dc}+{pn}-{pc})",
+       "group": "Số dư cuối tháng",
+       "total": true
+      },
+      {
+       "key": "cc",
+       "title": "Có",
+       "kind": "money",
+       "formula": "MAX(0,{dc}-{dn}+{pc}-{pn})",
+       "group": "Số dư cuối tháng",
+       "total": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "tk111",
+        "cells": {
+         "tk": "111",
+         "ten": "Tiền mặt"
+        }
+       },
+       {
+        "id": "tk112",
+        "cells": {
+         "tk": "112",
+         "ten": "Tiền gửi không kỳ hạn"
+        }
+       },
+       {
+        "id": "tk131",
+        "cells": {
+         "tk": "131",
+         "ten": "Phải thu của khách hàng"
+        }
+       },
+       {
+        "id": "tk133",
+        "cells": {
+         "tk": "133",
+         "ten": "Thuế GTGT được khấu trừ"
+        }
+       },
+       {
+        "id": "tk138",
+        "cells": {
+         "tk": "138",
+         "ten": "Phải thu khác"
+        }
+       },
+       {
+        "id": "tk141",
+        "cells": {
+         "tk": "141",
+         "ten": "Tạm ứng"
+        }
+       },
+       {
+        "id": "tk152",
+        "cells": {
+         "tk": "152",
+         "ten": "Nguyên liệu, vật liệu"
+        }
+       },
+       {
+        "id": "tk153",
+        "cells": {
+         "tk": "153",
+         "ten": "Công cụ, dụng cụ"
+        }
+       },
+       {
+        "id": "tk154",
+        "cells": {
+         "tk": "154",
+         "ten": "Chi phí sản xuất, kinh doanh dở dang"
+        }
+       },
+       {
+        "id": "tk155",
+        "cells": {
+         "tk": "155",
+         "ten": "Sản phẩm"
+        }
+       },
+       {
+        "id": "tk156",
+        "cells": {
+         "tk": "156",
+         "ten": "Hàng hóa"
+        }
+       },
+       {
+        "id": "tk211",
+        "cells": {
+         "tk": "211",
+         "ten": "Tài sản cố định hữu hình"
+        }
+       },
+       {
+        "id": "tk214",
+        "cells": {
+         "tk": "214",
+         "ten": "Hao mòn tài sản cố định"
+        }
+       },
+       {
+        "id": "tk242",
+        "cells": {
+         "tk": "242",
+         "ten": "Chi phí chờ phân bổ"
+        }
+       },
+       {
+        "id": "tk331",
+        "cells": {
+         "tk": "331",
+         "ten": "Phải trả cho người bán"
+        }
+       },
+       {
+        "id": "tk333",
+        "cells": {
+         "tk": "333",
+         "ten": "Thuế và các khoản phải nộp Nhà nước"
+        }
+       },
+       {
+        "id": "tk334",
+        "cells": {
+         "tk": "334",
+         "ten": "Phải trả người lao động"
+        }
+       },
+       {
+        "id": "tk338",
+        "cells": {
+         "tk": "338",
+         "ten": "Phải trả, phải nộp khác"
+        }
+       },
+       {
+        "id": "tk341",
+        "cells": {
+         "tk": "341",
+         "ten": "Vay và nợ thuê tài chính"
+        }
+       },
+       {
+        "id": "tk411",
+        "cells": {
+         "tk": "411",
+         "ten": "Vốn đầu tư của chủ sở hữu"
+        }
+       },
+       {
+        "id": "tk421",
+        "cells": {
+         "tk": "421",
+         "ten": "Lợi nhuận sau thuế chưa phân phối"
+        }
+       },
+       {
+        "id": "tk511",
+        "cells": {
+         "tk": "511",
+         "ten": "Doanh thu bán hàng và cung cấp dịch vụ"
+        }
+       },
+       {
+        "id": "tk515",
+        "cells": {
+         "tk": "515",
+         "ten": "Doanh thu hoạt động tài chính"
+        }
+       },
+       {
+        "id": "tk521",
+        "cells": {
+         "tk": "521",
+         "ten": "Các khoản giảm trừ doanh thu"
+        }
+       },
+       {
+        "id": "tk632",
+        "cells": {
+         "tk": "632",
+         "ten": "Giá vốn hàng bán"
+        }
+       },
+       {
+        "id": "tk635",
+        "cells": {
+         "tk": "635",
+         "ten": "Chi phí tài chính"
+        }
+       },
+       {
+        "id": "tk641",
+        "cells": {
+         "tk": "641",
+         "ten": "Chi phí bán hàng"
+        }
+       },
+       {
+        "id": "tk642",
+        "cells": {
+         "tk": "642",
+         "ten": "Chi phí quản lý doanh nghiệp"
+        }
+       },
+       {
+        "id": "tk711",
+        "cells": {
+         "tk": "711",
+         "ten": "Thu nhập khác"
+        }
+       },
+       {
+        "id": "tk811",
+        "cells": {
+         "tk": "811",
+         "ten": "Chi phí khác"
+        }
+       },
+       {
+        "id": "tk821",
+        "cells": {
+         "tk": "821",
+         "ten": "Chi phí thuế thu nhập doanh nghiệp"
+        }
+       },
+       {
+        "id": "tk911",
+        "cells": {
+         "tk": "911",
+         "ten": "Xác định kết quả kinh doanh"
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+  },
+  {
+   "id": "so-quy-tien-mat",
+   "name": "Sổ quỹ tiền mặt (S07-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "sổ quỹ tiền mặt của công ty, thu chi tồn theo phiếu thu phiếu chi",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "sq",
+     "name": "Sổ quỹ",
+     "title": "SỔ QUỸ TIỀN MẶT",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "form": "Mẫu số S07-DN, Thông tư 99/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "dau",
+       "label": "Tồn quỹ đầu kỳ",
+       "kind": "money"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Cộng số phát sinh",
+       "sums": true
+      },
+      {
+       "label": "Tồn quỹ cuối kỳ",
+       "cells": {
+        "ton": "{$dau}+{thu:sum}-{chi:sum}"
+       }
+      }
+     ],
+     "marks": [
+      {
+       "column": "ton",
+       "if": "AND({ton}<>\"\",{ton}<0)",
+       "color": "red"
+      }
+     ],
+     "signs": [
+      "Thủ quỹ",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "ngay_gs",
+       "title": "Ngày, tháng ghi sổ",
+       "kind": "date"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng chứng từ",
+       "kind": "date"
+      },
+      {
+       "key": "pt",
+       "title": "Thu",
+       "kind": "short",
+       "width": 10,
+       "group": "Số hiệu chứng từ"
+      },
+      {
+       "key": "pc",
+       "title": "Chi",
+       "kind": "short",
+       "width": 10,
+       "group": "Số hiệu chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 36
+      },
+      {
+       "key": "thu",
+       "title": "Thu",
+       "kind": "money",
+       "group": "Số tiền",
+       "total": true
+      },
+      {
+       "key": "chi",
+       "title": "Chi",
+       "kind": "money",
+       "group": "Số tiền",
+       "total": true
+      },
+      {
+       "key": "ton",
+       "title": "Tồn",
+       "kind": "money",
+       "formula": "IF(AND({thu}=\"\",{chi}=\"\"),\"\",{$dau}+SUM({thu:up})-SUM({chi:up}))",
+       "group": "Số tiền"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 16
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ],
+   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+  },
+  {
+   "id": "so-tien-gui",
+   "name": "Sổ tiền gửi ngân hàng (S08-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "sổ theo dõi tài khoản ngân hàng, gửi vào rút ra còn lại",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "tg",
+     "name": "Tiền gửi",
+     "title": "SỔ TIỀN GỬI KHÔNG KỲ HẠN",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "form": "Mẫu số S08-DN, Thông tư 99/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "nh",
+       "label": "Nơi mở tài khoản"
+      },
+      {
+       "key": "so_tk",
+       "label": "Số hiệu tài khoản tại nơi gửi"
+      },
+      {
+       "key": "dau",
+       "label": "Số dư đầu kỳ",
+       "kind": "money"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Cộng số phát sinh trong kỳ",
+       "sums": true
+      },
+      {
+       "label": "Số dư cuối kỳ",
+       "cells": {
+        "con": "{$dau}+{thu:sum}-{chi:sum}"
+       }
+      }
+     ],
+     "signs": [
+      "Người ghi sổ",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "ngay_gs",
+       "title": "Ngày, tháng ghi sổ",
+       "kind": "date"
+      },
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 36
+      },
+      {
+       "key": "tk_du",
+       "title": "Số hiệu TK đối ứng",
+       "kind": "short",
+       "width": 11
+      },
+      {
+       "key": "thu",
+       "title": "Thu (gửi vào)",
+       "kind": "money",
+       "group": "Số tiền",
+       "total": true
+      },
+      {
+       "key": "chi",
+       "title": "Chi (rút ra)",
+       "kind": "money",
+       "group": "Số tiền",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn lại",
+       "kind": "money",
+       "formula": "IF(AND({thu}=\"\",{chi}=\"\"),\"\",{$dau}+SUM({thu:up})-SUM({chi:up}))",
+       "group": "Số tiền"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 16
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ],
+   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+  },
+  {
+   "id": "so-chi-tiet-vat-lieu",
+   "name": "Sổ chi tiết vật liệu, hàng hóa (S10-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "sổ chi tiết nhập xuất tồn của một loại vật liệu hoặc hàng hóa, có số lượng và thành tiền",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "vl",
+     "name": "Chi tiết vật liệu",
+     "title": "SỔ CHI TIẾT VẬT LIỆU, DỤNG CỤ (SẢN PHẨM, HÀNG HÓA)",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số S10-DN, Thông tư 99/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "ten",
+       "label": "Tên, quy cách vật liệu, hàng hóa"
+      },
+      {
+       "key": "dvt",
+       "label": "Đơn vị tính",
+       "kind": "short"
+      },
+      {
+       "key": "kho",
+       "label": "Tên kho"
+      },
+      {
+       "key": "sl",
+       "label": "Số lượng tồn đầu kỳ",
+       "kind": "number"
+      },
+      {
+       "key": "tien",
+       "label": "Giá trị tồn đầu kỳ",
+       "kind": "money"
+      }
+     ],
+     "signs": [
+      "Người ghi sổ",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 36
+      },
+      {
+       "key": "tk_du",
+       "title": "Số hiệu TK đối ứng",
+       "kind": "short",
+       "width": 11
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "ns",
+       "title": "Số lượng",
+       "kind": "number",
+       "group": "Nhập",
+       "total": true
+      },
+      {
+       "key": "nt",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{gia}*{ns}",
+       "when": [
+        "gia",
+        "ns"
+       ],
+       "group": "Nhập",
+       "total": true
+      },
+      {
+       "key": "xs",
+       "title": "Số lượng",
+       "kind": "number",
+       "group": "Xuất",
+       "total": true
+      },
+      {
+       "key": "xt",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{gia}*{xs}",
+       "when": [
+        "gia",
+        "xs"
+       ],
+       "group": "Xuất",
+       "total": true
+      },
+      {
+       "key": "ts",
+       "title": "Số lượng",
+       "kind": "number",
+       "formula": "IF(AND({ns}=\"\",{xs}=\"\"),\"\",{$sl}+SUM({ns:up})-SUM({xs:up}))",
+       "group": "Tồn"
+      },
+      {
+       "key": "tt",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "IF({ts}=\"\",\"\",{$tien}+SUM({nt:up})-SUM({xt:up}))",
+       "group": "Tồn"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 14
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    }
+   ],
+   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+  },
+  {
+   "id": "tong-hop-vat-lieu",
+   "name": "Bảng tổng hợp chi tiết vật liệu, hàng hóa (S11-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "tổng hợp giá trị tồn đầu, nhập, xuất, tồn cuối của nhiều vật liệu hàng hóa",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "th",
+     "name": "Tổng hợp",
+     "title": "BẢNG TỔNG HỢP CHI TIẾT VẬT LIỆU, DỤNG CỤ, SẢN PHẨM, HÀNG HÓA",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "form": "Mẫu số S11-DN, Thông tư 99/2025/TT-BTC",
+     "signs": [
+      "Người ghi sổ",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Tên, qui cách vật liệu, dụng cụ, sản phẩm, hàng hóa",
+       "width": 42
+      },
+      {
+       "key": "dau",
+       "title": "Tồn đầu kỳ",
+       "kind": "money",
+       "group": "Số tiền",
+       "total": true
+      },
+      {
+       "key": "nhap",
+       "title": "Nhập trong kỳ",
+       "kind": "money",
+       "group": "Số tiền",
+       "total": true
+      },
+      {
+       "key": "xuat",
+       "title": "Xuất trong kỳ",
+       "kind": "money",
+       "group": "Số tiền",
+       "total": true
+      },
+      {
+       "key": "cuoi",
+       "title": "Tồn cuối kỳ",
+       "kind": "money",
+       "formula": "{dau}+{nhap}-{xuat}",
+       "when": [
+        "ten"
+       ],
+       "group": "Số tiền",
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ],
+   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+  },
+  {
+   "id": "so-tai-san-co-dinh",
+   "name": "Sổ tài sản cố định (S21-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "sổ theo dõi ghi tăng, khấu hao, ghi giảm tài sản cố định",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "ts",
+     "name": "Tài sản cố định",
+     "title": "SỔ TÀI SẢN CỐ ĐỊNH",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số S21-DN, Thông tư 99/2025/TT-BTC",
+     "signs": [
+      "Người ghi sổ",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "so_ct",
+       "title": "Số hiệu chứng từ",
+       "kind": "short",
+       "width": 10,
+       "group": "Ghi tăng TSCĐ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày tháng",
+       "kind": "date",
+       "group": "Ghi tăng TSCĐ"
+      },
+      {
+       "key": "ten",
+       "title": "Tên, đặc điểm, ký hiệu TSCĐ",
+       "width": 30,
+       "group": "Ghi tăng TSCĐ"
+      },
+      {
+       "key": "nuoc",
+       "title": "Nước sản xuất",
+       "kind": "short",
+       "width": 11,
+       "group": "Ghi tăng TSCĐ"
+      },
+      {
+       "key": "dung",
+       "title": "Tháng năm đưa vào sử dụng",
+       "kind": "short",
+       "width": 12,
+       "group": "Ghi tăng TSCĐ"
+      },
+      {
+       "key": "so",
+       "title": "Số hiệu TSCĐ",
+       "kind": "short",
+       "width": 10,
+       "group": "Ghi tăng TSCĐ"
+      },
+      {
+       "key": "gia",
+       "title": "Nguyên giá TSCĐ",
+       "kind": "money",
+       "group": "Ghi tăng TSCĐ",
+       "total": true
+      },
+      {
+       "key": "ty_le",
+       "title": "Tỷ lệ (%) khấu hao năm",
+       "kind": "rate",
+       "group": "Khấu hao TSCĐ"
+      },
+      {
+       "key": "muc",
+       "title": "Mức khấu hao năm",
+       "kind": "money",
+       "formula": "{gia}*{ty_le}",
+       "when": [
+        "gia",
+        "ty_le"
+       ],
+       "group": "Khấu hao TSCĐ",
+       "total": true
+      },
+      {
+       "key": "da",
+       "title": "Khấu hao đã tính đến khi ghi giảm",
+       "kind": "money",
+       "group": "Khấu hao TSCĐ",
+       "total": true
+      },
+      {
+       "key": "ct_giam",
+       "title": "Số hiệu chứng từ",
+       "kind": "short",
+       "width": 10,
+       "group": "Ghi giảm TSCĐ"
+      },
+      {
+       "key": "ngay_giam",
+       "title": "Ngày, tháng, năm",
+       "kind": "date",
+       "group": "Ghi giảm TSCĐ"
+      },
+      {
+       "key": "ly_do",
+       "title": "Lý do giảm TSCĐ",
+       "width": 18,
+       "group": "Ghi giảm TSCĐ"
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ],
+   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+  },
+  {
+   "id": "khau-hao",
+   "name": "Bảng tính khấu hao tài sản cố định",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "khấu hao đường thẳng từng tài sản: mức tháng, lũy kế, giá trị còn lại",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "kh",
+     "name": "Khấu hao",
+     "title": "BẢNG TÍNH KHẤU HAO TÀI SẢN CỐ ĐỊNH",
+     "unit": true,
+     "inputs": [
+      {
+       "key": "den",
+       "label": "Tính đến ngày",
+       "kind": "date"
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "notes": [
+      "Tính theo phương pháp đường thẳng, tròn tháng kể từ tháng bắt đầu khấu hao. Để trống ngày tính thì lấy ngày mở tệp."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Tên tài sản",
+       "width": 32
+      },
+      {
+       "key": "ma",
+       "title": "Mã tài sản",
+       "kind": "short"
+      },
+      {
+       "key": "bd",
+       "title": "Ngày bắt đầu khấu hao",
+       "kind": "date",
+       "width": 13
+      },
+      {
+       "key": "gia",
+       "title": "Nguyên giá",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "nam",
+       "title": "Số năm khấu hao",
+       "kind": "number",
+       "width": 11
+      },
+      {
+       "key": "thang",
+       "title": "Khấu hao một tháng",
+       "kind": "money",
+       "formula": "ROUND({gia}/{nam}/12,0)",
+       "when": [
+        "gia",
+        "nam"
+       ],
+       "total": true
+      },
+      {
+       "key": "so",
+       "title": "Số tháng đã khấu hao",
+       "kind": "int",
+       "width": 12,
+       "formula": "MIN({nam}*12,MAX(0,(YEAR(IF({$den}=\"\",TODAY(),{$den}))-YEAR({bd}))*12+MONTH(IF({$den}=\"\",TODAY(),{$den}))-MONTH({bd})+1))",
+       "when": [
+        "bd",
+        "nam"
+       ]
+      },
+      {
+       "key": "luy",
+       "title": "Khấu hao lũy kế",
+       "kind": "money",
+       "formula": "MIN({gia},{thang}*{so})",
+       "when": [
+        "thang",
+        "so"
+       ],
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Giá trị còn lại",
+       "kind": "money",
+       "formula": "{gia}-{luy}",
+       "when": [
+        "gia",
+        "luy"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "phan-bo-chi-phi",
+   "name": "Bảng phân bổ công cụ dụng cụ, chi phí chờ phân bổ",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "phân bổ công cụ dụng cụ, chi phí trả trước theo tháng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "pb",
+     "name": "Phân bổ",
+     "title": "BẢNG PHÂN BỔ CÔNG CỤ, DỤNG CỤ VÀ CHI PHÍ CHỜ PHÂN BỔ",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Tên công cụ, khoản chi phí",
+       "width": 32
+      },
+      {
+       "key": "bd",
+       "title": "Ngày bắt đầu",
+       "kind": "date"
+      },
+      {
+       "key": "gia",
+       "title": "Giá trị ban đầu",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ky",
+       "title": "Số tháng phân bổ",
+       "kind": "int",
+       "width": 11,
+       "months": 600
+      },
+      {
+       "key": "muc",
+       "title": "Phân bổ một tháng",
+       "kind": "money",
+       "formula": "ROUND({gia}/{ky},0)",
+       "when": [
+        "gia",
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "da",
+       "title": "Số tháng đã phân bổ",
+       "kind": "int",
+       "width": 11
+      },
+      {
+       "key": "luy",
+       "title": "Đã phân bổ",
+       "kind": "money",
+       "formula": "MIN({gia},{muc}*{da})",
+       "when": [
+        "muc",
+        "da"
+       ],
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn phải phân bổ",
+       "kind": "money",
+       "formula": "{gia}-IF({luy}=\"\",0,{luy})",
+       "when": [
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "tk",
+       "title": "TK chi phí",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 16
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "cong-no-chi-tiet",
+   "name": "Sổ chi tiết thanh toán với người mua, người bán (S31-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "sổ công nợ của một khách hàng hoặc một nhà cung cấp theo từng chứng từ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "cn",
+     "name": "Chi tiết công nợ",
+     "title": "SỔ CHI TIẾT THANH TOÁN VỚI NGƯỜI MUA (NGƯỜI BÁN)",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số S31-DN, Thông tư 99/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "tk",
+       "label": "Tài khoản",
+       "kind": "short"
+      },
+      {
+       "key": "dt",
+       "label": "Đối tượng"
+      },
+      {
+       "key": "dau",
+       "label": "Số dư đầu kỳ (bên Có ghi số âm)",
+       "kind": "money"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Cộng số phát sinh",
+       "sums": true
+      },
+      {
+       "label": "Số dư cuối kỳ",
+       "cells": {
+        "dn": "MAX(0,{$dau}+{no:sum}-{co:sum})",
+        "dc": "MAX(0,-({$dau}+{no:sum}-{co:sum}))"
+       }
+      }
+     ],
+     "signs": [
+      "Người ghi sổ",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "ngay_gs",
+       "title": "Ngày, tháng ghi sổ",
+       "kind": "date"
+      },
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 36
+      },
+      {
+       "key": "tk_du",
+       "title": "Số hiệu TK đối ứng",
+       "kind": "short",
+       "width": 11
+      },
+      {
+       "key": "han",
+       "title": "Thời hạn được chiết khấu",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "no",
+       "title": "Nợ",
+       "kind": "money",
+       "group": "Số phát sinh",
+       "total": true
+      },
+      {
+       "key": "co",
+       "title": "Có",
+       "kind": "money",
+       "group": "Số phát sinh",
+       "total": true
+      },
+      {
+       "key": "dn",
+       "title": "Nợ",
+       "kind": "money",
+       "formula": "IF(AND({no}=\"\",{co}=\"\"),\"\",MAX(0,{$dau}+SUM({no:up})-SUM({co:up})))",
+       "group": "Số dư"
+      },
+      {
+       "key": "dc",
+       "title": "Có",
+       "kind": "money",
+       "formula": "IF(AND({no}=\"\",{co}=\"\"),\"\",MAX(0,-({$dau}+SUM({no:up})-SUM({co:up}))))",
+       "group": "Số dư"
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ],
+   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+  },
+  {
+   "id": "so-chi-tiet-ban-hang",
+   "name": "Sổ chi tiết bán hàng (S35-DN)",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "sổ chi tiết bán một sản phẩm theo chứng từ, có thuế, giảm trừ, lãi gộp",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "bh",
+     "name": "Chi tiết bán hàng",
+     "title": "SỔ CHI TIẾT BÁN HÀNG",
+     "unit": true,
+     "period": "Năm ...",
+     "form": "Mẫu số S35-DN, Thông tư 99/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "sp",
+       "label": "Tên sản phẩm, hàng hóa, dịch vụ"
+      },
+      {
+       "key": "von",
+       "label": "Giá vốn hàng bán trong kỳ",
+       "kind": "money"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Cộng số phát sinh",
+       "sums": true
+      },
+      {
+       "label": "Doanh thu thuần",
+       "cells": {
+        "tien": "{tien:sum}-{thue:sum}-{giam:sum}"
+       }
+      },
+      {
+       "label": "Giá vốn hàng bán",
+       "cells": {
+        "tien": "{$von}"
+       }
+      },
+      {
+       "label": "Lãi gộp",
+       "cells": {
+        "tien": "{tien:sum}-{thue:sum}-{giam:sum}-{$von}"
+       }
+      }
+     ],
+     "signs": [
+      "Người ghi sổ",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "ngay_gs",
+       "title": "Ngày, tháng ghi sổ",
+       "kind": "date"
+      },
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 36
+      },
+      {
+       "key": "tk_du",
+       "title": "Số hiệu TK đối ứng",
+       "kind": "short",
+       "width": 11
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number",
+       "group": "Doanh thu",
+       "total": true
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14,
+       "group": "Doanh thu"
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "group": "Doanh thu",
+       "total": true
+      },
+      {
+       "key": "thue",
+       "title": "Thuế",
+       "kind": "money",
+       "width": 14,
+       "group": "Các khoản tính trừ",
+       "total": true
+      },
+      {
+       "key": "giam",
+       "title": "Chiết khấu, giảm giá, hàng bán bị trả lại",
+       "kind": "money",
+       "width": 18,
+       "group": "Các khoản tính trừ",
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ],
+   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+  },
+  {
+   "id": "doi-chieu-cong-no",
+   "name": "Bảng đối chiếu công nợ",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "đối chiếu công nợ giữa hai bên, chênh lệch từng chứng từ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dc",
+     "name": "Đối chiếu",
+     "title": "BẢNG ĐỐI CHIẾU CÔNG NỢ",
+     "period": "Đến ngày ... tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "ben_a",
+       "label": "Bên A"
+      },
+      {
+       "key": "ben_b",
+       "label": "Bên B"
+      }
+     ],
+     "marks": [
+      {
+       "column": "lech",
+       "if": "AND({lech}<>\"\",{lech}<>0)",
+       "color": "red"
+      }
+     ],
+     "signs": [
+      "Đại diện bên A",
+      "Đại diện bên B"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày chứng từ",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "title": "Số hóa đơn, chứng từ",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 36
+      },
+      {
+       "key": "a",
+       "title": "Số liệu bên A",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "b",
+       "title": "Số liệu bên B",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "lech",
+       "title": "Chênh lệch",
+       "kind": "money",
+       "formula": "IF(AND({a}=\"\",{b}=\"\"),\"\",{a}-{b})",
+       "total": true
+      },
+      {
+       "key": "ly_do",
+       "title": "Nguyên nhân chênh lệch",
+       "width": 24
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  }
+ ]
+}

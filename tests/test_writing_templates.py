@@ -1,0 +1,710 @@
+"""Essays, lesson plans, stories, poems and scripts as Word files (ADR-238)."""
+
+import asyncio
+import json
+import re
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+
+from apps.harness import document_tools, writing_files
+from apps.harness.inference import IncompleteCompletion
+from src.application.services import template_catalog, verse
+from src.application.services import writing_templates as writing
+from src.application.services.document_templates import TemplateError
+from src.application.services.office_plan_contract import validate_plan
+from src.application.services.plan_script import (
+    NO_QUOTES,
+    ONE_LINE,
+    without_east_asian,
+)
+from src.infrastructure.office_create_worker import create
+
+LIBRARY = writing.library()
+PROSE = "Buổi sáng ở làng bắt đầu bằng tiếng gà và mùi khói bếp bay ngang vườn cau. "
+
+
+def sample(schema, key=""):
+    """A value that follows a response schema."""
+    if "enum" in schema:
+        return schema["enum"][0]
+    if schema.get("pattern") in (ONE_LINE, NO_QUOTES):
+        return "Nội dung"
+    if key == "giay":
+        return "15"
+    if "pattern" in schema:
+        count = int(re.search(r"\{(\d+)\}\$$", schema["pattern"])[1]) + 1
+        return " ".join(PROSE.replace(".", "").split()[:count])
+    if schema["type"] == "string":
+        return {"title": "Buổi sáng ở làng Vân", "who": "Lan"}.get(key, "Nội dung")
+    if schema["type"] == "object":
+        return {name: sample(part, name) for name, part in schema["properties"].items()}
+    count = max(1, schema.get("minItems", 1))
+    if schema["items"].get("pattern") in (ONE_LINE, NO_QUOTES):
+        return [f"{PROSE * 2}Đoạn {index}." for index in range(count)]
+    return [sample(schema["items"], key) for _ in range(count)]
+
+
+def book(chapters=3):
+    """The values of a story in chapters."""
+    body = [PROSE * 3, "- Con về rồi đây!", "***", PROSE]
+    return dict(
+        title="Làng Vân",
+        facts={},
+        chapters=[dict(title=f"Khói bếp {n}", body=body) for n in range(chapters)],
+    )
+
+
+@pytest.mark.parametrize("key", LIBRARY)
+def test_every_template_makes_a_sound_word_file(key):
+    """The schema can be answered, the answer read back and the page drawn and checked."""
+    template = LIBRARY[key]
+    if template["way"] == "chapters":
+        values = book()
+        if template["look"] != "truyen":
+            for chapter in values["chapters"]:
+                chapter["body"] = [dict(heading="Mục", paragraphs=[PROSE])] * 2
+    else:
+        answer = sample(writing.schema(template, {}))
+        values, missing = writing.clean_answer(template, answer, "")
+        assert len(missing) == len(template.get("facts", ()))
+        assert template["name"] in writing.instructions(template, {})
+    layout = writing.compose(template, values, 2026)
+    content, _ = create("form", validate_plan("form", layout), [])
+    assert content[:2] == b"PK"
+
+
+def test_the_library_covers_what_was_asked_for():
+    """Essays, lesson plans, novels and poems; lesson plans serve both editions."""
+    groups = {item["group"] for item in LIBRARY.values()}
+    assert {"Bài văn", "Giáo án", "Truyện và văn xuôi", "Thơ"} <= groups
+    for item in LIBRARY.values():
+        if item["group"] == "Giáo án":
+            assert item["editions"] == ["ca_nhan", "hanh_chinh"]
+        if item["group"] in ("Bài văn", "Truyện và văn xuôi", "Thơ"):
+            assert item["editions"] == ["ca_nhan"]
+
+
+@pytest.mark.parametrize(
+    "request_text,size",
+    [
+        ("viết truyện ngắn 3 trang", {"pages": 3}),
+        ("tiểu thuyết mười chương", {"chapters": 10}),
+        ("đoạn văn 200 chữ cho lớp 9", {"words": 200, "grade": 9}),
+        ("bài nghị luận 1.500 từ", {"words": 1500}),
+        ("bài văn 300 - 400 chữ", {"words": 400}),
+        ("bài thơ năm chữ gồm 4 khổ", {"stanzas": 4}),
+        ("bài thơ lục bát 12 câu", {"lines": 12}),
+        ("viết bài văn tả mẹ", {}),
+    ],
+)
+def test_the_length_comes_from_the_request(request_text, size):
+    """A form of verse ("năm chữ") is not a length."""
+    assert writing.asked_size(request_text) == size
+
+
+def test_a_school_essay_is_as_long_as_its_year_writes():
+    """Class three writes a third of a page, class nine two pages."""
+    essay = LIBRARY["ta-nguoi"]
+    assert (
+        writing.length(essay, {"grade": 3})[1]
+        < 200
+        < 500
+        < writing.length(essay, {"grade": 9})[0]
+    )
+    assert writing.length(essay, {"grade": 3, "words": 400})[0] == 360
+
+
+def test_too_much_for_one_file_is_said():
+    """Fifty chapters are more than one turn writes."""
+    novel = LIBRARY["tieu-thuyet"]
+    assert writing.chapter_count(novel, {"chapters": 50}) == writing.MOST_CHAPTERS
+    assert "50 chương" in writing.shortened(novel, {"chapters": 50})
+    assert writing.shortened(novel, {"chapters": 5}) == ""
+    assert "9000 chữ" in writing.shortened(LIBRARY["truyen-ngan"], {"words": 9000})
+
+
+def test_names_the_user_never_gave_stay_off_the_page():
+    """An invented school is dropped and shows as dots in a lesson plan."""
+    template = LIBRARY["giao-an-trung-hoc"]
+    answer = sample(writing.schema(template, {}))
+    answer.update(truong="Trường THCS Nguyễn Du", mon="Toán", lop="7")
+    values, missing = writing.clean_answer(template, answer, "giáo án Toán lớp 7")
+    assert values["facts"] == {"mon": "Toán", "lop": "7"} and "Trường" in missing
+    shown = str(writing.compose(template, values, 2026))
+    assert "Nguyễn Du" not in shown and f"Trường: {writing.DOTS}" in shown
+
+
+def test_the_key_of_a_test_is_drawn_from_its_questions():
+    """Numbers run through both parts and the answers stand on their own page."""
+    template = LIBRARY["de-kiem-tra"]
+    values = dict(
+        title="Kiểm tra",
+        facts={},
+        doc_hieu=[],
+        trac_nghiem=[
+            dict(question="2 + 2 = ?", options=["3", "4", "5", "6"], answer="B")
+        ],
+        tu_luan=[dict(question="Giải x + 1 = 3", answer="x = 2")],
+    )
+    layout = writing.compose(template, values, 2026)
+    grids = [block for block in layout["blocks"] if block["type"] == "grid"]
+    assert grids[0]["rows"] == [["Câu", "1"], ["Đáp án", "B"]]
+    assert "Câu 2. " in str(layout) and "x = 2" in str(layout)
+
+
+def test_the_contents_list_every_heading_with_its_page():
+    """Each entry points at its own heading, in the order of the document."""
+    layout = writing.compose(LIBRARY["tieu-thuyet"], book(3), 2026, [3, 7, 12])
+    (contents,) = [block for block in layout["blocks"] if block["type"] == "contents"]
+    assert [entry["page"] for entry in contents["entries"]] == [3, 7, 12]
+    headings = [block for block in layout["blocks"] if block.get("level")]
+    assert [entry["text"] for entry in contents["entries"]] == [
+        block["runs"][0]["text"] for block in headings
+    ]
+
+
+@pytest.mark.parametrize("raw", [None, {}, {"title": ""}, {"title": "A", "verses": 3}])
+def test_a_broken_answer_is_refused(raw):
+    """The caller then plans the file the ordinary way."""
+    with pytest.raises((TemplateError, KeyError)):
+        writing.clean_answer(LIBRARY["tho-luc-bat"], raw, "")
+
+
+# ---------------------------------------------------------------------------------------------
+# Writing with a scripted CORE.
+
+GOOD = [
+    dict(
+        cau_1="Mẹ ngồi bên hiên vắng",
+        cau_2="Nhặt từng ngọn rau non",
+        cau_3="Nắng chiều rơi trên tóc",
+        cau_4="Thương mẹ nhiều hơn con",
+    ),
+]
+BAD = [dict(GOOD[0], cau_4="Thương mẹ nhiều hơn xưa")]
+
+
+class Core:
+    """Answers each question of the host from a list and keeps what it was asked."""
+
+    def __init__(self, *answers):
+        """``answers`` are values, or exceptions to raise."""
+        self.answers, self.asked = list(answers), []
+
+    async def plan(self, messages, *, schema, temperature=0, **_):
+        """The next answer, as the inference service returns it."""
+        self.asked.append(
+            dict(messages=messages, schema=schema, temperature=temperature)
+        )
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return json.dumps(answer, ensure_ascii=False), {}
+
+
+class Office:
+    """Draws the page in this process; the PDF only fails, as when LibreOffice is missing."""
+
+    def __init__(self):
+        """Keep the layouts drawn."""
+        self.layouts = []
+
+    async def create(self, kind, layout, images=()):
+        """The real worker function."""
+        self.layouts.append(layout)
+        return create(kind, validate_plan(kind, layout), [])
+
+    async def convert(self, *_):
+        """No PDF."""
+        raise writing_files.OfficeWorkerError("convert_failed")
+
+
+def written(monkeypatch, request_text, *answers):
+    """Run one request against the scripted CORE; return the result, CORE and the office."""
+    core, office = Core(*answers), Office()
+    monkeypatch.setattr(document_tools, "planner", lambda tools: core)
+    call = SimpleNamespace(
+        identifier="1",
+        name="docx",
+        argument=request_text,
+        owner_text=request_text,
+        messages=[dict(role="user", content="/docx " + request_text)],
+        evidence=(),
+        sources=None,
+        given=(),
+        read=False,
+        attachments=(),
+    )
+    tools = SimpleNamespace(
+        clock=lambda: datetime(2026, 12, 28).astimezone(), app=None, office=office
+    )
+    return asyncio.run(writing_files.written_file(tools, call)), core, office
+
+
+def pick(key, words="new"):
+    """CORE's answer to the choice."""
+    return dict(words=words, template=key)
+
+
+def test_a_poem_is_corrected_until_it_keeps_its_form(monkeypatch):
+    """The broken rhyme is named to CORE and the second poem is kept."""
+    built, core, _ = written(
+        monkeypatch,
+        "viết bài thơ năm chữ 1 khổ về mẹ",
+        pick("tho-nam-chu"),
+        dict(title="Mẹ", tac_gia="", verses=BAD),
+        dict(title="Mẹ", tac_gia="", verses=GOOD),
+    )
+    assert "hơn con" in built[1]["page"] and len(core.asked) == 3
+    assert "“xưa”" in core.asked[2]["messages"][-1]["content"]
+    assert core.asked[1]["temperature"] > 0 and core.asked[0]["temperature"] == 0
+    assert "4 câu thơ" in built[1]["review"][0]
+
+
+def test_a_poem_that_stays_wrong_is_reported(monkeypatch):
+    """After the last try the best poem is used and its fault told."""
+    answer = dict(title="Mẹ", tac_gia="", verses=BAD)
+    built, *_ = written(
+        monkeypatch,
+        "viết bài thơ năm chữ 1 khổ về mẹ",
+        pick("tho-nam-chu"),
+        *[answer] * writing_files.POEM_TRIES,
+    )
+    assert any("chưa đúng luật" in line for line in built[1]["review"])
+
+
+SIX = ["Sân nhà nắng ghé hiên sau", "Con thuyền ngủ dưới bến sông"]
+EIGHT = ["Mẹ ngồi nhặt lá trầu cau cuối chiều", "Gió đưa mùi lúa trên đồng về đây"]
+
+
+def test_a_six_eight_poem_pairs_the_lines_that_rhyme(monkeypatch):
+    """Lines come freely, the host joins them by rhyme, and CORE picks among sound pairs."""
+    built, core, _ = written(
+        monkeypatch,
+        "viết bài thơ lục bát 4 câu về mẹ ra Word",
+        pick("tho-luc-bat"),
+        dict(title="Mẹ ra Word", ideas=["Mẹ nhặt trầu", "Con đi xa"], tac_gia=""),
+        *[dict(cau_1=SIX, cau_2=EIGHT)] * writing_files.PAIR_TRIES,
+        dict(so=1),
+        dict(
+            cau_1=["Gió đưa khói bếp liêu xiêu", "Trời xanh mây trắng ngang đầu"],
+            cau_2=["Con đi muôn nẻo vẫn yêu mái nhà"],
+        ),
+        *[dict(cau_1=["Đò ngang chở nắng qua chiều"], cau_2=["Trăng lên"])] * 2,
+        dict(so=1),
+    )
+    lines = built[1]["page"].split("\n")
+    assert lines[0] == "MẸ" and SIX[0] in lines and EIGHT[0] in lines
+    assert verse.faults("luc_bat", [line for line in lines[1:] if line]) == []
+    choice = core.asked[5]["messages"][-1]["content"]
+    assert f"{SIX[0]} / {EIGHT[0]}" in choice and f"{SIX[0]} / {EIGHT[1]}" not in choice
+    assert "vần với “chiều”" in core.asked[6]["messages"][-1]["content"]
+
+
+def test_a_story_is_told_scene_by_scene():
+    """The people and the plot come first, a bounded slot follows for each event of the plot."""
+    template = LIBRARY["truyen-ngan"]
+    schema = writing.schema(template, {})
+    keys = list(schema["properties"])
+    assert keys[-3:] == [writing.PEOPLE, writing.PLOT, "noi_dung"]
+    slots = schema["properties"]["noi_dung"]["properties"]
+    assert len(slots) == schema["properties"][writing.PLOT]["maxItems"] + 1
+    assert list(slots)[-1] == writing.ENDING
+    assert list(slots)[0] == "canh_1"
+    assert all(slot["maxItems"] <= 16 for slot in slots.values())
+    assert not re.search(slots["canh_1"]["items"]["pattern"], "a\nb")
+    closed = without_east_asian(schema)["properties"]["noi_dung"]["properties"]
+    closed = closed["canh_1"]["items"]["pattern"]
+    assert (
+        re.search(closed, "Cơn mưa đêm nay.")
+        and not re.search(closed, "- 'Ai?'")
+        and not re.search(closed, "mưa 雨")
+    )
+    values, _ = writing.clean_answer(template, sample(schema), "")
+    assert writing.PLOT not in values and writing.PEOPLE not in values
+    assert values["noi_dung"] and all(type(text) is str for text in values["noi_dung"])
+
+
+def test_a_paragraph_that_met_the_cap_ends_with_a_sentence():
+    """Nothing longer can be answered, and what was cut goes back to a full stop."""
+    line = "Mưa rơi trên mái tôn suốt đêm dài. " * 40
+    assert not re.search(NO_QUOTES, line) and re.search(NO_QUOTES, line[:900])
+    (kept,) = writing.story_lines([line[:900]])
+    assert kept.endswith("dài.") and len(kept) > 800
+
+
+def test_a_longer_story_has_more_scenes_not_longer_ones():
+    """A slot does not grow with the length, the number of slots does."""
+    template = LIBRARY["truyen-ma"]
+    short, long = (writing.scene_count(template, {"words": n}) for n in (500, 2200))
+    assert 2 <= short < long <= 8
+
+
+def test_a_scene_told_again_in_other_words_is_left_out():
+    """CORE went round one scene changing a word each time; short answers may come twice."""
+    first = (
+        "Ông Nam nhìn bà Sáu, đôi mắt bà mờ mịt, rồi ông chậm rãi dựng xe vào lề đường."
+    )
+    again = (
+        "Ông Nam nhìn bà Sáu, đôi mắt bà mơ hồ, rồi ông chậm rãi dựng xe vào lề đường."
+    )
+    other = "Trời hửng, chợ Bình Điền lên đèn, mùi cá và mùi rau ướt quyện vào nhau."
+    lines = [first, "- Vâng ạ.", again, "- Vâng ạ.", other]
+    assert writing.story_lines(lines) == [first, "- Vâng ạ.", "- Vâng ạ.", other]
+
+
+def test_an_answer_going_round_in_circles_is_drawn_again(monkeypatch):
+    """A phrase written four times running is never a sentence; ordinary doubling is."""
+    assert writing.looping("Sợ gì chứ gì chứ gì chứ gì chứ gì chứ gì.")
+    assert not writing.looping("Đi đi, đi đi con, mưa rơi, mưa rơi.")
+    loop = dict(title="Mẹ sợ" + " chứ gì" * 8, tac_gia="", verses=GOOD)
+    built, core, _ = written(
+        monkeypatch,
+        "viết bài thơ năm chữ 1 khổ về mẹ",
+        pick("tho-nam-chu"),
+        loop,
+        dict(title="Mẹ", tac_gia="", verses=GOOD),
+    )
+    assert "chứ gì" not in built[1]["page"] and len(core.asked) == 3
+
+
+def test_gaps_in_brackets_become_dots_and_are_told(monkeypatch):
+    """ "[Tên giám đốc]" is for the user to fill in; a formula in brackets stays."""
+    values = dict(title="Tất niên", loi=["Kính mời ông [Tên giám đốc] lên sân khấu."])
+    assert writing.blanks(values) == ["Tên giám đốc"]
+    assert (
+        writing.plain(values["loi"][0]) == f"Kính mời ông {writing.DOTS} lên sân khấu."
+    )
+    assert writing.plain("[Ar] 3d6 4s2; [0; 5]") == "[Ar] 3d6 4s2; [0; 5]"
+
+
+@pytest.mark.parametrize(
+    "said,title",
+    [
+        ("Mẹ ra Word", "Mẹ"),
+        ("Đề kiểm tra Hóa (file Word)", "Đề kiểm tra Hóa"),
+        ("Soạn thảo văn bản trong Word", "Soạn thảo văn bản trong Word"),
+        ("Word", "Word"),
+        ("Mùa thu", "Mùa thu"),
+    ],
+)
+def test_the_title_leaves_out_the_file(said, title):
+    """The request's words about the file are not the name of the work."""
+    assert writing.clean_title(said) == title
+
+
+def test_the_subject_the_user_typed_short_is_kept():
+    """ "Hóa học" from CORE for the "Hóa" of the request."""
+    template = LIBRARY["de-kiem-tra"]
+    facts, _ = writing.clean_facts(
+        template, dict(mon="Hóa học"), "đề kiểm tra Hóa lớp 10"
+    )
+    assert facts["mon"] == "Hóa"
+
+
+def outline(count):
+    """An outline of a novel or a paper."""
+    chapters = [
+        dict(
+            title=f"Chương {n}",
+            plot=f"Việc {n}",
+            sections=["Khái niệm", "2. Thực trạng"],
+        )
+        for n in range(1, count + 1)
+    ]
+    people = [dict(name="Lan", who="Cô giáo"), dict(name="Hải", who="Thợ mộc")]
+    return dict(title="Làng Vân", tac_gia="", people=people, chapters=chapters)
+
+
+TOLD = [
+    ("Lan mở cổng, gió sớm lùa qua hiên.", "Hải kéo xe đất về sân đình."),
+    ("Lò nung tắt giữa đêm mưa lớn.", "Cả làng thức chuyền nhau từng bó củi."),
+    ("Chuyến hàng đầu tiên rời bến sông.", "Lan viết tên làng lên chiếc bình cuối."),
+]
+
+
+def chapter(number):
+    """A chapter told in the two scenes of its outline."""
+    first, second = TOLD[number - 1]
+    return dict(canh_1=[first, "- Dạ."], canh_2=[second, "- Dạ."])
+
+
+def test_a_novel_is_written_chapter_by_chapter(monkeypatch):
+    """Each chapter is told the outline and how the one before it ended."""
+    built, core, office = written(
+        monkeypatch,
+        "viết tiểu thuyết 3 chương về làng nghề",
+        pick("tieu-thuyet"),
+        outline(3),
+        *[chapter(n) for n in range(1, 4)],
+    )
+    assert "3 chương" in built[1]["review"][0]
+    assert "Việc 3" in core.asked[2]["messages"][-1]["content"]
+    assert "Hải kéo xe đất" in core.asked[3]["messages"][-1]["content"]
+    assert "canh_1: Khái niệm" in core.asked[2]["messages"][-1]["content"]
+    assert any(block["type"] == "contents" for block in office.layouts[0]["blocks"])
+
+
+def test_a_paper_keeps_the_sections_of_its_outline(monkeypatch):
+    """The sections are named once, in the outline, and only their text is asked for."""
+    body = {"muc_1": [PROSE, PROSE + "a"], "muc_2": [PROSE + "b", PROSE + "c"]}
+    built, core, _ = written(
+        monkeypatch,
+        "viết tiểu luận 3 chương về làng nghề",
+        pick("tieu-luan"),
+        outline(3),
+        *[body] * 3,
+    )
+    assert "1.2. Thực trạng" in built[1]["page"]
+    assert "muc_1 là “Khái niệm”" in core.asked[2]["messages"][-1]["content"]
+
+
+def test_a_story_told_twice_is_told_once():
+    """Speech gets its own line, a repeated paragraph goes, and no break ends the story."""
+    told = f"{PROSE}Tùng nói: – Mẹ ơi, con về rồi."
+    kept = "– Anh thấy gì không? – Lan hỏi, giọng run."
+    assert writing.story_lines(["– Em xin ạ. Anh gật ngay: – Được thôi."]) == [
+        "– Em xin ạ. Anh gật ngay:",
+        "– Được thôi.",
+    ]
+    assert writing.story_lines([kept]) == [kept]
+    assert writing.story_lines([told, "***", told, "***"]) == [
+        f"{PROSE}Tùng nói:",
+        "– Mẹ ơi, con về rồi.",
+    ]
+
+
+def test_an_essay_cannot_quote_from_memory():
+    """CORE made up lines of famous poems; text the user gave may be quoted."""
+    template = LIBRARY["nghi-luan-van-hoc"]
+    line = writing.schema(template, {})["properties"]["than_bai"]["items"]["pattern"]
+    quote = "Nhà thơ viết: “Áo bào thay chiếu”"
+    assert not re.search(line, quote) and re.search(line, PROSE)
+    assert writing.NO_QUOTE_NOTE in writing.instructions(template, {})
+    given = writing.schema(template, {}, True)["properties"]["than_bai"]["items"]
+    assert re.search(given["pattern"], quote)
+
+
+def test_an_exercise_prints_the_sentences_it_asks_about():
+    """A worksheet said "các câu sau" and none followed."""
+    template = LIBRARY["phieu-bai-tap"]
+    raw = sample(writing.schema(template, {}))
+    row = dict(
+        question="Điền dấu vào các câu sau.",
+        items=["a) Em ăn cơm", "Mẹ ơi"],
+        answer="…",
+    )
+    raw["bai_tap"] = [row] * 4
+    values, _ = writing.clean_answer(template, raw, "")
+    assert values["bai_tap"][0]["items"] == ["Em ăn cơm", "Mẹ ơi"]
+    layout = writing.compose(template, values, 2026)
+    text = json.dumps(layout, ensure_ascii=False)
+    assert "a) Em ăn cơm" in text and "b) Mẹ ơi" in text
+
+
+def test_a_story_that_lost_its_last_scene_is_told_again(monkeypatch):
+    """The last scene repeated an earlier one, so the story had no end."""
+    count = writing.scene_count(LIBRARY["truyen-ngan"], {})
+    events = [
+        "Ông Nam dắt xe ra khỏi ngõ lúc trời còn tối.",
+        "Người khách đầu tiên quên chiếc túi vải trên yên.",
+        "Cả buổi trưa ông đi dọc bến tàu hỏi thăm chủ túi.",
+        "Mưa ập xuống đúng lúc cây cầu cũ hiện ra trước mặt.",
+        "Bà cụ bán nước nhận ra nét chữ của con trai mình.",
+        "Hai người già ngồi uống trà tới khi phố lên đèn.",
+        "Sáng hôm sau, trước cửa nhà ông có một chậu mai.",
+        "Đứa cháu đặt tên chậu mai là Bình An.",
+    ]
+    told = {f"canh_{n}": [text, "- Vâng."] for n, text in enumerate(events[:count], 1)}
+    base = dict(title="Chiếc túi", nhan_vat_chinh=["Nam"], dien_bien=events[:count])
+    told[writing.ENDING] = ["Từ đó, sáng nào ông Nam cũng tưới cây trước khi nổ máy."]
+    round_ = {**told, f"canh_{count}": [events[1]], writing.ENDING: [events[0]]}
+    built, core, _ = written(
+        monkeypatch,
+        "viết truyện ngắn về người chạy xe ôm",
+        pick("truyen-ngan"),
+        dict(**base, noi_dung=round_),
+        dict(**base, noi_dung=told),
+    )
+    assert "cái kết" in core.asked[2]["messages"][-1]["content"]
+    assert "tưới cây" in built[1]["page"]
+
+
+def test_the_answer_of_a_choice_is_worked_out_first():
+    """The letter was guessed before the sum; the working is asked for and not printed."""
+    template = LIBRARY["de-kiem-tra"]
+    part = next(item for item in template["parts"] if item.get("options"))
+    asked = list(writing.part_schema(part)["items"]["properties"])
+    assert asked.index(writing.WORKING) < asked.index("answer")
+    row = dict(
+        question="1/2 + 1/2 = ?", options=list("1234"), cach_tinh="2/2", answer="A"
+    )
+    (kept,) = writing.clean_part(part, [row])
+    assert writing.WORKING not in kept and kept["answer"] == "A"
+
+
+def test_numbers_cut_out_of_the_question_are_not_items():
+    """CORE listed 24 and 36 under "Rút gọn 24/36"."""
+    part = LIBRARY["phieu-bai-tap"]["parts"][1]
+    row = dict(question="Rút gọn 24/36", items=["24", "36"], answer="2/3")
+    assert "items" not in writing.clean_part(part, [row])[0]
+
+
+def test_couplets_that_break_the_rule_are_left_out():
+    """Equal halves, an oblique tone, then an even one."""
+    good = dict(
+        ve_tren="Cửa mở bốn phương tài lộc đến", ve_duoi="Nhà vui muôn nẻo phúc xuân về"
+    )
+    bad = {**good, "ve_tren": "Cửa mở bốn phương"}
+    assert writing.sound_couplets([good, bad, good]) == [good]
+
+
+def test_the_scenes_of_a_video_are_numbered_by_the_host():
+    """The number column is never asked for and the seconds are digits."""
+    parts = LIBRARY["kich-ban-video"]["parts"]
+    part = next(item for item in parts if item["key"] == "phan_canh")
+    asked = writing.part_schema(part)["items"]["properties"]
+    assert "canh" not in asked and re.search(asked["giay"]["pattern"], "15")
+    row = dict(hinh="Ly cà phê", loi="Chào bạn", am_thanh="Nhạc", giay="15")
+    assert [r["canh"] for r in writing.clean_part(part, [row, row])] == ["1", "2"]
+
+
+def test_the_chapters_written_before_a_failure_are_kept(monkeypatch):
+    """The answer says how many of the chapters exist."""
+    built, *_ = written(
+        monkeypatch,
+        "viết tiểu thuyết 3 chương về làng nghề",
+        pick("tieu-thuyet"),
+        outline(3),
+        chapter(1),
+        TimeoutError(),
+    )
+    assert any("1 trên 3 chương" in line for line in built[1]["review"])
+
+
+def test_a_chapter_does_not_tell_the_one_before_again(monkeypatch):
+    """The paragraphs of an earlier chapter are dropped where they come back."""
+    built, _, _ = written(
+        monkeypatch,
+        "viết tiểu thuyết 2 chương về làng nghề",
+        pick("tieu-thuyet"),
+        outline(2),
+        chapter(1),
+        dict(canh_1=[TOLD[0][0], TOLD[1][0]], canh_2=[TOLD[0][1], TOLD[1][1]]),
+    )
+    page = built[1]["page"]
+    assert all(page.count(text) == 1 for pair in TOLD[:2] for text in pair)
+
+
+@pytest.mark.parametrize(
+    "answers", [(pick("khac"),), (pick("truyen-ngan", "given"),), (ValueError("x"),)]
+)
+def test_other_documents_go_the_ordinary_way(monkeypatch, answers):
+    """No template, a text that already exists, or no answer: nothing is built here."""
+    built, *_ = written(monkeypatch, "tạo báo cáo doanh thu", *answers)
+    assert built is None
+
+
+def test_an_answer_that_ran_to_the_limit_is_drawn_again(monkeypatch):
+    """The second draw is a freer one."""
+    built, core, _ = written(
+        monkeypatch,
+        "viết bài thơ năm chữ 1 khổ về mẹ",
+        pick("tho-nam-chu"),
+        IncompleteCompletion("INCOMPLETE"),
+        dict(title="Mẹ", tac_gia="", verses=GOOD),
+    )
+    assert "hơn con" in built[1]["page"] and len(core.asked) == 3
+
+
+def test_couplets_are_asked_for_until_enough_keep_the_rule(monkeypatch):
+    """What breaks the rule stays off the page."""
+    first = ["phú", "phát", "đến", "tới", "thắng"]
+    rows = [
+        dict(
+            ve_tren=f"Cửa mở bốn phương tài lộc {end}",
+            ve_duoi="Nhà vui muôn nẻo phúc xuân về",
+        )
+        for end in first
+    ]
+    odd = dict(ve_tren="Hàng trăm giá cả", ve_duoi="Doors open wide")
+    built, core, _ = written(
+        monkeypatch,
+        "viết câu đối Tết",
+        pick("cau-doi"),
+        dict(title="Câu đối Tết", cau_doi=[odd, *rows[:2]]),
+        dict(title="Câu đối Tết", cau_doi=rows),
+    )
+    assert "Doors" not in built[1]["page"] and "lộc thắng" in built[1]["page"]
+    assert len(core.asked) == 3
+
+
+def test_a_failed_work_leaves_the_file_to_the_ordinary_plan(monkeypatch):
+    """A bad answer never ends the request."""
+    built, *_ = written(
+        monkeypatch, "viết truyện ngắn", pick("truyen-ngan"), dict(title="")
+    )
+    assert built is None
+
+
+def test_a_lesson_on_a_form_asks_which_is_meant(monkeypatch):
+    """ "Giáo án bài Đơn xin nghỉ học" is a lesson plan; a plain form asks nothing."""
+    asked = []
+
+    async def written_file(tools, call):
+        asked.append(call.owner_text)
+        return b"PK", dict(title="Bài", work={}, review=[])
+
+    async def templated_file(tools, owner, call, template):
+        return b"PK", template["id"], ((), ())
+
+    monkeypatch.setattr(writing_files, "written_file", written_file)
+    monkeypatch.setattr(document_tools, "templated_file", templated_file)
+    monkeypatch.setattr(document_tools.assistant_flags, "doc_templates", lambda: True)
+
+    def run(text):
+        call = SimpleNamespace(
+            identifier="1",
+            name="docx",
+            argument=text,
+            owner_text=text,
+            messages=[dict(role="user", content=text)],
+            evidence=(),
+            attachments=(),
+        )
+        tools = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+        return asyncio.run(document_tools.planned_file(tools, "o", call, "docx"))
+
+    assert (
+        run("Tạo file Word đơn xin nghỉ học cho con")[1] == "don-nghi-hoc" and not asked
+    )
+    assert (
+        run("Soạn giáo án bài viết đơn xin nghỉ học lớp 6 ra Word")[1]["title"] == "Bài"
+    )
+    assert len(asked) == 1
+
+
+def test_the_answer_reads_what_the_file_holds():
+    """The observation names the template, the counts and the words of the file."""
+    row = dict(id="a", name="me.docx", media_type="x", size=1, sha256="0" * 64)
+    plan = dict(
+        title="Mẹ",
+        work=dict(id="tho-luc-bat", name="Bài thơ lục bát", basis=[]),
+        review=["Host đếm trong tệp: 28 chữ."],
+        page="MẸ\nSân nhà nắng ghé hiên sau",
+    )
+    text, result, _ = document_tools.creation_text("docx", row, plan)
+    assert "Bài thơ lục bát" in text and "28 chữ" in text and "hiên sau" in text
+    assert result["template"] == "tho-luc-bat"
+
+
+def test_the_choice_lists_every_template_once():
+    """CORE can only answer with an id of the running edition."""
+    question = writing_files.pick_question(template_catalog.usable("writing"), "thơ")
+    for key in LIBRARY:
+        assert question.count(f"- {key}: ") == 1
+    assert verse.FORMS.keys() >= {
+        item["form"] for item in LIBRARY.values() if "form" in item
+    }

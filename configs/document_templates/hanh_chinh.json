@@ -5,6 +5,7 @@
    "id": "cong-van",
    "name": "Công văn",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "công văn"
    ],
@@ -60,6 +61,7 @@
    "id": "quyet-dinh",
    "name": "Quyết định (cá biệt)",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "quyết định"
    ],
@@ -119,6 +121,7 @@
    "id": "quyet-dinh-ban-hanh",
    "name": "Quyết định ban hành kèm theo quy chế, quy định",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "quyết định ban hành quy chế",
     "quyết định ban hành quy định",
@@ -214,6 +217,7 @@
    "id": "nghi-quyet",
    "name": "Nghị quyết (cá biệt)",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "nghị quyết",
     "nghị quyết hội đồng quản trị",
@@ -275,6 +279,7 @@
    "id": "to-trinh",
    "name": "Tờ trình",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "tờ trình"
    ],
@@ -334,6 +339,7 @@
    "id": "bao-cao",
    "name": "Báo cáo",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "báo cáo"
    ],
@@ -384,6 +390,7 @@
    "id": "ke-hoach",
    "name": "Kế hoạch",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "kế hoạch"
    ],
@@ -433,6 +440,7 @@
    "id": "thong-bao",
    "name": "Thông báo",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "thông báo"
    ],
@@ -482,6 +490,7 @@
    "id": "huong-dan",
    "name": "Hướng dẫn",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "văn bản hướng dẫn",
     "hướng dẫn thực hiện",
@@ -533,6 +542,7 @@
    "id": "chuong-trinh",
    "name": "Chương trình",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "chương trình hành động",
     "chương trình công tác",
@@ -584,6 +594,7 @@
    "id": "phuong-an",
    "name": "Phương án",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "phương án"
    ],
@@ -633,6 +644,7 @@
    "id": "de-an",
    "name": "Đề án",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đề án"
    ],
@@ -682,6 +694,7 @@
    "id": "du-an",
    "name": "Dự án",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "văn bản dự án",
     "hồ sơ dự án"
@@ -733,6 +746,7 @@
    "id": "chi-thi",
    "name": "Chỉ thị",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "chỉ thị"
    ],
@@ -781,6 +795,7 @@
    "id": "thong-cao",
    "name": "Thông cáo",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "thông cáo báo chí",
     "thông cáo"
@@ -830,6 +845,7 @@
    "id": "phieu-bao",
    "name": "Phiếu báo",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "phiếu báo"
    ],
@@ -889,6 +905,7 @@
    "id": "giay-uy-quyen-co-quan",
    "name": "Giấy ủy quyền của cơ quan, tổ chức",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy ủy quyền của công ty",
     "giấy ủy quyền của cơ quan",
@@ -933,6 +950,7 @@
    "id": "quy-che",
    "name": "Quy chế",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "quy chế"
    ],
@@ -974,6 +992,7 @@
    "id": "quy-dinh",
    "name": "Quy định",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "quy định",
     "văn bản quy định"
@@ -1016,6 +1035,7 @@
    "id": "cong-dien",
    "name": "Công điện",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "công điện"
    ],
@@ -1071,6 +1091,7 @@
    "id": "giay-moi",
    "name": "Giấy mời",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy mời",
     "giấy mời họp",
@@ -1146,6 +1167,7 @@
    "id": "giay-gioi-thieu",
    "name": "Giấy giới thiệu",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy giới thiệu"
    ],
@@ -1205,6 +1227,7 @@
    "id": "bien-ban",
    "name": "Biên bản họp, hội nghị",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "biên bản họp",
     "biên bản cuộc họp",
@@ -1311,6 +1334,7 @@
    "id": "giay-nghi-phep",
    "name": "Giấy nghỉ phép",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy nghỉ phép",
     "giấy cho nghỉ phép"
@@ -1389,6 +1413,7 @@
    "id": "phieu-gui",
    "name": "Phiếu gửi",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "phiếu gửi",
     "phiếu gửi tài liệu"
@@ -1456,6 +1481,7 @@
    "id": "phieu-chuyen",
    "name": "Phiếu chuyển",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "phiếu chuyển",
     "phiếu chuyển đơn"
@@ -1524,6 +1550,7 @@
    "id": "thu-cong",
    "name": "Thư công",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "thư công",
     "thư cảm ơn của cơ quan",
@@ -1566,6 +1593,7 @@
    "id": "ban-ghi-nho",
    "name": "Bản ghi nhớ",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "bản ghi nhớ",
     "biên bản ghi nhớ",
@@ -1660,6 +1688,7 @@
    "id": "ban-thoa-thuan",
    "name": "Bản thỏa thuận",
    "group": "Văn bản hành chính",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "bản thỏa thuận",
     "bản thoả thuận",

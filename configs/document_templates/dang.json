@@ -5,6 +5,7 @@
    "id": "nghi-quyet-dang",
    "name": "Nghị quyết của cấp ủy, chi bộ",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "nghị quyết chi bộ",
     "nghị quyết đảng ủy",
@@ -74,6 +75,7 @@
    "id": "bao-cao-dang",
    "name": "Báo cáo của cấp ủy, chi bộ",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "báo cáo chi bộ",
     "báo cáo đảng ủy",
@@ -142,6 +144,7 @@
    "id": "ke-hoach-dang",
    "name": "Kế hoạch của cấp ủy, chi bộ",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "kế hoạch chi bộ",
     "kế hoạch đảng ủy",
@@ -209,6 +212,7 @@
    "id": "chuong-trinh-dang",
    "name": "Chương trình của cấp ủy, chi bộ",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "chương trình chi bộ",
     "chương trình đảng ủy",
@@ -276,6 +280,7 @@
    "id": "thong-bao-dang",
    "name": "Thông báo của cấp ủy, chi bộ",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "thông báo chi bộ",
     "thông báo đảng ủy",
@@ -343,6 +348,7 @@
    "id": "ket-luan-dang",
    "name": "Kết luận của cấp ủy, chi bộ",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "kết luận chi bộ",
     "kết luận đảng ủy",
@@ -410,6 +416,7 @@
    "id": "huong-dan-dang",
    "name": "Hướng dẫn của cấp ủy",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "hướng dẫn chi bộ",
     "hướng dẫn đảng ủy",
@@ -477,6 +484,7 @@
    "id": "chi-thi-dang",
    "name": "Chỉ thị của cấp ủy",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "chỉ thị chi bộ",
     "chỉ thị đảng ủy",
@@ -544,6 +552,7 @@
    "id": "to-trinh-dang",
    "name": "Tờ trình của cấp ủy, chi bộ",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "tờ trình chi bộ",
     "tờ trình đảng ủy",
@@ -621,6 +630,7 @@
    "id": "cong-van-dang",
    "name": "Công văn của cấp ủy, chi bộ",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "công văn chi bộ",
     "công văn đảng ủy",
@@ -688,6 +698,7 @@
    "id": "quyet-dinh-dang",
    "name": "Quyết định của cấp ủy, chi bộ",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "quyết định chi bộ",
     "quyết định đảng ủy",
@@ -768,6 +779,7 @@
    "id": "bien-ban-chi-bo",
    "name": "Biên bản họp chi bộ, hội nghị cấp ủy",
    "group": "Văn bản của Đảng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "biên bản chi bộ",
     "biên bản đảng ủy",

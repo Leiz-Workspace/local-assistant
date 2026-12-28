@@ -35,6 +35,9 @@ IMAGE_TOOL_SECONDS = 960
 # Two CORE calls of 60 s, the music backend's whole-job bound (370 s) and 60 s for the artifact
 # write, so every inner bound fires first (ADR-234).
 MUSIC_TOOL_SECONDS = 550
+# A story of several chapters is written one chapter at a time (ADR-238): 700 s for the text,
+# then the ordinary plan and the rendering. Every other document keeps its own shorter bounds.
+WORD_TOOL_SECONDS = 900
 
 
 @dataclass(frozen=True)
@@ -360,7 +363,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "Tạo một tệp Word (.docx) mới theo yêu cầu: báo cáo, văn bản, biên bản, thư. "
             "Create a new Word (.docx) document from the user's request."
         ),
-        seconds=240,
+        seconds=WORD_TOOL_SECONDS,
         needs_argument=True,
         follow_ups=(),
         creation_kind="Word (.docx)",
@@ -522,7 +525,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "Create a new PDF document from the user's request."
         ),
         # ADR-209 §8: a PDF plans, renders and converts.
-        seconds=300,
+        seconds=WORD_TOOL_SECONDS + 60,
         needs_argument=True,
         follow_ups=(),
         creation_kind="PDF (.pdf)",

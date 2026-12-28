@@ -18,7 +18,7 @@ UNITS = {
 AMOUNT = re.compile(
     r"(?<![\w.,/])(?>(\d+(?:[.,]\d+)*))\s*"
     r"(?:(nghìn|ngàn|k|triệu|trieu|tr|tỷ|tỉ|ty)(?:\s*(\d{1,3}(?![\d.,/]\d)|rưỡi|ruoi))?)?"
-    r"\s*(?:đồng|đ|vnđ|vnd|dong)?(?![\w/])",
+    r"\s*(đồng|đ|vnđ|vnd|dong)?(?!\w|/\s*\d)",
     re.IGNORECASE,
 )
 LIMIT = 10**15
@@ -36,6 +36,10 @@ def amounts(text):
     found = set()
     for match in AMOUNT.finditer(text):
         figure, unit, tail = match[1], (match[2] or "").lower(), match[3]
+        priced = unit or match[4] or re.search(r"[.,]", figure)
+        if text[match.end() :].lstrip().startswith("/") and not priced:
+            # "40 triệu/tháng" and "65.000/kg" are prices, "1234/QĐ-UBND" is a number.
+            continue
         if not unit:
             value = plain_number(figure)
             # A small bare figure is a count ("2 tháng"), not money.

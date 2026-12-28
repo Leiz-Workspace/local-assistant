@@ -1,0 +1,446 @@
+{
+ "templates": [
+  {
+   "id": "de-kiem-tra",
+   "name": "Đề kiểm tra",
+   "group": "Học tập",
+   "use": "Đề kiểm tra, đề thi, đề ôn tập có trắc nghiệm và tự luận kèm đáp án",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Câu hỏi đúng chương trình lớp được nêu, từ dễ đến khó, mỗi câu trắc nghiệm có đúng một phương án đúng và ba phương án sai hợp lý. Tính kỹ đáp án trước khi viết. Vị trí đáp án đúng rải đều A, B, C, D. Người dùng nêu số câu thì viết đúng số câu đó.",
+   "words": [
+    500,
+    1300
+   ],
+   "dots": true,
+   "note": "Đề và đáp án do mô hình soạn; giáo viên cần giải lại từng câu trước khi dùng.",
+   "facts": [
+    {
+     "key": "truong",
+     "label": "Trường"
+    },
+    {
+     "key": "mon",
+     "label": "Môn"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "thoi_gian",
+     "label": "Thời gian làm bài"
+    }
+   ],
+   "head": [
+    [
+     "Trường: {truong}",
+     "Họ và tên: ……………………",
+     "Lớp: ……………………"
+    ],
+    [
+     "Môn: {mon}; lớp: {lop}",
+     "Thời gian làm bài: {thoi_gian}",
+     "(không kể thời gian phát đề)"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "doc_hieu",
+     "label": "Đoạn văn đọc hiểu",
+     "optional": true,
+     "heading": "ĐỌC HIỂU",
+     "hint": "chỉ dùng cho đề môn Ngữ văn, Tiếng Việt, tự viết đoạn mới"
+    },
+    {
+     "key": "trac_nghiem",
+     "label": "Câu hỏi trắc nghiệm",
+     "kind": "questions",
+     "heading": "PHẦN I. TRẮC NGHIỆM",
+     "options": 4,
+     "optional": true,
+     "hint": "answer là chữ cái của phương án đúng; để rỗng khi người dùng chỉ cần tự luận"
+    },
+    {
+     "key": "tu_luan",
+     "label": "Câu hỏi tự luận",
+     "kind": "questions",
+     "heading": "PHẦN II. TỰ LUẬN",
+     "optional": true,
+     "hint": "answer là lời giải ngắn gọn từng bước; để rỗng khi người dùng chỉ cần trắc nghiệm"
+    },
+    {
+     "key": "dap_an",
+     "label": "Đáp án",
+     "kind": "answers",
+     "heading": "ĐÁP ÁN VÀ HƯỚNG DẪN CHẤM",
+     "of": [
+      "trac_nghiem",
+      "tu_luan"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "phieu-bai-tap",
+   "name": "Phiếu bài tập",
+   "group": "Học tập",
+   "use": "Phiếu bài tập, phiếu học tập, bài tập về nhà cho học sinh",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Tóm tắt kiến thức thật ngắn, rồi bài tập từ dễ đến khó, đúng lớp được nêu, mỗi bài yêu cầu rõ. Tính kỹ đáp án.",
+   "words": [
+    350,
+    900
+   ],
+   "note": "Đề và đáp án do mô hình soạn; giáo viên cần giải lại từng câu trước khi dùng.",
+   "facts": [
+    {
+     "key": "mon",
+     "label": "Môn"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    }
+   ],
+   "head": [
+    [
+     "Họ và tên: ……………………"
+    ],
+    [
+     "Lớp: {lop}",
+     "Môn: {mon}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "ghi_nho",
+     "label": "Kiến thức cần nhớ",
+     "kind": "dashes",
+     "heading": "I. KIẾN THỨC CẦN NHỚ"
+    },
+    {
+     "key": "bai_tap",
+     "label": "Bài tập",
+     "kind": "questions",
+     "heading": "II. BÀI TẬP",
+     "least": 4,
+     "hint": "answer là đáp án hoặc lời giải ngắn"
+    },
+    {
+     "key": "dap_an",
+     "label": "Đáp án",
+     "kind": "answers",
+     "heading": "ĐÁP ÁN",
+     "of": [
+      "bai_tap"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "de-cuong-on-tap",
+   "name": "Đề cương ôn tập",
+   "group": "Học tập",
+   "use": "Đề cương ôn tập, tóm tắt kiến thức môn học, chương, học kỳ",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Hệ thống theo chủ đề, nêu định nghĩa, công thức, ý chính, lỗi hay gặp; rồi câu hỏi tự luyện có đáp án. Đúng kiến thức sách giáo khoa.",
+   "words": [
+    900,
+    1600
+   ],
+   "note": "Kiến thức và đáp án do mô hình soạn, cần đối chiếu với sách giáo khoa.",
+   "facts": [
+    {
+     "key": "mon",
+     "label": "Môn"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    }
+   ],
+   "under": [
+    "Môn: {mon} – Lớp: {lop}"
+   ],
+   "parts": [
+    {
+     "key": "kien_thuc",
+     "label": "Kiến thức trọng tâm",
+     "kind": "sections",
+     "heading": "A. KIẾN THỨC TRỌNG TÂM",
+     "number": "roman",
+     "least": 3
+    },
+    {
+     "key": "cau_hoi",
+     "label": "Câu hỏi tự luyện",
+     "kind": "questions",
+     "heading": "B. CÂU HỎI TỰ LUYỆN",
+     "least": 5
+    },
+    {
+     "key": "dap_an",
+     "label": "Đáp án",
+     "kind": "answers",
+     "heading": "C. ĐÁP ÁN",
+     "of": [
+      "cau_hoi"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "tieu-luan",
+   "name": "Tiểu luận",
+   "group": "Học tập",
+   "use": "Tiểu luận, bài tập lớn, chuyên đề, khóa luận ngắn có bìa và mục lục",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "chapters",
+   "look": "tai_lieu",
+   "guide": "Văn phong học thuật, khách quan, lập luận theo chương; định nghĩa khái niệm, phân tích thực trạng, nguyên nhân, giải pháp. Không bịa số liệu, tên nghiên cứu, tên tác giả; cần số liệu thì viết “cần bổ sung số liệu từ nguồn chính thức”.",
+   "words": [
+    600,
+    850
+   ],
+   "chapters": [
+    3,
+    5
+   ],
+   "contents": true,
+   "note": "Tài liệu tham khảo và số liệu cần tự bổ sung từ nguồn thật.",
+   "facts": [
+    {
+     "key": "truong",
+     "label": "Trường"
+    },
+    {
+     "key": "khoa",
+     "label": "Khoa"
+    },
+    {
+     "key": "mon",
+     "label": "Môn học"
+    },
+    {
+     "key": "sinh_vien",
+     "label": "Sinh viên thực hiện"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "giang_vien",
+     "label": "Giảng viên hướng dẫn"
+    },
+    {
+     "key": "nam",
+     "label": "Năm học"
+    }
+   ],
+   "cover": {
+    "top": [
+     "{truong}",
+     "{khoa}"
+    ],
+    "middle": [
+     "Tiểu luận môn {mon}"
+    ],
+    "bottom": [
+     "Giảng viên hướng dẫn: {giang_vien}",
+     "Sinh viên thực hiện: {sinh_vien}",
+     "Lớp: {lop}",
+     "Năm học: {nam}"
+    ]
+   }
+  },
+  {
+   "id": "bai-thu-hoach",
+   "name": "Bài thu hoạch",
+   "group": "Học tập",
+   "use": "Bài thu hoạch sau khóa học, buổi tham quan, đợt tập huấn, sinh hoạt chính trị",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Nêu nội dung đã học, điều tâm đắc, liên hệ với công việc hoặc học tập của người viết, kiến nghị. Chân thành, cụ thể, không sáo rỗng. Điều người dùng chưa nêu thì viết chung, không bịa sự kiện.",
+   "words": [
+    700,
+    1000
+   ],
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên"
+    },
+    {
+     "key": "don_vi",
+     "label": "Đơn vị, lớp"
+    },
+    {
+     "key": "khoa_hoc",
+     "label": "Tên khóa học, chuyến tham quan"
+    },
+    {
+     "key": "ngay",
+     "label": "Thời gian"
+    }
+   ],
+   "under": [
+    "Họ và tên: {ho_ten}",
+    "Đơn vị: {don_vi}",
+    "{khoa_hoc}",
+    "{ngay}"
+   ],
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Nội dung đã tiếp thu",
+     "heading": "I. NỘI DUNG ĐÃ TIẾP THU",
+     "least": 2
+    },
+    {
+     "key": "tam_dac",
+     "label": "Điều tâm đắc",
+     "heading": "II. ĐIỀU TÂM ĐẮC"
+    },
+    {
+     "key": "lien_he",
+     "label": "Liên hệ bản thân",
+     "heading": "III. LIÊN HỆ BẢN THÂN"
+    },
+    {
+     "key": "kien_nghi",
+     "label": "Kiến nghị",
+     "kind": "dashes",
+     "heading": "IV. KIẾN NGHỊ",
+     "optional": true
+    }
+   ]
+  },
+  {
+   "id": "bao-cao-thi-nghiem",
+   "name": "Báo cáo thực hành, thí nghiệm",
+   "group": "Học tập",
+   "use": "Báo cáo thực hành, thí nghiệm môn khoa học",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Mục đích, cơ sở lý thuyết, dụng cụ, các bước, bảng kết quả, nhận xét. Kết quả đo chưa có thì để ô bảng trống, không tự nghĩ ra số đo.",
+   "words": [
+    450,
+    800
+   ],
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên hoặc nhóm"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "mon",
+     "label": "Môn"
+    },
+    {
+     "key": "ngay",
+     "label": "Ngày thực hành"
+    }
+   ],
+   "head": [
+    [
+     "Họ và tên: {ho_ten}",
+     "Lớp: {lop}"
+    ],
+    [
+     "Môn: {mon}",
+     "Ngày: {ngay}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "muc_dich",
+     "label": "Mục đích",
+     "kind": "dashes",
+     "heading": "I. MỤC ĐÍCH"
+    },
+    {
+     "key": "ly_thuyet",
+     "label": "Cơ sở lý thuyết",
+     "heading": "II. CƠ SỞ LÝ THUYẾT"
+    },
+    {
+     "key": "dung_cu",
+     "label": "Dụng cụ, hóa chất",
+     "kind": "dashes",
+     "heading": "III. DỤNG CỤ, HÓA CHẤT"
+    },
+    {
+     "key": "cac_buoc",
+     "label": "Các bước tiến hành",
+     "kind": "numbered",
+     "heading": "IV. CÁC BƯỚC TIẾN HÀNH"
+    },
+    {
+     "key": "ket_qua",
+     "label": "Kết quả",
+     "kind": "grid",
+     "heading": "V. KẾT QUẢ",
+     "hint": "ô chưa có số đo để rỗng",
+     "columns": [
+      {
+       "key": "lan",
+       "label": "Lần đo hoặc bước",
+       "width": 40
+      },
+      {
+       "key": "hien_tuong",
+       "label": "Hiện tượng, số đo",
+       "width": 60
+      },
+      {
+       "key": "giai_thich",
+       "label": "Giải thích",
+       "width": 60
+      }
+     ]
+    },
+    {
+     "key": "ket_luan",
+     "label": "Kết luận",
+     "heading": "VI. KẾT LUẬN"
+    }
+   ]
+  }
+ ]
+}

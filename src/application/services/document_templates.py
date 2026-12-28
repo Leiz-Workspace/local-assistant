@@ -17,7 +17,7 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
-from src.application.services import author_words, plan_wording
+from src.application.services import author_words, editions, plan_wording
 from src.application.services.plan_shape import (
     grouped_clauses,
     named_once,
@@ -83,6 +83,7 @@ LINE_KINDS = (
 # Body lines that name one text field instead of holding wording.
 TEXT_LINES = ("many", "to", "grounds", "dashes", "clauses")
 TEMPLATE_KEYS = {"id", "name", "group", "aliases", "frame", "status", "basis", "fields"}
+TEMPLATE_KEYS |= {"editions"}
 TEMPLATE_OPTIONAL = {
     "body",
     "sign",
@@ -242,6 +243,7 @@ def check_template(template, source):
     require(template["frame"] in FRAMES, f"{where}: frame")
     require(template["status"] in STATUSES, f"{where}: status")
     require(template["aliases"], f"{where}: aliases")
+    require(editions.sound(template["editions"]), f"{where}: editions")
     for words in template.get("not_for", ()):
         require(words == fold(words) and words, f"{where}: not_for {words}")
     for item in template["basis"]:
@@ -313,7 +315,7 @@ def choose_template(request, templates=None):
     The earliest name after an asking verb wins ("soạn công văn về quyết định …" is a công văn),
     then the longest one at that place. A request typed without accents is matched without them.
     """
-    templates = library() if templates is None else templates
+    templates = editions.allowed(library()) if templates is None else templates
     text = " ".join(unicodedata.normalize("NFC", request or "").lower().split())
     bare = fold(text) == " ".join(re.findall(r"\w+", text))
     formal = bool(FORMAL.search(text))

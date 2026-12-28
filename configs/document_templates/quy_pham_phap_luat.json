@@ -5,6 +5,7 @@
    "id": "nghi-dinh",
    "name": "Nghị định của Chính phủ (dự thảo)",
    "group": "Văn bản quy phạm pháp luật",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "nghị định",
     "dự thảo nghị định"
@@ -65,6 +66,7 @@
    "id": "nghi-dinh-sua-doi",
    "name": "Nghị định sửa đổi, bổ sung (dự thảo)",
    "group": "Văn bản quy phạm pháp luật",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "nghị định sửa đổi",
     "nghị định sửa đổi bổ sung"
@@ -124,6 +126,7 @@
    "id": "nghi-quyet-chinh-phu",
    "name": "Nghị quyết của Chính phủ (dự thảo)",
    "group": "Văn bản quy phạm pháp luật",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "nghị quyết của chính phủ",
     "nghị quyết chính phủ"
@@ -184,6 +187,7 @@
    "id": "quyet-dinh-thu-tuong",
    "name": "Quyết định quy phạm của Thủ tướng Chính phủ (dự thảo)",
    "group": "Văn bản quy phạm pháp luật",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "quyết định của thủ tướng",
     "quyết định thủ tướng"
@@ -244,6 +248,7 @@
    "id": "thong-tu",
    "name": "Thông tư (dự thảo)",
    "group": "Văn bản quy phạm pháp luật",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "thông tư",
     "dự thảo thông tư"
@@ -313,6 +318,7 @@
    "id": "thong-tu-sua-doi",
    "name": "Thông tư sửa đổi, bổ sung (dự thảo)",
    "group": "Văn bản quy phạm pháp luật",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "thông tư sửa đổi",
     "thông tư sửa đổi bổ sung"
@@ -381,6 +387,7 @@
    "id": "nghi-quyet-hdnd",
    "name": "Nghị quyết quy phạm của Hội đồng nhân dân (dự thảo)",
    "group": "Văn bản quy phạm pháp luật",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "nghị quyết của hội đồng nhân dân",
     "nghị quyết hội đồng nhân dân",
@@ -462,6 +469,7 @@
    "id": "quyet-dinh-ubnd",
    "name": "Quyết định quy phạm của Ủy ban nhân dân (dự thảo)",
    "group": "Văn bản quy phạm pháp luật",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "quyết định quy phạm ~ ubnd",
     "quyết định quy phạm ~ ủy ban nhân dân",
@@ -527,6 +535,7 @@
    "id": "luat",
    "name": "Luật (dự thảo)",
    "group": "Văn bản quy phạm pháp luật",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "dự thảo luật",
     "dự án luật",
@@ -608,6 +617,7 @@
    "id": "phap-lenh",
    "name": "Pháp lệnh (dự thảo)",
    "group": "Văn bản quy phạm pháp luật",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "pháp lệnh",
     "dự thảo pháp lệnh"

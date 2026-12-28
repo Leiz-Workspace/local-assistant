@@ -140,6 +140,7 @@ SAMPLE = dict(
     id="mau-thu",
     name="Mẫu thử",
     group="thử",
+    editions=["ca_nhan"],
     aliases=["mẫu thử"],
     frame="don",
     status="thong_dung",

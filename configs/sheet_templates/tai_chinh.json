@@ -1,0 +1,2070 @@
+{
+ "about": "Tài chính, đầu tư",
+ "templates": [
+  {
+   "id": "thu-chi",
+   "name": "Sổ thu chi",
+   "group": "Tài chính, đầu tư",
+   "use": "theo dõi thu chi tiền mặt và chuyển khoản của cửa hàng, nhóm, công ty nhỏ, có số dư",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tc",
+     "name": "Thu chi",
+     "title": "SỔ THU CHI",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "dau",
+       "label": "Số dư đầu kỳ",
+       "kind": "money"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Tổng cộng",
+       "sums": true
+      },
+      {
+       "label": "Số dư cuối kỳ",
+       "cells": {
+        "du": "{$dau}+{thu:sum}-{chi:sum}"
+       }
+      }
+     ],
+     "marks": [
+      {
+       "column": "du",
+       "if": "AND({du}<>\"\",{du}<0)",
+       "color": "red"
+      }
+     ],
+     "signs": [
+      "Người lập",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "nd",
+       "title": "Nội dung",
+       "width": 36
+      },
+      {
+       "key": "loai",
+       "title": "Nhóm",
+       "width": 18
+      },
+      {
+       "key": "thu",
+       "title": "Thu",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "chi",
+       "title": "Chi",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "du",
+       "title": "Số dư",
+       "kind": "money",
+       "formula": "IF(AND({thu}=\"\",{chi}=\"\"),\"\",{$dau}+SUM({thu:up})-SUM({chi:up}))"
+      },
+      {
+       "key": "ht",
+       "title": "Hình thức",
+       "kind": "choice",
+       "width": 13,
+       "options": [
+        "Tiền mặt",
+        "Chuyển khoản"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 18
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "dong-tien",
+   "name": "Kế hoạch dòng tiền 12 tháng",
+   "group": "Tài chính, đầu tư",
+   "use": "dự báo tiền vào, tiền ra, số dư cuối tháng của doanh nghiệp",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dt",
+     "name": "Dòng tiền",
+     "title": "KẾ HOẠCH DÒNG TIỀN",
+     "unit": true,
+     "period": "Năm ...",
+     "notes": [
+      "Chỉ cần điền tiền đầu kỳ của Tháng 1; các tháng sau lấy từ tiền cuối kỳ tháng trước. Cột Cả năm chỉ có nghĩa với các dòng tiền vào và tiền ra."
+     ],
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Khoản mục",
+       "width": 36,
+       "ask": false
+      },
+      {
+       "key": "t1",
+       "title": "Tháng 1",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t2",
+       "title": "Tháng 2",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t3",
+       "title": "Tháng 3",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t4",
+       "title": "Tháng 4",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t5",
+       "title": "Tháng 5",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t6",
+       "title": "Tháng 6",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t7",
+       "title": "Tháng 7",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t8",
+       "title": "Tháng 8",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t9",
+       "title": "Tháng 9",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t10",
+       "title": "Tháng 10",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t11",
+       "title": "Tháng 11",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t12",
+       "title": "Tháng 12",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "nam",
+       "title": "Cả năm",
+       "kind": "money",
+       "width": 17,
+       "formula": "SUM({t1}:{t12})"
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "dau",
+        "cells": {
+         "ten": "Tiền đầu kỳ",
+         "t2": "={t1@cuoi}",
+         "t3": "={t2@cuoi}",
+         "t4": "={t3@cuoi}",
+         "t5": "={t4@cuoi}",
+         "t6": "={t5@cuoi}",
+         "t7": "={t6@cuoi}",
+         "t8": "={t7@cuoi}",
+         "t9": "={t8@cuoi}",
+         "t10": "={t9@cuoi}",
+         "t11": "={t10@cuoi}",
+         "t12": "={t11@cuoi}"
+        }
+       },
+       {
+        "cells": {
+         "ten": "Tiền vào"
+        },
+        "section": true
+       },
+       {
+        "id": "v1",
+        "cells": {
+         "ten": "Thu bán hàng"
+        }
+       },
+       {
+        "id": "v2",
+        "cells": {
+         "ten": "Thu nợ khách hàng"
+        }
+       },
+       {
+        "id": "v3",
+        "cells": {
+         "ten": "Vay, góp vốn"
+        }
+       },
+       {
+        "id": "v4",
+        "cells": {
+         "ten": "Thu khác"
+        }
+       },
+       {
+        "id": "vao",
+        "cells": {
+         "ten": "Tổng tiền vào"
+        },
+        "sum": "SUM([v1]:[v4])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "ten": "Tiền ra"
+        },
+        "section": true
+       },
+       {
+        "id": "r1",
+        "cells": {
+         "ten": "Mua hàng, nguyên vật liệu"
+        }
+       },
+       {
+        "id": "r2",
+        "cells": {
+         "ten": "Lương nhân viên"
+        }
+       },
+       {
+        "id": "r3",
+        "cells": {
+         "ten": "Thuê mặt bằng"
+        }
+       },
+       {
+        "id": "r4",
+        "cells": {
+         "ten": "Điện, nước, internet"
+        }
+       },
+       {
+        "id": "r5",
+        "cells": {
+         "ten": "Quảng cáo, bán hàng"
+        }
+       },
+       {
+        "id": "r6",
+        "cells": {
+         "ten": "Trả nợ vay và lãi"
+        }
+       },
+       {
+        "id": "r7",
+        "cells": {
+         "ten": "Thuế, phí"
+        }
+       },
+       {
+        "id": "r8",
+        "cells": {
+         "ten": "Chi khác"
+        }
+       },
+       {
+        "id": "ra",
+        "cells": {
+         "ten": "Tổng tiền ra"
+        },
+        "sum": "SUM([r1]:[r8])",
+        "bold": true
+       },
+       {
+        "id": "rong",
+        "cells": {
+         "ten": "Tiền tăng, giảm trong tháng"
+        },
+        "sum": "[vao]-[ra]",
+        "bold": true
+       },
+       {
+        "id": "cuoi",
+        "cells": {
+         "ten": "Tiền cuối kỳ"
+        },
+        "sum": "[dau]+[rong]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "ngan-sach-nam",
+   "name": "Ngân sách năm của đơn vị",
+   "group": "Tài chính, đầu tư",
+   "use": "lập ngân sách, dự toán thu chi 12 tháng cho công ty, phòng ban",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ns",
+     "name": "Ngân sách",
+     "title": "NGÂN SÁCH NĂM",
+     "unit": true,
+     "period": "Năm ...",
+     "signs": [
+      "Người lập biểu",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Khoản mục",
+       "width": 36,
+       "ask": false
+      },
+      {
+       "key": "t1",
+       "title": "Tháng 1",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t2",
+       "title": "Tháng 2",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t3",
+       "title": "Tháng 3",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t4",
+       "title": "Tháng 4",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t5",
+       "title": "Tháng 5",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t6",
+       "title": "Tháng 6",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t7",
+       "title": "Tháng 7",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t8",
+       "title": "Tháng 8",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t9",
+       "title": "Tháng 9",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t10",
+       "title": "Tháng 10",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t11",
+       "title": "Tháng 11",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t12",
+       "title": "Tháng 12",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "nam",
+       "title": "Cả năm",
+       "kind": "money",
+       "width": 17,
+       "formula": "SUM({t1}:{t12})"
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "ten": "Nguồn thu"
+        },
+        "section": true
+       },
+       {
+        "id": "v1",
+        "cells": {
+         "ten": "Doanh thu bán hàng"
+        }
+       },
+       {
+        "id": "v2",
+        "cells": {
+         "ten": "Doanh thu dịch vụ"
+        }
+       },
+       {
+        "id": "v3",
+        "cells": {
+         "ten": "Thu khác"
+        }
+       },
+       {
+        "id": "vao",
+        "cells": {
+         "ten": "Tổng thu"
+        },
+        "sum": "SUM([v1]:[v3])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "ten": "Khoản chi"
+        },
+        "section": true
+       },
+       {
+        "id": "r1",
+        "cells": {
+         "ten": "Lương và bảo hiểm"
+        }
+       },
+       {
+        "id": "r2",
+        "cells": {
+         "ten": "Thuê văn phòng"
+        }
+       },
+       {
+        "id": "r3",
+        "cells": {
+         "ten": "Điện, nước, viễn thông"
+        }
+       },
+       {
+        "id": "r4",
+        "cells": {
+         "ten": "Văn phòng phẩm"
+        }
+       },
+       {
+        "id": "r5",
+        "cells": {
+         "ten": "Quảng cáo, tiếp khách"
+        }
+       },
+       {
+        "id": "r6",
+        "cells": {
+         "ten": "Công tác phí, đi lại"
+        }
+       },
+       {
+        "id": "r7",
+        "cells": {
+         "ten": "Sửa chữa, bảo trì"
+        }
+       },
+       {
+        "id": "r8",
+        "cells": {
+         "ten": "Đào tạo"
+        }
+       },
+       {
+        "id": "r9",
+        "cells": {
+         "ten": "Chi khác"
+        }
+       },
+       {
+        "id": "ra",
+        "cells": {
+         "ten": "Tổng chi"
+        },
+        "sum": "SUM([r1]:[r9])",
+        "bold": true
+       },
+       {
+        "id": "con",
+        "cells": {
+         "ten": "Chênh lệch thu chi"
+        },
+        "sum": "[vao]-[ra]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "ngan-sach-thuc-te",
+   "name": "So sánh ngân sách và thực chi",
+   "group": "Tài chính, đầu tư",
+   "use": "dự toán so với thực tế từng khoản, chênh lệch, phần trăm đã dùng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ss",
+     "name": "Ngân sách",
+     "title": "SO SÁNH NGÂN SÁCH VÀ THỰC CHI",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}<0)",
+       "color": "red"
+      }
+     ],
+     "charts": [
+      {
+       "type": "column",
+       "title": "Ngân sách và thực chi",
+       "names": "ten",
+       "values": [
+        "ns",
+        "tt"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Khoản mục",
+       "width": 34,
+       "write": true
+      },
+      {
+       "key": "ns",
+       "title": "Ngân sách",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Thực chi",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn lại",
+       "kind": "money",
+       "formula": "{ns}-{tt}",
+       "when": [
+        "ns"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Đã dùng",
+       "kind": "percent",
+       "formula": "IF({ns}=0,\"\",{tt}/{ns})",
+       "when": [
+        "ns"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 26
+      }
+     ],
+     "rows": {
+      "open": 12,
+      "suggest": 8
+     }
+    }
+   ]
+  },
+  {
+   "id": "lai-lo-thang",
+   "name": "Báo cáo lãi lỗ 12 tháng",
+   "group": "Tài chính, đầu tư",
+   "use": "lãi lỗ của cửa hàng, công ty nhỏ theo tháng: doanh thu, giá vốn, chi phí, lợi nhuận",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ll",
+     "name": "Lãi lỗ",
+     "title": "BÁO CÁO LÃI LỖ",
+     "unit": true,
+     "period": "Năm ...",
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Khoản mục",
+       "width": 36,
+       "ask": false
+      },
+      {
+       "key": "t1",
+       "title": "Tháng 1",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t2",
+       "title": "Tháng 2",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t3",
+       "title": "Tháng 3",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t4",
+       "title": "Tháng 4",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t5",
+       "title": "Tháng 5",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t6",
+       "title": "Tháng 6",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t7",
+       "title": "Tháng 7",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t8",
+       "title": "Tháng 8",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t9",
+       "title": "Tháng 9",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t10",
+       "title": "Tháng 10",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t11",
+       "title": "Tháng 11",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "t12",
+       "title": "Tháng 12",
+       "kind": "money",
+       "width": 14,
+       "by_row": true
+      },
+      {
+       "key": "nam",
+       "title": "Cả năm",
+       "kind": "money",
+       "width": 17,
+       "formula": "SUM({t1}:{t12})"
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "dt",
+        "cells": {
+         "ten": "Doanh thu"
+        }
+       },
+       {
+        "id": "von",
+        "cells": {
+         "ten": "Giá vốn hàng bán"
+        }
+       },
+       {
+        "id": "gop",
+        "cells": {
+         "ten": "Lãi gộp"
+        },
+        "sum": "[dt]-[von]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "ten": "Chi phí"
+        },
+        "section": true
+       },
+       {
+        "id": "c1",
+        "cells": {
+         "ten": "Lương"
+        }
+       },
+       {
+        "id": "c2",
+        "cells": {
+         "ten": "Mặt bằng"
+        }
+       },
+       {
+        "id": "c3",
+        "cells": {
+         "ten": "Điện, nước, internet"
+        }
+       },
+       {
+        "id": "c4",
+        "cells": {
+         "ten": "Quảng cáo"
+        }
+       },
+       {
+        "id": "c5",
+        "cells": {
+         "ten": "Vận chuyển"
+        }
+       },
+       {
+        "id": "c6",
+        "cells": {
+         "ten": "Khấu hao, sửa chữa"
+        }
+       },
+       {
+        "id": "c7",
+        "cells": {
+         "ten": "Chi khác"
+        }
+       },
+       {
+        "id": "cp",
+        "cells": {
+         "ten": "Tổng chi phí"
+        },
+        "sum": "SUM([c1]:[c7])",
+        "bold": true
+       },
+       {
+        "id": "lai",
+        "cells": {
+         "ten": "Lợi nhuận trước thuế"
+        },
+        "sum": "[gop]-[cp]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "hoa-von",
+   "name": "Bảng tính điểm hòa vốn",
+   "group": "Tài chính, đầu tư",
+   "use": "bán bao nhiêu sản phẩm thì hòa vốn, thời gian hoàn vốn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "hv",
+     "name": "Hòa vốn",
+     "title": "PHÂN TÍCH ĐIỂM HÒA VỐN",
+     "inputs": [
+      {
+       "key": "co_dinh",
+       "label": "Chi phí cố định một tháng",
+       "kind": "money"
+      },
+      {
+       "key": "gia",
+       "label": "Giá bán một sản phẩm",
+       "kind": "money"
+      },
+      {
+       "key": "bien",
+       "label": "Chi phí biến đổi một sản phẩm",
+       "kind": "money"
+      },
+      {
+       "key": "von",
+       "label": "Vốn đầu tư ban đầu",
+       "kind": "money"
+      },
+      {
+       "key": "ban",
+       "label": "Số lượng bán dự kiến một tháng",
+       "kind": "number"
+      },
+      {
+       "key": "hoa",
+       "label": "Số lượng bán để hòa vốn một tháng",
+       "kind": "int",
+       "formula": "IF({$gia}<={$bien},\"\",ROUNDUP({$co_dinh}/({$gia}-{$bien}),0))",
+       "when": [
+        "$co_dinh",
+        "$gia",
+        "$bien"
+       ]
+      },
+      {
+       "key": "dt",
+       "label": "Doanh thu hòa vốn một tháng",
+       "kind": "money",
+       "formula": "{$hoa}*{$gia}",
+       "when": [
+        "$hoa"
+       ]
+      },
+      {
+       "key": "lai",
+       "label": "Lãi một tháng theo dự kiến",
+       "kind": "money",
+       "formula": "{$ban}*({$gia}-{$bien})-{$co_dinh}",
+       "when": [
+        "$ban",
+        "$gia",
+        "$bien",
+        "$co_dinh"
+       ]
+      },
+      {
+       "key": "thang",
+       "label": "Số tháng hoàn vốn",
+       "kind": "number",
+       "formula": "IF({$lai}<=0,\"\",{$von}/{$lai})",
+       "when": [
+        "$von",
+        "$lai"
+       ]
+      }
+     ],
+     "charts": [
+      {
+       "type": "line",
+       "title": "Doanh thu và lãi lỗ theo số lượng",
+       "names": "sl",
+       "values": [
+        "dt",
+        "cd",
+        "bd",
+        "lai"
+       ]
+      }
+     ],
+     "marks": [
+      {
+       "column": "lai",
+       "if": "AND({lai}<>\"\",{lai}<0)",
+       "color": "red"
+      },
+      {
+       "column": "lai",
+       "if": "AND({lai}<>\"\",{lai}>=0)",
+       "color": "green"
+      }
+     ],
+     "columns": [
+      {
+       "key": "sl",
+       "title": "Số lượng bán",
+       "kind": "int",
+       "width": 16,
+       "formula": "ROUND({$hoa}*{#}/5,0)",
+       "when": [
+        "$hoa"
+       ]
+      },
+      {
+       "key": "dt",
+       "title": "Doanh thu",
+       "kind": "money",
+       "width": 20,
+       "formula": "{sl}*{$gia}",
+       "when": [
+        "sl"
+       ]
+      },
+      {
+       "key": "cd",
+       "title": "Chi phí cố định",
+       "kind": "money",
+       "width": 20,
+       "formula": "{$co_dinh}",
+       "when": [
+        "sl"
+       ]
+      },
+      {
+       "key": "bd",
+       "title": "Chi phí biến đổi",
+       "kind": "money",
+       "width": 20,
+       "formula": "{sl}*{$bien}",
+       "when": [
+        "sl"
+       ]
+      },
+      {
+       "key": "lai",
+       "title": "Lãi, lỗ",
+       "kind": "money",
+       "width": 20,
+       "formula": "{dt}-{cd}-{bd}",
+       "when": [
+        "dt"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "hieu-qua-dau-tu",
+   "name": "Bảng phân tích hiệu quả đầu tư (NPV, IRR)",
+   "group": "Tài chính, đầu tư",
+   "use": "dòng tiền dự án 10 năm, NPV, IRR, thời gian hoàn vốn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dt",
+     "name": "Hiệu quả đầu tư",
+     "title": "PHÂN TÍCH HIỆU QUẢ ĐẦU TƯ",
+     "inputs": [
+      {
+       "key": "r",
+       "label": "Lãi suất chiết khấu một năm",
+       "kind": "rate"
+      },
+      {
+       "key": "npv",
+       "label": "NPV",
+       "kind": "money",
+       "formula": "SUM({pv:all})"
+      },
+      {
+       "key": "irr",
+       "label": "IRR",
+       "kind": "rate",
+       "formula": "IFERROR(IRR({rong:all}),\"\")"
+      }
+     ],
+     "marks": [
+      {
+       "column": "luy",
+       "if": "{luy}<0",
+       "color": "red"
+      }
+     ],
+     "notes": [
+      "Năm 0 là năm bỏ vốn. Dự án đáng làm khi NPV lớn hơn 0 và IRR cao hơn lãi suất chiết khấu."
+     ],
+     "charts": [
+      {
+       "type": "column",
+       "title": "Dòng tiền thuần từng năm",
+       "names": "nam",
+       "values": [
+        "rong"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "nam",
+       "title": "Năm thứ",
+       "kind": "int",
+       "width": 9,
+       "formula": "{#}-1"
+      },
+      {
+       "key": "thu",
+       "title": "Tiền thu",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "chi",
+       "title": "Tiền chi, vốn đầu tư",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "rong",
+       "title": "Dòng tiền thuần",
+       "kind": "money",
+       "width": 18,
+       "formula": "{thu}-{chi}",
+       "total": true
+      },
+      {
+       "key": "hs",
+       "title": "Hệ số chiết khấu",
+       "kind": "number",
+       "width": 12,
+       "formula": "1/(1+{$r})^{nam}",
+       "when": [
+        "$r"
+       ]
+      },
+      {
+       "key": "pv",
+       "title": "Giá trị hiện tại",
+       "kind": "money",
+       "width": 18,
+       "formula": "{rong}*{hs}",
+       "when": [
+        "hs"
+       ],
+       "total": true
+      },
+      {
+       "key": "luy",
+       "title": "Lũy kế",
+       "kind": "money",
+       "width": 18,
+       "formula": "SUM({rong:up})"
+      }
+     ],
+     "rows": {
+      "open": 11,
+      "keep": true
+     }
+    }
+   ]
+  },
+  {
+   "id": "vay-du-no-giam",
+   "name": "Lịch trả nợ vay, dư nợ giảm dần",
+   "group": "Tài chính, đầu tư",
+   "use": "vay ngân hàng, vay mua nhà, trả góp: gốc đều, lãi tính trên dư nợ giảm dần; dùng khi không nói cách tính",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "v",
+     "name": "Trả nợ",
+     "title": "LỊCH TRẢ NỢ VAY (DƯ NỢ GIẢM DẦN)",
+     "inputs": [
+      {
+       "key": "so",
+       "label": "Số tiền vay",
+       "kind": "money"
+      },
+      {
+       "key": "r",
+       "label": "Lãi suất một năm",
+       "kind": "rate",
+       "yearly": true
+      },
+      {
+       "key": "n",
+       "label": "Số tháng vay",
+       "kind": "int",
+       "months": 600
+      }
+     ],
+     "charts": [
+      {
+       "type": "line",
+       "title": "Dư nợ còn lại",
+       "names": "ky",
+       "values": [
+        "cuoi"
+       ]
+      }
+     ],
+     "notes": [
+      "Gốc trả đều mỗi tháng, lãi tính trên dư nợ còn lại. Lãi suất thả nổi thì sửa công thức từ kỳ đổi lãi suất."
+     ],
+     "columns": [
+      {
+       "key": "ky",
+       "title": "Kỳ",
+       "kind": "int",
+       "width": 7,
+       "formula": "IF({#}<={$n},{#},\"\")"
+      },
+      {
+       "key": "dau",
+       "title": "Dư nợ đầu kỳ",
+       "kind": "money",
+       "width": 18,
+       "formula": "{cuoi:prev}",
+       "when": [
+        "ky"
+       ],
+       "first": "{$so}"
+      },
+      {
+       "key": "goc",
+       "title": "Trả gốc",
+       "kind": "money",
+       "width": 18,
+       "formula": "IF({#}={$n},{dau},ROUND({$so}/{$n},0))",
+       "when": [
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "lai",
+       "title": "Trả lãi",
+       "kind": "money",
+       "width": 18,
+       "formula": "ROUND({dau}*{$r}/12,0)",
+       "when": [
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "tra",
+       "title": "Tổng trả trong kỳ",
+       "kind": "money",
+       "width": 18,
+       "formula": "{goc}+{lai}",
+       "when": [
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "cuoi",
+       "title": "Dư nợ cuối kỳ",
+       "kind": "money",
+       "width": 18,
+       "formula": "{dau}-{goc}",
+       "when": [
+        "ky"
+       ]
+      }
+     ],
+     "rows": {
+      "count": "n",
+      "else": 24,
+      "most": 360
+     }
+    }
+   ]
+  },
+  {
+   "id": "vay-tra-deu",
+   "name": "Lịch trả góp đều hằng tháng",
+   "group": "Tài chính, đầu tư",
+   "use": "trả góp số tiền bằng nhau mỗi tháng (PMT, niên kim)",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "v",
+     "name": "Trả góp",
+     "title": "LỊCH TRẢ GÓP ĐỀU HẰNG THÁNG",
+     "inputs": [
+      {
+       "key": "so",
+       "label": "Số tiền vay",
+       "kind": "money"
+      },
+      {
+       "key": "r",
+       "label": "Lãi suất một năm",
+       "kind": "rate",
+       "yearly": true
+      },
+      {
+       "key": "n",
+       "label": "Số tháng vay",
+       "kind": "int",
+       "months": 600
+      },
+      {
+       "key": "deu",
+       "label": "Số tiền trả mỗi tháng",
+       "kind": "money",
+       "formula": "IF({$r}=0,ROUND({$so}/{$n},0),ROUND(-PMT({$r}/12,{$n},{$so}),0))",
+       "when": [
+        "$so",
+        "$r",
+        "$n"
+       ]
+      }
+     ],
+     "charts": [
+      {
+       "type": "line",
+       "title": "Dư nợ còn lại",
+       "names": "ky",
+       "values": [
+        "cuoi"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "ky",
+       "title": "Kỳ",
+       "kind": "int",
+       "width": 7,
+       "formula": "IF({#}<={$n},{#},\"\")"
+      },
+      {
+       "key": "dau",
+       "title": "Dư nợ đầu kỳ",
+       "kind": "money",
+       "width": 18,
+       "formula": "{cuoi:prev}",
+       "when": [
+        "ky"
+       ],
+       "first": "{$so}"
+      },
+      {
+       "key": "goc",
+       "title": "Trả gốc",
+       "kind": "money",
+       "width": 18,
+       "formula": "IF({#}={$n},{dau},{$deu}-ROUND({dau}*{$r}/12,0))",
+       "when": [
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "lai",
+       "title": "Trả lãi",
+       "kind": "money",
+       "width": 18,
+       "formula": "ROUND({dau}*{$r}/12,0)",
+       "when": [
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "tra",
+       "title": "Tổng trả trong kỳ",
+       "kind": "money",
+       "width": 18,
+       "formula": "{goc}+{lai}",
+       "when": [
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "cuoi",
+       "title": "Dư nợ cuối kỳ",
+       "kind": "money",
+       "width": 18,
+       "formula": "{dau}-{goc}",
+       "when": [
+        "ky"
+       ]
+      }
+     ],
+     "rows": {
+      "count": "n",
+      "else": 24,
+      "most": 360
+     }
+    }
+   ]
+  },
+  {
+   "id": "tiet-kiem",
+   "name": "Bảng tính gửi tiết kiệm, lãi kép",
+   "group": "Tài chính, đầu tư",
+   "use": "gửi tiết kiệm hằng tháng, lãi kép, bao lâu đủ tiền",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tk",
+     "name": "Tiết kiệm",
+     "title": "BẢNG TÍNH TIẾT KIỆM",
+     "inputs": [
+      {
+       "key": "so",
+       "label": "Số tiền gửi ban đầu",
+       "kind": "money"
+      },
+      {
+       "key": "them",
+       "label": "Gửi thêm mỗi tháng",
+       "kind": "money"
+      },
+      {
+       "key": "r",
+       "label": "Lãi suất một năm",
+       "kind": "rate",
+       "yearly": true
+      },
+      {
+       "key": "n",
+       "label": "Số tháng gửi",
+       "kind": "int",
+       "months": 600
+      }
+     ],
+     "charts": [
+      {
+       "type": "line",
+       "title": "Số dư tiết kiệm",
+       "names": "ky",
+       "values": [
+        "cuoi"
+       ]
+      }
+     ],
+     "notes": [
+      "Lãi nhập gốc mỗi tháng. Tiền gửi thêm bắt đầu có lãi từ tháng sau."
+     ],
+     "columns": [
+      {
+       "key": "ky",
+       "title": "Tháng",
+       "kind": "int",
+       "width": 8,
+       "formula": "IF({#}<={$n},{#},\"\")"
+      },
+      {
+       "key": "dau",
+       "title": "Số dư đầu tháng",
+       "kind": "money",
+       "width": 18,
+       "formula": "{cuoi:prev}",
+       "when": [
+        "ky"
+       ],
+       "first": "{$so}"
+      },
+      {
+       "key": "gui",
+       "title": "Gửi thêm",
+       "kind": "money",
+       "width": 18,
+       "formula": "{$them}",
+       "when": [
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "lai",
+       "title": "Tiền lãi",
+       "kind": "money",
+       "width": 18,
+       "formula": "ROUND({dau}*{$r}/12,0)",
+       "when": [
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "cuoi",
+       "title": "Số dư cuối tháng",
+       "kind": "money",
+       "width": 18,
+       "formula": "{dau}+{gui}+{lai}",
+       "when": [
+        "ky"
+       ]
+      }
+     ],
+     "rows": {
+      "count": "n",
+      "else": 24,
+      "most": 360
+     }
+    }
+   ]
+  },
+  {
+   "id": "danh-muc-dau-tu",
+   "name": "Bảng theo dõi danh mục đầu tư",
+   "group": "Tài chính, đầu tư",
+   "use": "cổ phiếu, vàng, quỹ, coin: giá mua, giá hiện tại, lãi lỗ, tỷ trọng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dm",
+     "name": "Danh mục",
+     "title": "DANH MỤC ĐẦU TƯ",
+     "marks": [
+      {
+       "column": "lai",
+       "if": "AND({lai}<>\"\",{lai}<0)",
+       "color": "red"
+      },
+      {
+       "column": "lai",
+       "if": "AND({lai}<>\"\",{lai}>0)",
+       "color": "green"
+      }
+     ],
+     "notes": [
+      "Giá hiện tại do người dùng tự cập nhật; bảng chỉ để theo dõi, không phải lời khuyên đầu tư."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ma",
+       "title": "Mã, tên tài sản",
+       "width": 22
+      },
+      {
+       "key": "loai",
+       "title": "Loại",
+       "width": 14
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày mua",
+       "kind": "date"
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number"
+      },
+      {
+       "key": "mua",
+       "title": "Giá mua",
+       "kind": "money"
+      },
+      {
+       "key": "von",
+       "title": "Vốn",
+       "kind": "money",
+       "formula": "{sl}*{mua}",
+       "when": [
+        "sl",
+        "mua"
+       ],
+       "total": true
+      },
+      {
+       "key": "nay",
+       "title": "Giá hiện tại",
+       "kind": "money"
+      },
+      {
+       "key": "gt",
+       "title": "Giá trị hiện tại",
+       "kind": "money",
+       "formula": "{sl}*{nay}",
+       "when": [
+        "sl",
+        "nay"
+       ],
+       "total": true
+      },
+      {
+       "key": "lai",
+       "title": "Lãi, lỗ",
+       "kind": "money",
+       "formula": "{gt}-{von}",
+       "when": [
+        "gt",
+        "von"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Lãi, lỗ (%)",
+       "kind": "rate",
+       "formula": "IF({von}=0,\"\",{lai}/{von})",
+       "when": [
+        "lai",
+        "von"
+       ]
+      },
+      {
+       "key": "tt",
+       "title": "Tỷ trọng",
+       "kind": "rate",
+       "formula": "IF({gt:sum}=0,\"\",{gt}/{gt:sum})",
+       "when": [
+        "gt"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "ke-hoach-kinh-doanh",
+   "name": "Kế hoạch tài chính khởi nghiệp",
+   "group": "Tài chính, đầu tư",
+   "use": "mở quán, mở cửa hàng: vốn đầu tư ban đầu, chi phí tháng, doanh thu dự kiến, hoàn vốn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "von",
+     "name": "Vốn ban đầu",
+     "title": "VỐN ĐẦU TƯ BAN ĐẦU",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Khoản đầu tư",
+       "width": 36,
+       "write": true
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number"
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money"
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 12,
+      "suggest": 8
+     }
+    },
+    {
+     "id": "cp",
+     "name": "Chi phí tháng",
+     "title": "CHI PHÍ HẰNG THÁNG",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Khoản chi hằng tháng",
+       "width": 36,
+       "write": true
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 10,
+      "suggest": 7
+     }
+    },
+    {
+     "id": "kq",
+     "name": "Kết quả dự kiến",
+     "title": "KẾT QUẢ DỰ KIẾN",
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Chỉ tiêu",
+       "width": 48,
+       "ask": false
+      },
+      {
+       "key": "gt",
+       "title": "Giá trị",
+       "kind": "number",
+       "width": 20,
+       "by_row": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "khach",
+        "cells": {
+         "ten": "Số khách, số đơn một ngày"
+        }
+       },
+       {
+        "id": "chi",
+        "cells": {
+         "ten": "Doanh thu trung bình một khách (đồng)"
+        }
+       },
+       {
+        "id": "ngay",
+        "cells": {
+         "ten": "Số ngày bán một tháng"
+        }
+       },
+       {
+        "id": "ty",
+        "cells": {
+         "ten": "Giá vốn trên doanh thu (%)"
+        }
+       },
+       {
+        "id": "dt",
+        "cells": {
+         "ten": "Doanh thu một tháng"
+        },
+        "sum": "[khach]*[chi]*[ngay]",
+        "bold": true
+       },
+       {
+        "id": "gv",
+        "cells": {
+         "ten": "Giá vốn một tháng"
+        },
+        "sum": "[dt]*[ty]/100",
+        "bold": true
+       },
+       {
+        "id": "cp",
+        "cells": {
+         "ten": "Chi phí một tháng"
+        },
+        "sum": "{cp!tien:sum}",
+        "bold": true
+       },
+       {
+        "id": "lai",
+        "cells": {
+         "ten": "Lợi nhuận một tháng"
+        },
+        "sum": "[dt]-[gv]-[cp]",
+        "bold": true
+       },
+       {
+        "id": "von",
+        "cells": {
+         "ten": "Vốn đầu tư ban đầu"
+        },
+        "sum": "{von!tien:sum}",
+        "bold": true
+       },
+       {
+        "id": "hv",
+        "cells": {
+         "ten": "Số tháng hoàn vốn"
+        },
+        "sum": "IF([lai]<=0,\"Chưa có lãi\",[von]/[lai])",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "chi-phi-thue-bao",
+   "name": "Bảng theo dõi chi phí định kỳ",
+   "group": "Tài chính, đầu tư",
+   "use": "phần mềm, thuê bao, hợp đồng dịch vụ trả hằng tháng, hằng năm, ngày gia hạn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tb",
+     "name": "Chi phí định kỳ",
+     "title": "CHI PHÍ ĐỊNH KỲ",
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}<=15)",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Dịch vụ, hợp đồng",
+       "width": 30
+      },
+      {
+       "key": "ncc",
+       "title": "Nhà cung cấp",
+       "width": 22
+      },
+      {
+       "key": "ky",
+       "title": "Kỳ trả (tháng)",
+       "kind": "int",
+       "width": 9
+      },
+      {
+       "key": "tien",
+       "title": "Tiền mỗi kỳ",
+       "kind": "money"
+      },
+      {
+       "key": "thang",
+       "title": "Quy ra một tháng",
+       "kind": "money",
+       "formula": "IF({ky}=0,\"\",{tien}/{ky})",
+       "when": [
+        "ky",
+        "tien"
+       ],
+       "total": true
+      },
+      {
+       "key": "nam",
+       "title": "Quy ra một năm",
+       "kind": "money",
+       "formula": "{thang}*12",
+       "when": [
+        "thang"
+       ],
+       "total": true
+      },
+      {
+       "key": "han",
+       "title": "Ngày gia hạn",
+       "kind": "date"
+      },
+      {
+       "key": "con",
+       "title": "Còn (ngày)",
+       "kind": "int",
+       "formula": "{han}-TODAY()",
+       "when": [
+        "han"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "chi-phi-hoat-dong",
+   "name": "Bảng chi phí hoạt động theo tháng",
+   "group": "Tài chính, đầu tư",
+   "use": "chi phí của quán, cửa hàng, công ty theo từng tháng: nguyên liệu, lương, mặt bằng, điện nước; tổng và tỷ trọng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "cp",
+     "name": "Chi phí",
+     "title": "CHI PHÍ HOẠT ĐỘNG THEO THÁNG",
+     "unit": true,
+     "period": "Năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Khoản chi",
+       "width": 28
+      },
+      {
+       "key": "t1",
+       "title": "Tháng 1",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t2",
+       "title": "Tháng 2",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t3",
+       "title": "Tháng 3",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t4",
+       "title": "Tháng 4",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t5",
+       "title": "Tháng 5",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t6",
+       "title": "Tháng 6",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t7",
+       "title": "Tháng 7",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t8",
+       "title": "Tháng 8",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t9",
+       "title": "Tháng 9",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t10",
+       "title": "Tháng 10",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t11",
+       "title": "Tháng 11",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "t12",
+       "title": "Tháng 12",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "tong",
+       "title": "Cộng",
+       "kind": "money",
+       "width": 15,
+       "formula": "SUM({t1}:{t12})",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ trọng",
+       "kind": "rate",
+       "formula": "IF({tong:sum}=0,\"\",{tong}/{tong:sum})",
+       "when": [
+        "ten"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  }
+ ]
+}

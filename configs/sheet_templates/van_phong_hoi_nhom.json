@@ -1,0 +1,1111 @@
+{
+ "about": "Văn phòng, tổ dân phố, hội nhóm",
+ "templates": [
+  {
+   "id": "danh-sach-ho-dan",
+   "name": "Danh sách hộ dân",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "tổ dân phố, thôn, chung cư: chủ hộ, địa chỉ, số nhân khẩu, điện thoại",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "hd",
+     "name": "Hộ dân",
+     "title": "DANH SÁCH HỘ DÂN",
+     "unit": true,
+     "period": "Năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Chủ hộ",
+       "width": 26
+      },
+      {
+       "key": "dc",
+       "title": "Địa chỉ, số nhà",
+       "width": 30
+      },
+      {
+       "key": "nk",
+       "title": "Số nhân khẩu",
+       "kind": "int",
+       "width": 9,
+       "total": true
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "loai",
+       "title": "Cư trú",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Thường trú",
+        "Tạm trú"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 26
+      }
+     ],
+     "rows": {
+      "open": 40
+     }
+    }
+   ]
+  },
+  {
+   "id": "thu-dong-gop",
+   "name": "Bảng thu các khoản đóng góp",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "thu quỹ tổ dân phố, thôn, chung cư, hội theo hộ hoặc theo người: phải thu, đã thu, còn thiếu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dg",
+     "name": "Đóng góp",
+     "title": "BẢNG THU CÁC KHOẢN ĐÓNG GÓP",
+     "unit": true,
+     "period": "Năm ...",
+     "inputs": [
+      {
+       "key": "kh",
+       "label": "Khoản thu"
+      }
+     ],
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}>0)",
+       "color": "yellow"
+      }
+     ],
+     "signs": [
+      "Người thu",
+      "Người phụ trách"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên, chủ hộ",
+       "width": 26
+      },
+      {
+       "key": "dc",
+       "title": "Địa chỉ, đơn vị",
+       "width": 24
+      },
+      {
+       "key": "phai",
+       "title": "Phải đóng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "da",
+       "title": "Đã đóng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn thiếu",
+       "kind": "money",
+       "formula": "{phai}-{da}",
+       "when": [
+        "phai"
+       ],
+       "total": true
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày đóng",
+       "kind": "date"
+      },
+      {
+       "key": "ky",
+       "title": "Ký nhận",
+       "kind": "short",
+       "ask": false
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 40
+     }
+    }
+   ]
+  },
+  {
+   "id": "danh-sach-ky-nhan",
+   "name": "Danh sách ký nhận",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "ký nhận quà, tiền, tài liệu, thiết bị",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "kn",
+     "name": "Ký nhận",
+     "title": "DANH SÁCH KÝ NHẬN",
+     "unit": true,
+     "period": "Ngày ... tháng ... năm ...",
+     "signs": [
+      "Người lập",
+      "Người phụ trách"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 28
+      },
+      {
+       "key": "dv",
+       "title": "Đơn vị, địa chỉ",
+       "width": 30
+      },
+      {
+       "key": "nd",
+       "title": "Nội dung nhận",
+       "width": 26
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ky",
+       "title": "Ký nhận",
+       "kind": "short",
+       "width": 16,
+       "ask": false
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "diem-danh-hop",
+   "name": "Danh sách điểm danh cuộc họp",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "người dự họp, đơn vị, chức vụ, ký tên",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dd",
+     "name": "Điểm danh",
+     "title": "DANH SÁCH ĐIỂM DANH",
+     "unit": true,
+     "period": "Ngày ... tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "ch",
+       "label": "Cuộc họp"
+      },
+      {
+       "key": "dd",
+       "label": "Địa điểm"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Số người có mặt",
+       "cells": {
+        "co": "COUNTIF({co:all},\"Có mặt\")+COUNTIF({co:all},\"Đi muộn\")"
+       }
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 28
+      },
+      {
+       "key": "cv",
+       "title": "Chức vụ, đơn vị",
+       "width": 32
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "co",
+       "title": "Có mặt",
+       "kind": "choice",
+       "width": 11,
+       "options": [
+        "Có mặt",
+        "Vắng",
+        "Đi muộn"
+       ]
+      },
+      {
+       "key": "ky",
+       "title": "Ký tên",
+       "kind": "short",
+       "width": 16,
+       "ask": false
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 30
+     }
+    }
+   ]
+  },
+  {
+   "id": "lich-cong-tac-tuan",
+   "name": "Lịch công tác tuần",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "lịch làm việc, lịch họp trong tuần theo sáng, chiều",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "lt",
+     "name": "Lịch tuần",
+     "title": "LỊCH CÔNG TÁC TUẦN",
+     "unit": true,
+     "period": "Tuần từ ngày ... đến ngày ...",
+     "columns": [
+      {
+       "key": "buoi",
+       "title": "Ngày, buổi",
+       "kind": "short",
+       "width": 18,
+       "ask": false
+      },
+      {
+       "key": "gio",
+       "title": "Giờ",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "nd",
+       "title": "Nội dung",
+       "width": 42
+      },
+      {
+       "key": "tp",
+       "title": "Thành phần",
+       "width": 28
+      },
+      {
+       "key": "dd",
+       "title": "Địa điểm",
+       "width": 22
+      },
+      {
+       "key": "ct",
+       "title": "Chủ trì",
+       "width": 20
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "d2s",
+        "cells": {
+         "buoi": "Thứ Hai - sáng"
+        }
+       },
+       {
+        "id": "d2c",
+        "cells": {
+         "buoi": "Thứ Hai - chiều"
+        }
+       },
+       {
+        "id": "d3s",
+        "cells": {
+         "buoi": "Thứ Ba - sáng"
+        }
+       },
+       {
+        "id": "d3c",
+        "cells": {
+         "buoi": "Thứ Ba - chiều"
+        }
+       },
+       {
+        "id": "d4s",
+        "cells": {
+         "buoi": "Thứ Tư - sáng"
+        }
+       },
+       {
+        "id": "d4c",
+        "cells": {
+         "buoi": "Thứ Tư - chiều"
+        }
+       },
+       {
+        "id": "d5s",
+        "cells": {
+         "buoi": "Thứ Năm - sáng"
+        }
+       },
+       {
+        "id": "d5c",
+        "cells": {
+         "buoi": "Thứ Năm - chiều"
+        }
+       },
+       {
+        "id": "d6s",
+        "cells": {
+         "buoi": "Thứ Sáu - sáng"
+        }
+       },
+       {
+        "id": "d6c",
+        "cells": {
+         "buoi": "Thứ Sáu - chiều"
+        }
+       },
+       {
+        "id": "d7s",
+        "cells": {
+         "buoi": "Thứ Bảy - sáng"
+        }
+       },
+       {
+        "id": "d7c",
+        "cells": {
+         "buoi": "Thứ Bảy - chiều"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "lich-truc",
+   "name": "Lịch trực",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "lịch trực cơ quan, bảo vệ, tổ dân phố, lễ tết theo ngày",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tr",
+     "name": "Lịch trực",
+     "title": "LỊCH TRỰC",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "signs": [
+      "Người lập",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "thu",
+       "title": "Thứ",
+       "kind": "short",
+       "width": 11,
+       "formula": "CHOOSE(WEEKDAY({ngay}),\"Chủ nhật\",\"Thứ Hai\",\"Thứ Ba\",\"Thứ Tư\",\"Thứ Năm\",\"Thứ Sáu\",\"Thứ Bảy\")",
+       "when": [
+        "ngay"
+       ]
+      },
+      {
+       "key": "ca",
+       "title": "Ca trực",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "ten",
+       "title": "Người trực",
+       "width": 26
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "ld",
+       "title": "Lãnh đạo trực",
+       "width": 24
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 31
+     }
+    }
+   ]
+  },
+  {
+   "id": "so-cong-van",
+   "name": "Sổ công văn đến, công văn đi",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "sổ theo dõi văn bản đến, văn bản đi của văn phòng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "den",
+     "name": "Văn bản đến",
+     "title": "SỔ VĂN BẢN ĐẾN",
+     "unit": true,
+     "period": "Năm ...",
+     "marks": [
+      {
+       "column": "han",
+       "if": "AND({han}<>\"\",{han}<TODAY(),{tt}<>\"Đã xong\")",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày đến",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "title": "Số, ký hiệu",
+       "kind": "short",
+       "width": 18
+      },
+      {
+       "key": "nvb",
+       "title": "Ngày văn bản",
+       "kind": "date"
+      },
+      {
+       "key": "noi",
+       "title": "Nơi gửi",
+       "width": 26
+      },
+      {
+       "key": "td",
+       "title": "Trích yếu nội dung",
+       "width": 44
+      },
+      {
+       "key": "nguoi",
+       "title": "Người xử lý",
+       "width": 20
+      },
+      {
+       "key": "han",
+       "title": "Hạn xử lý",
+       "kind": "date"
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 13,
+       "options": [
+        "Chưa xử lý",
+        "Đang xử lý",
+        "Đã xong"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    },
+    {
+     "id": "di",
+     "name": "Văn bản đi",
+     "title": "SỔ VĂN BẢN ĐI",
+     "unit": true,
+     "period": "Năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày gửi",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "title": "Số, ký hiệu",
+       "kind": "short",
+       "width": 18
+      },
+      {
+       "key": "nvb",
+       "title": "Ngày văn bản",
+       "kind": "date"
+      },
+      {
+       "key": "noi",
+       "title": "Nơi nhận",
+       "width": 26
+      },
+      {
+       "key": "td",
+       "title": "Trích yếu nội dung",
+       "width": 44
+      },
+      {
+       "key": "nguoi",
+       "title": "Người xử lý",
+       "width": 20
+      },
+      {
+       "key": "sl",
+       "title": "Số bản",
+       "kind": "int",
+       "width": 8
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "hoi-vien-hoi-phi",
+   "name": "Danh sách hội viên và hội phí",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "câu lạc bộ, hội, chi hội: hội viên, ngày vào, hội phí từng quý",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "hv",
+     "name": "Hội viên",
+     "title": "DANH SÁCH HỘI VIÊN VÀ HỘI PHÍ",
+     "unit": true,
+     "period": "Năm ...",
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}>0)",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "vao",
+       "title": "Ngày vào hội",
+       "kind": "date"
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "phai",
+       "title": "Hội phí năm",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "q1",
+       "title": "Quý 1",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "q2",
+       "title": "Quý 2",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "q3",
+       "title": "Quý 3",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "q4",
+       "title": "Quý 4",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn thiếu",
+       "kind": "money",
+       "width": 14,
+       "formula": "{phai}-SUM({q1}:{q4})",
+       "when": [
+        "phai"
+       ],
+       "total": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 30
+     }
+    }
+   ]
+  },
+  {
+   "id": "muon-tra",
+   "name": "Sổ theo dõi mượn trả",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "mượn trả thiết bị, sách, phòng họp, xe",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "mt",
+     "name": "Mượn trả",
+     "title": "SỔ THEO DÕI MƯỢN TRẢ",
+     "unit": true,
+     "marks": [
+      {
+       "column": "tt",
+       "if": "{tt}=\"Quá hạn\"",
+       "color": "red"
+      },
+      {
+       "column": "tt",
+       "if": "{tt}=\"Đã trả\"",
+       "color": "green"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Người mượn",
+       "width": 26
+      },
+      {
+       "key": "do",
+       "title": "Đồ mượn",
+       "width": 28
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "int"
+      },
+      {
+       "key": "muon",
+       "title": "Ngày mượn",
+       "kind": "date"
+      },
+      {
+       "key": "hen",
+       "title": "Hẹn trả",
+       "kind": "date"
+      },
+      {
+       "key": "tra",
+       "title": "Ngày trả",
+       "kind": "date"
+      },
+      {
+       "key": "tt",
+       "title": "Tình trạng",
+       "kind": "short",
+       "width": 12,
+       "formula": "IF({tra}<>\"\",\"Đã trả\",IF({hen}<TODAY(),\"Quá hạn\",\"Đang mượn\"))",
+       "when": [
+        "muon",
+        "hen"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "van-phong-pham",
+   "name": "Bảng cấp phát văn phòng phẩm",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "văn phòng phẩm từng phòng ban: số lượng, đơn giá, thành tiền",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "vpp",
+     "name": "Văn phòng phẩm",
+     "title": "CẤP PHÁT VĂN PHÒNG PHẨM",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "bp",
+       "title": "Phòng, người nhận",
+       "width": 24
+      },
+      {
+       "key": "ten",
+       "title": "Tên văn phòng phẩm",
+       "width": 28
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number"
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "ky",
+       "title": "Ký nhận",
+       "kind": "short",
+       "ask": false
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "danh-ba",
+   "name": "Danh bạ liên hệ",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "danh bạ điện thoại, email của cơ quan, nhóm, gia đình",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "db",
+     "name": "Danh bạ",
+     "title": "DANH BẠ LIÊN HỆ",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "cv",
+       "title": "Chức vụ, quan hệ",
+       "width": 22
+      },
+      {
+       "key": "dv",
+       "title": "Đơn vị",
+       "width": 26
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 15
+      },
+      {
+       "key": "email",
+       "title": "Email",
+       "width": 28
+      },
+      {
+       "key": "dc",
+       "title": "Địa chỉ",
+       "width": 32
+      },
+      {
+       "key": "sn",
+       "title": "Sinh nhật",
+       "kind": "date"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 30
+     }
+    }
+   ]
+  },
+  {
+   "id": "cong-tac-phi",
+   "name": "Bảng thanh toán công tác phí",
+   "group": "Văn phòng, tổ dân phố, hội nhóm",
+   "use": "chi phí chuyến công tác: vé, phòng nghỉ, phụ cấp, tạm ứng, còn được thanh toán",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ctp",
+     "name": "Công tác phí",
+     "title": "BẢNG THANH TOÁN CÔNG TÁC PHÍ",
+     "unit": true,
+     "inputs": [
+      {
+       "key": "ten",
+       "label": "Người đi công tác"
+      },
+      {
+       "key": "noi",
+       "label": "Nơi đến"
+      },
+      {
+       "key": "tg",
+       "label": "Thời gian"
+      },
+      {
+       "key": "ung",
+       "label": "Đã tạm ứng",
+       "kind": "money"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Tổng cộng",
+       "sums": true
+      },
+      {
+       "label": "Còn được thanh toán (số âm là phải nộp lại)",
+       "cells": {
+        "tien": "{tien:sum}-{$ung}"
+       }
+      }
+     ],
+     "signs": [
+      "Người đi công tác",
+      "Kế toán",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "nd",
+       "title": "Nội dung chi",
+       "width": 36
+      },
+      {
+       "key": "so",
+       "title": "Số chứng từ",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng, số ngày",
+       "kind": "number",
+       "width": 11
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá, mức chi",
+       "kind": "money"
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  }
+ ]
+}

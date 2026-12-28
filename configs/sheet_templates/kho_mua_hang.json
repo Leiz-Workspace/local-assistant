@@ -1,0 +1,1206 @@
+{
+ "about": "Kho, mua hàng",
+ "templates": [
+  {
+   "id": "nhap-xuat-ton",
+   "name": "Bảng nhập xuất tồn kho",
+   "group": "Kho, mua hàng",
+   "use": "quản lý kho nhiều mặt hàng: danh mục, nhập, xuất, tồn, báo sắp hết",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ton",
+     "name": "Tồn kho",
+     "title": "BẢNG NHẬP XUẤT TỒN KHO",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "marks": [
+      {
+       "column": "bao",
+       "if": "{bao}=\"Hết hàng\"",
+       "color": "red"
+      },
+      {
+       "column": "bao",
+       "if": "{bao}=\"Sắp hết\"",
+       "color": "yellow"
+      }
+     ],
+     "signs": [
+      "Thủ kho",
+      "Kế toán kho",
+      "Người duyệt"
+     ],
+     "notes": [
+      "Gõ đúng tên hàng của bảng này ở hai trang Nhập kho và Xuất kho thì số nhập, xuất tự cộng về đây."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ma",
+       "title": "Mã hàng",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ten",
+       "title": "Tên hàng",
+       "width": 30
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "dau",
+       "title": "Tồn đầu kỳ",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "nhap",
+       "title": "Nhập",
+       "kind": "number",
+       "formula": "SUMIF({nhap!ten:all},{ten},{nhap!sl:all})",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      },
+      {
+       "key": "xuat",
+       "title": "Xuất",
+       "kind": "number",
+       "formula": "SUMIF({xuat!ten:all},{ten},{xuat!sl:all})",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      },
+      {
+       "key": "cuoi",
+       "title": "Tồn cuối kỳ",
+       "kind": "number",
+       "formula": "{dau}+{nhap}-{xuat}",
+       "when": [
+        "nhap",
+        "xuat"
+       ],
+       "total": true
+      },
+      {
+       "key": "tien",
+       "title": "Giá trị tồn",
+       "kind": "money",
+       "formula": "{cuoi}*{gia}",
+       "when": [
+        "cuoi",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "min",
+       "title": "Mức tối thiểu",
+       "kind": "number"
+      },
+      {
+       "key": "bao",
+       "title": "Tình trạng",
+       "kind": "short",
+       "width": 13,
+       "formula": "IF({cuoi}<=0,\"Hết hàng\",IF({cuoi}<={min},\"Sắp hết\",\"Đủ hàng\"))",
+       "when": [
+        "cuoi"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    },
+    {
+     "id": "nhap",
+     "name": "Nhập kho",
+     "title": "NHẬP KHO",
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "title": "Số phiếu",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ten",
+       "title": "Tên hàng",
+       "width": 30,
+       "like": "ton!ten"
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "doi",
+       "title": "Nhà cung cấp",
+       "width": 24
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 30
+     }
+    },
+    {
+     "id": "xuat",
+     "name": "Xuất kho",
+     "title": "XUẤT KHO",
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "title": "Số phiếu",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ten",
+       "title": "Tên hàng",
+       "width": 30,
+       "like": "ton!ten"
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "doi",
+       "title": "Người nhận",
+       "width": 24
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 30
+     }
+    }
+   ]
+  },
+  {
+   "id": "the-kho",
+   "name": "Thẻ kho (S12-DN)",
+   "group": "Kho, mua hàng",
+   "use": "thẻ kho của một mặt hàng: nhập, xuất, tồn theo chứng từ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 99/2025/TT-BTC"
+   ],
+   "sheets": [
+    {
+     "id": "tk",
+     "name": "Thẻ kho",
+     "title": "THẺ KHO (SỔ KHO)",
+     "unit": true,
+     "period": "Ngày lập thẻ: ...",
+     "form": "Mẫu số S12-DN, Thông tư 99/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "ten",
+       "label": "Tên, nhãn hiệu, quy cách vật tư"
+      },
+      {
+       "key": "dvt",
+       "label": "Đơn vị tính",
+       "kind": "short"
+      },
+      {
+       "key": "ma",
+       "label": "Mã số",
+       "kind": "short"
+      },
+      {
+       "key": "dau",
+       "label": "Tồn đầu kỳ",
+       "kind": "number"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Cộng cuối kỳ",
+       "cells": {
+        "n": "SUM({n:all})",
+        "x": "SUM({x:all})",
+        "t": "{$dau}+SUM({n:all})-SUM({x:all})"
+       }
+      }
+     ],
+     "signs": [
+      "Thủ kho",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày, tháng",
+       "kind": "date"
+      },
+      {
+       "key": "pn",
+       "title": "Nhập",
+       "kind": "short",
+       "width": 11,
+       "group": "Số hiệu chứng từ"
+      },
+      {
+       "key": "px",
+       "title": "Xuất",
+       "kind": "short",
+       "width": 11,
+       "group": "Số hiệu chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 30
+      },
+      {
+       "key": "nx",
+       "title": "Ngày nhập, xuất",
+       "kind": "date"
+      },
+      {
+       "key": "n",
+       "title": "Nhập",
+       "kind": "number",
+       "group": "Số lượng",
+       "total": true
+      },
+      {
+       "key": "x",
+       "title": "Xuất",
+       "kind": "number",
+       "group": "Số lượng",
+       "total": true
+      },
+      {
+       "key": "t",
+       "title": "Tồn",
+       "kind": "number",
+       "formula": "IF(AND({n}=\"\",{x}=\"\"),\"\",{$dau}+SUM({n:up})-SUM({x:up}))",
+       "group": "Số lượng"
+      },
+      {
+       "key": "ky",
+       "title": "Ký xác nhận của kế toán",
+       "kind": "short",
+       "width": 14,
+       "ask": false
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "phieu-nhap-kho",
+   "name": "Phiếu nhập kho",
+   "group": "Kho, mua hàng",
+   "use": "phiếu nhập kho một lần nhập hàng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "p",
+     "name": "Phiếu nhập kho",
+     "title": "PHIẾU NHẬP KHO",
+     "unit": true,
+     "period": "Ngày ... tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "so",
+       "label": "Số phiếu",
+       "kind": "short"
+      },
+      {
+       "key": "ng",
+       "label": "Người giao hàng"
+      },
+      {
+       "key": "ly",
+       "label": "Lý do"
+      },
+      {
+       "key": "kho",
+       "label": "Kho"
+      }
+     ],
+     "signs": [
+      "Người lập phiếu",
+      "Người giao hàng",
+      "Thủ kho"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Tên, quy cách hàng hóa",
+       "width": 34
+      },
+      {
+       "key": "ma",
+       "title": "Mã số",
+       "kind": "short"
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "ct",
+       "title": "Theo chứng từ",
+       "kind": "number",
+       "group": "Số lượng",
+       "total": true
+      },
+      {
+       "key": "th",
+       "title": "Thực nhập",
+       "kind": "number",
+       "group": "Số lượng",
+       "total": true
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{th}*{gia}",
+       "when": [
+        "th",
+        "gia"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "phieu-xuat-kho",
+   "name": "Phiếu xuất kho",
+   "group": "Kho, mua hàng",
+   "use": "phiếu xuất kho một lần xuất hàng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "p",
+     "name": "Phiếu xuất kho",
+     "title": "PHIẾU XUẤT KHO",
+     "unit": true,
+     "period": "Ngày ... tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "so",
+       "label": "Số phiếu",
+       "kind": "short"
+      },
+      {
+       "key": "ng",
+       "label": "Người nhận hàng"
+      },
+      {
+       "key": "ly",
+       "label": "Lý do"
+      },
+      {
+       "key": "kho",
+       "label": "Kho"
+      }
+     ],
+     "signs": [
+      "Người lập phiếu",
+      "Người nhận hàng",
+      "Thủ kho"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Tên, quy cách hàng hóa",
+       "width": 34
+      },
+      {
+       "key": "ma",
+       "title": "Mã số",
+       "kind": "short"
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "ct",
+       "title": "Theo chứng từ",
+       "kind": "number",
+       "group": "Số lượng",
+       "total": true
+      },
+      {
+       "key": "th",
+       "title": "Thực xuất",
+       "kind": "number",
+       "group": "Số lượng",
+       "total": true
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{th}*{gia}",
+       "when": [
+        "th",
+        "gia"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "kiem-ke-kho",
+   "name": "Biên bản kiểm kê hàng hóa",
+   "group": "Kho, mua hàng",
+   "use": "kiểm kê kho: sổ sách, thực tế, thừa thiếu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "kk",
+     "name": "Kiểm kê",
+     "title": "BẢNG KIỂM KÊ HÀNG HÓA",
+     "unit": true,
+     "period": "Ngày ... tháng ... năm ...",
+     "marks": [
+      {
+       "column": "lech",
+       "if": "AND({lech}<>\"\",{lech}<0)",
+       "color": "red"
+      },
+      {
+       "column": "lech",
+       "if": "AND({lech}<>\"\",{lech}>0)",
+       "color": "yellow"
+      }
+     ],
+     "signs": [
+      "Thủ kho",
+      "Kế toán",
+      "Trưởng ban kiểm kê"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ma",
+       "title": "Mã hàng",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ten",
+       "title": "Tên hàng",
+       "width": 30
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "so",
+       "title": "Theo sổ",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Thực tế",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "lech",
+       "title": "Chênh lệch",
+       "kind": "number",
+       "formula": "{tt}-{so}",
+       "when": [
+        "so",
+        "tt"
+       ],
+       "total": true
+      },
+      {
+       "key": "tien",
+       "title": "Giá trị chênh lệch",
+       "kind": "money",
+       "formula": "{lech}*{gia}",
+       "when": [
+        "lech",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "cl",
+       "title": "Chất lượng",
+       "kind": "choice",
+       "width": 13,
+       "options": [
+        "Tốt",
+        "Kém",
+        "Hỏng"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "de-nghi-mua-hang",
+   "name": "Phiếu đề nghị mua hàng",
+   "group": "Kho, mua hàng",
+   "use": "đề nghị mua vật tư, thiết bị, văn phòng phẩm",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dn",
+     "name": "Đề nghị mua",
+     "title": "PHIẾU ĐỀ NGHỊ MUA HÀNG",
+     "unit": true,
+     "period": "Ngày ... tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "ng",
+       "label": "Người đề nghị"
+      },
+      {
+       "key": "bp",
+       "label": "Bộ phận"
+      }
+     ],
+     "signs": [
+      "Người đề nghị",
+      "Phụ trách bộ phận",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Tên hàng, quy cách",
+       "width": 32,
+       "write": true
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9,
+       "write": true
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number"
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá dự kiến",
+       "kind": "money"
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "can",
+       "title": "Ngày cần",
+       "kind": "date"
+      },
+      {
+       "key": "md",
+       "title": "Mục đích sử dụng",
+       "width": 26
+      }
+     ],
+     "rows": {
+      "open": 10,
+      "suggest": 6
+     }
+    }
+   ]
+  },
+  {
+   "id": "theo-doi-mua-hang",
+   "name": "Bảng theo dõi đơn đặt mua hàng",
+   "group": "Kho, mua hàng",
+   "use": "đơn đặt mua của nhà cung cấp: ngày đặt, ngày hẹn giao, đã nhận, thanh toán",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "mh",
+     "name": "Mua hàng",
+     "title": "THEO DÕI ĐƠN MUA HÀNG",
+     "unit": true,
+     "marks": [
+      {
+       "column": "hen",
+       "if": "AND({hen}<>\"\",{hen}<TODAY(),{con}>0)",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "so",
+       "title": "Số đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày đặt",
+       "kind": "date"
+      },
+      {
+       "key": "ncc",
+       "title": "Nhà cung cấp",
+       "width": 26
+      },
+      {
+       "key": "hang",
+       "title": "Mặt hàng",
+       "width": 26
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng đặt",
+       "kind": "number"
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "hen",
+       "title": "Hẹn giao",
+       "kind": "date"
+      },
+      {
+       "key": "nhan",
+       "title": "Đã nhận",
+       "kind": "number"
+      },
+      {
+       "key": "con",
+       "title": "Còn thiếu",
+       "kind": "number",
+       "formula": "{sl}-{nhan}",
+       "when": [
+        "sl"
+       ]
+      },
+      {
+       "key": "tra",
+       "title": "Đã trả tiền",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 13,
+       "options": [
+        "Đã đặt",
+        "Đang giao",
+        "Nhận đủ",
+        "Nhận thiếu",
+        "Hủy"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    }
+   ]
+  },
+  {
+   "id": "so-sanh-nha-cung-cap",
+   "name": "Bảng so sánh báo giá nhà cung cấp",
+   "group": "Kho, mua hàng",
+   "use": "so sánh giá của ba nhà cung cấp cho từng mặt hàng, chọn rẻ nhất",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ss",
+     "name": "So sánh giá",
+     "title": "SO SÁNH BÁO GIÁ NHÀ CUNG CẤP",
+     "unit": true,
+     "inputs": [
+      {
+       "key": "n1",
+       "label": "Nhà cung cấp 1"
+      },
+      {
+       "key": "n2",
+       "label": "Nhà cung cấp 2"
+      },
+      {
+       "key": "n3",
+       "label": "Nhà cung cấp 3"
+      },
+      {
+       "key": "yc",
+       "label": "Điều kiện giao hàng, bảo hành cần so sánh"
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Mặt hàng",
+       "width": 28
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number"
+      },
+      {
+       "key": "g1",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14,
+       "group": "Nhà cung cấp 1"
+      },
+      {
+       "key": "t1",
+       "title": "Thành tiền",
+       "kind": "money",
+       "width": 15,
+       "formula": "{sl}*{g1}",
+       "when": [
+        "sl",
+        "g1"
+       ],
+       "group": "Nhà cung cấp 1",
+       "total": true
+      },
+      {
+       "key": "g2",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14,
+       "group": "Nhà cung cấp 2"
+      },
+      {
+       "key": "t2",
+       "title": "Thành tiền",
+       "kind": "money",
+       "width": 15,
+       "formula": "{sl}*{g2}",
+       "when": [
+        "sl",
+        "g2"
+       ],
+       "group": "Nhà cung cấp 2",
+       "total": true
+      },
+      {
+       "key": "g3",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14,
+       "group": "Nhà cung cấp 3"
+      },
+      {
+       "key": "t3",
+       "title": "Thành tiền",
+       "kind": "money",
+       "width": 15,
+       "formula": "{sl}*{g3}",
+       "when": [
+        "sl",
+        "g3"
+       ],
+       "group": "Nhà cung cấp 3",
+       "total": true
+      },
+      {
+       "key": "min",
+       "title": "Giá thấp nhất",
+       "kind": "money",
+       "width": 14,
+       "formula": "IF(COUNT({g1},{g2},{g3})=0,\"\",MIN({g1},{g2},{g3}))"
+      },
+      {
+       "key": "chon",
+       "title": "Nơi rẻ nhất",
+       "kind": "short",
+       "width": 16,
+       "formula": "IF({g1}={min},\"Nhà cung cấp 1\",IF({g2}={min},\"Nhà cung cấp 2\",\"Nhà cung cấp 3\"))",
+       "when": [
+        "min"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "danh-muc-nha-cung-cap",
+   "name": "Danh sách nhà cung cấp",
+   "group": "Kho, mua hàng",
+   "use": "thông tin và đánh giá nhà cung cấp",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ncc",
+     "name": "Nhà cung cấp",
+     "title": "DANH SÁCH NHÀ CUNG CẤP",
+     "unit": true,
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Nhà cung cấp",
+       "width": 30
+      },
+      {
+       "key": "hang",
+       "title": "Mặt hàng cung cấp",
+       "width": 28
+      },
+      {
+       "key": "lh",
+       "title": "Người liên hệ",
+       "width": 20
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "dc",
+       "title": "Địa chỉ",
+       "width": 30
+      },
+      {
+       "key": "mst",
+       "title": "Mã số thuế",
+       "kind": "short",
+       "width": 15
+      },
+      {
+       "key": "tt",
+       "title": "Điều kiện thanh toán",
+       "width": 22
+      },
+      {
+       "key": "diem",
+       "title": "Đánh giá (1 - 5)",
+       "kind": "int",
+       "width": 10
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "tai-san-thiet-bi",
+   "name": "Bảng quản lý tài sản, thiết bị",
+   "group": "Kho, mua hàng",
+   "use": "danh sách máy móc, thiết bị, bàn ghế: nơi đặt, người giữ, tình trạng, bảo hành",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ts",
+     "name": "Tài sản",
+     "title": "DANH SÁCH TÀI SẢN, THIẾT BỊ",
+     "unit": true,
+     "marks": [
+      {
+       "column": "tt",
+       "if": "{tt}=\"Hỏng\"",
+       "color": "red"
+      },
+      {
+       "column": "tt",
+       "if": "{tt}=\"Cần sửa\"",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ma",
+       "title": "Mã tài sản",
+       "kind": "short"
+      },
+      {
+       "key": "ten",
+       "title": "Tên tài sản",
+       "width": 30
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "int",
+       "total": true
+      },
+      {
+       "key": "mua",
+       "title": "Ngày mua",
+       "kind": "date"
+      },
+      {
+       "key": "gia",
+       "title": "Giá mua",
+       "kind": "money"
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "noi",
+       "title": "Nơi đặt",
+       "width": 18
+      },
+      {
+       "key": "giu",
+       "title": "Người giữ",
+       "width": 20
+      },
+      {
+       "key": "bh",
+       "title": "Hết bảo hành",
+       "kind": "date"
+      },
+      {
+       "key": "tt",
+       "title": "Tình trạng",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Tốt",
+        "Cần sửa",
+        "Hỏng",
+        "Thanh lý"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  }
+ ]
+}

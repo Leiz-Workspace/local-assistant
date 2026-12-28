@@ -180,7 +180,7 @@ def items_of(bill):
 
 def numbers(text):
     """The decimal figures of a text ("2,5"), which are neither money nor counts."""
-    found = re.findall(r"(?<![\d.,])\d+[.,]\d{1,2}(?![\d.,])", text)
+    found = re.findall(r"(?<![\d.,])\d+[.,]\d{1,2}(?![.,]?\d)", text)
     return {float(figure.replace(",", ".")) for figure in found}
 
 
@@ -190,6 +190,11 @@ def asked_count(request):
     return wanted.pop() if len(wanted) == 1 else None
 
 
+def is_english(request):
+    """Whether the user writes in English."""
+    return request.isascii() and len(set(ENGLISH.findall(request.lower()))) > 1
+
+
 def list_schema(request):
     """The schema of the list this request asks for.
 
@@ -197,8 +202,7 @@ def list_schema(request):
     number of items and a single part are therefore set here, not only asked for.
     """
     schema = copy.deepcopy(SCHEMA)
-    english = request.isascii() and len(set(ENGLISH.findall(request.lower()))) > 1
-    schema["properties"]["language"] = {"enum": ["en" if english else "vi"]}
+    schema["properties"]["language"] = {"enum": ["en" if is_english(request) else "vi"]}
     if not PARTS.search(fold(request)):
         sections = schema["properties"]["sections"]
         sections["maxItems"] = 1

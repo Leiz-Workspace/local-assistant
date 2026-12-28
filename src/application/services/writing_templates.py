@@ -1,0 +1,1228 @@
+"""Templates of written works for Word: essays, lesson plans, stories, poems, scripts (ADR-238).
+
+A document template (ADR-232) is a form to fill in; here the model writes the text. A template
+says which parts the work has, how each is written and how the page looks. The host takes the
+number of words, lines or chapters from the request, keeps names it was not given off the page,
+numbers the parts and draws the file.
+"""
+
+import functools
+import json
+import logging
+import re
+import unicodedata
+from datetime import date
+from pathlib import Path
+
+from src.application.services import editions, verse
+from src.application.services.document_templates import (
+    TemplateError,
+    clean_text,
+    fold,
+    supported,
+)
+from src.application.services.form_compose import line, run
+from src.application.services.plan_script import LINE_CAP, NO_QUOTES, ONE_LINE
+
+LOGGER = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parents[3] / "configs/writing_templates"
+WAYS = ("parts", "poem", "chapters")
+KINDS = (
+    "text",
+    "dashes",
+    "numbered",
+    "sections",
+    "grid",
+    "script",
+    "questions",
+    "answers",
+    "fields",
+)
+NUMBERS = ("roman", "arabic", "none")
+KEYS = {"id", "name", "group", "use", "editions", "basis", "way", "look", "guide"}
+OPTIONAL = {
+    "facts",
+    "head",
+    "under",
+    "parts",
+    "form",
+    "words",
+    "chapters",
+    "note",
+    "dots",
+}
+OPTIONAL |= {"cover", "contents", "byline", "sign", "by_grade", "no_quotes"}
+PART_KEYS = {"key", "label", "hint", "heading", "kind", "number", "columns", "fields"}
+PART_KEYS |= {"optional", "of", "options", "many", "new_page", "least"}
+# "above" is a wider heading that opens with this part, "prefix" stands before the numbers.
+PART_KEYS |= {"above", "level", "prefix"}
+FACT_KEYS = {"key", "label", "hint"}
+DOTS = "……………………"
+# The page of each kind of work. Sizes in points, lengths in millimetres.
+LOOKS = {
+    "bai_van": dict(size=14, spacing=1.5, first=12.7, after=0, pages="none"),
+    "giao_an": dict(size=13, spacing=1.2, first=0, after=3, pages="bottom_center"),
+    "tai_lieu": dict(size=13, spacing=1.3, first=10, after=4, pages="bottom_center"),
+    "truyen": dict(size=13, spacing=1.35, first=10, after=3, pages="bottom_center"),
+    "tho": dict(size=14, spacing=1.4, first=0, after=0, pages="none"),
+    "kich": dict(size=13, spacing=1.25, first=0, after=4, pages="bottom_center"),
+    "loi_noi": dict(size=14, spacing=1.4, first=10, after=4, pages="bottom_center"),
+}
+MARGINS = [20, 20, 30, 20]
+TEXT_WIDTH = 160
+ROMAN = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII")
+# Words on one page of each look, to turn "3 trang" into a length.
+PAGE_WORDS = {
+    "bai_van": 330,
+    "truyen": 430,
+    "tai_lieu": 430,
+    "giao_an": 450,
+    "kich": 400,
+}
+MOST_WORDS = 2300
+MOST_CHAPTERS = 12
+NUMBER_WORDS = {
+    "một": 1,
+    "hai": 2,
+    "ba": 3,
+    "bốn": 4,
+    "năm": 5,
+    "sáu": 6,
+    "bảy": 7,
+    "tám": 8,
+    "chín": 9,
+    "mười": 10,
+}
+SIZE = re.compile(
+    r"(?<![\w.,])(\d{1,3}(?:[.,]\d{3})+|\d{1,5}|" + "|".join(NUMBER_WORDS) + r")"
+    r"(?:\s*(?:-|–|đến|tới)\s*(\d{1,5}))?\s*(chữ|từ|trang|chương|khổ|câu thơ|dòng thơ|câu|dòng)"
+    r"(?!\w)",
+    re.IGNORECASE,
+)
+UNITS = {"chữ": "words", "từ": "words", "trang": "pages", "chương": "chapters"}
+UNITS |= {"khổ": "stanzas", "câu thơ": "lines", "dòng thơ": "lines", "câu": "lines"}
+UNITS |= {"dòng": "lines"}
+
+
+# Folded words that name a written work, for a request that also names a form.
+WORKS = re.compile(
+    r"(?<!\w)(?:giao an|bai day|bai van|doan van|dan y|truyen|tieu thuyet|bai tho|tho luc bat|lam tho|"
+    r"kich ban|tieu pham|bai phat bieu|dieu van|nhat ky|hoi ky|tieu luan|de kiem tra|de thi|"
+    r"phieu bai tap|de cuong on tap|bai thu hoach)(?!\w)"
+)
+
+
+def require(condition, message):
+    """Raise when a template breaks the format."""
+    if not condition:
+        raise TemplateError(message)
+
+
+# ---------------------------------------------------------------------------------------------
+# The library.
+
+
+def check_part(part, where):
+    """One part: its key, how it is written and what its kind needs."""
+    require({"key", "label"} <= set(part) <= PART_KEYS, f"{where}: {sorted(part)}")
+    require(re.fullmatch(r"[a-z][a-z0-9_]{0,40}", part["key"]), f"{where}: key")
+    kind = part.get("kind", "text")
+    require(kind in KINDS, f"{where}: kind {kind}")
+    require(part.get("number", "none") in NUMBERS, f"{where}: number")
+    if kind == "grid":
+        require(1 <= len(part.get("columns", ())) <= 6, f"{where}: columns")
+        for column in part["columns"]:
+            require(set(column) == {"key", "label", "width"}, f"{where}: {column}")
+    if kind == "fields":
+        require(part.get("fields"), f"{where}: fields")
+        for field in part["fields"]:
+            require({"key", "label"} <= set(field) <= FACT_KEYS, f"{where}: {field}")
+    if kind == "answers":
+        require(part.get("of"), f"{where}: of")
+
+
+def check_template(template, source):
+    """Validate one template."""
+    where = f"{source}:{template.get('id')}"
+    require(KEYS <= set(template) <= KEYS | OPTIONAL, f"{where}: {sorted(template)}")
+    require(re.fullmatch(r"[a-z0-9-]{2,60}", template["id"]), f"{where}: id")
+    require(template["way"] in WAYS and template["look"] in LOOKS, f"{where}: way")
+    require(editions.sound(template["editions"]), f"{where}: editions")
+    for item in template["basis"]:
+        require({"text", "url", "checked"} == set(item), f"{where}: basis")
+        require(item["url"].startswith("https://"), f"{where}: url")
+        date.fromisoformat(item["checked"])
+    names = [fact["key"] for fact in template.get("facts", ())]
+    for fact in template.get("facts", ()):
+        require({"key", "label"} <= set(fact) <= FACT_KEYS, f"{where}: {fact}")
+    keys = [part["key"] for part in template.get("parts", ())]
+    require(len(set(names + keys)) == len(names + keys), f"{where}: a key twice")
+    require("title" not in names + keys, f"{where}: title")
+    for part in template.get("parts", ()):
+        check_part(part, f"{where}.{part.get('key')}")
+        require(set(part.get("of", ())) <= set(keys), f"{where}: of")
+    lines = [*template.get("under", ()), template.get("byline", "")]
+    for side in template.get("head", ()):
+        lines += side
+    cover = template.get("cover", {})
+    lines += [*cover.get("top", ()), *cover.get("middle", ()), *cover.get("bottom", ())]
+    for text in lines:
+        require(
+            set(re.findall(r"\{(\w+)\}", text)) <= {*names, "year"}, f"{where}: {text}"
+        )
+    if template["way"] == "poem":
+        require(template.get("form") in verse.FORMS, f"{where}: form")
+    else:
+        low, high = template["words"]
+        require(50 <= low <= high <= MOST_WORDS, f"{where}: words")
+    if template["way"] == "parts":
+        require(template.get("parts"), f"{where}: parts")
+    if template["way"] == "chapters":
+        low, high = template["chapters"]
+        require(1 <= low <= high <= MOST_CHAPTERS, f"{where}: chapters")
+    return template
+
+
+@functools.lru_cache(maxsize=4)
+def library(root=ROOT):
+    """Load and check every template once, in the order of the files."""
+    templates = {}
+    for path in sorted(Path(root).glob("*.json")):
+        for template in json.loads(path.read_text(encoding="utf-8"))["templates"]:
+            check_template(template, path.name)
+            require(template["id"] not in templates, f"duplicate {template['id']}")
+            templates[template["id"]] = template
+    LOGGER.info("writing_templates_loaded count=%d", len(templates))
+    return templates
+
+
+# ---------------------------------------------------------------------------------------------
+# The length the user asks for.
+
+
+def asked_size(request):
+    """The numbers of words, pages, chapters, stanzas or lines the request names.
+
+    A range counts as its upper end; the last number of a unit wins, so "đoạn 200 chữ, sửa
+    thành 300 chữ" is three hundred.
+    """
+    found = {}
+    text = unicodedata.normalize("NFC", request or "")
+    for match in SIZE.finditer(text):
+        number = match[2] or match[1]
+        spelled = NUMBER_WORDS.get(number.lower())
+        value = spelled or int(re.sub(r"\D", "", number) or 0)
+        unit = UNITS[match[3].lower()]
+        # "thơ năm chữ", "bài thơ 7 chữ" name a form of verse, not a length.
+        if unit == "words" and value < 40:
+            continue
+        if value:
+            found[unit] = value
+    if grade := grade_of(text):
+        found["grade"] = grade
+    return found
+
+
+# The usual length of a school essay in each year, from the marking guides teachers use.
+GRADE_WORDS = {2: (50, 90), 3: (80, 130), 4: (180, 280), 5: (250, 380), 6: (350, 500)}
+GRADE_WORDS |= {7: (400, 600), 8: (450, 650), 9: (550, 800)}
+GRADE = re.compile(r"(?<!\w)lớp\s*(\d{1,2})(?!\d)", re.IGNORECASE)
+
+
+def grade_of(request):
+    """The school year the request names, or None."""
+    found = GRADE.search(unicodedata.normalize("NFC", request or ""))
+    return int(found[1]) if found and 1 <= int(found[1]) <= 12 else None
+
+
+def length(template, size):
+    """The lowest and highest number of words one text should have."""
+    low, high = template["words"]
+    if template.get("by_grade"):
+        low, high = GRADE_WORDS.get(size.get("grade"), (low, high))
+    wanted = size.get("words") or size.get("pages", 0) * PAGE_WORDS.get(
+        template["look"], 400
+    )
+    if wanted:
+        low, high = round(wanted * 0.9), round(wanted * 1.15)
+    return min(low, MOST_WORDS), min(high, MOST_WORDS)
+
+
+def shortened(template, size):
+    """What the user asked for beyond what one file can hold, in words for the answer."""
+    if template["way"] == "chapters":
+        if size.get("chapters", 0) > MOST_CHAPTERS:
+            return f"{size['chapters']} chương; mỗi lần viết được tối đa {MOST_CHAPTERS} chương"
+        return ""
+    if template["way"] != "parts":
+        return ""
+    wanted = size.get("words") or size.get("pages", 0) * PAGE_WORDS.get(
+        template["look"], 400
+    )
+    if wanted > MOST_WORDS * 1.15:
+        return f"khoảng {wanted} chữ; một bài viết liền được tối đa khoảng {MOST_WORDS} chữ"
+    return ""
+
+
+def chapter_count(template, size):
+    """How many chapters to write."""
+    if asked := size.get("chapters"):
+        return min(asked, MOST_CHAPTERS)
+    low, high = template["chapters"]
+    if pages := size.get("pages"):
+        words = pages * PAGE_WORDS.get(template["look"], 400)
+        return max(1, min(MOST_CHAPTERS, round(words / template["words"][1]) or 1))
+    return (low + high) // 2
+
+
+def rounds(template, size):
+    """The lowest and highest number of rounds of a poem (a round is one turn of its counts)."""
+    shape = verse.FORMS[template["form"]]
+    if shape.lines:
+        return 1, 1
+    step = len(shape.counts) or 1
+    if size.get("lines"):
+        turns = max(1, round(size["lines"] / step))
+        return min(turns, 30), min(turns, 30)
+    if size.get("stanzas"):
+        turns = size["stanzas"] * (2 if step == 2 else 1)
+        return min(turns, 30), min(turns, 30)
+    return {2: (5, 6), 4: (3, 4)}.get(step, (4, 6))
+
+
+# ---------------------------------------------------------------------------------------------
+# What the model is asked for.
+
+
+def strict(properties):
+    """An object schema with every key required and no others."""
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+TEXT = {"type": "string"}
+
+
+def texts(least=0, most=60, line=ONE_LINE):
+    """A list of paragraphs, each one line."""
+    return {
+        "type": "array",
+        "items": {"type": "string", "pattern": line},
+        "minItems": least,
+        "maxItems": most,
+    }
+
+
+def part_schema(part, line=ONE_LINE):
+    """The schema of one part, or None for a part the host draws itself."""
+    kind = part.get("kind", "text")
+    least = 0 if part.get("optional") else part.get("least", 1)
+    if kind in ("text", "dashes", "numbered"):
+        return texts(least, line=line)
+    if kind == "answers":
+        return None
+    if kind == "fields":
+        shape = strict({field["key"]: texts(1, 20, line) for field in part["fields"]})
+        if not part.get("many"):
+            return shape
+        shape["properties"] = {"name": TEXT, **shape["properties"]}
+        shape["required"] = list(shape["properties"])
+        return {"type": "array", "items": shape, "minItems": least, "maxItems": 6}
+    if kind == "sections":
+        item = strict({"heading": TEXT, "paragraphs": texts(1, 20, line)})
+    elif kind == "grid":
+        item = strict(
+            {
+                column["key"]: SECONDS if column["key"] == "giay" else TEXT
+                for column in part["columns"]
+                if column["key"] != NUMBER
+            }
+        )
+    elif kind == "script":
+        item = strict({"who": TEXT, "said": {"type": "string", "pattern": NO_QUOTES}})
+    else:
+        shape = {"question": TEXT}
+        if part.get("options"):
+            count = part["options"]
+            shape["options"] = {
+                "type": "array",
+                "items": TEXT,
+                "minItems": count,
+                "maxItems": count,
+            }
+            # Worked out before the letter is chosen; CORE otherwise guesses and is often wrong.
+            shape[WORKING] = TEXT
+            shape["answer"] = {"enum": list("ABCDEF"[:count])}
+        else:
+            # "Điền dấu câu vào các câu sau" needs the sentences as well.
+            shape["items"] = texts(0, 10)
+            shape["answer"] = TEXT
+        item = strict(shape)
+    return {"type": "array", "items": item, "minItems": least, "maxItems": 80}
+
+
+def is_story(template):
+    """Whether a work written in one go is told scene by scene."""
+    return (
+        template["way"] == "parts"
+        and template["look"] == "truyen"
+        and len(template["parts"]) == 1
+    )
+
+
+def scene_count(template, size):
+    """How many scenes a story of the wanted length has."""
+    low, high = length(template, size)
+    return min(8, max(2, round((low + high) / 2 / SCENE_WORDS)))
+
+
+def scenes(count, low, high):
+    """The schema of the scenes: a slot each, too short to go round in circles in.
+
+    One long list let CORE tell the same scene again and again until the answer was cut
+    (2026-12-28); a slot that ends sends it on to the next event of its plan.
+    """
+    least = max(2, low // count // 90)
+    slot = texts(least, max(least + 3, high // count // 25), NO_QUOTES)
+    # A slot of its own for the end: a scene that met its limit left the story hanging.
+    return strict(
+        {f"canh_{number}": slot for number in range(1, count + 1)}
+        | {ENDING: texts(1, 3, NO_QUOTES)}
+    )
+
+
+def quotes_from_memory(template):
+    """Whether the work would quote books and poems, which CORE makes up (2026-12-28)."""
+    return template.get("no_quotes", False)
+
+
+def schema(template, size, given=False):
+    """The response schema of a work written in one go.
+
+    ``given`` says the user or a page read for them supplied text that may be quoted.
+    """
+    line = NO_QUOTES if quotes_from_memory(template) and not given else ONE_LINE
+    properties = {"title": TEXT}
+    for fact in template.get("facts", ()):
+        properties[fact["key"]] = TEXT
+    if template["way"] == "poem":
+        shape = verse.FORMS[template["form"]]
+        low, high = rounds(template, size)
+        if shape.counts:
+            turn = strict(
+                {
+                    f"cau_{index}": {
+                        "type": "string",
+                        "pattern": verse.line_pattern(count),
+                    }
+                    for index, count in enumerate(shape.counts, 1)
+                }
+            )
+        else:
+            turn = strict({"lines": texts(2, 10)})
+        properties["verses"] = {
+            "type": "array",
+            "items": turn,
+            "minItems": low,
+            "maxItems": high,
+        }
+        return strict(properties)
+    if template["look"] == "truyen":
+        # The way to the end is settled before the first line; the page never shows it.
+        if is_story(template):
+            count = scene_count(template, size)
+            properties[PEOPLE] = texts(1, 5, NO_QUOTES)
+            properties[PLOT] = texts(count, count, NO_QUOTES)
+            low, high = length(template, size)
+            properties[template["parts"][0]["key"]] = scenes(count, low, high)
+            return strict(properties)
+        properties[PLOT] = texts(3, 6)
+    for part in template["parts"]:
+        if (found := part_schema(part, line)) is not None:
+            properties[part["key"]] = found
+    return strict(properties)
+
+
+KIND_NOTES = {
+    "text": "danh sách đoạn văn, mỗi phần tử là một đoạn",
+    "dashes": "danh sách ý, mỗi phần tử một ý, không tự ghi gạch đầu dòng",
+    "numbered": "danh sách bước hoặc ý theo thứ tự, không tự ghi số",
+    "sections": "danh sách mục, mỗi mục có heading (không tự ghi số) và paragraphs",
+    "grid": "danh sách dòng của bảng",
+    "script": "danh sách lời: who là tên người nói, said chỉ là lời nói, cử chỉ đặt trong ngoặc "
+    "đơn ở đầu; mô tả hành động hay cảnh thì để who rỗng",
+    "questions": "danh sách câu hỏi, không tự ghi “Câu 1”, không tự ghi A, B, C, D; items chỉ "
+    "dùng khi đề nói “các câu sau”, “các phép tính sau”: mỗi phần tử một câu cho học sinh làm, chưa "
+    "có lời giải, không tự ghi a), b), ví dụ question “Điền dấu chấm hoặc dấu chấm hỏi vào cuối mỗi "
+    "câu.”, items “Hôm nay trời đẹp …”, “Bạn tên là gì …”, answer “a) dấu chấm; b) dấu chấm hỏi”; "
+    "các trường hợp khác để danh sách rỗng. Câu trắc nghiệm có đúng một phương án đúng, "
+    "cach_tinh là cách tìm ra đáp án, answer theo đúng kết quả đó. Câu tự luận: answer trình bày "
+    "từng bước rồi mới tới kết quả",
+}
+COMMON = (
+    "Viết bằng tiếng Việt đủ dấu, tự nhiên, đúng chính tả. Không dùng ký hiệu markdown, không "
+    "ghi tên phần vào trong đoạn văn, không ghi chú cho người soạn, không để chỗ trống trong "
+    "ngoặc vuông. Tự viết, không chép lại tác phẩm đã có."
+)
+
+
+def describe_part(part):
+    """One line that tells the model what a part holds."""
+    kind = part.get("kind", "text")
+    if kind == "fields":
+        inside = "; ".join(
+            f"{field['key']}: {field['label']}"
+            + (f" ({field['hint']})" if field.get("hint") else "")
+            for field in part["fields"]
+        )
+        note = f"gồm {inside}; mỗi ô là danh sách đoạn văn"
+        if part.get("many"):
+            note = f"danh sách, mỗi phần tử có name (tên, không tự ghi số) và {note}"
+    elif kind == "grid":
+        columns = ", ".join(
+            f"{item['key']}: {item['label']}"
+            for item in part["columns"]
+            if item["key"] != NUMBER
+        )
+        note = f"{KIND_NOTES[kind]}; {columns}"
+    else:
+        note = KIND_NOTES[kind]
+    line_ = f'- "{part["key"]}": {part["label"]} ({note})'
+    if part.get("hint"):
+        line_ += f". {part['hint']}"
+    if part.get("optional"):
+        line_ += ". Để danh sách rỗng nếu không cần"
+    return line_
+
+
+def describe_facts(template):
+    """The names and details the model may only copy from the user's words."""
+    rows = [
+        f'- "{fact["key"]}": {fact["label"]}'
+        + (f" ({fact['hint']})" if fact.get("hint") else "")
+        for fact in template.get("facts", ())
+    ]
+    if not rows:
+        return ""
+    return (
+        "\n\nÔ thông tin: chỉ chép điều người dùng đã nêu; chưa nêu thì để chuỗi rỗng, không "
+        "tự nghĩ ra:\n" + "\n".join(rows)
+    )
+
+
+def size_note(template, size):
+    """The length, said the way the model follows best: in words and in parts."""
+    if template["way"] == "poem":
+        shape = verse.FORMS[template["form"]]
+        low, high = rounds(template, size)
+        if not shape.counts:
+            return f"Độ dài: {low} đến {high} khổ, mỗi khổ 3 đến 6 câu."
+        step = len(shape.counts)
+        if low == high:
+            return f"Độ dài: đúng {low * step} câu."
+        return f"Độ dài: từ {low * step} đến {high * step} câu."
+    low, high = length(template, size)
+    return f"Độ dài toàn bài: khoảng {low} đến {high} chữ."
+
+
+def instructions(template, size, given=False):
+    """The task of a work written in one go."""
+    parts = [
+        f"Host task: viết “{template['name']}” cho yêu cầu của người dùng ở dưới. Host lo trình "
+        "bày, tiêu đề các phần và đánh số; chỉ trả về một đối tượng JSON.",
+        COMMON,
+        "Cách viết: "
+        + template["guide"]
+        + (f" {NO_QUOTE_NOTE}" if quotes_from_memory(template) and not given else ""),
+        size_note(template, size),
+    ]
+    text = "\n".join(parts) + describe_facts(template)
+    if template["way"] == "poem":
+        shape = verse.FORMS[template["form"]]
+        text += '\n\n"title" là nhan đề bài thơ, không nhắc tới tệp hay Word. "verses" là các khổ thơ'
+        if shape.counts:
+            counts = ", ".join(
+                f"cau_{index} đúng {count} tiếng"
+                for index, count in enumerate(shape.counts, 1)
+            )
+            text += f", mỗi khổ gồm {counts}"
+        return text + "."
+    rows = [describe_part(part) for part in template["parts"] if part_schema(part)]
+    if is_story(template):
+        count = scene_count(template, size)
+        rows = [
+            f'- "{PEOPLE}": các nhân vật, mỗi người một câu: tên, tuổi, quan hệ với nhau, gọi nhau '
+            "và tự xưng là gì; chỉ để host đọc. Giữ đúng tên và cách xưng hô này tới cuối truyện",
+            f'- "{PLOT}": đúng {count} việc theo thứ tự, mỗi việc một câu nêu ai làm gì, ở đâu, vì '
+            "sao và điều gì thay đổi; việc sau do việc trước mà ra, việc cuối là cái kết; chỉ để "
+            "host đọc",
+            f'- "{template["parts"][0]["key"]}": truyện chia thành {count} cảnh; canh_1 kể việc '
+            f"thứ nhất, cứ thế tới canh_{count}; {ENDING} là một đến ba đoạn khép lại truyện. Mỗi cảnh là danh sách đoạn văn, khoảng "
+            f"{sum(length(template, size)) // 2 // count} chữ. {SCENE_NOTE}",
+            STORY_NOTE,
+        ]
+    elif template["look"] == "truyen":
+        rows.insert(
+            0,
+            f'- "{PLOT}": ba đến sáu việc chính theo thứ tự, việc cuối là cái kết; chỉ để host '
+            "đọc. Viết truyện theo đúng các việc này, tới cái kết thì dừng, không kể thêm",
+        )
+        rows.append(STORY_NOTE)
+    return (
+        text
+        + '\n\n"title" là nhan đề hoặc tên bài, không ghi loại văn bản, không nhắc tới tệp hay Word. Các phần:\n'
+        + "\n".join(rows)
+    )
+
+
+# ---------------------------------------------------------------------------------------------
+# Reading the answer.
+
+MARKUP = re.compile(r"\*\*|__|(?<!\w)#{1,6}\s+|`")
+# "[Tên giám đốc]": a gap for the user. "[Ar] 3d5" and "[0; 5]" are not.
+GAP = re.compile(r"\[([^\W\d_]+(?:[ /,-]+[^\W\d_]+)+)\]")
+SINGLE = re.compile(r"(?<!\w)'([^'\n]{2,200})'(?!\w)")
+FILE_WORDS = re.compile(
+    r"\s*\(?\b(?:(?:ra|xuất|sang|dạng|file|tệp)\s+)+(?:ms\s+|microsoft\s+)?"
+    r"(?:word|docx)\b.*$",
+    re.IGNORECASE,
+)
+PLOT = "dien_bien"
+PEOPLE = "nhan_vat_chinh"
+ENDING = "ket"
+# How the answer of a multiple choice question is found; checked against, never printed.
+WORKING = "cach_tinh"
+SCENE_WORDS = 280
+# The column of a table the host numbers itself, and the length of a scene of a video.
+NUMBER = "canh"
+SECONDS = {"type": "string", "pattern": r"^\d{1,3}$"}
+STORY_NOTE = (
+    "Mỗi đoạn kể là một phần tử; mỗi câu nói của nhân vật là một phần tử riêng, bắt đầu bằng "
+    "dấu gạch ngang, ví dụ “- Con về rồi đây.”, không kèm lời kể."
+)
+SCENE_NOTE = (
+    "Mỗi cảnh kể một việc mới từ lúc bắt đầu tới lúc xong, không kể lại việc, câu nói hay hình "
+    "ảnh đã có ở cảnh trước."
+)
+NO_QUOTE_NOTE = (
+    "Không trích nguyên văn thơ, văn, lời nhân vật: hãy nói lại bằng lời của bài viết. Chỉ nêu "
+    "tên tác phẩm, năm tháng, sự kiện mà bạn chắc chắn."
+)
+BULLET = re.compile(r"^\s*(?:[-–•*+]|\d{1,2}[.)])\s+")
+
+
+def plain(value):
+    """One text without markdown and doubled spaces; ``***`` between scenes stays."""
+    text = clean_text(value, 8000)
+    if re.fullmatch(r"[\s*~–—-]{3,}", text):
+        return "***"
+    text = GAP.sub(DOTS, MARKUP.sub("", text))
+    # Twice, for a title quoted inside a quoted sentence.
+    text = SINGLE.sub(r"“\1”", SINGLE.sub(r"“\1”", text))
+    return re.sub(r"[ \t]+", " ", text).strip()
+
+
+def plain_list(value, bullets=False):
+    """Clean paragraphs; one item with line breaks counts as several."""
+    if type(value) is not list:
+        raise TemplateError("value_type")
+    items = [part for item in value for part in plain(item).split("\n")]
+    items = [BULLET.sub("", item) if bullets else item.strip() for item in items]
+    return [item for item in items if item]
+
+
+def without_heading(items, part):
+    """Drop a first paragraph that only repeats the name of the part."""
+    names = {fold(part["label"]), fold(part.get("heading", ""))}
+    if len(items) > 1 and fold(items[0]).strip() in names:
+        return items[1:]
+    return items
+
+
+def clean_part(part, value):
+    """The checked value of one part."""
+    kind = part.get("kind", "text")
+    if kind in ("text", "dashes", "numbered"):
+        return without_heading(plain_list(value, kind != "text"), part)
+    if kind == "fields":
+        rows = value if part.get("many") else [value]
+        cleaned = []
+        for row in rows:
+            item = {
+                field["key"]: plain_list(row[field["key"]]) for field in part["fields"]
+            }
+            if part.get("many"):
+                item["name"] = BULLET.sub("", plain(row["name"]))
+            cleaned.append(item)
+        return cleaned if part.get("many") else cleaned[0]
+    rows = []
+    for row in value:
+        if kind == "sections":
+            item = dict(
+                heading=re.sub(r"^(?:[IVX]+|\d+)[.)]\s*", "", plain(row["heading"])),
+                paragraphs=plain_list(row["paragraphs"]),
+            )
+        elif kind == "questions":
+            item = dict(question=re.sub(r"^Câu \d+[.:]\s*", "", plain(row["question"])))
+            item["answer"] = plain(row["answer"])
+            items = [
+                re.sub(r"^[a-j][.)]\s*", "", text)
+                for text in plain_list(row.get("items", []))
+            ]
+            # The numbers of the question itself, cut out of it, are not things to do.
+            if any(fold(text) not in fold(item["question"]) for text in items):
+                item["items"] = items
+            if "options" in row:
+                item["options"] = [
+                    re.sub(r"^[A-F][.)]\s*", "", plain(text)) for text in row["options"]
+                ]
+        else:
+            item = {key: plain(text) for key, text in row.items()}
+            if any(column["key"] == NUMBER for column in part.get("columns", ())):
+                item = {NUMBER: str(len(rows) + 1), **item}
+        if any(item.values()):
+            rows.append(item)
+    return rows
+
+
+def sound_couplets(rows):
+    """The câu đối that keep the rule, each first half once."""
+    kept = {
+        row["ve_tren"]: row
+        for row in rows
+        if verse.is_couplet(row["ve_tren"], row["ve_duoi"])
+    }
+    return list(kept.values())
+
+
+SPEECH = re.compile(r"(?<=[:.!?…]) (?=[–-] ?[^\W\d_])")
+LOOP = re.compile(r"(?<!\S)(\S+(?: \S+){1,7})(?: \1){3,}")
+# What only a second speaker can be.
+ANSWER = re.compile(r"(?<=:) (?=[–-] ?[^\W\d_])")
+SPOKEN = re.compile(r"^[–-] ?")
+
+
+def ended(text):
+    """A paragraph that met the cap, back to the end of its last whole sentence."""
+    if len(text) < LINE_CAP - 5:
+        return text
+    return re.sub(r"(?<=[.!?…])[^.!?…]*$", "", text)
+
+
+def looping(text):
+    """Whether a phrase is written four times running ("chứ gì chứ gì chứ gì chứ gì")."""
+    return LOOP.search(text) is not None
+
+
+def told_before(line, seen):
+    """Whether a line says again, in other words or not, what one of the last lines said.
+
+    ``seen`` holds the pairs of neighbouring words of the lines so far. "– Vâng." may come twice.
+    """
+    words = [word.casefold() for word in re.findall(r"[^\W_]+", line)]
+    if len(words) < 5:
+        return False
+    pairs = set(zip(words, words[1:]))
+    if any(len(pairs & other) > 0.7 * len(pairs) for other in seen):
+        return True
+    seen.append(pairs)
+    return False
+
+
+def story_lines(items, seen=None):
+    """The paragraphs of a story: speech on lines of its own, nothing said twice."""
+    lines, seen = [], [] if seen is None else seen
+    parted = (
+        # In a line of speech a later dash brings the narrator back.
+        (ANSWER if SPOKEN.match(text) else SPEECH).split(text, maxsplit=1)
+        for text in items
+    )
+    for item in (ended(part) for parts in parted for part in parts):
+        # What someone says after "nói:" stays, or the line before it would hang.
+        if told_before(item, seen) and not (lines and lines[-1].endswith(":")):
+            continue
+        if item != "***" or (lines and lines[-1] != "***"):
+            lines.append(item)
+    while lines and (lines[-1] == "***" or lines[-1].endswith(":")):
+        lines.pop()
+    return lines
+
+
+def finished(template, raw):
+    """Whether the end of a story is still there once what was told twice is gone."""
+    if not is_story(template):
+        return True
+    *before, scene, end = raw[template["parts"][0]["key"]].values()
+    seen = []
+    story_lines([text for item in before for text in plain_list(item)], seen)
+    # The last scene may have closed the story already, and the end then says it again.
+    left = story_lines(plain_list([*scene, *end]), seen)
+    return any(len(line.split()) > 4 for line in left)
+
+
+def clean_title(value):
+    """The title without the words about the file ("Mẹ ra Word")."""
+    title = plain(value).strip(' .“”"')
+    title = FILE_WORDS.sub("", title).strip(' .,:–-“”"') or title
+    if not title:
+        raise TemplateError("value_title")
+    return title
+
+
+def clean_heading(value):
+    """The name of a section without a number of its own."""
+    return re.sub(r"^(?:[IVX]+|\d+(?:\.\d+)*)[.)]?\s+", "", plain(value))
+
+
+def blanks(value):
+    """The names of the gaps a model leaves in square brackets, each once."""
+    found = [name for text in all_text(value) for name in GAP.findall(text)]
+    return list(dict.fromkeys(name.strip() for name in found))
+
+
+def clean_facts(template, raw, source):
+    """The facts that stand in the user's words, and the names of the others."""
+    kept, missing = {}, []
+    for fact in template.get("facts", ()):
+        value = plain(raw.get(fact["key"], ""))
+        if fact["key"] == "mon" and not supported(value, source):
+            # "Hóa học" for the "Hóa" the user typed.
+            value = value.split(" ")[0]
+        if value and supported(value, source):
+            kept[fact["key"]] = value
+        else:
+            missing.append(fact["label"])
+    return kept, missing
+
+
+def clean_answer(template, raw, source):
+    """The checked values of a work: title, facts, parts or verses, and the missing facts."""
+    if type(raw) is not dict:
+        raise TemplateError("value_type")
+    title = clean_title(raw.get("title", ""))
+    facts, missing = clean_facts(template, raw, source)
+    values = dict(title=title[:200], facts=facts)
+    try:
+        if template["way"] == "poem":
+            values["verses"] = [
+                plain_list(row["lines"])
+                if "lines" in row
+                else [plain(v) for v in row.values()]
+                for row in raw["verses"]
+            ]
+        else:
+            for part in template["parts"]:
+                if part.get("kind") != "answers":
+                    given = raw[part["key"]]
+                    if is_story(template):
+                        given = [text for scene in given.values() for text in scene]
+                    values[part["key"]] = clean_part(part, given)
+                if template["look"] == "truyen" and part.get("kind", "text") == "text":
+                    values[part["key"]] = story_lines(values[part["key"]])
+    except (KeyError, TypeError, AttributeError):
+        raise TemplateError("value_type") from None
+    return values, missing
+
+
+def all_text(value):
+    """Every text of a value, in order."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in all_text(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in all_text(item)]
+    return []
+
+
+def word_count(value):
+    """The number of words (tiếng) of a value."""
+    return sum(len(re.findall(r"[^\W_]+", text)) for text in all_text(value))
+
+
+# ---------------------------------------------------------------------------------------------
+# The page.
+
+
+class Work:
+    """Draw one written work as a layout of ``form_layout``."""
+
+    def __init__(self, template, values, year, pages=()):
+        """``pages`` are the page numbers of the headings, known after a first rendering."""
+        self.template, self.values = template, values
+        self.facts = {**values["facts"], "year": str(year)}
+        self.look = LOOKS[template["look"]]
+        self.pages = list(pages)
+        self.blocks, self.headings = [], []
+        self.question = 0
+
+    # -- lines -----------------------------------------------------------------------------
+
+    def add(self, runs, **shape):
+        """One paragraph in the look of the work."""
+        shape = {
+            "size": self.look["size"],
+            "align": "justify",
+            "first_line_mm": self.look["first"],
+            "after_pt": self.look["after"],
+            "spacing": self.look["spacing"],
+            **shape,
+        }
+        self.blocks.append(line(runs, **shape))
+
+    def heading(self, text, level=1, **shape):
+        """A heading Word knows as one, so it is in the contents and the navigation pane."""
+        self.headings.append((text, level))
+        size = self.look["size"] + (1 if level == 1 else 0)
+        shape = {
+            "align": "left",
+            "first_line_mm": 0,
+            "before_pt": 10 if level == 1 else 6,
+            "after_pt": 4,
+            "keep_next": True,
+            "size": size,
+            **shape,
+        }
+        self.add([run(text, bold=True, italic=level == 3)], level=level, **shape)
+
+    def filled(self, text):
+        """A line of the head with its facts, or "" when it has none of them."""
+        names = re.findall(r"\{(\w+)\}", text)
+        known = [name for name in names if self.facts.get(name)]
+        if names and not known and not self.template.get("dots"):
+            return ""
+        return re.sub(r"\{(\w+)\}", lambda m: self.facts.get(m[1]) or DOTS, text)
+
+    def head(self):
+        """The two columns at the top: school and teacher, or name and class."""
+        sides = [
+            [text for item in side if (text := self.filled(item))]
+            for side in self.template.get("head", ())
+        ]
+        if not any(sides):
+            return
+        cells = [
+            [line(text, size=self.look["size"], spacing=1.15) for text in side or [""]]
+            for side in sides
+        ]
+        widths = [TEXT_WIDTH / len(cells)] * len(cells)
+        self.blocks.append(dict(type="columns", widths=widths, rows=[cells]))
+        self.add("", size=6, first_line_mm=0)
+
+    def title(self):
+        """The title, the lines under it and the author."""
+        text = self.values["title"]
+        prefix = self.template["name"] if self.template["look"] == "giao_an" else ""
+        centered = dict(align="center", first_line_mm=0, keep_next=True, spacing=1.15)
+        if prefix:
+            self.add([run(prefix.upper(), bold=True)], **{**centered, "size": 14})
+        size = {"tho": 18, "truyen": 18, "bai_van": 16, "kich": 17}.get(
+            self.template["look"], 16
+        )
+        self.add(
+            [run(text.upper(), bold=True)],
+            **{**centered, "size": size, "before_pt": 4, "after_pt": 4},
+        )
+        for item in self.template.get("under", ()):
+            if shown := self.filled(item):
+                self.add([run(shown, italic=not prefix)], **{**centered, "after_pt": 2})
+        if byline := self.filled(self.template.get("byline", "")):
+            self.add([run(byline, italic=True)], **centered)
+        self.add("", size=8, first_line_mm=0, keep_next=True)
+
+    def cover(self):
+        """A cover page: lines at the top, the title in the middle, names at the bottom."""
+        cover, centered = self.template["cover"], dict(align="center", first_line_mm=0)
+        top = [text for item in cover.get("top", ()) if (text := self.filled(item))]
+        for text in top:
+            self.add([run(text.upper(), bold=True)], **centered, size=14, spacing=1.2)
+        gap = 96 if len(top) < 3 else 84
+        self.add("", size=24, before_pt=gap, **centered)
+        for item in cover.get("middle", ()):
+            if text := self.filled(item):
+                self.add([run(text, italic=True)], **centered, size=16, after_pt=10)
+        self.add(
+            [run(self.values["title"].upper(), bold=True)],
+            **centered,
+            size=26,
+            spacing=1.15,
+            after_pt=14,
+        )
+        bottom = [
+            text for item in cover.get("bottom", ()) if (text := self.filled(item))
+        ]
+        for _ in range(2 if len(bottom) < 3 else 1):
+            self.add("", size=24, before_pt=90, **centered)
+        for index, text in enumerate(bottom):
+            self.add(
+                [run(text)],
+                **centered,
+                size=14,
+                before_pt=48 if index == 0 else 0,
+                after_pt=4,
+            )
+
+    def contents(self):
+        """The table of contents; the headings are filled in once all are known."""
+        self.add(
+            [run("MỤC LỤC", bold=True)],
+            align="center",
+            first_line_mm=0,
+            size=16,
+            after_pt=10,
+            new_page=True,
+        )
+        self.blocks.append(dict(type="contents", entries=[], size=13))
+
+    # -- parts -----------------------------------------------------------------------------
+
+    def prose(self, items):
+        """Paragraphs; a line of stars between two scenes stands in the middle."""
+        for item in items:
+            if item == "***":
+                self.add(
+                    "* * *", align="center", first_line_mm=0, before_pt=6, after_pt=6
+                )
+                continue
+            # A line of speech starts with a dash in Vietnamese books.
+            self.add(re.sub(r"^[-—]\s*", "– ", item))
+
+    def part(self, part):
+        """One part under its heading."""
+        kind, value = part.get("kind", "text"), self.values.get(part["key"])
+        if kind == "answers":
+            return self.answers(part)
+        if not value:
+            return
+        shape = dict(new_page=True) if part.get("new_page") else {}
+        if part.get("above"):
+            self.heading(part["above"], **shape)
+            shape = {}
+        if part.get("heading"):
+            self.heading(part["heading"], part.get("level", 1), **shape)
+        getattr(self, f"part_{kind}")(part, value)
+
+    def part_text(self, _, value):
+        """Plain paragraphs."""
+        self.prose(value)
+
+    def part_dashes(self, _, value):
+        """A dashed list."""
+        for item in value:
+            self.add(f"- {item}", first_line_mm=0, left_mm=5)
+
+    def part_numbered(self, _, value):
+        """A numbered list."""
+        for index, item in enumerate(value, 1):
+            self.add(f"{index}. {item}", first_line_mm=0, left_mm=5)
+
+    def part_sections(self, part, value):
+        """Headed sections."""
+        style = part.get("number", "none")
+        level = 2 if part.get("heading") else 1
+        for index, item in enumerate(value, 1):
+            mark = {"roman": f"{ROMAN[min(index, 12) - 1]}. ", "arabic": f"{index}. "}
+            if item["heading"]:
+                self.heading(mark.get(style, "") + item["heading"], level)
+            self.prose(item["paragraphs"])
+
+    def part_fields(self, part, value):
+        """Labelled fields, once or for each of several named items."""
+        rows = value if part.get("many") else [value]
+        for index, row in enumerate(rows, 1):
+            if part.get("many"):
+                self.heading(f"{part.get('prefix', '')}{index}. {row['name']}", 3)
+            for field in part["fields"]:
+                items = row[field["key"]]
+                if not items:
+                    continue
+                label = run(f"{field['label']}: ", bold=True)
+                if len(items) == 1:
+                    self.add([label, run(items[0])])
+                    continue
+                self.add([label], keep_next=True)
+                for item in items:
+                    text = BULLET.sub("", item)
+                    self.add(f"- {text}", first_line_mm=0, left_mm=5)
+
+    def part_grid(self, part, value):
+        """A bordered table."""
+        columns = part["columns"]
+        scale = TEXT_WIDTH / sum(column["width"] for column in columns)
+        self.blocks.append(
+            dict(
+                type="grid",
+                widths=[round(column["width"] * scale, 1) for column in columns],
+                rows=[
+                    [column["label"] for column in columns],
+                    *([row[column["key"]] for column in columns] for row in value),
+                ],
+                header=True,
+                size=12,
+            )
+        )
+        self.add("", size=6, first_line_mm=0, after_pt=0)
+
+    def part_script(self, _, value):
+        """Lines of a play: the speaker in bold, stage directions in italics."""
+        for item in value:
+            if not item["who"]:
+                text = item["said"].strip("() ")
+                self.add([run(f"({text})", italic=True)], left_mm=8)
+                continue
+            who = item["who"].rstrip(": ")
+            self.add([run(f"{who.upper()}: ", bold=True), run(item["said"])])
+
+    def part_questions(self, part, value):
+        """Numbered questions; short options stand side by side."""
+        for item in value:
+            self.question += 1
+            label = run(f"Câu {self.question}. ", bold=True)
+            options, items = item.get("options", []), item.get("items", [])
+            self.add(
+                [label, run(item["question"])],
+                keep_next=bool(options or items),
+                first_line_mm=0,
+            )
+            for letter, text in zip("abcdefghij", items):
+                self.add(f"{letter}) {text}", first_line_mm=0, left_mm=8, align="left")
+            if not options:
+                continue
+            named = [f"{letter}. {text}" for letter, text in zip("ABCDEF", options)]
+            longest = max(map(len, named), default=0)
+            across = 4 if longest <= 18 else 2 if longest <= 40 else 1
+            if across == 1 or len(named) % across:
+                for text in named:
+                    self.add(text, first_line_mm=0, left_mm=8, align="left")
+                continue
+            rows = [
+                [
+                    [line(text, size=self.look["size"])]
+                    for text in named[start : start + across]
+                ]
+                for start in range(0, len(named), across)
+            ]
+            widths = [TEXT_WIDTH / across] * across
+            self.blocks.append(dict(type="columns", widths=widths, rows=rows))
+            self.add("", size=6, first_line_mm=0, after_pt=0)
+
+    def answers(self, part):
+        """The key to the questions of other parts, on a page of its own."""
+        kinds = {item["key"]: item for item in self.template["parts"]}
+        self.heading(part.get("heading", "ĐÁP ÁN"), new_page=True)
+        number, letters, written = 0, [], []
+        for key in part["of"]:
+            for item in self.values.get(key) or []:
+                number += 1
+                pair = (number, item["answer"])
+                (letters if kinds[key].get("options") else written).append(pair)
+        for start in range(0, len(letters), 10):
+            row = letters[start : start + 10]
+            cells = [
+                ["Câu", *(str(n) for n, _ in row)],
+                ["Đáp án", *(a for _, a in row)],
+            ]
+            widths = [20, *[14] * len(row)]
+            self.blocks.append(dict(type="grid", widths=widths, rows=cells, size=12))
+            self.add("", size=6, first_line_mm=0, after_pt=0)
+        for index, text in written:
+            self.add([run(f"Câu {index}. ", bold=True), run(text)], first_line_mm=0)
+
+    # -- whole works -----------------------------------------------------------------------
+
+    def poem(self):
+        """The stanzas, set in from the left so the poem stands in the middle of the page."""
+        shape = verse.FORMS[self.template["form"]]
+        verses = self.values["verses"]
+        paired = shape.counts == (6, 8)
+        if paired:
+            # Two couplets make a stanza on the page.
+            verses = [sum(verses[i : i + 2], []) for i in range(0, len(verses), 2)]
+        longest = max((len(text) for stanza in verses for text in stanza), default=30)
+        left = max(15, min(60, (TEXT_WIDTH - longest * 2.45) / 2))
+        for stanza in verses:
+            for index, text in enumerate(stanza):
+                # In lục bát the line of six stands a little to the right of the line of eight.
+                step = 8 if paired and index % 2 == 0 else 0
+                last = index == len(stanza) - 1
+                self.add(
+                    text,
+                    align="left",
+                    left_mm=left + step,
+                    after_pt=12 if last else 0,
+                    keep_next=not last,
+                )
+        if author := self.facts.get("tac_gia"):
+            self.add(
+                [run(author, italic=True)], align="left", left_mm=min(100, left + 45)
+            )
+
+    def chapters(self):
+        """Every chapter on a new page."""
+        rows = self.values["chapters"]
+        for index, chapter in enumerate(rows, 1):
+            name = re.sub(
+                r"^chương\s+\w+\s*[:.–-]\s*", "", chapter["title"], flags=re.I
+            )
+            self.heading(
+                f"Chương {index}. {name}",
+                align="center",
+                size=16,
+                new_page=True,
+                before_pt=24,
+                after_pt=16,
+            )
+            if chapter["body"] and isinstance(chapter["body"][0], dict):
+                for number, item in enumerate(chapter["body"], 1):
+                    if item["heading"]:
+                        self.heading(f"{index}.{number}. {item['heading']}", 2)
+                    self.prose(item["paragraphs"])
+            else:
+                self.prose(chapter["body"])
+
+    def layout(self):
+        """The finished layout."""
+        if self.template.get("cover"):
+            self.cover()
+            if self.template.get("contents"):
+                self.contents()
+        else:
+            self.head()
+            self.title()
+        if self.template["way"] == "poem":
+            self.poem()
+        elif self.template["way"] == "chapters":
+            self.chapters()
+        else:
+            started = not self.template.get("cover")
+            for part in self.template["parts"]:
+                before = len(self.blocks)
+                self.part(part)
+                if not started and len(self.blocks) > before:
+                    self.blocks[before]["new_page"] = started = True
+        for text in self.template.get("sign", ()):
+            self.add(
+                [run(text, bold=True)], align="right", first_line_mm=0, before_pt=12
+            )
+        for block in self.blocks:
+            if block["type"] == "contents":
+                pages = [*self.pages, *[0] * len(self.headings)]
+                block["entries"] = [
+                    dict(text=text, level=level, page=page)
+                    for (text, level), page in zip(self.headings, pages)
+                ]
+        return dict(
+            title=self.values["title"],
+            margins_mm=MARGINS,
+            page_numbers=self.look["pages"],
+            blocks=self.blocks,
+        )
+
+
+def compose(template, values, year, pages=()):
+    """The page layout of one checked work."""
+    return Work(template, values, year, pages).layout()

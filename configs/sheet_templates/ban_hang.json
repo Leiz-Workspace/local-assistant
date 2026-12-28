@@ -1,0 +1,1366 @@
+{
+ "about": "Bán hàng, khách hàng",
+ "templates": [
+  {
+   "id": "so-ban-hang",
+   "name": "Sổ bán hàng hằng ngày",
+   "group": "Bán hàng, khách hàng",
+   "use": "ghi bán hàng từng ngày của cửa hàng: mặt hàng, số lượng, đơn giá, giá vốn, lãi",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "bh",
+     "name": "Bán hàng",
+     "title": "SỔ BÁN HÀNG",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "hang",
+       "title": "Mặt hàng",
+       "width": 28
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "gia",
+       "title": "Giá bán",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Doanh thu",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "von",
+       "title": "Giá vốn",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "lai",
+       "title": "Lãi gộp",
+       "kind": "money",
+       "formula": "{tien}-{sl}*{von}",
+       "when": [
+        "tien",
+        "von"
+       ],
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Thanh toán",
+       "kind": "choice",
+       "width": 13,
+       "options": [
+        "Tiền mặt",
+        "Chuyển khoản",
+        "Ghi nợ"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 16
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "theo-doi-don-hang",
+   "name": "Bảng theo dõi đơn hàng",
+   "group": "Bán hàng, khách hàng",
+   "use": "đơn hàng online: khách, địa chỉ, tiền, đã trả, còn thu, giao hàng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dh",
+     "name": "Đơn hàng",
+     "title": "THEO DÕI ĐƠN HÀNG",
+     "unit": true,
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}>0)",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ma",
+       "title": "Mã đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày đặt",
+       "kind": "date"
+      },
+      {
+       "key": "khach",
+       "title": "Khách hàng",
+       "width": 24
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "dc",
+       "title": "Địa chỉ giao",
+       "width": 28
+      },
+      {
+       "key": "hang",
+       "title": "Mặt hàng",
+       "width": 24
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number"
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "ship",
+       "title": "Phí giao",
+       "kind": "money",
+       "width": 12
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}+{ship}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "tra",
+       "title": "Đã trả",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn thu",
+       "kind": "money",
+       "formula": "{tien}-{tra}",
+       "when": [
+        "tien"
+       ],
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Chưa giao",
+        "Mới",
+        "Đang giao",
+        "Đã giao",
+        "Hủy",
+        "Hoàn hàng"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "doanh-thu-thang",
+   "name": "Báo cáo doanh thu theo tháng",
+   "group": "Bán hàng, khách hàng",
+   "use": "doanh thu, giá vốn, chi phí, lợi nhuận 12 tháng, có biểu đồ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dt",
+     "name": "Doanh thu",
+     "title": "BÁO CÁO DOANH THU THEO THÁNG",
+     "unit": true,
+     "period": "Năm ...",
+     "charts": [
+      {
+       "type": "column",
+       "title": "Doanh thu theo tháng",
+       "names": "thang",
+       "values": [
+        "dt"
+       ]
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "thang",
+       "title": "Tháng",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      },
+      {
+       "key": "dt",
+       "title": "Doanh thu",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "von",
+       "title": "Giá vốn",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "cp",
+       "title": "Chi phí",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "lai",
+       "title": "Lợi nhuận",
+       "kind": "money",
+       "width": 18,
+       "formula": "{dt}-{von}-{cp}",
+       "when": [
+        "dt"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ suất lợi nhuận",
+       "kind": "rate",
+       "width": 12,
+       "formula": "IF({dt}=0,\"\",{lai}/{dt})",
+       "when": [
+        "dt"
+       ]
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "t1",
+        "cells": {
+         "thang": "Tháng 1"
+        }
+       },
+       {
+        "id": "t2",
+        "cells": {
+         "thang": "Tháng 2"
+        }
+       },
+       {
+        "id": "t3",
+        "cells": {
+         "thang": "Tháng 3"
+        }
+       },
+       {
+        "id": "t4",
+        "cells": {
+         "thang": "Tháng 4"
+        }
+       },
+       {
+        "id": "t5",
+        "cells": {
+         "thang": "Tháng 5"
+        }
+       },
+       {
+        "id": "t6",
+        "cells": {
+         "thang": "Tháng 6"
+        }
+       },
+       {
+        "id": "t7",
+        "cells": {
+         "thang": "Tháng 7"
+        }
+       },
+       {
+        "id": "t8",
+        "cells": {
+         "thang": "Tháng 8"
+        }
+       },
+       {
+        "id": "t9",
+        "cells": {
+         "thang": "Tháng 9"
+        }
+       },
+       {
+        "id": "t10",
+        "cells": {
+         "thang": "Tháng 10"
+        }
+       },
+       {
+        "id": "t11",
+        "cells": {
+         "thang": "Tháng 11"
+        }
+       },
+       {
+        "id": "t12",
+        "cells": {
+         "thang": "Tháng 12"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "doanh-thu-san-pham",
+   "name": "Báo cáo doanh thu theo sản phẩm",
+   "group": "Bán hàng, khách hàng",
+   "use": "xếp sản phẩm theo doanh thu, tỷ trọng, lãi gộp",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "sp",
+     "name": "Theo sản phẩm",
+     "title": "DOANH THU THEO SẢN PHẨM",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "charts": [
+      {
+       "type": "bar",
+       "title": "Doanh thu theo sản phẩm",
+       "names": "ten",
+       "values": [
+        "dt"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Sản phẩm",
+       "width": 30
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng bán",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "gia",
+       "title": "Giá bán",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "von",
+       "title": "Giá vốn",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "dt",
+       "title": "Doanh thu",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "lai",
+       "title": "Lãi gộp",
+       "kind": "money",
+       "formula": "{sl}*({gia}-{von})",
+       "when": [
+        "sl",
+        "gia",
+        "von"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ trọng doanh thu",
+       "kind": "rate",
+       "width": 12,
+       "formula": "IF({dt:sum}=0,\"\",{dt}/{dt:sum})",
+       "when": [
+        "dt"
+       ]
+      },
+      {
+       "key": "hang",
+       "title": "Xếp hạng",
+       "kind": "int",
+       "width": 9,
+       "formula": "RANK({dt},{dt:all})",
+       "when": [
+        "dt"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "doanh-so-nhan-vien",
+   "name": "Bảng doanh số và hoa hồng nhân viên",
+   "group": "Bán hàng, khách hàng",
+   "use": "doanh số từng nhân viên bán hàng, chỉ tiêu, tỷ lệ đạt, tiền hoa hồng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "hh",
+     "name": "Hoa hồng",
+     "title": "DOANH SỐ VÀ HOA HỒNG",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "marks": [
+      {
+       "column": "ty",
+       "if": "AND({ty}<>\"\",{ty}>=1)",
+       "color": "green"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "kh",
+       "title": "Chỉ tiêu",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ds",
+       "title": "Doanh số đạt",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ lệ đạt",
+       "kind": "percent",
+       "width": 10,
+       "formula": "IF({kh}=0,\"\",{ds}/{kh})",
+       "when": [
+        "kh",
+        "ds"
+       ]
+      },
+      {
+       "key": "hs",
+       "title": "Tỷ lệ hoa hồng",
+       "kind": "rate",
+       "width": 10
+      },
+      {
+       "key": "hh",
+       "title": "Tiền hoa hồng",
+       "kind": "money",
+       "formula": "ROUND({ds}*{hs},0)",
+       "when": [
+        "ds",
+        "hs"
+       ],
+       "total": true
+      },
+      {
+       "key": "them",
+       "title": "Thưởng vượt chỉ tiêu",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Tổng nhận",
+       "kind": "money",
+       "formula": "{hh}+{them}",
+       "when": [
+        "hh"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "cong-no-khach-hang",
+   "name": "Bảng theo dõi công nợ",
+   "group": "Bán hàng, khách hàng",
+   "use": "công nợ nhiều khách hàng hoặc nhà cung cấp: phải thu, đã thu, còn nợ, hạn trả, quá hạn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "cn",
+     "name": "Công nợ",
+     "title": "THEO DÕI CÔNG NỢ",
+     "unit": true,
+     "marks": [
+      {
+       "column": "qua",
+       "if": "AND({qua}<>\"\",{qua}>0)",
+       "color": "red"
+      }
+     ],
+     "notes": [
+      "Số ngày quá hạn tính theo ngày mở tệp."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "khach",
+       "title": "Khách hàng, nhà cung cấp",
+       "width": 28
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "so",
+       "title": "Số hóa đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày phát sinh",
+       "kind": "date"
+      },
+      {
+       "key": "han",
+       "title": "Hạn thanh toán",
+       "kind": "date"
+      },
+      {
+       "key": "no",
+       "title": "Số tiền nợ",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tra",
+       "title": "Đã thanh toán",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn nợ",
+       "kind": "money",
+       "formula": "{no}-{tra}",
+       "when": [
+        "no"
+       ],
+       "total": true
+      },
+      {
+       "key": "qua",
+       "title": "Số ngày quá hạn",
+       "kind": "int",
+       "width": 10,
+       "formula": "IF({con}>0,MAX(0,TODAY()-{han}),0)",
+       "when": [
+        "con",
+        "han"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 18
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "tuoi-no",
+   "name": "Bảng phân tích tuổi nợ",
+   "group": "Bán hàng, khách hàng",
+   "use": "chia công nợ theo thời gian quá hạn 30, 60, 90 ngày",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tn",
+     "name": "Tuổi nợ",
+     "title": "PHÂN TÍCH TUỔI NỢ",
+     "unit": true,
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "khach",
+       "title": "Khách hàng",
+       "width": 28
+      },
+      {
+       "key": "han",
+       "title": "Hạn thanh toán",
+       "kind": "date"
+      },
+      {
+       "key": "no",
+       "title": "Còn nợ",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ngay",
+       "title": "Quá hạn (ngày)",
+       "kind": "int",
+       "width": 10,
+       "formula": "MAX(0,TODAY()-{han})",
+       "when": [
+        "han"
+       ]
+      },
+      {
+       "key": "a",
+       "title": "Chưa đến hạn",
+       "kind": "money",
+       "formula": "IF({ngay}=0,{no},0)",
+       "when": [
+        "ngay",
+        "no"
+       ],
+       "total": true
+      },
+      {
+       "key": "b",
+       "title": "1 - 30 ngày",
+       "kind": "money",
+       "formula": "IF(AND({ngay}>=1,{ngay}<=30),{no},0)",
+       "when": [
+        "ngay",
+        "no"
+       ],
+       "total": true
+      },
+      {
+       "key": "d",
+       "title": "31 - 60 ngày",
+       "kind": "money",
+       "formula": "IF(AND({ngay}>=31,{ngay}<=60),{no},0)",
+       "when": [
+        "ngay",
+        "no"
+       ],
+       "total": true
+      },
+      {
+       "key": "e",
+       "title": "61 - 90 ngày",
+       "kind": "money",
+       "formula": "IF(AND({ngay}>=61,{ngay}<=90),{no},0)",
+       "when": [
+        "ngay",
+        "no"
+       ],
+       "total": true
+      },
+      {
+       "key": "g",
+       "title": "Trên 90 ngày",
+       "kind": "money",
+       "formula": "IF({ngay}>90,{no},0)",
+       "when": [
+        "ngay",
+        "no"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    }
+   ]
+  },
+  {
+   "id": "khach-hang",
+   "name": "Danh sách khách hàng (CRM)",
+   "group": "Bán hàng, khách hàng",
+   "use": "chăm sóc khách hàng: liên hệ, nhu cầu, lần gặp gần nhất, lần hẹn sau",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "kh",
+     "name": "Khách hàng",
+     "title": "DANH SÁCH KHÁCH HÀNG",
+     "unit": true,
+     "marks": [
+      {
+       "column": "sau",
+       "if": "AND({sau}<>\"\",{sau}<=TODAY(),{tt}<>\"Đã mua\",{tt}<>\"Không mua\")",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Khách hàng",
+       "width": 26
+      },
+      {
+       "key": "lh",
+       "title": "Người liên hệ",
+       "width": 20
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "email",
+       "title": "Email",
+       "width": 24
+      },
+      {
+       "key": "nguon",
+       "title": "Nguồn khách",
+       "width": 16
+      },
+      {
+       "key": "nc",
+       "title": "Nhu cầu",
+       "width": 28
+      },
+      {
+       "key": "gt",
+       "title": "Giá trị dự kiến",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 14,
+       "options": [
+        "Mới",
+        "Đang tư vấn",
+        "Đã báo giá",
+        "Đã mua",
+        "Không mua"
+       ]
+      },
+      {
+       "key": "gan",
+       "title": "Liên hệ gần nhất",
+       "kind": "date"
+      },
+      {
+       "key": "sau",
+       "title": "Hẹn lần sau",
+       "kind": "date"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "gia-ban",
+   "name": "Bảng tính giá bán, biên lợi nhuận",
+   "group": "Bán hàng, khách hàng",
+   "use": "tính giá bán từ giá vốn, chi phí, phần trăm lợi nhuận mong muốn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "gb",
+     "name": "Giá bán",
+     "title": "BẢNG TÍNH GIÁ BÁN",
+     "unit": true,
+     "notes": [
+      "Giá bán đề nghị làm tròn đến nghìn đồng."
+     ],
+     "marks": [
+      {
+       "column": "lai",
+       "if": "AND({lai}<>\"\",{lai}<0)",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Sản phẩm",
+       "width": 28
+      },
+      {
+       "key": "von",
+       "title": "Giá vốn",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "cp",
+       "title": "Chi phí khác một sản phẩm",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "ty",
+       "title": "Lợi nhuận mong muốn trên giá vốn",
+       "kind": "percent",
+       "width": 13
+      },
+      {
+       "key": "de",
+       "title": "Giá bán đề nghị",
+       "kind": "money",
+       "formula": "ROUND(({von}+{cp})*(1+{ty}),-3)",
+       "when": [
+        "von",
+        "ty"
+       ]
+      },
+      {
+       "key": "ban",
+       "title": "Giá bán chọn",
+       "kind": "money"
+      },
+      {
+       "key": "lai",
+       "title": "Lãi một sản phẩm",
+       "kind": "money",
+       "formula": "{ban}-{von}-{cp}",
+       "when": [
+        "ban",
+        "von"
+       ]
+      },
+      {
+       "key": "bien",
+       "title": "Biên lợi nhuận trên giá bán",
+       "kind": "rate",
+       "width": 13,
+       "formula": "IF({ban}=0,\"\",{lai}/{ban})",
+       "when": [
+        "ban",
+        "lai"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "ke-hoach-ban-hang",
+   "name": "Kế hoạch và thực hiện doanh số",
+   "group": "Bán hàng, khách hàng",
+   "use": "chỉ tiêu bán hàng theo tháng so với thực hiện",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "kh",
+     "name": "Kế hoạch bán hàng",
+     "title": "KẾ HOẠCH VÀ THỰC HIỆN DOANH SỐ",
+     "unit": true,
+     "period": "Năm ...",
+     "charts": [
+      {
+       "type": "column",
+       "title": "Kế hoạch và thực hiện",
+       "names": "thang",
+       "values": [
+        "kh",
+        "th"
+       ]
+      }
+     ],
+     "marks": [
+      {
+       "column": "ty",
+       "if": "AND({ty}<>\"\",{ty}<1)",
+       "color": "red"
+      },
+      {
+       "column": "ty",
+       "if": "AND({ty}<>\"\",{ty}>=1)",
+       "color": "green"
+      }
+     ],
+     "columns": [
+      {
+       "key": "thang",
+       "title": "Tháng",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      },
+      {
+       "key": "kh",
+       "title": "Kế hoạch",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "th",
+       "title": "Thực hiện",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "lech",
+       "title": "Chênh lệch",
+       "kind": "money",
+       "width": 18,
+       "formula": "{th}-{kh}",
+       "when": [
+        "kh",
+        "th"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ lệ đạt",
+       "kind": "percent",
+       "formula": "IF({kh}=0,\"\",{th}/{kh})",
+       "when": [
+        "kh",
+        "th"
+       ]
+      },
+      {
+       "key": "viec",
+       "title": "Việc cần làm",
+       "width": 32
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "t1",
+        "cells": {
+         "thang": "Tháng 1"
+        }
+       },
+       {
+        "id": "t2",
+        "cells": {
+         "thang": "Tháng 2"
+        }
+       },
+       {
+        "id": "t3",
+        "cells": {
+         "thang": "Tháng 3"
+        }
+       },
+       {
+        "id": "t4",
+        "cells": {
+         "thang": "Tháng 4"
+        }
+       },
+       {
+        "id": "t5",
+        "cells": {
+         "thang": "Tháng 5"
+        }
+       },
+       {
+        "id": "t6",
+        "cells": {
+         "thang": "Tháng 6"
+        }
+       },
+       {
+        "id": "t7",
+        "cells": {
+         "thang": "Tháng 7"
+        }
+       },
+       {
+        "id": "t8",
+        "cells": {
+         "thang": "Tháng 8"
+        }
+       },
+       {
+        "id": "t9",
+        "cells": {
+         "thang": "Tháng 9"
+        }
+       },
+       {
+        "id": "t10",
+        "cells": {
+         "thang": "Tháng 10"
+        }
+       },
+       {
+        "id": "t11",
+        "cells": {
+         "thang": "Tháng 11"
+        }
+       },
+       {
+        "id": "t12",
+        "cells": {
+         "thang": "Tháng 12"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "chi-phi-quang-cao",
+   "name": "Bảng theo dõi chi phí quảng cáo",
+   "group": "Bán hàng, khách hàng",
+   "use": "hiệu quả của quảng cáo đã chạy trên từng kênh: lượt xem, đơn hàng, chi phí một đơn, ROAS; không có số dự kiến",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "qc",
+     "name": "Quảng cáo",
+     "title": "CHI PHÍ VÀ HIỆU QUẢ QUẢNG CÁO",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "kenh",
+       "title": "Kênh, chiến dịch",
+       "width": 26
+      },
+      {
+       "key": "bd",
+       "title": "Bắt đầu",
+       "kind": "date"
+      },
+      {
+       "key": "kt",
+       "title": "Kết thúc",
+       "kind": "date"
+      },
+      {
+       "key": "cp",
+       "title": "Chi phí",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "xem",
+       "title": "Lượt hiển thị",
+       "kind": "int",
+       "width": 12,
+       "total": true
+      },
+      {
+       "key": "bam",
+       "title": "Lượt bấm",
+       "kind": "int",
+       "total": true
+      },
+      {
+       "key": "don",
+       "title": "Số đơn",
+       "kind": "int",
+       "width": 9,
+       "total": true
+      },
+      {
+       "key": "dt",
+       "title": "Doanh thu",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ctr",
+       "title": "Tỷ lệ bấm",
+       "kind": "rate",
+       "formula": "IF({xem}=0,\"\",{bam}/{xem})",
+       "when": [
+        "xem",
+        "bam"
+       ]
+      },
+      {
+       "key": "cpd",
+       "title": "Chi phí một đơn",
+       "kind": "money",
+       "formula": "IF({don}=0,\"\",{cp}/{don})",
+       "when": [
+        "cp",
+        "don"
+       ]
+      },
+      {
+       "key": "roas",
+       "title": "Doanh thu trên chi phí",
+       "kind": "number",
+       "width": 11,
+       "formula": "IF({cp}=0,\"\",{dt}/{cp})",
+       "when": [
+        "cp",
+        "dt"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "lich-noi-dung",
+   "name": "Lịch đăng bài mạng xã hội",
+   "group": "Bán hàng, khách hàng",
+   "use": "kế hoạch nội dung Facebook, TikTok, website theo ngày",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "nd",
+     "name": "Lịch nội dung",
+     "title": "LỊCH ĐĂNG BÀI",
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày đăng",
+       "kind": "date"
+      },
+      {
+       "key": "gio",
+       "title": "Giờ",
+       "kind": "short",
+       "width": 8
+      },
+      {
+       "key": "kenh",
+       "title": "Kênh",
+       "kind": "choice",
+       "width": 13,
+       "options": [
+        "Facebook",
+        "TikTok",
+        "YouTube",
+        "Website",
+        "Zalo",
+        "Instagram"
+       ],
+       "write": true
+      },
+      {
+       "key": "chu",
+       "title": "Chủ đề",
+       "width": 30,
+       "write": true
+      },
+      {
+       "key": "dang",
+       "title": "Dạng bài",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Bài viết",
+        "Ảnh",
+        "Video",
+        "Livestream"
+       ],
+       "write": true
+      },
+      {
+       "key": "nguoi",
+       "title": "Người làm",
+       "width": 18
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Ý tưởng",
+        "Đang làm",
+        "Chờ duyệt",
+        "Đã đăng"
+       ]
+      },
+      {
+       "key": "link",
+       "title": "Liên kết",
+       "width": 22
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 15,
+      "suggest": 8
+     }
+    }
+   ]
+  }
+ ]
+}

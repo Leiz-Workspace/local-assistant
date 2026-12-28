@@ -55,7 +55,7 @@ async def test_default_off_and_explicit_dependencies(monkeypatch):
     [
         ("0004", False, True, False, True, False),
         ("0005", False, True, False, True, False),
-        ("0007", False, True, False, True, False),
+        ("0008", False, True, False, True, False),
         ("0006", True, True, False, True, False),
         ("0006", False, False, False, True, False),
         ("0006", False, True, True, True, False),

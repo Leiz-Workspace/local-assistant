@@ -905,12 +905,17 @@ async def test_a_named_document_is_drawn_from_its_template(store, monkeypatch):
 async def test_other_requests_keep_the_free_plan(
     store, monkeypatch, flag, request_text
 ):
-    """Flag off, or no document named: the same schema and task as before the library."""
+    """Flag off, or no document named: the same schema as before the library.
+
+    With the flag on CORE is first asked which kind of writing it is (ADR-238); an answer that
+    names none leaves the plan as it was.
+    """
     monkeypatch.setenv("ASSISTANT_DOC_TEMPLATES", flag)
     planner = Planner(DOCUMENT_PLAN)
     outcome = await run_turn(tools_for(store, planner), f"/docx {request_text}")
     assert outcome.state == "done"
-    assert planner.calls[0]["schema"] == without_east_asian(
+    # The plan is the first call, or the second behind the question of the writing library.
+    assert planner.calls[int(flag)]["schema"] == without_east_asian(
         response_schema("docx", allow_images=False)
     )
     assert "template" not in outcome.public(0)["result"]

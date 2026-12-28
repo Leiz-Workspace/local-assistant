@@ -162,6 +162,7 @@ def test_refused_plan_ends_the_turn_without_an_answer_or_artifact(
         """Another kind of sheet than a cost list (ADR-233 §2.5)."""
 
     monkeypatch.setattr("apps.harness.document_tools.cost_plan", no_cost_list)
+    monkeypatch.setattr("apps.harness.sheet_files.templated_sheet", no_cost_list)
     core = Core(hostile)
     with client_for(tmp_path, core) as client:
         response = client.post(

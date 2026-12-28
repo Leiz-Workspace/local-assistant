@@ -1,0 +1,779 @@
+{
+ "about": "Ngành nghề",
+ "templates": [
+  {
+   "id": "tien-phong-tro",
+   "name": "Bảng tính tiền phòng trọ",
+   "group": "Ngành nghề",
+   "use": "cho thuê nhà trọ: tiền phòng, điện nước theo chỉ số, dịch vụ, còn nợ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "pt",
+     "name": "Phòng trọ",
+     "title": "BẢNG TÍNH TIỀN PHÒNG TRỌ",
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "gd",
+       "label": "Giá điện một kWh",
+       "kind": "money"
+      },
+      {
+       "key": "gn",
+       "label": "Giá nước một m³",
+       "kind": "money"
+      }
+     ],
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}>0)",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "phong",
+       "title": "Phòng",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "ten",
+       "title": "Người thuê",
+       "width": 22
+      },
+      {
+       "key": "tp",
+       "title": "Tiền phòng",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "d1",
+       "title": "Điện cũ",
+       "kind": "number",
+       "width": 9
+      },
+      {
+       "key": "d2",
+       "title": "Điện mới, hoặc số đã dùng",
+       "kind": "number",
+       "width": 12,
+       "hint": "the new meter reading; when the user only says how much was used, that amount"
+      },
+      {
+       "key": "td",
+       "title": "Tiền điện",
+       "kind": "money",
+       "width": 13,
+       "formula": "({d2}-{d1})*{$gd}",
+       "when": [
+        "d2",
+        "$gd"
+       ],
+       "total": true
+      },
+      {
+       "key": "n1",
+       "title": "Nước cũ",
+       "kind": "number",
+       "width": 9
+      },
+      {
+       "key": "n2",
+       "title": "Nước mới, hoặc số đã dùng",
+       "kind": "number",
+       "width": 12,
+       "hint": "the new meter reading; when the user only says how much was used, that amount"
+      },
+      {
+       "key": "tn",
+       "title": "Tiền nước",
+       "kind": "money",
+       "width": 13,
+       "formula": "({n2}-{n1})*{$gn}",
+       "when": [
+        "n2",
+        "$gn"
+       ],
+       "total": true
+      },
+      {
+       "key": "dv",
+       "title": "Rác, mạng, khác",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "no",
+       "title": "Nợ cũ",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "tong",
+       "title": "Phải trả",
+       "kind": "money",
+       "formula": "{tp}+IF({td}=\"\",0,{td})+IF({tn}=\"\",0,{tn})+{dv}+{no}",
+       "when": [
+        "tp"
+       ],
+       "total": true
+      },
+      {
+       "key": "da",
+       "title": "Đã trả",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn nợ",
+       "kind": "money",
+       "formula": "{tong}-{da}",
+       "when": [
+        "tong"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "dinh-luong-mon",
+   "name": "Bảng định lượng và giá vốn món ăn",
+   "group": "Ngành nghề",
+   "use": "quán ăn, quán nước: nguyên liệu và giá vốn của một món, một ly, một phần; giá bán, tỷ lệ giá vốn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dl",
+     "name": "Định lượng",
+     "title": "ĐỊNH LƯỢNG VÀ GIÁ VỐN MÓN ĂN",
+     "inputs": [
+      {
+       "key": "mon",
+       "label": "Tên món"
+      },
+      {
+       "key": "so",
+       "label": "Số phần làm được",
+       "kind": "number",
+       "value": 1
+      },
+      {
+       "key": "ban",
+       "label": "Giá bán một phần",
+       "kind": "money"
+      },
+      {
+       "key": "von",
+       "label": "Giá vốn một phần",
+       "kind": "money",
+       "formula": "IF({$so}=0,\"\",{tien:sum}/{$so})"
+      },
+      {
+       "key": "ty",
+       "label": "Tỷ lệ giá vốn trên giá bán",
+       "kind": "rate",
+       "formula": "IF({$von}=\"\",\"\",{$von}/{$ban})",
+       "when": [
+        "$ban"
+       ]
+      },
+      {
+       "key": "lai",
+       "label": "Lãi gộp một phần",
+       "kind": "money",
+       "formula": "IF({$von}=\"\",\"\",{$ban}-{$von})",
+       "when": [
+        "$ban"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Nguyên liệu",
+       "width": 28
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "sl",
+       "title": "Lượng dùng",
+       "kind": "number"
+      },
+      {
+       "key": "gia",
+       "title": "Giá một đơn vị",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "ban-giao-ca",
+   "name": "Bảng bàn giao ca, chốt két",
+   "group": "Ngành nghề",
+   "use": "quán, cửa hàng chốt ca: tiền đầu ca, bán hàng, chi, tiền phải có, lệch két",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "bc",
+     "name": "Giao ca",
+     "title": "BÀN GIAO CA, CHỐT KÉT",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "marks": [
+      {
+       "column": "lech",
+       "if": "AND({lech}<>\"\",{lech}<>0)",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "ca",
+       "title": "Ca",
+       "kind": "choice",
+       "width": 9,
+       "options": [
+        "Sáng",
+        "Chiều",
+        "Tối"
+       ]
+      },
+      {
+       "key": "nv",
+       "title": "Người trực",
+       "width": 20
+      },
+      {
+       "key": "dau",
+       "title": "Tiền đầu ca",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tm",
+       "title": "Bán tiền mặt",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ck",
+       "title": "Bán chuyển khoản",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "chi",
+       "title": "Chi trong ca",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "co",
+       "title": "Tiền mặt phải có",
+       "kind": "money",
+       "formula": "{dau}+{tm}-{chi}",
+       "when": [
+        "tm"
+       ]
+      },
+      {
+       "key": "dem",
+       "title": "Tiền đếm được",
+       "kind": "money"
+      },
+      {
+       "key": "lech",
+       "title": "Chênh lệch",
+       "kind": "money",
+       "width": 14,
+       "formula": "{dem}-{co}",
+       "when": [
+        "dem",
+        "co"
+       ],
+       "total": true
+      },
+      {
+       "key": "ky",
+       "title": "Ký giao nhận",
+       "kind": "short",
+       "width": 13,
+       "ask": false
+      }
+     ],
+     "rows": {
+      "open": 31
+     }
+    }
+   ]
+  },
+  {
+   "id": "lich-hen",
+   "name": "Sổ lịch hẹn khách",
+   "group": "Ngành nghề",
+   "use": "spa, salon, phòng khám, sửa chữa: giờ hẹn, dịch vụ, người làm, tiền",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "lh",
+     "name": "Lịch hẹn",
+     "title": "SỔ LỊCH HẸN",
+     "unit": true,
+     "marks": [
+      {
+       "column": "tt",
+       "if": "{tt}=\"Đã đến\"",
+       "color": "green"
+      },
+      {
+       "column": "tt",
+       "if": "OR({tt}=\"Hủy\",{tt}=\"Không đến\")",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "gio",
+       "title": "Giờ",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "ten",
+       "title": "Khách hàng",
+       "width": 24
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "dv",
+       "title": "Dịch vụ",
+       "width": 28
+      },
+      {
+       "key": "nv",
+       "title": "Người làm",
+       "width": 18
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Đã hẹn",
+        "Đã đến",
+        "Hủy",
+        "Không đến"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "van-tai",
+   "name": "Bảng theo dõi chuyến xe",
+   "group": "Ngành nghề",
+   "use": "vận tải: chuyến, tài xế, cước, xăng dầu, phí đường, lãi một chuyến",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "vt",
+     "name": "Chuyến xe",
+     "title": "THEO DÕI CHUYẾN XE",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "bs",
+       "title": "Biển số",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "tx",
+       "title": "Tài xế",
+       "width": 20
+      },
+      {
+       "key": "td",
+       "title": "Tuyến đường",
+       "width": 26
+      },
+      {
+       "key": "km",
+       "title": "Số km",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "cuoc",
+       "title": "Tiền cước",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "xang",
+       "title": "Xăng dầu",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "phi",
+       "title": "Phí đường, bến",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "luong",
+       "title": "Lương chuyến",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "khac",
+       "title": "Chi khác",
+       "kind": "money",
+       "width": 13,
+       "total": true
+      },
+      {
+       "key": "lai",
+       "title": "Lãi chuyến",
+       "kind": "money",
+       "formula": "{cuoc}-{xang}-{phi}-{luong}-{khac}",
+       "when": [
+        "cuoc"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "nong-nghiep",
+   "name": "Sổ nhật ký trồng trọt, chăn nuôi",
+   "group": "Ngành nghề",
+   "use": "nhật ký vườn, ao, chuồng trại: việc làm, phân thuốc, chi phí, thu hoạch, lãi",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "nn",
+     "name": "Nhật ký",
+     "title": "NHẬT KÝ TRỒNG TRỌT, CHĂN NUÔI",
+     "inputs": [
+      {
+       "key": "cay",
+       "label": "Cây trồng, vật nuôi"
+      },
+      {
+       "key": "vu",
+       "label": "Vụ, lứa"
+      },
+      {
+       "key": "dt",
+       "label": "Diện tích, số con"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Tổng cộng",
+       "sums": true
+      },
+      {
+       "label": "Lãi, lỗ của vụ",
+       "cells": {
+        "thu": "{thu:sum}-{chi:sum}"
+       }
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "thua",
+       "title": "Thửa, ao, chuồng",
+       "width": 18
+      },
+      {
+       "key": "viec",
+       "title": "Công việc",
+       "width": 32
+      },
+      {
+       "key": "vt",
+       "title": "Phân, thuốc, thức ăn",
+       "width": 24
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number"
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 8
+      },
+      {
+       "key": "chi",
+       "title": "Chi phí",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "thu",
+       "title": "Tiền thu hoạch",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "cl",
+       "title": "Hết thời gian cách ly",
+       "kind": "date",
+       "width": 13
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "dat-phong",
+   "name": "Bảng theo dõi đặt phòng",
+   "group": "Ngành nghề",
+   "use": "homestay, nhà nghỉ: khách, ngày nhận, ngày trả, số đêm, tiền phòng, cọc",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dp",
+     "name": "Đặt phòng",
+     "title": "THEO DÕI ĐẶT PHÒNG",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Khách",
+       "width": 24
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "phong",
+       "title": "Phòng",
+       "kind": "short",
+       "width": 10
+      },
+      {
+       "key": "den",
+       "title": "Ngày nhận",
+       "kind": "date"
+      },
+      {
+       "key": "di",
+       "title": "Ngày trả",
+       "kind": "date"
+      },
+      {
+       "key": "dem",
+       "title": "Số đêm",
+       "kind": "int",
+       "width": 8,
+       "formula": "{di}-{den}",
+       "when": [
+        "den",
+        "di"
+       ],
+       "total": true
+      },
+      {
+       "key": "gia",
+       "title": "Giá một đêm",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "dv",
+       "title": "Dịch vụ thêm",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "tien",
+       "title": "Tổng tiền",
+       "kind": "money",
+       "formula": "{dem}*{gia}+{dv}",
+       "when": [
+        "dem",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "coc",
+       "title": "Đã cọc, đã trả",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn thu",
+       "kind": "money",
+       "formula": "{tien}-{coc}",
+       "when": [
+        "tien"
+       ],
+       "total": true
+      },
+      {
+       "key": "nguon",
+       "title": "Nguồn khách",
+       "width": 16
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,1426 @@
+{
+ "about": "Trường học",
+ "templates": [
+  {
+   "id": "bang-diem-mon",
+   "name": "Bảng điểm môn học",
+   "group": "Trường học",
+   "use": "điểm một môn của cả lớp: điểm thường xuyên, giữa kỳ, cuối kỳ, trung bình môn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "d",
+     "name": "Bảng điểm",
+     "title": "BẢNG ĐIỂM MÔN HỌC",
+     "unit": true,
+     "period": "Học kỳ ... năm học ...",
+     "inputs": [
+      {
+       "key": "mon",
+       "label": "Môn học"
+      },
+      {
+       "key": "lop",
+       "label": "Lớp",
+       "kind": "short"
+      },
+      {
+       "key": "gv",
+       "label": "Giáo viên"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Điểm trung bình cả lớp",
+       "cells": {
+        "gk": "IFERROR(AVERAGE({gk:all}),\"\")",
+        "ck": "IFERROR(AVERAGE({ck:all}),\"\")",
+        "tb": "IFERROR(ROUND(AVERAGE({tb:all}),2),\"\")"
+       }
+      }
+     ],
+     "marks": [
+      {
+       "column": "tb",
+       "if": "AND({tb}<>\"\",{tb}<5)",
+       "color": "red"
+      },
+      {
+       "column": "tb",
+       "if": "AND({tb}<>\"\",{tb}>=8)",
+       "color": "green"
+      }
+     ],
+     "notes": [
+      "Điểm thường xuyên hệ số 1, giữa kỳ hệ số 2, cuối kỳ hệ số 3."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên học sinh",
+       "width": 26
+      },
+      {
+       "key": "x1",
+       "title": "TX1",
+       "kind": "number",
+       "width": 7,
+       "group": "Thường xuyên"
+      },
+      {
+       "key": "x2",
+       "title": "TX2",
+       "kind": "number",
+       "width": 7,
+       "group": "Thường xuyên"
+      },
+      {
+       "key": "x3",
+       "title": "TX3",
+       "kind": "number",
+       "width": 7,
+       "group": "Thường xuyên"
+      },
+      {
+       "key": "x4",
+       "title": "TX4",
+       "kind": "number",
+       "width": 7,
+       "group": "Thường xuyên"
+      },
+      {
+       "key": "gk",
+       "title": "Giữa kỳ",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "ck",
+       "title": "Cuối kỳ",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "tb",
+       "title": "Trung bình môn",
+       "kind": "number",
+       "width": 10,
+       "formula": "ROUND((SUM({x1}:{x4})+2*{gk}+3*{ck})/(COUNT({x1}:{x4})+5),1)",
+       "when": [
+        "gk",
+        "ck"
+       ]
+      },
+      {
+       "key": "xl",
+       "title": "Mức điểm",
+       "kind": "short",
+       "width": 11,
+       "formula": "IF({tb}>=8,\"Giỏi\",IF({tb}>=6.5,\"Khá\",IF({tb}>=5,\"Trung bình\",IF({tb}>=3.5,\"Yếu\",\"Kém\"))))",
+       "when": [
+        "tb"
+       ]
+      },
+      {
+       "key": "hang",
+       "title": "Thứ hạng",
+       "kind": "int",
+       "width": 8,
+       "formula": "RANK({tb},{tb:all})",
+       "when": [
+        "tb"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 40
+     }
+    }
+   ]
+  },
+  {
+   "id": "tong-ket-lop",
+   "name": "Bảng tổng kết điểm của lớp",
+   "group": "Trường học",
+   "use": "điểm trung bình các môn của cả lớp, xếp hạng, xếp loại",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tk",
+     "name": "Tổng kết",
+     "title": "BẢNG TỔNG KẾT ĐIỂM",
+     "unit": true,
+     "period": "Học kỳ ... năm học ...",
+     "inputs": [
+      {
+       "key": "lop",
+       "label": "Lớp",
+       "kind": "short"
+      },
+      {
+       "key": "gv",
+       "label": "Giáo viên chủ nhiệm"
+      }
+     ],
+     "marks": [
+      {
+       "column": "tb",
+       "if": "AND({tb}<>\"\",{tb}<5)",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên học sinh",
+       "width": 26
+      },
+      {
+       "key": "toan",
+       "title": "Toán",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "van",
+       "title": "Ngữ văn",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "anh",
+       "title": "Ngoại ngữ",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "m4",
+       "title": "Môn 4",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "m5",
+       "title": "Môn 5",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "m6",
+       "title": "Môn 6",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "m7",
+       "title": "Môn 7",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "m8",
+       "title": "Môn 8",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "tb",
+       "title": "Trung bình",
+       "kind": "number",
+       "width": 9,
+       "formula": "IF(COUNT({toan}:{m8})=0,\"\",ROUND(AVERAGE({toan}:{m8}),1))"
+      },
+      {
+       "key": "xl",
+       "title": "Mức điểm",
+       "kind": "short",
+       "width": 11,
+       "formula": "IF({tb}>=8,\"Giỏi\",IF({tb}>=6.5,\"Khá\",IF({tb}>=5,\"Trung bình\",IF({tb}>=3.5,\"Yếu\",\"Kém\"))))",
+       "when": [
+        "tb"
+       ]
+      },
+      {
+       "key": "hang",
+       "title": "Thứ hạng",
+       "kind": "int",
+       "width": 8,
+       "formula": "RANK({tb},{tb:all})",
+       "when": [
+        "tb"
+       ]
+      },
+      {
+       "key": "hk",
+       "title": "Rèn luyện",
+       "kind": "choice",
+       "width": 10,
+       "options": [
+        "Tốt",
+        "Khá",
+        "Đạt",
+        "Chưa đạt"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 40
+     }
+    },
+    {
+     "id": "th",
+     "name": "Thống kê",
+     "title": "THỐNG KÊ MỨC ĐIỂM",
+     "charts": [
+      {
+       "type": "column",
+       "title": "Số học sinh theo mức điểm",
+       "names": "ten",
+       "values": [
+        "sl"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Mức điểm",
+       "width": 20,
+       "ask": false
+      },
+      {
+       "key": "sl",
+       "title": "Số học sinh",
+       "kind": "int",
+       "width": 14,
+       "formula": "COUNTIF({tk!xl:all},{ten})",
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ lệ",
+       "kind": "rate",
+       "width": 12,
+       "formula": "IF({sl:sum}=0,\"\",{sl}/{sl:sum})"
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "ten": "Giỏi"
+        }
+       },
+       {
+        "cells": {
+         "ten": "Khá"
+        }
+       },
+       {
+        "cells": {
+         "ten": "Trung bình"
+        }
+       },
+       {
+        "cells": {
+         "ten": "Yếu"
+        }
+       },
+       {
+        "cells": {
+         "ten": "Kém"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "danh-sach-lop",
+   "name": "Danh sách lớp",
+   "group": "Trường học",
+   "use": "danh sách học sinh, ngày sinh, phụ huynh, điện thoại, địa chỉ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ds",
+     "name": "Danh sách",
+     "title": "DANH SÁCH LỚP",
+     "unit": true,
+     "period": "Năm học ...",
+     "inputs": [
+      {
+       "key": "lop",
+       "label": "Lớp",
+       "kind": "short"
+      },
+      {
+       "key": "gv",
+       "label": "Giáo viên chủ nhiệm"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Sĩ số",
+       "cells": {
+        "ph": "COUNTA({ten:all})"
+       }
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ma",
+       "title": "Mã học sinh",
+       "kind": "short",
+       "width": 13
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên học sinh",
+       "width": 26
+      },
+      {
+       "key": "sinh",
+       "title": "Ngày sinh",
+       "kind": "date"
+      },
+      {
+       "key": "gt",
+       "title": "Giới tính",
+       "kind": "choice",
+       "width": 9,
+       "options": [
+        "Nam",
+        "Nữ"
+       ]
+      },
+      {
+       "key": "ph",
+       "title": "Phụ huynh",
+       "width": 24
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại phụ huynh",
+       "kind": "short",
+       "width": 15
+      },
+      {
+       "key": "dc",
+       "title": "Địa chỉ",
+       "width": 32
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 40
+     }
+    }
+   ]
+  },
+  {
+   "id": "diem-danh",
+   "name": "Bảng điểm danh",
+   "group": "Trường học",
+   "use": "điểm danh học sinh, học viên cả tháng: có mặt, vắng phép, vắng không phép",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dd",
+     "name": "Điểm danh",
+     "title": "BẢNG ĐIỂM DANH",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "lop",
+       "label": "Lớp"
+      },
+      {
+       "key": "gv",
+       "label": "Người phụ trách"
+      }
+     ],
+     "marks": [
+      {
+       "column": "k",
+       "if": "AND({k}<>\"\",{k}>=3)",
+       "color": "red"
+      }
+     ],
+     "notes": [
+      "Ký hiệu: x là có mặt, p là vắng có phép, k là vắng không phép."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "d1",
+       "title": "1",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d2",
+       "title": "2",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d3",
+       "title": "3",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d4",
+       "title": "4",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d5",
+       "title": "5",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d6",
+       "title": "6",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d7",
+       "title": "7",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d8",
+       "title": "8",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d9",
+       "title": "9",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d10",
+       "title": "10",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d11",
+       "title": "11",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d12",
+       "title": "12",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d13",
+       "title": "13",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d14",
+       "title": "14",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d15",
+       "title": "15",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d16",
+       "title": "16",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d17",
+       "title": "17",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d18",
+       "title": "18",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d19",
+       "title": "19",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d20",
+       "title": "20",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d21",
+       "title": "21",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d22",
+       "title": "22",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d23",
+       "title": "23",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d24",
+       "title": "24",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d25",
+       "title": "25",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d26",
+       "title": "26",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d27",
+       "title": "27",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d28",
+       "title": "28",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d29",
+       "title": "29",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d30",
+       "title": "30",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d31",
+       "title": "31",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "co",
+       "title": "Có mặt",
+       "kind": "int",
+       "width": 8,
+       "formula": "COUNTIF({d1}:{d31},\"x\")",
+       "when": [
+        "ten"
+       ]
+      },
+      {
+       "key": "p",
+       "title": "Vắng phép",
+       "kind": "int",
+       "width": 8,
+       "formula": "COUNTIF({d1}:{d31},\"p\")",
+       "when": [
+        "ten"
+       ]
+      },
+      {
+       "key": "k",
+       "title": "Vắng không phép",
+       "kind": "int",
+       "width": 9,
+       "formula": "COUNTIF({d1}:{d31},\"k\")",
+       "when": [
+        "ten"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 30
+     }
+    }
+   ]
+  },
+  {
+   "id": "thoi-khoa-bieu",
+   "name": "Thời khóa biểu",
+   "group": "Trường học",
+   "use": "thời khóa biểu theo tiết, buổi sáng và buổi chiều, từ thứ Hai đến thứ Bảy",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tkb",
+     "name": "Thời khóa biểu",
+     "title": "THỜI KHÓA BIỂU",
+     "unit": true,
+     "period": "Học kỳ ... năm học ...",
+     "inputs": [
+      {
+       "key": "lop",
+       "label": "Lớp"
+      },
+      {
+       "key": "ap",
+       "label": "Áp dụng từ ngày",
+       "kind": "date"
+      }
+     ],
+     "columns": [
+      {
+       "key": "tiet",
+       "title": "Tiết",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      },
+      {
+       "key": "d2",
+       "title": "Thứ Hai",
+       "width": 17
+      },
+      {
+       "key": "d3",
+       "title": "Thứ Ba",
+       "width": 17
+      },
+      {
+       "key": "d4",
+       "title": "Thứ Tư",
+       "width": 17
+      },
+      {
+       "key": "d5",
+       "title": "Thứ Năm",
+       "width": 17
+      },
+      {
+       "key": "d6",
+       "title": "Thứ Sáu",
+       "width": 17
+      },
+      {
+       "key": "d7",
+       "title": "Thứ Bảy",
+       "width": 17
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "section": true,
+        "cells": {
+         "tiet": "Buổi sáng"
+        }
+       },
+       {
+        "id": "s1",
+        "cells": {
+         "tiet": "Tiết 1"
+        }
+       },
+       {
+        "id": "s2",
+        "cells": {
+         "tiet": "Tiết 2"
+        }
+       },
+       {
+        "id": "s3",
+        "cells": {
+         "tiet": "Tiết 3"
+        }
+       },
+       {
+        "id": "s4",
+        "cells": {
+         "tiet": "Tiết 4"
+        }
+       },
+       {
+        "id": "s5",
+        "cells": {
+         "tiet": "Tiết 5"
+        }
+       },
+       {
+        "section": true,
+        "cells": {
+         "tiet": "Buổi chiều"
+        }
+       },
+       {
+        "id": "c1",
+        "cells": {
+         "tiet": "Tiết 1"
+        }
+       },
+       {
+        "id": "c2",
+        "cells": {
+         "tiet": "Tiết 2"
+        }
+       },
+       {
+        "id": "c3",
+        "cells": {
+         "tiet": "Tiết 3"
+        }
+       },
+       {
+        "id": "c4",
+        "cells": {
+         "tiet": "Tiết 4"
+        }
+       },
+       {
+        "id": "c5",
+        "cells": {
+         "tiet": "Tiết 5"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "ke-hoach-giang-day",
+   "name": "Kế hoạch giảng dạy",
+   "group": "Trường học",
+   "use": "phân phối chương trình theo tuần: bài học, số tiết, yêu cầu, đồ dùng",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "sheets": [
+    {
+     "id": "kh",
+     "name": "Kế hoạch giảng dạy",
+     "title": "KẾ HOẠCH GIẢNG DẠY",
+     "unit": true,
+     "period": "Học kỳ ... năm học ...",
+     "inputs": [
+      {
+       "key": "mon",
+       "label": "Môn học"
+      },
+      {
+       "key": "lop",
+       "label": "Lớp"
+      },
+      {
+       "key": "gv",
+       "label": "Giáo viên"
+      }
+     ],
+     "columns": [
+      {
+       "key": "tuan",
+       "title": "Tuần",
+       "kind": "short",
+       "width": 8
+      },
+      {
+       "key": "bai",
+       "title": "Bài học, chủ đề",
+       "width": 38,
+       "write": true
+      },
+      {
+       "key": "so",
+       "title": "Số tiết",
+       "kind": "int",
+       "width": 8,
+       "total": true
+      },
+      {
+       "key": "yc",
+       "title": "Yêu cầu cần đạt",
+       "width": 44,
+       "write": true
+      },
+      {
+       "key": "dd",
+       "title": "Thiết bị, đồ dùng",
+       "width": 26,
+       "write": true
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày dạy",
+       "kind": "date"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 18,
+      "suggest": 8
+     }
+    }
+   ]
+  },
+  {
+   "id": "quy-lop",
+   "name": "Sổ thu chi quỹ lớp",
+   "group": "Trường học",
+   "use": "quỹ lớp, hội phụ huynh: đóng góp từng học sinh, các khoản chi, còn lại",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "thu",
+     "name": "Đóng quỹ",
+     "title": "DANH SÁCH ĐÓNG QUỸ LỚP",
+     "period": "Năm học ...",
+     "inputs": [
+      {
+       "key": "lop",
+       "label": "Lớp"
+      },
+      {
+       "key": "muc",
+       "label": "Mức đóng mỗi học sinh",
+       "kind": "money"
+      }
+     ],
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}>0)",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên học sinh",
+       "width": 26
+      },
+      {
+       "key": "phai",
+       "title": "Mức đóng",
+       "kind": "money",
+       "formula": "{$muc}",
+       "when": [
+        "ten",
+        "$muc"
+       ],
+       "total": true
+      },
+      {
+       "key": "da",
+       "title": "Đã đóng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn thiếu",
+       "kind": "money",
+       "formula": "{phai}-{da}",
+       "when": [
+        "phai"
+       ],
+       "total": true
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày đóng",
+       "kind": "date"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 40
+     }
+    },
+    {
+     "id": "chi",
+     "name": "Các khoản chi",
+     "title": "CÁC KHOẢN CHI",
+     "inputs": [
+      {
+       "key": "dau",
+       "label": "Quỹ năm trước chuyển sang",
+       "kind": "money"
+      },
+      {
+       "key": "thu",
+       "label": "Tổng đã thu",
+       "kind": "money",
+       "formula": "{thu!da:sum}"
+      },
+      {
+       "key": "con",
+       "label": "Quỹ còn lại",
+       "kind": "money",
+       "formula": "{$dau}+{$thu}-{tien:sum}"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "nd",
+       "title": "Nội dung chi",
+       "width": 40
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "nguoi",
+       "title": "Người chi",
+       "width": 20
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "diem-trung-binh-tich-luy",
+   "name": "Bảng tính điểm trung bình tích lũy (GPA)",
+   "group": "Trường học",
+   "use": "sinh viên tính GPA theo tín chỉ, thang 10 và thang 4",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "g",
+     "name": "GPA",
+     "title": "BẢNG TÍNH ĐIỂM TRUNG BÌNH TÍCH LŨY",
+     "inputs": [
+      {
+       "key": "sv",
+       "label": "Họ và tên"
+      },
+      {
+       "key": "lop",
+       "label": "Lớp, ngành"
+      },
+      {
+       "key": "tb10",
+       "label": "Điểm trung bình thang 10",
+       "kind": "number",
+       "formula": "IF(SUMPRODUCT({tc:all}*({d:all}<>\"\"))=0,\"\",ROUND(SUMPRODUCT({tc:all},{d:all})/SUMPRODUCT({tc:all}*({d:all}<>\"\")),2))"
+      },
+      {
+       "key": "tb4",
+       "label": "Điểm trung bình thang 4",
+       "kind": "number",
+       "formula": "IF({$tb10}=\"\",\"\",ROUND(SUMPRODUCT({tc:all},{d4:all})/SUMPRODUCT({tc:all}*({d:all}<>\"\")),2))"
+      }
+     ],
+     "notes": [
+      "Cách đổi điểm chữ theo thang phổ biến; đối chiếu với quy chế của trường."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "mon",
+       "title": "Môn học",
+       "width": 32
+      },
+      {
+       "key": "hk",
+       "title": "Học kỳ",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "tc",
+       "title": "Số tín chỉ",
+       "kind": "int",
+       "width": 9,
+       "total": true
+      },
+      {
+       "key": "d",
+       "title": "Điểm thang 10",
+       "kind": "number",
+       "width": 9
+      },
+      {
+       "key": "chu",
+       "title": "Điểm chữ",
+       "kind": "short",
+       "width": 8,
+       "formula": "IF({d}>=8.5,\"A\",IF({d}>=8,\"B+\",IF({d}>=7,\"B\",IF({d}>=6.5,\"C+\",IF({d}>=5.5,\"C\",IF({d}>=5,\"D+\",IF({d}>=4,\"D\",\"F\")))))))",
+       "when": [
+        "d"
+       ]
+      },
+      {
+       "key": "d4",
+       "title": "Điểm thang 4",
+       "kind": "number",
+       "width": 9,
+       "formula": "IF({d}>=8.5,4,IF({d}>=8,3.5,IF({d}>=7,3,IF({d}>=6.5,2.5,IF({d}>=5.5,2,IF({d}>=5,1.5,IF({d}>=4,1,0)))))))",
+       "when": [
+        "d"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "lich-on-thi",
+   "name": "Lịch ôn thi",
+   "group": "Trường học",
+   "use": "kế hoạch ôn thi theo ngày: môn, nội dung, số giờ, mức đã thuộc",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "on",
+     "name": "Ôn thi",
+     "title": "LỊCH ÔN THI",
+     "inputs": [
+      {
+       "key": "thi",
+       "label": "Ngày thi",
+       "kind": "date"
+      },
+      {
+       "key": "con",
+       "label": "Số ngày còn lại",
+       "kind": "int",
+       "formula": "MAX(0,{$thi}-TODAY())",
+       "when": [
+        "$thi"
+       ]
+      }
+     ],
+     "marks": [
+      {
+       "column": "tt",
+       "if": "{tt}=\"Đã xong\"",
+       "color": "green"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "mon",
+       "title": "Môn",
+       "width": 16,
+       "write": true
+      },
+      {
+       "key": "nd",
+       "title": "Nội dung ôn",
+       "width": 38,
+       "write": true
+      },
+      {
+       "key": "gio",
+       "title": "Số giờ",
+       "kind": "number",
+       "width": 8,
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Đã ôn",
+       "kind": "choice",
+       "width": 11,
+       "options": [
+        "Chưa ôn",
+        "Đang ôn",
+        "Đã xong"
+       ]
+      },
+      {
+       "key": "mk",
+       "title": "Mức nắm chắc (1 - 5)",
+       "kind": "int",
+       "width": 11
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 20,
+      "suggest": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "thu-hoc-phi",
+   "name": "Bảng thu học phí",
+   "group": "Trường học",
+   "use": "học phí trung tâm, lớp học thêm: số buổi, học phí, giảm, đã đóng, còn nợ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "hp",
+     "name": "Học phí",
+     "title": "BẢNG THU HỌC PHÍ",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}>0)",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên học viên",
+       "width": 26
+      },
+      {
+       "key": "lop",
+       "title": "Lớp",
+       "width": 14
+      },
+      {
+       "key": "buoi",
+       "title": "Số buổi",
+       "kind": "int",
+       "width": 8
+      },
+      {
+       "key": "gia",
+       "title": "Học phí một buổi",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "giam",
+       "title": "Giảm học phí",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "phai",
+       "title": "Phải đóng",
+       "kind": "money",
+       "formula": "{buoi}*{gia}-{giam}",
+       "when": [
+        "buoi",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "da",
+       "title": "Đã đóng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn nợ",
+       "kind": "money",
+       "formula": "{phai}-{da}",
+       "when": [
+        "phai"
+       ],
+       "total": true
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày đóng",
+       "kind": "date"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  }
+ ]
+}

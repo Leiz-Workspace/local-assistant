@@ -1,0 +1,482 @@
+{
+ "templates": [
+  {
+   "id": "bai-phat-bieu",
+   "name": "Bài phát biểu",
+   "group": "Phát biểu, thư, kịch bản",
+   "use": "Bài phát biểu khai mạc, khai giảng, tổng kết, tri ân, kỷ niệm, đại diện phụ huynh, học sinh, nhân viên",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "loi_noi",
+   "guide": "Viết để đọc thành tiếng: câu ngắn, nhịp rõ, xưng hô đúng vai, có một chi tiết hoặc câu chuyện riêng. Chỉ dùng tên, chức danh, số liệu người dùng nêu. Có lý do buổi gặp, nội dung chính theo hai ba ý, lời cảm ơn, lời kêu gọi hoặc lời chúc.",
+   "words": [
+    450,
+    700
+   ],
+   "facts": [
+    {
+     "key": "nguoi_noi",
+     "label": "Người phát biểu"
+    }
+   ],
+   "byline": "{nguoi_noi}",
+   "parts": [
+    {
+     "key": "loi_chao",
+     "label": "Lời chào, kính thưa",
+     "hint": "mỗi đối tượng một phần tử ngắn, kết bằng dấu phẩy hoặc chấm than"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "least": 3
+    },
+    {
+     "key": "ket",
+     "label": "Lời kết, lời chúc, cảm ơn"
+    }
+   ]
+  },
+  {
+   "id": "phat-bieu-dam-cuoi",
+   "name": "Bài phát biểu đám cưới, họ hàng",
+   "group": "Phát biểu, thư, kịch bản",
+   "use": "Lời phát biểu trong đám cưới, đám hỏi, lễ thành hôn, mừng thọ, thôi nôi, tân gia",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "loi_noi",
+   "guide": "Viết để đọc thành tiếng: câu ngắn, nhịp rõ, xưng hô đúng vai, có một chi tiết hoặc câu chuyện riêng. Chỉ dùng tên, chức danh, số liệu người dùng nêu. Ấm áp, vừa phải, giới thiệu hai bên, cảm ơn khách, lời dặn hoặc lời chúc; đùa nhẹ nếu hợp.",
+   "words": [
+    250,
+    420
+   ],
+   "facts": [
+    {
+     "key": "nguoi_noi",
+     "label": "Người phát biểu"
+    }
+   ],
+   "byline": "{nguoi_noi}",
+   "parts": [
+    {
+     "key": "loi_chao",
+     "label": "Lời chào, kính thưa",
+     "hint": "mỗi đối tượng một phần tử ngắn, kết bằng dấu phẩy hoặc chấm than"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "least": 3
+    },
+    {
+     "key": "ket",
+     "label": "Lời kết, lời chúc, cảm ơn"
+    }
+   ]
+  },
+  {
+   "id": "dieu-van",
+   "name": "Điếu văn",
+   "group": "Phát biểu, thư, kịch bản",
+   "use": "Điếu văn, lời tưởng niệm, lời cảm tạ trong tang lễ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "loi_noi",
+   "guide": "Viết để đọc thành tiếng: câu ngắn, nhịp rõ, xưng hô đúng vai, có một chi tiết hoặc câu chuyện riêng. Chỉ dùng tên, chức danh, số liệu người dùng nêu. Trang nghiêm, tiết chế. Tiểu sử chỉ theo điều người dùng nêu; chưa nêu thì để “……” chứ không bịa năm tháng, chức vụ. Có công lao, đức tính, nỗi tiếc thương, lời tiễn biệt, lời cảm tạ.",
+   "words": [
+    400,
+    650
+   ],
+   "facts": [
+    {
+     "key": "nguoi_noi",
+     "label": "Người phát biểu"
+    }
+   ],
+   "byline": "{nguoi_noi}",
+   "parts": [
+    {
+     "key": "loi_chao",
+     "label": "Lời chào, kính thưa",
+     "hint": "mỗi đối tượng một phần tử ngắn, kết bằng dấu phẩy hoặc chấm than"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "least": 3
+    },
+    {
+     "key": "ket",
+     "label": "Lời kết, lời chúc, cảm ơn"
+    }
+   ]
+  },
+  {
+   "id": "kich-ban-mc",
+   "name": "Kịch bản dẫn chương trình",
+   "group": "Phát biểu, thư, kịch bản",
+   "use": "Kịch bản có lời dẫn của MC cho chương trình văn nghệ, hội nghị, sinh nhật, tất niên, đám cưới; chỉ khi yêu cầu nói MC, lời dẫn hoặc kịch bản",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Viết để đọc thành tiếng: câu ngắn, nhịp rõ, xưng hô đúng vai, có một chi tiết hoặc câu chuyện riêng. Chỉ dùng tên, chức danh, số liệu người dùng nêu. Theo thứ tự chương trình, có lời dẫn trọn câu cho từng tiết mục, có lời nối, có cách xử lý khi chờ.",
+   "words": [
+    700,
+    1200
+   ],
+   "facts": [
+    {
+     "key": "thoi_gian",
+     "label": "Thời gian"
+    },
+    {
+     "key": "dia_diem",
+     "label": "Địa điểm"
+    }
+   ],
+   "under": [
+    "{thoi_gian}",
+    "{dia_diem}"
+   ],
+   "parts": [
+    {
+     "key": "chuong_trinh",
+     "label": "Kịch bản theo thứ tự",
+     "kind": "grid",
+     "least": 6,
+     "columns": [
+      {
+       "key": "phan",
+       "label": "Phần",
+       "width": 36
+      },
+      {
+       "key": "luong",
+       "label": "Thời lượng",
+       "width": 22
+      },
+      {
+       "key": "loi",
+       "label": "Lời dẫn của MC",
+       "width": 84
+      },
+      {
+       "key": "ghi_chu",
+       "label": "Âm thanh, phối hợp",
+       "width": 34
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "kich-ban-tieu-pham",
+   "name": "Kịch bản tiểu phẩm",
+   "group": "Phát biểu, thư, kịch bản",
+   "use": "Kịch bản kịch ngắn, tiểu phẩm, hài kịch, kịch tuyên truyền trên sân khấu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "kich",
+   "guide": "Cho thấy bằng hành động, lời thoại, chi tiết giác quan thay vì gọi tên cảm xúc. Mỗi nhân vật nói một giọng riêng. Tên người, nơi chốn Việt Nam tự nhiên. Tránh câu sáo, không kết bằng lời răn dạy. Xung đột rõ ngay từ đầu, lời thoại ngắn, có hành động sân khấu, cao trào rồi mở nút.",
+   "words": [
+    800,
+    1300
+   ],
+   "parts": [
+    {
+     "key": "nhan_vat",
+     "label": "Nhân vật",
+     "kind": "dashes",
+     "heading": "NHÂN VẬT",
+     "hint": "tên, tuổi, nét tính cách trong một dòng"
+    },
+    {
+     "key": "boi_canh",
+     "label": "Bối cảnh",
+     "heading": "BỐI CẢNH"
+    },
+    {
+     "key": "man_1",
+     "label": "Lời thoại từ đầu đến cao trào",
+     "kind": "script",
+     "heading": "CẢNH 1",
+     "least": 10
+    },
+    {
+     "key": "man_2",
+     "label": "Lời thoại từ cao trào đến kết",
+     "kind": "script",
+     "heading": "CẢNH 2",
+     "least": 6
+    }
+   ]
+  },
+  {
+   "id": "kich-ban-video",
+   "name": "Kịch bản phim ngắn, video",
+   "group": "Phát biểu, thư, kịch bản",
+   "use": "Kịch bản phim ngắn, video TikTok, YouTube, quảng cáo, phóng sự, podcast",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Ba giây đầu giữ người xem; mỗi cảnh có hình, lời, âm thanh, thời lượng; tổng thời lượng khớp yêu cầu; câu nói tự nhiên.",
+   "words": [
+    450,
+    900
+   ],
+   "facts": [
+    {
+     "key": "thoi_luong",
+     "label": "Thời lượng"
+    },
+    {
+     "key": "nen_tang",
+     "label": "Nền tảng"
+    }
+   ],
+   "under": [
+    "Thời lượng: {thoi_luong}",
+    "Nền tảng: {nen_tang}"
+   ],
+   "parts": [
+    {
+     "key": "y_tuong",
+     "label": "Ý tưởng",
+     "heading": "I. Ý TƯỞNG"
+    },
+    {
+     "key": "phan_canh",
+     "label": "Phân cảnh",
+     "kind": "grid",
+     "heading": "II. PHÂN CẢNH",
+     "least": 5,
+     "columns": [
+      {
+       "key": "canh",
+       "label": "Cảnh",
+       "width": 20
+      },
+      {
+       "key": "hinh",
+       "label": "Hình ảnh",
+       "width": 56
+      },
+      {
+       "key": "loi",
+       "label": "Lời thoại, lời đọc",
+       "width": 56
+      },
+      {
+       "key": "am_thanh",
+       "label": "Âm thanh, chữ",
+       "width": 36
+      },
+      {
+       "key": "giay",
+       "label": "Giây",
+       "width": 16
+      }
+     ]
+    },
+    {
+     "key": "chuan_bi",
+     "label": "Cần chuẩn bị",
+     "kind": "dashes",
+     "heading": "III. CẦN CHUẨN BỊ"
+    }
+   ]
+  },
+  {
+   "id": "thu",
+   "name": "Bức thư",
+   "group": "Phát biểu, thư, kịch bản",
+   "use": "Thư gửi người thân, bạn bè, thầy cô, thư tình, thư cảm ơn, thư xin lỗi, thư UPU",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "loi_noi",
+   "guide": "Giọng thật của người viết, xưng hô đúng quan hệ, có kỷ niệm hoặc việc cụ thể người dùng nêu, nói điều muốn nói rõ ràng, không sáo.",
+   "words": [
+    300,
+    550
+   ],
+   "facts": [
+    {
+     "key": "noi_ngay",
+     "label": "Nơi viết, ngày viết"
+    },
+    {
+     "key": "nguoi_viet",
+     "label": "Người viết"
+    },
+    {
+     "key": "nguoi_nhan",
+     "label": "Người nhận"
+    }
+   ],
+   "under": [
+    "{noi_ngay}"
+   ],
+   "parts": [
+    {
+     "key": "loi_mo",
+     "label": "Lời chào đầu thư",
+     "hint": "một dòng, ví dụ “Bà ngoại kính yêu!”"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung thư",
+     "least": 3
+    },
+    {
+     "key": "loi_ket",
+     "label": "Lời kết và ký tên",
+     "hint": "lời chúc, rồi dòng xưng hô và tên người viết nếu đã nêu"
+    }
+   ]
+  },
+  {
+   "id": "bai-blog",
+   "name": "Bài viết blog, bài báo",
+   "group": "Phát biểu, thư, kịch bản",
+   "use": "Bài blog, bài viết mạng xã hội dài, bài báo tường, bài chia sẻ kinh nghiệm, bài giới thiệu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Mở bằng một tình huống hoặc câu hỏi, chia mục có tiêu đề nhỏ nói được nội dung, ví dụ cụ thể, kết bằng một việc người đọc làm được ngay. Không bịa số liệu, không bịa lời người khác.",
+   "words": [
+    600,
+    1000
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "sapo",
+     "label": "Đoạn mở đầu"
+    },
+    {
+     "key": "cac_muc",
+     "label": "Các mục",
+     "kind": "sections",
+     "least": 3
+    },
+    {
+     "key": "ket",
+     "label": "Kết bài"
+    }
+   ]
+  },
+  {
+   "id": "diem-sach",
+   "name": "Bài giới thiệu sách, phim",
+   "group": "Phát biểu, thư, kịch bản",
+   "use": "Bài điểm sách, giới thiệu sách, review phim, cảm nhận sau khi đọc",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Nêu tác giả, thể loại, nội dung không tiết lộ kết, điểm hay và điểm chưa hay có lý do, ai nên đọc. Chỉ viết điều bạn biết chắc về tác phẩm; không chắc thì nói chung.",
+   "words": [
+    500,
+    800
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "note": "Thông tin về tác phẩm do mô hình nhớ lại, cần kiểm tra trước khi đăng.",
+   "parts": [
+    {
+     "key": "gioi_thieu",
+     "label": "Giới thiệu"
+    },
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "heading": "Nội dung",
+     "least": 1
+    },
+    {
+     "key": "danh_gia",
+     "label": "Đánh giá",
+     "heading": "Đánh giá",
+     "least": 2
+    },
+    {
+     "key": "ket",
+     "label": "Lời khuyên",
+     "heading": "Dành cho ai"
+    }
+   ]
+  },
+  {
+   "id": "bai-gioi-thieu-ban-than",
+   "name": "Bài giới thiệu bản thân",
+   "group": "Phát biểu, thư, kịch bản",
+   "use": "Bài tự giới thiệu, bài luận cá nhân xin học bổng, giới thiệu trong buổi phỏng vấn, câu lạc bộ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "loi_noi",
+   "guide": "Ngôi thứ nhất, kể bằng việc đã làm chứ không tự khen, chỉ dùng thông tin người dùng nêu; chỗ thiếu để “……”.",
+   "words": [
+    300,
+    550
+   ],
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên"
+    }
+   ],
+   "byline": "{ho_ten}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "least": 3
+    }
+   ]
+  }
+ ]
+}

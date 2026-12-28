@@ -56,7 +56,7 @@ class IngestionService:
                     )
                 )
             ).one()
-            if row[0] not in {"0004", "0005", "0006"} or tuple(row)[1:] != (
+            if row[0] not in {"0004", "0005", "0006", "0007"} or tuple(row)[1:] != (
                 False,
                 True,
             ):

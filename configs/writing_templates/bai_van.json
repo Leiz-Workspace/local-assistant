@@ -1,0 +1,613 @@
+{
+ "templates": [
+  {
+   "id": "nghi-luan-xa-hoi",
+   "name": "Bài văn nghị luận xã hội",
+   "group": "Bài văn",
+   "use": "Bài văn bàn về một tư tưởng, đạo lý, hiện tượng đời sống (lòng biết ơn, mạng xã hội, bạo lực học đường)",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "bai_van",
+   "guide": "Người viết là học sinh, xưng “chúng ta” hoặc “em”, không gọi người đọc là “các em”, không nói về bài viết. Giải thích vấn đề, phân tích bằng lý lẽ, đưa hai ba dẫn chứng thật có tên người hoặc sự việc quen thuộc, nêu mặt trái hoặc ý kiến ngược lại rồi phản biện, cuối cùng rút ra bài học nhận thức và hành động. Mỗi đoạn thân bài có một luận điểm riêng. Lập luận rõ, không hô khẩu hiệu.",
+   "words": [
+    700,
+    950
+   ],
+   "by_grade": true,
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên học sinh"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "truong",
+     "label": "Trường"
+    }
+   ],
+   "head": [
+    [
+     "{truong}",
+     "Lớp: {lop}"
+    ],
+    [
+     "Họ và tên: {ho_ten}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "mo_bai",
+     "label": "Mở bài",
+     "hint": "Giới thiệu trực tiếp hoặc gián tiếp, một đoạn"
+    },
+    {
+     "key": "than_bai",
+     "label": "Thân bài",
+     "hint": "Mỗi ý lớn một đoạn, có câu chủ đề",
+     "least": 4
+    },
+    {
+     "key": "ket_bai",
+     "label": "Kết bài",
+     "hint": "Một đoạn, nêu cảm nghĩ riêng, không lặp mở bài"
+    }
+   ],
+   "no_quotes": true
+  },
+  {
+   "id": "nghi-luan-van-hoc",
+   "name": "Bài văn nghị luận văn học",
+   "group": "Bài văn",
+   "use": "Bài phân tích, cảm nhận, bình giảng một tác phẩm, đoạn thơ, đoạn trích, nhân vật văn học",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "bai_van",
+   "guide": "Mở bài nêu tác giả, tác phẩm, vấn đề. Thân bài: hoàn cảnh sáng tác ngắn, rồi phân tích theo từng luận điểm, luôn đi từ chi tiết, hình ảnh, từ ngữ, biện pháp nghệ thuật đến ý nghĩa; có một đoạn đánh giá nội dung và nghệ thuật, có thể so sánh với tác phẩm cùng đề tài. Chỉ nói điều đúng với tác phẩm; không nhớ chắc câu chữ thì diễn đạt lại chứ không để trong ngoặc kép.",
+   "words": [
+    800,
+    1100
+   ],
+   "by_grade": true,
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên học sinh"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "truong",
+     "label": "Trường"
+    }
+   ],
+   "head": [
+    [
+     "{truong}",
+     "Lớp: {lop}"
+    ],
+    [
+     "Họ và tên: {ho_ten}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "mo_bai",
+     "label": "Mở bài",
+     "hint": "Giới thiệu trực tiếp hoặc gián tiếp, một đoạn"
+    },
+    {
+     "key": "than_bai",
+     "label": "Thân bài",
+     "hint": "Mỗi ý lớn một đoạn, có câu chủ đề",
+     "least": 4
+    },
+    {
+     "key": "ket_bai",
+     "label": "Kết bài",
+     "hint": "Một đoạn, nêu cảm nghĩ riêng, không lặp mở bài"
+    }
+   ],
+   "note": "Bài không trích nguyên văn thơ văn vì mô hình dễ nhớ sai; nên tự thêm dẫn chứng từ sách. Chi tiết tác phẩm, năm tháng cần đối chiếu trước khi nộp.",
+   "no_quotes": true
+  },
+  {
+   "id": "doan-van-nghi-luan",
+   "name": "Đoạn văn nghị luận",
+   "group": "Bài văn",
+   "use": "Một đoạn văn ngắn khoảng 200 chữ bàn về một vấn đề, kiểu câu hỏi trong đề thi",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "bai_van",
+   "guide": "Đúng một đoạn văn liền mạch, không xuống dòng: câu mở nêu vấn đề, giải thích ngắn, hai lý lẽ kèm một dẫn chứng, một câu phản đề, câu kết là bài học.",
+   "no_quotes": true,
+   "note": "Dẫn chứng do mô hình nhớ lại, cần kiểm tra trước khi nộp.",
+   "words": [
+    190,
+    240
+   ],
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên học sinh"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "truong",
+     "label": "Trường"
+    }
+   ],
+   "head": [
+    [
+     "{truong}",
+     "Lớp: {lop}"
+    ],
+    [
+     "Họ và tên: {ho_ten}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "doan_van",
+     "label": "Đoạn văn",
+     "hint": "Chỉ một phần tử"
+    }
+   ]
+  },
+  {
+   "id": "ta-nguoi",
+   "name": "Bài văn tả người",
+   "group": "Bài văn",
+   "use": "Bài văn tả bố, mẹ, ông, bà, thầy cô, bạn bè, em bé",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "bai_van",
+   "guide": "Viết đúng giọng và vốn từ của học sinh lớp được nêu (chưa nêu lớp thì viết như học sinh giỏi lớp 5 đến lớp 7), xưng “em”. Tả ngoại hình bằng vài nét riêng nhất, rồi tính tình và việc làm qua một hai tình huống cụ thể có lời nói, cử chỉ. Dùng so sánh, nhân hóa vừa phải. Không liệt kê từ đầu đến chân.",
+   "words": [
+    380,
+    550
+   ],
+   "by_grade": true,
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên học sinh"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "truong",
+     "label": "Trường"
+    }
+   ],
+   "head": [
+    [
+     "{truong}",
+     "Lớp: {lop}"
+    ],
+    [
+     "Họ và tên: {ho_ten}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "mo_bai",
+     "label": "Mở bài",
+     "hint": "Giới thiệu trực tiếp hoặc gián tiếp, một đoạn"
+    },
+    {
+     "key": "than_bai",
+     "label": "Thân bài",
+     "hint": "Mỗi ý lớn một đoạn, có câu chủ đề",
+     "least": 3
+    },
+    {
+     "key": "ket_bai",
+     "label": "Kết bài",
+     "hint": "Một đoạn, nêu cảm nghĩ riêng, không lặp mở bài"
+    }
+   ]
+  },
+  {
+   "id": "ta-canh",
+   "name": "Bài văn tả cảnh",
+   "group": "Bài văn",
+   "use": "Bài văn tả cảnh đẹp, cánh đồng, dòng sông, ngôi trường, sân trường giờ ra chơi, cơn mưa, bình minh",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "bai_van",
+   "guide": "Viết đúng giọng và vốn từ của học sinh lớp được nêu (chưa nêu lớp thì viết như học sinh giỏi lớp 5 đến lớp 7), xưng “em”. Tả theo trình tự thời gian hoặc từ xa đến gần, có màu sắc, âm thanh, mùi hương, có hoạt động của người và vật xen vào cảnh. Chọn chi tiết riêng, không kể tên cảnh vật hàng loạt.",
+   "words": [
+    380,
+    550
+   ],
+   "by_grade": true,
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên học sinh"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "truong",
+     "label": "Trường"
+    }
+   ],
+   "head": [
+    [
+     "{truong}",
+     "Lớp: {lop}"
+    ],
+    [
+     "Họ và tên: {ho_ten}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "mo_bai",
+     "label": "Mở bài",
+     "hint": "Giới thiệu trực tiếp hoặc gián tiếp, một đoạn"
+    },
+    {
+     "key": "than_bai",
+     "label": "Thân bài",
+     "hint": "Mỗi ý lớn một đoạn, có câu chủ đề",
+     "least": 3
+    },
+    {
+     "key": "ket_bai",
+     "label": "Kết bài",
+     "hint": "Một đoạn, nêu cảm nghĩ riêng, không lặp mở bài"
+    }
+   ]
+  },
+  {
+   "id": "ta-con-vat-do-vat",
+   "name": "Bài văn tả con vật, đồ vật, cây cối",
+   "group": "Bài văn",
+   "use": "Bài văn tả con mèo, con chó, cây phượng, cặp sách, đồ chơi",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "bai_van",
+   "guide": "Viết đúng giọng và vốn từ của học sinh lớp được nêu (chưa nêu lớp thì viết như học sinh giỏi lớp 5 đến lớp 7), xưng “em”. Tả hình dáng bằng nét nổi bật, rồi thói quen hoặc công dụng, kèm một kỷ niệm nhỏ giữa em và vật được tả.",
+   "words": [
+    330,
+    480
+   ],
+   "by_grade": true,
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên học sinh"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "truong",
+     "label": "Trường"
+    }
+   ],
+   "head": [
+    [
+     "{truong}",
+     "Lớp: {lop}"
+    ],
+    [
+     "Họ và tên: {ho_ten}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "mo_bai",
+     "label": "Mở bài",
+     "hint": "Giới thiệu trực tiếp hoặc gián tiếp, một đoạn"
+    },
+    {
+     "key": "than_bai",
+     "label": "Thân bài",
+     "hint": "Mỗi ý lớn một đoạn, có câu chủ đề",
+     "least": 3
+    },
+    {
+     "key": "ket_bai",
+     "label": "Kết bài",
+     "hint": "Một đoạn, nêu cảm nghĩ riêng, không lặp mở bài"
+    }
+   ]
+  },
+  {
+   "id": "ke-chuyen",
+   "name": "Bài văn kể chuyện, tự sự",
+   "group": "Bài văn",
+   "use": "Bài văn kể một kỷ niệm, một trải nghiệm, một việc tốt, một chuyến đi, kể lại chuyện bằng lời nhân vật",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "bai_van",
+   "guide": "Kể ở ngôi thứ nhất hoặc đúng ngôi được yêu cầu. Có hoàn cảnh, diễn biến, cao trào, kết thúc; có lời thoại, có miêu tả và cảm xúc xen vào lời kể. Bài học rút ra từ chính câu chuyện, không giảng giải dài.",
+   "words": [
+    450,
+    700
+   ],
+   "by_grade": true,
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên học sinh"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "truong",
+     "label": "Trường"
+    }
+   ],
+   "head": [
+    [
+     "{truong}",
+     "Lớp: {lop}"
+    ],
+    [
+     "Họ và tên: {ho_ten}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "mo_bai",
+     "label": "Mở bài",
+     "hint": "Đưa vào chuyện ngay, nêu nhân vật và sự việc"
+    },
+    {
+     "key": "than_bai",
+     "label": "Thân bài",
+     "hint": "Kể theo diễn biến, có lời thoại đặt trong dấu gạch ngang đầu dòng",
+     "least": 4
+    },
+    {
+     "key": "ket_bai",
+     "label": "Kết bài",
+     "hint": "Kết thúc sự việc và điều đọng lại"
+    }
+   ]
+  },
+  {
+   "id": "bieu-cam",
+   "name": "Bài văn biểu cảm",
+   "group": "Bài văn",
+   "use": "Bài phát biểu cảm nghĩ về người thân, thầy cô, quê hương, loài cây, mùa, tác phẩm đã học",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "bai_van",
+   "guide": "Cảm xúc bắt nguồn từ hình ảnh, kỷ niệm cụ thể, có hồi tưởng, liên tưởng, có câu cảm và câu hỏi tu từ vừa đủ. Không kể lể khô khan, không dùng từ to tát.",
+   "words": [
+    450,
+    650
+   ],
+   "by_grade": true,
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên học sinh"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "truong",
+     "label": "Trường"
+    }
+   ],
+   "head": [
+    [
+     "{truong}",
+     "Lớp: {lop}"
+    ],
+    [
+     "Họ và tên: {ho_ten}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "mo_bai",
+     "label": "Mở bài",
+     "hint": "Giới thiệu trực tiếp hoặc gián tiếp, một đoạn"
+    },
+    {
+     "key": "than_bai",
+     "label": "Thân bài",
+     "hint": "Mỗi ý lớn một đoạn, có câu chủ đề",
+     "least": 3
+    },
+    {
+     "key": "ket_bai",
+     "label": "Kết bài",
+     "hint": "Một đoạn, nêu cảm nghĩ riêng, không lặp mở bài"
+    }
+   ],
+   "note": "Bài không trích nguyên văn thơ văn vì mô hình dễ nhớ sai; nên tự thêm dẫn chứng từ sách. Chi tiết tác phẩm, năm tháng cần đối chiếu trước khi nộp.",
+   "no_quotes": true
+  },
+  {
+   "id": "thuyet-minh",
+   "name": "Bài văn thuyết minh",
+   "group": "Bài văn",
+   "use": "Bài văn thuyết minh của học sinh: giới thiệu một đồ vật, danh lam thắng cảnh, món ăn, loài vật, phương pháp làm, thể loại văn học",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "bai_van",
+   "guide": "Trung thực, khách quan, dễ hiểu: nguồn gốc, cấu tạo hoặc đặc điểm, công dụng, cách dùng hoặc giá trị. Chỉ nêu số liệu, năm tháng mà bạn chắc chắn đúng; không chắc thì nói chung.",
+   "words": [
+    500,
+    750
+   ],
+   "by_grade": true,
+   "facts": [
+    {
+     "key": "ho_ten",
+     "label": "Họ và tên học sinh"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "truong",
+     "label": "Trường"
+    }
+   ],
+   "head": [
+    [
+     "{truong}",
+     "Lớp: {lop}"
+    ],
+    [
+     "Họ và tên: {ho_ten}"
+    ]
+   ],
+   "parts": [
+    {
+     "key": "mo_bai",
+     "label": "Mở bài",
+     "hint": "Giới thiệu trực tiếp hoặc gián tiếp, một đoạn"
+    },
+    {
+     "key": "than_bai",
+     "label": "Thân bài",
+     "hint": "Mỗi ý lớn một đoạn, có câu chủ đề",
+     "least": 3
+    },
+    {
+     "key": "ket_bai",
+     "label": "Kết bài",
+     "hint": "Một đoạn, nêu cảm nghĩ riêng, không lặp mở bài"
+    }
+   ],
+   "note": "Năm tháng và số liệu trong bài cần kiểm tra lại trước khi nộp."
+  },
+  {
+   "id": "dan-y",
+   "name": "Dàn ý bài văn",
+   "group": "Bài văn",
+   "use": "Lập dàn ý, dàn bài chi tiết cho một đề văn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tai_lieu",
+   "guide": "Dàn ý chi tiết, mỗi ý một dòng ngắn đủ để viết thành đoạn, có gợi ý dẫn chứng.",
+   "note": "Bài không trích nguyên văn thơ văn vì mô hình dễ nhớ sai; nên tự thêm dẫn chứng từ sách. Chi tiết tác phẩm, năm tháng cần đối chiếu trước khi nộp.",
+   "no_quotes": true,
+   "words": [
+    250,
+    450
+   ],
+   "facts": [],
+   "parts": [
+    {
+     "key": "mo_bai",
+     "label": "Mở bài",
+     "kind": "dashes",
+     "heading": "I. MỞ BÀI",
+     "hint": "2 đến 3 ý"
+    },
+    {
+     "key": "than_bai",
+     "label": "Thân bài",
+     "kind": "sections",
+     "heading": "II. THÂN BÀI",
+     "number": "arabic",
+     "hint": "heading là luận điểm, paragraphs là các ý nhỏ và dẫn chứng",
+     "least": 3
+    },
+    {
+     "key": "ket_bai",
+     "label": "Kết bài",
+     "kind": "dashes",
+     "heading": "III. KẾT BÀI",
+     "hint": "2 đến 3 ý"
+    }
+   ]
+  },
+  {
+   "id": "nhat-ky",
+   "name": "Trang nhật ký",
+   "group": "Bài văn",
+   "use": "Viết một trang nhật ký, nhật ký chuyến đi, nhật ký đọc sách",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Ngôi thứ nhất, giọng riêng tư, chi tiết nhỏ của một ngày cụ thể, suy nghĩ thật; không lên lớp ai.",
+   "words": [
+    300,
+    500
+   ],
+   "facts": [
+    {
+     "key": "ngay",
+     "label": "Ngày viết"
+    },
+    {
+     "key": "noi",
+     "label": "Nơi viết"
+    }
+   ],
+   "under": [
+    "{noi} {ngay}"
+   ],
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "least": 3
+    }
+   ]
+  }
+ ]
+}

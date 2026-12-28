@@ -56,6 +56,8 @@ def shape_paragraph(paragraph, line):
         layout.left_indent = Mm(line["left_mm"])
     if line["keep_next"]:
         layout.keep_with_next = True
+    if line.get("new_page"):
+        layout.page_break_before = True
 
 
 def add_line(container, line, width_mm, paragraph=None):
@@ -103,6 +105,82 @@ def add_line(container, line, width_mm, paragraph=None):
         "w:jc",
         "w:rPr",
     )
+
+
+def field(paragraph, instruction, shown, size):
+    """Write one Word field with the text it shows until Word updates it."""
+    from docx.shared import Pt
+
+    for kind in ("begin", "instruction", "separate", "shown", "end"):
+        run = paragraph.add_run(shown if kind == "shown" else "")
+        run.font.size = Pt(size)
+        if kind == "instruction":
+            node = element("w:instrText")
+            node.text = f" {instruction} "
+            node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+            run._r.append(node)
+        elif kind != "shown":
+            run._r.append(element("w:fldChar", fldCharType=kind))
+
+
+def add_heading(document, line, width_mm, number):
+    """Write a heading in Word's own style, under a bookmark the contents point to."""
+    paragraph = document.add_paragraph(style=f"Heading {line['level']}")
+    add_line(document, line, width_mm, paragraph)
+    first = paragraph.runs[0]._r
+    first.addprevious(element("w:bookmarkStart", id=number, name=f"_Toc{number:08d}"))
+    paragraph._p.append(element("w:bookmarkEnd", id=number))
+
+
+def add_contents(document, block, width_mm):
+    """Write the table of contents as a real field, already filled with entries and pages."""
+    from docx.enum.text import WD_TAB_ALIGNMENT, WD_TAB_LEADER
+    from docx.shared import Mm, Pt
+
+    entries, size = block["entries"], block["size"]
+    for index, entry in enumerate(entries):
+        paragraph = document.add_paragraph()
+        layout = paragraph.paragraph_format
+        layout.left_indent = Mm(6 * (entry["level"] - 1))
+        layout.space_before, layout.space_after = Pt(0), Pt(4)
+        layout.line_spacing = 1.2
+        layout.tab_stops.add_tab_stop(
+            Mm(width_mm), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS
+        )
+        if index == 0:
+            for kind in ("begin", "instruction", "separate"):
+                run = paragraph.add_run()
+                if kind == "instruction":
+                    node = element("w:instrText")
+                    node.text = ' TOC \\o "1-2" \\h \\z '
+                    node.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                    run._r.append(node)
+                else:
+                    run._r.append(element("w:fldChar", fldCharType=kind))
+        mark = f"_Toc{index + 1:08d}"
+        before = len(paragraph._p)
+        run = paragraph.add_run(entry["text"] + "\t")
+        run.font.size, run.bold = Pt(size), entry["level"] == 1 or None
+        field(paragraph, f"PAGEREF {mark} \\h", str(entry["page"] or ""), size)
+        link = element("w:hyperlink", anchor=mark, history="1")
+        for node in list(paragraph._p)[before:]:
+            link.append(node)
+        paragraph._p.append(link)
+        if index == len(entries) - 1:
+            paragraph.add_run()._r.append(element("w:fldChar", fldCharType="end"))
+
+
+def plain_headings(document):
+    """Make Word's heading styles look like the text; each line sets its own weight and size."""
+    from docx.shared import Pt, RGBColor
+
+    for level in (1, 2, 3):
+        style = document.styles[f"Heading {level}"]
+        set_font(style)
+        style.font.color.rgb = RGBColor(0, 0, 0)
+        style.font.bold = style.font.italic = False
+        style.paragraph_format.space_before = Pt(0)
+        style.paragraph_format.space_after = Pt(0)
 
 
 def add_table(document, widths, rows, bordered):
@@ -183,7 +261,8 @@ def add_page_numbers(document, mode):
     for section in document.sections:
         section.different_first_page_header_footer = mode != "top_center_all"
     section = document.sections[0]
-    paragraph = section.header.paragraphs[0]
+    place = section.footer if mode == "bottom_center" else section.header
+    paragraph = place.paragraphs[0]
     paragraph.style = document.styles["Normal"]
     paragraph.alignment = LAYOUT_TYPES["right" if mode == "top_right" else "center"]
     run = paragraph.add_run()
@@ -207,15 +286,27 @@ def build_form(layout):
     section.top_margin, section.bottom_margin = Mm(top), Mm(bottom)
     section.left_margin, section.right_margin = Mm(left), Mm(right)
     section.header_distance = Mm(min(10, top))
+    if layout["page_numbers"] == "bottom_center":
+        section.footer_distance = Mm(min(10, bottom))
     normal = document.styles["Normal"]
     set_font(normal)
     normal.font.size = Pt(14)
     width = A4_WIDTH_MM - left - right
-    expected, tables, after_table = [], 0, False
+    expected, tables, after_table, headings = [], 0, False, 0
+    if any(block.get("level") for block in layout["blocks"]):
+        plain_headings(document)
     for block in layout["blocks"]:
         kind = block["type"]
+        if kind == "contents":
+            add_contents(document, block, width)
+            after_table = False
+            continue
         if kind == "text":
-            add_line(document, block, width)
+            if block["level"] and block["runs"]:
+                headings += 1
+                add_heading(document, block, width, headings)
+            else:
+                add_line(document, block, width)
             expected.append("".join(run["text"] for run in block["runs"]))
             after_table = False
             continue
