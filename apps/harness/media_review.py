@@ -309,8 +309,21 @@ class MediaReview:
         if self.painted and details.get("ai_label") is not True:
             raise MediaSafetyError("media_label_missing")
         frames = await self.video_frames(request, result)
+        options = {}
+        if request.kind == "dialogue":
+            # The classifiers know pictures without writing: a line of subtitles moved ordinary
+            # faces over the limit (ADR-235 §5). They get every shot as it was filmed; CORE
+            # reviews the same moments of the finished clip, subtitles included.
+            clean = details.get("clean_frames")
+            if (
+                type(clean) is not tuple
+                or len(clean) != len(details["review_frames"])
+                or any(type(item) is not bytes for item in clean)
+            ):
+                raise MediaSafetyError("media_safety_unavailable")
+            options, frames = {"shown": frames}, list(clean)
         checked = await self.classifier.classify(
-            frames, sheet=True, job_id=CURRENT_JOB.get(), layer="l1_output"
+            frames, sheet=True, job_id=CURRENT_JOB.get(), layer="l1_output", **options
         )
         if checked.code is not None:
             raise MediaSafetyError(checked.code)

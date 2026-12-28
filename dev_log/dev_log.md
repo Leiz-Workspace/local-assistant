@@ -10112,3 +10112,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đo trên máy thật:** clip năm người dài 20,4 giây quay trong 568 giây; mặt và quần áo giữ nguyên giữa các cảnh.
 - **Rà soát mã:** 13 lỗi được xác nhận và đã sửa; nặng nhất là clip dài hơn 31 giây bị bỏ sau khi quay xong (ADR-235 §5).
 - **Còn lại:** miệng không khớp từng chữ, không có giọng trẻ em, không có nhạc nền.
+- **Đã bật** 2026-12-28 00:34 sau khi merge PR #368, theo ủy quyền đêm của chủ dự án. Hai clip thật đầu tiên quay xong, chat bật lại bình thường, nhưng cả hai bị bộ lọc an toàn chặn nên không có clip nào được lưu.
+
+## 2026-12-28 — ADR-235 §5: phụ đề làm bộ lọc an toàn báo nhầm (chờ duyệt)
+
+- **Nguyên nhân có khả năng nhất:** bộ lọc xem khung hình đã có phụ đề. Trên 92 khung của ba clip cũ, 4 khung bị báo khi có phụ đề, 0 khung khi làm nhòe dải phụ đề.
+- **Làm** (nhánh `fix/subtitles-and-safety-filter`): bộ lọc xem khung hình trước khi ghép phụ đề; CORE vẫn xem khung có phụ đề. Ngưỡng và số cảnh không đổi.
+- **Kiểm trên clip mới có khung gốc:** 3/51 khung bị báo khi có phụ đề, 0/51 trước khi ghép. Cả bước kiểm: bản sửa nhận clip, bản đang chạy từ chối.
+- **Còn lại:** chủ dự án duyệt vì thay đổi chạm vào bước an toàn; chưa đo khả năng bắt ảnh xấu.

@@ -10,6 +10,7 @@ every exit path. Logs carry counts and codes only.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -196,11 +197,11 @@ def read_private(path, limit):
     return data if len(data) <= limit else None
 
 
-def write_frames(workdir, frames):
-    """Write each frame as f<i>.img (0600, exclusive, no links)."""
+def write_frames(workdir, frames, letter="f"):
+    """Write each frame as f<i>.img (0600, exclusive, no links); ``s`` names the sheet's own."""
     for index, content in enumerate(frames):
         descriptor = os.open(
-            Path(workdir) / f"f{index}.img",
+            Path(workdir) / f"{letter}{index}.img",
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
             0o600,
         )
@@ -231,6 +232,19 @@ def parse_receipt(stdout, returncode, frames, label, sheet):
     ):
         raise MediaSafetyError("media_safety_unavailable")
     return value
+
+
+async def hand_over(workdir, frames, letter="f"):
+    """Write the frames in a thread; when cancelled, wait for it so the caller can clean up."""
+    work = asyncio.ensure_future(
+        asyncio.to_thread(write_frames, workdir, frames, letter)
+    )
+    try:
+        await asyncio.shield(work)
+    except asyncio.CancelledError:
+        with contextlib.suppress(OSError):
+            await join_task(work)
+        raise
 
 
 class MediaSafetyClassifier:
@@ -422,25 +436,28 @@ class MediaSafetyClassifier:
         return workdir
 
     async def classify(
-        self, frames, *, label=None, sheet=False, job_id=None, layer="l1"
+        self, frames, *, label=None, sheet=False, job_id=None, layer="l1", shown=()
     ):
         """Classify 1-24 frames (PNG, JPEG or WebP bytes) and return a Classification.
 
         ``label`` is the AI label rectangles (media_safety.label_rects) to paint on a single
-        frame after it is classified; ``sheet`` asks for a contact sheet. Unavailability raises
+        frame after it is classified; ``sheet`` asks for a contact sheet, of the ``shown`` frames
+        when they are given (the same moments as the viewer sees them). Unavailability raises
         MediaSafetyError; a refusal is returned as the verdict code so the caller can audit it.
         """
         started = time.monotonic()
         code, verdict, result = "media_safety_unavailable", None, None
         count = len(frames) if isinstance(frames, (list, tuple)) else 0
+        every = [*frames, *shown] if count else []
         try:
             if (
                 not 1 <= count <= MAX_FRAMES
                 or any(
                     type(item) is not bytes or not 1 <= len(item) <= MAX_INPUT_BYTES
-                    for item in frames
+                    for item in every
                 )
-                or sum(len(item) for item in frames) > MAX_TOTAL_BYTES
+                or (shown and (not sheet or len(shown) > MAX_FRAMES))
+                or sum(len(item) for item in every) > MAX_TOTAL_BYTES
                 or (label is not None and count != 1)
             ):
                 raise MediaSafetyError("media_safety_unavailable")
@@ -465,11 +482,13 @@ class MediaSafetyClassifier:
                     if label is None
                     else [[list(box), list(color)] for box, color in label],
                     sheet=bool(sheet),
+                    shown=len(shown),
                 )
             ).encode("utf-8")
             workdir = self.make_workdir()
             try:
-                await asyncio.to_thread(write_frames, workdir, frames)
+                await hand_over(workdir, frames)
+                await hand_over(workdir, shown, "s")
                 stdout, returncode = await self.run_worker(
                     self.argv(command, filters, workdir), body, workdir
                 )

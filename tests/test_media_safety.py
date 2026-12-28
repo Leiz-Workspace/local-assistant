@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -231,19 +232,33 @@ def test_worker_paints_exactly_the_hosts_raw_frame_label():
 
 def test_worker_request_validation():
     worker = worker_module()
-    good = {"frames": 1, "label": [[[1, 1, 4, 4], [0, 0, 0]]], "sheet": True}
+    good = {
+        "frames": 1,
+        "label": [[[1, 1, 4, 4], [0, 0, 0]]],
+        "sheet": True,
+        "shown": 0,
+    }
     assert worker.read_request(json.dumps(good))["frames"] == 1
     bad = [
-        {"frames": 0, "label": None, "sheet": False},
-        {"frames": 25, "label": None, "sheet": False},
-        {"frames": True, "label": None, "sheet": False},
-        {"frames": 2, "label": [[[1, 1, 4, 4], [0, 0, 0]]], "sheet": False},
-        {"frames": 1, "label": [[[4, 1, 4, 4], [0, 0, 0]]], "sheet": False},
-        {"frames": 1, "label": [[[1, 1, 4, 4], [0, 0, 256]]], "sheet": False},
-        {"frames": 1, "label": [], "sheet": False},
-        {"frames": 1, "label": None, "sheet": "yes"},
+        {"frames": 0, "label": None, "sheet": False, "shown": 0},
+        {"frames": 25, "label": None, "sheet": False, "shown": 0},
+        {"frames": True, "label": None, "sheet": False, "shown": 0},
+        {"frames": 2, "label": [[[1, 1, 4, 4], [0, 0, 0]]], "sheet": False, "shown": 0},
+        {"frames": 1, "label": [[[4, 1, 4, 4], [0, 0, 0]]], "sheet": False, "shown": 0},
+        {
+            "frames": 1,
+            "label": [[[1, 1, 4, 4], [0, 0, 256]]],
+            "sheet": False,
+            "shown": 0,
+        },
+        {"frames": 1, "label": [], "sheet": False, "shown": 0},
+        {"frames": 1, "label": None, "sheet": "yes", "shown": 0},
         {"frames": 1, "label": None},
-        {"frames": 1, "label": None, "sheet": False, "path": "/etc"},
+        {"frames": 1, "label": None, "sheet": True},
+        {"frames": 1, "label": None, "sheet": True, "shown": 25},
+        {"frames": 1, "label": None, "sheet": True, "shown": True},
+        {"frames": 1, "label": None, "sheet": False, "shown": 1},
+        {"frames": 1, "label": None, "sheet": False, "shown": 0, "path": "/etc"},
     ]
     for value in bad:
         with pytest.raises(ValueError):
@@ -309,11 +324,53 @@ def test_worker_refuses_bad_requests_and_missing_filters_without_torch(tmp_path)
         "code": "media_safety_request_invalid",
     }
     assert first.returncode == 2 and str(tmp_path) not in first.stdout + first.stderr
-    second = run(json.dumps({"frames": 1, "label": None, "sheet": False}))
+    second = run(json.dumps({"frames": 1, "label": None, "sheet": False, "shown": 0}))
     assert json.loads(second.stdout) == {
         "ok": False,
         "code": "media_safety_unavailable",
     }
+
+
+@pytest.mark.parametrize("shown", [0, 2])
+def test_worker_scores_the_frames_and_draws_the_sheet_from_the_shown_ones(
+    tmp_path, shown
+):
+    """The real main() with the two models replaced: red frames are scored, green ones shown."""
+    for name in ("safety_checker", "feature_extractor"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "model.safetensors").write_bytes(b"x")
+    for index in range(2):
+        (tmp_path / f"f{index}.img").write_bytes(png(64, 48, (200, 0, 0)))
+        (tmp_path / f"s{index}.img").write_bytes(png(64, 48, (0, 200, 0)))
+    driver = textwrap.dedent(
+        """
+        import importlib.util, sys, types
+        spec = importlib.util.spec_from_file_location("worker", sys.argv.pop(1))
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        sys.modules["torch"] = types.SimpleNamespace(set_num_threads=lambda count: None)
+        worker.load_checker = lambda path: (None, None)
+        worker.load_nsfw = lambda path: (None, None, 0)
+        worker.sd15_flag = lambda c, e, image: image.getpixel((5, 5))[0] < 100
+        worker.nsfw_score = lambda m, p, i, image: image.getpixel((5, 5))[1] / 255
+        sys.exit(worker.main())
+        """
+    )
+    command = [sys.executable, "-c", driver, str(WORKER_PATH)]
+    for option in ("--safety-dir", "--nsfw-dir", "--workdir"):
+        command += [option, str(tmp_path)]
+    body = {"frames": 2, "label": None, "sheet": True, "shown": shown}
+    done = subprocess.run(
+        command, input=json.dumps(body), capture_output=True, text=True, timeout=60
+    )
+    receipt = json.loads(done.stdout)
+    assert receipt["results"] == [{"sd15": False, "nsfw": 0.0}] * 2
+    colours = {
+        colour
+        for _, colour in Image.open(tmp_path / "sheet.png").getcolors(1 << 20)
+        if max(colour) == 200
+    }
+    assert colours == {(0, 200, 0) if shown else (200, 0, 0)}
 
 
 # ---------------------------------------------------------------- classifier host adapter
@@ -353,6 +410,8 @@ FAKE_WORKER = textwrap.dedent(
     elif request["label"] is not None:
         labeled = {"width": width, "height": height}
     if request["sheet"]:
+        if request["shown"]:
+            first = os.path.join(workdir, f"s{request['shown'] - 1}.img")
         shutil.copyfile(first, os.path.join(workdir, "sheet.png"))
         sheet = {"width": width, "height": height}
     print(json.dumps({"ok": True, "results": results, "labeled": labeled,
@@ -411,6 +470,22 @@ async def test_classifier_keeps_clean_frames_and_returns_label_and_sheet(
 
 
 @pytest.mark.asyncio
+async def test_the_sheet_can_show_other_frames_than_the_filters_see(tmp_path):
+    classifier = classifier_for(tmp_path, "ok")
+    seen, shown = png(320, 240), png(320, 240, (9, 9, 9))
+    result = await classifier.classify([seen] * 2, sheet=True, shown=[seen, shown])
+    assert (result.sampled, result.sheet) == (2, shown)
+    for options in (
+        dict(shown=[shown]),
+        dict(shown=[shown] * 25, sheet=True),
+        dict(shown=["x"], sheet=True),
+    ):
+        with pytest.raises(MediaSafetyError, match="media_safety_unavailable"):
+            await classifier.classify([seen], **options)
+    assert list((tmp_path / "jobs").iterdir()) == []
+
+
+@pytest.mark.asyncio
 async def test_classifier_reports_a_flag_and_keeps_no_output(tmp_path):
     result = await classifier_for(tmp_path, "flag").classify([png(), png()], sheet=True)
     assert (result.code, result.flagged, result.sheet) == (
@@ -455,6 +530,37 @@ async def test_classifier_timeout_kills_the_worker_and_cleans_up(tmp_path):
     assert error.value.code == "media_safety_unavailable"
     assert time.monotonic() - started < 20
     assert not Path(holder["dir"]).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("letter", ["f", "s"])
+async def test_cancelling_while_frames_are_written_leaves_nothing(
+    tmp_path, monkeypatch, letter
+):
+    from src.infrastructure import media_safety_classifier as module
+
+    started, go, original = threading.Event(), threading.Event(), module.write_frames
+
+    def slow(workdir, frames, kind="f"):
+        if kind == letter:
+            started.set()
+            assert go.wait(20)
+        original(workdir, frames, kind)
+
+    monkeypatch.setattr(module, "write_frames", slow)
+    classifier = classifier_for(tmp_path, "ok")
+    task = asyncio.create_task(
+        classifier.classify([png()], sheet=True, shown=[png()] * 3)
+    )
+    assert await asyncio.to_thread(started.wait, 20)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    # Cleaning up before the writer ends would leave the frames it still writes.
+    assert not task.done()
+    go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert list((tmp_path / "jobs").iterdir()) == []
 
 
 @pytest.mark.asyncio
@@ -601,11 +707,12 @@ class FakeClassifier:
         return True, "configured"
 
     async def classify(
-        self, frames, *, label=None, sheet=False, job_id=None, layer="l1"
+        self, frames, *, label=None, sheet=False, job_id=None, layer="l1", shown=()
     ):
         self.calls.append(
             dict(frames=len(frames), label=label, sheet=sheet, layer=layer)
         )
+        self.seen, self.shown = list(frames), list(shown)
         if self.error is not None:
             raise MediaSafetyError(self.error)
         labeled = None
@@ -769,13 +876,27 @@ async def test_video_review_samples_frames_and_requires_the_painted_label():
     # Every shot of a spoken clip is looked at, in runs of at most 8 frames (ADR-235).
     places = [16 + 33 * shot for shot in range(18)]
     spoken = GenerationRequest(kind="dialogue", prompt="x", width=832, height=480)
-    shots = {"frames": 33 * 18, "fps": 16, "ai_label": True, "review_frames": places}
+    clean = tuple(png(8, 8, (n, 0, 0)) for n in range(18))
+    shots = {
+        "frames": 33 * 18,
+        "fps": 16,
+        "ai_label": True,
+        "review_frames": places,
+        "clean_frames": clean,
+    }
     sampler.calls.clear()
     await review.review(spoken, media(MP4, "video/mp4", shots))
     seen = [target for _, targets, _ in sampler.calls for target in targets]
     assert [len(targets) for _, targets, _ in sampler.calls] == [8, 8, 2]
     assert seen == [place * 1000 // 16 for place in places]
     assert classifier.calls[-1]["frames"] == 18
+    # The filters see the filmed frames, CORE the finished ones with their subtitles.
+    assert classifier.seen == list(clean) and len(classifier.shown) == 18
+    assert classifier.shown[0] not in clean
+    for value in (None, clean[:-1], list(clean), (*clean[:-1], "x")):
+        with pytest.raises(GenerationError, match="media_safety_unavailable"):
+            broken = {**shots, "clean_frames": value}
+            await review.review(spoken, media(MP4, "video/mp4", broken))
     for value in (None, [], [33 * 18], ["1"]):
         with pytest.raises(GenerationError, match="media_safety_unavailable"):
             broken = {**shots, "review_frames": value}

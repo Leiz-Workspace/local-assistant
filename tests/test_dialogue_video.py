@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from PIL import Image as Picture
 from pydantic import ValidationError
 
 from apps.harness import media_flags, routes
@@ -122,7 +123,10 @@ class Host(FakeHost):
             self.bodies.append(body)
             self.pictures.append([(job_dir / name).read_bytes() for name in names])
             size = body["width"] * body["height"] * 3 * body["frames"]
-            (job_dir / video_module.JOB_FRAMES).write_bytes(bytes(size))
+            one = size // body["frames"]
+            with open(job_dir / video_module.JOB_FRAMES, "wb") as stream:
+                for index in range(body["frames"]):
+                    stream.write(bytes([index % 251]) * one)
             (job_dir / video_module.JOB_RECEIPT).write_text(
                 json.dumps(receipt_for(body)) + "\n"
             )
@@ -183,6 +187,7 @@ class Rig:
     async def review(self, request, result, inputs):
         assert request.kind == "dialogue" and self.admission.locked()
         self.reviewed = result.details["review_frames"]
+        self.clean = result.details["clean_frames"]
         return result
 
     async def until(self, identifier, *states):
@@ -262,6 +267,15 @@ async def test_a_described_talk_becomes_one_clip_with_sound_and_subtitles(rig, c
     lengths = [shot["frames"] for shot in body["shots"]]
     places = [sum(lengths[:n]) + size // 2 for n, size in enumerate(lengths)]
     assert r.reviewed == places and "review_frames" not in details
+    # The filters get those frames as they were filmed, without the subtitles.
+    seen = [Picture.open(io.BytesIO(item)) for item in r.clean]
+    assert [item.size for item in seen] == [(body["width"], body["height"])] * len(
+        places
+    )
+    assert [
+        item.getpixel((body["width"] - 1, body["height"] - 1)) for item in seen
+    ] == [(n % 251,) * 3 for n in places]
+    assert "clean_frames" not in details
     assert row["name"].startswith("hoi-thoai") and row["name"].endswith(".mp4")
     # The card names the time this clip needs, not the time of the longest one.
     seconds = module.WORKER_BASE_SECONDS + round(
