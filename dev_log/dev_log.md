@@ -10157,3 +10157,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đo:** 48 câu tự soạn với model thật, 47 câu ra phong cách hợp; thường khoảng 1 giây mỗi câu.
 - **Nguồn:** đã xem bảy nơi có mẫu; hai nơi có giấy phép mở. Sáu phong cách vẽ lại theo ý tưởng của mẫu CC0, còn lại tự vẽ (ADR-236 §3).
 - **Còn lại:** thử trên web sau khi khởi động lại.
+
+## 2026-12-28 — ADR-229 phụ lục 6: endpoint tìm web cho khóa `aevra-`
+
+- **Yêu cầu của chủ dự án:** thêm endpoint tìm web để người khác nối vào.
+- **Làm** (nhánh `feat/api-key-web-search`): `POST /api/v1/harness/web/search` trả tối đa 5 kết quả, không gọi model. Có nhóm "Tìm web" trên Swagger và mục 3.10 trong hướng dẫn. Tìm web trong chat và ở endpoint mới chờ tối đa 5 giây khi có lần tìm khác đang chạy.
+- **Giới hạn:** 4 lần mỗi phút cho mỗi khóa, 16 lần cho cả máy chủ (có từ trước).
+- **Còn lại:** chưa merge, chưa khởi động lại, chưa thử qua tunnel.
