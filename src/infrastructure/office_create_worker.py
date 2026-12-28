@@ -1222,6 +1222,11 @@ def build_pptx(plan, images):
     from src.infrastructure import deck_style as style
 
     deck = Presentation()
+    if plan.get("design"):
+        from src.infrastructure.deck_render import draw_deck
+
+        draw_deck(deck, plan, images)
+        return saved_deck(deck, plan)
     style.style_deck(deck)
     layouts = deck.slide_layouts
     margin, top = Emu(style.MARGIN), Emu(style.BODY_TOP)
@@ -1332,6 +1337,11 @@ def build_pptx(plan, images):
             )
         if item["notes"]:
             slide.notes_slide.notes_text_frame.text = item["notes"]
+    return saved_deck(deck, plan)
+
+
+def saved_deck(deck, plan):
+    """The bytes of a finished deck, with its title and no trace of the template's author."""
     properties = deck.core_properties
     properties.title = plan["title"]
     properties.author = properties.last_modified_by = ""
@@ -1351,12 +1361,15 @@ def verify_pptx(data, plan):
 
     from src.infrastructure.office_output_checks import reject, verify_pptx_output
 
+    from src.application.services.deck_forms import deck_forms, shown_texts
+
     checks = verify_pptx_output(data)
     reopened = Presentation(io.BytesIO(data))
     slides = list(reopened.slides)
+    forms = deck_forms(plan["slides"]) if plan.get("design") else None
     if len(slides) != len(plan["slides"]) or checks["slides"] != len(slides):
         reject()
-    for slide, item in zip(slides, plan["slides"]):
+    for number, (slide, item) in enumerate(zip(slides, plan["slides"])):
         texts = []
         for shape in slide.shapes:
             if shape.has_text_frame:
@@ -1371,11 +1384,21 @@ def verify_pptx(data, plan):
             item["title"]
         ):
             reject()
+        if forms:
+            shown = map(compact, shown_texts(item, *forms[number]))
+            if not subsequence(
+                [value for value in shown if value], [*map(compact, texts)]
+            ):
+                reject()
+            continue
         wanted = [
             compact(value)
             for key in ("subtitle", "bullets", "left", "right")
             for value in (
-                [item[key]] if isinstance(item.get(key), str) else item.get(key, [])
+                # Each line of a subtitle is a paragraph of its own.
+                item[key].split("\n")
+                if isinstance(item.get(key), str)
+                else item.get(key, [])
             )
             if compact(value)
         ]

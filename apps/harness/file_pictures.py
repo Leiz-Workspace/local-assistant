@@ -205,7 +205,8 @@ def placed(kind, decoded, drawn):
                     if key not in left_out
                 }
                 slides[number].update(layout="bullets", bullets=points)
-            slides[number]["image"] = identifier
+            # A drawn picture may be cut to fill its side of the slide; a user's never is.
+            slides[number].update(image=identifier, fill_image=True)
         return {**decoded, "slides": slides}
     blocks = list(decoded["blocks"])
     for number, identifier, _ in sorted(drawn, reverse=True):

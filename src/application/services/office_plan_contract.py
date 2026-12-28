@@ -1236,7 +1236,7 @@ def deck_slide(slide, allow_images):
     optional = ("notes",) + (("subtitle",) if layout == "title" else ())
     if layout == "bullets" and allow_images:
         # A picture beside the points; only the host adds one, the planner never sees it.
-        optional += ("image",)
+        optional += ("image", "fill_image")
     keys(slide, ("layout", "title", *content), optional)
     clean = dict(
         layout=layout,
@@ -1249,6 +1249,10 @@ def deck_slide(slide, allow_images):
         clean["bullets"] = slide_items(slide["bullets"])
         if "image" in slide:
             clean["image"] = slide_image(slide["image"])
+        if "fill_image" in slide:
+            if type(slide["fill_image"]) is not bool or "image" not in slide:
+                refuse()
+            clean["fill_image"] = slide["fill_image"]
     elif layout == "two_column":
         clean["left"] = slide_items(slide["left"], empty=True)
         clean["right"] = slide_items(slide["right"], empty=True)
@@ -1263,14 +1267,23 @@ def deck_slide(slide, allow_images):
 
 def validate_deck_plan(value, *, allow_images=False):
     """Validate a whole slide deck plan; refuse rather than repair any deviation."""
-    keys(value, ("title", "slides"))
+    from src.application.services.deck_design import DesignError, check_design
+
+    keys(value, ("title", "slides"), ("design",))
     slides = value["slides"]
     if type(slides) is not list or not 1 <= len(slides) <= MAX_SLIDES:
         refuse("plan_too_large" if type(slides) is list and slides else "plan_invalid")
     clean = [deck_slide(slide, allow_images) for slide in slides]
     if len({slide["image"] for slide in clean if "image" in slide}) > MAX_IMAGES:
         refuse("plan_image_invalid")
-    return dict(title=title_of(value["title"]), slides=clean)
+    plan = dict(title=title_of(value["title"]), slides=clean)
+    if "design" in value:
+        # Only the host names a design; the planner's schema has no such key.
+        try:
+            plan["design"] = check_design(value["design"])
+        except DesignError:
+            refuse()
+    return plan
 
 
 def plan_images(kind, plan):
