@@ -8,6 +8,8 @@ empty /out directory, there is no network and no host environment. Modes:
   (/out/video.mp4) with faststart and the AI-generated comment (none when the spec's comment
   is empty), then ffprobe validation; ``subtitles`` burns the host's /in/lines.ass into the
   picture and ``music`` mixes the host's /in/music.wav under the sound, or alone (ADR-235);
+- ``sounds``: a finished MP4 (/in/source) with its picture copied and the host's /in/sounds.wav
+  mixed into its sound, or as its only sound (ADR-241);
 - ``probe``: the same ffprobe validation of an existing MP4 (/in/video.mp4);
 - ``wav``: one audio stream of a bounded source (/in/source) to s16 PCM WAV (/out/audio.wav);
 - ``face``: the video stream of a bounded MP4 (/in/source: an owner face video or a generated
@@ -67,8 +69,14 @@ AUDIO_RATE = 48000
 MUSIC_UNDER_VOICE, MUSIC_ALONE = 0.35, 0.8
 MUSIC_FADE_SECONDS = 1.5
 MUSIC_DUCK = "sidechaincompress=threshold=0.03:ratio=6:attack=50:release=500"
+# The sounds of what is seen: as they are on their own, softer beside music, and under a voice
+# softer still while someone speaks (ADR-241).
+SOUNDS_FADE_SECONDS = 0.5
+# With both, the music would hold them down all the time, so nothing ducks and they start softer.
+SOUNDS_BESIDE = {"alone": 1.0, "music": 0.8, "voice": 0.5, "voice_music": 0.35}
 OUTPUTS = {
     "mux": "video.mp4",
+    "sounds": "video.mp4",
     "wav": "audio.wav",
     "face": "video.mp4",
     "disclose_mp4": "video.mp4",
@@ -273,6 +281,24 @@ def check_disclose_spec(spec):
         IPTC_SOURCE_TYPES
     ):
         raise ValueError("source_type")
+    integer(spec["threads"], 1, 8)
+    integer(spec["max_bytes"], 1, MAX_MP4_BYTES)
+    return dict(spec)
+
+
+def check_sounds_spec(spec):
+    """Return the normalized spec of a job that adds sounds to a clip, or raise ValueError."""
+    if type(spec) is not dict or set(spec) != {
+        "mode",
+        "beside",
+        "threads",
+        "max_bytes",
+    }:
+        raise ValueError("spec_keys")
+    if spec["mode"] != "sounds":
+        raise ValueError("mode")
+    if type(spec["beside"]) is not str or spec["beside"] not in SOUNDS_BESIDE:
+        raise ValueError("beside")
     integer(spec["threads"], 1, 8)
     integer(spec["max_bytes"], 1, MAX_MP4_BYTES)
     return dict(spec)
@@ -858,6 +884,85 @@ def disclose(spec):
     )
 
 
+def sounds_filter(beside, seconds, channels):
+    """Return the filter that lays the sounds of a clip under the sound it already has."""
+    fade = max(0.0, seconds - SOUNDS_FADE_SECONDS)
+    # A layout change alone would make a mono track 3 dB softer on the way to stereo.
+    wide = f"aresample={AUDIO_RATE},pan=stereo|c0=c0|c1=c{channels - 1}"
+    chain = (
+        f"[1:a]aresample={AUDIO_RATE},pan=stereo|c0=c0|c1=c0,"
+        f"volume={SOUNDS_BESIDE[beside]},apad,atrim=end={seconds:.6f},"
+        f"afade=t=out:st={fade:.6f}:d={SOUNDS_FADE_SECONDS}"
+    )
+    if beside == "alone":
+        return chain + "[out]"
+    main = f"[0:a]{wide},apad,atrim=end={seconds:.6f}"
+    mix = "amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0[out]"
+    if beside != "voice":
+        return f"{chain}[low];{main}[main];[main][low]{mix}"
+    return (
+        f"{chain}[soft];{main},asplit[main][key];"
+        f"[soft][key]{MUSIC_DUCK}[low];[main][low]{mix}"
+    )
+
+
+def add_sounds(spec):
+    """Copy the picture of /in/source, mix /in/sounds.wav into its sound and read it back."""
+    source, output = "/in/source", "/out/video.mp4"
+    entries = (
+        "stream="
+        + ",".join(DISCLOSE_STREAM_KEYS)
+        + ",duration:format=duration:format_tags=comment"
+    )
+    before = ffprobe(source, MP4_FORMATS, entries, "media_input_invalid")
+    try:
+        rows = stream_rows(before)
+        check_disclose_source(rows, True)
+        video = next(row for row in before["streams"] if row["codec_type"] == "video")
+        seconds = number(video["duration"])
+        if (len(rows) == 2) is not (spec["beside"] != "alone"):
+            raise ValueError("beside")
+        if not 0 < seconds <= MAX_VIDEO_SECONDS + 0.1:
+            raise ValueError("duration")
+        channels = 1
+        for row in before["streams"]:
+            if row["codec_type"] == "audio":
+                channels = integer(int(row["channels"]), 1, 2)
+    except (KeyError, IndexError, StopIteration, TypeError, ValueError):
+        raise WorkerError("media_input_invalid") from None
+    check_audio_input("/in/sounds.wav", dict(frames=round(seconds * 1000), fps=1000))
+    threads = str(spec["threads"])
+    command = [FFMPEG, "-nostdin", "-v", "error", "-threads", threads]
+    for formats, path in ((MP4_FORMATS, source), (WAV_FORMATS, "/in/sounds.wav")):
+        command += ["-protocol_whitelist", "file", "-format_whitelist", formats]
+        command += ["-i", path]
+    command += ["-filter_complex", sounds_filter(spec["beside"], seconds, channels)]
+    command += ["-map", "0:v:0", "-map", "[out]", "-c:v", "copy"]
+    command += ["-c:a", "aac", "-b:a", "192k", "-ar", str(AUDIO_RATE)]
+    command += ["-map_metadata", "0", "-map_chapters", "-1", "-fflags", "+bitexact"]
+    command += ["-movflags", "+faststart", "-f", "mp4", output]
+    run(command, TRANSCODE_SECONDS, "media_encode_failed")
+    after = ffprobe(output, MP4_FORMATS, entries, "media_probe_invalid")
+    try:
+        written = stream_rows(after)
+        check_disclose_source(written, True)
+        audio = next(row for row in after["streams"] if row["codec_type"] == "audio")
+        picture = [row for row in rows if row[0] == "video"]
+        if (
+            picture != [row for row in written if row[0] == "video"]
+            or abs(number(audio["duration"]) - seconds) > 0.1
+            or (before["format"].get("tags") or {}).get("comment")
+            != (after["format"].get("tags") or {}).get("comment")
+        ):
+            raise ValueError("sounds")
+    except (AttributeError, KeyError, StopIteration, TypeError, ValueError):
+        raise WorkerError("media_probe_invalid") from None
+    sha256, size = digest(output)
+    if not 1 <= size <= spec["max_bytes"]:
+        raise WorkerError("media_output_too_large")
+    return dict(mode="sounds", beside=spec["beside"], bytes=size, sha256=sha256)
+
+
 def parse(argument):
     """Return the checked spec of the job named on the command line."""
     if len(argument.encode()) > SPEC_BYTES:
@@ -867,6 +972,8 @@ def parse(argument):
         return check_wav_spec(spec)
     if type(spec) is dict and spec.get("mode") == "face":
         return check_face_spec(spec)
+    if type(spec) is dict and spec.get("mode") == "sounds":
+        return check_sounds_spec(spec)
     if type(spec) is dict and spec.get("mode") in DISCLOSE_OUTPUTS:
         return check_disclose_spec(spec)
     return check_mux_spec(spec)
@@ -874,7 +981,7 @@ def parse(argument):
 
 def limits(spec):
     """Return the largest file this job may write: the output cap, or a small receipt for probes."""
-    if spec["mode"] in ("mux", "face", *DISCLOSE_OUTPUTS):
+    if spec["mode"] in ("mux", "face", "sounds", *DISCLOSE_OUTPUTS):
         return spec["max_bytes"]
     if spec["mode"] == "wav":
         return wav_bytes(spec["sample_rate"], spec["channels"], spec["max_seconds"])
@@ -903,6 +1010,8 @@ def main():
             result = validate_mp4("/in/video.mp4", spec)
         elif spec["mode"] == "face":
             result = face(spec)
+        elif spec["mode"] == "sounds":
+            result = add_sounds(spec)
         elif spec["mode"] in DISCLOSE_OUTPUTS:
             result = disclose(spec)
         else:

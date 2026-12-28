@@ -43,6 +43,7 @@ const PHASE_TEXT = Object.freeze({
   first_frame: "Đang vẽ khung hình đầu tiên…",
   scenes: "Đang viết lời, đọc giọng và vẽ nhân vật…",
   music: "Đang làm nhạc nền…",
+  effects: "Đã quay xong. Đang làm tiếng động khớp với hình; chat chạy lại sau một đến hai phút…",
   muxing: "Đang ghép các khung hình thành tệp MP4…",
 });
 export const HOST_ONLY_TEXT = "Thẻ duyệt chỉ mở được trên chính máy chạy Aevra. Hãy mở Aevra trên máy đó và duyệt trong vòng 5 phút.";
@@ -73,6 +74,8 @@ export const VIDEO_ERRORS = Object.freeze({
   dialogue_voice_timeout: "Đọc lời thoại quá thời gian cho phép; không có gì được lưu.",
   clip_music_unavailable: "Phần làm nhạc trên máy chủ chưa sẵn sàng; hãy bỏ chọn “Có nhạc nền” rồi thử lại.",
   clip_music_too_long: "Loại nhạc nền chỉ ghi được tối đa 200 ký tự.",
+  clip_effects_unavailable: "Phần làm tiếng động trên máy chủ chưa sẵn sàng; hãy bỏ chọn “Có tiếng động” rồi thử lại.",
+  clip_effects_too_long: "Loại tiếng động chỉ ghi được tối đa 200 ký tự.",
   // Checks this page makes before it asks the server.
   video_unavailable: "Tạo video chưa sẵn sàng trên máy chủ này.",
   video_prompt_required: "Hãy mô tả video cần tạo.",
@@ -128,6 +131,7 @@ export function videoCapability(status) {
     minutes: whole(block.minutes, 120) ? block.minutes : 13,
     talk: available ? talkCapability(block.dialogue) : null,
     music: available && block.music === true,
+    effects: available && block.effects === true,
     ...(available ? longCapability(block) : {}),
   };
 }
@@ -302,6 +306,11 @@ export function mentionsClip(text) {
   return typeof text === "string" && !text.trim().startsWith("/") && CLIP_WORDS.test(text.normalize("NFC"));
 }
 
+const SOUND_WORDS = /(?<![\p{L}\p{N}_])(?:tiếng|tieng|âm|am thanh|nhạc|nhac|ồn|câm|cam|lặng|lang|sounds?|audio|noises?|silent|silence|muted?|music)(?![\p{L}\p{N}_])/iu;
+
+/** Whether a description speaks of sound at all; the server then reads what it wants to hear. */
+export const mentionsSound = (text) => typeof text === "string" && SOUND_WORDS.test(text.normalize("NFC"));
+
 /** The form values of the server's reading, or null when the message asks for no clip. */
 export function clipWish(answer) {
   const wish = answer && typeof answer === "object" ? answer.clip : null;
@@ -314,18 +323,28 @@ export function clipWish(answer) {
     talk: wish.talk === true,
     music: typeof wish.music === "string",
     musicKind: spoken(wish.music, MUSIC_CHARS) || "",
+    // A clip has the sounds of its place unless the message wants none.
+    effects: wish.effects !== null,
+    effectsKind: spoken(wish.effects, MUSIC_CHARS) || "",
+    soundsSaid: typeof wish.sounds_said === "boolean" ? wish.sounds_said : null,
   };
 }
+
+/** Shown by the sound settings when the text speaks of sound and nobody could read what it wants. */
+export const SOUND_UNREAD = "Aevra chưa kịp đọc ý bạn về âm thanh. Hãy xem lại các mục tiếng động và nhạc trước khi gửi.";
 
 // The server's reading of a scene is at most 1200 characters, so a longer description would lose words.
 const SCENE_CHARS = 1000;
 
-/** The settings of the clip an edited question already has, newest answer first; {} without one. */
+/**
+ * The settings of the clip an edited question already has, newest answer first; {} without one. The kind
+ * of its sounds belongs to the old scene, so only whether it had any stays.
+ */
 export function earlierClip(clips) {
   const last = clips.at(-1);
   if (!last) return {};
   const scored = clips.find((clip) => clip.music);
-  return { talk: clips.some((clip) => clip.talk), music: Boolean(scored), musicKind: scored?.musicKind, seconds: last.seconds, width: last.width, height: last.height };
+  return { talk: clips.some((clip) => clip.talk), music: Boolean(scored), musicKind: scored?.musicKind, effects: last.effects !== false, seconds: last.seconds, width: last.width, height: last.height };
 }
 
 /**
@@ -335,20 +354,24 @@ export function earlierClip(clips) {
  */
 export function readClipValues({ text, wish, command = null, earlier = {} }) {
   const said = command ?? text.trim();
-  if (!wish) return command === null ? null : { ...earlier, prompt: said, seconds: namedSeconds(said) ?? earlier.seconds, lengthHint: LENGTH_FROM_NUMBER };
+  const soundHint = mentionsSound(said) && (wish?.soundsSaid ?? null) === null ? SOUND_UNREAD : null;
+  if (!wish) return command === null ? null : { ...earlier, prompt: said, seconds: namedSeconds(said) ?? earlier.seconds, lengthHint: namedSeconds(said) === null ? null : LENGTH_FROM_NUMBER, soundHint };
   const talk = wish.talk || earlier.talk === true;
   const seconds = wish.seconds ?? earlier.seconds ?? null;
+  const { soundsSaid, ...values } = wish;
   return {
     ...earlier,
-    ...wish,
+    ...values,
     // The server read only the start of a long message; a spoken clip needs every line of it.
     prompt: talk || (command !== null && (!wish.prompt || said.length > SCENE_CHARS)) ? said : wish.prompt,
     talk,
     seconds,
     music: wish.music || earlier.music === true,
     musicKind: wish.musicKind || earlier.musicKind || "",
+    effects: wish.effects && (earlier.effects !== false || soundsSaid === true),
     ...(wish.portrait === null ? {} : { width: null, height: null }),
     lengthHint: wish.seconds === null ? lengthHint(said, seconds) : null,
+    soundHint,
   };
 }
 
@@ -374,7 +397,7 @@ export function firstFramePictures(path, attachments = []) {
 }
 
 /** The POST /generations body of one clip, or {error}; `pictureId` is the optional first frame. */
-export function videoRequest({ prompt, width, height, seconds, pictureId = null, consent = false, talk = false, music = false, musicKind = "", capability }) {
+export function videoRequest({ prompt, width, height, seconds, pictureId = null, consent = false, talk = false, music = false, musicKind = "", effects = false, effectsKind = "", capability }) {
   if (!capability?.available) return { error: capability?.reason || "video_unavailable" };
   const text = typeof prompt === "string" ? prompt.trim() : "";
   if (!text) return { error: "video_prompt_required" };
@@ -382,9 +405,11 @@ export function videoRequest({ prompt, width, height, seconds, pictureId = null,
   if ([...text].length > PROMPT_CHARS) return { error: "video_prompt_too_long" };
   if (!capability.sizes.some((size) => size.width === width && size.height === height)) return { error: "video_options_invalid" };
   if (music && !capability.music) return { error: "clip_music_unavailable" };
-  const kind = typeof musicKind === "string" ? musicKind.trim() : "";
-  if (music && [...kind].length > MUSIC_CHARS) return { error: "clip_music_too_long" };
-  const sound = music ? { music: kind } : {};
+  if (effects && !capability.effects) return { error: "clip_effects_unavailable" };
+  const [tune, noises] = [musicKind, effectsKind].map((kind) => (typeof kind === "string" ? kind.trim() : ""));
+  if (music && [...tune].length > MUSIC_CHARS) return { error: "clip_music_too_long" };
+  if (effects && [...noises].length > MUSIC_CHARS) return { error: "clip_effects_too_long" };
+  const sound = { ...(music ? { music: tune } : {}), ...(effects ? { effects: noises } : {}) };
   // A spoken clip is as long as its lines, and its pictures are drawn, so it takes neither.
   if (talk) return capability.talk?.available ? { body: { kind: "dialogue", prompt: text, width, height, ...sound } } : { error: capability.talk?.reason || "dialogue_video_disabled" };
   if (!whole(seconds, longestClip(capability))) return { error: "video_options_invalid" };
@@ -429,6 +454,7 @@ export function videoJobView(row) {
     cancelRequested: row.cancel_requested === true,
     artifact,
     ...(row.music === "ready" || row.music === "failed" ? { music: row.music } : {}),
+    ...(row.effects === "ready" || row.effects === "failed" ? { effects: row.effects } : {}),
     ...(row.kind === "dialogue" ? { talk: true, script: videoScript(row.script), length: whole(Math.round(Number(row.details?.duration_seconds)), 120) ? Math.round(row.details.duration_seconds) : null } : {}),
   };
 }
@@ -444,13 +470,16 @@ export function applyVideo(message, view, attach) {
   const { artifact = null, ...fields } = view;
   message.video = { ...message.video, unreachable: false, ...fields };
   if (view.state === "succeeded" && artifact && attach(message, artifact)) {
-    const { seconds, width, height, talk, script, length, music } = message.video;
+    const { seconds, width, height, talk, script, length, music, effects } = message.video;
     const long = talk ? length : seconds;
     if (!message.content) {
       message.content = `Đã tạo xong video${talk ? " có lời thoại" : ""}${long ? ` dài ${long} giây` : ""}${width && height ? `, khung ${width}×${height}` : ""}.`;
       // The licence of the music model asks for this credit.
       if (music === "ready") message.content += " Nhạc nền được tạo bằng ACE Music.";
       if (music === "failed") message.content += " Video không có nhạc nền vì lần này không làm được nhạc.";
+      // So does the licence of the sound model.
+      if (effects === "ready") message.content += " Tiếng động được tạo bằng HunyuanVideo-Foley.";
+      if (effects === "failed") message.content += " Video không có tiếng động vì lần này không làm được tiếng.";
       if (talk && script) message.content += `\n\nLời thoại:\n\n${script.lines.map((line) => `- ${line.name}: ${line.text}`).join("\n")}`;
     }
   }

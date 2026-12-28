@@ -987,6 +987,10 @@ DIALOGUE_NOTE = (
 CLIP_MUSIC_NOTE = (
     " Mục “Có nhạc nền” trong khung đó thêm nhạc nền do Aevra tự làm vào video."
 )
+CLIP_EFFECTS_NOTE = (
+    " Video có sẵn tiếng động khớp với hình, như tiếng sóng hay tiếng bước chân; mục “Có tiếng động” trong "
+    "khung đó bật hoặc tắt phần này."
+)
 VIDEO_WORDS = re.compile(r"\b(?:video|clip|đoạn phim|doan phim)\b", re.IGNORECASE)
 VIDEO_VERBS = re.compile(
     r"\b(?:tạo|làm|dựng|biến|chuyển|quay|tao|lam|dung|bien|chuyen|make|create|generate|turn|"
@@ -1017,6 +1021,7 @@ def video_note(request, text):
         note
         + (DIALOGUE_NOTE if talking else "")
         + (CLIP_MUSIC_NOTE if video.get("music") else "")
+        + (CLIP_EFFECTS_NOTE if video.get("effects") else "")
     )
 
 
@@ -1096,6 +1101,7 @@ def video_capability(app, generation):
         consent_required=True,
         minutes=downtime_minutes(EXCLUSIVE_SECONDS),
         **({"music": True} if generation.music_ready() else {}),
+        **({"effects": True} if generation.effects_ready() else {}),
         **dialogue_capability(app, generation, reason),
     )
 
@@ -5956,7 +5962,11 @@ async def read_clip_wish(body: ClipWishInput, request: Request):
         return {"clip": None}
     try:
         wish = await request_intent.clip_wish(
-            service.inference, body.text, talk, bool(video.get("music"))
+            service.inference,
+            body.text,
+            talk,
+            bool(video.get("music")),
+            bool(video.get("effects")),
         )
     finally:
         service.admission.release()
@@ -5970,6 +5980,8 @@ async def read_clip_wish(body: ClipWishInput, request: Request):
             "from_picture": wish.from_picture,
             "talk": wish.talk,
             "music": wish.music,
+            "effects": wish.effects,
+            "sounds_said": wish.sounds_said,
         }
     }
 

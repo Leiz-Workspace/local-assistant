@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import time
+from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 from uuid import UUID
@@ -108,6 +109,7 @@ class Rig:
         self.store = ArtifactStore(state, free_reserve_bytes=0)
         prepare = options.pop("prepare", self.prepare)
         music = options.pop("music", None)
+        effects = options.pop("effects", None)
         self.backend = backend_for(
             layout,
             no_spawn,
@@ -126,6 +128,7 @@ class Rig:
             exclusive_jobs=self.gpu_jobs,
             screen=self.screen,
             music=music,
+            effects=effects,
         )
 
     async def prepare(self, owner, request, inputs):
@@ -907,3 +910,69 @@ async def test_music_is_refused_at_once_without_the_song_backend(rig, music):
     _, row = await r.run(video())
     assert row["state"] == "succeeded"
     assert "music" not in row and "music" not in row["options"]
+
+
+# -- background sounds (ADR-241) ----------------------------------------------------------------
+
+
+class Sounds(Music):
+    """Stand in for ClipEffects: words before the card, sounds for the finished clip."""
+
+    async def words(self, scene, kind, spoken):
+        assert spoken is False
+        self.asked.append((scene, kind))
+        return "words"
+
+    async def __call__(self, media, shots, fps, words, beside):
+        self.asked.append((media.content, shots, fps, words, beside))
+        self.paused = self.admission.paused(), self.admission.locked()
+        return self.content and replace(media, content=self.content)
+
+
+@pytest.mark.parametrize("tune, beside", [(None, "alone"), (Music(), "music")])
+@pytest.mark.asyncio
+async def test_sounds_are_made_for_the_finished_clip_before_its_review(
+    rig, caplog, tune, beside
+):
+    caplog.set_level(logging.INFO)
+    sounds = Sounds(MP4 + b"sounds")
+    r = rig(music=tune, effects=sounds)
+    sounds.admission = r.admission
+    identifier = r.start(
+        video(effects="PRIVATE waves", music=None if tune is None else "")
+    )
+    waiting = await r.until(identifier, "awaiting_approval", *FINAL)
+    assert waiting["state"] == "awaiting_approval" and "effects" not in waiting
+    assert sounds.asked == [(PROMPT, "PRIVATE waves")]
+    r.decide(waiting)
+    row = await r.until(identifier, *FINAL)
+    assert row["state"] == "succeeded", row
+    frames = r.host.requests[0][1]["frames"]
+    assert sounds.asked[1][1:] == ([frames], FPS, "words", beside)
+    # CORE is back, and the slot is held: another GPU job waits instead of failing.
+    assert sounds.paused == (None, True)
+    # The song is in the clip already; the review and the store get the clip with its sounds.
+    assert r.mux.calls[0]["spec"].music is (tune is not None)
+    assert r.reviews == [(PROMPT, MP4 + b"sounds")]
+    assert row["effects"] == "ready" and row["options"]["effects"] is True
+    assert "PRIVATE waves" not in caplog.text + json.dumps(row, default=str)
+    r.assert_clean()
+
+
+@pytest.mark.asyncio
+async def test_a_clip_whose_sounds_fail_is_kept_as_it_is(rig):
+    sounds = Sounds(None)
+    r = rig(effects=sounds)
+    sounds.admission = r.admission
+    _, row = await r.run(video(effects=""))
+    assert (row["state"], row["effects"]) == ("succeeded", "failed")
+    assert r.reviews == [(PROMPT, sounds.asked[1][0])] == [(PROMPT, MP4)]
+
+
+@pytest.mark.parametrize("effects", [None, Sounds(ready=False)])
+@pytest.mark.asyncio
+async def test_sounds_are_refused_at_once_without_their_model(rig, effects):
+    r = rig(effects=effects)
+    with pytest.raises(HarnessError) as caught:
+        r.start(video(effects=""))
+    assert caught.value.code == "clip_effects_unavailable" and r.jobs.jobs == {}

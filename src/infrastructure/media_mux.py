@@ -32,6 +32,7 @@ from src.infrastructure.media_mux_worker import (
     check_disclose_spec,
     check_face_spec,
     check_mux_spec,
+    check_sounds_spec,
     check_wav_spec,
     wav_bytes,
 )
@@ -362,6 +363,8 @@ def parse_receipt(data, mode):
         )
     if mode in DISCLOSE_OUTPUTS:
         expected = {"mode", "source_type", "streams", "bytes", "sha256"}
+    elif mode == "sounds":
+        expected = {"mode", "beside", "bytes", "sha256"}
     elif mode == "wav":
         expected = {
             "mode",
@@ -435,6 +438,7 @@ class MediaMux:
             probe=probe_seconds,
             wav=wav_seconds,
             face=face_seconds,
+            sounds=wav_seconds,
             disclose_mp4=disclose_seconds,
             disclose_wav=disclose_seconds,
         )
@@ -657,6 +661,47 @@ class MediaMux:
         if receipt["source_type"] != source_type:
             raise MediaMuxError("media_result_invalid")
         return MuxResult(output, receipt)
+
+    def sounds_sync(self, content, sounds, beside, cancel):
+        """Copy a finished MP4 with the WAV of its sounds mixed in (ADR-241)."""
+        try:
+            worker = check_sounds_spec(
+                dict(
+                    mode="sounds",
+                    beside=beside,
+                    threads=min(self.threads, 2),
+                    max_bytes=MAX_MP4_BYTES,
+                )
+            )
+        except ValueError:
+            raise MediaMuxError("media_spec_invalid") from None
+        for value, limit in ((content, MAX_MP4_BYTES), (sounds, MAX_AUDIO_INPUT_BYTES)):
+            if type(value) is not bytes or not 1 <= len(value) <= limit:
+                raise MediaMuxError("media_input_invalid")
+        os.close(private_dir(self.work_root))
+        # Staged on disk under the private work root, never in the small /tmp tmpfs.
+        with (
+            tempfile.TemporaryFile(dir=self.work_root) as film,
+            tempfile.TemporaryFile(dir=self.work_root) as track,
+        ):
+            for staged, value in ((film, content), (track, sounds)):
+                staged.write(value)
+                staged.flush()
+                staged.seek(0)
+            receipt, output = self.run_job(
+                worker,
+                [
+                    ("--ro-bind-data", film.fileno(), "source"),
+                    ("--ro-bind-data", track.fileno(), "sounds.wav"),
+                ],
+                MAX_MP4_BYTES,
+                cancel,
+            )
+        return MuxResult(output, receipt)
+
+    async def add_sounds(self, content, sounds, beside):
+        """Mix sounds into a finished MP4 whose picture is copied as it is."""
+        return await joined(self.sounds_sync, content, sounds, beside)
 
     async def disclose(self, content, mime_type, source_type):
         """Write the machine-readable AI disclosure into an MP4 or WAV in the sandbox."""
