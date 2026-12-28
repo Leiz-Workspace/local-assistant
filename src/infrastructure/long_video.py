@@ -40,6 +40,15 @@ VIEW_PROMPT = (
     "Keep the same {subject}, and the same place, weather, light, colours and picture style as "
     "in the first image. One single photo, no text."
 )
+# The image model keeps the framing of the first picture unless it is told how much to move:
+# two shots that look alike join as a jump.
+VIEW_WORDS = {
+    "medium shot": (
+        "medium shot, the camera much closer than in the first image, the main subject is large "
+        "and fills half of the frame"
+    ),
+    "close-up": "close-up, the camera very close",
+}
 FILM_PROMPT = (
     "{motion}. {subject}. {setting}. Smooth natural motion, steady camera, no cuts."
 )
@@ -181,7 +190,12 @@ class LongVideoBackend:
                 GenerationRequest(
                     kind="image_edit",
                     prompt=VIEW_PROMPT.format(
-                        **words | {"view": words["view"].capitalize()}
+                        **words
+                        | {
+                            "view": VIEW_WORDS.get(
+                                words["view"], words["view"]
+                            ).capitalize()
+                        }
                     ),
                     width=width,
                     height=height,

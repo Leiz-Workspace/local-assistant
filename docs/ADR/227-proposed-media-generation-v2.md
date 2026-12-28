@@ -949,5 +949,9 @@ Vẽ khung đầu mất khoảng 50 giây ở lần sau một clip, vì Wan đ�
 | Thời gian thuộc câu chuyện ("chạy bộ 5 phút", "đếm ngược 10 giây") | vẫn bị đọc thành độ dài: 3 trong 40 câu trên và 4 trong 12 câu mới. Một cách viết khác của câu hỏi cho kết quả y hệt nên không dùng. Người dùng thấy độ dài trong khung trước khi tạo |
 | Chia cảnh, bản đầu, 10 mô tả | thêm một ngư dân vào cảnh hoàng hôn và một cô gái vào phố cổ; câu không dấu "chu tho di tim ca rot" thành con sóc |
 | Chia cảnh, sau khi sửa, 11 mô tả | 10 đúng, không thêm người. CORE viết lại câu có đủ dấu trước khi chia cảnh. Câu còn sai: "hoat hinh con voi con tam suoi" thành voi và tê giác |
+| Ảnh mở đầu bằng FLUX.2, 5 mô tả, 23 ảnh | cả 5 bộ giữ cùng một nơi và cùng nhân vật; khoảng 17 giây mỗi ảnh, chat vẫn chạy. Ảnh "medium shot" gần trùng khung với ảnh đầu ở 2 bộ và một ảnh cuối đổi sang màu xanh đêm |
+| Vẽ lại 6 ảnh "medium shot" với lời tả góc máy rõ hơn | máy quay gần hơn hẳn ở cảnh thỏ, gần hơn một chút ở cảnh vườn sen. CORE cũng được dặn không đổi ánh sáng ở cảnh cuối; chạy lại 11 mô tả không còn cảnh đêm nào |
+
+**Chưa đo:** clip 30 giây thật (thời gian, RAM, chỗ nối giữa các cảnh). Cần chủ dự án bấm duyệt một clip.
 
 **Rollback:** hoàn tác commit. Không có cờ và không có migration.

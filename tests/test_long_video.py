@@ -149,7 +149,7 @@ async def test_thirty_seconds_become_six_shots_of_one_place(rig, caplog):
     assert [call.seed for call in r.image.calls] == list(range(7, 13))
     first, *others = [call.prompt for call in r.image.calls]
     assert first.startswith("Wide shot: ")
-    assert all("Close-up: " in item for item in others)
+    assert all("Close-up, the camera very close: " in item for item in others)
     assert all("a small blue wooden boat" in item for item in (first, *others))
     ((wide, *_),) = r.screened
     assert len(r.screened[0]) == 6 and r.image.references == [wide] * 5
@@ -254,6 +254,14 @@ async def test_the_owners_picture_still_starts_a_short_clip(rig):
     _, row = await r.run(clip(5, inputs=inputs, consent=True))
     assert row["state"] == "succeeded" and row["details"]["mode"] == "i2v"
     assert r.image.calls == [] and r.host.pictures == [[FIRST_PNG]]
+
+
+def test_every_named_view_is_one_core_may_choose():
+    # Two shots framed alike join as a jump, so the image model is told how much closer to go.
+    from apps.harness.shot_writer import FIRST_VIEW, VIEWS
+
+    assert set(module.VIEW_WORDS) < set(VIEWS) - {FIRST_VIEW}
+    assert "much closer than in the first image" in module.VIEW_WORDS["medium shot"]
 
 
 @pytest.mark.asyncio
