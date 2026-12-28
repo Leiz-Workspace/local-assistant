@@ -82,7 +82,7 @@ Thử trong app với bản `fd46426c`: khung `/video` có "Có nhạc nền", v
 
 **Clip thật đầu tiên có nhạc nền (2026-12-28, bản `14f69b63`).** Chủ dự án bấm duyệt; clip "hoàng hôn trên biển, sóng vỗ nhẹ" với nhạc piano có sau khoảng 5 phút tính từ lúc thẻ hiện, 0/8 khung hình bị báo, chat tự chạy lại. Nhạc dài đúng bằng hình (5,06 giây), mức cao nhất −8,9 dB. Lỗi thấy được: 0,4 giây đầu gần như im lặng, vì đầu bản nhạc có tiếng rất nhỏ nhưng vẫn trên mức im lặng −50 dB.
 
-**Sửa:** clip bắt đầu từ chỗ nhạc đạt một phần mười mức to nhất của bản. Với bốn bản nhạc mới làm, chỗ nghe rõ đầu tiên chuyển từ 0,3; 0,1; 0,2 và 0,4 giây về 0. Chưa quay lại clip sau khi sửa.
+**Sửa:** clip bắt đầu từ chỗ nhạc đạt một phần mười mức to nhất của bản. Với bốn bản nhạc mới làm, chỗ nghe rõ đầu tiên chuyển từ 0,3; 0,1; 0,2 và 0,4 giây về 0. Quay lại clip hoàng hôn trên bản `948e0fb6` (2026-12-28 16:59, chủ dự án bấm duyệt): nhạc nghe rõ từ giây 0,05, trước khi sửa là 0,4; không khung nào trong 8 khung xem lại bị chặn.
 
 ## 4. An toàn
 

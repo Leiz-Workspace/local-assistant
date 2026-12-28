@@ -391,18 +391,24 @@ def parse_receipt(data, mode):
     return value
 
 
+def review_places(frames, count=REVIEW_FRAMES):
+    """Return up to 8 increasing frame numbers spread from the first to the last frame."""
+    count = max(1, min(count, MAX_REVIEW_FRAMES, frames))
+    last = frames - 1
+    return (
+        [0]
+        if count == 1
+        else sorted({round(index * last / (count - 1)) for index in range(count)})
+    )
+
+
 def review_targets(frames, fps, count=REVIEW_FRAMES):
     """Return up to 8 increasing millisecond targets spread from the first to the last frame."""
     if type(frames) is not int or type(fps) is not int or frames < 1 or fps < 1:
         raise MediaMuxError("media_spec_invalid")
-    count = max(1, min(count, MAX_REVIEW_FRAMES, frames))
-    last = frames - 1
-    indices = (
-        {0}
-        if count == 1
-        else {round(index * last / (count - 1)) for index in range(count)}
+    return tuple(
+        sorted({index * 1000 // fps for index in review_places(frames, count)})
     )
-    return tuple(sorted({index * 1000 // fps for index in indices}))
 
 
 class MediaMux:

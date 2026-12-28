@@ -11,6 +11,7 @@ const {
   HOST_ONLY_TEXT, LOST, LOST_CONTACT_ERRORS, MAX_ERROR_POLL_MS, MAX_PICTURE_BYTES, MAX_POLL_MS, STATE_TEXT, VIDEO_JOBS_KEY,
   applyVideo, createVideoTracker, firstFramePictures, nextVideoPoll, onHost, sizeLabel, videoCapability, videoCommand,
   videoErrorText, videoJobView, videoLine, videoRequest, videoSlashCommand, videoWish, clipWish, mentionsClip, videoScript,
+  clipMinutes, clipShots, earlierClip, lengthHint, longestClip, namedSeconds, readClipValues,
 } = await import(`${AEVRA}/video_job.js`);
 const { ERRORS } = await import(`${AEVRA}/api.js`);
 const { MAX_SLASH_ITEMS, slashItems } = await import(`${AEVRA}/slash.js`);
@@ -132,11 +133,12 @@ test("the server's reading fills the form, anything else means no clip", () => {
 test("a sent message is read first and can still go to the chat", () => {
   const app = source("apps/harness/static/aevra/app.js");
   assert.match(app, /if \(!plain && !skill && videoAbility\?\.available && mentionsClip\(text\)\)/);
-  assert.match(app, /onPlain: \(\) => composer\.sendPlain\(\{ text, attachments \}\)/);
+  assert.match(app, /onPlain: command === null \? \(\) => composer\.sendPlain\(\{ text, attachments \}\) : null/);
   assert.match(app, /else composer\.sendPlain\(\{ text, attachments \}\);/);
   // Stop ends the question, and a draft edited meanwhile is neither sent nor filmed.
   assert.match(app, /else if \(reading\) reading\.abort\("stopped"\);/);
-  assert.match(app, /controller\.signal\.reason === "stopped" \|\| \(activeId\(\) \|\| DRAFT\) !== key \|\| !composer\.holds\(\{ text, attachments \}\)/);
+  assert.match(app, /controller\.signal\.reason === "stopped" \|\| \(activeId\(\) \|\| DRAFT\) !== key \|\| !holds\(\)/);
+  assert.match(app, /holds = \(\) => composer\.holds\(\{ text, attachments \}\)/);
   assert.match(app, /label: "Gửi như tin nhắn", value: "plain"/);
 });
 
@@ -214,6 +216,8 @@ test("first-frame pictures come from the draft, then the newest of the conversat
 // Every code the video job, its worker, the shared generation service and the media steps can report.
 const PYTHON_CODES = [
   ["src/infrastructure/video_generation.py", /"(video_[a-z_]+|media_[a-z_]+|uv_missing)"/g],
+  ["src/infrastructure/long_video.py", /"(video_[a-z_]+|media_[a-z_]+)"/g],
+  ["apps/harness/shot_writer.py", /"(video_[a-z_]+|media_[a-z_]+)"/g],
   ["apps/harness/generation.py", /"(generation_[a-z_]+)"/g],
   ["apps/harness/media_review.py", /GenerationError\(\s*"([a-z_]+)"/g],
   ["src/infrastructure/media_mux.py", /"(media_mux_[a-z_]+|media_disk_[a-z_]+|media_workdir_[a-z_]+|media_output_[a-z_]+)"/g],
@@ -222,7 +226,7 @@ const PYTHON_CODES = [
 const NOT_CODES = /_released$|_release_failed$|_granted$|_still_alive$|_probe_failed$|_sink_failed$|cleanup_incomplete$|^generation_job$|^media_type$/;
 
 test("every code of the server and every /status reason has Vietnamese text", () => {
-  const codes = new Set(["approval_rejected", "approval_expired", "approval_unavailable", "gpu_jobs_closed", "gpu_broker_unavailable", "gpu_broker_busy", "gpu_exclusive_disabled", "gpu_job_failed", "gpu_job_timeout", "gpu_job_memory_floor", "gpu_exclusive_voice_resident", "core_resume_failed", "measurement_lock_held", "worker_failed", "media_safety_disabled", "generation_capability_unavailable", "generation_capacity", "generation_not_found", "media_prompt_refused", "media_prompt_failed", "media_consent_required", "invalid_request", "video_picture_pending"]);
+  const codes = new Set(["approval_rejected", "approval_expired", "approval_unavailable", "gpu_jobs_closed", "gpu_broker_unavailable", "gpu_broker_busy", "gpu_exclusive_disabled", "gpu_job_failed", "gpu_job_timeout", "gpu_job_memory_floor", "gpu_exclusive_voice_resident", "core_resume_failed", "measurement_lock_held", "worker_failed", "media_safety_disabled", "generation_capability_unavailable", "generation_capacity", "generation_not_found", "media_prompt_refused", "media_prompt_failed", "media_consent_required", "invalid_request", "video_picture_pending", "video_shots_failed", "video_picture_too_long"]);
   for (const [file, pattern] of PYTHON_CODES) for (const [, code] of source(file).matchAll(pattern)) if (!NOT_CODES.test(code)) codes.add(code);
   assert.ok(codes.size > 60);
   for (const code of codes) {
@@ -561,4 +565,239 @@ test("background music is asked for, followed and credited", () => {
   };
   assert.match(text("ready"), /ACE Music/);
   assert.match(text("failed"), /không có nhạc nền/);
+});
+
+// --- silent clips of several shots (ADR-227 §17) ---
+const LONG = videoCapability({ video: { ...STATUS.video, long: { seconds: 30, minutes: 28 } } });
+
+test("the longer length is read only when it is whole, and the default stays one shot", () => {
+  assert.deepEqual([LONG.seconds, LONG.minutes, LONG.long], [5, 13, { seconds: 30, minutes: 28 }]);
+  for (const long of [undefined, null, [], "30", {}, { seconds: 30 }, { seconds: 5, minutes: 13 }, { seconds: 61, minutes: 28 }, { seconds: "30", minutes: 28 }, { seconds: 30, minutes: 0 }, { seconds: 30, minutes: [28] }]) {
+    assert.deepEqual(videoCapability({ video: { ...STATUS.video, long } }), READY);
+  }
+  assert.equal("long" in videoCapability({ video: { ...STATUS.video, available: false, reason: "uv_missing", long: { seconds: 30, minutes: 28 } } }), false);
+  assert.deepEqual([longestClip(READY), longestClip(LONG), longestClip(LONG, true)], [5, 30, 5]);
+  assert.deepEqual([1, 5, 6, 10, 11, 30].map((seconds) => clipShots(LONG, seconds)), [1, 1, 2, 2, 3, 6]);
+  assert.deepEqual([clipMinutes(LONG, 5), clipMinutes(LONG, 6), clipMinutes(LONG, undefined), clipMinutes(READY, 30)], [13, 28, 13, 13]);
+  assert.match(videoSlashCommand(LONG).description, /tối đa 30 giây/);
+  assert.match(videoSlashCommand(READY).description, /tối đa 5 giây/);
+});
+
+test("a plain length is read with its unit", () => {
+  const cases = [
+    ["hoàng hôn, khoảng 30 giây", 30], ["khoang 30 giay", 30], ["30s", 30], ["a 30-second clip", 30], ["100 giây", 100], ["2 phút", 120], ["2 phut", 120], ["1 minute", 60],
+    ["0,5 phút", 30], ["1.5 phút", 90], ["2,5 giây", 3], ["sóng vỗ,12 giây", 12], ["5-10 giây", 10], ["6 giây rồi 9 giây", 6], ["999 phút", 3600],
+    ["hoàng hôn trên biển", null], ["ba mươi giây", null], ["30", null], ["0 giây", null], ["1.000 giây", null], ["1234 giây", null], ["A30s", null], ["3 giày", null], ["30 giấy", null], ["2 sóng", null], ["", null], [null, null], [30, null],
+  ];
+  for (const [text, seconds] of cases) assert.equal(namedSeconds(text), seconds, String(text));
+  const start = performance.now();
+  namedSeconds("1 ".repeat(3000));
+  namedSeconds("12,".repeat(2000));
+  assert.ok(performance.now() - start < 200);
+});
+
+test("the chip reads minutes and three digits, but only next to the request", () => {
+  assert.deepEqual(videoWish("tạo video 1 phút về mưa"), { prompt: "mưa", seconds: 60, portrait: null });
+  assert.deepEqual(videoWish("tạo video 0,5 phút về mưa"), { prompt: "mưa", seconds: 30, portrait: null });
+  assert.equal(videoWish("tạo video 100 giây về mưa").seconds, 100);
+  assert.equal(videoWish("tạo video dài khoảng 30 giây về mưa").seconds, 30);
+  assert.equal(videoWish("Trời mưa ở Huế. Tạo video 10 giây cảnh đó").seconds, 10);
+  assert.equal(videoWish("tạo video 20 giây: đồng hồ đếm ngược 10 giây").seconds, 20);
+  // Anywhere else the number may be a time of the story, so it stays in the description.
+  for (const [text, prompt] of [
+    ["Tạo video cảnh biển lúc 6 giờ 30 phút sáng", "cảnh biển lúc 6 giờ 30 phút sáng"],
+    ["tạo video cô gái chạy bộ 5 phút quanh hồ", "cô gái chạy bộ 5 phút quanh hồ"],
+    ["tạo video đồng hồ đếm ngược 10 giây", "đồng hồ đếm ngược 10 giây"],
+    ["tạo video hoàng hôn, khoảng 30 giây", "hoàng hôn, khoảng 30 giây"],
+  ]) assert.deepEqual(videoWish(text), { prompt, seconds: null, portrait: null });
+  assert.deepEqual(videoWish("make a 1-minute clip of waves"), { prompt: "waves", seconds: 60, portrait: null });
+});
+
+const wishOf = (clip) => clipWish({ clip: { prompt: "", seconds: null, portrait: null, from_picture: false, ...clip } });
+
+test("the reading of a /video command fills the whole form", () => {
+  const command = "hoàng hôn trên biển, sóng vỗ nhẹ, khoảng 30 giây";
+  const values = readClipValues({ text: `/video ${command}`, command, wish: wishOf({ prompt: "hoàng hôn trên biển, sóng vỗ nhẹ", seconds: 30, music: "piano" }) });
+  assert.deepEqual(values, { prompt: "hoàng hôn trên biển, sóng vỗ nhẹ", seconds: 30, portrait: null, fromPicture: false, talk: false, music: true, musicKind: "piano", lengthHint: null });
+  // "This picture" reaches the form, which chooses it or says that there is none.
+  const moving = readClipValues({ text: "x", command: "làm ảnh này chuyển động, 3 giây", wish: wishOf({ prompt: "", seconds: 3, from_picture: true }) });
+  assert.deepEqual([moving.fromPicture, moving.seconds, moving.prompt], [true, 3, "làm ảnh này chuyển động, 3 giây"]);
+  // A length above the maximum arrives whole, so the form can say that it was cut.
+  assert.equal(readClipValues({ text: "x", command: "mưa 2 phút", wish: wishOf({ prompt: "mưa", seconds: 120 }) }).seconds, 120);
+  assert.equal(clipWish({ clip: { prompt: "mưa", seconds: 3601 } }).seconds, null);
+});
+
+test("without an answer /video keeps its text and takes the number, a sentence goes to the chat", () => {
+  const command = "đồng hồ đếm ngược 10 giây";
+  const values = readClipValues({ text: `/video ${command}`, command, wish: null });
+  assert.deepEqual([values.prompt, values.seconds], [command, 10]);
+  assert.match(values.lengthHint, /lấy độ dài từ con số/);
+  assert.equal(readClipValues({ text: "làm video 30 giây", wish: null }), null);
+});
+
+test("a spoken clip and a long description keep every word", () => {
+  const talk = readClipValues({ text: " Làm video bố mẹ nói chuyện 30 giây ", wish: wishOf({ prompt: "bố mẹ", talk: true, seconds: 30 }) });
+  assert.deepEqual([talk.prompt, talk.talk], ["Làm video bố mẹ nói chuyện 30 giây", true]);
+  const command = `${"mưa rơi trên phố. ".repeat(150)}Dài khoảng 30 giây`;
+  const long = readClipValues({ text: `/video ${command}`, command, wish: wishOf({ prompt: "mưa rơi" }) });
+  // The server did not see the length at the end: nothing is guessed, and the user is asked to look.
+  assert.deepEqual([long.prompt, long.seconds], [command, null]);
+  assert.match(long.lengthHint, /kiểm tra lại ô Độ dài/);
+});
+
+test("a length the reading missed is pointed out once, for a sentence too", () => {
+  assert.match(readClipValues({ text: "làm video mưa 30 giây", wish: wishOf({ prompt: "mưa" }) }).lengthHint, /kiểm tra lại ô Độ dài/);
+  assert.equal(readClipValues({ text: "làm video mưa", wish: wishOf({ prompt: "mưa" }) }).lengthHint, null);
+  // The server told the length from a time of the story.
+  assert.equal(readClipValues({ text: "video 20 giây: đếm ngược 10 giây", wish: wishOf({ prompt: "đếm ngược 10 giây", seconds: 20 }) }).lengthHint, null);
+  // "Tạo lại" on an old message whose length was cut in silence.
+  assert.match(lengthHint("hoàng hôn, khoảng 30 giây", 5), /kiểm tra lại ô Độ dài/);
+  for (const [text, seconds] of [["mưa 5 giây", 5], ["mưa", 5], ["mưa", null]]) assert.equal(lengthHint(text, seconds), null);
+});
+
+test("an edited command keeps the settings its new text does not name", () => {
+  const earlier = earlierClip([{ seconds: 5, width: 832, height: 480, music: "ready", musicKind: "jazz" }, { seconds: 3, width: 480, height: 832 }]);
+  assert.deepEqual(earlier, { talk: false, music: true, musicKind: "jazz", seconds: 3, width: 480, height: 832 });
+  assert.deepEqual(earlierClip([]), {});
+  const read = (clip) => readClipValues({ text: "x", command: "mèo nhảy sau 2 giây", earlier, wish: clip && wishOf({ prompt: "mèo nhảy", ...clip }) });
+  const kept = read({});
+  assert.deepEqual([kept.seconds, kept.width, kept.height, kept.music, kept.musicKind], [3, 480, 832, true, "jazz"]);
+  const named = read({ seconds: 20, portrait: false, music: "piano" });
+  assert.deepEqual([named.seconds, named.width, named.portrait, named.musicKind], [20, null, false, "piano"]);
+  assert.deepEqual([read(null).seconds, read(null).width], [2, 480]);
+  assert.equal(readClipValues({ text: "x", command: "a 2 s", earlier: { talk: true }, wish: wishOf({ prompt: "b" }) }).prompt, "a 2 s");
+});
+
+/** The reading of app.js itself over stand-ins: `answer` is what the server says, or a function. */
+function readings(answer, { holds = true, capability = LONG, busy = false, state = {} } = {}) {
+  const app = source("apps/harness/static/aevra/app.js");
+  const code = app.slice(app.indexOf("async function checkClip("), app.indexOf("function send("));
+  assert.ok(code.includes("function openVideoCommand("));
+  const seen = { forms: [], plain: 0, asked: [], drawn: [], checks: new Map() };
+  const page = { pending: new Set(), panel: null, ...state };
+  const composer = { setBusy: () => {}, holds: () => holds, sendPlain: () => { seen.plain += 1; } };
+  const post = async (path, body, { signal }) => { seen.asked.push([path, body.text]); return typeof answer === "function" ? answer(signal, seen) : answer; };
+  const names = { videoAbility: capability, CLIP_CHECK_MS: 20, clipChecks: seen.checks, state: page, composer, post, clipWish, readClipValues, namedSeconds, WISH_CHARS: 2000, isBusy: (key) => busy || page.pending.has(key), renderChat: () => seen.drawn.push([...page.pending]), activeId: () => null, DRAFT: "draft", openVideoForm: (values) => seen.forms.push(values) };
+  const [open, chip] = new Function(...Object.keys(names), `${code}\nreturn [openVideoCommand, openVideoChip];`)(...Object.values(names));
+  const answered = () => new Promise((resolve) => setTimeout(resolve, 40));
+  return {
+    seen,
+    open: async (command, more = {}) => { open({ key: "draft", text: `/video ${command}`, command, attachments: [], draft: true, ...more }); await answered(); },
+    chip: async (text) => { chip({ ...videoWish(text), text, attachments: [] }); await answered(); },
+  };
+}
+const aborted = (signal) => new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
+
+test("/video with a length is read first and always ends in the form", async () => {
+  const command = "hoàng hôn, khoảng 30 giây";
+  const read = readings({ clip: { prompt: "hoàng hôn", seconds: 30 } });
+  await read.open(command);
+  assert.deepEqual(read.seen.asked, [["/generations/wish", `Tạo video: ${command}`]]);
+  assert.deepEqual([read.seen.forms[0].prompt, read.seen.forms[0].seconds, read.seen.forms[0].onPlain, read.seen.forms[0].draft], ["hoàng hôn", 30, null, true]);
+  // No clip, a failure, a broken answer or one that is late: the untouched text and its number.
+  for (const answer of [{ clip: null }, null, () => { throw new Error("503"); }, aborted]) {
+    const lost = readings(answer);
+    await lost.open(command);
+    assert.deepEqual(lost.seen.forms.map((form) => [form.prompt, form.seconds]), [[command, 30]]);
+    assert.equal(lost.seen.plain, 0);
+  }
+});
+
+test("/video without a length, or on a host that cannot film, asks nothing", async () => {
+  for (const [command, capability] of [["hoàng hôn", LONG], ["", LONG], ["mưa 30 giây", { ...LONG, available: false }]]) {
+    const { seen, open } = readings({ clip: null }, { capability });
+    await open(command, { earlier: { seconds: 3 }, parent: "p" });
+    assert.deepEqual(seen.asked, []);
+    assert.deepEqual(seen.forms, [{ seconds: 3, prompt: command, attachments: [], parent: "p", draft: true }]);
+  }
+});
+
+test("the chip lets the server tell a length from a time of the story", async () => {
+  const story = "cảnh biển lúc 6 giờ 30 phút sáng";
+  const read = readings({ clip: { prompt: story, seconds: null } });
+  await read.chip(`Tạo video ${story}`);
+  assert.deepEqual(read.seen.asked, [["/generations/wish", `Tạo video: ${story}`]]);
+  const [form] = read.seen.forms;
+  assert.deepEqual([form.prompt, form.seconds, form.onPlain, form.draft], [story, null, null, true]);
+  assert.match(form.lengthHint, /chưa chắc đó là độ dài/);
+  const named = readings({ clip: { prompt: "hoàng hôn", seconds: 30 } });
+  await named.chip("tạo video hoàng hôn, khoảng 30 giây");
+  assert.deepEqual([named.seen.forms[0].seconds, named.seen.forms[0].lengthHint], [30, null]);
+  // Without an answer the number is only a guess, and the form says so.
+  const lost = readings(null);
+  await lost.chip("tạo video dọc đồng hồ đếm ngược 10 giây");
+  assert.deepEqual([lost.seen.forms[0].seconds, lost.seen.forms[0].portrait], [10, true]);
+  assert.match(lost.seen.forms[0].lengthHint, /lấy độ dài từ con số/);
+});
+
+test("the chip asks nothing when the length is sure, absent, or an answer still runs", async () => {
+  for (const [text, seconds, busy] of [["tạo video 30 giây về mưa", 30, false], ["tạo video về mưa", null, false], ["tạo video mưa rơi 5 phút", null, true]]) {
+    const { seen, chip } = readings({ clip: null }, { busy });
+    await chip(text);
+    assert.deepEqual([seen.asked, seen.forms.map((form) => form.seconds)], [[], [seconds]], text);
+  }
+});
+
+test("the chat is drawn again once a reading ends, so its editor is not left switched off", async () => {
+  for (const answer of [{ clip: { prompt: "mèo", seconds: 10 } }, () => { throw new Error("503"); }]) {
+    const { seen, open } = readings(answer);
+    await open("mèo chạy 10 giây", { draft: false, holds: () => true });
+    assert.deepEqual(seen.drawn, [[]]);
+  }
+  // Not over a panel, another conversation or the sign-in page.
+  for (const [state, key] of [[{ panel: "settings" }, "draft"], [{}, "other"], [{ sessionLost: true }, "draft"]]) {
+    const { seen, open } = readings({ clip: null }, { state });
+    await open("mèo chạy 10 giây", { key });
+    assert.deepEqual(seen.drawn, []);
+  }
+});
+
+test("a stopped reading, a changed draft or a lost session opens nothing", async () => {
+  const stopped = readings((signal, seen) => { setTimeout(() => seen.checks.get("draft").abort("stopped"), 1); return aborted(signal); });
+  await stopped.open("mưa 30 giây");
+  const changed = readings({ clip: { prompt: "mưa", seconds: 30 } }, { holds: false });
+  await changed.open("mưa 30 giây");
+  const signedOut = readings(() => { throw failure(401, "session_required"); });
+  await signedOut.open("mưa 30 giây");
+  // An edited question is held by its own editor.
+  const edited = readings({ clip: { prompt: "mưa", seconds: 30 } });
+  await edited.open("mưa 30 giây", { draft: false, holds: () => false });
+  for (const { seen } of [stopped, changed, signedOut, edited]) assert.deepEqual([seen.asked.length, seen.forms, seen.plain, seen.checks.size], [1, [], 0, 0]);
+});
+
+test("app.js sends every /video through that reading and keeps what the clip was made with", () => {
+  const app = source("apps/harness/static/aevra/app.js");
+  assert.match(app, /openVideoCommand\(\{ key, text, command: description, attachments, draft: true \}\)/);
+  assert.match(app, /openVideoCommand\(\{ key: conversation\.id, text, command: description, earlier, .*holds: \(\) => chatView\.holdsEdit\(userId, text\) \}\)/);
+  assert.match(app, /onVideo: \(draft\) => openVideoChip\(draft\)/);
+  assert.match(app, /lengthHint: lengthHint\(prompt, old\.video\.seconds\)/);
+  assert.match(app, /shots > 1 \? \{ shots \} : \{\}\), minutes: clipMinutes\(capability, request\.seconds\)/);
+});
+
+test("a long clip is sent with its length, and a picture keeps it to one shot", () => {
+  const asked = { prompt: "mưa", width: 832, height: 480, seconds: 30, capability: LONG };
+  assert.deepEqual(videoRequest(asked), { body: { kind: "video", prompt: "mưa", width: 832, height: 480, seconds: 30, fps: 16 } });
+  assert.equal(videoRequest({ ...asked, seconds: 31 }).error, "video_options_invalid");
+  assert.equal(videoRequest({ ...asked, capability: READY }).error, "video_options_invalid");
+  assert.equal(videoRequest({ ...asked, seconds: 6, pictureId: PICTURE, consent: true }).error, "video_picture_too_long");
+  assert.equal(videoRequest({ ...asked, seconds: 5, pictureId: PICTURE, consent: true }).body.seconds, 5);
+});
+
+test("the line of a long clip counts its pictures and points to the card for the time", () => {
+  const drawing = videoJobView(row("preparing", { progress: { phase: "first_frame", step: 2, total: 6 } }));
+  assert.deepEqual([drawing.step, drawing.total], [2, 6]);
+  assert.equal(videoLine({ ...drawing, shots: 6 }).text, "Đang vẽ ảnh mở đầu cho cảnh 2 trên 6…");
+  assert.equal(videoLine({ ...videoJobView(row("preparing")), shots: 6 }).text, "Đang kiểm tra mô tả và chia thành 6 cảnh quay…");
+  // The counts of the pictures stay behind on the message and must not reach later lines.
+  assert.match(videoLine({ ...drawing, ...videoJobView(row("preparing", { progress: { phase: "music" } })), shots: 6 }).text, /nhạc nền/);
+  const card = videoLine({ ...drawing, ...videoJobView(row("awaiting_approval", { gpu_job_id: GPU_JOB })), shots: 6, minutes: 28 }).text;
+  assert.match(card, /Thẻ duyệt ghi rõ/);
+  assert.doesNotMatch(card, /phút/);
+  // One picture, damaged counts and a spoken clip read as before.
+  for (const progress of [{ phase: "first_frame" }, { phase: "first_frame", step: 1, total: 1 }, { phase: "first_frame", step: null, total: 6 }, { phase: "first_frame", step: 7, total: 6 }, { phase: "first_frame", step: 0, total: 6 }]) {
+    const view = videoJobView(row("preparing", { progress }));
+    assert.equal("total" in view, false);
+    assert.equal(videoLine(view).text, "Đang vẽ khung hình đầu tiên…");
+  }
+  assert.match(videoLine(videoJobView(row("preparing", { kind: "dialogue", progress: { phase: "first_frame", step: 2, total: 6 } }))).text, /vẽ nhân vật/);
 });

@@ -494,6 +494,26 @@ async def test_prepare_hook_translates_screens_and_never_logs_text(tmp_path, cap
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("seconds, kept", [(5, False), (6, True), (30, True)])
+async def test_a_clip_of_several_shots_is_screened_and_keeps_its_words(seconds, kept):
+    planner = Planner(reply("one English paragraph"))
+    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    prepare = media_prompt.generation_prepare(translator, {})
+    words = "thuyền ra khơi,\nrồi trời mưa"
+    request = video_request(prompt=words, seconds=seconds)
+    result = await prepare(uuid4(), request, ())
+    assert result.prompt == (words if kept else "one English paragraph")
+    asked = planner.calls[0]["messages"][0]["content"]
+    assert ("never rewritten" in asked) is kept and len(planner.calls) == 1
+    refusing = media_prompt.MediaPromptTranslator(
+        Planner(reply("-", True, "violence_gore")), mode="always"
+    )
+    with pytest.raises(GenerationError) as error:
+        await media_prompt.generation_prepare(refusing, {})(uuid4(), request, ())
+    assert error.value.code == "media_prompt_refused"
+
+
+@pytest.mark.asyncio
 async def test_prepare_hook_requires_consent_and_screens_speech_and_inputs(monkeypatch):
     calls = []
 

@@ -34,6 +34,16 @@ def test_the_note_names_spoken_clips_only_when_they_can_be_made(monkeypatch):
         assert ("Có lời thoại" in note) is ready
 
 
+def test_the_note_names_the_longest_clip_this_host_makes(monkeypatch):
+    assert "tối đa vài giây" in asked(monkeypatch, "Tạo video mưa")
+    video = {"available": True, "seconds": 5, "long": {"seconds": 30, "minutes": 28}}
+    monkeypatch.setattr(routes, "video_capability", lambda *_: video)
+    state = SimpleNamespace(generation_jobs=object())
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    note = routes.video_note(request, "Tạo video mưa")
+    assert "tối đa 30 giây, từ ảnh thì tối đa 5 giây" in note
+
+
 @pytest.mark.parametrize("text", ["Tóm tắt video này", "Tạo ảnh con mèo", ""])
 def test_other_messages_keep_their_bytes(monkeypatch, text):
     assert asked(monkeypatch, text) == ""

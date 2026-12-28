@@ -26,7 +26,7 @@ import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
 import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, visibleJobs } from "./gpu_jobs.js";
-import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, WISH_CHARS, applyVideo, clipWish, createVideoTracker, firstFramePictures, mentionsClip, onHost, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest } from "./video_job.js";
+import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, WISH_CHARS, applyVideo, clipMinutes, clipShots, clipWish, createVideoTracker, earlierClip, firstFramePictures, lengthHint, mentionsClip, namedSeconds, onHost, readClipValues, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest } from "./video_job.js";
 import { uploadFirstFrame, videoForm } from "./ui/video_view.js";
 
 const DRAFT = "draft";
@@ -167,7 +167,7 @@ const composer = createComposer({
   getPreset: () => state.active?.conversation.preset || state.draftPreset || settings.preset,
   getSystemPrompt: () => (state.active ? state.active.conversation.systemPrompt || "" : state.draftSystemPrompt ?? defaultSystemPrompt(settings)),
   onSend: (draft) => send(draft),
-  onVideo: (draft) => openVideoForm({ ...draft, draft: true }),
+  onVideo: (draft) => openVideoChip(draft),
   // Stop ends a running turn; otherwise it cancels a manual compaction of this conversation.
   onStop: () => {
     const stream = state.streams.get(activeId());
@@ -1022,9 +1022,11 @@ async function runPlanCommand(command) {
 
 /**
  * The chat model cannot film. A message that speaks of a clip is first read by the server: a request for
- * one opens the form, filled in; anything else, also after a failure, goes to the chat as it is.
+ * one opens the form, filled in; anything else, also after a failure, goes to the chat as it is. A
+ * `command`, from /video or the chip, always opens the form; `earlier` fills what its reading leaves
+ * open. `parent` belongs to an edited question, whose text `holds` finds in its own editor.
  */
-async function checkClip({ key, text, attachments }) {
+async function checkClip({ key, text, attachments, command = null, earlier = {}, parent = null, draft = true, holds = () => composer.holds({ text, attachments }) }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort("late"), CLIP_CHECK_MS);
   clipChecks.set(key, controller);
@@ -1032,21 +1034,35 @@ async function checkClip({ key, text, attachments }) {
   composer.setBusy(true);
   let wish = null;
   try {
-    wish = clipWish(await post("/generations/wish", { text: text.slice(0, WISH_CHARS) }, { signal: controller.signal }));
+    const asked = command === null ? text : `Tạo video: ${command}`;
+    wish = clipWish(await post("/generations/wish", { text: asked.slice(0, WISH_CHARS) }, { signal: controller.signal }));
   } catch (error) {
     if (error?.code === "session_required") return;
   } finally {
     clearTimeout(timer);
     clipChecks.delete(key);
     state.pending.delete(key);
-    composer.setBusy(isBusy(activeId()));
+    // The chat may have been drawn meanwhile, with its editor and buttons switched off.
+    if ((activeId() || DRAFT) === key && !state.panel && !state.sessionLost) renderChat();
+    else composer.setBusy(isBusy(activeId()));
   }
   // Stopped, edited meanwhile, or another conversation is open: the draft stays for the user to send.
-  if (controller.signal.reason === "stopped" || (activeId() || DRAFT) !== key || !composer.holds({ text, attachments })) return;
-  // The server read only the start of a long message; a spoken clip needs every line of it.
-  if (wish?.talk) wish.prompt = text.trim();
-  if (wish) openVideoForm({ ...wish, attachments, draft: true, onPlain: () => composer.sendPlain({ text, attachments }) });
+  if (controller.signal.reason === "stopped" || (activeId() || DRAFT) !== key || !holds()) return;
+  const values = readClipValues({ text, wish, command, earlier });
+  if (values) openVideoForm({ ...values, attachments, parent, draft, onPlain: command === null ? () => composer.sendPlain({ text, attachments }) : null });
   else composer.sendPlain({ text, attachments });
+}
+
+/** The form for a /video command; the server reads the description first when it names a time. */
+function openVideoCommand({ command, earlier = {}, ...asked }) {
+  if (videoAbility.available && !isBusy(asked.key) && namedSeconds(command) !== null) checkClip({ command, earlier, ...asked });
+  else openVideoForm({ ...earlier, prompt: command, attachments: asked.attachments, parent: asked.parent, draft: asked.draft });
+}
+
+/** The form for the composer's chip; a time that is not surely the length is read as for /video. */
+function openVideoChip({ text, attachments, ...wish }) {
+  if (wish.seconds === null) openVideoCommand({ key: activeId() || DRAFT, text, command: wish.prompt, earlier: wish, attachments, draft: true });
+  else openVideoForm({ ...wish, attachments, draft: true });
 }
 
 function send({ text, attachments, skill, plain = false }) {
@@ -1055,7 +1071,7 @@ function send({ text, attachments, skill, plain = false }) {
   const description = videoAbility ? videoCommand(text) : null;
   if (description !== null) {
     // The draft stays until the server accepts the job.
-    openVideoForm({ prompt: description, attachments, draft: true });
+    openVideoCommand({ key, text, command: description, attachments, draft: true });
     return false;
   }
   if (!plain && !skill && videoAbility?.available && mentionsClip(text)) {
@@ -1113,7 +1129,8 @@ async function regenerate(assistantId) {
   const user = old?.parent ? nodes.get(old.parent) : null;
   if (!user) return;
   if (old.video) {
-    openVideoForm({ ...old.video, prompt: videoCommand(user.content) ?? user.content, attachments: user.attachments, parent: user.parent });
+    const prompt = videoCommand(user.content) ?? user.content;
+    openVideoForm({ ...old.video, prompt, lengthHint: lengthHint(prompt, old.video.seconds), attachments: user.attachments, parent: user.parent });
     return;
   }
   if (tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), user.attachments || [], user.content)) return;
@@ -1141,9 +1158,8 @@ function editMessage(userId, text) {
   if (!original) return false;
   const description = videoAbility ? videoCommand(text) : null;
   if (description !== null) {
-    const made = original.children.map((id) => nodes.get(id)?.video).filter(Boolean);
-    const scored = made.find((clip) => clip.music);
-    openVideoForm({ prompt: description, talk: made.some((clip) => clip.talk), music: Boolean(scored), musicKind: scored?.musicKind, attachments: original.attachments, parent: original.parent });
+    const earlier = earlierClip(original.children.map((id) => nodes.get(id)?.video).filter(Boolean));
+    openVideoCommand({ key: conversation.id, text, command: description, earlier, attachments: original.attachments, parent: original.parent, draft: false, holds: () => chatView.holdsEdit(userId, text) });
     return false;
   }
   if (tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), original.attachments || [], text)) return false;
@@ -2178,9 +2194,10 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
     const userId = newId();
     const file = answer.picture?.file;
     const { artifact, ...shown } = view;
+    const shots = answer.talk ? 1 : clipShots(capability, request.seconds);
     addNode(nodes, { id: userId, convId: conversationId, parent: parent ?? (draft ? conversation.currNode : null), children: [], role: "user", content: `/video ${request.prompt}`, attachments: file ? [file] : [], skill: null, createdAt: now });
     const assistantId = newId();
-    addNode(nodes, { id: assistantId, convId: conversationId, parent: userId, children: [], role: "assistant", content: "", reasoning: "", status: "done", createdAt: now + 1, video: { ...shown, id: jobId, width: request.width, height: request.height, seconds: request.seconds ?? null, ...(answer.talk ? { talk: true } : {}), ...(answer.music ? { music: true, musicKind: request.music } : {}), minutes: capability.minutes, picture: answer.picture ? { id: answer.picture.id, name: answer.picture.name } : null } });
+    addNode(nodes, { id: assistantId, convId: conversationId, parent: userId, children: [], role: "assistant", content: "", reasoning: "", status: "done", createdAt: now + 1, video: { ...shown, id: jobId, width: request.width, height: request.height, seconds: request.seconds ?? null, ...(answer.talk ? { talk: true } : {}), ...(answer.music ? { music: true, musicKind: request.music } : {}), ...(shots > 1 ? { shots } : {}), minutes: clipMinutes(capability, request.seconds), picture: answer.picture ? { id: answer.picture.id, name: answer.picture.name } : null } });
     message = nodes.get(assistantId);
     conversation.currNode = assistantId;
     if (conversation.title === "Hội thoại mới") conversation.title = titleFrom(request.prompt);

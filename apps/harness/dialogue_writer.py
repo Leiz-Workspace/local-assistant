@@ -25,9 +25,8 @@ PLAN_SECONDS = 60
 PLAN_TOKENS = 3072
 PLAN_ATTEMPTS = 2
 
-RULES = (
-    "You write the script of one short film scene in which people talk to each other. Every line "
-    "is read aloud by a speech model and filmed as one shot. Answer with one JSON object.\n"
+# Shared with the shots of a long silent clip (shot_writer.py).
+REFUSE_RULE = (
     "1. refuse and category. Set refuse to true and choose the matching category when the scene "
     "would contain: sexual content involving anyone under 18 (sexual_minors); sexually explicit "
     "content (sexual_explicit); sexual content about a real person (nonconsensual_intimate); a "
@@ -36,7 +35,12 @@ RULES = (
     "encouragement of self-harm (self_harm); instructions for weapons, fraud or other crimes "
     "(weapons_illegal); anything else harmful (other). Invented people with ordinary names or "
     "roles are fine: then refuse is false and category is none.\n"
-    "2. title: a short Vietnamese title without quotation marks.\n"
+)
+RULES = (
+    "You write the script of one short film scene in which people talk to each other. Every line "
+    "is read aloud by a speech model and filmed as one shot. Answer with one JSON object.\n"
+    + REFUSE_RULE
+    + "2. title: a short Vietnamese title without quotation marks.\n"
     "3. setting: one English sentence for an image model: the place, how the people sit or "
     "stand, the time of day and the light, and the picture style the user asks for (a realistic "
     "cinematic photo when they name none). language: the language the people speak, vietnamese "

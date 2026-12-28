@@ -38,12 +38,14 @@ import stat
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from uuid import uuid4
 
 from src.application.ports.media_generation import (
     KIND_LIMITS,
     GeneratedMedia,
     GenerationError,
     GenerationRequest,
+    ResolvedInput,
 )
 from src.infrastructure.model_store import store_root
 from src.infrastructure.image_generation import (
@@ -629,6 +631,42 @@ def frames_ready(path, expected):
     except OSError:
         return False
     return stat.S_ISREG(info.st_mode) and info.st_size == expected
+
+
+async def draw_picture(image_backend, request, inputs=()):
+    """Draw or edit one picture of a clip of several shots; return (PNG bytes, model id)."""
+    try:
+        if inputs:
+            result = await image_backend.generate(request, inputs=inputs)
+        else:
+            result = await image_backend.generate(request)
+    except GenerationError as error:
+        LOGGER.warning("clip_picture_refused image_code=%s", error.code)
+        raise GenerationError(
+            "video_busy" if error.code == "image_busy" else "video_first_frame_failed"
+        ) from None
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        raise GenerationError("video_first_frame_failed") from None
+    if (
+        type(result) is not GeneratedMedia
+        or result.mime_type != "image/png"
+        or not 1 <= len(result.content) <= MAX_FIRST_FRAME_BYTES
+    ):
+        raise GenerationError("video_first_frame_failed")
+    return result.content, str(result.model_id)[:64]
+
+
+def picture_reference(picture):
+    """Return a drawn picture as the reference input of an edit."""
+    return ResolvedInput(
+        "reference",
+        str(uuid4()),
+        "image/png",
+        hashlib.sha256(picture).hexdigest(),
+        picture,
+    )
 
 
 async def wait_group_gone(child, seconds=GROUP_EXIT_SECONDS):

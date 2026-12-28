@@ -33,7 +33,7 @@ from pathlib import Path
 
 from apps.harness.generation import CURRENT_JOB, screening
 from apps.harness.media_review import INPUT_REVIEW_SECONDS, INPUT_SCREEN_SECONDS
-from src.application.ports.media_generation import GenerationError
+from src.application.ports.media_generation import VIDEO_SHOT_SECONDS, GenerationError
 from src.application.services.media_prompt import (
     KIND_TARGETS,
     MODE_ENV,
@@ -169,10 +169,12 @@ class MediaPromptTranslator:
         height=None,
         job_id=None,
         references=None,
+        check_only=False,
     ):
         """Return a PromptOutcome for the owner's words, or raise MediaPromptError.
 
         ``references`` is the edit's reference image count (the i2i upsampler names them).
+        ``check_only`` asks only for the verdict, whatever the mode.
         """
         started = time.monotonic()
         code, category, outcome, target = "media_prompt_failed", None, None, "none"
@@ -187,7 +189,7 @@ class MediaPromptTranslator:
                 upsampler=self.upsampler is not None,
                 upsampler_i2i=self.upsampler_i2i is not None,
             )
-            if self.mode == "screen" and target != "screen":
+            if (self.mode == "screen" or check_only) and target != "screen":
                 target = "check"
             words = backend_words(backend)
             rules = self.upsampler_i2i if target == "upsample_i2i" else self.upsampler
@@ -352,6 +354,11 @@ def generation_prepare(translator, backends, *, screen=None, edit_people="consen
             options["references"] = sum(
                 item.role == "reference" for item in request.inputs
             )
+        # The shot writer of a longer clip reads the owner's own words (shot_writer.py); one
+        # paragraph for a single shot would leave out most of the events.
+        long_video = request.kind == "video" and request.seconds > VIDEO_SHOT_SECONDS
+        if long_video:
+            options["check_only"] = True
         try:
             if translator is not None and request.prompt is not None:
                 outcome = await translator.prepare_text(
@@ -364,7 +371,11 @@ def generation_prepare(translator, backends, *, screen=None, edit_people="consen
                     job_id=job_id,
                     **options,
                 )
-                if rewrite and KIND_TARGETS.get(request.kind) not in SCREEN_TARGETS:
+                if (
+                    rewrite
+                    and not long_video
+                    and KIND_TARGETS.get(request.kind) not in SCREEN_TARGETS
+                ):
                     result = request.model_copy(update={"prompt": outcome.prompt})
             if translator is not None and request.speech_text is not None:
                 await translator.prepare_text(

@@ -10164,3 +10164,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Làm** (nhánh `feat/api-key-web-search`): `POST /api/v1/harness/web/search` trả tối đa 5 kết quả, không gọi model. Có nhóm "Tìm web" trên Swagger và mục 3.10 trong hướng dẫn. Tìm web trong chat và ở endpoint mới chờ tối đa 5 giây khi có lần tìm khác đang chạy.
 - **Giới hạn:** 4 lần mỗi phút cho mỗi khóa, 16 lần cho cả máy chủ (có từ trước).
 - **Còn lại:** chưa merge, chưa khởi động lại, chưa thử qua tunnel.
+
+## 2026-12-28 (tối) - Clip không lời tới 30 giây
+
+- **Vấn đề:** câu xin video "khoảng 30 giây" mở khung với 5 giây mà không báo.
+- **Đã làm (nhánh `feat/longer-silent-clips`, ADR-227 §17.1):** clip 6-30 giây là 2-6 cảnh của cùng một nơi. CORE chia cảnh, FLUX.2 vẽ ảnh đầu rồi sửa thành ảnh mở đầu của các cảnh sau, Wan quay tất cả sau một thẻ duyệt. Xem lại 8 khung cho mỗi cảnh. Trang đọc được phút, và nói rõ khi vượt mức tối đa.
+- **Đo trên máy thật:** đọc sai độ dài 3/40 câu (trước 5/40); 10/11 mô tả chia cảnh đúng; 5/5 bộ ảnh giữ cùng một nơi.
+- **Còn lại:** chưa quay clip 30 giây thật. Thời gian của câu chuyện ("chạy bộ 5 phút") còn bị đọc thành độ dài clip.
+- **Tiếng động:** đã đo Stable Audio 3 Medium, MOSS-SoundEffect v2 và HunyuanVideo-Foley cạnh chat; chờ chủ dự án nghe và chọn, chưa nối vào app.
+- Clip thử lại có nhạc trên bản `948e0fb6`: nhạc nghe rõ từ giây 0,05 (ADR-235 §3.1).

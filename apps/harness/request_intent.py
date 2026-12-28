@@ -43,7 +43,7 @@ CLIP_SCHEMA = {
     "properties": {
         "wants_clip": {"type": "boolean"},
         "scene": {"type": "string", "maxLength": 1200},
-        "seconds": {"type": "integer", "minimum": 0, "maximum": 60},
+        "seconds": {"type": "integer", "minimum": 0, "maximum": 3600},
         "shape": {"type": "string", "enum": ["tall", "wide", "not_said"]},
         "from_picture": {"type": "boolean"},
         "people_talk": {"type": "boolean"},
@@ -59,9 +59,9 @@ CLIP_SCHEMA = {
     "additionalProperties": False,
 }
 CLIP_QUESTION = (
-    "The assistant's host films clips itself: silent ones of a few seconds from a description or "
-    "from a picture in the conversation, and longer ones in which people talk with real voices. "
-    "Decide whether the user's message asks the assistant for such a clip now.\n"
+    "The assistant's host films clips itself: silent ones from a description or from a picture in "
+    "the conversation, and ones in which people talk with real voices. A clip of any length is "
+    "such a request. Decide whether the user's message asks the assistant for such a clip now.\n"
     "wants_clip is true when the clip itself is what the assistant should deliver, whatever is "
     "in it: a place, an animal, a story, or people who talk, argue, teach or tell something. "
     "Make, film or create a video of two people discussing something is true: the host writes "
@@ -76,7 +76,9 @@ CLIP_QUESTION = (
     "scene: what the clip should show, in the user's own words and language, without the words "
     "that ask for a clip, its length or its shape, and without 'this picture'; empty when the "
     "message does not say.\n"
-    "seconds: the length the user names, else 0. shape: tall for vertical or 9:16, wide for "
+    "seconds: the length the user names for the clip itself, in seconds (2 phút is 120, nửa "
+    "phút is 30), else 0; a time that belongs to the story is not the length and stays in the "
+    "scene. shape: tall for vertical or 9:16, wide for "
     "horizontal or 16:9, else not_said.\n"
     "from_picture: true when the clip should start from or bring to life a picture the user "
     "points at (this picture, the photo above, it), false when no such picture is meant. In "
