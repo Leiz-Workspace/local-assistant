@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-27
 
-**Trạng thái:** Merge ngày 2026-12-28 qua PR #367 (`cb45108a`), chạy thật từ 00:34 cùng ngày. Không có cờ riêng. Mục 2.1 là các sửa đổi sau lần thử web đầu tiên, mục 2.2 là việc kiểm tra dòng tổng của bảng tính. PR #370 và #372 chạy thật từ 02:04 và 11:23 ngày 2026-12-28. Mục 2.3 là hai sửa đổi trong câu trả lời (PR #373, chạy thật từ 12:35 cùng ngày). Mục 2.4 là các ô chờ người dùng điền, mục 2.5 là bảng dự toán do harness viết công thức. Chủ dự án duyệt hướng làm ngày 2026-12-27.
+**Trạng thái:** Merge ngày 2026-12-28 qua PR #367 (`cb45108a`), chạy thật từ 00:34 cùng ngày. Không có cờ riêng. Mục 2.1 là các sửa đổi sau lần thử web đầu tiên, mục 2.2 là việc kiểm tra dòng tổng của bảng tính. PR #370 và #372 chạy thật từ 02:04 và 11:23 ngày 2026-12-28. Mục 2.3 là hai sửa đổi trong câu trả lời (PR #373, chạy thật từ 12:35 cùng ngày). Mục 2.4 là các ô chờ người dùng điền, mục 2.5 là bảng dự toán do harness viết công thức (PR #376, `5e4d50d1`, chạy thật từ 16:40 cùng ngày). Mục 2.6 là bố cục in và cột ghi chú. Chủ dự án duyệt hướng làm ngày 2026-12-27.
 
 **Liên quan:** ADR-203 (tạo tệp Office), ADR-212 (vòng lặp O3), ADR-227 (FLUX.2), ADR-232 (kho mẫu).
 
@@ -186,6 +186,15 @@ Với một danh sách khoản có số tiền kèm các dòng tổng, model nay
 - **Chỉ giữ số người dùng đã nêu.** Đơn giá, số lượng, tỷ lệ do model tự đặt đều để trống. Dòng thuế, phí người dùng không nhắc tới thì bỏ; dòng có nhắc nhưng thiếu tỷ lệ thì ghi "chờ điền số tiền".
 - **Danh sách sai được hỏi lại một lần** (thiếu khoản, khoản chỉ đánh số, thiếu tỷ lệ). Vẫn sai, hoặc CORE lỗi, thì dùng đường cũ.
 
+### 2.6. Bố cục in và cột ghi chú, 2026-12-28
+
+Thử web PR #376 với câu tờ trình kèm dự toán: công thức đúng, còn hai lỗi nhỏ.
+
+- **In tràn trang.** Cột "Ghi chú" bị in sang trang thứ hai. Mọi tệp Excel mới nay dùng khổ A4 và vừa một trang theo bề ngang; bảng rộng, hoặc có biểu đồ đặt cạnh, thì xoay ngang trang. Bảng rộng hơn khoảng hai trang ngang thì giữ cỡ chữ và chia nhiều trang, vì thu nhỏ nữa sẽ không đọc được (`set_print_layout`). Chữ dài hơn cột rộng nhất của bảng thì xuống dòng trong ô, trước đây chạy ra ngoài khung.
+- **Ghi chú không ai xin.** Model tự viết một cột ghi chú, có chữ vô nghĩa ("trầu" trong đồ uống của ban tổ chức). Nay ở bảng đi đường mới, ghi chú chỉ được giữ khi mọi chữ của nó có trong lời người dùng hoặc nguồn đã đọc. Khi người dùng xin ghi chú thì model được tự viết (`without_own_notes`).
+
+Hỏi riêng bước lập danh sách, model thật, 10 câu, tự chấm: 10/10 bảng đúng công thức. 8 câu không xin ghi chú không có cột này; 2 câu có xin thì ghi chú đọc hiểu được. Trong 8 câu đó model tự để trống ghi chú, nên phần harness bỏ ghi chú chỉ được kiểm bằng test.
+
 ### Số đo
 
 Model thật, một lần chạy mỗi câu, người soạn PR tự chấm nên không thay cho đánh giá độc lập. "Lỗi nặng" là tệp không dùng được nếu không sửa nội dung, hoặc không có tệp.
@@ -249,6 +258,7 @@ Các sửa đổi cuối cùng (dấu `=` thừa, tên tệp mất dấu, địn
 - Số liệu web chỉ đúng bằng trang tìm được. Model có thể chép sai đơn vị của trang, ví dụ giá vàng nhẫn theo lượng bị ghi là theo chỉ.
 - Model có lúc không tìm web khi cần: câu "lịch nghỉ Tết 2027" ra bảng ngày tự đặt.
 - Bảng chấm công cả tháng cho nhiều người dài hơn giới hạn một kế hoạch, nên không ra tệp.
+- Khi người dùng xin ghi chú, ghi chú vẫn do model viết và có thể có chữ lạ.
 - Tên khoản do model gợi ý, có lúc lạ ("Xào nhão" trong dự toán làm đường) hoặc gần trùng nhau.
 - Excel có nhiều phép tính ngoài dạng dự toán, báo giá là phần yếu nhất. Harness sửa được chỗ trỏ nhầm ô, không sửa được công thức sai về ý. Ví dụ: câu chia tiền thuê sân bóng ghi mỗi người trả cả 3.200.000 đồng, và bảng khấu hao trừ tiếp thành số âm sau khi máy đã hết thời hạn.
 - Slide về một chủ đề phổ thông mà không tìm web có thể có dữ kiện sai, ví dụ slide Hạ Long ghi UNESCO công nhận lần ba năm 2004.

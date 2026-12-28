@@ -1058,7 +1058,7 @@ async def cost_plan(tools, call):
         return None
     source = template_source(call)
     bill = cost_sheet.with_given_numbers(
-        bill,
+        cost_sheet.without_own_notes(bill, request, source),
         given_numbers(source) | cost_sheet.numbers(source),
         request,
         cost_sheet.asked_rates(source),
@@ -2233,7 +2233,7 @@ async def planned_file(tools, owner, call, kind):
         if template is not None:
             return await templated_file(tools, owner, call, template)
     store = getattr(tools.app.state, "artifact_store", None)
-    from apps.harness import file_pictures
+    from apps.harness import deck_designs, file_pictures
 
     asked = kind in ("docx", "pptx") and wants_image(call)
     # New pictures are drawn for the file (ADR-233), unless the user means one that exists.
@@ -2276,6 +2276,11 @@ async def planned_file(tools, owner, call, kind):
     )
     if lines:
         plan = {**plan, "review": [*lines, *review]}
+    if kind == "pptx":
+        design, line = await deck_designs.chosen_design(tools, call, plan)
+        if design:
+            decoded = {**decoded, "design": design}
+            plan = {**plan, "review": [*plan.get("review", ()), line]}
     try:
         content, _ = await tools.office.create(kind, decoded, [*blobs, *drawn])
     except OfficeWorkerError as error:

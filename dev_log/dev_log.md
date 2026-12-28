@@ -10035,6 +10035,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Thử web PR #372** (2026-12-28 11:24): 2/2 câu đúng (dự phòng 10%, VAT 8%). Sửa thêm hai điểm trong câu trả lời: báo cả tháng hiện tại khi model tự đặt, và gọi "Aevra" thay cho "Host" (ADR-233 mục 2.3).
 - **Thử web PR #373** (2026-12-28 12:36): báo thời gian tự đặt đúng, nhưng bảng dự toán sai hai chỗ: harness đổi ô chờ điền thành số của khoản phía trên, và dự phòng cộng một cột trống. Đã sửa (ADR-233 mục 2.4).
 - **Bảng dự toán, báo giá:** model chỉ khai các khoản và dòng tổng, harness viết công thức (ADR-233 mục 2.5). Cùng 8 câu, tự chấm: 3/8 bảng đúng khi model viết công thức, 7/8 với cách mới; 6 câu mới đúng 6/6.
+- **Thử web PR #376** (2026-12-28 16:42): câu tờ trình kèm dự toán đúng công thức. Sửa thêm hai lỗi nhỏ: tệp Excel in vừa bề ngang trang A4, và bỏ cột ghi chú không ai xin (ADR-233 mục 2.6).
 
 ## 2026-12-27 — ADR-083: Mwmbl thay Mojeek làm nguồn tìm kiếm dự phòng
 
@@ -10147,3 +10148,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Còn lại:** chưa quay clip mới có nhạc trong app; clip không có tiếng động.
 - **Đã bật** 2026-12-28 15:04 sau khi chủ dự án duyệt merge PR #378. Thử trên web thấy một số câu xin video có nhắc nhạc không mở khung tạo video; sửa câu hỏi cho CORE ở nhánh `fix/clip-request-with-music`, 5/41 câu sai còn 0 (ADR-235 §3.1).
 - **Clip thật đầu tiên có nhạc** xong trong app 2026-12-28 16:31, chủ dự án bấm duyệt. Nhạc vào trễ 0,4 giây; sửa ở nhánh `fix/clip-music-starts-at-once` (ADR-235 §3.1).
+
+## 2026-12-28 — ADR-236: nhiều phong cách cho slide
+
+- **Yêu cầu của chủ dự án:** slide bớt đơn điệu; mẫu mới chỉ dùng cho bản cá nhân khi tách Aevra thành hai bản.
+- **Làm** (nhánh `feat/slide-designs`): 30 phong cách, lưu dạng JSON trong `configs/deck_designs/`, có nhãn bản. Harness chọn kiểu trang theo nội dung; CORE trả lời một câu hỏi đóng để chọn phong cách và màu.
+- **Sửa kèm:** slide bìa có phụ đề hai dòng trước đây làm cả tệp bị từ chối.
+- **Đo:** 48 câu tự soạn với model thật, 47 câu ra phong cách hợp; thường khoảng 1 giây mỗi câu.
+- **Nguồn:** đã xem bảy nơi có mẫu; hai nơi có giấy phép mở. Sáu phong cách vẽ lại theo ý tưởng của mẫu CC0, còn lại tự vẽ (ADR-236 §3).
+- **Còn lại:** thử trên web sau khi khởi động lại.
