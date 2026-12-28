@@ -45,6 +45,7 @@ from apps.harness.media_review import build_media_review, media_label_mode
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
 from apps.harness.service import HarnessError, ProductHarness
+from apps.harness.shot_writer import ShotWriter
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError
 from src.application.services.file_storage_policy import DOCUMENT_REASONS
@@ -80,6 +81,7 @@ from apps.harness import gpu_broker
 from apps.harness.gpu_routes import router as gpu_router
 from src.infrastructure.dialogue_video import create_dialogue_backend
 from src.infrastructure.dialogue_voices import DialogueVoices
+from src.infrastructure.long_video import LongVideoBackend
 from src.infrastructure.speech_synthesis import create_speech_backend
 from src.infrastructure.video_generation import create_video_backend
 from src.application.services.document_chunks_v2 import CHUNKER_V2
@@ -671,6 +673,14 @@ def compose(
                 )
                 if video_backend is not None:
                     media_backends["video"] = video_backend
+                if video_backend is not None and "image_edit" in media_backends:
+                    # Silent clips over 5 seconds: several shots of one place, whose opening
+                    # pictures are edits of the first one (ADR-227 §17).
+                    media_backends["video"] = LongVideoBackend(
+                        video_backend,
+                        media_backends["image_edit"],
+                        ShotWriter(product.inference),
+                    )
                 # Spoken clips (ADR-235) stay off unless ASSISTANT_DIALOGUE_VIDEO_ENABLED=1.
                 # They need the video backend, picture edits and the voice lane's manifest.
                 dialogue_backend, app.state.dialogue_readiness = (

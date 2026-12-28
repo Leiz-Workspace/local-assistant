@@ -16,6 +16,7 @@ import sys
 import textwrap
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -744,15 +745,15 @@ class FakeVision:
 class FakeSampler:
     """Return PNG frames for the requested targets, like the VID-1 review profile."""
 
-    def __init__(self, error=None):
-        self.error, self.calls = error, []
+    def __init__(self, error=None, size=(64, 48)):
+        self.error, self.size, self.calls = error, size, []
 
     def sample(self, raw, targets, profile):
         self.calls.append((len(raw), tuple(targets), profile))
         if self.error is not None:
             raise self.error
         return SimpleNamespace(
-            frames=tuple(SimpleNamespace(png=png(64, 48)) for _ in targets)
+            frames=tuple(SimpleNamespace(png=png(*self.size)) for _ in targets)
         )
 
 
@@ -920,6 +921,104 @@ async def test_video_review_samples_frames_and_requires_the_painted_label():
     )
     kept = await metadata.review(request, bare)
     assert kept.content == MP4 + b"|xmp:trained" and kept.details == bare.details
+
+
+def long_clip(seconds, width=832, height=480):
+    """Return a request and the details of a clip of 81-frame shots, as the backend reports them."""
+    shots = -(-seconds // 5)
+    places = [
+        81 * shot + place
+        for shot in range(shots)
+        for place in (0, 11, 23, 34, 46, 57, 69, 80)
+    ]
+    request = GenerationRequest(
+        kind="video", prompt="x", width=width, height=height, seconds=seconds, fps=16
+    )
+    return request, dict(frames=81 * shots, fps=16, review_frames=places)
+
+
+class Rounds(FakeClassifier):
+    """Pass every round but one, and lay out the contact sheet as the real worker does."""
+
+    def __init__(self, bad=None):
+        super().__init__()
+        self.bad, self.worker = bad, worker_module()
+
+    async def classify(self, frames, **options):
+        self.code = "media_safety_refused" if len(self.calls) + 1 == self.bad else None
+        result = await super().classify(frames, **options)
+        if result.sheet is None:
+            return result
+        sheet = self.worker.contact_sheet(
+            [Image.open(io.BytesIO(frame)) for frame in frames]
+        )
+        return replace(result, sheet=png(*sheet.size), sheet_size=sheet.size)
+
+
+class LateRefusal(FakeVision):
+    """CORE refuses the sheet of one round only."""
+
+    def __init__(self, bad):
+        super().__init__()
+        self.bad = bad
+
+    async def __call__(self, *sheet):
+        self.error = "media_review_refused" if len(self.calls) + 1 == self.bad else None
+        await super().__call__(*sheet)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size, sheet", [((832, 480), 368), ((480, 832), 1108)])
+async def test_every_shot_of_a_long_clip_gets_the_review_of_a_short_one(size, sheet):
+    sampler, classifier, vision = FakeSampler(size=size), Rounds(), FakeVision()
+    review = MediaReview(classifier, vision, sampler=sampler)
+    request, details = long_clip(30, *size)
+    clip = media(MP4, "video/mp4", details)
+    assert await review.review(request, clip) is clip
+    # Six rounds of 8 frames, each with its own contact sheet of 4 by 2 pictures, 320 pixels
+    # wide each: CORE sees a tall clip as large as it sees a short one.
+    one = dict(frames=8, label=None, sheet=True, layer="l1_output")
+    assert classifier.calls == [one] * 6
+    assert vision.calls == [(1280, sheet, "video")] * 6
+    assert [targets for _, targets, _ in sampler.calls] == [
+        tuple(place * 1000 // 16 for place in details["review_frames"][at : at + 8])
+        for at in range(0, 48, 8)
+    ]
+    # One bad shot refuses the whole clip, and the shots after it are not looked at.
+    classifier = Rounds(bad=4)
+    with pytest.raises(GenerationError, match="media_safety_refused"):
+        await MediaReview(classifier, FakeVision(), sampler=FakeSampler()).review(
+            request, clip
+        )
+    assert len(classifier.calls) == 4
+    vision = LateRefusal(bad=5)
+    with pytest.raises(GenerationError, match="media_review_refused"):
+        await MediaReview(Rounds(), vision, sampler=FakeSampler()).review(request, clip)
+    assert len(vision.calls) == 5
+
+
+@pytest.mark.asyncio
+async def test_a_long_clip_without_the_frames_of_every_shot_is_refused():
+    review = MediaReview(FakeClassifier(), FakeVision(), sampler=FakeSampler())
+    request, details = long_clip(30)
+    places = details["review_frames"]
+    for wrong in (None, [], places[:40], places + [0], tuple(places), [486] * 48):
+        broken = media(MP4, "video/mp4", details | {"review_frames": wrong})
+        with pytest.raises(GenerationError, match="media_safety_unavailable"):
+            await review.review(request, broken)
+    # A clip of one shot never names its frames.
+    request, details = long_clip(5)
+    with pytest.raises(GenerationError, match="media_safety_unavailable"):
+        await review.review(request, media(MP4, "video/mp4", details))
+
+
+def test_the_review_bound_grows_with_the_shots():
+    seconds = [
+        generation.review_seconds(long_clip(length)[0]) for length in (1, 5, 6, 30)
+    ]
+    assert seconds == [420, 420, 840, 2520]
+    spoken = GenerationRequest(kind="dialogue", prompt="x", width=832, height=480)
+    assert generation.review_seconds(spoken) == 420
 
 
 @pytest.mark.asyncio
@@ -1181,6 +1280,30 @@ async def test_reviewed_video_is_stored_and_a_refused_one_is_not(store, caplog):
     assert f"job_id={second} kind=video layer=l2_core_vision" in caplog.text
     await jobs.close()
     await refused.close()
+
+
+@pytest.mark.asyncio
+async def test_a_job_gives_the_review_of_a_long_clip_more_time(store, monkeypatch):
+    async def slow(request, result, inputs):
+        await asyncio.sleep(0.5)
+        return result
+
+    monkeypatch.setattr(generation, "REVIEW_SECONDS", 0.2)
+    owner, states = uuid4(), []
+    for seconds in (5, 30):
+        jobs = GenerationJobs(
+            asyncio.Lock(),
+            backends={"video": VideoBackend()},
+            enabled_kinds={"image", "video"},
+            store=store,
+            prepare=screened_hook(),
+            review=slow,
+        )
+        identifier = UUID(jobs.start(owner, long_clip(seconds)[0])["id"])
+        row = await finished(jobs, owner, identifier)
+        states.append((row["state"], (row.get("error") or {}).get("code")))
+        await jobs.close()
+    assert states == [("failed", "generation_review_timeout"), ("succeeded", None)]
 
 
 @pytest.mark.asyncio

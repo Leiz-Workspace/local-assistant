@@ -20,7 +20,6 @@ codes and seconds only.
 """
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -28,14 +27,12 @@ import secrets
 import struct
 import zlib
 from dataclasses import dataclass, field, replace
-from uuid import uuid4
 
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
     GenerationRequest,
     MediaInput,
-    ResolvedInput,
 )
 from src.application.services.dialogue_script import (
     line_starts,
@@ -308,29 +305,7 @@ class DialogueVideoBackend:
 
     async def draw(self, request, inputs=()):
         """Draw or edit one picture; return (PNG bytes, model id) or a finite failure."""
-        try:
-            if inputs:
-                result = await self.image_backend.generate(request, inputs=inputs)
-            else:
-                result = await self.image_backend.generate(request)
-        except GenerationError as error:
-            LOGGER.warning("dialogue_picture_refused image_code=%s", error.code)
-            raise GenerationError(
-                "video_busy"
-                if error.code == "image_busy"
-                else "video_first_frame_failed"
-            ) from None
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            raise GenerationError("video_first_frame_failed") from None
-        if (
-            type(result) is not GeneratedMedia
-            or result.mime_type != "image/png"
-            or not 1 <= len(result.content) <= video.MAX_FIRST_FRAME_BYTES
-        ):
-            raise GenerationError("video_first_frame_failed")
-        return result.content, str(result.model_id)[:64]
+        return await video.draw_picture(self.image_backend, request, inputs)
 
     async def with_first_frame(self, plan, progress=None):
         """Return the plan with its pictures: everyone together, then each person close."""
@@ -358,13 +333,7 @@ class DialogueVideoBackend:
                 seed=plan.seed,
             )
         )
-        reference = ResolvedInput(
-            "reference",
-            str(uuid4()),
-            "image/png",
-            hashlib.sha256(wide).hexdigest(),
-            wide,
-        )
+        reference = video.picture_reference(wide)
         pictures = [wide]
         for index, person in enumerate(script.people):
             self.film.report(progress, "first_frame", index + 1, total)

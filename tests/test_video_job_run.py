@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from scripts import video_job_run as wrapper
+from src.application.ports.media_generation import GenerationError
 from src.infrastructure import video_generation as module
 from tests.test_video_generation_backend import (  # noqa: F401
     FIRST_PNG,
@@ -378,3 +379,27 @@ def test_shots_outside_the_pinned_config_are_refused(job, shots, change):
 def test_a_missing_picture_of_one_shot_stops_the_job(job, shots):
     (job["dir"] / module.JOB_SHOT_FRAME.format(1)).unlink()
     assert refuse(job) == wrapper.EXIT_REFUSED
+
+
+def test_the_host_takes_six_full_shots_but_no_single_shot_over_five_seconds(layout):  # noqa: F811
+    """A 30 s clip is six shots (ADR-227 §17); one shot of 6 s was never measured."""
+    layout["config"]["envelope"].update(fps=16, max_seconds=5)
+    path = layout["config_dir"] / module.MODELS[module.DEFAULT_MODEL]
+    path.write_text(json.dumps(layout["config"]))
+    backend = backend_for(layout, None)
+    config = backend.config()
+    rows = [dict(prompt="a boat sails", frames=81, seed=n) for n in range(6)]
+    body = backend.shots_body(config, WIDTH, HEIGHT, rows)
+    assert body["frames"] == 486
+    names = wrapper.checked_request(json.dumps(body).encode(), backend, config)
+    assert names == [f"first_frame_0{n}" for n in range(6)]
+    for seconds, taken in ((5, True), (6, False)):
+        request = video(seconds=seconds, fps=16)
+        raw = json.dumps(
+            backend.request_body(request, config, 16 * seconds + 1, 7)
+        ).encode()
+        if taken:
+            assert wrapper.checked_request(raw, backend, config) == ["first_frame"]
+        else:
+            with pytest.raises(GenerationError, match="video_request_invalid"):
+                wrapper.checked_request(raw, backend, config)

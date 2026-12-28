@@ -254,7 +254,7 @@ export function createComposer(handlers) {
   /** Open the video form over this draft; the draft stays until the job is accepted. */
   function openVideo(wish) {
     if (state.readOnly || pendingUpload()) return;
-    handlers.onVideo?.({ ...wish, attachments: sentAttachments() });
+    handlers.onVideo?.({ ...wish, text: textarea.value.trim(), attachments: sentAttachments() });
   }
 
   function dismissRoute() {

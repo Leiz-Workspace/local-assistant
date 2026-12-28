@@ -236,7 +236,7 @@ def test_video_defaults_to_the_first_preset_and_presets_are_fixed():
         {"width": 832},
         {"seconds": None},
         {"fps": None},
-        {"seconds": 9},
+        {"seconds": 31},
         {"fps": 25},
         {"seconds": 0},
         {"prompt": None},
@@ -252,7 +252,7 @@ def test_video_defaults_to_the_first_preset_and_presets_are_fixed():
     ],
 )
 def test_video_refuses_sizes_durations_and_inputs_outside_the_envelope(override):
-    """Video needs 32-multiples within 1280x720, 1..8 s, 1..24 fps and at most one first frame."""
+    """Video needs 32-multiples within 1280x720, 1..30 s, 1..24 fps and at most one first frame."""
     values = {"kind": "video", "prompt": "fixture", "seconds": 2, "fps": 16}
     values.update(override)
     values = {key: value for key, value in values.items() if value is not None}
@@ -273,6 +273,19 @@ def test_image_to_video_may_carry_the_consent_card_text_to_video_may_not():
     assert request_options(consented)["consent"] is True
     with pytest.raises(ValidationError, match="unexpected_consent"):
         GenerationRequest.model_validate({**values, "consent": True})
+
+
+def test_a_clip_from_the_owners_picture_has_the_length_of_one_shot():
+    """Text to video goes up to 30 seconds; a clip that starts from a picture stays at 5."""
+    frame = [{"artifact_id": str(uuid4()), "role": "first_frame"}]
+    values = {"kind": "video", "prompt": "x", "fps": 16}
+    for seconds, options in ((30, {}), (5, {"inputs": frame, "consent": True})):
+        request = {**values, "seconds": seconds, **options}
+        assert GenerationRequest.model_validate(request).seconds == seconds
+    with pytest.raises(ValidationError, match="video_picture_too_long"):
+        GenerationRequest.model_validate(
+            {**values, "seconds": 6, "inputs": frame, "consent": True}
+        )
 
 
 @pytest.mark.parametrize(
@@ -452,7 +465,8 @@ def test_kind_limits_match_the_adr_227_envelope():
     assert KIND_LIMITS["dialogue"].max_job_seconds == 2700
     assert KIND_LIMITS["dialogue"].max_media_seconds == 75
     assert not KIND_LIMITS["image"].persist and KIND_LIMITS["video"].persist
-    assert KIND_LIMITS["video"].max_media_seconds == 8
+    # A silent clip over 5 seconds is joined from several shots (ADR-227 §17).
+    assert KIND_LIMITS["video"].max_media_seconds == 30
     assert KIND_LIMITS["lipsync"].max_media_seconds == 30
     assert all(limit.max_bytes <= 48 * 1024**2 for limit in KIND_LIMITS.values())
 

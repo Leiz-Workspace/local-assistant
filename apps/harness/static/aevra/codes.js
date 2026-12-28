@@ -87,7 +87,9 @@ export const PANEL_ERRORS = Object.freeze({
   // Video generation (ADR-227 WP15): codes a video job row can end with.
   video_unavailable: "Máy chủ chưa bật tạo video (cần ASSISTANT_VIDEO_GENERATION_ENABLED=1, đủ trọng số Wan2.2 đã ghim, worker và sandbox FFmpeg).",
   video_busy: "GPU đang bận (đang tạo video hoặc ảnh khác, hoặc giọng nói đang dùng GPU); hãy thử lại sau.",
-  video_request_invalid: "Yêu cầu video nằm ngoài khung đã đo (chỉ 832×480 hoặc 480×832, 16 khung/giây, tối đa 5 giây, tối đa 1 ảnh khung đầu).",
+  video_request_invalid: "Yêu cầu video nằm ngoài khung đã đo (chỉ 832×480 hoặc 480×832, 16 khung/giây, mỗi cảnh quay tối đa 5 giây, tối đa 1 ảnh khung đầu).",
+  video_shots_failed: "Chưa chia được mô tả thành các cảnh quay nên chưa có gì được tạo. Hãy thử lại, mô tả rõ hơn, hoặc chọn 5 giây.",
+  video_picture_too_long: "Video bắt đầu từ ảnh chỉ dài tối đa 5 giây; hãy chọn độ dài ngắn hơn hoặc bỏ ảnh mở đầu.",
   video_exclusive_required: "Tạo video cần gần trọn GPU: CORE vẫn đang chiếm VRAM nên chưa chạy; cần một cửa sổ GPU độc quyền.",
   video_memory_insufficient: "Máy chủ không đủ RAM trống để tạo video lúc này.",
   video_disk_insufficient: "Ổ đĩa còn quá ít chỗ trống (dưới mức sàn 42 GiB cộng dung lượng khung hình) nên không tạo video.",

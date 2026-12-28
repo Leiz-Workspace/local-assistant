@@ -97,7 +97,7 @@ def downtime_minutes(eta_seconds):
 def approval_text(job_kind, eta_seconds, job_id, note=""):
     """The exact Vietnamese text of the approval card; its bytes bind the owner's decision.
 
-    ``note`` is one fixed sentence of the caller, never the owner's words.
+    ``note`` is one or more lines the host wrote itself, never the owner's words.
     """
     return (
         f"Tác vụ GPU độc quyền: {LABELS[job_kind]}.\n"
@@ -313,7 +313,7 @@ class ExclusiveGpuJobs:
         a caller in this process (GenerationJobs) passes to write the worker's inputs before the
         request, to read its outputs once CORE is back, and to look at what a failed worker left;
         the HTTP route never sets them.
-        ``note`` is one fixed sentence the card ends with.
+        ``note`` is one or more lines of the host the card ends with, never the owner's words.
         """
         if job_kind not in gpu_broker.JOB_KINDS:
             raise HarnessError("gpu_job_kind_invalid", 422)

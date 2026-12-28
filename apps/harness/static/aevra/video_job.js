@@ -22,6 +22,8 @@ export const MAX_PICTURES = 8;
 export const MUSIC_CHARS = 200;
 export const VIDEO_JOBS_KEY = "aevra-video-jobs";
 const MAX_FOLLOWED = 16;
+// The longest length a message can name (CLIP_SCHEMA of the server); the form cuts it to what can be made.
+const MAX_NAMED_SECONDS = 3600;
 
 const DONE = new Set(["succeeded", "failed", "cancelled", "lost"]);
 export const STATE_TEXT = Object.freeze({
@@ -126,8 +128,24 @@ export function videoCapability(status) {
     minutes: whole(block.minutes, 120) ? block.minutes : 13,
     talk: available ? talkCapability(block.dialogue) : null,
     music: available && block.music === true,
+    ...(available ? longCapability(block) : {}),
   };
 }
+
+/** {long: {seconds, minutes}} when the server can join several shots into one silent clip, else {}. */
+function longCapability({ seconds, long }) {
+  if (!long || typeof long !== "object" || !whole(long.seconds, 60) || long.seconds <= seconds || !whole(long.minutes, 120)) return {};
+  return { long: { seconds: long.seconds, minutes: long.minutes } };
+}
+
+/** The longest silent clip; one that starts from a picture stays within a single shot. */
+export const longestClip = (capability, withPicture = false) => (!withPicture && capability.long ? capability.long.seconds : capability.seconds);
+
+/** How many shots a silent clip of this length is filmed as. */
+export const clipShots = (capability, seconds) => Math.max(1, Math.ceil(seconds / capability.seconds));
+
+/** The longest time chat may stop for a silent clip of this length. */
+export const clipMinutes = (capability, seconds) => (capability.long && seconds > capability.seconds ? capability.long.minutes : capability.minutes);
 
 /** The spoken clip part of the video block: {available, reason, people, lines, minutes}, or null without one. */
 function talkCapability(block) {
@@ -160,12 +178,34 @@ export function videoSlashCommand(capability) {
     key: "video",
     name: "video",
     label: "/video <mô tả>",
-    description: capability.available ? `Tạo một video ngắn, tối đa ${capability.seconds} giây` : videoErrorText(capability.reason),
+    description: capability.available ? `Tạo một video ngắn, tối đa ${longestClip(capability)} giây` : videoErrorText(capability.reason),
     icon: "runs",
     disabled: !capability.available,
     reason: capability.available ? null : videoErrorText(capability.reason),
     action: { type: "video" },
   };
+}
+
+// --- a length named in plain text --------------------------------------------------------------------
+const NUMBER = "\\d{1,3}(?:[.,]\\d{1,2})?";
+const SECOND_WORDS = "giây|giay|s|secs?|seconds?";
+const MINUTE_WORDS = "phút|phut|minutes?|mins?";
+const LENGTH = new RegExp(`(?<![\\p{L}\\p{N}_])(?<!\\d[.,])(${NUMBER})[\\s-]{0,2}(?:(${MINUTE_WORDS})|${SECOND_WORDS})(?![\\p{L}\\p{N}_])`, "iu");
+
+/** The first plain number with a time unit, in whole seconds, or null. It may also be a time of the story. */
+export function namedSeconds(text) {
+  const match = typeof text === "string" ? LENGTH.exec(text.normalize("NFC")) : null;
+  const seconds = match ? Math.round(Number(match[1].replace(",", ".")) * (match[2] ? 60 : 1)) : 0;
+  return seconds >= 1 ? Math.min(seconds, MAX_NAMED_SECONDS) : null;
+}
+
+const LENGTH_FROM_NUMBER = "Aevra chưa đọc kỹ được mô tả nên lấy độ dài từ con số trong đó. Hãy kiểm tra lại ô Độ dài.";
+const LENGTH_UNSURE = "Mô tả có nhắc tới thời gian nhưng Aevra chưa chắc đó là độ dài video. Hãy kiểm tra lại ô Độ dài.";
+
+/** The line that asks the user to check the length, or null when the text names none but `seconds`. */
+export function lengthHint(text, seconds) {
+  const named = namedSeconds(text);
+  return named === null || named === seconds ? null : LENGTH_UNSURE;
 }
 
 // --- "tạo cho tôi video ..." in a plain sentence ---------------------------------------------------
@@ -177,7 +217,7 @@ const strip = (text) => text.normalize("NFD").replace(/\p{M}/gu, "").replace(/đ
 const WHO = "(?:toi|minh|em|anh|chi|ban|to|tui|bon minh|chung toi|chung minh|aevra|me|us)";
 const LEAD = `(?:chao|hi|hello|hey|a|oi|hay|lam on|vui long|xin|nho|giup|ho|gium|dum|cho|muon|can|co the|ok|okay|roi|gio|bay gio|tiep theo|please|pls|can you|could you|would you|i want(?: you)? to|i need(?: you)? to|i'd like(?: you)? to|let's|${WHO})`;
 const VERB = "(?:tao|lam|dung|render|create|make|generate|produce)";
-const FILL = `(?:cho(?:\\s+[^\\s,.;:]+){1,3}\\s+(?:mot|1)|giup|ho|gium|dum|cho|ngay|luon|thu|mot|1|cai|chiec|doan|ban|nhanh|ngan|moi|a|an|one|new|short|quick|\\d{1,2}[ -]?(?:s|giay|seconds?)|${WHO})`;
+const FILL = `(?:cho(?:\\s+[^\\s,.;:]+){1,3}\\s+(?:mot|1)|giup|ho|gium|dum|cho|ngay|luon|thu|mot|1|cai|chiec|doan|ban|nhanh|ngan|moi|a|an|one|new|short|quick|\\d{1,3}[ -]?(?:s|giay|seconds?|phut|minutes?)|${WHO})`;
 const CLIP = "(?:video clip|video|clip|doan phim|phim ngan|phim hoat hinh)";
 const EDGE = "(?![\\p{L}\\p{N}_])";
 const START = "(?<![\\p{L}\\p{N}_])";
@@ -204,7 +244,7 @@ const SUBJECT = rule(`${START}(?:về|cảnh|quay|of|about|showing)${EDGE}`);
 const TALL = rule(`${START}(?:video|clip|phim|khổ|khung|khung hình|màn hình|định dạng) dọc${EDGE}|9:16|${START}vertical${EDGE}`);
 const WIDE = rule(`${START}(?:video|clip|phim|khổ|khung|khung hình|màn hình|định dạng) ngang${EDGE}|16:9|${START}landscape${EDGE}`);
 // Words between the clip and its subject that say nothing about the picture.
-const OPENING = /^(?:ngắn|mới|dài|khoảng|\d{1,2} ?(?:giây|giay|s|seconds?)|nói về|về|about|of)(?![\p{L}\p{N}])[\s:,.–-]*/iu;
+const OPENING = new RegExp(`^(?:ngắn|mới|dài|khoảng|${NUMBER} ?(?:${SECOND_WORDS}|${MINUTE_WORDS})|nói về|về|about|of)(?![\\p{L}\\p{N}])[\\s:,.–-]*`, "iu");
 
 /**
  * What a plain sentence asks to film: {prompt, seconds, portrait} for the form, or null when it does
@@ -242,12 +282,13 @@ export function videoWish(text) {
   let about = rest.trim().replace(/^[\s:,.–-]+/u, "");
   for (const pair of [POLITE_END, NO_END]) about = about.replace(pair[plain ? "plain" : "marked"], "");
   about = about.replace(/[\s?]+$/u, "");
+  const said = about;
   while (OPENING.test(about)) about = about.replace(OPENING, "");
-  const seconds = /(?<!\d)(\d{1,2})[ -]?(?:s|giay|seconds?)(?![\p{L}\p{N}])/u.exec(folded);
   return {
     // Words before the request may describe the clip too, so the whole draft is kept then.
     prompt: lead ? draft : about,
-    seconds: seconds ? Number(seconds[1]) : null,
+    // Only a number next to the request is its length; any other one may be a time of the story.
+    seconds: namedSeconds(asked) ?? namedSeconds(said.slice(0, said.length - about.length)),
     portrait: has(TALL, draft) ? true : has(WIDE, draft) ? false : null,
   };
 }
@@ -267,12 +308,47 @@ export function clipWish(answer) {
   if (!wish || typeof wish !== "object" || typeof wish.prompt !== "string") return null;
   return {
     prompt: wish.prompt,
-    seconds: whole(wish.seconds, 60) ? wish.seconds : null,
+    seconds: whole(wish.seconds, MAX_NAMED_SECONDS) ? wish.seconds : null,
     portrait: typeof wish.portrait === "boolean" ? wish.portrait : null,
     fromPicture: wish.from_picture === true,
     talk: wish.talk === true,
     music: typeof wish.music === "string",
     musicKind: spoken(wish.music, MUSIC_CHARS) || "",
+  };
+}
+
+// The server's reading of a scene is at most 1200 characters, so a longer description would lose words.
+const SCENE_CHARS = 1000;
+
+/** The settings of the clip an edited question already has, newest answer first; {} without one. */
+export function earlierClip(clips) {
+  const last = clips.at(-1);
+  if (!last) return {};
+  const scored = clips.find((clip) => clip.music);
+  return { talk: clips.some((clip) => clip.talk), music: Boolean(scored), musicKind: scored?.musicKind, seconds: last.seconds, width: last.width, height: last.height };
+}
+
+/**
+ * The form values after the server read `text`, or null when it belongs in the chat. `wish` is
+ * clipWish(), null without an answer. `command` is the description of a /video command: it always opens
+ * the form. `earlier` holds the settings to keep where the new text names none.
+ */
+export function readClipValues({ text, wish, command = null, earlier = {} }) {
+  const said = command ?? text.trim();
+  if (!wish) return command === null ? null : { ...earlier, prompt: said, seconds: namedSeconds(said) ?? earlier.seconds, lengthHint: LENGTH_FROM_NUMBER };
+  const talk = wish.talk || earlier.talk === true;
+  const seconds = wish.seconds ?? earlier.seconds ?? null;
+  return {
+    ...earlier,
+    ...wish,
+    // The server read only the start of a long message; a spoken clip needs every line of it.
+    prompt: talk || (command !== null && (!wish.prompt || said.length > SCENE_CHARS)) ? said : wish.prompt,
+    talk,
+    seconds,
+    music: wish.music || earlier.music === true,
+    musicKind: wish.musicKind || earlier.musicKind || "",
+    ...(wish.portrait === null ? {} : { width: null, height: null }),
+    lengthHint: wish.seconds === null ? lengthHint(said, seconds) : null,
   };
 }
 
@@ -311,7 +387,8 @@ export function videoRequest({ prompt, width, height, seconds, pictureId = null,
   const sound = music ? { music: kind } : {};
   // A spoken clip is as long as its lines, and its pictures are drawn, so it takes neither.
   if (talk) return capability.talk?.available ? { body: { kind: "dialogue", prompt: text, width, height, ...sound } } : { error: capability.talk?.reason || "dialogue_video_disabled" };
-  if (!whole(seconds, capability.seconds)) return { error: "video_options_invalid" };
+  if (!whole(seconds, longestClip(capability))) return { error: "video_options_invalid" };
+  if (pictureId !== null && seconds > longestClip(capability, true)) return { error: "video_picture_too_long" };
   const body = { kind: "video", prompt: text, width, height, seconds, fps: capability.fps, ...sound };
   if (pictureId === null) return { body };
   if (typeof pictureId !== "string" || !UUID.test(pictureId)) return { error: "video_picture_invalid" };
@@ -341,10 +418,13 @@ export function videoJobView(row) {
   const artifact = row.state === "succeeded"
     ? normalizeArtifact({ id: row.artifact_id, name: row.name, media_type: row.mime_type, size: row.bytes, tool: VIDEO_TOOL })
     : null;
+  const { phase, step, total } = row.progress ?? {};
   return {
     state: row.state,
     code: row.state === "failed" ? code || "generation_failed" : row.state === "cancelled" ? code : null,
-    phase: Object.hasOwn(PHASE_TEXT, row.progress?.phase ?? "") ? row.progress.phase : null,
+    phase: Object.hasOwn(PHASE_TEXT, phase ?? "") ? phase : null,
+    // The opening pictures of a clip of several shots are counted.
+    ...(row.kind !== "dialogue" && phase === "first_frame" && total > 1 && whole(total, 24) && whole(step, total) ? { step, total } : {}),
     gpuJobId: UUID.test(row.gpu_job_id ?? "") ? row.gpu_job_id : null,
     cancelRequested: row.cancel_requested === true,
     artifact,
@@ -397,10 +477,13 @@ export function videoLine(record, { local = true, stored = false, shared = {} } 
   if (record.cancelRequested) return { ...line, text: "Đang hủy. Nếu máy đang tạo video, chat chỉ chạy lại sau ít phút." };
   if (record.phase) line.text = PHASE_TEXT[record.talk && record.phase === "first_frame" ? "scenes" : record.phase];
   else if (record.talk && record.state === "preparing") line.text = PHASE_TEXT.scenes;
+  else if (record.shots > 1 && record.state === "preparing") line.text = `Đang kiểm tra mô tả và chia thành ${record.shots} cảnh quay…`;
+  if (record.phase === "first_frame" && !record.talk && record.total > 1) line.text = `Đang vẽ ảnh mở đầu cho cảnh ${record.step} trên ${record.total}…`;
   if (record.state === "awaiting_approval") {
     line.text = record.talk
       ? `Hãy đọc lời thoại bên dưới rồi duyệt để quay. Thẻ duyệt ghi rõ chat dừng tối đa bao lâu.`
-      : `${STATE_TEXT.awaiting_approval} Chat sẽ dừng tối đa ${record.minutes || 13} phút.`;
+      : record.shots > 1 ? `${STATE_TEXT.awaiting_approval} Thẻ duyệt ghi rõ chat dừng tối đa bao lâu.`
+        : `${STATE_TEXT.awaiting_approval} Chat sẽ dừng tối đa ${record.minutes || 13} phút.`;
     if (record.music === "failed") line.text += " Lần này không làm được nhạc nền, nên video sẽ không có nhạc; nếu muốn có nhạc, hãy hủy rồi tạo lại.";
     line.running = false;
     line.review = local && Boolean(record.gpuJobId);

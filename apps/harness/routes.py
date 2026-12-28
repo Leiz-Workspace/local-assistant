@@ -980,8 +980,15 @@ def video_note(request, text):
     if not video.get("available"):
         return ""
     talking = video.get("dialogue", {}).get("available")
+    note = VIDEO_NOTE
+    if "long" in video:
+        note = note.replace(
+            "tối đa vài giây",
+            f"tối đa {video['long']['seconds']} giây, từ ảnh thì tối đa "
+            f"{video['seconds']} giây",
+        )
     return (
-        VIDEO_NOTE
+        note
         + (DIALOGUE_NOTE if talking else "")
         + (CLIP_MUSIC_NOTE if video.get("music") else "")
     )
@@ -1020,7 +1027,8 @@ def video_capability(app, generation):
     """The /status video block, or {} while ASSISTANT_VIDEO_GENERATION_ENABLED is off.
 
     ``reason`` is "configured" or the first thing missing; ``minutes`` is the longest time one
-    clip keeps chat away, as its approval card prints it.
+    clip keeps chat away, as its approval card prints it. Both and ``seconds`` are of a clip of
+    one shot; ``long`` has them for a clip of several shots, when those can be made.
     """
     if "video" not in getattr(generation, "enabled", ()):
         return {}
@@ -1049,6 +1057,12 @@ def video_capability(app, generation):
             offer = backend.offer()
         except ValueError:
             reason = "video_config_invalid"
+    longer = offer.pop("long", None)
+    if longer is not None:
+        offer["long"] = dict(
+            seconds=longer["seconds"],
+            minutes=downtime_minutes(longer["worker_seconds"]),
+        )
     return dict(
         available=reason == "configured",
         reason=reason,
