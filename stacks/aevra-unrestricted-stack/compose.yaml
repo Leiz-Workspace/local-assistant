@@ -49,6 +49,9 @@ services:
       - "512"
       - --ubatch-size
       - "128"
+      # Same host limit as the core stack: old prompts kept in RAM for reuse.
+      - --cache-ram
+      - "2048"
       - --spec-type
       - none
       - --offline

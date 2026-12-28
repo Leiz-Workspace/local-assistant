@@ -10123,3 +10123,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đã bật** 2026-12-28 11:23 sau khi chủ dự án duyệt merge PR #371.
 - **Thử trong app** 12:46 đến 12:56, một clip, cùng câu yêu cầu và lời thoại với clip bị chặn đêm trước: 0/7 khung bị báo, clip được lưu, chat tự chạy lại (ADR-235 §5).
 - **Còn lại:** chưa đo khả năng bắt ảnh xấu khi không có phụ đề; mới thử một clip. Thẻ duyệt hết hạn sau 5 phút, dễ lỡ vì soạn clip mất 2 đến 4,5 phút.
+
+## 2026-12-28 — ADR-201 §5: giới hạn bộ nhớ đệm prompt của llama ở 2 GiB, dọn model không dùng
+
+- **Lý do:** llama.cpp giữ prompt cũ trong RAM, mặc định tới 8 GiB. Bộ nhớ riêng của CORE tăng từ 4,5 lên 8,9 GB trong lúc đọc 14 văn bản; trưa nay swap gần đầy khi soạn clip.
+- **Làm** (nhánh `feat/core-prompt-cache-limit`): `--cache-ram 2048` cho cả hai stack. Câu trả lời không đổi; quay lại một cuộc chat đã lâu thì phải đọc lại từ đầu, khoảng 1,3 giây cho 5.400 token.
+- **Đã xóa theo lời chủ dự án:** trọng số SenOCR-Vi (3,8 GB) và khớp miệng (LatentSync 1.6, GFPGAN, GPEN; 2,7 GB). Cần lại thì phải tải lại; mã đo và ADR vẫn còn.

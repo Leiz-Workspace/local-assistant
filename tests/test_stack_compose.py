@@ -33,7 +33,8 @@ COMPOSE_FILES = (BASE, STACKS / "aevra-core-stack/compose.yaml")
 COMPOSE_FILES += (STACKS / "aevra-unrestricted-stack/compose.yaml",)
 # The single context-size parameter (plan QW7): the guard fills it from the app's CONTEXT_SIZE.
 CTX_SIZE_VALUE = "${AEVRA_CTX_SIZE:?set by aevra-stack}"
-# D74/B4 set from benchmarks/scripts/d14_completion.py with port 8080 (ADR-201 D6), plus explicit MTP off.
+# D74/B4 set from benchmarks/scripts/d14_completion.py with port 8080 (ADR-201 D6), plus explicit MTP off
+# and a 2 GiB cap on old prompts kept in RAM (the llama.cpp default is 8 GiB, too much for this host).
 B4_FLAGS = [
     ("--host", "127.0.0.1"),
     ("--port", "8080"),
@@ -46,6 +47,7 @@ B4_FLAGS = [
     ("--threads-http", "2"),
     ("--batch-size", "512"),
     ("--ubatch-size", "128"),
+    ("--cache-ram", "2048"),
     ("--spec-type", "none"),
 ]
 B4_SWITCHES = ["--offline", "--no-warmup", "--no-webui", "--slots"]

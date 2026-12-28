@@ -45,6 +45,10 @@ services:
       - "512"
       - --ubatch-size
       - "128"
+      # Old prompts kept in RAM for reuse. The llama.cpp default of 8192 MiB is too much for
+      # this 30 GiB host while pictures and clips are made (ADR-201 section 5).
+      - --cache-ram
+      - "2048"
       - --spec-type
       - none
       - --offline
