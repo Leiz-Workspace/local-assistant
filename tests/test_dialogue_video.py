@@ -602,12 +602,19 @@ async def test_a_talk_gets_music_exactly_as_long_as_its_picture(rig, caplog):
     "answer", ['{"style": " "}', '{"other": 1}', InferenceFailure("x", code="gateway")]
 )
 async def test_music_is_still_made_when_core_names_no_style(answer):
-    songs = Songs(seconds=2)
+    songs = Songs(seconds=38)
     music = await ClipMusic(Core(answer), songs)("cảnh", "", 40.5)
     assert songs.asked[0].style == PLAIN_STYLE and songs.asked[0].seconds == 44
-    # A piece that ended early is followed by silence, so sound and picture stay together.
+    # A piece that ended a little early is followed by silence, so sound and picture stay together.
     info = wav_info(music)
     assert info.duration == 40.5 and music.endswith(bytes(1000))
+
+
+@pytest.mark.asyncio
+async def test_music_that_ends_much_too_early_is_made_once_more_then_fails():
+    songs = Songs(seconds=5)
+    assert await ClipMusic(Core('{"style": "calm"}'), songs)("cảnh", "", 40.5) is None
+    assert len(songs.asked) == 2
 
 
 @pytest.mark.asyncio

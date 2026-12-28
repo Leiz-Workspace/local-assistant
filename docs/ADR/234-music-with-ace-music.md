@@ -24,7 +24,7 @@ Chủ dự án muốn nhờ chat tạo bài hát ngay trên máy. ADR-227 đã c
 | Việc | Cách làm |
 |---|---|
 | Độ dài | 15 giây đến 5 phút (đến 2 phút trước ngày 2026-12-28), không nói thì 90 giây; xin ngoài khoảng thì dùng mức gần nhất và báo lại |
-| Đuôi im lặng | cắt bỏ phần dưới −50 dB ở cuối bài, chừa một giây; bài gần như im lặng hoàn toàn bị coi là hỏng |
+| Đuôi im lặng | cắt bỏ phần dưới −50 dB ở cuối bài, chừa một giây; bài gần như im lặng hoàn toàn bị coi là hỏng. Khi xin đổi bài, độ dài hiện ra mà lẻ (4 phút 54 giây) thì được làm tròn lên hàng chục, để bài không ngắn dần sau mỗi lần đổi |
 | Lời dài | tối đa 3475 ký tự, vì audio.cpp từ chối quá 4096 ký tự tính cả phong cách |
 | Tên ca sĩ, bài hát có thật | không đưa vào mô tả phong cách; lời phải là lời mới |
 | Nội dung bị từ chối | cùng các nhóm với tạo ảnh; bài buồn, bài tặng người thật vẫn được |

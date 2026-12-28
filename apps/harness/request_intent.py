@@ -203,6 +203,7 @@ async def clip_wish(inference, text, talk=False, music=False):
     ``talk`` says whether this host can make spoken clips; without it every clip is silent.
     ``music`` says whether it can put background music under a clip.
     """
+    deadline = asyncio.get_running_loop().time() + INTENT_SECONDS
     answer = await ask(
         inference,
         "clip",
@@ -214,6 +215,14 @@ async def clip_wish(inference, text, talk=False, music=False):
     LOGGER.info("request_intent kind=clip wanted=%s", wanted)
     if not wanted:
         return None
+    kind = None
+    if music:
+        try:
+            # The page waits for both answers together; a late one means no music.
+            async with asyncio.timeout_at(deadline):
+                kind = await wished_music(inference, text)
+        except TimeoutError:
+            LOGGER.warning("request_intent_failed kind=clip_music type=late")
     talk = talk and answer["people_talk"] is True and answer["from_picture"] is not True
     return ClipWish(
         # The script writer needs every word: names, lines and line breaks included (ADR-235).
@@ -222,7 +231,7 @@ async def clip_wish(inference, text, talk=False, music=False):
         {"tall": True, "wide": False}.get(answer["shape"]),
         answer["from_picture"] is True,
         talk,
-        await wished_music(inference, text) if music else None,
+        kind,
     )
 
 

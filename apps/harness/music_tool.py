@@ -535,6 +535,14 @@ class EarlierSong(NamedTuple):
         return "\n".join((*rows[:start], *([new] if new else ()), *rows[end:]))
 
 
+def asked_length(shown):
+    """The length a song was asked with, from the one it shows: its silent end was cut off.
+
+    Without this every change of the song would ask for the cut length and make it shorter.
+    """
+    return shown if not shown or shown % 5 == 0 else (shown // 10 + 1) * 10
+
+
 def earlier_song(shown):
     """Read back a song block (host_text), with tags as CORE writes them: [Verse 1]."""
     head, _, body = shown.partition("\nLời bài hát:\n")
@@ -548,7 +556,9 @@ def earlier_song(shown):
         body = body.replace(f"\n**{name}", f"\n**{tag}")
     body = re.sub(r"^\*\*(.+)\*\*$", r"[\1]", body, flags=re.MULTILINE)
     lyrics = plain_text(body).strip()[:LYRICS_CHARS]
-    return EarlierSong(plain_text(title[2:-2]), seconds_asked(length), lyrics)
+    return EarlierSong(
+        plain_text(title[2:-2]), asked_length(seconds_asked(length)), lyrics
+    )
 
 
 def recent_answers(messages):

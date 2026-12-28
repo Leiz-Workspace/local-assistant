@@ -561,6 +561,16 @@ def test_an_earlier_song_is_read_back_as_core_writes_it():
     ]
 
 
+@pytest.mark.parametrize(
+    "shown,asked",
+    [("4 phút 54 giây", 300), ("5 phút", 300), ("1 phút 29 giây", 90), ("45 giây", 45)],
+)
+def test_changing_a_song_again_and_again_does_not_shorten_it(shown, asked):
+    """The shown length is without the silent end; the next take is asked with the full one."""
+    song = music_tool.earlier_song(f"**Mưa** ({shown})\n\nLời bài hát:\nMưa rơi")
+    assert song.seconds == asked
+
+
 async def after_song(store, words, *replies, shown=SHOWN, message=""):
     """One song request right after an answer with a song."""
     backend, planner = FakeMusic(), Planner(*replies)

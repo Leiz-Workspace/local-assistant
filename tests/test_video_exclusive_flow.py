@@ -888,6 +888,8 @@ async def test_a_clip_whose_music_fails_goes_on_and_says_so_on_the_card(rig):
     identifier = r.start(video(music=""))
     row = await r.until(identifier, "awaiting_approval", *FINAL)
     assert (row["state"], row["music"]) == ("awaiting_approval", "failed")
+    card = r.gpu_jobs.rows[row["gpu_job_id"]]["artifact"].decode()
+    assert card.endswith("Video này sẽ không có nhạc nền, vì chưa làm được nhạc.")
     r.decide(row)
     row = await r.until(identifier, *FINAL)
     assert row["state"] == "succeeded" and "music" not in r.mux.calls[0]

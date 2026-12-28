@@ -132,6 +132,25 @@ async def test_background_music_is_asked_about_on_its_own(reply, music):
     assert (await request_intent.clip_wish(plain, "x")).music is None
 
 
+@pytest.mark.asyncio
+async def test_a_late_music_answer_does_not_lose_the_clip(monkeypatch):
+    """Both questions share one deadline, which the page's own limit is built on."""
+    monkeypatch.setattr(request_intent, "INTENT_SECONDS", 0.05)
+
+    class Slow(Answers):
+        async def plan(self, messages, *, schema, **options):
+            if self.asked:
+                monkeypatch.setattr(request_intent, "INTENT_SECONDS", 30)
+                self.asked.append(None)
+                await asyncio.sleep(30)
+            return await super().plan(messages, schema=schema, **options)
+
+    reader = Slow(CLIP)
+    async with asyncio.timeout(5):
+        wish = await request_intent.clip_wish(reader, "Clip mưa có nhạc", False, True)
+    assert (wish.scene, wish.music, len(reader.asked)) == ("mưa rơi", None, 2)
+
+
 def request_for(monkeypatch, reader, available=True, talk=False):
     """A request whose app has a clip maker, and the service that reads messages."""
     service = SimpleNamespace(inference=reader, admission=asyncio.Lock())

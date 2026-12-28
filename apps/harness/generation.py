@@ -58,6 +58,8 @@ MAX_PREPARE_SECONDS = 900
 RETURN_SECONDS = 5400
 RETURN_POLL_SECONDS = 1.0
 # The generation row's state for each state of its exclusive GPU job.
+# The approval card's last line when the asked background music could not be made (ADR-235 §3.1).
+MUSIC_FAILED_NOTE = "Video này sẽ không có nhạc nền, vì chưa làm được nhạc."
 GPU_ROW_STATES = {
     "awaiting_approval": "awaiting_approval",
     "queued": "waiting_gpu",
@@ -633,6 +635,7 @@ class GenerationJobs:
             prepare=write,
             collect=collect,
             failed=failed,
+            note=MUSIC_FAILED_NOTE if row.get("music") == "failed" else "",
         )
         row.pop("progress", None)
         row.update(state="awaiting_approval", gpu_job_id=job["id"])
