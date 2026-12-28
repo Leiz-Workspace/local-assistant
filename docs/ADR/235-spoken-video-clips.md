@@ -71,6 +71,12 @@ Kết quả thử khi phát triển, trên máy thật:
 | Nhạc nền lẫn vào mô tả cảnh, trong 29 câu xin clip ở trên | 9 | 1 (câu không dấu) |
 | 20 câu soạn sau khi chốt câu hỏi | chưa đo | 0 sai, cảnh đúng cả 14 câu xin clip |
 | 59 câu cũ không xin nhạc nền | chưa đo lại | 0 sai |
+| Xác suất CORE chọn "có xin clip", 43 câu xin clip | thấp nhất 0,10; 19 câu dưới 0,9 | thấp nhất 0,77; 2 câu dưới 0,9 |
+| Cùng xác suất đó, 18 câu không xin clip | cao nhất 0,14 | cao nhất 0,13 |
+
+Xác suất được đo vì trên web cùng một câu ("Tạo video rừng thu lá vàng rơi, nhạc nền guitar nhẹ nhàng") lúc mở khung, lúc không: câu sát ranh giới thì đáp án đổi giữa các lần hỏi.
+
+Thử trong app với bản `fd46426c`: khung `/video` có "Có nhạc nền", vẽ khung đầu 37 giây, làm nhạc 23 giây, rồi thẻ duyệt hiện ra. Clip thử này được hủy, chưa quay.
 
 Đây là phép thử khi phát triển.
 
