@@ -603,6 +603,53 @@ def shown_width(cell, formula, header):
     return digits + 2
 
 
+# Characters of 11 point Calibri between the margins of an upright and of a turned A4 page.
+PORTRAIT_CHARS, LANDSCAPE_CHARS = 90, 135
+CHART_CHARS = 60
+
+
+def set_print_layout(worksheet):
+    """Print the whole width of the sheet on one A4 page, turned when it is wide.
+
+    Measured 2026-12-28: the last column of a four-column estimate was printed on a page of
+    its own. A sheet too wide to stay readable keeps its size and runs over several pages.
+    """
+    from openpyxl.utils import get_column_letter
+
+    widths = [
+        worksheet.column_dimensions[get_column_letter(column)].width
+        for column in range(1, worksheet.max_column + 1)
+    ]
+    reach = [sum(widths)]
+    for chart in worksheet._charts:
+        left = coordinate_column(chart.anchor)
+        # Columns right of the table have the default width, about eight characters.
+        before = sum(widths[: left - 1]) + 8 * max(0, left - 1 - len(widths))
+        reach.append(before + CHART_CHARS)
+    wide = max(reach)
+    worksheet.page_setup.paperSize = worksheet.PAPERSIZE_A4
+    worksheet.page_setup.orientation = (
+        "landscape" if wide > PORTRAIT_CHARS * 1.15 else "portrait"
+    )
+    if wide <= LANDSCAPE_CHARS * 2:
+        worksheet.sheet_properties.pageSetUpPr.fitToPage = True
+        worksheet.page_setup.fitToWidth = 1
+        # Any number of pages down.
+        worksheet.page_setup.fitToHeight = 0
+
+
+def coordinate_column(anchor):
+    """The column number of a chart's anchor cell, such as 6 for "F2"."""
+    from openpyxl.utils.cell import coordinate_from_string, column_index_from_string
+
+    return column_index_from_string(coordinate_from_string(anchor)[0])
+
+
+def overflows(cell):
+    """True for text longer than the widest column, which would run over the grid."""
+    return isinstance(cell["value"], str) and len(cell["value"]) + 2 > WIDEST
+
+
 def build_xlsx(plan):
     """Build a workbook with openpyxl: typed values, styles, allowlisted formulas and native charts."""
     from openpyxl import Workbook
@@ -641,6 +688,7 @@ def build_xlsx(plan):
         for row_index, row in enumerate(sheet["rows"], 1):
             header = titled and row_index == 1
             filled = any(cell["value"] is not None or cell["formula"] for cell in row)
+            tall = titled and any(overflows(cell) for cell in row)
             for column_index, cell in enumerate(row, 1):
                 target = worksheet.cell(row=row_index, column=column_index)
                 formula = cell_formula(cell, names)
@@ -685,9 +733,11 @@ def build_xlsx(plan):
                     target.number_format = shown
                 elif type(cell["value"]) is int and abs(cell["value"]) >= 10000:
                     target.number_format = "#,##0"
-                if cell["align"] or cell["wrap"]:
+                if cell["align"] or cell["wrap"] or tall:
                     target.alignment = Alignment(
-                        horizontal=cell["align"], wrap_text=cell["wrap"] or None
+                        horizontal=cell["align"],
+                        vertical="center" if tall else None,
+                        wrap_text=cell["wrap"] or (tall and overflows(cell)) or None,
                     )
         for column_index in range(1, max(widths, default=0) + 1):
             width = min(WIDEST, max(8, widths.get(column_index, 0)))
@@ -776,6 +826,7 @@ def build_xlsx(plan):
                 chart.title = spec["title"]
             worksheet.add_chart(chart, spec["anchor"])
             charts += 1
+        set_print_layout(worksheet)
     workbook.properties.creator = ""
     workbook.properties.lastModifiedBy = ""
     workbook.properties.title = plan["title"]
