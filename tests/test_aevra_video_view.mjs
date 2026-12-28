@@ -41,7 +41,9 @@ test("the form says that chat stops and that the clip needs approval", () => {
 
 test("the form keeps what the sentence or an earlier try asked for", () => {
   assert.deepEqual([videoForm({ capability: READY, values: { seconds: 3, portrait: true } }).read()].map(({ width, height, seconds }) => [width, height, seconds]), [[480, 832, 3]]);
-  assert.equal(videoForm({ capability: READY, values: { seconds: 60 } }).read().seconds, 5);
+  const cut = videoForm({ capability: READY, values: { seconds: 60 } });
+  assert.equal(cut.read().seconds, 5);
+  assert.match(cut.node.textContent, /vượt mức tối đa của video không lời là 5 giây, nên ở đây đang chọn 5 giây/);
   assert.equal(videoForm({ capability: READY, values: { width: 480, height: 832 } }).read().height, 832);
   assert.match(videoForm({ capability: READY, error: "Hãy mô tả video cần tạo." }).node.textContent, /Hãy mô tả video cần tạo/);
 });
@@ -204,7 +206,7 @@ test("a plain request offers the form as a chip and stays an ordinary message", 
   const { composer, textarea, type } = composerWith(READY, { onVideo: (draft) => asked.push(draft), onSend: (draft) => { sent.push(draft.text); return true; } });
   await type("tạo cho tôi video 3 giây về mèo");
   chip(composer).click();
-  assert.deepEqual(asked, [{ prompt: "mèo", seconds: 3, portrait: null, attachments: [] }]);
+  assert.deepEqual(asked, [{ text: "tạo cho tôi video 3 giây về mèo", prompt: "mèo", seconds: 3, portrait: null, attachments: [] }]);
   assert.equal(textarea.value, "tạo cho tôi video 3 giây về mèo");
   composer.node.dispatch("submit");
   assert.deepEqual(sent, ["tạo cho tôi video 3 giây về mèo"]);
@@ -345,4 +347,93 @@ test("the form offers background music only on a host that can make it", () => {
   const again = videoForm({ capability: { ...TALKING, music: true }, values: { music: "failed", musicKind: "jazz" } }).read();
   assert.deepEqual([again.music, again.musicKind], [true, "jazz"]);
   assert.equal(videoForm({ capability: READY, values: { music: true } }).read().music, false);
+});
+
+// --- silent clips of several shots (ADR-227 §17) ---
+const LONG = videoCapability({ video: { available: true, reason: "configured", sizes: [[832, 480], [480, 832]], seconds: 5, fps: 16, minutes: 13, long: { seconds: 30, minutes: 28 }, dialogue: { available: true, reason: "configured", people: 6, lines: 12, minutes: 44 } } });
+const lengths = (form) => byTag(field(form, "video-seconds"), "option").length;
+const notes = (form) => byClass(form.node, "note").filter((node) => !node.hidden).map((node) => node.textContent).join("\n");
+
+test("the length starts at one shot and goes up to the longest clip", () => {
+  const form = videoForm({ capability: LONG });
+  assert.deepEqual([form.read().seconds, lengths(form), notes(form)], [5, 30, ""]);
+  assert.match(form.node.textContent, /chat dừng tối đa 13 phút trong lúc tạo\./);
+  choose(field(form, "video-seconds"), "30");
+  assert.equal(form.read().seconds, 30);
+  assert.match(notes(form), /gồm 6 cảnh quay nối nhau.*góc máy đổi sau mỗi cảnh/);
+  assert.match(form.node.textContent, /vài phút vẽ ảnh.*dừng tối đa 28 phút.*đoạn ngắn thì ít hơn/);
+  choose(field(form, "video-seconds"), "4");
+  assert.equal(notes(form), "");
+  assert.match(form.node.textContent, /tối đa 13 phút/);
+});
+
+test("a length above the maximum is cut in plain sight", () => {
+  const form = videoForm({ capability: LONG, values: { seconds: 45 }, error: "Hãy mô tả video cần tạo." });
+  assert.equal(form.read().seconds, 30);
+  assert.match(notes(form), /Hãy mô tả video/);
+  assert.match(notes(form), /vượt mức tối đa của video không lời là 30 giây/);
+  assert.doesNotMatch(notes(form), /45/);
+  // The user's own choice ends the sentence; a form that opens again before it keeps it.
+  assert.match(notes(videoForm({ capability: LONG, values: form.read() })), /vượt mức/);
+  choose(field(form, "video-seconds"), "20");
+  assert.doesNotMatch(notes(form), /vượt mức/);
+  assert.equal(videoForm({ capability: LONG, values: { seconds: 30 } }).read().seconds, 30);
+});
+
+test("a picture limits the clip to one shot, and the wished length comes back without it", () => {
+  const form = videoForm({ capability: LONG, values: { seconds: 20 }, pictures: PICTURES });
+  choose(field(form, "video-picture"), uuid(1));
+  assert.deepEqual([form.read().seconds, lengths(form)], [5, 5]);
+  assert.match(notes(form), /từ ảnh của bạn dài tối đa 5 giây\. Bỏ ảnh mở đầu thì được tới 30 giây/);
+  assert.doesNotMatch(notes(form), /cảnh quay nối nhau|vượt mức/);
+  // Also after the form opened again, for example without the consent.
+  const again = videoForm({ capability: LONG, values: form.read(), pictures: PICTURES });
+  assert.equal(again.read().seconds, 5);
+  for (const each of [form, again]) {
+    choose(field(each, "video-picture"), "");
+    assert.deepEqual([each.read().seconds, lengths(each)], [20, 30]);
+    assert.match(notes(each), /4 cảnh quay/);
+  }
+  // A host without long clips says nothing new about a picture.
+  assert.equal(notes(videoForm({ capability: READY, pictures: PICTURES, values: { pictureId: uuid(1) } })), "");
+});
+
+test("the line about an unsure length goes once the user chose one", () => {
+  const form = videoForm({ capability: LONG, values: { lengthHint: "Hãy kiểm tra lại ô Độ dài." } });
+  assert.match(notes(form), /kiểm tra lại/);
+  assert.equal(form.read().lengthHint, "Hãy kiểm tra lại ô Độ dài.");
+  choose(field(form, "video-seconds"), "8");
+  assert.doesNotMatch(notes(form), /kiểm tra lại/);
+  assert.equal("lengthHint" in form.read(), false);
+});
+
+test("a spoken clip shows no line about the length of a silent one", () => {
+  const form = videoForm({ capability: LONG, values: { talk: true, seconds: 45, lengthHint: "Hãy kiểm tra lại ô Độ dài." } });
+  assert.equal(notes(form), "");
+  assert.match(form.node.textContent, /Độ dài theo số câu, thường tối đa khoảng 40 giây/);
+  const talk = field(form, "video-talk");
+  talk.checked = false;
+  talk.dispatch("change");
+  assert.match(notes(form), /vượt mức/);
+  assert.match(form.node.textContent, /tối đa 28 phút/);
+});
+
+test("the live line names the shots of a long clip", () => {
+  const about = (video) => videoCard({ id: "m", video: { ...VIDEO, ...video } }, {}).textContent;
+  assert.match(about({ seconds: 30, shots: 6 }), /30 giây · 6 cảnh/);
+  assert.doesNotMatch(about({}), /cảnh/);
+});
+
+test("the editor of a question says whether it still holds the text that was read", () => {
+  const noop = () => {};
+  const view = createChatView({ onCopy: noop, onRegenerate: noop, onDownload: noop, onRerender: noop, onEdit: () => false, video: {} });
+  const question = { id: "q", convId: "c", role: "user", parent: null, children: [], content: "/video mưa 30 giây" };
+  const draw = () => view.render({ conversation: { id: "c", title: "t" }, nodes: new Map([["q", question]]), path: [question], streamingId: null, busy: false });
+  draw();
+  assert.equal(view.holdsEdit("q", question.content), false);
+  act(view.node, "edit").click();
+  assert.equal(view.holdsEdit("q", question.content), true);
+  assert.equal(view.holdsEdit("other", question.content), false);
+  view.discardEdit("c");
+  assert.equal(view.holdsEdit("q", question.content), false);
 });

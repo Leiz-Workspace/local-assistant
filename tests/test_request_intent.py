@@ -155,6 +155,33 @@ async def test_a_late_music_answer_does_not_lose_the_clip(monkeypatch):
     assert (wish.scene, wish.music, len(reader.asked)) == ("mưa rơi", None, 2)
 
 
+@pytest.mark.asyncio
+async def test_a_length_above_the_longest_clip_reaches_the_page(monkeypatch):
+    """The page says that it is too long; the grammar must not make another number of it."""
+    schema = request_intent.CLIP_SCHEMA["properties"]["seconds"]
+    assert schema["maximum"] == 3600
+    long = CLIP | {"seconds": 120, "from_picture": False}
+    assert (await request_intent.clip_wish(Reader(long), "x")).seconds == 120
+    request, _ = request_for(monkeypatch, Reader(long))
+    body = routes.ClipWishInput(text="Tạo video: mưa rơi 2 phút")
+    clip = (await routes.read_clip_wish(body, request))["clip"]
+    assert (clip["prompt"], clip["seconds"]) == ("mưa rơi", 120)
+
+
+def test_the_music_question_differs_from_the_plain_one_in_its_two_places():
+    plain, music = (
+        request_intent.CLIP_QUESTION,
+        request_intent.CLIP_QUESTION_WITH_MUSIC,
+    )
+    for text in (
+        "The host can put background music under any clip",
+        "its length, its shape or its background music",
+    ):
+        assert text in music and text not in plain
+    for text in ("A clip of any length", "2 phút is 120"):
+        assert text in music and text in plain
+
+
 def request_for(monkeypatch, reader, available=True, talk=False):
     """A request whose app has a clip maker, and the service that reads messages."""
     service = SimpleNamespace(inference=reader, admission=asyncio.Lock())

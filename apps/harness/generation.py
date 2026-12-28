@@ -33,6 +33,7 @@ from src.application.ports.media_generation import (
     GenerationRequest,
     ResolvedInput,
     media_duration,
+    shot_count,
 )
 from src.application.services.media_names import media_artifact_name
 from src.application.services.media_safety import REVIEW_KINDS, SCREEN_KINDS
@@ -67,7 +68,8 @@ GPU_ROW_STATES = {
     "running": "running",
     "resuming": "running",
 }
-# The injected review hook (L1 classifiers, L2 CORE vision review, AI label) runs under its own bound.
+# The injected review hook (L1 classifiers, L2 CORE vision review, AI label) runs under its own
+# bound: this long for each shot of a silent clip, which is reviewed shot by shot.
 REVIEW_SECONDS = 420
 # The job a prepare or review hook is running for (audit lines only; set per job task).
 CURRENT_JOB = contextvars.ContextVar("generation_job", default=None)
@@ -131,6 +133,13 @@ def prepare_seconds(hook):
     ):
         return PREPARE_SECONDS
     return min(value, MAX_PREPARE_SECONDS)
+
+
+def review_seconds(request):
+    """Return the bound of the review hook for one result."""
+    return REVIEW_SECONDS * (
+        shot_count(request.seconds) if request.kind == "video" else 1
+    )
 
 
 def public_details(details):
@@ -435,7 +444,7 @@ class GenerationJobs:
         if self.review is None:
             return result
         try:
-            async with asyncio.timeout(REVIEW_SECONDS):
+            async with asyncio.timeout(review_seconds(request)):
                 kept = await self.review(request, result, inputs)
         except TimeoutError:
             raise GenerationError("generation_review_timeout") from None
@@ -538,7 +547,7 @@ class GenerationJobs:
     async def screen_first_frame(self, request, plan, identifier):
         """Run the L1 picture check on every picture the image model drew; a flag refuses the job.
 
-        A spoken clip (ADR-235) has several: everyone together, then each person.
+        A clip of several shots (ADR-227 §17, ADR-235) has several.
         """
         frames = tuple(
             ResolvedInput(
@@ -625,17 +634,20 @@ class GenerationJobs:
             """Mirror the GPU job's state on this row."""
             row["state"] = GPU_ROW_STATES.get(state, row["state"])
 
+        notes = [getattr(plan, "note", "")]
+        if row.get("music") == "failed":
+            notes.append(MUSIC_FAILED_NOTE)
         # Voice may have taken the GPU while the first frame was drawn.
         self.exclusive_jobs.check(owner)
         job = self.exclusive_jobs.propose(
             owner,
             backend.exclusive_kind,
-            # A spoken clip asks for the time its own shots need.
+            # A clip of several shots asks for the time its own shots need.
             getattr(plan, "worker_seconds", None) or backend.exclusive_seconds,
             prepare=write,
             collect=collect,
             failed=failed,
-            note=MUSIC_FAILED_NOTE if row.get("music") == "failed" else "",
+            note="\n".join(filter(None, notes)),
         )
         row.pop("progress", None)
         row.update(state="awaiting_approval", gpu_job_id=job["id"])

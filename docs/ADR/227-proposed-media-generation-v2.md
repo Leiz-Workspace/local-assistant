@@ -893,7 +893,7 @@ Kết quả của VID-001 giữ nguyên là G3 không đạt; đây là quyết 
 
 **Quy tắc:**
 
-- 832×480 hoặc 480×832, 16 khung mỗi giây, tối đa 5 giây, không có tiếng, trừ nhạc nền khi người dùng chọn (ADR-235 §3.1, từ 2026-12-28).
+- 832×480 hoặc 480×832, 16 khung mỗi giây, mỗi cảnh tối đa 5 giây (clip dài tới 30 giây: mục 17.1), không có tiếng, trừ nhạc nền khi người dùng chọn (ADR-235 §3.1, từ 2026-12-28).
 - Dùng ảnh của người dùng làm khung đầu thì phải xác nhận có quyền dùng ảnh đó.
 - Chỉ bắt đầu qua `POST /generations`. `POST /gpu/jobs` với loại `video` trả 422, vì thẻ không có đầu vào sẽ dừng chat vô ích. Khi mọi cờ GPU tắt, câu trả lời vẫn là 503 như cũ.
 - Thẻ chỉ duyệt được trên máy chủ, không duyệt được qua tailnet (ADR-228).
@@ -921,3 +921,33 @@ Vẽ khung đầu mất khoảng 50 giây ở lần sau một clip, vì Wan đ�
 - Khi tin nhắn nói tới việc làm clip mà vẫn đi vào chat (app khác, câu lạ), model được báo máy chủ tự làm được video bằng `/video`.
 
 **Rollback:** `ASSISTANT_VIDEO_GENERATION_ENABLED=0` rồi khởi động lại core. Gỡ hẳn broker theo ADR-228 §7.1.
+
+### 17.1 Clip không lời tới 30 giây (2026-12-28)
+
+**Vấn đề:** chủ dự án gõ "/video hoàng hôn trên biển, sóng vỗ nhẹ, khoảng 30 giây" và khung tạo video mở với 5 giây, không báo gì. Wan2.2 chỉ quay được 5 giây mỗi lần.
+
+**Quyết định:** clip từ 6 đến 30 giây là nhiều cảnh 3–5 giây của cùng một nơi, nối lại.
+
+1. Bộ lọc câu nhờ kiểm nguyên văn, không viết lại.
+2. CORE chia câu nhờ thành một bối cảnh, một chủ thể và N cảnh, trong một lượt hỏi có mẫu đóng (`shot_writer.py`). Lượt này cũng kiểm nội dung lần nữa. Hỏng hai lần thì job dừng với `video_shots_failed`, chưa vẽ gì.
+3. FLUX.2 vẽ ảnh của cảnh đầu, rồi sửa ảnh đó thành ảnh mở đầu của từng cảnh sau. Mọi ảnh qua bộ lọc ảnh trước khi có thẻ duyệt.
+4. Một thẻ duyệt, một lần dừng CORE, một lần chạy worker cho mọi cảnh. Nhạc nền nếu có thì liền suốt clip.
+5. Lớp xem lại chạy một vòng 8 khung cho **mỗi** cảnh, nên clip dài không được xem thưa hơn clip ngắn. Một khung bị chặn là bỏ cả clip.
+
+**Quy tắc:**
+
+- Clip 1–5 giây đi đúng đường cũ. Clip từ ảnh của người dùng vẫn tối đa 5 giây, vì ảnh đó chỉ là một góc máy và không được sửa thành góc khác.
+- Thời gian được duyệt cho GPU là 300 giây cộng 200 giây mỗi cảnh: 1500 giây cho clip 30 giây, thẻ ghi khoảng 28 phút.
+- Khung tạo video nói rõ khi độ dài muốn có vượt mức tối đa, và nhắc kiểm lại ô Độ dài khi tin nhắn có số thời gian mà Aevra không chắc là độ dài clip.
+- Không có cờ mới. Cần `ASSISTANT_IMAGE_EDIT` bật; tắt thì clip vẫn tối đa 5 giây như trước.
+
+**Đo khi phát triển, trên CORE thật:**
+
+| Phép thử | Kết quả |
+|---|---|
+| Đọc độ dài trong 40 câu | câu hỏi cũ sai 5, câu hỏi mới sai 3. "2 phút", "1 phút rưỡi", "5 phút" nay đọc đúng. Không câu nào bị nhầm giữa xin clip và không xin clip, ở cả hai |
+| Thời gian thuộc câu chuyện ("chạy bộ 5 phút", "đếm ngược 10 giây") | vẫn bị đọc thành độ dài: 3 trong 40 câu trên và 4 trong 12 câu mới. Một cách viết khác của câu hỏi cho kết quả y hệt nên không dùng. Người dùng thấy độ dài trong khung trước khi tạo |
+| Chia cảnh, bản đầu, 10 mô tả | thêm một ngư dân vào cảnh hoàng hôn và một cô gái vào phố cổ; câu không dấu "chu tho di tim ca rot" thành con sóc |
+| Chia cảnh, sau khi sửa, 11 mô tả | 10 đúng, không thêm người. CORE viết lại câu có đủ dấu trước khi chia cảnh. Câu còn sai: "hoat hinh con voi con tam suoi" thành voi và tê giác |
+
+**Rollback:** hoàn tác commit. Không có cờ và không có migration.

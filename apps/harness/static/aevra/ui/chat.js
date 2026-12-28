@@ -732,5 +732,10 @@ export function createChatView(handlers) {
     if (!convId || editing?.convId === convId) editing = null;
   }
 
-  return { node, render, updateStreaming, scrollToBottom, resetFollow, discardEdit, updateSpeakers };
+  /** Whether the open editor still holds the text a question was asked about. */
+  function holdsEdit(messageId, text) {
+    return editing?.id === messageId && editing.value.trim() === text;
+  }
+
+  return { node, render, updateStreaming, scrollToBottom, resetFollow, discardEdit, holdsEdit, updateSpeakers };
 }

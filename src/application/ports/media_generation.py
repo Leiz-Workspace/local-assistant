@@ -25,7 +25,10 @@ VIDEO_SIZE_PRESETS = ((832, 480), (480, 832), (1280, 704))
 VIDEO_DEFAULT_SIZE = VIDEO_SIZE_PRESETS[0]
 VIDEO_LONG_SIDE = 1280
 VIDEO_SHORT_SIDE = 720
-VIDEO_MAX_SECONDS = 8
+# The longest single shot of a silent clip, and the longest silent clip, which is joined from
+# several shots (ADR-227 §17).
+VIDEO_SHOT_SECONDS = 5
+VIDEO_MAX_SECONDS = 30
 VIDEO_MAX_FPS = 24
 # The longest clip put together from several shots (ADR-235).
 DIALOGUE_MAX_SECONDS = 75
@@ -126,6 +129,11 @@ ROLE_MAX_BYTES = {
     "audio": 16 * MIB,
     "mask": 20 * MIB,
 }
+
+
+def shot_count(seconds):
+    """Return how many shots a silent clip of this many seconds is filmed in."""
+    return math.ceil(seconds / VIDEO_SHOT_SECONDS)
 
 
 def canonical_id(value):
@@ -234,7 +242,10 @@ class GenerationRequest(BaseModel):
                 raise ValueError("edit_reference_required")
 
     def check_video(self, roles):
-        """Video: multiples of 32, long side <= 1280, short side <= 720, explicit seconds and fps."""
+        """Video: multiples of 32, long side <= 1280, short side <= 720, explicit seconds and fps.
+
+        A clip that starts from the owner's picture is one shot, so it has the length of one.
+        """
         if self.prompt is None:
             raise ValueError("prompt_required")
         if self.seconds is None or self.fps is None:
@@ -244,6 +255,8 @@ class GenerationRequest(BaseModel):
         self.check_video_size()
         if roles and roles != ["first_frame"]:
             raise ValueError("video_inputs_invalid")
+        if roles and self.seconds > VIDEO_SHOT_SECONDS:
+            raise ValueError("video_picture_too_long")
 
     def check_dialogue(self, roles):
         """Spoken clip: a description and a size; the script fixes the length and the people."""

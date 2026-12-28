@@ -44,7 +44,7 @@ from dataclasses import replace
 
 from apps.harness import assistant_flags
 from apps.harness.generation import CURRENT_JOB
-from src.application.ports.media_generation import GenerationError
+from src.application.ports.media_generation import GenerationError, shot_count
 from src.application.services.media_safety import (
     EDIT_INPUTS_PEOPLE_OFF,
     EDIT_PEOPLE_OFF,
@@ -260,20 +260,34 @@ class MediaReview:
             raise MediaSafetyError("media_safety_unavailable")
         return result.labeled
 
-    async def video_frames(self, request, result):
-        """Sample PNG frames of a finished MP4 through the VID-1 review profile.
+    @staticmethod
+    def review_rounds(request, details):
+        """Return the frames each round of the review looks at; None spreads them over the clip.
 
-        A silent clip is one scene and gives 8 frames. Every shot of a spoken clip was made on
-        its own, so the middle of each one is looked at (ADR-235 §4).
+        A silent clip of one shot gets one round of 8 frames. A longer one gets that same round
+        for every shot (ADR-227 §17). Every shot of a spoken clip is looked at in its middle, all
+        in one round (ADR-235 §4).
         """
+        places = details.get("review_frames")
+        shots = shot_count(request.seconds) if request.kind == "video" else 1
+        if (places is None) != (request.kind != "dialogue" and shots == 1):
+            raise MediaSafetyError("media_safety_unavailable")
+        if shots == 1:
+            return [places]
+        if type(places) is not list or len(places) != shots * REVIEW_FRAMES:
+            raise MediaSafetyError("media_safety_unavailable")
+        return [
+            places[start : start + REVIEW_FRAMES]
+            for start in range(0, len(places), REVIEW_FRAMES)
+        ]
+
+    async def video_frames(self, request, result, places=None):
+        """Sample PNG frames of a finished MP4 through the VID-1 review profile."""
         from src.infrastructure.media_mux import review_frames
 
         details = result.details if isinstance(result.details, dict) else {}
         frames, fps = details.get("frames"), details.get("fps", request.fps)
         if type(frames) is not int or type(fps) is not int or frames < 1 or fps < 1:
-            raise MediaSafetyError("media_safety_unavailable")
-        places = details.get("review_frames")
-        if (places is None) == (request.kind == "dialogue"):
             raise MediaSafetyError("media_safety_unavailable")
         batches = (
             [None]
@@ -308,7 +322,12 @@ class MediaReview:
         details = result.details if isinstance(result.details, dict) else {}
         if self.painted and details.get("ai_label") is not True:
             raise MediaSafetyError("media_label_missing")
-        frames = await self.video_frames(request, result)
+        for places in self.review_rounds(request, details):
+            await self.check_frames(request, result, details, places)
+
+    async def check_frames(self, request, result, details, places):
+        """Run one round of L1 and L2 on the frames at these places of a clip."""
+        frames = await self.video_frames(request, result, places)
         options = {}
         if request.kind == "dialogue":
             # The classifiers know pictures without writing: a line of subtitles moved ordinary
