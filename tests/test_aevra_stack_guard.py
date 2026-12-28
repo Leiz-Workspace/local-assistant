@@ -522,14 +522,14 @@ def test_state_directories_are_created_owner_only(layout):
 @pytest.mark.parametrize(
     ("free", "enabled", "reason"),
     [
-        (6144, "1", ""),
-        (6143, "0", "vram_low"),
-        (2000, "0", "vram_low"),
+        (5632, "1", ""),
+        (5631, "1", "vram_low"),
+        (2000, "1", "vram_low"),
         (16000, "1", ""),
     ],
 )
 def test_post_llama_vram_decides_voice(layout, caplog, free, enabled, reason):
-    """Under 6144 MiB free after llama the app starts with voice off and a named reason."""
+    """Low VRAM after llama never turns voice off; the log names that dictation has to wait."""
     caplog.set_level(logging.INFO)
     host = FakeHost()
     host.gpu_free = [15800, free]
@@ -538,9 +538,11 @@ def test_post_llama_vram_decides_voice(layout, caplog, free, enabled, reason):
     env = app_env(host)
     assert (env["ASSISTANT_VOICE_ENABLED"], env["ASSISTANT_VOICE_OFF_REASON"]) == (
         enabled,
-        reason,
+        "",
     )
-    assert ("aevra_stack_voice_disabled" in caplog.text) is (enabled == "0")
+    assert "aevra_stack_voice_disabled" not in caplog.text
+    assert ("aevra_stack_dictation_waits" in caplog.text) is (reason == "vram_low")
+    assert f"voice=on reason={reason or 'none'}" in caplog.text
     assert steps(host)[-1] == ("systemd_run",)
 
 

@@ -573,3 +573,22 @@ async def test_stop_watch_wakes_the_watchdog_without_another_check():
     assert service.closed and service.released is None and runtime.closed == 0
     await service.close()
     assert runtime.closed == 1 and gate.residency is None
+
+
+@pytest.mark.asyncio
+async def test_a_group_loaded_without_dictation_still_reads_and_says_so():
+    """Dictation is refused before its body is read and the group stays ready to read aloud."""
+    service, gate, _ = product()
+    owner = Actor(uuid4(), "a" * 64)
+    runtime = await ready(service, owner)
+    runtime.unavailable = frozenset({"transcribe"})
+    status = service.status(owner)
+    assert status["operations_remaining"] == {"speak": 24, "transcribe": 0}
+    assert status["remaining"] == 24
+    with pytest.raises(VoiceError, match="gpu_busy"):
+        await run(service, owner, "transcribe")
+    assert service.status(owner)["state"] == "ready"
+    await run(service, owner, "speak", "Xin chào")
+    assert runtime.calls == ["speak"]
+    await service.close()
+    assert gate.residency is None

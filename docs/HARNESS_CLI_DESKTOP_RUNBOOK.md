@@ -273,7 +273,7 @@ Bản tóm tắt in profile, trạng thái model, khả năng đính kèm (PDF, 
 
 ```bash
 uv run --no-sync aevra voice status
-uv run --no-sync aevra voice prepare            # nạp sẵn ASR/TTS, chờ tới ready
+uv run --no-sync aevra voice prepare            # nạp sẵn ASR/TTS (GPU chật thì chỉ TTS), chờ tới ready
 uv run --no-sync aevra voice transcribe clip.wav
 uv run --no-sync aevra voice transcribe clip.wav --release
 uv run --no-sync aevra voice speak "Xin chào, đây là Aevra." -o loi-chao.wav

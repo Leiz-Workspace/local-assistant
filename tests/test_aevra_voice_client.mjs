@@ -69,7 +69,8 @@ function harness({ consented = true, server = {}, autoRelease = false } = {}) {
       if (state.prepare) return state.prepare();
       state.status = { ...state.status, state: "preparing", preparations_remaining: state.status.preparations_remaining - 1 };
       const reply = { ...state.status };
-      state.status = { ...state.status, state: "ready" };
+      // Like the server: every Prepare renews the calls of the group.
+      state.status = { ...state.status, state: "ready", operations_remaining: { speak: 24, transcribe: 24 } };
       return reply;
     },
     release: async () => {
@@ -418,7 +419,7 @@ test("microphone and length failures become finite notices without an upload", a
 
 test("a rate-limited or GPU-busy Prepare stops before any transcription", async () => {
   const limited = harness({ server: { preparations_remaining: 0 } });
-  let target = await recording(limited);
+  const target = await recording(limited);
   limited.speak(MIN_SAMPLES * 2);
   limited.voice.toggleDictation(target);
   await flush();
@@ -428,10 +429,10 @@ test("a rate-limited or GPU-busy Prepare stops before any transcription", async 
 
   const gpu = harness();
   gpu.state.prepare = async () => { throw apiError("voice_gpu_busy"); };
-  target = await recording(gpu);
-  gpu.speak(MIN_SAMPLES * 2);
-  gpu.voice.toggleDictation(target);
+  // The refusal arrives while the microphone is open and ends the recording by itself.
+  gpu.voice.toggleDictation({});
   await flush();
+  assert.equal(gpu.voice.mode, "idle");
   assert.equal(gpu.voice.notice.code, "gpu_busy");
   assert.equal(gpu.named("prepare").length, 1);
   assert.equal(gpu.named("transcribe").length, 0);
@@ -461,6 +462,54 @@ test("an exhausted transcribe budget releases the group and prepares a fresh one
   await fixture.advance(POLL_MS);
   const order = fixture.calls.map((call) => call[0]).filter((name) => ["release", "prepare", "transcribe"].includes(name));
   assert.deepEqual(order, ["release", "prepare", "transcribe"]);
+});
+
+/** Make every Prepare load the reader alone, as the server does when the GPU is crowded. */
+function crowded(fixture) {
+  fixture.state.prepare = async () => {
+    const left = fixture.state.status.preparations_remaining - 1;
+    fixture.state.status = { ...fixture.state.status, state: "preparing", preparations_remaining: left };
+    const reply = { ...fixture.state.status };
+    fixture.state.status = { ...fixture.state.status, state: "ready", operations_remaining: { speak: 24, transcribe: 0 } };
+    return reply;
+  };
+}
+
+test("a crowded GPU stops the recording at once and sends no audio", async () => {
+  const fixture = harness();
+  crowded(fixture);
+  await recording(fixture);
+  await fixture.advance(POLL_MS * 2);
+  assert.equal(fixture.voice.mode, "idle");
+  assert.equal(fixture.voice.notice.code, "gpu_busy");
+  assert.equal(fixture.named("prepare").length, 1);
+  assert.equal(fixture.named("transcribe").length, 0);
+  assert.equal(fixture.inserted.length, 0);
+});
+
+test("dictation without a Prepare left keeps the reader that is ready", async () => {
+  const fixture = harness({ server: { state: "ready", preparations_remaining: 0, operations_remaining: { speak: 24, transcribe: 0 } } });
+  const target = await recording(fixture);
+  fixture.speak(MIN_SAMPLES * 2);
+  fixture.voice.toggleDictation(target);
+  await fixture.advance(POLL_MS);
+  assert.equal(fixture.voice.notice.code, "rate_limited");
+  assert.equal(fixture.named("release").length, 0);
+  fixture.voice.read("m1", "Xin chào Aevra.");
+  await fixture.advance(POLL_MS);
+  assert.equal(fixture.named("speak").length, 1);
+});
+
+test("reading aloud does not inherit the refusal of a dictation still preparing", async () => {
+  const fixture = harness();
+  crowded(fixture);
+  await recording(fixture);
+  fixture.voice.cancelDictation();
+  fixture.voice.read("m1", "Xin chào Aevra.");
+  await fixture.advance(POLL_MS * 6);
+  assert.equal(fixture.named("prepare").length, 1);
+  assert.equal(fixture.named("speak").length, 1);
+  assert.equal(fixture.played.length, 1);
 });
 
 test("speech text drops code, links and model control markers", () => {

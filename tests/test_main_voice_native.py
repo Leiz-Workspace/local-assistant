@@ -9,7 +9,7 @@ import pytest
 
 from src.application.services.gpu_admission import GPUAdmission
 from src.application.services.voice_pipeline import VoiceError
-from src.infrastructure.voice import native
+from src.infrastructure.voice import ipc, native
 from src.infrastructure.voice.core import BorrowedCore
 from src.infrastructure.voice.native import NativeRuntime
 from src.infrastructure.voice.worker import LIMIT, MODELS, POLICIES, validate_scope
@@ -643,3 +643,80 @@ def test_runtime_passes_the_llama_port_only_without_a_core_block(tmp_path, monke
         runtime()[0].settings, uuid4(), GPUAdmission(), None, llama_port=8080
     )
     assert with_core.llama_port is None and with_core.core is not None
+
+
+@pytest.mark.parametrize(
+    ("free", "foreign", "roles", "unavailable"),
+    [
+        (ipc.ASR_FREE_VRAM, False, ["vad", "qwen3-asr-0.6b", "turbo"], frozenset()),
+        (ipc.ASR_FREE_VRAM - 1, False, ["turbo"], frozenset({"transcribe"})),
+        (8 * 1024**3, True, ["turbo"], frozenset({"transcribe"})),
+    ],
+)
+@pytest.mark.asyncio
+async def test_start_leaves_dictation_out_when_vram_is_short(
+    tmp_path, monkeypatch, free, foreign, roles, unavailable
+):
+    """Short VRAM or other GPU programs cost only the ASR: the CPU reader still loads."""
+    value, gate, lease = product_runtime(tmp_path, monkeypatch)
+    value.workers = []
+    value.settings.verify = lambda: None
+    value.settings.paths = {"cuda_venv": "unused"}
+
+    class Worker(FakeWorker):
+        """A worker that starts at once."""
+
+        def __init__(self, runtime, role):
+            """Place the fake worker below the group's own root."""
+            super().__init__(role, runtime.root / role)
+
+        async def start(self):
+            """Load nothing."""
+
+    monkeypatch.setattr(native, "IPCWorker", Worker)
+
+    def owned(pids, llama_port=None):
+        """Refuse when other programs hold more than their budget."""
+        if foreign:
+            raise VoiceError("dependency_failed")
+
+    monitor = SimpleNamespace(
+        sample=lambda pids=(): (0, free), require_owned_compute=owned
+    )
+    monkeypatch.setattr(native, "Monitor", lambda venv: monitor)
+    monkeypatch.setattr(native.tempfile, "gettempdir", lambda: "/dev/shm")
+    monkeypatch.setattr(native, "mem_available", lambda: 20 * 1024**3)
+    await value.start()
+    try:
+        assert [w.role for w in value.workers] == roles
+        assert value.unavailable == unavailable
+    finally:
+        value.temp.cleanup()
+        gate.release(lease)
+
+
+@pytest.mark.asyncio
+async def test_a_group_without_dictation_reads_aloud_and_ignores_the_gpu(
+    tmp_path, monkeypatch
+):
+    """The reader is found by role, and a crowded GPU does not stop it."""
+    value, gate, lease = product_runtime(tmp_path, monkeypatch)
+    value.workers = [w for w in value.workers if w.role == "turbo"]
+    value.unavailable = frozenset({"transcribe"})
+
+    def crowded(pids, llama_port=None):
+        """Report too much GPU memory held by other programs."""
+        raise VoiceError("dependency_failed")
+
+    value.monitor.require_owned_compute = crowded
+    value.health()
+    assert value.worker("turbo") is value.workers[0]
+    with pytest.raises(VoiceError, match="dependency_failed"):
+        value.worker("vad")
+    with pytest.raises(VoiceError, match="gpu_busy"):
+        await value.transcribe(wave_bytes(), "id")
+    assert stage_messages(value) == {"turbo": []}
+    value.unavailable = frozenset()
+    with pytest.raises(VoiceError, match="dependency_failed"):
+        value.health()
+    gate.release(lease)

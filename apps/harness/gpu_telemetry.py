@@ -106,7 +106,7 @@ def read_private_file(path, limit):
 def manifest_cuda_venv(environ):
     """Read the voice manifest's cuda_venv path without locking or verifying it; None when unusable.
 
-    Used only when voice is not composed (for example aevra-stack turned it off for vram_low), so
+    Used only when voice is not composed (for example the operator started the stack without it), so
     telemetry still finds pynvml exactly when the GPU is contended. The manifest is read with the
     same ownership and mode rules VoiceManifest.load applies; its flock is never taken.
     """

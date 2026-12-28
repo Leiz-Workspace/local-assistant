@@ -74,9 +74,10 @@ VOICE_ROOTS = (
     "d74-cuda-asr-sdk-first",
     "d74-vi-approved-campaign-20261103",
 )
-# ADR-201 section 5: llama needs the whole card minus foreign use; ASR refuses to load under 6 GiB free.
+# ADR-201 section 5: llama needs the whole card minus foreign use.
 VRAM_BEFORE_LLAMA_MIB = 14336
-VOICE_VRAM_MIB = 6144
+# ADR-201 §5: dictation needs this much free VRAM; must match ipc.ASR_FREE_VRAM.
+DICTATION_VRAM_MIB = 5632
 FOREIGN_GPU_MIB = 1024
 MEM_AVAILABLE_KIB = 14 * 1024 * 1024
 WAIT_SECONDS = 600
@@ -2323,7 +2324,11 @@ class Guard:
             owner_directory(directory, "state_dir")
 
     def voice_decision(self, stack):
-        """Decide voice after llama loaded: ASR needs at least 6144 MiB free."""
+        """Decide voice after llama loaded; low VRAM is named but only limits dictation.
+
+        Reading aloud and spoken clips run their voices on the CPU, and the app checks the VRAM
+        again at every Prepare, so a desktop program holding the GPU now never turns voice off.
+        """
         try:
             _, free = self.host.gpu()
         except (ValueError, OSError, subprocess.SubprocessError):
@@ -2331,14 +2336,14 @@ class Guard:
                 "aevra_stack_voice_disabled stack=%s reason=gpu_unknown", STACKS[stack]
             )
             return "0", "gpu_unknown"
-        if free < VOICE_VRAM_MIB:
+        if free < DICTATION_VRAM_MIB:
             LOGGER.warning(
-                "aevra_stack_voice_disabled stack=%s reason=vram_low free_mib=%d required_mib=%d",
+                "aevra_stack_dictation_waits stack=%s reason=vram_low free_mib=%d required_mib=%d",
                 STACKS[stack],
                 free,
-                VOICE_VRAM_MIB,
+                DICTATION_VRAM_MIB,
             )
-            return "0", "vram_low"
+            return "1", "vram_low"
         return "1", ""
 
     def app_pass_env(self):
@@ -2495,7 +2500,7 @@ class Guard:
                 enabled, reason = self.voice_decision(stack)
             else:
                 enabled, reason = "0", "operator_disabled"
-            self.start_app(stack, enabled, reason)
+            self.start_app(stack, enabled, "" if enabled == "1" else reason)
         except BaseException as error:
             # A second Ctrl-C, SIGTERM or SIGHUP must not abort the rollback and leave llama
             # running; it is delivered as KeyboardInterrupt once the rollback has finished.
@@ -3067,16 +3072,16 @@ class Guard:
         )
 
     def voice_headroom(self, stack):
-        """Re-check the voice gate after llama loaded; the app's voice setting changes only at up."""
-        enabled, reason = self.voice_decision(stack)
-        if enabled != "1":
+        """Re-check the voice gate after llama loaded; a warning only, the app decides at Prepare."""
+        _, reason = self.voice_decision(stack)
+        if reason:
             LOGGER.warning(
                 "aevra_stack_voice_headroom stack=%s state=low reason=%s"
-                " effect=voice_prepare_may_fail_until_next_up",
+                " effect=dictation_waits_for_free_vram",
                 STACKS[stack],
                 reason,
             )
-        return "ok" if enabled == "1" else reason
+        return reason or "ok"
 
     def llama_resume(
         self, stack, job=None, worker_pid=None, seconds=RESUME_GATE_SECONDS

@@ -21,6 +21,9 @@ LOGGER = logging.getLogger(__name__)
 # Home Server. Allow them up to this total; unknown sizes count as over the limit.
 FOREIGN_VRAM_LIMIT = 1024**3
 NVML_UNKNOWN_FLOOR = 2**63
+# ADR-201 §5: free VRAM the CUDA ASR needs before it loads: its measured peak of 3.94 GiB (D74)
+# plus the 1.25 GiB running floor is 5.19 GiB, and the rest is margin.
+ASR_FREE_VRAM = 5632 * 1024**2
 # ADR-201: a product manifest attests no CORE, so the stack's own llama-server (about 8.8 GiB with
 # the projector) shares the GPU. It gets its own cap; every other process keeps the 1 GiB budget.
 STACK_LLAMA_VRAM_LIMIT = 10 * 1024**3
@@ -216,11 +219,11 @@ class IPCWorker:
             await asyncio.gather(task, return_exceptions=True)
 
     async def start(self):
-        """Require original RAM/VRAM headroom and verify concrete loaded precision/policy before readiness."""
+        """Require RAM/VRAM headroom and verify concrete loaded precision/policy before readiness."""
         if (
             mem_available() < 14 * 1024**3
             or self.role == "qwen3-asr-0.6b"
-            and self.runtime.monitor.sample()[1] < 6 * 1024**3
+            and self.runtime.monitor.sample()[1] < ASR_FREE_VRAM
         ):
             raise VoiceError("dependency_failed")
         self.directory.mkdir(mode=0o700)

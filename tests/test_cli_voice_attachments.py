@@ -411,6 +411,48 @@ def test_failed_prepare_is_not_retried(
     assert harness.paths("POST") == ["/voice/prepare"]
 
 
+def test_a_group_prepared_without_dictation_reports_the_busy_gpu(
+    harness, tmp_path, capsys
+):
+    """A fresh group without the ASR sends no audio and is not prepared again."""
+    path = tmp_path / "clip.wav"
+    path.write_bytes(pcm_wave(16000))
+    harness.queue(
+        "GET",
+        "/api/v1/harness/voice/status",
+        (200, IDLE),
+        (200, ready(transcribe=0)),
+    )
+    harness.queue("POST", "/api/v1/harness/voice/prepare", (202, PREPARING))
+    assert cli.main(["voice", "transcribe", str(path)]) == 7
+    assert error_of(capsys)["error"] == "voice_gpu_busy"
+    assert harness.paths("POST") == ["/voice/prepare"]
+
+
+def test_dictation_without_a_prepare_left_keeps_the_ready_reader(
+    harness, tmp_path, capsys
+):
+    """The group is not released when nothing could replace it."""
+    path = tmp_path / "clip.wav"
+    path.write_bytes(pcm_wave(16000))
+    reader = dict(ready(transcribe=0), preparations_remaining=0)
+    harness.queue("GET", "/api/v1/harness/voice/status", (200, reader))
+    assert cli.main(["voice", "transcribe", str(path)]) == 7
+    assert error_of(capsys)["error"] == "voice_rate_limited"
+    assert harness.paths("POST") == []
+
+
+def test_prepare_accepts_a_group_with_the_reader_alone(harness, capsys):
+    """``voice prepare`` succeeds and its status shows that dictation was left out."""
+    harness.queue(
+        "GET", "/api/v1/harness/voice/status", (200, IDLE), (200, ready(transcribe=0))
+    )
+    harness.queue("POST", "/api/v1/harness/voice/prepare", (202, PREPARING))
+    assert cli.main(["--json", "voice", "prepare"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["operations_remaining"] == {"transcribe": 0, "speak": 24}
+
+
 def test_used_up_group_is_released_and_renewed_once(harness, tmp_path):
     """A ready group with no transcribe calls left is released and prepared again."""
     path = tmp_path / "clip.wav"

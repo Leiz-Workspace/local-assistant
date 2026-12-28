@@ -55,7 +55,7 @@ export const GPU_ERRORS = Object.freeze({
   gpu_job_admission_timeout: "Chờ lượt chat đang chạy quá 2 phút; tác vụ không chạy.",
   core_paused: "CORE đang tạm dừng vì việc khác; tác vụ không chạy.",
   gpu_exclusive_held: "Đã có tác vụ GPU độc quyền khác đang chạy.",
-  gpu_exclusive_voice_resident: "Giọng nói đang giữ GPU; hãy tắt giọng nói rồi thử lại.",
+  gpu_exclusive_voice_resident: "Giọng nói đang được dùng; hãy tắt giọng nói rồi thử lại.",
   gpu_exclusive_inference_in_flight: "Model đang trả lời; hãy chờ xong rồi thử lại.",
   gpu_exclusive_short_lease_held: "Một tác vụ ảnh đang dùng GPU; hãy chờ xong rồi thử lại.",
   gpu_exclusive_host_paused: "Máy chủ đang báo CORE tạm dừng; tác vụ không chạy.",

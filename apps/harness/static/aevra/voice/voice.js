@@ -41,7 +41,7 @@ export const VOICE_TEXT = {
   disabled: "Giọng nói đang tắt trong Cài đặt › Giọng nói.",
   rate_limited: "Đã chuẩn bị giọng nói 3 lần trong 10 phút. Hãy chờ vài phút rồi thử lại.",
   busy: "Giọng nói đang bận với thao tác khác. Thử lại sau giây lát.",
-  gpu_busy: "GPU đang bận (đang tạo ảnh hoặc không đủ khoảng 6 GiB trống để nạp nhận dạng giọng nói); hãy thử lại sau.",
+  gpu_busy: "GPU đang bận (đang tạo ảnh hoặc không đủ khoảng 5,5 GiB trống để nạp nhận dạng giọng nói); hãy thử lại sau. Đọc to vẫn dùng được nếu GPU chỉ thiếu chỗ.",
   closed: "Phiên giọng nói đã đóng hoặc hết lượt. Bấm lại để chuẩn bị phiên mới.",
   timeout: "Xử lý giọng nói quá thời gian và đã dừng.",
   invalid_input: "Dữ liệu giọng nói không hợp lệ.",
@@ -299,6 +299,7 @@ export class VoiceController {
     this.target = null;
     this.startedAt = 0;
     this.readyTask = null;
+    this.readyKind = null;
     this.pollTimer = null;
     this.noticeTimer = null;
     this.warm = null;
@@ -431,8 +432,13 @@ export class VoiceController {
       this.startedAt = this.env.now();
       // Load the models while the owner speaks; recording itself never waits for them.
       const warm = this.ensureReady("transcribe");
-      warm.catch(() => {});
       this.warm = warm;
+      warm.catch((error) => {
+        // No room for dictation: say so now instead of after up to 20 seconds of recording.
+        if (voiceCode(error) !== "gpu_busy" || this.warm !== warm || this.mode !== "recording") return;
+        this.cancelDictation("gpu_busy");
+        this.say("gpu_busy", "error");
+      });
     } else if (state === "done") {
       if (detail) return void this.transcribe(detail);
       this.mode = "idle";
@@ -784,20 +790,25 @@ export class VoiceController {
     return new Promise((resolve) => this.env.setTimer(resolve, ms));
   }
 
-  /** Make sure one voice group is ready, preparing it once when needed; concurrent callers share the wait. */
+  /** Make sure one voice group is ready, preparing it once when needed; concurrent callers of one kind share it. */
   ensureReady(kind) {
-    this.readyTask ??= this.prepareGroup(kind).finally(() => {
-      this.readyTask = null;
+    const pending = this.readyTask;
+    if (pending && this.readyKind === kind) return pending;
+    const epoch = this.epoch;
+    // Another kind waits its turn: a group may be ready for reading aloud and not for dictation.
+    const task = (pending ? pending.then(() => {}, () => {}).then(() => this.prepareGroup(kind, epoch)) : this.prepareGroup(kind, epoch)).finally(() => {
+      if (this.readyTask === task) this.readyTask = this.readyKind = null;
     });
-    return this.readyTask;
+    this.readyTask = task;
+    this.readyKind = kind;
+    return task;
   }
 
   /**
    * Only a ready group returns. Busy (an earlier request still finishing) and retiring are waited out by
    * polling, never treated as ready, so the next request is not refused with busy.
    */
-  async prepareGroup(kind) {
-    const epoch = this.epoch;
+  async prepareGroup(kind, epoch) {
     let status = await this.env.api.status();
     this.track(status);
     const deadline = this.env.now() + PREPARE_TIMEOUT_MS;
@@ -805,7 +816,12 @@ export class VoiceController {
     let renewed = false;
     for (;;) {
       if (status.state === "ready") {
-        if (renewed || status.operations_remaining?.[kind] !== 0) return status;
+        if (status.operations_remaining?.[kind] !== 0) return status;
+        // A group prepared just now that cannot do this was loaded without it: too little free VRAM.
+        if (prepared) throw new VoiceFailure("gpu_busy");
+        if (renewed) return status;
+        // Without a Prepare left, releasing would only take the other kind away as well.
+        if (!(status.preparations_remaining > 0)) throw new VoiceFailure("rate_limited");
         // This group used up its calls for this kind; a fresh Prepare renews them.
         renewed = true;
         await this.env.api.release();
