@@ -295,7 +295,14 @@ async def test_pptx_plans_a_deck_and_stores_a_verified_artifact(store, caplog):
     assert outcome.result["slides"] == 4 and outcome.result["tables"] == 1
     assert outcome.result["notes"] == 1 and outcome.result["tool"] == "deck.create_pptx"
     assert office.calls == [("create", "pptx", ())]
-    (call,) = planner.calls
+    # The second question picks the look of the deck (ADR-236).
+    call, look = planner.calls
+    assert set(look["schema"]["properties"]) == {
+        "designs",
+        "look_asked",
+        "color_words",
+        "color",
+    }
     assert call["schema"] == without_east_asian(
         response_schema("pptx", allow_images=False)
     )

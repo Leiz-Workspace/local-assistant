@@ -10148,3 +10148,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Còn lại:** chưa quay clip mới có nhạc trong app; clip không có tiếng động.
 - **Đã bật** 2026-12-28 15:04 sau khi chủ dự án duyệt merge PR #378. Thử trên web thấy một số câu xin video có nhắc nhạc không mở khung tạo video; sửa câu hỏi cho CORE ở nhánh `fix/clip-request-with-music`, 5/41 câu sai còn 0 (ADR-235 §3.1).
 - **Clip thật đầu tiên có nhạc** xong trong app 2026-12-28 16:31, chủ dự án bấm duyệt. Nhạc vào trễ 0,4 giây; sửa ở nhánh `fix/clip-music-starts-at-once` (ADR-235 §3.1).
+
+## 2026-12-28 — ADR-236: nhiều phong cách cho slide
+
+- **Yêu cầu của chủ dự án:** slide bớt đơn điệu; mẫu mới chỉ dùng cho bản cá nhân khi tách Aevra thành hai bản.
+- **Làm** (nhánh `feat/slide-designs`): 30 phong cách, lưu dạng JSON trong `configs/deck_designs/`, có nhãn bản. Harness chọn kiểu trang theo nội dung; CORE trả lời một câu hỏi đóng để chọn phong cách và màu.
+- **Sửa kèm:** slide bìa có phụ đề hai dòng trước đây làm cả tệp bị từ chối.
+- **Đo:** 48 câu tự soạn với model thật, 47 câu ra phong cách hợp; thường khoảng 1 giây mỗi câu.
+- **Nguồn:** đã xem bảy nơi có mẫu; hai nơi có giấy phép mở. Sáu phong cách vẽ lại theo ý tưởng của mẫu CC0, còn lại tự vẽ (ADR-236 §3).
+- **Còn lại:** thử trên web sau khi khởi động lại.
