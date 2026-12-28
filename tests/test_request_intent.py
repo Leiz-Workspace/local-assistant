@@ -130,6 +130,10 @@ async def test_background_music_is_asked_about_on_its_own(reply, music):
     assert await request_intent.clip_wish(other, "x", False, True) is None
     plain = Answers(CLIP)
     assert (await request_intent.clip_wish(plain, "x")).music is None
+    # Only a host with music tells CORE that music may be asked for and is not the scene.
+    assert "background music under any clip" in reader.asked[0][0]
+    assert "never part of the scene" in reader.asked[0][0]
+    assert "background music" not in plain.asked[0][0]
 
 
 @pytest.mark.asyncio

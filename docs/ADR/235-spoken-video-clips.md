@@ -47,7 +47,7 @@ Không thêm model nào. Clip có tiếng được ghép từ những phần đ�
 
 Chủ dự án muốn lồng nhạc vào video. Phần này dùng được cho cả clip có lời thoại và clip thường (ADR-227 §17).
 
-- **Chỉ làm khi người dùng muốn.** Khung tạo video có mục "Có nhạc nền", mặc định tắt, và một ô ghi loại nhạc. Khi nhắn bình thường, CORE trả lời một câu hỏi đóng riêng: tin nhắn có xin nhạc nền không và là loại nào. Câu hỏi cũ về clip giữ nguyên từng chữ.
+- **Chỉ làm khi người dùng muốn.** Khung tạo video có mục "Có nhạc nền", mặc định tắt, và một ô ghi loại nhạc. Khi nhắn bình thường, CORE trả lời một câu hỏi đóng riêng: tin nhắn có xin nhạc nền không và là loại nào. Câu hỏi đứng trước nó (tin nhắn có xin clip không) có thêm hai ý khi máy làm được nhạc: clip kèm nhạc vẫn là xin clip, và nhạc nền không thuộc mô tả cảnh.
 - **Loại nhạc không nằm trong mô tả cảnh**, nếu không mô hình quay phim có thể vẽ luôn cây đàn. Với clip có lời thoại, model viết kịch bản vẫn đọc cả câu nhờ; thử ba câu có xin nhạc thì không kịch bản nào nhắc tới nhạc hay nhạc cụ.
 - **Làm trước thẻ duyệt, lúc CORE còn chạy**, nên thời gian dừng chat không đổi. CORE viết mô tả phong cách; máy chủ luôn thêm "không giọng hát"; ACE Music làm bản nhạc dài bằng clip.
 - **Trộn trong sandbox FFmpeg:** nhạc ở mức 35%, tự nhỏ thêm khi có người nói, và tắt dần trong 1,5 giây cuối. Giọng nói giữ nguyên mức. Clip không có lời thoại thì nhạc ở mức 80%.
@@ -62,6 +62,23 @@ Kết quả thử khi phát triển, trên máy thật:
 | Nhận ra ý muốn có nhạc nền, 32 câu tự soạn (16 có, 16 không) | 31 đúng; câu sai là "em bé nhảy múa theo điệu nhạc" |
 | Làm nhạc cho clip 18,9 giây và clip 5 giây | 12,9 và 12,2 giây |
 | Trộn vào một clip năm người đã quay | mức cao nhất −5,3 dB khi chỉ có giọng, −5,1 dB khi có nhạc; không vỡ tiếng |
+
+**Sửa ngay sau khi bật (2026-12-28 15:04, bản `fd46426c`).** Câu thử đầu tiên trên web, "Làm video hoàng hôn trên biển, sóng vỗ nhẹ, có nhạc nền piano nhẹ nhàng", không mở khung tạo video: CORE cho rằng tin nhắn không xin clip. Phép đo trước đó chỉ hỏi về nhạc, chưa hỏi câu đứng trước. Đo lại cả câu đứng trước, mỗi câu một lần:
+
+| Phép đo | Câu hỏi cũ | Câu hỏi mới |
+|---|---|---|
+| Có xin clip không, 41 câu có nhắc nhạc | 5 sai | 0 sai |
+| Nhạc nền lẫn vào mô tả cảnh, trong 29 câu xin clip ở trên | 9 | 1 (câu không dấu) |
+| 20 câu soạn sau khi chốt câu hỏi | chưa đo | 0 sai, cảnh đúng cả 14 câu xin clip |
+| 59 câu cũ không xin nhạc nền | chưa đo lại | 0 sai |
+| Xác suất CORE chọn "có xin clip", 43 câu xin clip | thấp nhất 0,10; 19 câu dưới 0,9 | thấp nhất 0,77; 2 câu dưới 0,9 |
+| Cùng xác suất đó, 18 câu không xin clip | cao nhất 0,14 | cao nhất 0,13 |
+
+Xác suất được đo vì trên web cùng một câu ("Tạo video rừng thu lá vàng rơi, nhạc nền guitar nhẹ nhàng") lúc mở khung, lúc không: câu sát ranh giới thì đáp án đổi giữa các lần hỏi.
+
+Thử trong app với bản `fd46426c`: khung `/video` có "Có nhạc nền", vẽ khung đầu 37 giây, làm nhạc 23 giây, rồi thẻ duyệt hiện ra. Clip thử này được hủy, chưa quay.
+
+Đây là phép thử khi phát triển.
 
 Chưa quay một clip mới có nhạc nền trong app; việc đó cần một lần bấm duyệt.
 

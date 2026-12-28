@@ -66,6 +66,7 @@ Chủ dự án muốn nhờ chat tạo bài hát ngay trên máy. ADR-227 đã c
 | Có lời, 300 giây | 115,4 s | 3285 MiB | 19,3 GiB | 7,2 MB; 6,9 giây cuối im lặng |
 | Có lời do CORE viết (36 dòng), 300 giây | 117,8 s | chưa đo | chưa đo | 7,2 MB; không có đoạn im lặng nào từ 2 giây trở lên |
 
+- Trong app, bản `fd46426c`: câu nhờ một bài 4 phút có bài sau 117 giây, trình phát mở được đủ 240 giây.
 - Vì vậy app nhận tới 300 giây, chặn một lần chạy model ở 300 giây và cả việc ở 370 giây, đồng thời cắt đuôi im lặng.
 - Lời cho bài dài: với ba yêu cầu 180, 240 và 300 giây, CORE viết 22, 36 và 36 dòng. Hai câu nhắc riêng cho bài dài đã thử đều cho ít dòng hơn ở bài 240 và 300 giây, nên câu nhắc cũ được giữ.
 
