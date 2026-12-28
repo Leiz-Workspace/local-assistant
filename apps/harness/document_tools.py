@@ -1058,7 +1058,7 @@ async def cost_plan(tools, call):
         return None
     source = template_source(call)
     bill = cost_sheet.with_given_numbers(
-        bill,
+        cost_sheet.without_own_notes(bill, request, source),
         given_numbers(source) | cost_sheet.numbers(source),
         request,
         cost_sheet.asked_rates(source),

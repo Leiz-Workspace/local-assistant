@@ -72,3 +72,57 @@ def test_a_table_of_settings_keeps_its_rates_and_years():
         "General",
         "#,##0.00",
     ]
+
+
+def printed(sheet):
+    setup = sheet.page_setup
+    fits = sheet.sheet_properties.pageSetUpPr.fitToPage
+    return setup.orientation, bool(fits), setup.fitToWidth, setup.fitToHeight
+
+
+def test_every_column_is_printed_on_one_page():
+    """2026-12-28: the notes of an estimate were printed on a page of their own."""
+    row = [1, "Ăn uống cho ban tổ chức", 500000, "Mua thịt, cá, rau củ, gia vị, dầu ăn"]
+    sheet = sheet_of([["STT", "Hạng mục", "Số tiền", "Ghi chú"], row])
+    assert printed(sheet) == ("portrait", True, 1, 0)
+    assert int(sheet.page_setup.paperSize) == 9
+
+
+def test_a_wide_table_turns_the_page():
+    titles = [f"Cột số {number}" for number in range(12)]
+    sheet = sheet_of([titles, ["Nội dung của ô"] * 12])
+    assert printed(sheet) == ("landscape", True, 1, 0)
+
+
+def test_a_table_far_too_wide_is_not_shrunk_until_it_cannot_be_read():
+    titles = [f"Cột số {number}" for number in range(40)]
+    sheet = sheet_of([titles, ["Nội dung của ô"] * 40])
+    assert printed(sheet)[:2] == ("landscape", False)
+
+
+def test_a_chart_beside_the_table_counts_as_width():
+    chart = {"type": "column", "data": "B1:B2", "anchor": "F2"}
+    sheet = sheet_of([["Tháng", "Doanh thu"], ["Một", 5]], charts=[chart])
+    assert printed(sheet) == ("landscape", True, 1, 0)
+
+
+def test_an_empty_sheet_still_gets_a_page():
+    assert printed(sheet_of([["Ghi chú"]]))[0] == "portrait"
+
+
+def test_a_long_text_stays_inside_its_cell():
+    """2026-12-28: long notes of a table ran over its right edge."""
+    note = "Chi phí điện nước phát sinh trong ngày chuyển và vài ngày đầu tại nơi mới."
+    sheet = sheet_of([["Khoản", "Ghi chú"], ["Điện nước", note], ["Xe", "Thuê"]])
+    assert (
+        sheet["B2"].alignment.wrap_text and sheet["A2"].alignment.vertical == "center"
+    )
+    assert not sheet["A2"].alignment.wrap_text and not sheet["B3"].alignment.wrap_text
+
+
+def test_a_long_line_outside_a_table_is_left_alone():
+    note = (
+        "Bảng này tính tiền lãi theo số dư đầu mỗi tháng, chưa gồm phí trả trước hạn."
+    )
+    sheet = sheet_of([[note], ["Số tiền gửi", 100000000]])
+    assert not sheet["A1"].alignment.wrap_text

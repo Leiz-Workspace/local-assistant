@@ -233,6 +233,26 @@ def test_notes_with_figures_nobody_gave_go():
     ]
 
 
+def test_notes_nobody_asked_for_go():
+    """2026-12-28: an unasked note put "trầu" among the drinks of the organisers."""
+    request = "Dự toán sửa xe: thay nhớt loại Castrol 120.000, công 80.000"
+    items = [
+        item("Thay nhớt", note="Loại Castrol"),
+        item("Công", note="Cà phê, trầu"),
+        item("Lốp"),
+    ]
+    found = cost_sheet.without_own_notes(bill(items, []), request, request)
+    notes = [entry["note"] for entry in cost_sheet.items_of(found)]
+    assert notes == ["Loại Castrol", None, None]
+
+
+def test_notes_the_user_asked_for_stay():
+    for request in ("Dự toán 5 khoản, có cột ghi chú", "Make a budget with notes"):
+        items = [item("Hoa", note="Hoa tươi, bong bóng")]
+        found = cost_sheet.without_own_notes(bill(items, []), request, request)
+        assert cost_sheet.items_of(found)[0]["note"] == "Hoa tươi, bong bóng"
+
+
 def test_rate_nobody_gave_leaves_the_label():
     found = cost_sheet.with_given_numbers(
         bill([item("Lốp")], [row("tax", "Thuế VAT (10%)", rate=10)]),

@@ -10035,6 +10035,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Thử web PR #372** (2026-12-28 11:24): 2/2 câu đúng (dự phòng 10%, VAT 8%). Sửa thêm hai điểm trong câu trả lời: báo cả tháng hiện tại khi model tự đặt, và gọi "Aevra" thay cho "Host" (ADR-233 mục 2.3).
 - **Thử web PR #373** (2026-12-28 12:36): báo thời gian tự đặt đúng, nhưng bảng dự toán sai hai chỗ: harness đổi ô chờ điền thành số của khoản phía trên, và dự phòng cộng một cột trống. Đã sửa (ADR-233 mục 2.4).
 - **Bảng dự toán, báo giá:** model chỉ khai các khoản và dòng tổng, harness viết công thức (ADR-233 mục 2.5). Cùng 8 câu, tự chấm: 3/8 bảng đúng khi model viết công thức, 7/8 với cách mới; 6 câu mới đúng 6/6.
+- **Thử web PR #376** (2026-12-28 16:42): câu tờ trình kèm dự toán đúng công thức. Sửa thêm hai lỗi nhỏ: tệp Excel in vừa bề ngang trang A4, và bỏ cột ghi chú không ai xin (ADR-233 mục 2.6).
 
 ## 2026-12-27 — ADR-083: Mwmbl thay Mojeek làm nguồn tìm kiếm dự phòng
 

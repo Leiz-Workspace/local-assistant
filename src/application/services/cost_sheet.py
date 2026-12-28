@@ -60,6 +60,8 @@ TASK = (
     "discount or a total is never an item.\n"
     "Numbers: a quantity, price or amount is null unless the user gave it. Never estimate. "
     "'65.000' in Vietnamese is 65000, '1,2 triệu' is 1200000.\n"
+    "note: what the user said about that item, or null. Only when the user asks for notes do "
+    "you write them yourself, a few plain words each.\n"
     "rows: the rows under the list, in the order they are calculated, only those the user "
     "asks for. Each has a kind and a label in the user's language:\n"
     "- subtotal: the sum so far, before what follows;\n"
@@ -141,6 +143,10 @@ ENGLISH = re.compile(
 SUM_NAME = re.compile(r"^(?:tổng|tong|tạm tính|tam tinh|total|subtotal)\b|^cộng$")
 
 
+# The user wants a column of notes, so the model may suggest them.
+NOTES_ASKED = re.compile(
+    r"\b(?:ghi chu|dien giai|giai thich|thuyet minh|notes?|remarks?|comments?)\b"
+)
 RATED = re.compile(r"\s*\(?\s*\d+(?:[.,]\d+)?\s*%\s*\)?")
 WAITING = {"vi": "chờ điền số tiền", "en": "amount to fill in"}
 
@@ -286,6 +292,21 @@ def faults(bill, request):
 def plain_figures(text):
     """The text with "250.000" and "250,000" written as 250000."""
     return re.sub(r"(?<=\d)[.,](?=\d{3}(?!\d))", "", text)
+
+
+def without_own_notes(bill, request, source):
+    """The list without the remarks that nobody asked for.
+
+    Measured 2026-12-28: unasked, the model filled a column of notes, and some made no sense
+    ("trầu" among the drinks of the organisers). A remark in the user's own words stays.
+    """
+    if NOTES_ASKED.search(fold(request)):
+        return bill
+    told = set(re.findall(r"\w+", fold(source)))
+    for item in items_of(bill):
+        if not set(re.findall(r"\w+", fold(item["note"] or ""))) <= told:
+            item["note"] = None
+    return bill
 
 
 def with_given_numbers(bill, given, request, rates):
