@@ -469,11 +469,12 @@ def music_filter(seconds, voice_channels):
     """Return the filter graph of a clip with music; ``voice_channels`` is None without a voice.
 
     The voice keeps its level in both channels, the music ducks under it, and only the music
-    fades out at the end.
+    fades, at once in and slowly out.
     """
     start = max(0, seconds - MUSIC_FADE_SECONDS)
     shape = f"aresample={AUDIO_RATE},aformat=channel_layouts=stereo"
-    fade = f"afade=t=out:st={start:.3f}:d={MUSIC_FADE_SECONDS}"
+    # The music may be cut in the middle of a sound; a very short fade keeps it from clicking.
+    fade = f"afade=t=in:d=0.03,afade=t=out:st={start:.3f}:d={MUSIC_FADE_SECONDS}"
     if voice_channels is None:
         return f"[1:a]{shape},volume={MUSIC_ALONE},{fade}[a]"
     pan = "pan=stereo|c0=c0|c1=" + ("c0" if voice_channels == 1 else "c1")

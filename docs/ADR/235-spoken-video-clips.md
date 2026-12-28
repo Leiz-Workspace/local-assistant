@@ -50,7 +50,7 @@ Chủ dự án muốn lồng nhạc vào video. Phần này dùng được cho c
 - **Chỉ làm khi người dùng muốn.** Khung tạo video có mục "Có nhạc nền", mặc định tắt, và một ô ghi loại nhạc. Khi nhắn bình thường, CORE trả lời một câu hỏi đóng riêng: tin nhắn có xin nhạc nền không và là loại nào. Câu hỏi đứng trước nó (tin nhắn có xin clip không) có thêm hai ý khi máy làm được nhạc: clip kèm nhạc vẫn là xin clip, và nhạc nền không thuộc mô tả cảnh.
 - **Loại nhạc không nằm trong mô tả cảnh**, nếu không mô hình quay phim có thể vẽ luôn cây đàn. Với clip có lời thoại, model viết kịch bản vẫn đọc cả câu nhờ; thử ba câu có xin nhạc thì không kịch bản nào nhắc tới nhạc hay nhạc cụ.
 - **Làm trước thẻ duyệt, lúc CORE còn chạy**, nên thời gian dừng chat không đổi. CORE viết mô tả phong cách; máy chủ luôn thêm "không giọng hát"; ACE Music làm bản nhạc dài bằng clip.
-- **Trộn trong sandbox FFmpeg:** nhạc ở mức 35%, tự nhỏ thêm khi có người nói, và tắt dần trong 1,5 giây cuối. Giọng nói giữ nguyên mức. Clip không có lời thoại thì nhạc ở mức 80%.
+- **Trộn trong sandbox FFmpeg:** nhạc ở mức 35%, tự nhỏ thêm khi có người nói, và tắt dần trong 1,5 giây cuối. Đoạn đầu quá nhỏ của bản nhạc được bỏ, để nhạc nghe rõ ngay từ đầu clip; chỉ bỏ trong phần bản nhạc dài hơn clip. Giọng nói giữ nguyên mức. Clip không có lời thoại thì nhạc ở mức 80%.
 - **Không làm được nhạc thì clip vẫn đi tiếp**, và thẻ chờ duyệt nói rõ video sẽ không có nhạc, để người dùng hủy nếu muốn. Bản nhạc ngắn hơn 90% clip được làm lại một lần; vẫn ngắn thì coi là không làm được.
 - **Ghi công:** câu trả lời kèm clip ghi "Nhạc nền được tạo bằng ACE Music", theo giấy phép của model.
 - **An toàn:** nhạc không có lời, nên ô loại nhạc không đi qua bộ lọc câu nhờ. Mô tả cảnh vẫn được lọc như trước. Log không có loại nhạc hay phong cách.
@@ -80,7 +80,9 @@ Thử trong app với bản `fd46426c`: khung `/video` có "Có nhạc nền", v
 
 Đây là phép thử khi phát triển.
 
-Chưa quay một clip mới có nhạc nền trong app; việc đó cần một lần bấm duyệt.
+**Clip thật đầu tiên có nhạc nền (2026-12-28, bản `14f69b63`).** Chủ dự án bấm duyệt; clip "hoàng hôn trên biển, sóng vỗ nhẹ" với nhạc piano có sau khoảng 5 phút tính từ lúc thẻ hiện, 0/8 khung hình bị báo, chat tự chạy lại. Nhạc dài đúng bằng hình (5,06 giây), mức cao nhất −8,9 dB. Lỗi thấy được: 0,4 giây đầu gần như im lặng, vì đầu bản nhạc có tiếng rất nhỏ nhưng vẫn trên mức im lặng −50 dB.
+
+**Sửa:** clip bắt đầu từ chỗ nhạc đạt một phần mười mức to nhất của bản. Với bốn bản nhạc mới làm, chỗ nghe rõ đầu tiên chuyển từ 0,3; 0,1; 0,2 và 0,4 giây về 0. Chưa quay lại clip sau khi sửa.
 
 ## 4. An toàn
 
