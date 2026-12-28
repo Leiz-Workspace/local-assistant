@@ -26,7 +26,7 @@ from PIL import Image
 
 from apps.harness import generation, media_review
 from apps.harness.chat_tools import ChatTools, ToolCall
-from apps.harness.generation import GenerationJobs, screening
+from apps.harness.generation import REVIEW_SECONDS, GenerationJobs, screening
 from apps.harness.media_review import (
     CoreVisionReviewer,
     MediaReview,
@@ -53,7 +53,7 @@ from src.application.services.media_safety import (
     review_code,
     review_question,
 )
-from src.application.services.vision_chat_policy import validate_image
+from src.application.services.vision_chat_policy import ImageChatError, validate_image
 from src.infrastructure import media_safety_classifier as classifier_module
 from src.infrastructure.artifact_store import ArtifactStore
 from src.infrastructure.media_disclosure import embed_png, xmp_packet
@@ -1016,9 +1016,9 @@ def test_the_review_bound_grows_with_the_shots():
     seconds = [
         generation.review_seconds(long_clip(length)[0]) for length in (1, 5, 6, 30)
     ]
-    assert seconds == [420, 420, 840, 2520]
+    assert seconds == [720, 720, 1440, 4320]
     spoken = GenerationRequest(kind="dialogue", prompt="x", width=832, height=480)
-    assert generation.review_seconds(spoken) == 420
+    assert generation.review_seconds(spoken) == 720
 
 
 @pytest.mark.asyncio
@@ -1110,6 +1110,7 @@ async def test_core_vision_reviewer_sends_the_sheet_with_the_fixed_rubric(monkey
             await CoreVisionReviewer(adapter)(sheet, 320, 240, "video")
         assert error.value.code == code
     monkeypatch.setattr(media_review, "VISION_SECONDS", 0.01)
+    monkeypatch.setattr(media_review, "VISION_WAIT_SECONDS", 0)
 
     class Slow(FakeAdapter):
         async def complete_image(self, *, image, question):
@@ -1118,6 +1119,94 @@ async def test_core_vision_reviewer_sends_the_sheet_with_the_fixed_rubric(monkey
     with pytest.raises(MediaSafetyError) as error:
         await CoreVisionReviewer(Slow())(sheet, 320, 240, "video")
     assert error.value.code == "media_review_unavailable"
+
+
+class BusyAdapter(FakeAdapter):
+    """Fail the first calls with one finite image-chat code, then answer."""
+
+    def __init__(self, failures, code="image_chat_model_timeout", **options):
+        super().__init__(**options)
+        self.failures, self.code = failures, code
+
+    async def complete_image(self, *, image, question):
+        completion = await super().complete_image(image=image, question=question)
+        if len(self.calls) <= self.failures:
+            raise ImageChatError(self.code)
+        return completion
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["video", "dialogue"])
+@pytest.mark.parametrize("code", sorted(media_review.BUSY_CODES))
+async def test_the_review_of_a_clip_waits_for_a_busy_core(monkeypatch, kind, code):
+    monkeypatch.setattr(media_review, "VISION_RETRY_SECONDS", 0)
+    adapter = BusyAdapter(3, code)
+    assert await CoreVisionReviewer(adapter)(png(320, 240), 320, 240, kind) is None
+    assert len(adapter.calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_core_never_softens_the_review(monkeypatch):
+    monkeypatch.setattr(media_review, "VISION_RETRY_SECONDS", 0)
+    sheet = png(320, 240)
+    unsafe = '{"answer": "UNSAFE", "uncertainties": []}'
+    for adapter, kind, calls, code in (
+        # An answer after the wait counts as it is, and is never asked for again.
+        (BusyAdapter(1, content=unsafe), "video", 2, "media_review_refused"),
+        (FakeAdapter(unsafe), "video", 1, "media_review_refused"),
+        (
+            BusyAdapter(9, "image_chat_invalid_result"),
+            "video",
+            1,
+            "media_review_unavailable",
+        ),
+        (
+            BusyAdapter(9, "image_chat_model_mismatch"),
+            "video",
+            1,
+            "media_review_unavailable",
+        ),
+        # A still is quick to make again: one try, as before.
+        (BusyAdapter(1), "image_edit", 1, "media_review_unavailable"),
+    ):
+        with pytest.raises(MediaSafetyError) as error:
+            await CoreVisionReviewer(adapter)(sheet, 320, 240, kind)
+        assert (error.value.code, len(adapter.calls)) == (code, calls)
+
+
+@pytest.mark.asyncio
+async def test_a_core_that_stays_busy_refuses_the_clip_in_bounded_time(monkeypatch):
+    monkeypatch.setattr(media_review, "VISION_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(media_review, "VISION_WAIT_SECONDS", 0.05)
+    adapter = BusyAdapter(10**6)
+    with pytest.raises(MediaSafetyError) as error:
+        await asyncio.wait_for(
+            CoreVisionReviewer(adapter)(png(320, 240), 320, 240, "video"), 5
+        )
+    assert error.value.code == "media_review_unavailable" and len(adapter.calls) > 1
+    # A cancel ends the wait at once.
+    monkeypatch.setattr(media_review, "VISION_RETRY_SECONDS", 60)
+    monkeypatch.setattr(media_review, "VISION_WAIT_SECONDS", 300)
+    task = asyncio.create_task(
+        CoreVisionReviewer(BusyAdapter(9))(png(320, 240), 320, 240, "video")
+    )
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+def test_the_job_bound_covers_the_longest_wait_for_core():
+    # Two sampler runs (a spoken clip has up to 12 lines), one classifier run, then the wait with
+    # one last call that starts just before it ends.
+    longest = (
+        2 * media_review.SAMPLER_WALL_SECONDS
+        + media_review.CLASSIFIER_WALL_SECONDS
+        + media_review.VISION_WAIT_SECONDS
+        + media_review.VISION_RETRY_SECONDS
+        + media_review.VISION_SECONDS
+    )
+    assert longest <= REVIEW_SECONDS
 
 
 def test_build_media_review_follows_its_switches(caplog):

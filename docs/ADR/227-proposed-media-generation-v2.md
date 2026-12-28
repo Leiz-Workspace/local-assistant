@@ -952,6 +952,27 @@ Vẽ khung đầu mất khoảng 50 giây ở lần sau một clip, vì Wan đ�
 | Ảnh mở đầu bằng FLUX.2, 5 mô tả, 23 ảnh | cả 5 bộ giữ cùng một nơi và cùng nhân vật; khoảng 17 giây mỗi ảnh, chat vẫn chạy. Ảnh "medium shot" gần trùng khung với ảnh đầu ở 2 bộ và một ảnh cuối đổi sang màu xanh đêm |
 | Vẽ lại 6 ảnh "medium shot" với lời tả góc máy rõ hơn | máy quay gần hơn hẳn ở cảnh thỏ, gần hơn một chút ở cảnh vườn sen. CORE cũng được dặn không đổi ánh sáng ở cảnh cuối; chạy lại 11 mô tả không còn cảnh đêm nào |
 
-**Chưa đo:** clip 30 giây thật (thời gian, RAM, chỗ nối giữa các cảnh). Cần chủ dự án bấm duyệt một clip.
+**Clip 30 giây thật đầu tiên (2026-12-28 18:51, bản `dff336b0`, hoàng hôn trên biển, 6 cảnh): quay xong nhưng không lưu được.**
+
+| Phần | Số đo |
+|---|---|
+| Vẽ và lọc 6 ảnh mở đầu, chat vẫn chạy | 2 phút 15 giây từ lúc bấm tạo tới thẻ duyệt |
+| Chat dừng | 16 phút 0 giây (18:51:35 tới 19:07:35); thẻ ghi tối đa 28 phút |
+| Worker trên GPU | 924 giây trong 1500 giây được duyệt |
+| RAM còn trống thấp nhất, swap cao nhất | 13.977 MiB, 7.140 MiB trong 8.191 MiB |
+| Xem lại | 3 cảnh đạt, cảnh 4 hết giờ; không khung nào bị đánh dấu |
+
+Lý do mất clip ở mục 17.2. Chỗ nối giữa các cảnh vì vậy vẫn chưa xem được.
+
+### 17.2 Bước xem lại chờ khi CORE bận (2026-12-28)
+
+**Vấn đề:** lớp xem lại hỏi CORE một lần cho mỗi cảnh, tối đa 45 giây. Lúc xem cảnh 4, một chương trình khác đang gọi thẳng CORE ở cổng 8080 nên câu hỏi hết giờ, và cả clip 16 phút bị bỏ. Chat trong Aevra không gây lỗi này, vì nó dùng chung hàng chờ với job; chỉ chương trình gọi thẳng CORE mới chen vào được.
+
+**Quyết định:** với video và clip có lời thoại, khi CORE không trả lời vì bận, tạm mất hoặc hết giờ, bước xem lại hỏi lại sau 5 giây, tối đa khoảng 5 phút cho mỗi cảnh.
+
+- Bộ lọc không đổi: chỉ câu trả lời đúng là SAFE mới giữ clip. Câu trả lời nào cũng chỉ được tính một lần, không hỏi lại để đổi kết quả. Câu trả lời sai định dạng vẫn từ chối ngay. Hết thời gian chờ thì vẫn bỏ clip.
+- Ảnh và sửa ảnh giữ một lần hỏi như cũ, vì làm lại nhanh.
+- Giới hạn chung của bước xem lại tăng từ 420 lên 720 giây mỗi cảnh để đủ chỗ cho thời gian chờ. Trong lúc đó chat trong Aevra xếp hàng.
+- Trang ghi "Đang kiểm tra video trước khi lưu…" ở bước này; trước đây dòng "Đang ghép các khung hình" đứng yên tới lúc xong.
 
 **Rollback:** hoàn tác commit. Không có cờ và không có migration.

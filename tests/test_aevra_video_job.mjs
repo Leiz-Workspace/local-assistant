@@ -265,6 +265,9 @@ test("each state has one plain line with the actions that fit it", () => {
   assert.equal(line({ state: "awaiting_approval", gpuJobId: null }).review, false);
   assert.match(line({ state: "running" }).text, /Chat tạm dừng/);
   assert.match(line({ state: "running", phase: "muxing" }).text, /MP4/);
+  // The last phase stays on the row, but a clip being checked no longer reads as being joined.
+  assert.equal(line({ state: "reviewing", phase: "muxing" }).text, STATE_TEXT.reviewing);
+  assert.equal(line({ state: "publishing", phase: "muxing" }).text, STATE_TEXT.publishing);
   const stopping = line({ state: "running", cancelRequested: true });
   assert.deepEqual([stopping.cancel, /Đang hủy/.test(stopping.text)], [false, true]);
   assert.equal(line({ state: "running", unreachable: true }).check, true);
