@@ -2743,6 +2743,30 @@ def answer_in_own_name(result, messages):
     return shown
 
 
+def file_answer(outcome):
+    """The host's own words about the file of a typed command, or "" for the model's."""
+    result = getattr(outcome, "result", None)
+    return result.get("answer") or "" if isinstance(result, dict) else ""
+
+
+def answer_from_files(result, registry):
+    """The host's own words about the turn's files, or None for the model's answer (ADR-240).
+
+    Only when every completed step made a file from a template: after a search or a song the
+    model has more to say than what stands in the file.
+    """
+    told = list(getattr(registry, "file_answers", None) or ())
+    done = [
+        item
+        for item in getattr(result, "observations", None) or ()
+        if item.state == "completed"
+    ]
+    if not told or not all(told) or len(told) != len(done):
+        return None
+    LOGGER.info("answer_from_files count=%d", len(told))
+    return "\n\n".join(told)
+
+
 def answer_with_held_figures(result, messages, today=None):
     """The answer without dates and sums that no source of the turn has, or None as it is.
 
@@ -4154,6 +4178,9 @@ async def run_agent_registry(
         noted = answer_with_proposed_details(result)
         if noted is not None:
             result.answer = noted
+        from_files = answer_from_files(result, registry)
+        if from_files is not None:
+            result.answer, result.final_text = from_files, True
         if getattr(registry, "host_texts", None):
             # ADR-234 §4: the host writes the lyrics itself, right after these words.
             own_words = without_copied_lyrics(result.answer, registry.host_texts)
@@ -4892,16 +4919,20 @@ async def answer_chat(
                     request.state.tool_artifacts = list(outcome.artifacts)
                     request.state.host_texts = [music_tool.host_text(outcome.result)]
                     turn = with_tool_evidence(turn, outcome)
-                turn = await with_passive_retrieval(
-                    request, owner, body, turn, searched=call_searched(call)
-                )
-                turn = with_summary_deadline(turn, bound.when())
                 authorize_skill(service, owner, body, installed)
-                result, context = await service.inference.complete(
-                    [message.model_dump() for message in body.messages],
-                    **turn,
-                )
-                result = await clean_completion(service, body, turn, result)
+                if told := file_answer(outcome):
+                    result, context = host_completion(told), {}
+                else:
+                    turn = await with_passive_retrieval(
+                        request, owner, body, turn, searched=call_searched(call)
+                    )
+                    turn = with_summary_deadline(turn, bound.when())
+                    authorize_skill(service, owner, body, installed)
+                    result, context = await service.inference.complete(
+                        [message.model_dump() for message in body.messages],
+                        **turn,
+                    )
+                    result = await clean_completion(service, body, turn, result)
                 result = with_host_addition(result, host_addition(request))
                 authorize_skill(service, owner, body, installed)
             finally:
@@ -5488,7 +5519,7 @@ async def chat_stream(body: ChatInput, request: Request):
         frame while the loop runs (``agent_frames``), then the answer and [DONE].
         """
         acquired = started = completed = False
-        holder = {}
+        holder, outcome = {}, None
         try:
             if service.admission.locked():
                 yield chat_tools.status_frame(admission_holder(request))
@@ -5542,6 +5573,19 @@ async def chat_stream(body: ChatInput, request: Request):
                             if added := host_addition(request):
                                 yield host_addition_frame(added)
                         yield frame
+                return
+            if told := file_answer(outcome):
+                # A typed /xlsx or /docx whose file came from a template (ADR-240).
+                yield chat_tools.sse({"choices": [{"delta": {"content": told}}]})
+                yield chat_tools.sse({"choices": [{"finish_reason": "stop"}]})
+                LOGGER.info(
+                    "product_chat_stream_completed owner_id=%s attachments=%d tool=%s host_answer=true",
+                    owner,
+                    len(body.attachments),
+                    call.name,
+                )
+                completed = True
+                yield b"data: [DONE]\n\n"
                 return
             turn = await with_passive_retrieval(
                 request, owner, body, turn, searched=call_searched(call)

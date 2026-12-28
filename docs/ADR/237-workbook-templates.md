@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-28
 
-**Trạng thái:** Chủ dự án yêu cầu làm đủ mẫu cho mọi nhóm việc dùng Excel ngày 2026-12-28; và duyệt merge cùng ngày. Chưa thử trên web.
+**Trạng thái:** Chủ dự án yêu cầu làm đủ mẫu cho mọi nhóm việc dùng Excel ngày 2026-12-28; và duyệt merge cùng ngày. Đã bật 2026-12-28 20:56 (PR #386). Thử trên web: đủ tệp, còn lỗi dữ kiện lạc ô, sửa ở ADR-240.
 
 **Liên quan:** ADR-232 (kho mẫu văn bản), ADR-233 (phối hợp công cụ, bảng dự toán §2.5), ADR-236 (phong cách slide, nhãn bản).
 
@@ -21,7 +21,7 @@ Model tự nghĩ ra cột, công thức và bố cục cho mỗi tệp Excel. K�
 - **Không hợp hoặc có lỗi thì về cách cũ.** Bảng chi phí/báo giá đi theo ADR-233 §2.5; còn lại model tự lập như trước. Mẫu làm mất từ hai số tiền của người dùng trở lên cũng về cách cũ.
 - **Nhãn bản.** Mẫu mới là `ca_nhan`. Báo cáo tài chính, các bảng lương và kế hoạch giảng dạy dùng cho cả hai bản (12 mẫu), theo quyết định của chủ dự án.
 
-## 3. Các mẫu (156)
+## 3. Các mẫu (156, từ ADR-240 là 157)
 
 | Nhóm | Số mẫu |
 |---|---|

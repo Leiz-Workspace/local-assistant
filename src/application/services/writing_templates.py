@@ -380,6 +380,128 @@ def scene_count(template, size):
     return min(8, max(2, round((low + high) / 2 / SCENE_WORDS)))
 
 
+def story_plan(template, count):
+    """The schema of what is settled before a story is written; the page never shows it."""
+    line = {"type": "string", "pattern": NO_QUOTES}
+    scene = strict({"o_dau": line, "viec": line, "thay_doi": line})
+    properties = {"title": TEXT}
+    for fact in template.get("facts", ()):
+        properties[fact["key"]] = TEXT
+    person = strict(
+        {
+            "ten": line,
+            "goi": line,
+            "thay_ten": {"enum": PRONOUNS},
+            "la_ai": line,
+            "muon": line,
+        }
+    )
+    properties[PEOPLE] = {
+        "type": "array",
+        "items": person,
+        "minItems": 1,
+        "maxItems": 4,
+    }
+    pair = strict({key: line for key in ("ai", "voi", "tu_xung", "goi_nguoi_kia")})
+    properties[SPEECH_PAIRS] = {
+        "type": "array",
+        "items": pair,
+        "minItems": 0,
+        "maxItems": 8,
+    }
+    properties[TELLER] = {"enum": list(TELLERS)}
+    properties[PLOT] = {
+        "type": "array",
+        "items": scene,
+        "minItems": count,
+        "maxItems": count,
+    }
+    return strict(properties)
+
+
+def story_plan_task(template, count):
+    """What CORE is told before the first scene."""
+    return (
+        f"Host task: lập dàn ý cho “{template['name']}” theo yêu cầu của người dùng ở dưới, đúng "
+        f"{count} cảnh. Chỉ trả về một đối tượng JSON; chưa viết truyện.\n"
+        f"Cách viết: {template['guide']}\n"
+        '- "title" là nhan đề, không ghi loại văn bản, không nhắc tới tệp hay Word.\n'
+        f'- "{PEOPLE}": ten là tên riêng, một hai tiếng (“Tu”); goi là cách duy nhất lời kể gọi '
+        "người đó, hợp tuổi và nghề (“ông Tu”, “cô Lan”, “thằng Tí”); thay_ten là một từ thay "
+        "cho tên trong lời kể, đúng nam nữ và tuổi; la_ai là tuổi, việc làm, "
+        "quan hệ; muon là điều đang muốn.\n"
+        f'- "{SPEECH_PAIRS}": hai nhân vật nói chuyện với nhau thì hai dòng, mỗi người một dòng: '
+        "ai nói với voi, tu_xung và goi_nguoi_kia là hai từ xưng hô khớp nhau theo tuổi và quan "
+        "hệ (cháu – ông, con – mẹ, em – anh).\n"
+        f'- "{TELLER}": ai kể truyện, giữ tới cuối.\n'
+        f'- "{PLOT}": {count} cảnh theo thứ tự. o_dau là nơi và lúc; viec là một việc mới, nêu '
+        "ai làm gì và vì sao; thay_doi là điều khác đi sau cảnh đó. Mỗi cảnh một nơi hoặc một "
+        "lúc khác, việc sau do việc trước mà ra, không cảnh nào lặp việc của cảnh khác. Giữa "
+        "truyện có một chỗ ngoặt, cảnh cuối giải quyết điều nhân vật muốn."
+        + describe_facts(template)
+    )
+
+
+def scene(low, high, last):
+    """The schema of one scene, with a slot of its own for the end of the story."""
+    least = max(3, low // 90)
+    shape = {"doan": texts(least, max(least + 4, high // 22), NO_QUOTES)}
+    if last:
+        shape[ENDING] = texts(1, 3, NO_QUOTES)
+    return strict(shape)
+
+
+def cast(plan):
+    """The people of a story, with one name each and the words they use to one another."""
+    lines = [
+        f"- {person['goi']} (tên {person['ten']}): {person['la_ai']}; muốn {person['muon']}. "
+        f"Lời kể chỉ gọi là “{person['goi']}” hoặc “{person['thay_ten']}”."
+        for person in plan[PEOPLE]
+    ]
+    lines += [
+        f"- {pair['ai']} nói với {pair['voi']}: xưng “{pair['tu_xung']}”, gọi "
+        f"“{pair['goi_nguoi_kia']}”."
+        for pair in plan[SPEECH_PAIRS]
+    ]
+    return "\n".join(lines)
+
+
+def scene_task(template, plan, index, before, words):
+    """What CORE is told for one scene: the plan and only the last lines written."""
+    listed = "\n".join(
+        f"{number}. {item['o_dau']}: {item['viec']}"
+        for number, item in enumerate(plan[PLOT], 1)
+    )
+    people = cast(plan)
+    current, last = plan[PLOT][index], index + 1 == len(plan[PLOT])
+    text = (
+        f"Host task: viết cảnh {index + 1} của “{plan['title']}”. Chỉ trả về một đối tượng "
+        f"JSON.\n{COMMON}\nCách viết: {template['guide']}\n"
+        f"Người kể: {TELLERS[plan[TELLER]]}\nNhân vật:\n{people}\n\nCác cảnh:\n{listed}\n"
+    )
+    if before:
+        text += f"\nCảnh trước dừng ở đây, viết tiếp ngay sau đó, không kể lại:\n…{before}\n"
+    text += (
+        f"\nChỉ viết cảnh {index + 1}. Nơi và lúc: {current['o_dau']}. Việc: {current['viec']}. "
+        f"Sau cảnh này: {current['thay_doi']}.\n"
+        f'"doan" là các đoạn của cảnh, khoảng {words} chữ. {STORY_NOTE}'
+    )
+    if last:
+        return (
+            text
+            + f' "{ENDING}" là một đến ba đoạn khép lại cả truyện, sau khi việc đã xong.'
+        )
+    return text + " Dừng khi việc của cảnh này xong, không viết sang cảnh sau."
+
+
+def told_end(lines, ending):
+    """Whether the end of a story is still there once what was told twice is gone."""
+    ending = plain_list(ending)
+    return bool(lines) and any(
+        lines[-1] in item or item in lines[-1] for item in ending
+    )
+
+
 def scenes(count, low, high):
     """The schema of the scenes: a slot each, too short to go round in circles in.
 
@@ -433,13 +555,6 @@ def schema(template, size, given=False):
         return strict(properties)
     if template["look"] == "truyen":
         # The way to the end is settled before the first line; the page never shows it.
-        if is_story(template):
-            count = scene_count(template, size)
-            properties[PEOPLE] = texts(1, 5, NO_QUOTES)
-            properties[PLOT] = texts(count, count, NO_QUOTES)
-            low, high = length(template, size)
-            properties[template["parts"][0]["key"]] = scenes(count, low, high)
-            return strict(properties)
         properties[PLOT] = texts(3, 6)
     for part in template["parts"]:
         if (found := part_schema(part, line)) is not None:
@@ -552,20 +667,7 @@ def instructions(template, size, given=False):
             text += f", mỗi khổ gồm {counts}"
         return text + "."
     rows = [describe_part(part) for part in template["parts"] if part_schema(part)]
-    if is_story(template):
-        count = scene_count(template, size)
-        rows = [
-            f'- "{PEOPLE}": các nhân vật, mỗi người một câu: tên, tuổi, quan hệ với nhau, gọi nhau '
-            "và tự xưng là gì; chỉ để host đọc. Giữ đúng tên và cách xưng hô này tới cuối truyện",
-            f'- "{PLOT}": đúng {count} việc theo thứ tự, mỗi việc một câu nêu ai làm gì, ở đâu, vì '
-            "sao và điều gì thay đổi; việc sau do việc trước mà ra, việc cuối là cái kết; chỉ để "
-            "host đọc",
-            f'- "{template["parts"][0]["key"]}": truyện chia thành {count} cảnh; canh_1 kể việc '
-            f"thứ nhất, cứ thế tới canh_{count}; {ENDING} là một đến ba đoạn khép lại truyện. Mỗi cảnh là danh sách đoạn văn, khoảng "
-            f"{sum(length(template, size)) // 2 // count} chữ. {SCENE_NOTE}",
-            STORY_NOTE,
-        ]
-    elif template["look"] == "truyen":
+    if template["look"] == "truyen":
         rows.insert(
             0,
             f'- "{PLOT}": ba đến sáu việc chính theo thứ tự, việc cuối là cái kết; chỉ để host '
@@ -593,6 +695,14 @@ FILE_WORDS = re.compile(
 )
 PLOT = "dien_bien"
 PEOPLE = "nhan_vat_chinh"
+SPEECH_PAIRS = "xung_ho"
+PRONOUNS = ["anh", "chị", "cô", "cậu", "em", "ông", "bà", "nó", "tôi"]
+TELLER = "nguoi_ke"
+TELLERS = {
+    "xung_toi": "một nhân vật trong truyện, xưng “tôi” từ đầu tới cuối",
+    "ngoi_ba": "người ngoài truyện, gọi nhân vật bằng tên hoặc “anh”, “cô”, “ông”, “bà”; "
+    "không xưng “tôi”, không gọi ai là “con” trong lời kể",
+}
 ENDING = "ket"
 # How the answer of a multiple choice question is found; checked against, never printed.
 WORKING = "cach_tinh"
@@ -713,9 +823,28 @@ def ended(text):
     return re.sub(r"(?<=[.!?…])[^.!?…]*$", "", text)
 
 
+def unlooped(text):
+    """A paragraph cut where it starts to go round: "chị sẽ đợi anh, anh về đi, chị sẽ…"."""
+    seen = {}
+    for clause in re.finditer(r"[^,.;!?…]+", text):
+        words = clause[0].casefold().strip()
+        if len(words.split()) < 3:
+            continue
+        seen.setdefault(words, []).append(clause.start())
+        if len(seen[words]) == 3:
+            return text[: seen[words][1]].rstrip(" ,.;") + "."
+    return text
+
+
 def looping(text):
     """Whether a phrase is written four times running ("chứ gì chứ gì chứ gì chứ gì")."""
     return LOOP.search(text) is not None
+
+
+def word_pairs(line):
+    """The pairs of neighbouring words of a line."""
+    words = [word.casefold() for word in re.findall(r"[^\W_]+", line)]
+    return set(zip(words, words[1:]))
 
 
 def told_before(line, seen):
@@ -723,14 +852,41 @@ def told_before(line, seen):
 
     ``seen`` holds the pairs of neighbouring words of the lines so far. "– Vâng." may come twice.
     """
-    words = [word.casefold() for word in re.findall(r"[^\W_]+", line)]
-    if len(words) < 5:
+    pairs = word_pairs(line)
+    if len(line.split()) < 5 or len(pairs) < 3:
         return False
-    pairs = set(zip(words, words[1:]))
     if any(len(pairs & other) > 0.7 * len(pairs) for other in seen):
         return True
     seen.append(pairs)
     return False
+
+
+# "giọng run rẩy: - Anh ngủ quên à?" starts a line of its own each time.
+SAID_NEXT = re.compile(r"(?<=:)\s+(?=[-–—]\s)")
+# The plan's words are not the story's: "Cảnh 3 kết thúc khi con Tú đứng trước cửa".
+SCENE_LABEL = re.compile(
+    r"^Cảnh (?:\d+|cuối|này)(?: (?:kết thúc|khép lại|bắt đầu|mở ra)(?: (?:khi|với|bằng))?|\s*[:.])\s*(\w)",
+    re.IGNORECASE,
+)
+
+
+THE_END = re.compile(r"\W*(?:hết|the end|kết thúc)\W*", re.IGNORECASE)
+
+
+def without_said(item, seen):
+    """A paragraph without the long sentences that stand word for word in an earlier one."""
+    sentences = re.split(r"(?<=[.!?…])\s+", item)
+    kept = [
+        text
+        for text in sentences
+        if len(text.split()) < 8 or not any(word_pairs(text) <= line for line in seen)
+    ]
+    return item if len(kept) == len(sentences) else " ".join(kept)
+
+
+def first_upper(match):
+    """The first letter after what was taken away, as a sentence starts."""
+    return match[1].upper()
 
 
 def story_lines(items, seen=None):
@@ -739,29 +895,24 @@ def story_lines(items, seen=None):
     parted = (
         # In a line of speech a later dash brings the narrator back.
         (ANSWER if SPOKEN.match(text) else SPEECH).split(text, maxsplit=1)
-        for text in items
+        for item in items
+        for text in SAID_NEXT.split(SCENE_LABEL.sub(first_upper, unlooped(item)))
     )
     for item in (ended(part) for parts in parted for part in parts):
+        # The narrator's words that belonged after this comma stand in a line of their own.
+        item, earlier = re.sub(r"[,;]$", ".", item), list(seen)
+        if THE_END.fullmatch(item):
+            continue
         # What someone says after "nói:" stays, or the line before it would hang.
         if told_before(item, seen) and not (lines and lines[-1].endswith(":")):
+            continue
+        if not (item := without_said(item, earlier)):
             continue
         if item != "***" or (lines and lines[-1] != "***"):
             lines.append(item)
     while lines and (lines[-1] == "***" or lines[-1].endswith(":")):
         lines.pop()
     return lines
-
-
-def finished(template, raw):
-    """Whether the end of a story is still there once what was told twice is gone."""
-    if not is_story(template):
-        return True
-    *before, scene, end = raw[template["parts"][0]["key"]].values()
-    seen = []
-    story_lines([text for item in before for text in plain_list(item)], seen)
-    # The last scene may have closed the story already, and the end then says it again.
-    left = story_lines(plain_list([*scene, *end]), seen)
-    return any(len(line.split()) > 4 for line in left)
 
 
 def clean_title(value):
@@ -817,10 +968,7 @@ def clean_answer(template, raw, source):
         else:
             for part in template["parts"]:
                 if part.get("kind") != "answers":
-                    given = raw[part["key"]]
-                    if is_story(template):
-                        given = [text for scene in given.values() for text in scene]
-                    values[part["key"]] = clean_part(part, given)
+                    values[part["key"]] = clean_part(part, raw[part["key"]])
                 if template["look"] == "truyen" and part.get("kind", "text") == "text":
                     values[part["key"]] = story_lines(values[part["key"]])
     except (KeyError, TypeError, AttributeError):

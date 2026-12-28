@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-28
 
-**Trạng thái:** Chủ dự án yêu cầu ngày 2026-12-28. Đã đo với model thật (§4), chưa thử trên web.
+**Trạng thái:** Chủ dự án yêu cầu ngày 2026-12-28. Đã đo với model thật (§4). Đã bật 2026-12-28 20:56 (PR #386). Thử trên web: truyện ngắn chưa đạt, đổi cách viết ở ADR-240 §2.
 
 **Liên quan:** ADR-232 (văn bản, đơn từ), ADR-236 (nhãn bản), ADR-237 (Excel), ADR-239 (PostgreSQL).
 

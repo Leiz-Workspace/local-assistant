@@ -140,7 +140,8 @@
       {
        "key": "ngay",
        "title": "Ngày đóng",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "ky",
@@ -832,7 +833,8 @@
       {
        "key": "tra",
        "title": "Ngày trả",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "tt",
@@ -1088,9 +1090,8 @@
        "key": "tien",
        "title": "Thành tiền",
        "kind": "money",
-       "formula": "{sl}*{gia}",
+       "formula": "IF({sl}=\"\",1,{sl})*{gia}",
        "when": [
-        "sl",
         "gia"
        ],
        "total": true

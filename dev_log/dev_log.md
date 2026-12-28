@@ -10181,17 +10181,26 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Làm** (nhánh `feat/workbook-templates`): 156 mẫu ở 16 nhóm, lưu JSON trong `configs/sheet_templates/`, có nhãn bản. Harness viết mọi công thức; CORE chọn mẫu bằng câu hỏi đóng và chỉ chép dữ kiện người dùng nêu. Không mẫu nào hợp thì về cách cũ.
 - **Sửa kèm:** "40 triệu/tháng", "65.000/kg" được đọc là số tiền; số lẻ đứng trước dấu chấm câu ("9,5.") được đọc đúng. Hai bộ đọc này dùng chung cho cả Word và slide.
 - **Đo với model thật:** chọn đúng mẫu 104/104 câu sau khi sửa (lần đầu 103); 25 tệp từ câu mới chưa dùng để sửa: 19 đúng ngay lần đầu, 6 có lỗi và đã sửa; 40 câu dự toán/báo giá cũ vẫn về đúng đường cũ; mọi mẫu tính lại bằng LibreOffice không có ô lỗi (ADR-237 §5).
-- **Còn lại:** thử trên web sau khi khởi động lại. Biểu theo Thông tư 99 và 152 chưa đối chiếu với phụ lục gốc.
+- **Đã bật** 20:56 (PR #386). Thử trên web 7 câu Excel và Word: đủ tệp, còn dữ kiện lạc ô, sửa ở ADR-240. Biểu theo Thông tư 99 và 152 chưa đối chiếu với phụ lục gốc.
 
 ## 2026-12-28 — ADR-238: mẫu Word cho bài viết
 
 - **Yêu cầu của chủ dự án:** thêm mẫu bài văn, giáo án, tiểu thuyết, thơ cho Word.
 - **Làm:** 57 mẫu ở 6 nhóm trong `configs/writing_templates/`, có nhãn bản. CORE chọn mẫu bằng câu hỏi đóng. Truyện viết theo từng cảnh, tiểu thuyết và tiểu luận theo từng chương, thơ được harness kiểm số tiếng, vần và thanh.
 - **Đo với model thật:** chọn đúng mẫu 46/48 câu; viết thật khoảng 60 lượt qua các vòng sửa, chi tiết và giới hạn ở ADR-238 §4 và §5.
-- **Còn lại:** thử trên web sau khi khởi động lại.
+- **Đã bật** 20:56 (PR #386). Thử trên web: giáo án và bài văn dùng được, truyện ngắn chưa đạt (587 chữ, không có kết), viết lại ở ADR-240.
 
 ## 2026-12-28 — ADR-239: kho mẫu lưu song song trong PostgreSQL
 
 - **Làm:** migration 0007 (bảng `assistant.office_templates`), app chép 345 mẫu khi khởi động và đọc thêm mẫu do người dùng tự thêm; `scripts/office_templates.py` để liệt kê, thêm, gỡ, xuất mẫu. Mất cơ sở dữ liệu hoặc chưa nâng thì app dùng JSON như cũ.
 - **Đã thử** trên PostgreSQL 17.10 tạm: nâng, chép, thêm, gỡ, hạ, nâng lại.
-- **Còn lại:** áp dụng lên cơ sở dữ liệu của app, sau khi bản này đã chạy và đã sao lưu.
+- **Đã áp dụng** lên cơ sở dữ liệu của app cùng ngày (lược đồ 0007).
+
+## 2026-12-28 — ADR-240: dữ kiện không khớp mẫu, câu trả lời lấy từ tệp
+
+- **Yêu cầu của chủ dự án:** sửa hết các lỗi tìm được khi thử kho mẫu trên web, xong cả mảng mới gộp một PR.
+- **Làm** (nhánh `fix/template-facts`): dữ kiện không có ô thì báo rõ thay vì nhét vào ô gần giống; CORE so lại bảng với lời người dùng; mẫu không hợp thì chọn lại; app tự tính kết quả công thức và viết câu trả lời từ chính tệp; câu hỏi kèm theo được trả lời từ bảng; truyện ngắn viết từng cảnh theo dàn ý. Thêm mẫu sổ cho vay (157 mẫu Excel), sửa công thức và cột ở nhiều mẫu.
+- **Đo với model thật:** chọn đúng mẫu 121/123 câu; 24 câu lệch mẫu và 14 câu mới: sau khi sửa không còn câu nào sai tiền; 8.841 ô công thức khớp LibreOffice, 0 ô lệch (ADR-240 §3).
+- **Test:** các nhóm test liên quan đều đạt, chạy theo nhóm; số đếm nằm trong mô tả PR. Không chạy cả bộ test trên máy này.
+- **Giới hạn:** truyện vẫn là bản nháp; bước so bảng là phán đoán của model (ADR-240 §4).
+- **Còn lại:** duyệt merge, khởi động lại, thử lại trên web.

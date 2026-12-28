@@ -405,6 +405,33 @@ def test_class_a_tool_result_streams_an_artifact_event(
     assert "data: [DONE]" in response.text
 
 
+def test_a_file_from_a_template_is_described_by_the_host(
+    auth_settings, tmp_path, monkeypatch
+):
+    """The words come from the file and CORE is not asked to describe it (ADR-240)."""
+
+    async def tool_note(self, owner, call, run_id):
+        """A file whose description the host wrote."""
+        return "Đã tạo", dict(answer="- Đã ghi vào bảng: 9%."), []
+
+    monkeypatch.setitem(
+        chat_tools.TOOLS, "note", chat_tools.ToolSpec("note", "A", 5, False)
+    )
+    monkeypatch.setattr(ChatTools, "tool_note", tool_note, raising=False)
+    inference = FixtureInference()
+    with client_for(tmp_path, inference, state=True) as client:
+        headers = bearer(auth_settings)
+        streamed = client.post(STREAM, headers=headers, json=turn("/note"))
+        whole = client.post(CHAT, headers=headers, json=turn("/note")).json()
+    said = [json.loads(data) for kind, data in frames(streamed.text)[2:-1]]
+    assert said[0]["choices"][0]["delta"]["content"] == "- Đã ghi vào bảng: 9%."
+    assert said[1]["choices"][0]["finish_reason"] == "stop"
+    assert streamed.text.rstrip().endswith("data: [DONE]")
+    message = whole["result"]["choices"][0]["message"]
+    assert message["content"] == "- Đã ghi vào bảng: 9%."
+    assert inference.calls == []
+
+
 def test_chat_route_runs_tools_for_the_cli(product_client):
     """/chat runs the tool first and returns its card; a failed tool is a finite error without a CORE call."""
     client, inference, settings, _ = product_client

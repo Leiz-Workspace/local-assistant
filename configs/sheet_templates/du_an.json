@@ -1051,9 +1051,20 @@
        "kind": "date"
       },
       {
+       "key": "th",
+       "title": "Thời hạn (tháng)",
+       "kind": "int"
+      },
+      {
        "key": "het",
        "title": "Ngày hết hạn",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
+      },
+      {
+       "key": "bh",
+       "title": "Bảo hành (tháng)",
+       "kind": "int"
       },
       {
        "key": "gt",
@@ -1081,10 +1092,7 @@
        "key": "ngay",
        "title": "Còn (ngày)",
        "kind": "int",
-       "formula": "{het}-TODAY()",
-       "when": [
-        "het"
-       ]
+       "formula": "IF({het}<>\"\",{het}-TODAY(),IF(OR({ky}=\"\",{th}=\"\"),\"\",EDATE({ky},{th})-TODAY()))"
       },
       {
        "key": "tt",

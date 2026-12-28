@@ -137,6 +137,13 @@
       {
        "key": "ngay",
        "title": "Ngày đặt",
+       "kind": "date",
+       "typed": true,
+       "hint": "the day the order was made, not the day of delivery"
+      },
+      {
+       "key": "giao",
+       "title": "Ngày giao",
        "kind": "date"
       },
       {

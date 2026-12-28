@@ -35,6 +35,7 @@ from src.application.services import (
     detail_check,
     dictated_content,
     document_templates,
+    file_answers,
     plan_formulas,
     plan_totals,
     plan_review,
@@ -2540,6 +2541,16 @@ def form_lines(form, limit):
 
 
 def creation_text(kind, row, plan, unsourced=((), ())):
+    """``summed_text`` with, for a file made from a template, the answer the host wrote."""
+    text, result, rows = summed_text(kind, row, plan, unsourced)
+    if told := plan.get("told"):
+        result["answer"] = file_answers.with_name(
+            row["name"], told["template"], told["text"]
+        )
+    return text, result, rows
+
+
+def summed_text(kind, row, plan, unsourced=((), ())):
     """The creation tool's observation text and result for a stored artifact and its plan.
 
     Headings, charts and the text-formula note are bounded on their own; when a maximal

@@ -5,7 +5,7 @@
    "id": "bang-diem-mon",
    "name": "Bảng điểm môn học",
    "group": "Trường học",
-   "use": "điểm một môn của cả lớp: điểm thường xuyên, giữa kỳ, cuối kỳ, trung bình môn",
+   "use": "điểm chỉ một môn của cả lớp: điểm thường xuyên, giữa kỳ, cuối kỳ, trung bình môn",
    "editions": [
     "ca_nhan"
    ],
@@ -154,7 +154,7 @@
    "id": "tong-ket-lop",
    "name": "Bảng tổng kết điểm của lớp",
    "group": "Trường học",
-   "use": "điểm trung bình các môn của cả lớp, xếp hạng, xếp loại",
+   "use": "điểm nhiều môn của cả lớp (toán, văn, ngoại ngữ…): mỗi học sinh một dòng, trung bình, xếp hạng, xếp loại",
    "editions": [
     "ca_nhan"
    ],
@@ -1001,6 +1001,15 @@
        "key": "muc",
        "label": "Mức đóng mỗi học sinh",
        "kind": "money"
+      },
+      {
+       "key": "han",
+       "label": "Hạn đóng",
+       "kind": "date"
+      },
+      {
+       "key": "giu",
+       "label": "Người giữ quỹ"
       }
      ],
      "marks": [
@@ -1051,7 +1060,8 @@
       {
        "key": "ngay",
        "title": "Ngày đóng",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "ghi_chu",
@@ -1325,7 +1335,7 @@
    "id": "thu-hoc-phi",
    "name": "Bảng thu học phí",
    "group": "Trường học",
-   "use": "học phí trung tâm, lớp học thêm: số buổi, học phí, giảm, đã đóng, còn nợ",
+   "use": "học phí trung tâm, lớp học thêm: thu theo buổi hoặc theo tháng, giảm, đã đóng, còn nợ",
    "editions": [
     "ca_nhan"
    ],
@@ -1369,7 +1379,8 @@
        "key": "gia",
        "title": "Học phí một buổi",
        "kind": "money",
-       "width": 14
+       "width": 14,
+       "hint": "only when the user gives a price for one lesson"
       },
       {
        "key": "giam",
@@ -1382,10 +1393,9 @@
        "key": "phai",
        "title": "Phải đóng",
        "kind": "money",
-       "formula": "{buoi}*{gia}-{giam}",
+       "formula": "IF({buoi}*{gia}>0,{buoi}*{gia}-{giam},IF({$thang}=\"\",\"\",{$thang}-{giam}))",
        "when": [
-        "buoi",
-        "gia"
+        "ten"
        ],
        "total": true
       },
@@ -1408,7 +1418,9 @@
       {
        "key": "ngay",
        "title": "Ngày đóng",
-       "kind": "date"
+       "kind": "date",
+       "hint": "only a day on which the user says the money was paid",
+       "typed": true
       },
       {
        "key": "ghi_chu",
@@ -1418,7 +1430,15 @@
      ],
      "rows": {
       "open": 25
-     }
+     },
+     "inputs": [
+      {
+       "key": "thang",
+       "label": "Học phí một tháng, nếu thu theo tháng",
+       "kind": "money",
+       "optional": true
+      }
+     ]
     }
    ]
   }

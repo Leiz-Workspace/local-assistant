@@ -5,7 +5,7 @@
    "id": "tien-phong-tro",
    "name": "Bảng tính tiền phòng trọ",
    "group": "Ngành nghề",
-   "use": "cho thuê nhà trọ: tiền phòng, điện nước theo chỉ số, dịch vụ, còn nợ",
+   "use": "cho thuê nhà trọ, ki ốt, căn hộ, mặt bằng: tiền thuê từng phòng, điện nước theo chỉ số hoặc khoán, dịch vụ, còn nợ",
    "editions": [
     "ca_nhan"
    ],
@@ -19,12 +19,65 @@
       {
        "key": "gd",
        "label": "Giá điện một kWh",
-       "kind": "money"
+       "kind": "money",
+       "per": [
+        "so",
+        "kwh",
+        "kw",
+        "ky",
+        "chu",
+        "cong",
+        "dien"
+       ],
+       "about": [
+        "dien"
+       ]
       },
       {
        "key": "gn",
        "label": "Giá nước một m³",
-       "kind": "money"
+       "kind": "money",
+       "per": [
+        "m3",
+        "m³",
+        "khoi",
+        "so",
+        "met"
+       ],
+       "about": [
+        "nuoc"
+       ]
+      },
+      {
+       "key": "gk",
+       "label": "Tiền nước khoán một phòng",
+       "kind": "money",
+       "per": [
+        "phong",
+        "ki",
+        "can",
+        "gian",
+        "nha"
+       ],
+       "hint": "only when water is a fixed sum for each room",
+       "about": [
+        "nuoc"
+       ],
+       "optional": true
+      },
+      {
+       "key": "gp",
+       "label": "Tiền nước một người",
+       "kind": "money",
+       "per": [
+        "nguoi",
+        "dau"
+       ],
+       "hint": "only when water is a fixed sum for each person",
+       "about": [
+        "nuoc"
+       ],
+       "optional": true
       }
      ],
      "marks": [
@@ -39,12 +92,27 @@
        "key": "phong",
        "title": "Phòng",
        "kind": "short",
-       "width": 9
+       "width": 9,
+       "numbered": [
+        "Phòng",
+        "Ki ốt",
+        "Căn hộ",
+        "Căn",
+        "Gian",
+        "Mặt bằng",
+        "Nhà"
+       ]
       },
       {
        "key": "ten",
        "title": "Người thuê",
        "width": 22
+      },
+      {
+       "key": "so",
+       "title": "Số người",
+       "kind": "int",
+       "width": 8
       },
       {
        "key": "tp",
@@ -96,11 +164,7 @@
        "title": "Tiền nước",
        "kind": "money",
        "width": 13,
-       "formula": "({n2}-{n1})*{$gn}",
-       "when": [
-        "n2",
-        "$gn"
-       ],
+       "formula": "IF({$gk}<>\"\",IF(AND({tp}=\"\",{d2}=\"\"),\"\",{$gk}),IF({$gp}<>\"\",IF({so}=\"\",\"\",{so}*{$gp}),IF(OR({n2}=\"\",{$gn}=\"\"),\"\",({n2}-{n1})*{$gn})))",
        "total": true
       },
       {
@@ -121,10 +185,7 @@
        "key": "tong",
        "title": "Phải trả",
        "kind": "money",
-       "formula": "{tp}+IF({td}=\"\",0,{td})+IF({tn}=\"\",0,{tn})+{dv}+{no}",
-       "when": [
-        "tp"
-       ],
+       "formula": "IF(AND({tp}=\"\",{td}=\"\",{tn}=\"\",{dv}=\"\",{no}=\"\"),\"\",{tp}+IF({td}=\"\",0,{td})+IF({tn}=\"\",0,{tn})+{dv}+{no})",
        "total": true
       },
       {
@@ -634,9 +695,25 @@
        "width": 8
       },
       {
-       "key": "chi",
-       "title": "Chi phí",
+       "key": "gia",
+       "title": "Đơn giá",
        "kind": "money",
+       "hint": "the price of one unit"
+      },
+      {
+       "key": "khac",
+       "title": "Chi phí khác, trọn gói",
+       "kind": "money",
+       "hint": "only a cost given as one sum"
+      },
+      {
+       "key": "chi",
+       "title": "Tổng chi",
+       "kind": "money",
+       "formula": "{sl}*{gia}+{khac}",
+       "when": [
+        "viec"
+       ],
        "total": true
       },
       {

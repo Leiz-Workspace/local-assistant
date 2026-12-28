@@ -986,6 +986,8 @@ class ToolRegistry:
             self.code_requested = True
         # What the host itself adds after the turn's answer: the lyrics of a new song (ADR-234).
         self.host_texts = []
+        # What the host says about each new file of the turn (ADR-240).
+        self.file_answers = []
         # Files earlier code.run steps of this turn stored, newest first; later runs find
         # them in the working directory too, read-only (ADR-222).
         self.file_outputs = []
@@ -2065,6 +2067,8 @@ class ToolRegistry:
                 raise error
             if name == MUSIC_TOOL:
                 self.host_texts.append(music_tool.host_text(outcome.result))
+            # None for a file the model describes itself.
+            self.file_answers.append((outcome.result or {}).get("answer"))
             return ToolResult(
                 outcome.evidence.decode("utf-8", "replace"),
                 tuple(outcome.artifacts),
