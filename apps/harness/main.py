@@ -31,6 +31,7 @@ from apps.harness.connector_routes import (
 )
 from apps.harness.context_routes import router as context_router
 from apps.harness.chat_tools import ChatTools
+from apps.harness.clip_music import ClipMusic
 from apps.harness.dialogue_writer import DialogueWriter
 from apps.harness.inference import ProductInference
 from apps.harness.generation import GenerationJobs
@@ -727,6 +728,9 @@ def compose(
                     ),
                     review=None if media_safety is None else media_safety.review,
                     exclusive_jobs=gpu_jobs,
+                    music=None
+                    if app.state.music_backend is None
+                    else ClipMusic(product.inference, app.state.music_backend),
                     screen=None if media_safety is None else media_safety.screen_inputs,
                 )
                 app.state.generation_jobs = jobs

@@ -23,7 +23,8 @@ Chủ dự án muốn nhờ chat tạo bài hát ngay trên máy. ADR-227 đã c
 
 | Việc | Cách làm |
 |---|---|
-| Độ dài | 15 đến 120 giây, không nói thì 90 giây; xin ngoài khoảng thì dùng mức gần nhất và báo lại |
+| Độ dài | 15 giây đến 5 phút (đến 2 phút trước ngày 2026-12-28), không nói thì 90 giây; xin ngoài khoảng thì dùng mức gần nhất và báo lại |
+| Đuôi im lặng | cắt bỏ phần dưới −50 dB ở cuối bài, chừa một giây; bài gần như im lặng hoàn toàn bị coi là hỏng |
 | Lời dài | tối đa 3475 ký tự, vì audio.cpp từ chối quá 4096 ký tự tính cả phong cách |
 | Tên ca sĩ, bài hát có thật | không đưa vào mô tả phong cách; lời phải là lời mới |
 | Nội dung bị từ chối | cùng các nhóm với tạo ảnh; bài buồn, bài tặng người thật vẫn được |
@@ -56,6 +57,17 @@ Chủ dự án muốn nhờ chat tạo bài hát ngay trên máy. ADR-227 đã c
 | Có lời, 89 giây | 37,4 s | 3262 MiB | 20,9 GiB |
 | Không lời, 30 giây | 13,8 s | 3251 MiB | 21,2 GiB |
 | Có lời, 120 giây | 46,6 s | 3276 MiB | 20,9 GiB |
+
+**Bài dài, đo ngày 2026-12-28** (cùng cách đo):
+
+| Bài | Thời gian tạo | GPU dùng thêm lúc cao nhất | RAM còn trống thấp nhất | Tệp |
+|---|---|---|---|---|
+| Có lời, 210 giây | 86,2 s | 3037 MiB | 19,7 GiB | 5,0 MB |
+| Có lời, 300 giây | 115,4 s | 3285 MiB | 19,3 GiB | 7,2 MB; 6,9 giây cuối im lặng |
+| Có lời do CORE viết (36 dòng), 300 giây | 117,8 s | chưa đo | chưa đo | 7,2 MB; không có đoạn im lặng nào từ 2 giây trở lên |
+
+- Vì vậy app nhận tới 300 giây, chặn một lần chạy model ở 300 giây và cả việc ở 370 giây, đồng thời cắt đuôi im lặng.
+- Lời cho bài dài: với ba yêu cầu 180, 240 và 300 giây, CORE viết 22, 36 và 36 dòng. Hai câu nhắc riêng cho bài dài đã thử đều cho ít dòng hơn ở bài 240 và 300 giây, nên câu nhắc cũ được giữ.
 
 App đòi 4608 MiB GPU trống và 8 GiB RAM khả dụng trước khi chạy. Lúc CORE chạy, GPU còn khoảng 6,2 GiB.
 

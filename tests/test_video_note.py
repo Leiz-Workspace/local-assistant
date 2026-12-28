@@ -44,3 +44,14 @@ def test_no_note_while_the_host_cannot_make_a_clip(monkeypatch):
     assert routes.video_note(None, "Tạo video con mèo") == ""
     bare = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
     assert routes.video_note(bare, "Tạo video con mèo") == ""
+
+
+def test_the_note_names_background_music_only_when_it_can_be_made(monkeypatch):
+    state = SimpleNamespace(generation_jobs=object())
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    for block in ({"music": True}, {}):
+        video = {"available": True, **block}
+        monkeypatch.setattr(routes, "video_capability", lambda *_, v=video: v)
+        assert ("Có nhạc nền" in routes.video_note(request, "Tạo video mưa")) is bool(
+            block
+        )

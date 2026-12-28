@@ -25,6 +25,8 @@ class WavInfo:
     channels: int
     bits: int
     frames: int
+    # Where the samples start in the file.
+    start: int = 44
 
     @property
     def duration(self):
@@ -79,7 +81,7 @@ def wav_info(content):
     frames = data // align
     if frames < 1:
         raise ValueError("wav_invalid")
-    return WavInfo(tag, rate, channels, bits, frames)
+    return WavInfo(tag, rate, channels, bits, frames, body)
 
 
 def pcm16_wav(pcm, sample_rate, channels=1):
@@ -109,3 +111,37 @@ def pcm16_wav(pcm, sample_rate, channels=1):
         len(pcm),
     )
     return header + pcm
+
+
+# Sound below -50 dBFS counts as silence; looked at in steps of a tenth of a second.
+SILENT_PEAK = 104
+STEPS_PER_SECOND = 10
+
+
+def sounding(content, info):
+    """Return (first, last) sample frame of the audible part of an s16 WAV, or None when silent."""
+    end = info.start + info.frames * info.channels * 2
+    samples = memoryview(content)[info.start : end].cast("h")
+    step = max(1, info.sample_rate // STEPS_PER_SECOND) * info.channels
+
+    def loud(at):
+        """Whether the step that starts at this sample has a sound in it."""
+        part = samples[at : at + step]
+        return max(part) > SILENT_PEAK or min(part) < -SILENT_PEAK
+
+    places = range(0, len(samples), step)
+    first = next((at for at in places if loud(at)), None)
+    if first is None:
+        return None
+    last = next(at for at in reversed(places) if loud(at))
+    return first // info.channels, min(len(samples), last + step) // info.channels
+
+
+def fitted_wav(content, frames):
+    """Return an s16 WAV cut, or filled up with silence, to exactly this many sample frames."""
+    info = wav_info(content)
+    if (info.format_tag, info.bits) != (PCM, 16) or frames < 1:
+        raise ValueError("wav_invalid")
+    size = info.channels * 2
+    kept = content[info.start : info.start + min(info.frames, frames) * size]
+    return pcm16_wav(kept.ljust(frames * size, b"\0"), info.sample_rate, info.channels)

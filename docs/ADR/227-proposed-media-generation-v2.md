@@ -893,7 +893,7 @@ Kết quả của VID-001 giữ nguyên là G3 không đạt; đây là quyết 
 
 **Quy tắc:**
 
-- 832×480 hoặc 480×832, 16 khung mỗi giây, tối đa 5 giây, không có tiếng.
+- 832×480 hoặc 480×832, 16 khung mỗi giây, tối đa 5 giây, không có tiếng, trừ nhạc nền khi người dùng chọn (ADR-235 §3.1, từ 2026-12-28).
 - Dùng ảnh của người dùng làm khung đầu thì phải xác nhận có quyền dùng ảnh đó.
 - Chỉ bắt đầu qua `POST /generations`. `POST /gpu/jobs` với loại `video` trả 422, vì thẻ không có đầu vào sẽ dừng chat vô ích. Khi mọi cờ GPU tắt, câu trả lời vẫn là 503 như cũ.
 - Thẻ chỉ duyệt được trên máy chủ, không duyệt được qua tailnet (ADR-228).

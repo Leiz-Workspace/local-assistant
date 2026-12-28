@@ -9,9 +9,11 @@ already has. While CORE is up:
 3. the image model draws one picture of everyone, then edits it into a close picture of each
    person, so faces, clothes and room stay the same.
 
+Background music, when asked for, is made after the pictures (apps/harness/clip_music.py).
+
 Then, behind the owner's approval card, the host broker films all shots in one run of the video
 worker while CORE is paused. Back in the app the sound track, the subtitles and the frames become
-one MP4. The mouths move but do not follow the words: lip sync was dropped (ADR-227 §16).
+one MP4, with the music under the voices. The mouths move but do not follow the words: lip sync was dropped (ADR-227 §16).
 
 The class offers GenerationJobs what WanVideoBackend offers for a silent clip. Logs carry counts,
 codes and seconds only.
@@ -158,6 +160,13 @@ class DialoguePlan:
     # The wide picture first, then one per person; empty until drawn.
     pictures: tuple = field(default=(), repr=False)
     image_model: str | None = None
+    # A WAV as long as the clip, when background music was asked for and could be made.
+    music: bytes | None = field(default=None, repr=False)
+
+    @property
+    def seconds(self):
+        """Return the length of the clip."""
+        return self.frames / self.config.envelope["fps"]
 
     @property
     def picture(self):
@@ -450,6 +459,7 @@ class DialogueVideoBackend:
             plan.frames,
             audio=job_dir / SOUND_NAME,
             subtitles=job_dir / SUBTITLE_NAME,
+            music=plan.music,
         )
         places = middle_frames(plan.shots)
         try:

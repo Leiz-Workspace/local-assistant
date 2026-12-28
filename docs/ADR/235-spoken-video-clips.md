@@ -19,9 +19,10 @@ Không thêm model nào. Clip có tiếng được ghép từ những phần đ�
 | 1. Viết kịch bản: nhân vật, ngoại hình, lời thoại, cử chỉ | model chat | chạy |
 | 2. Đọc từng câu, mỗi người một giọng có sẵn | model đọc tiếng, trong sandbox không mạng | chạy |
 | 3. Vẽ một ảnh cả nhóm, rồi sửa ảnh đó thành ảnh gần của từng người | FLUX.2 | chạy |
+| 3b. Làm nhạc nền, chỉ khi người dùng muốn (mục 3.1) | ACE Music (ADR-234) | chạy |
 | 4. Người dùng xem kịch bản và bấm duyệt một thẻ GPU | người dùng | chạy |
 | 5. Quay tất cả cảnh trong một lần | Wan2.2 | dừng |
-| 6. Ghép hình, tiếng và phụ đề thành MP4 | FFmpeg, trong sandbox | chạy |
+| 6. Ghép hình, tiếng, nhạc nền và phụ đề thành MP4 | FFmpeg, trong sandbox | chạy |
 
 - **Độ dài câu nói quyết định độ dài cảnh.** Giọng được đọc trước khi quay, nên mỗi cảnh vừa đủ câu của nó.
 - **Mặt và quần áo giữ nguyên giữa các cảnh**, vì mọi ảnh gần đều sửa từ cùng một ảnh cả nhóm.
@@ -39,8 +40,30 @@ Không thêm model nào. Clip có tiếng được ghép từ những phần đ�
 
 - **Miệng cử động nhưng không khớp từng chữ.** Chủ dự án đã bỏ phần khớp miệng ngày 2026-12-25 vì ba lần thử đều không đạt.
 - **Không có giọng trẻ em.** Trẻ em được đọc bằng giọng nữ, cao và nhanh hơn một chút.
-- Không có nhạc nền hay tiếng động.
+- Không có tiếng động (tiếng sóng, tiếng xe).
 - Mỗi lần làm vẫn cần một lần bấm duyệt, và chat dừng trong lúc quay.
+
+### 3.1 Nhạc nền (2026-12-28)
+
+Chủ dự án muốn lồng nhạc vào video. Phần này dùng được cho cả clip có lời thoại và clip thường (ADR-227 §17).
+
+- **Chỉ làm khi người dùng muốn.** Khung tạo video có mục "Có nhạc nền", mặc định tắt, và một ô ghi loại nhạc. Khi nhắn bình thường, CORE trả lời một câu hỏi đóng riêng: tin nhắn có xin nhạc nền không và là loại nào. Câu hỏi cũ về clip giữ nguyên từng chữ.
+- **Loại nhạc không nằm trong mô tả cảnh**, nếu không mô hình quay phim có thể vẽ luôn cây đàn.
+- **Làm trước thẻ duyệt, lúc CORE còn chạy**, nên thời gian dừng chat không đổi. CORE viết mô tả phong cách; máy chủ luôn thêm "không giọng hát"; ACE Music làm bản nhạc dài bằng clip.
+- **Trộn trong sandbox FFmpeg:** nhạc ở mức 35%, tự nhỏ thêm khi có người nói, và tắt dần trong 1,5 giây cuối. Giọng nói giữ nguyên mức. Clip không có lời thoại thì nhạc ở mức 80%.
+- **Không làm được nhạc thì clip vẫn đi tiếp**, và thẻ chờ duyệt nói rõ video sẽ không có nhạc, để người dùng hủy nếu muốn.
+- **Ghi công:** câu trả lời kèm clip ghi "Nhạc nền được tạo bằng ACE Music", theo giấy phép của model.
+- **An toàn:** nhạc không có lời, nên ô loại nhạc không đi qua bộ lọc câu nhờ. Mô tả cảnh vẫn được lọc như trước. Log không có loại nhạc hay phong cách.
+
+Kết quả thử khi phát triển, trên máy thật:
+
+| Phép thử | Kết quả |
+|---|---|
+| Nhận ra ý muốn có nhạc nền, 32 câu tự soạn (16 có, 16 không) | 31 đúng; câu sai là "em bé nhảy múa theo điệu nhạc" |
+| Làm nhạc cho clip 18,9 giây và clip 5 giây | 12,9 và 12,2 giây |
+| Trộn vào một clip năm người đã quay | mức cao nhất −5,3 dB khi chỉ có giọng, −5,1 dB khi có nhạc; không vỡ tiếng |
+
+Chưa quay một clip mới có nhạc nền trong app; việc đó cần một lần bấm duyệt.
 
 ## 4. An toàn
 

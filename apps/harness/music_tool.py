@@ -51,9 +51,9 @@ MODEL_LABEL = "ACE Music V1 Flash"
 LYRIC_LINES = 2
 # Two lines this alike, without diacritics, are the same line (difflib ratio).
 SAME_LINE = 0.8
-# Each of the two attempts; 2048 tokens hold about 40 Vietnamese lyric lines and the JSON around.
+# Each of the two attempts; 3072 tokens hold the lyrics of a song of five minutes.
 PLAN_SECONDS = 60
-PLAN_TOKENS = 2048
+PLAN_TOKENS = 3072
 PLAN_ATTEMPTS = 2
 
 SCREEN = (

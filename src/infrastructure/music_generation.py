@@ -3,8 +3,9 @@
 The CLI is the one scripts/build_audio_cpp.sh --model-set ace_music installs. It runs once per job
 in the bubblewrap sandbox lip sync already uses: no network, no host environment, the build and
 the GGUF read-only, only the NVIDIA device nodes and a fresh /out. It runs beside CORE under the
-short GPU lease, which is never waited for. The finished WAV becomes an MP3 in a second sandbox
-without a GPU, after the lease went back; the WAV is removed with the job directory.
+short GPU lease, which is never waited for. The finished WAV loses its silent end and becomes an
+MP3 in a second sandbox without a GPU, after the lease went back; the WAV is removed with the job
+directory. A clip that wants background music gets the WAV itself (ADR-235 §3).
 
 Style, lyrics and paths never reach logs; audio.cpp takes the words as arguments, so its output,
 which may repeat them, is discarded.
@@ -25,7 +26,7 @@ from functools import cached_property, partial
 from pathlib import Path
 
 from src.application.ports.media_generation import GeneratedMedia, GenerationError
-from src.application.services.media_audio import PCM, wav_info
+from src.application.services.media_audio import PCM, pcm16_wav, sounding, wav_info
 from src.infrastructure.image_generation import LocalImageBackend, available_memory_mib
 from src.infrastructure.lipsync import (
     CONFIG_BYTES,
@@ -94,6 +95,8 @@ SAMPLE_RATE, CHANNELS, BITS = 48000, 2, 16
 WAV_SECOND_BYTES = SAMPLE_RATE * CHANNELS * BITS // 8
 # The model may end a song early; below this it is a failed take, not a song.
 MIN_SONG_SECONDS = 5
+# Kept after the last sound: long songs ended in seconds of silence (measured, ADR-234 §4).
+TAIL_SECONDS = 1
 # The CLI unpacks about 49 MB of tokenizers from the GGUF into /tmp under the same file-size limit.
 SIDECAR_BYTES = 64 * MIB
 MP3_KBPS = 192
@@ -247,7 +250,7 @@ def song_command(
     return command + ["--seed", str(seed), "--out", "/out/music.wav"]
 
 
-def mp3_command(wav, out, max_bytes, comment):
+def mp3_command(wav, out, max_bytes, comment, duration):
     """Return the bubblewrap command that turns the WAV into one MP3; no network and no GPU."""
     command = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session"]
     command += ["--cap-drop", "ALL", "--clearenv", "--ro-bind", "/usr", "/usr"]
@@ -260,6 +263,7 @@ def mp3_command(wav, out, max_bytes, comment):
     command += ["/usr/bin/prlimit", f"--cpu={MP3_SECONDS * 2}", "--nofile=256"]
     command += [f"--fsize={max_bytes}", "--core=0", "--", "/usr/bin/ffmpeg"]
     command += ["-nostdin", "-v", "error", "-f", "wav", "-i", "/in/music.wav"]
+    command += ["-t", f"{duration:.3f}"]
     command += ["-map", "0:a:0", "-map_metadata", "-1", "-fflags", "+bitexact"]
     command += ["-c:a", "libmp3lame", "-b:a", f"{MP3_KBPS}k"]
     # Without a label the file carries no tag block at all.
@@ -283,10 +287,14 @@ def read_output(path, limit):
         raise GenerationError("music_output_invalid") from None
 
 
-def song_seconds(path, seconds):
-    """Return the length of the finished WAV; refuse another format and a take that is too short."""
+def song_part(path, seconds):
+    """Return (WAV bytes, its WavInfo, first and last sample frame to keep) of a finished take.
+
+    The silent end goes, but for a second. Refuse another format and a take that is too short.
+    """
+    content = read_output(path, wav_limit(seconds))
     try:
-        info = wav_info(read_output(path, wav_limit(seconds)))
+        info = wav_info(content)
     except ValueError:
         raise GenerationError("music_output_invalid") from None
     if (info.format_tag, info.sample_rate, info.channels, info.bits) != (
@@ -294,9 +302,29 @@ def song_seconds(path, seconds):
         SAMPLE_RATE,
         CHANNELS,
         BITS,
-    ) or info.duration < MIN_SONG_SECONDS:
+    ):
         raise GenerationError("music_output_invalid")
-    return info.duration
+    part = sounding(content, info)
+    if part is None:
+        raise GenerationError("music_output_invalid")
+    first, last = part
+    last = min(info.frames, last + TAIL_SECONDS * SAMPLE_RATE)
+    if last < MIN_SONG_SECONDS * SAMPLE_RATE:
+        raise GenerationError("music_output_invalid")
+    return content, info, first, last
+
+
+def song_seconds(path, seconds):
+    """Return how much of the finished WAV becomes the song."""
+    return song_part(path, seconds)[3] / SAMPLE_RATE
+
+
+def song_wav(path, seconds):
+    """Return (WAV from the first sound to the end, its length) for a clip's background music."""
+    content, info, first, last = song_part(path, seconds)
+    size = CHANNELS * BITS // 8
+    part = content[info.start + first * size : info.start + last * size]
+    return pcm16_wav(part, SAMPLE_RATE, CHANNELS), (last - first) / SAMPLE_RATE
 
 
 def mp3_limit(duration):
@@ -521,7 +549,7 @@ class AceMusicBackend:
         finally:
             self.release_lease(lease)
 
-    async def run_job(self, request, progress):
+    async def run_job(self, request, progress, wav_only=False):
         """Make the WAV on the GPU, then the MP3 on the CPU; the job directory never outlives it."""
         style, lyrics = check_request(request, self.config.envelope)
         model = await asyncio.to_thread(self.find_model)
@@ -537,11 +565,17 @@ class AceMusicBackend:
                 path.parent.mkdir(mode=0o700)
             self.report(progress, "synthesizing")
             await self.render(request, style, lyrics, seed, model, bin_dir, wav.parent)
+            if wav_only:
+                content, duration = await asyncio.to_thread(
+                    song_wav, wav, request.seconds
+                )
+                return content, duration, seed
             duration = await asyncio.to_thread(song_seconds, wav, request.seconds)
             self.report(progress, "muxing")
             comment = disclosure_description("trained") if self.label else ""
             await self.run_sandbox(
-                mp3_command(wav, mp3.parent, mp3_limit(duration), comment), MP3_SECONDS
+                mp3_command(wav, mp3.parent, mp3_limit(duration), comment, duration),
+                MP3_SECONDS,
             )
             content = await asyncio.to_thread(read_mp3, mp3, duration)
         except OSError:
@@ -552,8 +586,11 @@ class AceMusicBackend:
                 LOGGER.warning("music_job_cleanup_incomplete")
         return content, duration, seed
 
-    async def generate(self, request, *, progress=None):
-        """Return one MP3 or raise a finite GenerationError; cancellation retires the sandbox."""
+    async def generate(self, request, *, progress=None, wav_only=False):
+        """Return one MP3 or raise a finite GenerationError; cancellation retires the sandbox.
+
+        ``wav_only`` returns the WAV without its silent start, for the sound track of a clip.
+        """
         if self.admission.locked():
             raise GenerationError("music_busy")
         async with self.admission:
@@ -564,7 +601,9 @@ class AceMusicBackend:
                 if not state.ready:
                     LOGGER.warning("music_refused reason=%s", state.reason)
                     raise GenerationError("music_unavailable")
-                content, duration, seed = await self.run_job(request, progress)
+                content, duration, seed = await self.run_job(
+                    request, progress, wav_only
+                )
                 code, size = "ok", len(content)
             except GenerationError as error:
                 code = error.code
@@ -579,7 +618,7 @@ class AceMusicBackend:
                 )
         return GeneratedMedia(
             content,
-            "audio/mpeg",
+            "audio/wav" if wav_only else "audio/mpeg",
             self.model_id,
             self.model_revision,
             details=dict(

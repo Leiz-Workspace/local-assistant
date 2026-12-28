@@ -36,7 +36,7 @@ test("the form says that chat stops and that the clip needs approval", () => {
   assert.deepEqual(byTag(field(form, "video-size"), "option").map((item) => item.textContent), ["Ngang (832×480)", "Dọc (480×832)"]);
   assert.equal(byTag(field(form, "video-seconds"), "option").length, 5);
   const { pictures, ...read } = form.read();
-  assert.deepEqual(read, { prompt: "con mèo", width: 832, height: 480, seconds: 5, talk: false, pictureId: null, picture: null, consent: false, uploading: false, framed: false });
+  assert.deepEqual(read, { prompt: "con mèo", width: 832, height: 480, seconds: 5, talk: false, music: false, musicKind: "", pictureId: null, picture: null, consent: false, uploading: false, framed: false });
 });
 
 test("the form keeps what the sentence or an earlier try asked for", () => {
@@ -329,4 +329,20 @@ test("the live line shows the script and who reads it", () => {
   assert.match(card.textContent, /Giọng đọc: Bố \(Minh Đức\)/);
   assert.match(card.textContent, /có lời thoại/);
   assert.ok(act(card, "video-review"));
+});
+
+test("the form offers background music only on a host that can make it", () => {
+  assert.equal(field(videoForm({ capability: READY }), "video-music"), undefined);
+  const form = videoForm({ capability: { ...TALKING, music: true } });
+  const music = field(form, "video-music");
+  const kind = field(form, "video-music-kind");
+  assert.deepEqual([music.checked, form.read().music], [false, false]);
+  music.checked = true;
+  music.dispatch("change");
+  kind.value = "piano nhẹ";
+  assert.deepEqual([form.read().music, form.read().musicKind], [true, "piano nhẹ"]);
+  // What the message asked for is filled in, also when the last try lost its music.
+  const again = videoForm({ capability: { ...TALKING, music: true }, values: { music: "failed", musicKind: "jazz" } }).read();
+  assert.deepEqual([again.music, again.musicKind], [true, "jazz"]);
+  assert.equal(videoForm({ capability: READY, values: { music: true } }).read().music, false);
 });

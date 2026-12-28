@@ -99,6 +99,39 @@ async def test_a_cancelled_question_stays_cancelled():
         await request_intent.wants_song(Reader(asyncio.CancelledError()), "x")
 
 
+class Answers:
+    """Fake CORE that answers one question after another."""
+
+    def __init__(self, *replies):
+        self.replies, self.asked = list(replies), []
+
+    async def plan(self, messages, *, schema, **options):
+        self.asked.append((messages[0]["content"], schema))
+        return json.dumps(self.replies.pop(0)), {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply,music",
+    [
+        (dict(background_music=True, kind=" piano  nhẹ "), "piano nhẹ"),
+        (dict(background_music=True, kind=""), ""),
+        (dict(background_music=False, kind="piano"), None),
+        (dict(nothing=1), None),
+    ],
+)
+async def test_background_music_is_asked_about_on_its_own(reply, music):
+    reader = Answers(CLIP, reply)
+    wish = await request_intent.clip_wish(reader, "Làm clip mưa", False, True)
+    # The scene stays as it was, or the video model would film the instruments.
+    assert (wish.scene, wish.music) == ("mưa rơi", music)
+    # Nothing more is asked for other messages, nor by a host without the song model.
+    other = Answers(CLIP | {"wants_clip": False})
+    assert await request_intent.clip_wish(other, "x", False, True) is None
+    plain = Answers(CLIP)
+    assert (await request_intent.clip_wish(plain, "x")).music is None
+
+
 def request_for(monkeypatch, reader, available=True, talk=False):
     """A request whose app has a clip maker, and the service that reads messages."""
     service = SimpleNamespace(inference=reader, admission=asyncio.Lock())
@@ -127,6 +160,7 @@ async def test_the_route_reads_a_message_and_frees_the_model(monkeypatch):
             "portrait": True,
             "from_picture": True,
             "talk": False,
+            "music": None,
         }
     }
     assert not service.admission.locked()
