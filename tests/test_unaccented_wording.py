@@ -397,7 +397,11 @@ async def test_the_file_is_planned_from_the_users_own_line(
 
 @needs_sandbox
 @pytest.mark.asyncio
-async def test_a_workbook_keeps_the_columns_of_the_wording(tmp_path):
+async def test_a_workbook_keeps_the_columns_of_the_wording(tmp_path, monkeypatch):
+    async def no_cost_list(tools, call):
+        """Another kind of sheet than a cost list (ADR-233 §2.5)."""
+
+    monkeypatch.setattr("apps.harness.document_tools.cost_plan", no_cost_list)
     plan = {
         "title": "Thu chi",
         "sheets": [{"name": "Chi", "header": True, "rows": [["Ngày"], ["1"]]}],

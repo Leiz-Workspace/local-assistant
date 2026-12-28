@@ -153,8 +153,12 @@ def test_a_file_is_planned_with_the_picture_only_when_needed(needed, monkeypatch
         seen_evidence.append(tuple(call.evidence))
         raise document_tools.CreationFailure("stop")
 
+    async def no_cost_list(tools, call):
+        seen_evidence.append(tuple(call.evidence))
+
     asked = Asked('{"needs_picture": %s}' % str(needed).lower())
     monkeypatch.setattr(document_tools, "write_plan", write_plan)
+    monkeypatch.setattr(document_tools, "cost_plan", no_cost_list)
     monkeypatch.setattr(document_tools, "planner", lambda tools: asked)
     call = chat_tools.ToolCall(
         "xlsx", "Bảng chi phí", messages=({"role": "user", "content": ""},)
@@ -163,7 +167,8 @@ def test_a_file_is_planned_with_the_picture_only_when_needed(needed, monkeypatch
     tools = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
     with pytest.raises(document_tools.CreationFailure):
         asyncio.run(document_tools.planned_file(tools, uuid4(), call, "xlsx"))
-    assert seen_evidence == [(OLD,) if needed else ()]
+    # Both steps that plan the sheet see the same evidence.
+    assert seen_evidence == [(OLD,) if needed else ()] * 2
 
 
 def test_a_creation_command_hands_the_picture_to_its_plan():
