@@ -185,3 +185,14 @@ Khi viết hướng dẫn cho app ngoài mạng, mỗi endpoint đã được g�
 - Web mở trên chính máy này (loopback) dùng phiên riêng, gắn với digest trong `ASSISTANT_AUTH_FILE`.
 - **Lỗi đã sửa:** từ #284, khi bật khóa thì mọi phiên đều bị đối chiếu với kho khóa. Phiên loopback không có trong kho khóa nên bị 401 `ui_session_required`: tạo phiên trả 200 nhưng web vẫn báo "Chưa có phiên". Nay chỉ request qua proxy mới đối chiếu với kho khóa; request loopback đối chiếu với tệp xác thực như trước #284.
 - Cookie loopback mang qua proxy vẫn bị từ chối. Test: `test_the_loopback_ui_keeps_its_session_with_keys_on`.
+
+## Phụ lục 6: tìm web cho khóa (2026-12-28)
+
+- **Yêu cầu:** chủ dự án muốn có endpoint tìm web để người khác nối vào.
+- **Quyết định:** `POST /api/v1/harness/web/search`, body `{"query"}`, trả `{"query", "count", "results": [{"title", "url", "snippet"}]}`, tối đa 5 kết quả. Dùng lại đúng dịch vụ tìm web của chat (SearXNG: Yandex trước, Mwmbl dự phòng); không gọi model, không mở trang.
+- **Không mở `POST /api/v1/web/search` có sẵn:** route đó gọi CORE để viết câu trả lời và chỉ nhận bearer của chủ từ loopback.
+- **Giữ nguyên giới hạn của dịch vụ:** 4 lần mỗi phút cho mỗi principal, 16 lần cho cả máy chủ, mỗi lúc một lần tìm. Nới ra thì IP của máy chủ dễ bị Yandex chặn, và chat của chủ cũng mất tìm web.
+- **Chờ lượt:** trước đây có lần tìm khác đang chạy là bị từ chối ngay. Nay route này và `/search` trong chat chờ tối đa 5 giây, để app ngoài không làm hỏng lần tìm của chủ. Route cũ vẫn từ chối ngay.
+- **Rủi ro chấp nhận:** bốn principal cùng dùng hết 4 lần mỗi phút thì hết 16 lần chung, chủ phải chờ tới phút sau. Khi cấp nhiều khóa thì cần dành riêng một phần cho chủ.
+- **Riêng tư:** log không ghi câu tìm; lỗi kiểm dữ liệu không trả lại nội dung đã gửi. Câu tìm được gửi tới Yandex hoặc Mwmbl, như khi chat tìm web.
+- **Rollback:** bỏ dòng `/web/search` khỏi `ALLOWED`.

@@ -33,6 +33,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 import idna
 
 from apps.api.services.files import file_io
+from apps.api.services.web_search import SLOT_WAIT_SECONDS
 from apps.harness import (
     docx_edit_tool,
     document_tools,
@@ -1818,7 +1819,10 @@ class ChatTools:
             raise ToolFailure("search_unavailable")
         started = asyncio.get_running_loop().time()
         try:
-            payload = await service.snippets(owner, call.argument)
+            # An outside app's search may hold the one slot for a moment (ADR-229 appendix 6).
+            payload = await service.snippets(
+                owner, call.argument, wait=SLOT_WAIT_SECONDS
+            )
         except WebSearchError as error:
             raise ToolFailure(error.code, error.status_code) from None
         hits = payload["hits"]

@@ -17,13 +17,16 @@ from apps.harness import api_docs, api_keys, tailnet
 from apps.harness import browser as browser_module
 from apps.harness.main import compose
 from scripts import aevra_stack as guard
+from src.application.ports.search import SearchBatch
 from tests.test_harness_tailnet import (
     LOOPBACK_REQUESTS,
     loopback_fingerprints,
     single_principal,
 )
 from tests.test_agent_create_tools import agent_client, answer
+from tests.test_chat_tools import search_service
 from tests.test_product_harness import FixtureInference, fixture_assets
+from tests.test_search_pipeline import hit
 
 LOGGER = logging.getLogger(__name__)
 PREFIX = "/api/v1/harness"
@@ -932,3 +935,122 @@ def test_the_loopback_ui_keeps_its_session_with_keys_on(
         gone = client.get(PREFIX + "/status", headers=ui)
         assert gone.status_code == 401
         assert detail_code(gone) == "ui_session_required"
+
+
+# --- web search (appendix 6) ------------------------------------------------------------------
+
+SEARCH = PREFIX + "/web/search"
+
+
+@pytest.mark.parametrize("through", [{}, TUNNEL])
+def test_a_key_searches_the_web_without_a_model_call(
+    auth_settings, tmp_path, monkeypatch, key_file, caplog, through
+):
+    caplog.set_level(logging.INFO)
+    key, _ = mint(key_file)
+    enable(monkeypatch, key_file)
+    service = search_service()
+    with client_for(build(tmp_path)) as client:
+        client.app.state.web_search_service = service
+        response = client.post(
+            SEARCH,
+            headers={**bearer(key), **through},
+            json={"query": "  Atlas   PRIVATE-QUERY "},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "query": "Atlas PRIVATE-QUERY",
+        "count": 1,
+        "results": [
+            {
+                "title": "Atlas release",
+                "url": "https://example.org/atlas",
+                "snippet": hit().snippet,
+            }
+        ],
+    }
+    assert response.headers["cache-control"] == "private, no-store"
+    assert service.pipeline.inference.calls == []
+    assert "PRIVATE-QUERY" not in caplog.text and key not in caplog.text
+
+
+def test_a_web_search_without_results_is_an_empty_list(
+    auth_settings, tmp_path, monkeypatch, key_file
+):
+    key, _ = mint(key_file)
+    enable(monkeypatch, key_file)
+    with client_for(build(tmp_path)) as client:
+        client.app.state.web_search_service = search_service(SearchBatch("fixture", ()))
+        response = client.post(SEARCH, headers=bearer(key), json={"query": "atlas"})
+    assert response.status_code == 200
+    assert response.json() == {"query": "atlas", "count": 0, "results": []}
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({}, "web_search_request_invalid"),
+        ({"query": ""}, "web_search_request_invalid"),
+        ({"query": 7}, "web_search_request_invalid"),
+        ({"query": "x" * 513}, "web_search_request_invalid"),
+        ({"query": "SECRET", "engine": "bing"}, "web_search_request_invalid"),
+        ({"query": "ắ" * 200}, "web_search_query_invalid"),
+        ({"query": "   "}, "web_search_query_invalid"),
+        ({"query": "a\nb"}, "web_search_query_invalid"),
+        ({"query": "!bing atlas"}, "web_search_selector_forbidden"),
+    ],
+)
+def test_a_bad_web_search_is_refused_without_a_provider_call(
+    auth_settings, tmp_path, monkeypatch, key_file, body, code
+):
+    key, _ = mint(key_file)
+    enable(monkeypatch, key_file)
+    service = search_service()
+    with client_for(build(tmp_path)) as client:
+        client.app.state.web_search_service = service
+        response = client.post(SEARCH, headers=bearer(key), json=body)
+    assert response.status_code == 422 and detail_code(response) == code
+    assert "SECRET" not in response.text
+    assert service.pipeline.provider.calls == []
+
+
+def test_web_search_quota_is_per_key_and_answers_retry_after(
+    auth_settings, tmp_path, monkeypatch, key_file
+):
+    first, _ = mint(key_file, name="first-app")
+    second, _ = mint(key_file, name="second-app")
+    enable(monkeypatch, key_file)
+    with client_for(build(tmp_path)) as client:
+        client.app.state.web_search_service = search_service()
+
+        def search(key):
+            return client.post(SEARCH, headers=bearer(key), json={"query": "atlas"})
+
+        assert [search(first).status_code for _ in range(4)] == [200] * 4
+        refused = search(first)
+        assert refused.status_code == 429
+        assert detail_code(refused) == "web_search_rate_limited"
+        assert 1 <= int(refused.headers["retry-after"]) <= 60
+        assert search(second).status_code == 200
+
+
+def test_web_search_reports_a_failed_or_missing_provider(
+    auth_settings, tmp_path, monkeypatch, key_file
+):
+    key, _ = mint(key_file)
+    enable(monkeypatch, key_file)
+    service = search_service()
+    service.pipeline.provider.error = RuntimeError("private-upstream")
+    with client_for(build(tmp_path)) as client:
+        client.app.state.web_search_service = service
+        failed = client.post(SEARCH, headers=bearer(key), json={"query": "atlas"})
+        client.app.state.web_search_service = None
+        missing = client.post(SEARCH, headers=bearer(key), json={"query": "atlas"})
+        assert (
+            client.post(SEARCH, headers=TUNNEL, json={"query": "a"}).status_code == 403
+        )
+        assert client.get(SEARCH, headers=bearer(key)).status_code == 403
+    assert failed.status_code == 503 and "private-upstream" not in failed.text
+    assert detail_code(failed) == "web_search_provider_unavailable"
+    assert missing.status_code == 503
+    assert detail_code(missing) == "web_search_unavailable"

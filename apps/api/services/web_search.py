@@ -15,6 +15,8 @@ from src.application.services.web_search_policy import (
 
 logger = logging.getLogger(__name__)
 create_task = asyncio.create_task
+# How long a chat search or an outside app's search waits for the one slot (ADR-229 appendix 6).
+SLOT_WAIT_SECONDS = 5
 
 
 class WebSearchService:
@@ -30,21 +32,28 @@ class WebSearchService:
         logger.info("web_search_service_initialized")
 
     @asynccontextmanager
-    async def operation(self, owner, query, *, model=True):
+    async def operation(self, owner, query, *, model=True, wait=0):
         """Charge one admitted explicit query and retain its slot until the response closes its context.
 
         ``model=False`` runs only the provider stage and yields validated snippets (ADR-202 chat tools).
+        ``wait`` is how many seconds to wait for a held slot; 0 refuses at once.
         """
         if not isinstance(owner, UUID):
             raise WebSearchError("web_search_owner_invalid")
         normalized = normalize_query(query)
         if self.closing:
             raise WebSearchError("web_search_unavailable")
-        if self.admission.locked():
+        if self.admission.locked() and wait <= 0:
             raise WebSearchError("web_search_busy", retry_after=1)
-        await self.admission.acquire()
+        try:
+            async with asyncio.timeout(wait if wait > 0 else None):
+                await self.admission.acquire()
+        except TimeoutError:
+            raise WebSearchError("web_search_busy", retry_after=1) from None
         caller, work = asyncio.current_task(), None
         try:
+            if self.closing:
+                raise WebSearchError("web_search_unavailable")
             self.quota.charge(owner)
             self.operations.add(caller)
             pending = (
@@ -93,9 +102,9 @@ class WebSearchService:
             self.admission.release()
             logger.info("web_search_operation_closed")
 
-    async def snippets(self, owner, query):
+    async def snippets(self, owner, query, *, wait=0):
         """Return validated provider snippets for one charged query, releasing the slot on return."""
-        async with self.operation(owner, query, model=False) as result:
+        async with self.operation(owner, query, model=False, wait=wait) as result:
             return result
 
     async def shutdown(self):

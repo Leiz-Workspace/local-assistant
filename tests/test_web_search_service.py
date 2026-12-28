@@ -242,3 +242,41 @@ async def test_shutdown_cancels_owned_request_and_closes_before_rejecting_new_wo
         async with current.operation(uuid4(), "another"):
             pytest.fail("closed service admitted work")
     await current.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_bounded_wait_takes_the_slot_when_it_frees_and_gives_up_otherwise():
+    """Queue a second search only for its own wait, without charging one that gives up."""
+    current = service()
+    provider = current.pipeline.provider
+    provider.release = asyncio.Event()
+    first = asyncio.create_task(current.snippets(uuid4(), "atlas"))
+    await provider.started.wait()
+    with pytest.raises(WebSearchError, match="web_search_busy") as refused:
+        await current.snippets(uuid4(), "second", wait=0.01)
+    assert refused.value.retry_after == 1 and current.quota.total == 1
+    second = asyncio.create_task(current.snippets(uuid4(), "third", wait=5))
+    await asyncio.sleep(0)
+    provider.release.set()
+    assert (await first)["query"] == "atlas"
+    assert (await second)["query"] == "third"
+    assert current.quota.total == 2 and not current.admission.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_search_is_refused_after_shutdown_and_cancels_cleanly():
+    """Never start provider work for a waiter that outlived the service or its own caller."""
+    current = service()
+    await current.admission.acquire()
+    late = asyncio.create_task(current.snippets(uuid4(), "late", wait=5))
+    gone = asyncio.create_task(current.snippets(uuid4(), "gone", wait=5))
+    await asyncio.sleep(0)
+    gone.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await gone
+    await current.shutdown()
+    current.admission.release()
+    with pytest.raises(WebSearchError, match="web_search_unavailable"):
+        await late
+    assert not current.admission.locked() and not current.operations
+    assert current.quota.total == 0 and current.pipeline.provider.calls == []

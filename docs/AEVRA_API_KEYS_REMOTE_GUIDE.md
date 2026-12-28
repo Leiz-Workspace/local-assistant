@@ -65,7 +65,7 @@ Bỏ phần `/api/v1/harness` khỏi địa chỉ gốc rồi mở bằng trình
 1. Bấm **Authorize** ở đầu trang, dán khóa vào ô `AevraKey (apiKey)`, bấm **Authorize** lần nữa rồi **Close**. Ổ khóa cạnh mỗi endpoint chuyển sang khóa đóng.
 2. Mở một endpoint, sửa body mẫu nếu cần, rồi bấm **Execute**. Ô nhập đã mở sẵn, không cần bấm Try it out.
 
-Endpoint được chia nhóm theo việc: Bắt đầu, Chat, LLM thuần, Gửi file, Tài liệu Aevra tạo, Trí nhớ, Thẻ duyệt. Mọi endpoint ghi body đều có sẵn body mẫu. Mục `POST /attachments/extract` có nút chọn file và ô `X-Aevra-Filename` để điền tên file. Nếu Execute trả 403 `tailnet_proxy_required`, nghĩa là chưa Authorize.
+Endpoint được chia nhóm theo việc: Bắt đầu, Chat, LLM thuần, Tìm web, Gửi file, Tài liệu Aevra tạo, Trí nhớ, Thẻ duyệt. Mọi endpoint ghi body đều có sẵn body mẫu. Mục `POST /attachments/extract` có nút chọn file và ô `X-Aevra-Filename` để điền tên file. Nếu Execute trả 403 `tailnet_proxy_required`, nghĩa là chưa Authorize.
 
 Khóa chỉ nằm trong tab đang mở: tải lại trang là mất, và không được lưu trên máy. Với `/chat/stream` và `/v1/chat/completions`, Swagger chờ hết stream rồi mới hiện kết quả.
 
@@ -79,6 +79,7 @@ Khóa chỉ nằm trong tab đang mở: tải lại trang là mất, và không 
 |---|---|---|
 | Chat | `POST /chat/stream`, `POST /chat` | Hỏi đáp. Aevra tự dùng tool (tìm web, tính toán, đọc file, tạo tài liệu…) |
 | LLM thuần | `POST /v1/chat/completions` (**không** có `/api/v1/harness` phía trước) | Gọi thẳng model, dạng OpenAI: không agent, không tool, không trí nhớ (mục 3.9) |
+| Tìm web | `POST /web/search` | Lấy thẳng kết quả tìm trên web (tiêu đề, URL, đoạn trích), không qua model (mục 3.10) |
 | File đính kèm | `POST /attachments/extract`, `GET /files`, `GET /files/{id}`, `DELETE /files/{id}` | Gửi PDF, ảnh, Word, Excel, văn bản cho Aevra đọc |
 | Tài liệu Aevra tạo | `GET /artifacts`, `GET /artifacts/{id}`, `GET /artifacts/{id}/content`, `DELETE /artifacts/{id}` | Tải về file Aevra làm ra (Markdown, Word, Excel…) |
 | Trí nhớ | `GET /memory`, `POST /memory/entries`, `PATCH /memory/entries/{id}`, `DELETE /memory/entries/{id}`, `GET /memory/changes`, `POST /memory/changes/{id}/undo`, `POST /memory/proposals/{id}/accept`, `POST /memory/proposals/{id}/reject`, `POST /memory/reset` | Điều Aevra nhớ về người dùng qua các lượt |
@@ -284,6 +285,28 @@ for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.
 
 Lượt LLM thuần tính chung vào số lượt chạy cùng lúc của khóa, như `/chat`.
 
+### 3.10 Tìm web
+
+Dùng khi app chỉ cần kết quả tìm kiếm để tự xử lý. Không gọi model, nên không phải chờ GPU. Muốn Aevra tự tìm rồi trả lời thành câu thì dùng `/chat/stream`.
+
+```bash
+curl -s "$AEVRA/web/search" \
+  -H "X-API-Key: $AEVRA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"query":"Luật Đất đai 2024 điểm mới"}'
+```
+
+```json
+{"query": "Luật Đất đai 2024 điểm mới", "count": 5,
+ "results": [{"title": "…", "url": "https://…", "snippet": "…"}]}
+```
+
+- **`query`:** bắt buộc, là trường duy nhất. Một dòng, tối đa 512 byte UTF-8 (chữ tiếng Việt có dấu chiếm 2–3 byte). Không từ nào được bắt đầu bằng `!` hoặc `:`.
+- **`results`:** tối đa 5 kết quả. Không tìm thấy gì thì vẫn trả `200`, với `count` là 0.
+- **`snippet`:** đoạn trích do công cụ tìm kiếm đưa ra; Aevra chưa mở trang đó.
+- **Nội dung không đáng tin:** `title` và `snippet` do trang web bên ngoài viết. Nếu đưa vào prompt của một model khác, hãy coi là dữ liệu, không phải chỉ dẫn.
+- **Giới hạn:** mỗi khóa **4 lần tìm mỗi phút**, tính cả các lần Aevra tự tìm khi chat bằng khóa đó. Cả máy chủ có tối đa 16 lần mỗi phút. Quá thì trả `429 web_search_rate_limited`; chờ theo `Retry-After`.
+- **Thời gian:** thường vài giây, tối đa khoảng 15 giây. Mỗi lúc máy chủ chỉ chạy một lần tìm; nếu phải chờ quá 5 giây thì trả `429 web_search_busy`, gửi lại sau.
+
 ## 4. Ví dụ mã
 
 ### Python (httpx)
@@ -409,6 +432,9 @@ Lỗi do Aevra trả có dạng `{"detail": {"code": "…"}}`. Các lỗi `524`,
 | 403 | `tailnet_proxy_required`, `proxy_key_required` | Request không kèm khóa |
 | 429 | `api_key_rate_limited` | Quá số request mỗi phút; chờ đúng số giây trong header `Retry-After` |
 | 429 | `api_key_busy` | Khóa đã dùng hết số lượt chat chạy cùng lúc; chờ lượt trước xong |
+| 429 | `web_search_rate_limited`, `web_search_busy` | Quá số lần tìm web mỗi phút, hoặc đang có lần tìm khác; chờ theo `Retry-After` |
+| 422 | `web_search_request_invalid`, `web_search_query_invalid`, `web_search_selector_forbidden` | `query` thiếu, quá dài, có xuống dòng, hoặc có từ bắt đầu bằng `!` hay `:` |
+| 503, 504 | `web_search_provider_unavailable`, `web_search_unavailable`, `web_search_timeout` | Công cụ tìm kiếm không trả lời, hoặc máy chủ đang tắt tìm web; thử lại sau |
 | 503 | `api_keys_unavailable` | Lỗi phía máy chủ; báo chủ máy chủ |
 | 413, 415, 422 | `request_limit`, `json_required`, lỗi kiểm dữ liệu | Body quá lớn, sai kiểu nội dung, hoặc sai trường |
 | 524 | (Cloudflare) | Hơn khoảng 100 giây chưa có phản hồi. Chat: dùng `/chat/stream`. `/attachments/extract` với PDF quét nhiều chữ: gửi từng trang, vì đường này chỉ trả lời khi đọc xong cả tệp |
@@ -417,7 +443,7 @@ Lỗi do Aevra trả có dạng `{"detail": {"code": "…"}}`. Các lỗi `524`,
 ## 6. Giới hạn cần biết
 
 - **Một GPU dùng chung.** Lượt chat xếp hàng cùng người dùng khác, và stream báo `event: status` trong lúc chờ. Đặt thời gian chờ đọc dài, khoảng 10 phút.
-- **Giới hạn theo khóa.** Mặc định 30 request mỗi phút và 2 lượt chat chạy cùng lúc. Cần nhiều hơn thì hỏi chủ máy chủ.
+- **Giới hạn theo khóa.** Mặc định 30 request mỗi phút và 2 lượt chat chạy cùng lúc; riêng tìm web là 4 lần mỗi phút. Cần nhiều hơn thì hỏi chủ máy chủ.
 - **Địa chỉ gốc có thể đổi** khi máy chủ khởi động lại. Đọc địa chỉ từ cấu hình; khi gặp `530` hoặc `1033` thì thử lại hoặc báo lỗi rõ ràng.
 - **Chưa có:** giao diện web, voice, tạo ảnh và video, kết nối Google, chạy code trong thư mục dự án, và API dạng Anthropic. Dạng OpenAI chỉ có cho LLM thuần (mục 3.9).
 

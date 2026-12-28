@@ -94,6 +94,8 @@ ALLOWED = (
     ("GET", rf"{API}/artifacts/{UUID_PART}/content"),
     ("DELETE", rf"{API}/artifacts/{UUID_PART}"),
     ("POST", LLM_PATH),
+    # ADR-229 appendix 6: public web results, no model call and no owner data.
+    ("POST", rf"{API}/web/search"),
 )
 RULES = tuple((method, re.compile(pattern)) for method, pattern in ALLOWED)
 # Turns that hold the single model slot; the per-key concurrency limit counts these only.
@@ -535,23 +537,29 @@ DOCS_TAGS = (
         'không trí nhớ. `"stream": false` trả một JSON có sẵn cả câu.',
     ),
     (
-        "4. Gửi file",
+        "4. Tìm web",
+        "Tìm trên web công khai, trả tối đa 5 kết quả gồm tiêu đề, URL và đoạn trích; "
+        "không qua model.",
+    ),
+    (
+        "5. Gửi file",
         "Gửi file để trích văn bản, rồi đưa vào lượt chat; xem và xóa file.",
     ),
-    ("5. Tài liệu Aevra tạo", "Tài liệu Aevra tạo trong lượt chat: xem, tải, xóa."),
-    ("6. Trí nhớ", "Đọc, thêm, sửa, xóa trí nhớ của khóa."),
-    ("7. Thẻ duyệt", "Thẻ chờ người xác nhận trước khi Aevra làm một việc."),
+    ("6. Tài liệu Aevra tạo", "Tài liệu Aevra tạo trong lượt chat: xem, tải, xóa."),
+    ("7. Trí nhớ", "Đọc, thêm, sửa, xóa trí nhớ của khóa."),
+    ("8. Thẻ duyệt", "Thẻ chờ người xác nhận trước khi Aevra làm một việc."),
 )
 DOCS_TAG_PREFIXES = (
     (f"{API}/status", 0),
     (f"{API}/models", 0),
     (f"{API}/chat", 1),
     (LLM_PATH, 2),
-    (f"{API}/attachments", 3),
-    (f"{API}/files", 3),
-    (f"{API}/artifacts", 4),
-    (f"{API}/memory", 5),
-    (f"{API}/approvals", 6),
+    (f"{API}/web", 3),
+    (f"{API}/attachments", 4),
+    (f"{API}/files", 4),
+    (f"{API}/artifacts", 5),
+    (f"{API}/memory", 6),
+    (f"{API}/approvals", 7),
 )
 CHAT_EXAMPLE = {
     "preset": "fast",
@@ -560,6 +568,7 @@ CHAT_EXAMPLE = {
 DOCS_EXAMPLES = {
     ("post", f"{API}/chat"): CHAT_EXAMPLE,
     ("post", f"{API}/chat/stream"): CHAT_EXAMPLE,
+    ("post", f"{API}/web/search"): {"query": "thời tiết Hà Nội hôm nay"},
     ("post", f"{API}/memory/entries"): {
         "text": "Người dùng thích câu trả lời ngắn gọn.",
         "kind": "preference",
