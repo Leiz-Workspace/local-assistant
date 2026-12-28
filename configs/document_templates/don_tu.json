@@ -5,6 +5,7 @@
    "id": "don-de-nghi",
    "name": "Đơn đề nghị (dùng chung)",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn đề nghị",
     "đơn kiến nghị",
@@ -113,6 +114,7 @@
    "id": "don-xin-xac-nhan",
    "name": "Đơn xin xác nhận",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn xin xác nhận",
     "đơn đề nghị xác nhận",
@@ -204,6 +206,7 @@
    "id": "don-khieu-nai",
    "name": "Đơn khiếu nại (Mẫu số 01)",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn khiếu nại",
     "đơn khiếu nại lần đầu",
@@ -358,6 +361,7 @@
    "id": "don-to-cao",
    "name": "Đơn tố cáo",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn tố cáo",
     "đơn tố giác"
@@ -466,6 +470,7 @@
    "id": "don-mat-giay-to",
    "name": "Đơn trình báo mất giấy tờ",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn trình báo mất giấy tờ",
     "đơn báo mất",
@@ -589,6 +594,7 @@
    "id": "don-mat-ho-chieu",
    "name": "Đơn trình báo mất hộ chiếu phổ thông (TK05)",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn trình báo mất hộ chiếu",
     "đơn báo mất hộ chiếu",
@@ -718,6 +724,7 @@
    "id": "giay-uy-quyen",
    "name": "Giấy ủy quyền (cá nhân)",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy ủy quyền",
     "giấy uỷ quyền"
@@ -858,6 +865,7 @@
    "id": "uy-quyen-khieu-nai",
    "name": "Giấy ủy quyền khiếu nại (Mẫu số 02)",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy ủy quyền khiếu nại"
    ],
@@ -964,6 +972,7 @@
    "id": "so-yeu-ly-lich",
    "name": "Sơ yếu lý lịch (tự thuật)",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "sơ yếu lý lịch",
     "sơ yếu lí lịch",
@@ -1154,6 +1163,7 @@
    "id": "giay-cam-ket",
    "name": "Giấy cam kết",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy cam kết",
     "bản cam kết",
@@ -1243,6 +1253,7 @@
    "id": "ban-tuong-trinh",
    "name": "Bản tường trình",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "bản tường trình",
     "đơn tường trình",
@@ -1325,6 +1336,7 @@
    "id": "di-chuc",
    "name": "Di chúc",
    "group": "Đơn từ cá nhân",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "di chúc"
    ],
@@ -1487,6 +1499,7 @@
    "id": "don-xin-viec",
    "name": "Đơn xin việc",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn xin việc",
     "đơn xin việc làm",
@@ -1594,6 +1607,7 @@
    "id": "don-nghi-phep",
    "name": "Đơn xin nghỉ phép",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn xin nghỉ phép",
     "đơn nghỉ phép",
@@ -1710,6 +1724,7 @@
    "id": "don-nghi-khong-luong",
    "name": "Đơn xin nghỉ không hưởng lương",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn xin nghỉ không lương",
     "đơn xin nghỉ không hưởng lương",
@@ -1806,6 +1821,7 @@
    "id": "don-thoi-viec",
    "name": "Đơn xin thôi việc",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn xin thôi việc",
     "đơn xin nghỉ việc",
@@ -1898,6 +1914,7 @@
    "id": "hop-dong-lao-dong",
    "name": "Hợp đồng lao động",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "hợp đồng lao động",
     "hợp đồng làm việc"
@@ -2099,6 +2116,7 @@
    "id": "hop-dong-thu-viec",
    "name": "Hợp đồng thử việc",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "hợp đồng thử việc",
     "thỏa thuận thử việc"
@@ -2282,6 +2300,7 @@
    "id": "quyet-dinh-tuyen-dung",
    "name": "Quyết định tuyển dụng",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "quyết định tuyển dụng",
     "quyết định tiếp nhận nhân viên",
@@ -2364,6 +2383,7 @@
    "id": "quyet-dinh-bo-nhiem",
    "name": "Quyết định bổ nhiệm",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "quyết định bổ nhiệm",
     "quyết định thăng chức"
@@ -2447,6 +2467,7 @@
    "id": "quyet-dinh-cham-dut-hop-dong",
    "name": "Quyết định chấm dứt hợp đồng lao động",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "quyết định chấm dứt hợp đồng lao động",
     "quyết định chấm dứt hợp đồng",
@@ -2542,6 +2563,7 @@
    "id": "bien-ban-ban-giao",
    "name": "Biên bản bàn giao",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "biên bản bàn giao",
     "biên bản bàn giao công việc",
@@ -2642,6 +2664,7 @@
    "id": "de-nghi-thanh-toan",
    "name": "Giấy đề nghị thanh toán",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy đề nghị thanh toán",
     "đơn đề nghị thanh toán",
@@ -2738,6 +2761,7 @@
    "id": "de-nghi-tam-ung",
    "name": "Giấy đề nghị tạm ứng",
    "group": "Lao động, văn phòng",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy đề nghị tạm ứng",
     "đơn đề nghị tạm ứng",

@@ -1,0 +1,595 @@
+{
+ "about": "Phân tích số liệu",
+ "templates": [
+  {
+   "id": "thong-ke-mo-ta",
+   "name": "Bảng thống kê số liệu",
+   "group": "Phân tích số liệu",
+   "use": "tính trung bình, trung vị, độ lệch chuẩn, lớn nhất, nhỏ nhất của một dãy số",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tk",
+     "name": "Số liệu",
+     "title": "THỐNG KÊ SỐ LIỆU",
+     "inputs": [
+      {
+       "key": "nd",
+       "label": "Nội dung số liệu"
+      },
+      {
+       "key": "n",
+       "label": "Số lượng mẫu",
+       "kind": "int",
+       "formula": "COUNT({gt:all})"
+      },
+      {
+       "key": "tb",
+       "label": "Trung bình",
+       "kind": "number",
+       "formula": "IFERROR(AVERAGE({gt:all}),\"\")"
+      },
+      {
+       "key": "tv",
+       "label": "Trung vị",
+       "kind": "number",
+       "formula": "IFERROR(MEDIAN({gt:all}),\"\")"
+      },
+      {
+       "key": "dl",
+       "label": "Độ lệch chuẩn",
+       "kind": "number",
+       "formula": "IFERROR(STDEV({gt:all}),\"\")"
+      },
+      {
+       "key": "max",
+       "label": "Lớn nhất",
+       "kind": "number",
+       "formula": "IF({$n}=0,\"\",MAX({gt:all}))"
+      },
+      {
+       "key": "min",
+       "label": "Nhỏ nhất",
+       "kind": "number",
+       "formula": "IF({$n}=0,\"\",MIN({gt:all}))"
+      }
+     ],
+     "charts": [
+      {
+       "type": "column",
+       "title": "Giá trị từng mẫu",
+       "names": "stt",
+       "values": [
+        "gt"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Tên mẫu, đối tượng",
+       "width": 26
+      },
+      {
+       "key": "gt",
+       "title": "Giá trị",
+       "kind": "number",
+       "width": 14
+      },
+      {
+       "key": "lech",
+       "title": "Lệch so với trung bình",
+       "kind": "number",
+       "width": 14,
+       "formula": "{gt}-{$tb}",
+       "when": [
+        "gt",
+        "$tb"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 30
+     }
+    }
+   ]
+  },
+  {
+   "id": "khao-sat",
+   "name": "Bảng tổng hợp khảo sát",
+   "group": "Phân tích số liệu",
+   "use": "kết quả khảo sát theo câu hỏi, năm mức từ rất không hài lòng đến rất hài lòng, điểm trung bình",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ks",
+     "name": "Khảo sát",
+     "title": "TỔNG HỢP KHẢO SÁT",
+     "unit": true,
+     "charts": [
+      {
+       "type": "bar",
+       "title": "Điểm trung bình từng câu",
+       "names": "cau",
+       "values": [
+        "tb"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "cau",
+       "title": "Câu hỏi",
+       "width": 42,
+       "write": true
+      },
+      {
+       "key": "m1",
+       "title": "Rất không hài lòng",
+       "kind": "int",
+       "width": 10
+      },
+      {
+       "key": "m2",
+       "title": "Không hài lòng",
+       "kind": "int",
+       "width": 10
+      },
+      {
+       "key": "m3",
+       "title": "Bình thường",
+       "kind": "int",
+       "width": 10
+      },
+      {
+       "key": "m4",
+       "title": "Hài lòng",
+       "kind": "int",
+       "width": 10
+      },
+      {
+       "key": "m5",
+       "title": "Rất hài lòng",
+       "kind": "int",
+       "width": 10
+      },
+      {
+       "key": "n",
+       "title": "Số trả lời",
+       "kind": "int",
+       "width": 9,
+       "formula": "SUM({m1}:{m5})",
+       "when": [
+        "cau"
+       ]
+      },
+      {
+       "key": "tb",
+       "title": "Điểm trung bình",
+       "kind": "number",
+       "width": 10,
+       "formula": "IF({n}=0,\"\",({m1}+2*{m2}+3*{m3}+4*{m4}+5*{m5})/{n})",
+       "when": [
+        "n"
+       ]
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ lệ hài lòng",
+       "kind": "percent",
+       "formula": "IF({n}=0,\"\",({m4}+{m5})/{n})",
+       "when": [
+        "n"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 10,
+      "suggest": 8
+     }
+    }
+   ]
+  },
+  {
+   "id": "so-sanh-tang-truong",
+   "name": "Bảng so sánh hai kỳ",
+   "group": "Phân tích số liệu",
+   "use": "so sánh số liệu kỳ này với kỳ trước, tăng giảm, phần trăm",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ss",
+     "name": "So sánh",
+     "title": "SO SÁNH HAI KỲ",
+     "unit": true,
+     "marks": [
+      {
+       "column": "lech",
+       "if": "AND({lech}<>\"\",{lech}<0)",
+       "color": "red"
+      },
+      {
+       "column": "lech",
+       "if": "AND({lech}<>\"\",{lech}>0)",
+       "color": "green"
+      }
+     ],
+     "charts": [
+      {
+       "type": "column",
+       "title": "Kỳ trước và kỳ này",
+       "names": "ten",
+       "values": [
+        "a",
+        "b"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Chỉ tiêu",
+       "width": 32
+      },
+      {
+       "key": "a",
+       "title": "Kỳ trước",
+       "kind": "number",
+       "width": 16,
+       "total": true
+      },
+      {
+       "key": "b",
+       "title": "Kỳ này",
+       "kind": "number",
+       "width": 16,
+       "total": true
+      },
+      {
+       "key": "lech",
+       "title": "Tăng, giảm",
+       "kind": "number",
+       "width": 16,
+       "formula": "{b}-{a}",
+       "when": [
+        "a",
+        "b"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Tăng, giảm (%)",
+       "kind": "rate",
+       "formula": "IF({a}=0,\"\",{lech}/{a})",
+       "when": [
+        "lech"
+       ]
+      },
+      {
+       "key": "nx",
+       "title": "Nhận xét",
+       "width": 30
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "pareto",
+   "name": "Bảng phân tích Pareto 80/20",
+   "group": "Phân tích số liệu",
+   "use": "xếp nguyên nhân, sản phẩm theo mức đóng góp, tỷ lệ lũy kế, nhóm A B C",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "p",
+     "name": "Pareto",
+     "title": "PHÂN TÍCH PARETO",
+     "marks": [
+      {
+       "column": "nhom",
+       "if": "{nhom}=\"A\"",
+       "color": "green"
+      }
+     ],
+     "charts": [
+      {
+       "type": "column",
+       "title": "Số lượng theo nguyên nhân",
+       "names": "ten",
+       "values": [
+        "sl"
+       ]
+      }
+     ],
+     "notes": [
+      "Nhóm A góp tới 80% tổng số, nhóm B tới 95%, còn lại là nhóm C."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Nguyên nhân, sản phẩm",
+       "width": 34
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng, giá trị",
+       "kind": "number",
+       "width": 16,
+       "total": true
+      },
+      {
+       "key": "hang",
+       "title": "Xếp hạng",
+       "kind": "int",
+       "width": 9,
+       "formula": "RANK({sl},{sl:all})",
+       "when": [
+        "sl"
+       ]
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ lệ",
+       "kind": "rate",
+       "formula": "IF({sl:sum}=0,\"\",{sl}/{sl:sum})",
+       "when": [
+        "sl"
+       ]
+      },
+      {
+       "key": "luy",
+       "title": "Tỷ lệ lũy kế",
+       "kind": "rate",
+       "formula": "IF({sl:sum}=0,\"\",SUMIF({sl:all},\">=\"&{sl})/{sl:sum})",
+       "when": [
+        "sl"
+       ]
+      },
+      {
+       "key": "nhom",
+       "title": "Nhóm",
+       "kind": "short",
+       "width": 9,
+       "formula": "IF({luy}<=0.8,\"A\",IF({luy}<=0.95,\"B\",\"C\"))",
+       "when": [
+        "luy"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "ma-tran-quyet-dinh",
+   "name": "Bảng chấm điểm lựa chọn",
+   "group": "Phân tích số liệu",
+   "use": "so sánh các phương án theo tiêu chí có trọng số để chọn: mua xe, chọn nhà, chọn nơi làm",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "md",
+     "name": "Chấm điểm",
+     "title": "CHẤM ĐIỂM LỰA CHỌN",
+     "inputs": [
+      {
+       "key": "t1",
+       "label": "Phương án 1"
+      },
+      {
+       "key": "t2",
+       "label": "Phương án 2"
+      },
+      {
+       "key": "t3",
+       "label": "Phương án 3"
+      },
+      {
+       "key": "t4",
+       "label": "Phương án 4"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Điểm có trọng số",
+       "cells": {
+        "p1": "IF(SUM({ts:all})=0,\"\",SUMPRODUCT({ts:all},{p1:all})/SUM({ts:all}))",
+        "p2": "IF(SUM({ts:all})=0,\"\",SUMPRODUCT({ts:all},{p2:all})/SUM({ts:all}))",
+        "p3": "IF(SUM({ts:all})=0,\"\",SUMPRODUCT({ts:all},{p3:all})/SUM({ts:all}))",
+        "p4": "IF(SUM({ts:all})=0,\"\",SUMPRODUCT({ts:all},{p4:all})/SUM({ts:all}))"
+       }
+      }
+     ],
+     "notes": [
+      "Chấm mỗi phương án từ 1 đến 10 cho từng tiêu chí; phương án có điểm cao nhất ở dòng cuối là hợp nhất."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "tc",
+       "title": "Tiêu chí",
+       "width": 32,
+       "write": true
+      },
+      {
+       "key": "ts",
+       "title": "Trọng số (1 - 5)",
+       "kind": "int",
+       "width": 10
+      },
+      {
+       "key": "p1",
+       "title": "Phương án 1",
+       "kind": "number",
+       "width": 13
+      },
+      {
+       "key": "p2",
+       "title": "Phương án 2",
+       "kind": "number",
+       "width": 13
+      },
+      {
+       "key": "p3",
+       "title": "Phương án 3",
+       "kind": "number",
+       "width": 13
+      },
+      {
+       "key": "p4",
+       "title": "Phương án 4",
+       "kind": "number",
+       "width": 13
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 8,
+      "suggest": 6
+     }
+    }
+   ]
+  },
+  {
+   "id": "theo-doi-chi-so",
+   "name": "Bảng theo dõi chỉ số theo thời gian",
+   "group": "Phân tích số liệu",
+   "use": "ghi một chỉ số theo ngày, tuần, tháng: mức thực tế, mục tiêu, thay đổi, biểu đồ đường",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "cs",
+     "name": "Chỉ số",
+     "title": "THEO DÕI CHỈ SỐ",
+     "inputs": [
+      {
+       "key": "ten",
+       "label": "Chỉ số"
+      },
+      {
+       "key": "dv",
+       "label": "Đơn vị đo"
+      }
+     ],
+     "charts": [
+      {
+       "type": "line",
+       "title": "Thực tế và mục tiêu",
+       "names": "ky",
+       "values": [
+        "tt",
+        "mt"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ky",
+       "title": "Thời điểm",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "tt",
+       "title": "Thực tế",
+       "kind": "number",
+       "width": 14
+      },
+      {
+       "key": "mt",
+       "title": "Mục tiêu",
+       "kind": "number",
+       "width": 14
+      },
+      {
+       "key": "lech",
+       "title": "So với mục tiêu",
+       "kind": "number",
+       "width": 14,
+       "formula": "{tt}-{mt}",
+       "when": [
+        "tt",
+        "mt"
+       ]
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ lệ đạt",
+       "kind": "percent",
+       "formula": "IF({mt}=0,\"\",{tt}/{mt})",
+       "when": [
+        "tt",
+        "mt"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 24
+     }
+    }
+   ]
+  }
+ ]
+}

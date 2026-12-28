@@ -1,0 +1,1865 @@
+{
+ "about": "Cá nhân, gia đình",
+ "templates": [
+  {
+   "id": "chi-tieu-ca-nhan",
+   "name": "Sổ chi tiêu cá nhân, gia đình",
+   "group": "Cá nhân, gia đình",
+   "use": "ghi chi tiêu hằng ngày theo nhóm, tổng hợp từng nhóm, còn lại bao nhiêu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ct",
+     "name": "Ghi chép",
+     "title": "SỔ CHI TIÊU",
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "nd",
+       "title": "Nội dung",
+       "width": 32
+      },
+      {
+       "key": "nhom",
+       "title": "Nhóm",
+       "kind": "choice",
+       "width": 19,
+       "options": [
+        "Ăn uống",
+        "Nhà ở",
+        "Điện nước mạng",
+        "Đi lại",
+        "Con cái và học phí",
+        "Sức khỏe",
+        "Mua sắm",
+        "Giải trí",
+        "Hiếu hỉ",
+        "Trả nợ",
+        "Khác"
+       ],
+       "write": true
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ht",
+       "title": "Hình thức",
+       "kind": "choice",
+       "width": 13,
+       "options": [
+        "Tiền mặt",
+        "Chuyển khoản",
+        "Thẻ"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 40
+     }
+    },
+    {
+     "id": "th",
+     "name": "Tổng hợp",
+     "title": "TỔNG HỢP CHI TIÊU",
+     "inputs": [
+      {
+       "key": "thu",
+       "label": "Thu nhập trong tháng",
+       "kind": "money"
+      },
+      {
+       "key": "du",
+       "label": "Còn lại sau chi tiêu",
+       "kind": "money",
+       "formula": "{$thu}-{da:sum}",
+       "when": [
+        "$thu"
+       ]
+      }
+     ],
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}<0)",
+       "color": "red"
+      }
+     ],
+     "charts": [
+      {
+       "type": "pie",
+       "title": "Chi tiêu theo nhóm",
+       "names": "nhom",
+       "values": [
+        "da"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "nhom",
+       "title": "Nhóm chi tiêu",
+       "width": 24,
+       "ask": false
+      },
+      {
+       "key": "ns",
+       "title": "Dự định chi",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "da",
+       "title": "Đã chi",
+       "kind": "money",
+       "width": 18,
+       "formula": "SUMIF({ct!nhom:all},{nhom},{ct!tien:all})",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn được chi",
+       "kind": "money",
+       "width": 18,
+       "formula": "{ns}-{da}",
+       "when": [
+        "ns"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ trọng",
+       "kind": "rate",
+       "formula": "IF({da:sum}=0,\"\",{da}/{da:sum})"
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "n1",
+        "cells": {
+         "nhom": "Ăn uống"
+        }
+       },
+       {
+        "id": "n2",
+        "cells": {
+         "nhom": "Nhà ở"
+        }
+       },
+       {
+        "id": "n3",
+        "cells": {
+         "nhom": "Điện nước mạng"
+        }
+       },
+       {
+        "id": "n4",
+        "cells": {
+         "nhom": "Đi lại"
+        }
+       },
+       {
+        "id": "n5",
+        "cells": {
+         "nhom": "Con cái và học phí"
+        }
+       },
+       {
+        "id": "n6",
+        "cells": {
+         "nhom": "Sức khỏe"
+        }
+       },
+       {
+        "id": "n7",
+        "cells": {
+         "nhom": "Mua sắm"
+        }
+       },
+       {
+        "id": "n8",
+        "cells": {
+         "nhom": "Giải trí"
+        }
+       },
+       {
+        "id": "n9",
+        "cells": {
+         "nhom": "Hiếu hỉ"
+        }
+       },
+       {
+        "id": "n10",
+        "cells": {
+         "nhom": "Trả nợ"
+        }
+       },
+       {
+        "id": "n11",
+        "cells": {
+         "nhom": "Khác"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "ngan-sach-gia-dinh",
+   "name": "Ngân sách gia đình hằng tháng",
+   "group": "Cá nhân, gia đình",
+   "use": "lập kế hoạch thu nhập và chi tiêu của gia đình trong tháng, so với thực tế",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ns",
+     "name": "Ngân sách",
+     "title": "NGÂN SÁCH GIA ĐÌNH",
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Khoản mục",
+       "width": 36,
+       "ask": false
+      },
+      {
+       "key": "kh",
+       "title": "Dự định",
+       "kind": "money",
+       "width": 18,
+       "by_row": true
+      },
+      {
+       "key": "tt",
+       "title": "Thực tế",
+       "kind": "money",
+       "width": 18,
+       "by_row": true
+      },
+      {
+       "key": "lech",
+       "title": "Chênh lệch",
+       "kind": "money",
+       "width": 18,
+       "formula": "{tt}-{kh}"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "ten": "Thu nhập"
+        },
+        "section": true
+       },
+       {
+        "id": "v1",
+        "cells": {
+         "ten": "Lương chồng"
+        }
+       },
+       {
+        "id": "v2",
+        "cells": {
+         "ten": "Lương vợ"
+        }
+       },
+       {
+        "id": "v3",
+        "cells": {
+         "ten": "Thu nhập khác"
+        }
+       },
+       {
+        "id": "vao",
+        "cells": {
+         "ten": "Tổng thu nhập"
+        },
+        "sum": "SUM([v1]:[v3])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "ten": "Chi tiêu"
+        },
+        "section": true
+       },
+       {
+        "id": "r1",
+        "cells": {
+         "ten": "Tiền nhà, trả góp"
+        }
+       },
+       {
+        "id": "r2",
+        "cells": {
+         "ten": "Ăn uống, đi chợ"
+        }
+       },
+       {
+        "id": "r3",
+        "cells": {
+         "ten": "Điện, nước, gas, internet"
+        }
+       },
+       {
+        "id": "r4",
+        "cells": {
+         "ten": "Học phí, con cái"
+        }
+       },
+       {
+        "id": "r5",
+        "cells": {
+         "ten": "Xăng xe, đi lại"
+        }
+       },
+       {
+        "id": "r6",
+        "cells": {
+         "ten": "Thuốc men, bảo hiểm"
+        }
+       },
+       {
+        "id": "r7",
+        "cells": {
+         "ten": "Quần áo, mua sắm"
+        }
+       },
+       {
+        "id": "r8",
+        "cells": {
+         "ten": "Hiếu hỉ, biếu tặng"
+        }
+       },
+       {
+        "id": "r9",
+        "cells": {
+         "ten": "Giải trí, du lịch"
+        }
+       },
+       {
+        "id": "r10",
+        "cells": {
+         "ten": "Chi khác"
+        }
+       },
+       {
+        "id": "ra",
+        "cells": {
+         "ten": "Tổng chi tiêu"
+        },
+        "sum": "SUM([r1]:[r10])",
+        "bold": true
+       },
+       {
+        "id": "tk",
+        "cells": {
+         "ten": "Tiết kiệm"
+        },
+        "sum": "[vao]-[ra]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "ngan-sach-50-30-20",
+   "name": "Ngân sách 50/30/20",
+   "group": "Cá nhân, gia đình",
+   "use": "chia thu nhập theo quy tắc 50/30/20 hoặc tỷ lệ tự chọn, sáu chiếc lọ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "n",
+     "name": "Chia thu nhập",
+     "title": "CHIA THU NHẬP 50/30/20",
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "thu",
+       "label": "Thu nhập trong tháng",
+       "kind": "money"
+      }
+     ],
+     "charts": [
+      {
+       "type": "pie",
+       "title": "Chia thu nhập",
+       "names": "ten",
+       "values": [
+        "tien"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Phần",
+       "width": 34,
+       "ask": false
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ lệ",
+       "kind": "percent",
+       "width": 10,
+       "total": true
+      },
+      {
+       "key": "tien",
+       "title": "Được chi",
+       "kind": "money",
+       "width": 18,
+       "formula": "{$thu}*{ty}",
+       "when": [
+        "$thu",
+        "ty"
+       ],
+       "total": true
+      },
+      {
+       "key": "da",
+       "title": "Đã chi",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn lại",
+       "kind": "money",
+       "width": 18,
+       "formula": "{tien}-{da}",
+       "when": [
+        "tien"
+       ],
+       "total": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "a",
+        "cells": {
+         "ten": "Nhu cầu thiết yếu",
+         "ty": 0.5
+        }
+       },
+       {
+        "id": "b",
+        "cells": {
+         "ten": "Mong muốn cá nhân",
+         "ty": 0.3
+        }
+       },
+       {
+        "id": "c",
+        "cells": {
+         "ten": "Tiết kiệm, trả nợ",
+         "ty": 0.2
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "muc-tieu-tiet-kiem",
+   "name": "Bảng mục tiêu tiết kiệm",
+   "group": "Cá nhân, gia đình",
+   "use": "tiết kiệm cho nhiều mục tiêu: mua xe, du lịch, quỹ dự phòng; mỗi tháng cần để dành bao nhiêu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "m",
+     "name": "Mục tiêu",
+     "title": "MỤC TIÊU TIẾT KIỆM",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Mục tiêu",
+       "width": 28
+      },
+      {
+       "key": "can",
+       "title": "Số tiền cần",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "co",
+       "title": "Đã có",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "han",
+       "title": "Ngày cần có",
+       "kind": "date"
+      },
+      {
+       "key": "thang",
+       "title": "Số tháng còn lại",
+       "kind": "int",
+       "width": 10,
+       "formula": "MAX(1,ROUNDUP(({han}-TODAY())/30.4,0))",
+       "when": [
+        "han"
+       ]
+      },
+      {
+       "key": "moi",
+       "title": "Cần để dành mỗi tháng",
+       "kind": "money",
+       "formula": "MAX(0,ROUNDUP(({can}-{co})/{thang},-3))",
+       "when": [
+        "can",
+        "thang"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Đã đạt",
+       "kind": "percent",
+       "formula": "IF({can}=0,\"\",{co}/{can})",
+       "when": [
+        "can"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 8
+     }
+    }
+   ]
+  },
+  {
+   "id": "theo-doi-tra-no",
+   "name": "Bảng theo dõi trả nợ",
+   "group": "Cá nhân, gia đình",
+   "use": "một người có nhiều khoản nợ cùng lúc (thẻ tín dụng, vay bạn, vay ngân hàng): đã trả, còn lại, trả mỗi tháng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "n",
+     "name": "Các khoản nợ",
+     "title": "THEO DÕI TRẢ NỢ",
+     "notes": [
+      "Số tháng trả xong là ước tính, không gồm phí phạt."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Khoản nợ, người cho vay",
+       "width": 30
+      },
+      {
+       "key": "goc",
+       "title": "Số tiền vay",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "r",
+       "title": "Lãi suất năm",
+       "kind": "rate",
+       "yearly": true
+      },
+      {
+       "key": "da",
+       "title": "Đã trả gốc",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn nợ",
+       "kind": "money",
+       "formula": "{goc}-{da}",
+       "when": [
+        "goc"
+       ],
+       "total": true
+      },
+      {
+       "key": "moi",
+       "title": "Trả mỗi tháng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "lai",
+       "title": "Lãi một tháng",
+       "kind": "money",
+       "formula": "{con}*{r}/12",
+       "when": [
+        "con",
+        "r"
+       ],
+       "total": true
+      },
+      {
+       "key": "thang",
+       "title": "Số tháng trả xong",
+       "kind": "int",
+       "width": 10,
+       "formula": "IF({moi}<=IF({lai}=\"\",0,{lai}),\"\",ROUNDUP({con}/({moi}-IF({lai}=\"\",0,{lai})),0))",
+       "when": [
+        "con",
+        "moi"
+       ]
+      },
+      {
+       "key": "han",
+       "title": "Ngày trả hằng tháng",
+       "kind": "date"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "dien-nuoc",
+   "name": "Bảng theo dõi tiền điện, nước",
+   "group": "Cá nhân, gia đình",
+   "use": "chỉ số điện nước từng tháng của gia đình, số dùng, tiền",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dn",
+     "name": "Điện nước",
+     "title": "THEO DÕI ĐIỆN, NƯỚC",
+     "period": "Năm ...",
+     "notes": [
+      "Tiền điện, nước ghi theo hóa đơn vì giá tính theo bậc."
+     ],
+     "columns": [
+      {
+       "key": "thang",
+       "title": "Tháng",
+       "kind": "short",
+       "width": 11,
+       "ask": false
+      },
+      {
+       "key": "d1",
+       "title": "Chỉ số cũ",
+       "kind": "number",
+       "group": "Điện"
+      },
+      {
+       "key": "d2",
+       "title": "Chỉ số mới",
+       "kind": "number",
+       "group": "Điện"
+      },
+      {
+       "key": "dd",
+       "title": "Số kWh",
+       "kind": "number",
+       "formula": "{d2}-{d1}",
+       "when": [
+        "d1",
+        "d2"
+       ],
+       "group": "Điện",
+       "total": true
+      },
+      {
+       "key": "dt",
+       "title": "Tiền điện",
+       "kind": "money",
+       "width": 14,
+       "group": "Điện",
+       "total": true
+      },
+      {
+       "key": "n1",
+       "title": "Chỉ số cũ",
+       "kind": "number",
+       "group": "Nước"
+      },
+      {
+       "key": "n2",
+       "title": "Chỉ số mới",
+       "kind": "number",
+       "group": "Nước"
+      },
+      {
+       "key": "nd",
+       "title": "Số m³",
+       "kind": "number",
+       "formula": "{n2}-{n1}",
+       "when": [
+        "n1",
+        "n2"
+       ],
+       "group": "Nước",
+       "total": true
+      },
+      {
+       "key": "nt",
+       "title": "Tiền nước",
+       "kind": "money",
+       "width": 14,
+       "group": "Nước",
+       "total": true
+      },
+      {
+       "key": "tong",
+       "title": "Cộng tiền",
+       "kind": "money",
+       "formula": "IF(AND({dt}=\"\",{nt}=\"\"),\"\",{dt}+{nt})",
+       "total": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "t1",
+        "cells": {
+         "thang": "Tháng 1"
+        }
+       },
+       {
+        "id": "t2",
+        "cells": {
+         "thang": "Tháng 2"
+        }
+       },
+       {
+        "id": "t3",
+        "cells": {
+         "thang": "Tháng 3"
+        }
+       },
+       {
+        "id": "t4",
+        "cells": {
+         "thang": "Tháng 4"
+        }
+       },
+       {
+        "id": "t5",
+        "cells": {
+         "thang": "Tháng 5"
+        }
+       },
+       {
+        "id": "t6",
+        "cells": {
+         "thang": "Tháng 6"
+        }
+       },
+       {
+        "id": "t7",
+        "cells": {
+         "thang": "Tháng 7"
+        }
+       },
+       {
+        "id": "t8",
+        "cells": {
+         "thang": "Tháng 8"
+        }
+       },
+       {
+        "id": "t9",
+        "cells": {
+         "thang": "Tháng 9"
+        }
+       },
+       {
+        "id": "t10",
+        "cells": {
+         "thang": "Tháng 10"
+        }
+       },
+       {
+        "id": "t11",
+        "cells": {
+         "thang": "Tháng 11"
+        }
+       },
+       {
+        "id": "t12",
+        "cells": {
+         "thang": "Tháng 12"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "thuc-don",
+   "name": "Thực đơn tuần",
+   "group": "Cá nhân, gia đình",
+   "use": "thực đơn cả tuần cho gia đình, trường học, bữa sáng trưa tối",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "td",
+     "name": "Thực đơn",
+     "title": "THỰC ĐƠN TUẦN",
+     "period": "Tuần từ ngày ... đến ngày ...",
+     "notes": [
+      "Món ăn do app gợi ý khi người dùng chưa chọn; đổi theo khẩu vị và người có bệnh, dị ứng."
+     ],
+     "columns": [
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "short",
+       "width": 13,
+       "ask": false
+      },
+      {
+       "key": "s",
+       "title": "Bữa sáng",
+       "width": 28,
+       "write": true
+      },
+      {
+       "key": "t",
+       "title": "Bữa trưa",
+       "width": 28,
+       "write": true
+      },
+      {
+       "key": "p",
+       "title": "Bữa phụ",
+       "width": 28,
+       "write": true
+      },
+      {
+       "key": "c",
+       "title": "Bữa tối",
+       "width": 28,
+       "write": true
+      },
+      {
+       "key": "mua",
+       "title": "Cần mua",
+       "width": 28,
+       "write": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "d2",
+        "cells": {
+         "ngay": "Thứ Hai"
+        }
+       },
+       {
+        "id": "d3",
+        "cells": {
+         "ngay": "Thứ Ba"
+        }
+       },
+       {
+        "id": "d4",
+        "cells": {
+         "ngay": "Thứ Tư"
+        }
+       },
+       {
+        "id": "d5",
+        "cells": {
+         "ngay": "Thứ Năm"
+        }
+       },
+       {
+        "id": "d6",
+        "cells": {
+         "ngay": "Thứ Sáu"
+        }
+       },
+       {
+        "id": "d7",
+        "cells": {
+         "ngay": "Thứ Bảy"
+        }
+       },
+       {
+        "id": "d8",
+        "cells": {
+         "ngay": "Chủ nhật"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "di-cho",
+   "name": "Danh sách mua sắm",
+   "group": "Cá nhân, gia đình",
+   "use": "danh sách đi chợ, mua đồ: số lượng, giá, đã mua chưa",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dc",
+     "name": "Mua sắm",
+     "title": "DANH SÁCH MUA SẮM",
+     "marks": [
+      {
+       "if": "{tt}=\"Đã mua\"",
+       "color": "gray"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Món đồ",
+       "width": 30,
+       "write": true
+      },
+      {
+       "key": "nhom",
+       "title": "Nhóm",
+       "width": 16,
+       "write": true
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number"
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9,
+       "write": true
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "noi",
+       "title": "Nơi mua",
+       "width": 18
+      },
+      {
+       "key": "tt",
+       "title": "Đã mua",
+       "kind": "choice",
+       "width": 10,
+       "options": [
+        "Chưa",
+        "Đã mua"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 20,
+      "suggest": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "thoi-quen",
+   "name": "Bảng theo dõi thói quen",
+   "group": "Cá nhân, gia đình",
+   "use": "đánh dấu thói quen hằng ngày trong tháng, tỷ lệ hoàn thành",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tq",
+     "name": "Thói quen",
+     "title": "THEO DÕI THÓI QUEN",
+     "period": "Tháng ... năm ...",
+     "notes": [
+      "Gõ x vào ngày đã làm."
+     ],
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Thói quen",
+       "width": 26,
+       "write": true
+      },
+      {
+       "key": "d1",
+       "title": "1",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d2",
+       "title": "2",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d3",
+       "title": "3",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d4",
+       "title": "4",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d5",
+       "title": "5",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d6",
+       "title": "6",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d7",
+       "title": "7",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d8",
+       "title": "8",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d9",
+       "title": "9",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d10",
+       "title": "10",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d11",
+       "title": "11",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d12",
+       "title": "12",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d13",
+       "title": "13",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d14",
+       "title": "14",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d15",
+       "title": "15",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d16",
+       "title": "16",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d17",
+       "title": "17",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d18",
+       "title": "18",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d19",
+       "title": "19",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d20",
+       "title": "20",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d21",
+       "title": "21",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d22",
+       "title": "22",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d23",
+       "title": "23",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d24",
+       "title": "24",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d25",
+       "title": "25",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d26",
+       "title": "26",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d27",
+       "title": "27",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d28",
+       "title": "28",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d29",
+       "title": "29",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d30",
+       "title": "30",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d31",
+       "title": "31",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "so",
+       "title": "Số ngày làm",
+       "kind": "int",
+       "width": 9,
+       "formula": "COUNTIF({d1}:{d31},\"x\")",
+       "when": [
+        "ten"
+       ]
+      },
+      {
+       "key": "mt",
+       "title": "Mục tiêu (ngày)",
+       "kind": "int",
+       "width": 9
+      },
+      {
+       "key": "ty",
+       "title": "Đạt",
+       "kind": "percent",
+       "width": 8,
+       "formula": "IF({mt}=0,\"\",{so}/{mt})",
+       "when": [
+        "so",
+        "mt"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 10,
+      "suggest": 6
+     }
+    }
+   ]
+  },
+  {
+   "id": "suc-khoe",
+   "name": "Bảng theo dõi cân nặng, sức khỏe",
+   "group": "Cá nhân, gia đình",
+   "use": "cân nặng, BMI, huyết áp, đường huyết theo ngày",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "sk",
+     "name": "Sức khỏe",
+     "title": "THEO DÕI SỨC KHỎE",
+     "inputs": [
+      {
+       "key": "ten",
+       "label": "Họ và tên"
+      },
+      {
+       "key": "cao",
+       "label": "Chiều cao (cm)",
+       "kind": "number"
+      },
+      {
+       "key": "mt",
+       "label": "Cân nặng mong muốn (kg)",
+       "kind": "number"
+      }
+     ],
+     "notes": [
+      "Bảng để ghi chép, không thay cho lời khuyên của bác sĩ."
+     ],
+     "columns": [
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "can",
+       "title": "Cân nặng (kg)",
+       "kind": "number"
+      },
+      {
+       "key": "bmi",
+       "title": "BMI",
+       "kind": "number",
+       "formula": "ROUND({can}/({$cao}/100)^2,1)",
+       "when": [
+        "can",
+        "$cao"
+       ]
+      },
+      {
+       "key": "tt",
+       "title": "Tâm thu",
+       "kind": "int",
+       "group": "Huyết áp (mmHg)"
+      },
+      {
+       "key": "ttr",
+       "title": "Tâm trương",
+       "kind": "int",
+       "group": "Huyết áp (mmHg)"
+      },
+      {
+       "key": "dh",
+       "title": "Đường huyết (mmol/L)",
+       "kind": "number",
+       "width": 12
+      },
+      {
+       "key": "nt",
+       "title": "Nhịp tim",
+       "kind": "int"
+      },
+      {
+       "key": "ngu",
+       "title": "Giờ ngủ",
+       "kind": "number"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 28
+      }
+     ],
+     "rows": {
+      "open": 31
+     }
+    }
+   ]
+  },
+  {
+   "id": "tap-luyen",
+   "name": "Lịch tập luyện",
+   "group": "Cá nhân, gia đình",
+   "use": "kế hoạch tập gym, chạy bộ: bài tập, số hiệp, số lần, mức tạ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tl",
+     "name": "Tập luyện",
+     "title": "LỊCH TẬP LUYỆN",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "nhom",
+       "title": "Nhóm cơ, môn",
+       "width": 18,
+       "write": true
+      },
+      {
+       "key": "bai",
+       "title": "Bài tập",
+       "width": 30,
+       "write": true
+      },
+      {
+       "key": "hiep",
+       "title": "Số hiệp",
+       "kind": "int",
+       "width": 8
+      },
+      {
+       "key": "lan",
+       "title": "Số lần",
+       "kind": "int",
+       "width": 8
+      },
+      {
+       "key": "ta",
+       "title": "Mức tạ (kg)",
+       "kind": "number"
+      },
+      {
+       "key": "kl",
+       "title": "Tổng khối lượng (kg)",
+       "kind": "number",
+       "width": 12,
+       "formula": "{hiep}*{lan}*{ta}",
+       "when": [
+        "hiep",
+        "lan",
+        "ta"
+       ],
+       "total": true
+      },
+      {
+       "key": "phut",
+       "title": "Thời gian (phút)",
+       "kind": "int",
+       "width": 10,
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 11,
+       "options": [
+        "Chưa tập",
+        "Đã tập"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 20,
+      "suggest": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "bao-duong-xe",
+   "name": "Sổ bảo dưỡng và xăng xe",
+   "group": "Cá nhân, gia đình",
+   "use": "theo dõi đổ xăng, mức tiêu hao, thay dầu, sửa xe",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "xe",
+     "name": "Xe",
+     "title": "SỔ BẢO DƯỠNG VÀ XĂNG XE",
+     "inputs": [
+      {
+       "key": "xe",
+       "label": "Xe"
+      },
+      {
+       "key": "bs",
+       "label": "Biển số",
+       "kind": "short"
+      },
+      {
+       "key": "tb",
+       "label": "Mức tiêu hao trung bình (lít/100 km)",
+       "kind": "number",
+       "formula": "IF(COUNT({km:all})<2,\"\",ROUND({lit:sum}/(MAX({km:all})-MIN({km:all}))*100,1))"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "km",
+       "title": "Số km",
+       "kind": "number",
+       "width": 12
+      },
+      {
+       "key": "viec",
+       "title": "Nội dung",
+       "kind": "choice",
+       "width": 14,
+       "options": [
+        "Đổ xăng",
+        "Thay dầu",
+        "Thay lốp",
+        "Sửa chữa",
+        "Đăng kiểm",
+        "Bảo hiểm",
+        "Rửa xe",
+        "Khác"
+       ],
+       "write": true
+      },
+      {
+       "key": "lit",
+       "title": "Số lít",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "noi",
+       "title": "Nơi làm",
+       "width": 20
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "tu-sach",
+   "name": "Danh sách tủ sách",
+   "group": "Cá nhân, gia đình",
+   "use": "quản lý sách, phim, bộ sưu tập: tác giả, đã đọc, cho mượn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "s",
+     "name": "Tủ sách",
+     "title": "TỦ SÁCH",
+     "totals": [
+      {
+       "label": "Tổng số sách",
+       "cells": {
+        "tg": "COUNTA({ten:all})"
+       }
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Tên sách",
+       "width": 34
+      },
+      {
+       "key": "tg",
+       "title": "Tác giả",
+       "width": 22
+      },
+      {
+       "key": "tl",
+       "title": "Thể loại",
+       "width": 16
+      },
+      {
+       "key": "nam",
+       "title": "Năm xuất bản",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 11,
+       "options": [
+        "Chưa đọc",
+        "Đang đọc",
+        "Đã đọc"
+       ]
+      },
+      {
+       "key": "diem",
+       "title": "Đánh giá (1 - 5)",
+       "kind": "int",
+       "width": 9
+      },
+      {
+       "key": "muon",
+       "title": "Đang cho mượn",
+       "width": 20
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "tai-san-rong",
+   "name": "Bảng tài sản ròng",
+   "group": "Cá nhân, gia đình",
+   "use": "tổng tài sản trừ tổng nợ của cá nhân, gia đình",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ts",
+     "name": "Tài sản ròng",
+     "title": "BẢNG TÀI SẢN RÒNG",
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Khoản mục",
+       "width": 36,
+       "ask": false
+      },
+      {
+       "key": "a",
+       "title": "Đầu năm",
+       "kind": "money",
+       "width": 18,
+       "by_row": true
+      },
+      {
+       "key": "b",
+       "title": "Hiện tại",
+       "kind": "money",
+       "width": 18,
+       "by_row": true
+      },
+      {
+       "key": "lech",
+       "title": "Thay đổi",
+       "kind": "money",
+       "width": 18,
+       "formula": "{b}-{a}"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "ten": "Tài sản"
+        },
+        "section": true
+       },
+       {
+        "id": "t1",
+        "cells": {
+         "ten": "Tiền mặt, tài khoản"
+        }
+       },
+       {
+        "id": "t2",
+        "cells": {
+         "ten": "Tiết kiệm"
+        }
+       },
+       {
+        "id": "t3",
+        "cells": {
+         "ten": "Nhà, đất"
+        }
+       },
+       {
+        "id": "t4",
+        "cells": {
+         "ten": "Xe"
+        }
+       },
+       {
+        "id": "t5",
+        "cells": {
+         "ten": "Vàng"
+        }
+       },
+       {
+        "id": "t6",
+        "cells": {
+         "ten": "Cổ phiếu, quỹ"
+        }
+       },
+       {
+        "id": "t7",
+        "cells": {
+         "ten": "Cho vay"
+        }
+       },
+       {
+        "id": "t8",
+        "cells": {
+         "ten": "Tài sản khác"
+        }
+       },
+       {
+        "id": "ts",
+        "cells": {
+         "ten": "Tổng tài sản"
+        },
+        "sum": "SUM([t1]:[t8])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "ten": "Nợ"
+        },
+        "section": true
+       },
+       {
+        "id": "n1",
+        "cells": {
+         "ten": "Vay mua nhà"
+        }
+       },
+       {
+        "id": "n2",
+        "cells": {
+         "ten": "Vay mua xe"
+        }
+       },
+       {
+        "id": "n3",
+        "cells": {
+         "ten": "Thẻ tín dụng"
+        }
+       },
+       {
+        "id": "n4",
+        "cells": {
+         "ten": "Nợ khác"
+        }
+       },
+       {
+        "id": "no",
+        "cells": {
+         "ten": "Tổng nợ"
+        },
+        "sum": "SUM([n1]:[n4])",
+        "bold": true
+       },
+       {
+        "id": "rong",
+        "cells": {
+         "ten": "Tài sản ròng"
+        },
+        "sum": "[ts]-[no]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

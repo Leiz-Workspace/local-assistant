@@ -1,0 +1,646 @@
+{
+ "about": "Hộ kinh doanh",
+ "templates": [
+  {
+   "id": "hkd-doanh-thu-s1a",
+   "name": "Sổ doanh thu hộ kinh doanh (S1a-HKD)",
+   "group": "Hộ kinh doanh",
+   "use": "sổ doanh thu của hộ kinh doanh không phải nộp thuế",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 152/2025/TT-BTC"
+   ],
+   "check": "đối chiếu tên cột và tỷ lệ thuế của ngành nghề với Thông tư 152/2025/TT-BTC và cơ quan thuế trước khi dùng làm sổ chính thức.",
+   "sheets": [
+    {
+     "id": "dt",
+     "name": "S1a-HKD",
+     "title": "SỔ DOANH THU BÁN HÀNG HÓA, DỊCH VỤ",
+     "period": "Kỳ kê khai: ...",
+     "form": "Mẫu số S1a-HKD, Thông tư 152/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "ho",
+       "label": "Hộ, cá nhân kinh doanh"
+      },
+      {
+       "key": "mst",
+       "label": "Mã số thuế"
+      },
+      {
+       "key": "dc",
+       "label": "Địa chỉ"
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người đại diện hộ kinh doanh"
+     ],
+     "columns": [
+      {
+       "key": "ngay",
+       "title": "Ngày, tháng",
+       "kind": "date"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 48
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "width": 20,
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "hkd-doanh-thu-s2a",
+   "name": "Sổ doanh thu hộ kinh doanh nộp thuế theo tỷ lệ (S2a-HKD)",
+   "group": "Hộ kinh doanh",
+   "use": "sổ doanh thu hộ kinh doanh, tính thuế GTGT và TNCN theo tỷ lệ phần trăm trên doanh thu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 152/2025/TT-BTC"
+   ],
+   "check": "đối chiếu tên cột và tỷ lệ thuế của ngành nghề với Thông tư 152/2025/TT-BTC và cơ quan thuế trước khi dùng làm sổ chính thức.",
+   "sheets": [
+    {
+     "id": "dt",
+     "name": "S2a-HKD",
+     "title": "SỔ DOANH THU BÁN HÀNG HÓA, DỊCH VỤ",
+     "period": "Kỳ kê khai: ...",
+     "form": "Mẫu số S2a-HKD, Thông tư 152/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "ho",
+       "label": "Hộ, cá nhân kinh doanh"
+      },
+      {
+       "key": "mst",
+       "label": "Mã số thuế"
+      },
+      {
+       "key": "dc",
+       "label": "Địa chỉ"
+      },
+      {
+       "key": "nganh",
+       "label": "Ngành nghề"
+      },
+      {
+       "key": "gtgt",
+       "label": "Tỷ lệ thuế GTGT trên doanh thu",
+       "kind": "rate"
+      },
+      {
+       "key": "tncn",
+       "label": "Tỷ lệ thuế TNCN trên doanh thu",
+       "kind": "rate"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Tổng cộng",
+       "sums": true
+      },
+      {
+       "label": "Thuế GTGT",
+       "cells": {
+        "tien": "ROUND({tien:sum}*{$gtgt},0)"
+       }
+      },
+      {
+       "label": "Thuế TNCN",
+       "cells": {
+        "tien": "ROUND({tien:sum}*{$tncn},0)"
+       }
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người đại diện hộ kinh doanh"
+     ],
+     "notes": [
+      "Mỗi ngành nghề có tỷ lệ thuế riêng: chép bảng này sang một trang khác cho từng ngành nghề."
+     ],
+     "columns": [
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 48
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "width": 20,
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  },
+  {
+   "id": "hkd-doanh-thu-chi-phi",
+   "name": "Sổ doanh thu, chi phí hộ kinh doanh (S2b và S2c-HKD)",
+   "group": "Hộ kinh doanh",
+   "use": "hộ kinh doanh nộp thuế TNCN trên thu nhập: sổ doanh thu, chi phí hợp lý, chênh lệch, thuế",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 152/2025/TT-BTC"
+   ],
+   "check": "đối chiếu tên cột và tỷ lệ thuế của ngành nghề với Thông tư 152/2025/TT-BTC và cơ quan thuế trước khi dùng làm sổ chính thức.",
+   "sheets": [
+    {
+     "id": "dt",
+     "name": "S2b-HKD",
+     "title": "SỔ DOANH THU BÁN HÀNG HÓA, DỊCH VỤ",
+     "period": "Kỳ kê khai: ...",
+     "form": "Mẫu số S2b-HKD, Thông tư 152/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "ho",
+       "label": "Hộ, cá nhân kinh doanh"
+      },
+      {
+       "key": "mst",
+       "label": "Mã số thuế"
+      },
+      {
+       "key": "dc",
+       "label": "Địa chỉ"
+      },
+      {
+       "key": "nganh",
+       "label": "Ngành nghề"
+      },
+      {
+       "key": "gtgt",
+       "label": "Tỷ lệ thuế GTGT trên doanh thu",
+       "kind": "rate"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Tổng cộng",
+       "sums": true
+      },
+      {
+       "label": "Thuế GTGT",
+       "cells": {
+        "tien": "ROUND({tien:sum}*{$gtgt},0)"
+       }
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người đại diện hộ kinh doanh"
+     ],
+     "columns": [
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 48
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "width": 20,
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    },
+    {
+     "id": "cp",
+     "name": "S2c-HKD",
+     "title": "SỔ CHI TIẾT DOANH THU, CHI PHÍ",
+     "period": "Kỳ kê khai: ...",
+     "form": "Mẫu số S2c-HKD, Thông tư 152/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "ts",
+       "label": "Thuế suất thuế TNCN",
+       "kind": "percent"
+      },
+      {
+       "key": "dt",
+       "label": "Doanh thu trong kỳ (lấy từ S2b)",
+       "kind": "money",
+       "formula": "{dt!tien:sum}"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Tổng chi phí hợp lý (2)",
+       "sums": true
+      },
+      {
+       "label": "Chênh lệch (3) = (1) - (2)",
+       "cells": {
+        "tien": "{$dt}-{tien:sum}"
+       }
+      },
+      {
+       "label": "Thuế TNCN phải nộp (4) = (3) x thuế suất",
+       "cells": {
+        "tien": "ROUND(MAX(0,{$dt}-{tien:sum})*{$ts},0)"
+       }
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người đại diện hộ kinh doanh"
+     ],
+     "columns": [
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải chi phí hợp lý",
+       "width": 48
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "width": 20,
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "hkd-hang-hoa-s2d",
+   "name": "Sổ chi tiết hàng hóa hộ kinh doanh (S2d-HKD)",
+   "group": "Hộ kinh doanh",
+   "use": "hộ kinh doanh theo dõi nhập, xuất, tồn vật liệu hàng hóa",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 152/2025/TT-BTC"
+   ],
+   "check": "đối chiếu tên cột và tỷ lệ thuế của ngành nghề với Thông tư 152/2025/TT-BTC và cơ quan thuế trước khi dùng làm sổ chính thức.",
+   "sheets": [
+    {
+     "id": "hh",
+     "name": "S2d-HKD",
+     "title": "SỔ CHI TIẾT VẬT LIỆU, DỤNG CỤ, SẢN PHẨM, HÀNG HÓA",
+     "period": "Kỳ kê khai: ...",
+     "form": "Mẫu số S2d-HKD, Thông tư 152/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "ho",
+       "label": "Hộ, cá nhân kinh doanh"
+      },
+      {
+       "key": "mst",
+       "label": "Mã số thuế"
+      },
+      {
+       "key": "dc",
+       "label": "Địa chỉ"
+      },
+      {
+       "key": "ten",
+       "label": "Tên vật liệu, hàng hóa"
+      },
+      {
+       "key": "sl",
+       "label": "Số lượng tồn đầu kỳ",
+       "kind": "number"
+      },
+      {
+       "key": "tien",
+       "label": "Giá trị tồn đầu kỳ",
+       "kind": "money"
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người đại diện hộ kinh doanh"
+     ],
+     "columns": [
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 32
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị tính",
+       "kind": "short",
+       "width": 10
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "ns",
+       "title": "Số lượng",
+       "kind": "number",
+       "group": "Nhập",
+       "total": true
+      },
+      {
+       "key": "nt",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{gia}*{ns}",
+       "when": [
+        "gia",
+        "ns"
+       ],
+       "group": "Nhập",
+       "total": true
+      },
+      {
+       "key": "xs",
+       "title": "Số lượng",
+       "kind": "number",
+       "group": "Xuất",
+       "total": true
+      },
+      {
+       "key": "xt",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{gia}*{xs}",
+       "when": [
+        "gia",
+        "xs"
+       ],
+       "group": "Xuất",
+       "total": true
+      },
+      {
+       "key": "ts",
+       "title": "Số lượng",
+       "kind": "number",
+       "formula": "IF(AND({ns}=\"\",{xs}=\"\"),\"\",{$sl}+SUM({ns:up})-SUM({xs:up}))",
+       "group": "Tồn"
+      },
+      {
+       "key": "tt",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "IF({ts}=\"\",\"\",{$tien}+SUM({nt:up})-SUM({xt:up}))",
+       "group": "Tồn"
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 14
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "hkd-tien-s2e",
+   "name": "Sổ chi tiết tiền hộ kinh doanh (S2e-HKD)",
+   "group": "Hộ kinh doanh",
+   "use": "hộ kinh doanh theo dõi tiền mặt và tiền gửi ngân hàng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Thông tư 152/2025/TT-BTC"
+   ],
+   "check": "đối chiếu tên cột và tỷ lệ thuế của ngành nghề với Thông tư 152/2025/TT-BTC và cơ quan thuế trước khi dùng làm sổ chính thức.",
+   "sheets": [
+    {
+     "id": "tm",
+     "name": "Tiền mặt",
+     "title": "SỔ CHI TIẾT TIỀN: TIỀN MẶT",
+     "period": "Kỳ kê khai: ...",
+     "form": "Mẫu số S2e-HKD, Thông tư 152/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "ho",
+       "label": "Hộ, cá nhân kinh doanh"
+      },
+      {
+       "key": "mst",
+       "label": "Mã số thuế"
+      },
+      {
+       "key": "dc",
+       "label": "Địa chỉ"
+      },
+      {
+       "key": "dau",
+       "label": "Tiền mặt đầu kỳ",
+       "kind": "money"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Tổng thu, chi trong kỳ",
+       "sums": true
+      },
+      {
+       "label": "Tiền mặt cuối kỳ",
+       "cells": {
+        "thu": "{$dau}+{thu:sum}-{chi:sum}"
+       }
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người đại diện hộ kinh doanh"
+     ],
+     "columns": [
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 42
+      },
+      {
+       "key": "thu",
+       "title": "Thu vào",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "chi",
+       "title": "Chi ra",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    },
+    {
+     "id": "tg",
+     "name": "Tiền gửi",
+     "title": "SỔ CHI TIẾT TIỀN: TIỀN GỬI",
+     "period": "Kỳ kê khai: ...",
+     "form": "Mẫu số S2e-HKD, Thông tư 152/2025/TT-BTC",
+     "inputs": [
+      {
+       "key": "nh",
+       "label": "Ngân hàng, số tài khoản"
+      },
+      {
+       "key": "dau",
+       "label": "Tiền gửi đầu kỳ",
+       "kind": "money"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Tổng thu, chi trong kỳ",
+       "sums": true
+      },
+      {
+       "label": "Tiền gửi cuối kỳ",
+       "cells": {
+        "thu": "{$dau}+{thu:sum}-{chi:sum}"
+       }
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người đại diện hộ kinh doanh"
+     ],
+     "columns": [
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ"
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ"
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 42
+      },
+      {
+       "key": "thu",
+       "title": "Gửi vào",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "chi",
+       "title": "Rút ra",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    }
+   ]
+  }
+ ]
+}

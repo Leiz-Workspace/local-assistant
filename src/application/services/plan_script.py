@@ -23,6 +23,14 @@ FOUND = re.compile(f"[{EAST_ASIAN}]")
 # The JSON string body: a plain character outside those ranges, or one JSON escape. A \u
 # escape is left out: CORE writes characters directly, and one could spell a refused character.
 PATTERN = r'^([^"\\\x7F\x00-\x1F' + EAST_ASIAN + r']|[\\]["\\bfnrt])*$'
+# One paragraph: no line break, no straight quote, no backslash. With a line break allowed, CORE
+# put a whole story into one item and repeated its end until the answer was cut (2026-12-28).
+# It may run on until the whole answer is cut, so it has an end as well.
+LINE_CAP = 900
+ONE_LINE = r'^[^"\\\x7F\x00-\x1F]{1,1800}$'
+# The same without quotation marks of any kind: a story and a script write speech with a dash or
+# a name, and an essay must not quote from memory. "***" stands between two scenes.
+NO_QUOTES = r'^([*]{3}|[^"\\\x7F\x00-\x1F*“”‘’' + "'" + "]{1," + str(LINE_CAP) + "})$"
 # Words that ask for the script. Diacritics matter: "chủ nhật" (Sunday) is not "chữ Nhật".
 ASKED = re.compile(
     r"\b(?:tiếng (?:trung|hoa|hán|nhật|hàn|tàu|quảng đông)|tieng (?:trung|nhat|han)"
@@ -139,6 +147,14 @@ def without_east_asian(schema):
         return {
             "anyOf": [without_east_asian({**rest, "type": t}) for t in schema["type"]]
         }
+    if schema.get("type") == "string" and schema.get("pattern") in (
+        ONE_LINE,
+        NO_QUOTES,
+    ):
+        # The class of allowed characters is the last one: "]+" or "]{1,900}".
+        head, tail = schema["pattern"].rsplit("]", 1)
+        closed = f"{head}{EAST_ASIAN}]{tail}"
+        return {**schema, "pattern": closed}
     if schema.get("type") == "string" and not {"enum", "const", "pattern"} & set(
         schema
     ):

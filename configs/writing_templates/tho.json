@@ -1,0 +1,272 @@
+{
+ "templates": [
+  {
+   "id": "tho-luc-bat",
+   "name": "Bài thơ lục bát",
+   "group": "Thơ",
+   "use": "Thơ lục bát (câu 6, câu 8); dùng cho mọi yêu cầu làm thơ không nêu thể thơ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Tiếng thứ 6 của câu sáu vần với tiếng thứ 6 của câu tám; tiếng thứ 8 của câu tám vần với tiếng thứ 6 của câu sáu sau; các tiếng vần đều thanh bằng (không dấu hoặc dấu huyền). Nhịp chẵn 2/2/2 và 4/4.",
+   "form": "luc_bat",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "tho-song-that-luc-bat",
+   "name": "Bài thơ song thất lục bát",
+   "group": "Thơ",
+   "use": "Thơ song thất lục bát (7, 7, 6, 8)",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Hai câu bảy nhịp 3/4: tiếng cuối câu 1 thanh trắc, vần với tiếng thứ 5 của câu 2; tiếng cuối câu 2 thanh bằng, vần với tiếng cuối câu 3; tiếng cuối câu 3 vần với tiếng thứ 6 của câu 4.",
+   "form": "song_that_luc_bat",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "tho-tu-tuyet",
+   "name": "Bài thơ thất ngôn tứ tuyệt",
+   "group": "Thơ",
+   "use": "Thơ tứ tuyệt, bốn câu bảy chữ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Bốn câu khai, thừa, chuyển, hợp. Tiếng cuối câu 1, 2, 4 vần bằng với nhau, tiếng cuối câu 3 thanh trắc. Nhịp 4/3.",
+   "form": "tu_tuyet",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "tho-bat-cu",
+   "name": "Bài thơ thất ngôn bát cú",
+   "group": "Thơ",
+   "use": "Thơ Đường luật, thất ngôn bát cú, tám câu bảy chữ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Đề, thực, luận, kết. Tiếng cuối các câu 1, 2, 4, 6, 8 cùng một vần bằng; tiếng cuối câu 3, 5, 7 thanh trắc. Câu 3 đối câu 4, câu 5 đối câu 6 về nghĩa và từ loại. Nhịp 4/3.",
+   "form": "bat_cu",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "tho-bon-chu",
+   "name": "Bài thơ bốn chữ",
+   "group": "Thơ",
+   "use": "Thơ bốn chữ, mỗi câu bốn tiếng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Mỗi khổ bốn câu; tiếng cuối câu 2 và câu 4 vần với nhau. Nhịp 2/2, vui, dễ đọc cho trẻ.",
+   "form": "bon_chu",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "tho-nam-chu",
+   "name": "Bài thơ năm chữ",
+   "group": "Thơ",
+   "use": "Thơ năm chữ, mỗi câu năm tiếng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Mỗi khổ bốn câu; tiếng cuối câu 2 và câu 4 vần với nhau. Nhịp 2/3 hoặc 3/2.",
+   "form": "nam_chu",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "tho-sau-chu",
+   "name": "Bài thơ sáu chữ",
+   "group": "Thơ",
+   "use": "Thơ sáu chữ, mỗi câu sáu tiếng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Mỗi khổ bốn câu; tiếng cuối câu 2 và câu 4 vần với nhau. Nhịp 2/4 hoặc 4/2.",
+   "form": "sau_chu",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "tho-bay-chu",
+   "name": "Bài thơ bảy chữ",
+   "group": "Thơ",
+   "use": "Thơ bảy chữ, mỗi câu bảy tiếng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Mỗi khổ bốn câu; tiếng cuối câu 2 và câu 4 vần với nhau. Nhịp 4/3.",
+   "form": "bay_chu",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "tho-tam-chu",
+   "name": "Bài thơ tám chữ",
+   "group": "Thơ",
+   "use": "Thơ tám chữ, mỗi câu tám tiếng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Mỗi khổ bốn câu; tiếng cuối câu 2 và câu 4 vần với nhau. Nhịp 3/5 hoặc 3/2/3.",
+   "form": "tam_chu",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "tho-haiku",
+   "name": "Bài thơ haiku",
+   "group": "Thơ",
+   "use": "Thơ haiku ba câu 5, 7, 5 tiếng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Một khoảnh khắc của thiên nhiên, có dấu hiệu mùa, hai hình ảnh đặt cạnh nhau, không giải thích.",
+   "form": "haiku",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "tho-tu-do",
+   "name": "Bài thơ tự do",
+   "group": "Thơ",
+   "use": "Thơ tự do, thơ văn xuôi, thơ hiện đại không theo số chữ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "poem",
+   "look": "tho",
+   "guide": "Hình ảnh cụ thể, gần gũi, mỗi cặp câu một ý, ý sau nối ý trước; từ ngữ tự nhiên, không ghép chữ cho đủ vần, không lặp từ, không sáo. Câu cuối để lại dư âm. Câu dài ngắn theo nhịp cảm xúc, không ép vần, có một hình ảnh trung tâm trở lại ở cuối.",
+   "form": "tu_do",
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ]
+  },
+  {
+   "id": "cau-doi",
+   "name": "Câu đối",
+   "group": "Thơ",
+   "use": "Câu đối Tết, câu đối mừng thọ, khai trương, đám cưới",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "tho",
+   "guide": "Mỗi câu đối gồm hai vế bằng số tiếng, đối nhau từng từ về nghĩa và từ loại, tiếng cuối vế trên thanh trắc, tiếng cuối vế dưới thanh bằng. Hai vế đều bằng tiếng Việt, ví dụ về luật: “Tết đến nhà nhà thêm phấn khởi” đối “Xuân về chốn chốn rộn niềm vui”. Viết 10 đôi khác nhau.",
+   "words": [
+    60,
+    200
+   ],
+   "parts": [
+    {
+     "key": "cau_doi",
+     "label": "Các đôi câu đối",
+     "kind": "grid",
+     "least": 4,
+     "columns": [
+      {
+       "key": "ve_tren",
+       "label": "Vế trên",
+       "width": 80
+      },
+      {
+       "key": "ve_duoi",
+       "label": "Vế dưới",
+       "width": 80
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

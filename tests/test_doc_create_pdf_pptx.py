@@ -577,9 +577,13 @@ def test_slide_text_is_content_for_the_source_check():
 
 def test_tool_names_specs_and_parsing():
     """/pdf and /pptx are class A commands that need a request, named like the registry."""
-    for name, registry in (("pdf", "doc.create_pdf"), ("pptx", "deck.create_pptx")):
+    # A PDF may hold a story of several chapters, written one at a time (ADR-238).
+    for name, registry, seconds in (
+        ("pdf", "doc.create_pdf", 960),
+        ("pptx", "deck.create_pptx", 300),
+    ):
         assert chat_tools.TOOLS[name].effect == "A"
-        assert chat_tools.TOOLS[name].seconds == 300
+        assert chat_tools.TOOLS[name].seconds == seconds
         assert document_tools.TOOL_NAMES[name] == registry
         call = parse_command([{"role": "user", "content": f"/{name} báo cáo"}])
         assert call.name == name and call.argument == "báo cáo"

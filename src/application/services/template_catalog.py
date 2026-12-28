@@ -1,0 +1,65 @@
+"""The office templates the app may use now: the files in configs/ and the ones the owner added.
+
+The JSON files are the source and are always there. Templates the owner added live in PostgreSQL
+(ADR-239); the store hands them over with ``install``, and one with the id of a bundled template
+takes its place. Every body passes the same check as a file before it is used.
+"""
+
+import logging
+
+from src.application.services import (
+    deck_design,
+    document_templates,
+    editions,
+    sheet_templates,
+    writing_templates,
+)
+
+LOGGER = logging.getLogger(__name__)
+LIBRARIES = {
+    "word": document_templates,
+    "writing": writing_templates,
+    "sheet": sheet_templates,
+    "deck": deck_design,
+}
+CHECKS = {
+    "word": document_templates.check_template,
+    "writing": writing_templates.check_template,
+    "sheet": sheet_templates.check_template,
+    "deck": lambda body, _: deck_design.check_design(body),
+}
+KINDS = tuple(LIBRARIES)
+_added = {kind: {} for kind in KINDS}
+
+
+def bundled(kind):
+    """The templates of one kind from the files of this release."""
+    return LIBRARIES[kind].library()
+
+
+def checked(kind, body):
+    """One template body that passed the check of its kind; raises when it does not."""
+    if kind not in KINDS or not isinstance(body, dict):
+        raise ValueError("template_kind")
+    CHECKS[kind](body, "added")
+    return body
+
+
+def install(rows):
+    """Use the owner's templates, given as ``(kind, body)``; return how many were refused."""
+    found, refused = {kind: {} for kind in KINDS}, 0
+    for kind, body in rows:
+        try:
+            found[kind][body["id"]] = checked(kind, body)
+        except Exception as error:
+            refused += 1
+            LOGGER.warning(
+                "office_template_refused kind=%s error=%s", kind, type(error).__name__
+            )
+    _added.update(found)
+    return refused
+
+
+def usable(kind):
+    """The templates of one kind for the running edition, by id."""
+    return editions.allowed({**bundled(kind), **_added[kind]})

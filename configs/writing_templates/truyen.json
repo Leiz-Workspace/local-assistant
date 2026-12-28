@@ -1,0 +1,495 @@
+{
+ "templates": [
+  {
+   "id": "truyen-ngan",
+   "name": "Truyện ngắn",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện ngắn về đời thường, gia đình, tình yêu, xã hội; dùng khi không nêu thể loại riêng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Cho thấy bằng hành động, lời thoại, chi tiết giác quan thay vì gọi tên cảm xúc. Mỗi nhân vật nói một giọng riêng. Tên người, nơi chốn Việt Nam tự nhiên. Lời thoại xuống dòng, bắt đầu bằng dấu gạch ngang. Tránh câu sáo, không kết bằng lời răn dạy. Một tình huống, ít nhân vật, thời gian ngắn, vào chuyện ngay, có một chỗ ngoặt, kết mở hoặc bất ngờ nhưng hợp lý.",
+   "words": [
+    1100,
+    1700
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Toàn bộ truyện",
+     "least": 8,
+     "hint": "giữa hai cảnh cách xa nhau đặt một phần tử ***"
+    }
+   ]
+  },
+  {
+   "id": "tieu-thuyet",
+   "name": "Tiểu thuyết, truyện dài",
+   "group": "Truyện và văn xuôi",
+   "use": "Tiểu thuyết, truyện dài nhiều chương, có bìa và mục lục",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "chapters",
+   "look": "truyen",
+   "guide": "Cho thấy bằng hành động, lời thoại, chi tiết giác quan thay vì gọi tên cảm xúc. Mỗi nhân vật nói một giọng riêng. Tên người, nơi chốn Việt Nam tự nhiên. Lời thoại xuống dòng, bắt đầu bằng dấu gạch ngang. Tránh câu sáo, không kết bằng lời răn dạy. Xung đột lớn dần qua các chương, nhân vật thay đổi, mỗi chương có việc xảy ra và kết ở chỗ khiến người đọc muốn sang chương sau; các chi tiết gieo ở chương đầu được dùng ở chương sau.",
+   "words": [
+    1100,
+    1600
+   ],
+   "chapters": [
+    6,
+    10
+   ],
+   "contents": true,
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "cover": {
+    "top": [
+     "{tac_gia}"
+    ],
+    "middle": [
+     "Tiểu thuyết"
+    ],
+    "bottom": [
+     "{year}"
+    ]
+   }
+  },
+  {
+   "id": "truyen-trinh-tham",
+   "name": "Truyện trinh thám nhiều chương",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện trinh thám, phá án, bí ẩn dài nhiều chương",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "chapters",
+   "look": "truyen",
+   "guide": "Cho thấy bằng hành động, lời thoại, chi tiết giác quan thay vì gọi tên cảm xúc. Mỗi nhân vật nói một giọng riêng. Tên người, nơi chốn Việt Nam tự nhiên. Lời thoại xuống dòng, bắt đầu bằng dấu gạch ngang. Tránh câu sáo, không kết bằng lời răn dạy. Có vụ việc, manh mối công bằng cho người đọc, vài nghi phạm có lý do, một hướng sai, lời giải khớp với mọi manh mối. Không tả máu me chi tiết.",
+   "words": [
+    1100,
+    1600
+   ],
+   "chapters": [
+    6,
+    10
+   ],
+   "contents": true,
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "cover": {
+    "top": [
+     "{tac_gia}"
+    ],
+    "middle": [
+     "Truyện trinh thám"
+    ],
+    "bottom": [
+     "{year}"
+    ]
+   }
+  },
+  {
+   "id": "truyen-ky-ao",
+   "name": "Truyện kỳ ảo, tiên hiệp, kiếm hiệp",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện fantasy, huyền huyễn, tiên hiệp, kiếm hiệp, phiêu lưu nhiều chương",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "chapters",
+   "look": "truyen",
+   "guide": "Cho thấy bằng hành động, lời thoại, chi tiết giác quan thay vì gọi tên cảm xúc. Mỗi nhân vật nói một giọng riêng. Tên người, nơi chốn Việt Nam tự nhiên. Lời thoại xuống dòng, bắt đầu bằng dấu gạch ngang. Tránh câu sáo, không kết bằng lời răn dạy. Thế giới có luật rõ (phép thuật, môn phái, cảnh giới) và cái giá phải trả; tên riêng nhất quán; giao đấu ngắn, có mục đích.",
+   "words": [
+    1100,
+    1600
+   ],
+   "chapters": [
+    6,
+    10
+   ],
+   "contents": true,
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "cover": {
+    "top": [
+     "{tac_gia}"
+    ],
+    "middle": [
+     "Truyện kỳ ảo"
+    ],
+    "bottom": [
+     "{year}"
+    ]
+   }
+  },
+  {
+   "id": "truyen-trinh-tham-ngan",
+   "name": "Truyện trinh thám ngắn",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện ngắn trinh thám, bí ẩn, phá án",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Cho thấy bằng hành động, lời thoại, chi tiết giác quan thay vì gọi tên cảm xúc. Mỗi nhân vật nói một giọng riêng. Tên người, nơi chốn Việt Nam tự nhiên. Lời thoại xuống dòng, bắt đầu bằng dấu gạch ngang. Tránh câu sáo, không kết bằng lời răn dạy. Một vụ việc, ba bốn manh mối đưa ra công bằng, một hướng sai, lời giải ở cuối khớp với manh mối. Không tả máu me.",
+   "words": [
+    1100,
+    1700
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Toàn bộ truyện",
+     "least": 8,
+     "hint": "giữa hai cảnh cách xa nhau đặt một phần tử ***"
+    }
+   ]
+  },
+  {
+   "id": "truyen-ma",
+   "name": "Truyện ma, kinh dị",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện ma, truyện kinh dị, rùng rợn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Cho thấy bằng hành động, lời thoại, chi tiết giác quan thay vì gọi tên cảm xúc. Mỗi nhân vật nói một giọng riêng. Tên người, nơi chốn Việt Nam tự nhiên. Lời thoại xuống dòng, bắt đầu bằng dấu gạch ngang. Tránh câu sáo, không kết bằng lời răn dạy. Không khí đáng sợ dựng từ chi tiết bình thường bị lệch đi, căng dần, để người đọc tự tưởng tượng; không tả máu me, không tra tấn; kết để lại dư âm.",
+   "words": [
+    1100,
+    1700
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Toàn bộ truyện",
+     "least": 8,
+     "hint": "giữa hai cảnh cách xa nhau đặt một phần tử ***"
+    }
+   ]
+  },
+  {
+   "id": "truyen-khoa-hoc-vien-tuong",
+   "name": "Truyện khoa học viễn tưởng",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện khoa học viễn tưởng, tương lai, robot, vũ trụ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Cho thấy bằng hành động, lời thoại, chi tiết giác quan thay vì gọi tên cảm xúc. Mỗi nhân vật nói một giọng riêng. Tên người, nơi chốn Việt Nam tự nhiên. Lời thoại xuống dòng, bắt đầu bằng dấu gạch ngang. Tránh câu sáo, không kết bằng lời răn dạy. Một giả định khoa học duy nhất và hệ quả của nó lên con người; công nghệ giải thích gọn trong hành động.",
+   "words": [
+    1100,
+    1700
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Toàn bộ truyện",
+     "least": 8,
+     "hint": "giữa hai cảnh cách xa nhau đặt một phần tử ***"
+    }
+   ]
+  },
+  {
+   "id": "truyen-tinh-cam",
+   "name": "Truyện tình cảm",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện ngôn tình, truyện tình yêu lãng mạn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Cho thấy bằng hành động, lời thoại, chi tiết giác quan thay vì gọi tên cảm xúc. Mỗi nhân vật nói một giọng riêng. Tên người, nơi chốn Việt Nam tự nhiên. Lời thoại xuống dòng, bắt đầu bằng dấu gạch ngang. Tránh câu sáo, không kết bằng lời răn dạy. Tình cảm lớn dần qua việc làm nhỏ, có trở ngại thật, lời thoại tự nhiên; trong sáng, không có cảnh thân mật.",
+   "words": [
+    1100,
+    1700
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Toàn bộ truyện",
+     "least": 8,
+     "hint": "giữa hai cảnh cách xa nhau đặt một phần tử ***"
+    }
+   ]
+  },
+  {
+   "id": "truyen-co-tich",
+   "name": "Truyện cổ tích",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện cổ tích, truyền thuyết mới tự viết",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Mở đầu kiểu “Ngày xửa ngày xưa”, nhân vật thiện ác rõ, thử thách ba lần, phép màu có điều kiện, kết có hậu. Cốt truyện mới, không kể lại truyện đã có.",
+   "words": [
+    800,
+    1200
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Toàn bộ truyện",
+     "least": 8,
+     "hint": "giữa hai cảnh cách xa nhau đặt một phần tử ***"
+    }
+   ]
+  },
+  {
+   "id": "truyen-thieu-nhi",
+   "name": "Truyện thiếu nhi",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện kể cho bé trước khi ngủ, truyện cho trẻ mầm non, tiểu học",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Câu ngắn, từ dễ, con vật hoặc đồ vật biết nói, có chi tiết lặp lại cho trẻ nhớ, tình huống nhẹ nhàng, bài học tự toát ra từ câu chuyện.",
+   "words": [
+    500,
+    850
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Toàn bộ truyện",
+     "least": 8,
+     "hint": "giữa hai cảnh cách xa nhau đặt một phần tử ***"
+    }
+   ]
+  },
+  {
+   "id": "truyen-ngu-ngon",
+   "name": "Truyện ngụ ngôn",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện ngụ ngôn, chuyện loài vật có ý răn đời",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Rất gọn, một tình huống giữa hai ba nhân vật loài vật hoặc đồ vật, đối thoại sắc, đoạn cuối là một câu nói ý nghĩa.",
+   "words": [
+    250,
+    450
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Toàn bộ truyện",
+     "least": 8,
+     "hint": "giữa hai cảnh cách xa nhau đặt một phần tử ***"
+    }
+   ]
+  },
+  {
+   "id": "truyen-cuoi",
+   "name": "Truyện cười",
+   "group": "Truyện và văn xuôi",
+   "use": "Truyện cười, chuyện hài, giai thoại vui",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Gọn, dựng tình huống thật nghiêm rồi lật ở câu cuối; không giải thích chỗ gây cười, không chế giễu ngoại hình, vùng miền, người khuyết tật. Nhiều truyện thì cách nhau bằng ***.",
+   "words": [
+    200,
+    500
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Toàn bộ truyện",
+     "least": 8,
+     "hint": "giữa hai cảnh cách xa nhau đặt một phần tử ***"
+    }
+   ]
+  },
+  {
+   "id": "hoi-ky",
+   "name": "Hồi ký, tự truyện",
+   "group": "Truyện và văn xuôi",
+   "use": "Hồi ký, tự truyện, kể lại đời mình hoặc đời người thân, chuyện gia đình",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Ngôi thứ nhất, chỉ dùng những việc, tên, năm tháng người dùng kể; chỗ thiếu thì viết bằng cảm giác và suy ngẫm, không bịa sự kiện. Mỗi phần là một quãng đời.",
+   "words": [
+    900,
+    1500
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "mo_dau",
+     "label": "Mở đầu"
+    },
+    {
+     "key": "cac_phan",
+     "label": "Các phần",
+     "kind": "sections",
+     "number": "arabic",
+     "least": 3
+    },
+    {
+     "key": "ket",
+     "label": "Lời kết"
+    }
+   ]
+  },
+  {
+   "id": "tan-van",
+   "name": "Tản văn, tùy bút",
+   "group": "Truyện và văn xuôi",
+   "use": "Tản văn, tùy bút, bút ký, ghi chép chuyến đi, du ký",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "truyen",
+   "guide": "Đi từ một hình ảnh nhỏ đến suy nghĩ rộng hơn, giọng riêng, nhịp câu thay đổi, nhiều chi tiết giác quan; không cần cốt truyện, không lên lớp.",
+   "words": [
+    600,
+    950
+   ],
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên tác giả",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "byline": "{tac_gia}",
+   "parts": [
+    {
+     "key": "noi_dung",
+     "label": "Nội dung",
+     "least": 5
+    }
+   ]
+  }
+ ]
+}

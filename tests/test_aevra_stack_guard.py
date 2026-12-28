@@ -3319,27 +3319,28 @@ def test_database_url_alone_is_not_probed(layout):
     [
         (["FILES"], "0002", []),
         (["FILES"], "0006", []),
+        (["FILES", "MEMORY"], "0007", []),
         (
             ["FILES"],
             "0001",
             [
-                "code=database_schema_incompatible accepted=0002-0006 "
+                "code=database_schema_incompatible accepted=0002-0007 "
                 "feature=files revision=0001"
             ],
         ),
         (
             ["FILES"],
-            "0007",
+            "0008",
             [
-                "code=database_schema_incompatible accepted=0002-0006 "
-                "feature=files revision=0007"
+                "code=database_schema_incompatible accepted=0002-0007 "
+                "feature=files revision=0008"
             ],
         ),
         (
             ["MEMORY"],
             "0005",
             [
-                "code=database_schema_incompatible accepted=0006 "
+                "code=database_schema_incompatible accepted=0006-0007 "
                 "feature=memory revision=0005"
             ],
         ),
@@ -3347,7 +3348,7 @@ def test_database_url_alone_is_not_probed(layout):
             ["FILES", "INGESTION"],
             "0003",
             [
-                "code=database_schema_incompatible accepted=0004-0006 "
+                "code=database_schema_incompatible accepted=0004-0007 "
                 "feature=ingestion revision=0003"
             ],
         ),
@@ -3356,7 +3357,7 @@ def test_database_url_alone_is_not_probed(layout):
             ["FILES"],
             "0006; DROP TABLE x",
             [
-                "code=database_schema_incompatible accepted=0002-0006 "
+                "code=database_schema_incompatible accepted=0002-0007 "
                 "feature=files revision=unknown"
             ],
         ),
@@ -3364,7 +3365,7 @@ def test_database_url_alone_is_not_probed(layout):
             ["MEMORY"],
             None,
             [
-                "code=database_schema_incompatible accepted=0006 "
+                "code=database_schema_incompatible accepted=0006-0007 "
                 "feature=memory revision=unknown"
             ],
         ),
@@ -3811,9 +3812,9 @@ def test_schema_expectations_match_the_app_initializers():
 
     assert guard.FILE_REVISIONS == files.COMPATIBLE_FILE_REVISIONS
     memory = (ROOT / "apps/api/storage/memory.py").read_text()
-    assert '("0006", False, True, False, True, False)' in memory
-    assert (guard.MEMORY_REVISION, *guard.MEMORY_GRANTS) == (
-        "0006",
+    assert 'row[0] not in {"0006", "0007"}' in memory
+    assert guard.MEMORY_REVISIONS == {"0006", "0007"}
+    assert guard.MEMORY_GRANTS == (
         False,
         True,
         False,
@@ -3823,8 +3824,8 @@ def test_schema_expectations_match_the_app_initializers():
     for fragment in guard.MEMORY_GRANTS_QUERY.removeprefix("SELECT ").split("),"):
         assert fragment.rstrip(")") in memory
     ingestion = (ROOT / "apps/api/services/ingestion.py").read_text()
-    assert 'row[0] not in {"0004", "0005", "0006"}' in ingestion
-    assert guard.INGESTION_REVISIONS == {"0004", "0005", "0006"}
+    assert 'row[0] not in {"0004", "0005", "0006", "0007"}' in ingestion
+    assert guard.INGESTION_REVISIONS == {"0004", "0005", "0006", "0007"}
     for fragment in guard.INGESTION_GRANTS_QUERY.removeprefix("SELECT ").split("),"):
         assert fragment.rstrip(")") in ingestion
     assert guard.INGESTION_GRANTS == (False, True)

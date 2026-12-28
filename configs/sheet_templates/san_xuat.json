@@ -1,0 +1,601 @@
+{
+ "about": "Sản xuất",
+ "templates": [
+  {
+   "id": "ke-hoach-san-xuat",
+   "name": "Kế hoạch sản xuất",
+   "group": "Sản xuất",
+   "use": "kế hoạch và thực hiện sản lượng từng sản phẩm, tỷ lệ hoàn thành",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "kh",
+     "name": "Kế hoạch sản xuất",
+     "title": "KẾ HOẠCH SẢN XUẤT",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "marks": [
+      {
+       "column": "han",
+       "if": "AND({han}<>\"\",{han}<TODAY(),{con}>0)",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "lenh",
+       "title": "Lệnh sản xuất",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "sp",
+       "title": "Sản phẩm",
+       "width": 28
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "kh",
+       "title": "Kế hoạch",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "th",
+       "title": "Đã làm",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn lại",
+       "kind": "number",
+       "formula": "{kh}-{th}",
+       "when": [
+        "kh"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Hoàn thành",
+       "kind": "percent",
+       "formula": "IF({kh}=0,\"\",{th}/{kh})",
+       "when": [
+        "kh"
+       ]
+      },
+      {
+       "key": "bd",
+       "title": "Bắt đầu",
+       "kind": "date"
+      },
+      {
+       "key": "han",
+       "title": "Phải xong",
+       "kind": "date"
+      },
+      {
+       "key": "to",
+       "title": "Tổ, chuyền",
+       "width": 14
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "dinh-muc-nguyen-lieu",
+   "name": "Định mức nguyên vật liệu (BOM)",
+   "group": "Sản xuất",
+   "use": "nguyên liệu cho một sản phẩm và cho cả lô, chi phí nguyên liệu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "bom",
+     "name": "Định mức",
+     "title": "ĐỊNH MỨC NGUYÊN VẬT LIỆU",
+     "unit": true,
+     "inputs": [
+      {
+       "key": "sp",
+       "label": "Sản phẩm"
+      },
+      {
+       "key": "sl",
+       "label": "Số lượng cần sản xuất",
+       "kind": "number"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Nguyên vật liệu",
+       "width": 30
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "dm",
+       "title": "Định mức một sản phẩm",
+       "kind": "number",
+       "width": 13
+      },
+      {
+       "key": "hao",
+       "title": "Hao hụt",
+       "kind": "percent",
+       "width": 9
+      },
+      {
+       "key": "can",
+       "title": "Cần cho cả lô",
+       "kind": "number",
+       "width": 13,
+       "formula": "{dm}*(1+{hao})*{$sl}",
+       "when": [
+        "dm",
+        "$sl"
+       ]
+      },
+      {
+       "key": "ton",
+       "title": "Tồn kho",
+       "kind": "number"
+      },
+      {
+       "key": "mua",
+       "title": "Cần mua thêm",
+       "kind": "number",
+       "width": 12,
+       "formula": "MAX(0,{can}-{ton})",
+       "when": [
+        "can"
+       ]
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Chi phí cả lô",
+       "kind": "money",
+       "formula": "{can}*{gia}",
+       "when": [
+        "can",
+        "gia"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "gia-thanh",
+   "name": "Bảng tính giá thành sản phẩm",
+   "group": "Sản xuất",
+   "use": "giá thành của nhiều sản phẩm: nguyên liệu, nhân công, chi phí chung, giá thành một đơn vị",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "gt",
+     "name": "Giá thành",
+     "title": "BẢNG TÍNH GIÁ THÀNH SẢN PHẨM",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "marks": [
+      {
+       "column": "lai",
+       "if": "AND({lai}<>\"\",{lai}<0)",
+       "color": "red"
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "sp",
+       "title": "Sản phẩm",
+       "width": 28
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number"
+      },
+      {
+       "key": "nl",
+       "title": "Nguyên vật liệu",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "nc",
+       "title": "Nhân công",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ch",
+       "title": "Chi phí sản xuất chung",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tong",
+       "title": "Tổng giá thành",
+       "kind": "money",
+       "formula": "{nl}+{nc}+{ch}",
+       "when": [
+        "sp"
+       ],
+       "total": true
+      },
+      {
+       "key": "dv",
+       "title": "Giá thành một sản phẩm",
+       "kind": "money",
+       "formula": "IF({sl}=0,\"\",{tong}/{sl})",
+       "when": [
+        "sl",
+        "tong"
+       ]
+      },
+      {
+       "key": "gia",
+       "title": "Giá bán",
+       "kind": "money"
+      },
+      {
+       "key": "lai",
+       "title": "Lãi một sản phẩm",
+       "kind": "money",
+       "formula": "{gia}-{dv}",
+       "when": [
+        "gia",
+        "dv"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "nang-suat",
+   "name": "Bảng theo dõi năng suất",
+   "group": "Sản xuất",
+   "use": "sản lượng từng ngày theo tổ, máy, công nhân; năng suất một giờ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ns",
+     "name": "Năng suất",
+     "title": "THEO DÕI NĂNG SUẤT",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "to",
+       "title": "Tổ, máy, công nhân",
+       "width": 24
+      },
+      {
+       "key": "sp",
+       "title": "Sản phẩm",
+       "width": 24
+      },
+      {
+       "key": "gio",
+       "title": "Số giờ làm",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "dat",
+       "title": "Sản phẩm đạt",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "loi",
+       "title": "Sản phẩm lỗi",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "ns",
+       "title": "Sản phẩm một giờ",
+       "kind": "number",
+       "formula": "IF({gio}=0,\"\",{dat}/{gio})",
+       "when": [
+        "gio",
+        "dat"
+       ]
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ lệ lỗi",
+       "kind": "rate",
+       "formula": "IF({dat}+{loi}=0,\"\",{loi}/({dat}+{loi}))",
+       "when": [
+        "dat"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "kiem-tra-chat-luong",
+   "name": "Bảng kiểm tra chất lượng",
+   "group": "Sản xuất",
+   "use": "kiểm hàng lỗi, hàng hỏng của từng lô sản xuất: số kiểm tra, số lỗi, tỷ lệ lỗi, đạt hay không",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "cl",
+     "name": "Chất lượng",
+     "title": "KIỂM TRA CHẤT LƯỢNG",
+     "unit": true,
+     "inputs": [
+      {
+       "key": "muc",
+       "label": "Tỷ lệ lỗi cho phép",
+       "kind": "rate"
+      }
+     ],
+     "marks": [
+      {
+       "column": "kl",
+       "if": "{kl}=\"Không đạt\"",
+       "color": "red"
+      },
+      {
+       "column": "kl",
+       "if": "{kl}=\"Đạt\"",
+       "color": "green"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "lo",
+       "title": "Mã lô",
+       "kind": "short"
+      },
+      {
+       "key": "sp",
+       "title": "Sản phẩm",
+       "width": 26
+      },
+      {
+       "key": "kt",
+       "title": "Số kiểm tra",
+       "kind": "int",
+       "total": true
+      },
+      {
+       "key": "loi",
+       "title": "Số lỗi",
+       "kind": "int",
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Tỷ lệ lỗi",
+       "kind": "rate",
+       "formula": "IF({kt}=0,\"\",{loi}/{kt})",
+       "when": [
+        "kt",
+        "loi"
+       ]
+      },
+      {
+       "key": "kl",
+       "title": "Kết luận",
+       "kind": "short",
+       "width": 11,
+       "formula": "IF({ty}<={$muc},\"Đạt\",\"Không đạt\")",
+       "when": [
+        "ty",
+        "$muc"
+       ]
+      },
+      {
+       "key": "dang",
+       "title": "Dạng lỗi",
+       "width": 26
+      },
+      {
+       "key": "nguoi",
+       "title": "Người kiểm tra",
+       "width": 18
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    }
+   ]
+  },
+  {
+   "id": "bao-tri-thiet-bi",
+   "name": "Lịch bảo trì máy móc",
+   "group": "Sản xuất",
+   "use": "bảo trì, bảo dưỡng định kỳ: lần gần nhất, chu kỳ, lần tới, nhắc hạn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "bt",
+     "name": "Bảo trì",
+     "title": "LỊCH BẢO TRÌ MÁY MÓC",
+     "unit": true,
+     "marks": [
+      {
+       "column": "tt",
+       "if": "{tt}=\"Quá hạn\"",
+       "color": "red"
+      },
+      {
+       "column": "tt",
+       "if": "{tt}=\"Sắp đến hạn\"",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "may",
+       "title": "Máy, thiết bị",
+       "width": 28
+      },
+      {
+       "key": "viec",
+       "title": "Nội dung bảo trì",
+       "width": 30,
+       "write": true
+      },
+      {
+       "key": "gan",
+       "title": "Lần gần nhất",
+       "kind": "date"
+      },
+      {
+       "key": "ck",
+       "title": "Chu kỳ (ngày)",
+       "kind": "int",
+       "width": 9
+      },
+      {
+       "key": "toi",
+       "title": "Lần tới",
+       "kind": "date",
+       "formula": "{gan}+{ck}",
+       "when": [
+        "gan",
+        "ck"
+       ]
+      },
+      {
+       "key": "tt",
+       "title": "Tình trạng",
+       "kind": "short",
+       "width": 13,
+       "formula": "IF({toi}<TODAY(),\"Quá hạn\",IF({toi}<=TODAY()+7,\"Sắp đến hạn\",\"Chưa đến hạn\"))",
+       "when": [
+        "toi"
+       ]
+      },
+      {
+       "key": "tien",
+       "title": "Chi phí",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "nguoi",
+       "title": "Người làm",
+       "width": 18
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -14,11 +14,12 @@ import logging
 import re
 from pathlib import Path
 
+from src.application.services import editions
+
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[3] / "configs/deck_designs"
 # The look of every deck before this library; it has no data (deck_style.style_deck).
 CLASSIC = "co-dien"
-EDITIONS = ("ca_nhan", "hanh_chinh")
 COLORS = ("dk1", "lt1", "dk2", "lt2", *(f"accent{number}" for number in range(1, 7)))
 SHAPES = (
     "rect",
@@ -133,9 +134,7 @@ def check_design(design):
     for key in ("name", "look", "for"):
         value = design.get(key)
         require(isinstance(value, str) and 0 < len(value) <= 300, f"{where}: {key}")
-    editions = design.get("editions")
-    sound = isinstance(editions, list) and editions and set(editions) <= set(EDITIONS)
-    require(sound, f"{where}: editions")
+    require(editions.sound(design.get("editions")), f"{where}: editions")
     colors = design.get("colors")
     require(isinstance(colors, dict) and set(colors) == set(COLORS), f"{where}: colors")
     for value in colors.values():
@@ -168,15 +167,6 @@ def library(root=ROOT):
             designs[design["id"]] = design
     LOGGER.info("deck_designs_loaded count=%d", len(designs))
     return designs
-
-
-def of_edition(designs, edition=None):
-    """The designs that an edition of the app may use; without an edition, all of them."""
-    return {
-        key: design
-        for key, design in designs.items()
-        if edition is None or edition in design["editions"]
-    }
 
 
 # ---------------------------------------------------------------------------------------------

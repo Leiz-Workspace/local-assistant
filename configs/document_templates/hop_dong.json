@@ -5,6 +5,7 @@
    "id": "hop-dong-chung",
    "name": "Hợp đồng (khung chung)",
    "group": "Hợp đồng, giao dịch",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "hợp đồng",
     "hợp đồng kinh tế",
@@ -153,6 +154,7 @@
    "id": "hop-dong-mua-ban",
    "name": "Hợp đồng mua bán hàng hóa",
    "group": "Hợp đồng, giao dịch",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "hợp đồng mua bán",
     "hợp đồng mua bán hàng hóa",
@@ -345,6 +347,7 @@
    "id": "hop-dong-dich-vu",
    "name": "Hợp đồng dịch vụ",
    "group": "Hợp đồng, giao dịch",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "hợp đồng dịch vụ",
     "hợp đồng cung cấp dịch vụ",
@@ -507,6 +510,7 @@
    "id": "hop-dong-thue-nha",
    "name": "Hợp đồng thuê nhà ở",
    "group": "Hợp đồng, giao dịch",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "hợp đồng thuê nhà",
     "hợp đồng thuê nhà ở",
@@ -684,6 +688,7 @@
    "id": "hop-dong-dat-coc",
    "name": "Hợp đồng đặt cọc",
    "group": "Hợp đồng, giao dịch",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "hợp đồng đặt cọc",
     "giấy đặt cọc",
@@ -846,6 +851,7 @@
    "id": "giay-vay-tien",
    "name": "Giấy vay tiền, hợp đồng vay tiền",
    "group": "Hợp đồng, giao dịch",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy vay tiền",
     "hợp đồng vay tiền",
@@ -1020,6 +1026,7 @@
    "id": "hop-dong-uy-quyen",
    "name": "Hợp đồng ủy quyền",
    "group": "Hợp đồng, giao dịch",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "hợp đồng ủy quyền",
     "hợp đồng uỷ quyền"
@@ -1167,6 +1174,7 @@
    "id": "thanh-ly-hop-dong",
    "name": "Biên bản thanh lý hợp đồng",
    "group": "Hợp đồng, giao dịch",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "biên bản thanh lý",
     "biên bản thanh lý hợp đồng",
@@ -1314,6 +1322,7 @@
    "id": "bien-ban-nghiem-thu",
    "name": "Biên bản nghiệm thu",
    "group": "Hợp đồng, giao dịch",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "biên bản nghiệm thu",
     "biên bản nghiệm thu công việc",
@@ -1479,6 +1488,7 @@
    "id": "giay-bien-nhan",
    "name": "Giấy biên nhận",
    "group": "Hợp đồng, giao dịch",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "giấy biên nhận",
     "giấy biên nhận tiền",

@@ -1,0 +1,1000 @@
+{
+ "about": "Xây dựng",
+ "templates": [
+  {
+   "id": "boc-tach-khoi-luong",
+   "name": "Bảng bóc tách khối lượng",
+   "group": "Xây dựng",
+   "use": "tính khối lượng từ dài, rộng, cao cho từng cấu kiện, thành tiền",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "kl",
+     "name": "Khối lượng",
+     "title": "BẢNG BÓC TÁCH KHỐI LƯỢNG",
+     "inputs": [
+      {
+       "key": "ct",
+       "label": "Công trình"
+      },
+      {
+       "key": "dd",
+       "label": "Địa điểm"
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người kiểm tra"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Hạng mục, cấu kiện",
+       "width": 34
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "so",
+       "title": "Số cấu kiện",
+       "kind": "number",
+       "width": 10
+      },
+      {
+       "key": "dai",
+       "title": "Dài (m)",
+       "kind": "number",
+       "group": "Kích thước"
+      },
+      {
+       "key": "rong",
+       "title": "Rộng (m)",
+       "kind": "number",
+       "group": "Kích thước"
+      },
+      {
+       "key": "cao",
+       "title": "Cao (m)",
+       "kind": "number",
+       "group": "Kích thước"
+      },
+      {
+       "key": "kl",
+       "title": "Khối lượng",
+       "kind": "number",
+       "width": 12,
+       "formula": "IF({so}=\"\",1,{so})*{dai}*IF({rong}=\"\",1,{rong})*IF({cao}=\"\",1,{cao})",
+       "when": [
+        "dai"
+       ]
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{kl}*{gia}",
+       "when": [
+        "kl",
+        "gia"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "theo-doi-vat-tu",
+   "name": "Bảng theo dõi vật tư công trình",
+   "group": "Xây dựng",
+   "use": "vật tư về công trình: ngày, loại, số lượng, đơn giá, nhà cung cấp, đã trả",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "vt",
+     "name": "Vật tư",
+     "title": "THEO DÕI VẬT TƯ CÔNG TRÌNH",
+     "inputs": [
+      {
+       "key": "ct",
+       "label": "Công trình"
+      },
+      {
+       "key": "dd",
+       "label": "Địa điểm"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "ten",
+       "title": "Vật tư",
+       "width": 28
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "number"
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "tra",
+       "title": "Đã trả",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn nợ",
+       "kind": "money",
+       "formula": "{tien}-{tra}",
+       "when": [
+        "tien"
+       ],
+       "total": true
+      },
+      {
+       "key": "ncc",
+       "title": "Nhà cung cấp",
+       "width": 24
+      },
+      {
+       "key": "nhan",
+       "title": "Người nhận",
+       "width": 18
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "tien-do-thi-cong",
+   "name": "Tiến độ thi công",
+   "group": "Xây dựng",
+   "use": "tiến độ thi công công trình, xây nhà theo tuần",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tc",
+     "name": "Thi công",
+     "title": "TIẾN ĐỘ THI CÔNG",
+     "inputs": [
+      {
+       "key": "ct",
+       "label": "Công trình"
+      },
+      {
+       "key": "dd",
+       "label": "Địa điểm"
+      },
+      {
+       "key": "ngay",
+       "label": "Ngày khởi công",
+       "kind": "date"
+      }
+     ],
+     "marks": [
+      {
+       "column": "w1",
+       "if": "{w1}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w2",
+       "if": "{w2}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w3",
+       "if": "{w3}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w4",
+       "if": "{w4}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w5",
+       "if": "{w5}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w6",
+       "if": "{w6}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w7",
+       "if": "{w7}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w8",
+       "if": "{w8}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w9",
+       "if": "{w9}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w10",
+       "if": "{w10}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w11",
+       "if": "{w11}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w12",
+       "if": "{w12}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w13",
+       "if": "{w13}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w14",
+       "if": "{w14}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w15",
+       "if": "{w15}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w16",
+       "if": "{w16}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w17",
+       "if": "{w17}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w18",
+       "if": "{w18}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w19",
+       "if": "{w19}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w20",
+       "if": "{w20}=\"■\"",
+       "color": "green"
+      }
+     ],
+     "notes": [
+      "Điền ngày bắt đầu và số ngày: ngày kết thúc và các ô tuần tự hiện."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "viec",
+       "title": "Công tác thi công",
+       "width": 34,
+       "write": true
+      },
+      {
+       "key": "to",
+       "title": "Tổ đội",
+       "width": 16
+      },
+      {
+       "key": "bd",
+       "title": "Bắt đầu",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "title": "Số ngày",
+       "kind": "int",
+       "width": 8,
+       "until": "bd"
+      },
+      {
+       "key": "kt",
+       "title": "Kết thúc",
+       "kind": "date",
+       "formula": "{bd}+{so}-1",
+       "when": [
+        "bd",
+        "so"
+       ]
+      },
+      {
+       "key": "ht",
+       "title": "Hoàn thành",
+       "kind": "percent",
+       "width": 10
+      },
+      {
+       "key": "w1",
+       "title": "Tuần 1",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+6,{kt}>={$ngay}+0),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w2",
+       "title": "Tuần 2",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+13,{kt}>={$ngay}+7),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w3",
+       "title": "Tuần 3",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+20,{kt}>={$ngay}+14),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w4",
+       "title": "Tuần 4",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+27,{kt}>={$ngay}+21),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w5",
+       "title": "Tuần 5",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+34,{kt}>={$ngay}+28),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w6",
+       "title": "Tuần 6",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+41,{kt}>={$ngay}+35),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w7",
+       "title": "Tuần 7",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+48,{kt}>={$ngay}+42),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w8",
+       "title": "Tuần 8",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+55,{kt}>={$ngay}+49),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w9",
+       "title": "Tuần 9",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+62,{kt}>={$ngay}+56),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w10",
+       "title": "Tuần 10",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+69,{kt}>={$ngay}+63),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w11",
+       "title": "Tuần 11",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+76,{kt}>={$ngay}+70),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w12",
+       "title": "Tuần 12",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+83,{kt}>={$ngay}+77),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w13",
+       "title": "Tuần 13",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+90,{kt}>={$ngay}+84),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w14",
+       "title": "Tuần 14",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+97,{kt}>={$ngay}+91),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w15",
+       "title": "Tuần 15",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+104,{kt}>={$ngay}+98),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w16",
+       "title": "Tuần 16",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+111,{kt}>={$ngay}+105),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w17",
+       "title": "Tuần 17",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+118,{kt}>={$ngay}+112),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w18",
+       "title": "Tuần 18",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+125,{kt}>={$ngay}+119),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w19",
+       "title": "Tuần 19",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+132,{kt}>={$ngay}+126),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w20",
+       "title": "Tuần 20",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+139,{kt}>={$ngay}+133),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 15,
+      "suggest": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "thanh-toan-khoi-luong",
+   "name": "Bảng thanh toán khối lượng hoàn thành",
+   "group": "Xây dựng",
+   "use": "nghiệm thu, thanh toán theo đợt: khối lượng hợp đồng, đợt trước, đợt này, lũy kế",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tt",
+     "name": "Thanh toán",
+     "title": "THANH TOÁN KHỐI LƯỢNG HOÀN THÀNH",
+     "inputs": [
+      {
+       "key": "ct",
+       "label": "Công trình"
+      },
+      {
+       "key": "dd",
+       "label": "Địa điểm"
+      },
+      {
+       "key": "dot",
+       "label": "Đợt thanh toán",
+       "kind": "int"
+      },
+      {
+       "key": "ung",
+       "label": "Thu hồi tạm ứng đợt này",
+       "kind": "money"
+      },
+      {
+       "key": "giu",
+       "label": "Tỷ lệ giữ lại bảo hành",
+       "kind": "percent"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Tổng cộng",
+       "sums": true
+      },
+      {
+       "label": "Giữ lại bảo hành",
+       "cells": {
+        "tn": "ROUND({tn:sum}*{$giu},0)"
+       }
+      },
+      {
+       "label": "Còn được thanh toán đợt này",
+       "cells": {
+        "tn": "{tn:sum}-ROUND({tn:sum}*{$giu},0)-{$ung}"
+       }
+      }
+     ],
+     "signs": [
+      "Nhà thầu",
+      "Tư vấn giám sát",
+      "Chủ đầu tư"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Hạng mục",
+       "width": 32
+      },
+      {
+       "key": "dvt",
+       "title": "Đơn vị",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "hd",
+       "title": "Theo hợp đồng",
+       "kind": "number",
+       "group": "Khối lượng"
+      },
+      {
+       "key": "tr",
+       "title": "Lũy kế đợt trước",
+       "kind": "number",
+       "group": "Khối lượng"
+      },
+      {
+       "key": "nay",
+       "title": "Đợt này",
+       "kind": "number",
+       "group": "Khối lượng"
+      },
+      {
+       "key": "luy",
+       "title": "Lũy kế đến nay",
+       "kind": "number",
+       "formula": "{tr}+{nay}",
+       "when": [
+        "ten"
+       ],
+       "group": "Khối lượng"
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tn",
+       "title": "Tiền đợt này",
+       "kind": "money",
+       "formula": "{nay}*{gia}",
+       "when": [
+        "nay",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "tl",
+       "title": "Tiền lũy kế",
+       "kind": "money",
+       "formula": "{luy}*{gia}",
+       "when": [
+        "luy",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Hoàn thành",
+       "kind": "percent",
+       "formula": "IF({hd}=0,\"\",{luy}/{hd})",
+       "when": [
+        "hd",
+        "luy"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "cham-cong-to-doi",
+   "name": "Bảng chấm công tổ đội xây dựng",
+   "group": "Xây dựng",
+   "use": "công nhật thợ chính, thợ phụ trong tuần, tiền công",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "cc",
+     "name": "Chấm công",
+     "title": "BẢNG CHẤM CÔNG TỔ ĐỘI",
+     "period": "Tuần từ ngày ... đến ngày ...",
+     "inputs": [
+      {
+       "key": "ct",
+       "label": "Công trình"
+      },
+      {
+       "key": "dd",
+       "label": "Địa điểm"
+      }
+     ],
+     "signs": [
+      "Tổ trưởng",
+      "Chỉ huy công trình"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 24
+      },
+      {
+       "key": "loai",
+       "title": "Loại thợ",
+       "kind": "choice",
+       "width": 11,
+       "options": [
+        "Thợ chính",
+        "Thợ phụ"
+       ]
+      },
+      {
+       "key": "d1",
+       "title": "T2",
+       "kind": "number",
+       "width": 7
+      },
+      {
+       "key": "d2",
+       "title": "T3",
+       "kind": "number",
+       "width": 7
+      },
+      {
+       "key": "d3",
+       "title": "T4",
+       "kind": "number",
+       "width": 7
+      },
+      {
+       "key": "d4",
+       "title": "T5",
+       "kind": "number",
+       "width": 7
+      },
+      {
+       "key": "d5",
+       "title": "T6",
+       "kind": "number",
+       "width": 7
+      },
+      {
+       "key": "d6",
+       "title": "T7",
+       "kind": "number",
+       "width": 7
+      },
+      {
+       "key": "d7",
+       "title": "CN",
+       "kind": "number",
+       "width": 7
+      },
+      {
+       "key": "cong",
+       "title": "Tổng công",
+       "kind": "number",
+       "width": 9,
+       "formula": "SUM({d1}:{d7})",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      },
+      {
+       "key": "gia",
+       "title": "Tiền một công",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "{cong}*{gia}",
+       "when": [
+        "cong",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "ung",
+       "title": "Đã ứng",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn lĩnh",
+       "kind": "money",
+       "formula": "{tien}-{ung}",
+       "when": [
+        "tien"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "nhat-ky-thi-cong",
+   "name": "Bảng nhật ký thi công",
+   "group": "Xây dựng",
+   "use": "ghi hằng ngày: thời tiết, nhân lực, máy, công việc đã làm, sự cố",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "nk",
+     "name": "Nhật ký",
+     "title": "NHẬT KÝ THI CÔNG",
+     "inputs": [
+      {
+       "key": "ct",
+       "label": "Công trình"
+      },
+      {
+       "key": "dd",
+       "label": "Địa điểm"
+      }
+     ],
+     "columns": [
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "tt",
+       "title": "Thời tiết",
+       "width": 14
+      },
+      {
+       "key": "nl",
+       "title": "Số công nhân",
+       "kind": "int",
+       "width": 9,
+       "total": true
+      },
+      {
+       "key": "may",
+       "title": "Máy móc",
+       "width": 22
+      },
+      {
+       "key": "viec",
+       "title": "Công việc trong ngày",
+       "width": 44
+      },
+      {
+       "key": "vt",
+       "title": "Vật tư nhập",
+       "width": 26
+      },
+      {
+       "key": "sc",
+       "title": "Sự cố, chậm trễ",
+       "width": 26
+      },
+      {
+       "key": "ky",
+       "title": "Người ghi",
+       "width": 18
+      }
+     ],
+     "rows": {
+      "open": 25
+     }
+    }
+   ]
+  }
+ ]
+}

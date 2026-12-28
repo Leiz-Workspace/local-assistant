@@ -1,0 +1,751 @@
+{
+ "about": "Thuế, hóa đơn",
+ "templates": [
+  {
+   "id": "bang-ke-ban-ra",
+   "name": "Bảng kê hóa đơn bán ra",
+   "group": "Thuế, hóa đơn",
+   "use": "kê khai thuế: liệt kê các hóa đơn đã xuất trong kỳ; không phải để lập một hóa đơn hay báo giá",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ra",
+     "name": "Bán ra",
+     "title": "BẢNG KÊ HÓA ĐƠN HÀNG HÓA, DỊCH VỤ BÁN RA",
+     "unit": true,
+     "period": "Kỳ tính thuế: ...",
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ky_hieu",
+       "title": "Ký hiệu hóa đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "so",
+       "title": "Số hóa đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày hóa đơn",
+       "kind": "date"
+      },
+      {
+       "key": "ten",
+       "title": "Tên người mua",
+       "width": 32
+      },
+      {
+       "key": "mst",
+       "title": "Mã số thuế",
+       "kind": "short",
+       "width": 15
+      },
+      {
+       "key": "hang",
+       "title": "Mặt hàng",
+       "width": 24
+      },
+      {
+       "key": "tien",
+       "title": "Giá trị chưa thuế",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ts",
+       "title": "Thuế suất",
+       "kind": "percent",
+       "width": 9
+      },
+      {
+       "key": "thue",
+       "title": "Thuế GTGT",
+       "kind": "money",
+       "formula": "ROUND({tien}*{ts},0)",
+       "when": [
+        "tien",
+        "ts"
+       ],
+       "total": true
+      },
+      {
+       "key": "cong",
+       "title": "Tổng thanh toán",
+       "kind": "money",
+       "formula": "{tien}+{thue}",
+       "when": [
+        "tien",
+        "thue"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "bang-ke-mua-vao",
+   "name": "Bảng kê hóa đơn mua vào",
+   "group": "Thuế, hóa đơn",
+   "use": "kê khai thuế: liệt kê các hóa đơn đầu vào trong kỳ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "vao",
+     "name": "Mua vào",
+     "title": "BẢNG KÊ HÓA ĐƠN HÀNG HÓA, DỊCH VỤ MUA VÀO",
+     "unit": true,
+     "period": "Kỳ tính thuế: ...",
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ky_hieu",
+       "title": "Ký hiệu hóa đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "so",
+       "title": "Số hóa đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày hóa đơn",
+       "kind": "date"
+      },
+      {
+       "key": "ten",
+       "title": "Tên người bán",
+       "width": 32
+      },
+      {
+       "key": "mst",
+       "title": "Mã số thuế",
+       "kind": "short",
+       "width": 15
+      },
+      {
+       "key": "hang",
+       "title": "Mặt hàng",
+       "width": 24
+      },
+      {
+       "key": "tien",
+       "title": "Giá trị chưa thuế",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ts",
+       "title": "Thuế suất",
+       "kind": "percent",
+       "width": 9
+      },
+      {
+       "key": "thue",
+       "title": "Thuế GTGT được khấu trừ",
+       "kind": "money",
+       "formula": "ROUND({tien}*{ts},0)",
+       "when": [
+        "tien",
+        "ts"
+       ],
+       "total": true
+      },
+      {
+       "key": "cong",
+       "title": "Tổng thanh toán",
+       "kind": "money",
+       "formula": "{tien}+{thue}",
+       "when": [
+        "tien",
+        "thue"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "thue-gtgt",
+   "name": "Bảng tính thuế GTGT phải nộp",
+   "group": "Thuế, hóa đơn",
+   "use": "tính thuế giá trị gia tăng phải nộp từ hóa đơn mua vào và bán ra",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "th",
+     "name": "Thuế phải nộp",
+     "title": "BẢNG TÍNH THUẾ GIÁ TRỊ GIA TĂNG",
+     "unit": true,
+     "period": "Kỳ tính thuế: ...",
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng"
+     ],
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Chỉ tiêu",
+       "width": 56,
+       "ask": false
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "width": 20,
+       "by_row": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "ra",
+        "cells": {
+         "ten": "Thuế GTGT đầu ra",
+         "tien": "={ban!thue:sum}"
+        }
+       },
+       {
+        "id": "vao",
+        "cells": {
+         "ten": "Thuế GTGT đầu vào được khấu trừ",
+         "tien": "={mua!thue:sum}"
+        }
+       },
+       {
+        "id": "truoc",
+        "cells": {
+         "ten": "Thuế GTGT còn được khấu trừ kỳ trước chuyển sang"
+        }
+       },
+       {
+        "id": "nop",
+        "cells": {
+         "ten": "Thuế GTGT phải nộp kỳ này"
+        },
+        "sum": "MAX(0,[ra]-[vao]-[truoc])",
+        "bold": true
+       },
+       {
+        "id": "sau",
+        "cells": {
+         "ten": "Thuế GTGT còn được khấu trừ chuyển kỳ sau"
+        },
+        "sum": "MAX(0,[vao]+[truoc]-[ra])",
+        "bold": true
+       }
+      ]
+     }
+    },
+    {
+     "id": "ban",
+     "name": "Bán ra",
+     "title": "HÓA ĐƠN BÁN RA",
+     "unit": true,
+     "period": "Kỳ tính thuế: ...",
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ky_hieu",
+       "title": "Ký hiệu hóa đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "so",
+       "title": "Số hóa đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày hóa đơn",
+       "kind": "date"
+      },
+      {
+       "key": "ten",
+       "title": "Tên người mua",
+       "width": 32
+      },
+      {
+       "key": "mst",
+       "title": "Mã số thuế",
+       "kind": "short",
+       "width": 15
+      },
+      {
+       "key": "hang",
+       "title": "Mặt hàng",
+       "width": 24
+      },
+      {
+       "key": "tien",
+       "title": "Giá trị chưa thuế",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ts",
+       "title": "Thuế suất",
+       "kind": "percent",
+       "width": 9
+      },
+      {
+       "key": "thue",
+       "title": "Thuế GTGT",
+       "kind": "money",
+       "formula": "ROUND({tien}*{ts},0)",
+       "when": [
+        "tien",
+        "ts"
+       ],
+       "total": true
+      },
+      {
+       "key": "cong",
+       "title": "Tổng thanh toán",
+       "kind": "money",
+       "formula": "{tien}+{thue}",
+       "when": [
+        "tien",
+        "thue"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    },
+    {
+     "id": "mua",
+     "name": "Mua vào",
+     "title": "HÓA ĐƠN MUA VÀO",
+     "unit": true,
+     "period": "Kỳ tính thuế: ...",
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ky_hieu",
+       "title": "Ký hiệu hóa đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "so",
+       "title": "Số hóa đơn",
+       "kind": "short",
+       "width": 12
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày hóa đơn",
+       "kind": "date"
+      },
+      {
+       "key": "ten",
+       "title": "Tên người bán",
+       "width": 32
+      },
+      {
+       "key": "mst",
+       "title": "Mã số thuế",
+       "kind": "short",
+       "width": 15
+      },
+      {
+       "key": "hang",
+       "title": "Mặt hàng",
+       "width": 24
+      },
+      {
+       "key": "tien",
+       "title": "Giá trị chưa thuế",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ts",
+       "title": "Thuế suất",
+       "kind": "percent",
+       "width": 9
+      },
+      {
+       "key": "thue",
+       "title": "Thuế GTGT",
+       "kind": "money",
+       "formula": "ROUND({tien}*{ts},0)",
+       "when": [
+        "tien",
+        "ts"
+       ],
+       "total": true
+      },
+      {
+       "key": "cong",
+       "title": "Tổng thanh toán",
+       "kind": "money",
+       "formula": "{tien}+{thue}",
+       "when": [
+        "tien",
+        "thue"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "thue-tncn",
+   "name": "Bảng tính thuế thu nhập cá nhân từ tiền lương",
+   "group": "Thuế, hóa đơn",
+   "use": "tính thuế TNCN hằng tháng của một hoặc nhiều người, giảm trừ gia cảnh, người phụ thuộc",
+   "editions": [
+    "ca_nhan"
+   ],
+   "basis": [
+    "Luật Thuế thu nhập cá nhân số 109/2025/QH15",
+    "Luật Bảo hiểm xã hội 2024"
+   ],
+   "check": "mức giảm trừ, biểu thuế 5 bậc, tỷ lệ và mức trần bảo hiểm trong bảng là của năm 2026 (trần BHXH từ 01/7/2026, trần BHTN theo lương tối thiểu vùng I); đổi các ô thông số khi quy định thay đổi, nhất là từ 01/01/2027.",
+   "sheets": [
+    {
+     "id": "tn",
+     "name": "Thuế TNCN",
+     "title": "BẢNG TÍNH THUẾ THU NHẬP CÁ NHÂN TỪ TIỀN LƯƠNG",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "ban_than",
+       "label": "Giảm trừ bản thân một tháng",
+       "kind": "money",
+       "value": 15500000,
+       "ask": false
+      },
+      {
+       "key": "phu_thuoc",
+       "label": "Giảm trừ mỗi người phụ thuộc một tháng",
+       "kind": "money",
+       "value": 6200000,
+       "ask": false
+      },
+      {
+       "key": "ty_bh",
+       "label": "Tỷ lệ BHXH, BHYT người lao động đóng",
+       "kind": "rate",
+       "value": 0.095,
+       "ask": false
+      },
+      {
+       "key": "ty_tn",
+       "label": "Tỷ lệ BHTN người lao động đóng",
+       "kind": "rate",
+       "value": 0.01,
+       "ask": false
+      },
+      {
+       "key": "tran",
+       "label": "Mức lương cao nhất tính BHXH, BHYT",
+       "kind": "money",
+       "value": 50600000,
+       "ask": false
+      },
+      {
+       "key": "tran_tn",
+       "label": "Mức lương cao nhất tính BHTN (vùng I)",
+       "kind": "money",
+       "value": 106200000,
+       "ask": false
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng"
+     ],
+     "notes": [
+      "Thuế lũy tiến theo tháng: đến 10 triệu 5%; trên 10 đến 30 triệu 10%; trên 30 đến 60 triệu 20%; trên 60 đến 100 triệu 30%; trên 100 triệu 35%."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "tong",
+       "title": "Tổng thu nhập tháng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "mien",
+       "title": "Thu nhập được miễn thuế",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "lbh",
+       "title": "Lương đóng bảo hiểm",
+       "kind": "money"
+      },
+      {
+       "key": "bh",
+       "title": "Bảo hiểm bắt buộc",
+       "kind": "money",
+       "formula": "ROUND(MIN({lbh},{$tran})*{$ty_bh}+MIN({lbh},{$tran_tn})*{$ty_tn},0)",
+       "when": [
+        "lbh"
+       ],
+       "total": true
+      },
+      {
+       "key": "npt",
+       "title": "Số người phụ thuộc",
+       "kind": "int",
+       "width": 9
+      },
+      {
+       "key": "gt",
+       "title": "Giảm trừ gia cảnh",
+       "kind": "money",
+       "formula": "{$ban_than}+{npt}*{$phu_thuoc}",
+       "when": [
+        "tong"
+       ]
+      },
+      {
+       "key": "tt",
+       "title": "Thu nhập tính thuế",
+       "kind": "money",
+       "formula": "MAX(0,{tong}-{mien}-IF({bh}=\"\",0,{bh})-{gt})",
+       "when": [
+        "tong"
+       ],
+       "total": true
+      },
+      {
+       "key": "thue",
+       "title": "Thuế TNCN",
+       "kind": "money",
+       "formula": "ROUND(MAX({tt}*5%,{tt}*10%-500000,{tt}*20%-3500000,{tt}*30%-9500000,{tt}*35%-14500000),0)",
+       "when": [
+        "tt"
+       ],
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Thu nhập sau thuế",
+       "kind": "money",
+       "formula": "{tong}-IF({bh}=\"\",0,{bh})-{thue}",
+       "when": [
+        "tong"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "thue-tndn",
+   "name": "Bảng tính thuế thu nhập doanh nghiệp tạm tính",
+   "group": "Thuế, hóa đơn",
+   "use": "tính thuế TNDN tạm tính theo quý hoặc năm",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "tn",
+     "name": "Thuế TNDN",
+     "title": "BẢNG TÍNH THUẾ THU NHẬP DOANH NGHIỆP TẠM TÍNH",
+     "unit": true,
+     "period": "Năm ...",
+     "inputs": [
+      {
+       "key": "ts",
+       "label": "Thuế suất thuế TNDN",
+       "kind": "percent"
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Chỉ tiêu",
+       "width": 56,
+       "ask": false
+      },
+      {
+       "key": "q1",
+       "title": "Quý 1",
+       "kind": "money",
+       "by_row": true
+      },
+      {
+       "key": "q2",
+       "title": "Quý 2",
+       "kind": "money",
+       "by_row": true
+      },
+      {
+       "key": "q3",
+       "title": "Quý 3",
+       "kind": "money",
+       "by_row": true
+      },
+      {
+       "key": "q4",
+       "title": "Quý 4",
+       "kind": "money",
+       "by_row": true
+      },
+      {
+       "key": "nam",
+       "title": "Cả năm",
+       "kind": "money",
+       "width": 18,
+       "formula": "SUM({q1}:{q4})",
+       "by_row": false
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "dt",
+        "cells": {
+         "ten": "Doanh thu tính thuế"
+        }
+       },
+       {
+        "id": "cp",
+        "cells": {
+         "ten": "Chi phí được trừ"
+        }
+       },
+       {
+        "id": "khac",
+        "cells": {
+         "ten": "Thu nhập khác chịu thuế"
+        }
+       },
+       {
+        "id": "mien",
+        "cells": {
+         "ten": "Thu nhập được miễn thuế"
+        }
+       },
+       {
+        "id": "lo",
+        "cells": {
+         "ten": "Lỗ được kết chuyển"
+        }
+       },
+       {
+        "id": "tn",
+        "cells": {
+         "ten": "Thu nhập tính thuế"
+        },
+        "sum": "MAX(0,[dt]-[cp]+[khac]-[mien]-[lo])",
+        "bold": true
+       },
+       {
+        "id": "thue",
+        "cells": {
+         "ten": "Thuế TNDN tạm tính"
+        },
+        "sum": "ROUND([tn]*{$ts},0)",
+        "bold": true
+       },
+       {
+        "id": "nop",
+        "cells": {
+         "ten": "Thuế đã tạm nộp"
+        }
+       },
+       {
+        "id": "con",
+        "cells": {
+         "ten": "Còn phải nộp"
+        },
+        "sum": "[thue]-[nop]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

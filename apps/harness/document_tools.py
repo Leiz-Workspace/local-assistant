@@ -41,6 +41,8 @@ from src.application.services import (
     plan_shape,
     plan_wording,
     read_figures,
+    template_catalog,
+    writing_templates,
 )
 from src.application.services.creation_intent import creation_intent
 from src.application.services.vietnamese_money import amounts
@@ -2228,13 +2230,29 @@ async def planned_file(tools, owner, call, kind):
     """Plan, source-check and render one file of ``kind``; return (content, plan, unsourced)."""
     if split_earlier_pictures(call.evidence or ())[1]:
         await keep_needed_pictures(planner(tools), call, owner_request(call))
+    from apps.harness import deck_designs, file_pictures, sheet_files, writing_files
+
     if kind == "docx" and assistant_flags.doc_templates():
-        template = document_templates.choose_template(owner_request(call))
+        request = owner_request(call)
+        template = document_templates.choose_template(
+            request, template_catalog.usable("word")
+        )
+        # A lesson plan on "Đơn xin việc" names a form too; only a written work asks CORE.
+        written = template is None or writing_templates.WORKS.search(
+            document_templates.fold(request)
+        )
+        if written and not wants_image(call):
+            if built := await writing_files.written_file(tools, call):
+                return *built, ((), ())
         if template is not None:
             return await templated_file(tools, owner, call, template)
     store = getattr(tools.app.state, "artifact_store", None)
-    from apps.harness import deck_designs, file_pictures
-
+    if kind == "xlsx" and (built := await sheet_files.templated_sheet(tools, call)):
+        try:
+            content, _ = await tools.office.create(kind, built[0], [])
+        except OfficeWorkerError as error:
+            raise CreationFailure(error.code, error.status) from None
+        return content, built[1], ((), ())
     asked = kind in ("docx", "pptx") and wants_image(call)
     # New pictures are drawn for the file (ADR-233), unless the user means one that exists.
     drawing = file_pictures.pictures_wanted(
@@ -2292,6 +2310,8 @@ async def create_document(tools, owner, call, run_id):
     """Run one /docx, /xlsx, /md, /csv or /pptx turn end to end; return text, result, artifacts."""
     kind = call.name
     store = getattr(tools.app.state, "artifact_store", None)
+    if added := getattr(tools.app.state, "template_store", None):
+        await added.refresh()
     if store is None or not office_create.ready(kind):
         raise CreationFailure(
             "pptx_unavailable" if kind == "pptx" else "create_unavailable"
@@ -2475,6 +2495,34 @@ def form_text(kind, row, form):
     return "\n".join(lines), result, [row]
 
 
+def work_text(kind, row, plan):
+    """The observation text and result of a written work (ADR-238)."""
+    work = plan["work"]
+    lines = [
+        f"Host đã tạo tệp theo mẫu “{work['name']}” của kho mẫu bài viết; phần chữ do mô hình "
+        "viết, host trình bày. " + UNTRUSTED,
+        *artifact_lines(row),
+        *(
+            f"Căn cứ của mẫu (kiểm tra ngày {item['checked']}): {item['text']}."
+            for item in work["basis"]
+        ),
+        *plan["review"],
+        "Hãy báo ngắn gọn tệp là gì, dài bao nhiêu và điều cần người dùng xem lại; không chép "
+        "lại nội dung, không tự khen bài viết, không viết thêm liên kết.",
+    ]
+    text = "\n".join(lines)
+    room = min(TEXT_BYTES, SUMMARY_BYTES - len(text.encode()) - 400)
+    result = dict(
+        artifact_id=row["id"],
+        name=row["name"],
+        media_type=row["media_type"],
+        size=row["size"],
+        tool=TOOL_NAMES[kind],
+        template=work["id"],
+    )
+    return "\n".join([text, *form_lines(plan, room)]), result, [row]
+
+
 def form_lines(form, limit):
     """The words of a filled form for the answer, cut to ``limit`` bytes.
 
@@ -2500,6 +2548,8 @@ def creation_text(kind, row, plan, unsourced=((), ())):
     too, so the loop never compacts the middle of the summary away. The budget is searched, not derived from the overflow: previews
     often spend far less than PREVIEW_BYTES (review of 7e788d5).
     """
+    if "work" in plan:
+        return work_text(kind, row, plan)
     if "form" in plan:
         text, *rest = form_text(kind, row, plan["form"])
         text = "\n".join([text, *plan.get("review", ())])

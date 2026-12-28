@@ -1,0 +1,586 @@
+{
+ "about": "Sự kiện, du lịch",
+ "templates": [
+  {
+   "id": "khach-moi",
+   "name": "Danh sách khách mời",
+   "group": "Sự kiện, du lịch",
+   "use": "khách mời đám cưới, sinh nhật, hội nghị: số người, bàn, xác nhận, quà mừng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "km",
+     "name": "Khách mời",
+     "title": "DANH SÁCH KHÁCH MỜI",
+     "inputs": [
+      {
+       "key": "sk",
+       "label": "Sự kiện"
+      },
+      {
+       "key": "ngay",
+       "label": "Ngày tổ chức",
+       "kind": "date"
+      },
+      {
+       "key": "dd",
+       "label": "Địa điểm"
+      }
+     ],
+     "marks": [
+      {
+       "column": "xn",
+       "if": "{xn}=\"Có đến\"",
+       "color": "green"
+      },
+      {
+       "column": "xn",
+       "if": "{xn}=\"Không đến\"",
+       "color": "gray"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "qh",
+       "title": "Quan hệ, đơn vị",
+       "width": 22
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "so",
+       "title": "Số người đi",
+       "kind": "int",
+       "width": 9,
+       "total": true
+      },
+      {
+       "key": "ban",
+       "title": "Bàn số",
+       "kind": "short",
+       "width": 8
+      },
+      {
+       "key": "xn",
+       "title": "Xác nhận",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Chưa trả lời",
+        "Có đến",
+        "Không đến"
+       ]
+      },
+      {
+       "key": "qua",
+       "title": "Tiền mừng, quà",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 40
+     }
+    }
+   ]
+  },
+  {
+   "id": "viec-dam-cuoi",
+   "name": "Kế hoạch chuẩn bị đám cưới",
+   "group": "Sự kiện, du lịch",
+   "use": "các việc chuẩn bị cưới theo thời gian, người lo, chi phí, đặt cọc",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dc",
+     "name": "Chuẩn bị cưới",
+     "title": "KẾ HOẠCH CHUẨN BỊ ĐÁM CƯỚI",
+     "inputs": [
+      {
+       "key": "ngay",
+       "label": "Ngày cưới",
+       "kind": "date"
+      },
+      {
+       "key": "dd",
+       "label": "Địa điểm"
+      }
+     ],
+     "marks": [
+      {
+       "column": "tr",
+       "if": "{tr}=\"Xong\"",
+       "color": "green"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "viec",
+       "title": "Công việc",
+       "width": 36,
+       "write": true
+      },
+      {
+       "key": "nhom",
+       "title": "Nhóm",
+       "width": 16,
+       "write": true
+      },
+      {
+       "key": "han",
+       "title": "Hạn",
+       "kind": "date"
+      },
+      {
+       "key": "nguoi",
+       "title": "Người lo",
+       "width": 18
+      },
+      {
+       "key": "dk",
+       "title": "Chi phí dự kiến",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Chi phí thực tế",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "coc",
+       "title": "Đã đặt cọc",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn phải trả",
+       "kind": "money",
+       "formula": "{tt}-{coc}",
+       "when": [
+        "tt"
+       ],
+       "total": true
+      },
+      {
+       "key": "tr",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Chưa làm",
+        "Đang làm",
+        "Xong"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 25,
+      "suggest": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "kich-ban-su-kien",
+   "name": "Kịch bản chương trình sự kiện",
+   "group": "Sự kiện, du lịch",
+   "use": "timeline sự kiện theo giờ: nội dung, người phụ trách, đạo cụ, âm thanh",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "kb",
+     "name": "Kịch bản",
+     "title": "KỊCH BẢN CHƯƠNG TRÌNH",
+     "unit": true,
+     "inputs": [
+      {
+       "key": "sk",
+       "label": "Sự kiện"
+      },
+      {
+       "key": "ngay",
+       "label": "Ngày tổ chức",
+       "kind": "date"
+      },
+      {
+       "key": "dd",
+       "label": "Địa điểm"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "gio",
+       "title": "Thời gian",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "nd",
+       "title": "Nội dung",
+       "width": 40,
+       "write": true
+      },
+      {
+       "key": "nguoi",
+       "title": "Người phụ trách",
+       "width": 20
+      },
+      {
+       "key": "dc",
+       "title": "Đạo cụ, thiết bị",
+       "width": 26,
+       "write": true
+      },
+      {
+       "key": "at",
+       "title": "Âm thanh, ánh sáng",
+       "width": 26,
+       "write": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 15,
+      "suggest": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "ke-hoach-du-lich",
+   "name": "Kế hoạch du lịch",
+   "group": "Sự kiện, du lịch",
+   "use": "lịch trình từng ngày của chuyến đi, kèm chi phí chia đầu người",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "lt",
+     "name": "Lịch trình",
+     "title": "LỊCH TRÌNH DU LỊCH",
+     "inputs": [
+      {
+       "key": "noi",
+       "label": "Nơi đến"
+      },
+      {
+       "key": "di",
+       "label": "Ngày đi",
+       "kind": "date"
+      },
+      {
+       "key": "ve",
+       "label": "Ngày về",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "label": "Số người",
+       "kind": "int"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "gio",
+       "title": "Giờ",
+       "kind": "short",
+       "width": 10
+      },
+      {
+       "key": "nd",
+       "title": "Hoạt động",
+       "width": 38,
+       "write": true
+      },
+      {
+       "key": "dd",
+       "title": "Địa điểm",
+       "width": 26,
+       "write": true
+      },
+      {
+       "key": "dl",
+       "title": "Đi lại",
+       "width": 16,
+       "write": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 15,
+      "suggest": 10
+     }
+    },
+    {
+     "id": "cp",
+     "name": "Chi phí",
+     "title": "CHI PHÍ CHUYẾN ĐI",
+     "totals": [
+      {
+       "label": "Tổng cộng",
+       "sums": true
+      },
+      {
+       "label": "Mỗi người",
+       "cells": {
+        "dk": "IF({lt!$so}=0,\"\",{dk:sum}/{lt!$so})",
+        "tt": "IF({lt!$so}=0,\"\",{tt:sum}/{lt!$so})"
+       }
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Khoản chi",
+       "width": 34,
+       "write": true
+      },
+      {
+       "key": "dk",
+       "title": "Dự kiến",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Thực tế",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tra",
+       "title": "Người trả",
+       "width": 18
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 12,
+      "suggest": 7
+     }
+    }
+   ]
+  },
+  {
+   "id": "chia-tien-nhom",
+   "name": "Bảng chia tiền nhóm",
+   "group": "Sự kiện, du lịch",
+   "use": "chia tiền ăn uống, đi chơi chung: ai đã trả, ai còn thiếu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ct",
+     "name": "Chia tiền",
+     "title": "CHIA TIỀN NHÓM",
+     "marks": [
+      {
+       "column": "lech",
+       "if": "AND({lech}<>\"\",{lech}<0)",
+       "color": "red"
+      },
+      {
+       "column": "lech",
+       "if": "AND({lech}<>\"\",{lech}>0)",
+       "color": "green"
+      }
+     ],
+     "notes": [
+      "Chia đều cho mọi người có tên trong bảng."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "da",
+       "title": "Đã trả trước",
+       "kind": "money",
+       "width": 18,
+       "total": true
+      },
+      {
+       "key": "phai",
+       "title": "Phần phải chịu",
+       "kind": "money",
+       "width": 18,
+       "formula": "{da:sum}/COUNTA({ten:all})",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      },
+      {
+       "key": "lech",
+       "title": "Được nhận lại (+), phải đóng thêm (-)",
+       "kind": "money",
+       "width": 20,
+       "formula": "{da}-{phai}",
+       "when": [
+        "phai"
+       ],
+       "total": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "do-mang-theo",
+   "name": "Danh sách đồ mang theo",
+   "group": "Sự kiện, du lịch",
+   "use": "hành lý đi du lịch, cắm trại, công tác",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "d",
+     "name": "Hành lý",
+     "title": "DANH SÁCH ĐỒ MANG THEO",
+     "marks": [
+      {
+       "if": "{tt}=\"Đã xếp\"",
+       "color": "gray"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "nhom",
+       "title": "Nhóm",
+       "width": 18,
+       "write": true
+      },
+      {
+       "key": "ten",
+       "title": "Món đồ",
+       "width": 32,
+       "write": true
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng",
+       "kind": "int"
+      },
+      {
+       "key": "nguoi",
+       "title": "Người mang",
+       "width": 18
+      },
+      {
+       "key": "tt",
+       "title": "Đã xếp",
+       "kind": "choice",
+       "width": 10,
+       "options": [
+        "Chưa",
+        "Đã xếp"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 20,
+      "suggest": 15
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,1899 @@
+{
+ "about": "Nhân sự, tiền lương",
+ "templates": [
+  {
+   "id": "bang-luong",
+   "name": "Bảng lương có bảo hiểm và thuế TNCN",
+   "group": "Nhân sự, tiền lương",
+   "use": "bảng lương nhân viên hằng tháng đầy đủ: ngày công, phụ cấp, bảo hiểm, thuế thu nhập cá nhân, thực lĩnh",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [
+    "Luật Thuế thu nhập cá nhân số 109/2025/QH15",
+    "Luật Bảo hiểm xã hội 2024"
+   ],
+   "check": "mức giảm trừ, biểu thuế 5 bậc, tỷ lệ và mức trần bảo hiểm trong bảng là của năm 2026 (trần BHXH từ 01/7/2026, trần BHTN theo lương tối thiểu vùng I); đổi các ô thông số khi quy định thay đổi, nhất là từ 01/01/2027.",
+   "sheets": [
+    {
+     "id": "bl",
+     "name": "Bảng lương",
+     "title": "BẢNG THANH TOÁN TIỀN LƯƠNG",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "cong",
+       "label": "Số ngày công chuẩn trong tháng",
+       "kind": "int",
+       "value": 26
+      },
+      {
+       "key": "ty_bh",
+       "label": "Tỷ lệ BHXH, BHYT người lao động đóng",
+       "kind": "rate",
+       "value": 0.095,
+       "ask": false
+      },
+      {
+       "key": "ty_tn",
+       "label": "Tỷ lệ BHTN người lao động đóng",
+       "kind": "rate",
+       "value": 0.01,
+       "ask": false
+      },
+      {
+       "key": "tran",
+       "label": "Mức lương cao nhất tính BHXH, BHYT",
+       "kind": "money",
+       "value": 50600000,
+       "ask": false
+      },
+      {
+       "key": "tran_tn",
+       "label": "Mức lương cao nhất tính BHTN (vùng I)",
+       "kind": "money",
+       "value": 106200000,
+       "ask": false
+      },
+      {
+       "key": "ban_than",
+       "label": "Giảm trừ bản thân một tháng",
+       "kind": "money",
+       "value": 15500000,
+       "ask": false
+      },
+      {
+       "key": "phu_thuoc",
+       "label": "Giảm trừ mỗi người phụ thuộc một tháng",
+       "kind": "money",
+       "value": 6200000,
+       "ask": false
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Kế toán trưởng",
+      "Giám đốc"
+     ],
+     "notes": [
+      "Để trống ngày công thực tế nghĩa là đi làm đủ ngày công chuẩn."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "cv",
+       "title": "Chức vụ",
+       "width": 18
+      },
+      {
+       "key": "lcb",
+       "title": "Lương cơ bản",
+       "kind": "money"
+      },
+      {
+       "key": "cong",
+       "title": "Ngày công thực tế",
+       "kind": "number",
+       "width": 10
+      },
+      {
+       "key": "ltg",
+       "title": "Lương theo ngày công",
+       "kind": "money",
+       "formula": "ROUND({lcb}/{$cong}*IF({cong}=\"\",{$cong},{cong}),0)",
+       "when": [
+        "lcb"
+       ],
+       "total": true
+      },
+      {
+       "key": "pc",
+       "title": "Phụ cấp",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "thuong",
+       "title": "Thưởng, làm thêm",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "tong",
+       "title": "Tổng thu nhập",
+       "kind": "money",
+       "formula": "{ltg}+{pc}+{thuong}",
+       "when": [
+        "ltg"
+       ],
+       "total": true
+      },
+      {
+       "key": "bh",
+       "title": "Bảo hiểm người lao động đóng",
+       "kind": "money",
+       "formula": "ROUND(MIN({lcb},{$tran})*{$ty_bh}+MIN({lcb},{$tran_tn})*{$ty_tn},0)",
+       "when": [
+        "lcb"
+       ],
+       "total": true
+      },
+      {
+       "key": "npt",
+       "title": "Số người phụ thuộc",
+       "kind": "int",
+       "width": 9
+      },
+      {
+       "key": "tt",
+       "title": "Thu nhập tính thuế",
+       "kind": "money",
+       "formula": "MAX(0,{tong}-{bh}-{$ban_than}-{npt}*{$phu_thuoc})",
+       "when": [
+        "tong"
+       ],
+       "total": true
+      },
+      {
+       "key": "thue",
+       "title": "Thuế TNCN",
+       "kind": "money",
+       "formula": "ROUND(MAX({tt}*5%,{tt}*10%-500000,{tt}*20%-3500000,{tt}*30%-9500000,{tt}*35%-14500000),0)",
+       "when": [
+        "tt"
+       ],
+       "total": true
+      },
+      {
+       "key": "tu",
+       "title": "Tạm ứng, khấu trừ khác",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Thực lĩnh",
+       "kind": "money",
+       "formula": "{tong}-{bh}-{tu}-{thue}",
+       "when": [
+        "tong"
+       ],
+       "total": true
+      },
+      {
+       "key": "ky",
+       "title": "Ký nhận",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "bang-luong-don-gian",
+   "name": "Bảng lương đơn giản",
+   "group": "Nhân sự, tiền lương",
+   "use": "bảng lương quán, cửa hàng, nhóm nhỏ: lương, phụ cấp, thưởng, tạm ứng, thực lĩnh; không bảo hiểm, không thuế",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "sheets": [
+    {
+     "id": "bl",
+     "name": "Bảng lương",
+     "title": "BẢNG LƯƠNG",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "cong",
+       "label": "Số ngày công chuẩn trong tháng",
+       "kind": "int",
+       "value": 26
+      }
+     ],
+     "signs": [
+      "Người lập biểu",
+      "Người duyệt"
+     ],
+     "notes": [
+      "Để trống ngày công thực tế nghĩa là đi làm đủ ngày công chuẩn."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "lcb",
+       "title": "Lương tháng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "cong",
+       "title": "Ngày công thực tế",
+       "kind": "number",
+       "width": 10
+      },
+      {
+       "key": "ltg",
+       "title": "Lương theo ngày công",
+       "kind": "money",
+       "formula": "ROUND({lcb}/{$cong}*IF({cong}=\"\",{$cong},{cong}),0)",
+       "when": [
+        "lcb"
+       ],
+       "total": true
+      },
+      {
+       "key": "pc",
+       "title": "Phụ cấp",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "thuong",
+       "title": "Thưởng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tu",
+       "title": "Tạm ứng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tru",
+       "title": "Khấu trừ khác",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Thực lĩnh",
+       "kind": "money",
+       "formula": "{ltg}+{pc}+{thuong}-{tu}-{tru}",
+       "when": [
+        "ltg"
+       ],
+       "total": true
+      },
+      {
+       "key": "ky",
+       "title": "Ký nhận",
+       "kind": "short",
+       "width": 12,
+       "ask": false
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "bang-luong-theo-gio",
+   "name": "Bảng lương theo giờ",
+   "group": "Nhân sự, tiền lương",
+   "use": "trả lương theo giờ, theo ca, nhân viên bán thời gian",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "sheets": [
+    {
+     "id": "bl",
+     "name": "Lương theo giờ",
+     "title": "BẢNG LƯƠNG THEO GIỜ",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "signs": [
+      "Người lập biểu",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "gio",
+       "title": "Số giờ thường",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "gia",
+       "title": "Tiền một giờ",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "them",
+       "title": "Số giờ làm thêm",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "hs",
+       "title": "Hệ số làm thêm",
+       "kind": "percent",
+       "width": 10
+      },
+      {
+       "key": "tien",
+       "title": "Tiền công",
+       "kind": "money",
+       "formula": "{gio}*{gia}+{them}*{gia}*IF({hs}=\"\",1,{hs})",
+       "when": [
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "pc",
+       "title": "Phụ cấp, thưởng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tu",
+       "title": "Tạm ứng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Thực lĩnh",
+       "kind": "money",
+       "formula": "{tien}+{pc}-{tu}",
+       "when": [
+        "tien"
+       ],
+       "total": true
+      },
+      {
+       "key": "ky",
+       "title": "Ký nhận",
+       "kind": "short",
+       "ask": false
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "luong-san-pham",
+   "name": "Bảng lương theo sản phẩm",
+   "group": "Nhân sự, tiền lương",
+   "use": "trả lương khoán theo số lượng sản phẩm làm ra",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "sheets": [
+    {
+     "id": "sp",
+     "name": "Lương sản phẩm",
+     "title": "BẢNG LƯƠNG THEO SẢN PHẨM",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "signs": [
+      "Người lập biểu",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "viec",
+       "title": "Sản phẩm, công đoạn",
+       "width": 24
+      },
+      {
+       "key": "sl",
+       "title": "Số lượng đạt",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "gia",
+       "title": "Đơn giá",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "tien",
+       "title": "Tiền công",
+       "kind": "money",
+       "formula": "{sl}*{gia}",
+       "when": [
+        "sl",
+        "gia"
+       ],
+       "total": true
+      },
+      {
+       "key": "pc",
+       "title": "Phụ cấp, thưởng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tu",
+       "title": "Tạm ứng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Thực lĩnh",
+       "kind": "money",
+       "formula": "{tien}+{pc}-{tu}",
+       "when": [
+        "tien"
+       ],
+       "total": true
+      },
+      {
+       "key": "ky",
+       "title": "Ký nhận",
+       "kind": "short",
+       "ask": false
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "thuong-tet",
+   "name": "Bảng tính thưởng tết, lương tháng 13",
+   "group": "Nhân sự, tiền lương",
+   "use": "thưởng tết, lương tháng 13 theo số tháng làm việc",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "sheets": [
+    {
+     "id": "th",
+     "name": "Thưởng tết",
+     "title": "BẢNG THƯỞNG TẾT",
+     "unit": true,
+     "period": "Năm ...",
+     "signs": [
+      "Người lập biểu",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "bp",
+       "title": "Bộ phận",
+       "width": 18
+      },
+      {
+       "key": "luong",
+       "title": "Mức lương",
+       "kind": "money"
+      },
+      {
+       "key": "thang",
+       "title": "Số tháng làm trong năm",
+       "kind": "number",
+       "width": 11,
+       "months": 12
+      },
+      {
+       "key": "hs",
+       "title": "Hệ số đánh giá",
+       "kind": "percent",
+       "width": 10
+      },
+      {
+       "key": "t13",
+       "title": "Lương tháng 13",
+       "kind": "money",
+       "formula": "ROUND({luong}*{thang}/12*IF({hs}=\"\",1,{hs}),0)",
+       "when": [
+        "luong",
+        "thang"
+       ],
+       "total": true
+      },
+      {
+       "key": "them",
+       "title": "Thưởng thêm",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Tổng thưởng",
+       "kind": "money",
+       "formula": "{t13}+{them}",
+       "when": [
+        "t13"
+       ],
+       "total": true
+      },
+      {
+       "key": "ky",
+       "title": "Ký nhận",
+       "kind": "short",
+       "ask": false
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "phieu-luong",
+   "name": "Phiếu lương",
+   "group": "Nhân sự, tiền lương",
+   "use": "phiếu lương gửi cho một nhân viên",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "sheets": [
+    {
+     "id": "pl",
+     "name": "Phiếu lương",
+     "title": "PHIẾU LƯƠNG",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "nv",
+       "label": "Họ và tên"
+      },
+      {
+       "key": "cv",
+       "label": "Chức vụ"
+      },
+      {
+       "key": "cong",
+       "label": "Số ngày công",
+       "kind": "number"
+      }
+     ],
+     "signs": [
+      "Người lập",
+      "Người nhận"
+     ],
+     "columns": [
+      {
+       "key": "ten",
+       "title": "Khoản mục",
+       "width": 44,
+       "ask": false
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "width": 20,
+       "by_row": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 28
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "id": "lcb",
+        "cells": {
+         "ten": "Lương theo ngày công"
+        }
+       },
+       {
+        "id": "pc",
+        "cells": {
+         "ten": "Phụ cấp"
+        }
+       },
+       {
+        "id": "th",
+        "cells": {
+         "ten": "Thưởng, làm thêm"
+        }
+       },
+       {
+        "id": "tong",
+        "cells": {
+         "ten": "Tổng thu nhập"
+        },
+        "sum": "[lcb]+[pc]+[th]",
+        "bold": true
+       },
+       {
+        "id": "bh",
+        "cells": {
+         "ten": "Bảo hiểm người lao động đóng"
+        }
+       },
+       {
+        "id": "thue",
+        "cells": {
+         "ten": "Thuế thu nhập cá nhân"
+        }
+       },
+       {
+        "id": "tu",
+        "cells": {
+         "ten": "Tạm ứng, khấu trừ khác"
+        }
+       },
+       {
+        "id": "con",
+        "cells": {
+         "ten": "Thực lĩnh"
+        },
+        "sum": "[tong]-[bh]-[thue]-[tu]",
+        "bold": true
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "cham-cong",
+   "name": "Bảng chấm công",
+   "group": "Nhân sự, tiền lương",
+   "use": "chấm công cả tháng, 31 ngày, đếm công đi làm, nghỉ phép, nghỉ không lương",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "cc",
+     "name": "Chấm công",
+     "title": "BẢNG CHẤM CÔNG",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "signs": [
+      "Người chấm công",
+      "Phụ trách bộ phận",
+      "Người duyệt"
+     ],
+     "notes": [
+      "Ký hiệu: x là đủ một công, n là nửa công, p là nghỉ phép có lương, k là nghỉ không lương."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 24
+      },
+      {
+       "key": "d1",
+       "title": "1",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d2",
+       "title": "2",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d3",
+       "title": "3",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d4",
+       "title": "4",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d5",
+       "title": "5",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d6",
+       "title": "6",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d7",
+       "title": "7",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d8",
+       "title": "8",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d9",
+       "title": "9",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d10",
+       "title": "10",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d11",
+       "title": "11",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d12",
+       "title": "12",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d13",
+       "title": "13",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d14",
+       "title": "14",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d15",
+       "title": "15",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d16",
+       "title": "16",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d17",
+       "title": "17",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d18",
+       "title": "18",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d19",
+       "title": "19",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d20",
+       "title": "20",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d21",
+       "title": "21",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d22",
+       "title": "22",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d23",
+       "title": "23",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d24",
+       "title": "24",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d25",
+       "title": "25",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d26",
+       "title": "26",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d27",
+       "title": "27",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d28",
+       "title": "28",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d29",
+       "title": "29",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d30",
+       "title": "30",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d31",
+       "title": "31",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "cong",
+       "title": "Ngày công",
+       "kind": "number",
+       "width": 9,
+       "formula": "COUNTIF({d1}:{d31},\"x\")+COUNTIF({d1}:{d31},\"n\")/2",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      },
+      {
+       "key": "phep",
+       "title": "Nghỉ phép",
+       "kind": "int",
+       "width": 8,
+       "formula": "COUNTIF({d1}:{d31},\"p\")",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      },
+      {
+       "key": "kl",
+       "title": "Không lương",
+       "kind": "int",
+       "width": 8,
+       "formula": "COUNTIF({d1}:{d31},\"k\")",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "lam-them-gio",
+   "name": "Bảng theo dõi làm thêm giờ",
+   "group": "Nhân sự, tiền lương",
+   "use": "làm thêm giờ, tăng ca từng ngày của nhân viên",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ot",
+     "name": "Làm thêm giờ",
+     "title": "BẢNG THEO DÕI LÀM THÊM GIỜ",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "signs": [
+      "Người lập biểu",
+      "Người duyệt"
+     ],
+     "notes": [
+      "Hệ số 150%, 200%, 300% là mức tối thiểu theo Bộ luật Lao động, chưa tính làm đêm; sửa cột Hệ số nếu đơn vị trả cao hơn."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày",
+       "kind": "date"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "ly_do",
+       "title": "Nội dung công việc",
+       "width": 28
+      },
+      {
+       "key": "gio",
+       "title": "Số giờ",
+       "kind": "number",
+       "total": true
+      },
+      {
+       "key": "loai",
+       "title": "Loại ngày",
+       "kind": "choice",
+       "width": 16,
+       "options": [
+        "Ngày thường",
+        "Ngày nghỉ tuần",
+        "Ngày lễ"
+       ]
+      },
+      {
+       "key": "gia",
+       "title": "Lương một giờ",
+       "kind": "money",
+       "width": 14
+      },
+      {
+       "key": "hs",
+       "title": "Hệ số",
+       "kind": "percent",
+       "width": 9,
+       "formula": "IF({loai}=\"Ngày lễ\",300%,IF({loai}=\"Ngày nghỉ tuần\",200%,150%))",
+       "when": [
+        "loai"
+       ]
+      },
+      {
+       "key": "tien",
+       "title": "Tiền làm thêm",
+       "kind": "money",
+       "formula": "{gio}*{gia}*{hs}",
+       "when": [
+        "gio",
+        "gia",
+        "hs"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    }
+   ]
+  },
+  {
+   "id": "danh-sach-nhan-vien",
+   "name": "Danh sách nhân viên",
+   "group": "Nhân sự, tiền lương",
+   "use": "hồ sơ nhân sự: ngày sinh, chức vụ, bộ phận, điện thoại, ngày vào làm, thâm niên",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "nv",
+     "name": "Nhân viên",
+     "title": "DANH SÁCH NHÂN VIÊN",
+     "unit": true,
+     "totals": [
+      {
+       "label": "Tổng số nhân viên",
+       "cells": {
+        "cv": "COUNTA({ten:all})"
+       }
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ma",
+       "title": "Mã NV",
+       "kind": "short",
+       "width": 10
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "sinh",
+       "title": "Ngày sinh",
+       "kind": "date"
+      },
+      {
+       "key": "gt",
+       "title": "Giới tính",
+       "kind": "choice",
+       "width": 9,
+       "options": [
+        "Nam",
+        "Nữ",
+        "Khác"
+       ]
+      },
+      {
+       "key": "cv",
+       "title": "Chức vụ",
+       "width": 18
+      },
+      {
+       "key": "bp",
+       "title": "Bộ phận",
+       "width": 18
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "email",
+       "title": "Email",
+       "width": 24
+      },
+      {
+       "key": "vao",
+       "title": "Ngày vào làm",
+       "kind": "date"
+      },
+      {
+       "key": "nam",
+       "title": "Thâm niên (năm)",
+       "kind": "number",
+       "width": 10,
+       "formula": "INT((TODAY()-{vao})/365.25*10)/10",
+       "when": [
+        "vao"
+       ]
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "options": [
+        "Đang làm",
+        "Thử việc",
+        "Nghỉ thai sản",
+        "Đã nghỉ"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 20
+     }
+    }
+   ]
+  },
+  {
+   "id": "theo-doi-nghi-phep",
+   "name": "Bảng theo dõi ngày phép",
+   "group": "Nhân sự, tiền lương",
+   "use": "ngày nghỉ phép năm của nhân viên: được nghỉ, đã nghỉ từng tháng, còn lại",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "np",
+     "name": "Nghỉ phép",
+     "title": "BẢNG THEO DÕI NGÀY PHÉP",
+     "unit": true,
+     "period": "Năm ...",
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}<0)",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 24
+      },
+      {
+       "key": "co",
+       "title": "Phép năm",
+       "kind": "number",
+       "width": 9
+      },
+      {
+       "key": "t1",
+       "title": "T1",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t2",
+       "title": "T2",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t3",
+       "title": "T3",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t4",
+       "title": "T4",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t5",
+       "title": "T5",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t6",
+       "title": "T6",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t7",
+       "title": "T7",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t8",
+       "title": "T8",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t9",
+       "title": "T9",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t10",
+       "title": "T10",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t11",
+       "title": "T11",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "t12",
+       "title": "T12",
+       "kind": "number",
+       "width": 6,
+       "ask": false
+      },
+      {
+       "key": "da",
+       "title": "Đã nghỉ",
+       "kind": "number",
+       "width": 9,
+       "formula": "SUM({t1}:{t12})",
+       "when": [
+        "ten"
+       ]
+      },
+      {
+       "key": "con",
+       "title": "Còn lại",
+       "kind": "number",
+       "width": 9,
+       "formula": "{co}-{da}",
+       "when": [
+        "co",
+        "da"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "danh-gia-kpi",
+   "name": "Bảng đánh giá KPI",
+   "group": "Nhân sự, tiền lương",
+   "use": "đánh giá nhân viên theo KPI có trọng số, chỉ tiêu, thực hiện, điểm, xếp loại",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "kpi",
+     "name": "KPI",
+     "title": "BẢNG ĐÁNH GIÁ KPI",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "nv",
+       "label": "Họ và tên"
+      },
+      {
+       "key": "cv",
+       "label": "Chức vụ"
+      }
+     ],
+     "totals": [
+      {
+       "label": "Tổng cộng",
+       "sums": true
+      },
+      {
+       "label": "Xếp loại",
+       "cells": {
+        "diem": "IF({diem:sum}=0,\"\",IF({diem:sum}>=90,\"A\",IF({diem:sum}>=75,\"B\",IF({diem:sum}>=60,\"C\",\"D\"))))"
+       }
+      }
+     ],
+     "signs": [
+      "Người được đánh giá",
+      "Người đánh giá"
+     ],
+     "notes": [
+      "Tổng trọng số phải bằng 100%. Tỷ lệ đạt tính tối đa 120%. A từ 90 điểm, B từ 75, C từ 60, còn lại D."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "muc",
+       "title": "Chỉ tiêu đánh giá",
+       "width": 36,
+       "write": true
+      },
+      {
+       "key": "dv",
+       "title": "Đơn vị đo",
+       "kind": "short",
+       "width": 12,
+       "write": true
+      },
+      {
+       "key": "ts",
+       "title": "Trọng số",
+       "kind": "percent",
+       "width": 9,
+       "total": true
+      },
+      {
+       "key": "kh",
+       "title": "Kế hoạch",
+       "kind": "number"
+      },
+      {
+       "key": "th",
+       "title": "Thực hiện",
+       "kind": "number"
+      },
+      {
+       "key": "tl",
+       "title": "Tỷ lệ đạt",
+       "kind": "percent",
+       "width": 9,
+       "formula": "IF({kh}=0,\"\",{th}/{kh})",
+       "when": [
+        "kh",
+        "th"
+       ]
+      },
+      {
+       "key": "diem",
+       "title": "Điểm quy đổi",
+       "kind": "number",
+       "width": 10,
+       "formula": "ROUND(MIN({tl},120%)*{ts}*100,1)",
+       "when": [
+        "tl",
+        "ts"
+       ],
+       "total": true
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 8,
+      "suggest": 5
+     }
+    }
+   ]
+  },
+  {
+   "id": "phan-ca",
+   "name": "Lịch phân ca làm việc",
+   "group": "Nhân sự, tiền lương",
+   "use": "lịch trực, chia ca trong tuần cho nhân viên",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ca",
+     "name": "Phân ca",
+     "title": "LỊCH PHÂN CA",
+     "unit": true,
+     "period": "Tuần từ ngày ... đến ngày ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 24
+      },
+      {
+       "key": "d1",
+       "title": "Thứ Hai",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Sáng",
+        "Chiều",
+        "Tối",
+        "Cả ngày",
+        "Nghỉ"
+       ]
+      },
+      {
+       "key": "d2",
+       "title": "Thứ Ba",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Sáng",
+        "Chiều",
+        "Tối",
+        "Cả ngày",
+        "Nghỉ"
+       ]
+      },
+      {
+       "key": "d3",
+       "title": "Thứ Tư",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Sáng",
+        "Chiều",
+        "Tối",
+        "Cả ngày",
+        "Nghỉ"
+       ]
+      },
+      {
+       "key": "d4",
+       "title": "Thứ Năm",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Sáng",
+        "Chiều",
+        "Tối",
+        "Cả ngày",
+        "Nghỉ"
+       ]
+      },
+      {
+       "key": "d5",
+       "title": "Thứ Sáu",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Sáng",
+        "Chiều",
+        "Tối",
+        "Cả ngày",
+        "Nghỉ"
+       ]
+      },
+      {
+       "key": "d6",
+       "title": "Thứ Bảy",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Sáng",
+        "Chiều",
+        "Tối",
+        "Cả ngày",
+        "Nghỉ"
+       ]
+      },
+      {
+       "key": "d7",
+       "title": "Chủ nhật",
+       "kind": "choice",
+       "width": 12,
+       "options": [
+        "Sáng",
+        "Chiều",
+        "Tối",
+        "Cả ngày",
+        "Nghỉ"
+       ]
+      },
+      {
+       "key": "tong",
+       "title": "Số ca",
+       "kind": "int",
+       "width": 8,
+       "formula": "COUNTA({d1}:{d7})-COUNTIF({d1}:{d7},\"Nghỉ\")",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "tuyen-dung",
+   "name": "Bảng theo dõi tuyển dụng",
+   "group": "Nhân sự, tiền lương",
+   "use": "ứng viên, vị trí, vòng phỏng vấn, kết quả",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "td",
+     "name": "Ứng viên",
+     "title": "THEO DÕI TUYỂN DỤNG",
+     "unit": true,
+     "marks": [
+      {
+       "column": "tt",
+       "if": "OR({tt}=\"Đạt\",{tt}=\"Đã nhận việc\")",
+       "color": "green"
+      },
+      {
+       "column": "tt",
+       "if": "{tt}=\"Không đạt\"",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "vt",
+       "title": "Vị trí ứng tuyển",
+       "width": 22
+      },
+      {
+       "key": "nguon",
+       "title": "Nguồn hồ sơ",
+       "width": 16
+      },
+      {
+       "key": "dt",
+       "title": "Điện thoại",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "nhan",
+       "title": "Ngày nhận hồ sơ",
+       "kind": "date"
+      },
+      {
+       "key": "pv",
+       "title": "Ngày phỏng vấn",
+       "kind": "date"
+      },
+      {
+       "key": "diem",
+       "title": "Điểm phỏng vấn",
+       "kind": "number",
+       "width": 10
+      },
+      {
+       "key": "luong",
+       "title": "Lương đề nghị",
+       "kind": "money"
+      },
+      {
+       "key": "tt",
+       "title": "Kết quả",
+       "kind": "choice",
+       "width": 15,
+       "options": [
+        "Mới nhận",
+        "Hẹn phỏng vấn",
+        "Đạt",
+        "Không đạt",
+        "Đã nhận việc"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    }
+   ]
+  },
+  {
+   "id": "ke-hoach-dao-tao",
+   "name": "Kế hoạch đào tạo nhân viên",
+   "group": "Nhân sự, tiền lương",
+   "use": "khóa đào tạo, người học, thời gian, chi phí, kết quả",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dt",
+     "name": "Đào tạo",
+     "title": "KẾ HOẠCH ĐÀO TẠO",
+     "unit": true,
+     "period": "Năm ...",
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "khoa",
+       "title": "Nội dung đào tạo",
+       "width": 32,
+       "write": true
+      },
+      {
+       "key": "dt",
+       "title": "Đối tượng",
+       "width": 20
+      },
+      {
+       "key": "sl",
+       "title": "Số người",
+       "kind": "int",
+       "total": true
+      },
+      {
+       "key": "gv",
+       "title": "Người hướng dẫn",
+       "width": 20
+      },
+      {
+       "key": "bd",
+       "title": "Bắt đầu",
+       "kind": "date"
+      },
+      {
+       "key": "kt",
+       "title": "Kết thúc",
+       "kind": "date"
+      },
+      {
+       "key": "tien",
+       "title": "Chi phí",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "options": [
+        "Chưa làm",
+        "Đang làm",
+        "Hoàn thành"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 10,
+      "suggest": 5
+     }
+    }
+   ]
+  },
+  {
+   "id": "theo-doi-hop-dong-lao-dong",
+   "name": "Bảng theo dõi hợp đồng lao động",
+   "group": "Nhân sự, tiền lương",
+   "use": "ngày ký, ngày hết hạn hợp đồng lao động, nhắc sắp hết hạn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "hd",
+     "name": "Hợp đồng lao động",
+     "title": "THEO DÕI HỢP ĐỒNG LAO ĐỘNG",
+     "unit": true,
+     "marks": [
+      {
+       "column": "tt",
+       "if": "{tt}=\"Hết hạn\"",
+       "color": "red"
+      },
+      {
+       "column": "tt",
+       "if": "{tt}=\"Sắp hết hạn\"",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "so",
+       "title": "Số hợp đồng",
+       "kind": "short",
+       "width": 14
+      },
+      {
+       "key": "loai",
+       "title": "Loại hợp đồng",
+       "kind": "choice",
+       "width": 18,
+       "options": [
+        "Thử việc",
+        "Xác định thời hạn",
+        "Không thời hạn"
+       ]
+      },
+      {
+       "key": "ky",
+       "title": "Ngày ký",
+       "kind": "date"
+      },
+      {
+       "key": "het",
+       "title": "Ngày hết hạn",
+       "kind": "date"
+      },
+      {
+       "key": "con",
+       "title": "Còn lại (ngày)",
+       "kind": "int",
+       "formula": "{het}-TODAY()",
+       "when": [
+        "het"
+       ]
+      },
+      {
+       "key": "tt",
+       "title": "Tình trạng",
+       "kind": "short",
+       "width": 14,
+       "formula": "IF({con}<0,\"Hết hạn\",IF({con}<=30,\"Sắp hết hạn\",\"Còn hạn\"))",
+       "when": [
+        "con"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -1124,6 +1124,80 @@ def resolve_row_references(rows):
     return resolved
 
 
+LAYOUT_COLORS = ("red", "yellow", "green", "gray")
+BANNERS = ("unit", "title", "line", "note")
+
+
+def sheet_layout(value, rows, sheets):
+    """Check the page of a sheet drawn from a template: headings, table, lists, marks (ADR-237).
+
+    Only the host writes it. Every range must lie on the sheet and every rule is a formula of
+    the same allowlist as the cells.
+    """
+    lists = ("banners", "merges", "heights", "choices", "marks")
+    keys(value, ("header", "table"), lists)
+    last_row, last_column = len(rows), max([len(row) for row in rows] + [1])
+
+    def inside(name):
+        area = plain_range(name)
+        if area[2] > last_row or area[3] > last_column:
+            refuse()
+        return name
+
+    def row_number(row):
+        if type(row) is not int:
+            refuse()
+        return number(row, 1, last_row)
+
+    def rows_of(pair):
+        if type(pair) is not list or len(pair) != 2:
+            refuse()
+        first, last = map(row_number, pair)
+        if first > last:
+            refuse()
+        return [first, last]
+
+    given = {name: value.get(name, []) for name in lists}
+    if any(type(items) is not list or len(items) > 400 for items in given.values()):
+        refuse()
+    pairs = [*given["banners"], *given["heights"]]
+    if any(type(pair) is not list or len(pair) != 2 for pair in pairs):
+        refuse()
+    clean = dict(header=rows_of(value["header"]), table=rows_of(value["table"]))
+    clean["banners"] = [
+        [row_number(row), choice(kind, BANNERS)] for row, kind in given["banners"]
+    ]
+    clean["merges"] = [inside(name) for name in given["merges"]]
+    clean["heights"] = [
+        [row_number(row), float(number(height, 10, 400))]
+        for row, height in given["heights"]
+    ]
+    clean["choices"] = []
+    for item in given["choices"]:
+        keys(item, ("range", "options"))
+        if type(item["options"]) is not list or not item["options"]:
+            refuse()
+        options = [
+            text(option, 60, empty=False, single_line=True)
+            for option in item["options"]
+        ]
+        # Excel keeps the list as one text of at most 255 characters, split at the commas.
+        if len(",".join(options)) > 250 or any(set(o) & set(',"') for o in options):
+            refuse()
+        clean["choices"].append(dict(range=inside(item["range"]), options=options))
+    clean["marks"] = []
+    for item in given["marks"]:
+        keys(item, ("range", "formula", "color"))
+        clean["marks"].append(
+            dict(
+                range=inside(item["range"]),
+                formula=check_formula(item["formula"], sheets),
+                color=choice(item["color"], LAYOUT_COLORS),
+            )
+        )
+    return clean
+
+
 def validate_workbook_plan(value):
     """Validate a whole workbook plan: sheets, cells, formulas and charts."""
     keys(value, ("title", "sheets"))
@@ -1132,7 +1206,11 @@ def validate_workbook_plan(value):
         refuse()
     names = []
     for sheet in sheets:
-        keys(sheet, ("name", "rows"), ("header", "column_widths", "freeze", "charts"))
+        keys(
+            sheet,
+            ("name", "rows"),
+            ("header", "column_widths", "freeze", "charts", "layout"),
+        )
         names.append(sheet_name(sheet["name"]))
     if len({name.casefold() for name in names}) != len(names):
         refuse()
@@ -1177,6 +1255,8 @@ def validate_workbook_plan(value):
                 charts=chart_rows,
             )
         )
+        if sheet.get("layout") is not None:
+            clean[-1]["layout"] = sheet_layout(sheet["layout"], normalized, names)
     if cells == 0:
         refuse()
     # Charts are checked once every sheet's size is known, since one may read a later sheet.

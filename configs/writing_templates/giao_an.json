@@ -1,0 +1,564 @@
+{
+ "templates": [
+  {
+   "id": "giao-an-trung-hoc",
+   "name": "Kế hoạch bài dạy",
+   "group": "Giáo án",
+   "use": "Giáo án, kế hoạch bài dạy THCS, THPT (lớp 6 đến lớp 12) theo Công văn 5512",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [
+    {
+     "text": "Phụ lục IV, Công văn 5512/BGDĐT-GDTrH ngày 18/12/2020 của Bộ GDĐT (khung kế hoạch bài dạy)",
+     "url": "https://hoatieu.vn/bieu-mau/mau-khung-ke-hoach-bai-day-theo-cong-van-5512-246222",
+     "checked": "2026-12-28"
+    }
+   ],
+   "way": "parts",
+   "look": "giao_an",
+   "guide": "Đúng kiến thức của bài, câu hỏi và bài tập viết ra cụ thể chứ không nói chung, có đáp án dự kiến; nói việc giáo viên và học sinh làm, không viết lời giảng. Mục tiêu dùng động từ đo được (nêu được, giải được, vận dụng được).",
+   "words": [
+    1100,
+    1700
+   ],
+   "dots": true,
+   "facts": [
+    {
+     "key": "truong",
+     "label": "Trường"
+    },
+    {
+     "key": "to",
+     "label": "Tổ chuyên môn"
+    },
+    {
+     "key": "giao_vien",
+     "label": "Họ và tên giáo viên"
+    },
+    {
+     "key": "mon",
+     "label": "Môn học hoặc hoạt động giáo dục"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "so_tiet",
+     "label": "Số tiết hoặc thời gian thực hiện",
+     "hint": "ví dụ: 2 tiết"
+    }
+   ],
+   "note": "Khung theo hướng dẫn của Bộ, giáo viên được điều chỉnh; cần đối chiếu yêu cầu cần đạt với chương trình và sách đang dạy.",
+   "head": [
+    [
+     "Trường: {truong}",
+     "Tổ: {to}"
+    ],
+    [
+     "Họ và tên giáo viên:",
+     "{giao_vien}"
+    ]
+   ],
+   "under": [
+    "Môn học/Hoạt động giáo dục: {mon}; lớp: {lop}",
+    "Thời gian thực hiện: {so_tiet}"
+   ],
+   "parts": [
+    {
+     "key": "muc_tieu",
+     "label": "Mục tiêu",
+     "kind": "fields",
+     "heading": "I. MỤC TIÊU",
+     "fields": [
+      {
+       "key": "kien_thuc",
+       "label": "1. Về kiến thức"
+      },
+      {
+       "key": "nang_luc",
+       "label": "2. Về năng lực",
+       "hint": "năng lực chung và năng lực đặc thù của môn"
+      },
+      {
+       "key": "pham_chat",
+       "label": "3. Về phẩm chất"
+      }
+     ]
+    },
+    {
+     "key": "thiet_bi",
+     "label": "Thiết bị dạy học và học liệu",
+     "kind": "dashes",
+     "heading": "II. THIẾT BỊ DẠY HỌC VÀ HỌC LIỆU",
+     "hint": "của giáo viên và của học sinh"
+    },
+    {
+     "key": "mo_dau",
+     "label": "Hoạt động 1: Mở đầu",
+     "kind": "fields",
+     "above": "III. TIẾN TRÌNH DẠY HỌC",
+     "heading": "1. Hoạt động 1: Mở đầu",
+     "level": 2,
+     "fields": [
+      {
+       "key": "muc_tieu",
+       "label": "a) Mục tiêu"
+      },
+      {
+       "key": "noi_dung",
+       "label": "b) Nội dung",
+       "hint": "câu hỏi, bài tập, học liệu giao cho học sinh, viết ra cụ thể"
+      },
+      {
+       "key": "san_pham",
+       "label": "c) Sản phẩm",
+       "hint": "câu trả lời, lời giải, bài làm dự kiến của học sinh, viết ra cụ thể"
+      },
+      {
+       "key": "to_chuc",
+       "label": "d) Tổ chức thực hiện",
+       "hint": "lần lượt: giao nhiệm vụ; thực hiện nhiệm vụ; báo cáo, thảo luận; kết luận, nhận định; mỗi bước một phần tử"
+      }
+     ]
+    },
+    {
+     "key": "kien_thuc_moi",
+     "label": "Hoạt động 2: Hình thành kiến thức mới",
+     "kind": "fields",
+     "many": true,
+     "heading": "2. Hoạt động 2: Hình thành kiến thức mới",
+     "level": 2,
+     "prefix": "2.",
+     "fields": [
+      {
+       "key": "muc_tieu",
+       "label": "a) Mục tiêu"
+      },
+      {
+       "key": "noi_dung",
+       "label": "b) Nội dung",
+       "hint": "câu hỏi, bài tập, học liệu giao cho học sinh, viết ra cụ thể"
+      },
+      {
+       "key": "san_pham",
+       "label": "c) Sản phẩm",
+       "hint": "câu trả lời, lời giải, bài làm dự kiến của học sinh, viết ra cụ thể"
+      },
+      {
+       "key": "to_chuc",
+       "label": "d) Tổ chức thực hiện",
+       "hint": "lần lượt: giao nhiệm vụ; thực hiện nhiệm vụ; báo cáo, thảo luận; kết luận, nhận định; mỗi bước một phần tử"
+      }
+     ],
+     "hint": "mỗi đơn vị kiến thức một phần tử, 1 đến 3 phần tử"
+    },
+    {
+     "key": "luyen_tap",
+     "label": "Hoạt động 3: Luyện tập",
+     "kind": "fields",
+     "heading": "3. Hoạt động 3: Luyện tập",
+     "level": 2,
+     "fields": [
+      {
+       "key": "muc_tieu",
+       "label": "a) Mục tiêu"
+      },
+      {
+       "key": "noi_dung",
+       "label": "b) Nội dung",
+       "hint": "câu hỏi, bài tập, học liệu giao cho học sinh, viết ra cụ thể"
+      },
+      {
+       "key": "san_pham",
+       "label": "c) Sản phẩm",
+       "hint": "câu trả lời, lời giải, bài làm dự kiến của học sinh, viết ra cụ thể"
+      },
+      {
+       "key": "to_chuc",
+       "label": "d) Tổ chức thực hiện",
+       "hint": "lần lượt: giao nhiệm vụ; thực hiện nhiệm vụ; báo cáo, thảo luận; kết luận, nhận định; mỗi bước một phần tử"
+      }
+     ]
+    },
+    {
+     "key": "van_dung",
+     "label": "Hoạt động 4: Vận dụng",
+     "kind": "fields",
+     "heading": "4. Hoạt động 4: Vận dụng",
+     "level": 2,
+     "fields": [
+      {
+       "key": "muc_tieu",
+       "label": "a) Mục tiêu"
+      },
+      {
+       "key": "noi_dung",
+       "label": "b) Nội dung",
+       "hint": "câu hỏi, bài tập, học liệu giao cho học sinh, viết ra cụ thể"
+      },
+      {
+       "key": "san_pham",
+       "label": "c) Sản phẩm",
+       "hint": "câu trả lời, lời giải, bài làm dự kiến của học sinh, viết ra cụ thể"
+      },
+      {
+       "key": "to_chuc",
+       "label": "d) Tổ chức thực hiện",
+       "hint": "lần lượt: giao nhiệm vụ; thực hiện nhiệm vụ; báo cáo, thảo luận; kết luận, nhận định; mỗi bước một phần tử"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "giao-an-tieu-hoc",
+   "name": "Kế hoạch bài dạy",
+   "group": "Giáo án",
+   "use": "Giáo án, kế hoạch bài dạy tiểu học (lớp 1 đến lớp 5) theo Công văn 2345",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [
+    {
+     "text": "Phụ lục 3, Công văn 2345/BGDĐT-GDTH ngày 07/6/2021 của Bộ GDĐT (kế hoạch bài dạy tiểu học)",
+     "url": "https://hoatieu.vn/phap-luat/huong-dan-xay-dung-ke-hoach-bai-day-cho-giao-vien-tieu-hoc-209544",
+     "checked": "2026-12-28"
+    }
+   ],
+   "way": "parts",
+   "look": "giao_an",
+   "guide": "Đúng kiến thức của bài, hợp lứa tuổi, hoạt động ngắn, có trò chơi hoặc thao tác. Mỗi dòng của bảng là một bước: bên trái việc và câu hỏi của giáo viên, bên phải việc và câu trả lời dự kiến của học sinh, viết cụ thể.",
+   "words": [
+    900,
+    1500
+   ],
+   "dots": true,
+   "note": "Khung theo hướng dẫn của Bộ, giáo viên được điều chỉnh; cần đối chiếu yêu cầu cần đạt với chương trình và sách đang dạy.",
+   "facts": [
+    {
+     "key": "truong",
+     "label": "Trường"
+    },
+    {
+     "key": "giao_vien",
+     "label": "Họ và tên giáo viên"
+    },
+    {
+     "key": "mon",
+     "label": "Môn học hoặc hoạt động giáo dục"
+    },
+    {
+     "key": "lop",
+     "label": "Lớp"
+    },
+    {
+     "key": "so_tiet",
+     "label": "Số tiết hoặc thời gian thực hiện",
+     "hint": "ví dụ: 2 tiết"
+    },
+    {
+     "key": "ngay_day",
+     "label": "Ngày dạy"
+    }
+   ],
+   "head": [
+    [
+     "Trường: {truong}",
+     "Giáo viên: {giao_vien}"
+    ],
+    [
+     "Môn học/hoạt động giáo dục: {mon}; lớp: {lop}",
+     "Số tiết: {so_tiet}"
+    ]
+   ],
+   "under": [
+    "Thời gian thực hiện: {ngay_day}"
+   ],
+   "parts": [
+    {
+     "key": "yeu_cau",
+     "label": "Yêu cầu cần đạt",
+     "kind": "fields",
+     "heading": "I. YÊU CẦU CẦN ĐẠT",
+     "fields": [
+      {
+       "key": "kien_thuc",
+       "label": "1. Kiến thức, kĩ năng"
+      },
+      {
+       "key": "nang_luc",
+       "label": "2. Năng lực"
+      },
+      {
+       "key": "pham_chat",
+       "label": "3. Phẩm chất"
+      }
+     ]
+    },
+    {
+     "key": "do_dung",
+     "label": "Đồ dùng dạy học",
+     "kind": "dashes",
+     "heading": "II. ĐỒ DÙNG DẠY HỌC",
+     "hint": "của giáo viên và của học sinh"
+    },
+    {
+     "key": "hoat_dong",
+     "label": "Các hoạt động dạy học chủ yếu",
+     "kind": "grid",
+     "heading": "III. CÁC HOẠT ĐỘNG DẠY HỌC CHỦ YẾU",
+     "least": 6,
+     "hint": "lần lượt Mở đầu, Hình thành kiến thức mới, Luyện tập thực hành, Vận dụng trải nghiệm; mỗi hoạt động một đến ba dòng",
+     "columns": [
+      {
+       "key": "ten",
+       "label": "Hoạt động",
+       "width": 30
+      },
+      {
+       "key": "giao_vien",
+       "label": "Hoạt động của giáo viên",
+       "width": 70
+      },
+      {
+       "key": "hoc_sinh",
+       "label": "Hoạt động của học sinh",
+       "width": 60
+      }
+     ]
+    },
+    {
+     "key": "dieu_chinh",
+     "label": "Điều chỉnh sau bài dạy",
+     "kind": "dashes",
+     "heading": "IV. ĐIỀU CHỈNH SAU BÀI DẠY (nếu có)",
+     "optional": true,
+     "hint": "để rỗng, giáo viên tự ghi sau khi dạy"
+    }
+   ]
+  },
+  {
+   "id": "giao-an-mam-non",
+   "name": "Kế hoạch hoạt động giáo dục mầm non",
+   "group": "Giáo án",
+   "use": "Giáo án mầm non, kế hoạch hoạt động cho trẻ nhà trẻ, mẫu giáo",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "giao_an",
+   "guide": "Hợp độ tuổi của trẻ, lời cô nói nhẹ nhàng ngắn gọn, học qua chơi, có bài hát hoặc trò chơi (chỉ nêu tên bài hát, không chép lời), có nội dung tích hợp.",
+   "words": [
+    700,
+    1200
+   ],
+   "dots": true,
+   "note": "Khung theo hướng dẫn của Bộ, giáo viên được điều chỉnh; cần đối chiếu yêu cầu cần đạt với chương trình và sách đang dạy.",
+   "facts": [
+    {
+     "key": "truong",
+     "label": "Trường"
+    },
+    {
+     "key": "giao_vien",
+     "label": "Giáo viên"
+    },
+    {
+     "key": "chu_de",
+     "label": "Chủ đề"
+    },
+    {
+     "key": "lua_tuoi",
+     "label": "Lứa tuổi"
+    },
+    {
+     "key": "thoi_gian",
+     "label": "Thời gian"
+    }
+   ],
+   "head": [
+    [
+     "Trường: {truong}",
+     "Giáo viên: {giao_vien}"
+    ],
+    [
+     "Lứa tuổi: {lua_tuoi}",
+     "Thời gian: {thoi_gian}"
+    ]
+   ],
+   "under": [
+    "Chủ đề: {chu_de}"
+   ],
+   "parts": [
+    {
+     "key": "muc_dich",
+     "label": "Mục đích, yêu cầu",
+     "kind": "fields",
+     "heading": "I. MỤC ĐÍCH, YÊU CẦU",
+     "fields": [
+      {
+       "key": "kien_thuc",
+       "label": "1. Kiến thức"
+      },
+      {
+       "key": "ky_nang",
+       "label": "2. Kỹ năng"
+      },
+      {
+       "key": "thai_do",
+       "label": "3. Thái độ"
+      }
+     ]
+    },
+    {
+     "key": "chuan_bi",
+     "label": "Chuẩn bị",
+     "kind": "dashes",
+     "heading": "II. CHUẨN BỊ",
+     "hint": "của cô và của trẻ"
+    },
+    {
+     "key": "tien_hanh",
+     "label": "Tiến hành",
+     "kind": "grid",
+     "heading": "III. TIẾN HÀNH",
+     "least": 4,
+     "hint": "Ổn định tổ chức, gây hứng thú; Nội dung chính; Trò chơi luyện tập; Kết thúc",
+     "columns": [
+      {
+       "key": "ten",
+       "label": "Nội dung",
+       "width": 32
+      },
+      {
+       "key": "co",
+       "label": "Hoạt động của cô",
+       "width": 72
+      },
+      {
+       "key": "tre",
+       "label": "Hoạt động của trẻ",
+       "width": 56
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "giao-an-trai-nghiem",
+   "name": "Kế hoạch tổ chức hoạt động",
+   "group": "Giáo án",
+   "use": "Kế hoạch bài dạy hoạt động trải nghiệm, ngoại khóa, sinh hoạt chủ nhiệm, sinh hoạt lớp, STEM, câu lạc bộ, lớp kỹ năng",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [],
+   "way": "parts",
+   "look": "giao_an",
+   "guide": "Hoạt động có nhiệm vụ rõ, cách chia nhóm, sản phẩm, cách đánh giá, lưu ý an toàn. Viết cụ thể để người khác cầm là làm được.",
+   "words": [
+    800,
+    1300
+   ],
+   "dots": true,
+   "facts": [
+    {
+     "key": "truong",
+     "label": "Trường hoặc đơn vị"
+    },
+    {
+     "key": "phu_trach",
+     "label": "Người phụ trách"
+    },
+    {
+     "key": "doi_tuong",
+     "label": "Đối tượng, lớp"
+    },
+    {
+     "key": "thoi_gian",
+     "label": "Thời gian"
+    },
+    {
+     "key": "dia_diem",
+     "label": "Địa điểm"
+    }
+   ],
+   "head": [
+    [
+     "Đơn vị: {truong}",
+     "Người phụ trách: {phu_trach}"
+    ],
+    [
+     "Đối tượng: {doi_tuong}",
+     "Thời gian: {thoi_gian}"
+    ]
+   ],
+   "under": [
+    "Địa điểm: {dia_diem}"
+   ],
+   "parts": [
+    {
+     "key": "muc_tieu",
+     "label": "Mục tiêu",
+     "kind": "dashes",
+     "heading": "I. MỤC TIÊU"
+    },
+    {
+     "key": "chuan_bi",
+     "label": "Chuẩn bị",
+     "kind": "dashes",
+     "heading": "II. CHUẨN BỊ"
+    },
+    {
+     "key": "tien_trinh",
+     "label": "Tiến trình",
+     "kind": "grid",
+     "heading": "III. TIẾN TRÌNH",
+     "least": 4,
+     "columns": [
+      {
+       "key": "buoc",
+       "label": "Hoạt động",
+       "width": 36
+      },
+      {
+       "key": "luong",
+       "label": "Thời lượng",
+       "width": 22
+      },
+      {
+       "key": "cach",
+       "label": "Cách tổ chức",
+       "width": 70
+      },
+      {
+       "key": "ket_qua",
+       "label": "Sản phẩm, kết quả",
+       "width": 42
+      }
+     ]
+    },
+    {
+     "key": "danh_gia",
+     "label": "Đánh giá",
+     "kind": "dashes",
+     "heading": "IV. ĐÁNH GIÁ"
+    },
+    {
+     "key": "an_toan",
+     "label": "Lưu ý an toàn",
+     "kind": "dashes",
+     "heading": "V. LƯU Ý",
+     "optional": true
+    }
+   ]
+  }
+ ]
+}

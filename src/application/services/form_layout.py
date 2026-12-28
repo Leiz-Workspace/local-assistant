@@ -24,7 +24,15 @@ from src.application.services.office_plan_contract import (
 )
 
 ALIGN = ("left", "center", "right", "justify")
-PAGE_NUMBERS = ("none", "top_center", "top_center_large", "top_center_all", "top_right")
+PAGE_NUMBERS = (
+    "none",
+    "top_center",
+    "top_center_large",
+    "top_center_all",
+    "top_right",
+    "bottom_center",
+)
+MAX_ENTRIES = 200
 MAX_RUNS = 40
 MAX_CELL_LINES = 60
 A4_WIDTH_MM, A4_HEIGHT_MM = 210, 297
@@ -106,6 +114,8 @@ def layout_line(line):
             "exact_pt",
             "keep_next",
             "rule",
+            "level",
+            "new_page",
         ),
     )
     if line["type"] != "text":
@@ -116,7 +126,7 @@ def layout_line(line):
     return dict(
         type="text",
         runs=[layout_run(run) for run in runs],
-        size=float(number(line.get("size", 14), 6, 24)),
+        size=float(number(line.get("size", 14), 6, 36)),
         align=choice(line.get("align"), ALIGN, "left"),
         first_line_mm=float(number(line.get("first_line_mm", 0), -30, 30)),
         left_mm=float(number(line.get("left_mm", 0), 0, 100)),
@@ -128,6 +138,9 @@ def layout_line(line):
         keep_next=boolean(line.get("keep_next")),
         # The rule under a heading, as a share of the width of the text above it.
         rule=float(number(line.get("rule", 0), 0, 1)),
+        # A heading Word lists in its contents and navigation pane; zero is plain text.
+        level=int(number(line.get("level", 0), 0, 3)),
+        new_page=boolean(line.get("new_page")),
     )
 
 
@@ -183,6 +196,27 @@ def layout_block(block):
             rows=[[text(cell, SHORT_CHARS) for cell in row] for row in rows],
             header=boolean(block.get("header")),
             size=float(number(block.get("size", 12), 6, 24)),
+        )
+    if kind == "contents":
+        # One entry for each heading of the document, in their order (ADR-238).
+        keys(block, ("type", "entries"), ("size",))
+        entries = block["entries"]
+        if type(entries) is not list or not 1 <= len(entries) <= MAX_ENTRIES:
+            refuse()
+        for entry in entries:
+            keys(entry, ("text", "level", "page"))
+        return dict(
+            type=kind,
+            entries=[
+                dict(
+                    text=text(entry["text"], SHORT_CHARS, empty=False),
+                    level=int(number(entry["level"], 1, 3)),
+                    # Zero until the pages are known.
+                    page=int(number(entry["page"], 0, 9999)),
+                )
+                for entry in entries
+            ],
+            size=float(number(block.get("size", 13), 6, 24)),
         )
     if kind == "page_break":
         keys(block, ("type",))

@@ -5,6 +5,7 @@
    "id": "don-nghi-hoc",
    "name": "Đơn xin nghỉ học",
    "group": "Trường học",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn xin nghỉ học",
     "đơn xin phép nghỉ học",
@@ -112,6 +113,7 @@
    "id": "don-chuyen-truong",
    "name": "Đơn xin chuyển trường",
    "group": "Trường học",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn xin chuyển trường",
     "đơn chuyển trường"
@@ -228,6 +230,7 @@
    "id": "don-xin-hoc",
    "name": "Đơn xin học, nhập học",
    "group": "Trường học",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn xin học",
     "đơn xin nhập học",
@@ -313,6 +316,7 @@
    "id": "don-mien-giam-hoc-phi",
    "name": "Đơn đề nghị miễn, giảm học phí",
    "group": "Trường học",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn đề nghị miễn giảm học phí",
     "đơn xin miễn giảm học phí",
@@ -419,6 +423,7 @@
    "id": "don-ho-tro-hoc-tap",
    "name": "Đơn đề nghị hỗ trợ chi phí học tập",
    "group": "Trường học",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "đơn đề nghị hỗ trợ chi phí học tập",
     "đơn xin hỗ trợ chi phí học tập"
@@ -505,6 +510,7 @@
    "id": "ban-kiem-diem",
    "name": "Bản tự kiểm điểm",
    "group": "Trường học",
+   "editions": ["ca_nhan", "hanh_chinh"],
    "aliases": [
     "bản kiểm điểm",
     "bản tự kiểm điểm",

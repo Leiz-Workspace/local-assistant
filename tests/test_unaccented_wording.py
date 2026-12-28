@@ -402,6 +402,7 @@ async def test_a_workbook_keeps_the_columns_of_the_wording(tmp_path, monkeypatch
         """Another kind of sheet than a cost list (ADR-233 §2.5)."""
 
     monkeypatch.setattr("apps.harness.document_tools.cost_plan", no_cost_list)
+    monkeypatch.setattr("apps.harness.sheet_files.templated_sheet", no_cost_list)
     plan = {
         "title": "Thu chi",
         "sheets": [{"name": "Chi", "header": True, "rows": [["Ngày"], ["1"]]}],

@@ -396,6 +396,7 @@ async def test_a_wrong_line_total_is_mended_without_a_second_plan(
 ):
     # Another kind of sheet than a cost list: planned cell by cell (ADR-233 §2.5).
     monkeypatch.setattr(document_tools, "cost_plan", no_cost_list)
+    monkeypatch.setattr("apps.harness.sheet_files.templated_sheet", no_cost_list)
     planner = Plans(workbook("=IFERROR(D2*F2, 0)", "=D3*F3"))
     outcome = await create(tmp_path, planner, "xlsx", "", "bảng chi phí")
     evidence = outcome.evidence.decode()
@@ -410,6 +411,7 @@ async def test_a_formula_the_host_cannot_mend_is_planned_again_or_told(
 ):
     # Another kind of sheet than a cost list: planned cell by cell (ADR-233 §2.5).
     monkeypatch.setattr(document_tools, "cost_plan", no_cost_list)
+    monkeypatch.setattr("apps.harness.sheet_files.templated_sheet", no_cost_list)
     titles = ["STT", "Mục", "Thu", "Chi", "Còn lại"]
     bad = workbook("=C2-F2", titles=titles, total=None)
     good = workbook("=C2-D2", titles=titles, total=None)

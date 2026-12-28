@@ -2384,6 +2384,7 @@ class ProductInference:
         decision_history_policy=None,
         usage_meter=None,
         meter_host=None,
+        temperature=0,
         **_,
     ):
         """Ask CORE for one typed JSON plan under a response_format schema (ADR-202 D9).
@@ -2397,6 +2398,8 @@ class ProductInference:
         caller read a time question from the user's words (``clock_time``).
         ``compact``, ``turn_tools`` and ``decision_history_policy`` reach the composer only
         when given (ADR-208 §4.5); ``usage_meter`` records the first decision's tokens.
+        ``temperature`` is above zero only for a story or a poem, whose wording is the
+        model's own (ADR-238).
         """
         require_current_binding()
         extra = {}
@@ -2443,7 +2446,7 @@ class ProductInference:
         payload.update(
             model=gateway.model_id,
             messages=fitted,
-            temperature=0,
+            temperature=temperature,
             stream=False,
             response_format={"type": "json_schema", "json_schema": {"schema": schema}},
         )

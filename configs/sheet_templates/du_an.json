@@ -1,0 +1,1108 @@
+{
+ "about": "Dự án, công việc",
+ "templates": [
+  {
+   "id": "tien-do-du-an",
+   "name": "Tiến độ dự án (Gantt)",
+   "group": "Dự án, công việc",
+   "use": "tiến độ dự án theo tuần, sơ đồ Gantt: công việc, người làm, ngày bắt đầu, số ngày",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "td",
+     "name": "Tiến độ",
+     "title": "TIẾN ĐỘ DỰ ÁN",
+     "inputs": [
+      {
+       "key": "da",
+       "label": "Dự án"
+      },
+      {
+       "key": "ngay",
+       "label": "Ngày bắt đầu dự án",
+       "kind": "date"
+      },
+      {
+       "key": "pt",
+       "label": "Người phụ trách"
+      }
+     ],
+     "marks": [
+      {
+       "column": "w1",
+       "if": "{w1}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w2",
+       "if": "{w2}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w3",
+       "if": "{w3}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w4",
+       "if": "{w4}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w5",
+       "if": "{w5}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w6",
+       "if": "{w6}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w7",
+       "if": "{w7}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w8",
+       "if": "{w8}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w9",
+       "if": "{w9}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w10",
+       "if": "{w10}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w11",
+       "if": "{w11}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w12",
+       "if": "{w12}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w13",
+       "if": "{w13}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w14",
+       "if": "{w14}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w15",
+       "if": "{w15}=\"■\"",
+       "color": "green"
+      },
+      {
+       "column": "w16",
+       "if": "{w16}=\"■\"",
+       "color": "green"
+      }
+     ],
+     "notes": [
+      "Điền ngày bắt đầu và số ngày: ngày kết thúc và các ô tuần tự hiện."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "viec",
+       "title": "Công việc",
+       "width": 34,
+       "write": true
+      },
+      {
+       "key": "nguoi",
+       "title": "Người làm",
+       "width": 18
+      },
+      {
+       "key": "bd",
+       "title": "Bắt đầu",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "title": "Số ngày",
+       "kind": "int",
+       "width": 8,
+       "until": "bd"
+      },
+      {
+       "key": "kt",
+       "title": "Kết thúc",
+       "kind": "date",
+       "formula": "{bd}+{so}-1",
+       "when": [
+        "bd",
+        "so"
+       ]
+      },
+      {
+       "key": "ht",
+       "title": "Hoàn thành",
+       "kind": "percent",
+       "width": 10
+      },
+      {
+       "key": "w1",
+       "title": "Tuần 1",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+6,{kt}>={$ngay}+0),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w2",
+       "title": "Tuần 2",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+13,{kt}>={$ngay}+7),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w3",
+       "title": "Tuần 3",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+20,{kt}>={$ngay}+14),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w4",
+       "title": "Tuần 4",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+27,{kt}>={$ngay}+21),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w5",
+       "title": "Tuần 5",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+34,{kt}>={$ngay}+28),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w6",
+       "title": "Tuần 6",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+41,{kt}>={$ngay}+35),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w7",
+       "title": "Tuần 7",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+48,{kt}>={$ngay}+42),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w8",
+       "title": "Tuần 8",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+55,{kt}>={$ngay}+49),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w9",
+       "title": "Tuần 9",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+62,{kt}>={$ngay}+56),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w10",
+       "title": "Tuần 10",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+69,{kt}>={$ngay}+63),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w11",
+       "title": "Tuần 11",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+76,{kt}>={$ngay}+70),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w12",
+       "title": "Tuần 12",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+83,{kt}>={$ngay}+77),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w13",
+       "title": "Tuần 13",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+90,{kt}>={$ngay}+84),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w14",
+       "title": "Tuần 14",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+97,{kt}>={$ngay}+91),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w15",
+       "title": "Tuần 15",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+104,{kt}>={$ngay}+98),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      },
+      {
+       "key": "w16",
+       "title": "Tuần 16",
+       "kind": "short",
+       "width": 6,
+       "formula": "IF(AND({bd}<={$ngay}+111,{kt}>={$ngay}+105),\"■\",\"\")",
+       "when": [
+        "bd",
+        "kt",
+        "$ngay"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 15,
+      "suggest": 8
+     }
+    }
+   ]
+  },
+  {
+   "id": "viec-can-lam",
+   "name": "Danh sách việc cần làm",
+   "group": "Dự án, công việc",
+   "use": "to-do list, theo dõi công việc: ưu tiên, hạn, trạng thái",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "v",
+     "name": "Việc cần làm",
+     "title": "DANH SÁCH VIỆC CẦN LÀM",
+     "marks": [
+      {
+       "column": "tt",
+       "if": "{tt}=\"Hoàn thành\"",
+       "color": "green"
+      },
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}<0)",
+       "color": "red"
+      },
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}<=2)",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "viec",
+       "title": "Công việc",
+       "width": 40,
+       "write": true
+      },
+      {
+       "key": "uu",
+       "title": "Ưu tiên",
+       "kind": "choice",
+       "width": 10,
+       "options": [
+        "Cao",
+        "Vừa",
+        "Thấp"
+       ],
+       "write": true
+      },
+      {
+       "key": "nguoi",
+       "title": "Người làm",
+       "width": 18
+      },
+      {
+       "key": "han",
+       "title": "Hạn",
+       "kind": "date"
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "options": [
+        "Chưa làm",
+        "Đang làm",
+        "Hoàn thành",
+        "Tạm dừng"
+       ]
+      },
+      {
+       "key": "con",
+       "title": "Còn (ngày)",
+       "kind": "int",
+       "width": 9,
+       "formula": "IF({tt}=\"Hoàn thành\",\"\",{han}-TODAY())",
+       "when": [
+        "han"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 26
+      }
+     ],
+     "rows": {
+      "open": 15,
+      "suggest": 8
+     }
+    }
+   ]
+  },
+  {
+   "id": "phan-cong-cong-viec",
+   "name": "Bảng phân công công việc",
+   "group": "Dự án, công việc",
+   "use": "phân công ai làm gì, phối hợp, thời hạn, kết quả cần có",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "pc",
+     "name": "Phân công",
+     "title": "BẢNG PHÂN CÔNG CÔNG VIỆC",
+     "unit": true,
+     "signs": [
+      "Người lập biểu",
+      "Người duyệt"
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "viec",
+       "title": "Nội dung công việc",
+       "width": 38,
+       "write": true
+      },
+      {
+       "key": "nguoi",
+       "title": "Người phụ trách",
+       "width": 20
+      },
+      {
+       "key": "ph",
+       "title": "Người phối hợp",
+       "width": 20
+      },
+      {
+       "key": "bd",
+       "title": "Bắt đầu",
+       "kind": "date"
+      },
+      {
+       "key": "han",
+       "title": "Hoàn thành trước",
+       "kind": "date",
+       "width": 14
+      },
+      {
+       "key": "kq",
+       "title": "Kết quả cần có",
+       "width": 30,
+       "write": true
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "options": [
+        "Chưa làm",
+        "Đang làm",
+        "Hoàn thành",
+        "Tạm dừng"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 12,
+      "suggest": 8
+     }
+    }
+   ]
+  },
+  {
+   "id": "ngan-sach-du-an",
+   "name": "Ngân sách dự án",
+   "group": "Dự án, công việc",
+   "use": "kinh phí dự án theo giai đoạn: dự toán, đã chi, còn lại",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "ns",
+     "name": "Ngân sách dự án",
+     "title": "NGÂN SÁCH DỰ ÁN",
+     "inputs": [
+      {
+       "key": "da",
+       "label": "Dự án"
+      }
+     ],
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}<0)",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "gd",
+       "title": "Giai đoạn",
+       "width": 20,
+       "write": true
+      },
+      {
+       "key": "ten",
+       "title": "Hạng mục",
+       "width": 34,
+       "write": true
+      },
+      {
+       "key": "dt",
+       "title": "Dự toán",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "chi",
+       "title": "Đã chi",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn lại",
+       "kind": "money",
+       "formula": "{dt}-{chi}",
+       "when": [
+        "dt"
+       ],
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Đã dùng",
+       "kind": "percent",
+       "formula": "IF({dt}=0,\"\",{chi}/{dt})",
+       "when": [
+        "dt"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 15,
+      "suggest": 10
+     }
+    }
+   ]
+  },
+  {
+   "id": "rui-ro",
+   "name": "Bảng quản lý rủi ro",
+   "group": "Dự án, công việc",
+   "use": "rủi ro dự án: khả năng, mức ảnh hưởng, điểm, cách xử lý",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "rr",
+     "name": "Rủi ro",
+     "title": "BẢNG QUẢN LÝ RỦI RO",
+     "marks": [
+      {
+       "column": "muc",
+       "if": "{muc}=\"Cao\"",
+       "color": "red"
+      },
+      {
+       "column": "muc",
+       "if": "{muc}=\"Vừa\"",
+       "color": "yellow"
+      },
+      {
+       "column": "muc",
+       "if": "{muc}=\"Thấp\"",
+       "color": "green"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Rủi ro",
+       "width": 36,
+       "write": true
+      },
+      {
+       "key": "kn",
+       "title": "Khả năng (1 - 5)",
+       "kind": "int",
+       "width": 10
+      },
+      {
+       "key": "ah",
+       "title": "Ảnh hưởng (1 - 5)",
+       "kind": "int",
+       "width": 10
+      },
+      {
+       "key": "diem",
+       "title": "Điểm",
+       "kind": "int",
+       "width": 8,
+       "formula": "{kn}*{ah}",
+       "when": [
+        "kn",
+        "ah"
+       ]
+      },
+      {
+       "key": "muc",
+       "title": "Mức độ",
+       "kind": "short",
+       "width": 11,
+       "formula": "IF({diem}>=15,\"Cao\",IF({diem}>=8,\"Vừa\",\"Thấp\"))",
+       "when": [
+        "diem"
+       ]
+      },
+      {
+       "key": "xl",
+       "title": "Cách phòng ngừa, xử lý",
+       "width": 40,
+       "write": true
+      },
+      {
+       "key": "nguoi",
+       "title": "Người theo dõi",
+       "width": 18
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 14,
+       "options": [
+        "Đang theo dõi",
+        "Đã xảy ra",
+        "Đã hết"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 10,
+      "suggest": 6
+     }
+    }
+   ]
+  },
+  {
+   "id": "muc-tieu-okr",
+   "name": "Bảng mục tiêu OKR",
+   "group": "Dự án, công việc",
+   "use": "mục tiêu và kết quả then chốt theo quý, tiến độ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "okr",
+     "name": "OKR",
+     "title": "MỤC TIÊU VÀ KẾT QUẢ THEN CHỐT",
+     "unit": true,
+     "period": "Quý ... năm ...",
+     "marks": [
+      {
+       "column": "ty",
+       "if": "AND({ty}<>\"\",{ty}>=0.7)",
+       "color": "green"
+      },
+      {
+       "column": "ty",
+       "if": "AND({ty}<>\"\",{ty}<0.3)",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "mt",
+       "title": "Mục tiêu",
+       "width": 32,
+       "write": true
+      },
+      {
+       "key": "kq",
+       "title": "Kết quả then chốt",
+       "width": 38,
+       "write": true
+      },
+      {
+       "key": "dau",
+       "title": "Mức ban đầu",
+       "kind": "number"
+      },
+      {
+       "key": "dich",
+       "title": "Mức cần đạt",
+       "kind": "number"
+      },
+      {
+       "key": "nay",
+       "title": "Hiện tại",
+       "kind": "number"
+      },
+      {
+       "key": "ty",
+       "title": "Tiến độ",
+       "kind": "percent",
+       "formula": "IF({dich}={dau},\"\",MAX(0,MIN(1,({nay}-{dau})/({dich}-{dau}))))",
+       "when": [
+        "dich",
+        "nay"
+       ]
+      },
+      {
+       "key": "nguoi",
+       "title": "Người phụ trách",
+       "width": 18
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 9,
+      "suggest": 6
+     }
+    }
+   ]
+  },
+  {
+   "id": "theo-doi-sau-hop",
+   "name": "Bảng theo dõi việc sau cuộc họp",
+   "group": "Dự án, công việc",
+   "use": "kết luận cuộc họp, việc giao, người làm, hạn, tình trạng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "h",
+     "name": "Việc sau họp",
+     "title": "THEO DÕI VIỆC SAU CUỘC HỌP",
+     "unit": true,
+     "marks": [
+      {
+       "column": "han",
+       "if": "AND({han}<>\"\",{han}<TODAY(),{tt}<>\"Hoàn thành\")",
+       "color": "red"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày họp",
+       "kind": "date"
+      },
+      {
+       "key": "cuoc",
+       "title": "Cuộc họp",
+       "width": 24
+      },
+      {
+       "key": "viec",
+       "title": "Việc được giao",
+       "width": 40
+      },
+      {
+       "key": "nguoi",
+       "title": "Người làm",
+       "width": 20
+      },
+      {
+       "key": "han",
+       "title": "Hạn",
+       "kind": "date"
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "options": [
+        "Chưa làm",
+        "Đang làm",
+        "Hoàn thành",
+        "Tạm dừng"
+       ]
+      },
+      {
+       "key": "kq",
+       "title": "Kết quả",
+       "width": 26
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "theo-doi-loi",
+   "name": "Bảng theo dõi lỗi, yêu cầu",
+   "group": "Dự án, công việc",
+   "use": "danh sách lỗi phần mềm, yêu cầu hỗ trợ: mức độ, người xử lý, tình trạng",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "l",
+     "name": "Lỗi",
+     "title": "THEO DÕI LỖI VÀ YÊU CẦU",
+     "marks": [
+      {
+       "column": "muc",
+       "if": "{muc}=\"Nặng\"",
+       "color": "red"
+      },
+      {
+       "column": "tt",
+       "if": "{tt}=\"Đã xong\"",
+       "color": "green"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ma",
+       "title": "Mã",
+       "kind": "short",
+       "width": 9
+      },
+      {
+       "key": "ngay",
+       "title": "Ngày báo",
+       "kind": "date"
+      },
+      {
+       "key": "mo",
+       "title": "Mô tả",
+       "width": 42
+      },
+      {
+       "key": "muc",
+       "title": "Mức độ",
+       "kind": "choice",
+       "width": 11,
+       "options": [
+        "Nặng",
+        "Vừa",
+        "Nhẹ"
+       ]
+      },
+      {
+       "key": "bao",
+       "title": "Người báo",
+       "width": 18
+      },
+      {
+       "key": "xl",
+       "title": "Người xử lý",
+       "width": 18
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 13,
+       "options": [
+        "Mới",
+        "Đang sửa",
+        "Chờ kiểm tra",
+        "Đã xong"
+       ]
+      },
+      {
+       "key": "xong",
+       "title": "Ngày xong",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "title": "Số ngày xử lý",
+       "kind": "int",
+       "width": 9,
+       "formula": "{xong}-{ngay}",
+       "when": [
+        "ngay",
+        "xong"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 20
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    }
+   ]
+  },
+  {
+   "id": "theo-doi-hop-dong",
+   "name": "Bảng theo dõi hợp đồng",
+   "group": "Dự án, công việc",
+   "use": "hợp đồng kinh tế: đối tác, giá trị, đã thanh toán, còn lại, ngày hết hạn",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "hd",
+     "name": "Hợp đồng",
+     "title": "THEO DÕI HỢP ĐỒNG",
+     "unit": true,
+     "marks": [
+      {
+       "column": "ngay",
+       "if": "AND({ngay}<>\"\",{ngay}<=30)",
+       "color": "yellow"
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "so",
+       "title": "Số hợp đồng",
+       "kind": "short",
+       "width": 16
+      },
+      {
+       "key": "dt",
+       "title": "Đối tác",
+       "width": 28
+      },
+      {
+       "key": "nd",
+       "title": "Nội dung",
+       "width": 32
+      },
+      {
+       "key": "ky",
+       "title": "Ngày ký",
+       "kind": "date"
+      },
+      {
+       "key": "het",
+       "title": "Ngày hết hạn",
+       "kind": "date"
+      },
+      {
+       "key": "gt",
+       "title": "Giá trị",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "tra",
+       "title": "Đã thanh toán",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn lại",
+       "kind": "money",
+       "formula": "{gt}-{tra}",
+       "when": [
+        "gt"
+       ],
+       "total": true
+      },
+      {
+       "key": "ngay",
+       "title": "Còn (ngày)",
+       "kind": "int",
+       "formula": "{het}-TODAY()",
+       "when": [
+        "het"
+       ]
+      },
+      {
+       "key": "tt",
+       "title": "Trạng thái",
+       "kind": "choice",
+       "width": 15,
+       "options": [
+        "Đang thực hiện",
+        "Đã thanh lý",
+        "Tạm dừng"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 18
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -254,7 +254,7 @@ def drill(root, key):
     revision = operator.sql(
         "local_assistant", "SELECT version_num FROM assistant.alembic_version"
     )
-    if revision != "0006":
+    if revision not in {"0006", "0007"}:
         raise RuntimeError("recovery_schema_unexpected")
     archive = operator.private_output(
         "local-assistant.dump",

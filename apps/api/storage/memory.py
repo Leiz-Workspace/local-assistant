@@ -31,7 +31,14 @@ async def initialize_memory_service(sessions):
                 )
             )
         ).one()
-        if tuple(row) != ("0006", False, True, False, True, False):
+        # 0007 only adds the office templates (ADR-239).
+        if row[0] not in {"0006", "0007"} or tuple(row)[1:] != (
+            False,
+            True,
+            False,
+            True,
+            False,
+        ):
             raise RuntimeError(
                 "Memory management requires reviewed V006 source privacy and least-privilege grants"
             )

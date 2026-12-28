@@ -5,7 +5,7 @@ import json
 import logging
 import zlib
 
-from src.application.services import deck_design
+from src.application.services import deck_design, template_catalog
 
 LOGGER = logging.getLogger(__name__)
 SECONDS = 20
@@ -82,7 +82,7 @@ async def chosen_design(tools, call, plan):
     service = getattr(tools.app.state, "product_harness", None)
     inference = getattr(service, "inference", None)
     try:
-        designs = deck_design.of_edition(deck_design.library())
+        designs = template_catalog.usable("deck")
         if not designs:
             return None, ""
         request = getattr(call, "owner_text", "") or call.argument

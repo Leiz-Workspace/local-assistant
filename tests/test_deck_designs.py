@@ -12,7 +12,7 @@ from PIL import Image
 from pptx import Presentation
 
 from apps.harness import deck_designs
-from src.application.services import deck_design
+from src.application.services import deck_design, editions
 from src.application.services.deck_forms import deck_forms
 from src.application.services.office_plan_contract import validate_plan
 from src.infrastructure.office_create_worker import create
@@ -76,8 +76,8 @@ def words(shapes):
 def test_the_library_holds_designs_of_the_personal_edition_only():
     assert len(LIBRARY) >= 30
     assert all(item["editions"] == ["ca_nhan"] for item in LIBRARY.values())
-    assert deck_design.of_edition(LIBRARY, "hanh_chinh") == {}
-    assert set(deck_design.of_edition(LIBRARY)) == set(LIBRARY)
+    assert editions.allowed(LIBRARY, "hanh_chinh") == {}
+    assert set(editions.allowed(LIBRARY)) == set(LIBRARY)
 
 
 @pytest.mark.parametrize("name", LIBRARY)

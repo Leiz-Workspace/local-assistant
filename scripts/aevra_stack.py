@@ -344,9 +344,9 @@ DATABASE_SCHEME = "postgresql+psycopg://"
 REVISION = re.compile(r"[0-9]{4}")
 REVISION_QUERY = "SELECT version_num FROM assistant.alembic_version"
 # The schema each initializer accepts (apps/api/storage/files.py, services/ingestion.py, memory.py).
-FILE_REVISIONS = frozenset({"0002", "0003", "0004", "0005", "0006"})
-INGESTION_REVISIONS = frozenset({"0004", "0005", "0006"})
-MEMORY_REVISION = "0006"
+FILE_REVISIONS = frozenset({"0002", "0003", "0004", "0005", "0006", "0007"})
+INGESTION_REVISIONS = frozenset({"0004", "0005", "0006", "0007"})
+MEMORY_REVISIONS = frozenset({"0006", "0007"})
 INGESTION_GRANTS_QUERY = (
     "SELECT has_column_privilege(current_user,'assistant.ingestion_jobs','manifest_json','UPDATE'),"
     "has_column_privilege(current_user,'assistant.ingestion_jobs','state','UPDATE')"
@@ -2209,7 +2209,7 @@ class Guard:
                 INGESTION_GRANTS_QUERY,
                 INGESTION_GRANTS,
             ),
-            ("memory", {MEMORY_REVISION}, MEMORY_GRANTS_QUERY, MEMORY_GRANTS),
+            ("memory", MEMORY_REVISIONS, MEMORY_GRANTS_QUERY, MEMORY_GRANTS),
         ):
             if name not in enabled:
                 continue

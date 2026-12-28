@@ -650,6 +650,68 @@ def overflows(cell):
     return isinstance(cell["value"], str) and len(cell["value"]) + 2 > WIDEST
 
 
+MARK_COLORS = {
+    "red": ("FFC7CE", "9C0006"),
+    "yellow": ("FFEB9C", "7F6000"),
+    "green": ("C6EFCE", "006100"),
+    "gray": ("EDEDED", "595959"),
+}
+BANNER_FONTS = {
+    "unit": dict(bold=True, size=11),
+    "title": dict(bold=True, size=15, color="1F3864"),
+    "line": dict(italic=True, size=11),
+    "note": dict(italic=True, size=10, color="595959"),
+}
+
+
+def draw_layout(worksheet, sheet):
+    """Draw the page around a table (ADR-237) and return how many formulas its rules hold."""
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    layout, rules = sheet["layout"], 0
+    for name in layout["merges"]:
+        worksheet.merge_cells(name)
+    for row, kind in layout["banners"]:
+        target = worksheet.cell(row=row, column=1)
+        target.font = Font(name="Calibri", **BANNER_FONTS[kind])
+        target.alignment = Alignment(
+            horizontal="center" if kind in ("title", "line") else "left",
+            vertical="center",
+            wrap_text=True,
+        )
+    for row, height in layout["heights"]:
+        worksheet.row_dimensions[row].height = height
+    first, last = layout["header"]
+    for row in worksheet.iter_rows(min_row=first, max_row=last):
+        for target in row:
+            target.alignment = Alignment(
+                horizontal="center", vertical="center", wrap_text=True
+            )
+    for item in layout["choices"]:
+        listed = DataValidation(
+            type="list", formula1=f'"{",".join(item["options"])}"', allow_blank=True
+        )
+        # A word outside the list is allowed: the list only saves typing.
+        listed.showErrorMessage = False
+        listed.add(item["range"])
+        worksheet.add_data_validation(listed)
+        rules += 1
+    for item in layout["marks"]:
+        fill, color = MARK_COLORS[item["color"]]
+        rule = FormulaRule(
+            formula=[item["formula"].removeprefix("=")],
+            fill=PatternFill("solid", bgColor=fill),
+            font=Font(color=color),
+        )
+        worksheet.conditional_formatting.add(item["range"], rule)
+        rules += 1
+    # The titles come back on every printed page.
+    worksheet.print_title_rows = f"{first}:{last}"
+    return rules + 1
+
+
 def build_xlsx(plan):
     """Build a workbook with openpyxl: typed values, styles, allowlisted formulas and native charts."""
     from openpyxl import Workbook
@@ -683,10 +745,14 @@ def build_xlsx(plan):
     for sheet in plan["sheets"]:
         worksheet = worksheets[sheet["name"]]
         widths = {}
-        titled = has_titles(sheet)
+        layout = sheet.get("layout")
+        titled = not layout and has_titles(sheet)
         money = money_columns(sheet["rows"], titled)
         for row_index, row in enumerate(sheet["rows"], 1):
             header = titled and row_index == 1
+            if layout:
+                header = layout["header"][0] <= row_index <= layout["header"][1]
+                in_table = layout["table"][0] <= row_index <= layout["table"][1]
             filled = any(cell["value"] is not None or cell["formula"] for cell in row)
             tall = titled and any(overflows(cell) for cell in row)
             for column_index, cell in enumerate(row, 1):
@@ -708,7 +774,7 @@ def build_xlsx(plan):
                 widths[column_index] = max(
                     widths.get(column_index, 0), shown_width(cell, formula, header)
                 )
-                if titled and filled:
+                if in_table if layout else titled and filled:
                     target.border = grid
                 bold = cell["bold"] or header
                 if bold or cell["italic"] or cell["color"]:
@@ -733,10 +799,21 @@ def build_xlsx(plan):
                     target.number_format = shown
                 elif type(cell["value"]) is int and abs(cell["value"]) >= 10000:
                     target.number_format = "#,##0"
-                if cell["align"] or cell["wrap"] or tall:
+                if layout and in_table and not cell["align"]:
+                    if isinstance(cell["value"], str):
+                        # Text right after a column of figures would touch them.
+                        target.alignment = Alignment(
+                            horizontal="left",
+                            vertical="center",
+                            indent=1,
+                            wrap_text=cell["wrap"] or None,
+                        )
+                    else:
+                        target.alignment = Alignment(vertical="center")
+                elif cell["align"] or cell["wrap"] or tall:
                     target.alignment = Alignment(
                         horizontal=cell["align"],
-                        vertical="center" if tall else None,
+                        vertical="center" if tall or layout else None,
                         wrap_text=cell["wrap"] or (tall and overflows(cell)) or None,
                     )
         for column_index in range(1, max(widths, default=0) + 1):
@@ -749,7 +826,7 @@ def build_xlsx(plan):
                     for row in sheet["rows"]
                     if column_index <= len(row)
                 )
-                width = wanted if wraps else max(wanted, width)
+                width = wanted if wraps or layout else max(wanted, width)
             worksheet.column_dimensions[get_column_letter(column_index)].width = width
         freeze = sheet["freeze"] or ("A2" if titled else None)
         if freeze:
@@ -826,6 +903,8 @@ def build_xlsx(plan):
                 chart.title = spec["title"]
             worksheet.add_chart(chart, spec["anchor"])
             charts += 1
+        if layout:
+            formulas += draw_layout(worksheet, sheet)
         set_print_layout(worksheet)
     workbook.properties.creator = ""
     workbook.properties.lastModifiedBy = ""
