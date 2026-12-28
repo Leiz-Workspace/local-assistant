@@ -10033,6 +10033,8 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Thử web 2026-12-28:** slide có ảnh và bảng Excel đúng; câu xin Word và Excel chỉ ra Word. Đã sửa cùng năm lỗi nhỏ khác, ghi ở ADR-233 mục 2.1; model thật ra đủ hai tệp 4/4 lượt. Thử web lại lúc 01:14 đạt 2/2; dòng "dự phòng 10%" cộng nhầm cột số lượng được sửa ở PR #370, rồi được thay bằng luật rộng hơn ở mục dưới.
 - **Dòng tổng của bảng tính** (ADR-233 mục 2.2): harness tính xem công thức lấy mỗi khoản bao nhiêu lần và chỉ sửa lỗi chắc chắn; sửa thêm các chỗ harness đổi tên cột, tên dòng sai. Phép tính đúng 2/8 trước khi sửa, 6/8 ở bộ câu mới cuối cùng, hai bộ câu khác nhau, tự chấm; hai lượt giữa chỉ 3/8 và 2/8. Ba lượt đọc mã độc lập.
 - **Thử web PR #372** (2026-12-28 11:24): 2/2 câu đúng (dự phòng 10%, VAT 8%). Sửa thêm hai điểm trong câu trả lời: báo cả tháng hiện tại khi model tự đặt, và gọi "Aevra" thay cho "Host" (ADR-233 mục 2.3).
+- **Thử web PR #373** (2026-12-28 12:36): báo thời gian tự đặt đúng, nhưng bảng dự toán sai hai chỗ: harness đổi ô chờ điền thành số của khoản phía trên, và dự phòng cộng một cột trống. Đã sửa (ADR-233 mục 2.4).
+- **Bảng dự toán, báo giá:** model chỉ khai các khoản và dòng tổng, harness viết công thức (ADR-233 mục 2.5). Cùng 8 câu, tự chấm: 3/8 bảng đúng khi model viết công thức, 7/8 với cách mới; 6 câu mới đúng 6/6.
 
 ## 2026-12-27 — ADR-083: Mwmbl thay Mojeek làm nguồn tìm kiếm dự phòng
 

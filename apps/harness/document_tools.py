@@ -30,6 +30,7 @@ from src.application.services.agent_loop import (
     alternative_files,
 )
 from src.application.services import (
+    cost_sheet,
     author_words,
     detail_check,
     dictated_content,
@@ -103,6 +104,7 @@ from src.infrastructure.office_create import OfficeWorkerError
 
 LOGGER = logging.getLogger(__name__)
 PLAN_SECONDS = 150
+COST_SECONDS = 90
 VERIFY_SECONDS = 20
 IMAGE_SUFFIXES = ("png", "jpg", "jpeg", "webp")
 IMAGE_LIST_LIMIT = 10
@@ -785,6 +787,13 @@ def workbook_lines(call, plan):
             + "; ".join(blank[:8])
             + ". Hãy nói rõ điều này; không nói tệp đã có công thức ở đó."
         )
+    inputs = plan_formulas.open_inputs(plan)
+    if inputs:
+        lines.append(
+            "Các cột đang để 0 hoặc trống, chờ người dùng điền: "
+            + "; ".join(inputs[:8])
+            + ". Hãy nói rõ để người dùng điền; không nói bảng đã có số ở đó."
+        )
     rates = plan_formulas.unused_rates(plan, owner_request(call))
     if rates:
         lines.append(
@@ -998,6 +1007,79 @@ async def write_plan(tools, owner, call, kind, images):
         outcome,
     )
     return decoded, plan
+
+
+async def cost_plan(tools, call):
+    """The workbook of a cost list or a quotation, its formulas written by the host.
+
+    None when the request is another kind of sheet, or when CORE names no sound list twice:
+    the sheet is then planned as before (ADR-233 §2.5).
+    """
+    now, request = tools.clock(), owner_request(call)
+    wording = "" if reworded_wrongly(call) else planned_request(call, "xlsx", now)
+    history = planner_messages(call, "xlsx", [], now)[:-1]
+    task = cost_sheet.cost_task(plan_review.read_words(request), wording)
+    messages = [*history, dict(role="user", content=task)]
+    found = read_data(call)
+    outcome, faults = "failed", []
+    schema = plan_schema(call, cost_sheet.list_schema(request))
+    # An answer without the keys of the schema counts as a failure like any other.
+    refused = contextlib.suppress(CreationFailure, KeyError, TypeError)
+    with refused, plan_failures(call, "xlsx"):
+        async with asyncio.timeout(COST_SECONDS):
+            for _ in range(2):
+                raw, _meter = await planner(tools).plan(
+                    messages,
+                    schema=schema,
+                    evidence=(*call.evidence, *found),
+                    now=now,
+                )
+                bill = decode_plan(raw)
+                if not bill["fits"]:
+                    outcome = "other_sheet"
+                    break
+                bill = cost_sheet.without_repeated_rows(
+                    cost_sheet.without_surplus(bill, request)
+                )
+                faults = cost_sheet.faults(bill, request)
+                if not faults:
+                    outcome = "built"
+                    break
+                outcome = "faults"
+                note = "\n\nHost note: the previous list was wrong: "
+                messages = noted_messages(messages, note + "; ".join(faults) + ".")
+    LOGGER.info(
+        "chat_tool_cost_sheet tool_call_id=%s outcome=%s faults=%d",
+        call.identifier,
+        outcome,
+        len(faults),
+    )
+    if outcome != "built":
+        return None
+    source = template_source(call)
+    bill = cost_sheet.with_given_numbers(
+        bill,
+        given_numbers(source) | cost_sheet.numbers(source),
+        request,
+        cost_sheet.asked_rates(source),
+    )
+    decoded = map_content(
+        "xlsx",
+        plan_review.one_line_titles(cost_sheet.workbook(bill)),
+        lambda text: plan_review.right_accents(text, request),
+    )
+    decoded["title"] = plan_review.readable_title(
+        decoded["title"], request_text(call), request
+    )
+    try:
+        return decoded, validate_plan("xlsx", decoded)
+    except OfficePlanError as error:
+        LOGGER.warning(
+            "chat_tool_cost_sheet_refused tool_call_id=%s code=%s",
+            call.identifier,
+            error.code,
+        )
+        return None
 
 
 def mend_plan(call, kind, decoded, plan, images, now):
@@ -2162,7 +2244,8 @@ async def planned_file(tools, owner, call, kind):
     # decorate an unrelated document (a leave request) with the owner's latest image.
     images = image_listing(store, owner) if asked and not drawing else []
     invented = drop_invented_figures(call)
-    decoded, plan = await write_plan(tools, owner, call, kind, images)
+    built = await cost_plan(tools, call) if kind == "xlsx" else None
+    decoded, plan = built or await write_plan(tools, owner, call, kind, images)
     decoded, plan = keep_dictated(call, kind, decoded, plan, images)
     decoded, plan, unsourced = check_sources(call, kind, decoded, plan, images)
     plan = reviewed(call, kind, decoded, plan, tools.clock().date())

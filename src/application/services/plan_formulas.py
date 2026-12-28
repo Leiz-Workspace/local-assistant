@@ -60,6 +60,13 @@ ONE_AND_RATE = re.compile(
     r"(?<![\w.])(?P<sign>1\s*[+-]\s*)\[@\[?(?P<name>[^\[\]'@#|\\!^]+)\]{1,2}"
 )
 INPUT = re.compile(r"^(?:don gia|gia(?: ban| tien| mua)?|so luong|sl)(?: \([^)]*\))?$")
+# "[@Số tiền]" alone inside "Số tiền": the planner's way to leave a cell to the user.
+OWN_INPUT = re.compile(r"=\s*>?\s*@?\[{1,2}@?\[?([^\[\]'@#|\\!^]+)\]{1,3}\s*")
+# A balance or a running total goes on from the row above.
+RUNNING = re.compile(r"\b(?:so du|du (?:no|dau|cuoi)|luy ke|tich luy|cong don|ton)\b")
+INPUT_TITLE = re.compile(
+    r"^(?:don gia|gia(?: ban| tien| mua)?|so (?:luong|tien)|sl|chi phi|kinh phi|du toan)\b"
+)
 ROW_RANGE = re.compile(
     r"\[@\[?([^\[\]'@#|\\!]+)\]{1,2}\s*:\s*\[@\[?([^\[\]'@#|\\!]+)\]{1,2}"
 )
@@ -448,6 +455,42 @@ def without_own_inputs(rows):
                     cells[column] = {**style, "value": None}
 
 
+def has_amount(cells, column):
+    """True for an item with a formula or a number other than 0 in ``column``."""
+    cell = cells[column] if column < len(cells) else None
+    if SUMMARY_NAME.search(first_text(cells, len(cells))):
+        return False
+    return bool(formula_of(cell) or (is_number(cell) and value_of(cell)))
+
+
+def with_open_inputs(rows):
+    """Write 0 in each cell that names nothing but its own column: the user fills it in.
+
+    A cell cannot read itself, so such a name was taken for the row above. Live 2026-12-28 the
+    second cost read the first, the third the second, and one typed amount filled all eight;
+    two of 138 saved plans had the same. A 0 keeps the totals right and is easy to see.
+    Under a row with an amount of its own the name still repeats that amount.
+    """
+    for row, cells in enumerate(rows):
+        header = header_above(rows, row)
+        if header is None or SUMMARY_NAME.search(first_text(cells, len(cells))):
+            continue
+        titles = [name_of(cell) for cell in rows[header]]
+        for column, cell in enumerate(cells):
+            match = OWN_INPUT.fullmatch(formula_of(cell) or "")
+            if (
+                match
+                and column < len(titles)
+                and same_name(titles, match[1]) == column
+                and not RUNNING.search(titles[column])
+                and not row_labelled(rows, row, column, match[1])
+                and not (row - 1 > header and has_amount(rows[row - 1], column))
+            ):
+                style = dict(cell) if type(cell) is dict else {}
+                style.pop("formula", None)
+                cells[column] = {**style, "value": 0}
+
+
 def with_named_cells(rows, row, column, formula):
     """``formula`` with each column or row name that is clear written as its cells."""
 
@@ -831,6 +874,40 @@ def blank_results(plan):
     return found
 
 
+CALCULATED = re.compile(
+    r"^(?:tong|thanh tien|ty|ti)\b|\bcon (?:lai|thieu|no)\b|" + RUNNING.pattern
+)
+
+
+def open_inputs(plan):
+    """The titles of the columns whose amounts are all 0 or empty, for the user to fill in."""
+    found = []
+    for sheet in plan["sheets"]:
+        rows, columns = sheet["rows"], {}
+        for row, cells in enumerate(rows):
+            header = header_above(rows, row)
+            if header is None or SUMMARY_NAME.search(first_text(cells, len(cells))):
+                continue
+            for column, title in enumerate(rows[header]):
+                if name_of(title) and column:
+                    cell = cells[column] if column < len(cells) else None
+                    value = formula_of(cell) or value_of(cell)
+                    columns.setdefault((header, column), []).append(value)
+        for (header, column), values in columns.items():
+            title = rows[header][column]
+            empty = [value for value in values if value in (None, "")]
+            zeros = [value for value in values if type(value) in (int, float)]
+            if any(zeros) or len(empty) + len(zeros) < 2:
+                continue
+            if CALCULATED.search(name_of(title)) or title_rate(title):
+                continue
+            # A column of remarks is empty too, and no amount.
+            asked = INPUT_TITLE.search(name_of(title)) and len(empty) == len(values)
+            if len(zeros) >= 2 or asked:
+                found.append(" ".join(str(value_of(title)).split()))
+    return list(dict.fromkeys(found))
+
+
 RATE = re.compile(r"(?<![\w.,])(\d{1,3}(?:[.,]\d{1,3})?)\s*%")
 FIGURE = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)?(?![\w])")
 
@@ -946,6 +1023,7 @@ def mended_formulas(decoded):
             for column, cell in enumerate(cells):
                 cells[column] = plain_formula(cell)
         without_own_inputs(rows)
+        with_open_inputs(rows)
         with_counted_title(rows)
         for mend in (
             lambda r, c, text: with_plain_brackets(text),

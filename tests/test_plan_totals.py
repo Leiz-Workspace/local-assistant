@@ -643,3 +643,98 @@ def test_a_name_that_two_rows_have_is_not_guessed():
     ]
     rows = plan_formulas.mended_formulas(book(rows))["sheets"][0]["rows"]
     assert "[@Doanh thu]" in plan_formulas.formula_of(rows[3][2])
+
+
+def costs(cell, *under):
+    """Eight costs with one column of money, as in the workbook of 2026-12-28."""
+    rows = [["STT", "Khoản chi", "Số tiền (VNĐ)"]]
+    rows += [[n, f"Khoản {n}", cell and {"formula": cell}] for n in range(1, 9)]
+    return [*rows, *([None, label, {"formula": text}] for label, text in under)]
+
+
+@pytest.mark.parametrize(
+    "cell",
+    (
+        "=[@Số tiền (VNĐ)]",
+        "=[@[Số tiền (VNĐ)]]",
+        "=[@Số tiền]",
+        "=@[Số tiền]",
+        "=>@[Số tiền]",
+        "=[Số tiền (VNĐ)]",
+    ),
+)
+def test_a_cell_that_names_itself_is_left_to_the_user(cell):
+    rows = costs(
+        cell, ("Dự phòng (10%)", "=SUM(D2:D9)*10%"), ("TỔNG CỘNG", "=SUM(C2:C10)")
+    )
+    decoded = with_right_totals(plan_formulas.mended_formulas(book(rows)))
+    cells = [row[2] for row in decoded["sheets"][0]["rows"][1:]]
+    assert [plan_formulas.value_of(cell) for cell in cells[:8]] == [0] * 8
+    # Live 2026-12-28 the reserve read column D of a table that ends at column C.
+    assert [plan_formulas.formula_of(cell) for cell in cells[8:]] == [
+        "=SUM(C2:C9)*10%",
+        "=SUM(C2:C10)",
+    ]
+    plan = validate_plan("xlsx", decoded)
+    assert plan_formulas.open_inputs(plan) == ["Số tiền (VNĐ)"]
+
+
+def test_the_first_item_of_a_section_does_not_copy_a_total():
+    own = {"formula": "=[@Số tiền]"}
+    rows = [
+        ["Khoản chi", "Số tiền"],
+        ["Hoa", 500000],
+        ["Tổng phần một", {"formula": "=SUM(B2:B2)"}],
+        ["Nước", own],
+        ["Bánh", own],
+    ]
+    decoded = plan_formulas.mended_formulas(book(rows))
+    cells = [row[1] for row in decoded["sheets"][0]["rows"]]
+    assert [plan_formulas.value_of(cell) for cell in cells[3:]] == [0, 0]
+
+
+@pytest.mark.parametrize(
+    ("title", "cell", "right"),
+    (
+        # A balance goes on from the row above, and "[^...]" asks for that row.
+        ("Số dư", "=[@Số dư]", "=B2"),
+        ("Tiền gốc", "=[^Tiền gốc]", "=B2"),
+        ("Số dư", "=[@Số dư]*1.05", "=B2*1.05"),
+    ),
+)
+def test_a_row_that_goes_on_from_the_one_above_stays(title, cell, right):
+    rows = [["Tháng", title], ["Một", 100], ["Hai", {"formula": cell}]]
+    decoded = plan_formulas.mended_formulas(book(rows))
+    assert plan_formulas.formula_of(decoded["sheets"][0]["rows"][2][1]) == right
+
+
+@pytest.mark.parametrize(
+    ("titles", "label", "formula", "right"),
+    (
+        (["Khoản", "Số tiền"], "Tổng cộng", "=SUM(C2:C4)", "=SUM(B2:B4)"),
+        (["Khoản", "Số tiền", "Ghi chú"], "VAT 8%", "=SUM(C2:C4)*8%", "=SUM(B2:B4)*8%"),
+        # An empty column with a title of its own may be filled in later.
+        (
+            ["Khoản", "Số tiền", "Thực chi"],
+            "VAT 8%",
+            "=SUM(C2:C4)*8%",
+            "=SUM(C2:C4)*8%",
+        ),
+        # The label says something else than the sum of this column.
+        (["Khoản", "Số tiền"], "Đã thu", "=SUM(C2:C4)", "=SUM(C2:C4)"),
+    ),
+)
+def test_a_total_does_not_add_up_an_empty_place(titles, label, formula, right):
+    rows = [titles, ["Hoa", 100], ["Nước", 200], ["Bánh", 300]]
+    assert shown([*rows, [label, {"formula": formula}]], column=1)[4] == right
+
+
+def test_only_columns_without_any_amount_wait_for_the_user():
+    rows = [
+        ["Khoản", "Đơn giá", "Số lượng", "Thành tiền", "Ghi chú", "Còn lại"],
+        ["Hoa", None, 2, {"formula": "=B2*C2"}, None, 0],
+        ["Nước", None, 0, {"formula": "=B3*C3"}, None, 0],
+        ["Tổng cộng", None, None, {"formula": "=SUM(D2:D3)"}, None, None],
+    ]
+    plan = validate_plan("xlsx", book(rows))
+    assert plan_formulas.open_inputs(plan) == ["Đơn giá"]

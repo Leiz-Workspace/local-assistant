@@ -80,6 +80,8 @@ COLUMN_SUM = re.compile(
     r"=\s*SUM\(\s*\$?([A-Z]{1,2})\$?(\d+)\s*:\s*\$?\1\$?(\d+)\s*\)"
     r"(\s*\*\s*\d+(?:\.\d+)?%?)?\s*"
 )
+# Columns that hold no amounts.
+NO_AMOUNTS = re.compile(r"^(?:ghi chu|luu y|note|don vi(?: tinh)?|dvt)\b")
 SHARE_TITLE = re.compile(r"^(?:ty le|ti le|ty trong|ti trong)\b")
 WRITTEN_RATE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)%|\*\s*(0?\.\d+)(?![\d%])")
 CLOSE = 1e-9
@@ -472,7 +474,8 @@ def with_own_column(rows):
     """Let a sum of a column of names or of shares add up its own column of money.
 
     Measured 2026-12-28: "=SUM(B2:B8)*0.08" added up the names of the items, which is always
-    zero, and "Tổng chi phí cơ bản" added up the empty column "Tỷ lệ (%)".
+    zero, and "Tổng chi phí cơ bản" added up the empty column "Tỷ lệ (%)". Live the same day
+    the reserve added up column D of a table that ends at column C.
     """
     for row, cells in enumerate(rows):
         for column, cell in enumerate(cells):
@@ -485,8 +488,9 @@ def with_own_column(rows):
             titles = [name_of(title) for title in rows[header]]
             if other == column or not header < first < last < row:
                 continue
-            if max(other, column) >= len(titles) or not MONEY.search(titles[column]):
+            if column >= len(titles) or not MONEY.search(titles[column]):
                 continue
+            beside = titles[other] if other < len(titles) else ""
             read, own = (
                 [r[place] if place < len(r) else None for r in rows[first : last + 1]]
                 for place in (other, column)
@@ -499,6 +503,10 @@ def with_own_column(rows):
             ):
                 # A total among them would be added up twice.
                 continue
+            outside = (not beside or NO_AMOUNTS.search(beside)) and not any(
+                name_of(value) or is_number(value) or formula_of(value)
+                for value in read
+            )
             names = all(
                 name_of(value) and not re.search(r"^\W*\d", str(value_of(value)))
                 for value in read
@@ -515,8 +523,8 @@ def with_own_column(rows):
                 for line in rows[first : last + 1]
             ):
                 continue
-            shares = SHARE_TITLE.search(titles[other]) and not match[4]
-            if (names and not any(map(formula_of, read))) or shares:
+            shares = SHARE_TITLE.search(beside) and not match[4]
+            if (names and not any(map(formula_of, read))) or shares or outside:
                 formula = re.sub(r"[A-Z]+(?=\$?\d)", letters, formula_of(cell))
                 cells[column] = with_formula(cell, formula)
 

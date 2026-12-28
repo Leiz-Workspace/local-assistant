@@ -485,3 +485,20 @@ def test_a_second_equals_sign_inside_a_formula_is_dropped():
         "=IF(B2>=5,1,2)",
         "=IF(B2=5,1,2)",
     ]
+
+
+def test_the_answer_names_the_columns_left_to_the_user():
+    decoded = book(
+        ["Khoản", "Số tiền", "Ghi chú"],
+        ["Hoa", "=[@Số tiền]", None],
+        ["Nước", "=[@Số tiền]", None],
+        ["Tổng cộng", "=SUM(B2:B3)", None],
+    )
+    plan = validate_plan("xlsx", mended_formulas(decoded))
+    call = ToolCall("xlsx", "Dự toán", messages=(), owner_text="Dự toán")
+    lines = [
+        line
+        for line in document_tools.workbook_lines(call, plan)
+        if "chờ người dùng điền" in line
+    ]
+    assert len(lines) == 1 and ": Số tiền. " in lines[0]

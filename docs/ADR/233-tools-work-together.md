@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-27
 
-**Trạng thái:** Merge ngày 2026-12-28 qua PR #367 (`cb45108a`), chạy thật từ 00:34 cùng ngày. Không có cờ riêng. Mục 2.1 là các sửa đổi sau lần thử web đầu tiên, mục 2.2 là việc kiểm tra dòng tổng của bảng tính. PR #370 và #372 chạy thật từ 02:04 và 11:23 ngày 2026-12-28. Mục 2.3 là hai sửa đổi trong câu trả lời. Chủ dự án duyệt hướng làm ngày 2026-12-27.
+**Trạng thái:** Merge ngày 2026-12-28 qua PR #367 (`cb45108a`), chạy thật từ 00:34 cùng ngày. Không có cờ riêng. Mục 2.1 là các sửa đổi sau lần thử web đầu tiên, mục 2.2 là việc kiểm tra dòng tổng của bảng tính. PR #370 và #372 chạy thật từ 02:04 và 11:23 ngày 2026-12-28. Mục 2.3 là hai sửa đổi trong câu trả lời (PR #373, chạy thật từ 12:35 cùng ngày). Mục 2.4 là các ô chờ người dùng điền, mục 2.5 là bảng dự toán do harness viết công thức. Chủ dự án duyệt hướng làm ngày 2026-12-27.
 
 **Liên quan:** ADR-203 (tạo tệp Office), ADR-212 (vòng lặp O3), ADR-227 (FLUX.2), ADR-232 (kho mẫu).
 
@@ -166,6 +166,26 @@ Kiểm bằng cách đọc lại 188 tệp Word đã lưu: luật thời gian b�
 
 Còn sót: khi người dùng có nêu một mốc thời gian bất kỳ, luật này nhường cho các bước soát khác, nên tháng hiện tại tự đặt ở một dòng thời gian khác vẫn có thể không được báo.
 
+### 2.4. Ô chờ người dùng điền, 2026-12-28
+
+Cùng câu tờ trình kèm dự toán, lúc 11:25 ra bảng đúng, lúc 12:36 ra bảng sai: khoản 2 ghi `=C2`, khoản 3 ghi `=C3`… nên điền khoản đầu thì cả tám khoản bằng nhau; dòng dự phòng ghi `=SUM(D2:D9)*10%` trong khi bảng chỉ có đến cột C.
+
+- **Ô chỉ gọi tên cột của chính nó** (`[@Số tiền]` trong cột "Số tiền") là cách model để trống cho người dùng. Harness đọc thành ô ngay phía trên, vì một ô không thể đọc chính nó. Hai trong 138 kế hoạch đã lưu cũng bị như vậy. Nay ô đó ghi 0 (`with_open_inputs`). Giữ như cũ: cột số dư, lũy kế; công thức có thêm phép tính; và khi dòng trên đã có số thật ("giá giống dòng trên").
+- **Tổng hoặc phần trăm cộng một cột nằm ngoài bảng, hay cột "Ghi chú", "Đơn vị" trống** thì cộng cột của chính nó. Cột trống có tên riêng khác thì để nguyên vì người dùng có thể điền sau.
+- **Câu trả lời nêu các cột đang để 0 hoặc trống** để người dùng biết phải điền.
+
+### 2.5. Bảng dự toán và báo giá do harness viết công thức, 2026-12-28
+
+Sau mục 2.4, đo lại 8 câu: hai lỗi cũ không còn, nhưng chỉ 3/8 bảng đúng. Mỗi bảng sai một kiểu, ví dụ dự phòng cộng cột đơn giá, mỗi khoản ghi tổng của cả bảng, bảng xoay ngang. Sửa từng kiểu không có điểm dừng, vì model vừa đặt bố cục vừa viết công thức.
+
+Với một danh sách khoản có số tiền kèm các dòng tổng, model nay chỉ khai: các khoản, và những dòng cần có ở dưới (cộng, dự phòng, chiết khấu, thuế, tạm ứng, chia đầu người). Harness dựng bảng và viết mọi công thức (`cost_sheet.py`, `cost_plan`).
+
+- **Model tự nói yêu cầu có thuộc dạng này không** (`fits`). Bảng lương, thu chi, trả góp, theo tháng, so sánh… đi đường cũ. Câu trả lời "không" mất khoảng 1 giây.
+- **Mỗi tỷ lệ tính trên số tiền đã có tới dòng đó**, theo thứ tự người dùng nêu: chiết khấu trước rồi VAT trên phần còn lại.
+- **Số khoản được khóa trong khuôn trả lời.** Khi chỉ nhắc bằng lời, "6 khoản" ra sáu phần, mỗi phần sáu khoản. Câu chia phần thì bớt khoản thừa ở phần dài nhất, không bớt khoản đã có số.
+- **Chỉ giữ số người dùng đã nêu.** Đơn giá, số lượng, tỷ lệ do model tự đặt đều để trống. Dòng thuế, phí người dùng không nhắc tới thì bỏ; dòng có nhắc nhưng thiếu tỷ lệ thì ghi "chờ điền số tiền".
+- **Danh sách sai được hỏi lại một lần** (thiếu khoản, khoản chỉ đánh số, thiếu tỷ lệ). Vẫn sai, hoặc CORE lỗi, thì dùng đường cũ.
+
 ### Số đo
 
 Model thật, một lần chạy mỗi câu, người soạn PR tự chấm nên không thay cho đánh giá độc lập. "Lỗi nặng" là tệp không dùng được nếu không sửa nội dung, hoặc không có tệp.
@@ -214,13 +234,23 @@ Hai bộ câu khác nhau nên không so trực tiếp được. Trong 6 câu m�
 
 Các sửa đổi cuối cùng (dấu `=` thừa, tên tệp mất dấu, định dạng cột tiền, không gộp hai cột đối lập) có test nhưng chưa đo lại với model.
 
+| Bảng dự toán, báo giá, 2026-12-28 (cả câu chat) | Số câu | Đúng | Ghi chú |
+|---|---|---|---|
+| Model viết công thức (mục 2.4) | 8 | 3 | Câu tờ trình kèm dự toán: 1/4 |
+| Harness viết công thức, cùng 8 câu | 8 | 7 | Câu tờ trình: 3/4. Lượt sai rơi về đường cũ vì khoản thứ 8 lại là "Dự phòng"; đã sửa |
+| 6 câu mới | 6 | 6 | 5 câu đi đường mới, bảng lương đi đường cũ và thừa một cột; một nhãn VAT ghi 10% cạnh ô trống, đã sửa |
+| Sau hai sửa đổi đó, gồm 3 lượt câu tờ trình, 1 câu đo lại, 2 câu mới | 6 | 6 | Một bảng có ghi chú chứa số tự đặt ("Nhất: 5tr"), đã sửa, chỉ kiểm bằng test |
+
+"Đúng" là mọi công thức đúng và đủ số khoản. Hỏi riêng bước lập danh sách với 32 câu (chưa qua lượt chat): 18/21 câu dự toán, báo giá đi đường mới và đúng công thức; 11/11 câu dạng khác đều đi đường cũ. Các câu này đã dùng để chỉnh lời dặn, nên không phải phép thử độc lập.
+
 ### Giới hạn còn lại
 
 - Biên bản sự cố khi người dùng chỉ nêu một dòng: model vẫn tự kể việc đã làm. Câu trả lời có báo đây là phần tự đặt.
 - Số liệu web chỉ đúng bằng trang tìm được. Model có thể chép sai đơn vị của trang, ví dụ giá vàng nhẫn theo lượng bị ghi là theo chỉ.
 - Model có lúc không tìm web khi cần: câu "lịch nghỉ Tết 2027" ra bảng ngày tự đặt.
 - Bảng chấm công cả tháng cho nhiều người dài hơn giới hạn một kế hoạch, nên không ra tệp.
-- Excel có nhiều phép tính là phần yếu nhất. Harness sửa được chỗ trỏ nhầm ô, không sửa được công thức sai về ý. Ví dụ: câu chia tiền thuê sân bóng ghi mỗi người trả cả 3.200.000 đồng, và bảng khấu hao trừ tiếp thành số âm sau khi máy đã hết thời hạn.
+- Tên khoản do model gợi ý, có lúc lạ ("Xào nhão" trong dự toán làm đường) hoặc gần trùng nhau.
+- Excel có nhiều phép tính ngoài dạng dự toán, báo giá là phần yếu nhất. Harness sửa được chỗ trỏ nhầm ô, không sửa được công thức sai về ý. Ví dụ: câu chia tiền thuê sân bóng ghi mỗi người trả cả 3.200.000 đồng, và bảng khấu hao trừ tiếp thành số âm sau khi máy đã hết thời hạn.
 - Slide về một chủ đề phổ thông mà không tìm web có thể có dữ kiện sai, ví dụ slide Hạ Long ghi UNESCO công nhận lần ba năm 2004.
 
 ## 3. Cách quay lại

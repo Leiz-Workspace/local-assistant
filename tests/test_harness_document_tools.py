@@ -150,13 +150,18 @@ def test_docx_turn_streams_tool_and_artifact_frames_then_answers(
 
 @needs_sandbox
 def test_refused_plan_ends_the_turn_without_an_answer_or_artifact(
-    auth_settings, tmp_path
+    auth_settings, tmp_path, monkeypatch
 ):
     """A plan with a forbidden formula fails the tool; the stream closes with tool_failed and CORE answers nothing."""
     hostile = {
         "title": "x",
         "sheets": [{"name": "A", "rows": [[{"formula": '=WEBSERVICE("https://e")'}]]}],
     }
+
+    async def no_cost_list(tools, call):
+        """Another kind of sheet than a cost list (ADR-233 §2.5)."""
+
+    monkeypatch.setattr("apps.harness.document_tools.cost_plan", no_cost_list)
     core = Core(hostile)
     with client_for(tmp_path, core) as client:
         response = client.post(
