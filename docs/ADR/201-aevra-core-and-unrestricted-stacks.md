@@ -195,6 +195,7 @@ Voice is composed into `apps.harness.main`. The process is the same one that ser
 - Both stacks enable voice modes A and B and document input. The core stack also enables VLM pages.
 - **llama flags.**
   - Both stacks use the D74/B4 set from `benchmarks/scripts/d14_completion.py:134-167`, with port 8080: `--ctx-size 32768 --parallel 1 --reasoning off --threads 2 --threads-batch 2 --threads-http 2 --batch-size 512 --ubatch-size 128 --offline --no-warmup --no-webui --slots`, plus `--mmproj`.
+  - `--cache-ram 2048` since 2026-12-28 (owner decision). llama.cpp keeps old prompts in host RAM so a return to an earlier chat is not read again; its default limit is 8192 MiB. See §5.
   - Draft-MTP is off (`--spec-type none` for unrestricted, `docker-compose.yaml:157-162`). It costs VRAM headroom and was not used in D74.
 - Each stack has its own harness state directory, so their records stay separate.
 - A guard script refuses to start a stack when:
@@ -487,6 +488,8 @@ Touching `src/infrastructure/voice/*` changes `source_sha256` entries. This is e
 **Core stack.** llama with the B4 flags is expected to stay near 8.8 GiB. That leaves about 6.9 GiB after foreign use, enough to pass the 6 GiB gate, and about 3 GiB free with ASR resident. A vision request or a long context can push free memory toward the 1.25 GiB floor, at which point voice retires. Expected, not yet measured in the container (S8).
 
 **Unrestricted stack.** Not measured. It uses the same flags with MTP off. If free VRAM after llama is under 6 GiB, the guard starts the stack without voice and the UI shows the reason.
+
+**Host RAM of llama (2026-12-28).** With the default limit, the server's private memory grew from 4.5 GB to 8.9 GB while it read 14 unrelated prompts of about 5,400 tokens (and some short requests of another run). Earlier that day swap was nearly full (7.7 of 8.0 GiB) while a spoken clip was drafted. Both stacks now set `--cache-ram 2048`. The limit changes only what is kept for reuse: when an earlier chat is no longer kept, its whole prompt is read again, about 1.3 s for 5,400 tokens. Answers do not depend on it. Rollback: remove the flag from both compose files and the test, then stop and start the stack.
 
 **CPU.** TTS and bwrap extraction run on the CPU, and llama uses 2 threads. CPU contention between TTS and chat is unmeasured.
 
