@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-27
 
-**Trạng thái:** Merge ngày 2026-12-28 qua PR #367 (`cb45108a`), chạy thật từ 00:34 cùng ngày. Không có cờ riêng. Mục 2.1 là các sửa đổi sau lần thử web đầu tiên, mục 2.2 là việc kiểm tra dòng tổng của bảng tính. Chủ dự án duyệt hướng làm ngày 2026-12-27.
+**Trạng thái:** Merge ngày 2026-12-28 qua PR #367 (`cb45108a`), chạy thật từ 00:34 cùng ngày. Không có cờ riêng. Mục 2.1 là các sửa đổi sau lần thử web đầu tiên, mục 2.2 là việc kiểm tra dòng tổng của bảng tính. PR #370 và #372 chạy thật từ 02:04 và 11:23 ngày 2026-12-28. Mục 2.3 là hai sửa đổi trong câu trả lời. Chủ dự án duyệt hướng làm ngày 2026-12-27.
 
 **Liên quan:** ADR-203 (tạo tệp Office), ADR-212 (vòng lặp O3), ADR-227 (FLUX.2), ADR-232 (kho mẫu).
 
@@ -154,6 +154,17 @@ Năm bộ câu khác nhau nên không so trực tiếp được; nhiều câu �
 Kiểm chứng khác: dựng lại 135 kế hoạch bảng tính đã lưu, 4 kế hoạch bị từ chối và được lập lại; ba lượt đọc mã độc lập, các ca bảng đúng của họ giữ nguyên. Lượt cuối kết luận chưa đủ điều kiện merge vì năm lỗi; cả năm đã sửa đúng theo góp ý và chạy lại bộ ca của lượt đó, không có lượt đọc thứ tư.
 
 Còn sót, do model: bảng chia nhiều phần có cộng riêng, bảng trả góp, báo cáo lãi lỗ và hóa đơn có khối tổng nằm rời hay sai địa chỉ ô; danh sách khoản có lúc bị xoay thành cột. Harness không sửa được các dạng này một cách chắc chắn.
+
+### 2.3. Thời gian tự đặt và chữ "Host" trong câu trả lời, 2026-12-28
+
+Thử web sau khi PR #372 chạy thật (11:24): tờ trình kèm dự toán có dòng "Dự phòng (10%)" ghi `=SUM(E2:E9)*10%` và tổng cộng `=SUM(E2:E10)`; bảng báo giá bốn hạng mục có dòng cộng, VAT 8% và tổng thanh toán đúng. Còn hai điểm trong câu trả lời:
+
+- **Thời gian tự đặt không được báo.** Tờ trình ghi "Thời gian dự kiến: Tháng 12/2026" dù người dùng không nêu thời gian. Bước soát chi tiết (`detail_check.py`) luôn bỏ qua tháng hiện tại, vì đó thường là ngày ký. Nay dòng nói về thời gian ("Thời gian…:", "Thời hạn…:", "Ngày tổ chức…:") được đọc riêng, không chờ model chỉ ra: ngày, tháng ở đó được báo khi lời người dùng không có mốc thời gian nào. Báo cáo, biên bản và tệp có nguồn không áp dụng.
+- **"Host đã tạo thành công 2 tệp".** Model chép chữ trong ghi chú của công cụ. Câu trả lời về tệp vừa tạo nay gọi là "Aevra"; nếu người dùng có nhắc "host" thì giữ nguyên. Ghi chú của công cụ không đổi, vì các bộ đo cũ dựa vào chữ đó.
+
+Kiểm bằng cách đọc lại 188 tệp Word đã lưu: luật thời gian báo hai chỗ, cả hai đúng là model tự đặt. Chưa đo lại với model.
+
+Còn sót: khi người dùng có nêu một mốc thời gian bất kỳ, luật này nhường cho các bước soát khác, nên tháng hiện tại tự đặt ở một dòng thời gian khác vẫn có thể không được báo.
 
 ### Số đo
 

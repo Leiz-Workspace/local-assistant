@@ -99,6 +99,22 @@ DAY = re.compile(
     r"(?<![\d/])(?P<day>\d{1,2})/(?P<month>\d{1,2})(?:/(?P<year>20\d\d))?(?![\d/])"
 )
 NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+# "Thời gian dự kiến: Tháng 12/2026": the line that says when, and the days or months it names.
+WHEN_LINE = re.compile(
+    r"^\W*(?:\w{1,3}[.)] )?(?:thoi (?:gian|diem|han)|ngay (?:gio|to chuc|thuc hien))\b"
+    r"[^:]{0,40}: *(?=\S)"
+)
+WHEN = re.compile(
+    r"(?:tháng )?(?<![\d/.,])\d{1,2}(?:/\d{1,2})?(?:/| năm )20\d\d(?![\d/])|"
+    r"(?<!\d)\d{1,2} tháng \d{1,2}(?: năm 20\d\d)?(?!\d)|tháng \d{1,2}(?![\d/])",
+    re.IGNORECASE,
+)
+# The user told a time without a number, or asked for a paper about the time just gone.
+TIME_GIVEN = re.compile(
+    r"\b(?:hom (?:nay|qua|sau)|ngay (?:mai|kia)|(?:sang|trua|chieu|toi) (?:nay|mai|qua)|"
+    r"(?:tuan|thang|quy|nam) (?:nay|sau|toi|truoc|qua|vua roi)|(?:dau|giua|cuoi) (?:tuan|"
+    r"thang|quy|nam)|quy (?:[1-4]|i{1,3}|iv)|(?:thang|ngay) \d{1,2})\b"
+)
 
 
 def file_lines(texts):
@@ -201,6 +217,22 @@ def _has_name(quote, line):
     return any(word[0].isupper() for word in (words[1:] if opens else words))
 
 
+def own_moments(lines, source):
+    """The days and months of the lines that say when, for a source that tells no time.
+
+    Live 2026-12-28 a request without any time got "Thời gian dự kiến: Tháng 12/2026". The
+    current month is no invented detail where the file is dated, but it is one here.
+    """
+    if TIME_GIVEN.search(fold(source)):
+        return []
+    return [
+        dict(line=number, quote=match[0], kind="ngay_gio")
+        for number, line in enumerate(lines, 1)
+        if WHEN_LINE.match(fold(line))
+        for match in WHEN.finditer(line)
+    ]
+
+
 def unsupplied(items, lines, source, today, told=(), report=False):
     """The quotes that stand in the file and in no source, each once, in the file's order.
 
@@ -213,12 +245,16 @@ def unsupplied(items, lines, source, today, told=(), report=False):
     known_numbers = _numbers(source, years)
     covered, reported = fold("\n".join(told)), []
     found, story = {}, set()
-    for item in items:
+    # Paper about what happened carries the day it is written on: no plan, no guess.
+    moments = [] if report else own_moments(lines, source)
+    for item in [*moments, *items]:
         line, quote = item["line"], " ".join(item["quote"].split()).strip(" .:;,-–|")
         if not 0 < line <= len(lines) or not quote or quote not in lines[line - 1]:
             continue
         quote = ROW_NUMBER.sub("", quote)
-        if len(quote) > DETAIL_CHARS or _is_today(quote, today):
+        if len(quote) > DETAIL_CHARS or (
+            item not in moments and _is_today(quote, today)
+        ):
             continue
         words = re.findall(r"\w+", fold(quote))
         if not words or GENERAL.fullmatch(" ".join(words)):

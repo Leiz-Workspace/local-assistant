@@ -172,3 +172,52 @@ def test_empty_places_of_a_report_are_no_story():
     lines = ["Công việc ưu tiên", "Sự cố kỹ thuật", "Đề xuất cải tiến"]
     items = [item(number, line) for number, line in enumerate(lines, 1)]
     assert unsupplied(items, lines, "Viết báo cáo tuần", TODAY, report=True) == []
+
+
+FEAST = "Viết file Word tờ trình xin kinh phí hội thi nấu ăn chào năm mới của công đoàn"
+
+
+@pytest.mark.parametrize(
+    ("line", "said"),
+    (
+        ("Thời gian dự kiến: Tháng 12/2026.", ["Tháng 12/2026"]),
+        ("2. Thời gian thực hiện: tháng 1 năm 2027", ["tháng 1 năm 2027"]),
+        (
+            "Thời gian: từ 8 giờ ngày 30/12/2026 đến hết ngày 05/01/2027",
+            ["30/12/2026", "05/01/2027"],
+        ),
+        # Where the file is dated, and lengths of time.
+        ("Hà Nội, ngày 27 tháng 12 năm 2026", []),
+        ("Thời gian: 01 ngày", []),
+        ("Thời hạn bảo hành: 12 tháng", []),
+        ("Căn cứ kế hoạch hoạt động năm 2027", []),
+    ),
+)
+def test_a_time_nobody_gave_is_reported_without_the_model(line, said):
+    assert unsupplied([], [line], FEAST, TODAY) == said
+    # Paper about what happened carries the month it is written in.
+    assert unsupplied([], [line], FEAST, TODAY, report=True) == []
+
+
+@pytest.mark.parametrize(
+    "ask",
+    (
+        "Viết kế hoạch tập huấn tháng 12",
+        "Viết kế hoạch tập huấn tháng này",
+        "Viết giấy mời họp tổ dân phố thứ bảy tuần này",
+        "Viết báo cáo công tác quý 4",
+        "Viết kế hoạch cuối năm",
+        "Viết thông báo họp ngày 28/12",
+        "Viết thông báo cắt nước sáng mai",
+    ),
+)
+def test_a_time_the_user_told_is_no_invented_detail(ask):
+    line = "Thời gian dự kiến: Tháng 12/2026"
+    assert unsupplied([], [line], ask, TODAY) == []
+
+
+def test_a_time_is_reported_once_when_another_rule_or_the_model_names_it():
+    line = "Thời gian dự kiến: Tháng 12/2026"
+    model = item(1, "Tháng 12/2026", "ngay_gio")
+    assert unsupplied([model], [line], FEAST, TODAY) == ["Tháng 12/2026"]
+    assert unsupplied([], [line], FEAST, TODAY, told=["tháng 12/2026"]) == []
