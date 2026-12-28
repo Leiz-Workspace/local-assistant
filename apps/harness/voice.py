@@ -43,6 +43,7 @@ STATUS_BY_CODE = {
     "invalid_input": 422,
     "no_speech": 422,
     "busy": 409,
+    "gpu_busy": 409,
     "closed": 409,
     "timeout": 504,
     "invalid_result": 502,

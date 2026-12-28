@@ -24,7 +24,7 @@ Never start, stop or switch a stack with plain `docker compose` or `systemctl`. 
 - runs the preflight;
 - writes the voice manifest;
 - starts llama before the app;
-- decides voice from free VRAM;
+- reads free VRAM and says whether dictation has to wait for it;
 - starts the app unit with a clean environment and waits for `/healthz`;
 - stops the app before llama.
 
@@ -277,7 +277,7 @@ A stack started by the earlier guard still runs the `aevra-app` container. The n
 2. Creates `<AEVRA_STATE_DIR>/<stack>/{harness,voice,attachment-spool}` with mode 0700.
 3. Runs `scripts/voice_manifest.py --purpose product` on the host (D4: full hash now, stat signatures per Prepare).
 4. Runs `docker compose up --detach --wait --remove-orphans aevra-llama` with `AEVRA_CTX_SIZE` set to the checked context size (section 15), which waits for `/health` = 200 (start period 300 s, timeout 600 s).
-5. Reads free VRAM. At 6144 MiB or more, voice is on. Below that, the app starts with `ASSISTANT_VOICE_ENABLED=0` and `ASSISTANT_VOICE_OFF_REASON=vram_low`, the log shows `aevra_stack_voice_disabled reason=vram_low free_mib=…`, and the UI explains it next to the microphone.
+5. Reads free VRAM. Voice is on either way. Below 5632 MiB the log shows `aevra_stack_dictation_waits reason=vram_low free_mib=…`: reading aloud and spoken clips work, and dictation works as soon as enough VRAM is free when it is used, without a restart (ADR-201 §5). If the GPU cannot be read, the app starts with `ASSISTANT_VOICE_ENABLED=0` and `ASSISTANT_VOICE_OFF_REASON=gpu_unknown`.
 6. Starts the app unit:
    - It re-reads and validates `common.env`.
    - It writes `${XDG_RUNTIME_DIR}/aevra-app-<stack>.env` (mode 0600) with the app environment.
@@ -391,7 +391,7 @@ stacks/bin/aevra-stack llama-resume core [--job <job id>] [--worker-pid <pid>] [
 3. Polls every 2 s, up to `--timeout` (default 180 s), until all gates pass: the job's worker (`--worker-pid`, pinned by its start time) has exited (`worker_running`), no native llama (`native_core_running`), port 8080 free (`port_busy`), image present (`image_missing`), free VRAM at least 14336 MiB (`gpu_release_unverified`), foreign GPU use at most 1024 MiB (`foreign_gpu_over_budget`, for example lustra), MemAvailable at least 14 GiB (`memory_insufficient`, `memory_probe_failed`). At the deadline it refuses with every code (exit 3), keeps `state` and writes the first code into the record: CORE stays down rather than oversubscribe the GPU.
 4. Writes `state=resuming`, then `docker compose up --detach --wait --wait-timeout 600 --no-recreate --no-deps --pull never --no-build aevra-llama`: the container created by `up` starts again, so its B4 command is unchanged.
 5. If the start fails or llama is not healthy: llama is stopped again, the record becomes `state=failed` with `llama_start_failed`/`llama_unhealthy`/`interrupted`, exit 4/130.
-6. Re-runs the voice gate (ASR needs 6144 MiB free) and logs `voice_headroom=ok` or the reason (a warning only: the app's voice setting changes at the next `up`), then removes the record. The app serves chat again on its next request.
+6. Re-reads free VRAM (dictation needs 5632 MiB) and logs `voice_headroom=ok` or the reason (a warning only: the app measures again when dictation is used), then removes the record. The app serves chat again on its next request.
 - `--lock-wait 0..1200` (only on `llama-resume`, default 0): wait up to that many seconds for another guard command's flock (logged once as `aevra_stack_lock_waiting seconds=…`) instead of refusing `stack_lock_busy` at once. The broker's dead-man passes `--lock-wait 960`, so it still gets its retry when it fires while the handler's own resume holds the flock. Out of range: `lock_wait_invalid`.
 
 While a record exists, `up` and `switch` of either stack refuse with `core_paused stack=… state=…` (resume or `down` first). `down <stack>` removes that stack's record (or an unreadable one) after the stack stopped. While the GPU broker's handler runs a job (`$XDG_RUNTIME_DIR/aevra-gpu/processing.json` exists and a process holds `handler.lock`), `up`, `down` and `switch` refuse with `gpu_job_active`: cancel the job in the web UI or run `systemctl --user stop aevra-gpu.service` (its handler stops the worker and still resumes CORE) first. A leftover `processing.json` whose `handler.lock` nobody holds does not block. `status`, `preflight` and `config` ignore it. A reboot clears it (`$XDG_RUNTIME_DIR` is a tmpfs). The app reads an unreadable record as paused (fail closed), and the record of the other stack as not paused.
@@ -604,7 +604,7 @@ All guard lines start with `aevra_stack_`:
 - `up stack=… profile=… voice=on|off reason=… app_unit=… port=7090 context_size=…`
 - `features stack=… enabled=…` and `feature_inactive stack=… feature=… reason=profile_not_supported` (with `--features`)
 - `user_linger_off linger=no|unknown effect=app_unit_stops_at_logout fix=…` (a warning from `preflight` and `up`, never a refusal; section 2, user lingering)
-- `voice_disabled`
+- `dictation_waits stack=… reason=vram_low free_mib=… required_mib=…` (a warning; voice stays on) and `voice_disabled … reason=gpu_unknown`
 - `rollback` and `rollback_failed`
 - `gpu_attribution_unavailable target=… effect=gpu_checked_after_downs` (a warning from a `switch` whose GPU use could not be attributed to Aevra before the downs)
 - `restore_refused stack=… code=…` and `restore_failed stack=… code=…` (the restore of the previous stack after a failed switch)

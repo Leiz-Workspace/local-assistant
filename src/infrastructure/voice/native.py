@@ -38,7 +38,7 @@ from src.infrastructure.voice.resources import (
     rss_bytes,
 )
 from src.infrastructure.voice import resources as original
-from src.infrastructure.voice.ipc import IPCWorker, Monitor
+from src.infrastructure.voice.ipc import ASR_FREE_VRAM, IPCWorker, Monitor
 
 LOGGER = logging.getLogger(__name__)
 RAM_LIMIT = 64 * 1024**2
@@ -88,7 +88,7 @@ class Ports:
         self.admit("vad")
         (self.runtime.root / "views/source.f32").write_bytes(view.waveform_f32)
         (self.runtime.root / "views/source.f32").chmod(0o600)
-        value = await self.runtime.workers[0].call(
+        value = await self.runtime.worker("vad").call(
             dict(
                 op="detect",
                 id=self.identity + "-vad",
@@ -126,7 +126,7 @@ class Ports:
         )
         (self.runtime.root / "inputs/source.f32").write_bytes(raw)
         (self.runtime.root / "inputs/source.f32").chmod(0o600)
-        result = await self.runtime.workers[1].call(
+        result = await self.runtime.worker("qwen3-asr-0.6b").call(
             dict(
                 op="transcribe",
                 id=self.identity + "-asr",
@@ -172,7 +172,7 @@ class Ports:
     async def synthesize(self, owner, answer, language):
         """Verify exact accepted voice/reading/chunk provenance before original native-to-playback conversion in RAM."""
         self.admit("tts")
-        worker = self.runtime.workers[2]
+        worker = self.runtime.worker("turbo")
         message = dict(
             op="synthesize", id=self.identity + "-tts", text=answer, voice=VOICE
         )
@@ -221,6 +221,8 @@ class NativeRuntime:
         self.core = None if core is None else BorrowedCore(core)
         self.llama_port = None if core is not None else llama_port
         self.workers = []
+        # Operations this group cannot run; VoiceSession reads it (ADR-201 §5).
+        self.unavailable = frozenset()
         self.counts = dict(vad=0, asr=0, core=0, tts=0)
         self.binding = settings.value["reading_binding"]
         self.lock = asyncio.Lock()
@@ -257,12 +259,37 @@ class NativeRuntime:
             (self.root / name).chmod(0o600)
         self.monitor = Monitor(self.settings.paths["cuda_venv"])
         self.deadline = time.monotonic() + 600
-        for role in ("vad", "qwen3-asr-0.6b", "turbo"):
+        roles = ("vad", "qwen3-asr-0.6b", "turbo")
+        if self.core is None and not self.dictation_fits():
+            # Only dictation uses the GPU: the reading voice still loads, on the CPU.
+            roles, self.unavailable = ("turbo",), frozenset({"transcribe"})
+            LOGGER.warning("main_voice_dictation_left_out")
+        for role in roles:
             worker = IPCWorker(self, role)
             self.workers.append(worker)
             await worker.start()
         self.expires = time.monotonic() + 480
         LOGGER.info("main_voice_group_ready lifetime_seconds=480")
+
+    def dictation_fits(self):
+        """Whether the GPU has room for the ASR now and no other program is over its budget."""
+        free = self.monitor.sample()[1]
+        if free < ASR_FREE_VRAM:
+            LOGGER.warning("main_voice_vram_low free_mib=%d", free // 1024**2)
+            return False
+        try:
+            self.monitor.require_owned_compute(set(), self.llama_port)
+        except VoiceError:
+            LOGGER.warning("main_voice_foreign_gpu_over_budget")
+            return False
+        return True
+
+    def worker(self, role):
+        """Return the loaded worker of a role; a group without dictation has only the reader."""
+        for worker in self.workers:
+            if worker.role == role:
+                return worker
+        raise VoiceError("dependency_failed")
 
     def check_resources(self):
         """Enforce original worker/CORE caps plus separate main-process accounting while idle and active."""
@@ -301,7 +328,7 @@ class NativeRuntime:
                 raise VoiceError("dependency_failed")
         if aggregate > 8 * 1024**3:
             raise VoiceError("dependency_failed")
-        if self.monitor:
+        if self.monitor and not self.unavailable:
             self.monitor.require_owned_compute(allowed, self.llama_port)
         if (
             self.root
@@ -393,6 +420,8 @@ class NativeRuntime:
 
     async def transcribe(self, raw, identity):
         """Run only VAD and ASR on complete VI PCM for dictation and erase joined turn files."""
+        if "transcribe" in self.unavailable:
+            raise VoiceError("gpu_busy")
         if self.lock.locked():
             raise VoiceError("busy")
         async with self.lock:

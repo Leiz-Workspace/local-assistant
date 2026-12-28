@@ -34,6 +34,7 @@ class VoiceError(Exception):
                 "timeout",
                 "dependency_failed",
                 "no_speech",
+                "gpu_busy",
             }
             else "dependency_failed"
         )

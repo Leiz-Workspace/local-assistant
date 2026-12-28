@@ -86,19 +86,27 @@ class VoiceSession:
                 ),
                 error=self.error,
             )
+        unavailable = self.unavailable()
         operations = {
-            kind: max(0, self.budgets.turns - count)
+            kind: 0 if kind in unavailable else max(0, self.budgets.turns - count)
             for kind, count in sorted(self.group_calls.items())
         }
         return dict(
             state=self.state,
-            remaining=min(operations.values()),
+            remaining=min(
+                (n for kind, n in operations.items() if kind not in unavailable),
+                default=0,
+            ),
             operations_remaining=operations,
             preparations_remaining=self.preparations_available(),
             idle_release_seconds=self.budgets.idle_seconds,
             released=self.released,
             error=self.error,
         )
+
+    def unavailable(self):
+        """Name the operations the resident group was loaded without (dictation when VRAM is short)."""
+        return getattr(self.runtime, "unavailable", frozenset())
 
     def preparations_available(self):
         """Count Prepare calls still allowed inside the sliding product window."""
@@ -170,6 +178,9 @@ class VoiceSession:
         key = (actor, operation)
         if self.state != "ready" or self.active is not None:
             raise VoiceError("busy")
+        if kind in self.unavailable():
+            # Refused before the body is read, so the group stays ready for reading aloud.
+            raise VoiceError("gpu_busy")
         used = self.group_calls[kind] if self.budgets.per_group else self.attempts
         if used >= self.budgets.turns or key in self.seen or key in self.cancelled:
             raise VoiceError("closed")

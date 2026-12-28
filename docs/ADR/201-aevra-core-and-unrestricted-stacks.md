@@ -54,7 +54,7 @@
 - All artifact roots still exist: `d68-asr-evaluation`, `d69-vad-evaluation`, `d74-cuda-asr-sdk-first` and `d74-vi-approved-campaign-20261103`. Their venvs are bound to `/usr/bin/python3.12` 3.12.3.
 
 **VRAM gate.**
-- The ASR worker refuses to load unless at least 6 GiB of GPU memory is free (`src/infrastructure/voice/ipc.py:120-124`).
+- The ASR worker refuses to load unless at least 6 GiB of GPU memory is free (`src/infrastructure/voice/ipc.py:120-124`; 5.5 GiB since 2026-12-28, §5).
 - Today's native CORE leaves 5816 MiB free, so voice Prepare would fail on it (§5).
 
 **Document input.**
@@ -252,7 +252,7 @@ The text below records the original container design.
 - **Coding workflows and workspace explanations are core-only.** They are served only when the active profile is `core`. Under any other profile their routes refuse instead of sending tool-shaped prompts to a model that has no tool authority (review finding 3).
 - **Vision runs only on vision-capable profiles.** Image input and scanned-page VLM are offered only when the active profile has a projector and vision enabled. Otherwise the extraction route returns `vision_unavailable` and `/status` reports `image=false`, while native PDF text keeps working (review finding 2; §9 D3 still keeps VLM off on unrestricted).
 - **Conversations are stamped per profile.** Each conversation records the profile that created it. A stack serves and continues only its own profile's conversations and refuses the others with 409 `profile_not_active`, so a core thread is never continued by the unrestricted model or the reverse (review finding 8).
-- **Voice VRAM allowance for the stack llama.** In a stack, llama is a separate container process, not a child of the app and not the attested CORE of the D74 manifest, so voice's owned-PID accounting would count its whole allocation as foreign and refuse against the ADR-176 1 GiB budget. The stack's own llama-server is therefore given an explicit allowance in voice's foreign-GPU check; every other foreign process still counts against the 1 GiB budget. The guard's 6144 MiB free-after-llama gate (S7) and the worker floors (§2.2) are unchanged (review finding 1).
+- **Voice VRAM allowance for the stack llama.** In a stack, llama is a separate container process, not a child of the app and not the attested CORE of the D74 manifest, so voice's owned-PID accounting would count its whole allocation as foreign and refuse against the ADR-176 1 GiB budget. The stack's own llama-server is therefore given an explicit allowance in voice's foreign-GPU check; every other foreign process still counts against the 1 GiB budget. The guard's 6144 MiB free-after-llama gate (S7) and the worker floors (§2.2) are unchanged (review finding 1); the gate changed on 2026-12-28 (§5).
 
 ### 2.7 Choices where the investigations disagreed
 
@@ -411,7 +411,7 @@ Touching `src/infrastructure/voice/*` changes `source_sha256` entries. This is e
 - New `stacks/bin/aevra-stack`, which calls `scripts/aevra_stack.py`.
   - It takes `flock` on `$XDG_RUNTIME_DIR/aevra-stack.lock`.
   - **preflight:** the refusals in §2.4; VRAM free ≥14 336 MiB before llama starts; MemAvailable ≥14 GiB; foreign GPU ≤1 GiB (ADR-176); voice roots present.
-  - **up:** run `scripts/voice_manifest.py --purpose product` on the host (same paths and uid), then `docker compose -p NAME up -d --wait`, then check that free VRAM is ≥6144 MiB after llama. If it is lower, start with `ASSISTANT_VOICE_ENABLED=0` and log the reason.
+  - **up:** run `scripts/voice_manifest.py --purpose product` on the host (same paths and uid), then `docker compose -p NAME up -d --wait`, then check that free VRAM is ≥6144 MiB after llama. If it is lower, start with `ASSISTANT_VOICE_ENABLED=0` and log the reason. (Since 2026-12-28 low VRAM no longer turns voice off, §5.)
   - **down:** stops the app before llama, then checks the voice shutdown events.
   - **Option A (2026-11-30):** `up` starts llama with compose and the app with `systemd-run --user` (§2.4), then waits for `/healthz`. `down` stops the unit, reads its journal for the voice events, then stops llama. `status` adds the unit state and the app port. Tests mock `systemd-run`, `systemctl` and `journalctl`; none is run by the suite.
 - `.gitignore` adds `stacks/**/.env` and `stacks/**/*.env`, with `!stacks/*.env.example`.
@@ -479,15 +479,22 @@ Touching `src/infrastructure/voice/*` changes `source_sha256` entries. This is e
 | Native CORE today (ctx 32768, mmproj, default batch) | 9146 MiB held, 5816 MiB free (a second sample: 10 125 MiB used in total, about 6.2 GiB free) | voice/compose surveys, 2026-11-30 |
 | Foreign GPU processes | about 577 MiB (4 processes); budget ≤1 GiB | survey; ADR-176 |
 | B4 CORE (batch 512, ubatch 128, threads 2, no-warmup) | peak 8790 MiB; minimum free with ASR loaded 2366 MiB | `owned-core-1/launch.json`, keeper.log, `D74_B4_OWNER_ACCEPTANCE.md` |
-| ASR pre-load gate | ≥6 GiB free | `ipc.py:120-124` |
+| ASR pre-load gate | ≥5.5 GiB free since 2026-12-28 (was 6 GiB); short VRAM leaves out dictation only | `ipc.py` `ASR_FREE_VRAM` |
 | ASR resident | peak about 3.94 GiB; cap 4.5 GiB; floor 1.25 GiB free | `D74_RESIDENT_CUDA_LATENCY_RESULT.md:63` |
 | Host RAM pre-load | MemAvailable ≥14 GiB; `/dev/shm` tempdir | `native.py:217,226` |
 | Per-stage latency (native, reference only) | ASR 0.36–1.06 s, TTS 1.35–2.07 s, buffered turn 2.000–3.334 s | `D74_RESIDENT_CUDA_LATENCY_RESULT.md:50-55` |
 | VLM page | ≤100 s timeout, 4096 tokens since 2026-12-27 (ADR-225 §14; was 45 s, 1024); 4 pages ≤400 s of model time | `vision_ocr.py:16,82` |
 
-**Core stack.** llama with the B4 flags is expected to stay near 8.8 GiB. That leaves about 6.9 GiB after foreign use, enough to pass the 6 GiB gate, and about 3 GiB free with ASR resident. A vision request or a long context can push free memory toward the 1.25 GiB floor, at which point voice retires. Expected, not yet measured in the container (S8).
+**Core stack.** llama with the B4 flags is expected to stay near 8.8 GiB. That leaves about 6.9 GiB after foreign use, enough to pass the ASR gate, and about 3 GiB free with ASR resident. A vision request or a long context can push free memory toward the 1.25 GiB floor, at which point voice retires. Expected, not yet measured in the container (S8).
 
-**Unrestricted stack.** Not measured. It uses the same flags with MTP off. If free VRAM after llama is under 6 GiB, the guard starts the stack without voice and the UI shows the reason.
+**Unrestricted stack.** Not measured. It uses the same flags with MTP off. If free VRAM after llama is short, dictation waits as described next.
+
+**Voice when the GPU is crowded (2026-12-28).** An open RustDesk session holds about 290 MiB of VRAM. It left 5862 MiB free at a start, under the 6144 MiB gate, so the guard turned off all voice, and with it spoken clips (ADR-235), until the next start. The owner decided that RustDesk and Tailscale are never stopped, so the stack has to work beside them:
+- Only dictation (the ASR) uses the GPU. Reading aloud and the voices of spoken clips run on the CPU. Low VRAM at start therefore no longer turns voice off: the guard logs `aevra_stack_dictation_waits reason=vram_low` and starts the app with voice on. An unreadable GPU and `--no-voice` still turn it off.
+- The app measures the GPU at every Prepare. If free VRAM is short, or other programs hold more than their 1 GiB, the group loads the reader alone, `operations_remaining.transcribe` is 0, and dictation answers `voice_gpu_busy`. The next dictation prepares a new group and measures again, so it comes back without a restart. Each try counts toward the 3 Prepares per 10 minutes; without one left the web and the CLI keep the reader instead of releasing it. The web stops the recording as soon as it knows that dictation has no room.
+- The ASR now needs 5.5 GiB free instead of 6 GiB. Its measured peak of 3.94 GiB plus the 1.25 GiB floor is 5.19 GiB; the rest, about 0.3 GiB, is margin. The running limits (owned 4.5 GiB, 1.25 GiB free, 1 GiB of foreign programs) are unchanged and still retire a group that holds the ASR; a group with the reader alone ignores the GPU, but it still holds the one GPU lease until it is released (120 s idle), so GPU pictures and clips wait for it as they do for a full group.
+- Not done: ASR on the CPU. It was measured much slower than on the GPU and is only worth adding if 5.5 GiB is not enough.
+- Rollback: revert the commit, then stop and start the stack.
 
 **Host RAM of llama (2026-12-28).** With the default limit, the server's private memory grew from 4.5 GB to 8.9 GB while it read 14 unrelated prompts of about 5,400 tokens (and some short requests of another run). Earlier that day swap was nearly full (7.7 of 8.0 GiB) while a spoken clip was drafted. Both stacks now set `--cache-ram 2048`. The limit changes only what is kept for reuse: when an earlier chat is no longer kept, its whole prompt is read again, about 1.3 s for 5,400 tokens. Answers do not depend on it. Rollback: remove the flag from both compose files and the test, then stop and start the stack.
 

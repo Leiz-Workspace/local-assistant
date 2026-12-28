@@ -347,8 +347,11 @@ class VoiceClient:
         LOGGER.info("cli_voice_released")
         return result
 
-    def ensure_ready(self, kind):
-        """Return only a ready group, preparing once and polling busy, preparing and retiring states."""
+    def ensure_ready(self, kind=None):
+        """Return only a ready group, preparing once and polling busy, preparing and retiring states.
+
+        Without a kind any ready group will do; its status says when dictation was left out.
+        """
         status = self.status()
         deadline = self.now() + PREPARE_TIMEOUT_SECONDS
         prepared = renewed = False
@@ -357,11 +360,20 @@ class VoiceClient:
             if state == "ready":
                 remaining = status.get("operations_remaining")
                 if (
-                    renewed
+                    kind is None
                     or not isinstance(remaining, dict)
                     or remaining.get(kind) != 0
                 ):
                     return status
+                if prepared:
+                    # Loaded just now without this kind: too little free VRAM for dictation.
+                    raise ClientError("voice_gpu_busy", 7)
+                if renewed:
+                    return status
+                left = status.get("preparations_remaining")
+                if type(left) is not int or left <= 0:
+                    # Releasing now would only take the other kind away as well.
+                    raise ClientError("voice_rate_limited", 7)
                 # This group used up its calls for this kind; a fresh Prepare renews them.
                 renewed = True
                 self.release()

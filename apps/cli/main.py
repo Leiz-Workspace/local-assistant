@@ -387,7 +387,7 @@ def voice_command(client, args, *, stdin=None):
         raw = read_bounded(args.file, MAX_WAV_INPUT_BYTES, "voice_audio_too_large")
     capabilities = voice.require(mode)
     if args.action == "prepare":
-        return voice.ensure_ready("transcribe")
+        return voice.ensure_ready()
     if args.action == "release":
         return voice.release()
     try:

@@ -10129,3 +10129,9 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Lý do:** llama.cpp giữ prompt cũ trong RAM, mặc định tới 8 GiB. Bộ nhớ riêng của CORE tăng từ 4,5 lên 8,9 GB trong lúc đọc 14 văn bản; trưa nay swap gần đầy khi soạn clip.
 - **Làm** (nhánh `feat/core-prompt-cache-limit`): `--cache-ram 2048` cho cả hai stack. Câu trả lời không đổi; quay lại một cuộc chat đã lâu thì phải đọc lại từ đầu, khoảng 1,3 giây cho 5.400 token.
 - **Đã xóa theo lời chủ dự án:** trọng số SenOCR-Vi (3,8 GB) và khớp miệng (LatentSync 1.6, GFPGAN, GPEN; 2,7 GB). Cần lại thì phải tải lại; mã đo và ADR vẫn còn.
+
+## 2026-12-28 — ADR-201 §5: giọng nói không còn bị tắt khi GPU chật
+
+- **Lỗi:** lần khởi động 13:57 tắt hết giọng nói và video có lời thoại, vì một phiên RustDesk (khoảng 290 MiB) làm GPU chỉ còn trống 5.862 MiB, dưới mức 6.144 MiB. Chủ dự án quyết định không bao giờ tắt RustDesk và Tailscale.
+- **Làm** (nhánh `fix/voice-without-spare-gpu`): chỉ phần nghe cần GPU, nên GPU chật chỉ làm phần nghe phải chờ; đọc to và video có lời thoại vẫn chạy. App đo GPU mỗi lần chuẩn bị giọng nói, không cần khởi động lại. Mức của phần nghe hạ từ 6 xuống 5,5 GiB; các chốt an toàn khi đang chạy giữ nguyên.
+- **Chưa làm:** cho phần nghe chạy bằng CPU, vì chậm hơn nhiều.

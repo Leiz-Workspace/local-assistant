@@ -121,7 +121,7 @@ Stop lỗi, VRAM không được trả kịp, hoặc bị ngắt (Ctrl-C, SIGTER
 4. Thăm dò mỗi 2 s, tới `--timeout` (mặc định 180 s), tới khi mọi gate đạt: worker của job (`--worker-pid`, ghim bằng thời điểm khởi động trong `/proc` để pid bị dùng lại không bị nhầm) đã thoát (`worker_running`); không có llama native (`native_core_running`); cổng 8080 trống (`port_busy`); có image (`image_missing`); VRAM trống ≥ 14 336 MiB (`gpu_release_unverified`); VRAM tiến trình lạ ≤ 1024 MiB (`foreign_gpu_over_budget`, ví dụ lustra); MemAvailable ≥ 14 GiB (`memory_insufficient`, `memory_probe_failed`). Hết hạn mà còn gate trượt: từ chối với mọi mã (exit 3), giữ `state`, ghi mã đầu tiên vào `code`. CORE thà dừng tiếp còn hơn tranh GPU.
 5. Ghi `state = resuming`, rồi `docker compose up --detach --wait --wait-timeout 600 --no-recreate --no-deps --pull never --no-build aevra-llama`. `--no-recreate` khởi động lại **đúng container** mà `up` đã tạo, nên bộ cờ B4 giữ nguyên (test `test_llama_pause_and_resume_keep_the_b4_container`).
 6. Lên lỗi hoặc không healthy: dừng llama lại, bản ghi `failed` với `llama_start_failed` / `llama_unhealthy` / `interrupted`, exit 4 hay 130.
-7. Chạy lại `voice_decision` (ASR cần ≥ 6144 MiB trống). Thiếu thì chỉ cảnh báo `aevra_stack_voice_headroom … state=low`, vì cấu hình voice của app chỉ đổi ở `up` sau. Rồi xóa bản ghi; app phục vụ chat lại từ request kế tiếp.
+7. Chạy lại `voice_decision` (phần nghe cần ≥ 5632 MiB trống từ 2026-12-28, trước là 6144; ADR-201 §5). Thiếu thì chỉ cảnh báo `aevra_stack_voice_headroom … state=low`, vì app tự đo lại mỗi lần chuẩn bị giọng nói. Rồi xóa bản ghi; app phục vụ chat lại từ request kế tiếp.
 
 ### 4.3 Các lệnh khác khi CORE đang dừng
 
