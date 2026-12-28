@@ -40,7 +40,7 @@ Không thêm model nào. Clip có tiếng được ghép từ những phần đ�
 
 - **Miệng cử động nhưng không khớp từng chữ.** Chủ dự án đã bỏ phần khớp miệng ngày 2026-12-25 vì ba lần thử đều không đạt.
 - **Không có giọng trẻ em.** Trẻ em được đọc bằng giọng nữ, cao và nhanh hơn một chút.
-- Không có tiếng động (tiếng sóng, tiếng xe).
+- Tiếng động của cảnh (tiếng sóng, tiếng xe) làm theo hình sau khi quay, xem ADR-241.
 - Mỗi lần làm vẫn cần một lần bấm duyệt, và chat dừng trong lúc quay.
 
 ### 3.1 Nhạc nền (2026-12-28)

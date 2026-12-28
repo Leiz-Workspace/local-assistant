@@ -115,9 +115,37 @@ CLIP_MUSIC_QUESTION = (
     "background_music is true when they ask for music, a soundtrack or a melody to play with "
     "the clip (nhạc nền, lồng nhạc, kèm nhạc, có nhạc). It is false when they say nothing of "
     "music, want none, or when music only belongs to what the clip shows or what people talk "
-    "about: someone plays the piano, dances, sings, teaches music or goes to a concert.\n"
+    "about: someone plays the piano, dances, sings, teaches music or goes to a concert. It is "
+    "also false when they ask only for sound (có âm thanh, có tiếng) or for a sound that is not "
+    "music, such as waves, rain, birds, an engine or a crowd.\n"
     "kind: the kind of background music they describe, in their own words and language, such "
     "as nhạc piano nhẹ nhàng; empty when they do not describe it."
+)
+CLIP_EFFECTS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "without_sounds": {"type": "boolean"},
+        "asks_for_sounds": {"type": "boolean"},
+        "kind": {"type": "string", "maxLength": 200},
+    },
+    "required": ["without_sounds", "asks_for_sounds", "kind"],
+    "additionalProperties": False,
+}
+CLIP_EFFECTS_QUESTION = (
+    "A user asks for a short film clip. The host puts the natural sounds of the place under "
+    "every clip, such as waves, rain, wind or traffic, unless the user does not want them.\n"
+    "without_sounds is true only when the user says that the clip is to be silent or mute, to "
+    "have no sound or no noises, or to have nothing but music (không có tiếng, video câm, tắt "
+    "tiếng, chỉ có nhạc nền thôi). It is false when they say nothing of sound, ask for sounds, "
+    "or ask for music without saying that it is all they want to hear. A quiet scene, a silent "
+    "night or people who do not talk are what the clip shows and say nothing of its sound.\n"
+    "asks_for_sounds is true only when the user says that something is to be heard: a word such "
+    "as tiếng, âm thanh, nghe, ồn ào, sound or noise, asked for and not refused. It is false when "
+    "they only describe what is seen, even when that would make a sound in real life, and when "
+    "they ask only for music.\n"
+    "kind: when asks_for_sounds is true, the sounds they ask to hear, in their own words and "
+    "language, such as tiếng sóng vỗ rì rào; otherwise empty. Music and spoken words are not such "
+    "sounds."
 )
 
 SHAPES = ("square", "tall", "wide", "long_tall", "long_wide", "not_said")
@@ -155,6 +183,10 @@ class ClipWish:
     talk: bool = False
     # The kind of background music, "" when only music is asked for, None without any.
     music: str | None = None
+    # The background sounds asked for, "" when none are named, None when the clip is to have none.
+    effects: str | None = ""
+    # Whether the message speaks of the sounds of the clip itself; None when nobody could tell.
+    sounds_said: bool | None = None
 
 
 async def ask(inference, kind, question, schema, data):
@@ -212,11 +244,32 @@ async def wished_music(inference, text):
     return " ".join(answer["kind"].split()) if wanted else None
 
 
-async def clip_wish(inference, text, talk=False, music=False):
+async def wished_effects(inference, text):
+    """What a clip request says of sounds: (the kind, "" unnamed, None for a silent clip; said)."""
+    answer = await ask(
+        inference,
+        "clip_effects",
+        CLIP_EFFECTS_QUESTION,
+        CLIP_EFFECTS_SCHEMA,
+        {"user_message": text[:MESSAGE_CHARS]},
+    )
+    if answer is None:
+        return "", None
+    unwanted = answer["without_sounds"] is True
+    LOGGER.info("request_intent kind=clip_effects wanted=%s", not unwanted)
+    if unwanted:
+        return None, True
+    # CORE likes to name sounds nobody asked for; those are left to the caption of the scene.
+    said = answer["asks_for_sounds"] is True
+    return " ".join(answer["kind"].split()) if said else "", said
+
+
+async def clip_wish(inference, text, talk=False, music=False, effects=False):
     """The clip a message asks the host to make, or None when it asks for something else.
 
     ``talk`` says whether this host can make spoken clips; without it every clip is silent.
-    ``music`` says whether it can put background music under a clip.
+    ``music`` says whether it can put background music under a clip, ``effects`` whether it can
+    put the sounds of the place under it.
     """
     deadline = asyncio.get_running_loop().time() + INTENT_SECONDS
     answer = await ask(
@@ -230,14 +283,16 @@ async def clip_wish(inference, text, talk=False, music=False):
     LOGGER.info("request_intent kind=clip wanted=%s", wanted)
     if not wanted:
         return None
-    kind = None
-    if music:
-        try:
-            # The page waits for both answers together; a late one means no music.
-            async with asyncio.timeout_at(deadline):
+    kind, sounds, said = None, "", None
+    try:
+        # The page waits for all answers together; a late one leaves the usual setting.
+        async with asyncio.timeout_at(deadline):
+            if music:
                 kind = await wished_music(inference, text)
-        except TimeoutError:
-            LOGGER.warning("request_intent_failed kind=clip_music type=late")
+            if effects:
+                sounds, said = await wished_effects(inference, text)
+    except TimeoutError:
+        LOGGER.warning("request_intent_failed kind=clip_sound type=late")
     talk = talk and answer["people_talk"] is True and answer["from_picture"] is not True
     return ClipWish(
         # The script writer needs every word: names, lines and line breaks included (ADR-235).
@@ -247,6 +302,8 @@ async def clip_wish(inference, text, talk=False, music=False):
         answer["from_picture"] is True,
         talk,
         kind,
+        sounds,
+        said,
     )
 
 

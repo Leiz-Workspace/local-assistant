@@ -46,6 +46,7 @@ PROGRESS_PHASES = frozenset(
     {
         "first_frame",
         "music",
+        "effects",
         "loading",
         "encoding_prompt",
         "denoising",
@@ -180,6 +181,8 @@ class GenerationRequest(BaseModel):
     # "" for one that suits the scene, None for no music. Kept out of the prompt, or the video
     # model would draw the instruments.
     music: str | None = Field(default=None, max_length=MUSIC_CHARS)
+    # Background sounds of the place, such as waves or rain (ADR-241), said in the same way.
+    effects: str | None = Field(default=None, max_length=MUSIC_CHARS)
 
     @model_validator(mode="after")
     def validate_kind(self):
@@ -207,8 +210,9 @@ class GenerationRequest(BaseModel):
             kind in ("lipsync", "image_edit") or (kind == "video" and roles)
         ):
             raise ValueError("unexpected_consent")
-        if self.music is not None and kind not in ("video", "dialogue"):
-            raise ValueError("unexpected_music")
+        for name in ("music", "effects"):
+            if getattr(self, name) is not None and kind not in ("video", "dialogue"):
+                raise ValueError(f"unexpected_{name}")
         return self
 
     def check_image(self, roles):

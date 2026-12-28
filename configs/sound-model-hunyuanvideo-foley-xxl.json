@@ -1,0 +1,260 @@
+{
+  "schema": 1,
+  "model_id": "hunyuanvideo-foley-xxl",
+  "name": "HunyuanVideo-Foley XXL",
+  "license": {
+    "name": "Tencent Hunyuan Community License Agreement",
+    "file": "hunyuan-foley/LICENSE",
+    "note": "Not licensed in the European Union, the United Kingdom and South Korea."
+  },
+  "model": {
+    "files": {
+      "hunyuan-foley/LICENSE": {
+        "bytes": 15544,
+        "sha256": "7334afd50a0fbca64182b5dadd33db5a09dc6c1756034aefba08a23c703c2a5c"
+      },
+      "hunyuan-foley/NOTICE": {
+        "bytes": 2533,
+        "sha256": "974052d83067e4c50314286e7fc7af68dd60edd9adf12cf0592f6f7d8e501901"
+      },
+      "hunyuan-foley/config.yaml": {
+        "bytes": 1313,
+        "sha256": "557c4cdffebcffe7f33c4ae14be84d854afbeb769dcb3e3c3833787d1a34dc75"
+      },
+      "hunyuan-foley/hunyuanvideo_foley.pth": {
+        "bytes": 10301204679,
+        "sha256": "2900021f8ee562a8175b2f1a3fafb06b9e9e848f11f4c6d4d5d72e126f7c0475"
+      },
+      "hunyuan-foley/synchformer_state_dict.pth": {
+        "bytes": 950058171,
+        "sha256": "8aff082f2df5c3bc52759db0c865c7ee772ae6400b860d1b7e90413f2defb67c"
+      },
+      "hunyuan-foley/vae_128d_48k.pth": {
+        "bytes": 1486465965,
+        "sha256": "07e6139ff33bd21ba8a7a7f40ed24aab13ac0d100cd686f8a9f3e03dc5251cb1"
+      },
+      "siglip2/config.json": {
+        "bytes": 276,
+        "sha256": "a15bc39fbcd92498dea6d5d3cb2b0d8b9ba389d6a3f2b565ea66128a2d141934"
+      },
+      "siglip2/model.safetensors": {
+        "bytes": 1503344520,
+        "sha256": "fe0e601c625e69eed8e73500d39e9b6164403fe03db8048e87913c3cefbbb3fe"
+      },
+      "siglip2/preprocessor_config.json": {
+        "bytes": 394,
+        "sha256": "63ff380d3e424f93e6fbca5cc8e74eeed882e96fd6be2b7728aed308f3ad1513"
+      },
+      "siglip2/special_tokens_map.json": {
+        "bytes": 636,
+        "sha256": "baec30ea10906f16adb8c18af7a34023002c1746542612b8b41c9f09e1351351"
+      },
+      "siglip2/tokenizer.json": {
+        "bytes": 34363039,
+        "sha256": "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322"
+      },
+      "siglip2/tokenizer_config.json": {
+        "bytes": 47164,
+        "sha256": "14afe629fe4959b9e0d51e1852b8d9f7ad074f90a1a7125a4fcdd17f06e78fc8"
+      },
+      "clap/config.json": {
+        "bytes": 643,
+        "sha256": "6268f76a067e3104bf9001e97d7dcc0fcfb16f3086cfb478ee72d95900d7fc1d"
+      },
+      "clap/merges.txt": {
+        "bytes": 456318,
+        "sha256": "1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5"
+      },
+      "clap/preprocessor_config.json": {
+        "bytes": 541,
+        "sha256": "9739f58296aa6f9ac18008fd0150fb2649bc554985fbde86d0a4041c882ac753"
+      },
+      "clap/pytorch_model.bin": {
+        "bytes": 776444665,
+        "sha256": "314eb00cce6ad68d25237b8446b659ccdb136ed4672c1bca470f142f72455026"
+      },
+      "clap/special_tokens_map.json": {
+        "bytes": 280,
+        "sha256": "06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f"
+      },
+      "clap/tokenizer.json": {
+        "bytes": 2108774,
+        "sha256": "dc239041d98de27ffc3975473a1a23e3db4c937b23c138c38bbc66588bd247e5"
+      },
+      "clap/tokenizer_config.json": {
+        "bytes": 1362,
+        "sha256": "e2eb445cfdbf4711de620cbdf10478b0423950799e85652d9f28da47066ab86d"
+      },
+      "clap/vocab.json": {
+        "bytes": 798293,
+        "sha256": "ed19656ea1707df69134c4af35c8ceda2cc9860bf2c3495026153a133670ab5e"
+      }
+    }
+  },
+  "code": {
+    "repository": "https://github.com/Tencent-Hunyuan/HunyuanVideo-Foley",
+    "commit": "df7b005b5023df2a9b73e1d66dd51d452799884e",
+    "files": {
+      "LICENSE": {
+        "sha256": "7334afd50a0fbca64182b5dadd33db5a09dc6c1756034aefba08a23c703c2a5c"
+      },
+      "NOTICE": {
+        "sha256": "974052d83067e4c50314286e7fc7af68dd60edd9adf12cf0592f6f7d8e501901"
+      },
+      "configs/hunyuanvideo-foley-xl.yaml": {
+        "sha256": "873c89fb63fd27ce08de95f5e66a7b27f862a0d3bfa6d90863db7f34607083cb"
+      },
+      "configs/hunyuanvideo-foley-xxl.yaml": {
+        "sha256": "5c457d6d22cce1084419ddbaded064317de68ac4c9df810d29634b17cb0339fb"
+      },
+      "hunyuanvideo_foley/__init__.py": {
+        "sha256": "fa0ff3764378802b0ae9d15ba7bdf6942996c54a3e5ff93d2eb51515e89f4304"
+      },
+      "hunyuanvideo_foley/cli.py": {
+        "sha256": "6a49ce46cbae597b422656994017f125e383a69063222c19ec20d5fe01b43f11"
+      },
+      "hunyuanvideo_foley/constants.py": {
+        "sha256": "f4e272b66002fb755d3fe1c1c1191d4bacb6f6c85ee96996c8a6e0153ea67591"
+      },
+      "hunyuanvideo_foley/models/__init__.py": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "hunyuanvideo_foley/models/dac_vae/__init__.py": {
+        "sha256": "15575d30dc28e2ac6978b1c4f67b3b79a8e4198e1645ef7ccbfb2706b988b5fe"
+      },
+      "hunyuanvideo_foley/models/dac_vae/__main__.py": {
+        "sha256": "354d84d9af3e933abbdfeec76822a4f4f4e220bf6fe6c7c449b94f5ba57bfebc"
+      },
+      "hunyuanvideo_foley/models/dac_vae/model/__init__.py": {
+        "sha256": "19c5e09cc2236f7b32c3dcc4b8aaedf84e22bac100ddbd62fdd82b7bc702655b"
+      },
+      "hunyuanvideo_foley/models/dac_vae/model/base.py": {
+        "sha256": "5050f4b2c7da299dd957076ccbf12cf5ceb20f6be62663afcff9bc8058214fff"
+      },
+      "hunyuanvideo_foley/models/dac_vae/model/dac.py": {
+        "sha256": "db802aa31792136c94948a9bee8e00334079e69d474ddf6f7c65f105694d25f9"
+      },
+      "hunyuanvideo_foley/models/dac_vae/model/discriminator.py": {
+        "sha256": "2fa20d5955c2402dc7ee204e1d86275074c475203b0ece97aafc934aab9ff6e1"
+      },
+      "hunyuanvideo_foley/models/dac_vae/nn/__init__.py": {
+        "sha256": "9c3815860820bc1ef0e10c71140c90634b9eeef2bbf2a00445763ed4552c149a"
+      },
+      "hunyuanvideo_foley/models/dac_vae/nn/layers.py": {
+        "sha256": "ec2649649d787b166a138d5ad9dcd585aeabbcd93670771b30cbbbab731c4b63"
+      },
+      "hunyuanvideo_foley/models/dac_vae/nn/loss.py": {
+        "sha256": "47900c21076f850bf07fa9aa8b8a66b53613801d9ca3861867c35b3a6c8b3e70"
+      },
+      "hunyuanvideo_foley/models/dac_vae/nn/quantize.py": {
+        "sha256": "f14a4089264f2e6bb582d887e34988ce21660a44ae306fd7bdb29c4b89eff572"
+      },
+      "hunyuanvideo_foley/models/dac_vae/nn/vae_utils.py": {
+        "sha256": "d70996eb2c49b7dd2c08952a269a4fefe9a05f38464e834836840bbba7951eef"
+      },
+      "hunyuanvideo_foley/models/dac_vae/utils/__init__.py": {
+        "sha256": "8acf9eef3c9fe93de57ef732d54bb94b002073577c1c34107e2151d95c21ae3d"
+      },
+      "hunyuanvideo_foley/models/dac_vae/utils/decode.py": {
+        "sha256": "8dce3ba714b03b10e70f278350ca968eef565bb4a82345838d954b2ccea70766"
+      },
+      "hunyuanvideo_foley/models/dac_vae/utils/encode.py": {
+        "sha256": "efea1e4031d11dd770101ad19479ac22f9c08590cc98ab9b5fd0d51d9a713d6f"
+      },
+      "hunyuanvideo_foley/models/hifi_foley.py": {
+        "sha256": "d99a600a14354931a6ec48917895de4d9bf9267fcf17b5d78dc343f2bd5a7804"
+      },
+      "hunyuanvideo_foley/models/nn/__init__.py": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "hunyuanvideo_foley/models/nn/activation_layers.py": {
+        "sha256": "8b361e46f7eb91f9c44c0c717909ac47f97f980db0ef3ec722a4ef4aa8b447b7"
+      },
+      "hunyuanvideo_foley/models/nn/attn_layers.py": {
+        "sha256": "844defe7f642e0f1b874cc3b073c6fe314610f84613f72d0a10cf728f28f4ac7"
+      },
+      "hunyuanvideo_foley/models/nn/embed_layers.py": {
+        "sha256": "00cb25043c3b413161ef644d216b787c479ebd5991023b3ea7b9f0ebaa1557f8"
+      },
+      "hunyuanvideo_foley/models/nn/mlp_layers.py": {
+        "sha256": "73c8eca8ea9d7730d8df2ca24663c851b74048377cb9a677f757becbe81ae7a8"
+      },
+      "hunyuanvideo_foley/models/nn/modulate_layers.py": {
+        "sha256": "51d8150bb5096617385eed44f78382dc52e99c6252003f669a256cacdd41ea61"
+      },
+      "hunyuanvideo_foley/models/nn/norm_layers.py": {
+        "sha256": "3c907bafa6537881e7c73f6dea0bd4ca2271e4de7d5cfa261f390ee93ee0f96d"
+      },
+      "hunyuanvideo_foley/models/nn/posemb_layers.py": {
+        "sha256": "747a96a2394a2ac992544550c87b615dd69943c9e14fc9f7baee7ac0273de036"
+      },
+      "hunyuanvideo_foley/models/synchformer/__init__.py": {
+        "sha256": "b2c377dd9973c4b376ceb7f68da2602640168e12d78475cef988c19047c9a1c8"
+      },
+      "hunyuanvideo_foley/models/synchformer/ast_model.py": {
+        "sha256": "f59a4bd9f8ff145cea776e1c22d571414dc4f89657afd078c7aa529dbe50c72a"
+      },
+      "hunyuanvideo_foley/models/synchformer/compute_desync_score.py": {
+        "sha256": "c7c9e162ee2efeedd42d522fb52cb8d0a00426e38a0d70c9fbc6b051f3901be4"
+      },
+      "hunyuanvideo_foley/models/synchformer/data_transforms.py": {
+        "sha256": "4fb059ecdc550e70613ae335485339bde19667d1429f4220909a6a7c614ea03e"
+      },
+      "hunyuanvideo_foley/models/synchformer/divided_224_16x4.yaml": {
+        "sha256": "80461bd19c1f7bc1213445eba48aa69554e4b0230c57d3acc80625d2e2519dce"
+      },
+      "hunyuanvideo_foley/models/synchformer/modeling_ast.py": {
+        "sha256": "2aa5316b81b0599b34cb710936abb6c0e30a3707ef44b323e571268dfa274727"
+      },
+      "hunyuanvideo_foley/models/synchformer/motionformer.py": {
+        "sha256": "529d01bd8acf53757194272824551f7a3b8220c41f664a551193cfdac4639908"
+      },
+      "hunyuanvideo_foley/models/synchformer/synchformer.py": {
+        "sha256": "ac08354c53c1d592a9cf2662b643860182b33dffb66d3473c35bc92d076fc88d"
+      },
+      "hunyuanvideo_foley/models/synchformer/utils.py": {
+        "sha256": "ab6c802158485f3559bef54e118fdde7df753687a076aea8b5788a5369887c3f"
+      },
+      "hunyuanvideo_foley/models/synchformer/video_model_builder.py": {
+        "sha256": "9f11ef3b86f29ee24c899c481c4852d43ddaa8515fc6f82eca03a055cad07a9c"
+      },
+      "hunyuanvideo_foley/models/synchformer/vit_helper.py": {
+        "sha256": "de4e9ca0f00d83e4a366412604d62354891adb4027eb079a4ba60f596c4aac96"
+      },
+      "hunyuanvideo_foley/utils/__init__.py": {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "hunyuanvideo_foley/utils/config_utils.py": {
+        "sha256": "f97c6df21b5e04e4865ebef2ffcbd3cc23e937c44753bf2e8f57aaf9bf3444e6"
+      },
+      "hunyuanvideo_foley/utils/feature_utils.py": {
+        "sha256": "5d5ea63924860e48a302f2d9035726573b23ae3cc2f61e08b1e44d98bfb806d7"
+      },
+      "hunyuanvideo_foley/utils/helper.py": {
+        "sha256": "dc759ebe54c0ac21b2f196e9808d319c47aa10e16611d781a24ec7ffa62c41e9"
+      },
+      "hunyuanvideo_foley/utils/media_utils.py": {
+        "sha256": "065a1f94d6a45e3dd32e73101f07bab7d14482a0c962fae8ce7aa9fe1f0edd3e"
+      },
+      "hunyuanvideo_foley/utils/model_utils.py": {
+        "sha256": "3aa3fce8b72e0d3b362fa669405ba1c556b928048ae85618fc37bdd3dfc7c7e9"
+      },
+      "hunyuanvideo_foley/utils/schedulers/__init__.py": {
+        "sha256": "14d4fe7458a3ad67f66ce4380b5fb3a1d774c437487b64cb11c06a88842caccc"
+      },
+      "hunyuanvideo_foley/utils/schedulers/scheduling_flow_match_discrete.py": {
+        "sha256": "60f542191de374525a8eff19e854578421599f73ad9b7642b1e252f35f7cf6c7"
+      }
+    }
+  },
+  "envelope": {
+    "steps": 25,
+    "guidance": 4.5,
+    "min_free_vram_mib": 2900,
+    "max_vram_mib": 2500,
+    "min_available_mib": 12288,
+    "threads": 6,
+    "base_seconds": 240,
+    "shot_seconds": 20
+  }
+}

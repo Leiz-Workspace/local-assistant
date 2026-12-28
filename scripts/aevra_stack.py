@@ -256,6 +256,8 @@ APP_FLAGS = {
     "ASSISTANT_SPEECH_SYNTHESIS_ENABLED": frozenset({"", "0", "1"}),
     # ADR-234: songs from the chat tool music.generate.
     "ASSISTANT_MUSIC_GENERATION_ENABLED": frozenset({"", "0", "1"}),
+    # ADR-241: background sounds of a clip.
+    "ASSISTANT_SOUND_EFFECTS_ENABLED": frozenset({"", "0", "1"}),
     # ADR-227 WP15: the pinned video model (configs/video-model-<id>.json); empty is the default.
     "ASSISTANT_VIDEO_MODEL": frozenset({"", "wan22-i2v-a14b"}),
     "ASSISTANT_LIPSYNC_MODEL": frozenset({""}),

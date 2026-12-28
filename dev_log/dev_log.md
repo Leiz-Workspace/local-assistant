@@ -10173,7 +10173,8 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Còn lại:** chưa quay clip 30 giây thật. Thời gian của câu chuyện ("chạy bộ 5 phút") còn bị đọc thành độ dài clip.
 - **Tiếng động:** đã đo Stable Audio 3 Medium, MOSS-SoundEffect v2 và HunyuanVideo-Foley cạnh chat; chờ chủ dự án nghe và chọn, chưa nối vào app.
 - Clip thử lại có nhạc trên bản `948e0fb6`: nhạc nghe rõ từ giây 0,05 (ADR-235 §3.1).
-- **Đã bật** 18:26 (PR #384). Clip 30 giây thật đầu tiên quay xong trong 16 phút nhưng không lưu được: bước xem lại hết giờ ở cảnh 4 vì một phiên khác đang dùng CORE. Sửa ở nhánh `fix/clip-review-waits`: bước xem lại chờ tới 5 phút mỗi cảnh, bộ lọc giữ nguyên (ADR-227 §17.2). Chưa quay lại clip.
+- **Đã bật** 18:26 (PR #384). Clip 30 giây thật đầu tiên quay xong trong 16 phút nhưng không lưu được: bước xem lại hết giờ ở cảnh 4 vì một phiên khác đang dùng CORE. Sửa ở nhánh `fix/clip-review-waits`: bước xem lại chờ tới 5 phút mỗi cảnh, bộ lọc giữ nguyên (ADR-227 §17.2).
+- Clip 30 giây quay lại đạt trên bản `0f979d89`: chat dừng 16 phút 43 giây, 6 cảnh cùng một nơi, chỗ nối sạch; cảnh cận có màu lệch so với các cảnh khác (ADR-227 §17.1).
 
 ## 2026-12-28 — ADR-237: kho mẫu Excel
 
@@ -10195,3 +10196,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Làm:** migration 0007 (bảng `assistant.office_templates`), app chép 345 mẫu khi khởi động và đọc thêm mẫu do người dùng tự thêm; `scripts/office_templates.py` để liệt kê, thêm, gỡ, xuất mẫu. Mất cơ sở dữ liệu hoặc chưa nâng thì app dùng JSON như cũ.
 - **Đã thử** trên PostgreSQL 17.10 tạm: nâng, chép, thêm, gỡ, hạ, nâng lại.
 - **Còn lại:** áp dụng lên cơ sở dữ liệu của app, sau khi bản này đã chạy và đã sao lưu.
+
+## 2026-12-28 — ADR-241: tiếng động cho video, khớp với hình
+
+- **Vấn đề:** clip hoàng hôn 30 giây không có tiếng sóng; chủ dự án tưởng đã có tiếng.
+- **Làm:** HunyuanVideo-Foley xem clip đã quay rồi làm tiếng, cạnh CORE, sau khi chat chạy lại; CORE viết trước tiếng cần nghe và tiếng phải tránh. Khung tạo video có mục "Có tiếng động" chọn sẵn. Cờ `ASSISTANT_SOUND_EFFECTS_ENABLED`, mặc định tắt.
+- **Đã bỏ trước khi đưa vào:** Stable Audio 3 Medium đã nối thử trên nhánh này nhưng chủ dự án nghe và không nhận; mã của nó không vào bản chính.
+- **Đo bằng mã của app:** 5 clip đã quay sẵn dài 5 đến 75 giây, mất 63 đến 108 giây mỗi clip, VRAM cao nhất 2.186 MiB (ADR-241 §4).
+- **Còn lại:** chưa bật và chưa quay clip thật có tiếng trong app.

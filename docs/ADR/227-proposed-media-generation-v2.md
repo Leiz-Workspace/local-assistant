@@ -962,7 +962,20 @@ Vẽ khung đầu mất khoảng 50 giây ở lần sau một clip, vì Wan đ�
 | RAM còn trống thấp nhất, swap cao nhất | 13.977 MiB, 7.140 MiB trong 8.191 MiB |
 | Xem lại | 3 cảnh đạt, cảnh 4 hết giờ; không khung nào bị đánh dấu |
 
-Lý do mất clip ở mục 17.2. Chỗ nối giữa các cảnh vì vậy vẫn chưa xem được.
+Lý do mất clip ở mục 17.2.
+
+**Clip 30 giây thật thứ hai (2026-12-28 21:23, bản `0f979d89`, cùng câu nhờ): đạt, 30,4 giây, 486 khung.**
+
+| Phần | Số đo |
+|---|---|
+| Vẽ và lọc 6 ảnh mở đầu | 1 phút 53 giây; một lần trước đó mất gần 4 phút vì phải đọc lại model từ ổ đĩa |
+| Chat dừng | 16 phút 43 giây |
+| Ghép, xem lại 6 vòng và lưu | 1 phút 54 giây; mọi vòng đạt, CORE không bận |
+| RAM còn trống thấp nhất, swap cao nhất | 13.802 MiB, 8.191 MiB trong 8.191 MiB (swap đầy, đã dùng khoảng 6,3 GiB trước khi quay) |
+| Chỗ nối | 5 chỗ cắt thẳng, đúng ở khung 81, 162, 243, 324, 405; không có khung hỏng quanh chỗ cắt |
+| Hình | cả 6 cảnh cùng một bãi biển. Cảnh 3 (cận bọt sóng) màu vàng nhạt, sáng hơn hẳn 5 cảnh cam tím còn lại |
+
+Hai thẻ duyệt trước đó hết hạn sau 5 phút mà chưa được bấm.
 
 ### 17.2 Bước xem lại chờ khi CORE bận (2026-12-28)
 

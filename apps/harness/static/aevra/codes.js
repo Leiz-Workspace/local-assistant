@@ -75,6 +75,7 @@ export const PANEL_ERRORS = Object.freeze({
   generation_capacity: "Đã giữ tối đa số generation cho phép (4 mỗi người); hãy xoá bớt generation cũ rồi thử lại.",
   generation_jobs_closed: "Máy chủ đang tắt nên không nhận thêm generation.",
   clip_music_unavailable: "Phần làm nhạc trên máy chủ chưa sẵn sàng, nên chưa làm được video có nhạc nền.",
+  clip_effects_unavailable: "Phần làm tiếng động trên máy chủ chưa sẵn sàng, nên chưa làm được video có tiếng động.",
   generation_input_missing: "Không tìm thấy tệp đầu vào trong kho của bạn (có thể đã bị xoá).",
   generation_input_unsupported: "Tệp đầu vào không đúng loại cho vai trò này (ảnh PNG, JPG, WEBP, video MP4 hoặc âm thanh WAV).",
   generation_input_too_large: "Tệp đầu vào vượt giới hạn dung lượng cho phép.",

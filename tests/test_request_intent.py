@@ -211,6 +211,8 @@ async def test_the_route_reads_a_message_and_frees_the_model(monkeypatch):
             "from_picture": True,
             "talk": False,
             "music": None,
+            "effects": "",
+            "sounds_said": None,
         }
     }
     assert not service.admission.locked()
@@ -244,3 +246,30 @@ async def test_the_route_asks_nothing_while_it_cannot_help(monkeypatch):
     await service.admission.acquire()
     assert await routes.read_clip_wish(body, request) == {"clip": None}
     assert service.admission.locked() and not reader.asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply,sounds,said",
+    [
+        (
+            dict(without_sounds=False, asks_for_sounds=True, kind=" tiếng  sóng "),
+            "tiếng sóng",
+            True,
+        ),
+        (dict(without_sounds=False, asks_for_sounds=True, kind=""), "", True),
+        (dict(without_sounds=False, asks_for_sounds=False, kind="còi"), "", False),
+        (dict(without_sounds=True, asks_for_sounds=True, kind="sóng"), None, True),
+        # A clip has its sounds unless the message clearly wants none.
+        (dict(nothing=1), "", None),
+    ],
+)
+async def test_background_sounds_are_there_unless_refused(reply, sounds, said):
+    reader = Answers(CLIP, reply)
+    wish = await request_intent.clip_wish(reader, "Làm clip mưa", effects=True)
+    assert (wish.scene, wish.effects) == ("mưa rơi", sounds)
+    assert wish.sounds_said is said
+    # A host without the sound model asks nothing more.
+    plain = Answers(CLIP)
+    assert (await request_intent.clip_wish(plain, "x")).effects == ""
+    assert len(plain.asked) == 1

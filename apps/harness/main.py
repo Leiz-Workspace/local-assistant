@@ -31,6 +31,7 @@ from apps.harness.connector_routes import (
 )
 from apps.harness.context_routes import router as context_router
 from apps.harness.chat_tools import ChatTools
+from apps.harness.clip_effects import ClipEffects
 from apps.harness.clip_music import ClipMusic
 from apps.harness.dialogue_writer import DialogueWriter
 from apps.harness.inference import ProductInference
@@ -76,6 +77,7 @@ from src.application.services.phase5_planning import PlanManager
 from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
 from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.music_generation import create_music_backend
+from src.infrastructure.sound_effects import create_effects_backend
 from src.infrastructure.gpu_pause_state import HostPauseState, exclusive_jobs_enabled
 from apps.harness import gpu_broker
 from apps.harness.gpu_routes import router as gpu_router
@@ -629,6 +631,10 @@ def compose(
                         gpu_coordinator=gpu_admission, label=label_mode != "off"
                     )
                 )
+                # Background sounds of clips (ADR-241), off unless ASSISTANT_SOUND_EFFECTS_ENABLED=1.
+                effects_backend, _ = create_effects_backend(
+                    gpu_coordinator=gpu_admission
+                )
                 # ADR-224 §9: a reranker with ASSISTANT_RAG_RERANK_DEVICE=gpu-lease takes its
                 # short lease from this admission; with the rerank flag off nothing reads it.
                 if getattr(app.state, "index_service", None) is not None:
@@ -741,6 +747,9 @@ def compose(
                     music=None
                     if app.state.music_backend is None
                     else ClipMusic(product.inference, app.state.music_backend),
+                    effects=None
+                    if effects_backend is None
+                    else ClipEffects(product.inference, effects_backend),
                     screen=None if media_safety is None else media_safety.screen_inputs,
                 )
                 app.state.generation_jobs = jobs
