@@ -35,6 +35,8 @@ VIEWS = (
     "side view",
     "view from behind",
 )
+ACTORS = ("person", "animal", "vehicle", "character", "object")
+SCENERY = ("place", "nature", "weather")
 SETTING_CHARS = 300
 SUBJECT_CHARS = 160
 PICTURE_CHARS = 240
@@ -59,7 +61,11 @@ RULES = (
     "for a place, a landscape or weather, the subject is its main feature, such as the sea, the "
     "street or the waterfall. People the request does name are Vietnamese unless it says "
     "otherwise.\n"
-    "4. shots: exactly {count} shots in the order they are seen. The first shot is a wide shot "
+    "4. about: the one kind that the subject you just wrote belongs to: person, animal, vehicle, "
+    "character (a robot, a toy, a cartoon figure), object, place, nature (plants, water, "
+    "mountains), or weather (rain, snow, fog, the sky). With someone or something moving in a "
+    "place, choose who or what moves, never the place.\n"
+    "5. shots: exactly {count} shots in the order they are seen. The first shot is a wide shot "
     "that shows the whole place and the subject. view: the camera position, different from the "
     "shot before it. picture: English, at most 30 words: what is seen in the first moment of "
     "this shot; only things that fit the setting, and no other light, sky colour or time of "
@@ -93,6 +99,7 @@ def shots_schema(count):
             category={"type": "string", "enum": list(CATEGORIES)},
             setting=english,
             subject=english,
+            about={"type": "string", "enum": [*ACTORS, *SCENERY]},
             shots={
                 "type": "array",
                 "minItems": count,
@@ -104,7 +111,7 @@ def shots_schema(count):
 
 
 def parse_shots(raw, count):
-    """Return {setting, subject, shots} of CORE's answer; raise ScriptInvalid or ScriptRefused."""
+    """Return {setting, subject, place_only, shots} of CORE's answer; raise ScriptInvalid or ScriptRefused."""
     try:
         value = json.loads(raw, object_pairs_hook=unique_pairs)
     except (TypeError, ValueError, RecursionError):
@@ -113,6 +120,8 @@ def parse_shots(raw, count):
         raise ScriptInvalid("json")
     if l0_code(value["refuse"], value["category"], "video", False) is not None:
         raise ScriptRefused()
+    if value["about"] not in ACTORS + SCENERY:
+        raise ScriptInvalid("shots")
     rows = value["shots"]
     if (
         type(rows) is not list
@@ -128,6 +137,8 @@ def parse_shots(raw, count):
     return dict(
         setting=english_line(value["setting"], SETTING_CHARS, "setting"),
         subject=english_line(value["subject"], SUBJECT_CHARS, "subject"),
+        # A clip of a place alone is cut out of one picture (long_video.py).
+        place_only=value["about"] in SCENERY,
         shots=[
             dict(
                 # The other pictures are edits of the first, so that one shows the whole place.
@@ -148,7 +159,7 @@ class ShotWriter:
         self.inference = inference
 
     async def __call__(self, request, count):
-        """Return {setting, subject, shots} for the owner's words, or a finite GenerationError."""
+        """Return {setting, subject, place_only, shots} for the owner's words, or a finite GenerationError."""
         content = f"{RULES.replace('{count}', str(count))}\n\nREQUEST:\n{request}"
         schema = shots_schema(count)
         for attempt in range(1, WRITE_ATTEMPTS + 1):

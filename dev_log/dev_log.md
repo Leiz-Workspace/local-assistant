@@ -10204,3 +10204,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đã bỏ trước khi đưa vào:** Stable Audio 3 Medium đã nối thử trên nhánh này nhưng chủ dự án nghe và không nhận; mã của nó không vào bản chính.
 - **Đo bằng mã của app:** 5 clip đã quay sẵn dài 5 đến 75 giây, mất 63 đến 108 giây mỗi clip, VRAM cao nhất 2.186 MiB (ADR-241 §4).
 - **Còn lại:** chưa bật và chưa quay clip thật có tiếng trong app.
+
+## 2026-12-29 — Sửa clip có tiếng sau khi chủ dự án xem (ADR-241 §4.1, ADR-235 §3.2, ADR-227 §17.3)
+
+- **Chủ dự án nhận xét:** đấm bốc và đường phố đạt. Hoàng hôn: tiếng nền đứt khi chuyển cảnh, góc quay không khớp nhau. Hội thoại: có giọng như tiếng Trung ở nền, một nhân vật có ba tay, lời nói không nhấn nhá, khẩu hình không khớp tiếng Việt.
+- **Đã sửa:** tiếng động là một bản liền cho cả clip, cộng một lớp nền không nhìn hình; clip hội thoại chỉ dùng lớp không nhìn hình; ảnh gần là chân dung đầu và vai, không cử chỉ; clip chỉ quay một nơi thì mọi góc cắt từ một ảnh lớn; giữ dấu "?" và "!" ở câu ngắn, ưu tiên giọng nói chuyện tự nhiên.
+- **Chưa sửa được bằng model đang có:** nhấn nhá trong lời nói và khẩu hình tiếng Việt. Chờ chủ dự án quyết định có thử model mới không.
+- **Còn lại:** chưa bật trên máy chủ; chưa quay clip mới với các ảnh kiểu mới.

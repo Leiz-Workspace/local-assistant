@@ -12,11 +12,13 @@ Wan2.2 chỉ tạo hình. Clip hoàng hôn 30 giây đầu tiên không có ti�
 
 ## 2. Quyết định
 
-- **Model:** HunyuanVideo-Foley XXL, mã nguồn ghim ở commit `df7b005`. Model xem từng cảnh của clip đã quay rồi làm tiếng theo chuyển động. Không có model dự phòng.
+- **Model:** HunyuanVideo-Foley XXL, mã nguồn ghim ở commit `df7b005`. Model xem clip đã quay rồi làm tiếng theo chuyển động. Không có model dự phòng.
 - **Trước thẻ duyệt:** CORE viết bằng tiếng Anh tiếng chính, tiếng nền liên tục và tiếng phải tránh. Danh sách phải tránh luôn có nhạc, lời nói, tiếng rè; tiếng người và nhạc được bỏ khỏi danh sách khi chúng thuộc về cảnh (chợ đông, người kéo đàn).
 - **Sau khi quay xong:** CORE nạp lại rồi model mới làm tiếng, cạnh CORE. Bước này giữ lượt như lúc tạo ảnh, nên tin nhắn gửi trong lúc đó phải chờ thêm một đến hai phút. Bản đầu để chat chạy ngay, nhưng khi ấy tạo ảnh, tạo nhạc hoặc clip kế tiếp sẽ báo lỗi vì GPU bận, và đổi stack có thể làm mất clip vừa quay.
-- **Mọi cảnh trong một lượt.** Các cảnh dài bằng nhau được làm cùng lúc, mỗi cảnh thừa 0,25 giây để tan vào cảnh sau.
-- **Độ to:** −22 dB. Đỉnh không quá 0,6 và bản quá nhỏ chỉ được nâng tối đa 18 dB, nên cảnh yên vẫn yên. Các cảnh được kéo lại gần nhau một nửa khoảng chênh. Tiếng nhỏ hơn khi clip có nhạc, tự hạ xuống khi có người nói; clip vừa có lời vừa có nhạc thì tiếng nhỏ đều từ đầu tới cuối.
+- **Một bản tiếng liền cho cả clip.** Clip dài được nghe qua các cửa sổ 8 giây, hai cửa sổ cạnh nhau chung 3 giây. Ở mỗi bước, phần chung được hòa lại, nên không có chỗ nối.
+- **Clip nhiều cảnh có thêm một lớp nền không nhìn hình.** Lớp này chỉ theo mô tả chữ nên không đổi khi hình chuyển cảnh, và to bằng lớp theo hình.
+- **Clip có lời thoại chỉ có lớp không nhìn hình.** Thấy miệng cử động là model tự tạo thêm giọng nói (mục 4.1).
+- **Độ to:** −22 dB. Đỉnh không quá 0,6 và bản quá nhỏ chỉ được nâng tối đa 18 dB, nên cảnh yên vẫn yên. Ở lớp theo hình, các cảnh được kéo lại gần nhau một nửa khoảng chênh. Tiếng nhỏ hơn khi clip có nhạc, tự hạ xuống khi có người nói; clip vừa có lời vừa có nhạc thì tiếng nhỏ đều từ đầu tới cuối.
 - **Hình không mã hóa lại:** bước ghép chỉ chép hình và trộn tiếng.
 - **Mặc định có tiếng.** Khung tạo video có mục "Có tiếng động" được chọn sẵn và một ô ghi loại tiếng. Khi nhắn bình thường, CORE trả lời một câu hỏi đóng xem người dùng có muốn clip im lặng không.
 - **Không làm được thì clip vẫn được giữ**, và câu trả lời nói rõ là không có tiếng động.
@@ -38,14 +40,14 @@ Wan2.2 chỉ tạo hình. Clip hoàng hôn 30 giây đầu tiên không có ti�
 
 ## 4. Kết quả đo khi phát triển (2026-12-28)
 
-Chạy đúng mã của app, cạnh CORE đang phục vụ, trên các clip đã quay sẵn:
+Bản đầu, làm tiếng riêng cho từng cảnh, chạy cạnh CORE đang phục vụ trên các clip đã quay sẵn:
 
 | Clip đã quay sẵn | Thời gian làm tiếng | Kết quả |
 |---|---|---|
 | Đấm bốc, 5 giây | 63 giây | hai cú đấm ở 3,55 và 4,60 giây, đúng lúc găng chạm |
 | Đường phố, 5 giây | 63 giây | tiếng xe liền mạch |
-| Hoàng hôn, 30 giây, 6 cảnh | 98 giây | sóng liền qua các chỗ nối; khoảng gần như im lặng còn 7% thời lượng |
-| Hội thoại có nhạc, 19 giây, 7 cảnh dài ngắn khác nhau | 75 giây | tiếng nằm dưới giọng và nhạc |
+| Hoàng hôn, 30 giây, 6 cảnh | 98 giây | khoảng gần như im lặng còn 7% thời lượng; chỗ nối nghe thấy rõ (mục 4.1) |
+| Hội thoại có nhạc, 19 giây, 7 cảnh dài ngắn khác nhau | 75 giây | có giọng nói lạ ở nền (mục 4.1) |
 | Dài nhất cho phép, 75 giây, 24 cảnh | 108 giây (chỉ riêng model) | VRAM 2.084 MiB |
 
 VRAM cao nhất của model là 2.186 MiB, RAM của tiến trình 12,1 GiB.
@@ -62,12 +64,31 @@ CORE viết mô tả cho 26 cảnh khác nhau: 24 câu hợp cảnh; cảnh mưa
 
 Câu hỏi đóng đọc ý người dùng: 50 câu hỏi riêng về tiếng đều phân biệt đúng clip im lặng và clip có tiếng; 20/20 câu phân biệt đúng nhạc với tiếng động. Khi CORE bận, câu trả lời có thể quá hạn; lúc đó khung mở với tiếng động được chọn sẵn. Câu "có nhạc xuân và tiếng người mua bán" còn bị hiểu là clip có lời thoại.
 
+### 4.1 Chủ dự án nghe bản đầu (2026-12-29)
+
+Đấm bốc và đường phố đạt. Hai lỗi còn lại đều đo lại được, mỗi clip hai lần chạy với hai số ngẫu nhiên khác nhau trừ khi ghi khác:
+
+| Lỗi | Bản đầu | Bản sửa |
+|---|---|---|
+| Hoàng hôn: tiếng nền đứt mỗi khi chuyển cảnh. Âm sắc đổi ở chỗ chuyển cảnh, so với những chỗ khác trong cùng clip | 20,6 và 14,6 dB, so với 7,1 và 5,9 | 5,7 và 7,6 dB, so với 4,5 và 5,9 |
+| Hội thoại: có giọng như tiếng Trung ở nền. Số giây Silero nhận là tiếng nói, trong 18,9 giây | 11,7 và 11,3 | 0 và 0 |
+
+- **Giọng lạ đến từ việc nhìn miệng.** Cùng cách làm mới nhưng vẫn cho model nhìn hình thì còn 11,6 và 12,5 giây tiếng nói, dù "speech, voices" luôn nằm trong danh sách phải tránh.
+- Chạy trọn đường đi của app một lần nữa với mô tả do CORE viết: hoàng hôn 6,6 dB ở chỗ cắt so với 5,6 dB ở chỗ khác; hội thoại còn 0,1 giây bị nhận là tiếng nói (đo trên phần chênh lệch với clip gốc).
+- **Chỉ dùng cửa sổ chung thì chưa đủ** cho clip hoàng hôn: 8,1 và 11,5 dB. Lớp nền không nhìn hình đưa con số về gần mức bình thường của clip.
+- **Trọng số các cửa sổ cộng lại đúng bằng 1 ở mọi độ dài.** Bản nháp đầu của cách này cộng thành tới 1,5 ở clip 13, 14, 15, 18, 19 và 23 giây; lượt rà soát mã tìm ra và đã sửa, có test cho mọi độ dài từ 1 tới 75 giây.
+- **Lớp nền cũng chỉ được nâng tối đa 18 dB**, như mọi bản tiếng khác.
+- **CORE vẫn có lúc xin tiếng người** cho clip hội thoại ("murmur of coffee shop chatter", 1 trong 8 cảnh thử). Máy chủ bỏ phần đó và chỉ giữ tiếng nền đều.
+- **Clip một cảnh không đổi:** với cùng số ngẫu nhiên và cùng mô tả, bản mới khác bản đầu dưới −52 dB. Trong app, số ngẫu nhiên khác nhau ở mỗi lần làm, nên cùng một clip làm lại sẽ ra một bản tiếng khác.
+- Clip 30 giây mất 124 tới 151 giây (bản đầu 97 và 136 giây khi đo cùng lúc); clip hội thoại 77 và 87 giây. VRAM cao nhất 2.264 MiB. Clip 75 giây lên tới 2.488 MiB, sát mức được phép 2.500 MiB, nên model nay chỉ tính tối đa 24 dòng một lượt: còn 2.266 MiB, lâu hơn 18 giây.
+
 ## 5. Giới hạn
 
 - **Giấy phép** (Tencent Hunyuan Community License) không áp dụng ở Liên minh châu Âu, Anh và Hàn Quốc, nên không được dùng phần này ở đó. Tệp LICENSE và NOTICE đi cùng trọng số và mã nguồn.
 - Đám đông có thể nghe như tiếng người nói không rõ chữ.
 - Thẻ duyệt không nói trước được là có làm được tiếng hay không, vì tiếng làm sau khi quay.
-- Số đo ở mục 4 do máy đo, chủ dự án chưa nghe bản nối vào app; chưa có clip nào được quay và làm tiếng trọn vẹn trong app.
+- Trong clip có lời thoại, tiếng động không khớp với cử chỉ, vì model không nhìn hình.
+- Chủ dự án chưa nghe bản sửa ở mục 4.1; chưa có clip nào được quay và làm tiếng trọn vẹn trong app.
 
 ## 6. An toàn
 

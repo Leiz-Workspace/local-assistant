@@ -1,6 +1,7 @@
 """The script of a spoken clip: CORE's plan, voices, shots, sound track, subtitles (ADR-235)."""
 
 import asyncio
+import itertools
 import json
 
 import pytest
@@ -51,8 +52,8 @@ def test_a_plan_becomes_people_with_voices_and_lines():
     assert [item.speaker for item in script.lines] == [0, 1, 0]
     father, grandmother = script.people
     assert father.voice in module.VOICES["male", "north"] and father.speed == 1.0
-    # An old person gets the lowest voice of the list, a little slower.
-    assert grandmother.voice == module.VOICES["female", "north"][-1]
+    # An old person gets the lowest voice that talks, a little slower.
+    assert grandmother.voice == "Ngọc Huyền"
     assert grandmother.speed == module.SPEEDS["old"]
     # The nationality is said to the image model, whatever the look leaves out.
     assert father.look == "Vietnamese man, a man in a blue shirt"
@@ -320,6 +321,34 @@ def test_every_speaker_has_a_voice_of_their_own():
     # A region with one voice borrows from the next one.
     central = module.pick_voices([("female", "adult", "central")] * 3)
     assert len({voice for voice, _ in central}) == 3
+
+
+def test_people_talk_and_nobody_reads_the_news():
+    friends = module.pick_voices([("male", "young", "north")] * 4)
+    assert {voice for voice, _ in friends} <= module.TALKERS <= module.VOICE_NAMES
+    # When these are all taken, a voice that reads is better than none.
+    many = module.pick_voices([("male", "young", "north")] * 6)
+    assert len({voice for voice, _ in many}) == 6
+    south = module.pick_voices([("female", "adult", "south")])
+    assert south[0][0] in module.VOICES["female", "south"]
+
+
+@pytest.mark.parametrize("region", ["north", "south"])
+@pytest.mark.parametrize("gender", ["male", "female"])
+def test_a_younger_person_never_has_the_lower_voice(gender, region):
+    names = module.VOICES[gender, region]
+    for ages in itertools.product(("young", "adult", "old"), repeat=3):
+        chosen = module.pick_voices([(gender, age, region) for age in ages])
+        places = [names.index(voice) for voice, _ in chosen]
+        assert len(set(places)) == 3
+        for (one, at), (other, to) in itertools.permutations(zip(ages, places), 2):
+            if module.AGE_RANKS[one] < module.AGE_RANKS[other]:
+                assert at < to, (ages, chosen)
+
+
+def test_old_people_never_get_a_high_voice():
+    old = module.pick_voices([("female", "old", "north")] * 3)
+    assert {voice for voice, _ in old} == set(module.VOICES["female", "north"][3:])
 
 
 def test_shots_follow_the_length_of_each_line():

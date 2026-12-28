@@ -6,7 +6,8 @@ CORE is up:
 1. CORE turns the owner's words into one place, one subject and the shots
    (apps/harness/shot_writer.py);
 2. the image model draws the first picture and edits it into the opening picture of every other
-   shot, so place, light and style stay the same.
+   shot, so place, light and style stay the same. A clip of a place alone is cut out of one larger
+   picture instead: an edit that moves the camera draws another shore under another sun.
 
 Then, behind the owner's approval card, the host broker films all shots in one run of the video
 worker while CORE is paused, and the frames become one MP4.
@@ -15,6 +16,8 @@ A clip of one shot, or one that starts from the owner's picture, goes to WanVide
 untouched. Logs carry counts only.
 """
 
+import asyncio
+import io
 import json
 import logging
 from dataclasses import dataclass, field, replace
@@ -49,6 +52,19 @@ VIEW_WORDS = {
     ),
     "close-up": "close-up, the camera very close",
 }
+# What every shot of a place shows of its one picture: how much of it, and where that part lies between
+# the left and right and the top and bottom edge. No two neighbours look alike, and the last shot
+# steps back.
+WHOLE = (1.0, 0.5, 0.5)
+PARTS = (
+    (0.7, 0.1, 0.55),
+    (0.55, 0.5, 0.55),
+    (0.7, 0.9, 0.55),
+    (0.6, 0.25, 0.55),
+)
+LAST_PART = (0.9, 0.5, 0.5)
+# A place is drawn with the longest side the image model may draw, so that its parts stay sharp.
+LONGEST_SIDE, SIDE_STEP = 1024, 64
 FILM_PROMPT = (
     "{motion}. {subject}. {setting}. Smooth natural motion, steady camera, no cuts."
 )
@@ -66,12 +82,50 @@ def split_seconds(seconds):
     return tuple(each + (index < longer) for index in range(count))
 
 
+def large_size(width, height):
+    """Return the largest picture size of nearly the same shape."""
+    scale = LONGEST_SIDE / max(width, height)
+    return tuple(
+        round(side * scale / SIDE_STEP) * SIDE_STEP for side in (width, height)
+    )
+
+
+def cuts(total):
+    """Return the parts of the picture that ``total`` shots show, in their order."""
+    if total == 2:
+        # Stepping back at once would show nearly the same picture again.
+        return WHOLE, PARTS[1]
+    return WHOLE, *PARTS[: total - 2], LAST_PART
+
+
+def parts_of(picture, total, width, height):
+    """Return the opening pictures of ``total`` shots of a place, all cut out of one picture."""
+    from PIL import Image
+
+    pictures = []
+    with Image.open(io.BytesIO(picture), formats=["PNG"]) as opened:
+        whole = opened.convert("RGB")
+    fit = min(whole.width / width, whole.height / height)
+    for share, across, down in cuts(total):
+        wide, high = width * fit * share, height * fit * share
+        left, top = (whole.width - wide) * across, (whole.height - high) * down
+        part = whole.resize(
+            (width, height),
+            Image.Resampling.LANCZOS,
+            box=(left, top, left + wide, top + high),
+        )
+        content = io.BytesIO()
+        part.save(content, "PNG")
+        pictures.append(content.getvalue())
+    return tuple(pictures)
+
+
 @dataclass(frozen=True)
 class LongPlan(video.VideoPlan):
     """A clip of several shots: their frame counts, what they show and their opening pictures."""
 
     shots: tuple = ()
-    # {"setting", "subject", "shots": [{"view", "picture", "motion"}]}, all plain English.
+    # {"setting", "subject", "place_only", "shots": [{"view", "picture", "motion"}]} in English.
     scene: dict = field(default_factory=dict, repr=False)
     pictures: tuple = field(default=(), repr=False)
 
@@ -162,41 +216,46 @@ class LongVideoBackend:
         return plan
 
     async def with_first_frame(self, plan, progress=None):
-        """Return the plan with the opening picture of every shot, each an edit of the first."""
+        """Return the plan with the opening picture of every shot.
+
+        They are edits of the first one, or parts of one larger picture of a place alone.
+        """
         if not isinstance(plan, LongPlan):
             return await self.film.with_first_frame(plan, progress)
         width, height = plan.config.first_frame_size(
             plan.request.width, plan.request.height
         )
-        total = len(plan.shots)
+        shots, place_only = len(plan.shots), plan.scene["place_only"]
+        total = 1 if place_only else shots
+        size = large_size(width, height) if place_only else (width, height)
         self.film.report(progress, "first_frame", 1, total)
         first, model = await video.draw_picture(
             self.image_backend,
             GenerationRequest(
                 kind="image",
                 prompt=WIDE_PROMPT.format(**plan.words(0)),
-                width=width,
-                height=height,
+                width=size[0],
+                height=size[1],
                 seed=plan.seed,
             ),
         )
+        if place_only:
+            pictures = await asyncio.to_thread(parts_of, first, shots, width, height)
+            return replace(
+                plan, picture=pictures[0], pictures=pictures, image_model=model
+            )
         reference = video.picture_reference(first)
         pictures = [first]
         for index in range(1, total):
             self.film.report(progress, "first_frame", index + 1, total)
             words = plan.words(index)
+            view = VIEW_WORDS.get(words["view"], words["view"]).capitalize()
+            prompt = VIEW_PROMPT.format(**words | {"view": view})
             picture, _ = await video.draw_picture(
                 self.image_backend,
                 GenerationRequest(
                     kind="image_edit",
-                    prompt=VIEW_PROMPT.format(
-                        **words
-                        | {
-                            "view": VIEW_WORDS.get(
-                                words["view"], words["view"]
-                            ).capitalize()
-                        }
-                    ),
+                    prompt=prompt,
                     width=width,
                     height=height,
                     seed=plan.seed + index,

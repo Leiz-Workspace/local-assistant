@@ -63,7 +63,11 @@ ENV_SECONDS = 20
 
 @dataclass(frozen=True)
 class SoundRequest:
-    """What one finished clip shows and what is to be heard: English captions, frames per shot."""
+    """What one finished clip shows and what is to be heard: English captions, frames per shot.
+
+    A clip that is not ``watched`` gets sounds from the words alone: the model gives every mouth
+    it sees move a voice of its own.
+    """
 
     video: bytes
     shots: tuple
@@ -71,6 +75,18 @@ class SoundRequest:
     sounds: str
     avoid: str
     seed: int | None = None
+    watched: bool = True
+
+    @property
+    def layers(self):
+        """Return the takes the worker makes, one channel each.
+
+        What follows the picture changes at every cut, so a clip of several shots also gets a
+        background that never saw it.
+        """
+        if not self.watched:
+            return ("unseen",)
+        return ("seen",) if len(self.shots) == 1 else ("seen", "unseen")
 
 
 @dataclass(frozen=True)
@@ -111,6 +127,7 @@ def check_request(request):
         or any(type(count) is not int or count < 1 for count in request.shots)
         or sum(request.shots) > MAX_FRAMES
         or type(request.fps) is not int
+        or type(request.watched) is not bool
         or not 1 <= request.fps <= 30
         or any(
             type(text) is not str or not 1 <= len(text) <= TEXT_CHARS
@@ -355,7 +372,8 @@ class FoleyBackend:
         words.write_text(
             json.dumps(
                 dict(
-                    shots=request.shots,
+                    frames=sum(request.shots),
+                    layers=request.layers,
                     fps=request.fps,
                     sounds=request.sounds,
                     avoid=request.avoid,
@@ -370,7 +388,8 @@ class FoleyBackend:
             encoding="utf-8",
         )
         frames = round(sum(request.shots) * SAMPLE_RATE / request.fps)
-        limit, timeout = frames * 2 + 4096, self.timeout(len(request.shots))
+        channels = len(request.layers)
+        limit, timeout = frames * 2 * channels + 4096, self.timeout(len(request.shots))
         lease = None
         if self.gpu_coordinator is not None:
             lease = self.gpu_coordinator.try_image_lease()
@@ -407,7 +426,7 @@ class FoleyBackend:
         if (info.format_tag, info.sample_rate, info.channels, info.bits) != (
             PCM,
             SAMPLE_RATE,
-            1,
+            channels,
             16,
         ) or abs(info.frames - frames) > 1:
             raise GenerationError("effects_output_invalid")

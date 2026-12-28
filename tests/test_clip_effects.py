@@ -1,5 +1,6 @@
 """Verify the sounds of a clip (ADR-241) with a stand-in CORE, model and sandbox."""
 
+import ast
 import asyncio
 import hashlib
 import json
@@ -31,9 +32,14 @@ def noise(seconds, level=0.02, rate=48000):
 
 
 def wav(samples, rate=48000):
-    """Return samples as an s16 mono WAV."""
+    """Return samples, one column per channel, as an s16 WAV."""
     pcm = np.round(np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
-    return pcm16_wav(pcm, rate, 1)
+    return pcm16_wav(pcm, rate, samples.shape[1] if samples.ndim == 2 else 1)
+
+
+def layers(seen, unseen):
+    """Return a take whose background is in a channel of its own."""
+    return wav(np.stack([seen, unseen], axis=1))
 
 
 def read(content):
@@ -134,6 +140,24 @@ async def test_a_talk_has_its_voices_already():
 
 
 @pytest.mark.parametrize(
+    "sounds, background, expected",
+    [
+        ("patrons chatting over cups", "a fridge", "fridge"),
+        ("murmur of cafe chatter", "soft hum of a fridge", "hum of a fridge"),
+        ("cups on a table", "distant voices", "cups on a table"),
+        # Nobody left to hear: ask again, then use the plain words.
+        ("people talking", "a crowd", SoundWords().sounds),
+        ("cups on a table", "hum", "cups on a table, over the constant soft hum"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_no_human_sound_is_made_under_a_talk(sounds, background, expected):
+    said = WAVES | dict(sounds=sounds, background=background)
+    words = await effects(core=Core(said, said)).words("quán cà phê", "", spoken=True)
+    assert words.sounds == expected
+
+
+@pytest.mark.parametrize(
     "bad", [RuntimeError("secret"), WAVES | dict(sounds="tiếng sóng"), {"sounds": 1}]
 )
 @pytest.mark.asyncio
@@ -161,6 +185,17 @@ async def test_a_finished_clip_gets_its_sounds():
     (film, sounds, beside), *more = mux.calls
     assert (film, beside, more) == (b"film", "music", [])
     assert loudness(read(sounds)) == pytest.approx(-22, abs=0.3)
+    assert asked.watched and asked.layers == ("seen",)
+
+
+@pytest.mark.parametrize("beside", ["voice", "voice_music"])
+@pytest.mark.asyncio
+async def test_the_model_never_sees_people_talk(beside):
+    # It gave every mouth that moved a voice of its own, under the real voices.
+    clip = effects(noise(5))
+    assert await clip(FILM, [40, 41], 16, SoundWords(), beside) is not None
+    asked = clip.backend.asked[0]
+    assert asked.watched is False and asked.layers == ("unseen",)
 
 
 @pytest.mark.asyncio
@@ -220,15 +255,76 @@ def test_a_faint_take_is_not_raised_without_end_and_silence_is_none():
 
 def test_shots_come_nearer_to_each_other_without_a_jump():
     loud, faint = read(noise(5, 0.08)), read(noise(5, 0.008))
-    both = wav(np.concatenate([loud, faint]))
-    track = read(sound_mix.leveled(both, [5, 5]))
+    samples = np.concatenate([loud, faint])[:, None]
+    track = sound_mix.evened(samples, 48000, [5, 5])[:, 0]
     halves = [loudness(track[:240000]), loudness(track[252000:])]
     assert halves[0] - halves[1] == pytest.approx(10, abs=0.5)
-    assert len(track) == 480000
     # A shot without a sound stays silent.
-    silent = wav(np.concatenate([loud, 0 * faint]))
-    track = read(sound_mix.leveled(silent, [5, 5]))
-    assert loudness(track[260000:]) < -50
+    silent = np.concatenate([loud, 0 * faint])[:, None]
+    track = sound_mix.evened(silent, 48000, [5, 5])[:, 0]
+    assert not track[260000:].any()
+
+
+def test_the_background_goes_on_when_the_picture_changes():
+    loud, faint = read(noise(5, 0.08)), 0 * read(noise(5))
+    calm = np.random.default_rng(2).normal(0, 0.01, 480000)
+    take = layers(np.concatenate([loud, faint]), calm)
+    content = sound_mix.leveled(take, [5, 5])
+    info, track = wav_info(content), read(content)
+    assert (info.channels, len(track)) == (1, 480000)
+    halves = [loudness(track[:240000]), loudness(track[260000:])]
+    # The first shot is loud and the second makes no sound, yet it is never quiet.
+    assert halves[0] - halves[1] < 6
+    assert loudness(track[235000:240000]) - loudness(track[240000:245000]) < 6
+
+
+def worker_maths():
+    """Return windows() and shares() of the worker, whose libraries are not installed here."""
+    source = Path(__file__).parents[1] / "scripts/foley_worker.py"
+    tree = ast.parse(source.read_text())
+    wanted = [
+        node
+        for node in tree.body
+        if getattr(node, "name", "") in ("windows", "shares")
+        or (isinstance(node, ast.Assign) and "SHARED_SECONDS" in ast.dump(node))
+    ]
+    assert len(wanted) == 3
+    torch = SimpleNamespace(
+        ones=lambda shape, device: np.ones(shape),
+        zeros=lambda size, device: np.zeros(size),
+        linspace=lambda first, last, count, device: np.linspace(first, last, count),
+    )
+    names = dict(math=math, torch=torch)
+    exec(compile(ast.Module(wanted, []), str(source), "exec"), names)
+    return names["windows"], names["shares"]
+
+
+def test_the_windows_add_up_to_one_take_at_every_length():
+    windows, shares = worker_maths()
+    for quarter in range(4, 4 * 76):
+        whole = quarter / 4 + 0.25
+        seconds, starts = windows(whole)
+        size, length = int(seconds * 50), int(whole * 50)
+        spots = [min(round(start * 50), length - size) for start in starts]
+        total = np.zeros(length)
+        for spot, weight in zip(spots, shares(spots, size, None)):
+            total[spot : spot + size] += weight
+        # 13 and 15 seconds got up to half as much again where three windows meet.
+        assert np.allclose(total, 1), whole
+
+
+def test_a_faint_background_is_not_made_into_hiss():
+    loud, hiss = read(noise(5, 0.08)), read(noise(5, 0.0008))
+    mixed = sound_mix.layered(np.stack([loud, hiss], axis=1), 48000, [5])[:, 0]
+    assert loudness(mixed - loud) - loudness(hiss) == pytest.approx(18, abs=0.5)
+
+
+def test_one_silent_layer_leaves_the_other():
+    calm = read(noise(5))
+    for take in (layers(calm, 0 * calm), layers(0 * calm, calm)):
+        track = read(sound_mix.leveled(take, [2.5, 2.5]))
+        assert loudness(track) == pytest.approx(-22, abs=0.3)
+    assert sound_mix.leveled(layers(0 * calm, 0 * calm), [2.5, 2.5]) is None
 
 
 # -- the model ----------------------------------------------------------------------------------
@@ -320,16 +416,19 @@ def worker(seen, output=noise(5), code=0):
 
 
 ASK = module.SoundRequest(b"film", (40, 40), 16, "PRIVATE waves", "rain", 7)
+TAKE = layers(read(noise(5)), read(noise(5)))
 
 
 @pytest.mark.asyncio
 async def test_the_model_runs_once_in_a_closed_sandbox(place, caplog):
     caplog.set_level("INFO")
     seen, lease = [], Lease()
-    made = await backend(place, worker(seen), gpu_coordinator=lease).generate(ASK)
-    assert made == noise(5)
+    launcher = worker(seen, TAKE)
+    made = await backend(place, launcher, gpu_coordinator=lease).generate(ASK)
+    assert made == TAKE
     [(command, options, words)] = seen
-    assert words["shots"] == [40, 40] and words["sounds"] == "PRIVATE waves"
+    assert words["frames"] == 80 and words["layers"] == ["seen", "unseen"]
+    assert words["sounds"] == "PRIVATE waves"
     assert (words["steps"], words["guidance"], words["seed"]) == (25, 4.5, 7)
     line = " ".join(command)
     assert "--unshare-all" in line and "--clearenv" in line and options["env"] == {}
@@ -347,7 +446,8 @@ async def test_the_model_runs_once_in_a_closed_sandbox(place, caplog):
         (dict(disk_probe=lambda _: 1), noise(5), 0, "effects_disk_insufficient"),
         (dict(), noise(5), 1, "effects_worker_failed"),
         (dict(), None, 0, "effects_output_invalid"),
-        (dict(), noise(4), 0, "effects_output_invalid"),
+        (dict(), noise(5), 0, "effects_output_invalid"),
+        (dict(), TAKE[:-4000], 0, "effects_output_invalid"),
         (dict(), noise(5, rate=44100), 0, "effects_output_invalid"),
     ],
 )
@@ -371,6 +471,7 @@ async def test_a_run_that_fails_has_one_plain_reason(
         module.SoundRequest(b"f", (1300,), 16, "a", "b"),
         module.SoundRequest(b"f", (81,), 16, "", "b"),
         module.SoundRequest(b"f", (81,), 16, "a" * 501, "b"),
+        module.SoundRequest(b"f", (81,), 16, "a", "b", watched=None),
     ],
 )
 @pytest.mark.asyncio

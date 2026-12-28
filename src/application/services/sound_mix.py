@@ -13,6 +13,8 @@ LEVEL, PEAK = 0.079, 0.6
 MOST_UP = 8
 # Below this mean level (-66 dB) a take has no sound in it.
 FLOOR = 0.0005
+# How loud the unbroken background is beside what follows the picture.
+BACKGROUND = 1.0
 # How long the level takes to change from one shot to the next.
 GLIDE_SECONDS = 0.25
 # Nobody hears what is below this, yet it counts in the level of a take (Hz).
@@ -34,8 +36,8 @@ def mean_level(samples):
 def evened(samples, rate, lengths):
     """Return the samples with every shot halfway nearer to the level of the whole.
 
-    Shots are made apart, so the sea may be loud in one and faint in the next. The gain glides from
-    one shot to the next.
+    What is seen in two shots differs, so the sea may be loud in one and faint in the next. The gain
+    glides from one shot to the next.
     """
     whole, start, times, gains = mean_level(samples), 0.0, [], []
     for length in lengths:
@@ -50,24 +52,39 @@ def evened(samples, rate, lengths):
     return samples * np.interp(places, times, gains)[:, None]
 
 
+def layered(samples, rate, lengths):
+    """Return one channel of [what follows the picture, the background that never saw it].
+
+    The background has no cuts, and it is laid under all shots at one level. What follows the
+    picture changes at every cut, which nobody hears once the background goes on under it.
+    """
+    seen, unseen = samples[:, :1], samples[:, 1:]
+    if mean_level(seen) < FLOOR:
+        return unseen
+    seen, level = evened(seen, rate, lengths), mean_level(unseen)
+    if level < FLOOR:
+        return seen
+    return seen + unseen * min(MOST_UP, BACKGROUND * mean_level(seen) / level)
+
+
 def leveled(content, lengths=()):
     """Return an s16 WAV at the usual level, or None when nothing can be heard in it.
 
-    ``lengths`` are the seconds of every shot of the clip.
+    A take of two channels has its background apart (``layered``); ``lengths`` are the seconds of
+    every shot of the clip.
     """
     info = wav_info(content)
     if (info.format_tag, info.bits) != (PCM, 16):
         raise ValueError("wav_invalid")
     samples = np.asarray(samples_of(content, info), dtype=np.float64) / FULL
     samples = audible(samples.reshape(-1, info.channels), info.sample_rate)
+    if info.channels == 2:
+        samples = layered(samples, info.sample_rate, lengths)
     level = mean_level(samples)
     if level < FLOOR:
         return None
-    if len(lengths) > 1:
-        samples = evened(samples, info.sample_rate, lengths)
-        level = mean_level(samples)
     # Knocks and cracks stay below the peak; only the last few samples in ten thousand are cut.
     loudest = float(np.quantile(np.abs(samples), 0.9998))
     samples *= min(LEVEL / level, PEAK / loudest, MOST_UP)
     pcm = np.round(np.clip(samples, -PEAK, PEAK) * (FULL - 1)).astype("<i2")
-    return pcm16_wav(pcm.tobytes(), info.sample_rate, info.channels)
+    return pcm16_wav(pcm.tobytes(), info.sample_rate, 1)

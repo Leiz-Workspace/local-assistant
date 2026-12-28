@@ -989,3 +989,19 @@ Hai thẻ duyệt trước đó hết hạn sau 5 phút mà chưa được bấm
 - Trang ghi "Đang kiểm tra video trước khi lưu…" ở bước này; trước đây dòng "Đang ghép các khung hình" đứng yên tới lúc xong.
 
 **Rollback:** hoàn tác commit. Không có cờ và không có migration.
+
+### 17.3 Cảnh chỉ có nơi chốn: cắt các góc từ một ảnh lớn (2026-12-29)
+
+**Vấn đề:** chủ dự án xem clip hoàng hôn 30 giây và thấy các góc quay không khớp nhau. Mỗi góc là một lần FLUX.2 vẽ lại ảnh đầu, nên bờ biển, mặt trời và màu trời đổi theo từng cảnh. Khoảng cách màu (Lab) so với cảnh 1 của năm cảnh sau là 3,4, 24,2, 6,0, 23,9 và 7,5.
+
+**Quyết định:** khi clip chỉ quay một nơi, FLUX.2 vẽ một ảnh lớn 1024 × 640 và mọi cảnh là một phần của ảnh đó, từ 55% tới 100% bề ngang. Mặt trời và đường chân trời vì vậy luôn ở một chỗ.
+
+- CORE trả lời một câu hỏi đóng khi chia cảnh: chủ thể là người, con vật, xe, nhân vật, đồ vật, nơi chốn, thiên nhiên hay thời tiết. Ba loại cuối đi theo cách mới.
+- Clip có người, con vật hoặc xe giữ cách cũ, vì ở đó cần góc máy mới, không chỉ cần phóng to.
+- Đã thử vẽ lại từng phần cho nét hơn: ảnh đổi sang màu cam và tăng tương phản, nên không dùng.
+- Đo câu hỏi trên 18 câu với CORE thật: 16 đúng. Sai: "phố cổ Hội An về đêm, đèn lồng" (theo cách cũ) và "đàn chim bay qua hồ lúc hoàng hôn" (theo cách mới).
+
+- Clip hai cảnh nhảy thẳng tới phần 55%, và không có hai cảnh liền nhau nào trùng quá 60% khung hình, để chỗ cắt không giống một cú giật.
+- Đã vẽ thử bốn nơi với FLUX.2 (biển, mái ngói phố cổ, thác nước, mái nhà gỗ trong tuyết), khoảng 17 giây cho cả sáu góc thay vì sáu lần vẽ. Mặt trời, con thác và dãy nhà giữ nguyên giữa các góc.
+
+**Giới hạn:** ở cảnh ít điểm mốc như mặt biển, các góc trông khá giống nhau. Sóng vẫn bắt đầu lại ở mỗi chỗ cắt, vì mỗi cảnh được quay riêng. Chưa quay clip thật bằng cách này.

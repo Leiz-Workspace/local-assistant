@@ -28,6 +28,7 @@ def answer(count=3, **over):
         category="none",
         setting="A quiet fishing harbour at dawn.",
         subject="a small blue wooden boat",
+        about="vehicle",
         shots=[shot() for _ in range(count)],
     )
     return json.dumps(value | over)
@@ -42,7 +43,8 @@ def test_the_shots_are_written_in_one_closed_call(caplog):
     caplog.set_level("INFO")
     core = Core(answer())
     scene = write(core)
-    assert set(scene) == {"setting", "subject", "shots"} and len(scene["shots"]) == 3
+    assert set(scene) == {"setting", "subject", "place_only", "shots"}
+    assert len(scene["shots"]) == 3 and scene["place_only"] is False
     # The first picture is the source of all the others, whatever view CORE chose.
     assert [row["view"] for row in scene["shots"]] == ["wide shot"] + ["close-up"] * 2
     ((messages, options),) = core.calls
@@ -54,6 +56,11 @@ def test_the_shots_are_written_in_one_closed_call(caplog):
     shots = options["schema"]["properties"]["shots"]
     assert shots["minItems"] == shots["maxItems"] == 3
     assert "PRIVATE" not in caplog.text and "harbour" not in caplog.text
+
+
+@pytest.mark.parametrize("about, alone", [("weather", True), ("animal", False)])
+def test_a_place_without_anyone_in_it_is_known(about, alone):
+    assert write(Core(answer(about=about)))["place_only"] is alone
 
 
 @pytest.mark.parametrize(
@@ -72,6 +79,7 @@ def test_the_shots_are_written_in_one_closed_call(caplog):
         answer(shots=[shot(), shot(), shot(motion="cánh buồm")]),
         answer(setting="x" * 301),
         answer(subject=5),
+        answer(about="sea"),
         InferenceFailure("PRIVATE", code="gateway", status_code=503),
         TimeoutError(),
     ],

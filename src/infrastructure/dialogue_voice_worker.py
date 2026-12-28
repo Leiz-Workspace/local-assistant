@@ -18,6 +18,23 @@ LEVEL, PEAK = 0.1, 0.89
 # Quieter than this at either end is silence; a short margin of it stays.
 SILENCE, MARGIN = 0.008, 0.04
 MODEL = "/model"
+SHORT_WORDS = 5
+
+
+def keeping_mark(phonemes, line):
+    """Return the reader of written words into sounds that keeps a ? or ! at the end of a short line.
+
+    The voice model turns the mark of a line under five words into a full stop, so "Thật à?" was
+    read as a statement.
+    """
+    mark = line.rstrip()[-1:]
+    short = mark in ("?", "!") and len(line.split()) < SHORT_WORDS
+
+    def read(text):
+        sounds = phonemes(text)
+        return sounds[:-1] + mark if short and sounds.endswith(".") else sounds
+
+    return read
 
 
 def finished(samples, speed, np, soxr):
@@ -42,11 +59,12 @@ def main():
     """Load the model once and write one WAV per line."""
     import numpy as np
     import soxr
-    from vieneu.v3turbo import V3TurboVieNeuTTS
+    from vieneu import v3turbo
 
     with open("/job/lines.json", encoding="utf-8") as stream:
         lines = json.load(stream)
-    engine = V3TurboVieNeuTTS(
+    phonemes = v3turbo.phonemize_text_with_emotions
+    engine = v3turbo.V3TurboVieNeuTTS(
         backbone_repo=MODEL,
         onnx_dir=f"{MODEL}/onnx_update",
         device="cpu",
@@ -59,6 +77,7 @@ def main():
         raise ValueError("rate")
     for index, line in enumerate(lines):
         np.random.seed(SEED + index)
+        v3turbo.phonemize_text_with_emotions = keeping_mark(phonemes, line["text"])
         samples = engine.infer(line["text"], voice=line["voice"])
         content = finished(samples, line["speed"], np, soxr)
         with wave.open(f"/out/{index:02d}.wav", "wb") as output:

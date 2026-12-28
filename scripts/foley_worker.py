@@ -1,9 +1,12 @@
 """Make the sounds of one finished clip with HunyuanVideo-Foley XXL (ADR-241).
 
 The host starts this once per clip in a bubblewrap sandbox without a network. It reads
-/in/request.json and /in/video.mp4, watches every shot of the clip on its own, makes the sound of all
-shots in one batch and writes /out/sounds.wav (s16, 48 kHz, mono, exactly as long as the clip) and
-/out/receipt.json. The blocks of the model stay in the mapped weight file and come to the GPU one at a
+/in/request.json and /in/video.mp4 and writes /out/sounds.wav (s16, 48 kHz, exactly as long as the
+clip) and /out/receipt.json. A long clip is heard through windows that share a few seconds; at every
+step what the model wants in the shared seconds is blended, so the clip has one take without seams.
+
+request["layers"] says which takes there are, one channel each: "seen" watches the picture, "unseen"
+knows the words only, so no cut and no moving mouth can change it. The blocks of the model stay in the mapped weight file and come to the GPU one at a
 time, so CORE keeps its place. Nothing it prints is kept.
 """
 # /// script
@@ -52,8 +55,15 @@ import wave
 CODE, MODELS, IN, OUT = "/opt/foley", "/models", "/in", "/out"
 RATE = 48000
 SEE_FPS, MOVE_FPS = 8, 25
-# Every shot sounds this much longer than its picture and fades into the next one.
-OVERLAP_SECONDS = 0.25
+# The model learned from takes of eight seconds.
+WINDOW_SECONDS, SHARED_SECONDS = 8, 3
+# Windows the model works on at once, each with and without its words. All thirty of a clip of 75 s
+# came within 12 MiB of the allowed GPU memory.
+MOST_ROWS = 24
+# The take runs on a little after the last picture.
+TAIL_SECONDS = 0.25
+# The decoder gets a long take in parts; what it makes near the edge of a part is left out.
+PART, MARGIN = 200, 48
 SEE_BATCH, MOVE_BATCH = 4, 2
 
 sys.path.insert(0, CODE)
@@ -125,27 +135,37 @@ def places(count, fps, wanted_fps, seconds):
     return [min(count - 1, math.ceil(tick * fps / wanted_fps)) for tick in range(ticks)]
 
 
-def shots_of(path, counts):
-    """Yield the RGB frames of one shot after the other."""
+def windows(seconds):
+    """Return the length of the windows over a take and the second each one starts at."""
+    if seconds <= WINDOW_SECONDS:
+        return seconds, [0.0]
+    last = seconds - WINDOW_SECONDS
+    steps = math.ceil(last / (WINDOW_SECONDS - SHARED_SECONDS))
+    return WINDOW_SECONDS, [last * step / steps for step in range(steps + 1)]
+
+
+def pictures(path, spans):
+    """Yield the RGB frames of one window (first frame, count) after the other."""
+    kept, read = {}, 0
     with av.open(path) as container:
         frames = container.decode(video=0)
-        for count in counts:
-            shot = [
-                frame.to_ndarray(format="rgb24")
-                for _, frame in zip(range(count), frames)
-            ]
-            if len(shot) != count:
+        for first, count in spans:
+            for _, frame in zip(range(first + count - read), frames):
+                kept[read] = frame.to_ndarray(format="rgb24")
+                read += 1
+            kept = {place: frame for place, frame in kept.items() if place >= first}
+            if len(kept) != count:
                 raise ValueError("frames")
-            yield shot
+            yield [kept[place] for place in sorted(kept)]
 
 
-def watch(manager, path, counts, fps, seconds, device):
-    """Return what is seen and how it moves, for all shots at once."""
+def watch(manager, path, spans, fps, seconds, device):
+    """Return what is seen and how it moves, for all windows at once."""
     from PIL import Image
 
     model, prepare = manager.get_siglip2_components()
     seen = []
-    for shot in shots_of(path, counts):
+    for shot in pictures(path, spans):
         chosen = places(len(shot), fps, SEE_FPS, seconds)
         ready = {i: prepare(Image.fromarray(shot[i])) for i in sorted(set(chosen))}
         batch = torch.stack([ready[i] for i in chosen])
@@ -158,7 +178,7 @@ def watch(manager, path, counts, fps, seconds, device):
     manager._unload_model("siglip2")
     model, prepare = manager.get_syncformer_components()
     moved = []
-    for shot in shots_of(path, counts):
+    for shot in pictures(path, spans):
         chosen = places(len(shot), fps, MOVE_FPS, seconds)
         ready = prepare(
             torch.from_numpy(np.stack([shot[i] for i in sorted(set(chosen))])).permute(
@@ -222,9 +242,26 @@ def load_model(cfg, device):
     return model
 
 
-def imagine(model, cfg, seen, moved, words, seconds, request, device):
-    """Return the latent sound of every shot."""
-    count, settings = len(seen), cfg.diffusion_config
+def shares(spots, size, device):
+    """Return the weight of every window over its own length; together they are one everywhere."""
+    weights = torch.ones((len(spots), size), device=device)
+    for one, (left, right) in enumerate(zip(spots, spots[1:])):
+        both = left + size - right
+        ramp = torch.linspace(0, 1, both + 2, device=device)[1:-1]
+        weights[one, -both:] *= 1 - ramp
+        weights[one + 1, :both] *= ramp
+    # Three windows meet where the takes of some lengths overlap by more than half.
+    whole = torch.zeros(spots[-1] + size, device=device)
+    for spot, weight in zip(spots, weights):
+        whole[spot : spot + size] += weight
+    for spot, weight in zip(spots, weights):
+        weight /= whole[spot : spot + size]
+    return weights
+
+
+def imagine(model, cfg, sights, words, whole, seconds, starts, request, device):
+    """Return one latent take per layer; ``sights`` holds what each one sees and how it moves."""
+    settings, shape = cfg.diffusion_config, cfg.model_config.model_kwargs
     scheduler = FlowMatchDiscreteScheduler(
         shift=settings.sample_flow_shift,
         reverse=settings.flow_reverse,
@@ -234,56 +271,65 @@ def imagine(model, cfg, seen, moved, words, seconds, request, device):
         flux_max_shift=settings.flux_max_shift,
     )
     scheduler.set_timesteps(request["steps"], device=device)
-    shape = cfg.model_config.model_kwargs
     generator = torch.Generator(device).manual_seed(request["seed"])
     latents = torch.randn(
-        (count, shape.audio_vae_latent_dim, int(seconds * shape.audio_frame_rate)),
+        (len(sights), shape.audio_vae_latent_dim, int(whole * shape.audio_frame_rate)),
         generator=generator,
         dtype=torch.bfloat16,
         device=device,
     )
-    no_sight = model.get_empty_clip_sequence(bs=count, len=seen.shape[1]).to(device)
-    no_move = model.get_empty_sync_sequence(bs=count, len=moved.shape[1]).to(device)
+    size = int(seconds * shape.audio_frame_rate)
+    spots = [round(start * shape.audio_frame_rate) for start in starts]
+    spots = [min(spot, latents.shape[2] - size) for spot in spots]
+    weights = shares(spots, size, device)
+    count = len(sights) * len(spots)
+    see_ticks = math.ceil(seconds * SEE_FPS)
+    move_ticks = (math.ceil(seconds * MOVE_FPS) - 16) // 8 * 8 + 8
+    no_sight = model.get_empty_clip_sequence(bs=len(spots), len=see_ticks).to(device)
+    no_move = model.get_empty_sync_sequence(bs=len(spots), len=move_ticks).to(device)
+    nothing = (no_sight, no_move)
+    seen, moved = zip(*(sight or nothing for sight in sights))
     given = dict(
         cond=words.repeat_interleave(count, dim=0),
-        clip_feat=torch.cat([no_sight, seen]),
-        sync_feat=torch.cat([no_move, moved]),
+        clip_feat=torch.cat([no_sight] * len(sights) + list(seen)),
+        sync_feat=torch.cat([no_move] * len(sights) + list(moved)),
     )
     for step in scheduler.timesteps:
-        doubled = scheduler.scale_model_input(torch.cat([latents] * 2), step)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            result = model(
-                x=doubled, t=step.repeat(2 * count), return_dict=True, **given
-            )["x"]
+        parts = [take[None, :, p : p + size] for take in latents for p in spots]
+        doubled = scheduler.scale_model_input(torch.cat(parts * 2), step)
+        done = []
+        for rows in (slice(p, p + MOST_ROWS) for p in range(0, 2 * count, MOST_ROWS)):
+            part = doubled[rows]
+            some = {name: value[rows] for name, value in given.items()}
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                done.append(
+                    model(x=part, t=step.repeat(len(part)), return_dict=True, **some)[
+                        "x"
+                    ]
+                )
+        result = torch.cat(done)
         plain, led = result.float().chunk(2)
-        latents = scheduler.step(
-            plain + request["guidance"] * (led - plain),
-            step,
-            latents,
-            return_dict=False,
-        )[0]
+        wanted = plain + request["guidance"] * (led - plain)
+        flow = torch.zeros_like(latents, dtype=torch.float32)
+        for one, part in enumerate(wanted):
+            layer, window = divmod(one, len(spots))
+            place = slice(spots[window], spots[window] + size)
+            flow[layer, :, place] += part * weights[window]
+        latents = scheduler.step(flow, step, latents, return_dict=False)[0]
     return latents
 
 
-def joined(sounds, counts, fps):
-    """Return one track: every shot at its place, each fading into the next."""
-    total = round(sum(counts) * RATE / fps)
-    overlap = round(OVERLAP_SECONDS * RATE)
-    track = np.zeros(total + 2 * overlap, np.float32)
-    ramp = np.sin(np.linspace(0, np.pi / 2, overlap, dtype=np.float32))
-    start = 0
-    for index, (sound, count) in enumerate(zip(sounds, counts)):
-        length = round(count * RATE / fps) + overlap
-        part = np.zeros(length, np.float32)
-        kept = min(length, len(sound))
-        part[:kept] = sound[:kept]
-        if index:
-            part[:overlap] *= ramp
-        part[-overlap:] *= ramp[::-1]
-        place = round(start * RATE / fps)
-        track[place : place + length] += part
-        start += count
-    return track[:total]
+def heard(decoder, take, frames):
+    """Return the samples of one latent take, exactly ``frames`` of them."""
+    parts = []
+    for start in range(0, take.shape[1], PART):
+        first = max(0, start - MARGIN)
+        some = take[None, :, first : start + PART + MARGIN].float()
+        sound = decoder.decode(some).float().cpu().numpy().reshape(-1)
+        rate = len(sound) // some.shape[2]
+        parts.append(sound[(start - first) * rate :][: PART * rate])
+    sound = np.concatenate(parts)[:frames]
+    return np.pad(sound, (0, frames - len(sound)))
 
 
 def main():
@@ -296,8 +342,11 @@ def main():
     torch.cuda.set_per_process_memory_fraction(
         min(1.0, request["max_vram_mib"] * 2**20 / total)
     )
-    counts, fps = request["shots"], request["fps"]
-    seconds = max(counts) / fps + OVERLAP_SECONDS
+    count, fps, layers = request["frames"], request["fps"], request["layers"]
+    whole = count / fps + TAIL_SECONDS
+    seconds, starts = windows(whole)
+    firsts = [min(count - 1, round(start * fps)) for start in starts]
+    spans = [(at, min(count - at, math.ceil(seconds * fps))) for at in firsts]
     manager = model_utils.OffloadModelManager(
         f"{MODELS}/hunyuan-foley",
         f"{CODE}/configs/hunyuanvideo-foley-xxl.yaml",
@@ -306,7 +355,10 @@ def main():
     )
     cfg = manager.cfg
     with torch.inference_mode():
-        seen, moved = watch(manager, f"{IN}/video.mp4", counts, fps, seconds, device)
+        sight = None
+        if "seen" in layers:
+            sight = watch(manager, f"{IN}/video.mp4", spans, fps, seconds, device)
+        sights = [sight if layer == "seen" else None for layer in layers]
         limit = cfg.model_config.model_kwargs.text_length
         words = read_words(
             manager, [request["avoid"], request["sounds"]], limit, device
@@ -315,26 +367,25 @@ def main():
         torch.cuda.empty_cache()
         watched = time.monotonic()
         model = load_model(cfg, device)
-        latents = imagine(model, cfg, seen, moved, words, seconds, request, device)
+        latents = imagine(
+            model, cfg, sights, words, whole, seconds, starts, request, device
+        )
         del model
         gc.collect()
         torch.cuda.empty_cache()
         decoder = manager.get_dac_model()
-        sounds = [
-            decoder.decode(one[None].float()).float().cpu().numpy().reshape(-1)
-            for one in latents
-        ]
-    track = joined(sounds, counts, fps)
+        frames = round(count * RATE / fps)
+        track = np.stack([heard(decoder, take, frames) for take in latents], axis=1)
     if not np.isfinite(track).all():
         raise ValueError("sound")
     pcm = np.round(np.clip(track, -1, 1) * 32767).astype("<i2")
     with wave.open(f"{OUT}/sounds.wav", "wb") as target:
-        target.setnchannels(1)
+        target.setnchannels(len(layers))
         target.setsampwidth(2)
         target.setframerate(RATE)
         target.writeframes(pcm.tobytes())
     receipt = dict(
-        frames=len(pcm),
+        frames=frames,
         watch_seconds=round(watched - started, 1),
         seconds=round(time.monotonic() - started, 1),
         peak_cuda_reserved_mib=torch.cuda.max_memory_reserved() >> 20,

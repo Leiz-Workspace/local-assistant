@@ -84,6 +84,26 @@ Thử trong app với bản `fd46426c`: khung `/video` có "Có nhạc nền", v
 
 **Sửa:** clip bắt đầu từ chỗ nhạc đạt một phần mười mức to nhất của bản. Với bốn bản nhạc mới làm, chỗ nghe rõ đầu tiên chuyển từ 0,3; 0,1; 0,2 và 0,4 giây về 0. Quay lại clip hoàng hôn trên bản `948e0fb6` (2026-12-28 16:59, chủ dự án bấm duyệt): nhạc nghe rõ từ giây 0,05, trước khi sửa là 0,4; không khung nào trong 8 khung xem lại bị chặn.
 
+### 3.2 Sửa sau khi chủ dự án xem clip hội thoại (2026-12-29)
+
+Chủ dự án nêu bốn lỗi: có giọng như tiếng Trung ở nền, một nhân vật có ba cánh tay, lời nói không nhấn nhá, khẩu hình không khớp tiếng Việt. Hai lỗi đầu có nguyên nhân sửa được trong mã. Hai lỗi sau là giới hạn của model đang dùng.
+
+| Lỗi | Nguyên nhân | Cách làm mới |
+|---|---|---|
+| Giọng lạ ở nền | model tiếng động thấy miệng cử động nên tự tạo tiếng nói | clip có lời thoại được làm tiếng mà không nhìn hình; nền nào nhắc tới tiếng người thì bị bỏ (ADR-241 §4.1) |
+| Ba cánh tay | ảnh gần được vẽ kèm cử chỉ của câu nói đầu, và FLUX.2 vẽ hai thời điểm của cử chỉ đó vào một ảnh | ảnh gần là chân dung đầu và vai, không có cử chỉ; kịch bản chỉ được ghi cử động của mặt và đầu |
+| Lời nói đều đều | VieNeu v3 Turbo không có tham số cảm xúc; các tham số đã thử không đổi cao độ rõ rệt. Phần chuẩn hóa còn làm mất dấu "?" và "!" ở câu dưới năm từ | giữ lại hai dấu đó; ưu tiên các giọng có kiểu nói chuyện tự nhiên, và người trẻ không bao giờ có giọng trầm hơn người lớn tuổi hơn cùng giới, cùng miền khi còn đủ giọng; câu thoại ngắn, như người thật nói. **Chưa giải quyết được phần nhấn nhá** |
+| Khẩu hình | Wan2.2 không nhận âm thanh, nên miệng không thể khớp với ngôn ngữ nào | **chưa sửa**; cần một model quay theo âm thanh, chủ dự án quyết định |
+
+Đo ảnh gần với FLUX.2, 8 nhân vật có cử chỉ dễ gây lỗi (khoanh tay rồi giơ thìa, cầm cốc và vẫy tay…), mỗi cách 3 số ngẫu nhiên, đếm bằng mắt:
+
+| Cách vẽ | Thừa tay rõ ràng | Bàn tay không rõ của ai |
+|---|---|---|
+| Cũ, kèm cử chỉ | 3 trong 24 | 4 trong 24 |
+| Mới, đầu và vai | 0 trong 24 | 0 trong 24, không ảnh nào thấy bàn tay |
+
+Mặt, tóc và quần áo vẫn khớp với ảnh cả nhóm. Đổi lại, các ảnh gần có nét mặt mở đầu giống nhau hơn; cử động của mặt đến từ lúc quay.
+
 ## 4. An toàn
 
 - Yêu cầu bị từ chối theo cùng các nhóm với tạo ảnh và video; người thật nổi tiếng cũng bị từ chối.

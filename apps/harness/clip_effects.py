@@ -58,11 +58,18 @@ WORDS_QUESTION = (
 )
 
 
-# Without this a talk got murmuring people under its real voices.
+# Without this a talk got murmuring people under its real voices. The model does not see this clip, so
+# a sound that has to meet the picture would come at the wrong moment.
 SPOKEN_NOTE = (
-    "\nThe people in this scene talk, and their voices are recorded apart. Never name talking, "
-    "chatting or voices: the main sound is something else in the scene, such as what the people "
-    "touch or use. voices is false."
+    "\nThe people in this scene talk, and their voices are recorded apart. Never name people, "
+    "talking, chatting or voices, nor what these people do or touch: the main sound is what this "
+    "place itself sounds like around them, from things out of sight. voices is false."
+)
+# CORE still answered "murmur of coffee shop chatter" for a cafe, which the model makes as speech.
+PEOPLE = re.compile(
+    r"\b(?:chat\w*|murmur\w*|talk\w*|voices?|speech|speaking|whisper\w*|laugh\w*|crowds?"
+    r"|conversations?|people|babble|shout\w*|sing\w*)\b",
+    re.I,
 )
 STEADY = re.compile(
     r"^(?:(?:the|a|constant|steady|soft|softly|quiet|gentle|low) )+", re.I
@@ -99,6 +106,10 @@ def read_words(raw, spoken=False):
         " ".join(answer[name].split()).strip(" .,") for name in ("sounds", "background")
     )
     background = STEADY.sub("", background)
+    if spoken:
+        background = "" if PEOPLE.search(background) else background
+        if PEOPLE.search(sounds):
+            sounds, background = background, ""
     if background:
         sounds += f", over the constant soft {background[0].lower()}{background[1:]}"
     words = SoundWords(
@@ -165,7 +176,13 @@ class ClipEffects:
         try:
             sounds = await self.take(
                 SoundRequest(
-                    media.content, tuple(shots), fps, words.sounds, words.avoid
+                    media.content,
+                    tuple(shots),
+                    fps,
+                    words.sounds,
+                    words.avoid,
+                    # A mouth that moves would get a second voice (ADR-241 §4).
+                    watched=not beside.startswith("voice"),
                 )
             )
             lengths = [count / fps for count in shots]
