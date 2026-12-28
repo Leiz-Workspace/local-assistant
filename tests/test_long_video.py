@@ -6,9 +6,11 @@ the real host rules. CORE, the image model, the worker and FFmpeg are fakes.
 """
 
 import asyncio
+import io
 import json
 
 import pytest
+from PIL import Image as Picture
 
 from apps.harness import generation as generation_module
 from apps.harness.media_review import REVIEW_FRAMES, MediaReview
@@ -184,6 +186,57 @@ async def test_thirty_seconds_become_six_shots_of_one_place(rig, caplog):
     r.assert_clean()
     for private in ("PRIVATE", "harbour", "boat"):
         assert private not in caplog.text
+
+
+def test_the_shots_of_a_place_keep_its_sun_and_its_horizon():
+    image = Picture.new("RGB", (1024, 640), (240, 150, 60))
+    image.paste((40, 60, 90), (0, 320, 1024, 640))
+    image.paste((255, 255, 200), (487, 270, 537, 320))
+    content = io.BytesIO()
+    image.save(content, "PNG")
+    pictures = module.parts_of(content.getvalue(), 6, 832, 512)
+    assert len(set(pictures)) == 6
+    for picture in pictures:
+        with Picture.open(io.BytesIO(picture)) as part:
+            assert part.size == (832, 512)
+            colours = {colour for _, colour in part.getcolors(2**20)}
+        # Sky, sea and sun are in every one of them.
+        assert {(240, 150, 60), (40, 60, 90), (255, 255, 200)} <= colours
+    assert len(module.PARTS) == shot_count(VIDEO_MAX_SECONDS) - 2
+
+
+@pytest.mark.parametrize("total", range(2, shot_count(VIDEO_MAX_SECONDS) + 1))
+def test_no_two_neighbours_show_nearly_the_same_part(total):
+    boxes = []
+    for share, across, down in module.cuts(total):
+        left, top = (1 - share) * across, (1 - share) * down
+        boxes.append((left, top, left + share, top + share))
+    assert len(boxes) == total
+    for one, two in zip(boxes, boxes[1:]):
+        wide = min(one[2], two[2]) - max(one[0], two[0])
+        high = min(one[3], two[3]) - max(one[1], two[1])
+        areas = [(box[2] - box[0]) * (box[3] - box[1]) for box in (one, two)]
+        # The share of both pictures together that is in both of them.
+        assert wide * high / (sum(areas) - wide * high) < 0.6
+
+
+@pytest.mark.asyncio
+async def test_a_place_is_drawn_once_and_cut_into_its_shots(rig):
+    r = rig(core=Core(answer(6, about="nature")))
+    identifier = r.start(clip())
+    row = await r.until(identifier, "awaiting_approval")
+    (drawn,) = r.image.calls
+    assert drawn.kind == "image" and drawn.prompt.startswith("Wide shot: ")
+    assert max(drawn.width, drawn.height) == module.LONGEST_SIDE
+    assert module.large_size(832, 512) == (1024, 640)
+    assert module.large_size(512, 832) == (640, 1024)
+    # The safety check sees every opening picture.
+    (screened,) = r.screened
+    assert len(screened) == 6
+    r.decide(row)
+    row = await r.until(identifier, *FINAL)
+    assert row["state"] == "succeeded", row
+    assert r.host.pictures[0] == screened
 
 
 @pytest.mark.asyncio

@@ -26,7 +26,7 @@ import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
 import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, visibleJobs } from "./gpu_jobs.js";
-import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, WISH_CHARS, applyVideo, clipMinutes, clipShots, clipWish, createVideoTracker, earlierClip, firstFramePictures, lengthHint, mentionsClip, namedSeconds, onHost, readClipValues, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest } from "./video_job.js";
+import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, WISH_CHARS, applyVideo, clipMinutes, clipShots, clipWish, createVideoTracker, earlierClip, firstFramePictures, lengthHint, mentionsClip, mentionsSound, namedSeconds, onHost, readClipValues, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest } from "./video_job.js";
 import { uploadFirstFrame, videoForm } from "./ui/video_view.js";
 
 const DRAFT = "draft";
@@ -1053,15 +1053,18 @@ async function checkClip({ key, text, attachments, command = null, earlier = {},
   else composer.sendPlain({ text, attachments });
 }
 
-/** The form for a /video command; the server reads the description first when it names a time. */
+/** Whether a description says how the clip is to sound, on a host that can follow it. */
+const namesSound = (text) => Boolean(videoAbility?.effects) && mentionsSound(text);
+
+/** The form for a /video command; the server reads the description first when it names a time or sounds. */
 function openVideoCommand({ command, earlier = {}, ...asked }) {
-  if (videoAbility.available && !isBusy(asked.key) && namedSeconds(command) !== null) checkClip({ command, earlier, ...asked });
+  if (videoAbility.available && !isBusy(asked.key) && (namedSeconds(command) !== null || namesSound(command))) checkClip({ command, earlier, ...asked });
   else openVideoForm({ ...earlier, prompt: command, attachments: asked.attachments, parent: asked.parent, draft: asked.draft });
 }
 
-/** The form for the composer's chip; a time that is not surely the length is read as for /video. */
+/** The form for the composer's chip; sounds, and a time that is not surely the length, are read as for /video. */
 function openVideoChip({ text, attachments, ...wish }) {
-  if (wish.seconds === null) openVideoCommand({ key: activeId() || DRAFT, text, command: wish.prompt, earlier: wish, attachments, draft: true });
+  if (wish.seconds === null || namesSound(wish.prompt)) openVideoCommand({ key: activeId() || DRAFT, text, command: wish.prompt, earlier: wish, attachments, draft: true });
   else openVideoForm({ ...wish, attachments, draft: true });
 }
 
@@ -2197,7 +2200,7 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
     const shots = answer.talk ? 1 : clipShots(capability, request.seconds);
     addNode(nodes, { id: userId, convId: conversationId, parent: parent ?? (draft ? conversation.currNode : null), children: [], role: "user", content: `/video ${request.prompt}`, attachments: file ? [file] : [], skill: null, createdAt: now });
     const assistantId = newId();
-    addNode(nodes, { id: assistantId, convId: conversationId, parent: userId, children: [], role: "assistant", content: "", reasoning: "", status: "done", createdAt: now + 1, video: { ...shown, id: jobId, width: request.width, height: request.height, seconds: request.seconds ?? null, ...(answer.talk ? { talk: true } : {}), ...(answer.music ? { music: true, musicKind: request.music } : {}), ...(shots > 1 ? { shots } : {}), minutes: clipMinutes(capability, request.seconds), picture: answer.picture ? { id: answer.picture.id, name: answer.picture.name } : null } });
+    addNode(nodes, { id: assistantId, convId: conversationId, parent: userId, children: [], role: "assistant", content: "", reasoning: "", status: "done", createdAt: now + 1, video: { ...shown, id: jobId, width: request.width, height: request.height, seconds: request.seconds ?? null, ...(answer.talk ? { talk: true } : {}), ...(answer.music ? { music: true, musicKind: request.music } : {}), ...(!capability.effects ? {} : answer.effects ? { effectsKind: request.effects } : { effects: false }), ...(shots > 1 ? { shots } : {}), minutes: clipMinutes(capability, request.seconds), picture: answer.picture ? { id: answer.picture.id, name: answer.picture.name } : null } });
     message = nodes.get(assistantId);
     conversation.currNode = assistantId;
     if (conversation.title === "Hội thoại mới") conversation.title = titleFrom(request.prompt);

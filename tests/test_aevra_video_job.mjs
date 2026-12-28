@@ -10,7 +10,7 @@ const AEVRA = "../apps/harness/static/aevra";
 const {
   HOST_ONLY_TEXT, LOST, LOST_CONTACT_ERRORS, MAX_ERROR_POLL_MS, MAX_PICTURE_BYTES, MAX_POLL_MS, STATE_TEXT, VIDEO_JOBS_KEY,
   applyVideo, createVideoTracker, firstFramePictures, nextVideoPoll, onHost, sizeLabel, videoCapability, videoCommand,
-  videoErrorText, videoJobView, videoLine, videoRequest, videoSlashCommand, videoWish, clipWish, mentionsClip, videoScript,
+  videoErrorText, videoJobView, videoLine, videoRequest, videoSlashCommand, videoWish, clipWish, mentionsClip, mentionsSound, SOUND_UNREAD, videoScript,
   clipMinutes, clipShots, earlierClip, lengthHint, longestClip, namedSeconds, readClipValues,
 } = await import(`${AEVRA}/video_job.js`);
 const { ERRORS } = await import(`${AEVRA}/api.js`);
@@ -36,7 +36,7 @@ test("no video block in /status means no capability, no command and no menu entr
 });
 
 test("the capability takes sizes, seconds and minutes from the server", () => {
-  assert.deepEqual(READY, { available: true, reason: null, sizes: [{ width: 832, height: 480 }, { width: 480, height: 832 }], seconds: 5, fps: 16, minutes: 13, talk: null, music: false });
+  assert.deepEqual(READY, { available: true, reason: null, sizes: [{ width: 832, height: 480 }, { width: 480, height: 832 }], seconds: 5, fps: 16, minutes: 13, talk: null, music: false, effects: false });
   assert.equal(sizeLabel(READY.sizes[0]), "Ngang (832×480)");
   assert.equal(sizeLabel(READY.sizes[1]), "Dọc (480×832)");
 });
@@ -124,9 +124,9 @@ test("the server is asked only about a message that speaks of clips", () => {
 });
 
 test("the server's reading fills the form, anything else means no clip", () => {
-  assert.deepEqual(clipWish({ clip: { prompt: "mưa rơi", seconds: 3, portrait: true, from_picture: true } }), { prompt: "mưa rơi", seconds: 3, portrait: true, fromPicture: true, talk: false, music: false, musicKind: "" });
+  assert.deepEqual(clipWish({ clip: { prompt: "mưa rơi", seconds: 3, portrait: true, from_picture: true } }), { prompt: "mưa rơi", seconds: 3, portrait: true, fromPicture: true, talk: false, music: false, musicKind: "", effects: true, effectsKind: "", soundsSaid: null });
   assert.equal(clipWish({ clip: { prompt: "Bố: đi thôi", talk: true } }).talk, true);
-  assert.deepEqual(clipWish({ clip: { prompt: "", seconds: null, portrait: null, from_picture: false } }), { prompt: "", seconds: null, portrait: null, fromPicture: false, talk: false, music: false, musicKind: "" });
+  assert.deepEqual(clipWish({ clip: { prompt: "", seconds: null, portrait: null, from_picture: false } }), { prompt: "", seconds: null, portrait: null, fromPicture: false, talk: false, music: false, musicKind: "", effects: true, effectsKind: "", soundsSaid: null });
   for (const answer of [null, undefined, {}, { clip: null }, { clip: "x" }, { clip: { seconds: 3 } }]) assert.equal(clipWish(answer), null);
 });
 
@@ -570,6 +570,37 @@ test("background music is asked for, followed and credited", () => {
   assert.match(text("failed"), /không có nhạc nền/);
 });
 
+test("background sounds are on unless refused, then followed and credited", () => {
+  const able = videoCapability({ video: { ...STATUS.video, effects: true } });
+  assert.equal(able.effects, true);
+  const wanted = { prompt: "biển", width: 832, height: 480, seconds: 5, effects: true, effectsKind: " sóng vỗ ", capability: able };
+  assert.equal(videoRequest(wanted).body.effects, "sóng vỗ");
+  assert.equal("effects" in videoRequest({ ...wanted, effects: false }).body, false);
+  assert.equal(videoRequest({ ...wanted, effectsKind: "a".repeat(201) }).error, "clip_effects_too_long");
+  assert.equal(videoRequest({ ...wanted, capability: READY }).error, "clip_effects_unavailable");
+  for (const code of ["clip_effects_too_long", "clip_effects_unavailable"]) assert.match(videoErrorText(code), VIETNAMESE);
+  const read = (clip, earlier) => readClipValues({ text: "biển", wish: clipWish({ clip: { prompt: "biển", ...clip } }), earlier });
+  assert.deepEqual([read({ effects: "" }).effects, read({}).effects, read({ effects: null }).effects], [true, true, false]);
+  assert.equal(read({ effects: "sóng" }).effectsKind, "sóng");
+  // An edited question keeps the choice of its clip until it names sounds itself.
+  const quiet = earlierClip([{ seconds: 5, effects: false }]);
+  // An edited question gets its sounds back when it asks for them, named or not.
+  assert.deepEqual([{ effects: "", sounds_said: false }, { effects: "", sounds_said: true }, { effects: "sóng", sounds_said: true }].map((said) => read(said, quiet).effects), [false, true, true]);
+  // Its kind belongs to the old scene.
+  const waves = earlierClip([{ seconds: 5, effects: "ready", effectsKind: "sóng" }]);
+  const street = readClipValues({ text: "x", command: "phố 5 giây", earlier: waves, wish: clipWish({ clip: { prompt: "phố", seconds: 5, effects: "" } }) });
+  assert.deepEqual([street.effects, street.effectsKind], [true, ""]);
+  assert.match(videoLine(videoJobView(row("preparing", { progress: { phase: "effects" } }))).text, /tiếng động/);
+  assert.match(videoLine(videoJobView(row("running", { progress: { phase: "effects" } }))).text, /Đã quay xong/);
+  const text = (effects) => {
+    const message = { content: "", video: { id: JOB, width: 832, height: 480, seconds: 5 } };
+    applyVideo(message, videoJobView(finished({ effects })), () => true);
+    return message.content;
+  };
+  assert.match(text("ready"), /HunyuanVideo-Foley/);
+  assert.match(text("failed"), /không có tiếng động/);
+});
+
 // --- silent clips of several shots (ADR-227 §17) ---
 const LONG = videoCapability({ video: { ...STATUS.video, long: { seconds: 30, minutes: 28 } } });
 
@@ -621,7 +652,7 @@ const wishOf = (clip) => clipWish({ clip: { prompt: "", seconds: null, portrait:
 test("the reading of a /video command fills the whole form", () => {
   const command = "hoàng hôn trên biển, sóng vỗ nhẹ, khoảng 30 giây";
   const values = readClipValues({ text: `/video ${command}`, command, wish: wishOf({ prompt: "hoàng hôn trên biển, sóng vỗ nhẹ", seconds: 30, music: "piano" }) });
-  assert.deepEqual(values, { prompt: "hoàng hôn trên biển, sóng vỗ nhẹ", seconds: 30, portrait: null, fromPicture: false, talk: false, music: true, musicKind: "piano", lengthHint: null });
+  assert.deepEqual(values, { prompt: "hoàng hôn trên biển, sóng vỗ nhẹ", seconds: 30, portrait: null, fromPicture: false, talk: false, music: true, musicKind: "piano", effects: true, effectsKind: "", lengthHint: null, soundHint: null });
   // "This picture" reaches the form, which chooses it or says that there is none.
   const moving = readClipValues({ text: "x", command: "làm ảnh này chuyển động, 3 giây", wish: wishOf({ prompt: "", seconds: 3, from_picture: true }) });
   assert.deepEqual([moving.fromPicture, moving.seconds, moving.prompt], [true, 3, "làm ảnh này chuyển động, 3 giây"]);
@@ -660,7 +691,7 @@ test("a length the reading missed is pointed out once, for a sentence too", () =
 
 test("an edited command keeps the settings its new text does not name", () => {
   const earlier = earlierClip([{ seconds: 5, width: 832, height: 480, music: "ready", musicKind: "jazz" }, { seconds: 3, width: 480, height: 832 }]);
-  assert.deepEqual(earlier, { talk: false, music: true, musicKind: "jazz", seconds: 3, width: 480, height: 832 });
+  assert.deepEqual(earlier, { talk: false, music: true, musicKind: "jazz", effects: true, seconds: 3, width: 480, height: 832 });
   assert.deepEqual(earlierClip([]), {});
   const read = (clip) => readClipValues({ text: "x", command: "mèo nhảy sau 2 giây", earlier, wish: clip && wishOf({ prompt: "mèo nhảy", ...clip }) });
   const kept = read({});
@@ -680,7 +711,7 @@ function readings(answer, { holds = true, capability = LONG, busy = false, state
   const page = { pending: new Set(), panel: null, ...state };
   const composer = { setBusy: () => {}, holds: () => holds, sendPlain: () => { seen.plain += 1; } };
   const post = async (path, body, { signal }) => { seen.asked.push([path, body.text]); return typeof answer === "function" ? answer(signal, seen) : answer; };
-  const names = { videoAbility: capability, CLIP_CHECK_MS: 20, clipChecks: seen.checks, state: page, composer, post, clipWish, readClipValues, namedSeconds, WISH_CHARS: 2000, isBusy: (key) => busy || page.pending.has(key), renderChat: () => seen.drawn.push([...page.pending]), activeId: () => null, DRAFT: "draft", openVideoForm: (values) => seen.forms.push(values) };
+  const names = { videoAbility: capability, CLIP_CHECK_MS: 20, clipChecks: seen.checks, state: page, composer, post, clipWish, readClipValues, namedSeconds, mentionsSound, WISH_CHARS: 2000, isBusy: (key) => busy || page.pending.has(key), renderChat: () => seen.drawn.push([...page.pending]), activeId: () => null, DRAFT: "draft", openVideoForm: (values) => seen.forms.push(values) };
   const [open, chip] = new Function(...Object.keys(names), `${code}\nreturn [openVideoCommand, openVideoChip];`)(...Object.values(names));
   const answered = () => new Promise((resolve) => setTimeout(resolve, 40));
   return {
@@ -713,6 +744,28 @@ test("/video without a length, or on a host that cannot film, asks nothing", asy
     assert.deepEqual(seen.asked, []);
     assert.deepEqual(seen.forms, [{ seconds: 3, prompt: command, attachments: [], parent: "p", draft: true }]);
   }
+});
+
+test("a description that speaks of sound is read first, on a host that makes it", async () => {
+  for (const text of ["biển, không có tiếng", "video câm về biển", "bien, khong co tieng", "a silent beach"]) assert.equal(mentionsSound(text), true, text);
+  for (const text of ["hoàng hôn trên biển", "phố đông người", null]) assert.equal(mentionsSound(text), false, String(text));
+  const answer = { clip: { prompt: "biển", seconds: null, effects: null, sounds_said: true } }, capability = { ...LONG, effects: true };
+  for (const start of [(page) => page.open("biển, không có tiếng"), (page) => page.chip("tạo video 5 giây về biển, không có tiếng"), (page) => page.chip("tạo video biển, không có tiếng")]) {
+    const read = readings(answer, { capability });
+    await start(read);
+    assert.deepEqual([read.seen.asked.length, read.seen.forms.length, read.seen.forms[0].effects], [1, 1, false]);
+  }
+  // Without an answer the form says nothing of a number that is not there; other hosts ask nothing.
+  const lost = readings(null, { capability });
+  await lost.open("biển, không có tiếng");
+  assert.equal(lost.seen.forms[0].lengthHint, null);
+  assert.equal(lost.seen.forms[0].soundHint, SOUND_UNREAD);
+  const late = readings({ clip: { prompt: "biển", seconds: 5, effects: "" } }, { capability });
+  await late.open("biển, không có tiếng");
+  assert.deepEqual([late.seen.forms[0].effects, late.seen.forms[0].soundHint], [true, SOUND_UNREAD]);
+  const plain = readings(answer);
+  await plain.open("biển, không có tiếng");
+  assert.deepEqual(plain.seen.asked, []);
 });
 
 test("the chip lets the server tell a length from a time of the story", async () => {

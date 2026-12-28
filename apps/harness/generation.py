@@ -163,7 +163,7 @@ def request_options(request):
     options = {
         key: value
         for key, value in values.items()
-        if key not in ("prompt", "speech_text", "inputs", "consent", "music")
+        if key not in ("prompt", "speech_text", "inputs", "consent", "music", "effects")
     }
     if request.inputs:
         options["inputs"] = [
@@ -174,6 +174,8 @@ def request_options(request):
         options["consent"] = True
     if request.music is not None:
         options["music"] = True
+    if request.effects is not None:
+        options["effects"] = True
     return options
 
 
@@ -242,6 +244,7 @@ class GenerationJobs:
         exclusive_jobs=None,
         screen=None,
         music=None,
+        effects=None,
     ):
         """Bind trusted adapters and shared admission without importing, downloading or loading a model.
 
@@ -258,6 +261,8 @@ class GenerationJobs:
         drawn first frame must pass. Such a kind is not admitted without both.
         ``music(scene, kind, seconds)`` (clip_music.ClipMusic) makes the background music of a clip,
         or returns None when it cannot; a request for music is refused without it.
+        ``effects`` (clip_effects.ClipEffects) names the sounds of a clip before the card and
+        mixes them into the finished clip.
         """
         self.admission, self.backends = admission, dict(backends or {})
         if set(self.backends) - set(KIND_LIMITS):
@@ -268,7 +273,8 @@ class GenerationJobs:
             else frozenset(enabled_kinds)
         )
         self.store, self.prepare, self.review = store, prepare, review
-        self.exclusive_jobs, self.screen, self.music = exclusive_jobs, screen, music
+        self.exclusive_jobs, self.screen = exclusive_jobs, screen
+        self.music, self.effects = music, effects
         self.jobs, self.tasks, self.artifacts = {}, {}, {}
         self.closed = False
 
@@ -292,6 +298,10 @@ class GenerationJobs:
     def music_ready(self):
         """Return whether a clip can get background music."""
         return self.music is not None and self.music.ready()
+
+    def effects_ready(self):
+        """Return whether a clip can get background sounds."""
+        return self.effects is not None and self.effects.ready()
 
     def get(self, owner, identifier):
         """Hide all cross-owner job metadata behind the same absent-job response."""
@@ -358,6 +368,8 @@ class GenerationJobs:
             raise HarnessError("generation_capability_unavailable", 503)
         if request.music is not None and not self.music_ready():
             raise HarnessError("clip_music_unavailable", 503)
+        if request.effects is not None and not self.effects_ready():
+            raise HarnessError("clip_effects_unavailable", 503)
         self.make_room(owner)
         if self.full(owner):
             raise HarnessError("generation_capacity", 429)
@@ -572,7 +584,7 @@ class GenerationJobs:
             raise
 
     async def prepare_exclusive(self, identifier, backend, request, rows):
-        """Do everything that needs CORE before the pause; return (request, inputs, plan).
+        """Do everything that needs CORE before the pause; return (request, inputs, plan, sounds).
 
         The caller holds the CORE slot. Refusals that need no model come before the first frame.
         """
@@ -598,7 +610,13 @@ class GenerationJobs:
             # The page says so before the owner approves a clip that lost its music.
             row["music"] = "ready" if music is not None else "failed"
             plan = replace(plan, music=music)
-        return prepared, inputs, plan
+        # CORE names the sounds now; they are made once there is a picture to watch.
+        words = None
+        if request.effects is not None:
+            words = await self.effects.words(
+                request.prompt, request.effects, request.kind == "dialogue"
+            )
+        return prepared, inputs, plan, words
 
     async def stop_exclusive(self, owner, gpu_job_id):
         """Withdraw the card or stop the host job, and wait until the host is done with it."""
@@ -677,11 +695,46 @@ class GenerationJobs:
             return None
         raise GenerationError(code or "gpu_job_failed")
 
+    async def with_effects(self, identifier, request, plan, result, words):
+        """Return the finished clip with its sounds, or as it is when they could not be made.
+
+        It holds the CORE slot like every other short GPU job, so chats, pictures and the next clip
+        wait for it instead of failing. The slot is free again before the review, and whoever
+        waited goes first.
+        """
+        await self.retake_slot()
+        try:
+            return await self.sounded(identifier, request, plan, result, words)
+        finally:
+            self.admission.release()
+
+    async def sounded(self, identifier, request, plan, result, words):
+        """Make and mix in the sounds of a finished clip; the caller holds the slot."""
+        row = self.jobs[identifier]
+        row["state"] = "running"
+        self.progress_sink(identifier, row)("effects")
+        shots = getattr(plan, "shots", None) or (plan.frames,)
+        beside = {
+            (False, False): "alone",
+            (False, True): "music",
+            (True, False): "voice",
+            (True, True): "voice_music",
+        }[request.kind == "dialogue", plan.music is not None]
+        media = await self.effects(
+            result,
+            [getattr(shot, "frames", shot) for shot in shots],
+            plan.config.envelope["fps"],
+            words,
+            beside,
+        )
+        row["effects"] = "failed" if media is None else "ready"
+        return result if media is None else media
+
     async def execute_exclusive(self, identifier, backend, request, rows):
         """Run one job whose worker needs CORE paused: prepare, card, host job, review, keep."""
         await self.take_slot()
         try:
-            prepared, inputs, plan = await self.prepare_exclusive(
+            prepared, inputs, plan, words = await self.prepare_exclusive(
                 identifier, backend, request, rows
             )
         finally:
@@ -689,6 +742,8 @@ class GenerationJobs:
         result = await self.run_on_host(identifier, backend, plan)
         if result is None:
             return
+        if words is not None:
+            result = await self.with_effects(identifier, request, plan, result, words)
         await self.retake_slot()
         try:
             await self.keep(identifier, request, prepared, result, inputs)

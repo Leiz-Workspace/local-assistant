@@ -34,7 +34,7 @@ from src.application.ports.media_generation import (
 from src.application.services.dialogue_script import SAMPLE_RATE, VOICE_NAMES
 from src.application.services.media_audio import pcm16_wav, sounding, wav_info
 from src.infrastructure import dialogue_video as module
-from src.infrastructure import dialogue_voices
+from src.infrastructure import dialogue_voice_worker, dialogue_voices
 from src.infrastructure import video_generation as video_module
 from src.infrastructure.artifact_store import ArtifactStore
 from src.infrastructure.media_mux import MuxResult
@@ -179,6 +179,7 @@ class Rig:
             exclusive_jobs=self.gpu_jobs,
             screen=self.screen,
             music=options.get("music"),
+            effects=options.get("effects"),
         )
 
     async def prepare(self, owner, request, inputs):
@@ -251,7 +252,10 @@ async def test_a_described_talk_becomes_one_clip_with_sound_and_subtitles(rig, c
         "image_edit",
     ]
     assert "Exactly 2 people in the picture and nobody else" in r.image.calls[0].prompt
-    assert "only this one person" in r.image.calls[1].prompt
+    assert "alone in the frame" in r.image.calls[1].prompt
+    # A gesture asked of a still picture gives a person a third arm; only the film moves.
+    assert line()["action"] == "smiling"
+    assert all("smiling" not in call.prompt for call in r.image.calls)
     assert r.image.references == [r.screened[0][0]] * 2
     assert len(r.screened) == 1 and len(r.screened[0]) == 3
     # Each shot starts from the picture of the person who speaks in it.
@@ -652,9 +656,56 @@ async def test_failed_music_is_none_and_cancelling_stays_cancelled(error, caplog
 
 
 @pytest.mark.parametrize("kind", ["image", "speech"])
-def test_only_clips_take_music(kind):
+def test_only_clips_take_music_and_sounds(kind):
     words = dict(speech_text="x") if kind == "speech" else dict(prompt="x")
     with pytest.raises(ValueError):
         GenerationRequest(kind=kind, music="", **words)
     with pytest.raises(ValueError):
-        talk(music="x" * 201)
+        GenerationRequest(kind=kind, effects="", **words)
+    for name in ("music", "effects"):
+        with pytest.raises(ValueError):
+            talk(**{name: "x" * 201})
+
+
+@pytest.mark.asyncio
+async def test_a_talk_gets_the_sounds_of_every_shot_under_the_voices(rig):
+    heard = []
+
+    class Sounds:
+        """Stand in for ClipEffects."""
+
+        def ready(self):
+            return True
+
+        async def words(self, scene, kind, spoken):
+            assert spoken is True
+            heard.append((scene, kind))
+            return "words"
+
+        async def __call__(self, media, shots, fps, words, beside):
+            heard.append((shots, fps, words, beside))
+            return media
+
+    core = Core(json.dumps({"style": "calm"}))
+    r = rig(music=ClipMusic(core, Songs()), effects=Sounds())
+    _, row = await r.run(talk(music="", effects="quán cà phê"))
+    assert row["state"] == "succeeded", row
+    assert (row["music"], row["effects"]) == ("ready", "ready")
+    assert heard[0][1] == "quán cà phê"
+    shots, *rest = heard[1]
+    assert rest == [r.mux.calls[0].spec.fps, "words", "voice_music"]
+    assert sum(shots) == r.mux.calls[0].spec.frames
+
+
+@pytest.mark.parametrize(
+    "line, read",
+    [
+        ("Thật à?", "tʰat a?"),
+        ("Đi thôi nào! ", "tʰat a!"),
+        ("Về nhà.", "tʰat a."),
+        ("Cả nhà mình đã ăn cơm chưa?", "tʰat a."),
+    ],
+)
+def test_a_short_question_is_read_as_a_question(line, read):
+    reader = dialogue_voice_worker.keeping_mark(lambda text: "tʰat a.", line)
+    assert reader("thật à.") == read

@@ -73,15 +73,18 @@ WIDE_PROMPT = (
     "{setting} Exactly {count} in the picture and nobody else, facing each other and talking: "
     "{looks}. Wide shot, every face clearly visible, no text."
 )
+# Head and shoulders, and no gesture: asked for a movement in a still picture, the image model draws
+# two moments of it at once, which is one arm too many (ADR-235 §3.2).
 CLOSE_PROMPT = (
-    "Zoom in on one person of the first image: {look}. Medium close-up with only this one person "
-    "in the frame, nobody beside or behind. {action} Speaking to someone outside the frame, "
-    "natural expression, looking slightly off camera. Keep the same face, hair, clothes, place "
-    "and light as in the first image. No text."
+    "Head and shoulders portrait of one person of the first image, {look}, alone in the frame, the "
+    "room behind softly blurred. The face is large and sharp, the arms hang relaxed below the "
+    "picture. Mouth slightly open, natural expression, looking slightly off camera. Same face, "
+    "hair, clothes, place and light as in the first image. No text."
 )
 SOLO_PROMPT = (
-    "Reframe the first image as a medium close-up of the same person. {action} Speaking, natural "
-    "expression. Keep the same face, hair, clothes, place and light. No text."
+    "Reframe the first image as a head and shoulders portrait of the same person, the place behind "
+    "softly blurred. The face is large and sharp, the arms hang relaxed below the picture. Mouth "
+    "slightly open, natural expression. Same face, hair, clothes, place and light. No text."
 )
 TALK_PROMPT = (
     "{look} is speaking, lips moving naturally with the words. {action} "
@@ -341,13 +344,7 @@ class DialogueVideoBackend:
                 GenerationRequest(
                     kind="image_edit",
                     prompt=(SOLO_PROMPT if solo else CLOSE_PROMPT).format(
-                        look=person.look.rstrip("."),
-                        # The picture is of their first line; the film moves on from there.
-                        action=next(
-                            line.action.rstrip(".") + "."
-                            for line in script.lines
-                            if line.speaker == index
-                        ),
+                        look=person.look.rstrip(".")
                     ),
                     width=width,
                     height=height,

@@ -36,7 +36,7 @@ test("the form says that chat stops and that the clip needs approval", () => {
   assert.deepEqual(byTag(field(form, "video-size"), "option").map((item) => item.textContent), ["Ngang (832×480)", "Dọc (480×832)"]);
   assert.equal(byTag(field(form, "video-seconds"), "option").length, 5);
   const { pictures, ...read } = form.read();
-  assert.deepEqual(read, { prompt: "con mèo", width: 832, height: 480, seconds: 5, talk: false, music: false, musicKind: "", pictureId: null, picture: null, consent: false, uploading: false, framed: false });
+  assert.deepEqual(read, { prompt: "con mèo", width: 832, height: 480, seconds: 5, talk: false, music: false, musicKind: "", effects: false, effectsKind: "", pictureId: null, picture: null, consent: false, uploading: false, framed: false });
 });
 
 test("the form keeps what the sentence or an earlier try asked for", () => {
@@ -436,4 +436,19 @@ test("the editor of a question says whether it still holds the text that was rea
   assert.equal(view.holdsEdit("other", question.content), false);
   view.discardEdit("c");
   assert.equal(view.holdsEdit("q", question.content), false);
+});
+
+test("the form has background sounds ticked on a host that can make them", () => {
+  assert.equal(field(videoForm({ capability: READY }), "video-effects"), undefined);
+  const able = { ...TALKING, effects: true };
+  const form = videoForm({ capability: able, values: { effectsKind: "sóng" } });
+  assert.deepEqual([form.read().effects, form.read().effectsKind], [true, "sóng"]);
+  const hinted = videoForm({ capability: able, values: { soundHint: "Hãy xem lại" } });
+  assert.match(hinted.node.textContent, /Hãy xem lại/);
+  const box = field(form, "video-effects");
+  box.checked = false;
+  box.dispatch("change");
+  assert.equal(form.read().effects, false);
+  assert.equal(videoForm({ capability: able, values: { effects: false } }).read().effects, false);
+  assert.equal(videoForm({ capability: able, values: { effects: "failed" } }).read().effects, true);
 });

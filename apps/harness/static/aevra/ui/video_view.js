@@ -31,7 +31,7 @@ export async function uploadFirstFrame(file, signal, send = uploadAttachment) {
 
 /**
  * The form of one clip: {node, read}. `values` prefills it ({prompt, seconds, portrait, width, height,
- * pictureId, lengthHint}); a length the server cannot make is cut, and the form says so. `pictures` are
+ * pictureId, lengthHint, soundHint}); a length the server cannot make is cut, and the form says so. `pictures` are
  * {id, name} rows and `upload(file)` resolves one more or throws Error(text).
  * The consent box exists only while a picture is chosen, and another picture needs a new tick.
  * `measure(picture)` resolves its {width, height} or null: the frame then stands like the picture, unless
@@ -60,6 +60,9 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
   const music = h("input", { type: "checkbox", name: "video-music", checked: Boolean(capability.music && values.music), on: { change: () => { musicField.hidden = !music.checked; } } });
   const musicKind = h("input", { type: "text", name: "video-music-kind", maxlength: MUSIC_CHARS, placeholder: "Ví dụ: piano nhẹ nhàng. Để trống thì Aevra tự chọn cho hợp cảnh", value: values.musicKind || "" });
   const musicField = h("label", { class: "field", hidden: !music.checked }, h("span", { text: "Loại nhạc nền (không lời)" }), musicKind);
+  const effects = h("input", { type: "checkbox", name: "video-effects", checked: Boolean(capability.effects && values.effects !== false), on: { change: () => { effectsField.hidden = !effects.checked; } } });
+  const effectsKind = h("input", { type: "text", name: "video-effects-kind", maxlength: MUSIC_CHARS, placeholder: "Ví dụ: sóng vỗ rì rào. Để trống thì Aevra tự chọn cho hợp cảnh", value: values.effectsKind || "" });
+  const effectsField = h("label", { class: "field", hidden: !effects.checked }, h("span", { text: "Loại tiếng động (khớp với hình trong video)" }), effectsKind);
   const waiting = h("p", { class: "muted" });
   const consent = h("input", { type: "checkbox", name: "video-consent" });
   const consentRow = h("label", { class: "checkbox-row" }, consent, h("span", { text: CONSENT_TEXT }));
@@ -109,7 +112,7 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
     prompt.placeholder = talk.checked ? TALK_HINT : PLAIN_HINT;
     talkNote.textContent = !speaking?.available ? videoErrorText(speaking?.reason ?? "dialogue_video_disabled")
       : talk.checked ? `Aevra viết lời, đọc bằng nhiều giọng nam và nữ, và thêm phụ đề; tối đa ${speaking.people} người, ${speaking.lines} câu. Miệng nhân vật có cử động nhưng không khớp từng chữ. Độ dài theo số câu, thường tối đa khoảng 40 giây.`
-        : `Người trong video nói thành tiếng, mỗi người một giọng. Không chọn thì ${capability.music ? "không ai nói" : "video không có tiếng"}.`;
+        : `Người trong video nói thành tiếng, mỗi người một giọng. Không chọn thì ${capability.music || capability.effects ? "không ai nói" : "video không có tiếng"}.`;
     showLength();
     showConsent();
     // The opening picture is not used by a spoken clip, so it does not shape its frame either.
@@ -169,6 +172,9 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
       h("label", { class: "field" }, h("span", { text: "Mô tả video (tiếng Việt hoặc tiếng Anh)" }), prompt),
       speaking ? h("label", { class: "checkbox-row" }, talk, h("span", { text: "Có lời thoại" })) : null,
       speaking ? talkNote : null,
+      capability.effects ? h("label", { class: "checkbox-row" }, effects, h("span", { text: "Có tiếng động" })) : null,
+      capability.effects ? effectsField : null,
+      capability.effects && values.soundHint ? h("p", { class: "note", role: "status", text: values.soundHint }) : null,
       capability.music ? h("label", { class: "checkbox-row" }, music, h("span", { text: "Có nhạc nền" })) : null,
       capability.music ? musicField : null,
       h("div", { class: "video-form-row" },
@@ -192,6 +198,8 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
         talk: talk.checked,
         music: music.checked,
         musicKind: musicKind.value,
+        effects: effects.checked,
+        effectsKind: effectsKind.value,
         pictureId: silent && picture.value !== NO_PICTURE ? picture.value : null,
         picture: silent ? listed.find((item) => item.id === picture.value) || null : null,
         pictures: [...listed],
@@ -224,7 +232,7 @@ export function videoCard(message, { local = true, blocked = false, onReview, on
   const stored = Array.isArray(message.artifacts) && message.artifacts.some((item) => item?.tool === VIDEO_TOOL);
   const line = videoLine(record, { local, stored, shared: ERRORS });
   if (!line) return null;
-  const about = [record.width && record.height ? sizeLabel(record) : null, record.talk ? "có lời thoại" : record.seconds ? `${record.seconds} giây` : null, record.shots > 1 ? `${record.shots} cảnh` : null, record.music && record.music !== "failed" ? "có nhạc nền" : null, record.picture?.name ? `ảnh mở đầu ${record.picture.name}` : null].filter(Boolean).join(" · ");
+  const about = [record.width && record.height ? sizeLabel(record) : null, record.talk ? "có lời thoại" : record.seconds ? `${record.seconds} giây` : null, record.shots > 1 ? `${record.shots} cảnh` : null, record.music && record.music !== "failed" ? "có nhạc nền" : null, record.effects === "ready" ? "có tiếng động" : null, record.picture?.name ? `ảnh mở đầu ${record.picture.name}` : null].filter(Boolean).join(" · ");
   const actions = [
     line.review ? button("video-review", "Xem và duyệt", () => onReview(record.gpuJobId), { class: "primary" }) : null,
     line.check ? button("video-check", "Kiểm tra lại", () => onCheck()) : null,

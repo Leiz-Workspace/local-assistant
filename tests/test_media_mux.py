@@ -1154,3 +1154,62 @@ async def test_music_and_its_flag_must_agree(root):
         with pytest.raises(MediaMuxError) as caught:
             await real_mux(root).mux(raw, None, spec, None, path)
         assert caught.value.code == "media_spec_invalid"
+
+
+# -- sounds for a finished clip (ADR-241) -------------------------------------------------------
+
+
+@needs_real
+@pytest.mark.asyncio
+async def test_real_sounds_join_a_finished_clip_and_leave_its_picture_alone(root):
+    """Alone they keep their level; they lie under music and are softer while someone speaks."""
+    raw = write_frames(root[1] / "frames.rgb", FPS * 6)
+    voice = tone(root[1] / "voice.wav", 300, [(2, 4)], 6, 1)
+    sounds = tone(root[1] / "sounds.wav", 3000, [(0, 6)], 6, 1).read_bytes()
+    mux, films, levels = real_mux(root), {}, {}
+    for name, sound in (
+        ("alone", None),
+        ("voice", voice),
+        ("music", voice),
+        ("voice_music", voice),
+    ):
+        spec = mux_spec(frames=FPS * 6, audio=sound is not None)
+        films[name] = (await mux.mux(raw, sound, spec)).content
+        made = await mux.add_sounds(films[name], sounds, name)
+        assert made.receipt["bytes"] == len(made.content)
+        assert COMMENT.encode() in made.content
+        path = root[1] / f"{name}.mp4"
+        path.write_bytes(made.content)
+        probed = await mux.probe(path, mux_spec(frames=FPS * 6, audio=True))
+        assert probed["frames"] == FPS * 6
+        levels[name] = [
+            band_level(path, start, length, 2500, 3500)
+            for start, length in ((0.5, 1), (2.5, 1), (5.9, 0.1))
+        ]
+    alone, music, talk = levels["alone"], levels["music"], levels["voice"]
+    assert abs(alone[0] - alone[1]) < 1 and alone[2] < alone[0] - 9
+    assert alone[0] - music[0] == pytest.approx(1.9, abs=0.7)
+    assert abs(music[0] - music[1]) < 1.5
+    both = levels["voice_music"]
+    assert (
+        alone[0] - both[0] == pytest.approx(9, abs=1) and abs(both[0] - both[1]) < 1.5
+    )
+    assert alone[0] - talk[0] == pytest.approx(6, abs=1) and talk[1] < talk[0] - 5
+    spoken = band_level(root[1] / "voice.mp4", 2.5, 1, 100, 600)
+    (root[1] / "before.mp4").write_bytes(films["voice"])
+    assert abs(spoken - band_level(root[1] / "before.mp4", 2.5, 1, 100, 600)) < 1.5
+    # What the clip has must be what the host says it has.
+    for name, beside in (("alone", "music"), ("voice", "alone")):
+        with pytest.raises(MediaMuxError, match="media_input_invalid"):
+            await mux.add_sounds(films[name], sounds, beside)
+    short = tone(root[1] / "short.wav", 3000, [(0, 1)], 1, 1).read_bytes()
+    with pytest.raises(MediaMuxError, match="media_audio_invalid"):
+        await mux.add_sounds(films["alone"], short, "alone")
+    assert leftovers(root) == []
+
+
+@pytest.mark.parametrize("beside", ["", "x; rm", None, 1])
+@pytest.mark.asyncio
+async def test_sounds_beside_something_unknown_are_refused(root, beside):
+    with pytest.raises(MediaMuxError, match="media_spec_invalid"):
+        await real_mux(root).add_sounds(b"film", b"RIFF", beside)

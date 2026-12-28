@@ -60,6 +60,24 @@ VOICES = {
     ("male", "central"): ("Quang Sơn",),
     ("male", "south"): ("Minh Triết", "Thái Sơn", "Adam", "Đức Trí"),
 }
+# The presets that sound like someone talking; the others read the news or a story, which nobody
+# does at a table with friends (ADR-235 §3.2).
+TALKERS = frozenset(
+    {
+        "Trúc Ly",
+        "Đoan Trang",
+        "Ngọc Huyền",
+        "Ngọc Trân",
+        "Quốc Tuấn",
+        "Hải Đăng",
+        "Xuân Vĩnh",
+        "Phạm Tuyên",
+        "Quang Sơn",
+        "Adam",
+    }
+)
+# Who has the higher voice in one clip: the lower the number, the higher the voice.
+AGE_RANKS = {"child": 0, "young": 0, "adult": 1, "old": 2}
 VOICE_NAMES = frozenset(name for names in VOICES.values() for name in names)
 # Pitch and speed together: no preset is a child or an old person.
 SPEEDS = {"child": 1.12, "young": 1.0, "adult": 1.0, "old": 0.94}
@@ -303,10 +321,11 @@ def written_lines(request, names):
 def pick_voices(rows):
     """Give each (gender, age, region) row its own preset voice and speed, in order.
 
-    Young people take the highest free voice of their list and old people the lowest; an adult
-    takes the middle one. A child is read by a woman's voice, a little higher and faster.
+    A voice that talks comes before one that reads aloud. Young people take the highest free one and
+    old people the lowest; an adult takes the middle one between them. A child is read by a woman's
+    voice, a little higher and faster.
     """
-    used, chosen = set(), {}
+    used, chosen = [], {}
     # The extremes choose first, so an adult never takes the only high or low voice.
     order = sorted(
         range(len(rows)),
@@ -317,13 +336,38 @@ def pick_voices(rows):
         source = "female" if age == "child" else gender
         free = []
         for near in NEAR[region]:
-            free = [name for name in VOICES[source, near] if name not in used]
+            names = VOICES[source, near]
+            free = [name for name in names if name not in dict(used)]
             if free:
                 break
         if not free:
             raise ScriptInvalid("voices")
+        if age == "old":
+            free = free[len(free) // 2 :]
+        # A son never gets a lower voice than his father, whatever kind of voice is left: stay on
+        # the right side of those who have one, and leave enough for those who still wait.
+        rank = AGE_RANKS[age]
+        taken = [
+            (names.index(name), AGE_RANKS[one]) for name, one in used if name in names
+        ]
+        top = max((place for place, other in taken if other < rank), default=-1)
+        low = min((place for place, other in taken if other > rank), default=len(names))
+        waiting = [
+            AGE_RANKS[other]
+            for place, (sort, other, home) in enumerate(rows)
+            if place not in chosen
+            and home == region
+            and ("female" if other == "child" else sort) == source
+        ]
+        above, below = sum(o < rank for o in waiting), sum(o > rank for o in waiting)
+        left = [name for name in names if name not in dict(used)]
+        fitting = left[above : len(left) - below]
+        free = [
+            name for name in free if top < names.index(name) < low and name in fitting
+        ] or free
+        free = [name for name in free if name in TALKERS] or free
         place = {"child": 0, "young": 0, "old": len(free) - 1}.get(age, len(free) // 2)
-        used.add(free[place])
+        used.append((free[place], age))
         chosen[index] = (free[place], SPEEDS[age])
     return [chosen[index] for index in range(len(rows))]
 
