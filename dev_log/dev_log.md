@@ -10146,3 +10146,4 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Không làm:** video dài 5 phút, vì quay khoảng 2 giờ và chat phải dừng suốt thời gian đó.
 - **Còn lại:** chưa quay clip mới có nhạc trong app; clip không có tiếng động.
 - **Đã bật** 2026-12-28 15:04 sau khi chủ dự án duyệt merge PR #378. Thử trên web thấy một số câu xin video có nhắc nhạc không mở khung tạo video; sửa câu hỏi cho CORE ở nhánh `fix/clip-request-with-music`, 5/41 câu sai còn 0 (ADR-235 §3.1).
+- **Clip thật đầu tiên có nhạc** xong trong app 2026-12-28 16:31, chủ dự án bấm duyệt. Nhạc vào trễ 0,4 giây; sửa ở nhánh `fix/clip-music-starts-at-once` (ADR-235 §3.1).

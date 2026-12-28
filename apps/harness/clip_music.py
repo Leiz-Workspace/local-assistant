@@ -12,7 +12,7 @@ import math
 
 from apps.harness.image_tool import backend_ready
 from src.application.ports.media_generation import GeneratedMedia, GenerationError
-from src.application.services.media_audio import fitted_wav, wav_info
+from src.application.services.media_audio import clear_start, fitted_wav, wav_info
 from src.infrastructure.music_generation import SAMPLE_RATE, STYLE_CHARS, MusicRequest
 
 LOGGER = logging.getLogger(__name__)
@@ -23,6 +23,9 @@ MUSIC_SECONDS = 240
 SPARE_SECONDS = 3
 # A piece that ends before this share of the clip is made once more; after that it has failed.
 COVERED = 0.9
+# A take may begin with faint noise or swell up slowly, too long for a clip of a few seconds: the
+# clip's music begins where it first reaches this share of its loudest sound (-20 dB).
+CLEAR_SHARE = 0.1
 TAKES = 2
 VOICELESS = "instrumental, no vocals"
 PLAIN_STYLE = (
@@ -46,10 +49,16 @@ STYLE_QUESTION = (
 
 
 def cut(content, seconds):
-    """Return the WAV at the clip's exact length, or None when it ends much too early."""
-    if wav_info(content).duration < COVERED * seconds:
+    """Return the WAV at the clip's exact length, or None when it ends much too early.
+
+    A quiet beginning goes as far as the take is longer than the clip.
+    """
+    info, frames = wav_info(content), round(seconds * SAMPLE_RATE)
+    if info.duration < COVERED * seconds:
         return None
-    return fitted_wav(content, round(seconds * SAMPLE_RATE))
+    spare = max(0, info.frames - frames)
+    start = min(spare, clear_start(content, info, CLEAR_SHARE)) if spare else 0
+    return fitted_wav(content, frames, start)
 
 
 class ClipMusic:

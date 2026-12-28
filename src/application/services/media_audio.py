@@ -118,16 +118,21 @@ SILENT_PEAK = 104
 STEPS_PER_SECOND = 10
 
 
-def sounding(content, info):
-    """Return (first, last) sample frame of the audible part of an s16 WAV, or None when silent."""
+def samples_of(content, info):
+    """Return the samples of an s16 WAV, channels interleaved."""
     end = info.start + info.frames * info.channels * 2
-    samples = memoryview(content)[info.start : end].cast("h")
+    return memoryview(content)[info.start : end].cast("h")
+
+
+def sounding(content, info, peak=SILENT_PEAK):
+    """Return (first, last) sample frame of the part of an s16 WAV above ``peak``, or None."""
+    samples = samples_of(content, info)
     step = max(1, info.sample_rate // STEPS_PER_SECOND) * info.channels
 
     def loud(at):
         """Whether the step that starts at this sample has a sound in it."""
         part = samples[at : at + step]
-        return max(part) > SILENT_PEAK or min(part) < -SILENT_PEAK
+        return max(part) > peak or min(part) < -peak
 
     places = range(0, len(samples), step)
     first = next((at for at in places if loud(at)), None)
@@ -137,11 +142,19 @@ def sounding(content, info):
     return first // info.channels, min(len(samples), last + step) // info.channels
 
 
-def fitted_wav(content, frames):
-    """Return an s16 WAV cut, or filled up with silence, to exactly this many sample frames."""
+def clear_start(content, info, share):
+    """Return the sample frame where an s16 WAV first reaches this share of its loudest sound."""
+    samples = samples_of(content, info)
+    part = sounding(content, info, share * max(max(samples), -min(samples)))
+    return 0 if part is None else part[0]
+
+
+def fitted_wav(content, frames, start=0):
+    """Return an s16 WAV from ``start`` on, cut or filled up with silence to this many frames."""
     info = wav_info(content)
     if (info.format_tag, info.bits) != (PCM, 16) or frames < 1:
         raise ValueError("wav_invalid")
     size = info.channels * 2
-    kept = content[info.start : info.start + min(info.frames, frames) * size]
+    first = info.start + start * size
+    kept = content[first : first + min(info.frames - start, frames) * size]
     return pcm16_wav(kept.ljust(frames * size, b"\0"), info.sample_rate, info.channels)

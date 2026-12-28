@@ -20,7 +20,7 @@ from PIL import Image as Picture
 from pydantic import ValidationError
 
 from apps.harness import media_flags, routes
-from apps.harness.clip_music import PLAIN_STYLE, VOICELESS, ClipMusic
+from apps.harness.clip_music import PLAIN_STYLE, VOICELESS, ClipMusic, cut
 from apps.harness.dialogue_writer import DialogueWriter
 from apps.harness.generation import GenerationJobs, screening
 from apps.harness.media_prompt import MediaPromptTranslator, generation_prepare
@@ -32,7 +32,7 @@ from src.application.ports.media_generation import (
     GenerationRequest,
 )
 from src.application.services.dialogue_script import SAMPLE_RATE, VOICE_NAMES
-from src.application.services.media_audio import wav_info
+from src.application.services.media_audio import pcm16_wav, sounding, wav_info
 from src.infrastructure import dialogue_video as module
 from src.infrastructure import dialogue_voices
 from src.infrastructure import video_generation as video_module
@@ -608,6 +608,28 @@ async def test_music_is_still_made_when_core_names_no_style(answer):
     # A piece that ended a little early is followed by silence, so sound and picture stay together.
     info = wav_info(music)
     assert info.duration == 40.5 and music.endswith(bytes(1000))
+
+
+@pytest.mark.parametrize(
+    "quiet,seconds,skipped",
+    [
+        # The faint part goes; a take without time to spare keeps its beginning.
+        (2.0, 5, 2.0),
+        (2.0, 9, 1.0),
+        (2.0, 10.5, 0),
+        (0, 5, 0),
+    ],
+)
+def test_clip_music_starts_where_it_can_be_heard(quiet, seconds, skipped):
+    """Ten seconds of music that begin with noise below a tenth of the loudest sound."""
+    rate = 48000
+    faint, clear = int(quiet * rate), int((10 - quiet) * rate)
+    take = pcm16_wav(b"\x90\x01" * 2 * faint + b"\x00\x20" * 2 * clear, rate, 2)
+    music = cut(take, seconds)
+    info = wav_info(music)
+    assert info.duration == seconds
+    heard = sounding(music, info, 1000)[0] / rate
+    assert heard == pytest.approx(quiet - skipped, abs=0.1)
 
 
 @pytest.mark.asyncio
