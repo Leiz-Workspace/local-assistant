@@ -23,8 +23,8 @@
     "min_free_vram_mib": 4608,
     "min_available_mib": 8192,
     "min_seconds": 15,
-    "max_seconds": 120,
-    "worker_seconds": 170,
+    "max_seconds": 300,
+    "worker_seconds": 300,
     "threads": 6
   }
 }

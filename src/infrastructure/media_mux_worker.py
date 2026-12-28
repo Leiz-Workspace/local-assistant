@@ -7,7 +7,7 @@ empty /out directory, there is no network and no host environment. Modes:
 - ``mux``: raw rgb24 frames (/in/frames.rgb) plus optional WAV (/in/audio.wav) to H.264/AAC MP4
   (/out/video.mp4) with faststart and the AI-generated comment (none when the spec's comment
   is empty), then ffprobe validation; ``subtitles`` burns the host's /in/lines.ass into the
-  picture (ADR-235);
+  picture and ``music`` mixes the host's /in/music.wav under the sound, or alone (ADR-235);
 - ``probe``: the same ffprobe validation of an existing MP4 (/in/video.mp4);
 - ``wav``: one audio stream of a bounded source (/in/source) to s16 PCM WAV (/out/audio.wav);
 - ``face``: the video stream of a bounded MP4 (/in/source: an owner face video or a generated
@@ -63,6 +63,10 @@ ENCODE_SECONDS = 900
 PROBE_SECONDS = 120
 TRANSCODE_SECONDS = 120
 AUDIO_RATE = 48000
+# Background music: soft under a voice and softer still while someone speaks, fuller on its own.
+MUSIC_UNDER_VOICE, MUSIC_ALONE = 0.35, 0.8
+MUSIC_FADE_SECONDS = 1.5
+MUSIC_DUCK = "sidechaincompress=threshold=0.03:ratio=6:attack=50:release=500"
 OUTPUTS = {
     "mux": "video.mp4",
     "wav": "audio.wav",
@@ -143,6 +147,7 @@ def check_mux_spec(spec):
         "frames",
         "audio",
         "subtitles",
+        "music",
         "comment",
         "preset",
         "crf",
@@ -160,7 +165,7 @@ def check_mux_spec(spec):
     frames = integer(spec["frames"], 1, MAX_FRAMES)
     if Fraction(frames, fps) > MAX_VIDEO_SECONDS:
         raise ValueError("duration")
-    if type(spec["audio"]) is not bool or type(spec["subtitles"]) is not bool:
+    if any(type(spec[key]) is not bool for key in ("audio", "subtitles", "music")):
         raise ValueError("audio")
     # An empty comment writes no AI tag (ASSISTANT_MEDIA_AI_LABEL=off, ADR-227 §7).
     comment = spec["comment"]
@@ -359,7 +364,10 @@ def number(value):
 
 
 def check_audio_input(path, spec):
-    """Require one PCM WAV stream that covers the whole video and is not much longer."""
+    """Require one PCM WAV stream that covers the whole video and is not much longer.
+
+    Return its channel count.
+    """
     meta = ffprobe(
         path,
         WAV_FORMATS,
@@ -382,6 +390,7 @@ def check_audio_input(path, spec):
             or duration > video + 1
         ):
             raise ValueError("audio")
+        return int(stream["channels"])
     except (KeyError, TypeError, ValueError):
         raise WorkerError("media_audio_invalid") from None
 
@@ -404,7 +413,7 @@ def validate_mp4(path, spec):
         if (
             len(video) != 1
             or len(streams) != len(video) + len(audio)
-            or len(audio) != (1 if spec["audio"] else 0)
+            or len(audio) != (1 if spec["audio"] or spec.get("music") else 0)
         ):
             raise ValueError("streams")
         stream = video[0]
@@ -456,14 +465,34 @@ def validate_mp4(path, spec):
     )
 
 
+def music_filter(seconds, voice_channels):
+    """Return the filter graph of a clip with music; ``voice_channels`` is None without a voice.
+
+    The voice keeps its level in both channels, the music ducks under it, and only the music
+    fades out at the end.
+    """
+    start = max(0, seconds - MUSIC_FADE_SECONDS)
+    shape = f"aresample={AUDIO_RATE},aformat=channel_layouts=stereo"
+    fade = f"afade=t=out:st={start:.3f}:d={MUSIC_FADE_SECONDS}"
+    if voice_channels is None:
+        return f"[1:a]{shape},volume={MUSIC_ALONE},{fade}[a]"
+    pan = "pan=stereo|c0=c0|c1=" + ("c0" if voice_channels == 1 else "c1")
+    return (
+        f"[2:a]{shape},volume={MUSIC_UNDER_VOICE},{fade}[m];"
+        f"[1:a]aresample={AUDIO_RATE},{pan},asplit=2[v][k];"
+        f"[m][k]{MUSIC_DUCK}[d];"
+        "[v][d]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.97:level=false[a]"
+    )
+
+
 def mux(spec):
     """Encode the raw frames (and audio) into /out/video.mp4 and validate the result."""
     frames = "/in/frames.rgb"
     if os.stat(frames).st_size != spec["width"] * spec["height"] * 3 * spec["frames"]:
         raise WorkerError("media_input_invalid")
-    audio = spec["audio"]
-    if audio:
-        check_audio_input("/in/audio.wav", spec)
+    # The sound inputs in the order the filter graph names them.
+    tracks = [f"/in/{key}.wav" for key in ("audio", "music") if spec[key]]
+    channels = [check_audio_input(path, spec) for path in tracks]
     threads = str(spec["threads"])
     command = [
         FFMPEG,
@@ -485,17 +514,15 @@ def mux(spec):
         "-i",
         frames,
     ]
-    if audio:
-        command += [
-            "-protocol_whitelist",
-            "file",
-            "-f",
-            "wav",
-            "-i",
-            "/in/audio.wav",
-        ]
+    for path in tracks:
+        command += ["-protocol_whitelist", "file", "-f", "wav", "-i", path]
     command += ["-map", "0:v:0"]
-    if audio:
+    if spec["music"]:
+        graph = music_filter(
+            spec["frames"] / spec["fps"], channels[0] if spec["audio"] else None
+        )
+        command += ["-filter_complex", graph, "-map", "[a]"]
+    elif tracks:
         command += ["-map", "1:a:0"]
     if spec["subtitles"]:
         # The path and the font directory are fixed; the text is only in the file.
@@ -514,7 +541,7 @@ def mux(spec):
         "-threads",
         threads,
     ]
-    if audio:
+    if tracks:
         command += ["-c:a", "aac", "-b:a", "128k", "-ar", str(AUDIO_RATE), "-shortest"]
     command += [
         "-map_metadata",

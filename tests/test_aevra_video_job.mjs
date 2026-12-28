@@ -35,7 +35,7 @@ test("no video block in /status means no capability, no command and no menu entr
 });
 
 test("the capability takes sizes, seconds and minutes from the server", () => {
-  assert.deepEqual(READY, { available: true, reason: null, sizes: [{ width: 832, height: 480 }, { width: 480, height: 832 }], seconds: 5, fps: 16, minutes: 13, talk: null });
+  assert.deepEqual(READY, { available: true, reason: null, sizes: [{ width: 832, height: 480 }, { width: 480, height: 832 }], seconds: 5, fps: 16, minutes: 13, talk: null, music: false });
   assert.equal(sizeLabel(READY.sizes[0]), "Ngang (832×480)");
   assert.equal(sizeLabel(READY.sizes[1]), "Dọc (480×832)");
 });
@@ -123,9 +123,9 @@ test("the server is asked only about a message that speaks of clips", () => {
 });
 
 test("the server's reading fills the form, anything else means no clip", () => {
-  assert.deepEqual(clipWish({ clip: { prompt: "mưa rơi", seconds: 3, portrait: true, from_picture: true } }), { prompt: "mưa rơi", seconds: 3, portrait: true, fromPicture: true, talk: false });
+  assert.deepEqual(clipWish({ clip: { prompt: "mưa rơi", seconds: 3, portrait: true, from_picture: true } }), { prompt: "mưa rơi", seconds: 3, portrait: true, fromPicture: true, talk: false, music: false, musicKind: "" });
   assert.equal(clipWish({ clip: { prompt: "Bố: đi thôi", talk: true } }).talk, true);
-  assert.deepEqual(clipWish({ clip: { prompt: "", seconds: null, portrait: null, from_picture: false } }), { prompt: "", seconds: null, portrait: null, fromPicture: false, talk: false });
+  assert.deepEqual(clipWish({ clip: { prompt: "", seconds: null, portrait: null, from_picture: false } }), { prompt: "", seconds: null, portrait: null, fromPicture: false, talk: false, music: false, musicKind: "" });
   for (const answer of [null, undefined, {}, { clip: null }, { clip: "x" }, { clip: { seconds: 3 } }]) assert.equal(clipWish(answer), null);
 });
 
@@ -533,4 +533,32 @@ test("every code of a spoken clip has its own Vietnamese text", () => {
     assert.match(videoErrorText(code), VIETNAMESE);
     assert.ok(!videoErrorText(code).includes(code), code);
   }
+});
+
+test("background music is asked for, followed and credited", () => {
+  const able = videoCapability({ video: { ...STATUS.video, music: true } });
+  assert.equal(able.music, true);
+  const wanted = { prompt: "mưa rơi", width: 832, height: 480, seconds: 5, music: true, musicKind: " piano nhẹ ", capability: able };
+  assert.equal(videoRequest(wanted).body.music, "piano nhẹ");
+  assert.equal(videoRequest({ ...wanted, musicKind: "" }).body.music, "");
+  assert.equal("music" in videoRequest({ ...wanted, music: false }).body, false);
+  assert.equal(videoRequest({ ...wanted, musicKind: "a".repeat(201) }).error, "clip_music_too_long");
+  assert.equal(videoRequest({ ...wanted, capability: READY }).error, "clip_music_unavailable");
+  for (const code of ["clip_music_too_long", "clip_music_unavailable"]) assert.match(videoErrorText(code), VIETNAMESE);
+  const asked = clipWish({ clip: { prompt: "mưa", music: "piano" } });
+  assert.deepEqual([asked.music, asked.musicKind], [true, "piano"]);
+  assert.equal(clipWish({ clip: { prompt: "mưa", music: "" } }).music, true);
+  assert.equal(clipWish({ clip: { prompt: "mưa", music: null } }).music, false);
+  assert.match(videoLine(videoJobView(row("preparing", { progress: { phase: "music" } }))).text, /nhạc nền/);
+  // The owner learns before the approval that the music is missing.
+  const card = (music) => videoLine(videoJobView(row("awaiting_approval", { gpu_job_id: GPU_JOB, music }))).text;
+  assert.match(card("failed"), /không làm được nhạc nền/);
+  assert.doesNotMatch(card("ready"), /không làm được/);
+  const text = (music) => {
+    const message = { content: "", video: { id: JOB, width: 832, height: 480, seconds: 5, music: true } };
+    applyVideo(message, videoJobView(finished({ music })), () => true);
+    return message.content;
+  };
+  assert.match(text("ready"), /ACE Music/);
+  assert.match(text("failed"), /không có nhạc nền/);
 });

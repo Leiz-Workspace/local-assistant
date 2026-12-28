@@ -16,6 +16,7 @@ import contextvars
 import hashlib
 import logging
 import math
+from dataclasses import replace
 from functools import partial
 from uuid import UUID, uuid4
 
@@ -57,6 +58,8 @@ MAX_PREPARE_SECONDS = 900
 RETURN_SECONDS = 5400
 RETURN_POLL_SECONDS = 1.0
 # The generation row's state for each state of its exclusive GPU job.
+# The approval card's last line when the asked background music could not be made (ADR-235 §3.1).
+MUSIC_FAILED_NOTE = "Video này sẽ không có nhạc nền, vì chưa làm được nhạc."
 GPU_ROW_STATES = {
     "awaiting_approval": "awaiting_approval",
     "queued": "waiting_gpu",
@@ -150,7 +153,7 @@ def request_options(request):
     options = {
         key: value
         for key, value in values.items()
-        if key not in ("prompt", "speech_text", "inputs", "consent")
+        if key not in ("prompt", "speech_text", "inputs", "consent", "music")
     }
     if request.inputs:
         options["inputs"] = [
@@ -159,6 +162,8 @@ def request_options(request):
         ]
     if request.consent:
         options["consent"] = True
+    if request.music is not None:
+        options["music"] = True
     return options
 
 
@@ -226,6 +231,7 @@ class GenerationJobs:
         review=None,
         exclusive_jobs=None,
         screen=None,
+        music=None,
     ):
         """Bind trusted adapters and shared admission without importing, downloading or loading a model.
 
@@ -240,6 +246,8 @@ class GenerationJobs:
         ``exclusive_jobs`` (gpu_jobs.ExclusiveGpuJobs) runs backends that declare an
         ``exclusive_kind``; ``screen(request, inputs, job_id)`` is the L1 picture check their
         drawn first frame must pass. Such a kind is not admitted without both.
+        ``music(scene, kind, seconds)`` (clip_music.ClipMusic) makes the background music of a clip,
+        or returns None when it cannot; a request for music is refused without it.
         """
         self.admission, self.backends = admission, dict(backends or {})
         if set(self.backends) - set(KIND_LIMITS):
@@ -250,7 +258,7 @@ class GenerationJobs:
             else frozenset(enabled_kinds)
         )
         self.store, self.prepare, self.review = store, prepare, review
-        self.exclusive_jobs, self.screen = exclusive_jobs, screen
+        self.exclusive_jobs, self.screen, self.music = exclusive_jobs, screen, music
         self.jobs, self.tasks, self.artifacts = {}, {}, {}
         self.closed = False
 
@@ -270,6 +278,10 @@ class GenerationJobs:
                 or (self.exclusive_jobs is not None and self.screen is not None)
             )
         )
+
+    def music_ready(self):
+        """Return whether a clip can get background music."""
+        return self.music is not None and self.music.ready()
 
     def get(self, owner, identifier):
         """Hide all cross-owner job metadata behind the same absent-job response."""
@@ -334,6 +346,8 @@ class GenerationJobs:
         """Refuse missing capabilities and foreign inputs before retaining prompts or allocating job resources."""
         if self.closed or not self.available(request.kind):
             raise HarnessError("generation_capability_unavailable", 503)
+        if request.music is not None and not self.music_ready():
+            raise HarnessError("clip_music_unavailable", 503)
         self.make_room(owner)
         if self.full(owner):
             raise HarnessError("generation_capacity", 429)
@@ -568,6 +582,12 @@ class GenerationJobs:
             )
         if drawn:
             await self.screen_first_frame(prepared, plan, identifier)
+        if request.music is not None:
+            self.progress_sink(identifier, row)("music")
+            music = await self.music(request.prompt, request.music, plan.seconds)
+            # The page says so before the owner approves a clip that lost its music.
+            row["music"] = "ready" if music is not None else "failed"
+            plan = replace(plan, music=music)
         return prepared, inputs, plan
 
     async def stop_exclusive(self, owner, gpu_job_id):
@@ -615,6 +635,7 @@ class GenerationJobs:
             prepare=write,
             collect=collect,
             failed=failed,
+            note=MUSIC_FAILED_NOTE if row.get("music") == "failed" else "",
         )
         row.pop("progress", None)
         row.update(state="awaiting_approval", gpu_job_id=job["id"])

@@ -1141,8 +1141,9 @@ function editMessage(userId, text) {
   if (!original) return false;
   const description = videoAbility ? videoCommand(text) : null;
   if (description !== null) {
-    const talk = original.children.some((id) => nodes.get(id)?.video?.talk);
-    openVideoForm({ prompt: description, talk, attachments: original.attachments, parent: original.parent });
+    const made = original.children.map((id) => nodes.get(id)?.video).filter(Boolean);
+    const scored = made.find((clip) => clip.music);
+    openVideoForm({ prompt: description, talk: made.some((clip) => clip.talk), music: Boolean(scored), musicKind: scored?.musicKind, attachments: original.attachments, parent: original.parent });
     return false;
   }
   if (tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), original.attachments || [], text)) return false;
@@ -2179,7 +2180,7 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
     const { artifact, ...shown } = view;
     addNode(nodes, { id: userId, convId: conversationId, parent: parent ?? (draft ? conversation.currNode : null), children: [], role: "user", content: `/video ${request.prompt}`, attachments: file ? [file] : [], skill: null, createdAt: now });
     const assistantId = newId();
-    addNode(nodes, { id: assistantId, convId: conversationId, parent: userId, children: [], role: "assistant", content: "", reasoning: "", status: "done", createdAt: now + 1, video: { ...shown, id: jobId, width: request.width, height: request.height, seconds: request.seconds ?? null, ...(answer.talk ? { talk: true } : {}), minutes: capability.minutes, picture: answer.picture ? { id: answer.picture.id, name: answer.picture.name } : null } });
+    addNode(nodes, { id: assistantId, convId: conversationId, parent: userId, children: [], role: "assistant", content: "", reasoning: "", status: "done", createdAt: now + 1, video: { ...shown, id: jobId, width: request.width, height: request.height, seconds: request.seconds ?? null, ...(answer.talk ? { talk: true } : {}), ...(answer.music ? { music: true, musicKind: request.music } : {}), minutes: capability.minutes, picture: answer.picture ? { id: answer.picture.id, name: answer.picture.name } : null } });
     message = nodes.get(assistantId);
     conversation.currNode = assistantId;
     if (conversation.title === "Hội thoại mới") conversation.title = titleFrom(request.prompt);

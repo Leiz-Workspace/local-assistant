@@ -56,9 +56,9 @@ REQUEST = MusicRequest(STYLE, LYRICS, "vi", 15, 7)
 
 
 def wav_of(seconds, rate=48000, channels=2):
-    """Return a constant s16 WAV of the given length."""
+    """Return a constant, audible s16 WAV of the given length."""
     return pcm16_wav(
-        b"\x01\x00" * channels * round(rate * seconds), rate, channels=channels
+        b"\x00\x10" * channels * round(rate * seconds), rate, channels=channels
     )
 
 
@@ -182,15 +182,15 @@ def test_the_committed_config_pins_the_tried_model_and_build():
         min_free_vram_mib=4608,
         min_available_mib=8192,
         min_seconds=15,
-        max_seconds=120,
-        worker_seconds=170,
+        max_seconds=300,
+        worker_seconds=300,
         threads=6,
     )
     backend = AceMusicBackend(environ={})
-    assert (backend.min_seconds, backend.max_seconds) == (15, 120)
+    assert (backend.min_seconds, backend.max_seconds) == (15, 300)
     assert backend.model_id == "ace-music-v1-flash"
     assert backend.model_revision == config.revision
-    assert backend.timeout_seconds == 240.0
+    assert backend.timeout_seconds == 370.0
 
 
 @pytest.mark.parametrize(
@@ -203,7 +203,7 @@ def test_the_committed_config_pins_the_tried_model_and_build():
         (("runtime", "commit"), "main"),
         (("envelope", "measured"), 0),
         (("envelope", "min_available_mib"), 4096),
-        (("envelope", "min_seconds"), 121),
+        (("envelope", "min_seconds"), 301),
         (("envelope", "min_seconds"), 4),
         (("envelope", "max_seconds"), 601),
         (("envelope", "worker_seconds"), KeyError),
@@ -280,7 +280,7 @@ def test_a_lip_sync_build_is_not_a_music_build(layout, tmp_path):
         dict(language="Vietnamese"),
         dict(language=""),
         dict(seconds=14),
-        dict(seconds=121),
+        dict(seconds=301),
         dict(seconds=30.0),
         dict(seconds=True),
         dict(seed=-1),
@@ -299,10 +299,10 @@ async def test_a_request_outside_the_bounds_never_starts(layout, change):
 
 @pytest.mark.asyncio
 async def test_the_longest_allowed_request_passes(layout):
-    launcher = FakeLauncher(wav_of(121), mp3_of(121))
-    request = MusicRequest("s" * 600, "l" * 3475, "auto", 120, 0)
+    launcher = FakeLauncher(wav_of(301), mp3_of(301))
+    request = MusicRequest("s" * 600, "l" * 3475, "auto", 300, 0)
     result = await backend_for(layout, launcher).generate(request)
-    assert result.details["duration_seconds"] == 121
+    assert result.details["duration_seconds"] == 301
 
 
 @pytest.mark.asyncio
@@ -318,7 +318,7 @@ async def test_the_song_command_is_fixed_and_isolated(layout):
     assert command[command.index("/model/music.gguf") - 2] == "--ro-bind"
     assert command[command.index("/opt/audiocpp") - 2] == "--ro-bind"
     # The tokenizers the CLI unpacks are larger than a short song's WAV.
-    assert "--fsize=67108864" in command and "--cpu=170" in command
+    assert "--fsize=67108864" in command and "--cpu=300" in command
     tail = command[command.index("/opt/audiocpp/audiocpp_cli") + 1 :]
     assert tail == [
         *("--task", "gen", "--family", "ace_music", "--model", "/model/music.gguf"),
@@ -328,7 +328,7 @@ async def test_the_song_command_is_fixed_and_isolated(layout):
         *("--session-option", "ace_music.mem_saver=aggressive"),
         *("--seed", "7", "--out", "/out/music.wav"),
     ]
-    assert launcher.timeouts == [170, module.MP3_SECONDS]
+    assert launcher.timeouts == [300, module.MP3_SECONDS]
 
 
 @pytest.mark.asyncio
@@ -346,14 +346,16 @@ async def test_an_instrumental_names_neither_lyrics_nor_language(layout):
 
 
 def test_the_mp3_sandbox_has_no_network_and_no_gpu(tmp_path):
-    command = module.mp3_command(tmp_path / "a.wav", tmp_path / "out", 1000, "")
+    command = module.mp3_command(tmp_path / "a.wav", tmp_path / "out", 1000, "", 7.25)
     assert "--unshare-all" in command and "--share-net" not in command
     assert "--dev-bind" not in command and "/sys" not in command
     assert command[command.index("/in/music.wav") - 2] == "--ro-bind"
     assert command[command.index("-b:a") + 1] == "192k" and "--fsize=1000" in command
     assert command[command.index("-id3v2_version") + 1] == "0"
     assert "-metadata" not in command
-    labelled = module.mp3_command(tmp_path / "a.wav", tmp_path / "out", 1000, "AI")
+    labelled = module.mp3_command(
+        tmp_path / "a.wav", tmp_path / "out", 1000, "AI", 7.25
+    )
     assert "comment=AI" in labelled
 
 
@@ -559,7 +561,7 @@ assert "language=vi" in args and any(item.startswith("lyrics=") for item in args
 SLEEP
 with open("/tmp/sidecar", "wb") as stream:
     stream.truncate(48 * 1024 * 1024)
-pcm = b"\\x10\\x00\\xf0\\xff" * (48000 * 6)
+pcm = b"\\x00\\x10\\x00\\xf0" * (48000 * 6)
 head = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16,
     1, 2, 48000, 192000, 4, 16, b"data", len(pcm))
 with open(args[args.index("--out") + 1], "wb") as stream:
@@ -656,3 +658,41 @@ async def test_the_app_hands_the_backend_the_image_lease_and_drops_it_at_shutdow
         admission = app.state.harness_voice.admission if voice else None
         assert received == [dict(gpu_coordinator=admission, label=False)]
     assert app.state.music_backend is None
+
+
+# -------------------------------------------------- the silent end and a clip's background music
+
+
+def take(before, sound, after):
+    """Return a WAV with silence, sound and silence of these lengths."""
+    parts = [bytes(192000 * before), b"\x00\x10" * 96000 * sound, bytes(192000 * after)]
+    return pcm16_wav(b"".join(parts), 48000, channels=2)
+
+
+@pytest.mark.asyncio
+async def test_the_silent_end_of_a_long_song_is_cut(layout):
+    launcher = FakeLauncher(take(1, 7, 7), mp3_of(9))
+    result = await backend_for(layout, launcher).generate(REQUEST)
+    # The second before it starts stays, and one second after the last sound.
+    assert result.details["duration_seconds"] == 9
+    command = launcher.commands[1]
+    assert command[command.index("-t") + 1] == "9.000"
+
+
+@pytest.mark.parametrize("sound", [0, 3])
+@pytest.mark.asyncio
+async def test_a_take_that_is_nearly_all_silence_is_no_song(layout, sound):
+    launcher = FakeLauncher(take(0, sound, 15 - sound), mp3_of(15))
+    assert await refused(backend_for(layout, launcher)) == "music_output_invalid"
+    assert leftovers(layout) == []
+
+
+@pytest.mark.asyncio
+async def test_a_clip_gets_the_wav_from_its_first_sound(layout):
+    launcher = FakeLauncher(take(2, 6, 4))
+    result = await backend_for(layout, launcher).generate(REQUEST, wav_only=True)
+    assert result.mime_type == "audio/wav" and len(launcher.commands) == 1
+    info = module.wav_info(result.content)
+    assert (info.duration, info.channels) == (7, 2)
+    assert result.content[info.start : info.start + 4] == b"\x00\x10\x00\x10"
+    assert leftovers(layout) == []

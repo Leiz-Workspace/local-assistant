@@ -107,6 +107,7 @@ class Rig:
         state.mkdir(mode=0o700)
         self.store = ArtifactStore(state, free_reserve_bytes=0)
         prepare = options.pop("prepare", self.prepare)
+        music = options.pop("music", None)
         self.backend = backend_for(
             layout,
             no_spawn,
@@ -124,6 +125,7 @@ class Rig:
             review=self.review,
             exclusive_jobs=self.gpu_jobs,
             screen=self.screen,
+            music=music,
         )
 
     async def prepare(self, owner, request, inputs):
@@ -842,3 +844,66 @@ async def test_the_app_wires_video_to_the_exclusive_jobs(
         if not exclusive:
             assert block["reason"] == "gpu_exclusive_disabled"
             assert not jobs.available("video")
+
+
+# -- background music ---------------------------------------------------------------------------
+
+
+class Music:
+    """Stand in for ClipMusic: one answer, or none; keeps what it was asked."""
+
+    def __init__(self, content=b"RIFF music", ready=True):
+        self.content, self.up, self.asked = content, ready, []
+
+    def ready(self):
+        return self.up
+
+    async def __call__(self, scene, kind, seconds):
+        self.asked.append((scene, kind, seconds))
+        return self.content
+
+
+@pytest.mark.asyncio
+async def test_music_is_made_before_the_card_and_mixed_into_the_clip(rig, caplog):
+    caplog.set_level(logging.INFO)
+    music = Music()
+    r = rig(music=music)
+    _, row = await r.run(video(music="PRIVATE piano"))
+    assert row["state"] == "succeeded", row
+    frames = r.host.requests[0][1]["frames"]
+    # The owner's words and the exact length; the video model never hears of the music.
+    assert music.asked == [(PROMPT, "PRIVATE piano", frames / FPS)]
+    assert "piano" not in json.dumps(r.host.requests[0][1])
+    call = r.mux.calls[0]
+    assert call["music"] == b"RIFF music" and call["audio"] is None
+    assert call["spec"].music and not call["spec"].audio
+    assert row["music"] == "ready" and row["options"]["music"] is True
+    assert "PRIVATE piano" not in caplog.text + json.dumps(row, default=str)
+    r.assert_clean()
+
+
+@pytest.mark.asyncio
+async def test_a_clip_whose_music_fails_goes_on_and_says_so_on_the_card(rig):
+    r = rig(music=Music(None))
+    identifier = r.start(video(music=""))
+    row = await r.until(identifier, "awaiting_approval", *FINAL)
+    assert (row["state"], row["music"]) == ("awaiting_approval", "failed")
+    card = r.gpu_jobs.rows[row["gpu_job_id"]]["artifact"].decode()
+    assert card.endswith("Video này sẽ không có nhạc nền, vì chưa làm được nhạc.")
+    r.decide(row)
+    row = await r.until(identifier, *FINAL)
+    assert row["state"] == "succeeded" and "music" not in r.mux.calls[0]
+    assert not r.mux.calls[0]["spec"].music
+
+
+@pytest.mark.parametrize("music", [None, Music(ready=False)])
+@pytest.mark.asyncio
+async def test_music_is_refused_at_once_without_the_song_backend(rig, music):
+    r = rig(music=music)
+    with pytest.raises(HarnessError) as caught:
+        r.start(video(music=""))
+    assert caught.value.code == "clip_music_unavailable" and r.jobs.jobs == {}
+    # A clip without music does not need it, and its row says nothing of music.
+    _, row = await r.run(video())
+    assert row["state"] == "succeeded"
+    assert "music" not in row and "music" not in row["options"]

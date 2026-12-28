@@ -10135,3 +10135,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Lỗi:** lần khởi động 13:57 tắt hết giọng nói và video có lời thoại, vì một phiên RustDesk (khoảng 290 MiB) làm GPU chỉ còn trống 5.862 MiB, dưới mức 6.144 MiB. Chủ dự án quyết định không bao giờ tắt RustDesk và Tailscale.
 - **Làm** (nhánh `fix/voice-without-spare-gpu`): chỉ phần nghe cần GPU, nên GPU chật chỉ làm phần nghe phải chờ; đọc to và video có lời thoại vẫn chạy. App đo GPU mỗi lần chuẩn bị giọng nói, không cần khởi động lại. Mức của phần nghe hạ từ 6 xuống 5,5 GiB; các chốt an toàn khi đang chạy giữ nguyên.
 - **Chưa làm:** cho phần nghe chạy bằng CPU, vì chậm hơn nhiều.
+
+## 2026-12-28 — ADR-234/ADR-235 §3.1: bài hát tới 5 phút và nhạc nền cho video
+
+- **Yêu cầu của chủ dự án:** bài hát dài hơn 3 phút, và lồng nhạc vào video.
+- **Làm** (nhánh `feat/longer-songs-and-clip-music`): giới hạn bài hát từ 2 lên 5 phút, cắt đuôi im lặng. Khung tạo video có mục "Có nhạc nền"; ACE Music làm nhạc trước thẻ duyệt, FFmpeg trộn nhạc dưới giọng nói. Thời gian dừng chat không đổi.
+- **Đo trên máy thật:** bài 5 phút mất khoảng 2 phút; nhạc cho clip 19 giây mất 13 giây; nhận đúng ý muốn có nhạc ở 31/32 câu tự soạn.
+- **Không làm:** video dài 5 phút, vì quay khoảng 2 giờ và chat phải dừng suốt thời gian đó.
+- **Còn lại:** chưa quay clip mới có nhạc trong app; clip không có tiếng động.

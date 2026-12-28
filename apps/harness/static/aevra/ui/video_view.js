@@ -2,7 +2,7 @@
 import { ERRORS, describe, uploadAttachment } from "../api.js";
 import { CONSENT_TEXT, EDIT_MEDIA, PROMPT_CHARS } from "../image_edit.js";
 import { safeUploadName } from "../limits.js";
-import { HOST_ONLY_TEXT, MAX_PICTURE_BYTES, VIDEO_ERRORS, VIDEO_TOOL, firstFramePictures, sizeLabel, videoErrorText, videoLine } from "../video_job.js";
+import { HOST_ONLY_TEXT, MAX_PICTURE_BYTES, MUSIC_CHARS, VIDEO_ERRORS, VIDEO_TOOL, firstFramePictures, sizeLabel, videoErrorText, videoLine } from "../video_job.js";
 import { h, icon } from "./dom.js";
 
 const NO_PICTURE = "";
@@ -52,6 +52,9 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
   const picture = h("select", { name: "video-picture", on: { change: () => { consent.checked = false; showConsent(); frameLikePicture(); } } });
   const talk = h("input", { type: "checkbox", name: "video-talk", checked: Boolean(speaking?.available && values.talk), disabled: !speaking?.available, on: { change: () => showTalk() } });
   const talkNote = h("p", { class: "muted" });
+  const music = h("input", { type: "checkbox", name: "video-music", checked: Boolean(capability.music && values.music), on: { change: () => { musicField.hidden = !music.checked; } } });
+  const musicKind = h("input", { type: "text", name: "video-music-kind", maxlength: MUSIC_CHARS, placeholder: "Ví dụ: piano nhẹ nhàng. Để trống thì Aevra tự chọn cho hợp cảnh", value: values.musicKind || "" });
+  const musicField = h("label", { class: "field", hidden: !music.checked }, h("span", { text: "Loại nhạc nền (không lời)" }), musicKind);
   const waiting = h("p", { class: "muted" });
   const consent = h("input", { type: "checkbox", name: "video-consent" });
   const consentRow = h("label", { class: "checkbox-row" }, consent, h("span", { text: CONSENT_TEXT }));
@@ -73,7 +76,7 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
     prompt.placeholder = talk.checked ? TALK_HINT : PLAIN_HINT;
     talkNote.textContent = !speaking?.available ? videoErrorText(speaking?.reason ?? "dialogue_video_disabled")
       : talk.checked ? `Aevra viết lời, đọc bằng nhiều giọng nam và nữ, và thêm phụ đề; tối đa ${speaking.people} người, ${speaking.lines} câu. Miệng nhân vật có cử động nhưng không khớp từng chữ.`
-        : "Người trong video nói thành tiếng, mỗi người một giọng. Không chọn thì video không có tiếng.";
+        : `Người trong video nói thành tiếng, mỗi người một giọng. Không chọn thì ${capability.music ? "không ai nói" : "video không có tiếng"}.`;
     waiting.textContent = talk.checked
       ? `Bạn được đọc lời thoại trước khi duyệt. Chat dừng tối đa ${speaking.minutes} phút trong lúc quay, đoạn ngắn thì ít hơn.`
       : `Video chỉ được tạo sau khi bạn duyệt thẻ của nó, và chat dừng tối đa ${capability.minutes} phút trong lúc tạo.`;
@@ -134,6 +137,8 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
       h("label", { class: "field" }, h("span", { text: "Mô tả video (tiếng Việt hoặc tiếng Anh)" }), prompt),
       speaking ? h("label", { class: "checkbox-row" }, talk, h("span", { text: "Có lời thoại" })) : null,
       speaking ? talkNote : null,
+      capability.music ? h("label", { class: "checkbox-row" }, music, h("span", { text: "Có nhạc nền" })) : null,
+      capability.music ? musicField : null,
       h("div", { class: "video-form-row" },
         h("label", { class: "field" }, h("span", { text: "Khung hình" }), size),
         lengthField),
@@ -152,6 +157,8 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
         framed,
         seconds: Number(length.value),
         talk: talk.checked,
+        music: music.checked,
+        musicKind: musicKind.value,
         pictureId: silent && picture.value !== NO_PICTURE ? picture.value : null,
         picture: silent ? listed.find((item) => item.id === picture.value) || null : null,
         pictures: [...listed],
@@ -181,7 +188,7 @@ export function videoCard(message, { local = true, blocked = false, onReview, on
   const stored = Array.isArray(message.artifacts) && message.artifacts.some((item) => item?.tool === VIDEO_TOOL);
   const line = videoLine(record, { local, stored, shared: ERRORS });
   if (!line) return null;
-  const about = [record.width && record.height ? sizeLabel(record) : null, record.talk ? "có lời thoại" : record.seconds ? `${record.seconds} giây` : null, record.picture?.name ? `ảnh mở đầu ${record.picture.name}` : null].filter(Boolean).join(" · ");
+  const about = [record.width && record.height ? sizeLabel(record) : null, record.talk ? "có lời thoại" : record.seconds ? `${record.seconds} giây` : null, record.music && record.music !== "failed" ? "có nhạc nền" : null, record.picture?.name ? `ảnh mở đầu ${record.picture.name}` : null].filter(Boolean).join(" · ");
   const actions = [
     line.review ? button("video-review", "Xem và duyệt", () => onReview(record.gpuJobId), { class: "primary" }) : null,
     line.check ? button("video-check", "Kiểm tra lại", () => onCheck()) : null,

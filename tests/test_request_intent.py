@@ -99,6 +99,58 @@ async def test_a_cancelled_question_stays_cancelled():
         await request_intent.wants_song(Reader(asyncio.CancelledError()), "x")
 
 
+class Answers:
+    """Fake CORE that answers one question after another."""
+
+    def __init__(self, *replies):
+        self.replies, self.asked = list(replies), []
+
+    async def plan(self, messages, *, schema, **options):
+        self.asked.append((messages[0]["content"], schema))
+        return json.dumps(self.replies.pop(0)), {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply,music",
+    [
+        (dict(background_music=True, kind=" piano  nhẹ "), "piano nhẹ"),
+        (dict(background_music=True, kind=""), ""),
+        (dict(background_music=False, kind="piano"), None),
+        (dict(nothing=1), None),
+    ],
+)
+async def test_background_music_is_asked_about_on_its_own(reply, music):
+    reader = Answers(CLIP, reply)
+    wish = await request_intent.clip_wish(reader, "Làm clip mưa", False, True)
+    # The scene stays as it was, or the video model would film the instruments.
+    assert (wish.scene, wish.music) == ("mưa rơi", music)
+    # Nothing more is asked for other messages, nor by a host without the song model.
+    other = Answers(CLIP | {"wants_clip": False})
+    assert await request_intent.clip_wish(other, "x", False, True) is None
+    plain = Answers(CLIP)
+    assert (await request_intent.clip_wish(plain, "x")).music is None
+
+
+@pytest.mark.asyncio
+async def test_a_late_music_answer_does_not_lose_the_clip(monkeypatch):
+    """Both questions share one deadline, which the page's own limit is built on."""
+    monkeypatch.setattr(request_intent, "INTENT_SECONDS", 0.05)
+
+    class Slow(Answers):
+        async def plan(self, messages, *, schema, **options):
+            if self.asked:
+                monkeypatch.setattr(request_intent, "INTENT_SECONDS", 30)
+                self.asked.append(None)
+                await asyncio.sleep(30)
+            return await super().plan(messages, schema=schema, **options)
+
+    reader = Slow(CLIP)
+    async with asyncio.timeout(5):
+        wish = await request_intent.clip_wish(reader, "Clip mưa có nhạc", False, True)
+    assert (wish.scene, wish.music, len(reader.asked)) == ("mưa rơi", None, 2)
+
+
 def request_for(monkeypatch, reader, available=True, talk=False):
     """A request whose app has a clip maker, and the service that reads messages."""
     service = SimpleNamespace(inference=reader, admission=asyncio.Lock())
@@ -127,6 +179,7 @@ async def test_the_route_reads_a_message_and_frees_the_model(monkeypatch):
             "portrait": True,
             "from_picture": True,
             "talk": False,
+            "music": None,
         }
     }
     assert not service.admission.locked()

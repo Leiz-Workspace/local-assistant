@@ -30,6 +30,7 @@ VIDEO_MAX_FPS = 24
 # The longest clip put together from several shots (ADR-235).
 DIALOGUE_MAX_SECONDS = 75
 PROMPT_CHARS = 6000
+MUSIC_CHARS = 200
 SPEECH_TEXT_CHARS = 1200
 # Ten references plus one mask for an edit (FLUX 3 Image Klein takes up to ten references);
 # every other kind keeps its own smaller count, checked per kind below.
@@ -41,6 +42,7 @@ MAX_INPUT_TOTAL_BYTES = 64 * MIB
 PROGRESS_PHASES = frozenset(
     {
         "first_frame",
+        "music",
         "loading",
         "encoding_prompt",
         "denoising",
@@ -166,6 +168,10 @@ class GenerationRequest(BaseModel):
     # The owner's statement that they may use this face and voice (lipsync, image_edit, and
     # video with a first_frame input); the host refuses those requests without it.
     consent: bool = False
+    # Background music under a clip (video and dialogue; ADR-235 §3): the kind the owner wants,
+    # "" for one that suits the scene, None for no music. Kept out of the prompt, or the video
+    # model would draw the instruments.
+    music: str | None = Field(default=None, max_length=MUSIC_CHARS)
 
     @model_validator(mode="after")
     def validate_kind(self):
@@ -193,6 +199,8 @@ class GenerationRequest(BaseModel):
             kind in ("lipsync", "image_edit") or (kind == "video" and roles)
         ):
             raise ValueError("unexpected_consent")
+        if self.music is not None and kind not in ("video", "dialogue"):
+            raise ValueError("unexpected_music")
         return self
 
     def check_image(self, roles):

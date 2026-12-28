@@ -20,16 +20,19 @@ from PIL import Image as Picture
 from pydantic import ValidationError
 
 from apps.harness import media_flags, routes
+from apps.harness.clip_music import PLAIN_STYLE, VOICELESS, ClipMusic
 from apps.harness.dialogue_writer import DialogueWriter
 from apps.harness.generation import GenerationJobs, screening
 from apps.harness.media_prompt import MediaPromptTranslator, generation_prepare
 from scripts import video_job_run as wrapper
+from src.application.ports.inference import InferenceFailure
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
     GenerationRequest,
 )
 from src.application.services.dialogue_script import SAMPLE_RATE, VOICE_NAMES
+from src.application.services.media_audio import wav_info
 from src.infrastructure import dialogue_video as module
 from src.infrastructure import dialogue_voices
 from src.infrastructure import video_generation as video_module
@@ -98,12 +101,13 @@ class Mux:
     def __init__(self):
         self.calls = []
 
-    async def mux(self, frames, audio, spec, subtitles=None):
+    async def mux(self, frames, audio, spec, subtitles=None, music=None):
         with wave.open(str(audio)) as sound:
             length = sound.getnframes() / sound.getframerate()
         self.calls.append(
             SimpleNamespace(spec=spec, length=length, text=subtitles.read_text())
         )
+        self.calls[-1].music = None if music is None else music.read_bytes()
         return MuxResult(MP4, dict(bytes=len(MP4)))
 
 
@@ -174,6 +178,7 @@ class Rig:
             review=self.review,
             exclusive_jobs=self.gpu_jobs,
             screen=self.screen,
+            music=options.get("music"),
         )
 
     async def prepare(self, owner, request, inputs):
@@ -550,3 +555,84 @@ async def test_cancelling_stops_the_sandbox_first(tmp_path):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert stopped == [True] and list((tmp_path / "work").iterdir()) == []
+
+
+class Songs:
+    """The song backend of a clip: a tone that starts after a while, and what it was asked."""
+
+    min_seconds, max_seconds = 15, 300
+
+    def __init__(self, seconds=20, error=None):
+        self.seconds, self.error, self.asked = seconds, error, []
+
+    def readiness(self):
+        return SimpleNamespace(ready=True)
+
+    async def generate(self, request, *, wav_only=False):
+        assert wav_only
+        self.asked.append(request)
+        if self.error is not None:
+            raise self.error
+        return GeneratedMedia(
+            wav(self.seconds, channels=2), "audio/wav", "songs", "rev", {}
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_talk_gets_music_exactly_as_long_as_its_picture(rig, caplog):
+    caplog.set_level("INFO")
+    songs = Songs()
+    asked = Core(json.dumps({"style": "gentle PRIVATE-STYLE piano, 80 BPM."}))
+    r = rig(music=ClipMusic(asked, songs))
+    waiting, row = await r.run(talk(music="piano nhẹ"))
+    assert row["state"] == "succeeded", row
+    assert waiting["music"] == "ready"
+    request, muxed = songs.asked[0], r.mux.calls[0]
+    assert request.style == "gentle PRIVATE-STYLE piano, 80 BPM, " + VOICELESS
+    assert (request.lyrics, request.seconds) == ("", 15)
+    info = wav_info(muxed.music)
+    assert info.duration == pytest.approx(muxed.length, abs=0.001)
+    assert muxed.spec.music and muxed.spec.audio
+    for private in ("PRIVATE-STYLE", "piano nhẹ", "Tết"):
+        assert private not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer", ['{"style": " "}', '{"other": 1}', InferenceFailure("x", code="gateway")]
+)
+async def test_music_is_still_made_when_core_names_no_style(answer):
+    songs = Songs(seconds=38)
+    music = await ClipMusic(Core(answer), songs)("cảnh", "", 40.5)
+    assert songs.asked[0].style == PLAIN_STYLE and songs.asked[0].seconds == 44
+    # A piece that ended a little early is followed by silence, so sound and picture stay together.
+    info = wav_info(music)
+    assert info.duration == 40.5 and music.endswith(bytes(1000))
+
+
+@pytest.mark.asyncio
+async def test_music_that_ends_much_too_early_is_made_once_more_then_fails():
+    songs = Songs(seconds=5)
+    assert await ClipMusic(Core('{"style": "calm"}'), songs)("cảnh", "", 40.5) is None
+    assert len(songs.asked) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [GenerationError("music_vram_insufficient"), RuntimeError("secret")]
+)
+async def test_failed_music_is_none_and_cancelling_stays_cancelled(error, caplog):
+    core = Core(*[json.dumps({"style": "calm"})] * 2)
+    assert await ClipMusic(core, Songs(error=error))("x", "", 5) is None
+    assert "secret" not in caplog.text
+    with pytest.raises(asyncio.CancelledError):
+        await ClipMusic(core, Songs(error=asyncio.CancelledError()))("x", "", 5)
+
+
+@pytest.mark.parametrize("kind", ["image", "speech"])
+def test_only_clips_take_music(kind):
+    words = dict(speech_text="x") if kind == "speech" else dict(prompt="x")
+    with pytest.raises(ValueError):
+        GenerationRequest(kind=kind, music="", **words)
+    with pytest.raises(ValueError):
+        talk(music="x" * 201)

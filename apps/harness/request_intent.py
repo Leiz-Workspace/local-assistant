@@ -85,6 +85,25 @@ CLIP_QUESTION = (
     "interview, a sketch, someone telling or introducing something, or lines to be said. False "
     "when nobody has to be heard."
 )
+CLIP_MUSIC_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "background_music": {"type": "boolean"},
+        "kind": {"type": "string", "maxLength": 200},
+    },
+    "required": ["background_music", "kind"],
+    "additionalProperties": False,
+}
+CLIP_MUSIC_QUESTION = (
+    "A user asks for a short film clip. Decide whether they want background music added under "
+    "the clip.\n"
+    "background_music is true when they ask for music, a soundtrack or a melody to play with "
+    "the clip (nhạc nền, lồng nhạc, kèm nhạc, có nhạc). It is false when they say nothing of "
+    "music, want none, or when music only belongs to what the clip shows or what people talk "
+    "about: someone plays the piano, dances, sings, teaches music or goes to a concert.\n"
+    "kind: the kind of background music they describe, in their own words and language, such "
+    "as nhạc piano nhẹ nhàng; empty when they do not describe it."
+)
 
 SHAPES = ("square", "tall", "wide", "long_tall", "long_wide", "not_said")
 SHAPE_SCHEMA = {
@@ -119,6 +138,8 @@ class ClipWish:
     portrait: bool | None
     from_picture: bool
     talk: bool = False
+    # The kind of background music, "" when only music is asked for, None without any.
+    music: str | None = None
 
 
 async def ask(inference, kind, question, schema, data):
@@ -162,11 +183,27 @@ async def wants_song(inference, text):
     return wanted
 
 
-async def clip_wish(inference, text, talk=False):
+async def wished_music(inference, text):
+    """The kind of background music a clip request asks for ("" unnamed), or None."""
+    answer = await ask(
+        inference,
+        "clip_music",
+        CLIP_MUSIC_QUESTION,
+        CLIP_MUSIC_SCHEMA,
+        {"user_message": text[:MESSAGE_CHARS]},
+    )
+    wanted = answer is not None and answer["background_music"] is True
+    LOGGER.info("request_intent kind=clip_music wanted=%s", wanted)
+    return " ".join(answer["kind"].split()) if wanted else None
+
+
+async def clip_wish(inference, text, talk=False, music=False):
     """The clip a message asks the host to make, or None when it asks for something else.
 
     ``talk`` says whether this host can make spoken clips; without it every clip is silent.
+    ``music`` says whether it can put background music under a clip.
     """
+    deadline = asyncio.get_running_loop().time() + INTENT_SECONDS
     answer = await ask(
         inference,
         "clip",
@@ -178,6 +215,14 @@ async def clip_wish(inference, text, talk=False):
     LOGGER.info("request_intent kind=clip wanted=%s", wanted)
     if not wanted:
         return None
+    kind = None
+    if music:
+        try:
+            # The page waits for both answers together; a late one means no music.
+            async with asyncio.timeout_at(deadline):
+                kind = await wished_music(inference, text)
+        except TimeoutError:
+            LOGGER.warning("request_intent_failed kind=clip_music type=late")
     talk = talk and answer["people_talk"] is True and answer["from_picture"] is not True
     return ClipWish(
         # The script writer needs every word: names, lines and line breaks included (ADR-235).
@@ -186,6 +231,7 @@ async def clip_wish(inference, text, talk=False):
         {"tall": True, "wide": False}.get(answer["shape"]),
         answer["from_picture"] is True,
         talk,
+        kind,
     )
 
 

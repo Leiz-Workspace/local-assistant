@@ -4,11 +4,13 @@ Most tests use a fake launcher. The real-sandbox tests encode a few 64x48 frames
 thread and skip when bwrap or FFmpeg is missing; a skip there is not acceptance.
 """
 
+import array
 import asyncio
 import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -20,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from src.application.services import video_contract
+from src.application.services.media_audio import pcm16_wav
 from src.application.services.video_contract import VideoError
 from src.infrastructure import media_mux, media_mux_worker
 from src.infrastructure.media_mux import (
@@ -56,6 +59,7 @@ def base_spec(**override):
         frames=FRAMES,
         audio=False,
         subtitles=False,
+        music=False,
         comment=COMMENT,
         preset="ultrafast",
         crf=23,
@@ -1071,3 +1075,82 @@ def test_mux_smoke_script_runs_a_tiny_job(tmp_path, monkeypatch, capsys):
     assert line["review_frames"] == 6 and line["mp4_bytes"] > 0
     assert line["frames"] == 8 and line["audio"] is True
     assert os.listdir(work) == []
+
+
+def band_level(path, start, seconds, low, high):
+    """Return the mean level in dB of one frequency band in a part of a file."""
+    found = subprocess.run(
+        ["/usr/bin/ffmpeg", "-nostdin", "-ss", str(start), "-t", str(seconds), "-i"]
+        + [str(path), "-af", f"highpass=f={low},lowpass=f={high},volumedetect"]
+        + ["-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return float(re.search(r"mean_volume: (-?[\d.]+) dB", found.stderr)[1])
+
+
+def tone(path, frequency, spans, seconds, channels):
+    """Write a WAV with a tone in the given spans of seconds and silence elsewhere."""
+    samples = array.array("h")
+    for index in range(48000 * seconds):
+        at = index / 48000
+        on = any(first <= at < last for first, last in spans)
+        value = round(9000 * math.sin(2 * math.pi * frequency * at)) if on else 0
+        samples.extend([value] * channels)
+    path.write_bytes(pcm16_wav(samples.tobytes(), 48000, channels))
+    return path
+
+
+@needs_real
+@pytest.mark.asyncio
+async def test_real_music_ducks_under_the_voice_and_fades_out(root):
+    """The voice keeps its level, the music is softer while it speaks and ends in silence."""
+    raw = write_frames(root[1] / "frames.rgb", FPS * 6)
+    voice = tone(root[1] / "voice.wav", 300, [(2, 4)], 6, 1)
+    music = tone(root[1] / "music.wav", 3000, [(0, 6)], 6, 2)
+    mux, levels = real_mux(root), {}
+    for name, sound, extra in (
+        ("voice", voice, None),
+        ("both", voice, music),
+        ("music", None, music),
+    ):
+        spec = mux_spec(
+            frames=FPS * 6, audio=sound is not None, music=extra is not None
+        )
+        result = await mux.mux(raw, sound, spec, None, extra)
+        assert result.receipt["audio"]["channels"] == (1 if extra is None else 2)
+        path = root[1] / f"{name}.mp4"
+        path.write_bytes(result.content)
+        levels[name] = path
+    talking = band_level(levels["both"], 2.5, 1, 100, 600)
+    assert abs(talking - band_level(levels["voice"], 2.5, 1, 100, 600)) < 1.5
+    before, during, end = (
+        band_level(levels["both"], start, length, 2500, 3500)
+        for start, length in ((0.5, 1), (2.5, 1), (5.8, 0.2))
+    )
+    assert during < before - 5 and end < before - 12
+    alone = band_level(levels["music"], 0.5, 1, 2500, 3500)
+    assert before + 5 < alone < -5
+    assert leftovers(root) == []
+
+
+@needs_real
+@pytest.mark.asyncio
+async def test_real_music_shorter_than_the_clip_is_refused(root):
+    raw = write_frames(root[1] / "frames.rgb")
+    short = write_wav(root[1] / "short.wav", seconds=0.2)
+    with pytest.raises(MediaMuxError) as caught:
+        await real_mux(root).mux(raw, None, mux_spec(music=True), None, short)
+    assert caught.value.code == "media_audio_invalid"
+
+
+@pytest.mark.asyncio
+async def test_music_and_its_flag_must_agree(root):
+    raw = write_frames(root[1] / "frames.rgb")
+    music = write_wav(root[1] / "music.wav")
+    for spec, path in ((mux_spec(), music), (mux_spec(music=True), None)):
+        with pytest.raises(MediaMuxError) as caught:
+            await real_mux(root).mux(raw, None, spec, None, path)
+        assert caught.value.code == "media_spec_invalid"

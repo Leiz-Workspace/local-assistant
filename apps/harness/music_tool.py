@@ -51,9 +51,9 @@ MODEL_LABEL = "ACE Music V1 Flash"
 LYRIC_LINES = 2
 # Two lines this alike, without diacritics, are the same line (difflib ratio).
 SAME_LINE = 0.8
-# Each of the two attempts; 2048 tokens hold about 40 Vietnamese lyric lines and the JSON around.
+# Each of the two attempts; 3072 tokens hold the lyrics of a song of five minutes.
 PLAN_SECONDS = 60
-PLAN_TOKENS = 2048
+PLAN_TOKENS = 3072
 PLAN_ATTEMPTS = 2
 
 SCREEN = (
@@ -535,6 +535,14 @@ class EarlierSong(NamedTuple):
         return "\n".join((*rows[:start], *([new] if new else ()), *rows[end:]))
 
 
+def asked_length(shown):
+    """The length a song was asked with, from the one it shows: its silent end was cut off.
+
+    Without this every change of the song would ask for the cut length and make it shorter.
+    """
+    return shown if not shown or shown % 5 == 0 else (shown // 10 + 1) * 10
+
+
 def earlier_song(shown):
     """Read back a song block (host_text), with tags as CORE writes them: [Verse 1]."""
     head, _, body = shown.partition("\nLời bài hát:\n")
@@ -548,7 +556,9 @@ def earlier_song(shown):
         body = body.replace(f"\n**{name}", f"\n**{tag}")
     body = re.sub(r"^\*\*(.+)\*\*$", r"[\1]", body, flags=re.MULTILINE)
     lyrics = plain_text(body).strip()[:LYRICS_CHARS]
-    return EarlierSong(plain_text(title[2:-2]), seconds_asked(length), lyrics)
+    return EarlierSong(
+        plain_text(title[2:-2]), asked_length(seconds_asked(length)), lyrics
+    )
 
 
 def recent_answers(messages):

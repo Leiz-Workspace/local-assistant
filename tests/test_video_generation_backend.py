@@ -363,10 +363,13 @@ class FakeMux:
     def __init__(self, error=None, content=MP4):
         self.error, self.content, self.calls = error, content, []
 
-    async def mux(self, frames_path, audio_path, spec):
+    async def mux(self, frames_path, audio_path, spec, subtitles=None, music=None):
+        assert subtitles is None
         self.calls.append(
             dict(data=Path(frames_path).read_bytes(), audio=audio_path, spec=spec)
         )
+        if music is not None:
+            self.calls[-1]["music"] = Path(music).read_bytes()
         if self.error is not None:
             raise MediaMuxError(self.error)
         return MuxResult(self.content, dict(bytes=len(self.content)))

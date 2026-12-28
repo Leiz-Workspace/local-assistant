@@ -19,6 +19,7 @@ export const VIDEO_TOOL = "video.generate";
 // The server's cap for a first frame (MAX_FIRST_FRAME_BYTES).
 export const MAX_PICTURE_BYTES = 20 * 1024 * 1024;
 export const MAX_PICTURES = 8;
+export const MUSIC_CHARS = 200;
 export const VIDEO_JOBS_KEY = "aevra-video-jobs";
 const MAX_FOLLOWED = 16;
 
@@ -39,6 +40,7 @@ export const STATE_TEXT = Object.freeze({
 const PHASE_TEXT = Object.freeze({
   first_frame: "Đang vẽ khung hình đầu tiên…",
   scenes: "Đang viết lời, đọc giọng và vẽ nhân vật…",
+  music: "Đang làm nhạc nền…",
   muxing: "Đang ghép các khung hình thành tệp MP4…",
 });
 export const HOST_ONLY_TEXT = "Thẻ duyệt chỉ mở được trên chính máy chạy Aevra. Hãy mở Aevra trên máy đó và duyệt trong vòng 5 phút.";
@@ -67,6 +69,8 @@ export const VIDEO_ERRORS = Object.freeze({
   dialogue_voice_failed: "Không đọc được lời thoại thành tiếng; không có gì được lưu.",
   dialogue_voice_invalid: "Không đọc được lời thoại thành tiếng; không có gì được lưu.",
   dialogue_voice_timeout: "Đọc lời thoại quá thời gian cho phép; không có gì được lưu.",
+  clip_music_unavailable: "Phần làm nhạc trên máy chủ chưa sẵn sàng; hãy bỏ chọn “Có nhạc nền” rồi thử lại.",
+  clip_music_too_long: "Loại nhạc nền chỉ ghi được tối đa 200 ký tự.",
   // Checks this page makes before it asks the server.
   video_unavailable: "Tạo video chưa sẵn sàng trên máy chủ này.",
   video_prompt_required: "Hãy mô tả video cần tạo.",
@@ -121,6 +125,7 @@ export function videoCapability(status) {
     fps: usable ? block.fps : 0,
     minutes: whole(block.minutes, 120) ? block.minutes : 13,
     talk: available ? talkCapability(block.dialogue) : null,
+    music: available && block.music === true,
   };
 }
 
@@ -266,6 +271,8 @@ export function clipWish(answer) {
     portrait: typeof wish.portrait === "boolean" ? wish.portrait : null,
     fromPicture: wish.from_picture === true,
     talk: wish.talk === true,
+    music: typeof wish.music === "string",
+    musicKind: spoken(wish.music, MUSIC_CHARS) || "",
   };
 }
 
@@ -291,17 +298,21 @@ export function firstFramePictures(path, attachments = []) {
 }
 
 /** The POST /generations body of one clip, or {error}; `pictureId` is the optional first frame. */
-export function videoRequest({ prompt, width, height, seconds, pictureId = null, consent = false, talk = false, capability }) {
+export function videoRequest({ prompt, width, height, seconds, pictureId = null, consent = false, talk = false, music = false, musicKind = "", capability }) {
   if (!capability?.available) return { error: capability?.reason || "video_unavailable" };
   const text = typeof prompt === "string" ? prompt.trim() : "";
   if (!text) return { error: "video_prompt_required" };
   // The server counts characters, not UTF-16 units.
   if ([...text].length > PROMPT_CHARS) return { error: "video_prompt_too_long" };
   if (!capability.sizes.some((size) => size.width === width && size.height === height)) return { error: "video_options_invalid" };
+  if (music && !capability.music) return { error: "clip_music_unavailable" };
+  const kind = typeof musicKind === "string" ? musicKind.trim() : "";
+  if (music && [...kind].length > MUSIC_CHARS) return { error: "clip_music_too_long" };
+  const sound = music ? { music: kind } : {};
   // A spoken clip is as long as its lines, and its pictures are drawn, so it takes neither.
-  if (talk) return capability.talk?.available ? { body: { kind: "dialogue", prompt: text, width, height } } : { error: capability.talk?.reason || "dialogue_video_disabled" };
+  if (talk) return capability.talk?.available ? { body: { kind: "dialogue", prompt: text, width, height, ...sound } } : { error: capability.talk?.reason || "dialogue_video_disabled" };
   if (!whole(seconds, capability.seconds)) return { error: "video_options_invalid" };
-  const body = { kind: "video", prompt: text, width, height, seconds, fps: capability.fps };
+  const body = { kind: "video", prompt: text, width, height, seconds, fps: capability.fps, ...sound };
   if (pictureId === null) return { body };
   if (typeof pictureId !== "string" || !UUID.test(pictureId)) return { error: "video_picture_invalid" };
   if (consent !== true) return { error: "media_consent_required" };
@@ -337,6 +348,7 @@ export function videoJobView(row) {
     gpuJobId: UUID.test(row.gpu_job_id ?? "") ? row.gpu_job_id : null,
     cancelRequested: row.cancel_requested === true,
     artifact,
+    ...(row.music === "ready" || row.music === "failed" ? { music: row.music } : {}),
     ...(row.kind === "dialogue" ? { talk: true, script: videoScript(row.script), length: whole(Math.round(Number(row.details?.duration_seconds)), 120) ? Math.round(row.details.duration_seconds) : null } : {}),
   };
 }
@@ -352,10 +364,13 @@ export function applyVideo(message, view, attach) {
   const { artifact = null, ...fields } = view;
   message.video = { ...message.video, unreachable: false, ...fields };
   if (view.state === "succeeded" && artifact && attach(message, artifact)) {
-    const { seconds, width, height, talk, script, length } = message.video;
+    const { seconds, width, height, talk, script, length, music } = message.video;
     const long = talk ? length : seconds;
     if (!message.content) {
       message.content = `Đã tạo xong video${talk ? " có lời thoại" : ""}${long ? ` dài ${long} giây` : ""}${width && height ? `, khung ${width}×${height}` : ""}.`;
+      // The licence of the music model asks for this credit.
+      if (music === "ready") message.content += " Nhạc nền được tạo bằng ACE Music.";
+      if (music === "failed") message.content += " Video không có nhạc nền vì lần này không làm được nhạc.";
       if (talk && script) message.content += `\n\nLời thoại:\n\n${script.lines.map((line) => `- ${line.name}: ${line.text}`).join("\n")}`;
     }
   }
@@ -386,6 +401,7 @@ export function videoLine(record, { local = true, stored = false, shared = {} } 
     line.text = record.talk
       ? `Hãy đọc lời thoại bên dưới rồi duyệt để quay. Thẻ duyệt ghi rõ chat dừng tối đa bao lâu.`
       : `${STATE_TEXT.awaiting_approval} Chat sẽ dừng tối đa ${record.minutes || 13} phút.`;
+    if (record.music === "failed") line.text += " Lần này không làm được nhạc nền, nên video sẽ không có nhạc; nếu muốn có nhạc, hãy hủy rồi tạo lại.";
     line.running = false;
     line.review = local && Boolean(record.gpuJobId);
     line.hostOnly = !local;

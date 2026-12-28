@@ -958,6 +958,9 @@ DIALOGUE_NOTE = (
     " Trong khung đó có mục “Có lời thoại”: Aevra viết lời, dùng nhiều giọng nam nữ khác nhau và "
     "thêm phụ đề, nên cũng làm được video nhiều người nói chuyện."
 )
+CLIP_MUSIC_NOTE = (
+    " Mục “Có nhạc nền” trong khung đó thêm nhạc nền do Aevra tự làm vào video."
+)
 VIDEO_WORDS = re.compile(r"\b(?:video|clip|đoạn phim|doan phim)\b", re.IGNORECASE)
 VIDEO_VERBS = re.compile(
     r"\b(?:tạo|làm|dựng|biến|chuyển|quay|tao|lam|dung|bien|chuyen|make|create|generate|turn|"
@@ -977,7 +980,11 @@ def video_note(request, text):
     if not video.get("available"):
         return ""
     talking = video.get("dialogue", {}).get("available")
-    return VIDEO_NOTE + DIALOGUE_NOTE if talking else VIDEO_NOTE
+    return (
+        VIDEO_NOTE
+        + (DIALOGUE_NOTE if talking else "")
+        + (CLIP_MUSIC_NOTE if video.get("music") else "")
+    )
 
 
 def dialogue_capability(app, generation, video_reason):
@@ -1048,6 +1055,7 @@ def video_capability(app, generation):
         **offer,
         consent_required=True,
         minutes=downtime_minutes(EXCLUSIVE_SECONDS),
+        **({"music": True} if generation.music_ready() else {}),
         **dialogue_capability(app, generation, reason),
     )
 
@@ -5876,7 +5884,9 @@ async def read_clip_wish(body: ClipWishInput, request: Request):
         LOGGER.info("clip_wish_skipped reason=inference_busy")
         return {"clip": None}
     try:
-        wish = await request_intent.clip_wish(service.inference, body.text, talk)
+        wish = await request_intent.clip_wish(
+            service.inference, body.text, talk, bool(video.get("music"))
+        )
     finally:
         service.admission.release()
     if wish is None:
@@ -5888,6 +5898,7 @@ async def read_clip_wish(body: ClipWishInput, request: Request):
             "portrait": wish.portrait,
             "from_picture": wish.from_picture,
             "talk": wish.talk,
+            "music": wish.music,
         }
     }
 

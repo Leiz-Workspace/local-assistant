@@ -94,8 +94,11 @@ def downtime_minutes(eta_seconds):
     return max(1, math.ceil((eta_seconds + RESUME_ESTIMATE_SECONDS) / 60))
 
 
-def approval_text(job_kind, eta_seconds, job_id):
-    """The exact Vietnamese text of the approval card; its bytes bind the owner's decision."""
+def approval_text(job_kind, eta_seconds, job_id, note=""):
+    """The exact Vietnamese text of the approval card; its bytes bind the owner's decision.
+
+    ``note`` is one fixed sentence of the caller, never the owner's words.
+    """
     return (
         f"Tác vụ GPU độc quyền: {LABELS[job_kind]}.\n"
         f"Mã tác vụ: {job_id}.\n"
@@ -103,7 +106,7 @@ def approval_text(job_kind, eta_seconds, job_id):
         f"{downtime_minutes(eta_seconds)} phút: tối đa {eta_seconds} giây cho tác vụ (quá hạn "
         "này máy chủ dừng tác vụ) cộng thời gian khởi động lại CORE.\n"
         "Aevra không trả lời chat trong thời gian đó. CORE tự chạy lại khi tác vụ xong, "
-        "lỗi hoặc bị hủy."
+        "lỗi hoặc bị hủy." + (f"\n{note}" if note else "")
     )
 
 
@@ -294,7 +297,15 @@ class ExclusiveGpuJobs:
             raise HarnessError(refusal, 409)
 
     def propose(
-        self, owner, job_kind, eta_seconds, *, prepare=None, collect=None, failed=None
+        self,
+        owner,
+        job_kind,
+        eta_seconds,
+        *,
+        prepare=None,
+        collect=None,
+        failed=None,
+        note="",
     ):
         """Create one job awaiting the owner's approval card; nothing pauses before the decision.
 
@@ -302,6 +313,7 @@ class ExclusiveGpuJobs:
         a caller in this process (GenerationJobs) passes to write the worker's inputs before the
         request, to read its outputs once CORE is back, and to look at what a failed worker left;
         the HTTP route never sets them.
+        ``note`` is one fixed sentence the card ends with.
         """
         if job_kind not in gpu_broker.JOB_KINDS:
             raise HarnessError("gpu_job_kind_invalid", 422)
@@ -315,7 +327,7 @@ class ExclusiveGpuJobs:
         if len(self.rows) >= MAX_ROWS:
             raise HarnessError("gpu_job_capacity", 429)
         job_id = str(uuid4())
-        artifact = approval_text(job_kind, eta_seconds, job_id).encode("utf-8")
+        artifact = approval_text(job_kind, eta_seconds, job_id, note).encode("utf-8")
         try:
             approval = self.approvals.create(owner, workspace, APPROVAL_KIND, artifact)
         except ApprovalError as error:
