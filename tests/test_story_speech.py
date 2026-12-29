@@ -72,6 +72,129 @@ def test_the_one_who_tells_says_toi():
     assert "“cô Hạnh” hoặc “cô”" in second
 
 
+def sisters(teller):
+    """Two sisters and their mother, named as the plan of the story had them."""
+    rows = [("Thư", "chị Thư", 28), ("Hân", "chị Hân", 24), ("Hiền", "bà Hiền", 58)]
+    people = [
+        dict(ten=name, goi=goi, gioi="nữ", tuoi=age, thay_ten=goi.split()[0])
+        | dict(la_ai="người nhà", muon="chăm mẹ")
+        for name, goi, age in rows
+    ]
+    words = [
+        ("chị Thư", "chị Hân", "chị", "em"),
+        ("chị Hân", "chị Thư", "em", "chị"),
+        ("chị Thư", "bà Hiền", "con", "mẹ"),
+        ("bà Hiền", "chị Thư", "mẹ", "con"),
+        ("chị Hân", "bà Hiền", "con", "mẹ"),
+        ("bà Hiền", "chị Hân", "mẹ", "con"),
+    ]
+    keys = ("ai", "voi", "tu_xung", "goi_nguoi_kia")
+    return story_speech.by_teller(
+        people, [dict(zip(keys, row)) for row in words], teller
+    )
+
+
+def test_the_one_who_tells_names_the_others_as_she_speaks_to_them():
+    """Live 2026-12-29: the elder sister told of "chị Hân", her younger one, on every page."""
+    people, pairs = sisters("Thư")
+    assert [person["goi"] for person in people] == ["chị Thư", "Hân", "bà Hiền"]
+    assert people[1]["thay_ke"] == "em" and people[2]["loi_ke"] == "mẹ"
+    assert ("Hân", "chị Thư") in {(pair["ai"], pair["voi"]) for pair in pairs}
+    plan = dict(nhan_vat_chinh=people, xung_ho=pairs, chi_tiet=[])
+    plan |= dict(nguoi_ke="xung_toi", ten_nguoi_ke="Thư")
+    _, second, third, *_ = writing_templates.cast(plan).split("\n")
+    assert "Lời kể chỉ gọi là “Hân” hoặc “em”" in second
+    assert "Lời kể chỉ gọi là “mẹ”" in third
+    note = writing_templates.telling_note(people)
+    assert "Hân là “Hân” hoặc “em”, không phải “cô ấy”" in note
+    assert "bà Hiền là “mẹ”" in note and "“tôi” là chị Thư từ đầu tới cuối" in note
+    told = "Hân và chị Thư cùng về. Chị Thư mệt. Người ta gọi chị Thư."
+    assert story_speech.told_names(told, people) == (
+        "Hân và tôi cùng về. Tôi mệt. Người ta gọi chị Thư."
+    )
+    told = "Chị Hân cúi xuống. Tôi nhìn chị Hân, hai chị em không nói gì."
+    assert story_speech.told_names(told, people) == (
+        "Hân cúi xuống. Tôi nhìn Hân, hai chị em không nói gì."
+    )
+
+
+def test_the_one_who_tells_is_never_named_in_the_telling():
+    """Measured 2026-12-29: "chiếc vòng mà Lan tìm thấy", told by Lan."""
+    people = [dict(ten="Lan", goi="Lan", ke=True), dict(ten="Phong", goi="cậu Phong")]
+    told = "Chiếc vòng mà Lan tìm thấy, mẹ của Lan giữ. Tôi tên Lan. Bà gọi Lan."
+    assert story_speech.told_names(told, people) == (
+        "Chiếc vòng mà tôi tìm thấy, mẹ của tôi giữ. Tôi tên Lan. Bà gọi Lan."
+    )
+    kept = "Lan man nghĩ ngợi. Chị Lan hàng xóm sang. Tôi, Lan, đứng im."
+    assert story_speech.told_names(kept, people) == kept
+
+
+def test_a_younger_sister_is_em_whatever_the_sheet_calls_her():
+    words = dict(gioi="nữ", tuoi=24, la_ai="em gái", muon="chăm mẹ")
+    han = dict(ten="Hân", goi="em Hân", thay_ten="em") | words
+    thu = dict(ten="Thư", goi="chị Thư", thay_ten="chị") | words | dict(tuoi=28)
+    pair = dict(ai="chị Thư", voi="em Hân", tu_xung="chị", goi_nguoi_kia="em")
+    (_, named), _ = story_speech.by_teller([thu, han], [pair], "Thư")
+    assert named["goi"] == "em Hân" and named["thay_ke"] == "em"
+
+
+def lan_tells(request, age=35):
+    """A girl, her grandmother and her uncle, with the words CORE had for them."""
+    rows = [("Lan", "Lan", "nữ", 16), ("Sáu", "bà Sáu", "nữ", 70)]
+    rows.append(("Phong", "cậu Phong", "nam", age))
+    people = [
+        dict(ten=name, goi=goi, gioi=gender, tuoi=years, thay_ten="em")
+        for name, goi, gender, years in rows
+    ]
+    words = [("Lan", "bà Sáu", "con", "mẹ"), ("bà Sáu", "Lan", "mẹ", "con")]
+    words += [
+        ("Lan", "cậu Phong", "cháu", "chú"),
+        ("cậu Phong", "Lan", "chú", "cháu"),
+        ("bà Sáu", "cậu Phong", "mẹ", "con"),
+    ]
+    keys = ("ai", "voi", "tu_xung", "goi_nguoi_kia")
+    pairs = [dict(zip(keys, row)) for row in words]
+    people, pairs = story_speech.by_teller(people, pairs, "Lan", request)
+    return (
+        [person["goi"] for person in people],
+        [tuple(pair[key] for key in keys) for pair in pairs],
+    )
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    ["kể bằng lời của Lan về bà ngoại Sáu và cậu Phong", "ba ngoai Sau va cau Phong"],
+)
+def test_kin_words_of_the_user_beat_those_of_core_for_the_teller(request_text):
+    names, pairs = lan_tells(request_text)
+    assert names == ["Lan", "bà Sáu", "cậu Phong"]
+    assert ("Lan", "bà Sáu", "cháu", "bà") in pairs
+    assert ("bà Sáu", "Lan", "bà", "cháu") in pairs
+    assert ("Lan", "cậu Phong", "cháu", "cậu") in pairs
+    # How the two others speak to each other is no matter of the teller.
+    assert ("bà Sáu", "cậu Phong", "mẹ", "con") in pairs
+
+
+def test_a_title_anybody_may_use_changes_no_pair():
+    names, pairs = lan_tells("kể bằng lời của Lan về mẹ là bà Sáu và chú Phong")
+    assert ("Lan", "bà Sáu", "con", "mẹ") in pairs and names[2] == "chú Phong"
+    # A boy of sixteen is "cậu" to anybody.
+    _, pairs = lan_tells("truyện về Lan và cậu Phong", age=16)
+    assert ("Lan", "chú Phong", "cháu", "chú") in pairs
+
+
+def test_the_younger_one_who_tells_keeps_the_title_of_the_elder():
+    people, _ = sisters("Hân")
+    assert people[0]["goi"] == "chị Thư" and people[0]["thay_ke"] == "chị"
+    assert story_speech.told_names("Chị Thư về.", people) == "Chị Thư về."
+
+
+@pytest.mark.parametrize("teller", ["", None, "Lan"])
+def test_a_teller_nobody_knows_changes_no_name(teller):
+    people, _ = sisters(teller)
+    assert [person["goi"] for person in people] == ["chị Thư", "chị Hân", "bà Hiền"]
+
+
 TIN, NA, BAY = (
     ("Tín", "nam", 17, "anh trai"),
     ("Na", "nữ", 9, "em gái"),

@@ -2344,6 +2344,7 @@ async def planned_file(tools, owner, call, kind):
         await keep_needed_pictures(planner(tools), call, owner_request(call))
     from apps.harness import (
         deck_designs,
+        deck_rings,
         deck_shows,
         deck_outlines,
         file_pictures,
@@ -2468,6 +2469,11 @@ async def planned_file(tools, owner, call, kind):
         if design:
             decoded = {**decoded, "design": design}
             plan = {**plan, "design": design}
+        fixed = bool(plan_review.slide_count(owner_request(call)))
+        if look and (found := await deck_rings.ring(tools, call, decoded, fixed)):
+            # Before the pictures, which would take the place of the ring.
+            decoded = deck_rings.with_page(decoded, *found)
+            plan = deck_rings.with_page(plan, *found)
     decoded, plan, drawn, lines = await file_pictures.with_pictures(
         tools, call, kind, decoded, plan, drawing
     )

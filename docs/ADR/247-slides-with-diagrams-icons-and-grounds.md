@@ -25,6 +25,11 @@ Chủ dự án xem một bộ slide thật (phong cách "Học đường", khung
 6. **Hai trang liền nhau không cùng kiểu** khi có kiểu khác hợp với nội dung.
 7. **Số ý trên một trang:** nhiều nhất 6 ý, slide hai cột nhiều nhất 5 ý mỗi cột. Trước đó là 8 và 8, nên một bài cho lớp 5 có bốn trang, mỗi trang 16 ý chữ nhỏ. Người dùng đưa văn bản dài hoặc xin nhiều ý hơn thì giữ giới hạn cũ.
 8. **Tiến trình vẽ chạy trong khung cách ly** nên tệp `configs/deck_icons.json` được gắn vào đó ở chế độ chỉ đọc. Thiếu bước này thì mọi slide có biểu tượng đều không tạo được; có test chạy trong khung cách ly thật.
+9. **Bài về một chu trình luôn có trang vòng tròn.** Thử trên app thật, slide vòng đời của bướm chia bốn giai đoạn thành hai trang hai cột và không có trang nào cho thấy cả vòng, dù lời dặn soạn slide đã yêu cầu. Nay sau khi có nội dung, app hỏi CORE một câu đóng: các giai đoạn là gì, thuộc loại nào (vòng đời, chu trình tự nhiên, công việc lặp lại, lịch sử, quy trình làm một lần, các phần, không có), có phải chủ đề của cả bài không. Đúng là chu trình thì trang đã liệt kê đủ các giai đoạn được vẽ thành vòng tròn; chưa có trang như vậy thì app thêm một trang ngay trước trang nói kỹ về từng giai đoạn.
+   - Bước này chạy trước bước đặt ảnh, vì ảnh sẽ chiếm chỗ của sơ đồ.
+   - Tên giai đoạn phải có sẵn trong bài; cần 3 đến 5 giai đoạn. Không trả lời được thì slide làm như trước.
+   - Người dùng nói rõ số trang thì app không thêm trang, chỉ đánh dấu trang đã có.
+10. **Trang luyện tập và đáp án không vẽ thành dòng thời gian.** Trang có quá nửa là câu hỏi, trang ngay sau nó có cùng số ý, và trang tên "Đáp án" hoặc "Lời giải" đều dùng kiểu thường. Tiêu đề có chữ "quy trình" chỉ quyết định kiểu trang khi CORE chưa đọc các ý; trước đó trang "Khi nào dùng quy trình này" thành dòng thời gian.
 
 ## 3. Đo
 
@@ -34,9 +39,12 @@ Chủ dự án xem một bộ slide thật (phong cách "Học đường", khung
 - 90 trang có biểu tượng; 19 trang được vẽ thành sơ đồ hoặc dòng các bước.
 - Câu hỏi về loại trang, thử lại trên các trang đã lưu sau khi có hai ô phụ: 5/5 trang chu trình và trang bước đúng, trang nhận xét không còn thành vòng tròn. Ở lượt cuối vẫn có vài trang như "Khái niệm", "Lực lượng tham chiến" thành dòng thời gian hoặc nhánh dù các ý không nối tiếp nhau; nội dung không sai, chỉ là hình chưa hợp.
 - 30 phong cách đều vẽ được mọi kiểu trang mà không tràn khỏi slide (có test). Phong cách "Thiếu nhi" không dùng nền nhạt, vì mảng trắng che cầu vồng sẽ lộ ra.
+- **Trang vòng tròn (quyết định 9), đo cùng ngày sau khi PR #389 chạy:** bộ slide bướm làm trên app thật và hai bộ vòng tuần hoàn nước đã lưu đều nhận đúng; sáu bộ đã lưu khác (vịnh Hạ Long, Điện Biên Phủ, Hai Bà Trưng, Bạch Đằng, sốt xuất huyết, Sơn Đoòng) không bị nhận nhầm. Làm mới năm bộ: bướm, ếch, PDCA, bốn mùa đều có vòng tròn đủ giai đoạn; quy trình xin nghỉ phép thì không, đúng như mong đợi. Đã xem ảnh cả năm bộ. Cách hỏi đầu tiên ("sau giai đoạn cuối có quay lại đầu không") bỏ sót vòng tuần hoàn nước 2/2 lần nên đã thay.
 
 ## 4. Giới hạn
 
+- Người dùng nói rõ số trang mà bài chưa có trang liệt kê đủ giai đoạn thì vẫn không có vòng tròn.
+- Chu trình có hơn 5 giai đoạn không vẽ thành vòng tròn vì chữ quá nhỏ.
 - Biểu tượng do model 9B chọn theo nghĩa của từng ý, có lúc chỉ gần đúng.
 - Kiểu "Cổ điển" không có các phần mới này.
 

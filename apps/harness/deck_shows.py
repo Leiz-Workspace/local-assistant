@@ -117,7 +117,9 @@ def shown(plan, slides, answer):
         # each led to the next.
         loose = said["show"] == "cycle" and said["after_last"] != "first_again"
         loose |= said["show"] in ("cycle", "steps") and said["other_order"] != "wrong"
-        result[place]["show"] = "plain" if loose else said["show"]
+        if slide.get("show") != "cycle":
+            # A ring the host already found (deck_rings) stays one.
+            result[place]["show"] = "plain" if loose else said["show"]
         found = different(said["icons"])
         if len(found) - len(set(found)) <= 1 < len(set(found)):
             result[place]["icons"] = found

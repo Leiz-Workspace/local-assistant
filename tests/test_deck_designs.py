@@ -460,6 +460,28 @@ def test_questions_stand_on_no_line_of_time():
     assert deck_forms([bullets("Khởi động", asked, show="steps")])[0][0] == "tiles"
 
 
+def test_a_title_with_quy_trinh_does_not_outvote_what_core_read():
+    uses = ["Áp dụng khi nghỉ có lương", "Áp dụng khi nghỉ ốm", "Dành cho nhân viên"]
+    title = "Khi nào dùng quy trình này"
+    assert deck_forms([bullets(title, uses, show="plain")])[0][0] != "steps"
+    # Nobody read them: the title is all there is.
+    assert deck_forms([bullets(title, uses)])[0][0] == "steps"
+
+
+def test_exercises_and_their_answers_stand_on_no_line_of_time():
+    """Live 2026-12-29: five tasks about butterflies and their five answers did."""
+    tasks = ["Hãy sắp xếp lại 4 giai đoạn.", "Bướm ăn gì?", "Trứng đẻ ở đâu?"]
+    told = ["Thứ tự: trứng, sâu, nhộng", "Bướm hút mật hoa.", "Trên lá cây."]
+    pages = [
+        bullets("Luyện tập", tasks, show="steps"),
+        bullets("Kết quả", told, show="steps"),
+    ]
+    assert all(form != "steps" for form, _ in deck_forms(pages))
+    alone = bullets("Đáp án", told, show="steps")
+    assert deck_forms([alone])[0][0] != "steps"
+    assert deck_forms([bullets("Cách làm", told, show="steps")])[0][0] == "steps"
+
+
 def test_no_white_block_shows_on_a_tinted_ground():
     """The rainbow is cut by a white shape, which stood out on a pale blue page."""
 
