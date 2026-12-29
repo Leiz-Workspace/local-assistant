@@ -293,6 +293,9 @@ test("the spoken option hides the length and the picture and says what to expect
   talk.dispatch("change");
   assert.match(form.node.textContent, /tối đa 6 người, 12 câu/);
   assert.match(form.node.textContent, /không khớp từng chữ/);
+  const follows = videoForm({ capability: { ...TALKING, talk: { ...TALKING.talk, lips: true } }, values: { prompt: "gia đình nói chuyện", talk: true } });
+  assert.match(follows.node.textContent, /cử động theo lời nói/);
+  assert.doesNotMatch(follows.node.textContent, /không khớp từng chữ/);
   assert.match(form.node.textContent, /dừng tối đa 44 phút/);
   const hidden = byClass(form.node, "field").filter((node) => node.hidden);
   assert.equal(hidden.length, 2);

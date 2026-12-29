@@ -923,8 +923,8 @@ class Sounds(Music):
         self.asked.append((scene, kind))
         return "words"
 
-    async def __call__(self, media, shots, fps, words, beside):
-        self.asked.append((media.content, shots, fps, words, beside))
+    async def __call__(self, media, shots, fps, words, beside, place_only):
+        self.asked.append((media.content, shots, fps, words, beside, place_only))
         self.paused = self.admission.paused(), self.admission.locked()
         return self.content and replace(media, content=self.content)
 
@@ -948,7 +948,7 @@ async def test_sounds_are_made_for_the_finished_clip_before_its_review(
     row = await r.until(identifier, *FINAL)
     assert row["state"] == "succeeded", row
     frames = r.host.requests[0][1]["frames"]
-    assert sounds.asked[1][1:] == ([frames], FPS, "words", beside)
+    assert sounds.asked[1][1:] == ([frames], FPS, "words", beside, False)
     # CORE is back, and the slot is held: another GPU job waits instead of failing.
     assert sounds.paused == (None, True)
     # The song is in the clip already; the review and the store get the clip with its sounds.

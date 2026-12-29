@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-29
 
-**Trạng thái:** Chủ dự án duyệt nối ngày 2026-12-29. Mã nằm sau cờ `ASSISTANT_EXPRESSIVE_VOICES_ENABLED`, mặc định tắt; chưa bật trên máy chủ.
+**Trạng thái:** Chủ dự án duyệt nối ngày 2026-12-29. Mã nằm sau cờ `ASSISTANT_EXPRESSIVE_VOICES_ENABLED`, mặc định tắt; đã bật trên máy chủ ngày 2026-12-29 (PR #390). Chủ dự án nghe hai bản cùng lời thoại rồi chọn bản mới.
 
 **Liên quan:** ADR-235 (clip có lời thoại), ADR-245 (khẩu hình), ADR-226 §16 (kho model).
 
