@@ -90,7 +90,7 @@ def test_a_slide_that_lists_the_stages_becomes_the_ring_and_takes_no_picture():
     )
     deck = {**DECK, "slides": [*DECK["slides"][:2], listed, *DECK["slides"][2:]]}
     found, _ = ask(SAID, deck)
-    assert found == (2, None)
+    assert found == (2, None, False)
     marked = deck_rings.with_page(deck, *found)
     assert len(marked["slides"]) == len(deck["slides"])
     assert 2 in file_pictures.places("pptx", deck, 1)
@@ -103,7 +103,25 @@ def test_a_slide_that_lists_the_stages_becomes_the_ring_and_takes_no_picture():
 
 
 def test_an_exact_number_of_slides_is_kept():
-    assert ask(SAID, fixed=True)[0] is None
+    found, core = ask({**SAID, "instead": "slide_2"}, fixed=True)
+    plan = deck_rings.with_page(DECK, *found)
+    assert len(plan["slides"]) == len(DECK["slides"])
+    page = plan["slides"][1]
+    assert page["show"] == "cycle"
+    # What the slide said is not lost: it is what the speaker reads.
+    gone = DECK["slides"][1]
+    assert all(text in page["notes"] for text in (gone["title"], *gone["bullets"]))
+    # Neither the cover, nor two columns, nor the last page gives way.
+    messages, schema = core.asked[0]
+    assert schema["properties"]["instead"]["enum"] == ["slide_2"]
+    assert "instead:" in messages[0]["content"]
+    _, core = ask(SAID)
+    assert "instead" not in core.asked[0][1]["properties"]
+    assert "instead:" not in core.asked[0][0][0]["content"]
+
+
+def test_a_deck_of_that_number_without_a_list_to_give_keeps_its_slides():
+    assert ask({**SAID, "instead": "none"}, fixed=True)[0] is None
 
 
 @pytest.mark.parametrize(

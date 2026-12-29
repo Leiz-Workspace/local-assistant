@@ -82,6 +82,7 @@ from src.application.services.office_plan_contract import (
     validate_plan,
 )
 from src.application.services.plan_script import (
+    stray_scripts,
     wants_east_asian,
     without_east_asian,
     split_earlier_pictures,
@@ -681,7 +682,7 @@ def plan_schema(call, schema):
     ]
     if wants_east_asian(words, getattr(call, "sources", None) or ()):
         return schema
-    return without_east_asian(schema)
+    return without_east_asian(schema, stray_scripts(words))
 
 
 def with_slide_count(schema, count):

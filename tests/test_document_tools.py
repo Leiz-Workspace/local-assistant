@@ -24,7 +24,7 @@ from apps.harness.inference import IncompleteCompletion, ProductInference
 from src.application.ports.inference import InferenceFailure
 from src.application.services import document_templates
 from src.application.services.office_plan_contract import response_schema
-from src.application.services.plan_script import without_east_asian
+from src.application.services.plan_script import stray_scripts, without_east_asian
 from src.infrastructure import office_create
 from src.infrastructure.artifact_store import ArtifactStore
 from src.infrastructure.office_create import OfficeWorkerError
@@ -190,7 +190,7 @@ async def test_docx_turn_plans_once_builds_and_stores_a_new_artifact(store, capl
     assert set(question["schema"]["properties"]) == {"words", "template", "question"}
     # One plan call: history kept, host task and the whole request in the last turn.
     assert call["schema"] == without_east_asian(
-        response_schema("docx", allow_images=False)
+        response_schema("docx", allow_images=False), stray_scripts([])
     )
     assert call["messages"][:2] == history and call["evidence"] == (b"attached notes",)
     task = call["messages"][-1]["content"]
@@ -266,7 +266,8 @@ async def test_docx_places_only_offered_images(store):
     # The image block names only the offered stored images (live 2026-12-05: an invented
     # id failed the whole file with create_image_not_found).
     schema = without_east_asian(
-        response_schema("docx", allow_images=True, image_ids=(image["id"],))
+        response_schema("docx", allow_images=True, image_ids=(image["id"],)),
+        stray_scripts([]),
     )
     assert planner.calls[0]["schema"] == schema
     image_block = [
@@ -630,7 +631,7 @@ async def test_docx_without_image_wording_offers_no_images(store):
     assert outcome.state == "done"
     # The writing library's question came first.
     assert planner.calls[1]["schema"] == without_east_asian(
-        response_schema("docx", allow_images=False)
+        response_schema("docx", allow_images=False), stray_scripts([])
     )
     assert (
         "No stored images are available" in planner.calls[1]["messages"][-1]["content"]
@@ -914,7 +915,7 @@ async def test_other_requests_keep_the_free_plan(store):
     assert outcome.state == "done"
     # The plan is the second call, behind the question of the writing library.
     assert planner.calls[1]["schema"] == without_east_asian(
-        response_schema("docx", allow_images=False)
+        response_schema("docx", allow_images=False), stray_scripts([])
     )
     assert "template" not in outcome.public(0)["result"]
 

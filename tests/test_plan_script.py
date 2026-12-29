@@ -15,7 +15,10 @@ from src.application.services.edit_plan_contract import response_schema as edit_
 from src.application.services.office_plan_contract import response_schema
 from src.application.services.plan_script import (
     DESCRIPTION_LABEL,
+    EAST_ASIAN,
+    OTHER_SCRIPTS,
     PATTERN,
+    stray_scripts,
     wants_east_asian,
     without_east_asian,
 )
@@ -92,7 +95,8 @@ def test_every_template_schema_is_closed():
     call = parsed("/docx đơn xin nghỉ phép")
     for template in library().values():
         nodes = list(strings(plan_schema(call, fields_schema(template))))
-        assert nodes and all(node["pattern"] == PATTERN for node in nodes)
+        closed = PATTERN.replace(EAST_ASIAN, EAST_ASIAN + OTHER_SCRIPTS)
+        assert nodes and all(node["pattern"] == closed for node in nodes)
 
 
 @pytest.mark.parametrize(
@@ -190,3 +194,26 @@ def test_a_model_description_is_not_the_owners_words(line, label):
     assert not wants_east_asian(["tả ảnh", f"{head}PHỞ BÒ{described}\n\nTrang 2"])
     assert wants_east_asian(["tả ảnh", f"{head}牛肉面{described}"])
     assert wants_east_asian(["tả ảnh", f"{head}PHỞ BÒ{described}\n\n牛肉面"])
+
+
+@pytest.mark.parametrize(
+    "words, lifted",
+    [
+        ("viết truyện ngắn về hai chị em", False),
+        ("nội quy an toàn lao động", False),
+        ("chế độ cho lao động nữ mang thai", False),
+        ("chính sách với nước Nga", False),
+        ("bảng 20 từ vựng tiếng Nga", True),
+        ("bang tu vung tieng nga", True),
+        ("thực đơn tiếng Thái", True),
+        ("hợp đồng song ngữ", True),
+        ("giải thích từ сутул", True),
+    ],
+)
+def test_other_scripts_are_refused_unless_asked_for(words, lifted):
+    """A story got "сутул" in a Vietnamese sentence (measured 2026-12-29)."""
+    refused = stray_scripts([words])
+    assert (refused == EAST_ASIAN) is lifted
+    pattern = without_east_asian({"type": "string"}, refused)["pattern"]
+    assert bool(re.search(pattern, '"lưng сутул"'[1:-1])) is lifted
+    assert re.search(pattern, "lưng còng, góc α")

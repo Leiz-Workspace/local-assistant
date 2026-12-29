@@ -10342,3 +10342,15 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Giới hạn:** hai lỗi có sẵn chưa sửa: bước đối chiếu tên trong tệp với nguồn không chạy dưới vòng O3; chữ `</tool_result>` do chương trình in ra không được đổi thành dạng vô hại. Phần ghi của công cụ mã nguồn vẫn bị `aevra-stack --features` từ chối tới khi có trang duyệt.
 - **Trình duyệt:** hai ô trong Cài đặt đã thử trên một bản chạy với model giả: bấm là lưu, có hiệu lực ngay.
 - **Còn lại:** thử trên app thật; merge và khởi động lại cần chủ dự án duyệt. Giữ các dòng cũ trong `common.env` tới khi chắc không quay lui.
+
+## 2026-12-29 — ADR-249: truyện bớt lặp, vòng tròn khi đã định số trang, lời tả ảnh rõ hơn
+
+- **Yêu cầu của chủ dự án:** sửa các giới hạn thuộc về app, không phải của model.
+- **Giữ lại:** dàn ý có cảnh trùng thì lập lại; mỗi cảnh biết điều đã xảy ra; cảnh lặp nhiều thì viết lại; tệp không lẫn chữ Nga, Ả Rập, Thái; bộ slide đã định số trang vẫn có vòng tròn; lời tả ảnh rõ hơn.
+- **Đo:** lời kể lặp ở bốn truyện so được giảm từ khoảng 7,1% xuống 4,3%. Số đo vòng tròn và ảnh ở ADR-249 §3.
+- **Đã thử rồi bỏ:** CORE nhìn lại ảnh, lượt đối chiếu số riêng, tìm web thêm, danh sách cụm từ cấm, viết lại từng câu (ADR-249 §4).
+- **Lỗi tìm ra nhờ test:** luật "vẫn ở nơi cũ" không chạy ở mười dàn ý đầu vì `fold` bỏ dấu phẩy trước khi tách nơi và giờ. Đã sửa và đo lại sáu truyện.
+- **Sự cố:** một lượt test đã gọi CORE thật 24 lần (22:35–22:37), xen vào phép đo của phiên khác; phiên đó đã đánh dấu 6 ca. Phần mã gây ra việc này đã bỏ.
+- **Test:** nhóm test liên quan chia bốn phần: 12.832 đạt, 27 bỏ qua, 63 trượt. 60 là các lỗi đã ghi ở mục ADR-243; ba lỗi mới ở `test_doc_create_pdf_pptx.py` do test còn so với luật chữ cũ, đã sửa và chạy lại riêng thì đạt. Không chạy cả bộ test trên máy này.
+- **Test sau khi ghép với PR #396:** cùng nhóm test, bỏ test tích hợp và các test đã bị xóa: 11.117 đạt, 8 bỏ qua, 1 xfail, 56 trượt, cả 56 là lỗi cũ.
+- **Còn lại:** nạp lại CORE và thử trên app thật.

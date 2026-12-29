@@ -19,6 +19,7 @@ from src.application.services import (
     dictated_content,
     file_answers,
     plan_review,
+    story_echo,
     story_speech,
     template_catalog,
     verse,
@@ -38,6 +39,9 @@ FREE = 0.7
 # A scene that came out too short, or told again, is drawn once more a little warmer.
 FREER = 0.9
 SCENE_TAIL = 90
+# A scene is written once more when more of its telling than this was told before, at most this
+# many times in one story; one more scene takes some 11 s.
+ECHO_MOST, ECHO_TRIES = 0.06, 2
 POEM_TRIES = 4
 # A paired poem: lines asked for at once, askings, and pairs CORE chooses from.
 FREE_LOOKS = ("truyen", "tho", "kich")
@@ -219,6 +223,17 @@ class Writer:
             plan, _ = await self.ask(
                 [dict(role="user", content=self.task(task))], shape
             )
+        if same := writing.same_events(plan[writing.PLOT]):
+            told = task + writing.other_events(plan[writing.PLOT], same)
+            other, _ = await self.ask(
+                [dict(role="user", content=self.task(told))], shape, FREER
+            )
+            still = writing.same_events(other[writing.PLOT])
+            LOGGER.info("story_outline_again same=%d still=%d", len(same), len(still))
+            if len(still) < len(same) and not story_speech.left_out(
+                other[writing.PEOPLE], self.request
+            ):
+                plan = other
         plan[writing.PEOPLE] = story_speech.apart(plan[writing.PEOPLE])
         for person in plan[writing.PEOPLE]:
             person["goi"] = story_speech.called(person, self.request)
@@ -241,18 +256,23 @@ class Writer:
                     item[key] = story_speech.told_names(text, plan[writing.PEOPLE])
         title = writing.clean_title(plan["title"])
         facts, missing = writing.clean_facts(self.template, plan, self.source)
-        lines, seen, ends = [], [], False
+        lines, seen, ends, again = [], [], False, ECHO_TRIES
         for index in range(count):
             last = index + 1 == count
             schema = writing.scene(
                 low // count, high // count, last, plan[writing.SPEECH_PAIRS]
             )
             before = " ".join(" ".join(lines).split()[-SCENE_TAIL:])
-            text = writing.scene_task(
-                self.template, plan, index, before, (low + high) // 2 // count
-            )
             best = None
             for heat in (None, FREER):
+                text = writing.scene_task(
+                    self.template,
+                    plan,
+                    index,
+                    before,
+                    (low + high) // 2 // count,
+                    " ".join(lines),
+                )
                 answer, _ = await self.ask(
                     [dict(role="user", content=self.task(text))],
                     schema,
@@ -272,13 +292,17 @@ class Writer:
                         for line in story_speech.one_teller(body)
                     ]
                 told = writing.story_lines(writing.plain_list(body), marks)
-                if best is None or writing.word_count(told) > writing.word_count(
-                    best[0]
-                ):
-                    best = told, marks
+                whole = writing.word_count(told) >= low / count * 0.5
+                share = story_echo.echo(told, lines)
+                # A whole scene before a short one, then the one that repeats less.
+                rank = (whole, -share if whole else writing.word_count(told))
+                if best is None or rank > best[2]:
+                    best = told, marks, rank
                     ends = last and writing.told_end(told, answer[writing.ENDING])
-                if writing.word_count(told) >= low / count * 0.5:
+                if whole and (share <= ECHO_MOST or not again):
                     break
+                if whole and heat is None:
+                    again -= 1
             lines, seen = [*lines, *best[0]], best[1]
         if not ends:
             self.notes.append(
