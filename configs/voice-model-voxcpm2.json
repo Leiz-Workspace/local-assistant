@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "model_id": "voxcpm2",
+  "name": "VoxCPM2 for audio.cpp (GGUF Q8_0)",
+  "license": "Apache-2.0",
+  "model": {
+    "repository": "audio-cpp/audio.cpp-gguf",
+    "revision": "b0cc520b36ebcf0434a97184224a670677379895",
+    "dir": "voxcpm2-q8-gguf",
+    "file": "voxcpm2-q8_0.gguf",
+    "bytes": 2955007488,
+    "sha256": "8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72"
+  },
+  "runtime": {
+    "repository": "https://github.com/0xShug0/audio.cpp",
+    "commit": "cc4fc23255d8184e4d1ce1a4a20fe79a17cc8ae4",
+    "backend": "cuda",
+    "cuda_architectures": "89",
+    "binary": "audiocpp_cli"
+  },
+  "envelope": {
+    "min_available_mib": 8192,
+    "worker_seconds": 300,
+    "threads": 6
+  }
+}

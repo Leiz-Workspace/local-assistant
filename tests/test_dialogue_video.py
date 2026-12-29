@@ -139,7 +139,9 @@ class Host(FakeHost):
 
 async def voices(lines):
     """One second of sound per line."""
-    assert all(voice in VOICE_NAMES for voice, _, _ in lines)
+    assert all(voice in VOICE_NAMES for voice, _, _, _ in lines)
+    # The way of speaking CORE wrote for each line (ADR-244).
+    assert all(note == "warm, (soft) and slow" for _, _, _, note in lines)
     return [b"\x01\x00" * SAMPLE_RATE for _ in lines]
 
 

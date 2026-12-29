@@ -28,7 +28,9 @@ def person(
 
 
 def line(speaker="Bố", text="Tết này mình về quê nhé!", action="smiling"):
-    return dict(speaker=speaker, text=text, action=action)
+    return dict(
+        speaker=speaker, text=text, action=action, delivery="warm, (soft) and slow"
+    )
 
 
 def plan(**over):
@@ -60,6 +62,7 @@ def test_a_plan_becomes_people_with_voices_and_lines():
     shown = script.shown()
     assert shown["lines"][1] == {"name": "Bà", "text": "Ừ, bà chờ các con."}
     assert "blue shirt" not in json.dumps(shown)
+    assert script.lines[0].delivery == "warm, (soft) and slow"
     assert "Tết" not in repr(script)
 
 
@@ -102,6 +105,8 @@ def test_a_finished_conversation_is_kept_word_for_word():
     assert [item.speaker for item in script.lines] == [0, 1]
     # One such line is a hint, not a conversation.
     assert len(module.parse_script(plan(lines_given=True), "Bố: chào").lines) == 3
+    # Also for the user's own words, how they are said comes from CORE.
+    assert {row.delivery for row in script.lines} == {"warm, (soft) and slow"}
     # A cast list looks the same; CORE says that nothing in it is spoken.
     cast = "Vợ chồng nói chuyện\nBố: 45 tuổi, áo xanh\nBà: 70 tuổi, áo nâu\nBố: vui"
     spoken = module.parse_script(plan(), cast).lines
@@ -467,3 +472,31 @@ def test_the_writer_ends_with_a_finite_code(answers, request_text, code, calls):
 def test_a_core_without_structured_output_is_a_failure():
     with pytest.raises(GenerationError, match="dialogue_script_failed"):
         write(object())
+
+
+@pytest.mark.parametrize(
+    "note,kept",
+    [
+        ("  ", module.PLAIN_DELIVERY),
+        (None, module.PLAIN_DELIVERY),
+        ("vui vẻ, cao giọng", module.PLAIN_DELIVERY),
+        ("warm and slow " * 30, ("warm and slow " * 30)[:160].rpartition(" ")[0]),
+    ],
+)
+def test_an_odd_way_of_speaking_never_costs_the_script(note, kept):
+    row = line("Bố") | dict(delivery=note)
+    assert module.check_lines([row], ["Bố"])[0].delivery == kept
+
+
+def test_how_a_line_is_said_is_asked_only_for_voices_that_follow_it():
+    for wanted in (False, True):
+        core = Core(plan(lines=[]), plan())
+        asyncio.run(DialogueWriter(core, delivery=wanted)(REQUEST))
+        for messages, options in core.calls:
+            fields = options["schema"]["properties"]["lines"]["items"]["properties"]
+            assert ("delivery" in fields) is wanted
+            assert ("delivery:" in messages[0]["content"]) is wanted
+            assert "{delivery}" not in messages[0]["content"]
+    row = line("Bố")
+    del row["delivery"]
+    assert module.check_lines([row], ["Bố"])[0].delivery == module.PLAIN_DELIVERY

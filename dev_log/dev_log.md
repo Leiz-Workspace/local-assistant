@@ -10224,11 +10224,23 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Làm:** HunyuanVideo-Foley xem clip đã quay rồi làm tiếng, cạnh CORE, sau khi chat chạy lại; CORE viết trước tiếng cần nghe và tiếng phải tránh. Khung tạo video có mục "Có tiếng động" chọn sẵn. Cờ `ASSISTANT_SOUND_EFFECTS_ENABLED`, mặc định tắt.
 - **Đã bỏ trước khi đưa vào:** Stable Audio 3 Medium đã nối thử trên nhánh này nhưng chủ dự án nghe và không nhận; mã của nó không vào bản chính.
 - **Đo bằng mã của app:** 5 clip đã quay sẵn dài 5 đến 75 giây, mất 63 đến 108 giây mỗi clip, VRAM cao nhất 2.186 MiB (ADR-241 §4).
-- **Còn lại:** chưa bật và chưa quay clip thật có tiếng trong app.
+- **Còn lại:** đã bật 2026-12-29 02:33; chưa quay clip thật có tiếng trong app.
 
 ## 2026-12-29 — Sửa clip có tiếng sau khi chủ dự án xem (ADR-241 §4.1, ADR-235 §3.2, ADR-227 §17.3)
 
 - **Chủ dự án nhận xét:** đấm bốc và đường phố đạt. Hoàng hôn: tiếng nền đứt khi chuyển cảnh, góc quay không khớp nhau. Hội thoại: có giọng như tiếng Trung ở nền, một nhân vật có ba tay, lời nói không nhấn nhá, khẩu hình không khớp tiếng Việt.
 - **Đã sửa:** tiếng động là một bản liền cho cả clip, cộng một lớp nền không nhìn hình; clip hội thoại chỉ dùng lớp không nhìn hình; ảnh gần là chân dung đầu và vai, không cử chỉ; clip chỉ quay một nơi thì mọi góc cắt từ một ảnh lớn; giữ dấu "?" và "!" ở câu ngắn, ưu tiên giọng nói chuyện tự nhiên.
 - **Chưa sửa được bằng model đang có:** nhấn nhá trong lời nói và khẩu hình tiếng Việt. Chờ chủ dự án quyết định có thử model mới không.
-- **Còn lại:** chưa bật trên máy chủ; chưa quay clip mới với các ảnh kiểu mới.
+- **Còn lại:** đã bật trên máy chủ 2026-12-29 02:33 (PR #388); chưa quay clip mới với các ảnh kiểu mới.
+
+## 2026-12-29 — ADR-244, ADR-245: giọng có nhấn nhá và khẩu hình khớp lời
+
+- **Chủ dự án nhận xét:** lời thoại không nhấn nhá, khẩu hình không khớp tiếng Việt. Xem bản thử của model mới thì khớp nhưng phô trương, rõ nhất là chu môi ở âm "u".
+- **Làm** (nhánh `feat/expressive-voices-and-lips`): CORE ghi cách nói cho từng câu, VoxCPM2 nói lại bằng chính giọng có sẵn; LongCat-Video-Avatar 1.6 quay thay Wan2.2 trong clip hội thoại, chạy bằng ComfyUI trong hộp cách ly. Hai cờ riêng, mặc định tắt; thiếu gì thì dùng cách cũ.
+- **Chu môi:** giảm độ mạnh của tiếng xuống 0,35 thì môi chỉ hơi tròn; 0,5 vẫn chu, 0,2 mất khớp. Đổi lời nhắc hầu như không có tác dụng.
+- **Đọc soát mã tìm được:** phim mới ngắn hơn phim cũ nên các clip trên 29 giây sẽ bị từ chối. Đã chuyển sang bốn bước lấy mẫu (tối đa 48 giây), và clip dài hơn thì quay như cũ, thẻ duyệt nói rõ.
+- **Đo:** ADR-244 §3, ADR-245 §4.
+- **Đọc soát lần cuối** (bốn lượt đọc, mỗi lỗi có lượt kiểm lại): sửa hai lỗi nhỏ. Thiếu một tệp ở ổ ngoài thì giờ tìm tiếp bản dưới `models/`; khi cờ giọng tắt thì CORE không bị hỏi ghi chú cách nói. Thêm test cho tiếng đưa vào phim, ghi chú cách nói và chỗ nối trong ứng dụng.
+- **Test liên quan:** 1.563 đạt, 1 bỏ qua, 1 trượt chỉ vì `.venv` của worktree thiếu PyYAML; cùng lệnh chạy bằng `.venv` đầy đủ thì đạt.
+- **Chủ dự án chọn** mức 0,35.
+- **Còn lại:** chủ dự án nghe và chọn giọng; duyệt merge, bật cờ; quay một clip hội thoại thật.

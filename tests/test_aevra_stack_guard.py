@@ -4394,6 +4394,14 @@ def test_agent_loop_edited_during_the_llama_wait_fails_before_the_app(layout, ca
         ("ASSISTANT_KEEP_UPLOADS=", "ASSISTANT_KEEP_UPLOADS"),
         ("ASSISTANT_IMAGE_MODEL=flux", "ASSISTANT_IMAGE_MODEL"),
         (
+            "ASSISTANT_EXPRESSIVE_VOICES_ENABLED=on",
+            "ASSISTANT_EXPRESSIVE_VOICES_ENABLED",
+        ),
+        (
+            "ASSISTANT_TALKING_FILM_ENABLED=on",
+            "ASSISTANT_TALKING_FILM_ENABLED",
+        ),
+        (
             "ASSISTANT_MUSIC_GENERATION_ENABLED=on",
             "ASSISTANT_MUSIC_GENERATION_ENABLED",
         ),
