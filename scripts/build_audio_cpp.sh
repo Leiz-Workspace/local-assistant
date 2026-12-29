@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the pinned audio.cpp CLI for LatentSync 1.6 lip sync (ADR-227 WP17, ADR-227 §WP17-build),
 # or with --model-set ace_music for ACE Music V1 Flash songs (ADR-234) into
-# ~/.cache/aevra/audio-cpp-music; everything below holds for both, with that directory.
+# ~/.cache/aevra/audio-cpp-music, or with --model-set voxcpm2 for the voices with feeling (ADR-244)
+# into ~/.cache/aevra/audio-cpp-voice; everything below holds for all three, with that directory.
 #
 # Operator tool, never run by the app. It fetches exactly one commit of audio.cpp (Apache-2.0,
 # the runtime the audio-cpp/LatentSync-1.6-GGUF model card points to) into
@@ -28,7 +29,7 @@
 # SASS for exactly one CUDA architecture, no NCCL, no cuDNN, no tests, no examples, no model
 # manager, specs compiled in (deployment build).
 #
-# Usage: scripts/build_audio_cpp.sh [--model-set latentsync|ace_music] [--jobs N] [--cuda-arch 89] [--dry-run]
+# Usage: scripts/build_audio_cpp.sh [--model-set latentsync|ace_music|voxcpm2] [--jobs N] [--cuda-arch 89] [--dry-run]
 # --jobs is 1 to 4 (host policy). An existing install directory is never overwritten: remove it
 # first to rebuild. Every run reconfigures build-<commit> from scratch (cmake --fresh, cleared
 # environment); to also drop the object files, remove both directories:
@@ -77,8 +78,9 @@ done
 case "$MODEL_SET" in
     latentsync) ROOT="${HOME}/.cache/aevra/audio-cpp" ;;
     ace_music) ROOT="${HOME}/.cache/aevra/audio-cpp-music" ;;
+    voxcpm2) ROOT="${HOME}/.cache/aevra/audio-cpp-voice" ;;
     *)
-        echo "build_audio_cpp: --model-set must be latentsync or ace_music" >&2
+        echo "build_audio_cpp: --model-set must be latentsync, ace_music or voxcpm2" >&2
         exit 2
         ;;
 esac

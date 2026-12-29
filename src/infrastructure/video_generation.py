@@ -123,6 +123,8 @@ JOB_FIRST_FRAME = "first_frame"
 # The first frame of each shot, in order: first_frame_00, first_frame_01, ...
 JOB_SHOT_FRAME = "first_frame_{:02d}"
 JOB_FRAMES = "frames.rgb"
+# The voices of a spoken clip, for the film whose mouths follow them (ADR-245).
+JOB_VOICES = "voices.wav"
 JOB_RECEIPT = "receipt.jsonl"
 WORKER_PHASES = frozenset({"encoding_prompt", "loading", "denoising", "decoding"})
 WORKER_CODES = frozenset(
@@ -423,19 +425,23 @@ def parse_config(value, model_id):
     )
 
 
-def load_config(path, model_id):
-    """Read and validate one pinned config file without following a symlink."""
+def read_config(path):
+    """Decode one bounded config file without following a symlink."""
     try:
         if not regular_file(path, 2, CONFIG_BYTES):
             raise ConfigError("config_file")
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         with os.fdopen(descriptor, "rb") as stream:
-            value = json.loads(stream.read(CONFIG_BYTES + 1))
+            return json.loads(stream.read(CONFIG_BYTES + 1))
     except (OSError, ValueError) as error:
         if isinstance(error, ConfigError):
             raise
         raise ConfigError("config_file") from None
-    return parse_config(value, model_id)
+
+
+def load_config(path, model_id):
+    """Read and validate one pinned config file."""
+    return parse_config(read_config(path), model_id)
 
 
 def plain_dir(path):
@@ -1347,10 +1353,12 @@ class WanVideoBackend:
 
     async def finish(self, plan, job_dir, progress=None):
         """Build the MP4 from the job directory of a worker that exited with success."""
-        receipt = parse_receipt(
-            read_receipt(job_dir / JOB_RECEIPT), 0, self.body(plan), "cuda"
-        )
+        receipt = self.check_receipt(job_dir / JOB_RECEIPT, self.body(plan))
         return await self.package(plan, receipt, job_dir / JOB_FRAMES, progress)
+
+    def check_receipt(self, path, body):
+        """Accept the exact success receipt of this request, else raise its finite failure."""
+        return parse_receipt(read_receipt(path), 0, body, "cuda")
 
     @staticmethod
     def failure_code(job_dir):
