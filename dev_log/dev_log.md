@@ -10253,3 +10253,22 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Làm** (nhánh `fix/sound-libraries-check`): kiểm thư viện của từng worker bằng `uv sync --check`, dùng chung cho tiếng động và khẩu hình; clip phong cảnh có một lớp tiếng liền, lọc tiếng lách tách; câu hỏi tiếng nền cho CORE nói rõ hơn; khung tạo video nói đúng khi miệng theo lời.
 - **Đo:** ADR-241 §4.2. Tiếng của clip hoàng hôn làm lại hai lần bằng mã mới: không còn tiếng lách tách, âm sắc không đổi ở chỗ cắt.
 - **Chủ dự án duyệt** merge và nạp lại sau khi nhận bản tiếng mới. Mức khẩu hình 0,45 chưa có clip nào quay thử.
+
+## 2026-12-29 — P9 đóng, cập nhật tài liệu
+
+- **P9 xong.** Mục "2026-12-23 — P9 đóng: … không triển khai model nào" chỉ đúng cho phần benchmark OCR, ASR và RAG. Sau đó chủ dự án mở rộng P9 sang nối model vào app, và phần ấy nay cũng xong.
+- **Đang chạy trên máy chủ** (production `a7de7725`):
+
+| Tính năng | Model | ADR |
+|---|---|---|
+| Tạo và sửa ảnh | FLUX.2 klein 4B | ADR-226, ADR-227 |
+| Video | Wan2.2 | ADR-227 §17 |
+| Nhạc, nhạc nền | ACE Music V1 Flash | ADR-234 |
+| Clip có lời thoại | giọng VoxCPM2, khẩu hình LongCat-Video-Avatar 1.6 mức 0,45 | ADR-235, ADR-244, ADR-245 |
+| Tiếng động | HunyuanVideo-Foley | ADR-241 |
+
+- **Giữ nhưng tắt:** FLUX 3.
+- **Đã thử rồi bỏ:** LatentSync, Stable Audio 3 Medium, MOSS-SoundEffect v2, SenOCR, Trafilatura. PaddleOCR-VL không cần thêm, vì sau khi sửa giới hạn 4096 token thì Qwen đọc ngang.
+- **Các dòng "Còn lại" cũ** ở những mục ADR-241, ADR-244 và ADR-245 phía trên đã xong: chủ dự án đã chọn giọng, đã duyệt merge, hai clip thật đã quay trong app.
+- **Giới hạn còn mở:** chưa có clip nào quay ở đúng mức khẩu hình 0,45 (chủ dự án không yêu cầu quay lại); clip có lời thoại dài hơn 48 giây vẫn quay bằng Wan2.2 nên miệng không theo lời.
+- **Tài liệu sửa kèm:** lộ trình P9, trạng thái của ADR-227, ADR-235 và ADR-241, bảng cờ trong runbook, DOCUMENTATION §harness.

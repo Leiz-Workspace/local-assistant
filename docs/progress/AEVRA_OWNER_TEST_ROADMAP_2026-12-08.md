@@ -232,6 +232,8 @@ Phụ thuộc: ADR egress, owner setup, Vault reader. Phần lõi connector có 
 
 **Phần nối model vào app (2026-12-28): ĐÃ XONG.** Chủ dự án mở rộng P9 sau benchmark: chốt danh sách model rồi nối vào Aevra. Đang chạy: tạo và sửa ảnh (FLUX.2 klein 4B, ADR-226, ADR-227), video và video có lời thoại (Wan2.2, ADR-227 §17, ADR-235), nhạc (ACE Music V1 Flash, ADR-234), tìm web với nguồn dự phòng và đọc PDF trên web (ADR-067, ADR-083). Đã bỏ: khớp miệng (LatentSync), SenOCR, Trafilatura. FLUX 3 giữ lại nhưng tắt.
 
+**P9 ĐÓNG (2026-12-29).** Bổ sung sau khi chủ dự án xem các clip thật: tiếng động cho video (HunyuanVideo-Foley, ADR-241), giọng có nhấn nhá (VoxCPM2, ADR-244), khẩu hình theo lời nói (LongCat-Video-Avatar 1.6, ADR-245, mức 0,45). Tất cả đang chạy trên máy chủ (PR #388, #390, #391). Hai clip thật đã quay trong app: hội thoại năm người 17 giây và hoàng hôn 30 giây. Đã thử rồi bỏ: Stable Audio 3 Medium, MOSS-SoundEffect v2. Chưa có clip nào quay ở đúng mức khẩu hình 0,45; chủ dự án không yêu cầu quay lại.
+
 ### Ước tính tổng
 Khoảng **28-38 tuần công cho 1 người**: P1-P2 khoảng 5 tuần, P3 khoảng 5, P4 khoảng 5, P5 khoảng 4, P6 khoảng 2.5, P7 khoảng 7, P8 khoảng 6. Con số này **chưa tính** thời gian chờ owner và các lần chạy lại TPE-2 khi có thụt. Nếu cần kết quả sớm: P1, rồi P2, rồi 4.1-4.2, rồi 3.1-3.4 sẽ giải quyết phần lớn trải nghiệm "tệ" trong khoảng 10-12 tuần.
 

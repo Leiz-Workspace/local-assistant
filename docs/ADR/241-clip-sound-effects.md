@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-28
 
-**Trạng thái:** Chủ dự án nghe thử ba model rồi chọn HunyuanVideo-Foley và bỏ Stable Audio (2026-12-28). Mã nằm sau cờ `ASSISTANT_SOUND_EFFECTS_ENABLED`, mặc định tắt; đã bật trên máy chủ từ 2026-12-29 02:33 (PR #388).
+**Trạng thái:** Chủ dự án nghe thử ba model rồi chọn HunyuanVideo-Foley và bỏ Stable Audio (2026-12-28). Mã nằm sau cờ `ASSISTANT_SOUND_EFFECTS_ENABLED`, mặc định tắt; đã bật trên máy chủ từ 2026-12-29 02:33 (PR #388) nhưng chỉ thật sự chạy được từ 12:18 (mục 4.2). Clip phong cảnh dùng một lớp tiếng liền từ 14:18 cùng ngày (PR #391).
 
 **Liên quan:** ADR-227 §17 (tạo video), ADR-235 (clip có lời thoại, nhạc nền), ADR-228 (GPU).
 
