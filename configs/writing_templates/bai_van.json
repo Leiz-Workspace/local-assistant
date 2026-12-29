@@ -351,7 +351,7 @@
    "id": "ke-chuyen",
    "name": "Bài văn kể chuyện, tự sự",
    "group": "Bài văn",
-   "use": "Bài văn kể một kỷ niệm, một trải nghiệm, một việc tốt, một chuyến đi, kể lại chuyện bằng lời nhân vật",
+   "use": "Bài văn ở trường kể một kỷ niệm, một trải nghiệm, một việc tốt, một chuyến đi, hoặc kể lại một truyện đã học bằng lời nhân vật; người dùng gọi là “truyện” thì không phải mẫu này",
    "editions": [
     "ca_nhan"
    ],

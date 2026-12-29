@@ -66,6 +66,11 @@ Chủ dự án hỏi bốn việc sau khi có kho mẫu:
 43. **"Mày", "tao" đổi về cặp từ của hai người**; câu chỉ nhắc "bố con" không còn bị hiểu là đang gọi bố.
 44. **Hai anh chị em nói về mẹ chung thì gọi "mẹ"**, không gọi "bà" như lời kể; truyện có người bà thật thì để nguyên. **Bạn cùng lớp giữ "tớ – cậu"** khi model xen "anh", "em": đứng cạnh "cậu" là người nói, đứng cạnh "tớ" là người nghe, không phân biệt được thì để nguyên.
 45. **Chữ "tranh", "ảnh", "hình" còn mơ hồ thì hỏi CORE một câu đóng.** Thử trên giao diện, câu "ba bạn tranh nhau một suất học bổng" bị hiểu là xin bức tranh, nên truyện được soạn như văn bản thường, có bảng và danh sách. Câu nói rõ ("kèm ảnh", "minh họa") không phải hỏi. CORE không trả lời được thì theo cách cũ.
+46. **Truyện kể bằng lời một nhân vật thì lời kể gọi người khác đúng như nhân vật đó gọi.** Thử trên app thật, người chị kể truyện, thoại giữ đúng "chị – em", nhưng lời kể gọi người em là "chị Hân" suốt truyện. Nguyên nhân: tên gọi trong lời kể được chọn theo tuổi, tách rời cặp xưng hô. Nay khi người kể là nhân vật, app lấy cặp xưng hô của người kể để đặt cách gọi: em thì gọi tên hoặc "em", người trên thì "chị Thư", "bà Sáu", cha mẹ thì "mẹ", "bố". Danh xưng sai đứng trước tên trong lời kể được sửa lại; lời thoại không đụng tới.
+   - Cách gọi và tên người kể được nhắc lại ở cuối lời dặn của mỗi cảnh. Chỉ ghi ở danh sách nhân vật thì em ruột vẫn bị gọi "cô ấy", và một truyện do người chồng kể có đoạn cuối trôi sang lời người vợ.
+   - Tên người kể trong lời kể ("anh Khoa", "mà Lan tìm thấy") đổi thành "tôi".
+   - Từ chỉ họ hàng người dùng viết ("bà ngoại Sáu", "cậu Phong", "dì Hoa") thắng lựa chọn của CORE với người kể; trước đó chúng thành "mẹ" và "chú". Từ ai cũng gọi được ("chị Mai", "bà Hiên") thì không, vì có thể là vợ hay mẹ của người kể.
+47. **"Truyện ngắn kể bằng lời của..." luôn vào mẫu truyện ngắn.** Mô tả của mẫu "Bài văn kể chuyện" có cụm "bằng lời nhân vật" nên câu này từng thành bài văn ở trường dài 850 chữ. Đã sửa mô tả hai mẫu.
 
 ## 3. Đo
 
@@ -91,7 +96,7 @@ Chủ dự án hỏi bốn việc sau khi có kho mẫu:
 - **Chữ "tranh", "ảnh", "hình":** 32 câu mới, chạy hai lượt, đúng 29/32 cả hai lượt. Ba câu còn sai đều theo hướng cũ là thêm ảnh.
 - **Trên giao diện thật của bản chạy riêng (cổng 7091):** truyện ba bạn học 101 giây, khoảng 55 câu thoại đều giữ "tớ – cậu"; slide vòng tuần hoàn của nước 271 giây, kèm bốn ảnh vẽ.
 - Câu hỏi "có cần tra web không": 20/20 yêu cầu thử (18/20 trước khi hỏi chủ đề trước).
-
+- **Truyện kể bằng lời nhân vật (quyết định 46), đo sau khi PR #389 chạy:** năm truyện do em gái, chồng, anh trai, cháu gái, cháu trai kể; danh xưng của mọi nhân vật trong lời kể đều đúng, không truyện nào đổi người kể. Còn 10 chỗ gọi người thân là "cô ấy", "anh ta" ở ba truyện. Câu "truyện ngắn" hay "bài văn kể chuyện": 14/14 vào đúng mẫu (trước 13/14).
 
 ## 4. Giới hạn
 

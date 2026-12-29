@@ -123,7 +123,9 @@ def places(kind, plan, most=0):
         found = {
             index: slide["bullets"]
             for index, slide in slides
-            if slide["layout"] == "bullets" and "image" not in slide
+            if slide["layout"] == "bullets"
+            and "image" not in slide
+            and slide.get("show") != "cycle"
         }
         if len(found) < most - (cover is not None):
             joined = {index: joined_points(slide) for index, slide in slides}

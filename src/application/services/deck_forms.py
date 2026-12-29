@@ -35,6 +35,7 @@ IN_ORDER = re.compile(
 FIGURE = re.compile(r"^(?:khoảng |hơn |gần |trên |dưới |~|≈|[<>+\-–]\s?)?\d[\d.,]*")
 UNIT = r"(?:%|\s?(?:tỷ|triệu|nghìn|người|lượt|hộ|ngày|giờ|năm|km|m2|m²|ha|kg|tấn)\b(?: đồng)?)"
 LEADING = re.compile(rf"^(\d[\d.,]*{UNIT})\s+(\S.*)$")
+ANSWERS = re.compile(r"\b(?:dap an|loi giai|answers?)\b")
 QUOTED = re.compile(r"^[“\"«](.{8,280})[”\"»]\s*(?:[-–—]\s*(.{2,80}))?$", re.S)
 LISTS = ("tiles", "split", "checks", "list")
 # What the host may be told about the points of a slide: stages that lead back to the first, one
@@ -70,7 +71,12 @@ def figures(pairs, items):
     return found
 
 
-def points_form(title, items, turn, show="plain", icons=False):
+def asked(items):
+    """How many of the points are questions."""
+    return sum(item.rstrip().endswith("?") for item in items)
+
+
+def points_form(title, items, turn, show=None, icons=False):
     """(form, pairs) of a list of points; ``turn`` counts the plain lists before it."""
     if sum(bool(ANSWER.match(item)) for item in items) >= 2:
         return "list", [("", item) for item in items]
@@ -85,7 +91,7 @@ def points_form(title, items, turn, show="plain", icons=False):
     numbers = figures(pairs, items) if 2 <= count <= 4 else None
     if numbers:
         return "numbers", numbers
-    if all(item.rstrip().endswith("?") for item in items):
+    if 2 * asked(items) > count:
         # Questions stand in no order that a line of time would show.
         show = "plain"
     if show == "steps" and 3 <= count <= 6 and longest <= CARD_CHARS:
@@ -97,7 +103,7 @@ def points_form(title, items, turn, show="plain", icons=False):
     if len({fold(head) for head, _ in pairs}) < heads:
         # "Quý 3, Quý 3, Quý 1": causes and tasks with their dates, no line of time.
         timed = False
-    if 3 <= count <= 6 and (timed or IN_ORDER.search(fold(title))):
+    if 3 <= count <= 6 and (timed or (show is None and IN_ORDER.search(fold(title)))):
         return "steps", pairs
     if heads == count and 2 <= count <= 6 and longest <= CARD_CHARS:
         return ("rows" if turn % 2 and count <= 5 else "cards"), pairs
@@ -154,8 +160,11 @@ def other_form(form, last, pairs):
 def deck_forms(slides):
     """[(form, pairs)] of the slides; pairs is empty for forms that show the plan as it is."""
     forms, lists, headed_lists, pictures = [], 0, 0, 0
+    questions = 0
     for slide in slides:
-        layout = slide["layout"]
+        layout, before = slide["layout"], questions
+        items = slide["bullets"] if layout == "bullets" else ()
+        questions = len(items) if 2 * asked(items) > len(items) else 0
         if layout != "bullets":
             forms.append((layout, []))
         elif "image" in slide:
@@ -164,7 +173,12 @@ def deck_forms(slides):
         else:
             alike = all(headed(item)[0] for item in slide["bullets"])
             turn = headed_lists if alike else lists
-            show = slide.get("show", "plain")
+            # A title with "quy trình" says little of its points once CORE has read them.
+            show = slide.get("show")
+            if before == len(items) or ANSWERS.search(fold(slide["title"])):
+                # The answers to the slide before; live 2026-12-29 five answers about
+                # butterflies stood on a line of time.
+                show = "plain"
             form, pairs = points_form(
                 slide["title"], slide["bullets"], turn, show, "icons" in slide
             )

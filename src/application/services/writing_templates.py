@@ -500,6 +500,35 @@ def speech_note(pairs):
     return f" Trong mọi câu thoại: {said}." if said else ""
 
 
+def telling_note(people):
+    """What the one who tells calls the others, once more where CORE reads last.
+
+    With the words on the sheet alone, a younger sister was still "cô ấy" to the elder one who
+    told the story (measured 2026-12-29).
+    """
+    told, teller = [], None
+    for person in people:
+        word, name = person.get("loi_ke"), person["goi"]
+        if person.get("ke"):
+            teller = name
+        if word:
+            told.append(f"{name} là “{word}”")
+        elif person.get("thay_ke") == "em":
+            other = {"nam": "“cậu ấy”, “anh ta”", "nữ": "“cô ấy”, “cô ta”"}
+            shy = other.get(person["gioi"])
+            told.append(
+                f"{name} là “{name}” hoặc “em”" + (f", không phải {shy}" if shy else "")
+            )
+        elif person.get("thay_ke"):
+            told.append(f"{name} là “{name}” hoặc “{person['thay_ke']}”")
+    if not told or not teller:
+        return ""
+    return (
+        f" Người kể “tôi” là {teller} từ đầu tới cuối: chỉ kể điều {teller} thấy, nghe và nghĩ. "
+        f"Trong lời kể của “tôi”: {'; '.join(told)}."
+    )
+
+
 def cast(plan):
     """The people of a story, with one name each and the words they use to one another."""
     teller = plan.get(TELLER_NAME) if plan[TELLER] == "xung_toi" else None
@@ -513,8 +542,10 @@ def cast(plan):
                 "Đây là người kể: lời kể chỉ xưng “tôi”, không gọi người này bằng tên"
             )
         else:
-            named = story_speech.pronoun(person)
+            named = person.get("thay_ke") or story_speech.pronoun(person)
             told = f"Lời kể chỉ gọi là “{person['goi']}” hoặc “{named}”"
+            if person.get("loi_ke"):
+                told = f"Lời kể chỉ gọi là “{person['loi_ke']}”"
         lines.append(f"{who}; muốn {person['muon']}. {told}.")
     lines += [pair_line(pair) for pair in plan[SPEECH_PAIRS]]
     # A scene sees only the last lines before it: a gold ring was a silver one two scenes later.
@@ -548,6 +579,7 @@ def scene_task(template, plan, index, before, words):
         f"Sau cảnh này: {current['thay_doi']}.\n"
         f'"doan" là các đoạn của cảnh, khoảng {words} chữ. {VOICE_NOTE if plan[SPEECH_PAIRS] else STORY_NOTE}'
         + speech_note(plan[SPEECH_PAIRS])
+        + telling_note(plan[PEOPLE])
     )
     if last:
         return (

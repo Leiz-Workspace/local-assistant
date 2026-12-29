@@ -663,6 +663,143 @@ def one_teller(lines):
     ]
 
 
+def bare_name(person):
+    """The name of a person without a title before it."""
+    first, _, rest = person["ten"].strip().partition(" ")
+    return rest if rest and first.casefold() in TITLES else person["ten"].strip()
+
+
+def kin_of_teller(people, pairs, own, request):
+    """The pairs with the words of kinship the user has for those the teller speaks of.
+
+    Measured 2026-12-29: told by a girl about "bà ngoại Sáu" and "cậu Phong", her story had
+    "mẹ" and "chú Phong". These words name kin and nothing else; "chị Mai" or "bà Hiên" may
+    be how anybody calls the wife or the mother of the one who tells, and are left alone.
+    """
+    if request.isascii():
+        request, plain = request.casefold(), fold
+    else:
+        plain = str
+    for person in people:
+        if person["goi"] == own:
+            continue
+        name = re.escape(plain(bare_name(person)))
+        sides = "|".join(
+            rf"(?P<{key}>{plain(word)}) (?:{plain('nội')}|{plain('ngoại')})"
+            for key, word in (("ong", "ông"), ("ba", "bà"))
+        )
+        single = {
+            "cau": "cậu",
+            "di": "dì",
+            "mo": "mợ",
+            "thim": "thím",
+            "duong": "dượng",
+        }
+        sides += "".join(rf"|(?P<{key}>{plain(word)})" for key, word in single.items())
+        found = re.search(rf"\b(?:{sides})(?: {plain('tên')})? {name}\b", request, re.I)
+        if not found:
+            continue
+        word = (single | {"ong": "ông", "ba": "bà"})[found.lastgroup]
+        age = person.get("tuoi")
+        if word == "cậu" and (type(age) is not int or age < GROWN + 2):
+            # "Cậu Phong" of sixteen is a boy, no uncle.
+            continue
+        pairs = [
+            pair | dict(tu_xung="cháu", goi_nguoi_kia=word)
+            if (pair["ai"], pair["voi"]) == (own, person["goi"])
+            else pair | dict(tu_xung=word, goi_nguoi_kia="cháu")
+            if (pair["ai"], pair["voi"]) == (person["goi"], own)
+            else pair
+            for pair in pairs
+        ]
+    return pairs
+
+
+def by_teller(people, pairs, teller, request=""):
+    """The people and the pairs, named as the one who tells the story speaks to them.
+
+    Live 2026-12-29: the elder sister told the story as "tôi" and called the younger one
+    "chị Hân" on every page, while the two said "chị" and "em" to each other as they should.
+    A mother or a father of the teller keeps the name on the sheet and gets the word "mẹ" or
+    "bố" for the telling.
+    """
+    fits = {fold(teller)} if teller else set()
+    (own, *_) = [
+        one["goi"] for one in people if fits & {fold(one["ten"]), fold(one["goi"])}
+    ] or [None]
+    pairs = kin_of_teller(people, pairs, own, request)
+    said = {pair["voi"]: pair["goi_nguoi_kia"] for pair in pairs if pair["ai"] == own}
+    uncles = {
+        pair["voi"] for pair in pairs if pair["ai"] == own and pair["tu_xung"] == "cháu"
+    }
+    named, renamed = [], {}
+    for person in people:
+        word, name = said.get(person["goi"]), bare_name(person)
+        title = person["goi"].split(" ")[0].casefold()
+        if word in PARENTS:
+            person = person | dict(loi_ke=word)
+        elif word in ELDERS or (word == "cậu" and person["goi"] in uncles):
+            person = person | dict(goi=f"{word} {name}", thay_ke=word)
+        elif word and title in ELDERS | {"cậu"}:
+            person = person | dict(goi=name)
+        if word == "em":
+            # By age alone a sister of 24 was "cô" in the telling of the elder one.
+            person = person | dict(thay_ke="em")
+        elif word in YOUNGER and person["thay_ten"] in ("anh", "chị", "ông", "bà"):
+            other = {"nam": "cậu", "nữ": "cô"}.get(person["gioi"], "em")
+            person = person | dict(thay_ke=other)
+        if person["goi"] == own:
+            person = person | dict(ke=True)
+        named.append(person)
+    for old, new in zip(people, named):
+        renamed[old["goi"]] = new["goi"]
+    pairs = [
+        pair | {side: renamed.get(pair[side], pair[side]) for side in ("ai", "voi")}
+        for pair in pairs
+    ]
+    return named, pairs
+
+
+NAMED = r"(?<!tên )(?<!gọi )(?<!là )\b{}\b"
+STARTS = re.compile(r"(^|[.!?…]\s+)tôi\b")
+# After these words a name is a name, or that of somebody with a title.
+UNTOLD = {"tên", "gọi", "là", "em", "tôi", *TITLES}
+
+
+def told_names(text, people):
+    """A telling with each name behind the title its teller uses, or behind none."""
+    for person in people:
+        name, right = bare_name(person), person["goi"]
+        if person.get("ke"):
+            # Measured 2026-12-29: told by the husband, the last scene had "em và anh Khoa".
+            if right != name:
+                text = re.sub(NAMED.format(re.escape(right)), "tôi", text, flags=re.I)
+                text = STARTS.sub(lambda match: match[1] + "Tôi", text)
+            # A name alone, but not after a title or where a sentence starts: "Mai" is a day.
+            text = re.sub(
+                rf"(\w+,? ){re.escape(name)}\b",
+                lambda match, whole=UNTOLD: (
+                    match[0]
+                    if match[1].strip(" ,").casefold() in whole
+                    else match[1] + "tôi"
+                ),
+                text,
+            )
+            continue
+        if person.get("loi_ke") or right.casefold().startswith(("thằng ", "cái ")):
+            continue
+
+        def put(match, right=right):
+            return right[0].upper() + right[1:] if match[0][0].isupper() else right
+
+        text = re.sub(
+            rf"(?<!hai )(?<!các )\b(?i:anh|chị|ông|bà|cô|chú|bác|cậu) {re.escape(name)}\b",
+            put,
+            text,
+        )
+    return text
+
+
 def fitting(pairs, pair, words):
     """The pair a line is said in, or None when it is said by nobody of the sheet.
 

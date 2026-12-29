@@ -228,6 +228,17 @@ class Writer:
                 for one in plan[writing.PEOPLE]
             ]
         )
+        by_one = plan[writing.TELLER] == "xung_toi"
+        if by_one:
+            plan[writing.PEOPLE], plan[writing.SPEECH_PAIRS] = story_speech.by_teller(
+                plan[writing.PEOPLE],
+                plan[writing.SPEECH_PAIRS],
+                plan.get(writing.TELLER_NAME),
+                self.request,
+            )
+            for item in (*plan[writing.PLOT], *plan[writing.THINGS]):
+                for key, text in item.items():
+                    item[key] = story_speech.told_names(text, plan[writing.PEOPLE])
         title = writing.clean_title(plan["title"])
         facts, missing = writing.clean_facts(self.template, plan, self.source)
         lines, seen, ends = [], [], False
@@ -253,8 +264,13 @@ class Writer:
                     for key in answer
                 }
                 body = [line for key in answer for line in answer[key]]
-                if plan[writing.TELLER] == "xung_toi":
-                    body = story_speech.one_teller(body)
+                if by_one:
+                    body = [
+                        line
+                        if line.startswith("–")
+                        else story_speech.told_names(line, plan[writing.PEOPLE])
+                        for line in story_speech.one_teller(body)
+                    ]
                 told = writing.story_lines(writing.plain_list(body), marks)
                 if best is None or writing.word_count(told) > writing.word_count(
                     best[0]

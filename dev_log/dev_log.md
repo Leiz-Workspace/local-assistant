@@ -10294,7 +10294,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Test:** nhóm test liên quan (`tfiles` chia ba phần): 12.729 đạt, 27 bỏ qua, 61 trượt; một lỗi mới đã sửa và chạy lại riêng thì đạt, còn 60. Cả 60 thuộc nhóm cần dữ liệu riêng hoặc dịch vụ thật không có trong bản sao này (52 oracle, 4 integration, 4 TTS). Giao diện 787/787 đạt. Không chạy cả bộ test trên máy này.
 - **Làm thêm cùng ngày** (ADR-243 quyết định 40–45): ý sai của slide không vá được thì viết lại từ trang nguồn; quan hệ vợ chồng, cha mẹ – con quyết định cặp từ; mẹ chung của hai anh chị em không bị gọi "bà"; bạn cùng lớp giữ "tớ – cậu"; chữ "tranh", "ảnh", "hình" mơ hồ thì hỏi CORE. Lỗi "tranh nhau một suất học bổng" bị hiểu là xin bức tranh chỉ lộ ra khi thử trên giao diện thật.
 - **Giới hạn:** truyện là bản nháp, 38/38 cặp xưng hô đúng nhưng còn khoảng 5% câu thoại lẫn từ (11 truyện, 400 câu); bài viết vẫn có thể sót lỗi kiến thức; PivotTable đã mở bằng LibreOffice, chưa mở bằng Microsoft Excel.
-- **Còn lại:** thử trên app thật sau khi merge (chủ dự án đã duyệt merge và khởi động lại).
+- **Đã merge (PR #389) và chạy từ 19:51 ngày 2026-12-29.** Thử truyện trên app thật: 74 giây, ra tệp đúng mẫu truyện, thoại giữ "chị – em" ở hầu hết các câu; lời kể gọi người em là "chị Hân" (sửa ở mục dưới).
 
 ## 2026-12-29 — ADR-247: slide có sơ đồ, biểu tượng, nền đổi theo trang và bìa có ảnh
 
@@ -10302,7 +10302,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Làm:** 133 biểu tượng Lucide (ISC); vòng tròn cho chu trình, sơ đồ nhánh; nền thường, nhạt, đậm xen nhau; bìa có ảnh vẽ; hai trang liền nhau không cùng kiểu; nhiều nhất 6 ý một trang.
 - **Đo:** 12/12 bộ slide ra tệp, 76–148 giây chưa tính vẽ ảnh; đã xem ảnh của bảy bộ và một bộ làm trên giao diện (271 giây, bốn ảnh vẽ).
 - **Giới hạn:** loại trang và biểu tượng do model chọn, có trang được vẽ thành dòng thời gian dù các ý không nối tiếp nhau.
-- **Còn lại:** thử trên app thật sau khi merge.
+- **Thử trên app thật sau khi merge:** slide vòng đời của bướm 305 giây, 11 trang, 4 ảnh vẽ; không có trang vòng tròn, trang luyện tập và đáp án thành dòng thời gian (sửa ở mục dưới).
 
 ## 2026-12-29 — ADR-246: bật tìm web theo chủ đề, chỉ hỏi Mwmbl khi Yandex hỏng
 
@@ -10310,3 +10310,14 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Thử năm câu trên web:** nghiên cứu, luật, giá xăng, game, giải thích. Cả năm có kết quả; hai câu trả lời sai chi tiết (phần phạt thêm khi vượt đèn đỏ, tên nhân vật trợ giúp trong Elden Ring).
 - **Sửa:** Mwmbl lỗi cả năm lần được gọi tối đó và làm chậm khoảng 5 giây khi hết giờ. Nay chỉ hỏi khi Yandex hỏng hoặc không có kết quả nào. Đo trước và sau ở ADR-246 §4.4.
 - **Còn lại:** câu trả lời bỏ qua bài nghiên cứu đã tìm thấy; trang không chuyên lọt vào nhóm đầu ở câu về luật. Cả hai cần đo trên nhiều câu trước khi sửa. Bản sửa này cần merge và nạp lại.
+
+## 2026-12-29 — ADR-243, ADR-247: lời kể đúng vai, trang vòng tròn, trang luyện tập
+
+- **Yêu cầu của chủ dự án:** sửa ba lỗi thấy khi thử PR #389 trên app thật, gộp một PR, CI xanh thì merge và nạp chung với lần nạp lại CORE của phiên P9.
+- **Làm:** truyện kể bằng lời một nhân vật gọi người khác đúng như nhân vật đó gọi, từ họ hàng người dùng viết được giữ; bài về một chu trình luôn có trang vòng tròn (`apps/harness/deck_rings.py`); trang luyện tập, đáp án và trang chỉ có chữ "quy trình" ở tiêu đề không thành dòng thời gian; "truyện ngắn kể bằng lời của..." không còn vào mẫu bài văn ở trường.
+- **Lỗi tìm thêm khi đo:** truyện của người chồng trôi sang lời người vợ ở đoạn cuối; "bà ngoại Sáu", "cậu Phong" thành "mẹ", "chú". Cả hai đã sửa.
+- **Đo với CORE thật:** năm bộ slide mới (bướm, ếch, PDCA, bốn mùa có vòng tròn; quy trình nghỉ phép không có, đúng như mong đợi), 76–136 giây, riêng quy trình nghỉ phép 41 giây, chưa tính vẽ ảnh, đã xem ảnh cả năm; năm truyện kể bằng lời nhân vật với mã gần cuối, 58–85 giây, một người đọc: danh xưng và người kể đúng, còn 10 chỗ gọi "cô ấy", "anh ta" ở ba truyện. Chọn mẫu truyện ngắn hay bài văn: 14/14 câu, trước khi sửa 13/14.
+- **Sửa sau lần đo:** tên trần của người kể trong lời kể đổi thành "tôi"; chỉ áp thử lên năm truyện đã lưu (sửa đúng một chỗ), không viết lại truyện.
+- **Test:** nhóm test liên quan chia bốn phần: 12.819 đạt, 27 bỏ qua, 60 trượt, cả 60 là các lỗi đã ghi ở mục ADR-243 bên trên; sau chỗ sửa cuối chạy lại hai tệp test truyện, 240 đạt. Không chạy cả bộ test trên máy này.
+- **Giới hạn:** truyện vẫn là bản nháp (lặp ý, vài câu thoại lẫn vai); người dùng nói rõ số trang thì app không thêm trang vòng tròn; ảnh vẽ vẫn có thể sai chi tiết.
+- **Còn lại:** thử trên app thật sau khi nạp.
