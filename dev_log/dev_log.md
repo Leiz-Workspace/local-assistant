@@ -10236,7 +10236,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 ## 2026-12-29 — ADR-243: tra web khi soạn tệp, xưng hô, tải nhiều định dạng, PivotTable
 
 - **Yêu cầu của chủ dự án:** đo xem Balanced, Deep có làm tệp đúng hơn Fast không; truyện còn sai xưng hô không; sai kiến thức thì tra web rồi tự sửa; PivotTable thật; tải tệp ở định dạng khác.
-- **Đo ba mức với model thật:** suy luận lâu hơn không làm tệp đúng hơn. Balanced làm sai 4/5 bảng Excel, Deep chậm gấp nhiều lần và sai kiến thức nặng nhất. Tệp vẫn soạn ở mức Fast, trang cài đặt nói rõ điều đó.
+- **Đo ba mức với model thật:** suy luận lâu hơn không làm tệp đáng tin hơn. Excel: Fast đúng 2/5, Deep 2/5, Balanced 1/5; Deep chậm gấp nhiều lần và sai kiến thức nặng nhất. Nguyên nhân: 18/20 lượt nghĩ của Balanced bị cắt ở 1.024 token, và model tự làm phép tính mà công thức của app đã làm. Tệp vẫn soạn ở mức Fast, trang cài đặt nói rõ điều đó.
 - **Làm** (nhánh `feat/checked-facts`): tra web trước khi viết và đối chiếu sau khi viết cho bài viết, slide; app định cặp xưng hô của truyện; tải CSV, PDF và định dạng khác; PivotTable gốc của Excel; thêm mẫu tiết kiệm nhiều khoản, lương theo ngày công (kho Excel 167 mẫu); số lượng không lấy từ số tiền; số điện thoại trên slide chỉ lấy từ lời người dùng.
 - **Đã làm thử rồi bỏ:** nối mức suy luận vào bước soạn tệp; soát từng câu thoại sau khi viết (sửa hỏng nhiều hơn sửa đúng).
 - **Test:** 207 tệp test liên quan: 9.332 đạt, 27 bỏ qua, 60 trượt. Cả 60 thuộc nhóm cần dữ liệu riêng hoặc dịch vụ thật không có trong bản sao này (52 oracle, 4 integration, 4 TTS). Giao diện 757/757 đạt. Không chạy cả bộ test trên máy này.
