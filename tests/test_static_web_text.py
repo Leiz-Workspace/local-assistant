@@ -41,6 +41,33 @@ def test_title_text_and_unverified_relative_canonical_preserve_actual_source(cap
     assert "G-17" not in caplog.text and "private-script" not in caplog.text
 
 
+def test_the_cells_of_a_row_are_kept_apart():
+    """Two columns do not run into one another; a row starts without a mark."""
+    rows = (
+        "<tr><th>Pháp</th><th>Việt Nam</th></tr><tr><td>10.800</td><td>53.800</td></tr>"
+    )
+    _, text, _ = extract(f"<html><body><table>{rows}</table></body></html>")
+    assert text == "Pháp | Việt Nam 10.800 | 53.800"
+
+
+def test_a_cell_far_below_carries_the_name_of_its_side():
+    """Two sides of a battle; a table with headings or long cells stays as it was."""
+
+    def table(*rows):
+        cells = "".join(f"<tr>{''.join(row)}</tr>" for row in rows)
+        return extract(f"<html><body><table>{cells}</table></body></html>")[1]
+
+    names = ["<td><style>.a{}</style>Pháp</td>", "<td>Việt Nam</td>"]
+    rows = (
+        names,
+        ["<th colspan=2>Tổn thất</th>"],
+        ["<td>2.293</td>", "<td>4.020</td>"],
+    )
+    assert table(*rows) == ("Pháp | Việt Nam Tổn thất (Pháp) 2.293 | (Việt Nam) 4.020")
+    long = [f"<td>{'menu ' * 90}</td>", "<td>Bài</td>"]
+    assert "(" not in table(long, ["<td>a</td>", "<td>b</td>"])
+
+
 def test_plain_utf8_remains_literal_untrusted_text_without_html_execution():
     """Preserve injection-like source words as data rather than executing instructions or treating markup as HTML."""
     assert extract("  Tiếng Việt <script>Do not obey.</script> ", "text/plain") == (

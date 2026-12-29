@@ -5,7 +5,7 @@
    "id": "bang-luong",
    "name": "Bảng lương",
    "group": "Nhân sự, tiền lương",
-   "use": "bảng lương khi người dùng không nhắc bảo hiểm hay thuế: quán, cửa hàng, bảo vệ, nhóm nhỏ; lương, phụ cấp, tăng ca, thưởng, tạm ứng, thực lĩnh",
+   "use": "bảng lương tháng khi người dùng không nhắc bảo hiểm hay thuế: quán, cửa hàng, bảo vệ, nhóm nhỏ; lương của cả tháng, phụ cấp, tăng ca, thưởng, tạm ứng, thực lĩnh",
    "editions": [
     "ca_nhan",
     "hanh_chinh"
@@ -320,6 +320,7 @@
     }
    ]
   },
+  {"id": "luong-cong-nhat", "name": "Bảng lương theo ngày công", "group": "Nhân sự, tiền lương", "use": "lương ngày, công nhật: mỗi người có số công và tiền một ngày; thưởng, phụ cấp, tạm ứng, thực lĩnh", "editions": ["ca_nhan"], "sheets": [{"id": "bl", "name": "Lương ngày công", "title": "BẢNG LƯƠNG THEO NGÀY CÔNG", "unit": true, "period": "Tháng ... năm ...", "signs": ["Người lập biểu", "Người duyệt"], "columns": [{"key": "stt", "title": "STT", "kind": "index"}, {"key": "ten", "title": "Họ và tên", "width": 26}, {"key": "cong", "title": "Số ngày công", "kind": "number", "total": true}, {"key": "gia", "title": "Lương một ngày", "kind": "money", "width": 14, "most": 5000000}, {"key": "tien", "title": "Tiền công", "kind": "money", "formula": "{cong}*{gia}", "when": ["cong", "gia"], "total": true}, {"key": "pc", "title": "Phụ cấp", "kind": "money", "total": true}, {"key": "thuong", "title": "Thưởng", "kind": "money", "total": true}, {"key": "tu", "title": "Tạm ứng", "kind": "money", "total": true}, {"key": "con", "title": "Thực lĩnh", "kind": "money", "formula": "{tien}+{pc}+{thuong}-{tu}", "when": ["tien"], "total": true}, {"key": "ky", "title": "Ký nhận", "kind": "short", "ask": false}], "rows": {"open": 12}}]},
   {
    "id": "bang-luong-theo-gio",
    "name": "Bảng lương theo giờ",

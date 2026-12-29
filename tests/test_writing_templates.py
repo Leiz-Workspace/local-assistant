@@ -215,6 +215,10 @@ class Core:
 
     async def plan(self, messages, *, schema, temperature=0, **_):
         """The next answer, as the inference service returns it."""
+        if "cap_1" in schema["properties"]:
+            names = schema["properties"]["cap_1"]["required"][1:]
+            words = dict(quan_he="vợ chồng") | dict(zip(names, ("em", "anh")))
+            return json.dumps(dict(cap_1=words), ensure_ascii=False), {}
         self.asked.append(
             dict(messages=messages, schema=schema, temperature=temperature)
         )
@@ -438,7 +442,10 @@ def outline(count):
         )
         for n in range(1, count + 1)
     ]
-    people = [dict(name="Lan", who="Cô giáo"), dict(name="Hải", who="Thợ mộc")]
+    people = [
+        dict(name="Lan", gioi="nữ", tuoi=30, who="Cô giáo"),
+        dict(name="Hải", gioi="nam", tuoi=34, who="Thợ mộc"),
+    ]
     return dict(title="Làng Vân", tac_gia="", people=people, chapters=chapters)
 
 
@@ -550,7 +557,13 @@ def story_plan():
         tac_gia="",
         nhan_vat_chinh=[
             dict(
-                ten="Nam", goi="ông Nam", thay_ten="ông", la_ai="Xe ôm", muon="Trả túi"
+                ten="Nam",
+                goi="ông Nam",
+                gioi="nam",
+                tuoi=60,
+                thay_ten="ông",
+                la_ai="Xe ôm",
+                muon="Trả túi",
             )
         ],
         xung_ho=[dict(ai="ông Nam", voi="bà cụ", tu_xung="tôi", goi_nguoi_kia="bà")],
@@ -724,7 +737,7 @@ def test_a_lesson_on_a_form_asks_which_is_meant(monkeypatch):
     """ "Giáo án bài Đơn xin nghỉ học" is a lesson plan; a plain form asks nothing."""
     asked = []
 
-    async def written_file(tools, call):
+    async def written_file(tools, call, owner):
         asked.append(call.owner_text)
         return b"PK", dict(title="Bài", work={}, review=[])
 
@@ -837,7 +850,7 @@ def test_a_long_sentence_is_told_once():
 def test_a_scene_is_told_what_stays_the_same():
     """A gold ring was a silver one two scenes later (measured 2026-12-28)."""
     told = writing.cast(story_plan())
-    assert "túi thư: vải bạt xanh, đeo bên vai trái. Giữ đúng như vậy" in told
+    assert "túi thư: vải bạt xanh, đeo bên vai trái. Chỉ nhắc khi" in told
 
 
 @pytest.mark.parametrize(

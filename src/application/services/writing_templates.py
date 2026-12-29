@@ -14,7 +14,7 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
-from src.application.services import editions, verse
+from src.application.services import editions, story_speech, verse
 from src.application.services.document_templates import (
     TemplateError,
     clean_text,
@@ -22,7 +22,13 @@ from src.application.services.document_templates import (
     supported,
 )
 from src.application.services.form_compose import line, run
-from src.application.services.plan_script import LINE_CAP, NO_QUOTES, ONE_LINE
+from src.application.services.plan_script import (
+    LINE_CAP,
+    NO_QUOTES,
+    NO_SPEECH,
+    ONE_LINE,
+    SPOKEN_LINE,
+)
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[3] / "configs/writing_templates"
@@ -394,6 +400,8 @@ def story_plan(template, count):
     person = strict(
         {
             "la_ai": line,
+            "gioi": {"enum": list(story_speech.GENDERS)},
+            "tuoi": {"type": "integer"},
             "ten": line,
             "goi": line,
             "thay_ten": {"enum": PRONOUNS},
@@ -406,20 +414,14 @@ def story_plan(template, count):
         "minItems": 1,
         "maxItems": 4,
     }
-    pair = strict({key: line for key in ("ai", "voi", "tu_xung", "goi_nguoi_kia")})
-    properties[SPEECH_PAIRS] = {
-        "type": "array",
-        "items": pair,
-        "minItems": 0,
-        "maxItems": 8,
-    }
     properties[THINGS] = {
         "type": "array",
         "items": strict({"ten": line, "ta": line}),
         "minItems": 1,
-        "maxItems": 6,
+        "maxItems": 3,
     }
     properties[TELLER] = {"enum": list(TELLERS)}
+    properties[TELLER_NAME] = TEXT
     properties[PLOT] = {
         "type": "array",
         "items": scene,
@@ -437,17 +439,16 @@ def story_plan_task(template, count):
         f"Cách viết: {template['guide']}\n"
         '- "title" là nhan đề, không ghi loại văn bản, không nhắc tới tệp hay Word.\n'
         f'- "{PEOPLE}": trước hết là mọi người mà yêu cầu nhắc tới, đúng nam nữ, tuổi, nghề như '
-        "yêu cầu (cô giáo là nữ, ông lão là nam và già), rồi mới tới người thêm. la_ai là nam "
-        "hay nữ, tuổi, việc làm, quan hệ; ten là tên riêng người Việt hợp với người đó, một hai "
+        "yêu cầu (cô giáo là nữ, ông lão là nam và già), rồi mới tới người thêm; mỗi người một mục riêng. la_ai là "
+        "việc làm, quan hệ; gioi, tuoi là giới tính và số tuổi, yêu cầu không nói thì chọn cho "
+        "hợp; ten là tên riêng người Việt hợp với người đó, một hai "
         "tiếng, không ai trùng tên; goi là cách duy nhất lời kể gọi người đó: ông, bà, cô, chú, "
         "anh, chị, thằng hoặc cái, rồi tới tên; thay_ten là một từ thay cho tên trong lời kể, "
         "đúng nam nữ và tuổi; muon là điều đang muốn.\n"
-        f'- "{SPEECH_PAIRS}": hai nhân vật nói chuyện với nhau thì hai dòng, mỗi người một dòng: '
-        "ai nói với voi, tu_xung và goi_nguoi_kia là hai từ xưng hô khớp nhau theo tuổi và quan "
-        "hệ (cháu – ông, con – mẹ, em – anh).\n"
-        f'- "{THINGS}": đồ vật, nơi chốn, con vật có mặt trong nhiều cảnh; ta là điều không '
+        f'- "{THINGS}": một đến ba đồ vật, nơi chốn, con vật mà cốt truyện cần tới hơn một lần; ta là điều không '
         "đổi suốt truyện: chất liệu, màu, đeo hay để ở đâu, của ai, từ bao giờ.\n"
-        f'- "{TELLER}": ai kể truyện, giữ tới cuối.\n'
+        f'- "{TELLER}": ai kể truyện, giữ tới cuối; yêu cầu muốn kể bằng lời một nhân vật thì '
+        f'là xung_toi. "{TELLER_NAME}": ten của người kể đó, hoặc để rỗng khi là ngoi_ba.\n'
         f'- "{PLOT}": {count} cảnh theo thứ tự. o_dau là nơi và lúc; viec là một việc mới, nêu '
         "ai làm gì và vì sao; thay_doi là điều khác đi sau cảnh đó. Mỗi cảnh một nơi hoặc một "
         "lúc khác, việc sau do việc trước mà ra, không cảnh nào lặp việc của cảnh khác. Giữa "
@@ -456,30 +457,72 @@ def story_plan_task(template, count):
     )
 
 
-def scene(low, high, last):
+def told_texts(least, most, pairs):
+    """What a story tells: paragraphs, or stretches of telling and labelled speech."""
+    shape = texts(least, most, NO_QUOTES)
+    if pairs:
+        # A stretch holds some three paragraphs.
+        shape |= dict(minItems=2, maxItems=max(2, round(most / 3)))
+    telling = {"type": "string", "pattern": NO_SPEECH}
+    said = {"type": "string", "pattern": SPOKEN_LINE}
+    items = story_speech.stretch(pairs, telling, said) if pairs else shape["items"]
+    return shape | {"items": items}
+
+
+def scene(low, high, last, pairs=()):
     """The schema of one scene, with a slot of its own for the end of the story."""
     least = max(3, low // 90)
-    shape = {"doan": texts(least, max(least + 4, high // 22), NO_QUOTES)}
+    shape = {"doan": told_texts(least, max(least + 4, high // 22), pairs)}
     if last:
-        shape[ENDING] = texts(1, 3, NO_QUOTES)
+        shape[ENDING] = told_texts(1, 3, pairs)
     return strict(shape)
+
+
+def pair_line(pair):
+    """How one person addresses another, as a line of the sheet."""
+    return (
+        f"- {pair['ai']} nói với {pair['voi']}: xưng “{pair['tu_xung']}”, gọi "
+        f"“{pair['goi_nguoi_kia']}”."
+    )
+
+
+def speech_note(pairs):
+    """The words of address once more, where CORE reads them last before it writes.
+
+    Two friends of the tenth grade were "tớ" and "cậu" in the sheet and "tôi" and "cô" in
+    every scene (measured 2026-12-29).
+    """
+    said = "; ".join(
+        f"{pair['ai']} nói với {pair['voi']} xưng “{pair['tu_xung']}”, gọi "
+        f"“{pair['goi_nguoi_kia']}”"
+        for pair in pairs
+    )
+    return f" Trong mọi câu thoại: {said}." if said else ""
 
 
 def cast(plan):
     """The people of a story, with one name each and the words they use to one another."""
-    lines = [
-        f"- {person['goi']} (tên {person['ten']}): {person['la_ai']}; muốn {person['muon']}. "
-        f"Lời kể chỉ gọi là “{person['goi']}” hoặc “{person['thay_ten']}”."
-        for person in plan[PEOPLE]
-    ]
-    lines += [
-        f"- {pair['ai']} nói với {pair['voi']}: xưng “{pair['tu_xung']}”, gọi "
-        f"“{pair['goi_nguoi_kia']}”."
-        for pair in plan[SPEECH_PAIRS]
-    ]
+    teller = plan.get(TELLER_NAME) if plan[TELLER] == "xung_toi" else None
+    lines = []
+    for person in plan[PEOPLE]:
+        who = f"- {person['goi']} (tên {person['ten']}): {person['la_ai']}"
+        if "tuoi" in person:
+            who += f", {person['gioi']}, {person['tuoi']} tuổi"
+        if teller and fold(teller) in (fold(person["ten"]), fold(person["goi"])):
+            told = (
+                "Đây là người kể: lời kể chỉ xưng “tôi”, không gọi người này bằng tên"
+            )
+        else:
+            named = story_speech.pronoun(person)
+            told = f"Lời kể chỉ gọi là “{person['goi']}” hoặc “{named}”"
+        lines.append(f"{who}; muốn {person['muon']}. {told}.")
+    lines += [pair_line(pair) for pair in plan[SPEECH_PAIRS]]
     # A scene sees only the last lines before it: a gold ring was a silver one two scenes later.
     lines += [
-        f"- {thing['ten']}: {thing['ta']}. Giữ đúng như vậy ở mọi cảnh."
+        # Told to keep them in every scene, CORE told of the bell and the paper in every
+        # paragraph (measured 2026-12-29).
+        f"- {thing['ten']}: {thing['ta']}. Chỉ nhắc khi việc của cảnh cần tới, và khi nhắc "
+        "thì đúng như vậy."
         for thing in plan[THINGS]
     ]
     return "\n".join(lines)
@@ -503,7 +546,8 @@ def scene_task(template, plan, index, before, words):
     text += (
         f"\nChỉ viết cảnh {index + 1}. Nơi và lúc: {current['o_dau']}. Việc: {current['viec']}. "
         f"Sau cảnh này: {current['thay_doi']}.\n"
-        f'"doan" là các đoạn của cảnh, khoảng {words} chữ. {STORY_NOTE}'
+        f'"doan" là các đoạn của cảnh, khoảng {words} chữ. {VOICE_NOTE if plan[SPEECH_PAIRS] else STORY_NOTE}'
+        + speech_note(plan[SPEECH_PAIRS])
     )
     if last:
         return (
@@ -521,18 +565,18 @@ def told_end(lines, ending):
     )
 
 
-def scenes(count, low, high):
+def scenes(count, low, high, pairs=()):
     """The schema of the scenes: a slot each, too short to go round in circles in.
 
     One long list let CORE tell the same scene again and again until the answer was cut
     (2026-12-28); a slot that ends sends it on to the next event of its plan.
     """
     least = max(2, low // count // 90)
-    slot = texts(least, max(least + 3, high // count // 25), NO_QUOTES)
+    slot = told_texts(least, max(least + 3, high // count // 25), pairs)
     # A slot of its own for the end: a scene that met its limit left the story hanging.
     return strict(
         {f"canh_{number}": slot for number in range(1, count + 1)}
-        | {ENDING: texts(1, 3, NO_QUOTES)}
+        | {ENDING: told_texts(1, 3, pairs)}
     )
 
 
@@ -718,6 +762,7 @@ SPEECH_PAIRS = "xung_ho"
 THINGS = "chi_tiet"
 PRONOUNS = ["anh", "chị", "cô", "cậu", "em", "ông", "bà", "nó", "tôi"]
 TELLER = "nguoi_ke"
+TELLER_NAME = "ten_nguoi_ke"
 TELLERS = {
     "xung_toi": "một nhân vật trong truyện, xưng “tôi” từ đầu tới cuối",
     "ngoi_ba": "người ngoài truyện, gọi nhân vật bằng tên hoặc “anh”, “cô”, “ông”, “bà”; "
@@ -733,6 +778,17 @@ SECONDS = {"type": "string", "pattern": r"^\d{1,3}$"}
 STORY_NOTE = (
     "Mỗi đoạn kể là một phần tử; mỗi câu nói của nhân vật là một phần tử riêng, bắt đầu bằng "
     "dấu gạch ngang, ví dụ “- Con về rồi đây.”, không kèm lời kể."
+)
+VOICE_NOTE = (
+    "Mỗi phần tử là một quãng của cảnh, gồm hai phần. "
+    f'"{story_speech.TOLD}": đoạn kể, chỉ có lời người kể, không có câu nào nhân vật nói ra. '
+    f'"{story_speech.SAID}": những câu nhân vật nói với nhau ngay sau đoạn kể đó, theo thứ tự, '
+    "để rỗng khi không ai nói. "
+    f'Mỗi câu: "{story_speech.VOICE}" chọn trước, đúng người nói và người nghe, trong ngoặc là từ người nói tự '
+    f'xưng rồi từ gọi người nghe; "{story_speech.WORDS}" chỉ là lời người đó nói, dùng đúng hai từ ấy, không '
+    "kèm lời kể. Khi có hai người trở lên thì phần lớn các quãng có hai đến năm câu, câu sau đáp "
+    "câu trước. Mỗi câu là một ý trọn vẹn, tự nhiên như người thật nói, cho biết thêm điều mới về việc đang xảy ra; "
+    "không nói một hai chữ, không nhại lại câu trước."
 )
 SCENE_NOTE = (
     "Mỗi cảnh kể một việc mới từ lúc bắt đầu tới lúc xong, không kể lại việc, câu nói hay hình "

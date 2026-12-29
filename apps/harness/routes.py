@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import replace
 from datetime import date
 import unicodedata
 from typing import Annotated, Literal
@@ -36,6 +37,7 @@ from apps.harness import (
     assistant_flags,
     chat_tools,
     edit_choices,
+    knowledge,
     music_tool,
     picture_look,
     request_intent,
@@ -121,6 +123,7 @@ from src.application.services.creation_intent import (
     compute_intent,
     memory_fact,
     memory_intent,
+    named_documents,
 )
 from src.application.services.arithmetic_intent import arithmetic_expression
 from src.application.services.code_intent import code_inputs, code_intent, file_suffix
@@ -2835,6 +2838,22 @@ def answer_with_proposed_details(result):
     return answer or counted
 
 
+def answer_with_source_notes(result):
+    """The answer with the sources and open points of the check of its file, or None as it is."""
+    if not getattr(result, "artifacts", None):
+        return None
+    told = "\n".join(
+        str(observation.text)
+        for observation in getattr(result, "observations", None) or ()
+        if observation.state == "completed"
+        and observation.tool in DOCUMENT_CREATE_TOOLS
+    )
+    answer = knowledge.with_notes(result.answer, told)
+    if answer is not None:
+        LOGGER.info("answer_source_notes_added")
+    return answer
+
+
 def file_turn_plan(agent):
     """(facts, fixed) of a flag-on files-layout turn the host answers or guards, else None.
 
@@ -3861,14 +3880,24 @@ async def run_agent_registry(
         if file_inputs and assistant_flags.agent_edit_plan()
         else None
     )
-    creating = bool(
-        creation_flags()
-        .for_request(
-            messages[-1]["content"] if messages else "",
-            previous_offer(messages),
-        )
-        .requested
+    # Creation tools are offered only for the kinds the user's own message asks for, or,
+    # for a short agreeing reply, the kinds the assistant turn right before it offered.
+    creation = creation_flags().for_request(
+        messages[-1]["content"] if messages else "",
+        previous_offer(messages),
+        music_tool.recent_answers(messages[:-1]),
     )
+    if creation.documents and not creation.requested:
+        # "excel chia tiền …" names its file and no verb: CORE says what is meant.
+        named = named_documents(latest_user_text(messages))
+        if named:
+            creation = replace(
+                creation,
+                requested=await request_intent.wished_files(
+                    service.inference, latest_user_text(messages), named
+                ),
+            )
+    creating = bool(creation.requested)
     if (
         file_inputs
         and resumed is None
@@ -3964,13 +3993,7 @@ async def run_agent_registry(
         attachment_ids=tuple(item.file_id for item in body.attachments),
         conversation=messages[:-1],
         evidence=options.get("evidence") or (),
-        # Creation tools are offered only for the kinds the user's own message asks for, or,
-        # for a short agreeing reply, the kinds the assistant turn right before it offered.
-        creation=creation_flags().for_request(
-            messages[-1]["content"] if messages else "",
-            previous_offer(messages),
-            music_tool.recent_answers(messages[:-1]),
-        ),
+        creation=creation,
         # memory.remember gains a place beyond the measured cap only when the user's own
         # latest message asks to remember something (ADR-203 §16); its catalog entry keeps
         # effect W, and the host effect decides how it saves (ADR-207 §7.3).
@@ -4186,6 +4209,9 @@ async def run_agent_registry(
         noted = answer_with_proposed_details(result)
         if noted is not None:
             result.answer = noted
+        sourced = answer_with_source_notes(result)
+        if sourced is not None:
+            result.answer = sourced
         from_files = answer_from_files(result, registry)
         if from_files is not None:
             result.answer, result.final_text = from_files, True

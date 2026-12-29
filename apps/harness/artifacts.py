@@ -2,16 +2,25 @@
 
 import asyncio
 import logging
+from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse, Response
 
 from apps.api.services.files import file_io
 from apps.harness.routes import ClosingStreamingResponse, HarnessRoute, owner_service
 from apps.harness.service import HarnessError
+from src.application.services.file_storage_policy import StoragePolicyError
+from src.application.services.office_plan_contract import (
+    CONVERT_PAIRS,
+    DOWNLOAD_PAIRS,
+    SHEETS,
+)
+from src.infrastructure import office_create
 from src.infrastructure.artifact_store import CHUNK_BYTES, ArtifactStoreError
+from src.infrastructure.office_create import OfficeWorkerError
 
 LOGGER = logging.getLogger(__name__)
 NO_STORE = {
@@ -79,10 +88,83 @@ async def show_artifact(identifier: UUID, request: Request):
     return JSONResponse(row, headers=NO_STORE)
 
 
+FORMAT_MEDIA = {
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "csv": "text/csv; charset=utf-8",
+    "zip": "application/zip",
+}
+
+
+async def converted(request, owner, identifier, target):
+    """One artifact in another format, made for this download; nothing new is stored."""
+    from apps.harness.document_tools import open_verified_source
+
+    store = artifact_store(request)
+    tools = getattr(request.app.state, "chat_tools", None)
+    if tools is None or not office_create.ready("convert"):
+        raise HarnessError("convert_unavailable", 503)
+    try:
+        row = store.get(owner, identifier)
+        suffix = row["name"].rsplit(".", 1)[-1].lower()
+        # Every sheet of a workbook, not only the first one.
+        wanted = SHEETS if (suffix, target) == ("xlsx", "csv") else target
+        if (suffix, wanted) not in {**CONVERT_PAIRS, **DOWNLOAD_PAIRS}:
+            raise HarnessError("convert_pair_unsupported", 422)
+        stream = await file_io(
+            open_verified_source,
+            store,
+            owner,
+            "artifacts",
+            row,
+            suffix,
+            close_result=True,
+        )
+    except ArtifactStoreError as error:
+        raise store_error(error) from None
+    except StoragePolicyError:
+        raise HarnessError("convert_failed", 502) from None
+    try:
+        content, checks = await tools.office.convert(stream, suffix, wanted)
+    except OfficeWorkerError as error:
+        raise HarnessError(error.code, error.status) from None
+    finally:
+        stream.close()
+    kind = "zip" if checks.get("sheets", 1) > 1 else target
+    name = f"{row['name'].rsplit('.', 1)[0]}.{kind}"
+    LOGGER.info(
+        "artifact_download_converted owner_id=%s artifact_id=%s source=%s target=%s bytes=%d",
+        owner,
+        identifier,
+        suffix,
+        kind,
+        len(content),
+    )
+    return Response(
+        content,
+        media_type=FORMAT_MEDIA[kind],
+        headers={
+            **NO_STORE,
+            "Content-Disposition": disposition(name),
+            "Content-Security-Policy": CONTENT_POLICY,
+        },
+    )
+
+
 @router.get("/artifacts/{identifier}/content")
-async def artifact_content(identifier: UUID, request: Request):
+async def artifact_content(
+    identifier: UUID,
+    request: Request,
+    # Annotated: the generation route calls this function itself, without a format.
+    target: Annotated[
+        Literal["pdf", "docx", "xlsx", "csv"] | None, Query(alias="format")
+    ] = None,
+):
     """Download verified artifact bytes as an attachment that is never cached or sniffed."""
     owner, _ = await owner_service(request)
+    if target:
+        return await converted(request, owner, identifier, target)
     store = artifact_store(request)
     try:
         row, stream = await asyncio.to_thread(store.open, owner, identifier)

@@ -1244,6 +1244,9 @@ def test_a_bare_house_number_takes_the_street_after_it():
     said = "sinh 14/2/1985, mở tiệm tại 14 Lê Thanh Nghị, phường Hòa Cường, 14 ngày nữa"
     _, values, _, _ = filled("ho-kinh-doanh", said, tru_so_nha="14")
     assert values["tru_so_nha"] == "14 Lê Thanh Nghị"
+    said = "mở tiệm tại 14 Điện Biên Phủ, phường Hòa Cường"
+    _, values, _, _ = filled("ho-kinh-doanh", said, tru_so_nha="14")
+    assert values["tru_so_nha"] == "14 Điện Biên Phủ"
     _, values, _, _ = filled("ho-kinh-doanh", "số 14, sau 14 ngày", tru_so_nha="14")
     assert values["tru_so_nha"] == "14"
 
@@ -1490,3 +1493,19 @@ def test_a_lost_detail_is_named_with_its_whole_clause():
     said = "làm cv ứng tuyển kế toán cho Hoa, dùng thành thạo Excel và MISA, sđt 0901234567"
     lost = library_module.lost_details(said, "Hoa kế toán", TODAY, form)
     assert lost == ["dùng thành thạo Excel và MISA"]
+
+
+def test_a_clause_points_only_to_articles_the_document_has():
+    """A contract of two articles said "theo quy định tại Điều 10"."""
+    template = TEMPLATES["hop-dong-thue-nha"]
+    (field,) = [f for f in template["fields"] if f.get("kind") == "articles"]
+    clauses = [
+        "Bên kia chấm dứt sau khi báo trước theo quy định tại Điều 10.",
+        "Trả tiền theo Điều 1.",
+        "Áp dụng Điều 48 Bộ luật Lao động.",
+    ]
+    articles = [dict(heading="Chấm dứt", paragraphs=clauses)] * 2
+    values = {"title": "HỢP ĐỒNG", field["key"]: articles}
+    page = page_text(compose(template, values, 2026))
+    assert "sau khi báo trước." in page and "Điều 10" not in page
+    assert "theo Điều 1." in page and "Điều 48 Bộ luật Lao động" in page

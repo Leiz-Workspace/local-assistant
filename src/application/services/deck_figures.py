@@ -9,6 +9,11 @@ import copy
 import math
 import re
 
+from src.application.services.file_claim_guard import fold
+from src.application.services.office_plan_contract import (
+    SLIDE_CHART_ROWS,
+    SLIDE_CHART_SERIES,
+)
 from src.application.services.read_figures import WORDED
 from src.application.services.vietnamese_money import amounts
 
@@ -34,6 +39,7 @@ SCALES = {
 }
 SCALE = re.compile(rf"(?<!\w)(?:{'|'.join(SCALES)})(?!\w)", re.IGNORECASE)
 NUMBER = re.compile(r"\d(?:[\d.,]*\d)?")
+TOTAL = re.compile(r"(?:tong|ca nam|toan nam)\b")
 GROUPS = re.compile(r"\d{1,3}(?:[.,]\d{3})+")
 
 
@@ -78,6 +84,43 @@ def as_table(slide, known=lambda value: True):
     return dict(layout="table", table=table, **kept)
 
 
+def sorted_out(chart):
+    """The series and rows of a chart that came as one entry for every figure.
+
+    Lists of series and of rows apart let the model write three of four quarters as series, and
+    the deck of a café kept one quarter and the total (measured 2026-12-29).
+    """
+    chart = dict(chart)
+    figures = [
+        (str(one["name"]).strip(), str(one["series"]).strip(), one["value"])
+        for one in chart.pop("figures")
+    ]
+    names, series = (list(dict.fromkeys(one[at] for one in figures)) for at in (0, 1))
+    if len(names) == 1 or (len(names) == len(figures) == len(series)):
+        # What is measured is one thing; the other name tells the figures apart.
+        if len(names) == 1 and len(series) > 1:
+            figures = [(other, name, value) for name, other, value in figures]
+        else:
+            figures = [(name, "", value) for name, _, value in figures]
+        names, series = (
+            list(dict.fromkeys(one[at] for one in figures)) for at in (0, 1)
+        )
+    values = {(name, kind): value for name, kind, value in figures}
+    parts = [name for name in names if not TOTAL.match(fold(name))]
+    if len(parts) >= FEWEST_ROWS:
+        # A total beside its parts makes them all look small.
+        names = parts
+    series = series[:SLIDE_CHART_SERIES]
+    rows = [
+        dict(
+            name=name,
+            values=[values[name, one] for one in series if (name, one) in values],
+        )
+        for name in names[:SLIDE_CHART_ROWS]
+    ]
+    return chart | dict(series=series, rows=rows)
+
+
 def squared(plan):
     """A decoded plan whose charts have one figure for every name and series.
 
@@ -90,6 +133,8 @@ def squared(plan):
     for place, slide in enumerate(plan["slides"]):
         chart = slide.get("chart") if type(slide) is dict else None
         try:
+            if "figures" in chart:
+                chart = slide["chart"] = sorted_out(chart)
             series = [str(name).strip() for name in chart["series"]] or [""]
             if len(series) == 1:
                 series[0] = series[0] or str(slide["title"]).strip()
@@ -171,12 +216,16 @@ class Given:
         )
 
 
-def with_given_figures(plan, text, sample=False):
+def with_given_figures(plan, text, sample=False, read=""):
     """(plan, lines for the answer): only figures the text gives stay in a chart.
 
+    ``read``: the web pages of this turn; the losses at Điện Biên Phủ, read there, were emptied
+    because the user had not said them (measured 2026-12-29).
     ``sample``: the user allowed made-up figures; they stay, and the answer says what they are.
     """
-    given, lines = Given(text), []
+    given, pages, lines = Given(text), Given(read), []
+    # An amount in words somewhere on a page must not let every figure through.
+    pages.worded = False
     plan = copy.deepcopy(plan)
     for place, slide in enumerate(plan["slides"]):
         if slide["layout"] != "chart":
@@ -185,10 +234,23 @@ def with_given_figures(plan, text, sample=False):
         unit, where = chart.get("unit", ""), f"Slide {place + 1} “{slide['title']}”"
 
         def known(value):
-            return given.holds(value, unit)
+            return given.holds(value, unit) or (read and pages.holds(value, unit))
 
-        rows = [row for row in chart["rows"] if all(map(known, row["values"]))]
-        whole = sum(row["values"][0] for row in chart["rows"])
+        for row in chart["rows"]:
+            # "Tháng 10: 0" for a month the user never named is "not known", drawn as a fall
+            # to nothing (measured 2026-12-29, in both decks of a shop).
+            if (
+                not sample
+                and not any(row["values"])
+                and fold(row["name"]) not in fold(text + read)
+            ):
+                row["values"] = [None] * len(row["values"])
+        rows = [
+            row
+            for row in chart["rows"]
+            if None not in row["values"] and all(map(known, row["values"]))
+        ]
+        whole = sum(row["values"][0] or 0 for row in chart["rows"])
         if not any(value for row in chart["rows"] for value in row["values"]):
             # Nothing but zeros is how the model writes "not known" (measured 2026-12-29).
             rows = []

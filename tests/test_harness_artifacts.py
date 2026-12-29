@@ -4,7 +4,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -147,6 +147,48 @@ def test_owner_lists_reads_downloads_and_deletes_an_artifact(harness):
         client.get(PREFIX + "/artifacts", headers=bearer(settings)).json()["items"]
         == []
     )
+
+
+def test_a_download_can_ask_for_another_format(harness, monkeypatch):
+    """The file is converted for the download; the store keeps one file, and pairs are fixed."""
+    from apps.harness import artifacts
+
+    client, settings = harness
+    asked = []
+
+    async def convert(source, suffix, target):
+        asked.append((source.read(), suffix, target))
+        return (b"PK\x03\x04", {"sheets": 2}) if target == "sheets" else (b"%PDF-1", {})
+
+    monkeypatch.setattr(artifacts.office_create, "ready", lambda kind: True)
+    monkeypatch.setattr(client.app.state.chat_tools.office, "convert", convert)
+    monkeypatch.setattr(
+        "apps.harness.document_tools.open_verified_source",
+        lambda store, owner, kind, row, suffix: store.open(
+            owner, UUID(row["id"]), kind
+        )[1],
+    )
+    note = put(client, principal(settings), tool="doc.create_text")
+    book = put(client, principal(settings), b"book", name="Bán hàng.xlsx")
+
+    def get(row, format, index=0):
+        return client.get(
+            PREFIX + f"/artifacts/{row['id']}/content?format={format}",
+            headers=bearer(settings, index),
+        )
+
+    answer = get(note, "pdf")
+    assert answer.status_code == 200 and answer.content == b"%PDF-1"
+    assert answer.headers["content-type"] == "application/pdf"
+    assert answer.headers["content-disposition"].endswith("qu%E1%BA%A3.pdf")
+    answer = get(book, "csv")
+    assert answer.headers["content-type"] == "application/zip"
+    assert answer.headers["content-disposition"].endswith("B%C3%A1n%20h%C3%A0ng.zip")
+    assert asked == [(b"# Ket qua\n", "md", "pdf"), (b"book", "xlsx", "sheets")]
+    assert get(book, "docx").status_code == 422 and get(note, "exe").status_code == 422
+    assert get(note, "pdf", 1).status_code == 404
+    listed = client.get(PREFIX + "/artifacts", headers=bearer(settings)).json()
+    assert len(listed["items"]) == 2 and len(asked) == 2
 
 
 def test_deletes_run_off_the_event_loop(harness, monkeypatch):

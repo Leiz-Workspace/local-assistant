@@ -608,6 +608,14 @@ def _offered(previous):
     return found
 
 
+def named_documents(text):
+    """The creation tools whose kind of file a message names in any way, asked for or not."""
+    if not isinstance(text, str):
+        return frozenset()
+    line = _normalize(text)
+    return frozenset(name for name, pattern in _KINDS.items() if pattern.search(line))
+
+
 def creation_intent(text, previous=None):
     """Return the registry creation tool names the message asks for; empty when none.
 

@@ -356,7 +356,10 @@ async def filled(inference, call, template, now):
     messages, best = answer_messages(call, template, now), None
     for _ in range(2):
         raw, _meter = await inference.plan(
-            messages, schema=schema, evidence=evidence, now=now
+            messages,
+            schema=schema,
+            evidence=evidence,
+            now=now,
         )
         answer = document_tools.decode_plan(raw)
         if sheet_templates.overfull(template, answer):
@@ -375,6 +378,11 @@ async def filled(inference, call, template, now):
         # A template that has no use for an age is still the right one: these are only told.
         small = sheet_templates.lost_measures(template, values, words)
         none, wrong, wanted = await misplaced(inference, template, values, words, now)
+        # "ăn uống 3 triệu 500 nghìn Nam trả" is in the sum of what Nam paid.
+        none, wrong = (
+            [text for text in told if not sheet_templates.summed(values, text)]
+            for told in (none, wrong)
+        )
         wrong = [*wrong, *sheet_templates.sums_in_notes(template, values)]
         names_left = sheet_templates.lost_names(template, values, words)
         none = sheet_templates.without_place(none, names_left, words)
@@ -403,6 +411,12 @@ async def filled(inference, call, template, now):
             ),
         ]
     return best[1]
+
+
+def unfit(template, found):
+    """Whether so much found no place that another template should be tried."""
+    values, lost, none = found[0], found[2], found[3]
+    return len(lost) > 1 or sheet_templates.mostly_unplaced(template, values, none, 2)
 
 
 async def templated_sheet(tools, call):
@@ -440,15 +454,12 @@ async def templated_sheet(tools, call):
         if outcome == "picked":
             async with asyncio.timeout(FILL_SECONDS):
                 found = await filled(inference, call, template, now)
-                if found and sheet_templates.mostly_unplaced(
-                    template, found[0], found[3], 2
-                ):
-                    # Four stalls to let stood empty in the meter readings of a home.
+                if found and unfit(template, found):
+                    # Four stalls to let stood empty in the meter readings of a home, and a
+                    # table of monthly wages has no cell for the wage of a day.
                     other = others.get(await picked(inference, others, words, now))
                     again = other and await filled(inference, call, other, now)
-                    if again and not sheet_templates.mostly_unplaced(
-                        other, again[0], again[3], 2
-                    ):
+                    if again and not unfit(other, again):
                         template, found = other, again
                     elif sheet_templates.mostly_unplaced(template, found[0], found[3]):
                         found = None

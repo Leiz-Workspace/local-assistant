@@ -478,6 +478,7 @@
       {
        "key": "da",
        "title": "Đã trả trước",
+       "adds": true,
        "kind": "money",
        "width": 18,
        "total": true

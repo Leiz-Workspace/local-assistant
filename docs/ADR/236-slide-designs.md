@@ -6,6 +6,8 @@
 
 **Liên quan:** ADR-203 §40/§41 (bố cục và font slide), ADR-232 (kho mẫu văn bản), ADR-233 (phối hợp công cụ).
 
+**Bổ sung sau:** ADR-247 (sơ đồ, biểu tượng, nền đổi theo trang, bìa có ảnh)
+
 ## 1. Vấn đề
 
 Mọi bộ slide trông như nhau: một bộ màu, năm kiểu trang, đa số là gạch đầu dòng. Chủ dự án thấy "quá đơn điệu" và muốn thêm mẫu. Các mẫu mới không được dùng ở bản hành chính khi sau này Aevra tách thành hai bản.

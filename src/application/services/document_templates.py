@@ -18,6 +18,7 @@ from datetime import date
 from pathlib import Path
 
 from src.application.services import author_words, editions, plan_wording
+from src.application.services.file_claim_guard import CAPITALS
 from src.application.services.plan_shape import (
     grouped_clauses,
     named_once,
@@ -1500,7 +1501,7 @@ def own_place(key, value, source):
         if value.isdigit():
             # "14" of "14 Lê Thanh Nghị, phường …": the street follows the number.
             street = (
-                r"((?:(?:ngõ|ngách|hẻm|đường|phố)\s|[^\W\d_a-zà-ỹ])[^,;.\n]{1,60}),"
+                rf"((?:(?:ngõ|ngách|hẻm|đường|phố)\s|[{CAPITALS}])[^,;.\n]{{1,60}}),"
             )
             found = re.findall(rf"(?<![\w/]){value}\s+{street}", source)
             if len(set(found)) == 1:

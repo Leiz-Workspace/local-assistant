@@ -1203,6 +1203,56 @@ def sheet_layout(value, rows, sheets):
     return clean
 
 
+PIVOT_KEYS = (
+    "source",
+    "range",
+    "at",
+    "row",
+    "column",
+    "value",
+    "rows",
+    "columns",
+    "caption",
+    "blank",
+    "numbers",
+)
+
+
+def sheet_pivot(value, sizes, own):
+    """Check a PivotTable the host made (ADR-243): both ranges on their sheets, fields in it."""
+    keys(value, PIVOT_KEYS)
+    if value["source"] not in sizes or value["source"] == own:
+        refuse()
+    for name, sheet in (("range", value["source"]), ("at", own)):
+        area = plain_range(value[name])
+        if area[2] > sizes[sheet][0] or area[3] > sizes[sheet][1]:
+            refuse()
+    source = plain_range(value["range"])
+    chosen = [value["row"], value["value"]]
+    chosen += [value["column"]] if value["column"] is not None else []
+    if source[1] != 1 or source[0] == source[2] or len(set(chosen)) != len(chosen):
+        refuse()
+    if any(type(place) is not int or not 0 <= place < source[3] for place in chosen):
+        refuse()
+    listed = (value["rows"], value["columns"])
+    if any(type(names) is not list or len(names) > 400 for names in listed):
+        refuse()
+    if not value["rows"] or bool(value["columns"]) != (value["column"] is not None):
+        refuse()
+    clean = dict(
+        value, blank=boolean(value["blank"]), numbers=boolean(value["numbers"])
+    )
+    if clean["numbers"] and not all(
+        type(name) is str and re.fullmatch(r"[0-9]{1,4}", name)
+        for name in value["columns"]
+    ):
+        refuse()
+    for key in ("rows", "columns"):
+        clean[key] = [text(name, 2000, empty=False) for name in value[key]]
+    clean["caption"] = text(value["caption"], 120, empty=False, single_line=True)
+    return clean
+
+
 def validate_workbook_plan(value):
     """Validate a whole workbook plan: sheets, cells, formulas and charts."""
     keys(value, ("title", "sheets"))
@@ -1214,7 +1264,7 @@ def validate_workbook_plan(value):
         keys(
             sheet,
             ("name", "rows"),
-            ("header", "column_widths", "freeze", "charts", "layout"),
+            ("header", "column_widths", "freeze", "charts", "layout", "pivot"),
         )
         names.append(sheet_name(sheet["name"]))
     if len({name.casefold() for name in names}) != len(names):
@@ -1262,6 +1312,8 @@ def validate_workbook_plan(value):
         )
         if sheet.get("layout") is not None:
             clean[-1]["layout"] = sheet_layout(sheet["layout"], normalized, names)
+        if sheet.get("pivot") is not None:
+            clean[-1]["pivot"] = sheet["pivot"]
     if cells == 0:
         refuse()
     # Charts are checked once every sheet's size is known, since one may read a later sheet.
@@ -1271,6 +1323,8 @@ def validate_workbook_plan(value):
             workbook_chart(chart, entry["name"], sizes, rows_by_sheet)
             for chart in entry["charts"]
         ]
+        if entry.get("pivot"):
+            entry["pivot"] = sheet_pivot(entry["pivot"], sizes, entry["name"])
         # A default chart goes right of the sheet's own data.
         column = column_letters(min(sizes[entry["name"]][1] + 2, MAX_COLUMN))
         place_default_charts(entry["charts"], column)
@@ -1348,6 +1402,26 @@ def slide_chart(chart):
     )
 
 
+def slide_look(slide, count):
+    """The way the points of a slide are shown and their icons, as the host chose them."""
+    from src.application.services.deck_forms import SHOWS
+    from src.application.services.deck_icons import icons
+
+    clean = {}
+    if "show" in slide:
+        if slide["show"] not in SHOWS:
+            refuse()
+        clean["show"] = slide["show"]
+    if "icons" in slide:
+        names = slide["icons"]
+        if type(names) is not list or len(names) != count:
+            refuse()
+        if any(type(name) is not str or name not in icons() for name in names):
+            refuse()
+        clean["icons"] = list(names)
+    return clean
+
+
 def deck_slide(slide, allow_images):
     """Validate one slide: a closed layout, its title and exactly the content its layout takes."""
     if type(slide) is not dict:
@@ -1357,32 +1431,45 @@ def deck_slide(slide, allow_images):
         refuse()
     content = SLIDE_CONTENT[layout]
     optional = ("notes",) + (("subtitle",) if layout == "title" else ())
-    if layout == "bullets" and allow_images:
-        # A picture beside the points; only the host adds one, the planner never sees it.
+    if layout in ("title", "bullets") and allow_images:
+        # A picture beside the text; only the host adds one, the planner never sees it.
         optional += ("image", "fill_image")
+    if layout == "bullets":
+        # How the points belong together and an icon for each; chosen by the host too.
+        optional += ("show", "icons")
     if layout == "chart":
         optional += ("points",)
+    if layout == "two_column":
+        optional += ("heads",)
     keys(slide, ("layout", "title", *content), optional)
     clean = dict(
         layout=layout,
         title=text(slide["title"], TITLE_CHARS, empty=False, single_line=True),
         notes=text(slide.get("notes", ""), NOTES_CHARS),
     )
-    if layout == "title":
-        clean["subtitle"] = text(slide.get("subtitle", ""), SLIDE_TEXT_CHARS)
-    elif layout == "bullets":
-        clean["bullets"] = slide_items(slide["bullets"])
+    if layout in ("title", "bullets"):
         if "image" in slide:
             clean["image"] = slide_image(slide["image"])
         if "fill_image" in slide:
             if type(slide["fill_image"]) is not bool or "image" not in slide:
                 refuse()
             clean["fill_image"] = slide["fill_image"]
+    if layout == "title":
+        clean["subtitle"] = text(slide.get("subtitle", ""), SLIDE_TEXT_CHARS)
+    elif layout == "bullets":
+        clean["bullets"] = slide_items(slide["bullets"])
+        clean |= slide_look(slide, len(clean["bullets"]))
     elif layout == "two_column":
         clean["left"] = slide_items(slide["left"], empty=True)
         clean["right"] = slide_items(slide["right"], empty=True)
         if not clean["left"] and not clean["right"]:
             refuse()
+        heads = slide_items(slide.get("heads", []), empty=True)
+        if len(heads) not in (0, 2) or any(len(head) > TITLE_CHARS for head in heads):
+            refuse()
+        if heads and heads[0] != heads[1]:
+            # Whose side each column is; a heading that is the first point again is dropped.
+            clean["heads"] = heads
     elif layout == "table":
         clean["table"] = slide_table(slide["table"])
     elif layout == "chart":
@@ -1778,11 +1865,17 @@ def deck_schema(allow_images, image_ids=()):
             {
                 "layout": {"const": "two_column"},
                 "title": STRING,
+                "heads": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 2, "maxLength": 40},
+                    "minItems": 2,
+                    "maxItems": 2,
+                },
                 "left": items,
                 "right": items,
                 **notes,
             },
-            ("layout", "title", "left", "right"),
+            ("layout", "title", "heads", "left", "right"),
         ),
         strict(
             {
@@ -1811,31 +1904,23 @@ def deck_schema(allow_images, image_ids=()):
                     {
                         "kind": {"enum": list(SLIDE_CHARTS)},
                         "unit": STRING,
-                        "series": {
-                            "type": "array",
-                            "items": STRING,
-                            "minItems": 1,
-                            "maxItems": SLIDE_CHART_SERIES,
-                        },
-                        "rows": {
+                        # One entry for every figure, each with both its names; the host
+                        # makes series and rows of them (deck_figures.squared).
+                        "figures": {
                             "type": "array",
                             "items": strict(
                                 {
                                     "name": STRING,
-                                    "values": {
-                                        "type": "array",
-                                        "items": {"type": "number"},
-                                        "minItems": 1,
-                                        "maxItems": SLIDE_CHART_SERIES,
-                                    },
+                                    "series": STRING,
+                                    "value": {"type": "number"},
                                 },
-                                ("name", "values"),
+                                ("name", "series", "value"),
                             ),
                             "minItems": 2,
-                            "maxItems": SLIDE_CHART_ROWS,
+                            "maxItems": SLIDE_CHART_ROWS * SLIDE_CHART_SERIES,
                         },
                     },
-                    ("kind", "unit", "series", "rows"),
+                    ("kind", "unit", "figures"),
                 ),
                 "points": {**items, "maxItems": SLIDE_CHART_POINTS},
                 **notes,
@@ -1980,11 +2065,22 @@ CONVERT_PAIRS = {
     ("csv", "xlsx"): (CSV_IMPORT, "xlsx:Calc MS Excel 2007 XML"),
     ("xlsx", "csv"): (None, "csv:Text - txt - csv (StarCalc):44,34,76,1"),
 }
+# Pairs only a download asks for: one CSV for each sheet of a workbook, in a ZIP. A workbook of
+# one sheet comes back as that CSV.
+SHEETS = "sheets"
+DOWNLOAD_PAIRS = {
+    ("xlsx", SHEETS): (
+        None,
+        "csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,-1",
+    ),
+}
 
 
 def convert_pair(source, target):
     """Return the fixed LibreOffice filters for an allowlisted pair, or refuse."""
     pair = (source, target)
+    if pair in DOWNLOAD_PAIRS:
+        return DOWNLOAD_PAIRS[pair]
     if pair not in CONVERT_PAIRS:
         refuse("convert_pair_unsupported")
     return CONVERT_PAIRS[pair]
@@ -2060,7 +2156,7 @@ def map_content(kind, value, change):
                 continue
             if type(slide.get("subtitle")) is str:
                 slide["subtitle"] = change(slide["subtitle"])
-            for key in ("bullets", "left", "right", "points"):
+            for key in ("bullets", "heads", "left", "right", "points"):
                 if type(slide.get(key)) is list:
                     slide[key] = [
                         change(item) if type(item) is str else item

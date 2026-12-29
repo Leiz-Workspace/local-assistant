@@ -247,3 +247,31 @@ def test_a_time_is_reported_once_when_another_rule_or_the_model_names_it():
     model = item(1, "Tháng 12/2026", "ngay_gio")
     assert unsupplied([model], [line], FEAST, TODAY) == ["Tháng 12/2026"]
     assert unsupplied([], [line], FEAST, TODAY, told=["tháng 12/2026"]) == []
+
+
+def test_the_total_of_the_costs_given_is_not_made_up():
+    """Measured 2026-12-29: "153 triệu" is what three given costs come to."""
+    source = (
+        "doanh thu 210 triệu, nhập hàng 95 triệu, mặt bằng 20 triệu, lương 38 triệu"
+    )
+    lines = ["Tổng chi phí: 153 triệu", "Mục tiêu: 250 triệu"]
+    items = [item(1, "153 triệu"), item(2, "250 triệu")]
+    assert unsupplied(items, lines, source, TODAY) == ["250 triệu"]
+
+
+@pytest.mark.parametrize(
+    "quote,follows",
+    [
+        ("Quý 2 tăng trưởng tốt (+25% so với quý 1)", True),
+        ("Quý 3 giảm nhẹ (-10% so với quý 2)", True),
+        ("Quý 4 chiếm 32% doanh thu", True),
+        ("Quý 2 tăng 60% so với quý 1", False),
+        ("Đạt 750 triệu (tăng 26% so với 2026)", False),
+        ("Khách hài lòng 25%", False),
+    ],
+)
+def test_a_change_between_given_amounts_is_no_invention(quote, follows):
+    source = (
+        "năm 2026: quý 1 120 triệu, quý 2 150 triệu, quý 3 135 triệu, quý 4 190 triệu"
+    )
+    assert detail_check._is_change(quote, source) is follows

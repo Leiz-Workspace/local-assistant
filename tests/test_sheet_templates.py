@@ -539,7 +539,7 @@ def test_a_template_that_loses_several_amounts_is_not_used(monkeypatch):
     template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
     request = LOAN + ", phí hồ sơ 2 triệu, bảo hiểm 3 triệu"
     got, core = ask(monkeypatch, request, template, enough, loan(), loan())
-    assert got is None and len(core.calls) == 6
+    assert got is None and len(core.calls) == 7
 
 
 def test_a_missing_part_core_made_up_does_not_count(monkeypatch):
@@ -994,6 +994,28 @@ def test_people_without_a_name_share_the_costs():
     assert "Bình, phải đóng thêm" not in told
 
 
+def test_what_one_person_paid_for_several_things_is_added():
+    """Measured 2026-12-29: the second amount of a person was in nobody's share."""
+    template = LIBRARY["chia-tien-nhom"]
+    said = (
+        "xe 4 triệu Nam trả, khách sạn 6 triệu Linh trả, ăn 3 triệu 500 nghìn Nam trả"
+    )
+    rows = [
+        dict(ten="Nam", da=[4000000, 3500000, 999], ghi_chu=None),
+        dict(ten="Linh", da=[6000000], ghi_chu=None),
+    ]
+    left = ["ăn 3 triệu 500 nghìn Nam trả"]
+    raw = dict(title="Chia tiền", unit="", period="", left=left)
+    raw["sheets"] = {"ct": dict(size=None, rows=rows)}
+    given = document_tools.given_numbers(said) | amounts(said)
+    values, dropped = sheet_templates.clean_values(template, raw, said, given, TODAY)
+    paid = [row["da"] for row in values["sheets"]["ct"]["rows"]]
+    assert paid == [7500000, 6000000] and dropped == 1
+    assert not sheet_files.lost_figures(said, values) and not values["left"]
+    held = sheet_templates.contents(template, values)
+    assert "7.500.000 đồng (4.000.000 đồng + 3.500.000 đồng)" in held
+
+
 def test_a_room_pays_for_power_and_water_without_a_rent():
     rows = [
         dict(phong=f"Phòng {n}", d2=used) for n, used in ((1, 80), (2, 120), (3, 95))
@@ -1001,6 +1023,40 @@ def test_a_room_pays_for_power_and_water_without_a_rent():
     told = told_results("tien-phong-tro", dict(gd=3500, gk=80000), rows)
     assert told["Tổng cộng, tiền nước"] == "240.000 đồng"
     assert told["Tổng cộng, phải trả"] == "1.272.500 đồng"
+
+
+def test_money_is_no_quantity():
+    """A sale of 120 million is not 120 million pieces."""
+    columns = [dict(key="sl", kind="number"), dict(key="tien", kind="money")]
+    row = dict(sl=120000000, tien=120000000)
+    sheet_templates.without_money_counts(row, columns, "Hà Nội bán 120 triệu")
+    assert row == dict(sl=None, tien=120000000)
+    row = dict(sl=1000, tien=1000)
+    sheet_templates.without_money_counts(row, columns, "1000 viên, 1000 đồng")
+    assert row["sl"] == 1000
+
+
+def test_a_wage_by_the_day_takes_the_advance_once():
+    """Measured 2026-12-29: without a template CORE took the advance of Tuấn off twice."""
+    rows = [
+        dict(ten="Hiền", cong=26, gia=320000, thuong=500000),
+        dict(ten="Tuấn", cong=24, gia=350000, tu=1000000),
+    ]
+    told = told_results("luong-cong-nhat", rows=rows)
+    assert told["Hiền, thực lĩnh"] == "8.820.000 đồng"
+    assert told["Tuấn, thực lĩnh"] == "7.400.000 đồng"
+
+
+def test_each_deposit_has_its_own_rate_and_term():
+    """Measured 2026-12-29: the savings sheet had room for one of the two deposits."""
+    rows = [
+        dict(ten="Khoản 1", so=200000000, r=0.052, n=12),
+        dict(ten="Khoản 2", so=100000000, r=0.046, n=6),
+    ]
+    told = told_results("tiet-kiem-nhieu-khoan", rows=rows)
+    assert told["Khoản 1, tiền lãi"] == "10.400.000 đồng"
+    assert told["Tổng cộng, tiền lãi"] == "12.700.000 đồng"
+    assert told["Tổng cộng, nhận khi đến hạn"] == "312.700.000 đồng"
 
 
 def test_savings_paid_in_once_earn_simple_interest():
@@ -1299,6 +1355,9 @@ def test_a_summary_lists_every_pair_of_its_data():
     assert pairs == [("Lan", "Áo"), ("Lan", "Quần"), ("Minh", "áo")]
     assert [r["mon"] for r in values["sheets"]["mh"]["rows"]] == ["Áo", "Quần"]
     assert values["sheets"]["d"]["rows"] == rows
+    values["sheets"]["th"]["rows"] = [dict(nhom="Tháng 10")]
+    sheet_templates.list_groups(template, values)
+    assert [r["nhom"] for r in values["sheets"]["th"]["rows"]] == ["Lan", "Minh"]
 
 
 def test_a_figure_with_the_word_of_an_empty_column_is_missed():

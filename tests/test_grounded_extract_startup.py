@@ -365,7 +365,8 @@ def test_audit_records_contain_no_content(auth_settings, monkeypatch, caplog, mo
     expected = dict(extracted=200, refusal=200, malformed=503, mismatch=422)[mode]
     assert response.status_code == expected
     records = [row.getMessage() for row in caplog.records]
-    events = " ".join(records)
+    # The allowed event has a random ID, which held "7443" once (2744308a, CI 2026-12-29).
+    events = " ".join(records).replace(str(principal), "")
     inherited = [
         row
         for row in caplog.records

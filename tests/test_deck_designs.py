@@ -11,10 +11,11 @@ import pytest
 from PIL import Image
 from pptx import Presentation
 
-from apps.harness import deck_designs
-from src.application.services import deck_design, editions
-from src.application.services.deck_forms import deck_forms
-from src.application.services.office_plan_contract import validate_plan
+from apps.harness import deck_designs, deck_shows
+from src.application.services import deck_design, deck_icons, editions
+from src.application.services.deck_forms import deck_forms, deck_tones
+from src.application.services.office_plan_contract import OfficePlanError, validate_plan
+from src.infrastructure import deck_render, office_create
 from src.infrastructure.office_create_worker import create
 
 PICTURE = "11111111-1111-4111-8111-111111111111"
@@ -239,3 +240,233 @@ def test_a_color_the_user_did_not_name_is_ignored(words):
     invented = {**answer("dem", "pastel", "le-hoi", asked=True), "color": "cam"}
     (design, _), _ = choose({**invented, "color_words": words})
     assert design["colors"] == LIBRARY["dem"]["colors"]
+
+
+@pytest.mark.parametrize("design", [None, *sorted(LIBRARY)[:2]])
+def test_each_side_of_two_columns_says_whose_it_is(design):
+    """Two lists on the forces at Điện Biên Phủ did not say which army was which."""
+    slide = dict(
+        layout="two_column",
+        title="So sánh lực lượng",
+        heads=["Pháp", "Việt Nam"],
+        left=["10.800 người", "10 xe tăng"],
+        right=["53.800 người"],
+    )
+    plan = dict(
+        title="Bài", slides=[slide], **({"design": LIBRARY[design]} if design else {})
+    )
+    plan = validate_plan("pptx", plan)
+    data, _ = create("pptx", plan, {})
+    lists = [
+        [(p.text, bool(p.runs[0].font.bold)) for p in shape.text_frame.paragraphs]
+        for shape in list(Presentation(io.BytesIO(data)).slides)[0].placeholders
+        if shape.placeholder_format.idx in (1, 2)
+    ]
+    assert lists[0][:2] == [("Pháp", True), ("10.800 người", False)]
+    assert lists[1] == [("Việt Nam", True), ("53.800 người", False)]
+    same = dict(slide, heads=["Ý", "Ý"])
+    assert (
+        "heads"
+        not in validate_plan("pptx", dict(title="B", slides=[same]))["slides"][0]
+    )
+
+
+# ---------------------------------------------------------------------------------------------
+# Diagrams, icons, grounds and the cover (ADR-247).
+
+STAGES = ["Bay hơi: Nắng làm nước bốc hơi", "Ngưng tụ: Hơi nước thành mây"]
+STAGES += ["Mưa: Hạt nước rơi xuống", "Chảy về: Nước theo sông ra biển"]
+NAMES = ["sun", "cloud", "cloud-rain", "waves"]
+
+
+def bullets(title, points, **look):
+    return dict(layout="bullets", title=title, bullets=points, **look)
+
+
+RICH = [
+    dict(
+        layout="title", title="Nước", subtitle="Lớp 5", image=PICTURE, fill_image=True
+    ),
+    bullets("Vòng tuần hoàn", STAGES, show="cycle", icons=NAMES),
+    bullets("Nguồn nước", STAGES, show="branches", icons=NAMES),
+    bullets("Nguồn khác", STAGES, show="branches"),
+    bullets("Thí nghiệm", STAGES, show="steps", icons=NAMES),
+    bullets("Việc nên làm", STAGES, show="plain", icons=NAMES),
+    bullets("Con số", ["Nước mặn: 97%", "Nước ngọt: 3%"]),
+    bullets("Sáu ý", [f"Ý kiến {n}" for n in "abcdef"], icons=[*NAMES, "leaf", "star"]),
+    bullets("Tổng kết", STAGES, show="plain", icons=NAMES),
+]
+
+
+@pytest.mark.parametrize("name", LIBRARY)
+def test_diagrams_icons_and_a_picture_cover_stay_inside_every_design(name):
+    drawn = deck(LIBRARY[name], RICH)
+    for slide, item in zip(drawn.slides, RICH):
+        text = words(slide.shapes)
+        assert item["title"] in text
+        for value in item.get("bullets", ()):
+            assert all(part in text for part in value.split(": ")), (name, value)
+        for shape in slide.shapes:
+            assert shape.left >= 0 and shape.top >= 0
+            assert shape.left + shape.width <= drawn.slide_width + 1
+            assert shape.top + shape.height <= drawn.slide_height + 1
+    icons = [s.name for s in drawn.slides[1].shapes if s.name.startswith("Icon ")]
+    assert sorted(icons) == sorted(f"Icon {one}" for one in NAMES)
+    assert any(shape.shape_type == 13 for shape in drawn.slides[0].shapes)
+
+
+def test_a_deck_changes_its_forms_and_its_grounds():
+    forms = [form for form, _ in deck_forms(RICH)]
+    assert forms[1:4] == ["cycle", "branches", "cards"]
+    assert all(one != two for one, two in zip(forms, forms[1:]))
+    tones = deck_tones(RICH, deck_forms(RICH))
+    assert tones[1] == "strong" and tones[-1] == "strong"
+    assert ("strong", "strong") not in set(zip(tones, tones[1:]))
+    layouts = {s.slide_layout.name for s in deck(LIBRARY["hoc-duong"], RICH).slides}
+    assert {"Trang bìa có ảnh", "Trang nền đậm", "Chỉ tiêu đề"} <= layouts
+
+
+def test_long_points_are_not_squeezed_into_a_diagram():
+    long = bullets("Vòng đời", [LONG + ", " + LONG] * 4, show="cycle")
+    assert deck_forms([long])[0][0] not in ("cycle", "branches", "steps")
+
+
+@pytest.mark.parametrize(
+    "look",
+    [
+        dict(show="spiral"),
+        dict(icons=["sun"]),
+        dict(icons=["sun", "cloud", "rain", "no-such"]),
+        dict(icons="sun"),
+        dict(icons=[1, 2, 3, 4]),
+    ],
+)
+def test_an_unknown_diagram_or_icon_is_refused(look):
+    slides = [bullets("Nước", STAGES, **look)]
+    with pytest.raises(OfficePlanError):
+        validate_plan("pptx", dict(title="Nước", slides=slides))
+
+
+def ask_shows(answer, slides=None):
+    core = Core(answer)
+    state = SimpleNamespace(product_harness=SimpleNamespace(inference=core))
+    tools = SimpleNamespace(app=SimpleNamespace(state=state), clock=datetime.now)
+    call = SimpleNamespace(identifier="a", owner_text="")
+    plan = dict(title="Nước", slides=slides or [bullets("Nước", STAGES)])
+    return asyncio.run(deck_shows.with_shows(tools, call, plan)), plan, core
+
+
+def test_core_names_the_diagram_and_the_icons_of_each_slide():
+    twice = [[name, "star"] for name in NAMES]
+    said = dict(
+        slide_1=dict(
+            after_last="first_again", other_order="wrong", show="cycle", icons=twice
+        )
+    )
+    richer, _, core = ask_shows(said)
+    assert richer["slides"][0]["show"] == "cycle"
+    assert richer["slides"][0]["icons"] == NAMES
+    assert "Bay hơi" in core.asked[0][0][0]["content"]
+    validate_plan("pptx", richer)
+
+
+def test_one_icon_again_and_again_gives_way_to_numbers():
+    said = dict(
+        slide_1=dict(
+            after_last="ends",
+            other_order="still_right",
+            show="plain",
+            icons=[["sun", "sun"]] * 4,
+        )
+    )
+    assert "icons" not in ask_shows(said)[0]["slides"][0]
+    said = dict(
+        slide_1=dict(
+            after_last="ends",
+            show="plain",
+            icons=[[n, "leaf"] for n in "sun sun".split()],
+        )
+    )
+    said["slide_1"]["icons"] += [["waves", "sun"], ["sun", "cloud"]]
+    richer = ask_shows(said)[0]["slides"][0]
+    assert richer["icons"] == ["sun", "leaf", "waves", "cloud"]
+
+
+def test_dates_that_come_again_are_no_line_of_time():
+    causes = ["Quý 3: Mưa nhiều", "Quý 3: Thiếu người", "Quý 1: Ít quảng cáo"]
+    assert deck_forms([bullets("Nguyên nhân", causes)])[0][0] in ("cards", "rows")
+    plan = ["Quý 1: Quảng cáo", "Quý 2: Mở thêm chỗ", "Quý 3: Tuyển người"]
+    assert deck_forms([bullets("Kế hoạch", plan)])[0][0] == "steps"
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("down"), TimeoutError(), {}])
+def test_a_deck_is_drawn_as_before_when_core_does_not_answer(failure):
+    richer, plan, _ = ask_shows(failure)
+    assert richer == plan
+
+
+def test_slides_with_a_picture_a_table_or_one_point_are_not_asked_about():
+    slides = [RICH[0], SLIDES[5], SLIDES[7], bullets("Một ý", ["Nước quý"])]
+    richer, plan, core = ask_shows({}, slides)
+    assert richer == plan and core.asked == []
+
+
+def test_every_icon_has_a_use_and_an_outline_inside_its_field():
+    assert len(deck_icons.icons()) >= 120
+    assert all(deck_icons.outline(name) for name in deck_icons.icons())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["hoc-duong", "dem"])
+async def test_a_rich_deck_is_drawn_inside_the_sandbox(name):
+    """The worker sees the code and little else: the icons were missing there (2026-12-29)."""
+    if not office_create.ready("pptx"):
+        pytest.skip("the office worker is not available here")
+    plan = dict(title="Nước", slides=copy.deepcopy(RICH), design=LIBRARY[name])
+    worker = office_create.OfficeWorker()
+    data, checks = await worker.create("pptx", plan, [(PICTURE, picture())])
+    assert checks["slides"] == len(RICH)
+    first = Presentation(io.BytesIO(data)).slides[1]
+    assert sum(shape.name.startswith("Icon ") for shape in first.shapes) == 4
+
+
+def test_what_does_not_come_again_is_no_ring():
+    said = dict(
+        after_last="ends",
+        other_order="still_right",
+        show="cycle",
+        icons=[[n, "star"] for n in NAMES],
+    )
+    assert ask_shows(dict(slide_1=said))[0]["slides"][0]["show"] == "plain"
+    said["show"] = "steps"
+    assert ask_shows(dict(slide_1=said))[0]["slides"][0]["show"] == "plain"
+    said["other_order"] = "wrong"
+    assert ask_shows(dict(slide_1=said))[0]["slides"][0]["show"] == "steps"
+    # Facts about a cycle are not its stages, though the cycle does come again.
+    said |= dict(show="cycle", after_last="first_again", other_order="still_right")
+    assert ask_shows(dict(slide_1=said))[0]["slides"][0]["show"] == "plain"
+
+
+def test_a_slide_with_icons_is_no_bare_list_and_six_parts_are_no_branches():
+    plain_points = ["Khóa vòi khi đánh răng", "Tắm nhanh", "Tưới cây", "Báo ống rò"]
+    rows = [bullets(f"Trang {n}", plain_points, icons=NAMES) for n in range(5)]
+    assert "list" not in {form for form, _ in deck_forms(rows)}
+    six = bullets("Các hang", [f"Hang {n}: đẹp" for n in "abcdef"], show="branches")
+    assert deck_forms([six])[0][0] == "cards"
+
+
+def test_questions_stand_on_no_line_of_time():
+    asked = [f"Vì sao có {n}?" for n in ("mưa", "mây", "gió")]
+    assert deck_forms([bullets("Khởi động", asked, show="steps")])[0][0] == "tiles"
+
+
+def test_no_white_block_shows_on_a_tinted_ground():
+    """The rainbow is cut by a white shape, which stood out on a pale blue page."""
+
+    def tinted(name):
+        grounds = [slide._element.cSld.bg for slide in deck(LIBRARY[name], RICH).slides]
+        return any(ground is not None for ground in grounds)
+
+    hides = [n for n in LIBRARY if deck_render.hides_with_ground(LIBRARY[n]["page"])]
+    assert hides == ["thieu-nhi"]
+    assert not tinted("thieu-nhi") and tinted("hoc-duong")

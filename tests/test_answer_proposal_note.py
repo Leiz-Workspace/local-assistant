@@ -6,7 +6,10 @@ import pytest
 
 from apps.harness.answer_denials import with_proposal_note
 from apps.harness.document_tools import describe_plan
-from apps.harness.routes import answer_with_proposed_details
+from apps.harness.routes import (
+    answer_with_proposed_details,
+    answer_with_source_notes,
+)
 from src.application.services.plan_review import event_lines, proposed_in
 
 HOURS = ["7 giờ 00", "10 giờ 00"]
@@ -86,3 +89,27 @@ def test_the_title_row_of_a_document_table_is_not_counted(kind):
     )
     assert "  Dòng 1: 1 | Dọn rác" in lines
     assert not any("5 dòng" in line or "Dòng 5" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    "tool,state,stored,added",
+    [
+        ("deck.create_pptx", "completed", True, True),
+        ("deck.create_pptx", "failed", False, False),
+        ("web.fetch", "completed", True, False),
+    ],
+)
+def test_only_a_new_document_adds_its_sources(tool, state, stored, added):
+    """The sources of a deck were missing from the words of CORE (live 2026-12-29)."""
+    line = "Đã tra web khi viết, nguồn: Huế (https://vi.wikipedia.org/wiki/Hue)."
+    result = SimpleNamespace(
+        answer="Đã tạo 8 slide.",
+        artifacts=[{"id": "1"}] if stored else [],
+        observations=[SimpleNamespace(tool=tool, state=state, text=f"Xong.\n{line}")],
+    )
+    assert answer_with_source_notes(result) == (
+        "Đã tạo 8 slide.\n\nNguồn đã tra khi viết: "
+        "[Huế](https://vi.wikipedia.org/wiki/Hue)."
+        if added
+        else None
+    )

@@ -279,6 +279,15 @@ DOCUMENT_SUFFIXES = ("docx", "xlsx", "pptx", "pdf")
 DASHES = (("–", "-"), ("—", "-"))
 
 
+# The capitals of Vietnamese for a pattern. In Unicode they stand among the small letters, so a
+# range such as "À-Ỹ" also takes "ơ", and "à-ỹ" also takes "Đ" (measured 2026-12-29).
+CAPITALS = "A-Z" + "".join(
+    chr(code)
+    for code in (*range(0xC0, 0x1B1), *range(0x1EA0, 0x1EFA))
+    if chr(code).isupper()
+)
+
+
 def fold(text):
     """Lower case, NFC, diacritics removed, đ as d and dashes as "-": the form patterns read."""
     text = unicodedata.normalize("NFD", str(text).replace("đ", "d").replace("Đ", "D"))

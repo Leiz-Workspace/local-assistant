@@ -26,13 +26,17 @@ LOGGER = logging.getLogger(__name__)
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
 # A picture takes 16-42 s beside the language model (measured 2026-12-26), and the whole file
 # must end inside the tool's own bound.
-MOST = {"pptx": 3, "docx": 2}
+MOST = {"pptx": 4, "docx": 2}
 CHOICE_SECONDS = 40
 # Less than this is no time to choose and draw one picture.
 LEAST_SECONDS = 45
-# Three real pictures beside a chat took 120 s (measured 2026-12-27).
-DRAW_SECONDS = {"pptx": 180, "docx": 120}
+# Three real pictures beside a chat took 120-136 s (measured 2026-12-27 and 2026-12-29).
+DRAW_SECONDS = {"pptx": 220, "docx": 120}
 PROMPT_CHARS = 400
+COVER_PROMPT = (
+    "One wide, calm scene in Vietnam that shows the subject “{title}”, soft daylight, "
+    "clean illustration, no text"
+)
 # What fits beside a picture on one slide.
 MOST_POINTS, MOST_POINT_CHARS = 8, 520
 # Two columns that are set against each other stay two columns: joined under one title, "Nên làm
@@ -100,21 +104,32 @@ def joined_points(slide):
     return points
 
 
+def cover_place(kind, plan):
+    """0 when the deck opens with a title page in a look that has room for a picture."""
+    first = plan["slides"][0] if kind == "pptx" else {}
+    open_cover = first.get("layout") == "title" and "image" not in first
+    return 0 if open_cover and plan.get("design") else None
+
+
 def places(kind, plan, most=0):
     """The parts of a plan that can take a picture, as {number: text the model reads}.
 
-    Slides with two columns count only when fewer than ``most`` slides have one list.
+    Slides with two columns count only when fewer than ``most`` slides have one list. The cover
+    of a deck comes first and always gets one (the owner, 2026-12-29: decks looked bare).
     """
     if kind == "pptx":
         slides = list(enumerate(plan["slides"]))
+        cover = cover_place(kind, plan)
         found = {
             index: slide["bullets"]
             for index, slide in slides
             if slide["layout"] == "bullets" and "image" not in slide
         }
-        if len(found) < most:
+        if len(found) < most - (cover is not None):
             joined = {index: joined_points(slide) for index, slide in slides}
             found.update({index: points for index, points in joined.items() if points})
+        if cover is not None:
+            found[cover] = ["the cover of the deck, one wide scene of its subject"]
         return {
             index: f"{plan['slides'][index]['title']}: " + "; ".join(points)
             for index, points in sorted(found.items())
@@ -167,6 +182,10 @@ async def choose(tools, plan, options, most, seconds=CHOICE_SECONDS):
         text = " ".join(str(item["description"]).split())
         if text:
             chosen.setdefault(int(item["part"]) - 1, text[:PROMPT_CHARS])
+    if plan.get("design") and 0 in options and 0 not in chosen:
+        # Not one page with a picture less: the last one gives way to the cover.
+        chosen = dict(sorted(chosen.items())[: most - 1])
+        chosen[0] = COVER_PROMPT.format(title=plan["title"])
     return sorted(chosen.items())[:most]
 
 
@@ -198,7 +217,7 @@ def placed(kind, decoded, drawn):
         for number, identifier, _ in drawn:
             points = joined_points({"left": [], "right": [], **slides[number]})
             if points:
-                left_out = ("left", "right")
+                left_out = ("heads", "left", "right")
                 slides[number] = {
                     key: value
                     for key, value in slides[number].items()

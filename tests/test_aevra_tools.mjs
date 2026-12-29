@@ -14,6 +14,8 @@ import {
   normalizeArtifact,
   normalizePreview,
   normalizeTool,
+  convertedName,
+  downloadFormats,
   previewKind,
   safeHttpUrl,
   settleToolRecords,
@@ -134,6 +136,14 @@ test("an artifact frame keeps only the public manifest fields it can trust", () 
 test("previewKind names what the server can preview", () => {
   const kinds = Object.fromEntries(["a.pdf", "a.DOCX", "a.pptx", "a.png", "a.jpeg", "a.xlsx", "a.csv", "a.md", "a.txt", "a.svg", "a.json", "a.html", "a.zip", "docx", ".md", "", undefined].map((name) => [String(name), previewKind({ name })]));
   assert.deepEqual(kinds, { "a.pdf": "pages", "a.DOCX": "pages", "a.pptx": "pages", "a.png": "image", "a.jpeg": "image", "a.xlsx": "table", "a.csv": "table", "a.md": "markdown", "a.txt": "text", "a.svg": "svg", "a.json": "text", "a.html": "text", "a.zip": null, docx: null, ".md": null, "": null, undefined: null });
+});
+
+test("a stored file offers the formats the server can turn it into", () => {
+  const offered = (name) => downloadFormats({ name }).map(([format]) => format);
+  assert.deepEqual(["a.docx", "a.PPTX", "a.xlsx", "a.csv", "a.md", "a.txt"].map(offered), [["pdf"], ["pdf"], ["csv", "pdf"], ["xlsx", "pdf"], ["docx", "pdf"], ["docx", "pdf"]]);
+  for (const name of ["a.pdf", "a.png", "a.mp4", "docx", ".md", undefined]) assert.deepEqual(offered(name), []);
+  assert.equal(convertedName("Bảng v1.2.xlsx", "csv", "text/csv"), "Bảng v1.2.csv");
+  assert.equal(convertedName("Bảng v1.2.xlsx", "csv", "application/zip"), "Bảng v1.2.zip");
 });
 
 test("only plain http(s) URLs without credentials become links", () => {

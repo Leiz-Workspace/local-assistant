@@ -31,6 +31,11 @@ ONE_LINE = r'^[^"\\\x7F\x00-\x1F]{1,1800}$'
 # The same without quotation marks of any kind: a story and a script write speech with a dash or
 # a name, and an essay must not quote from memory. "***" stands between two scenes.
 NO_QUOTES = r'^([*]{3}|[^"\\\x7F\x00-\x1F*“”‘’' + "'" + "]{1," + str(LINE_CAP) + "})$"
+# What a narrator tells: no dash either, for behind a dash stands what a character says.
+NO_SPEECH = NO_QUOTES.replace("*“", r"\x2D–—*“")
+# What one character says at a time: with no least length CORE let twins answer each other in
+# single words for a whole scene (measured 2026-12-29).
+SPOKEN_LINE = r'^[^"\\\x7F\x00-\x1F*“”‘’' + "'" + "]{16,400}$"
 # Words that ask for the script. Diacritics matter: "chủ nhật" (Sunday) is not "chữ Nhật".
 ASKED = re.compile(
     r"\b(?:tiếng (?:trung|hoa|hán|nhật|hàn|tàu|quảng đông)|tieng (?:trung|nhat|han)"
@@ -150,6 +155,8 @@ def without_east_asian(schema):
     if schema.get("type") == "string" and schema.get("pattern") in (
         ONE_LINE,
         NO_QUOTES,
+        NO_SPEECH,
+        SPOKEN_LINE,
     ):
         # The class of allowed characters is the last one: "]+" or "]{1,900}".
         head, tail = schema["pattern"].rsplit("]", 1)

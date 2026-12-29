@@ -146,6 +146,36 @@ def own_slides(outline):
     }
 
 
+MOST_ON_A_SIDE = 5
+LONG_REQUEST = 600
+MANY_POINTS = re.compile(
+    r"\b(?:[7-9]|[1-9]\d)\s+(?:y|gach|diem|dong|muc|tieu chi|buoc|cau|bullets?|points?)\b"
+)
+
+
+def readable(schema, request):
+    """The schema of a plan with few enough points on a slide to be read from a chair.
+
+    Measured 2026-12-29: a deck for children of ten had four slides of sixteen points each. A
+    user who gives a long text, or asks for more points, keeps the room of the format.
+    """
+    if len(request) > LONG_REQUEST or MANY_POINTS.search(fold(request)):
+        return schema
+    schema = copy.deepcopy(schema)
+    for layout in schema["properties"]["slides"]["items"]["anyOf"]:
+        for key, most in (
+            ("bullets", MOST_POINTS),
+            ("left", MOST_ON_A_SIDE),
+            ("right", MOST_ON_A_SIDE),
+        ):
+            if key in layout["properties"]:
+                layout["properties"][key] = {
+                    **layout["properties"][key],
+                    "maxItems": most,
+                }
+    return schema
+
+
 def shorter(schema, outline):
     """The schema of a plan that follows an outline.
 
@@ -242,21 +272,35 @@ def lines_of(slides, outline, empty=()):
     """The number of the line each slide follows, 0 for none.
 
     The numbers of the model slip by one when it adds or joins slides (measured 2026-12-29), so
-    the title decides; its number counts only for a line no title names.
+    the title decides; its number counts only for a line no title names, and only when no other
+    line is nearer to the title: "Kế hoạch năm 2027" was numbered as "Thực hiện so với kế
+    hoạch", which the user gave nothing for, and its four points were emptied.
     """
     names = [set(fold(slide["title"]).split()) for slide in outline["slides"]]
-    found = []
+    found, given = [], []
     for slide in slides:
         title = set(fold(str(slide.get("title", ""))).split())
         shares = [len(title & name) / len(name) for name in names]
-        best = max(shares)
+        best, part = max(shares), slide.get(PART, 0)
         number = shares.index(best) + 1 if best >= 0.6 else 0
+        # One word in common ("luận") makes no line the nearest.
+        shared = len(title & names[shares.index(best)])
+        nearer = (
+            best >= 0.5
+            and shared > 1
+            and not (
+                type(part) is int
+                and 0 < part <= len(names)
+                and shares[part - 1] == best
+            )
+        )
+        given.append(shares.index(best) + 1 if nearer else part)
         if number not in empty and (not number or title != names[number - 1]):
             number = joined_line(str(slide.get("title", "")), outline, empty) or number
         found.append(number)
     return [
         number or (part if part not in found else 0)
-        for number, part in zip(found, (slide.get(PART, 0) for slide in slides))
+        for number, part in zip(found, given)
     ]
 
 
@@ -293,6 +337,39 @@ def with_open_details(plan, outline, empty, known):
             continue
         slide.pop("notes", None)
     return plan
+
+
+def without_repeats(plan):
+    """A deck whose tables say nothing twice.
+
+    Measured 2026-12-29: CORE filled the nine rows of a sheet of telephone numbers with one and
+    the same hot line five times, three of them without a number.
+    """
+
+    def kept(table):
+        if not isinstance(table, list) or len(table) < 3:
+            return table
+        rows, seen, named = [table[0]], set(), set()
+        full = {
+            str(row[0]).casefold()
+            for row in table[1:]
+            if any(str(cell).strip(" .…") for cell in row[1:])
+        }
+        for row in table[1:]:
+            whole = tuple(str(cell).casefold() for cell in row)
+            empty = not any(str(cell).strip(" .…") for cell in row[1:])
+            twice = whole[0] and empty and whole[0] in named | full
+            if whole not in seen and not twice:
+                rows.append(row)
+            seen.add(whole)
+            named.add(whole[0])
+        return rows if len(rows) > 1 else table
+
+    slides = [
+        slide | {"table": kept(slide["table"])} if "table" in slide else slide
+        for slide in plan["slides"]
+    ]
+    return plan | {"slides": slides}
 
 
 def open_slides(plan):

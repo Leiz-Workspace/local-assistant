@@ -59,7 +59,8 @@ TASK = (
     "cover the whole subject, not one side of it. A reserve, a tax, a "
     "discount or a total is never an item.\n"
     "Numbers: a quantity, price or amount is null unless the user gave it. Never estimate. "
-    "'65.000' in Vietnamese is 65000, '1,2 triệu' is 1200000.\n"
+    "'65.000' in Vietnamese is 65000, '1,2 triệu' is 1200000. What every person gets (a drink, "
+    "a meal, a gift) has the number of people as its quantity.\n"
     "note: what the user said about that item, or null. Only when the user asks for notes do "
     "you write them yourself, a few plain words each.\n"
     "rows: the rows under the list, in the order they are calculated, only those the user "
@@ -313,13 +314,30 @@ def without_own_notes(bill, request, source):
     return bill
 
 
-def with_given_numbers(bill, given, request, rates):
+MONEY = re.compile(
+    r"\d+(?:[.,]\d+)?\s*(?:nghìn|ngàn|nghin|ngan|triệu|trieu|tỷ|tỉ|đồng|dong|vnd|tr|k|đ|%)"
+    r"(?:\d+|(?!\w))",
+    re.IGNORECASE,
+)
+
+
+def counts(text):
+    """The numbers of a text that count something: "30 nghìn một ly" counts no thirty cups.
+
+    Measured 2026-12-29: 35 people were given 30 cups at "30 nghìn".
+    """
+    return set(map(int, re.findall(r"\d+", MONEY.sub(" ", plain_figures(text)))))
+
+
+def with_given_numbers(bill, given, request, rates, counted=None):
     """The list without the figures that the user never gave.
 
     A price nobody gave looks like a fact in a quotation; an empty cell asks for one. A row
     with a rate or an amount of the model's own (a VAT of 10% on a birthday party) goes, unless
-    the user named it: it then waits for its amount.
+    the user named it: it then waits for its amount. ``counted`` are the numbers that may be a
+    quantity, when they are fewer than ``given``.
     """
+    counted = given if counted is None else counted
 
     def held(value):
         return value if value is not None and float(value) in given else None
@@ -338,7 +356,9 @@ def with_given_numbers(bill, given, request, rates):
                     price=held(item["price"]),
                     amount=held(item["amount"]),
                     note=told(item["note"] or "") or None,
-                    quantity=1 if item["quantity"] == 1 else held(item["quantity"]),
+                    quantity=item["quantity"]
+                    if item["quantity"] == 1 or item["quantity"] in counted
+                    else None,
                 )
                 for item in section["items"]
             ],

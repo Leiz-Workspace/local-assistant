@@ -616,8 +616,9 @@ function itemPath(kind, id) {
 }
 
 /** Download one stored artifact (or kept upload) as a Blob through the same session recovery as other requests. */
-export async function downloadItem(id, { kind = "artifacts", signal } = {}) {
-  const response = await send(`${itemPath(kind, id)}/content`, { method: "GET", cache: "no-store", signal }, true);
+export async function downloadItem(id, { kind = "artifacts", format = "", signal } = {}) {
+  const query = /^(pdf|docx|xlsx|csv)$/.test(format) ? `?format=${format}` : "";
+  const response = await send(`${itemPath(kind, id)}/content${query}`, { method: "GET", cache: "no-store", signal }, true);
   return response.blob();
 }
 
