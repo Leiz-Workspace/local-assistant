@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-29
 
-**Trạng thái:** Đã làm trên nhánh `feat/checked-facts`, chưa bật.
+**Trạng thái:** Chủ dự án duyệt merge và khởi động lại CORE 2026-12-29 (PR #389).
 
 **Liên quan:** ADR-203 (tạo tệp), ADR-233 (phối hợp công cụ), ADR-237 (mẫu Excel), ADR-238 (bài viết, truyện), ADR-242 (khung slide)
 

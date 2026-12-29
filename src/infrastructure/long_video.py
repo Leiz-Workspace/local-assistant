@@ -130,6 +130,11 @@ class LongPlan(video.VideoPlan):
     pictures: tuple = field(default=(), repr=False)
 
     @property
+    def place_only(self):
+        """Whether the clip shows a place, nature or the weather, and nobody who acts."""
+        return self.scene.get("place_only", False)
+
+    @property
     def worker_seconds(self):
         """Return the wall time the owner approves for the worker."""
         return worker_seconds(len(self.shots))
@@ -225,7 +230,7 @@ class LongVideoBackend:
         width, height = plan.config.first_frame_size(
             plan.request.width, plan.request.height
         )
-        shots, place_only = len(plan.shots), plan.scene["place_only"]
+        shots, place_only = len(plan.shots), plan.place_only
         total = 1 if place_only else shots
         size = large_size(width, height) if place_only else (width, height)
         self.film.report(progress, "first_frame", 1, total)

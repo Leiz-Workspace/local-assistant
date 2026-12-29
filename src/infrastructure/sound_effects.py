@@ -43,6 +43,7 @@ from src.infrastructure.media_mux import (
 )
 from src.infrastructure.model_store import store_root
 from src.infrastructure.music_generation import read_output
+from src.infrastructure.script_environment import script_environment
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,7 +59,6 @@ SANDBOX_TMP_BYTES = 256 * 1024**2
 # The longest spoken clip (video_generation.MAX_SHOTS, 75 s).
 MAX_SHOTS, MAX_FRAMES = 24, 1200
 TEXT_CHARS = 500
-ENV_SECONDS = 20
 
 
 @dataclass(frozen=True)
@@ -266,23 +266,7 @@ class FoleyBackend:
         # /status asks often; the found one is kept as long as it is there.
         if self.environment and (self.environment / "pyvenv.cfg").is_file():
             return self.environment
-        command = self.host.uv()
-        if not command:
-            return None
-        try:
-            result = subprocess.run(
-                [command, "python", "find", "--offline", "--script", str(WORKER)],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=ENV_SECONDS,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        root = Path(result.stdout.strip()).parent.parent
-        # Without an environment uv names the interpreter of the system.
-        self.environment = root if (root / "pyvenv.cfg").is_file() else None
+        self.environment = script_environment(self.host.uv(), WORKER)
         return self.environment
 
     def readiness(self):

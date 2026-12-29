@@ -10,7 +10,8 @@ directory, where the app has already written ``request.json`` and ``first_frame`
 2. finds the pinned model files in --model-store, then under models/;
 3. checks free VRAM and MemAvailable against the pinned envelope;
 4. replaces itself with ``uv run scripts/video_generation_worker.py``: stdin is the request file,
-   stdout is ``receipt.jsonl``, stderr is dropped.
+   stdout is ``receipt.jsonl``, stderr is dropped. A request that names the talking film
+   (ADR-245) becomes scripts/talk_video_worker.py in the sandbox of talking_film.py instead.
 
 It execs instead of starting a child, and never opens a new session, so the broker's kill of its
 one process group always reaches the worker. A refusal is one finite code in ``receipt.jsonl``
@@ -34,6 +35,7 @@ from src.application.ports.media_generation import (  # noqa: E402
     GenerationError,
     GenerationRequest,
 )
+from src.infrastructure import talking_film  # noqa: E402
 from src.infrastructure import video_generation as video  # noqa: E402
 from src.infrastructure.image_generation import (  # noqa: E402
     available_memory_mib,
@@ -45,6 +47,8 @@ from src.infrastructure.model_store import STORE_ENV  # noqa: E402
 EXIT_REFUSED = 3
 # Equal to the worker's own bound on its request (scripts/video_generation_worker.py).
 REQUEST_BYTES = 64 * 1024
+# The voices of the longest clip: 75 s of 48 kHz s16 mono, and the header.
+VOICES_BYTES = 75 * 48000 * 2 + 1024
 GPU_QUERY = ("--query-gpu=index,memory.free", "--format=csv,noheader,nounits")
 
 
@@ -130,14 +134,39 @@ def open_job_file(path, high):
         raise GenerationError("video_request_invalid") from None
 
 
-def plan(job_dir, uv, backend, *, gpus, memory):
+def wants_talking(raw):
+    """Return whether the request names the talking film; its own check comes later."""
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
+        return False
+    return type(value) is dict and value.get("model") == talking_film.MODEL_ID
+
+
+def scope_env(environment):
+    """Return the environment systemd-run needs to reach the user's service manager."""
+    runtime = f"/run/user/{os.geteuid()}"
+    return {
+        **{name: environment[name] for name in ("PATH", "HOME", "LANG")},
+        "XDG_RUNTIME_DIR": runtime,
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus",
+    }
+
+
+def plan(job_dir, uv, backend, *, gpus, memory, talking=None):
     """Return (request file, argv, environment) of the worker, or raise the finite refusal."""
+    request = open_job_file(job_dir / video.JOB_REQUEST, REQUEST_BYTES)
+    raw = os.pread(request, REQUEST_BYTES + 1, 0)
+    hears = talking is not None and wants_talking(raw)
+    if hears:
+        backend = talking
     try:
         config = backend.config()
     except video.ConfigError:
         raise GenerationError("video_unavailable") from None
-    request = open_job_file(job_dir / video.JOB_REQUEST, REQUEST_BYTES)
-    names = checked_request(os.pread(request, REQUEST_BYTES + 1, 0), backend, config)
+    names = checked_request(raw, backend, config)
+    if hears:
+        os.close(open_job_file(job_dir / video.JOB_VOICES, VOICES_BYTES))
     first_frames = [job_dir / name for name in names]
     for path in first_frames:
         os.close(open_job_file(path, video.MAX_FIRST_FRAME_BYTES))
@@ -157,6 +186,9 @@ def plan(job_dir, uv, backend, *, gpus, memory):
     if available is None or available < config.envelope["min_available_mib"]:
         print(f"video_job_memory available_mib={available}")
         raise GenerationError("video_memory_insufficient")
+    if hears:
+        argv = backend.sandbox(dirs, config, job_dir, index)
+        return request, argv, scope_env(backend.child_env(index, job_dir))
     argv = backend.argv(uv, dirs, config, first_frames, job_dir / video.JOB_FRAMES)
     return request, argv, backend.child_env(index, job_dir)
 
@@ -173,7 +205,13 @@ def parser():
 
 
 def main(
-    argv=None, *, backend=None, gpus=None, memory=available_memory_mib, execve=os.execve
+    argv=None,
+    *,
+    backend=None,
+    talking=None,
+    gpus=None,
+    memory=available_memory_mib,
+    execve=os.execve,
 ):
     """Check the job and become its worker; return an exit code only for a refusal."""
     args = parser().parse_args(argv)
@@ -185,6 +223,9 @@ def main(
             STORE_ENV: args.model_store,
         }
         backend = video.WanVideoBackend(environ=environ)
+        talking = talking_film.TalkingFilm(
+            environ=environ, which=lambda _name, path=None: args.uv
+        )
     if gpus is None:
 
         def gpus():
@@ -205,7 +246,12 @@ def main(
         return EXIT_REFUSED
     try:
         request, command, environment = plan(
-            args.job_dir, args.uv, backend, gpus=gpus, memory=memory
+            args.job_dir,
+            args.uv,
+            backend,
+            gpus=gpus,
+            memory=memory,
+            talking=talking,
         )
     except GenerationError as error:
         os.write(receipt, json.dumps({"ok": False, "code": error.code}).encode())

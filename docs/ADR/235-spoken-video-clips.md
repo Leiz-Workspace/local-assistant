@@ -38,7 +38,7 @@ Không thêm model nào. Clip có tiếng được ghép từ những phần đ�
 | Thời gian được duyệt cho GPU | 420 giây cộng 1,6 giây mỗi khung, tối đa 2340 giây |
 | Giọng | giọng có sẵn theo giới tính, tuổi và miền; không bắt chước giọng người thật |
 
-- **Miệng cử động nhưng không khớp từng chữ.** Chủ dự án đã bỏ phần khớp miệng ngày 2026-12-25 vì ba lần thử đều không đạt.
+- **Miệng cử động nhưng không khớp từng chữ.** Chủ dự án đã bỏ phần khớp miệng ngày 2026-12-25 vì ba lần thử đều không đạt. Từ 2026-12-29 clip dài tối đa 48 giây được quay bằng model khác nên miệng theo lời nói, sau một cờ riêng đang bật trên máy chủ (ADR-245). Clip dài hơn vẫn như câu đầu.
 - **Không có giọng trẻ em.** Trẻ em được đọc bằng giọng nữ, cao và nhanh hơn một chút.
 - Tiếng động của cảnh (tiếng sóng, tiếng xe) làm theo hình sau khi quay, xem ADR-241.
 - Mỗi lần làm vẫn cần một lần bấm duyệt, và chat dừng trong lúc quay.
@@ -92,8 +92,8 @@ Chủ dự án nêu bốn lỗi: có giọng như tiếng Trung ở nền, một
 |---|---|---|
 | Giọng lạ ở nền | model tiếng động thấy miệng cử động nên tự tạo tiếng nói | clip có lời thoại được làm tiếng mà không nhìn hình; nền nào nhắc tới tiếng người thì bị bỏ (ADR-241 §4.1) |
 | Ba cánh tay | ảnh gần được vẽ kèm cử chỉ của câu nói đầu, và FLUX.2 vẽ hai thời điểm của cử chỉ đó vào một ảnh | ảnh gần là chân dung đầu và vai, không có cử chỉ; kịch bản chỉ được ghi cử động của mặt và đầu |
-| Lời nói đều đều | VieNeu v3 Turbo không có tham số cảm xúc; các tham số đã thử không đổi cao độ rõ rệt. Phần chuẩn hóa còn làm mất dấu "?" và "!" ở câu dưới năm từ | giữ lại hai dấu đó; ưu tiên các giọng có kiểu nói chuyện tự nhiên, và người trẻ không bao giờ có giọng trầm hơn người lớn tuổi hơn cùng giới, cùng miền khi còn đủ giọng; câu thoại ngắn, như người thật nói. **Chưa giải quyết được phần nhấn nhá** |
-| Khẩu hình | Wan2.2 không nhận âm thanh, nên miệng không thể khớp với ngôn ngữ nào | **chưa sửa**; cần một model quay theo âm thanh, chủ dự án quyết định |
+| Lời nói đều đều | VieNeu v3 Turbo không có tham số cảm xúc; các tham số đã thử không đổi cao độ rõ rệt. Phần chuẩn hóa còn làm mất dấu "?" và "!" ở câu dưới năm từ | giữ lại hai dấu đó; ưu tiên các giọng có kiểu nói chuyện tự nhiên, và người trẻ không bao giờ có giọng trầm hơn người lớn tuổi hơn cùng giới, cùng miền khi còn đủ giọng; câu thoại ngắn, như người thật nói. Phần nhấn nhá được giải quyết sau đó cùng ngày bằng model đọc thứ hai (ADR-244) |
+| Khẩu hình | Wan2.2 không nhận âm thanh, nên miệng không thể khớp với ngôn ngữ nào | sửa sau đó cùng ngày bằng model quay theo âm thanh (ADR-245) |
 
 Đo ảnh gần với FLUX.2, 8 nhân vật có cử chỉ dễ gây lỗi (khoanh tay rồi giơ thìa, cầm cốc và vẫy tay…), mỗi cách 3 số ngẫu nhiên, đếm bằng mắt:
 

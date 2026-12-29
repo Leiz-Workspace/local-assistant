@@ -22,7 +22,12 @@ from src.infrastructure.media_mux import MediaMuxError
 
 FILM = GeneratedMedia(b"film", "video/mp4", "wan", "rev", {"mp4_bytes": 4, "fps": 16})
 WAVES = dict(
-    sounds="gentle waves", background="", avoid="thunder", voices=False, music=False
+    sounds="gentle waves",
+    background="",
+    avoid="thunder",
+    voices=False,
+    music=False,
+    flowing=True,
 )
 
 
@@ -199,6 +204,32 @@ async def test_the_model_never_sees_people_talk(beside):
 
 
 @pytest.mark.asyncio
+async def test_a_place_alone_gets_one_take_without_clicks():
+    core = Core(WAVES, WAVES | dict(flowing=False))
+    words = effects(core=core).words
+    sea, fire = await words("biển", ""), await words("lửa trại", "")
+    assert (sea.flowing, fire.flowing, SoundWords().flowing) == (True, False, False)
+    samples = read(noise(6))
+    samples[48000:48240] += 0.4 * (-1) ** np.arange(240)
+    peaks = []
+    for words in (sea, fire):
+        clip = effects(wav(samples))
+        assert await clip(FILM, [48, 48], 16, words, "alone", True) is not None
+        asked = clip.backend.asked[0]
+        assert asked.watched is False and asked.layers == ("unseen",)
+        assert ("crackling" in asked.avoid) is words.flowing
+        assert asked.avoid.endswith("thunder")
+        track = read(clip.mux.calls[0][1])
+        peaks.append(loudness(track[48000:48240]) - loudness(track[:47000]))
+    # When CORE could name nothing, only the picture says what the place is.
+    clip = effects(layers(samples, samples))
+    assert await clip(FILM, [48, 48], 16, SoundWords(), "alone", True) is not None
+    assert clip.backend.asked[0].watched
+    # The fire keeps its crack; the sea loses it.
+    assert peaks[0] < peaks[1] - 10
+
+
+@pytest.mark.asyncio
 async def test_the_sounds_wait_for_the_gpu_but_not_for_ever(monkeypatch):
     monkeypatch.setattr(clip_effects, "RETRY_SECONDS", 0.001)
     busy = [
@@ -276,6 +307,26 @@ def test_the_background_goes_on_when_the_picture_changes():
     # The first shot is loud and the second makes no sound, yet it is never quiet.
     assert halves[0] - halves[1] < 6
     assert loudness(track[235000:240000]) - loudness(track[240000:245000]) < 6
+
+
+def test_taking_out_clicks_leaves_a_wave_as_it_is():
+    rate, seconds = 48000, 8
+    swell = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(rate * seconds) / rate / 4)
+    wave = read(noise(seconds, 0.05)) * (0.1 + swell)
+    clean = sound_mix.without_clicks(wave, rate)
+    assert len(clean) == len(wave)
+    assert loudness(clean[:4800]) == pytest.approx(loudness(wave[:4800]), abs=2)
+    for start in range(seconds * 2):
+        half = slice(start * rate // 2, (start + 1) * rate // 2)
+        assert loudness(clean[half]) == pytest.approx(loudness(wave[half]), abs=1)
+    clicks = wave.copy()
+    for at in (1.4, 2.0, 5.1):
+        clicks[round(at * rate) : round(at * rate) + 300] += 0.3 * (-1) ** np.arange(
+            300
+        )
+    left = sound_mix.without_clicks(clicks, rate) - clean
+    assert loudness(left) < loudness(clicks - wave) - 10
+    assert not sound_mix.without_clicks(np.zeros(rate), rate).any()
 
 
 def worker_maths():

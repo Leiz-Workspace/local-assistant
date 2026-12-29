@@ -24,6 +24,8 @@ TITLE_CHARS = 80
 LOOK_CHARS = 240
 SETTING_CHARS = 400
 ACTION_CHARS = 200
+DELIVERY_CHARS = 160
+PLAIN_DELIVERY = "natural and lively"
 GENDERS = ("male", "female")
 AGES = ("child", "young", "adult", "old")
 LANGUAGES = ("vietnamese", "english")
@@ -139,6 +141,8 @@ class Line:
     speaker: int
     text: str = field(repr=False)
     action: str = field(repr=False)
+    # How it is said, for the reading model (ADR-244).
+    delivery: str = field(default=PLAIN_DELIVERY, repr=False)
 
 
 @dataclass(frozen=True)
@@ -177,10 +181,11 @@ class Shot:
     frames: int
 
 
-def plan_schema(count=None, least=1):
+def plan_schema(count=None, least=1, delivery=False):
     """Return the closed JSON schema of CORE's plan.
 
-    ``count`` lines fill the wished length; ``least`` is one line for each person.
+    ``count`` lines fill the wished length; ``least`` is one line for each person;
+    ``delivery`` also asks how each line is said.
     """
     text = {"type": "string"}
     english = {"type": "string", "pattern": ENGLISH}
@@ -199,6 +204,8 @@ def plan_schema(count=None, least=1):
         text=text,
         action=english,
     )
+    if delivery:
+        line["delivery"] = english
     fields = dict(
         refuse={"type": "boolean"},
         category={"type": "string", "enum": list(CATEGORIES)},
@@ -255,6 +262,16 @@ def english_line(value, limit, reason):
     if re.fullmatch(ENGLISH, text) is None:
         raise ScriptInvalid(reason)
     return text
+
+
+def delivery_note(value):
+    """Return how a line is said. It only colours the voice, so an odd one never costs the script."""
+    if type(value) is str and len(value) > DELIVERY_CHARS:
+        value = value[:DELIVERY_CHARS].rpartition(" ")[0]
+    try:
+        return english_line(value, DELIVERY_CHARS, "lines")
+    except ScriptInvalid:
+        return PLAIN_DELIVERY
 
 
 def one_line(value, limit, reason):
@@ -444,7 +461,8 @@ def parse_script(raw, request, counted=False):
             for index in speaking
         ),
         lines=tuple(
-            Line(place[item.speaker], item.text, item.action) for item in lines
+            Line(place[item.speaker], item.text, item.action, item.delivery)
+            for item in lines
         ),
         silent=0 if value["lines_given"] else len(people) - len(speaking),
     )
@@ -468,17 +486,20 @@ def check_lines(rows, people):
     for row in rows:
         if (
             type(row) is not dict
-            or set(row) != {"speaker", "text", "action"}
+            or set(row) - {"delivery"} != {"speaker", "text", "action"}
             or type(row["speaker"]) is not str
             or name_key(row["speaker"].strip(": ")) not in names
         ):
             raise ScriptInvalid("lines")
         words = spoken_words(row["text"], names)
         action = english_line(row["action"], ACTION_CHARS, "lines")
+        delivery = delivery_note(row.get("delivery"))
         # "..." or "(im lặng)" would be a line without a sound.
         if words:
             lines.append(
-                Line(names[name_key(row["speaker"].strip(": "))], words, action)
+                Line(
+                    names[name_key(row["speaker"].strip(": "))], words, action, delivery
+                )
             )
     if not lines:
         raise ScriptInvalid("lines")
@@ -538,7 +559,7 @@ def keep_written(written, planned, request):
         longer = theirs != mine and f"{theirs} ".startswith(f"{mine} ")
         if longer or (theirs == mine and re.search(r"[(\[]", words)):
             return item
-        return Line(speaker, words, item.action)
+        return Line(speaker, words, item.action, item.delivery)
 
     endings = tuple(f" {plain_words(row)}" for row in request.splitlines())
 

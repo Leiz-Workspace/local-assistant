@@ -1,6 +1,6 @@
 # ADR-247 — Slide có sơ đồ, biểu tượng, nền đổi theo trang và bìa có ảnh
 
-- **Trạng thái:** đã làm, chờ chủ dự án duyệt
+- **Trạng thái:** chủ dự án đã duyệt merge và khởi động lại 2026-12-29
 - **Ngày:** 2026-12-29
 - **Liên quan:** ADR-236 (phong cách slide), ADR-240 và ADR-242 (khung slide), ADR-233 (ảnh minh họa), ADR-243
 

@@ -23,7 +23,7 @@ This is an engineering candidate, not a release: there is no tag and no GitHub R
 | `tests/` | pytest suites, integration tests and document/audio/image fixtures. |
 | `benchmarks/` | Evaluation runners; benchmark tests live in `benchmarks/tests/`. |
 | `configs/` | Model registry (`models.yaml`), pinned runtime and evaluation configuration. |
-| `migrations/` | Alembic migrations for the `assistant` schema (`0001` to `0006`). |
+| `migrations/` | Alembic migrations for the `assistant` schema (`0001` to `0007`). |
 | `scripts/` | Operator tooling, including `start-core.py` and `full_regression.py`. |
 | `docs/` | Current guides and component documentation; ADRs (`docs/ADR/`), evidence (`docs/evidence/`), and roadmap, status, protocols and results (`docs/progress/`). |
 | `dev_log/` | Development log. |
@@ -105,6 +105,7 @@ Set flags in the environment of the uvicorn command. A flag is on only when set 
 | Flag | Enables | Requires |
 |---|---|---|
 | `ASSISTANT_WEB_SEARCH_ENABLED` | `POST /api/v1/web/search`, cited answers | SearXNG on `127.0.0.1:8889` and CORE at query time |
+| `ASSISTANT_SEARCH_OPEN_SOURCES` | web search by topic: public sites that know a subject first, then Yandex and Mwmbl (ADR-246) | `ASSISTANT_WEB_SEARCH_ENABLED=1`; optional `ASSISTANT_SEARCH_CONTACT` for Wikipedia and the site ranks of `scripts/build_source_ranks.py` |
 | `ASSISTANT_WORKSPACE_ENABLED` | Read-only workspace info, inventory, read, search, symbols | `ASSISTANT_WORKSPACE_CONFIG_FILE` (owner-only 0600 JSON) |
 | `ASSISTANT_WORKSPACE_EXPLAIN_ENABLED` | Source-cited explanations | workspace |
 | `ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED` | Cited diagnoses; nothing is executed | workspace |

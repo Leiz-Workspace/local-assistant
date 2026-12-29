@@ -62,10 +62,11 @@ class SearxNGError(Exception):
         self.rows_refused = False
 
 
-def decode_response(raw, query, engine=PRIMARY_ENGINE):
+def decode_response(raw, query, engine=PRIMARY_ENGINE, *, topic=None, limit=5):
     """Validate every bounded raw row and explicitly project the first five without treating engine answers as authority.
 
-    Every row and failure must name the one engine this request asked for.
+    Every row and failure must name the one engine this request asked for. ``topic`` is the
+    question without search operators such as ``site:``; ``limit`` is how many rows to keep.
     """
     allowed = (engine,)
     try:
@@ -119,7 +120,7 @@ def decode_response(raw, query, engine=PRIMARY_ENGINE):
             except (KeyError, TypeError, ValueError, SearchPipelineError):
                 skipped += 1
                 continue
-            if not relevant_hit(query, hit.title, hit.snippet, hit.url):
+            if not relevant_hit(topic or query, hit.title, hit.snippet, hit.url):
                 unrelated += 1
                 continue
             hits.append(hit)
@@ -135,12 +136,12 @@ def decode_response(raw, query, engine=PRIMARY_ENGINE):
             error = SearxNGError("searxng_response_invalid")
             error.rows_refused = True
             raise error
-        selected = tuple(hits[:5])
+        selected = tuple(hits[:limit])
         logger.info(
             "search_searxng_window received=%d selected=%d omitted=%d upstream_failures=%d",
             len(hits),
             len(selected),
-            max(0, len(hits) - 5),
+            max(0, len(hits) - limit),
             len(failures),
         )
         return SearchBatch("searxng", selected)
@@ -210,7 +211,15 @@ class SearxNGSearchAdapter:
         logger.info("search_searxng_completed count=%d", len(result.hits))
         return result
 
-    async def _request(self, query, engine):
+    async def ask(self, query, engine, *, topic, limit):
+        """Ask one engine alone, for a caller that orders the rows of several sources itself."""
+        if not self._instance_reviewed:
+            raise SearxNGError("searxng_instance_unreviewed")
+        if engine not in ENGINES:
+            raise SearxNGError("searxng_options_invalid")
+        return (await self._request(query, engine, topic=topic, limit=limit)).hits
+
+    async def _request(self, query, engine, *, topic=None, limit=5):
         """Make one bounded fixed-loopback form POST to one engine and await HTTP cleanup."""
         try:
             async with asyncio.timeout(REQUEST_SECONDS):
@@ -268,7 +277,9 @@ class SearxNGSearchAdapter:
                             if len(raw) + len(chunk) > MAX_BODY_BYTES:
                                 raise SearxNGError("searxng_response_invalid")
                             raw.extend(chunk)
-                        result = decode_response(bytes(raw), query, engine)
+                        result = decode_response(
+                            bytes(raw), query, engine, topic=topic, limit=limit
+                        )
             return result
         except asyncio.CancelledError:
             logger.info("search_searxng_cancelled")

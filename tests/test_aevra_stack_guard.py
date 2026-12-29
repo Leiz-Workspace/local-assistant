@@ -4394,6 +4394,14 @@ def test_agent_loop_edited_during_the_llama_wait_fails_before_the_app(layout, ca
         ("ASSISTANT_KEEP_UPLOADS=", "ASSISTANT_KEEP_UPLOADS"),
         ("ASSISTANT_IMAGE_MODEL=flux", "ASSISTANT_IMAGE_MODEL"),
         (
+            "ASSISTANT_EXPRESSIVE_VOICES_ENABLED=on",
+            "ASSISTANT_EXPRESSIVE_VOICES_ENABLED",
+        ),
+        (
+            "ASSISTANT_TALKING_FILM_ENABLED=on",
+            "ASSISTANT_TALKING_FILM_ENABLED",
+        ),
+        (
             "ASSISTANT_MUSIC_GENERATION_ENABLED=on",
             "ASSISTANT_MUSIC_GENERATION_ENABLED",
         ),
@@ -5242,3 +5250,12 @@ def test_a_runner_cannot_take_the_lock_while_a_guard_command_runs(layout):
         with pytest.raises(MeasurementLockRefused) as error:
             lock.acquire()
     assert error.value.code == "stack_operation_in_progress"
+
+
+def test_topic_search_needs_the_web_search_switch():
+    """ADR-246: the switch alone would change nothing, so preflight says so."""
+    key = guard.OPEN_SOURCES_KEY
+    (refusal,) = guard.app_flag_refusals({key: "1"})
+    assert refusal == guard.Refusal("feature_flag_invalid", {"key": key})
+    assert guard.app_flag_refusals({key: "1", guard.WEB_SEARCH_KEY: "1"}) == []
+    assert guard.app_flag_refusals({key: "0"}) == []

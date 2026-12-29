@@ -597,6 +597,9 @@ def test_the_build_script_keeps_the_music_build_in_its_own_root():
     assert printed("--model-set", "ace_music") == default.replace(
         "/aevra/audio-cpp/", "/aevra/audio-cpp-music/"
     ).replace("AUDIOCPP_MODELS=latentsync", "AUDIOCPP_MODELS=ace_music")
+    assert printed("--model-set", "voxcpm2") == default.replace(
+        "/aevra/audio-cpp/", "/aevra/audio-cpp-voice/"
+    ).replace("AUDIOCPP_MODELS=latentsync", "AUDIOCPP_MODELS=voxcpm2")
 
 
 def mutate(value, path, new):

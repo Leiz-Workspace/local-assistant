@@ -48,6 +48,42 @@ async def test_enabled_initializer_is_inert_and_uses_only_selected_fixed_depende
     await current.shutdown()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", [None, "", "0", "yes", "1"])
+async def test_only_1_searches_by_topic(flag, monkeypatch):
+    """ADR-246: any other value keeps the SearXNG search, and one search passes the pipeline."""
+    from apps.harness import search_topics
+    from src.application.ports.search import SearchBatch, SearchHit
+    from src.infrastructure import source_search
+    from src.infrastructure.searxng_search import SearxNGSearchAdapter
+
+    monkeypatch.setenv("ASSISTANT_WEB_SEARCH_ENABLED", "1")
+    monkeypatch.delenv("ASSISTANT_SEARCH_OPEN_SOURCES", raising=False)
+    if flag is not None:
+        monkeypatch.setenv("ASSISTANT_SEARCH_OPEN_SOURCES", flag)
+    service = await initialize_web_search_service()
+    provider = service.pipeline.provider
+    search_topics.attach(service, "core")
+    if flag != "1":
+        assert isinstance(provider, SearxNGSearchAdapter)
+        assert service.pipeline.provider_id == "searxng"
+        return
+    assert isinstance(provider, source_search.SourceSearch)
+    assert provider.read_topic.inference == "core"
+
+    async def answer(query, engine, *, topic, limit):
+        return (SearchHit("Atlas", "https://example.org/a", "atlas"),)
+
+    async def no_topic(query):
+        return source_search.Topic()
+
+    monkeypatch.setattr(provider.engines, "ask", answer)
+    provider.read_topic = no_topic
+    assert (await service.pipeline.sources("atlas"))["hits"] == SearchBatch(
+        "x", await answer("", "", topic="", limit=1)
+    ).hits
+
+
 def test_later_startup_failure_drains_actual_search_service(monkeypatch):
     """Close the real optional service when a later workspace initializer fails before lifespan yields."""
     from fastapi.testclient import TestClient

@@ -19,6 +19,12 @@ BACKGROUND = 1.0
 GLIDE_SECONDS = 0.25
 # Nobody hears what is below this, yet it counts in the level of a take (Hz).
 LOWEST = 40
+# Water, wind and rain swell over half a second. What stands this far above the half second around it
+# (dB) is a click of the model, which raising a faint take would only bring out.
+CLICK_OVER, AROUND_SECONDS = 4, 0.4
+CLICK_WINDOW, CLICK_BANDS = 1024, 20
+# How long a stretch of a calm scene is that is brought nearer to the level of the whole.
+CALM_SECONDS = 1
 
 
 def audible(samples, rate):
@@ -26,6 +32,38 @@ def audible(samples, rate):
     spectrum = np.fft.rfft(samples, axis=0)
     spectrum[: math.ceil(LOWEST * len(samples) / rate)] = 0
     return np.fft.irfft(spectrum, len(samples), axis=0)
+
+
+def without_clicks(samples, rate):
+    """Return one channel with every short burst brought down to what surrounds it.
+
+    Each band of each 20 ms may stand ``CLICK_OVER`` above its own median nearby, so a wave that
+    comes in keeps its shape.
+    """
+    size, hop = CLICK_WINDOW, CLICK_WINDOW // 4
+    window = np.hanning(size + 1)[:-1]
+    # Mirrored ends: beside silence the first and last wave would count as clicks.
+    padded = np.pad(samples, (size, size + hop), mode="reflect")
+    frames = np.lib.stride_tricks.sliding_window_view(padded, size)[::hop]
+    spectrum = np.fft.rfft(frames * window, axis=1)
+    bins = spectrum.shape[1]
+    starts = np.unique(np.geomspace(1, bins, CLICK_BANDS).astype(int) - 1)[:-1]
+    level = np.sqrt(np.add.reduceat(np.abs(spectrum) ** 2, starts, axis=1)) + 1e-9
+    near = round(AROUND_SECONDS * rate / hop)
+    around = np.pad(level, ((near, near), (0, 0)), mode="edge")
+    usual = np.stack(
+        [
+            np.median(around[place : place + 2 * near + 1], axis=0)
+            for place in range(len(level))
+        ]
+    )
+    gain = np.minimum(1, usual * 10 ** (CLICK_OVER / 20) / level)
+    spectrum = spectrum * np.repeat(gain, np.diff([*starts, bins]), axis=1)
+    total, weight = np.zeros(len(padded)), np.zeros(len(padded))
+    for place, part in enumerate(np.fft.irfft(spectrum, size, axis=1) * window):
+        total[place * hop : place * hop + size] += part
+        weight[place * hop : place * hop + size] += window**2
+    return (total / np.maximum(weight, 1e-3))[size : size + len(samples)]
 
 
 def mean_level(samples):
@@ -67,11 +105,11 @@ def layered(samples, rate, lengths):
     return seen + unseen * min(MOST_UP, BACKGROUND * mean_level(seen) / level)
 
 
-def leveled(content, lengths=()):
+def leveled(content, lengths=(), calm=False):
     """Return an s16 WAV at the usual level, or None when nothing can be heard in it.
 
     A take of two channels has its background apart (``layered``); ``lengths`` are the seconds of
-    every shot of the clip.
+    every shot of the clip. In a ``calm`` scene nothing makes a short sharp sound, so they go.
     """
     info = wav_info(content)
     if (info.format_tag, info.bits) != (PCM, 16):
@@ -80,6 +118,12 @@ def leveled(content, lengths=()):
     samples = audible(samples.reshape(-1, info.channels), info.sample_rate)
     if info.channels == 2:
         samples = layered(samples, info.sample_rate, lengths)
+    if calm:
+        samples = without_clicks(samples[:, 0], info.sample_rate)[:, None]
+        # The model falls almost silent between two waves, and nobody stops hearing the sea.
+        seconds = len(samples) / info.sample_rate
+        parts = max(1, round(seconds / CALM_SECONDS))
+        samples = evened(samples, info.sample_rate, [seconds / parts] * parts)
     level = mean_level(samples)
     if level < FLOOR:
         return None

@@ -41,7 +41,7 @@ from apps.harness.memory_jobs import MemoryJobs
 from apps.harness.index_jobs import IndexJobs
 from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
-from apps.harness import assistant_flags, media_flags, media_prompt
+from apps.harness import assistant_flags, media_flags, media_prompt, search_topics
 from apps.harness.media_review import build_media_review, media_label_mode
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
@@ -82,7 +82,10 @@ from src.infrastructure.gpu_pause_state import HostPauseState, exclusive_jobs_en
 from apps.harness import gpu_broker
 from apps.harness.gpu_routes import router as gpu_router
 from src.infrastructure.dialogue_video import create_dialogue_backend
+from src.infrastructure.talking_film import create_talking_film
 from src.infrastructure.dialogue_voices import DialogueVoices
+from src.infrastructure.expressive_voices import FLAG as EXPRESSIVE_VOICES_ENV
+from src.infrastructure.expressive_voices import ExpressiveVoices
 from src.infrastructure.long_video import LongVideoBackend
 from src.infrastructure.speech_synthesis import create_speech_backend
 from src.infrastructure.video_generation import create_video_backend
@@ -635,6 +638,9 @@ def compose(
                 effects_backend, _ = create_effects_backend(
                     gpu_coordinator=gpu_admission
                 )
+                search_topics.attach(
+                    getattr(app.state, "web_search_service", None), product.inference
+                )
                 # ADR-224 §9: a reranker with ASSISTANT_RAG_RERANK_DEVICE=gpu-lease takes its
                 # short lease from this admission; with the rerank flag off nothing reads it.
                 if getattr(app.state, "index_service", None) is not None:
@@ -689,16 +695,32 @@ def compose(
                     )
                 # Spoken clips (ADR-235) stay off unless ASSISTANT_DIALOGUE_VIDEO_ENABLED=1.
                 # They need the video backend, picture edits and the voice lane's manifest.
+                # ADR-245: with ASSISTANT_TALKING_FILM_ENABLED=1 the mouths follow the voices;
+                # without it, or with a part of it missing, the clips are filmed as before.
+                talking_film, app.state.talking_film_readiness = create_talking_film(
+                    label=label_mode == "visible"
+                )
                 dialogue_backend, app.state.dialogue_readiness = (
                     create_dialogue_backend(
-                        video_backend,
+                        None
+                        if video_backend is None
+                        else talking_film or video_backend,
                         media_backends.get("image_edit"),
-                        DialogueWriter(product.inference),
+                        DialogueWriter(
+                            product.inference,
+                            delivery=os.environ.get(EXPRESSIVE_VOICES_ENV) == "1",
+                        ),
                         None
                         if voice is None
-                        else DialogueVoices(
-                            voice_settings(voice), idle=voice_idle(voice)
+                        # ADR-244: with ASSISTANT_EXPRESSIVE_VOICES_ENABLED=1 every line is said
+                        # again with feeling; without it the reading stays as it was.
+                        else ExpressiveVoices(
+                            DialogueVoices(
+                                voice_settings(voice), idle=voice_idle(voice)
+                            )
                         ),
+                        # Wan2.2 also films the talks that are too long for the talking film.
+                        longer=None if talking_film is None else video_backend,
                     )
                 )
                 if dialogue_backend is not None:

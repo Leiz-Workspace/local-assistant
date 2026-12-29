@@ -10224,14 +10224,66 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Làm:** HunyuanVideo-Foley xem clip đã quay rồi làm tiếng, cạnh CORE, sau khi chat chạy lại; CORE viết trước tiếng cần nghe và tiếng phải tránh. Khung tạo video có mục "Có tiếng động" chọn sẵn. Cờ `ASSISTANT_SOUND_EFFECTS_ENABLED`, mặc định tắt.
 - **Đã bỏ trước khi đưa vào:** Stable Audio 3 Medium đã nối thử trên nhánh này nhưng chủ dự án nghe và không nhận; mã của nó không vào bản chính.
 - **Đo bằng mã của app:** 5 clip đã quay sẵn dài 5 đến 75 giây, mất 63 đến 108 giây mỗi clip, VRAM cao nhất 2.186 MiB (ADR-241 §4).
-- **Còn lại:** chưa bật và chưa quay clip thật có tiếng trong app.
+- **Còn lại:** đã bật 2026-12-29 02:33; chưa quay clip thật có tiếng trong app.
 
 ## 2026-12-29 — Sửa clip có tiếng sau khi chủ dự án xem (ADR-241 §4.1, ADR-235 §3.2, ADR-227 §17.3)
 
 - **Chủ dự án nhận xét:** đấm bốc và đường phố đạt. Hoàng hôn: tiếng nền đứt khi chuyển cảnh, góc quay không khớp nhau. Hội thoại: có giọng như tiếng Trung ở nền, một nhân vật có ba tay, lời nói không nhấn nhá, khẩu hình không khớp tiếng Việt.
 - **Đã sửa:** tiếng động là một bản liền cho cả clip, cộng một lớp nền không nhìn hình; clip hội thoại chỉ dùng lớp không nhìn hình; ảnh gần là chân dung đầu và vai, không cử chỉ; clip chỉ quay một nơi thì mọi góc cắt từ một ảnh lớn; giữ dấu "?" và "!" ở câu ngắn, ưu tiên giọng nói chuyện tự nhiên.
 - **Chưa sửa được bằng model đang có:** nhấn nhá trong lời nói và khẩu hình tiếng Việt. Chờ chủ dự án quyết định có thử model mới không.
-- **Còn lại:** chưa bật trên máy chủ; chưa quay clip mới với các ảnh kiểu mới.
+- **Còn lại:** đã bật trên máy chủ 2026-12-29 02:33 (PR #388); chưa quay clip mới với các ảnh kiểu mới.
+
+## 2026-12-29 — ADR-244, ADR-245: giọng có nhấn nhá và khẩu hình khớp lời
+
+- **Chủ dự án nhận xét:** lời thoại không nhấn nhá, khẩu hình không khớp tiếng Việt. Xem bản thử của model mới thì khớp nhưng phô trương, rõ nhất là chu môi ở âm "u".
+- **Làm** (nhánh `feat/expressive-voices-and-lips`): CORE ghi cách nói cho từng câu, VoxCPM2 nói lại bằng chính giọng có sẵn; LongCat-Video-Avatar 1.6 quay thay Wan2.2 trong clip hội thoại, chạy bằng ComfyUI trong hộp cách ly. Hai cờ riêng, mặc định tắt; thiếu gì thì dùng cách cũ.
+- **Chu môi:** giảm độ mạnh của tiếng xuống 0,35 thì môi chỉ hơi tròn; 0,5 vẫn chu, 0,2 mất khớp. Đổi lời nhắc hầu như không có tác dụng.
+- **Đọc soát mã tìm được:** phim mới ngắn hơn phim cũ nên các clip trên 29 giây sẽ bị từ chối. Đã chuyển sang bốn bước lấy mẫu (tối đa 48 giây), và clip dài hơn thì quay như cũ, thẻ duyệt nói rõ.
+- **Đo:** ADR-244 §3, ADR-245 §4.
+- **Đọc soát lần cuối** (bốn lượt đọc, mỗi lỗi có lượt kiểm lại): sửa hai lỗi nhỏ. Thiếu một tệp ở ổ ngoài thì giờ tìm tiếp bản dưới `models/`; khi cờ giọng tắt thì CORE không bị hỏi ghi chú cách nói. Thêm test cho tiếng đưa vào phim, ghi chú cách nói và chỗ nối trong ứng dụng.
+- **Test liên quan:** 1.563 đạt, 1 bỏ qua, 1 trượt chỉ vì `.venv` của worktree thiếu PyYAML; cùng lệnh chạy bằng `.venv` đầy đủ thì đạt.
+- **Chủ dự án chọn** mức 0,35.
+- **Còn lại:** chủ dự án nghe và chọn giọng; duyệt merge, bật cờ; quay một clip hội thoại thật.
+
+## 2026-12-29 — Hai clip thật đầu tiên có giọng mới, khẩu hình và tiếng động
+
+- **Clip hội thoại** (năm người, năm câu, 17 giây): xong sau 12 phút rưỡi, đủ người, không thừa tay. Tiếng động không có, vì thư viện của `foley_worker.py` chưa được cài cho thư mục mà app chạy, còn app thì báo "sẵn sàng" sai. Đã cài, nạp lại app lúc 12:20.
+- **Clip hoàng hôn** (30 giây, sáu cảnh): xong sau 20 phút, tiếng sóng làm ngay trong app nhưng đổi đột ngột ở hai chỗ cắt.
+- **Chủ dự án quyết định:** dùng giọng mới; clip phong cảnh dùng tiếng không theo hình, bỏ tiếng lục bục ở đầu; khẩu hình nâng từ 0,35 lên 0,45, không cần quay lại clip.
+- **Làm** (nhánh `fix/sound-libraries-check`): kiểm thư viện của từng worker bằng `uv sync --check`, dùng chung cho tiếng động và khẩu hình; clip phong cảnh có một lớp tiếng liền, lọc tiếng lách tách; câu hỏi tiếng nền cho CORE nói rõ hơn; khung tạo video nói đúng khi miệng theo lời.
+- **Đo:** ADR-241 §4.2. Tiếng của clip hoàng hôn làm lại hai lần bằng mã mới: không còn tiếng lách tách, âm sắc không đổi ở chỗ cắt.
+- **Chủ dự án duyệt** merge và nạp lại sau khi nhận bản tiếng mới. Mức khẩu hình 0,45 chưa có clip nào quay thử.
+
+## 2026-12-29 — P9 đóng, cập nhật tài liệu
+
+- **P9 xong.** Mục "2026-12-23 — P9 đóng: … không triển khai model nào" chỉ đúng cho phần benchmark OCR, ASR và RAG. Sau đó chủ dự án mở rộng P9 sang nối model vào app, và phần ấy nay cũng xong.
+- **Đang chạy trên máy chủ** (production `a7de7725`):
+
+| Tính năng | Model | ADR |
+|---|---|---|
+| Tạo và sửa ảnh | FLUX.2 klein 4B | ADR-226, ADR-227 |
+| Video | Wan2.2 | ADR-227 §17 |
+| Nhạc, nhạc nền | ACE Music V1 Flash | ADR-234 |
+| Clip có lời thoại | giọng VoxCPM2, khẩu hình LongCat-Video-Avatar 1.6 mức 0,45 | ADR-235, ADR-244, ADR-245 |
+| Tiếng động | HunyuanVideo-Foley | ADR-241 |
+
+- **Giữ nhưng tắt:** FLUX 3.
+- **Đã thử rồi bỏ:** LatentSync, Stable Audio 3 Medium, MOSS-SoundEffect v2, SenOCR, Trafilatura. PaddleOCR-VL không cần thêm, vì sau khi sửa giới hạn 4096 token thì Qwen đọc ngang.
+- **Các dòng "Còn lại" cũ** ở những mục ADR-241, ADR-244 và ADR-245 phía trên đã xong: chủ dự án đã chọn giọng, đã duyệt merge, hai clip thật đã quay trong app.
+- **Giới hạn còn mở:** chưa có clip nào quay ở đúng mức khẩu hình 0,45 (chủ dự án không yêu cầu quay lại); clip có lời thoại dài hơn 48 giây vẫn quay bằng Wan2.2 nên miệng không theo lời.
+- **Tài liệu sửa kèm:** lộ trình P9, trạng thái của ADR-227, ADR-235 và ADR-241, bảng cờ trong runbook, DOCUMENTATION §harness.
+
+## 2026-12-29 — ADR-246: tìm web theo chủ đề, trang chuyên trước, máy tìm kiếm sau
+
+- **Lý do:** app chỉ có Yandex và Mwmbl. Chủ dự án hỏi cách tìm không phụ thuộc máy tìm kiếm nào và chọn thứ tự: trang chuyên của chủ đề trước, tìm web sau.
+- **Làm** (nhánh `feat/open-sources-search`): CORE chọn chủ đề bằng một câu hỏi đóng; hỏi thẳng PubMed, arXiv, OpenAlex, Stack Overflow, OpenStreetMap, RSS của báo; sau đó Yandex, rồi Mwmbl; xếp hạng chung theo độ đúng, uy tín, độ mới. Cờ `ASSISTANT_SEARCH_OPEN_SOURCES`, mặc định tắt.
+- **Đo** (ADR-246 §4.2, 32 câu mới): CORE chọn đúng chủ đề 31/32, khoảng 0,6 giây. Người đọc chấm mù: hòa, 25 phiếu mỗi bên và 14 phiếu hòa. Khi tắt cả hai máy tìm kiếm, 12/24 câu vẫn có kết quả.
+- **Sai lệch khi đo:** bốn lần gọi CORE khoảng 16:05 đến 16:10 rơi vào lúc phiên khác đang đo; đã báo phiên đó.
+- **Chủ dự án chọn** không gửi dòng liên hệ cho Wikipedia, nên Wikipedia không được hỏi.
+- **Làm thêm:** danh sách bệnh viện, viện y tế, trang luật; giữ tối đa hai chỗ cho bài nghiên cứu ở câu khoa học; sửa 15 lỗi do rà soát mã.
+- **Đo lại** (ADR-246 §4.3, 32 câu mới khác, ba người đọc chấm mù): thắng 17, thua 9, hòa 6; tìm trung bình 1,5 giây so với 0,7 giây.
+- **Sửa sau lần đo:** chỉ giữ chỗ cho bài nghiên cứu khi CORE thấy câu hỏi về nghiên cứu. Thử một lần với 50 câu mới: đúng 48 (20/20 câu hỏi về nghiên cứu, 28/30 câu không hỏi).
+- **Còn lại:** merge, thử trong app và bật cờ, mỗi việc cần chủ dự án duyệt.
 
 ## 2026-12-29 — ADR-243: tra web khi soạn tệp, xưng hô, tải nhiều định dạng, PivotTable
 
@@ -10242,7 +10294,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Test:** nhóm test liên quan (`tfiles` chia ba phần): 12.729 đạt, 27 bỏ qua, 61 trượt; một lỗi mới đã sửa và chạy lại riêng thì đạt, còn 60. Cả 60 thuộc nhóm cần dữ liệu riêng hoặc dịch vụ thật không có trong bản sao này (52 oracle, 4 integration, 4 TTS). Giao diện 787/787 đạt. Không chạy cả bộ test trên máy này.
 - **Làm thêm cùng ngày** (ADR-243 quyết định 40–45): ý sai của slide không vá được thì viết lại từ trang nguồn; quan hệ vợ chồng, cha mẹ – con quyết định cặp từ; mẹ chung của hai anh chị em không bị gọi "bà"; bạn cùng lớp giữ "tớ – cậu"; chữ "tranh", "ảnh", "hình" mơ hồ thì hỏi CORE. Lỗi "tranh nhau một suất học bổng" bị hiểu là xin bức tranh chỉ lộ ra khi thử trên giao diện thật.
 - **Giới hạn:** truyện là bản nháp, 38/38 cặp xưng hô đúng nhưng còn khoảng 5% câu thoại lẫn từ (11 truyện, 400 câu); bài viết vẫn có thể sót lỗi kiến thức; PivotTable đã mở bằng LibreOffice, chưa mở bằng Microsoft Excel.
-- **Còn lại:** duyệt merge, khởi động lại, thử trên web.
+- **Còn lại:** thử trên app thật sau khi merge (chủ dự án đã duyệt merge và khởi động lại).
 
 ## 2026-12-29 — ADR-247: slide có sơ đồ, biểu tượng, nền đổi theo trang và bìa có ảnh
 
@@ -10250,4 +10302,4 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Làm:** 133 biểu tượng Lucide (ISC); vòng tròn cho chu trình, sơ đồ nhánh; nền thường, nhạt, đậm xen nhau; bìa có ảnh vẽ; hai trang liền nhau không cùng kiểu; nhiều nhất 6 ý một trang.
 - **Đo:** 12/12 bộ slide ra tệp, 76–148 giây chưa tính vẽ ảnh; đã xem ảnh của bảy bộ và một bộ làm trên giao diện (271 giây, bốn ảnh vẽ).
 - **Giới hạn:** loại trang và biểu tượng do model chọn, có trang được vẽ thành dòng thời gian dù các ý không nối tiếp nhau.
-- **Còn lại:** duyệt merge, khởi động lại CORE.
+- **Còn lại:** thử trên app thật sau khi merge.

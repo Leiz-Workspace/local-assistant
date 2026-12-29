@@ -2279,7 +2279,7 @@ Context hỗ trợ `evidence-first`, `recent-turns`, `strict`, exact tokenizer f
 
 209 focused/related tests PASS trong 2.38 s; invocation riêng 50 auth/security/preset tests PASS trong 0.80 s. Actual CLI→review/install skill→native read synthetic source→CORE trả đúng port 7443 kèm line citation; native SSE trả `STREAM-READY`. Browser đã hiển thị UI upstream và fixture response; desktop launch đã chạy, chưa có physical native-window acceptance. Các thất bại/giới hạn và lệnh test chi tiết nằm trong runbook, không là full regression mới.
 
-Generation job/API/CLI đã có software contract; actual model backend **chưa được duyệt/cấu hình**, nên `generate image/video` báo unavailable. Không dùng synthetic artifacts làm bằng chứng sinh ảnh/video thật. [Candidate screening](GENERATION_CANDIDATE_SCREENING.md) không đổi Model Registry. [Backlog](progress/HARNESS_PRODUCT_BACKLOG.md) giữ toàn bộ AC chưa đạt; D87 cũ không bao phủ source additions mới và release gates vẫn mở.
+Generation job/API/CLI đã có software contract; lúc đối chiếu (2026-11-10) model thật **chưa được duyệt/cấu hình**, nên `generate image/video` báo unavailable. Từ tháng 12/2026 các model tạo ảnh, video, nhạc, tiếng động và giọng đã được nối vào Aevra; trạng thái hiện tại ở [lộ trình P9](progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md) và [bảng cờ của runbook](AEVRA_STACKS_RUNBOOK.md). Không dùng synthetic artifacts làm bằng chứng sinh ảnh/video thật. [Candidate screening](GENERATION_CANDIDATE_SCREENING.md) không đổi Model Registry. [Backlog](progress/HARNESS_PRODUCT_BACKLOG.md) giữ toàn bộ AC chưa đạt; D87 cũ không bao phủ source additions mới và release gates vẫn mở.
 
 ### 13.4. Follow-up v1.1: đánh giá thật và metadata qua restart
 
