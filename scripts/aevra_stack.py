@@ -239,6 +239,8 @@ MEDIA_AI_LABEL_MODES = frozenset({"", "off", "metadata", "visible"})
 MEDIA_SAFETY_KEY = "ASSISTANT_MEDIA_SAFETY"
 API_DOCS_VALUES = frozenset({"", "0", "1"})
 MODEL_STORE_KEY = "ASSISTANT_MODEL_STORE"
+OPEN_SOURCES_KEY = "ASSISTANT_SEARCH_OPEN_SOURCES"
+WEB_SEARCH_KEY = "ASSISTANT_WEB_SEARCH_ENABLED"
 # App-only switches the guard does not otherwise check. All but the last two are on only for
 # exactly "1"; the last two default on and treat any value but "0" or "1" as off with only a log
 # warning. The four media generation v2 kinds (ADR-227) are read by apps/harness/media_flags.py.
@@ -258,6 +260,8 @@ APP_FLAGS = {
     "ASSISTANT_MUSIC_GENERATION_ENABLED": frozenset({"", "0", "1"}),
     # ADR-241: background sounds of a clip.
     "ASSISTANT_SOUND_EFFECTS_ENABLED": frozenset({"", "0", "1"}),
+    # ADR-246: topic sites before search engines.
+    OPEN_SOURCES_KEY: frozenset({"", "0", "1"}),
     "ASSISTANT_EXPRESSIVE_VOICES_ENABLED": frozenset({"", "0", "1"}),
     "ASSISTANT_TALKING_FILM_ENABLED": frozenset({"", "0", "1"}),
     # ADR-227 WP15: the pinned video model (configs/video-model-<id>.json); empty is the default.
@@ -809,6 +813,9 @@ def app_flag_refusals(common):
         for key, allowed in APP_FLAGS.items()
         if common.get(key) is not None and common[key] not in allowed
     ]
+    # ADR-246: the switch only changes how the web search finds pages.
+    if common.get(OPEN_SOURCES_KEY) == "1" and common.get(WEB_SEARCH_KEY) != "1":
+        refusals.append(Refusal("feature_flag_invalid", {"key": OPEN_SOURCES_KEY}))
     # ADR-226 §16: the app ignores a store that is not an absolute path. Whether the drive is
     # mounted is not checked: the app falls back to models/.
     store = common.get(MODEL_STORE_KEY) or ""

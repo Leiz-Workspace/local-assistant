@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "trust": {
+    "official": ["gov.vn", "chinhphu.vn", "quochoi.vn", "vbpl.vn", "who.int", "gov", "gov.uk", "europa.eu"],
+    "reference": ["wikipedia.org", "pubmed.ncbi.nlm.nih.gov", "openalex.org", "arxiv.org", "doi.org", "stackoverflow.com", "openstreetmap.org", "thuvienphapluat.vn"],
+    "expert": [
+      "benhvien108.vn", "benhvien103.vn", "benhvienk.vn", "benhvienvietduc.org", "bvdaihoc.com.vn", "tudu.com.vn", "nhidong.org.vn", "bvndtp.org.vn", "bvbnd.vn", "benhvienungbuou.vn",
+      "viendinhduong.vn", "nihe.org.vn", "vnha.org.vn", "vienyhocungdung.vn",
+      "vinmec.com", "tamanhhospital.vn", "medlatec.vn", "hoanmy.com", "fvhospital.com", "hongngochospital.vn", "benhvienthucuc.vn", "benhvienphuongdong.vn", "vnvc.vn",
+      "msdmanuals.com", "mayoclinic.org", "nhs.uk", "kidshealth.org", "healthychildren.org",
+      "luatvietnam.vn", "hieuluat.vn", "lsvn.vn", "tapchitoaan.vn", "kiemsat.vn", "liendoanluatsu.org.vn", "baophapluat.vn", "luatminhkhue.vn", "luatduonggia.vn"
+    ],
+    "school": ["edu.vn"],
+    "press": ["vnexpress.net", "tuoitre.vn", "thanhnien.vn", "dantri.com.vn", "vietnamnet.vn", "nhandan.vn", "vtv.vn", "vov.vn", "laodong.vn", "tienphong.vn", "vietnamplus.vn", "qdnd.vn", "sggp.org.vn", "znews.vn", "plo.vn", "suckhoedoisong.vn"],
+    "social": ["tiktok.com", "facebook.com", "instagram.com", "pinterest.com", "youtube.com", "x.com", "twitter.com", "threads.net", "threads.com", "linkedin.com", "vk.com", "t.me", "zalo.me", "youtu.be", "reddit.com", "quora.com"],
+    "hosting": ["danluat.thuvienphapluat.vn", "connect.mayoclinic.org", "raovat.vnexpress.net", "shop.vnexpress.net", "wordpress.com", "blogspot.com", "medium.com", "substack.com", "github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev", "workers.dev", "web.app", "firebaseapp.com", "herokuapp.com", "onrender.com", "notion.site", "webflow.io", "myshopify.com", "sites.google.com", "docs.google.com", "weebly.com", "wixsite.com", "tumblr.com", "scribd.com", "anchor.fm", "spotify.com", "dev.to", "hashnode.dev", "slideshare.net"]
+  },
+  "feeds": {
+    "news": [
+      "https://vnexpress.net/rss/tin-moi-nhat.rss",
+      "https://tuoitre.vn/home.rss",
+      "https://thanhnien.vn/rss/home.rss",
+      "https://dantri.com.vn/rss/home.rss",
+      "https://vietnamnet.vn/thoi-su.rss",
+      "https://vtv.vn/rss/home.rss"
+    ],
+    "health": ["https://suckhoedoisong.vn/rss/home.rss"],
+    "law": ["https://thuvienphapluat.vn/rss.xml"]
+  }
+}

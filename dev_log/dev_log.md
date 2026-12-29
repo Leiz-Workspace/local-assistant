@@ -10272,3 +10272,15 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Các dòng "Còn lại" cũ** ở những mục ADR-241, ADR-244 và ADR-245 phía trên đã xong: chủ dự án đã chọn giọng, đã duyệt merge, hai clip thật đã quay trong app.
 - **Giới hạn còn mở:** chưa có clip nào quay ở đúng mức khẩu hình 0,45 (chủ dự án không yêu cầu quay lại); clip có lời thoại dài hơn 48 giây vẫn quay bằng Wan2.2 nên miệng không theo lời.
 - **Tài liệu sửa kèm:** lộ trình P9, trạng thái của ADR-227, ADR-235 và ADR-241, bảng cờ trong runbook, DOCUMENTATION §harness.
+
+## 2026-12-29 — ADR-246: tìm web theo chủ đề, trang chuyên trước, máy tìm kiếm sau
+
+- **Lý do:** app chỉ có Yandex và Mwmbl. Chủ dự án hỏi cách tìm không phụ thuộc máy tìm kiếm nào và chọn thứ tự: trang chuyên của chủ đề trước, tìm web sau.
+- **Làm** (nhánh `feat/open-sources-search`): CORE chọn chủ đề bằng một câu hỏi đóng; hỏi thẳng PubMed, arXiv, OpenAlex, Stack Overflow, OpenStreetMap, RSS của báo; sau đó Yandex, rồi Mwmbl; xếp hạng chung theo độ đúng, uy tín, độ mới. Cờ `ASSISTANT_SEARCH_OPEN_SOURCES`, mặc định tắt.
+- **Đo** (ADR-246 §4.2, 32 câu mới): CORE chọn đúng chủ đề 31/32, khoảng 0,6 giây. Người đọc chấm mù: hòa, 25 phiếu mỗi bên và 14 phiếu hòa. Khi tắt cả hai máy tìm kiếm, 12/24 câu vẫn có kết quả.
+- **Sai lệch khi đo:** bốn lần gọi CORE khoảng 16:05 đến 16:10 rơi vào lúc phiên khác đang đo; đã báo phiên đó.
+- **Chủ dự án chọn** không gửi dòng liên hệ cho Wikipedia, nên Wikipedia không được hỏi.
+- **Làm thêm:** danh sách bệnh viện, viện y tế, trang luật; giữ tối đa hai chỗ cho bài nghiên cứu ở câu khoa học; sửa 15 lỗi do rà soát mã.
+- **Đo lại** (ADR-246 §4.3, 32 câu mới khác, ba người đọc chấm mù): thắng 17, thua 9, hòa 6; tìm trung bình 1,5 giây so với 0,7 giây.
+- **Sửa sau lần đo:** chỉ giữ chỗ cho bài nghiên cứu khi CORE thấy câu hỏi về nghiên cứu. Thử một lần với 50 câu mới: đúng 48 (20/20 câu hỏi về nghiên cứu, 28/30 câu không hỏi).
+- **Còn lại:** merge, thử trong app và bật cờ, mỗi việc cần chủ dự án duyệt.
