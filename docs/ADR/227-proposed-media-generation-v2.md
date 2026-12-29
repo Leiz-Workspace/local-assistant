@@ -2,7 +2,9 @@
 
 **Ngày:** 2026-12-18 (ghi lại quyết định của chủ dự án ngày 2026-12-17)
 
-**Trạng thái:** Đề xuất. ADR này chỉ là tài liệu (gói WP0): chưa có mã, chưa bật cờ nào, chưa chạy model nào. Mọi tính năng mới nằm sau cờ tắt mặc định; khi các cờ tắt, hành vi và byte gửi tới model giữ nguyên như production hiện tại. Mỗi tính năng chỉ được bật live sau khi lần đo đã đăng ký trước (§11) đạt và chủ dự án duyệt riêng.
+**Trạng thái (2026-12-29):** Đã triển khai và đang chạy trên máy chủ: tạo ảnh, sửa ảnh, video một cảnh và nhiều cảnh (§17), lớp an toàn, thẻ duyệt GPU. Lip sync LatentSync đã bỏ (§16); khẩu hình nay theo ADR-245. Đọc văn bản thành giọng (`speech`) có mã nhưng đang tắt. Phần dưới giữ nguyên lời đề xuất ban đầu.
+
+**Trạng thái lúc đề xuất:** ADR này chỉ là tài liệu (gói WP0): chưa có mã, chưa bật cờ nào, chưa chạy model nào. Mọi tính năng mới nằm sau cờ tắt mặc định; khi các cờ tắt, hành vi và byte gửi tới model giữ nguyên như production hiện tại. Mỗi tính năng chỉ được bật live sau khi lần đo đã đăng ký trước (§11) đạt và chủ dự án duyệt riêng.
 
 **Gốc:** `production` `1d729ec`, nhánh `docs/adr-227-media-plan`.
 

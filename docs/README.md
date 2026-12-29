@@ -23,7 +23,7 @@ This is an engineering candidate, not a release: there is no tag and no GitHub R
 | `tests/` | pytest suites, integration tests and document/audio/image fixtures. |
 | `benchmarks/` | Evaluation runners; benchmark tests live in `benchmarks/tests/`. |
 | `configs/` | Model registry (`models.yaml`), pinned runtime and evaluation configuration. |
-| `migrations/` | Alembic migrations for the `assistant` schema (`0001` to `0006`). |
+| `migrations/` | Alembic migrations for the `assistant` schema (`0001` to `0007`). |
 | `scripts/` | Operator tooling, including `start-core.py` and `full_regression.py`. |
 | `docs/` | Current guides and component documentation; ADRs (`docs/ADR/`), evidence (`docs/evidence/`), and roadmap, status, protocols and results (`docs/progress/`). |
 | `dev_log/` | Development log. |
