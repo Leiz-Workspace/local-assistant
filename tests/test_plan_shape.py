@@ -9,7 +9,7 @@ from test_document_tools import FakeOffice, Planner, conversation, tools_for
 from apps.harness import document_tools
 from apps.harness.chat_tools import parse_command
 from src.application.services import document_templates as templates
-from src.application.services import plan_shape
+from src.application.services import plan_review, plan_shape
 
 TODAY = date(2026, 12, 27)
 
@@ -156,14 +156,16 @@ class Tries(Planner):
         return await super().plan(messages, **options)
 
 
-async def fill(store, replies):
+async def fill(store, replies, given=None):
     planner = Tries()
     planner.replies = list(replies)
     tools = tools_for(store, planner, FakeOffice(b"docx"))
     call = parse_command(conversation("/docx Viết đơn xin xác nhận tạm trú"))
     call.evidence = ()
+    if given is not None:
+        call.given, call.read = given, True
     template = templates.library()["don-xin-xac-nhan"]
-    _, plan, _ = await document_tools.templated_file(tools, "owner", call, template)
+    _, plan = await document_tools.templated_file(tools, "owner", call, template)
     return planner, plan
 
 
@@ -187,6 +189,21 @@ async def test_a_form_that_lost_a_detail_gets_one_more_try(tmp_path, replies, tr
     if tries == 2:
         assert "xác nhận tạm trú" in planner.calls[1]["messages"][-1]["content"]
         assert json.loads(planner.calls[1]["messages"][-2]["content"]) == EMPTY
+
+
+@pytest.mark.asyncio
+async def test_a_form_written_after_a_read_tells_the_names_no_source_gives():
+    named = {
+        "noi_dung": ["Tôi xin xác nhận việc tạm trú, có Trần Quốc Hùng chứng kiến."]
+    }
+    told = plan_review.unsourced_lines(["Trần Quốc Hùng"])
+    _, plan = await fill(None, [named], given=("Quy định về tạm trú",))
+    assert [line for line in plan["review"] if line in told] == told
+    row = {"id": "a", "name": "don.docx", "media_type": "x", "size": 1, "sha256": "0"}
+    text, _, _ = document_tools.creation_text("docx", row, plan)
+    assert text.count(told[0]) == 1
+    _, plan = await fill(None, [named], given=("Ông Trần Quốc Hùng, cán bộ",))
+    assert not [line for line in plan["review"] if line in told]
 
 
 @pytest.mark.asyncio

@@ -193,7 +193,7 @@ async def test_what_the_loop_read_reaches_the_planner_of_the_file():
     registry = Registry(
         {"web.search": "R", WORD: "A"}, {"web.search": "Agribank 12 tháng: 5,4%"}
     )
-    registry.given, registry.read, registry.sources = (), False, None
+    registry.given, registry.read = (), False
     model = Model(
         [("", [call("web.search", query="a")]), ("", [call(WORD)]), ("Xong.", [])]
     )
@@ -201,7 +201,6 @@ async def test_what_the_loop_read_reaches_the_planner_of_the_file():
     await loop.run([{"role": "user", "content": "Tìm lãi suất rồi viết file Word"}])
     made = SimpleNamespace(
         evidence=(),
-        sources=registry.sources,
         given=registry.given,
         read=registry.read,
     )

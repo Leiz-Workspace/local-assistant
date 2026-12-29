@@ -10,6 +10,7 @@ Pure functions: no store, no logging, no I/O.
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import date, timedelta
 
 from src.application.services.file_claim_guard import fold
@@ -1006,6 +1007,31 @@ def _people(text, source):
 def names_made_up_people(request):
     """True for a request whose people are examples, such as an exercise or a story."""
     return bool(MADE_UP.search(fold(request))) or "giả định" in request.lower()
+
+
+# A turn that read sources mostly writes about real people, so fewer words ask for made-up ones
+# than in MADE_UP, and with their marks: "đơn vị dự thầu" holds no "ví dụ".
+EXAMPLES = re.compile(
+    r"\b(?:ví dụ|tình huống|bài tập|dữ liệu (?:mẫu|minh h[oọ][aạ])|giả lập|giả sử|giả định|"
+    r"tự đặt|tự nghĩ)\b"
+)
+# "Viết một truyện ngắn" makes people up; "viết bài phân tích truyện Kiều" does not.
+WRITES_TALE = re.compile(
+    r"\b(?:viet|ke|sang tac|soan)"
+    r"(?: (?:cho|toi|minh|em|be|con|giup|ho|lai|tiep|them|mot|cac|nhung|cau|mau|\d+))*"
+    r" (?:truyen|chuyen|kich ban)\b"
+)
+
+
+def wants_made_up_people(request):
+    """``names_made_up_people`` for a turn that read something."""
+    text = unicodedata.normalize("NFC", request).lower()
+    plain = fold(request)
+    if text.isascii():
+        return bool(
+            MADE_UP.search(plain) and not re.search(r"\btruyen\b", plain)
+        ) or bool(WRITES_TALE.search(plain))
+    return bool(EXAMPLES.search(text) or WRITES_TALE.search(plain))
 
 
 def without_invented_people(text, source, notice):

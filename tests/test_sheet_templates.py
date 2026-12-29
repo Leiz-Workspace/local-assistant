@@ -458,7 +458,6 @@ def ask(monkeypatch, request, *answers, checks=()):
         owner_text=request,
         messages=[dict(role="user", content="/xlsx " + request)],
         evidence=(),
-        sources=None,
         given=(),
         read=False,
         attachments=(),

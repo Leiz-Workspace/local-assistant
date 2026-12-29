@@ -278,6 +278,7 @@ async def compose_context(
     layout=False,
     files_note=False,
     host_outline=None,
+    host_note=None,
 ):
     """Fit mandatory policy/task/skill and recent whole turns, omitting oversized evidence explicitly.
 
@@ -293,6 +294,8 @@ async def compose_context(
     ``instructions`` is the pre-rendered, escaped AEVRA.md block
     (``harness_instructions.render_instructions``); it follows the policy and precedes the
     memory block, and an empty value adds nothing (ADR-207 §5.2).
+    ``host_note`` is one host sentence about this installation; it is counted with the policy
+    and is neither the owner's instructions nor their words (ADR-248 §6).
 
     ADR-208: ``compact`` (a validated compact context) takes the compact path: no 11-pair
     cap and the host summary carrier on the first non-system message. ``turn_tools`` rows
@@ -356,6 +359,14 @@ async def compose_context(
         """Escape history_summary literals in a data block when a carrier is sent."""
         return escape_summary_tag(block) if summary is not None else block
 
+    if summary is not None:
+        # A tool result of the current turn is data too: it may not pose as the summary.
+        messages = [
+            {**item, "content": guarded(item["content"])}
+            if item["role"] == "tool"
+            else item
+            for item in messages
+        ]
     stubbed = {}
     if turn_tools:
         messages, spans = apply_tool_stubs(messages, turn_tools)
@@ -367,7 +378,7 @@ async def compose_context(
     messages = [item for item in messages[:-1] if item["role"] != "system"] + [
         messages[-1]
     ]
-    policy = system_policy(identity)
+    policy = system_policy(identity) + (host_note or "")
     # Ordered (category, end) marks of the system message for accounting; bytes unchanged.
     segments = []
 

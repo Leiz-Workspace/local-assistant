@@ -304,6 +304,7 @@ class ProductInference:
         usage=None,
         files_note=False,
         host_outline=None,
+        host_note=None,
     ):
         """Verify the loaded model and fit actual templated input to one resolved preset.
 
@@ -318,7 +319,7 @@ class ProductInference:
         accounting as ``report["usage"]`` (``auto_compact`` sets its threshold); an answer
         request reports ``None`` when accounting fails, a draft request raises.
         ``files_note`` and ``host_outline`` (ADR-222 §12.6, §12.7) reach the composer only
-        when set, on files-layout agent steps.
+        when set, on files-layout agent steps, and so does ``host_note`` (ADR-248 §6).
         """
         config = get_model_profile(self.profile or active_profile())
         gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
@@ -359,6 +360,8 @@ class ProductInference:
                 extra["files_note"] = True
             if host_outline is not None:
                 extra["host_outline"] = host_outline
+            if host_note:
+                extra["host_note"] = host_note
             fitted, report = await compose_context(
                 messages,
                 count_tokens=count,
@@ -410,6 +413,7 @@ class ProductInference:
                     identity=identity,
                     instructions=instructions,
                     memory=memory,
+                    host_note=host_note,
                 )
         # A duplicate is left out because the same bytes are already in the context, but
         # only if its first copy was actually included: the composer marks a later copy a
@@ -701,6 +705,7 @@ class ProductInference:
         max_output_tokens=None,
         files_note=False,
         host_outline=None,
+        host_note=None,
         **_,
     ):
         """One agent step at the harness_agent seal site (ADR-212 §5.1).
@@ -740,6 +745,7 @@ class ProductInference:
             clock_time=clock_time,
             calendar=True,
             instructions=instructions,
+            host_note=host_note,
             identity=False,
             **extra,
         )

@@ -75,7 +75,6 @@ from src.application.services.office_plan_contract import (
     convert_pair,
     decode_plan,
     file_name,
-    formula_texts,
     map_content,
     plan_images,
     response_schema,
@@ -88,8 +87,6 @@ from src.application.services.plan_script import (
     split_earlier_pictures,
 )
 from src.application.services.source_check import (
-    folded,
-    mark_names,
     owner_words,
     reply_names_text,
     unsourced_names,
@@ -680,7 +677,7 @@ def plan_schema(call, schema):
         user_text(call.messages),
         *attached,
     ]
-    if wants_east_asian(words, getattr(call, "sources", None) or ()):
+    if wants_east_asian(words):
         return schema
     return without_east_asian(schema, stray_scripts(words))
 
@@ -715,10 +712,7 @@ def read_data(call):
     alone, and a workbook of savings rates came out with empty rates although the turn had
     read a page that lists them. What was read never reached the planner (ADR-233).
     """
-    texts = getattr(call, "sources", None) or ()
-    if not texts and getattr(call, "read", False):
-        # The O3 loop hands its read results over as ``given`` (see chat_tools.ToolCall).
-        texts = getattr(call, "given", ())
+    texts = getattr(call, "given", ()) if getattr(call, "read", False) else ()
     texts = [str(text) for text in dict.fromkeys(texts) if str(text).strip()]
     # The composer takes four items, and the attachments of the turn come first.
     if not texts and len(call.evidence) < MAX_EVIDENCE:
@@ -743,7 +737,7 @@ INVENTED_NOTE = (
 def known_texts(call):
     """The texts a figure of the file may come from: what was read and the conversation."""
     return [
-        *(getattr(call, "sources", None) or getattr(call, "given", ())),
+        *getattr(call, "given", ()),
         getattr(call, "owner_text", ""),
         *(message["content"] for message in call.messages),
         *looked_up(call),
@@ -1442,6 +1436,15 @@ def plan_faults(call, kind, decoded, plan, now=None):
 
 def reviewed(call, kind, decoded, plan, today):
     """The plan with the lines the answer needs about faults that stay in the file."""
+    # A deck about people has their names in the titles, which hold no content text.
+    titles = [part.get("title") for part in (decoded, *(decoded.get("slides") or ()))]
+    unsourced = unsourced_people(
+        call,
+        [
+            *(title for title in titles if type(title) is str),
+            *content_texts(kind, decoded),
+        ],
+    )
     lines = plan_review.review_lines(
         plan,
         plan_review.formula_faults(plan) if kind == "xlsx" else (),
@@ -1460,16 +1463,25 @@ def reviewed(call, kind, decoded, plan, today):
         plan_wording.invented_amounts(content_texts(kind, decoded), review_source(call))
         if kind in ("docx", "md", "pptx")
         else (),
-        # ``sources`` is never set today, so check_sources does not run (ADR-248 section 9)
-        # and this check covers every turn.
-        plan_wording.invented_people(content_texts(kind, decoded), people_source(call))
+        [
+            person
+            for person in plan_wording.invented_people(
+                content_texts(kind, decoded), people_source(call)
+            )
+            if not any(name in person for name in unsourced)
+        ]
         if kind in ("docx", "md")
-        and getattr(call, "sources", None) is None
         and not plan_wording.names_made_up_people(owner_request(call))
         else (),
-    )
+    ) + plan_review.unsourced_lines(unsourced)
     if kind in PROSE_KINDS:
-        duties = plan_wording.proposed_duties(decoded["blocks"], people_source(call))
+        duties = [
+            duty
+            for duty in plan_wording.proposed_duties(
+                decoded["blocks"], people_source(call)
+            )
+            if not any(name in duty for name in unsourced)
+        ]
         lines = plan_review.duty_lines(duties) + list(lines)
         lines = mended_date_note(call, today) + lines
         subject = f"{owner_request(call)}\n{decoded.get('title', '')}"
@@ -1502,15 +1514,14 @@ DETAIL_SECONDS = 40
 async def detail_notes(tools, call, texts, review=()):
     """Lines on the details of a finished file that nobody gave, found by one CORE reading.
 
-    Only told, never deleted (ADR-233). A turn that read a source is skipped, although
-    check_sources, which should cover it, does not run today (ADR-248 section 9). A story may
-    invent, and a check that fails costs nothing but its line.
+    Only told, never deleted (ADR-233). A turn that read a source is skipped: its names are
+    compared with what was read (unsourced_people). A story may invent, and a check that fails
+    costs nothing but its line.
     """
     ask = getattr(call, "owner_text", "")
     if (
         not ask
         or getattr(call, "read", False)
-        or getattr(call, "sources", None) is not None
         or plan_wording.names_made_up_people(ask)
     ):
         return []
@@ -2190,7 +2201,6 @@ def template_source(call):
         [
             owner_request(call),
             user_text(call.messages),
-            *(getattr(call, "sources", None) or ()),
             *(getattr(call, "given", None) or ()),
             *evidence,
         ]
@@ -2204,7 +2214,7 @@ def people_source(call):
 
 
 async def templated_file(tools, owner, call, template):
-    """Fill one document template and render it; return (content, plan, no unsourced names).
+    """Fill one document template and render it; return (content, plan).
 
     CORE only writes the field values. The host drops facts the owner never gave, numbers the
     articles and draws the page (ADR-232).
@@ -2337,11 +2347,11 @@ async def templated_file(tools, owner, call, template):
             *await detail_notes(tools, call, plan_wording.all_texts(values)),
         ],
     )
-    return content, plan, ((), ())
+    return content, with_named_people(call, plan, plan_wording.all_texts(values))
 
 
 async def planned_file(tools, owner, call, kind):
-    """Plan, source-check and render one file of ``kind``; return (content, plan, unsourced)."""
+    """Plan, check and render one file of ``kind``; return (content, plan)."""
     if split_earlier_pictures(call.evidence or ())[1]:
         await keep_needed_pictures(planner(tools), call, owner_request(call))
     from apps.harness import (
@@ -2369,7 +2379,7 @@ async def planned_file(tools, owner, call, kind):
         )
         if written and not wants_image(call):
             if built := await writing_files.written_file(tools, call, owner):
-                return *built, ((), ())
+                return built
         if template is not None:
             return await templated_file(tools, owner, call, template)
     store = getattr(tools.app.state, "artifact_store", None)
@@ -2378,7 +2388,7 @@ async def planned_file(tools, owner, call, kind):
             content, _ = await tools.office.create(kind, built[0], [])
         except OfficeWorkerError as error:
             raise CreationFailure(error.code, error.status) from None
-        return content, built[1], ((), ())
+        return content, with_named_people(call, built[1], content_texts(kind, built[0]))
     asked = kind in ("docx", "pptx") and wants_image(call)
     # New pictures are drawn for the file (ADR-233), unless the user means one that exists.
     drawing = file_pictures.pictures_wanted(
@@ -2440,7 +2450,6 @@ async def planned_file(tools, owner, call, kind):
         if charted:
             plan = validate_plan(kind, decoded, allow_images=bool(images))
     decoded, plan = keep_dictated(call, kind, decoded, plan, images)
-    decoded, plan, unsourced = check_sources(call, kind, decoded, plan, images)
     plan = reviewed(call, kind, decoded, plan, tools.clock().date())
     lines = [*charted, *unread_figures(call, kind, decoded, plan)]
     lines += knowledge.notes(found)
@@ -2488,7 +2497,7 @@ async def planned_file(tools, owner, call, kind):
         content, _ = await tools.office.create(kind, decoded, [*blobs, *drawn])
     except OfficeWorkerError as error:
         raise CreationFailure(error.code, error.status) from None
-    return content, plan, unsourced
+    return content, plan
 
 
 async def create_document(tools, owner, call, run_id):
@@ -2501,11 +2510,11 @@ async def create_document(tools, owner, call, run_id):
         raise CreationFailure(
             "pptx_unavailable" if kind == "pptx" else "create_unavailable"
         )
-    content, plan, unsourced = await planned_file(tools, owner, call, kind)
+    content, plan = await planned_file(tools, owner, call, kind)
     row = await finish_output(
         tools, owner, call, run_id, content, file_name(plan["title"], kind), kind
     )
-    return creation_text(kind, row, plan, unsourced)
+    return creation_text(kind, row, plan)
 
 
 async def create_pdf(tools, owner, call, run_id):
@@ -2517,7 +2526,7 @@ async def create_pdf(tools, owner, call, run_id):
         or not office_create.ready("convert")
     ):
         raise CreationFailure("create_unavailable")
-    document, plan, unsourced = await planned_file(tools, owner, call, "docx")
+    document, plan = await planned_file(tools, owner, call, "docx")
     with tempfile.TemporaryFile() as source:
         await file_io(source.write, document)
         source.seek(0)
@@ -2528,15 +2537,10 @@ async def create_pdf(tools, owner, call, run_id):
     row = await finish_output(
         tools, owner, call, run_id, content, file_name(plan["title"], "pdf"), "pdf"
     )
-    text, result, rows = creation_text("pdf", row, plan, unsourced)
+    text, result, rows = creation_text("pdf", row, plan)
     if "pages" in checks:
         result["pages"] = checks["pages"]
     return text, result, rows
-
-
-# Appended right after a person name that no source of the turn gives.
-UNSOURCED_MARK = " (cần kiểm tra)"
-SUMMARY_NAMES = 8
 
 
 def user_text(messages):
@@ -2544,61 +2548,38 @@ def user_text(messages):
     return owner_words(messages)
 
 
-def check_sources(call, kind, decoded, plan, images):
-    """Mark the person names of an agent-loop file that no source of the turn gives.
+def unsourced_people(call, texts):
+    """The person names of a file that nothing read in this turn, and nobody, gave.
 
-    Owner 2026-12-05: what the model writes must be compared with the facts it retrieved.
-    Only a creation step of an agent turn that ran a read carries ``call.sources``: the
-    read results and the owner's own words and memory (the current request is not in
-    ``call.messages``). The turn's attachments are the owner's material too. A slash
-    command or a turn that read nothing is left as it is. A name found in none of them is
-    reported, and gets UNSOURCED_MARK after each copy in the file, except:
-
-    - a name an earlier reply of the conversation already gave, since an earlier turn's
-      read results are not kept (review 2026-12-05): it is reported only, unless that
-      reply line only repeated an unsourced-name warning;
-    - every name, when a workbook formula holds a text literal or a flagged name (a
-      COUNTIF, lookup or comparison could stop matching a marked cell) or when the marked
-      plan would no longer pass the plan check (a cell or heading at its length limit).
-
-    Returns the decoded plan, the checked plan and ``(names, marked names)``.
+    Owner 2026-12-05: what the model writes must be compared with the facts it retrieved
+    (ADR-203 §23). Only a turn that read something has such facts. The user's words, memory,
+    attachments and earlier replies count too, save a reply that warned about a name. The names
+    are told, never marked in the file: a reader of the file has no use for the mark.
     """
-    sources = getattr(call, "sources", None)
-    if sources is None or kind not in ("docx", "md", "xlsx", "csv", "pptx"):
-        return decoded, plan, ((), ())
-    evidence = [
-        item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
-        for item in getattr(call, "evidence", ()) or ()
-    ]
-    allowed = "\n".join([*sources, user_text(call.messages), *evidence])
-    names = unsourced_names(content_texts(kind, decoded), allowed)
-    if not names:
-        return decoded, plan, ((), ())
-    replies = f" {folded(reply_names_text(call.messages))} "
-    flagged = tuple(name for name in names if f" {folded(name)} " not in replies)
-    formulas = " ".join(formula_texts(decoded)) if kind == "xlsx" else ""
-    if '"' in formulas or any(
-        f" {folded(name)} " in f" {folded(formulas)} " for name in names
+    if not getattr(call, "read", False) or plan_wording.wants_made_up_people(
+        owner_request(call)
     ):
-        flagged = ()
-    marked, checked = None, plan
-    if flagged:
-        marked = map_content(
-            kind, decoded, lambda text: mark_names(text, flagged, UNSOURCED_MARK)
-        )
-        try:
-            checked = validate_plan(kind, marked, allow_images=bool(images))
-        except OfficePlanError:
-            marked, checked, flagged = None, plan, ()
-    # Audit: counts only, never the names or the file text.
+        return []
+    allowed = "\n".join([review_source(call), reply_names_text(call.messages)])
+    names = unsourced_names(texts, allowed)
+    # Audit: a count only, never the names or the file text.
     LOGGER.info(
-        "chat_tool_unsourced_names tool_call_id=%s kind=%s count=%d marked=%d",
+        "chat_tool_unsourced_names tool_call_id=%s count=%d",
         call.identifier,
-        kind,
         len(names),
-        len(flagged),
     )
-    return (decoded if marked is None else marked), checked, (names, flagged)
+    return names
+
+
+def with_named_people(call, plan, texts):
+    """A template's plan, and its host-written answer, with the names no source gives."""
+    lines = plan_review.unsourced_lines(unsourced_people(call, texts))
+    if not lines:
+        return plan
+    plan = {**plan, "review": [*plan.get("review", ()), *lines]}
+    if told := plan.get("told"):
+        plan["told"] = {**told, "text": "\n\n".join([told["text"], *lines])}
+    return plan
 
 
 # The agent loop compacts a creation observation above COMPACT_EVIDENCE_BYTES, frame
@@ -2724,9 +2705,9 @@ def form_lines(form, limit):
     ]
 
 
-def creation_text(kind, row, plan, unsourced=((), ())):
+def creation_text(kind, row, plan):
     """``summed_text`` with, for a file made from a template, the answer the host wrote."""
-    text, result, rows = summed_text(kind, row, plan, unsourced)
+    text, result, rows = summed_text(kind, row, plan)
     if told := plan.get("told"):
         result["answer"] = file_answers.with_name(
             row["name"], told["template"], told["text"]
@@ -2734,7 +2715,7 @@ def creation_text(kind, row, plan, unsourced=((), ())):
     return text, result, rows
 
 
-def summed_text(kind, row, plan, unsourced=((), ())):
+def summed_text(kind, row, plan):
     """The creation tool's observation text and result for a stored artifact and its plan.
 
     Headings, charts and the text-formula note are bounded on their own; when a maximal
@@ -2755,7 +2736,7 @@ def summed_text(kind, row, plan, unsourced=((), ())):
 
     def fits(preview_bytes, chart_bytes=CHART_BYTES, text_bytes=0):
         text, stats = summary_text(
-            kind, row, plan, preview_bytes, chart_bytes, facts, unsourced, text_bytes
+            kind, row, plan, preview_bytes, chart_bytes, facts, text_bytes
         )
         return len(text.encode()) <= SUMMARY_BYTES, text, stats
 
@@ -2791,7 +2772,6 @@ def summary_text(
     preview_bytes,
     chart_bytes=CHART_BYTES,
     facts=None,
-    unsourced=((), ()),
     text_bytes=TEXT_BYTES,
 ):
     """The observation text of one created file with the given budgets."""
@@ -2807,24 +2787,6 @@ def summary_text(
     )
     lines.extend(summary)
     lines.extend(plan.get("review", ()))
-    names, marked = unsourced
-    if names:
-        shown = [name[:60] for name in names[:SUMMARY_NAMES]]
-        more = len(names) - len(shown)
-        lines.append(
-            f"Host đối chiếu với nguồn đã đọc ở lượt này: {len(names)} tên người trong "
-            "tệp không có trong nguồn nào của lượt này: "
-            + "; ".join(shown)
-            + (f" và {more} tên khác" if more > 0 else "")
-            + "."
-            + (
-                f" Host đã ghi '(cần kiểm tra)' sau {len(marked)} tên trong số đó trong tệp."
-                if marked
-                else ""
-            )
-            + " Hãy nói rõ trong câu trả lời rằng các tên này chưa được nguồn xác nhận."
-        )
-        stats = dict(stats, unsourced_names=len(names), unsourced_marked=len(marked))
     lines.append(
         "Hãy báo ngắn gọn rằng tệp đã được tạo và nêu nội dung chính đúng như mô tả ở trên. "
         "Chỉ nói phần nào của yêu cầu chưa làm "

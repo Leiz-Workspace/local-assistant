@@ -18,8 +18,8 @@ from src.application.services.plan_wording import with_open_contacts
 NOW = datetime(2026, 12, 27, tzinfo=timezone.utc)
 
 
-def call(sources, evidence=(), **more):
-    return SimpleNamespace(sources=sources, evidence=evidence, **more)
+def call(given, evidence=(), read=True, **more):
+    return SimpleNamespace(given=given, evidence=evidence, read=read, **more)
 
 
 def test_read_data_is_one_bounded_item():
@@ -31,10 +31,10 @@ def test_read_data_is_one_bounded_item():
 
 def test_the_loop_hands_read_results_over_as_given():
     given = ("Agribank 12 tháng: 5,4%", "lời người dùng")
-    (item,) = read_data(call(None, given=given, read=True))
+    (item,) = read_data(call(given))
     assert "5,4%" in item.decode()
     # Without a read step ``given`` holds only the owner's own words.
-    assert read_data(call(None, given=given[1:], read=False)) == ()
+    assert read_data(call(given[1:], read=False)) == ()
 
 
 def test_one_long_page_leaves_room_for_the_others():
@@ -89,7 +89,7 @@ def test_a_slide_table_leaves_an_open_place_instead_of_a_remark():
 
 
 def test_nothing_read_adds_nothing():
-    assert read_data(call(None)) == () == read_data(call(()))
+    assert read_data(call((), read=False)) == () == read_data(call(()))
     assert read_data(call(("x",), evidence=(b"1", b"2", b"3", b"4"))) == ()
 
 
@@ -108,7 +108,12 @@ async def test_the_planner_gets_what_the_turn_read(monkeypatch, sources):
     now = datetime(2026, 12, 27, tzinfo=timezone.utc)
     tools = SimpleNamespace(clock=lambda: now)
     asked = ToolCall(
-        "docx", "Giá xăng", messages=(), owner_text="Viết giá xăng", sources=sources
+        "docx",
+        "Giá xăng",
+        messages=(),
+        owner_text="Viết giá xăng",
+        given=sources or (),
+        read=bool(sources),
     )
     await document_tools.write_plan(tools, uuid4(), asked, "docx", [])
     assert (READ_NOTE in seen["task"]) is bool(sources)

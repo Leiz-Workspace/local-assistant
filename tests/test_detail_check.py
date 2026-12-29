@@ -177,7 +177,6 @@ async def test_the_check_costs_one_reading_and_never_the_file():
     [
         {"owner_text": ""},
         {"read": True},
-        {"sources": ("web",)},
         {"owner_text": "Viết file word một câu chuyện giả định về lớp 3B"},
     ],
 )

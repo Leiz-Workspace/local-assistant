@@ -1395,6 +1395,22 @@ PROPOSED_FIGURES = "Số liệu do bạn tự đặt, không có nguồn: "
 PROPOSED_DETAILS = "Chi tiết khác do bạn tự đặt, người dùng chưa cho: "
 
 
+# Shown to the user as it stands (knowledge.with_notes), whoever words the answer.
+UNSOURCED_PEOPLE = "Tên người chưa thấy trong nguồn đã đọc ở lượt này, "
+
+
+def unsourced_lines(names):
+    """What the user is told about person names no source of the turn gives (ADR-203 §23)."""
+    if not names:
+        return []
+    shown = "; ".join(f"“{name}”" for name in names[: SHOWN * 2])
+    more = len(names) - SHOWN * 2
+    return [
+        f"{UNSOURCED_PEOPLE}bạn kiểm tra lại: {shown}"
+        + (f" và {more} tên khác." if more > 0 else ".")
+    ]
+
+
 def proposed_in(observation, lead=PROPOSED):
     """What the ``event_lines`` of an observation call proposed under ``lead``, in order."""
     found = re.findall(

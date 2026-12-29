@@ -83,7 +83,6 @@ async def test_a_file_on_history_gets_pages_as_evidence():
         (needs([], needed=False), {}, True),
         (needs(["liên hệ 0912 345 678"]), {}, True),
         (needs(["Cần Vương"]), {"read": True}, True),
-        (needs(["Cần Vương"]), {"sources": ("trang",)}, True),
         (needs(["Cần Vương"]), {}, False),
         (ValueError("no answer"), {}, True),
     ],

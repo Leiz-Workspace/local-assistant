@@ -2,28 +2,30 @@
 
 Live 2026-12-05: a "sách hay" workbook paired books found by web.search with authors the
 model remembered ("Bí mật hậu cung" – Nguyễn Huy Tưởng); no search result named them. A
-name of the file that neither the turn's source text nor the user's words contain is now
-marked "(cần kiểm tra)" in the file and reported in the creation observation.
+name of the file that neither the turn's source text nor the user's words contain is told to
+the user in the answer; the file itself carries no mark.
 """
 
+import re
 from dataclasses import replace
+from datetime import date
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from apps.harness import document_tools
-from apps.harness.document_tools import UNSOURCED_MARK, check_sources, creation_text
+from apps.harness import document_tools, knowledge
+from apps.harness.chat_tools import ToolCall
+from apps.harness.document_tools import creation_text, unsourced_people
 from src.application.services.agent_loop import AgentLoop, turn_sources
 from src.application.services.office_plan_contract import (
     content_texts,
-    formula_texts,
     map_content,
     validate_plan,
 )
+from src.application.services.plan_review import UNSOURCED_PEOPLE, unsourced_lines
 from src.application.services.source_check import (
     folded,
-    mark_names,
     person_names,
     unsourced_names,
 )
@@ -148,7 +150,6 @@ def test_map_content_touches_every_visible_text_but_formulas_titles_and_code():
     rows = [["Tên"], ["=A1"], [{"formula": "B1"}], [{"value": "=C1"}], ["x"]]
     sheet = {"sheets": [{"name": "A", "rows": rows}]}
     assert content_texts("xlsx", sheet) == ["Tên", "x"]
-    assert formula_texts(sheet) == ["=A1", "B1", "=C1"]
     assert content_texts("csv", {"rows": [["a", 1]], "header": ["h"]}) == ["h", "a"]
 
 
@@ -158,80 +159,112 @@ def asked_registry(tools, name, **options):
     return full_registry(tools, creation=creation, **options)
 
 
-def creation_call(sources, user="Tạo file Excel 3 cuốn sách lịch sử và tác giả"):
-    """A creation call as the registry builds it: earlier turns plus an empty last turn.
-
-    The current request is not in ``messages`` (routes.py passes ``messages[:-1]``); the
-    agent loop adds the owner's words to the turn's sources instead.
-    """
-    if sources is not None:
-        sources = tuple(sources) + (user,)
-    return SimpleNamespace(
-        identifier=uuid4(),
-        sources=sources,
+def creation_call(
+    given, user="Tạo file Excel 3 cuốn sách lịch sử và tác giả", kind="md"
+):
+    """A creation call of a turn that read ``given``; None for a turn that read nothing."""
+    return ToolCall(
+        kind,
+        user,
+        given=(*(given or ()), user),
+        read=given is not None,
+        owner_text=user,
         messages=({"role": "user", "content": ""},),
     )
 
 
-def test_unsourced_authors_are_marked_in_the_file():
-    plan = validate_plan("xlsx", BOOKS)
-    decoded, checked, (names, marked) = check_sources(
-        creation_call(SOURCES), "xlsx", BOOKS, plan, []
-    )
-    assert names == ["Nguyễn Huy Tưởng"] and marked
-    rows = checked["sheets"][0]["rows"]
-    values = [row[1]["value"] if isinstance(row[1], dict) else row[1] for row in rows]
-    assert "Phùng Văn Khai" in str(values) and UNSOURCED_MARK not in str(values[:3])
-    assert str(values).count("Nguyễn Huy Tưởng" + UNSOURCED_MARK) == 2
-    assert decoded["sheets"][0]["rows"][4][1]["value"].endswith(UNSOURCED_MARK)
-    assert BOOKS["sheets"][0]["rows"][3][1] == "Nguyễn Huy Tưởng"
+def unsourced(call, plan, kind="md"):
+    """The names of one plan the check reports."""
+    return unsourced_people(call, content_texts(kind, plan))
 
 
-def test_a_name_the_user_gave_or_the_planner_marked_is_left_alone():
-    plan = validate_plan("xlsx", BOOKS)
-    user = "Thêm Nguyễn Huy Tưởng vào danh sách"
-    _, _, (names, _) = check_sources(
-        creation_call(SOURCES, user), "xlsx", BOOKS, plan, []
-    )
-    assert not names
-    already = {
-        "title": "x",
-        "blocks": [{"type": "paragraph", "text": "Nguyễn Huy Tưởng (cần kiểm tra)."}],
-    }
-    decoded, _, (names, marked) = check_sources(
-        creation_call(SOURCES), "docx", already, validate_plan("docx", already), []
-    )
-    assert names == ["Nguyễn Huy Tưởng"] and marked
-    assert decoded["blocks"][0]["text"] == "Nguyễn Huy Tưởng (cần kiểm tra)."
+def paragraph(text):
+    """A document of one paragraph."""
+    return {"title": "x", "blocks": [{"type": "paragraph", "text": text}]}
 
 
-@pytest.mark.parametrize("sources", [None])
-def test_a_turn_without_reads_or_a_slash_command_is_not_checked(sources):
-    plan = validate_plan("xlsx", BOOKS)
-    decoded, checked, result = check_sources(
-        creation_call(sources), "xlsx", BOOKS, plan, []
-    )
-    assert decoded is BOOKS and checked is plan and result == ((), ())
+def test_authors_no_source_names_are_reported():
+    assert unsourced(creation_call(SOURCES), BOOKS, "xlsx") == ["Nguyễn Huy Tưởng"]
+
+
+@pytest.mark.parametrize(
+    "user",
+    [
+        "Thêm Nguyễn Huy Tưởng vào danh sách",
+        # The people of a story or an exercise are made up on purpose.
+        "Viết câu chuyện về một nhà sử học",
+        "Lập bảng ví dụ về tác giả",
+    ],
+)
+def test_a_name_the_user_gave_or_asked_to_make_up_is_left_alone(user):
+    assert unsourced(creation_call(SOURCES, user), BOOKS, "xlsx") == []
+
+
+def test_a_turn_without_reads_or_a_slash_command_is_not_checked():
+    assert unsourced(creation_call(None), BOOKS, "xlsx") == []
 
 
 def test_a_failed_read_leaves_every_name_unsourced():
-    plan = validate_plan("xlsx", BOOKS)
-    _, _, (names, _) = check_sources(creation_call(()), "xlsx", BOOKS, plan, [])
+    names = unsourced(creation_call(()), BOOKS, "xlsx")
     assert names == ["Phùng Văn Khai", "Hoàng Cao Khải", "Nguyễn Huy Tưởng"]
 
 
-def test_a_mark_that_would_break_a_limit_keeps_the_plan_and_still_reports(monkeypatch):
-    plan = validate_plan("xlsx", BOOKS)
-    monkeypatch.setattr(document_tools, "UNSOURCED_MARK", "x" * 5000)
-    decoded, checked, (names, marked) = check_sources(
-        creation_call(SOURCES), "xlsx", BOOKS, plan, []
+@pytest.mark.parametrize("kind", ["xlsx", "docx", "pptx"])
+def test_the_checked_plan_tells_the_names_and_keeps_the_file_clean(kind):
+    decoded = {
+        "xlsx": BOOKS,
+        "docx": paragraph("Cuốn này của Nguyễn Huy Tưởng, bản in của Phùng Văn Khai."),
+        "pptx": {
+            "title": "Sách",
+            "slides": [
+                {
+                    "layout": "bullets",
+                    "title": "Tác giả",
+                    "bullets": ["Nguyễn Huy Tưởng", "Phùng Văn Khai"],
+                }
+            ],
+        },
+    }[kind]
+    plan = validate_plan(kind, decoded)
+    today = date(2026, 12, 30)
+    call = creation_call(SOURCES, kind=kind)
+    told = document_tools.reviewed(call, kind, decoded, plan, today)["review"]
+    (line,) = [line for line in told if "Nguyễn Huy Tưởng" in line]
+    assert line == f"{UNSOURCED_PEOPLE}bạn kiểm tra lại: “Nguyễn Huy Tưởng”."
+    assert "kiểm tra" not in "\n".join(content_texts(kind, decoded))
+    quiet = document_tools.reviewed(
+        creation_call(None, kind=kind), kind, decoded, plan, today
     )
-    assert decoded is BOOKS and checked is plan
-    assert names == ["Nguyễn Huy Tưởng"] and not marked
+    assert UNSOURCED_PEOPLE not in "\n".join(quiet.get("review", ()))
 
 
-def test_the_observation_names_the_unsourced_people():
-    plan = validate_plan("xlsx", BOOKS)
+def test_a_stand_in_beside_an_unsourced_name_is_still_told():
+    # The name check skips "Nguyễn Văn A"; the check for made-up people finds it.
+    decoded = paragraph("Liên hệ: Nguyễn Văn A")
+    decoded["blocks"].append({"type": "paragraph", "text": "Ông Trần Văn Hùng"})
+    plan = validate_plan("docx", decoded)
+    told = document_tools.reviewed(
+        creation_call(SOURCES, kind="docx"), "docx", decoded, plan, date(2026, 12, 30)
+    )["review"]
+    about = [line for line in told if "Nguyễn Văn A" in line]
+    assert about and "Trần Văn Hùng" not in about[0]
+    assert sum("Trần Văn Hùng" in line for line in told) == 1
+
+
+def test_a_templated_file_tells_the_names_in_its_own_answer():
+    plan = {"title": "x", "review": ["a"], "told": {"template": "t", "text": "Xong."}}
+    call, texts = creation_call(SOURCES), ["Theo Nguyễn Huy Tưởng thì đúng."]
+    named = document_tools.with_named_people(call, plan, texts)
+    (line,) = unsourced_lines(["Nguyễn Huy Tưởng"])
+    assert named["review"] == ["a", line]
+    assert named["told"] == {"template": "t", "text": f"Xong.\n\n{line}"}
+    assert plan["review"] == ["a"] and plan["told"]["text"] == "Xong."
+    assert document_tools.with_named_people(call, plan, ["Phùng Văn Khai"]) is plan
+
+
+def test_the_observation_and_the_answer_name_the_unsourced_people():
+    names = ["Nguyễn Huy Tưởng", "Trần Văn Hùng"]
+    plan = {**validate_plan("xlsx", BOOKS), "review": unsourced_lines(names)}
     row = {
         "id": str(uuid4()),
         "name": "sach.xlsx",
@@ -239,15 +272,134 @@ def test_the_observation_names_the_unsourced_people():
         "size": 10,
         "sha256": "0" * 64,
     }
-    names = (["Nguyễn Huy Tưởng", "Trần Văn Hùng"], ("Nguyễn Huy Tưởng",))
-    text, result, _ = creation_text("xlsx", row, plan, names)
-    assert "Nguyễn Huy Tưởng; Trần Văn Hùng" in text
-    assert "'(cần kiểm tra)' sau 1 tên" in text
-    assert result["unsourced_names"] == 2 and result["unsourced_marked"] == 1
-    text, result, _ = creation_text("xlsx", row, plan, (["Trần Văn Hùng"], ()))
-    assert "Trần Văn Hùng" in text and "'(cần kiểm tra)' sau" not in text
-    plain, result, _ = creation_text("xlsx", row, plan)
-    assert "Host đối chiếu" not in plain and "unsourced_names" not in result
+    text, _, _ = creation_text("xlsx", row, plan)
+    (line,) = unsourced_lines(names)
+    assert line in text.split("\n")
+    # Naming the author is not a warning; the host adds the line itself.
+    silent = "Đã tạo bảng, có Nguyễn Huy Tưởng và Trần Văn Hùng."
+    assert knowledge.with_notes(silent, text) == f"{silent}\n\n{line}"
+    warned = "Nguyễn Huy Tưởng và Trần Văn Hùng chưa được nguồn xác nhận."
+    assert knowledge.with_notes(warned, text) is None
+    partly = "Nguyễn Huy Tưởng chưa được nguồn xác nhận."
+    assert knowledge.with_notes(partly, text).endswith(line)
+
+
+@pytest.mark.parametrize(
+    ("ask", "checked"),
+    [
+        ("Tra web rồi làm slide có ảnh minh họa về nhà văn", True),
+        ("Tìm trên web 3 cuốn truyện hay rồi lập bảng csv", True),
+        ("Tìm trên web rồi viết file Word giới thiệu truyện hay", True),
+        ("Tra web về triều Trần rồi viết một truyện ngắn lịch sử", False),
+        ("Tra web rồi soạn cho tôi một câu chuyện lịch sử", False),
+        ("Tra web rồi lập bảng ví dụ về tác giả", False),
+        ("Tra web rồi lập danh sách đơn vị dự thầu và người đại diện", True),
+        ("Tìm bảng giá gia sư toán lớp 9 rồi làm file Excel", True),
+        ("Tra web viết báo cáo về xã Minh Hòa", True),
+        ("Tra web rồi viết bài phân tích truyện Kiều", True),
+        ("Tra web, soạn giáo án bài truyện ngắn Làng", True),
+        ("tra web roi viet mot truyen ngan", False),
+        ("tra web roi lap danh sach tac gia", True),
+    ],
+)
+def test_only_a_request_for_made_up_people_leaves_the_names_alone(ask, checked):
+    names = unsourced(creation_call(SOURCES, ask), BOOKS, "xlsx")
+    assert names == (["Nguyễn Huy Tưởng"] if checked else [])
+
+
+def test_a_place_named_after_a_person_is_not_a_person():
+    texts = [
+        "Địa chỉ: 12 Trần Hưng Đạo, quận 1",
+        "Số 45/3A Trần Hưng Đạo",
+        "Đường Nguyễn Thị Minh Khai đông xe",
+        "Địa chỉ: 7 Lê Hồng Phong",
+        "Phố Trần Quốc Toản",
+        "Trường THPT Lê Hồng Phong",
+        "Phí Bảo Hiểm",
+        "Tăng Thu Nhập",
+        "Từ Thanh Hóa đến Hà Nội",
+    ]
+    assert unsourced_names(texts, "Thời tiết hôm nay") == []
+    people = [
+        "Năm 1945 Nguyễn Huy Tưởng viết cuốn này",
+        "Phố cổ do Trần Văn Hùng vẽ",
+        "1. Lê Hồng Phong",
+        "Nhóm 1 Lê Minh Tuấn, học sinh giỏi",
+        "Thủ quỹ Nguyễn Thị Lan",
+        "Chủ tịch xã Nguyễn Văn Bình",
+        "Yêu cầu Trần Quốc Hùng nộp báo cáo",
+        "Nhà trường Đặng Quốc Bảo",
+        "Nghệ sĩ đường phố Bùi Văn Nam",
+    ]
+    assert unsourced_names(people, "Thời tiết hôm nay") == [
+        "Nguyễn Huy Tưởng",
+        "Trần Văn Hùng",
+        "Lê Hồng Phong",
+        "Lê Minh Tuấn",
+        "Nguyễn Thị Lan",
+        "Nguyễn Văn Bình",
+        "Trần Quốc Hùng",
+        "Đặng Quốc Bảo",
+        "Bùi Văn Nam",
+    ]
+
+
+def test_the_titles_of_a_deck_are_checked():
+    decoded = {
+        "title": "Tác giả Nguyễn Huy Tưởng",
+        "slides": [
+            {
+                "layout": "bullets",
+                "title": "Trần Văn Hùng",
+                "bullets": ["Nhà văn", "Nhà báo"],
+            }
+        ],
+    }
+    plan = validate_plan("pptx", decoded)
+    call = creation_call(SOURCES, "Tra web rồi làm slide về nhà văn", kind="pptx")
+    told = document_tools.reviewed(call, "pptx", decoded, plan, date(2026, 12, 30))
+    (line,) = [x for x in told["review"] if x.startswith(UNSOURCED_PEOPLE)]
+    assert "“Nguyễn Huy Tưởng”; “Trần Văn Hùng”" in line
+
+
+def test_a_person_in_charge_is_told_once():
+    decoded = {
+        "title": "Kế hoạch",
+        "blocks": [
+            {
+                "type": "table",
+                "header": ["Việc", "Người phụ trách"],
+                "rows": [["Mua vé", "Trần Văn Hùng"], ["Dọn dẹp", "Nhóm hậu cần"]],
+            }
+        ],
+    }
+    plan = validate_plan("docx", decoded)
+    call = creation_call(SOURCES, "Tra giá vé rồi lập kế hoạch đi chơi", kind="docx")
+    told = document_tools.reviewed(call, "docx", decoded, plan, date(2026, 12, 30))
+    assert sum("Trần Văn Hùng" in line for line in told["review"]) == 1
+    assert any("Nhóm hậu cần" in line for line in told["review"])
+
+
+@pytest.mark.parametrize(
+    ("answer", "added"),
+    [
+        ("Đã tạo bảng, có Nguyễn Huy Tưởng. Giá bán cần kiểm tra lại.", True),
+        ("Có Nguyễn Huy Tưởng.\nGiá bán cần kiểm tra lại.", True),
+        ("Nguyễn Huy Tưởng có trong nguồn, không cần kiểm tra lại.", True),
+        ("Nguyễn Huy Tưởng chưa có nguồn xác nhận.", False),
+    ],
+)
+def test_a_warning_about_something_else_does_not_hide_the_names(answer, added):
+    (line,) = unsourced_lines(["Nguyễn Huy Tưởng"])
+    shown = knowledge.with_notes(answer, line)
+    assert shown == (f"{answer}\n\n{line}" if added else None)
+
+
+def test_a_long_list_of_names_is_cut_with_its_count():
+    names = [f"Trần Văn Hùng {number}" for number in range(40)]
+    (line,) = unsourced_lines(names)
+    assert line.count("“") < 40 and re.search(r" và \d+ tên khác\.$", line)
+    assert unsourced_lines([]) == []
 
 
 def test_turn_sources_keeps_completed_read_text_only():
@@ -288,123 +440,19 @@ def test_the_model_own_query_and_an_empty_search_are_not_sources():
     ]
 
 
-def test_a_mark_never_lands_inside_a_longer_name():
-    # Review 2026-12-05: "Nguyễn Văn An (cần kiểm tra)h" broke a sourced name.
-    mark = UNSOURCED_MARK
-    text = "Nguyễn Văn Anh và Nguyễn Văn An."
-    assert (
-        mark_names(text, ["Nguyễn Văn An"], mark)
-        == f"Nguyễn Văn Anh và Nguyễn Văn An{mark}."
-    )
-    text = "Trần Văn Nam Anh và Trần Văn Nam"
-    assert mark_names(text, ["Trần Văn Nam Anh", "Trần Văn Nam"], mark) == (
-        f"Trần Văn Nam Anh{mark} và Trần Văn Nam{mark}"
-    )
-    assert mark_names("Trần Lê Văn Tám", ["Lê Văn Tám"], mark) == "Trần Lê Văn Tám"
-    assert mark_names("không có tên", ["Lê Văn Tám"], mark) == "không có tên"
-
-
-def test_every_copy_is_marked_headers_and_headings_included():
-    # Review round 2: a header row, a sheet without a "header" key and a heading held
-    # remembered authors that were neither marked nor reported.
-    sheet = {
-        "title": "Bảng",
-        "sheets": [
-            {"name": "A", "rows": [["Bí mật hậu cung", "Nguyễn Văn Bình"]]},
-            {
-                "name": "B",
-                "header": True,
-                "rows": [["Tháng", "Nguyễn Văn Bình"], ["1", "Nguyễn Văn Bình"]],
-            },
-        ],
-    }
-    decoded, _, (names, marked) = check_sources(
-        creation_call(SOURCES), "xlsx", sheet, validate_plan("xlsx", sheet), []
-    )
-    assert names == ["Nguyễn Văn Bình"] and marked
-    cells = [row[1] for item in decoded["sheets"] for row in item["rows"]]
-    assert cells == ["Nguyễn Văn Bình" + UNSOURCED_MARK] * 3
-    doc = {
-        "title": "x",
-        "blocks": [
-            {
-                "type": "heading",
-                "level": 2,
-                "text": "Bí mật hậu cung - Nguyễn Văn Bình",
-            },
-            {"type": "paragraph", "text": "Tiểu thuyết cung đình [S1]."},
-        ],
-    }
-    decoded, _, (names, _) = check_sources(
-        creation_call(SOURCES), "docx", doc, validate_plan("docx", doc), []
-    )
-    assert names == ["Nguyễn Văn Bình"]
-    assert decoded["blocks"][0]["text"].endswith("Nguyễn Văn Bình" + UNSOURCED_MARK)
-
-
-def test_a_lookup_by_cell_reference_still_matches_the_marked_cells():
-    sheet = {
-        "title": "Bảng",
-        "sheets": [
-            {
-                "name": "Sach",
-                "header": True,
-                "rows": [["Tên", "Tác giả"], ["A", "Nguyễn Văn Bình"]],
-            },
-            {
-                "name": "TongHop",
-                "rows": [["Nguyễn Văn Bình", "=COUNTIF(Sach!B2:B2,A1)"]],
-            },
-        ],
-    }
-    decoded, _, (_, marked) = check_sources(
-        creation_call(SOURCES), "xlsx", sheet, validate_plan("xlsx", sheet), []
-    )
-    assert marked
-    assert decoded["sheets"][0]["rows"][1][1] == decoded["sheets"][1]["rows"][0][0]
-
-
-def test_a_name_from_an_attachment_of_the_turn_is_not_marked():
+def test_a_name_from_an_attachment_of_the_turn_is_not_reported():
     call = creation_call(SOURCES)
     call.evidence = ("Attached file: sach.docx\n\nMắt biếc - Nguyễn Nhật Ánh".encode(),)
     doc = {
         "title": "x",
         "blocks": [{"type": "paragraph", "text": "Nguyễn Nhật Ánh viết."}],
     }
-    _, _, (names, _) = check_sources(call, "md", doc, validate_plan("md", doc), [])
+    names = unsourced(call, doc)
     assert not names
 
 
-@pytest.mark.parametrize(
-    "formula",
-    [
-        {"formula": '=COUNTIF(B2:B3,"Nguyễn Văn Bình")'},
-        {"value": '=IF(B2="Nguyễn Văn Bình",1,0)'},
-        '=IF(B2="Nguyen Van Binh",1,0)',
-        '=COUNTIF(B2:B3,"*Bình*")',
-    ],
-)
-def test_a_name_a_formula_uses_is_reported_but_not_marked(formula):
-    # Review 2026-12-05: a marked cell made COUNTIF and IF stop matching it.
-    sheet = {
-        "title": "Bảng",
-        "sheets": [
-            {
-                "name": "A",
-                "rows": [["Tên", "Số"], ["Nguyễn Văn Bình", 1], ["Tổng", formula]],
-            }
-        ],
-    }
-    plan = validate_plan("xlsx", sheet)
-    decoded, checked, (names, marked) = check_sources(
-        creation_call(SOURCES), "xlsx", sheet, plan, []
-    )
-    assert names == ["Nguyễn Văn Bình"] and not marked
-    assert decoded is sheet and checked is plan
-
-
 @pytest.mark.asyncio
-async def test_a_name_the_owner_typed_this_turn_is_not_marked():
+async def test_a_name_the_owner_typed_this_turn_is_not_reported():
     # Review 2026-12-05: routes.py gives the registry messages[:-1], so the current request
     # reached the check only through the turn's sources.
     messages = [
@@ -436,14 +484,11 @@ async def test_a_name_the_owner_typed_this_turn_is_not_marked():
     )
     await AgentLoop(inference, registry).run(messages)
     creation = tools.calls[0][1]
-    creation = replace(creation, sources=creation.given)
     paragraph = {
         "title": "x",
         "blocks": [{"type": "paragraph", "text": "Người lập: Lê Thị Hoa."}],
     }
-    _, _, (names, _) = check_sources(
-        creation, "md", paragraph, validate_plan("md", paragraph), []
-    )
+    names = unsourced(creation, paragraph)
     assert not names
 
 
@@ -511,9 +556,8 @@ def test_turn_sources_reads_file_search_and_mcp_results():
     assert turn_sources(history[2:]) is None
 
 
-def test_a_name_an_earlier_reply_gave_is_reported_but_not_marked():
-    # Review round 3: earlier turns' read results are not kept, so a name an earlier reply
-    # gave cannot be told from a remembered one; it is reported but not written as marked.
+def test_a_name_an_earlier_reply_gave_is_not_reported():
+    # Earlier turns' read results are not kept; a reply that warned of nothing vouches.
     call = creation_call(SOURCES)
     call.messages = (
         {"role": "user", "content": "Gợi ý sách lịch sử"},
@@ -524,18 +568,12 @@ def test_a_name_an_earlier_reply_gave_is_reported_but_not_marked():
         "title": "x",
         "blocks": [{"type": "paragraph", "text": "Nguyễn Huy Tưởng và Trần Văn Hùng."}],
     }
-    decoded, _, (names, marked) = check_sources(
-        call, "md", doc, validate_plan("md", doc), []
-    )
-    assert names == ["Nguyễn Huy Tưởng", "Trần Văn Hùng"]
-    assert marked == ("Trần Văn Hùng",)
-    assert decoded["blocks"][0]["text"] == (
-        f"Nguyễn Huy Tưởng và Trần Văn Hùng{UNSOURCED_MARK}."
-    )
+    names = unsourced(call, doc)
+    assert names == ["Trần Văn Hùng"]
 
 
 @pytest.mark.asyncio
-async def test_a_name_from_the_owner_memory_is_not_marked():
+async def test_a_name_from_the_owner_memory_is_not_reported():
     # Review round 3: a name the owner saved in memory was marked.
     tools = ReadyTools(CREATE_TOOLS.values())
     registry = asked_registry(tools, "sheet.create_xlsx")
@@ -566,16 +604,15 @@ async def test_a_name_from_the_owner_memory_is_not_marked():
         memory="Tên tôi là Lê Thị Hoa",
     )
     creation = tools.calls[0][1]
-    creation = replace(creation, sources=creation.given)
     doc = {
         "title": "x",
         "blocks": [{"type": "paragraph", "text": "Người lập: Lê Thị Hoa."}],
     }
-    _, _, (names, _) = check_sources(creation, "md", doc, validate_plan("md", doc), [])
+    names = unsourced(creation, doc)
     assert not names
 
 
-def test_a_reply_that_only_repeated_the_warning_does_not_hold_the_mark():
+def test_a_reply_that_only_repeated_the_warning_vouches_for_no_name():
     # Review round 4: the turn-1 reply repeats the host's warning, so the name must stay
     # marked when a later turn writes it again.
     call = creation_call(SOURCES)
@@ -591,8 +628,8 @@ def test_a_reply_that_only_repeated_the_warning_does_not_hold_the_mark():
         "title": "x",
         "blocks": [{"type": "paragraph", "text": "Nguyễn Huy Tưởng viết."}],
     }
-    _, _, (names, marked) = check_sources(call, "md", doc, validate_plan("md", doc), [])
-    assert names == ["Nguyễn Huy Tưởng"] and marked == ("Nguyễn Huy Tưởng",)
+    names = unsourced(call, doc)
+    assert names == ["Nguyễn Huy Tưởng"]
 
 
 def test_the_owner_system_message_counts_as_the_owner_words():
@@ -609,12 +646,12 @@ def test_the_owner_system_message_counts_as_the_owner_words():
         "title": "x",
         "blocks": [{"type": "paragraph", "text": "Người lập: Nguyễn Thị Mai Anh"}],
     }
-    _, _, (names, _) = check_sources(call, "md", doc, validate_plan("md", doc), [])
+    names = unsourced(call, doc)
     assert not names
 
 
 @pytest.mark.asyncio
-async def test_a_name_from_the_selected_skill_is_not_marked():
+async def test_a_name_from_the_selected_skill_is_not_reported():
     # Review round 4: a selected skill reaches the model like memory does.
     tools = ReadyTools(CREATE_TOOLS.values())
     registry = asked_registry(tools, "doc.create_docx")
@@ -691,7 +728,7 @@ def test_a_sourced_name_before_a_capitalized_word_stays_sourced():
         "Các tên chưa xác minh:\n1. Nguyễn Huy Tưởng\n2. Phan Huy Lê\nCảm ơn bạn.",
     ],
 )
-def test_a_warning_list_in_an_earlier_reply_does_not_hold_the_marks(reply):
+def test_a_warning_list_in_an_earlier_reply_vouches_for_no_name(reply):
     # Review round 5: a cue line followed by a bulleted list or table of names.
     call = creation_call(SOURCES)
     call.messages = (
@@ -703,8 +740,8 @@ def test_a_warning_list_in_an_earlier_reply_does_not_hold_the_marks(reply):
         "title": "x",
         "blocks": [{"type": "paragraph", "text": "Nguyễn Huy Tưởng và Phan Huy Lê."}],
     }
-    _, _, (names, marked) = check_sources(call, "md", doc, validate_plan("md", doc), [])
-    assert names == ["Nguyễn Huy Tưởng", "Phan Huy Lê"] and marked == tuple(names)
+    names = unsourced(call, doc)
+    assert names == ["Nguyễn Huy Tưởng", "Phan Huy Lê"]
 
 
 @pytest.mark.parametrize(
@@ -742,5 +779,5 @@ def test_a_reply_with_a_warning_anywhere_vouches_for_no_name(reply):
         "title": "x",
         "blocks": [{"type": "paragraph", "text": "Nguyễn Huy Tưởng viết."}],
     }
-    _, _, (_, marked) = check_sources(call, "md", doc, validate_plan("md", doc), [])
-    assert marked == ("Nguyễn Huy Tưởng",)
+    names = unsourced(call, doc)
+    assert names == ["Nguyễn Huy Tưởng"]

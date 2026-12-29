@@ -93,6 +93,8 @@ Phần sửa mã trong workspace không còn đường "vá không kèm checkpoi
 
 Hai công tắc này áp dụng cho cả máy, kể cả app dùng khóa API. Chỉ phiên của chủ máy đổi được, khóa API thì không. Chúng nằm trong một tệp chung cho mọi stack, `<AEVRA_STATE_DIR>/settings.json` (quyền 0600), nên đổi stack không bật lại mạng; app chạy không qua `aevra-stack` thì giữ tệp trong thư mục trạng thái của harness. Mỗi lần đổi chỉ gửi đúng công tắc vừa bấm, nên một cửa sổ mở từ trước không ghi đè công tắc kia. Chưa có tệp thì cả hai bật như trước. Tệp hỏng hoặc sai quyền thì cả hai tắt cho tới khi chủ máy lưu lại.
 
+**Bổ sung 2026-12-30.** Khi công tắc mạng tắt, Aevra từng trả lời là nó "không có khả năng truy cập internet". Nay mỗi lượt chat lúc mạng tắt có thêm một câu của harness (`routes.offline_note`): việc tìm web và mở trang đang tắt trong Cài đặt, bật lại ở đó thì tra được, còn kết nối Google vẫn dùng như thường. Câu này đi riêng (`host_note`), không tính vào AEVRA.md và không được coi là lời của chủ máy. Khi mạng bật, yêu cầu gửi tới model không đổi.
+
 ## 7. Dòng cũ trong `common.env`
 
 Dòng cũ được đọc theo nghĩa của nó, không bị bỏ qua âm thầm.
@@ -125,9 +127,7 @@ App chạy không qua `aevra-stack` lưu `settings.json` ngay trong thư mục t
 ## 9. Sửa kèm và giới hạn
 
 - **Cố ý đổi hành vi:** qua tunnel công khai, lệnh ghi từ trình duyệt thiếu dấu nguồn gốc (`Origin`, `X-Harness-UI`) nay bị từ chối **trước** khi chạy (`ui_csrf_required`). Trước đây app đã ghi xong rồi mới trả lời từ chối. Giao diện web luôn gửi đủ hai dấu nên không đổi gì.
-- Hai lỗi có sẵn trong app đang chạy, tìm thấy khi làm việc này và **chưa sửa ở đây**:
-  - Bước đối chiếu tên trong tệp với nguồn (`check_sources`, chủ dự án yêu cầu ngày 2026-12-05, ADR-203 §23) không chạy dưới vòng O3, nên tên không có trong nguồn không được báo.
-  - Chương trình do `code.run` chạy có thể in ra chữ `</tool_result>`, và chữ đó không được đổi thành dạng vô hại trong tin nhắn công cụ. Có một test ghi lại lỗi này và đang được đánh dấu là lỗi đã biết.
+- Hai lỗi có sẵn trong app, tìm thấy khi làm việc này, **đã sửa ngày 2026-12-30** (ADR-203 §50): bước đối chiếu tên người trong tệp với nguồn không chạy dưới vòng O3, và chữ `</tool_result>` do chương trình in ra không được đổi thành dạng vô hại.
 - ADR-221 D2 yêu cầu bật `RAG_TOOL_GUARD` trước `RAG_AUTO_INDEX`. Mã không ép điều này; người vận hành phải tự giữ.
 - Ngày hết hạn chỉ là lời nhắc trong bảng. App không tự tắt tính năng khi tới ngày.
 - Phần ghi của `WORKSPACE_CODING` vẫn bị `aevra-stack` từ chối (khi chạy với `--features`) tới khi giao diện web có trang duyệt.

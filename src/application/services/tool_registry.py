@@ -885,9 +885,6 @@ class ToolRegistry:
             dict(role=item["role"], content=item["content"]) for item in conversation
         )
         self.evidence = tuple(evidence)
-        # The source text document_tools.check_sources compares a new file's names with. The
-        # agent loop does not set it: it fills ``given`` and ``read`` instead.
-        self.sources = None
         # Set by the agent loop before each creation step, also when the turn read nothing: a
         # name or a fact found there is not an invented one (ADR-203 §34).
         self.given = ()
@@ -1523,7 +1520,6 @@ class ToolRegistry:
                 # (ADR-210 §9.3); no creation tool opens a file by them today.
                 attachments=self.attachments,
                 attachment_ids=self.attachment_ids,
-                sources=None if name in PROMPT_TOOLS else self.sources,
                 owner_text=self._owner_text(),
                 given=self.given,
                 read=self.read,

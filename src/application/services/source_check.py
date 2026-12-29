@@ -39,9 +39,8 @@ NOT_NAMES = frozenset(
     "hoàng kim|hoàng thượng|hoàng thái|phạm vi|phạm nhân|phạm pháp|phạm lỗi|phạm tội|"
     "vũ trụ|vũ khí|vũ điệu|vũ công|vũ trường|vũ bão|vũ đài|võ thuật|võ sĩ|võ đường|"
     "võ công|đỗ xe|dương lịch|dương tính|dương cầm|đinh ốc|phan rang|phan thiết|"
-    "trần nhà|lê dương|vương quốc|kim ngọc|cao nguyên|dương đông|ngô đồng|đinh lăng".split(
-        "|"
-    )
+    "trần nhà|lê dương|vương quốc|kim ngọc|cao nguyên|dương đông|ngô đồng|đinh lăng|phí bảo|"
+    "tăng thu|từ thanh|hàn quốc".split("|")
 )
 # Runs of words separated by single spaces; punctuation and digits end a run.
 PHRASE = re.compile(r"[^\W\d_]+(?:[ \u00a0][^\W\d_]+)*")
@@ -115,6 +114,34 @@ def folded(text):
     return " ".join(re.sub(r"[\W_]+", " ", text).split())
 
 
+# The name of a street or a school is not a person. Only words that no office or compound ends
+# with are here ("chủ tịch xã", "thủ quỹ"): a needless line costs less than a missed name.
+PLACE_BEFORE = re.compile(
+    r"(?<!\w)(?:đường|(?<!đường )(?<!khu )phố|đại lộ|ngõ|hẻm|thpt|thcs|tiểu học|mầm non|"
+    r"(?<!nhà )(?<!thị )(?<!môi )(?<!hiện )(?<!công )trường|bệnh viện|công viên)\s+$",
+    re.IGNORECASE,
+)
+# "Số 12 Trần Hưng Đạo" and "12 Trần Hưng Đạo, quận 1"; "Nhóm 1 Lê Minh Tuấn" is a person.
+NUMBER_BEFORE = re.compile(
+    r"(?<![\w/.,])\d{1,4}[a-z]?(?:/\d+[a-z]?)*\s+$", re.IGNORECASE
+)
+HOUSE_BEFORE = re.compile(r"(?<!\w)(?:số(?: nhà)?|địa chỉ|tại)\s*:?\s*$", re.IGNORECASE)
+DISTRICT_AFTER = re.compile(
+    r"\s*,\s*(?:quận|q\.|phường|p\.|huyện|xã|thị xã|thành phố|tp)", re.IGNORECASE
+)
+
+
+def names_place(text, start, end):
+    """True when the name at ``start``..``end`` is that of a street or a school."""
+    before = text[:start]
+    if PLACE_BEFORE.search(before):
+        return True
+    number = NUMBER_BEFORE.search(before)
+    return bool(number) and bool(
+        HOUSE_BEFORE.search(before[: number.start()]) or DISTRICT_AFTER.match(text, end)
+    )
+
+
 def unsourced_names(texts, allowed):
     """Return the person names in ``texts`` that the ``allowed`` text does not contain.
 
@@ -125,8 +152,13 @@ def unsourced_names(texts, allowed):
     names = source_names(allowed)
     found = []
     for text in texts:
-        for name in person_names(text):
-            if not sourced(name, haystack, names) and name not in found:
+        text = unicodedata.normalize("NFC", text)
+        for start, end, name in name_spans(text):
+            if (
+                name not in found
+                and not names_place(text, start, end)
+                and not sourced(name, haystack, names)
+            ):
                 found.append(name)
     return found
 
@@ -168,28 +200,6 @@ def sourced(name, haystack, names):
     )
 
 
-def mark_names(text, names, mark):
-    """Return the text with ``mark`` after the first occurrence of each name of ``names``.
-
-    Only the spans ``name_spans`` found are marked, so a mark never lands inside a longer
-    name or word ("Nguyễn Văn An" in "Nguyễn Văn Anh"). A name already followed by the mark
-    is left as it is. The text is returned as given when nothing is marked.
-    """
-    normal = unicodedata.normalize("NFC", text)
-    flagged, done, parts, last = set(names), set(), [], 0
-    for _, end, name in name_spans(normal):
-        if name not in flagged or name in done:
-            continue
-        done.add(name)
-        if normal[end:].lstrip().startswith(mark.strip()):
-            continue
-        parts += [normal[last:end], mark]
-        last = end
-    if not parts:
-        return text
-    return "".join(parts) + normal[last:]
-
-
 def owner_words(messages, *extra):
     """The owner's own text: user and system turns, plus ``extra`` texts such as memory.
 
@@ -209,8 +219,13 @@ def owner_words(messages, *extra):
 # A reply that holds one of these warned about unsourced names; it vouches for no name.
 WARNING = re.compile(
     r"cần kiểm tra|chưa (?:được |có )?(?:nguồn[^.\n]{0,40})?(?:xác nhận|xác minh|kiểm chứng)"
-    r"|không có trong (?:các |bất kỳ )?nguồn|chưa có nguồn"
+    r"|(?:không có|chưa thấy) trong (?:các |bất kỳ )?nguồn|chưa có nguồn"
 )
+
+
+def warns(reply):
+    """True when a reply says that something in it has to be checked or has no source."""
+    return bool(WARNING.search(reply.casefold()))
 
 
 def reply_names_text(messages):
@@ -225,6 +240,6 @@ def reply_names_text(messages):
         for item in messages:
             if isinstance(item, Mapping) and item.get("role") == "assistant":
                 text = message_text(item)
-                if not WARNING.search(text.casefold()):
+                if not warns(text):
                     texts.append(text)
     return "\n".join(texts)

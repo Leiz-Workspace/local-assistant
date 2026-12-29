@@ -258,18 +258,14 @@ class ToolCall:
     evidence: tuple = ()
     attachments: tuple = ()
     attachment_ids: tuple = ()
-    # The source text of the agent turn before this creation step: its read results and the
-    # owner's own words (agent_loop.turn_sources); None outside an agent turn that read
-    # anything. The agent loop does not set it today, so document_tools.check_sources, which
-    # compares a new file's person names with it, does not run (ADR-248 section 9).
-    sources: tuple | None = None
     # The owner's own current message in an agent turn, where ``argument`` is the model's
     # wording of it; the document templates trust only this text for facts (ADR-232).
     owner_text: str = ""
     # The turn's read results and the owner's words and memory: texts that a file's names and
-    # facts may come from. Unlike ``sources`` they never turn the name check on.
+    # facts may come from (agent_loop.turn_sources).
     given: tuple = ()
-    # True once a step of the turn read a source (see ToolRegistry.read).
+    # True once a step of the turn read a source (see ToolRegistry.read); the person names of
+    # a new file are then compared with ``given`` (document_tools.unsourced_people).
     read: bool = False
     # The web pages the host looked up for this file (knowledge.gathered), as evidence.
     pages: tuple = ()

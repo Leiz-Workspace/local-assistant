@@ -204,6 +204,17 @@ def data_block(tag: str, text: str) -> str:
     return f"<{tag}>\n{body}\n</{tag}>"
 
 
+# A role-tool message is what the model copies from into a call or an answer, so only the tag
+# that could close or reopen its own block is escaped; "<source>" of a web page stays as it is.
+_TOOL_TAG = re.compile(r"<(?=" + _GAP + "/?" + _GAP + r"tool_result\b)", re.IGNORECASE)
+
+
+def tool_message(text: str) -> str:
+    """Wrap one tool result of the agent loop so that its text cannot end the block."""
+    body = neutralize(_TOOL_TAG.sub(lambda _: ESCAPED_LT, text))[0]
+    return f"<tool_result>\n{body}\n</tool_result>"
+
+
 def evidence_tag(text: str) -> str:
     """Name the data tag of one evidence item from its host-written first line."""
     for header, tag in _TAG_BY_HEADER:

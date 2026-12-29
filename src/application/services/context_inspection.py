@@ -251,11 +251,12 @@ async def _inspect(
     identity,
     instructions=None,
     memory=None,
+    host_note=None,
 ):
     """Reconstruct the packing with checks C1-C6, then count prefix-marginal layers and omissions."""
     evidence = list(evidence)
     # The same first system text the composer sent: Aevra for answers, measured otherwise.
-    policy = system_policy(identity)
+    policy = system_policy(identity) + (host_note or "")
     # The AEVRA.md and memory blocks follow the policy exactly as the composer adds them.
     instructions_block = instructions or ""
     memory_block = (
@@ -545,6 +546,7 @@ async def inspect_context(
     identity=False,
     instructions=None,
     memory=None,
+    host_note=None,
 ):
     """Inspect a schema-1 packing; return COMPLETE, MISMATCH or UNSUPPORTED and let counter errors propagate.
 
@@ -571,6 +573,7 @@ async def inspect_context(
                 identity=identity,
                 instructions=instructions,
                 memory=memory,
+                host_note=host_note,
             )
         except _Mismatch as mismatch:
             result = {"status": "MISMATCH", "reason": mismatch.reason}
