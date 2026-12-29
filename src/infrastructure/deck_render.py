@@ -6,17 +6,20 @@ plain shapes with their own text, which stay editable.
 """
 
 import io
+import math
+import zlib
 
 from lxml import etree
 from pptx.oxml import parse_xml
 
-from src.application.services.deck_design import ink
-from src.application.services.deck_forms import deck_forms
+from src.application.services import deck_icons
+from src.application.services.deck_design import contrast, ink
+from src.application.services.deck_forms import column_texts, deck_forms, deck_tones
 from src.infrastructure import deck_style as style
 from src.infrastructure.deck_style import A, NAMES, P, POINT
 from src.infrastructure.office_theme import edit_theme, name_theme_font
 
-COVER, PAGE, SPLIT, COLUMNS, TITLE_ONLY = 0, 1, 2, 3, 5
+COVER, PAGE, SPLIT, COLUMNS, STRONG, TITLE_ONLY, PHOTO = 0, 1, 2, 3, 4, 5, 8
 # Font sizes in points, largest first.
 COVER_SIZES = (54, 48, 44, 40, 36, 32, 28, 24, 20)
 SPLIT_SIZES = (36, 32, 28, 24, 20, 18, 16)
@@ -147,6 +150,71 @@ def halves(box):
     return (left, top, half, height), (left + half + 2 * GAP, top, half, height)
 
 
+def variant(design, count):
+    """One of ``count`` variants, always the same one for a design."""
+    return zlib.crc32(design["id"].encode()) % count
+
+
+def hides_with_ground(page):
+    """Whether a shape in the color of the page covers a part of another one at the edge.
+
+    On a tinted ground such a shape shows as a white block (the rainbow, 2026-12-29).
+    """
+    return any(
+        shape.get("fill") == page["background"]
+        and shape["shape"] == "rect"
+        and shape["at"][0] + shape["at"][2] >= 100
+        for shape in page.get("shapes", ())
+    )
+
+
+def soft_shape(design, color, alpha, left, top, size):
+    """A decoration as wide as tall; ``size`` is its height in percent of the slide."""
+    wide = size * style.SLIDE_HEIGHT / style.SLIDE_WIDTH
+    kind = ("ellipse", "hexagon", "diamond")[variant(design, 3)]
+    return dict(shape=kind, at=[left, top, wide, size], fill=color, alpha=alpha)
+
+
+def strong_page(design):
+    """The page that stands out: the dark color of the design with a few soft shapes."""
+    light = ink(design["colors"], "dk2")
+    return dict(
+        design["page"],
+        background="dk2",
+        title_color=light,
+        text_color=light,
+        shapes=[
+            soft_shape(design, "accent2", 28, -9, 74, 46),
+            soft_shape(design, "accent3", 30, 92, 12, 26),
+            soft_shape(design, "accent1", 45, 84, -22, 44),
+        ],
+    )
+
+
+def photo_on_left(design):
+    """Whether the picture of the cover stands on its left side."""
+    return variant(design, 2) == 1
+
+
+def photo_cover(design):
+    """A cover with room for a picture on one half."""
+    ground = design["cover"]["background"] if design.get("dark") else "dk2"
+    light = ink(design["colors"], ground)
+    x = 53 if photo_on_left(design) else 6
+    return dict(
+        background=ground,
+        title=[x, 20, 41, 38],
+        subtitle=[x, 63, 41, 18],
+        title_color=light,
+        text_color=light,
+        shapes=[
+            soft_shape(design, "accent2", 32, x + 32, -18, 36),
+            soft_shape(design, "accent1", 40, x - 18, 62, 62),
+            dict(shape="rect", at=[x + 0.8, 60, 11, 0.9], fill="accent2"),
+        ],
+    )
+
+
 def prepare(deck, design):
     """Turn python-pptx's default template into the design."""
     deck.slide_width, deck.slide_height = style.SLIDE_WIDTH, style.SLIDE_HEIGHT
@@ -176,6 +244,18 @@ def prepare(deck, design):
     lay_out(layouts[COLUMNS], page, "body", TITLE_SIZES, "Hai cột")
     lay_out(layouts[TITLE_ONLY], page, "body", TITLE_SIZES, "Chỉ tiêu đề")
     lay_out(layouts[SPLIT], split, "body", SPLIT_SIZES, "Tiêu đề bên cạnh")
+    strong, photo = strong_page(design), photo_cover(design)
+    for index, kept in ((STRONG, 0), (PHOTO, 1)):
+        # These two keep the title and, on the cover, the text under it.
+        spare = [
+            shape
+            for shape in layouts[index].placeholders
+            if 0 < shape.placeholder_format.idx < 10
+        ]
+        for shape in spare[: len(spare) - kept]:
+            shape.element.getparent().remove(shape.element)
+    lay_out(layouts[STRONG], strong, "body", TITLE_SIZES, "Trang nền đậm")
+    lay_out(layouts[PHOTO], photo, "subtitle", COVER_SIZES, "Trang bìa có ảnh")
     for index, boxes in (
         (PAGE, [emu(page["body"])]),
         (SPLIT, [emu(split["body"])]),
@@ -196,16 +276,78 @@ def prepare(deck, design):
 class Page:
     """One slide while it is drawn."""
 
-    def __init__(self, deck, design, layout, title, sizes):
-        self.design, self.colors = design, design["colors"]
+    def __init__(self, deck, design, layout, title, sizes, tone="plain", icons=()):
+        self.design, self.colors, self.icons = design, design["colors"], icons
+        # A dark design has no darker page to change to.
+        strong = tone == "strong" and not design.get("dark") and layout == TITLE_ONLY
+        layout = STRONG if strong else layout
         self.slide = deck.slides.add_slide(deck.slide_layouts[layout])
         self.tree = self.slide.shapes._spTree
-        page = {COVER: "cover", SPLIT: "split"}.get(layout, "page")
-        self.page = design[page]
+        name = {COVER: "cover", SPLIT: "split"}.get(layout, "page")
+        self.page = photo_cover(design) if layout == PHOTO else design[name]
         self.body = emu(self.page.get("body", self.page["title"]))
         self.head = self.slide.shapes.title
         self.head.text = title
         self.fit_title(emu(self.page["title"]), sizes)
+        self.card, self.strong = design["card"]["fill"], "dk2"
+        if strong:
+            self.card, self.strong = "lt1", ink(self.colors, "dk2")
+        elif tone != "plain":
+            self.soften()
+
+    def soften(self):
+        """Tint the ground of this one slide when its texts stay readable on it."""
+        page, tint = self.page, self.colors["lt2"]
+        if page["background"] != "lt1" or self.card != "lt2":
+            return
+        if contrast(self.colors[page["title_color"]], tint) < 4.5:
+            return
+        if hides_with_ground(page):
+            return
+        slide = self.slide._element.cSld
+        slide.insert(
+            0,
+            parse_xml(
+                f"<p:bg {NAMES}><p:bgPr>{paint('lt2')}<a:effectLst/></p:bgPr></p:bg>"
+            ),
+        )
+        self.card = "lt1"
+
+    def strong_line(self):
+        """The color of the lines of a diagram on the ground of this slide."""
+        return "dk2" if self.strong == "dk2" else self.strong
+
+    def icon(self, place, box, color):
+        """The icon of one point as lines inside a square box; None: parts of one whole."""
+        left, top, size, _ = box
+        name = "layers" if place is None else self.icons[place]
+        body, field = deck_icons.outline(name), deck_icons.FIELD
+        self.tree.append(
+            parse_xml(
+                f'<p:sp {NAMES}><p:nvSpPr><p:cNvPr id="{next_identifier(self.tree)}" '
+                f'name="Icon {name}"/><p:cNvSpPr/><p:nvPr userDrawn="1"/></p:nvSpPr><p:spPr>'
+                f'<a:xfrm><a:off x="{left}" y="{top}"/><a:ext cx="{size}" cy="{size}"/>'
+                f"</a:xfrm><a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>"
+                f'<a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="{field}" h="{field}" '
+                f'fill="none">{body}</a:path></a:pathLst></a:custGeom><a:noFill/>'
+                f'<a:ln w="{max(size // 13, 12700)}" cap="rnd">{paint(color)}<a:round/></a:ln>'
+                "</p:spPr></p:sp>"
+            )
+        )
+
+    def badge(self, place, box, accent):
+        """A colored disc with the icon of a point, or with its number when it has none."""
+        left, top, size, _ = box
+        if place < len(self.icons):
+            self.shape("ellipse", box, accent)
+            edge = size * 22 // 100
+            inner = (left + edge, top + edge, size - 2 * edge, size - 2 * edge)
+            self.icon(place, inner, ink(self.colors, accent))
+            return
+        label = [(str(place + 1), 16, True, ink(self.colors, accent))]
+        self.write(
+            box, label, fill=accent, kind="ellipse", anchor="ctr", align="ctr", pad=0
+        )
 
     def fit_title(self, box, sizes):
         """Size the title for its box; the layout's own size stays unwritten."""
@@ -297,8 +439,9 @@ def draw_cards(page, pairs):
     """Cards side by side: each has a mark, a heading and its text."""
     card, count = page.design["card"], len(pairs)
     boxes = grid(count, page.body, max(len(head) + len(text) for head, text in pairs))
-    mark = card["mark"]
-    above = {"number": 560000, "bar": 90000}.get(mark, 0)
+    mark = "number" if page.icons else card["mark"]
+    disc = 560000 if page.icons else 400000
+    above = {"number": disc + 160000, "bar": 90000}.get(mark, 0)
     aside = 90000 if mark == "side" else 0
     wide, tall = boxes[0][2] - aside, boxes[0][3] - above
     size = pair_size(pairs, wide, tall)
@@ -312,7 +455,7 @@ def draw_cards(page, pairs):
         row = order.index(top)
         top = page.body[1] + down + row * (height + GAP)
         accent = ACCENTS[place % 4]
-        fill = card["fill"]
+        fill = page.card
         color = ink(page.colors, fill)
         parts = [(head, size + 2, True, color)] if head else []
         frame = page.write(
@@ -327,17 +470,7 @@ def draw_cards(page, pairs):
         elif mark == "side":
             page.shape("rect", (left, top, 80000, height), accent)
         elif mark == "number":
-            spot = (left + PAD, top + PAD, 400000, 400000)
-            label = [(str(place + 1), 16, True, ink(page.colors, accent))]
-            page.write(
-                spot,
-                label,
-                fill=accent,
-                kind="ellipse",
-                anchor="ctr",
-                align="ctr",
-                pad=0,
-            )
+            page.badge(place, (left + PAD, top + PAD, disc, disc), accent)
 
 
 def draw_rows(page, pairs):
@@ -346,20 +479,26 @@ def draw_rows(page, pairs):
     count, first = len(pairs), width * 3 // 10
     tall = min((height - GAP // 2 * (count - 1)) // count, 1000000)
     down = (height - count * tall - (count - 1) * GAP // 2) // 3
-    heads = pair_size([("", head) for head, _ in pairs], first, tall)
+    disc = min(440000, tall * 6 // 10)
+    aside = disc if page.icons else 0
+    heads = pair_size([("", head) for head, _ in pairs], first - aside, tall)
     texts = pair_size([("", text) for _, text in pairs], width - first, tall)
-    fill = page.design["card"]["fill"]
+    fill = page.card
     for place, (head, text) in enumerate(pairs):
         y = top + down + place * (tall + GAP // 2)
         accent = ACCENTS[place % 2]
         color, light = ink(page.colors, fill), ink(page.colors, accent)
-        page.write(
+        frame = page.write(
             (left, y, first, tall),
             [(head, min(heads, 20), True, light)],
             fill=accent,
             kind="rect",
             anchor="ctr",
         )
+        if aside:
+            frame._txBody.bodyPr.set("lIns", str(PAD + aside))
+            spot = (left + PAD * 2 // 3, y + (tall - disc) // 2, disc, disc)
+            page.icon(place, spot, light)
         page.write(
             (left + first, y, width - first, tall),
             [(text, texts, False, color)],
@@ -374,25 +513,14 @@ def draw_steps(page, pairs):
     left, top, width, height = page.body
     count = len(pairs)
     longest = max(len(text) for _, text in pairs)
-    dot = 420000
+    dot = 540000 if page.icons else 420000
 
     def mark(place, x, y):
-        accent = ACCENTS[place % 4]
-        label = [(str(place + 1), 16, True, ink(page.colors, accent))]
-        page.write(
-            (x, y, dot, dot),
-            label,
-            fill=accent,
-            kind="ellipse",
-            anchor="ctr",
-            align="ctr",
-            pad=0,
-        )
+        page.badge(place, (x, y, dot, dot), ACCENTS[place % 4])
 
     if count <= 5 and longest <= 110:
         wide = (width - GAP * (count - 1)) // count
         start = top + (height // 6)
-        page.shape("rect", (left, start + dot // 2 - 19050, width, 38100), "accent1")
         under = start + dot + PAD
         room = top + height - under
         size = pair_size(pairs, wide, room, PAD // 2)
@@ -400,7 +528,13 @@ def draw_steps(page, pairs):
             max(pair_height(pair, size, wide, PAD // 2) for pair in pairs) * POINT
         )
         tall = min(room, int(tall * 1.15) + PAD)
-        fill = page.design["card"]["fill"]
+        fill = page.card
+        # The line and its cards stand together near the middle, not at the top.
+        down = max(0, (room - tall) * 2 // 5 - height // 12)
+        start, under = start + down, under + down
+        page.shape(
+            "rect", (left, start + dot // 2 - 19050, width, 38100), page.strong_line()
+        )
         for place, (head, text) in enumerate(pairs):
             x = left + place * (wide + GAP)
             mark(place, x + PAD // 2, start)
@@ -412,7 +546,7 @@ def draw_steps(page, pairs):
     first = room * 22 // 100 if any(head for head, _ in pairs) else 0
     size = pair_size([("", text) for _, text in pairs], room - first, tall)
     heads = pair_size([("", head) for head, _ in pairs], first or room, tall)
-    fill = page.design["card"]["fill"]
+    fill = page.card
     color = ink(page.colors, fill)
     page.shape(
         "rect",
@@ -461,7 +595,7 @@ def draw_numbers(page, pairs):
     small = pair_size(
         [("", label) for _, label in pairs], wide, tall - int(big * 1.6 * POINT)
     )
-    fill = page.design["card"]["fill"]
+    fill = page.card
     for place, (number, label) in enumerate(pairs):
         box = (left + place * (wide + GAP), top, wide, tall)
         color = ink(page.colors, fill)
@@ -484,15 +618,16 @@ def draw_quote(page, pairs):
     page.shape("rect", (left, top + height // 8, 90000, height * 5 // 8), "accent1")
     box = (left + 2 * PAD, top + height // 8, width - 2 * PAD, height * 5 // 8)
     size = pair_size([("", words)], box[2], box[3], sizes=QUOTE_SIZES)
-    parts = [(words, size, False, "dk2")]
+    parts = [(words, size, False, page.strong)]
     frame = page.write(box, parts, anchor="ctr", pad=2 * PAD)
     frame.paragraphs[0].runs[0].font.italic = True
     if by:
         line = frame.add_paragraph()
         run = line.add_run()
         run.text, run.font.size = by, Pt(max(size * 2 // 3, 14))
+        color = "dk1" if page.strong == "dk2" else page.strong
         run._r.get_or_add_rPr().insert(
-            0, parse_xml(paint("dk1").replace(">", f" {NAMES}>", 1))
+            0, parse_xml(paint(color).replace(">", f" {NAMES}>", 1))
         )
         line.space_before = Pt(size * 0.6)
 
@@ -504,8 +639,10 @@ def draw_checks(page, pairs):
     wide = (width - GAP) // 2
     tall = min((height - GAP // 2 * (rows - 1)) // rows, 1150000)
     down = (height - rows * tall - (rows - 1) * GAP // 2) // 3
-    size = pair_size(pairs, wide - 90000, tall)
-    fill = page.design["card"]["fill"]
+    disc = min(460000, tall * 7 // 10)
+    aside = disc + PAD // 3 if page.icons else 0
+    size = pair_size(pairs, wide - 90000 - aside, tall)
+    fill = page.card
     for place, (_, text) in enumerate(pairs):
         x = left + (place % 2) * (wide + GAP)
         y = top + down + (place // 2) * (tall + GAP // 2)
@@ -517,8 +654,175 @@ def draw_checks(page, pairs):
             kind="rect",
             anchor="ctr",
         )
-        frame._txBody.bodyPr.set("lIns", str(PAD + 80000))
         page.shape("rect", (x, y, 80000, tall), ACCENTS[place // 2 % 4])
+        frame._txBody.bodyPr.set("lIns", str(PAD + 80000 + aside))
+        if aside:
+            spot = (x + 80000 + PAD * 2 // 3, y + (tall - disc) // 2, disc, disc)
+            page.badge(place, spot, ACCENTS[place // 2 % 4])
+
+
+def draw_cycle(page, pairs):
+    """Stages that lead back to the first: a ring in the middle, the texts on both sides."""
+    left, top, width, height = page.body
+    count = len(pairs)
+    right = (count + 1) // 2
+    ring = min(height * 82 // 100, width * 34 // 100)
+    x, y = left + (width - ring) // 2, top + (height - ring) // 2
+    page.shape("ellipse", (x, y, ring, ring), None, line=page.strong_line(), width=3.5)
+    disc = min(760000, ring * 27 // 100)
+    # Clockwise: down the right side, then up the left one.
+    sides = [(place, 1, place, right) for place in range(right)]
+    sides += [
+        (place, -1, count - 1 - place, count - right) for place in range(right, count)
+    ]
+    wide = (width - ring) // 2 - disc // 2 - GAP
+    tall = min((height - GAP * (right - 1)) // right, 1500000)
+    size = pair_size(pairs, wide, tall)
+    centers = {}
+    for place, side, row, rows in sides:
+        middle = top + height * (2 * row + 1) // (2 * rows)
+        rise = (middle - y - ring / 2) / (ring / 2)
+        # A disc near the top or the bottom would leave the ring to reach its text.
+        rise = max(-0.86, min(0.86, rise))
+        reach = math.sqrt(1 - rise * rise) * ring / 2
+        centers[place] = (x + ring / 2 + side * reach, y + ring / 2 + rise * ring / 2)
+        need = int(pair_height(pairs[place], size, wide) * POINT * 1.1)
+        deep = min(tall, max(need, disc))
+        box_left = left + width - wide if side > 0 else left
+        box_top = min(max(middle - deep // 2, top), top + height - deep)
+        page.pair(
+            (box_left, box_top, wide, deep),
+            *pairs[place],
+            size,
+            fill=page.card,
+            anchor="ctr",
+        )
+        page.shape(
+            "rect",
+            (box_left if side > 0 else box_left + wide - 80000, box_top, 80000, deep),
+            ACCENTS[place % 4],
+        )
+    for place in range(count):
+        turn_arrow(page, centers[place], centers[(place + 1) % count], (x, y, ring))
+    for place, (across, down) in centers.items():
+        box = (int(across) - disc // 2, int(down) - disc // 2, disc, disc)
+        page.badge(place, box, ACCENTS[place % 4])
+
+
+def turn_arrow(page, start, end, ring):
+    """A small arrow head half-way between two stages, along the ring."""
+    x, y, size = ring
+    middle = (x + size / 2, y + size / 2)
+    first, last = (
+        math.atan2(point[1] - middle[1], point[0] - middle[0]) for point in (start, end)
+    )
+    angle = first + ((last - first) % (2 * math.pi)) / 2
+    head = 230000
+    spot = (
+        int(middle[0] + math.cos(angle) * size / 2) - head // 2,
+        int(middle[1] + math.sin(angle) * size / 2) - head // 2,
+    )
+    # The triangle points up; along the ring, clockwise, it is turned half a right angle more.
+    page.shape(
+        "triangle",
+        (*spot, head, head),
+        page.strong_line(),
+        turn=math.degrees(angle) + 180,
+    )
+
+
+def draw_branches(page, pairs):
+    """Parts of one whole: a large disc on the left, a line to every part."""
+    left, top, width, height = page.body
+    count = len(pairs)
+    hub = min(height * 46 // 100, 2100000)
+    middle = top + height // 2
+    stem = left + hub + GAP * 3
+    x = stem + GAP * 2
+    tall = min((height - GAP // 2 * (count - 1)) // count, 1150000)
+    start = top + (height - count * tall - (count - 1) * GAP // 2) // 2
+    disc = min(520000, tall * 72 // 100)
+    room = left + width - x - disc // 2
+    size = pair_size(pairs, room - disc // 2 - PAD, tall)
+    line, thick = page.strong_line(), 28000
+    first, last = start + tall // 2, start + (count - 1) * (tall + GAP // 2) + tall // 2
+    page.shape(
+        "rect", (left + hub, middle - thick // 2, stem - left - hub, thick), line
+    )
+    page.shape("rect", (stem - thick // 2, first, thick, last - first), line)
+    page.shape("ellipse", (left, middle - hub // 2, hub, hub), "accent1", alpha=25)
+    edge = hub // 9
+    inner = (left + edge, middle - hub // 2 + edge, hub - 2 * edge, hub - 2 * edge)
+    page.shape("ellipse", inner, "accent1")
+    if page.icons:
+        half = hub * 40 // 100
+        spot = (left + (hub - half) // 2, middle - half // 2, half, half)
+        page.icon(None, spot, ink(page.colors, "accent1"))
+    for place, pair in enumerate(pairs):
+        y = start + place * (tall + GAP // 2)
+        page.shape("rect", (stem, y + tall // 2 - thick // 2, x - stem, thick), line)
+        frame = page.write(
+            (x + disc // 2, y, room, tall),
+            pair_parts(page, pair, size),
+            fill=page.card,
+            anchor="ctr",
+        )
+        frame._txBody.bodyPr.set("lIns", str(disc // 2 + PAD))
+        page.badge(
+            place, (x, y + (tall - disc) // 2, disc, disc), ACCENTS[(place + 1) % 4]
+        )
+
+
+def pair_parts(page, pair, size):
+    """The paragraphs of a heading with its text on a card."""
+    head, text = pair
+    color = ink(page.colors, page.card)
+    heading = [(head, size + 2, True, color)] if head else []
+    return [*heading, (text, size, False, color)]
+
+
+def fill_side(page, data, part, on_left):
+    """Cover one side of a slide with a picture; the longer way is cut, not stretched."""
+    from pptx.util import Emu
+
+    from src.infrastructure.office_create_worker import png_bytes
+
+    wide, tall = style.SLIDE_WIDTH, style.SLIDE_HEIGHT
+    data, across, down = png_bytes(data)
+    picture = page.slide.shapes.add_picture(
+        io.BytesIO(data), Emu(0 if on_left else wide - part), 0, Emu(part), Emu(tall)
+    )
+    ratio = (across / max(down, 1)) / (part / tall)
+    if ratio > 1:
+        picture.crop_left = picture.crop_right = (1 - 1 / ratio) / 2
+    else:
+        picture.crop_top = picture.crop_bottom = (1 - ratio) / 2
+
+
+def draw_picture_cover(deck, design, item, images):
+    """A cover with a picture on its right half and the title on a ground of the design."""
+    page = Page(deck, design, PHOTO, item["title"], COVER_SIZES)
+    wide, tall = style.SLIDE_WIDTH, style.SLIDE_HEIGHT
+    part = wide * 47 // 100
+    on_left = photo_on_left(design)
+    fill_side(page, images[item["image"]], part, on_left)
+    edge = part if on_left else wide - part - 70000
+    page.shape("rect", (edge, 0, 70000, tall), "accent1")
+    write_subtitle(page.slide.placeholders[2], item["subtitle"], page.page)
+    if item["notes"]:
+        page.slide.notes_slide.notes_text_frame.text = item["notes"]
+
+
+def write_subtitle(placeholder, text, page):
+    """The lines under the title of a cover, or no box at all."""
+    if not text:
+        placeholder.element.getparent().remove(placeholder.element)
+        return
+    placeholder.text = text
+    box, sizes = emu(page["subtitle"]), style.SUBTITLE_SIZES
+    size = style.fitting_size(text.split("\n"), sizes, box[2], box[3])
+    if size != sizes[0]:
+        style.set_size(placeholder.text_frame, size)
 
 
 def fill_list(placeholder, items, box, sizes=style.BODY_SIZES, size=None):
@@ -543,6 +847,7 @@ def fill_list(placeholder, items, box, sizes=style.BODY_SIZES, size=None):
 
 def draw_columns(page, item):
     """Two lists, each on its own panel with a colored edge."""
+    item = item | {key: column_texts(item, key) for key in ("left", "right")}
     sides = halves(page.body)
     sizes = [
         style.fitting_size(
@@ -570,11 +875,13 @@ def draw_columns(page, item):
         if not item[key]:
             placeholder.element.getparent().remove(placeholder.element)
             continue
-        fill = page.design["card"]["fill"]
+        fill = page.card
         left, top, width, height = box
         inner = (left + PAD, top + PAD, width - 2 * PAD, height - 2 * PAD)
         style.place(placeholder, *inner)
         fill_list(placeholder, item[key], inner, size=size)
+        if "heads" in item:
+            style.head_first(placeholder.text_frame)
         for kind, where, color in (
             ("rect", (left, top, width, 80000), ACCENTS[place]),
             ("rect", box, fill),
@@ -584,11 +891,9 @@ def draw_columns(page, item):
 
 def draw_picture(page, item, images, form):
     """A picture beside the points: one drawn for the slide fills its side to the edge."""
-    from pptx.util import Emu
+    from src.infrastructure.office_create_worker import place_picture
 
-    from src.infrastructure.office_create_worker import place_picture, png_bytes
-
-    wide, tall = style.SLIDE_WIDTH, style.SLIDE_HEIGHT
+    wide = style.SLIDE_WIDTH
     body = page.slide.placeholders[1]
     title, room = emu(page.page["title"]), page.body
     margin = title[0]
@@ -605,20 +910,7 @@ def draw_picture(page, item, images, form):
             (room[2] - width - GAP, room[3]),
         )
     else:
-        data, across, down = png_bytes(images[item["image"]])
-        picture = page.slide.shapes.add_picture(
-            io.BytesIO(data),
-            Emu(0 if on_left else wide - part),
-            0,
-            Emu(part),
-            Emu(tall),
-        )
-        # Cut the longer side, so the picture is not stretched.
-        ratio = (across / max(down, 1)) / (part / tall)
-        if ratio > 1:
-            picture.crop_left = picture.crop_right = (1 - 1 / ratio) / 2
-        else:
-            picture.crop_top = picture.crop_bottom = (1 - ratio) / 2
+        fill_side(page, images[item["image"]], part, on_left)
         head = (x, title[1], width, title[3])
         style.place(page.head, *head)
         page.fit_title(head, TITLE_SIZES)
@@ -701,7 +993,7 @@ def draw_chart_page(page, item):
         size = style.fitting_size(
             item["points"], CARD_SIZES, side[2] - 2 * PAD, side[3] - 2 * PAD
         )
-        fill = page.design["card"]["fill"]
+        fill = page.card
         color = ink(page.colors, fill) if fill else "dk1"
         page.write(
             side,
@@ -720,6 +1012,8 @@ DRAWN = {
     "numbers": draw_numbers,
     "quote": draw_quote,
     "checks": draw_checks,
+    "cycle": draw_cycle,
+    "branches": draw_branches,
 }
 
 
@@ -729,19 +1023,14 @@ def draw_deck(deck, plan, images):
 
     design, slides = plan["design"], plan["slides"]
     prepare(deck, design)
-    for item, (form, pairs) in zip(slides, deck_forms(slides)):
+    forms = deck_forms(slides)
+    for item, (form, pairs), tone in zip(slides, forms, deck_tones(slides, forms)):
+        if form == "title" and "image" in item:
+            draw_picture_cover(deck, design, item, images)
+            continue
         if form == "title":
             page = Page(deck, design, COVER, item["title"], COVER_SIZES)
-            subtitle = page.slide.placeholders[1]
-            if item["subtitle"]:
-                subtitle.text = item["subtitle"]
-                box = emu(design["cover"]["subtitle"])
-                sizes, lines = style.SUBTITLE_SIZES, item["subtitle"].split("\n")
-                size = style.fitting_size(lines, sizes, box[2], box[3])
-                if size != sizes[0]:
-                    style.set_size(subtitle.text_frame, size)
-            else:
-                subtitle.element.getparent().remove(subtitle.element)
+            write_subtitle(page.slide.placeholders[1], item["subtitle"], page.page)
         elif form == "split":
             page = Page(deck, design, SPLIT, item["title"], SPLIT_SIZES)
             fill_list(page.slide.placeholders[1], item["bullets"], page.body)
@@ -755,7 +1044,10 @@ def draw_deck(deck, plan, images):
             page = Page(deck, design, COLUMNS, item["title"], TITLE_SIZES)
             draw_columns(page, item)
         else:
-            page = Page(deck, design, TITLE_ONLY, item["title"], TITLE_SIZES)
+            icons = item.get("icons", ())
+            page = Page(
+                deck, design, TITLE_ONLY, item["title"], TITLE_SIZES, tone, icons
+            )
             if form == "table":
                 draw_table(page, item["table"])
             elif form == "chart":

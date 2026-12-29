@@ -46,6 +46,10 @@ OMITTED = frozenset(
 CONTENT_SECTIONS = frozenset({"article", "main"})
 # Controls are removed only inside a <form>; ASP.NET WebForms and SharePoint wrap the
 # whole page in one <form>, so the form's own text is kept. Outside a form they stay text.
+# A mark stands between two cells of a row. Without it the strength of the French at Điện Biên Phủ
+# ran on from the other column and was given to the Vietnamese (measured 2026-12-29).
+CELLS = frozenset({"td", "th"})
+MOST_SIDE, SIDE_NAME = 300, 30
 FORM_CONTROLS = frozenset({"input", "select", "textarea", "button", "option"})
 
 
@@ -167,6 +171,50 @@ def page_body(root):
     return found[0]
 
 
+def cell_text(cell):
+    """The words of one cell, without styles and scripts."""
+    texts = []
+    for node in cell.iter():
+        if node.tag not in OMITTED:
+            texts.append(node.text or "")
+        if node is not cell:
+            texts.append(node.tail or "")
+    return " ".join(" ".join(texts).split())
+
+
+def said_by(node, sides):
+    """The start of the first row above a cell when its table sets two sides against each other.
+
+    The losses at Điện Biên Phủ stood far below the names of the two armies and were given to
+    the wrong one (measured 2026-12-29). ``sides`` keeps the names, read once for each table.
+    """
+    row = node.getparent()
+    if row is None or [cell.tag for cell in row] != ["td", "td"]:
+        return ""
+    group = row.getparent()
+    if group not in sides:
+        first = next(
+            (
+                line
+                for line in group
+                if line.tag == "tr" and [cell.tag for cell in line] == ["td", "td"]
+            ),
+            row,
+        )
+        names = [cell_text(cell) for cell in first]
+        fit = all(0 < len(name) <= MOST_SIDE for name in names)
+        short = [f"{name} "[: SIDE_NAME + 1].rsplit(" ", 1)[0] for name in names]
+        sides[group] = (first, short if fit and short[0] != short[1] else None)
+    first, names = sides[group]
+    return f"({names[row.index(node)]})" if names and row is not first else ""
+
+
+def next_cell(node):
+    """Whether a table cell follows another one of its row."""
+    before = node.getprevious() if node.tag in CELLS else None
+    return before is not None and before.tag in CELLS
+
+
 def visible_text(body, in_content=False, in_form=False):
     """Yield the body's texts in page order in one pass, leaving the tree as it is.
 
@@ -174,7 +222,7 @@ def visible_text(body, in_content=False, in_form=False):
     empty menus then needed more memory than the host has (2026-12-27).
     """
     # The text on both sides of a dropped element is one run, so it collects in ``parts``.
-    parts = []
+    parts, sides = [], {}
     # (element, inside an article, inside a form, leaving): an explicit stack, not recursion.
     stack = [(body, in_content, in_form, False)]
     while stack:
@@ -187,6 +235,10 @@ def visible_text(body, in_content=False, in_form=False):
         if leaving:
             parts = [node.tail or ""] if node is not body else []
             continue
+        if next_cell(node):
+            yield "|"
+        if node.tag == "td" and (name := said_by(node, sides)):
+            yield name
         parts = [node.text or ""]
         stack.append((node, in_content, in_form, True))
         flags = content_flags(node, in_content, in_form)

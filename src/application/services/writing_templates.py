@@ -22,7 +22,13 @@ from src.application.services.document_templates import (
     supported,
 )
 from src.application.services.form_compose import line, run
-from src.application.services.plan_script import LINE_CAP, NO_QUOTES, ONE_LINE
+from src.application.services.plan_script import (
+    LINE_CAP,
+    NO_QUOTES,
+    NO_SPEECH,
+    ONE_LINE,
+    SPOKEN_LINE,
+)
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[3] / "configs/writing_templates"
@@ -451,12 +457,24 @@ def story_plan_task(template, count):
     )
 
 
-def scene(low, high, last):
+def told_texts(least, most, pairs):
+    """What a story tells: paragraphs, or stretches of telling and labelled speech."""
+    shape = texts(least, most, NO_QUOTES)
+    if pairs:
+        # A stretch holds some three paragraphs.
+        shape |= dict(minItems=2, maxItems=max(2, round(most / 3)))
+    telling = {"type": "string", "pattern": NO_SPEECH}
+    said = {"type": "string", "pattern": SPOKEN_LINE}
+    items = story_speech.stretch(pairs, telling, said) if pairs else shape["items"]
+    return shape | {"items": items}
+
+
+def scene(low, high, last, pairs=()):
     """The schema of one scene, with a slot of its own for the end of the story."""
     least = max(3, low // 90)
-    shape = {"doan": texts(least, max(least + 4, high // 22), NO_QUOTES)}
+    shape = {"doan": told_texts(least, max(least + 4, high // 22), pairs)}
     if last:
-        shape[ENDING] = texts(1, 3, NO_QUOTES)
+        shape[ENDING] = told_texts(1, 3, pairs)
     return strict(shape)
 
 
@@ -528,7 +546,7 @@ def scene_task(template, plan, index, before, words):
     text += (
         f"\nChỉ viết cảnh {index + 1}. Nơi và lúc: {current['o_dau']}. Việc: {current['viec']}. "
         f"Sau cảnh này: {current['thay_doi']}.\n"
-        f'"doan" là các đoạn của cảnh, khoảng {words} chữ. {STORY_NOTE}'
+        f'"doan" là các đoạn của cảnh, khoảng {words} chữ. {VOICE_NOTE if plan[SPEECH_PAIRS] else STORY_NOTE}'
         + speech_note(plan[SPEECH_PAIRS])
     )
     if last:
@@ -547,18 +565,18 @@ def told_end(lines, ending):
     )
 
 
-def scenes(count, low, high):
+def scenes(count, low, high, pairs=()):
     """The schema of the scenes: a slot each, too short to go round in circles in.
 
     One long list let CORE tell the same scene again and again until the answer was cut
     (2026-12-28); a slot that ends sends it on to the next event of its plan.
     """
     least = max(2, low // count // 90)
-    slot = texts(least, max(least + 3, high // count // 25), NO_QUOTES)
+    slot = told_texts(least, max(least + 3, high // count // 25), pairs)
     # A slot of its own for the end: a scene that met its limit left the story hanging.
     return strict(
         {f"canh_{number}": slot for number in range(1, count + 1)}
-        | {ENDING: texts(1, 3, NO_QUOTES)}
+        | {ENDING: told_texts(1, 3, pairs)}
     )
 
 
@@ -760,6 +778,17 @@ SECONDS = {"type": "string", "pattern": r"^\d{1,3}$"}
 STORY_NOTE = (
     "Mỗi đoạn kể là một phần tử; mỗi câu nói của nhân vật là một phần tử riêng, bắt đầu bằng "
     "dấu gạch ngang, ví dụ “- Con về rồi đây.”, không kèm lời kể."
+)
+VOICE_NOTE = (
+    "Mỗi phần tử là một quãng của cảnh, gồm hai phần. "
+    f'"{story_speech.TOLD}": đoạn kể, chỉ có lời người kể, không có câu nào nhân vật nói ra. '
+    f'"{story_speech.SAID}": những câu nhân vật nói với nhau ngay sau đoạn kể đó, theo thứ tự, '
+    "để rỗng khi không ai nói. "
+    f'Mỗi câu: "{story_speech.VOICE}" chọn trước, đúng người nói và người nghe, trong ngoặc là từ người nói tự '
+    f'xưng rồi từ gọi người nghe; "{story_speech.WORDS}" chỉ là lời người đó nói, dùng đúng hai từ ấy, không '
+    "kèm lời kể. Khi có hai người trở lên thì phần lớn các quãng có hai đến năm câu, câu sau đáp "
+    "câu trước. Mỗi câu là một ý trọn vẹn, tự nhiên như người thật nói, cho biết thêm điều mới về việc đang xảy ra; "
+    "không nói một hai chữ, không nhại lại câu trước."
 )
 SCENE_NOTE = (
     "Mỗi cảnh kể một việc mới từ lúc bắt đầu tới lúc xong, không kể lại việc, câu nói hay hình "

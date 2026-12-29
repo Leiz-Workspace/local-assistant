@@ -646,3 +646,127 @@ def test_lines_left_open_are_no_repetition():
     assert not plan_review.repeated_points(dict(slides=[slide]))
     slide["bullets"] += ["Phục vụ nhanh", "Phục vụ nhanh"]
     assert plan_review.repeated_points(dict(slides=[slide])) == ["Ý kiến tiêu biểu"]
+
+
+def test_a_chart_keeps_the_figures_of_a_page_of_this_turn():
+    """The losses at Điện Biên Phủ were read on the web and then emptied."""
+    body = [dict(name="Tử trận", values=[2293]), dict(name="Mất tích", values=[1729])]
+    plan = plan_of(chart_slide(body=body))
+    page = "2.293 tử trận, 1.729 mất tích, viện trợ ba tỷ đồng"
+    kept, lines = deck_figures.with_given_figures(plan, "làm slide", read=page)
+    assert kept["slides"][0]["chart"]["rows"] == body and lines == []
+    body[1]["values"] = [1800]
+    plan = plan_of(chart_slide(body=body))
+    kept, _ = deck_figures.with_given_figures(plan, "làm slide", read=page)
+    assert kept["slides"][0]["table"][1:] == [["Tử trận", "2.293"], ["Mất tích", "……"]]
+
+
+def figures(*entries):
+    """The chart as the planner writes it: every figure with both its names."""
+    keys = ("name", "series", "value")
+    slide = chart_slide()
+    slide["chart"] = dict(
+        kind="column",
+        unit="triệu đồng",
+        figures=[dict(zip(keys, entry, strict=True)) for entry in entries],
+    )
+    return slide
+
+
+@pytest.mark.parametrize(
+    "entries,series,drawn",
+    [
+        (
+            [("Q1", "Thu", 120), ("Q2", "Thu", 150), ("Tổng", "Thu", 270)],
+            ["Thu"],
+            [("Q1", [120]), ("Q2", [150])],
+        ),
+        # The names stand in the place of what is measured.
+        (
+            [("Doanh thu", "Q1", 120), ("Doanh thu", "Q2", 150)],
+            ["Doanh thu"],
+            [("Q1", [120]), ("Q2", [150])],
+        ),
+        (
+            [("Q1", "Thu quý 1", 120), ("Q2", "Thu quý 2", 150)],
+            ["Doanh thu quý 4"],
+            [("Q1", [120]), ("Q2", [150])],
+        ),
+        (
+            [("Q1", "Thu", 9), ("Q1", "Chi", 5), ("Q2", "Chi", 6), ("Q2", "Thu", 8)],
+            ["Thu", "Chi"],
+            [("Q1", [9, 5]), ("Q2", [8, 6])],
+        ),
+        # A total alone with one part is all there is.
+        (
+            [("Q4", "Thu", 190), ("Tổng", "Thu", 595)],
+            ["Thu"],
+            [("Q4", [190]), ("Tổng", [595])],
+        ),
+    ],
+)
+def test_figures_that_carry_both_names_become_series_and_rows(entries, series, drawn):
+    """Measured 2026-12-29: the deck of a café showed one of the four quarters it was given."""
+    chart = mended(figures(*entries))["chart"]
+    assert chart["series"] == series
+    assert [(row["name"], row["values"]) for row in chart["rows"]] == drawn
+
+
+def test_a_figure_that_is_missing_leaves_its_row_out():
+    entries = [("Q1", "Thu", 9), ("Q1", "Chi", 5), ("Q2", "Thu", 8), ("Q2", "Chi", 6)]
+    chart = mended(figures(*entries, ("Q3", "Thu", 7)))["chart"]
+    assert [row["name"] for row in chart["rows"]] == ["Q1", "Q2"]
+
+
+def test_the_nearest_title_beats_the_number_of_the_model():
+    """ "Kế hoạch năm 2027" was numbered as the plan for the year that is over, and emptied."""
+    outline = LIBRARY["khung-bao-cao-kinh-doanh"]
+    number = {item["title"]: n for n, item in enumerate(outline["slides"], 1)}
+    over, ahead = number["Thực hiện so với kế hoạch"], number["Kế hoạch kỳ tới"]
+    slides = [
+        dict(title="Kế hoạch năm 2027", part=over, bullets=["Quý 1: thêm món mới"]),
+        dict(title="Bức tranh chung", part=over, bullets=["Đạt: 80%"]),
+    ]
+    assert deck_outlines.lines_of(slides, outline, {over}) == [ahead, over]
+    plan = deck_outlines.with_open_details(
+        dict(slides=slides), outline, {over}, lambda text: False
+    )
+    assert plan["slides"][0]["bullets"] == ["Quý 1: thêm món mới"]
+    assert plan["slides"][1]["bullets"] == ["Đạt: ……"]
+
+
+def test_a_table_says_nothing_twice():
+    """A hot line stood in five rows of a slide, three of them without a number."""
+    head = ["Tên dịch vụ", "Số điện thoại"]
+    child = "Tổng đài Bảo vệ Trẻ em"
+    rows = [["Trạm y tế", "……"], ["Trạm y tế", "……"], ["Cấp cứu", "115"]]
+    rows += [[child, "111"], [child, "……"], [child, "……"]]
+    plan = {
+        "slides": [{"title": "Số cần nhớ", "table": [head, *rows]}, {"title": "Hết"}]
+    }
+    kept = deck_outlines.without_repeats(plan)["slides"]
+    assert kept[0]["table"] == [head, rows[0], rows[2], rows[3]] and kept[1] == {
+        "title": "Hết"
+    }
+    # Two sales of one thing are two rows, and a row without a name is left to its writer.
+    sales = [["Hàng", "Tiền"], ["Sữa", "10"], ["Sữa", "20"], ["", ""], ["", "5"]]
+    plan = {"slides": [{"title": "Bán", "table": sales}]}
+    assert deck_outlines.without_repeats(plan)["slides"][0]["table"] == sales
+
+
+def test_a_slide_has_few_enough_points_to_be_read():
+    """Sixteen points stood on each of four slides for children (measured 2026-12-29)."""
+
+    def most(request):
+        schema = deck_outlines.readable(response_schema("pptx"), request)
+        return {
+            key: layout["properties"][key]["maxItems"]
+            for layout in schema["properties"]["slides"]["items"]["anyOf"]
+            for key in ("bullets", "left", "right")
+            if key in layout["properties"]
+        }
+
+    lean, room = dict(bullets=6, left=5, right=5), dict(bullets=8, left=8, right=8)
+    assert most("slide về vòng tuần hoàn của nước cho lớp 5") == lean
+    assert most("làm slide nội quy gồm 8 điểm") == room
+    assert most("Đưa văn bản này lên slide. " + "Nội dung. " * 80) == room

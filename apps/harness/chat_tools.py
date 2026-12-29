@@ -283,6 +283,8 @@ class ToolCall:
     pages: tuple = ()
     # When the bound of the running tool ends, on the clock of the event loop (tool_time).
     ends: float | None = None
+    # CORE read the "tranh" or "hình ảnh" of the request as no picture in the file (picture_ask).
+    no_picture: bool = False
 
 
 @dataclass

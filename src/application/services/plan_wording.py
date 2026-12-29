@@ -448,9 +448,10 @@ def without_invented_email(text, source):
     return EMAIL.sub(mend, text)
 
 
+# "1900 124" on a slide was no line at all (measured 2026-12-29), so short ones count too.
 # A line of nine to eleven digits that starts like a Vietnamese one, or a 1800 or 1900 line.
 PHONE = re.compile(
-    r"(?<![\w.,/+-])(?:(?:\+84|\(?0\d{1,3}\)?)(?:[ .-]?\d){6,9}|1[89]00(?![ .-]?(?:19|20)\d\d(?!\d))(?:[ .-]?\d){4,6})(?![\w/]|[.,]\d)"
+    r"(?<![\w.,/+-])(?:(?:\+84|\(?0\d{1,3}\)?)(?:[ .-]?\d){6,9}|1[89]00(?![ .-]?(?:19|20)\d\d(?!\d))(?:[ .-]?\d){3,6})(?![\w/]|[.,]\d)"
 )
 
 

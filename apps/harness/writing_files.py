@@ -233,7 +233,9 @@ class Writer:
         lines, seen, ends = [], [], False
         for index in range(count):
             last = index + 1 == count
-            schema = writing.scene(low // count, high // count, last)
+            schema = writing.scene(
+                low // count, high // count, last, plan[writing.SPEECH_PAIRS]
+            )
             before = " ".join(" ".join(lines).split()[-SCENE_TAIL:])
             text = writing.scene_task(
                 self.template, plan, index, before, (low + high) // 2 // count
@@ -246,7 +248,13 @@ class Writer:
                     heat,
                 )
                 marks = list(seen)
+                answer = {
+                    key: story_speech.unvoiced(answer[key], plan[writing.SPEECH_PAIRS])
+                    for key in answer
+                }
                 body = [line for key in answer for line in answer[key]]
+                if plan[writing.TELLER] == "xung_toi":
+                    body = story_speech.one_teller(body)
                 told = writing.story_lines(writing.plain_list(body), marks)
                 if best is None or writing.word_count(told) > writing.word_count(
                     best[0]
@@ -280,7 +288,7 @@ class Writer:
                     schema=story_speech.pair_schema(told),
                     now=self.now,
                 )
-            return story_speech.pairs_from(told, json.loads(raw))
+            return story_speech.pairs_from(told, json.loads(raw), self.request)
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -604,8 +612,9 @@ class Writer:
                 for number, name in enumerate(current["sections"], 1)
             )
             task += f" {writing.ENDING} là một đến ba đoạn khép lại chương."
-            task += f" {writing.SCENE_NOTE} {writing.STORY_NOTE}"
-            task += writing.speech_note(outline.get(writing.SPEECH_PAIRS, ()))
+            pairs = outline.get(writing.SPEECH_PAIRS, ())
+            how = writing.VOICE_NOTE if pairs else writing.STORY_NOTE
+            task += f" {writing.SCENE_NOTE} {how}{writing.speech_note(pairs)}"
         if index + 1 < len(chapters):
             task += " Không viết sang việc của chương sau."
         else:
@@ -622,9 +631,14 @@ class Writer:
         ]
         headings = outline["chapters"][index]["sections"]
         if self.template["look"] == "truyen":
-            shape = writing.scenes(len(headings), *self.template["words"])
+            pairs = outline.get(writing.SPEECH_PAIRS, ())
+            shape = writing.scenes(len(headings), *self.template["words"], pairs)
             answer, _ = await self.ask(messages, shape)
-            told = [text for scene in answer.values() for text in scene]
+            told = [
+                text
+                for scene in answer.values()
+                for text in story_speech.unvoiced(scene, pairs)
+            ]
             return writing.story_lines(writing.plain_list(told), seen)
         # Asked for all sections in one answer, CORE told them all in the first and again in
         # their own places (measured 2026-12-29).
@@ -832,6 +846,7 @@ async def written_file(tools, call, owner=None):
             writer = Writer(inference, call, template, now)
             values, missing = await writer.write()
             if found:
+                values = knowledge.corrected(values, ())
                 text = "\n".join(writing.all_text(Writer.parts(values)))
                 changes = await knowledge.checked(call, inference, found, text, now)
                 values = knowledge.corrected(values, changes)

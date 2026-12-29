@@ -94,3 +94,11 @@ test("previewView carries the flag per sheet and keeps normalizePreview's valida
   assert.equal(previewView(null), null);
   assert.equal(previewView({ kind: "text", text: "a", rows_partial: true }).rowsPartial, undefined);
 });
+
+test("a title runs over the empty cells beside it and data cells stay as they are", async () => {
+  const { rowCells } = await import("../apps/harness/static/aevra/ui/preview.js");
+  assert.deepEqual(rowCells(["BẢNG LƯƠNG", "", ""]), [{ text: "BẢNG LƯƠNG", span: 3 }]);
+  assert.deepEqual(rowCells(["", "Người lập", ""]), [{ text: "", span: 1 }, { text: "Người lập", span: 2 }]);
+  assert.deepEqual(rowCells(["1", "Hùng", ""]).map((cell) => cell.span), [1, 1, 1]);
+  assert.deepEqual(rowCells(["", ""]).map((cell) => cell.span), [1, 1]);
+});

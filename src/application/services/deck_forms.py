@@ -11,6 +11,8 @@ import re
 
 from src.application.services.file_claim_guard import fold
 
+# The forms whose texts are drawn as shapes, so their ground can change.
+DRAWN_FORMS = ("cards", "rows", "steps", "tiles", "checks", "cycle", "branches")
 HEAD_CHARS, CARD_CHARS, TILE_CHARS = 48, 190, 110
 NUMBER_CHARS = 16
 HEADED = re.compile(r"^([^:]{2,%d}?)\s*:\s+(\S.*)$" % HEAD_CHARS, re.S)
@@ -35,6 +37,11 @@ UNIT = r"(?:%|\s?(?:tỷ|triệu|nghìn|người|lượt|hộ|ngày|giờ|năm|k
 LEADING = re.compile(rf"^(\d[\d.,]*{UNIT})\s+(\S.*)$")
 QUOTED = re.compile(r"^[“\"«](.{8,280})[”\"»]\s*(?:[-–—]\s*(.{2,80}))?$", re.S)
 LISTS = ("tiles", "split", "checks", "list")
+# What the host may be told about the points of a slide: stages that lead back to the first, one
+# after the other, parts of one whole, or nothing of the kind (ADR-247).
+SHOWS = ("cycle", "steps", "branches", "plain")
+# More than five parts, or longer ones, came out in letters too small to read.
+DIAGRAM_CHARS, DIAGRAM_POINTS = 95, 5
 
 
 def headed(item):
@@ -63,7 +70,7 @@ def figures(pairs, items):
     return found
 
 
-def points_form(title, items, turn):
+def points_form(title, items, turn, show="plain", icons=False):
     """(form, pairs) of a list of points; ``turn`` counts the plain lists before it."""
     if sum(bool(ANSWER.match(item)) for item in items) >= 2:
         return "list", [("", item) for item in items]
@@ -78,7 +85,18 @@ def points_form(title, items, turn):
     numbers = figures(pairs, items) if 2 <= count <= 4 else None
     if numbers:
         return "numbers", numbers
+    if all(item.rstrip().endswith("?") for item in items):
+        # Questions stand in no order that a line of time would show.
+        show = "plain"
+    if show == "steps" and 3 <= count <= 6 and longest <= CARD_CHARS:
+        return show, pairs
+    if show in ("cycle", "branches") and longest <= DIAGRAM_CHARS:
+        if 3 <= count <= DIAGRAM_POINTS:
+            return show, pairs
     timed = heads == count and all(MOMENT.match(fold(head)) for head, _ in pairs)
+    if len({fold(head) for head, _ in pairs}) < heads:
+        # "Quý 3, Quý 3, Quý 1": causes and tasks with their dates, no line of time.
+        timed = False
     if 3 <= count <= 6 and (timed or IN_ORDER.search(fold(title))):
         return "steps", pairs
     if heads == count and 2 <= count <= 6 and longest <= CARD_CHARS:
@@ -86,6 +104,13 @@ def points_form(title, items, turn):
     whole = [("", item) for item in items]
     if count < 2 or longest > TILE_CHARS:
         return ("split" if turn % 2 == 0 and count <= 6 else "list"), whole
+    if icons and 3 <= count <= 8:
+        # A bare list leaves its icons out; the title beside a list still takes its turn.
+        if turn % 3 == 1 and count <= 6:
+            return "split", whole
+        return (
+            "tiles" if count in (3, 6) or turn % 3 == 0 and count < 7 else "checks"
+        ), whole
     choice = LISTS[turn % len(LISTS)]
     if choice == "tiles" and not 3 <= count <= 6:
         choice = "checks" if count > 6 else "split"
@@ -110,6 +135,22 @@ def chart_figures(chart):
     return names, series, "#,##0" + ("." + "0" * places if places else "")
 
 
+def other_form(form, last, pairs):
+    """Another form for a slide that would look like the one before it."""
+    if form != last:
+        return form
+    count, alike = len(pairs), all(head for head, _ in pairs)
+    if form == "cards":
+        return "rows" if count <= 5 else form
+    if form == "rows":
+        return "cards"
+    if form == "branches":
+        return "cards" if alike else "tiles"
+    if form == "tiles":
+        return "checks" if count >= 4 else form
+    return form
+
+
 def deck_forms(slides):
     """[(form, pairs)] of the slides; pairs is empty for forms that show the plan as it is."""
     forms, lists, headed_lists, pictures = [], 0, 0, 0
@@ -123,7 +164,11 @@ def deck_forms(slides):
         else:
             alike = all(headed(item)[0] for item in slide["bullets"])
             turn = headed_lists if alike else lists
-            form, pairs = points_form(slide["title"], slide["bullets"], turn)
+            show = slide.get("show", "plain")
+            form, pairs = points_form(
+                slide["title"], slide["bullets"], turn, show, "icons" in slide
+            )
+            form = other_form(form, forms[-1][0] if forms else "", pairs)
             if form in LISTS:
                 lists += 1
             elif form in ("cards", "rows"):
@@ -132,13 +177,40 @@ def deck_forms(slides):
     return forms
 
 
+def deck_tones(slides, forms):
+    """The ground of each slide: "plain" as the design has it, "soft" or "strong".
+
+    Every page inside a deck had one and the same ground, which the owner found monotonous
+    (2026-12-29). A diagram, big figures, a quotation and the closing page stand out; the rest
+    take turns, and no two strong pages follow each other.
+    """
+    tones, drawn = [], 0
+    for place, (form, _) in enumerate(forms):
+        last = tones[-1] if tones else "plain"
+        tone = "plain"
+        closing = place == len(forms) - 1 and place > 2
+        if form in ("numbers", "quote", "cycle") or (closing and form in DRAWN_FORMS):
+            tone = "strong" if last != "strong" else "soft"
+        elif form in DRAWN_FORMS:
+            drawn += 1
+            tone = "soft" if drawn % 2 == 0 and last != "soft" else "plain"
+        tones.append(tone)
+    return tones
+
+
+def column_texts(slide, key):
+    """One column of a two-column slide: whose side it is, then its points."""
+    heads = slide.get("heads") if slide.get(key) else None
+    return [*([heads[key == "right"]] if heads else ()), *slide.get(key, ())]
+
+
 def shown_texts(slide, form, pairs):
     """The texts of a slide in the order they are drawn, without its title."""
-    if form in ("numbers", "steps", "cards", "rows"):
+    if form in ("numbers", "steps", "cards", "rows", "cycle", "branches"):
         return [part for pair in pairs for part in pair if part]
     if form == "quote":
         return [part for part in reversed(pairs[0]) if part]
     texts = slide.get("subtitle", "").split("\n")
     for key in ("bullets", "left", "right", "points"):
-        texts += slide.get(key, [])
+        texts += column_texts(slide, key)
     return texts + [cell for row in slide.get("table", ()) for cell in row if cell]

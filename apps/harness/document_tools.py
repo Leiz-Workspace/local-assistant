@@ -207,17 +207,20 @@ INSTRUCTIONS = {
     ),
     "pptx": (
         "Host task: write the plan of a PowerPoint slide deck (.pptx) for the user request "
-        "below. Each slide has a layout and a short title: title (subtitle), bullets (1-8 "
-        "short points), two_column (left and right lists of at most 8 points), table (at "
+        "below. Each slide has a layout and a short title: title (subtitle), bullets (3-6 "
+        "short points, up to 8 only when the user gives them), two_column (heads: the two names "
+        "of what stands left and right, such as “Pháp” and “Việt Nam”; left and right lists of 3-5 short points), table (at "
         "most 10 rows of at most 8 short text cells, the first row the column names), chart "
         "(kind: column to compare, line over time, bar for long names, pie for the shares of "
-        "one whole; unit, such as “triệu đồng” or “%”; series: the name of each column of "
-        "figures; rows: a name and one JSON number for every series; up to 3 points beside "
-        "it) or "
+        "one whole; unit, such as “triệu đồng” or “%”; figures: one entry for every "
+        "figure, with name, what stands under the column, such as “Quý 1”, series, what is "
+        "measured, such as “Doanh thu”, and value, one JSON number; no entry for a total; "
+        "up to 3 points beside it) or "
         "image. When the request or the evidence gives two or more figures to compare, show "
         "them in one chart slide, copied exactly and not repeated in a table; never put a "
         "figure in a chart that nobody gave. Optional notes hold the speaker notes. Use 1-30 slides, usually a title "
-        "slide first; one idea per point, no paragraphs on a slide. Slide text is plain "
+        "slide first; one idea per point, no paragraphs on a slide. When the topic is a cycle (of water, of "
+        "a life), one slide lists all its stages in order, one point for each stage. Slide text is plain "
         "text, not Markdown. Facts and figures come only from the request and the attached "
         "evidence; never invent them. Mỗi slide một ý chính, gạch đầu dòng ngắn gọn, chỉ "
         "dùng dữ kiện có trong yêu cầu và nguồn đính kèm. "
@@ -445,6 +448,8 @@ def wants_image(call):
     got the user's photo of a coffee and an old revenue chart. A reply that asks for no file
     itself ("đúng rồi, làm đi") is read with the user's message before it.
     """
+    if getattr(call, "no_picture", False):
+        return False
     asked = getattr(call, "owner_text", "")
     if not asked:
         return mentions_image(request_text(call))
@@ -936,6 +941,15 @@ def with_working(schema):
     }
 
 
+def without_other_phones(kind, decoded, source):
+    """The plan with every phone number the user did not give left open."""
+    return map_content(
+        kind,
+        decoded,
+        lambda text: plan_wording.without_invented_phone(text, source),
+    )
+
+
 async def write_plan(tools, owner, call, kind, images, chosen=None):
     """Ask CORE once for the typed plan and validate it; every failure is a finite code."""
     inference = planner(tools)
@@ -952,6 +966,7 @@ async def write_plan(tools, owner, call, kind, images, chosen=None):
     if outline:
         schema = outlines.shorter(schema, outline)
     if kind == "pptx":
+        schema = outlines.readable(schema, owner_request(call))
         schema = with_slide_count(schema, plan_review.slide_count(owner_request(call)))
         messages = noted_messages(messages, chosen.note)
     if kind == "xlsx":
@@ -1963,13 +1978,14 @@ def slide_sections(slides):
             for key in ("bullets", "left", "right", "points")
             for item in slide.get(key, ())
         ]
+        heads = [" / ".join(slide["heads"])] if slide.get("heads") else []
         subtitle = [slide["subtitle"]] if slide.get("subtitle") else []
         label = f"Slide {number}: {slide['title']}"
         count = f"{len(points)} ý" if points else ""
         if slide.get("left") and slide.get("right"):
             count += f": cột trái {len(slide['left'])}, cột phải {len(slide['right'])}"
         drawn = [deck_figures.chart_words(slide)] if "chart" in slide else []
-        sections.append((label, subtitle + drawn + points, count))
+        sections.append((label, subtitle + heads + drawn + points, count))
     return sections
 
 
@@ -2328,13 +2344,17 @@ async def planned_file(tools, owner, call, kind):
         await keep_needed_pictures(planner(tools), call, owner_request(call))
     from apps.harness import (
         deck_designs,
+        deck_shows,
         deck_outlines,
         file_pictures,
         knowledge,
+        picture_ask,
         sheet_files,
         writing_files,
     )
 
+    if kind in ("docx", "pptx"):
+        await picture_ask.settle(tools, call)
     if kind == "docx" and assistant_flags.doc_templates():
         request = owner_request(call)
         template = document_templates.choose_template(
@@ -2377,25 +2397,36 @@ async def planned_file(tools, owner, call, kind):
         now = tools.clock()
         found = await knowledge.gathered(tools, owner, call, planner(tools), now)
     decoded, plan = built or await write_plan(tools, owner, call, kind, images, chosen)
+    if kind == "pptx":
+        # Only from the user: a deck on dengue fever for one quarter gave the hot line of a
+        # hospital in another province, read on the web (measured 2026-12-29).
+        decoded = without_other_phones(kind, decoded, source)
+        decoded = outlines.without_repeats(decoded)
+        plan = validate_plan(kind, decoded, allow_images=bool(images))
     if found:
-        text = "\n".join(content_texts(kind, decoded))
-        changes = await knowledge.checked(call, planner(tools), found, text, now)
+        decoded = knowledge.corrected(decoded, ())
+        plan = validate_plan(kind, decoded, allow_images=bool(images))
+        text = "\n".join([*knowledge.titles(decoded), *content_texts(kind, decoded)])
+        changes = await knowledge.checked(
+            call,
+            planner(tools),
+            found,
+            text,
+            now,
+            knowledge.cells(decoded),
+            knowledge.points_under(decoded),
+        )
         fixed = knowledge.corrected(decoded, changes)
+        if kind == "pptx":
+            # The check put a hospital's number back from the page (measured 2026-12-29).
+            fixed = without_other_phones(kind, fixed, source)
         with contextlib.suppress(OfficePlanError):
             plan = validate_plan(kind, fixed, allow_images=bool(images))
             decoded = fixed
     charted = []
     if kind == "pptx":
-        # Only from the user: a deck on dengue fever for one quarter gave the hot line of a
-        # hospital in another province, read on the web (measured 2026-12-29).
-        decoded = map_content(
-            kind,
-            decoded,
-            lambda text: plan_wording.without_invented_phone(text, source),
-        )
-        plan = validate_plan(kind, decoded, allow_images=bool(images))
         decoded, charted = deck_figures.with_given_figures(
-            decoded, source, chosen.sample
+            decoded, source, chosen.sample, found.text if found else ""
         )
         if left := outlines.open_slides(decoded):
             charted.append(
@@ -2430,17 +2461,21 @@ async def planned_file(tools, owner, call, kind):
         for identifier in dict.fromkeys(plan_images(kind, plan)):
             data = await file_io(read_image, store, owner, identifier, allowed)
             blobs.append((identifier, data))
-    review = plan.get("review", ())
+    review, look = plan.get("review", ()), ""
+    if kind == "pptx":
+        # The look comes first: its cover has room for a picture, the classic one has not.
+        design, look = await deck_designs.chosen_design(tools, call, plan)
+        if design:
+            decoded = {**decoded, "design": design}
+            plan = {**plan, "design": design}
     decoded, plan, drawn, lines = await file_pictures.with_pictures(
         tools, call, kind, decoded, plan, drawing
     )
     if lines:
         plan = {**plan, "review": [*lines, *review]}
-    if kind == "pptx":
-        design, line = await deck_designs.chosen_design(tools, call, plan)
-        if design:
-            decoded = {**decoded, "design": design}
-            plan = {**plan, "review": [*plan.get("review", ()), line]}
+    if look:
+        decoded = await deck_shows.with_shows(tools, call, decoded)
+        plan = {**plan, "review": [*plan.get("review", ()), look]}
     try:
         content, _ = await tools.office.create(kind, decoded, [*blobs, *drawn])
     except OfficeWorkerError as error:

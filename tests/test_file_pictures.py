@@ -9,7 +9,8 @@ from PIL import Image
 
 from apps.harness import file_pictures, image_tool
 from src.application.services.office_plan_contract import OfficePlanError, validate_plan
-from src.infrastructure.office_create_worker import build_pptx
+from src.application.services import deck_design
+from src.infrastructure.office_create_worker import build_pptx, create
 
 READY = SimpleNamespace(readiness=lambda: SimpleNamespace(ready=True))
 DECK = {
@@ -78,7 +79,7 @@ def painter(monkeypatch):
 @pytest.mark.parametrize(
     "words, kind, asked, attached, wanted",
     [
-        ("Tạo slide về Đà Lạt", "pptx", False, (), 3),
+        ("Tạo slide về Đà Lạt", "pptx", False, (), 4),
         ("Tạo slide về Đà Lạt, không cần ảnh", "pptx", False, (), 0),
         ("tao slide khong co hinh minh hoa", "pptx", True, (), 0),
         ("Viết file word về cây xanh", "docx", False, (), 0),
@@ -232,3 +233,36 @@ async def test_the_answer_is_told_when_no_slide_can_hold_a_picture(painter):
             tools_with(choice=[]), call, "pptx", deck, plan, 3
         )
         assert blobs == [] and len(lines) == told
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "choice, most, pictured",
+    [
+        ([(1, "a lake at dawn"), (3, "a market")], 3, [0, 2]),
+        # CORE forgot the cover: the last page gives way to it.
+        ([(2, "a lake"), (3, "a market")], 2, [0, 1]),
+        ([(2, "a lake")], 3, [0, 1]),
+    ],
+)
+async def test_the_cover_of_a_designed_deck_always_gets_a_picture(
+    painter, choice, most, pictured
+):
+    design = deck_design.library()["hoc-duong"]
+    _, plan, blobs, lines = await illustrate(
+        "pptx", {**DECK, "design": design}, choice, most
+    )
+    assert [n for n, s in enumerate(plan["slides"]) if "image" in s] == pictured
+    assert "slide 1," in lines[0]
+    from pptx import Presentation
+
+    cover = Presentation(io.BytesIO(create("pptx", plan, dict(blobs))[0])).slides[0]
+    (picture,) = [shape for shape in cover.shapes if shape.shape_type == 13]
+    assert cover.shapes.title.text == plan["slides"][0]["title"]
+    title = cover.shapes.title
+    beside = title.left + title.width <= picture.left
+    assert beside or picture.left + picture.width <= title.left
+
+
+def test_the_classic_look_has_no_room_on_its_cover():
+    assert 0 not in file_pictures.places("pptx", validate_plan("pptx", DECK), 4)

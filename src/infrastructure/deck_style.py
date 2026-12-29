@@ -141,6 +141,17 @@ def set_size(frame, size):
             run.font.size = Pt(size)
 
 
+def head_first(frame):
+    """Show the first line of a list as the heading of its column: bold, without a bullet."""
+    first = frame.paragraphs[0]
+    for run in first.runs:
+        run.font.bold = True
+    shape = first._p.get_or_add_pPr()
+    shape.set("marL", "0")
+    shape.set("indent", "0")
+    shape.insert(0, etree.fromstring(f"<a:buNone {NAMES}/>"))
+
+
 def place(shape, left, top, width, height):
     """Set the four values at once: a placeholder with only some of them is broken."""
     shape.left, shape.top, shape.width, shape.height = left, top, width, height

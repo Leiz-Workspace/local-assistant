@@ -22,6 +22,7 @@ import re
 import struct
 import subprocess
 import tempfile
+from pathlib import Path
 import threading
 import time
 
@@ -136,7 +137,11 @@ def worker_command(arguments):
     del command[index : index + 2]
     index = command.index("--remount-ro")
     assert command[index + 1] == "/"
-    extra = ["--dir", "/etc"]
+    # The outlines of the icons of a deck: public data, the one file beside the code it needs.
+    icons = "configs/deck_icons.json"
+    extra = ["--dir", "/app/configs", "--ro-bind"]
+    extra += [str(Path(__file__).resolve().parents[2] / icons), f"/app/{icons}"]
+    extra += ["--dir", "/etc"]
     for path in ("/etc/fonts", "/etc/libreoffice"):
         if os.path.isdir(path):
             extra += ["--ro-bind", path, path]

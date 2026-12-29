@@ -38,6 +38,17 @@ SONG_QUESTION = (
     "instruction with no object of its own is about the song.\n"
     + "\n".join(f"{kind}: {meaning}." for kind, meaning in SONG_KINDS.items())
 )
+# What a message that names a kind of file is about, when no rule saw a request for one.
+FILE_KINDS = {
+    "new_file": "it asks for a new file, or is just the kind of file and what goes in it, "
+    "such as “excel điểm lớp 6A: An 8, Bình 7” or “slide về rừng ngập mặn”",
+    "old_file": "it is about a file that exists already: read, open, summarize, change or "
+    "convert it, or ask what is in it",
+    "how_to": "it asks how a program, a function or a kind of file works, how to make one "
+    "oneself, what it costs, which is better, or what goes wrong with it",
+    "in_chat": "it asks for the answer in the chat, or says that no file is wanted",
+    "chat": "it only tells something, and asks for no file",
+}
 CLIP_SCHEMA = {
     "type": "object",
     "properties": {
@@ -214,6 +225,54 @@ async def ask(inference, kind, question, schema, data):
         )
         return None
     return answer
+
+
+def file_question(kinds):
+    """(question, schema) on the file a message names; ``kinds`` are the ones it names."""
+    question = (
+        "Choose what the user's message to an assistant that can make files is about. "
+        "Vietnamese may be typed without accents, and people often leave the verb out.\n"
+        + "\n".join(f"{kind}: {meaning}." for kind, meaning in FILE_KINDS.items())
+        + "\nfiles: the kinds of new file asked for, empty when there is none."
+    )
+    schema = {
+        "type": "object",
+        "properties": {
+            "about": {"type": "string", "enum": list(FILE_KINDS)},
+            "files": {
+                "type": "array",
+                "items": {"type": "string", "enum": sorted(kinds)},
+                "maxItems": len(kinds),
+            },
+        },
+        "required": ["about", "files"],
+        "additionalProperties": False,
+    }
+    return question, schema
+
+
+async def wished_files(inference, text, names):
+    """The creation tools of the new files a message asks for without a word that says so.
+
+    Measured 2026-12-29: "excel tổng hợp doanh thu …" got "I can not make an Excel file", since
+    the tool is offered only to a message with a verb. ``names``: the tools of the kinds of file
+    the message names, by which CORE is asked.
+    """
+    kinds = {name.rpartition("_")[2]: name for name in names}
+    if not kinds:
+        return frozenset()
+    question, schema = file_question(kinds)
+    answer = await ask(
+        inference, "file", question, schema, {"user_message": text[:MESSAGE_CHARS]}
+    )
+    if answer is None or answer["about"] != "new_file":
+        LOGGER.info("request_intent kind=file wanted=-")
+        return frozenset()
+    wanted = {kinds[kind] for kind in answer["files"] if kind in kinds}
+    if not wanted and len(kinds) == 1:
+        wanted = set(kinds.values())
+    LOGGER.info("request_intent kind=file wanted=%s", ",".join(sorted(wanted)) or "-")
+    return frozenset(wanted)
 
 
 async def wants_song(inference, text):

@@ -119,3 +119,50 @@ def test_a_month_without_a_day_is_counted_in_its_month():
         cell.get("formula") for row in page["sheets"][0]["rows"] for cell in row
     ]
     assert any(text and "MONTH(" in text and "IF(C" in text for text in formulas)
+
+
+BY_MONTH = [
+    dict(nhom=where, mon="Doanh thu", th=month, tien=paid)
+    for where, month, paid in [
+        ("Hà Nội", 11, 150),
+        ("Hà Nội", 9, 120),
+        ("Huế", 11, 95),
+    ]
+]
+
+
+def by_month(rows):
+    """The workbook of the summary template for these rows."""
+    template = sheet_templates.library()["tong-hop-hai-chieu"]
+    return sheet_templates.workbook(template, {"sheets": {"d": {"rows": rows}}})
+
+
+def test_months_stand_across_when_there_is_one_kind_of_goods():
+    """Measured 2026-12-29: "theo khu vực và tháng" gave one column, "Doanh thu"."""
+    plan = by_month(BY_MONTH)
+    assert table(plan)[1:] == [
+        ["Nhóm (nhân viên, khu vực, bộ phận)", 9, 11, "Tổng cộng"],
+        ["Huế", None, 95, 95],
+        ["Hà Nội", 120, 150, 270],
+        ["Tổng cộng", 120, 245, 365],
+    ]
+    pivot = plan["sheets"][-1]["pivot"]
+    assert pivot["numbers"] is True and pivot["columns"] == ["9", "11"]
+    assert validate_plan("xlsx", plan)
+    # The day gives the month too, and a row without a month keeps the goods across.
+    dated = [row | dict(th=None, ngay=f"2026-{row['th']:02}-05") for row in BY_MONTH]
+    assert table(by_month(dated))[1][1:3] == [9, 11]
+    partly = [*BY_MONTH, dict(nhom="Huế", mon="Doanh thu", tien=1)]
+    assert table(by_month(partly))[1][1:] == ["Doanh thu", "Tổng cộng"]
+
+
+@pytest.mark.skipif(not office_create.ready("xlsx"), reason="needs bwrap")
+@pytest.mark.asyncio
+async def test_the_months_of_the_file_are_numbers():
+    from openpyxl import load_workbook
+
+    content, _ = await OfficeWorker().create("xlsx", by_month(BY_MONTH), [])
+    (found,) = load_workbook(io.BytesIO(content))["PivotTable"]._pivots
+    assert found.colFields[0].x == 3
+    names = found.cache.cacheFields[3].sharedItems._fields
+    assert [getattr(item, "v", None) for item in names] == [9, 11, None]

@@ -257,3 +257,21 @@ def test_the_total_of_the_costs_given_is_not_made_up():
     lines = ["Tổng chi phí: 153 triệu", "Mục tiêu: 250 triệu"]
     items = [item(1, "153 triệu"), item(2, "250 triệu")]
     assert unsupplied(items, lines, source, TODAY) == ["250 triệu"]
+
+
+@pytest.mark.parametrize(
+    "quote,follows",
+    [
+        ("Quý 2 tăng trưởng tốt (+25% so với quý 1)", True),
+        ("Quý 3 giảm nhẹ (-10% so với quý 2)", True),
+        ("Quý 4 chiếm 32% doanh thu", True),
+        ("Quý 2 tăng 60% so với quý 1", False),
+        ("Đạt 750 triệu (tăng 26% so với 2026)", False),
+        ("Khách hài lòng 25%", False),
+    ],
+)
+def test_a_change_between_given_amounts_is_no_invention(quote, follows):
+    source = (
+        "năm 2026: quý 1 120 triệu, quý 2 150 triệu, quý 3 135 triệu, quý 4 190 triệu"
+    )
+    assert detail_check._is_change(quote, source) is follows

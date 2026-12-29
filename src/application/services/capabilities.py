@@ -38,6 +38,9 @@ MUSIC_TOOL_SECONDS = 550
 # A story of several chapters is written one chapter at a time (ADR-238): 700 s for the text,
 # then the ordinary plan and the rendering. Every other document keeps its own shorter bounds.
 WORD_TOOL_SECONDS = 900
+# A deck of facts takes 90-145 s with its search and check (ADR-243) and three pictures up to
+# 180 s more (ADR-233); inside 300 s a slow turn would have lost its pictures.
+DECK_TOOL_SECONDS = 480
 
 
 @dataclass(frozen=True)
@@ -553,7 +556,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "Create a new PowerPoint (.pptx) slide deck from the user's request."
         ),
         # ADR-209 §8: a deck plans and renders with python-pptx.
-        seconds=300,
+        seconds=DECK_TOOL_SECONDS,
         needs_argument=True,
         follow_ups=(),
         creation_kind="PowerPoint (.pptx)",

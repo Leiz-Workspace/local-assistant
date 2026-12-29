@@ -28,6 +28,17 @@ export function previewView(body) {
   return view;
 }
 
+/**
+ * The cells of one row as the table draws them. A title is the only text of its row and runs over
+ * the empty cells to its right, as in Excel; it must not widen the narrow column it stands in.
+ */
+export function rowCells(cells) {
+  const filled = cells.findIndex((cell) => cell !== "");
+  const alone = filled >= 0 && cells.slice(filled + 1).every((cell) => cell === "");
+  if (!alone || filled === cells.length - 1) return cells.map((text) => ({ text, span: 1 }));
+  return [...cells.slice(0, filled).map((text) => ({ text, span: 1 })), { text: cells[filled], span: cells.length - filled }];
+}
+
 export function createPreviewPanel({ onDownload }) {
   const title = h("h2", { class: "preview-title", id: "preview-title" });
   const meta = h("p", { class: "preview-meta" });
@@ -72,7 +83,7 @@ export function createPreviewPanel({ onDownload }) {
     }))) : null;
     const table = h("table", {},
       h("thead", {}, h("tr", {}, h("th", { scope: "col", class: "row-number", text: "" }), sheet.columns.map((column) => h("th", { scope: "col", text: column })))),
-      h("tbody", {}, sheet.rows.map((row) => h("tr", {}, h("th", { scope: "row", class: "row-number", text: String(row.number) }), row.cells.map((cell) => h("td", { text: cell }))))));
+      h("tbody", {}, sheet.rows.map((row) => h("tr", {}, h("th", { scope: "row", class: "row-number", text: String(row.number) }), rowCells(row.cells).map(({ text, span }) => h("td", { text, colspan: span > 1 ? String(span) : null }))))));
     const notes = [];
     if (!sheet.rows.length) notes.push("Trang tính trống.");
     // A CSV cut at its read prefix only knows a lower bound for its row count.

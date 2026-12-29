@@ -15,7 +15,7 @@ def add_pivot(worksheet, source, spec):
         SharedItems,
         WorksheetSource,
     )
-    from openpyxl.pivot.fields import Missing, Text
+    from openpyxl.pivot.fields import Missing, Number, Text
     from openpyxl.pivot.table import (
         DataField,
         FieldItem,
@@ -43,7 +43,8 @@ def add_pivot(worksheet, source, spec):
             data = place == spec["value"]
             shown.append(PivotField(dataField=data or None, showAll=False))
             continue
-        items = [Text(v=name) for name in names]
+        numbers = spec["numbers"] and place == spec["column"]
+        items = [Number(v=int(name)) if numbers else Text(v=name) for name in names]
         drawn = [FieldItem(x=number) for number in range(len(names))]
         if spec["blank"]:
             items.append(Missing())

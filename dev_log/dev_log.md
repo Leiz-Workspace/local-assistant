@@ -10239,6 +10239,15 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đo ba mức với model thật:** suy luận lâu hơn không làm tệp đáng tin hơn. Excel: Fast đúng 2/5, Deep 2/5, Balanced 1/5; Deep chậm gấp nhiều lần và sai kiến thức nặng nhất. Nguyên nhân: 18/20 lượt nghĩ của Balanced bị cắt ở 1.024 token, và model tự làm phép tính mà công thức của app đã làm. Tệp vẫn soạn ở mức Fast, trang cài đặt nói rõ điều đó.
 - **Làm** (nhánh `feat/checked-facts`): tra web trước khi viết và đối chiếu sau khi viết cho bài viết, slide; app định cặp xưng hô của truyện; tải CSV, PDF và định dạng khác; PivotTable gốc của Excel; thêm mẫu tiết kiệm nhiều khoản, lương theo ngày công (kho Excel 167 mẫu); số lượng không lấy từ số tiền; số điện thoại trên slide chỉ lấy từ lời người dùng.
 - **Đã làm thử rồi bỏ:** nối mức suy luận vào bước soạn tệp; soát từng câu thoại sau khi viết (sửa hỏng nhiều hơn sửa đúng).
-- **Test:** 207 tệp test liên quan: 9.332 đạt, 27 bỏ qua, 60 trượt. Cả 60 thuộc nhóm cần dữ liệu riêng hoặc dịch vụ thật không có trong bản sao này (52 oracle, 4 integration, 4 TTS). Giao diện 757/757 đạt. Không chạy cả bộ test trên máy này.
-- **Giới hạn:** truyện là bản nháp, bốn trên bảy truyện còn vài câu lẫn xưng hô; bài viết vẫn có thể sót lỗi kiến thức; PivotTable đã mở bằng LibreOffice, chưa mở bằng Microsoft Excel.
+- **Test:** nhóm test liên quan (`tfiles` chia ba phần): 12.729 đạt, 27 bỏ qua, 61 trượt; một lỗi mới đã sửa và chạy lại riêng thì đạt, còn 60. Cả 60 thuộc nhóm cần dữ liệu riêng hoặc dịch vụ thật không có trong bản sao này (52 oracle, 4 integration, 4 TTS). Giao diện 787/787 đạt. Không chạy cả bộ test trên máy này.
+- **Làm thêm cùng ngày** (ADR-243 quyết định 40–45): ý sai của slide không vá được thì viết lại từ trang nguồn; quan hệ vợ chồng, cha mẹ – con quyết định cặp từ; mẹ chung của hai anh chị em không bị gọi "bà"; bạn cùng lớp giữ "tớ – cậu"; chữ "tranh", "ảnh", "hình" mơ hồ thì hỏi CORE. Lỗi "tranh nhau một suất học bổng" bị hiểu là xin bức tranh chỉ lộ ra khi thử trên giao diện thật.
+- **Giới hạn:** truyện là bản nháp, 38/38 cặp xưng hô đúng nhưng còn khoảng 5% câu thoại lẫn từ (11 truyện, 400 câu); bài viết vẫn có thể sót lỗi kiến thức; PivotTable đã mở bằng LibreOffice, chưa mở bằng Microsoft Excel.
 - **Còn lại:** duyệt merge, khởi động lại, thử trên web.
+
+## 2026-12-29 — ADR-247: slide có sơ đồ, biểu tượng, nền đổi theo trang và bìa có ảnh
+
+- **Yêu cầu của chủ dự án:** slide vẫn đơn điệu dù đã có kho mẫu.
+- **Làm:** 133 biểu tượng Lucide (ISC); vòng tròn cho chu trình, sơ đồ nhánh; nền thường, nhạt, đậm xen nhau; bìa có ảnh vẽ; hai trang liền nhau không cùng kiểu; nhiều nhất 6 ý một trang.
+- **Đo:** 12/12 bộ slide ra tệp, 76–148 giây chưa tính vẽ ảnh; đã xem ảnh của bảy bộ và một bộ làm trên giao diện (271 giây, bốn ảnh vẽ).
+- **Giới hạn:** loại trang và biểu tượng do model chọn, có trang được vẽ thành dòng thời gian dù các ý không nối tiếp nhau.
+- **Còn lại:** duyệt merge, khởi động lại CORE.

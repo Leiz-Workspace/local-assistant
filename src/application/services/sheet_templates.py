@@ -203,6 +203,8 @@ def check_template(template, source):
         kept = {c["key"]: c for c in data.get("columns", ())}
         for key in ("row", "column", "value"):
             require(pivot[key] in kept, f"{where}: pivot {pivot[key]}")
+        require(set(pivot["period"]) == {"field", "month", "day"}, f"{where}: period")
+        require(set(pivot["period"].values()) <= set(kept), f"{where}: period fields")
         # The host adds up what the user gave; a formula has no value before Excel runs.
         require("formula" not in kept[pivot["value"]], f"{where}: pivot value")
         require(pivot["id"] not in ids, f"{where}: pivot id")

@@ -168,6 +168,9 @@ def _numbers(text, years):
     return found
 
 
+COMPARED = re.compile(r"\b(?:so voi|tang|giam|hon|chiem|bang)\b")
+
+
 def _is_today(quote, today):
     """True for the day or the month the file is written on, which nobody has to give."""
     said = re.sub(
@@ -194,6 +197,32 @@ def _is_given_sum(quote, source):
     counts = {int(n) for n in re.findall(r"(?<![\d.,])\d{1,4}(?![\d.,])", source)}
     products = {price * count for price in given for count in counts}
     return said <= given | products | worked_out(list(money(source)))
+
+
+def _is_change(quote, source):
+    """True for "+25% so với quý 1" and "chiếm 32%" that follow from the amounts given.
+
+    Measured 2026-12-29: the changes between four quarters the user gave were called made up.
+    The model often cuts the decimals, so less than one point beside it still counts.
+    """
+    shares = re.findall(r"(\d+(?:[.,]\d+)?)\s*%", quote)
+    rest = re.sub(r"\d+(?:[.,]\d+)?\s*%", " ", quote)
+    given = [one for one in money(source) if one]
+    if not shares or len(given) < 2 or not COMPARED.search(fold(quote)):
+        return False
+    if not _numbers(rest, set()) <= _numbers(source, set()):
+        return False
+    known = {*given, sum(given)}
+    changes = {
+        abs(change)
+        for one in known
+        for other in known - {one}
+        for change in (100 * (one - other) / other, 100 * one / other)
+    }
+    return all(
+        any(abs(float(share.replace(",", ".")) - one) < 1 for one in changes)
+        for share in shares
+    )
 
 
 def _is_worked_out(quote, source):
@@ -305,6 +334,7 @@ def unsupplied(items, lines, source, today, told=(), report=False):
                 or _between(quote, source, today)
                 or _is_given_sum(quote, source)
                 or _is_worked_out(quote, source)
+                or _is_change(quote, source)
             ):
                 continue
         elif item["kind"] in COUNTED:

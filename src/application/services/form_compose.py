@@ -96,6 +96,8 @@ class Page:
         self.kinds = {field["key"]: field for field in all_fields(template)}
         self.blocks = []
         self.signed = False
+        # How many articles the document has, once they are written.
+        self.articles = 0
         # The table that consecutive "row" lines are filling.
         self.table = None
         self.date_line = template.get("options", {}).get("date_line")
@@ -405,9 +407,18 @@ class Page:
         """A heading made of plain text."""
         self.paragraph([run(text, bold=True)], keep_next=True, before_pt=4)
 
+    def pointed(self, text):
+        """A clause without a pointer to an article that this document does not have."""
+
+        def put(match):
+            return match[0] if int(match["number"]) <= self.articles else ""
+
+        return POINTED.sub(put, text) if self.articles else text
+
     def add_articles(self, key):
         """Articles numbered Điều 1, Điều 2 and, inside one, clauses numbered 1, 2, 3."""
         parts = with_fixed(self.kinds.get(key, {}), self.values.get(key))
+        self.articles = len(parts or ())
         for index, part in enumerate(parts or [{}] * 2, 1):
             heading, paragraphs = part.get("heading", ""), part.get("paragraphs", [])
             label = run(f"Điều {index}. ", bold=True)
@@ -423,15 +434,16 @@ class Page:
         """The clauses of one article; the lines after the first are its points a), b)."""
         for number, item in enumerate(paragraphs, 1):
             first, *points = [part.strip() for part in item.split("\n") if part.strip()]
-            first = CLAUSE.sub("", first)
+            first = self.pointed(CLAUSE.sub("", first))
             self.paragraph(f"{number}. {first}" if numbered else first)
             for point in points:
-                self.paragraph(point)
+                self.paragraph(self.pointed(point))
 
     def add_chapters(self, key):
         """Articles numbered through the document, under chapters numbered I, II, III."""
         chapter = 0
         parts = with_fixed(self.kinds.get(key, {}), self.values.get(key))
+        self.articles = len(parts or ())
         for index, part in enumerate(parts or [{}] * 3, 1):
             if part.get("chapter"):
                 shape = dict(align="center", first_line_mm=0, keep_next=True, spacing=1)
@@ -701,6 +713,12 @@ class Page:
 
 
 ARTICLE = re.compile(r"^\s*(?:điều\s+\d+\s*[.:]?)\s*", re.IGNORECASE)
+# "theo quy định tại Điều 10" in a contract of six articles (measured 2026-12-29).
+POINTED = re.compile(
+    r"\s*(?:(?:theo|như|nêu|quy định)\s+){0,3}(?:tại\s+)?(?:(?:điểm \w|khoản \d+)\s+){0,2}"
+    r"(?<!\w)Điều (?P<number>\d+)(?!\d)(?!\s*(?:,?\s*(?:của\s+)?(?:Bộ luật|Luật|Nghị|Thông|Hiến|Pháp|Quy)))"
+)
+
 CLAUSE = re.compile(r"^\s*(?:\d+\s*[.)]|[-–•])\s*")
 
 

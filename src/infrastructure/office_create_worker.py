@@ -1356,6 +1356,7 @@ def build_pptx(plan, images):
     from pptx.enum.text import MSO_ANCHOR
     from pptx.util import Emu
 
+    from src.application.services.deck_forms import column_texts
     from src.infrastructure import deck_style as style
     from src.infrastructure.deck_charts import draw_chart, with_points
 
@@ -1424,10 +1425,11 @@ def build_pptx(plan, images):
         elif layout == "two_column":
             slide = deck.slides.add_slide(layouts[3])
             slide.shapes.title.text = item["title"]
+            lists = {key: column_texts(item, key) for key in ("left", "right")}
             # Both columns get the size of the fuller one.
             size = min(
                 style.fitting_size(
-                    item[key],
+                    lists[key],
                     style.BODY_SIZES,
                     style.COLUMN_WIDTH,
                     height,
@@ -1438,7 +1440,9 @@ def build_pptx(plan, images):
             for index, key in ((1, "left"), (2, "right")):
                 placeholder = slide.placeholders[index]
                 if item[key]:
-                    slide_text(placeholder.text_frame, item[key])
+                    slide_text(placeholder.text_frame, lists[key])
+                    if "heads" in item:
+                        style.head_first(placeholder.text_frame)
                     if size != style.BODY_SIZES[0]:
                         style.set_size(placeholder.text_frame, size)
                 else:
@@ -1512,7 +1516,11 @@ def verify_pptx(data, plan):
 
     from src.infrastructure.office_output_checks import reject, verify_pptx_output
 
-    from src.application.services.deck_forms import deck_forms, shown_texts
+    from src.application.services.deck_forms import (
+        column_texts,
+        deck_forms,
+        shown_texts,
+    )
     from src.infrastructure.deck_charts import shows
 
     checks = verify_pptx_output(data)
@@ -1554,7 +1562,7 @@ def verify_pptx(data, plan):
                 # Each line of a subtitle is a paragraph of its own.
                 item[key].split("\n")
                 if isinstance(item.get(key), str)
-                else item.get(key, [])
+                else column_texts(item, key)
             )
             if compact(value)
         ]

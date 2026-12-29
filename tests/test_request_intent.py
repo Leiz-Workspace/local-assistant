@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from apps.harness import request_intent, routes
+from src.application.services.creation_intent import named_documents
 from src.application.ports.inference import InferenceFailure
 
 CLIP = dict(
@@ -273,3 +274,38 @@ async def test_background_sounds_are_there_unless_refused(reply, sounds, said):
     plain = Answers(CLIP)
     assert (await request_intent.clip_wish(plain, "x")).effects == ""
     assert len(plain.asked) == 1
+
+
+XLSX, DOCX = "sheet.create_xlsx", "doc.create_docx"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer,names,wanted",
+    [
+        (dict(about="new_file", files=["xlsx"]), {XLSX}, {XLSX}),
+        # One kind is named, so that is the one.
+        (dict(about="new_file", files=[]), {XLSX}, {XLSX}),
+        (dict(about="new_file", files=[]), {XLSX, DOCX}, set()),
+        (dict(about="new_file", files=["docx"]), {XLSX, DOCX}, {DOCX}),
+        (dict(about="how_to", files=["xlsx"]), {XLSX}, set()),
+        (dict(about="old_file", files=["docx"]), {DOCX}, set()),
+        ("no JSON", {XLSX}, set()),
+    ],
+)
+async def test_a_file_that_is_named_without_a_verb(answer, names, wanted):
+    """Measured 2026-12-29: "excel tổng hợp doanh thu …" was told no file can be made."""
+    reader = Reader(answer)
+    assert await request_intent.wished_files(reader, "excel chi tiêu", names) == wanted
+    kinds = reader.asked[0][1]["properties"]["files"]["items"]["enum"]
+    assert kinds == sorted(name.rpartition("_")[2] for name in names)
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_names_no_file_costs_no_question():
+    reader = Reader({})
+    names = named_documents("hôm nay trời đẹp, mình nghe nói excellent")
+    assert await request_intent.wished_files(reader, "x", names) == frozenset()
+    assert reader.asked == []
+    assert named_documents("Slide về cá, bản WORD nữa") == {"deck.create_pptx", DOCX}
+    assert named_documents(None) == frozenset()

@@ -9,7 +9,7 @@ from collections import defaultdict
 
 from src.application.services.office_plan_contract import column_letters
 
-KEYS = {"id", "name", "title", "data", "row", "column", "value", "note"}
+KEYS = {"id", "name", "title", "data", "row", "column", "value", "note", "period"}
 # More columns than this can not be read on one screen: the second field is left to the user.
 MOST_ACROSS, MOST_DOWN = 8, 200
 TOTAL = "Tổng cộng"
@@ -22,7 +22,24 @@ def distinct(rows, key):
     named = {}
     for row in rows:
         named.setdefault(str(row[key]).casefold(), str(row[key]))
-    return [named[name] for name in sorted(named)]
+    # Months stand in the order of the year, not of the alphabet.
+    return [
+        named[name]
+        for name in sorted(
+            named, key=lambda name: name.zfill(4) if name.isdigit() else name
+        )
+    ]
+
+
+def with_months(pivot, rows):
+    """The rows with the month Excel works out in the ``period`` field, where it is known."""
+    month, day = pivot["period"]["month"], pivot["period"]["day"]
+    found = []
+    for row in rows:
+        said = str(row.get(day) or "")[:10].split("-")
+        known = int(said[1]) if len(said) == 3 else row.get(month)
+        found.append(row | ({pivot["period"]["field"]: known} if known else {}))
+    return found
 
 
 def fields(pivot, rows):
@@ -31,8 +48,16 @@ def fields(pivot, rows):
     paid = [row for row in rows if row.get(value) is not None]
     if not paid or any(not row.get(down) for row in paid):
         return None
+    period = pivot["period"]["field"]
     if any(not row.get(across) for row in paid):
         across = None
+    elif (
+        len(distinct(paid, across)) == 1
+        and all(row.get(period) for row in paid)
+        and len(distinct(paid, period)) > 1
+    ):
+        # Asked for "theo khu vực và tháng", with "Doanh thu" as the only goods (2026-12-29).
+        across = period
     elif len(distinct(paid, across)) > MOST_ACROSS:
         down, across = (
             (across, down) if len(distinct(paid, down)) <= MOST_ACROSS else (down, None)
@@ -45,6 +70,7 @@ def fields(pivot, rows):
 def pivot_sheet(pivot, page):
     """The decoded sheet of one PivotTable over the rows of a page, or None without data."""
     given = [row["cells"] for row in page.rows if row.get("cells")]
+    given = with_months(pivot, given)
     chosen = fields(pivot, given)
     if chosen is None:
         return None
@@ -73,7 +99,8 @@ def pivot_sheet(pivot, page):
     lines = []
     if across:
         lines.append([{"value": caption, **head}, {"value": titles[across], **head}])
-        names = [*acrosses, TOTAL]
+        numbers = across == pivot["period"]["field"]
+        names = [*(map(int, acrosses) if numbers else acrosses), TOTAL]
     else:
         names = [caption]
     lines.append([{"value": name, **head} for name in (titles[down], *names)])
@@ -108,6 +135,8 @@ def pivot_sheet(pivot, page):
             value=places.index(value),
             rows=downs,
             columns=acrosses,
+            # Months are numbers in the data, and Excel matches them as such.
+            numbers=across == pivot["period"]["field"],
             caption=caption,
             # The empty lines under the data are for more rows; their blank name is hidden.
             blank=len(given) < len(page.rows),

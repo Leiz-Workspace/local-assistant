@@ -16,6 +16,8 @@ from test_chat_tools import FakeFetcher
 
 from apps.harness import chat_tools, document_tools
 from apps.harness.chat_tools import ChatTools, parse_command
+from apps.harness import knowledge
+from src.application.services.deck_outlines import readable
 from src.application.services.office_plan_contract import (
     MAX_SLIDES,
     OfficePlanError,
@@ -310,7 +312,7 @@ async def test_pptx_plans_a_deck_and_stores_a_verified_artifact(store, caplog):
         "color",
     }
     assert call["schema"] == without_east_asian(
-        response_schema("pptx", allow_images=False)
+        readable(response_schema("pptx", allow_images=False), "")
     )
     task = call["messages"][-1]["content"]
     assert task.startswith("Host task: write the plan of a PowerPoint slide deck")
@@ -355,10 +357,12 @@ async def test_pptx_places_only_offered_images(store, monkeypatch):
     )
     assert outcome.code == "create_failed"
     assert office.calls == [("create", "pptx", (image["id"],))]
-    # The first question picks the outline (ADR-242).
-    schema = planner.calls[1]["schema"]
+    # The first question settles the picture word (ADR-243), the second one the outline.
+    schema = planner.calls[2]["schema"]
     assert schema == without_east_asian(
-        response_schema("pptx", allow_images=True, image_ids=(image["id"],))
+        readable(
+            response_schema("pptx", allow_images=True, image_ids=(image["id"],)), ""
+        )
     )
     foreign = dict(plan, slides=[dict(plan["slides"][0], image=str(uuid4()))])
     outcome = await run_turn(
@@ -588,7 +592,7 @@ def test_tool_names_specs_and_parsing():
     # A PDF may hold a story of several chapters, written one at a time (ADR-238).
     for name, registry, seconds in (
         ("pdf", "doc.create_pdf", 960),
-        ("pptx", "deck.create_pptx", 300),
+        ("pptx", "deck.create_pptx", 480),
     ):
         assert chat_tools.TOOLS[name].effect == "A"
         assert chat_tools.TOOLS[name].seconds == seconds
@@ -646,3 +650,34 @@ async def test_create_timeout_and_cancellation_join_the_namespace(caplog):
             await task
     assert "office_worker_cancelled_joined" in caplog.text
     assert not worker.slot.locked()
+
+
+@pytest.mark.asyncio
+async def test_the_check_of_facts_brings_no_phone_number_back(store, monkeypatch):
+    """A hospital's number came back from the page as a correction (measured 2026-12-29)."""
+    line = DECK_PLAN["slides"][1]["bullets"][0]
+    drawn = []
+
+    async def gathered(*_):
+        return knowledge.Found(text="Trang", sources=[dict(title="T", url="https://t")])
+
+    async def checked(*_):
+        return [(line, f"{line} gọi số 0947978115")]
+
+    class Office(FakeOffice):
+        async def create(self, kind, plan, images):
+            drawn.append(plan)
+            return await super().create(kind, plan, images)
+
+    monkeypatch.setattr(knowledge, "gathered", gathered)
+    monkeypatch.setattr(knowledge, "checked", checked)
+    monkeypatch.setattr(office_create, "ready", lambda kind: True)
+    office = Office(created=pptx_bytes([["Aevra"], ["Tính năng"]]))
+    outcome = await run_turn(
+        tools_for(store, Planner(DECK_PLAN), office),
+        "/pptx giới thiệu Aevra",
+        owner=uuid4(),
+    )
+    assert outcome.state == "done", outcome.code
+    said = json.dumps(drawn, ensure_ascii=False, default=str)
+    assert "gọi số ……" in said and "0947978115" not in said

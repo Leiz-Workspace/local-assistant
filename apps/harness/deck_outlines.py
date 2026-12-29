@@ -10,7 +10,7 @@ from src.application.services import deck_outlines, plan_review, template_catalo
 from src.application.services.file_claim_guard import fold
 
 LOGGER = logging.getLogger(__name__)
-SECONDS = 20
+SECONDS = 30
 NONE = "khong"
 TASK = (
     "Host task: choose how a slide deck is built up. Reply with one JSON object.\n"
