@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-29
 
-**Trạng thái:** Chủ dự án duyệt nối ngày 2026-12-29. Mã nằm sau cờ `ASSISTANT_TALKING_FILM_ENABLED`, mặc định tắt; chưa bật trên máy chủ.
+**Trạng thái:** Chủ dự án duyệt nối ngày 2026-12-29. Mã nằm sau cờ `ASSISTANT_TALKING_FILM_ENABLED`, mặc định tắt; đã bật trên máy chủ ngày 2026-12-29 11:46 (PR #390).
 
 **Liên quan:** ADR-235 (clip có lời thoại), ADR-244 (giọng có nhấn nhá), ADR-227 §16 (bỏ lip sync cũ) và O7 (cho phép ComfyUI), ADR-228 §5 (việc GPU cần duyệt).
 
@@ -16,7 +16,7 @@ Wan2.2 chỉ tạo hình câm, nên miệng cử động mà không theo lời. 
 - **Mọi phần khác giữ nguyên:** kịch bản, giọng đọc, ảnh, thẻ duyệt, bộ lọc an toàn, phụ đề, nhạc, tiếng động.
 - **Mỗi cảnh nghe phần tiếng của chính nó.** Cảnh không có ai nói thì nghe im lặng, nên miệng khép.
 - **Cảnh dài** quá 93 khung hình được quay thành hai đoạn chung 13 khung, tối đa 173 khung (6,9 giây).
-- **Độ mạnh của tiếng là 0,35.** Ở mức mặc định 1, miệng há to và chu hẳn ra ở âm "u"; chủ dự án thấy phô trương. Chủ dự án xem ba mức 0,5, 0,35 và 0,2 rồi chọn 0,35 ngày 2026-12-29 (mục 4).
+- **Độ mạnh của tiếng là 0,45.** Ở mức mặc định 1, miệng há to và chu hẳn ra ở âm "u"; chủ dự án thấy phô trương. Chủ dự án xem ba mức 0,5, 0,35 và 0,2 rồi chọn 0,35 (mục 4); sau khi xem clip thật đầu tiên quay ở mức ấy, chủ dự án nâng lên 0,45 cùng ngày 2026-12-29.
 - **Bốn bước lấy mẫu** với adapter DMD, thay vì tám: nhanh gấp đôi, hình không khác thấy được.
 - **Clip quá dài thì quay như cũ.** Phim khớp miệng dài tối đa 1200 khung (48 giây). Dài hơn thì trước hết thử bản đọc thường, vốn hay ngắn hơn, rồi mới dùng Wan2.2 (tối đa 75 giây), và thẻ duyệt nói rõ miệng sẽ không khớp lời.
 - **Thiếu gì thì quay như cũ.** Khi khởi động, thiếu trọng số, chương trình hoặc môi trường thì app dùng Wan2.2; log ghi `talking_film_readiness ready=… reason=…`.
@@ -55,7 +55,9 @@ Lời nhắc hầu như không đổi được khẩu hình: mức 1 với lời
 
 Thời gian được duyệt là 420 giây cộng 1,7 giây mỗi khung, tối đa 2460 giây.
 
-**Giới hạn:** các mức độ mạnh mới so trên một nhân vật và một câu. Chưa có clip thật nào đi qua thẻ duyệt với phim này.
+Clip thật đầu tiên trong app (2026-12-29, mức 0,35): năm người, năm câu, 17 giây; từ lúc duyệt tới lúc xong 12 phút rưỡi; đủ người, không thừa tay.
+
+**Giới hạn:** các mức độ mạnh mới so trên một nhân vật và một câu. Mức 0,45 nằm giữa hai mức đã xem nhưng chưa quay clip nào ở đúng mức ấy; chủ dự án không yêu cầu quay lại.
 
 ## 5. Gỡ bỏ
 

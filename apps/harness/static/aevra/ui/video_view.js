@@ -111,7 +111,7 @@ export function videoForm({ capability, values = {}, pictures = [], upload = nul
     for (const field of [lengthField, pictureField, uploadRow]) if (field) field.hidden = talk.checked;
     prompt.placeholder = talk.checked ? TALK_HINT : PLAIN_HINT;
     talkNote.textContent = !speaking?.available ? videoErrorText(speaking?.reason ?? "dialogue_video_disabled")
-      : talk.checked ? `Aevra viết lời, đọc bằng nhiều giọng nam và nữ, và thêm phụ đề; tối đa ${speaking.people} người, ${speaking.lines} câu. Miệng nhân vật có cử động nhưng không khớp từng chữ. Độ dài theo số câu, thường tối đa khoảng 40 giây.`
+      : talk.checked ? `Aevra viết lời, đọc bằng nhiều giọng nam và nữ, và thêm phụ đề; tối đa ${speaking.people} người, ${speaking.lines} câu. ${speaking.lips ? "Miệng nhân vật cử động theo lời nói, trừ đoạn thoại quá dài." : "Miệng nhân vật có cử động nhưng không khớp từng chữ."} Độ dài theo số câu, thường tối đa khoảng 40 giây.`
         : `Người trong video nói thành tiếng, mỗi người một giọng. Không chọn thì ${capability.music || capability.effects ? "không ai nói" : "video không có tiếng"}.`;
     showLength();
     showConsent();

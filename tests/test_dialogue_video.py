@@ -450,6 +450,9 @@ def test_status_offers_spoken_clips_only_with_the_flag():
 
     assert block(enabled=()) is None
     assert block()["available"] is True and block()["minutes"] >= 39
+    assert block()["lips"] is False
+    backend.film = SimpleNamespace(hears=True)
+    assert block()["lips"] is True
     assert block(backends={})["reason"] == "dialogue_voice_unavailable"
     assert block(reason="gpu_broker_unavailable")["reason"] == "gpu_broker_unavailable"
     assert block(ready=False)["available"] is False
@@ -684,8 +687,8 @@ async def test_a_talk_gets_the_sounds_of_every_shot_under_the_voices(rig):
             heard.append((scene, kind))
             return "words"
 
-        async def __call__(self, media, shots, fps, words, beside):
-            heard.append((shots, fps, words, beside))
+        async def __call__(self, media, shots, fps, words, beside, place_only):
+            heard.append((shots, fps, words, beside, place_only))
             return media
 
     core = Core(json.dumps({"style": "calm"}))
@@ -695,7 +698,7 @@ async def test_a_talk_gets_the_sounds_of_every_shot_under_the_voices(rig):
     assert (row["music"], row["effects"]) == ("ready", "ready")
     assert heard[0][1] == "quán cà phê"
     shots, *rest = heard[1]
-    assert rest == [r.mux.calls[0].spec.fps, "words", "voice_music"]
+    assert rest == [r.mux.calls[0].spec.fps, "words", "voice_music", False]
     assert sum(shots) == r.mux.calls[0].spec.frames
 
 

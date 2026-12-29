@@ -15,7 +15,6 @@ With ASSISTANT_TALKING_FILM_ENABLED unset only the flag is read, and spoken clip
 
 import hashlib
 import logging
-import subprocess
 from functools import cached_property
 from pathlib import Path
 
@@ -23,6 +22,7 @@ from src.application.ports.media_generation import GenerationError
 from src.infrastructure import video_generation as video
 from src.infrastructure.lipsync import nvidia_devices, tools_present
 from src.infrastructure.model_store import store_root
+from src.infrastructure.script_environment import script_environment
 
 LOGGER = logging.getLogger(__name__)
 FLAG = "ASSISTANT_TALKING_FILM_ENABLED"
@@ -31,7 +31,6 @@ CONFIG_NAME = f"video-model-{MODEL_ID}.json"
 WORKER = video.ROOT / "scripts" / "talk_video_worker.py"
 CODE_DIR = Path(".cache") / "aevra" / "comfyui"
 TOOLS = ("/usr/bin/bwrap", "/usr/bin/systemd-run")
-ENV_SECONDS = 20
 SANDBOX_TMP_BYTES = 4 * 1024**3
 SWAP_MAX_MIB = 2048
 ROW_KEYS = {"prompt", "frames", "seed", "speaking"}
@@ -202,31 +201,7 @@ class TalkingFilm(video.WanVideoBackend):
         """Return the locked uv environment of the worker, or None before it was installed."""
         if self.environment and (Path(self.environment) / "pyvenv.cfg").is_file():
             return Path(self.environment)
-        command = self.uv()
-        if not command:
-            return None
-
-        def ask(*words):
-            """Run one offline uv question about the worker's script."""
-            return subprocess.run(
-                [command, *words, "--offline", "--script", str(self.worker)],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=ENV_SECONDS,
-                check=False,
-            )
-
-        try:
-            # An install that stopped half way also leaves an environment behind.
-            if ask("sync", "--check", "--frozen").returncode != 0:
-                return None
-            result = ask("python", "find")
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        root = Path(result.stdout.strip()).parent.parent
-        # Without an environment uv names the interpreter of the system.
-        self.environment = root if (root / "pyvenv.cfg").is_file() else None
+        self.environment = script_environment(self.uv(), self.worker)
         return self.environment
 
     def readiness(self):

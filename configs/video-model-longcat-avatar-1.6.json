@@ -42,7 +42,7 @@
   },
   "sampling": {
     "steps": 4,
-    "strength": 0.35
+    "strength": 0.45
   },
   "envelope": {
     "fps": 25,

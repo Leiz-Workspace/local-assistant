@@ -495,7 +495,7 @@ const TALKING = videoCapability({ video: { ...STATUS.video, dialogue: { availabl
 const SCRIPT = { title: "Cuối tuần", people: [{ name: "Bố", voice: "Minh Đức" }, { name: "Mẹ", voice: "Đoan Trang" }], lines: [{ name: "Bố", text: "Mình đi đâu nhỉ?" }, { name: "Mẹ", text: "Đi biển nhé!" }] };
 
 test("the spoken clip part of the capability is read with its own reason", () => {
-  assert.deepEqual(TALKING.talk, { available: true, reason: null, people: 6, lines: 12, minutes: 44 });
+  assert.deepEqual(TALKING.talk, { available: true, reason: null, people: 6, lines: 12, lips: false, minutes: 44 });
   const off = (dialogue, more = {}) => videoCapability({ video: { ...STATUS.video, ...more, dialogue } }).talk;
   assert.equal(off({ available: false, reason: "dialogue_voice_unavailable", minutes: null }).reason, "dialogue_voice_unavailable");
   assert.equal(off({ available: true, reason: "configured", people: "6", lines: 12 }).available, false);

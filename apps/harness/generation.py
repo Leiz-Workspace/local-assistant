@@ -726,6 +726,7 @@ class GenerationJobs:
             plan.config.envelope["fps"],
             words,
             beside,
+            getattr(plan, "place_only", False),
         )
         row["effects"] = "failed" if media is None else "ready"
         return result if media is None else media

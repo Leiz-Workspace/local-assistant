@@ -151,7 +151,7 @@ export const clipShots = (capability, seconds) => Math.max(1, Math.ceil(seconds 
 /** The longest time chat may stop for a silent clip of this length. */
 export const clipMinutes = (capability, seconds) => (capability.long && seconds > capability.seconds ? capability.long.minutes : capability.minutes);
 
-/** The spoken clip part of the video block: {available, reason, people, lines, minutes}, or null without one. */
+/** The spoken clip part of the video block: {available, reason, people, lines, lips, minutes}, or null without one. */
 function talkCapability(block) {
   if (!block || typeof block !== "object" || Array.isArray(block)) return null;
   const available = block.available === true && whole(block.people, 12) && whole(block.lines, 60);
@@ -160,6 +160,7 @@ function talkCapability(block) {
     reason: available ? null : (typeof block.reason === "string" && CODE.test(block.reason) && block.reason !== "configured" ? block.reason : "video_unavailable"),
     people: available ? block.people : 0,
     lines: available ? block.lines : 0,
+    lips: available && block.lips === true,
     minutes: whole(block.minutes, 120) ? block.minutes : 45,
   };
 }

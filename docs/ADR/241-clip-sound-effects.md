@@ -17,6 +17,7 @@ Wan2.2 chỉ tạo hình. Clip hoàng hôn 30 giây đầu tiên không có ti�
 - **Sau khi quay xong:** CORE nạp lại rồi model mới làm tiếng, cạnh CORE. Bước này giữ lượt như lúc tạo ảnh, nên tin nhắn gửi trong lúc đó phải chờ thêm một đến hai phút. Bản đầu để chat chạy ngay, nhưng khi ấy tạo ảnh, tạo nhạc hoặc clip kế tiếp sẽ báo lỗi vì GPU bận, và đổi stack có thể làm mất clip vừa quay.
 - **Một bản tiếng liền cho cả clip.** Clip dài được nghe qua các cửa sổ 8 giây, hai cửa sổ cạnh nhau chung 3 giây. Ở mỗi bước, phần chung được hòa lại, nên không có chỗ nối.
 - **Clip nhiều cảnh có thêm một lớp nền không nhìn hình.** Lớp này chỉ theo mô tả chữ nên không đổi khi hình chuyển cảnh, và to bằng lớp theo hình.
+- **Clip chỉ quay phong cảnh cũng chỉ có lớp không nhìn hình** (mục 4.2). Không có gì phải rơi đúng lúc hình, còn tiếng theo hình thì đổi ở mỗi chỗ cắt. Áp dụng cho clip từ 6 giây trở lên mà CORE xếp vào nơi chốn, thiên nhiên hoặc thời tiết; clip 5 giây vẫn theo hình.
 - **Clip có lời thoại chỉ có lớp không nhìn hình.** Thấy miệng cử động là model tự tạo thêm giọng nói (mục 4.1).
 - **Độ to:** −22 dB. Đỉnh không quá 0,6 và bản quá nhỏ chỉ được nâng tối đa 18 dB, nên cảnh yên vẫn yên. Ở lớp theo hình, các cảnh được kéo lại gần nhau một nửa khoảng chênh. Tiếng nhỏ hơn khi clip có nhạc, tự hạ xuống khi có người nói; clip vừa có lời vừa có nhạc thì tiếng nhỏ đều từ đầu tới cuối.
 - **Hình không mã hóa lại:** bước ghép chỉ chép hình và trộn tiếng.
@@ -82,13 +83,35 @@ Câu hỏi đóng đọc ý người dùng: 50 câu hỏi riêng về tiếng đ
 - **Clip một cảnh không đổi:** với cùng số ngẫu nhiên và cùng mô tả, bản mới khác bản đầu dưới −52 dB. Trong app, số ngẫu nhiên khác nhau ở mỗi lần làm, nên cùng một clip làm lại sẽ ra một bản tiếng khác.
 - Clip 30 giây mất 124 tới 151 giây (bản đầu 97 và 136 giây khi đo cùng lúc); clip hội thoại 77 và 87 giây. VRAM cao nhất 2.264 MiB. Clip 75 giây lên tới 2.488 MiB, sát mức được phép 2.500 MiB, nên model nay chỉ tính tối đa 24 dòng một lượt: còn 2.266 MiB, lâu hơn 18 giây.
 
+### 4.2 Clip hoàng hôn thật đầu tiên trong app (2026-12-29)
+
+Tiếng động chưa từng chạy được trong app cho tới 12:18 hôm đó. Thư viện của `foley_worker.py` chỉ được cài cho một bản mã ở thư mục khác, mà `uv python find` lại trả về môi trường của chính dự án, nên app báo "sẵn sàng" sai và clip hội thoại đầu tiên ra không có tiếng. Nay app hỏi `uv sync --check` trước, dùng chung với phần khẩu hình.
+
+Clip hoàng hôn 30 giây quay lúc 12:36 có tiếng. Chủ dự án nghe hai bản cùng hình: bản của app (có lớp theo hình) và bản chỉ có lớp không nhìn hình. Chủ dự án chọn bản thứ hai, nhưng nghe thấy tiếng lục bục ở mấy giây đầu.
+
+| | Bản của app | Bản được chọn |
+|---|---|---|
+| Âm sắc đổi ở năm chỗ cắt, so với chỗ khác | 12,9; 15,7; 2,3; 6,2; 3,3 dB, so với 4,8 | 3,2; 6,6; 5,4; 7,9; 3,1 dB, so với 5,9 |
+
+- **Tiếng lục bục là do model tự thêm:** 122 tiếng rất ngắn trong 30 giây, cao hơn xung quanh tới 43 dB. Lớp nền vốn nhỏ nên được nâng 18 dB, và chúng nổi lên theo.
+- **Câu mô tả là một phần nguyên nhân.** CORE viết tiếng nền là "gió biển xào xạc"; hai lượt thử với mô tả ấy còn 75 và 166 tiếng dù đã dặn model tránh. Hai lượt với tiếng nền là chính tiếng nước thì không có tiếng nào. Vì vậy câu hỏi cho CORE nay nói: khi tiếng chính là nước, gió, mưa hoặc lửa thì tiếng nền cũng là thứ ấy, nghe liền một dòng.
+- **Máy chủ lọc phần còn sót:** mỗi dải âm không được cao hơn mức quen thuộc quanh nó quá 4 dB. Sóng dâng chậm nên giữ nguyên. Từng giây cũng được kéo lại gần nhau một nửa khoảng chênh, vì giữa hai con sóng model gần như im.
+- **Chỉ lọc khi cảnh chỉ có nước, gió, mưa hoặc tuyết chảy liền.** CORE trả lời bằng một câu hỏi đóng: đúng 16 trên 18 cảnh thử, trong đó chim hót, ếch kêu, bước chân, chuông, lửa trại và nước nhỏ giọt đều được giữ. Hai cảnh lệch là cánh đồng quạt gió và giông có sấm. Bản nháp hỏi ngược lại ("có tiếng ngắn không") và lượt đọc soát chỉ ra tiếng chim, hải âu sẽ bị lọc mất; thử lại với CORE thì tiếng bước chân cũng vậy. Không hỏi được CORE thì không lọc, và clip lại làm tiếng theo hình.
+
+| Làm lại tiếng của chính clip ấy bằng mã mới, mô tả do CORE viết | Lần 1 | Lần 2 |
+|---|---|---|
+| Tiếng rất ngắn trong 30 giây | 0 | 0 |
+| Mức của từng nửa giây | −27 đến −14 dB | −25 đến −20 dB |
+| Âm sắc đổi nhiều nhất ở chỗ cắt, so với chỗ khác | 1,3 so với 1,3 dB | 1,6 so với 0,9 dB |
+| Thời gian | 105 giây | 105 giây |
+
 ## 5. Giới hạn
 
 - **Giấy phép** (Tencent Hunyuan Community License) không áp dụng ở Liên minh châu Âu, Anh và Hàn Quốc, nên không được dùng phần này ở đó. Tệp LICENSE và NOTICE đi cùng trọng số và mã nguồn.
+- Tiếng nước của clip phong cảnh không rơi đúng lúc con sóng trong hình. Cảnh giông có thể bị bớt tiếng sấm gắt, vì CORE từng cho là chỉ có mưa gió.
 - Đám đông có thể nghe như tiếng người nói không rõ chữ.
 - Thẻ duyệt không nói trước được là có làm được tiếng hay không, vì tiếng làm sau khi quay.
 - Trong clip có lời thoại, tiếng động không khớp với cử chỉ, vì model không nhìn hình.
-- Chủ dự án chưa nghe bản sửa ở mục 4.1; chưa có clip nào được quay và làm tiếng trọn vẹn trong app.
 
 ## 6. An toàn
 

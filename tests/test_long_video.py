@@ -239,6 +239,17 @@ async def test_a_place_is_drawn_once_and_cut_into_its_shots(rig):
     assert r.host.pictures[0] == screened
 
 
+@pytest.mark.parametrize("about, alone", [("nature", True), ("person", False)])
+@pytest.mark.asyncio
+async def test_the_sounds_are_told_when_a_clip_shows_a_place_alone(rig, about, alone):
+    sounds = flow.Sounds(flow.MP4 + b"sounds")
+    r = rig(core=Core(answer(2, about=about)), effects=sounds)
+    sounds.admission = r.admission
+    _, row = await r.run(clip(6, effects=""))
+    assert (row["state"], row["effects"]) == ("succeeded", "ready")
+    assert sounds.asked[1][1] == [49, 49] and sounds.asked[1][-1] is alone
+
+
 @pytest.mark.asyncio
 async def test_six_seconds_are_two_shots(rig):
     r = rig(core=Core(answer(2)))

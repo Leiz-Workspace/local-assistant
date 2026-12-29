@@ -10244,3 +10244,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Test liên quan:** 1.563 đạt, 1 bỏ qua, 1 trượt chỉ vì `.venv` của worktree thiếu PyYAML; cùng lệnh chạy bằng `.venv` đầy đủ thì đạt.
 - **Chủ dự án chọn** mức 0,35.
 - **Còn lại:** chủ dự án nghe và chọn giọng; duyệt merge, bật cờ; quay một clip hội thoại thật.
+
+## 2026-12-29 — Hai clip thật đầu tiên có giọng mới, khẩu hình và tiếng động
+
+- **Clip hội thoại** (năm người, năm câu, 17 giây): xong sau 12 phút rưỡi, đủ người, không thừa tay. Tiếng động không có, vì thư viện của `foley_worker.py` chưa được cài cho thư mục mà app chạy, còn app thì báo "sẵn sàng" sai. Đã cài, nạp lại app lúc 12:20.
+- **Clip hoàng hôn** (30 giây, sáu cảnh): xong sau 20 phút, tiếng sóng làm ngay trong app nhưng đổi đột ngột ở hai chỗ cắt.
+- **Chủ dự án quyết định:** dùng giọng mới; clip phong cảnh dùng tiếng không theo hình, bỏ tiếng lục bục ở đầu; khẩu hình nâng từ 0,35 lên 0,45, không cần quay lại clip.
+- **Làm** (nhánh `fix/sound-libraries-check`): kiểm thư viện của từng worker bằng `uv sync --check`, dùng chung cho tiếng động và khẩu hình; clip phong cảnh có một lớp tiếng liền, lọc tiếng lách tách; câu hỏi tiếng nền cho CORE nói rõ hơn; khung tạo video nói đúng khi miệng theo lời.
+- **Đo:** ADR-241 §4.2. Tiếng của clip hoàng hôn làm lại hai lần bằng mã mới: không còn tiếng lách tách, âm sắc không đổi ở chỗ cắt.
+- **Chủ dự án duyệt** merge và nạp lại sau khi nhận bản tiếng mới. Mức khẩu hình 0,45 chưa có clip nào quay thử.

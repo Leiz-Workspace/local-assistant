@@ -1047,6 +1047,8 @@ def dialogue_capability(app, generation, video_reason):
             reason=reason,
             people=MAX_PEOPLE,
             lines=MAX_LINES,
+            # Whether the mouths follow the words (ADR-245).
+            lips=getattr(getattr(backend, "film", None), "hears", False),
             minutes=None
             if backend is None
             else downtime_minutes(backend.exclusive_seconds),
