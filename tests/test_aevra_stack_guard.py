@@ -5250,3 +5250,12 @@ def test_a_runner_cannot_take_the_lock_while_a_guard_command_runs(layout):
         with pytest.raises(MeasurementLockRefused) as error:
             lock.acquire()
     assert error.value.code == "stack_operation_in_progress"
+
+
+def test_topic_search_needs_the_web_search_switch():
+    """ADR-246: the switch alone would change nothing, so preflight says so."""
+    key = guard.OPEN_SOURCES_KEY
+    (refusal,) = guard.app_flag_refusals({key: "1"})
+    assert refusal == guard.Refusal("feature_flag_invalid", {"key": key})
+    assert guard.app_flag_refusals({key: "1", guard.WEB_SEARCH_KEY: "1"}) == []
+    assert guard.app_flag_refusals({key: "0"}) == []

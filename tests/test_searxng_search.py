@@ -614,3 +614,45 @@ async def test_off_topic_rows_with_one_invalid_row_are_an_empty_batch():
     adapter, requests, _ = fixture_adapter(payload=payload)
     result = await adapter.search(query="atlas", max_results=5)
     assert result.hits == () and len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_ask_judges_rows_by_the_topic_and_keeps_the_rows_it_was_told_to():
+    """ADR-246: "site:gov.vn" is an operator, not words a page must have."""
+    asked = []
+
+    def row(number, title):
+        return dict(
+            title=title,
+            url=f"https://so{number}.gov.vn/a",
+            content="chi tiet",
+            engine="yandex",
+            engines=["yandex"],
+        )
+
+    def answer(request):
+        asked.append(request.content.decode())
+        rows = [row(i, "Muc phat nong do con") for i in range(7)]
+        body = dict(
+            query="nong do con site:gov.vn",
+            results=[*rows, row(8, "Gia vang")],
+            unresponsive_engines=[],
+        )
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            stream=httpx.ByteStream(json.dumps(body).encode()),
+        )
+
+    adapter = SearxNGSearchAdapter(
+        instance_reviewed=True, transport=httpx.MockTransport(answer)
+    )
+    hits = await adapter.ask(
+        "nong do con site:gov.vn", "yandex", topic="nong do con", limit=6
+    )
+    assert len(hits) == 6 and len(asked) == 1
+    assert {hit.title for hit in hits} == {"Muc phat nong do con"}
+    with pytest.raises(SearxNGError):
+        await adapter.ask("a", "google", topic="a", limit=6)
+    with pytest.raises(SearxNGError):
+        await SearxNGSearchAdapter().ask("a", "yandex", topic="a", limit=6)

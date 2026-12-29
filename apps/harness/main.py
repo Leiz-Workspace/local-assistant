@@ -41,7 +41,7 @@ from apps.harness.memory_jobs import MemoryJobs
 from apps.harness.index_jobs import IndexJobs
 from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
-from apps.harness import assistant_flags, media_flags, media_prompt
+from apps.harness import assistant_flags, media_flags, media_prompt, search_topics
 from apps.harness.media_review import build_media_review, media_label_mode
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
@@ -637,6 +637,9 @@ def compose(
                 # Background sounds of clips (ADR-241), off unless ASSISTANT_SOUND_EFFECTS_ENABLED=1.
                 effects_backend, _ = create_effects_backend(
                     gpu_coordinator=gpu_admission
+                )
+                search_topics.attach(
+                    getattr(app.state, "web_search_service", None), product.inference
                 )
                 # ADR-224 §9: a reranker with ASSISTANT_RAG_RERANK_DEVICE=gpu-lease takes its
                 # short lease from this admission; with the rerank flag off nothing reads it.
