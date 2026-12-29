@@ -262,21 +262,6 @@ def test_invalid_profile_is_refused_at_construction(profile):
 
 
 @pytest.mark.asyncio
-async def test_extraction_is_core_only_and_sends_nothing(hits):
-    """Under unrestricted extraction is 503 extract_model_unavailable with no retrieval or model call."""
-    dense = Retrieval(hits)
-    port = Port(dense)
-    service = GroundedService(dense, inference=port, profile="unrestricted")
-    with pytest.raises(StoragePolicyError) as caught:
-        async with service.extraction("owner", "query", []):
-            pass
-    assert caught.value.code == "extract_model_unavailable"
-    assert caught.value.status_code == 503
-    assert dense.options is None and port.calls == []
-    assert not service.admission.locked()
-
-
-@pytest.mark.asyncio
 async def test_cancelled_answer_under_unrestricted_still_joins_the_model(hits):
     """Cancellation behaviour is unchanged by profile injection: the model task is joined before release."""
     dense = Retrieval(hits)

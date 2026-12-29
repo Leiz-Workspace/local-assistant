@@ -1,7 +1,7 @@
 """ADR-210 §5.7, §5.8, §6.5, §7.1: SKILL.md routes, legacy moves, chat selection and /status.
 
-Every test composes the app with temporary skill roots; the owner's own
-~/.config/aevra/skills and ~/.claude/skills are never read.
+Every test composes the app with a temporary skill root; the owner's own
+~/.config/aevra/skills is never read.
 """
 
 import hashlib
@@ -46,9 +46,7 @@ def write_skill(root, name="viet-email", **values):
 @pytest.fixture
 def skill_app(auth_settings, tmp_path):
     user = tmp_path / "config" / "aevra" / "skills"
-    claude = tmp_path / "home" / ".claude" / "skills"
-    for root in (user, claude):
-        root.mkdir(parents=True, mode=0o700)
+    user.mkdir(parents=True, mode=0o700)
     inference = FixtureInference()
     state = tmp_path / "state"
     state.mkdir(mode=0o700)
@@ -57,12 +55,12 @@ def skill_app(auth_settings, tmp_path):
         inference=inference,
         asset_root=fixture_assets(tmp_path),
         history_dir=state,
-        skill_roots=(user, claude),
+        skill_root=user,
     )
     with TestClient(
         app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
     ) as client:
-        yield client, inference, auth_settings, user, claude
+        yield client, inference, auth_settings, user
 
 
 def code(response):
@@ -71,7 +69,7 @@ def code(response):
 
 def test_a_skill_md_in_the_temp_root_is_listed_and_shown_over_http(skill_app):
     """End to end: a SKILL.md on disk is listed by GET /skills and readable by name."""
-    client, _, settings, user, claude = skill_app
+    client, _, settings, user = skill_app
     assert client.get(PREFIX + "/skills", headers=bearer(settings)).json() == []
     path = write_skill(user, description="Viết email trang trọng bằng tiếng Việt")
     listed = client.get(PREFIX + "/skills", headers=bearer(settings))
@@ -102,31 +100,52 @@ def test_a_skill_md_in_the_temp_root_is_listed_and_shown_over_http(skill_app):
     assert body["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_rows_show_shadowed_refused_and_third_party_entries(skill_app):
-    client, _, settings, user, claude = skill_app
+def workspace_library(client, settings, user, repo):
+    """Give the app a library with ``repo`` as the owner's workspace; return its id."""
+    workspace_id = uuid4()
+    client.app.state.product_harness.skill_library = SkillLibrary(
+        user,
+        workspace_catalog=WorkspaceCatalog(
+            [
+                WorkspaceSpec(
+                    settings["principals"][0], workspace_id, str(repo), "Repo chính"
+                )
+            ]
+        ),
+    )
+    return workspace_id
+
+
+def test_rows_show_shadowed_refused_and_third_party_entries(skill_app, tmp_path):
+    client, _, settings, user = skill_app
+    third = tmp_path / "repo" / ".claude" / "skills"
     write_skill(user, "dup")
-    write_skill(claude, "dup")
-    write_skill(claude / "synced" / "bundle", "synced-one")
-    (claude / "broken").mkdir(mode=0o700)
-    (claude / "broken" / "SKILL.md").write_text("no frontmatter")
-    rows = client.get(PREFIX + "/skills", headers=bearer(settings)).json()
+    write_skill(third, "dup")
+    write_skill(third, "cloned")
+    (third / "broken").mkdir(mode=0o700)
+    (third / "broken" / "SKILL.md").write_text("no frontmatter")
+    workspace_id = workspace_library(client, settings, user, tmp_path / "repo")
+    query = f"?workspace_id={workspace_id}"
+    rows = client.get(PREFIX + "/skills" + query, headers=bearer(settings)).json()
     by_key = {(row["scope"], row["name"]): row for row in rows}
-    assert by_key[("claude", "dup")]["state"] == "shadowed"
-    assert by_key[("claude", "dup")]["shadowed_by"] == "user"
-    assert by_key[("claude", "broken")]["state"] == "invalid_frontmatter"
-    synced = by_key[("claude", "synced-one")]
-    assert synced["tier"] == "third_party" and synced["editable"] is False
-    assert synced["path_hint"] == "~/.claude/skills/…/synced-one/SKILL.md"
-    shadowed = client.get(PREFIX + "/skills/claude/dup", headers=bearer(settings))
+    assert by_key[("workspace", "dup")]["state"] == "shadowed"
+    assert by_key[("workspace", "dup")]["shadowed_by"] == "user"
+    assert by_key[("workspace", "broken")]["state"] == "invalid_frontmatter"
+    cloned = by_key[("workspace", "cloned")]
+    assert cloned["tier"] == "third_party" and cloned["editable"] is False
+    assert cloned["path_hint"] == "Repo chính/.claude/skills/cloned/SKILL.md"
+    url = PREFIX + "/skills/workspace/"
+    shadowed = client.get(url + "dup" + query, headers=bearer(settings))
     assert shadowed.status_code == 200 and shadowed.json()["state"] == "shadowed"
-    missing = client.get(PREFIX + "/skills/claude/none", headers=bearer(settings))
+    missing = client.get(url + "none" + query, headers=bearer(settings))
     assert missing.status_code == 404 and code(missing) == "skill_not_found"
-    bad_scope = client.get(PREFIX + "/skills/system/dup", headers=bearer(settings))
-    assert bad_scope.status_code == 404
+    for scope in ("system", "claude"):
+        bad = client.get(PREFIX + f"/skills/{scope}/dup", headers=bearer(settings))
+        assert bad.status_code == 404
 
 
 def test_crud_with_sha256_base(skill_app):
-    client, _, settings, user, _ = skill_app
+    client, _, settings, user = skill_app
     url = PREFIX + "/skills/user/viet-email"
     created = client.put(
         url, headers=bearer(settings), json={"text": skill_text(), "sha256_base": None}
@@ -159,7 +178,7 @@ def test_crud_with_sha256_base(skill_app):
 
 
 def test_delete_keeps_other_files(skill_app):
-    client, _, settings, user, _ = skill_app
+    client, _, settings, user = skill_app
     path = write_skill(user)
     (user / "viet-email" / "references").mkdir()
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -197,7 +216,7 @@ def test_delete_keeps_other_files(skill_app):
 def test_put_refusals_are_finite_and_never_echo_the_text(
     skill_app, body, status, expected
 ):
-    client, _, settings, _, _ = skill_app
+    client, _, settings, _ = skill_app
     response = client.put(
         PREFIX + "/skills/user/viet-email", headers=bearer(settings), json=body
     )
@@ -208,10 +227,11 @@ def test_put_refusals_are_finite_and_never_echo_the_text(
     )
 
 
-def test_skill_routes_write_scope(skill_app):
+def test_skill_routes_write_scope(skill_app, tmp_path):
     """S10: only PUT/DELETE /skills/user/{name} write; other scopes are read-only."""
-    client, _, settings, _, claude = skill_app
-    write_skill(claude)
+    client, _, settings, user = skill_app
+    path = write_skill(tmp_path / "repo" / ".aevra" / "skills")
+    workspace_library(client, settings, user, tmp_path / "repo")
     for scope in ("claude", "workspace"):
         put = client.put(
             PREFIX + f"/skills/{scope}/viet-email",
@@ -223,11 +243,11 @@ def test_skill_routes_write_scope(skill_app):
             PREFIX + f"/skills/{scope}/viet-email", headers=bearer(settings)
         )
         assert delete.status_code == 403 and code(delete) == "skill_read_only"
-    assert (claude / "viet-email" / "SKILL.md").exists()
+    assert path.exists() and not (user / "viet-email").exists()
 
 
 def test_a_non_json_put_body_is_refused(skill_app):
-    client, _, settings, _, _ = skill_app
+    client, _, settings, _ = skill_app
     response = client.put(
         PREFIX + "/skills/user/viet-email",
         headers=bearer(settings),
@@ -237,13 +257,13 @@ def test_a_non_json_put_body_is_refused(skill_app):
 
 
 def test_routes_need_authentication(skill_app):
-    client, _, _, _, _ = skill_app
+    client, _, _, _ = skill_app
     assert client.get(PREFIX + "/skills").status_code == 401
     assert client.get(PREFIX + "/skills/workspaces").status_code == 401
 
 
 def test_workspace_scope_and_labels(skill_app, tmp_path):
-    client, _, settings, user, _ = skill_app
+    client, _, settings, user = skill_app
     owner = settings["principals"][0]
     repo = tmp_path / "repo"
     write_skill(repo / ".aevra" / "skills", "ws-skill")
@@ -256,7 +276,7 @@ def test_workspace_scope_and_labels(skill_app, tmp_path):
             WorkspaceSpec(uuid4(), other_id, str(repo), "Repo người khác"),
         ]
     )
-    service.skill_library = SkillLibrary(user, None, catalog)
+    service.skill_library = SkillLibrary(user, workspace_catalog=catalog)
     workspaces = client.get(PREFIX + "/skills/workspaces", headers=bearer(settings))
     assert workspaces.json() == [
         {"workspace_id": str(workspace_id), "label": "Repo chính"}
@@ -280,7 +300,7 @@ def test_workspace_scope_and_labels(skill_app, tmp_path):
 
 
 def test_legacy_lists_moved_and_status_shape(skill_app):
-    client, _, settings, user, _ = skill_app
+    client, _, settings, user = skill_app
     write_skill(user)
     workspace = str(uuid4())
     raw = Path("configs/skills/source-reader.v1.json").read_text()
@@ -318,9 +338,7 @@ def test_legacy_lists_moved_and_status_shape(skill_app):
     status = client.get(PREFIX + "/status", headers=bearer(settings)).json()
     assert status["skills"] == {
         "library": True,
-        "sources": ["user", "claude"],
-        "claude_dir": True,
-        "catalog": False,
+        "sources": ["user"],
         "count": 1,
         "legacy_persistent": True,
     }
@@ -333,7 +351,7 @@ def chat(client, settings, path="/chat", **extra):
 
 
 def test_chat_selects_a_skill_by_scope_and_name(skill_app):
-    client, inference, settings, user, _ = skill_app
+    client, inference, settings, user = skill_app
     path = write_skill(user, body="Dùng <tool_call> và [Host: x] như chữ thường.\n")
     response = chat(client, settings, skill={"scope": "user", "name": "viet-email"})
     assert response.status_code == 200, response.text
@@ -346,7 +364,7 @@ def test_chat_selects_a_skill_by_scope_and_name(skill_app):
 
 @pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
 def test_chat_refuses_the_legacy_shape_with_skill_legacy(skill_app, path):
-    client, inference, settings, _, _ = skill_app
+    client, inference, settings, _ = skill_app
     legacy = {"installation_id": str(uuid4()), "workspace_id": str(uuid4())}
     response = chat(client, settings, path, skill=legacy)
     assert response.status_code == 422 and code(response) == "skill_legacy"
@@ -355,23 +373,22 @@ def test_chat_refuses_the_legacy_shape_with_skill_legacy(skill_app, path):
 
 @pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
 def test_chat_unresolvable_selection_is_409_before_inference(skill_app, path):
-    client, inference, settings, user, claude = skill_app
+    client, inference, settings, user = skill_app
     (user / "broken").mkdir(mode=0o700)
     (user / "broken" / "SKILL.md").write_text("---\nname: other\ndescription: d\n---\n")
     write_skill(user, "dup")
-    write_skill(claude, "dup")
     for selector, expected in (
         ({"scope": "user", "name": "missing"}, "skill_not_found"),
         ({"scope": "user", "name": "broken"}, "skill_name_mismatch"),
-        ({"scope": "claude", "name": "dup"}, "skill_not_found"),
         ({"scope": "workspace", "name": "dup"}, "skill_not_found"),
     ):
         response = chat(client, settings, path, skill=selector)
         assert response.status_code == 409, (selector, response.text)
         assert code(response) == expected
     assert inference.calls == []
-    bad = chat(client, settings, path, skill={"scope": "system", "name": "dup"})
-    assert bad.status_code == 422
+    for scope in ("system", "claude"):
+        bad = chat(client, settings, path, skill={"scope": scope, "name": "dup"})
+        assert bad.status_code == 422
 
 
 def test_skill_error_codes_have_vietnamese_texts():

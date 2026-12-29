@@ -10,12 +10,13 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.infrastructure.database.pool_telemetry import PoolTelemetry
+from tests.private_roots import ask_for_database
 
 
 @pytest.mark.asyncio
 async def test_pool_metrics_and_periodic_export(caplog):
     """Saturate a one-slot PostgreSQL pool and observe accurate bounded operational metrics."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
     engine = create_async_engine(
         os.environ["DATABASE_URL"],
@@ -65,7 +66,7 @@ async def test_pool_metrics_and_periodic_export(caplog):
 @pytest.mark.asyncio
 async def test_pool_reconnects_after_owned_backend_termination():
     """Recover a stale pooled connection using pre-ping after losing this test's own backend."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
     from sqlalchemy import text
 

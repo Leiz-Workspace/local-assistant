@@ -30,14 +30,15 @@ def check_client(request, tmp_path, monkeypatch, check_runtime_seed):
     ruff = next(
         (
             path
-            for path in (Path.home() / ".cache/uv/archive-v0").glob("*/bin/ruff")
+            for path in (Path.home() / ".cache/uv/archive-v0")
+            .resolve()
+            .glob("*/bin/ruff")
             if hashlib.sha256(path.read_bytes()).hexdigest() == sha
         ),
         None,
     )
     assert ruff is not None, "Existing pinned Ruff required; no install fallback"
     values = dict(
-        ASSISTANT_CHECKS_ENABLED="1",
         ASSISTANT_CHECKS_ROOT=str(root),
         ASSISTANT_CHECKS_PYTHON_PATH="/usr/bin/python3.12",
         ASSISTANT_CHECKS_PYTHON_SHA256=hashlib.sha256(

@@ -2,10 +2,9 @@
 
 Kinds: ``image`` (text to image), ``image_edit`` (one to ten reference images plus text, and an
 optional mask whose outside the host keeps from the first reference), ``video`` (text or first
-frame to video), ``dialogue`` (a described conversation to a video with voices and subtitles,
-ADR-235), ``lipsync`` (face plus speech to video) and ``speech`` (text to WAV). Inputs
-are owner artifact ids that the host resolves and checks; a request never carries a path, a URL,
-a model name or an executable option.
+frame to video) and ``dialogue`` (a described conversation to a video with voices and subtitles,
+ADR-235). Inputs are owner artifact ids that the host resolves and checks; a request never carries
+a path, a URL, a model name or an executable option.
 """
 
 import math
@@ -17,8 +16,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 MIB = 1024 * 1024
-KINDS = ("image", "image_edit", "video", "dialogue", "lipsync", "speech")
-ROLES = ("reference", "first_frame", "face", "audio", "mask")
+KINDS = ("image", "image_edit", "video", "dialogue")
+ROLES = ("reference", "first_frame", "mask")
 # Video sizes are multiples of 32 with the long side at most 1280 and the short side at most
 # 720 (so 704 in practice). These presets are what the UI offers and what backends measure.
 VIDEO_SIZE_PRESETS = ((832, 480), (480, 832), (1280, 704))
@@ -34,7 +33,6 @@ VIDEO_MAX_FPS = 24
 DIALOGUE_MAX_SECONDS = 75
 PROMPT_CHARS = 6000
 MUSIC_CHARS = 200
-SPEECH_TEXT_CHARS = 1200
 # Ten references plus one mask for an edit (FLUX 3 Image Klein takes up to ten references);
 # every other kind keeps its own smaller count, checked per kind below.
 MAX_INPUTS = 11
@@ -105,12 +103,6 @@ KIND_LIMITS = {
         "video.generate",
         "hoi-thoai",
     ),
-    "lipsync": KindLimits(
-        "video/mp4", "mp4", 48 * MIB, 2400, 30, True, "lipsync.generate", "lipsync"
-    ),
-    "speech": KindLimits(
-        "audio/wav", "wav", 16 * MIB, 300, 30, True, "speech.synthesize", "giong"
-    ),
 }
 
 IMAGE_MEDIA = frozenset({"image/png", "image/jpeg", "image/webp"})
@@ -118,16 +110,12 @@ IMAGE_MEDIA = frozenset({"image/png", "image/jpeg", "image/webp"})
 ROLE_MEDIA = {
     "reference": IMAGE_MEDIA,
     "first_frame": IMAGE_MEDIA,
-    "face": IMAGE_MEDIA | {"video/mp4"},
-    "audio": frozenset({"audio/wav"}),
     # A mask is a PNG: white (or any non-zero) pixels may change, black pixels are kept.
     "mask": frozenset({"image/png"}),
 }
 ROLE_MAX_BYTES = {
     "reference": 20 * MIB,
     "first_frame": 20 * MIB,
-    "face": 32 * MIB,
-    "audio": 16 * MIB,
     "mask": 20 * MIB,
 }
 
@@ -149,7 +137,7 @@ class MediaInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
     artifact_id: str = Field(min_length=36, max_length=36)
-    role: Literal["reference", "first_frame", "face", "audio", "mask"]
+    role: Literal["reference", "first_frame", "mask"]
 
     @model_validator(mode="after")
     def validate_id(self):
@@ -162,7 +150,7 @@ class GenerationRequest(BaseModel):
     """Validate media job intent without accepting model selection, paths, providers or executable options."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
-    kind: Literal["image", "image_edit", "video", "dialogue", "lipsync", "speech"]
+    kind: Literal["image", "image_edit", "video", "dialogue"]
     prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_CHARS)
     width: int | None = Field(default=None, ge=256, le=VIDEO_LONG_SIDE)
     height: int | None = Field(default=None, ge=256, le=VIDEO_LONG_SIDE)
@@ -170,12 +158,8 @@ class GenerationRequest(BaseModel):
     seconds: int | None = Field(default=None, ge=1, le=VIDEO_MAX_SECONDS)
     fps: int | None = Field(default=None, ge=1, le=VIDEO_MAX_FPS)
     inputs: list[MediaInput] = Field(default_factory=list, max_length=MAX_INPUTS)
-    # Words to speak (speech, or lipsync without an audio input); never translated.
-    speech_text: str | None = Field(
-        default=None, min_length=1, max_length=SPEECH_TEXT_CHARS
-    )
-    # The owner's statement that they may use this face and voice (lipsync, image_edit, and
-    # video with a first_frame input); the host refuses those requests without it.
+    # The owner's statement that they may use this face (image_edit, and video with a
+    # first_frame input); the host refuses those requests without it.
     consent: bool = False
     # Background music under a clip (video and dialogue; ADR-235 §3): the kind the owner wants,
     # "" for one that suits the scene, None for no music. Kept out of the prompt, or the video
@@ -190,8 +174,6 @@ class GenerationRequest(BaseModel):
         kind = self.kind
         if self.prompt is not None and not self.prompt.strip():
             raise ValueError("empty_prompt")
-        if self.speech_text is not None and not self.speech_text.strip():
-            raise ValueError("empty_speech_text")
         roles = [item.role for item in self.inputs]
         ids = [item.artifact_id for item in self.inputs]
         if len(set(ids)) != len(ids):
@@ -200,15 +182,9 @@ class GenerationRequest(BaseModel):
             self.check_image(roles)
         elif kind == "video":
             self.check_video(roles)
-        elif kind == "dialogue":
-            self.check_dialogue(roles)
-        elif kind == "lipsync":
-            self.check_lipsync(roles)
         else:
-            self.check_speech(roles)
-        if self.consent and not (
-            kind in ("lipsync", "image_edit") or (kind == "video" and roles)
-        ):
+            self.check_dialogue(roles)
+        if self.consent and not (kind == "image_edit" or (kind == "video" and roles)):
             raise ValueError("unexpected_consent")
         for name in ("music", "effects"):
             if getattr(self, name) is not None and kind not in ("video", "dialogue"):
@@ -225,8 +201,6 @@ class GenerationRequest(BaseModel):
             raise ValueError("prompt_required")
         if self.seconds is not None or self.fps is not None:
             raise ValueError("unexpected_video_options")
-        if self.speech_text is not None:
-            raise ValueError("unexpected_speech_text")
         self.width = 512 if self.width is None else self.width
         self.height = 512 if self.height is None else self.height
         for side in (self.width, self.height):
@@ -254,8 +228,6 @@ class GenerationRequest(BaseModel):
             raise ValueError("prompt_required")
         if self.seconds is None or self.fps is None:
             raise ValueError("video_duration_required")
-        if self.speech_text is not None:
-            raise ValueError("unexpected_speech_text")
         self.check_video_size()
         if roles and roles != ["first_frame"]:
             raise ValueError("video_inputs_invalid")
@@ -268,8 +240,6 @@ class GenerationRequest(BaseModel):
             raise ValueError("prompt_required")
         if self.seconds is not None or self.fps is not None:
             raise ValueError("unexpected_video_options")
-        if self.speech_text is not None:
-            raise ValueError("unexpected_speech_text")
         if roles:
             raise ValueError("unexpected_inputs")
         self.check_video_size()
@@ -287,32 +257,6 @@ class GenerationRequest(BaseModel):
             or min(self.width, self.height) > VIDEO_SHORT_SIDE
         ):
             raise ValueError("video_size_invalid")
-
-    def check_lipsync(self, roles):
-        """Lip sync: one face, one voice (an audio input or speech text), consent, no size or fps."""
-        if any(
-            value is not None
-            for value in (self.width, self.height, self.seconds, self.fps)
-        ):
-            raise ValueError("unexpected_lipsync_options")
-        if roles.count("face") != 1 or set(roles) - {"face", "audio"}:
-            raise ValueError("lipsync_face_required")
-        if (roles.count("audio") == 1) == (self.speech_text is not None) or (
-            roles.count("audio") > 1
-        ):
-            raise ValueError("lipsync_voice_required")
-        if not self.consent:
-            raise ValueError("lipsync_consent_required")
-
-    def check_speech(self, roles):
-        """Speech: only the words to speak; the backend picks a preset voice, never a clone."""
-        if self.speech_text is None:
-            raise ValueError("speech_text_required")
-        if roles or any(
-            value is not None
-            for value in (self.prompt, self.width, self.height, self.seconds, self.fps)
-        ):
-            raise ValueError("unexpected_speech_options")
 
 
 FAILURE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")

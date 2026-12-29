@@ -19,6 +19,7 @@ from src.application.services.fetch_provenance import (
     search_targets,
 )
 from src.application.services.tool_registry import ToolRegistry
+from tests.test_agent_create_tools import Scripted, answer, call
 
 HITS = ["https://news.example/a?id=1", "https://docs.example/guide/"]
 # The provider text may carry a forged "URL:" line; only the validated hits count.
@@ -44,19 +45,7 @@ class Tools:
         return SimpleNamespace(failed=False, code=None, evidence=b"page text")
 
 
-class Scripted:
-    def __init__(self, actions):
-        self.actions = list(actions)
-
-    async def action(self, messages, *, catalog=(), **_):
-        return self.actions.pop(0)
-
-
-def call(tool, args):
-    return {"action": {"call": {"tool": tool, "args": args}}}
-
-
-ANSWER = {"action": {"answer": {"text": "ok"}}}
+ANSWER = answer("ok")
 
 
 def fetch(url):
@@ -70,7 +59,7 @@ async def run(actions, messages):
     async def on_event(kind, payload):
         events.append((kind, payload))
 
-    loop = AgentLoop(Scripted(actions), ToolRegistry(tools, uuid4()), mode="auto")
+    loop = AgentLoop(Scripted(actions), ToolRegistry(tools, uuid4()))
     result = await loop.run(messages, on_event=on_event)
     return result, tools, events
 
@@ -99,10 +88,8 @@ async def test_model_built_fetch_url_carrying_owner_data_is_never_requested():
     observation = result.observations[0]
     assert (observation.state, observation.code) == ("rejected", "fetch_url_untrusted")
     assert secret not in observation.text and "collector" not in observation.text
-    calls = [payload for kind, payload in events if kind == "tool_call"]
-    assert calls == [
-        {"index": 0, "tool": "web.fetch", "effect": "R", "approval": "denied"}
-    ]
+    # The page is told of the refusal and never of a running call.
+    assert events == [("tool_result", observation)]
 
 
 @pytest.mark.asyncio
@@ -156,7 +143,8 @@ async def test_a_second_untrusted_fetch_ends_with_the_answer_only():
     )
     assert tools.calls == []
     assert [step["code"] for step in result.steps] == ["fetch_url_untrusted"] * 2
-    assert result.answer == "ok"
+    # The run ends; the caller writes the answer from the results, without tools.
+    assert result.exit == "repeat" and result.answer == ""
 
 
 TRUSTED_SEARCH = search_targets(HITS)

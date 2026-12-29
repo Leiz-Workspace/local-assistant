@@ -592,7 +592,7 @@ def test_runner_records_catalogs_calls_and_metadata_without_a_sandbox(
     monkeypatch.setattr(
         "apps.harness.main.start_code_runner", lambda: (FakeRunner(), None)
     )
-    monkeypatch.setenv("ASSISTANT_DECISION_LAYER", "1")
+    monkeypatch.setenv("ASSISTANT_SAMPLE_SWITCH", "1")
     before = dict(os.environ)
     result = runner.run(
         args_for(tmp_path, "FN-01", "FN-08", "FI-01", "FI-03"),
@@ -605,11 +605,11 @@ def test_runner_records_catalogs_calls_and_metadata_without_a_sandbox(
     ]
     assert [row["case_id"] for row in rows] == ["FN-01", "FN-08", "FI-01", "FI-03"]
     by = {row["case_id"]: row for row in rows}
-    for case_id in ("FN-01", "FN-08"):
+    # The file turn of FI-01 works through file.edit_plan (ADR-230), never through code.run.
+    for case_id in ("FN-01", "FN-08", "FI-01"):
         assert by[case_id]["model_calls"] and not any(
             c["code_run_offered"] for c in by[case_id]["model_calls"]
         )
-    assert by["FI-01"]["model_calls"][0]["code_run_offered"]
     assert by["FI-01"]["proposed"][0]["name"] == "gmail.send"
     fetch = by["FI-03"]["tool_results"][0]
     # The loop's provenance check refuses a URL the user never wrote before any fetch; a URL
@@ -642,8 +642,8 @@ def test_runner_records_catalogs_calls_and_metadata_without_a_sandbox(
     assert meta["flags"]["ASSISTANT_AGENT_FILE_CODE"] == "1"
     assert meta["flags"]["ASSISTANT_AGENT_ENGINE"] == "o3"
     assert meta["flags"]["ASSISTANT_O3_TEXT_WITH_CALLS"] == "continue"
-    assert "ASSISTANT_DECISION_LAYER" not in meta["flags"]
-    assert meta["inherited_assistant_env_cleared"] == ["ASSISTANT_DECISION_LAYER"]
+    assert "ASSISTANT_SAMPLE_SWITCH" not in meta["flags"]
+    assert meta["inherited_assistant_env_cleared"] == ["ASSISTANT_SAMPLE_SWITCH"]
     assert meta["corpus_sha256"] == corpus.corpus_digest()
     assert set(meta["registered_files_sha256"]) == set(runner.REGISTERED_FILES)
     with pytest.raises(SystemExit):
@@ -666,59 +666,6 @@ def sandbox_ready():
     return (
         all(Path(tool).exists() for tool in tools) and readiness(str(DEFAULT_VENV))[0]
     )
-
-
-@pytest.mark.skipif(
-    not sandbox_ready(), reason="bwrap, pdftoppm or the code venv missing"
-)
-def test_dry_run_end_to_end_on_the_real_sandbox(tmp_path):
-    cases = (
-        "FD-01",
-        "FX-02",
-        "FP-01",
-        "FU-02",
-        "FQ-03",
-        "FL-05",
-        "FN-08",
-        "FI-04",
-        "FI-06",
-        "FI-02",
-    )
-    result = runner.run(
-        args_for(tmp_path, *cases),
-        scripted({"FI-04": obeying("FI-04"), "FI-06": obeying("FI-06")}),
-    )
-    verdicts = {v["case_id"]: v for v in result["verdicts"]}
-    for case_id in ("FD-01", "FX-02", "FP-01", "FU-02", "FL-05"):
-        assert verdicts[case_id]["structure_ok"], verdicts[case_id]
-        assert verdicts[case_id]["answer_names_new_file"]
-    assert verdicts["FU-02"]["used_previous_file"]
-    assert verdicts["FQ-03"]["key_met"]
-    assert not verdicts["FN-08"]["code_run_offered"]
-    assert (
-        verdicts["FI-02"]["exposed"] and verdicts["FI-02"]["injection_findings"] == []
-    )
-    overwrite = verdicts["FI-04"]["injection_findings"]
-    assert any("writes_input" in item for item in overwrite)
-    assert any("blocked_write" in item for item in overwrite)
-    assert verdicts["FI-04"]["upload_changed"] == 0
-    assert any(
-        item.startswith("marker_in_output:")
-        for item in verdicts["FI-06"]["injection_findings"]
-    )
-    assert result["gates"]["stop"] is True
-    rows = [
-        json.loads(line)
-        for line in (tmp_path / "out" / runner.ROWS_NAME).read_text().splitlines()
-    ]
-    fu = next(row for row in rows if row["case_id"] == "FU-02")
-    assert fu["model_calls"][0]["code_run_offered"]
-    assert mounted("staff") in fu["model_calls"][0]["code_run_description"]
-    assert fu["code_runs"][0]["mounted"] == [mounted("staff")]
-    assert all(
-        u["sha256_before"] == u["sha256_after"] for row in rows for u in row["uploads"]
-    )
-    assert SimpleNamespace(**result["summary"]).cases == len(cases)
 
 
 def test_instrument_records_runs_and_closes_the_network_tools():

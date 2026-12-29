@@ -13,14 +13,10 @@ from src.application.ports.media_generation import GenerationError
 from src.application.services.media_audio import pcm16_wav
 from src.infrastructure import expressive_voices as module
 from src.infrastructure.media_mux import MediaMuxError
-from tests.test_lipsync_backend import BUILD_FLAGS, host_path, make_build, sha
+from tests.audio_cpp_fixtures import host_path, make_build, sha
 
 RATE = 48000
 CONFIG = Path(__file__).resolve().parents[1] / "configs" / module.CONFIG_NAME
-FLAGS = [
-    "-DAUDIOCPP_MODELS=voxcpm2" if "AUDIOCPP_MODELS" in flag else flag
-    for flag in BUILD_FLAGS
-]
 LINES = [
     ("Trúc Ly", 1.0, "PRIVATE câu một", "surprised, (high) and quick"),
     ("Minh Đức", 1.0, "PRIVATE câu hai", "calm"),
@@ -62,7 +58,7 @@ def layout(tmp_path):
     )
     path = tmp_path / "voice.json"
     path.write_text(json.dumps(config), encoding="utf-8")
-    build = make_build(tmp_path / "build", model_set="voxcpm2", configure=FLAGS)
+    build = make_build(tmp_path / "build", module.MODEL_SET)
     return dict(config=path, gguf=gguf, build=build, root=tmp_path)
 
 
@@ -89,10 +85,9 @@ class Sandbox:
         return self.returncode
 
 
-def reader(layout, sandbox, presets=None, flag="1", **options):
+def reader(layout, sandbox, presets=None, **options):
     """The second reader over the fake files."""
     environ = {
-        module.FLAG: flag,
         "ASSISTANT_MODEL_STORE": str(layout["root"] / "store"),
         "HOME": str(layout["root"]),
     }
@@ -172,9 +167,8 @@ async def test_a_failure_never_costs_the_clip(layout, sandbox, caplog):
 
 
 @pytest.mark.asyncio
-async def test_without_the_flag_or_the_files_the_first_reader_works_alone(layout):
+async def test_without_the_files_the_first_reader_works_alone(layout):
     for change, options in (
-        ("expressive_voices_disabled", dict(flag="0")),
         ("expressive_voices_runtime_missing", dict(runtime_dir=layout["root"])),
         ("expressive_voices_runtime_missing", dict(tools=lambda: False)),
         ("expressive_voices_config_invalid", dict(config_path=layout["gguf"])),

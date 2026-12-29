@@ -28,7 +28,7 @@ def sessions_for(revision):
 @pytest.mark.parametrize("revision", ["0002", "0003", "0004", "0005", "0006", "0007"])
 async def test_reviewed_additive_revision_reaches_root_boundary(monkeypatch, revision):
     """Preserve V002 file behavior while admitting reviewed additive ingestion schemas."""
-    monkeypatch.setenv("ASSISTANT_FILES_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_AUTH_FILE", "/unread/principals.json")
 
     async def root_boundary(function, *args, **kwargs):
         """Stop before any filesystem creation after the real revision guard accepted the schema."""
@@ -44,7 +44,7 @@ async def test_reviewed_additive_revision_reaches_root_boundary(monkeypatch, rev
 @pytest.mark.parametrize("revision", [None, "0001", "0008", "unreviewed"])
 async def test_unknown_revision_fails_before_root_side_effect(monkeypatch, revision):
     """Reject unreviewed schemas without reading auth or opening a source storage root."""
-    monkeypatch.setenv("ASSISTANT_FILES_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_AUTH_FILE", "/unread/principals.json")
     action = AsyncMock(side_effect=AssertionError("root must remain unopened"))
     monkeypatch.setattr(files, "file_io", action)
     with pytest.raises(RuntimeError, match="reviewed V002-compatible"):
@@ -53,9 +53,9 @@ async def test_unknown_revision_fails_before_root_side_effect(monkeypatch, revis
 
 
 @pytest.mark.asyncio
-async def test_disabled_files_do_not_access_schema_or_root(monkeypatch):
-    """Keep the existing opt-in feature disabled without creating new database/filesystem work."""
-    monkeypatch.setenv("ASSISTANT_FILES_ENABLED", "0")
+async def test_files_without_principals_do_not_access_schema_or_root(monkeypatch):
+    """Without a principals file nobody could own a stored file, so nothing is opened."""
+    monkeypatch.delenv("ASSISTANT_AUTH_FILE", raising=False)
     action = AsyncMock(side_effect=AssertionError("root must remain unopened"))
     monkeypatch.setattr(files, "file_io", action)
     assert await files.initialize_file_service(None) is None

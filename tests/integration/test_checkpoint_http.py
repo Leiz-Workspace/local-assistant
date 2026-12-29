@@ -14,14 +14,10 @@ from scripts.review_approval import review_approval
 
 
 @pytest.fixture
-def checkpoint_client(request, tmp_path, monkeypatch):
+def checkpoint_client(request, tmp_path):
     """Enable durable composition solely for an explicit private directory outside both temporary synthetic workspace roots."""
-    path = tmp_path / "durable-checkpoints"
-    path.mkdir(mode=0o700)
-    monkeypatch.setenv("ASSISTANT_CHECKPOINT_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_CHECKPOINT_ROOT", str(path))
     value = request.getfixturevalue("patch_client")
-    yield (*value, path)
+    yield (*value, tmp_path / "durable-checkpoints")
 
 
 def checkpoint_base(spec):
@@ -235,11 +231,20 @@ def test_strict_bounded_rollback_body_has_no_durable_side_effects(
     assert not client.app.state.approval_store._records
 
 
-def test_ephemeral_d40_does_not_implicitly_enable_checkpoint_history(patch_client):
-    """Keep D41 history/rollback unavailable when only accepted standalone ephemeral patch capability is enabled."""
-    client, auth, specs, _ = patch_client
-    response = client.get(checkpoint_base(specs[0]), headers=auth["headers"][0])
+def test_no_checkpoint_root_means_no_edit_and_no_history(request, monkeypatch):
+    """Offer neither edits nor their history when the switch is on without a private checkpoint root."""
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
+    monkeypatch.delenv("ASSISTANT_CHECKPOINT_ROOT", raising=False)
+    client, auth, specs, roots = request.getfixturevalue("workspace_client")
+    headers = auth["headers"][0]
+    before = (roots[0] / "main.py").read_bytes()
     assert (
-        response.status_code == 503
-        and response.json()["detail"]["code"] == "checkpoint_unavailable"
+        client.post(
+            base(specs[0]), headers=headers, json=proposal_body(roots[0] / "main.py")
+        ).status_code
+        == 503
     )
+    response = client.get(checkpoint_base(specs[0]), headers=headers)
+    assert response.status_code == 503
+    assert not client.app.state.approval_store._records
+    assert (roots[0] / "main.py").read_bytes() == before

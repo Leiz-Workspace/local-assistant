@@ -515,7 +515,7 @@ def test_each_tool_command_builds_the_web_command_line(run, argv, line):
 
 
 def test_edit_docx_accepts_a_routed_agent_reply_without_a_tool_card(run):
-    """With ASSISTANT_AGENT_FILE_CODE=1 the server answers /edit-docx as an O2 turn."""
+    """The server answers /edit-docx as an agent turn when the sandbox is ready."""
     reply = dict(
         result=dict(choices=[dict(message=dict(content="Đã tạo bản sao."))]),
         context={},

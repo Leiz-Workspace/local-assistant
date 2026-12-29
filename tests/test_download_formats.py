@@ -11,7 +11,6 @@ from src.application.services.office_plan_contract import (
     OfficePlanError,
     convert_pair,
 )
-from src.application.services.transform_intent import convert_targets
 from src.infrastructure import office_create
 from src.infrastructure.office_create import OfficeWorker
 
@@ -74,9 +73,12 @@ async def test_one_visible_sheet_stays_a_plain_csv(tmp_path):
 
 
 def test_the_chat_tool_does_not_offer_the_download_pair():
-    """/convert and the intent reader keep their own list."""
+    """/convert keeps its own list."""
     assert convert_pair("xlsx", "sheets")
     assert ("xlsx", "sheets") not in CONVERT_PAIRS
-    assert convert_targets("xlsx") == {"pdf", "csv"}
+    assert {target for source, target in CONVERT_PAIRS if source == "xlsx"} == {
+        "pdf",
+        "csv",
+    }
     with pytest.raises(OfficePlanError):
         convert_pair("docx", "sheets")

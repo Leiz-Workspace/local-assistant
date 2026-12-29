@@ -38,15 +38,11 @@ async def run_o3(inference, reg, text=OWNER, **options):
         events.append((kind, payload))
 
     loop_options = {
-        key: options.pop(key)
-        for key in ("mode", "max_steps", "incomplete")
-        if key in options
+        key: options.pop(key) for key in ("max_steps", "incomplete") if key in options
     }
     loop = AgentLoop(
         inference,
         reg,
-        engine="o3",
-        decision_only=True,
         **loop_options,
     )
     result = await loop.run(
@@ -131,27 +127,6 @@ async def test_a_tainted_turn_only_proposes(core, store):  # noqa: F811
     view = store.view(reg.owner)
     assert view.entries == ()
     assert len(view.proposals) == 1
-
-
-@pytest.mark.asyncio
-async def test_propose_mode_stops_for_approval_before_any_core_call(
-    core,  # noqa: F811
-    store,
-):
-    reg = registry(store)
-    with pytest.raises(AgentError) as raised:
-        await run_o3(core["inference"], reg, mode="propose")
-    assert raised.value.code == "approval_required"
-    assert raised.value.steps == [
-        {
-            "index": HOST_CALL_ID,
-            "tool": "memory.remember",
-            "state": "rejected",
-            "code": "approval_required",
-        }
-    ]
-    assert core["bodies"] == []
-    assert store.view(reg.owner).entries == ()
 
 
 @pytest.mark.asyncio
@@ -335,7 +310,7 @@ class Cut(Exception):
 
 @pytest.mark.asyncio
 async def test_a_forced_first_step_keeps_its_bytes_and_the_text_exit_saves(store):
-    """A step forced to another tool skips the pre-save; the O2 fallback runs on exit."""
+    """A step forced to another tool skips the pre-save; the save runs on exit."""
     inference = Scripted([("Đã ghi nhớ.", [])])
     reg = registry(store)
     result, _ = await run_o3(inference, reg, forced="web.search")
@@ -347,18 +322,11 @@ async def test_a_forced_first_step_keeps_its_bytes_and_the_text_exit_saves(store
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "partial, saved",
-    [('{"action":{"answer":{"text":"Đã', 1), ('{"action":{"tool"', 0)],
-)
-async def test_the_incomplete_exit_saves_only_after_an_answer_prefix(
-    store, partial, saved
-):
-    inference = Scripted([Cut(partial)])
+async def test_the_incomplete_exit_saves_nothing(store):
+    inference = Scripted([Cut("Đã ghi")])
     reg = registry(store)
     result, _ = await run_o3(inference, reg, forced="web.search", incomplete=(Cut,))
-    assert result.decision == ("answer" if saved else "incomplete")
-    assert len(store.view(reg.owner).entries) == saved
+    assert result.decision == "incomplete" and store.view(reg.owner).entries == ()
 
 
 @pytest.mark.asyncio

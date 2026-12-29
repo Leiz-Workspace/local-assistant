@@ -10,12 +10,12 @@ from pathlib import Path
 from pypdf import PdfReader
 
 from benchmarks import rag_passive_hit_at_k as bench
+from benchmarks.passive_v3 import worth_retrieving
 from src.application.services.harness_index import (
     INDEX_TYPES,
     TEXT_TYPES,
     document_text,
 )
-from src.application.services.passive_retrieval import worth_retrieving
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "benchmarks/fixtures/rag_hit5_v3"

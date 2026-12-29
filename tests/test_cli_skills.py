@@ -41,20 +41,18 @@ def cli_on(monkeypatch, capsys):
 @pytest.fixture
 def skills_app(auth_settings, tmp_path):
     user = tmp_path / "config" / "aevra" / "skills"
-    claude = tmp_path / "claude-skills"
     user.mkdir(parents=True, mode=0o700)
-    claude.mkdir(mode=0o700)
     inference = FixtureInference()
     app = compose(
         FastAPI(),
         inference=inference,
         asset_root=fixture_assets(tmp_path),
-        skill_roots=(user, claude),
+        skill_root=user,
     )
     with TestClient(
         app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
     ) as client:
-        yield client, inference, auth_settings, user, claude
+        yield client, inference, auth_settings, user
 
 
 def write_editor(tmp_path, body):
@@ -65,20 +63,16 @@ def write_editor(tmp_path, body):
 
 def test_skill_selector():
     assert skill_selector("viet-email") == {"scope": "user", "name": "viet-email"}
-    assert skill_selector("claude:x") == {"scope": "claude", "name": "x"}
-    for value in ("system:x", "user:", ":x"):
+    assert skill_selector("workspace:x") == {"scope": "workspace", "name": "x"}
+    for value in ("system:x", "claude:x", "user:", ":x"):
         with pytest.raises(ClientError) as caught:
             skill_selector(value)
         assert caught.value.code == "skill_selector_invalid"
 
 
 def test_new_list_show_edit_remove(skills_app, cli_on, tmp_path, monkeypatch):
-    client, _, settings, user, claude = skills_app
+    client, _, settings, user = skills_app
     token = settings["tokens"][0]
-    (claude / "third").mkdir(mode=0o700)
-    (claude / "third" / "SKILL.md").write_text(
-        "---\nname: third\ndescription: Bên thứ ba\n---\nx\n"
-    )
     monkeypatch.setenv(
         "VISUAL",
         write_editor(
@@ -97,11 +91,10 @@ def test_new_list_show_edit_remove(skills_app, cli_on, tmp_path, monkeypatch):
     code, out, _ = cli_on(client, token, "skills", "list")
     assert code == 0
     assert "# Của bạn" in out and "/viet-email: khi nào dùng" in out
-    assert "/third: Bên thứ ba" in out
     code, out, _ = cli_on(client, token, "--json", "skills", "list")
-    assert [row["name"] for row in json.loads(out)] == ["viet-email", "third"]
-    code, out, _ = cli_on(client, token, "skills", "show", "third", "--scope", "claude")
-    assert code == 0 and out.startswith("# /third (claude, dùng được)")
+    assert [row["name"] for row in json.loads(out)] == ["viet-email"]
+    code, out, _ = cli_on(client, token, "skills", "show", "viet-email")
+    assert code == 0 and out.startswith("# /viet-email (user, dùng được)")
     code, out, _ = cli_on(client, token, "skills", "edit", "viet-email")
     assert code == 0 and json.loads(out) == {"changed": True, "state": "ok"}
     assert (user / "viet-email" / "SKILL.md").read_text().endswith("Thêm.\nThêm.\n")
@@ -113,7 +106,7 @@ def test_new_list_show_edit_remove(skills_app, cli_on, tmp_path, monkeypatch):
 
 
 def test_edit_without_change_sends_nothing(skills_app, cli_on, tmp_path, monkeypatch):
-    client, _, settings, user, _ = skills_app
+    client, _, settings, user = skills_app
     (user / "viet-email").mkdir(mode=0o700)
     (user / "viet-email" / "SKILL.md").write_text(TEXT)
     monkeypatch.setenv("VISUAL", write_editor(tmp_path, "pass\n"))
@@ -172,7 +165,7 @@ def test_migrate_writes_skill_md_and_never_overwrites(monkeypatch, capsys, tmp_p
     # The migrated file is a valid skill of the library.
     from src.infrastructure.skill_library import SkillLibrary
 
-    (entry,) = SkillLibrary(skills, None).entries(uuid4(), None)
+    (entry,) = SkillLibrary(skills).entries(uuid4(), None)
     assert entry.state == "ok" and entry.name == "source-reader"
 
 
@@ -183,7 +176,7 @@ def test_migrate_needs_a_state_dir(monkeypatch, capsys, tmp_path):
 
 
 def test_chat_skill_flag_sends_scope_and_name(skills_app, cli_on, monkeypatch):
-    client, inference, settings, user, _ = skills_app
+    client, inference, settings, user = skills_app
     (user / "viet-email").mkdir(mode=0o700)
     (user / "viet-email" / "SKILL.md").write_text(TEXT)
     os.chmod(user / "viet-email" / "SKILL.md", 0o600)
@@ -201,7 +194,7 @@ def test_chat_skill_flag_sends_scope_and_name(skills_app, cli_on, monkeypatch):
 
 
 def test_legacy_commands_are_hidden_but_work(skills_app, cli_on, capsys):
-    client, _, settings, _, _ = skills_app
+    client, _, settings, _ = skills_app
     with pytest.raises(SystemExit):
         cli.main(["skills", "--help"])
     help_text = capsys.readouterr().out

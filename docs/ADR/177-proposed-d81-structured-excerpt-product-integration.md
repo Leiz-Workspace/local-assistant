@@ -1,5 +1,7 @@
 # ADR 177 — Proposed default-off structured excerpt extraction over grounded sources
 
+> **2026-12-29: removed by [ADR-248](248-fewer-switches.md).** The route `POST /api/v1/grounded/extract`, its entry point, service and switch are gone; the app never turned them on. The D81 adapter and evaluation scripts and their results stay.
+
 **Purpose:** Define one owner-reviewable path that moves the locally verified D81 structured-excerpt adapter from evaluation scripts into an authenticated, default-off product mode, without changing models, templates, defaults or any historical score.
 
 **Status:** ACCEPTED (option A) — 2026-11-09. The owner wrote "Tiếp theo làm D81, D87 đi" and, asked "D81 theo ADR177 ... Bạn chọn phương án nào?", answered "A: code + test (Recommended)": implementation and software gates only, default-off, zero native calls. Option B (A plus the native v4 evaluation budget) was not chosen, and option C (defer) was not chosen. This acceptance does not activate the feature, select a model or default, authorize any native request, or close D81, D89 or D90. The implementation is recorded in [Implementation (option A, 2026-11-09)](#implementation-option-a-2026-11-09); the proposal sections before it keep their pre-decision text (written 2026-11-06, last revised 2026-11-07); only the chosen/not-chosen markers on the options and the decision line after them were added.

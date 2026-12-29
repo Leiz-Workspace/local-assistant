@@ -260,7 +260,7 @@ def slide_targets(package):
 def read_presentation(package, mark_hidden=False):
     """Return the text paragraphs of every listed slide, in the order the deck shows them.
 
-    With ``mark_hidden`` (ADR-222 §12.6, flag-on reads only) a slide also says whether it
+    With ``mark_hidden`` (ADR-222 §12.6, reads a model sees) a slide also says whether it
     is hidden in the show and lists, apart from ``paragraphs``, the text of hidden shapes
     and runs; without it the view has neither key.
     """

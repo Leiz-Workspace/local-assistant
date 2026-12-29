@@ -1,4 +1,4 @@
-"""Initialize explicitly enabled ingestion from approved selection and private operator-delivered credentials."""
+"""Initialize ingestion from approved selection and private operator-delivered credentials."""
 
 import asyncio
 import hashlib
@@ -64,15 +64,15 @@ def read_configuration(path):
 
 
 async def initialize_ingestion_service(files):
-    """Keep ingestion disabled by default and start only verified approved namespace/model resources."""
-    if os.environ.get("ASSISTANT_INGESTION_ENABLED", "0") != "1":
-        logger.info("ingestion_disabled")
-        return None
-    if files is None or files.closing:
-        raise RuntimeError("Ingestion requires enabled file storage")
+    """Start only verified approved namespace/model resources; None without their configuration or files."""
     path = os.environ.get("ASSISTANT_INGESTION_CONFIG_FILE")
-    if not path:
-        raise RuntimeError("Ingestion requires private operator configuration")
+    if not path or files is None:
+        logger.info(
+            "ingestion_unavailable reason=%s", "no_files" if path else "no_config"
+        )
+        return None
+    if files.closing:
+        raise RuntimeError("Ingestion requires live file storage")
     service = None
     try:
         selection, owner, key = await file_io(read_configuration, Path(path))

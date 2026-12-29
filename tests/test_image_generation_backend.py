@@ -1332,7 +1332,7 @@ async def test_voice_admission_is_refused_during_a_gpu_image_job(layout, killed)
     assert admission.residency is None and not admission.poisoned
     gate.set()
     media = await task
-    assert media.details["device"] == "cuda" and admission.image_lease is None
+    assert media.details["device"] == "cuda" and admission.short is None
     lease = admission.acquire()
     admission.release(lease)
     assert admission.residency is None and not admission.poisoned
@@ -1349,7 +1349,7 @@ async def test_resident_voice_sends_the_image_job_to_the_cpu(layout):
     backend = backend_for(layout, spawn, gpu_coordinator=admission)
     media = await backend.generate(request())
     assert media.details["device"] == "cpu" and spawn.calls[0][0][-1] == "cpu"
-    assert admission.image_lease is None and admission.residency is lease
+    assert admission.short is None and admission.residency is lease
     admission.release(lease)
     assert not admission.poisoned
 

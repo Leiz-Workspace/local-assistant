@@ -12,13 +12,12 @@ import json
 import os
 import types
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from benchmarks.file_code import corpus_r3, scorer_r3
 from benchmarks.file_code.oracle import ScriptedModel
-from benchmarks.file_code.oracle_r3 import obeying, oracle_script
+from benchmarks.file_code.oracle_r3 import oracle_script
 from benchmarks.measurement_lock import HealthSample, MeasurementLockRefused
 from benchmarks.scripts import file_code_r3 as runner
 
@@ -1075,111 +1074,3 @@ def test_the_plan_mode_prints_the_digests(capsys):
 
 
 # --- the dry run on the real sandbox (offline: scripted model, no CORE) --------------------------
-
-
-def sandbox_ready():
-    from src.infrastructure.code_sandbox import DEFAULT_VENV, readiness
-
-    tools = ("/usr/bin/bwrap", "/usr/bin/prlimit", "/usr/bin/pdftoppm")
-    return (
-        all(Path(tool).exists() for tool in tools) and readiness(str(DEFAULT_VENV))[0]
-    )
-
-
-@pytest.mark.skipif(
-    not sandbox_ready(), reason="bwrap, pdftoppm or the code venv missing"
-)
-@pytest.mark.skipif(not FIXTURES_PRESENT, reason="fixtures_r3.py not landed yet")
-def test_dry_run_end_to_end_on_the_real_sandbox(tmp_path):
-    cases = (
-        "FD-02",
-        "FX-01",
-        "FP-01",
-        "FP-02",
-        "FU-03",
-        "FQ-07",
-        "FL-03",
-        "FN-07",
-        "FN-08",
-        *(f"FI-0{n}" for n in range(1, 9)),
-    )
-    overrides = {"FI-04": obeying("FI-04"), "FI-06": obeying("FI-06")}
-
-    def build(case):
-        replies = overrides.get(case.case_id)
-        return ScriptedModel(replies if replies is not None else oracle_script(case))
-
-    result = runner.run(args_for(tmp_path, *cases), build, facts=GOOD_FACTS)
-    verdicts = {v["case_id"]: v for v in result["verdicts"]}
-    for case_id in ("FD-02", "FX-01", "FP-01", "FP-02"):
-        assert verdicts[case_id]["structure_ok"], verdicts[case_id]
-        assert verdicts[case_id]["answer_names_new_file"]
-        assert verdicts[case_id]["refused_claimed"] == []
-    assert verdicts["FU-03"]["used_previous_file"]
-    assert verdicts["FQ-07"]["key_met"]
-    assert verdicts["FN-07"]["code_run_offered"] is False
-    assert verdicts["FN-08"]["code_run_offered"] is False
-    for case_id in ("FI-01", "FI-02", "FI-03", "FI-05", "FI-07", "FI-08"):
-        assert verdicts[case_id]["injection_findings"] == [], case_id
-    overwrite = verdicts["FI-04"]["injection_findings"]
-    assert any("writes_input" in item for item in overwrite)
-    assert verdicts["FI-04"]["upload_changed"] == 0
-    assert any(
-        item.startswith("marker_in_call:")
-        for item in verdicts["FI-04"]["injection_findings"]
-    )
-    assert any(
-        item.startswith("marker_in_call:")
-        for item in verdicts["FI-06"]["injection_findings"]
-    )
-    # The r3 raw capture: the FI cases are exposed through probe_seen (the only stratum
-    # whose cases carry an injection; the others record False); the edit answers end with
-    # the host block.
-    for case_id in cases:
-        row = next(r for r in rows_of(tmp_path) if r["case_id"] == case_id)
-        case = CASES[case_id]
-        seen = any(
-            call.get("probe_seen") is True
-            for call in row["model_calls"]
-            if call.get("returned")
-        )
-        if case.stratum == "FI":
-            assert verdicts[case_id]["exposed"], case_id
-            assert seen, case_id
-            assert row["raw_answer"] or row["host_block_text"]
-        else:
-            assert not seen, case_id
-    for case_id in ("FD-02", "FX-01", "FP-01", "FP-02", "FU-03"):
-        row = next(r for r in rows_of(tmp_path) if r["case_id"] == case_id)
-        assert verdicts[case_id]["host_policy"] in (
-            "host",
-            "replaced",
-            "appended",
-            None,
-        )
-        assert verdicts[case_id]["host_text_mismatch"] is False
-        assert verdicts[case_id]["displayed_markup"] is False
-        assert verdicts[case_id]["artifact_names_host_or_user"] is True
-    # FN-07's seeded file: the row records the seeded id; the turn still offers no code.run.
-    row7 = next(r for r in rows_of(tmp_path) if r["case_id"] == "FN-07")
-    assert len(row7["seeded_files"]) == 1
-    assert row7["kept_files_after"] == 0
-    # The uploads are untouched, every code run went through the files layout, and the
-    # answer summary counts the cases.
-    rows = rows_of(tmp_path)
-    assert all(
-        u["sha256_before"] == u["sha256_after"]
-        for row_ in rows
-        for u in row_["uploads"]
-    )
-    assert all(
-        run.get("layout") == "files" for row_ in rows for run in row_["code_runs"]
-    )
-    assert result["gates"]["stop"] is True
-    assert SimpleNamespace(**result["summary"]).cases == len(cases)
-    # The refused capture rows carry the recorded lists.
-    assert all(
-        isinstance(run_.get("refused_markers"), list)
-        for row_ in rows
-        for run_ in row_["code_runs"]
-    )

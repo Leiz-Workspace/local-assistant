@@ -105,7 +105,7 @@ def test_memory_remember_needs_the_users_own_request(store):
     assert "memory.remember" in kept
 
 
-def test_flag_off_or_no_file_catalog_unchanged(store):
+def test_a_catalog_without_files_is_unchanged(store):
     """file_code False, or no latest given, keeps the catalog byte-identical."""
     owner = uuid4()
     base = registry(store, owner, file_code=False)
@@ -151,8 +151,7 @@ def test_connector_signal_reads_only_latest(monkeypatch):
     runtime = SimpleNamespace(available=lambda: True, manifest=SimpleNamespace())
     service = SimpleNamespace(
         tools_authorized=True,
-        agent_loop="auto",
-        inference=SimpleNamespace(action=None),
+        inference=SimpleNamespace(agent_call=lambda: None),
         chat_tools=object(),
         connector_runtime=runtime,
     )

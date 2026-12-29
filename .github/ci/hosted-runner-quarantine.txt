@@ -5,8 +5,7 @@
 # 2026-12-18: these pass locally (16/16) and failed only while several CI jobs shared the
 # Home Server runner host (load 30-68). Root cause is timing bounds tuned for an idle host.
 tests/test_skill_library.py::test_scan_limit  # 50 ms scan budget; hit scan_limit after 7 of 64 skills on a loaded runner (PR #255, 2026-12-18)
-tests/test_skill_library.py::test_roots_and_precedence_user_workspace_claude  # 50 ms scan budget returns scan_limit on a loaded runner (PR #257, 2026-12-18)
-tests/test_skill_library.py::test_read_file_traversal  # 50 ms scan budget returns skill_scan_limit before the symlink check on a loaded runner (PR #257, 2026-12-18)
+tests/test_skill_library.py::test_roots_and_precedence_user_workspace  # 50 ms scan budget returns scan_limit on a loaded runner (PR #257, 2026-12-18)
 tests/test_check_runner.py::test_actual_hard_cpu_limit_terminates_a_soft_signal_ignoring_program  # wall bound 6 s took 6.99 s on a loaded runner (PR #256, 2026-12-18)
 tests/test_harness_artifact_preview.py::test_pdf_page_renders_to_png_and_is_cached  # PDF render returned 504 (timeout) on a loaded runner (PR #257, 2026-12-18)
 tests/test_mcp_bundled_servers.py::test_nested_symlink_farms_are_refused_quickly  # 2 s bound took 2.9 s on a loaded runner (PR #258, 2026-12-18)

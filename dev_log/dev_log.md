@@ -10321,3 +10321,24 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Test:** nhóm test liên quan chia bốn phần: 12.819 đạt, 27 bỏ qua, 60 trượt, cả 60 là các lỗi đã ghi ở mục ADR-243 bên trên; sau chỗ sửa cuối chạy lại hai tệp test truyện, 240 đạt. Không chạy cả bộ test trên máy này.
 - **Giới hạn:** truyện vẫn là bản nháp (lặp ý, vài câu thoại lẫn vai); người dùng nói rõ số trang thì app không thêm trang vòng tròn; ảnh vẽ vẫn có thể sai chi tiết.
 - **Còn lại:** thử trên app thật sau khi nạp.
+
+## 2026-12-29 — ADR-248: còn 16 công tắc, tính năng xong thì luôn bật
+
+- **Yêu cầu của chủ dự án:** app có khoảng 70 công tắc, không ai nhớ nổi; dọn lại, tính năng đã xong thì bật luôn, thứ không dùng thì xóa cả mã. Danh sách được duyệt cùng ngày.
+- **Làm:** một bảng công tắc duy nhất (`src/application/services/switches.py`) cho cả app và `aevra-stack`. Còn 13 công tắc cố định và 3 công tắc dùng thử có ngày hết hạn (tìm web theo chủ đề: 2027-01-15; tự lập chỉ mục và lá chắn đoạn trích: 2027-02-28). Tính năng khác tự bật khi có đủ thứ nó cần.
+- **Xóa cùng mã:** động cơ O2, truy hồi thụ động, truy hồi lai, reranker trong app, lớp quyết định, router, danh mục skill trong vòng agent, trích xuất D81, lip sync, đọc văn bản thành tệp, nhãn AI, đo GPU trên `/status`. Kết quả đo và bằng chứng giữ nguyên.
+- **Chuyển vào Cài đặt › Internet và tệp:** "Cho Aevra ra mạng" và "Giữ tệp đã tải lên", chỉ chủ máy đổi được, có hiệu lực ngay, một tệp chung cho mọi stack.
+- **Khác danh sách đã duyệt:** giữ `ASSISTANT_API_KEYS_DOCS`, vì nó còn mở trang đăng nhập bằng khóa qua tunnel.
+- **Dòng cũ trong `common.env`:** được chấp nhận khi nói đúng điều app đang làm; dòng đòi điều khác bị `aevra-stack` từ chối (`removed_switch_unsafe`); chạy `preflight` trước `down`.
+- **Sửa kèm:** lệnh ghi từ xa sai nguồn gốc bị chặn trước khi chạy, trước đây chặn sau; app và API dùng chung một kho phiếu duyệt; thiếu lớp an toàn thì từ chối làm ảnh.
+- **Đăng ký lại:** mã băm bộ chạy S0 (ADR-221 §8.1.1), không có lượt chạy nào ở giữa. Bộ đo sửa ảnh cần đăng ký mới trước lần chạy sau (ADR-227).
+- **Test (nhóm theo phần đã sửa, máy phát triển, không gọi model thật):**
+  - lượt rộng 101 tệp test: 6.917 đạt, 27 bỏ qua; 4 lỗi: 2 đã sửa, 1 do giới hạn thời gian và đạt khi chạy riêng, 1 cần dữ liệu trong `data/backups` không có ở thư mục này;
+  - bộ kiểm tra cấu hình, việc GPU, cài đặt, bảng cờ và phiếu duyệt Google sau lần sửa cuối: 1.042 đạt, 1 bỏ qua;
+  - trang web: 819 đạt;
+  - test cần cơ sở dữ liệu trên một PostgreSQL 17.10 tạm: bản cũ 509 đạt, bản mới 507 đạt; cả hai hỏng cùng 21 test và lỗi 35 test giống nhau, vì máy tạm thiếu dịch vụ và dữ liệu;
+  - so bản cũ với bản mới bằng model giả: 86 lượt chat cho cùng yêu cầu và cùng câu trả lời.
+- **Sai sót khi làm:** ba lượt test đã gọi CORE đang chạy bằng dữ liệu giả, vì hai test tích hợp luôn gọi model thật. Nay chúng chỉ chạy khi đặt `LOCAL_ASSISTANT_LIVE_E2E=1`.
+- **Giới hạn:** hai lỗi có sẵn chưa sửa: bước đối chiếu tên trong tệp với nguồn không chạy dưới vòng O3; chữ `</tool_result>` do chương trình in ra không được đổi thành dạng vô hại. Phần ghi của công cụ mã nguồn vẫn bị `aevra-stack --features` từ chối tới khi có trang duyệt.
+- **Trình duyệt:** hai ô trong Cài đặt đã thử trên một bản chạy với model giả: bấm là lưu, có hiệu lực ngay.
+- **Còn lại:** thử trên app thật; merge và khởi động lại cần chủ dự án duyệt. Giữ các dòng cũ trong `common.env` tới khi chắc không quay lui.

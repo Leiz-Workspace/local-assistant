@@ -64,15 +64,6 @@ def config(tmp_path, owner=OWNER, **extra):
     )
 
 
-def resources(namespace=OWNER):
-    """Build inert resource doubles without network or Vault access."""
-    files = SimpleNamespace(storage=SimpleNamespace(namespace_id=namespace))
-    ingestion = SimpleNamespace(
-        selection=SELECTION, encoder=object(), vectors=object(), files=files
-    )
-    return ingestion, object()
-
-
 class Vectors:
     """Record construction and closing of the owned Qdrant adapter."""
 
@@ -91,68 +82,17 @@ def test_shipped_selection_is_approved_and_deployable():
     assert real["collection"] == SELECTION["collection"]
 
 
-def test_readiness_is_explicitly_disabled_by_default(tmp_path):
-    """Do not activate lifecycle services merely because injected adapters exist."""
-    provision(tmp_path)
-    ingestion, artifacts = resources()
-    result = rag_deployment.assess_rag_readiness(ingestion, artifacts, tmp_path)
-    assert not result.ready
-    assert result.reasons == ("deployment_not_enabled",)
-    assert result.namespace_id == OWNER
-
-
-def test_readiness_reports_missing_prerequisites_without_secret_values(
-    monkeypatch, tmp_path
-):
-    """Return stable refusal reasons and never read credentials while refused."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    result = rag_deployment.assess_rag_readiness(None, None, tmp_path)
-    assert not result.ready
-    assert set(result.reasons) == {
-        "artifact_store_missing",
-        "namespace_record_missing",
-        "ingestion_service_missing",
-    }
-
-
-def test_readiness_rejects_foreign_namespace(monkeypatch, tmp_path):
-    """Prevent a harness owner from adopting an ingestion resource in another namespace."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    provision(tmp_path)
-    ingestion, artifacts = resources(uuid4())
-    result = rag_deployment.assess_rag_readiness(ingestion, artifacts, tmp_path)
-    assert not result.ready
-    assert "namespace_owner_mismatch" in result.reasons
-
-
-def test_assess_ready_reads_only_owner_checked_config(monkeypatch, tmp_path):
-    """Enabled assessment succeeds only after the config owner matches the record."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    state = tmp_path / "state"
-    provision(state)
-    monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path)))
-    ingestion, artifacts = resources()
-    result = rag_deployment.assess_rag_readiness(ingestion, artifacts, state)
-    assert result.ready and result.reasons == ()
-
-
-def test_factory_stays_disabled_without_database_or_flag(monkeypatch, tmp_path):
-    """The harness deployment remains inert without an explicit deployment flag."""
-    monkeypatch.delenv("DATABASE_URL", raising=False)
+def test_factory_stays_off_until_it_is_provisioned(tmp_path):
+    """Without the private namespace record nothing is built and the reason is named."""
     deployment, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
     assert deployment is None
-    assert readiness.reasons == (
-        "deployment_not_enabled",
-        "namespace_record_missing",
-        "ingestion_service_missing",
-    )
+    assert readiness.reasons == ("namespace_record_missing",)
 
 
 def test_factory_rejects_foreign_owner_pin_before_reading_credentials(
     monkeypatch, tmp_path
 ):
     """Do not construct adapters or read secrets when a pin differs from the record."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_RAG_OWNER_ID", str(uuid4()))
     provision(tmp_path)
     monkeypatch.setattr(rag_deployment, "QdrantIngestion", Vectors)
@@ -163,7 +103,6 @@ def test_factory_rejects_foreign_owner_pin_before_reading_credentials(
 
 def test_factory_rejects_conflicting_namespace_pin(monkeypatch, tmp_path):
     """A namespace pin that disagrees with the record is refused."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_HARNESS_NAMESPACE_ID", str(uuid4()))
     provision(tmp_path)
     _, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
@@ -172,7 +111,6 @@ def test_factory_rejects_conflicting_namespace_pin(monkeypatch, tmp_path):
 
 def test_factory_rejects_malformed_pins(monkeypatch, tmp_path):
     """Malformed optional pins are refusals, not silently ignored values."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_HARNESS_NAMESPACE_ID", "not-a-uuid")
     monkeypatch.setenv("ASSISTANT_RAG_OWNER_ID", "also-bad")
     provision(tmp_path)
@@ -188,7 +126,6 @@ async def test_factory_ready_from_record_and_config_without_locked_env(
     monkeypatch, tmp_path
 ):
     """The stack locks ASSISTANT_HARNESS_*, so the record plus ingestion config must suffice."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     state = tmp_path / "state"
     provision(state)
     monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path)))
@@ -206,7 +143,6 @@ async def test_factory_ready_from_record_and_config_without_locked_env(
 
 def test_factory_refuses_config_owner_different_from_record(monkeypatch, tmp_path):
     """A record provisioned for one owner cannot be served with another owner's credentials."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     state = tmp_path / "state"
     provision(state)
     monkeypatch.setenv(
@@ -241,7 +177,6 @@ def test_factory_refuses_config_owner_different_from_record(monkeypatch, tmp_pat
 )
 def test_factory_refuses_invalid_ingestion_config(monkeypatch, tmp_path, setup, reason):
     """Only an owner-only, exact-shape credential file is accepted."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     state = tmp_path / "state"
     provision(state)
     path = config(tmp_path)
@@ -254,7 +189,6 @@ def test_factory_refuses_invalid_ingestion_config(monkeypatch, tmp_path, setup, 
 
 def test_factory_refuses_relative_ingestion_config(monkeypatch, tmp_path):
     """A relative credential path is never resolved against the process directory."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     provision(tmp_path)
     monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", "ingestion.json")
     _, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
@@ -283,7 +217,6 @@ def test_factory_without_ingestion_config_never_touches_vault(
     monkeypatch, tmp_path, helper_on_path, config_value
 ):
     """No config means ingestion_config_missing; the planted Vault bootstrap stays unread."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     if config_value is not None:
         monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", config_value)
     state = tmp_path / "state"
@@ -309,22 +242,6 @@ def test_factory_without_ingestion_config_never_touches_vault(
     assert readiness.namespace_id == OWNER
     assert seen == []
     assert sys.path == path_before
-    assert VAULT_HELPER not in sys.modules
-
-
-def test_assess_without_ingestion_config_never_touches_vault(monkeypatch, tmp_path):
-    """The readiness check reports the same finite code and reads no Vault material."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    state = tmp_path / "state"
-    provision(state)
-    plant_vault(monkeypatch, tmp_path / "vault")
-    ingestion, artifacts = resources()
-    path_before = list(sys.path)
-    with vault_watch() as seen:
-        result = rag_deployment.assess_rag_readiness(ingestion, artifacts, state)
-    assert not result.ready
-    assert result.reasons == ("ingestion_config_missing",)
-    assert seen == [] and sys.path == path_before
     assert VAULT_HELPER not in sys.modules
 
 
@@ -408,24 +325,10 @@ def test_missing_config_names_the_removed_vault_path_setting(
     assert seen == []
 
 
-def test_assess_refuses_config_owner_different_from_record(monkeypatch, tmp_path):
-    """The readiness check applies the same owner check as the factory."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
-    state = tmp_path / "state"
-    provision(state)
-    monkeypatch.setenv(
-        "ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path, owner=uuid4()))
-    )
-    ingestion, artifacts = resources()
-    result = rag_deployment.assess_rag_readiness(ingestion, artifacts, state)
-    assert result.reasons == ("namespace_owner_mismatch",)
-
-
-def test_assess_names_an_unexpected_credential_failure_without_vault(
+def test_factory_names_an_unexpected_credential_failure_without_vault(
     monkeypatch, tmp_path
 ):
     """An unexpected error while reading the config is a generic code, not a Vault code."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     state = tmp_path / "state"
     provision(state)
     monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(config(tmp_path)))
@@ -434,9 +337,9 @@ def test_assess_names_an_unexpected_credential_failure_without_vault(
         raise RuntimeError("unexpected")
 
     monkeypatch.setattr(rag_deployment, "read_ingestion_credentials", broken)
-    ingestion, artifacts = resources()
-    result = rag_deployment.assess_rag_readiness(ingestion, artifacts, state)
-    assert result.reasons == ("rag_configuration_unavailable",)
+    deployment, readiness = rag_deployment.create_harness_rag(object(), state)
+    assert deployment is None
+    assert readiness.reasons == ("rag_configuration_unavailable",)
 
 
 @pytest.mark.parametrize(
@@ -487,7 +390,6 @@ def test_factory_refuses_invalid_namespace_record(
     monkeypatch, tmp_path, mutate, reason
 ):
     """Broken, foreign or stale records never yield a namespace."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     mutate(provision(tmp_path))
     deployment, readiness = rag_deployment.create_harness_rag(object(), tmp_path)
     assert deployment is None
@@ -497,7 +399,6 @@ def test_factory_refuses_invalid_namespace_record(
 
 def test_factory_refuses_symlinked_record(monkeypatch, tmp_path):
     """A record reached through a final symlink is not trusted."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     real = provision(tmp_path / "elsewhere")
     link = rag_deployment.namespace_record_path(tmp_path / "state")
     link.parent.mkdir(parents=True)
@@ -508,7 +409,6 @@ def test_factory_refuses_symlinked_record(monkeypatch, tmp_path):
 
 def test_factory_reports_missing_state_weights_and_approval(monkeypatch, tmp_path):
     """Secret-free prerequisites are reported together before any credential read."""
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     monkeypatch.setattr(rag_deployment, "model_artifacts_present", lambda s: False)
     _, readiness = rag_deployment.create_harness_rag(None, None)
     assert readiness.reasons == (

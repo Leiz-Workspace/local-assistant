@@ -107,24 +107,13 @@ class HarnessGPUAdmission(GPUAdmission):
     voice Prepare is refused with the existing AdmissionBusy (voice_gpu_busy); while voice is
     resident, running inference or quarantined, no short lease is lent and the image job uses the
     CPU. Without a short or exclusive lease every voice decision is exactly the parent's. The
-    exclusive kind exists only after configure_exclusive() (ASSISTANT_GPU_EXCLUSIVE_JOBS=1).
+    exclusive kind exists only after configure_exclusive() (video or music on).
     """
-
-    @property
-    def image_lease(self):
-        """The outstanding short lease (the image job's), kept under its ADR-204 name."""
-        return self.short
 
     def acquire(self):
         """Refuse voice residency while an image GPU job holds the lease, else defer to the parent."""
         if self.short is not None:
-            # A short lease is an image job's unless its holder names another borrower
-            # (the ADR-224 §9.3 GPU reranker).
-            holder = getattr(self.short, "holder", None)
-            LOGGER.warning(
-                "gpu_residency_denied reason=%s",
-                "rag_rerank" if holder == "rag_rerank" else "image_job",
-            )
+            LOGGER.warning("gpu_residency_denied reason=image_job")
             raise AdmissionBusy("gpu_busy")
         return super().acquire()
 

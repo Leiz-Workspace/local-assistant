@@ -1,5 +1,7 @@
 # D44 bounded workflow controls
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): `ASSISTANT_WORKSPACE_CODING=1` with the checkpoint root and all `ASSISTANT_CHECKS_*` settings turns checks and the coding workflow on, always with its controls; the old switches are gone. The Aevra stack refuses this half until the web UI can approve it.
+
 **Purpose:** Describe finite trusted hooks, exact owner cancellation and one explicit immutable proposal retry on the accepted reviewed coding workflow.
 
 **Status:** PASS (defined local finite workflow-controls scope). **2622 full PASS/1559.31s,0SKIP,exit0**;1264 related PASS/90.68s and74 new focused PASS/17.45s are subsets. Twelve evaluated Python files/128 described functions/classes pass isolated Ruff correctness/import/format;414 sources/488 unique source-protected hashes and clean readonly audit. Earlier70/72 focused,1260/1262 related, two interrupted fulls and four reproduced uncertainty faults remain historical evidence. [Acceptance](../evidence/d44-controls-acceptance.json), [full](../evidence/d44-full-regression.json), [audit](../evidence/d44-final-post-audit.json), [ADR-063](../ADR/063-bounded-workflow-hooks-cancel-and-retry.md), [source freeze](../evidence/d44-controls-freeze.json), [source quality](../evidence/d44-source-quality.json), [related](../evidence/d44-related-regression.json), [retained defect/repair](../evidence/d44-uncertainty-repair.json).

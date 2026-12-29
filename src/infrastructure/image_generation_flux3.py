@@ -11,8 +11,8 @@ lease, exclusive broker seam, edit inputs and host mask compositing) with these 
   (scripts/image_generation_worker_flux3.py);
 - an edit takes up to ten reference images;
 - like FLUX.2 it paints no AI label: owner decision O5 (ADR-227 §7, §13.1) reads FLUX Kommunity
-  License §2.e(ii) as leaving disclosure to applicable law, so outputs follow
-  ASSISTANT_MEDIA_AI_LABEL (off by default) and are labelled only by the media review.
+  License §2.e(ii) as leaving disclosure to applicable law. The app labels nothing, so whoever
+  shares an output of this model labels it by hand.
 
 The envelope (configs/image-envelope-flux3-klein.json) was measured by IMG-001 (ADR-226
 §10.6) for the exclusive cuda mode; the shared cuda-encoder-cpu run beside CORE was refused

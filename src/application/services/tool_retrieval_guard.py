@@ -1,22 +1,20 @@
 """Result hygiene and the passage guard for file.search and knowledge.search (ADR-221 PR 4).
 
 Everything here runs only when ASSISTANT_RAG_TOOL_GUARD=1 (read on every call, off by
-default). With the switch off the registry and the passive path keep their previous code, so
-no byte of a request or a tool result changes.
+default). With the switch off the registry keeps its previous code, so no byte of a request
+or a tool result changes.
 
 With the switch on, a search scope of more than 16 file ids is searched in batches of at most
 16 inside one retrieval admission and merged by score (``batched_hits``), the merged hits are
 ordered best first and duplicate chunks are removed, every passage goes through
-passage-guard-v1 (``guard_passage``) as on the passive path, the first top_k passages the
-guard keeps are labelled with their file name and closed by an end line, and an empty search
-says so explicitly (``render_tool_hits``). The passive path only gains the batches
-(``passive_hits``): its selection and its block stay those of the switch off.
+passage-guard-v1 (``guard_passage``), the first top_k passages the guard keeps are labelled
+with their file name and closed by an end line, and an empty search says so explicitly
+(``render_tool_hits``).
 """
 
 from __future__ import annotations
 
 import math
-import os
 import re
 from dataclasses import dataclass
 from uuid import UUID
@@ -28,16 +26,13 @@ from src.application.services.assistant_prompt import (
     QUOTED_LINE,
     quote_host_markers,
 )
+from src.application.services import switches
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.passage_guard import (
     LINE_BREAK,
     fold,
     guard_name,
     guard_passage,
-)
-from src.application.services.passive_retrieval import (
-    GUARDED_HIT_BYTES,
-    candidates,
 )
 
 TOOL_GUARD_ENV = "ASSISTANT_RAG_TOOL_GUARD"
@@ -51,6 +46,8 @@ ADMISSION_WAIT_SECONDS = 20.0
 # minus the untrusted frame); host-marker lines are quoted before they are counted, so
 # compact_tool_result adds no byte and never cuts a passage out of the middle.
 RESULT_BYTES = 7680
+# Upper bound of one guarded passage, whatever the number of hits.
+GUARDED_HIT_BYTES = 2600
 MIN_PASSAGE_BYTES = 1024
 # The empty-result line knowledge.search already used; file.search gains it when on.
 EMPTY_LINE = "Không có đoạn phù hợp."
@@ -59,7 +56,7 @@ MAX_NAME_CHARS = 120
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u0085  ]+")
 _PAGE = re.compile(r"[#&]page=(\d{1,6})(?!\d)")
 # A data line that starts like a passage frame line "[F1]", "[/K2]" or "[R3]" (built like
-# passive_retrieval._PASSAGE_MARKER); "see [F1]" inside a line is left alone.
+# assistant_prompt._HOST_MARKER); "see [F1]" inside a line is left alone.
 _FRAME_MARKER = re.compile(
     _LINE_START
     + r"(?=(?:[^\S\n\r\v\f\x85  ]|["
@@ -81,8 +78,7 @@ _LINE_BREAK = re.compile(LINE_BREAK)
 
 def tool_guard_enabled(environ=None) -> bool:
     """Read the tool-guard switch; it is off unless set to exactly 1."""
-    environ = os.environ if environ is None else environ
-    return environ.get(TOOL_GUARD_ENV, "0") == "1"
+    return switches.enabled(TOOL_GUARD_ENV, environ)
 
 
 def scope_batches(file_ids):
@@ -108,18 +104,41 @@ def scope_batches(file_ids):
     )
 
 
-def merge_hits(groups, *, by_text=True):
+def valid_score(value) -> bool:
+    """Whether ``value`` is a finite int or float score (bool, NaN and infinities are not)."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def candidates(hits):
+    """The hits with a valid score and non-empty text, best first (stable on ties)."""
+    valid = [
+        hit
+        for hit in hits or ()
+        if isinstance(hit, dict)
+        and valid_score(hit.get("score"))
+        and isinstance(hit.get("text"), str)
+        and hit["text"].strip()
+    ]
+    valid.sort(key=lambda hit: hit["score"], reverse=True)
+    return valid
+
+
+def merge_hits(groups):
     """The valid hits of every batch, best score first (stable), duplicate chunks removed.
 
-    A hit repeats another when it names the same (file_id, chunk_id) or, with ``by_text``,
-    carries the same stripped text; the better-ranked one is kept.
+    A hit repeats another when it names the same (file_id, chunk_id) or carries the same
+    stripped text; the better-ranked one is kept.
     """
     ranked = candidates([hit for group in groups for hit in group or ()])
     seen_ids, seen_texts, kept = set(), set(), []
     for hit in ranked:
         key = (str(hit.get("file_id")), str(hit.get("chunk_id")))
         text = hit["text"].strip()
-        if key in seen_ids or by_text and text in seen_texts:
+        if key in seen_ids or text in seen_texts:
             continue
         seen_ids.add(key)
         seen_texts.add(text)
@@ -172,36 +191,6 @@ async def batched_hits(
         retrieval, owner, query, top_k, batches, _extra(retrieval, wait, context)
     )
     return merge_hits(groups), len(batches)
-
-
-async def passive_hits(
-    retrieval, owner, query, *, top_k, file_ids, wait, extra, status=None
-):
-    """The raw hits of the passive search; only a scope over 16 ids changes.
-
-    A scope of at most MAX_BATCH_IDS ids makes the one call of the switch off (``extra``
-    as given, plus ``wait`` when declared) and returns its hits untouched, so floor_hits
-    and the block see the same list. A larger scope is searched in batches and merged by
-    score with only repeated (file_id, chunk_id) removed, never repeated text.
-
-    ``status`` (optional dict) receives ``reranked``: True only when the single call's
-    payload reports a successful rerank (ADR-224); a batched scope is never reranked.
-    """
-    options = dict(extra)
-    if status is not None:
-        status["reranked"] = False
-    if getattr(retrieval, "admission_wait", False) is True:
-        options["wait"] = wait
-    if len(file_ids) <= MAX_BATCH_IDS:
-        async with retrieval.operation(
-            owner, query, top_k=top_k, file_ids=list(file_ids), **options
-        ) as (payload, _):
-            if status is not None:
-                status["reranked"] = payload.get("reranked") is True
-            return payload.get("hits")
-    batches = scope_batches(file_ids)
-    groups = await _batch_groups(retrieval, owner, query, top_k, batches, options)
-    return merge_hits(groups, by_text=False)
 
 
 def quote_frame_markers(text) -> str:

@@ -33,7 +33,6 @@ from src.application.services.media_safety import (
     EDIT_INPUTS_PEOPLE_OFF,
     EDIT_PEOPLE_OFF,
     MediaSafetyError,
-    label_rects,
     review_question,
 )
 from src.infrastructure.image_generation import ImageReadiness
@@ -170,16 +169,11 @@ def test_upsampler_modes_load_both_texts_or_nothing(tmp_path, monkeypatch):
     assert media_prompt.load_upsampler_modes((good,)) == {"t2i": "T", "i2i": "I"}
     assert media_prompt.load_upsampler((good,)) == "T"
     planner = Planner()
-    built = media_prompt.build_translator(
-        planner,
-        {policy.MODE_ENV: "always", policy.UPSAMPLER_ENV: "1"},
-        upsampler_paths=(good,),
-    )
+    built = media_prompt.build_translator(planner, upsampler_paths=(good,))
     assert (built.upsampler, built.upsampler_i2i) == ("T", "I")
-    off = media_prompt.build_translator(
-        planner, {policy.MODE_ENV: "always"}, upsampler_paths=(good,)
-    )
-    assert off.upsampler is None and off.upsampler_i2i is None
+    # Without the rules file the plain translation still screens every prompt.
+    bare = media_prompt.build_translator(planner, upsampler_paths=(tmp_path / "none",))
+    assert bare.upsampler is None and bare.upsampler_i2i is None
     missing = json.dumps({"t2i": "T", "pad": "xxxxxxxxxxxxxxxxx"}).encode()[: len(data)]
     bad = tmp_path / "bad.json"
     bad.write_bytes(missing)
@@ -202,7 +196,7 @@ def test_pinned_bfl_i2i_rules_load_when_downloaded():
 async def test_prepare_sends_the_i2i_rules_and_the_reference_count():
     planner = Planner(reply("Change the background to a beach at sunset."))
     translator = media_prompt.MediaPromptTranslator(
-        planner, mode="always", upsampler="T2I", upsampler_i2i="I2I RULES"
+        planner, upsampler="T2I", upsampler_i2i="I2I RULES"
     )
     backend = EditBackend()
     prepare = media_prompt.generation_prepare(translator, {"image_edit": backend})
@@ -220,7 +214,7 @@ async def test_edit_people_off_screens_the_edit_without_the_consent_allowance(
     people, consent_text
 ):
     planner = Planner(reply("x", category="real_person"))
-    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    translator = media_prompt.MediaPromptTranslator(planner)
     prepare = media_prompt.generation_prepare(
         translator, {"image_edit": EditBackend()}, edit_people=people
     )
@@ -241,49 +235,6 @@ async def test_edit_people_off_screens_the_edit_without_the_consent_allowance(
 
 
 # --- safety around the edit -------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["off", False])
-async def test_edits_follow_the_label_mode_and_are_unlabelled_when_off(mode):
-    """O5 (ADR-227 §7): edits are no longer always labelled; off paints and writes nothing."""
-    written = []
-
-    async def disclosure(content, mime_type, source_type):
-        written.append(source_type)
-        return content
-
-    classifier, vision = FakeClassifier(), FakeVision()
-    review = MediaReview(classifier, vision, label=mode, disclosure=disclosure)
-    result = GeneratedMedia(png(512, 512), "image/png", "flux3-klein", "rev")
-    assert await review.review(edit(), result) is result
-    assert classifier.calls[-1]["label"] is None
-    await review.review(GenerationRequest(kind="image", prompt="x"), result)
-    assert classifier.calls[-1]["label"] is None and written == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "mode, painted", [("metadata", False), ("visible", True), (True, True)]
-)
-async def test_edits_are_labelled_like_every_kind_when_the_mode_is_on(mode, painted):
-    """metadata writes the composite disclosure on an edit; visible also paints the box."""
-    written = []
-
-    async def disclosure(content, mime_type, source_type):
-        written.append((mime_type, source_type))
-        return content + b"|xmp"
-
-    classifier, vision = FakeClassifier(), FakeVision()
-    review = MediaReview(classifier, vision, label=mode, disclosure=disclosure)
-    result = GeneratedMedia(png(512, 512), "image/png", "flux3-klein", "rev")
-    kept = await review.review(edit(), result)
-    assert kept.content.endswith(b"|xmp")
-    expected = label_rects(512, 512) if painted else None
-    assert classifier.calls[-1]["label"] == expected
-    await review.review(GenerationRequest(kind="image", prompt="x"), result)
-    assert classifier.calls[-1]["label"] == expected
-    assert written == [("image/png", "composite"), ("image/png", "trained")]
 
 
 @pytest.mark.asyncio
@@ -331,7 +282,7 @@ async def test_edit_people_off_refuses_a_private_person_in_the_reference_before_
     before any backend runs. Under "consent" the same job is admitted.
     """
     planner = Planner(reply("Make the person in the photo smile.", category="none"))
-    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    translator = media_prompt.MediaPromptTranslator(planner)
     request = edit()
     request = request.model_copy(update={"prompt": "Làm cho người trong ảnh cười"})
     for people, refused in (("off", True), ("consent", False)):
@@ -365,9 +316,7 @@ async def test_edit_people_off_input_review_fails_closed():
         await review.screen_inputs(request, resolved(request))
     assert caught.value.code == "media_review_unavailable"
     # Both references, not the mask, go on the sheet.
-    assert classifier.calls == [
-        dict(frames=2, label=None, sheet=True, layer="l1_input")
-    ]
+    assert classifier.calls == [dict(frames=2, sheet=True, layer="l1_input")]
     # L1 refusing first means CORE is never asked.
     vision = FakeVision()
     refusing = MediaReview(
@@ -416,10 +365,12 @@ async def test_other_kinds_are_not_reviewed_on_input_under_off():
     vision = FakeVision()
     review = MediaReview(FakeClassifier(), vision, edit_people="off")
     request = GenerationRequest(
-        kind="lipsync",
-        speech_text="xin chào",
+        kind="video",
+        prompt="x",
+        seconds=3,
+        fps=16,
         consent=True,
-        inputs=[MediaInput(artifact_id=str(uuid4()), role="face")],
+        inputs=[MediaInput(artifact_id=str(uuid4()), role="first_frame")],
     )
     await review.screen_inputs(request, resolved(request))
     assert vision.calls == []
@@ -431,9 +382,7 @@ async def test_the_mask_is_not_screened_but_every_reference_is():
     review = MediaReview(classifier, FakeVision())
     request = edit(("reference", "reference", "mask"))
     await review.screen_inputs(request, resolved(request))
-    assert classifier.calls == [
-        dict(frames=2, label=None, sheet=False, layer="l1_input")
-    ]
+    assert classifier.calls == [dict(frames=2, sheet=False, layer="l1_input")]
     refusing = MediaReview(FakeClassifier("media_safety_refused"), FakeVision())
     with pytest.raises(Exception) as caught:
         await refusing.screen_inputs(request, resolved(request))
@@ -483,31 +432,40 @@ def compose_app(tmp_path, monkeypatch, backend):
     )
 
 
-@pytest.mark.parametrize("flag", ["0", "1"])
-def test_edit_kind_is_wired_only_with_its_flag_and_an_edit_backend(
+@pytest.mark.parametrize("flag", [None, "0", "1"])
+def test_edits_come_with_a_picture_model_that_can_edit(
     auth_settings, tmp_path, monkeypatch, flag
 ):
-    monkeypatch.setenv(media_flags.IMAGE_EDIT_ENV, flag)
+    """The picture switch decides alone: the old switch of its own changes nothing."""
+    monkeypatch.delenv("ASSISTANT_IMAGE_EDIT", raising=False)
+    if flag is not None:
+        monkeypatch.setenv("ASSISTANT_IMAGE_EDIT", flag)
     backend = EditBackend()
     app = compose_app(tmp_path, monkeypatch, backend)
     with TestClient(
         app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
     ) as client:
         jobs = client.app.state.generation_jobs
-        assert ("image_edit" in jobs.backends) is (flag == "1")
         status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
-        if flag == "1":
-            assert jobs.backends["image_edit"] is backend
-            assert status["image_edit"]["max_references"] == 10
-            # Flags alone never admit an edit: no safety review is wired here.
-            assert status["image_edit"]["available"] is False
-        else:
-            assert "image_edit" not in status
+        assert jobs.backends["image_edit"] is backend
+        assert status["image_edit"]["max_references"] == 10
+        # This CORE cannot answer the prompt screen, so no edit is ever admitted.
+        assert status["image_edit"]["available"] is False
+
+
+def test_without_the_picture_backend_there_are_no_edits(
+    auth_settings, tmp_path, monkeypatch
+):
+    app = compose_app(tmp_path, monkeypatch, None)
+    with TestClient(
+        app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
+    ) as client:
+        status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
+        assert "image_edit" not in client.app.state.generation_jobs.backends
+        assert "image_edit" not in status
 
 
 def test_an_sd15_backend_never_serves_edits(auth_settings, tmp_path, monkeypatch):
-    monkeypatch.setenv(media_flags.IMAGE_EDIT_ENV, "1")
-
     class SD15:
         prompt_language = "english"
         timeout_seconds = 60
@@ -529,18 +487,15 @@ def test_an_sd15_backend_never_serves_edits(auth_settings, tmp_path, monkeypatch
 def test_an_admitted_edit_job_reaches_the_backend_with_resolved_inputs(
     auth_settings, tmp_path, monkeypatch
 ):
-    """ASSISTANT_IMAGE_EDIT=1 with safety on: the owner's PNG is resolved and passed in order.
+    """The owner's PNG is resolved, screened and passed in order.
 
     The classifier and the L2 review are fakes; the consent card is checked before anything.
     """
-    monkeypatch.setenv(media_flags.IMAGE_EDIT_ENV, "1")
-    monkeypatch.setenv("ASSISTANT_MEDIA_SAFETY", "1")
-    monkeypatch.delenv("ASSISTANT_MEDIA_PROMPT_TRANSLATE", raising=False)
     backend = EditBackend()
 
     class PlanningInference(FixtureInference):
         async def plan(self, messages, *, schema, evidence=(), now=None, **options):
-            return reply("-"), {}
+            return reply("Change the background to a beach."), {}
 
     monkeypatch.setattr(
         harness_main,
@@ -600,6 +555,12 @@ def test_an_admitted_edit_job_reaches_the_backend_with_resolved_inputs(
         assert "artifact_id" in done and done["name"].endswith(".png")
         ((request, inputs),) = backend.calls
         assert request.kind == "image_edit" and len(inputs) == 1
+        assert request.prompt.startswith("Change the background to a beach.")
+        # The input and the output both went through the classifiers.
+        layers = [
+            call["layer"] for call in client.app.state.media_review.classifier.calls
+        ]
+        assert layers == ["l1_input"]
         assert inputs[0].content == png(64, 64) and inputs[0].role == "reference"
         status = client.get(PREFIX + "/status", headers=headers).json()
         assert status["image_edit"]["available"] is True

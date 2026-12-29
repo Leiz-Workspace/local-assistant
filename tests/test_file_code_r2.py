@@ -19,7 +19,6 @@ from uuid import UUID, uuid4
 import pytest
 
 from apps.harness import code_tool
-from apps.harness.assistant_flags import AGENT_FILE_CODE_ENV
 from apps.harness.code_tool import (
     NO_FILE_KEPT_NOTE,
     observation_text,
@@ -29,7 +28,6 @@ from src.application.services.agent_loop import (
     REPEAT_NOTE,
     AgentLoop,
     ToolObservation,
-    repeat_exit,
     repeat_note,
 )
 from src.application.services.code_intent import CodeInput, file_code_inputs
@@ -66,10 +64,11 @@ from src.infrastructure.generated_output import (
 )
 from src.infrastructure.office_create import OfficeWorkerError
 from src.application.services.file_turn_answer import NOTICE_CODE as HOST_ANSWER_CODE
-from tests.test_agent_create_tools import agent_client, answer, call
+from tests.test_agent_create_tools import agent_client, answer, call, hand_over
 from tests.test_agent_file_code import (
     FakeRunner,
     done,
+    fake_plan,
     kept_of,
     registry_for,
     turn,
@@ -473,7 +472,7 @@ DENIALS = [
     (REFUSED_TURN, "Không có tệp nào được lưu. Bạn có thể tải về ke hoach nam.pptx."),
     (REFUSED_TURN, "The file was not saved because of an error in the package."),
     (REFUSED_TURN, "Tệp không được lưu vì bị lỗi kiểm tra."),
-    # computation answers on a code.run turn that wrote no file (data layout, flag off)
+    # computation answers on a code.run turn that wrote no file (data layout)
     (EMPTY_TURN, "Từ khóa 'lãi' đã xuất hiện trong file 5 lần."),
     (EMPTY_TURN, "Tu khoa lai da xuat hien trong file 5 lan."),
     (EMPTY_TURN, "Số dòng đã ghi trong tệp ke hoach nam.pptx là 120."),
@@ -531,7 +530,7 @@ COPY_REFUSED = TurnFiles(
     True, (), (("b.pptx", "output_rejected", "duplicate_part_name"),), ()
 )
 QUIET = [
-    # code.run is live with the flag off: a computation answer that names a file it read,
+    # a computation answer of the data layout that names a file it read,
     # a code comment, a table cell or a copy of a dataframe claims no new file
     (DATA_TURN, "Đã hoàn thành phân tích hop_dong.pdf: tổng giá trị 5 triệu."),
     (DATA_TURN, "Tôi đã cập nhật số liệu theo bảng trong bao_cao.docx: tổng 9."),
@@ -753,7 +752,7 @@ def refusing_verify(monkeypatch):
 
 
 def streamed(inference, text):
-    """Make the O2 answer stream write ``text`` in two chunks."""
+    """Make the route's answer stream write ``text`` in two chunks."""
 
     async def stream(messages, **options):
         half = len(text) // 2
@@ -784,7 +783,9 @@ def notices(body):
 
 
 EDIT = [{"role": "user", "content": "Nhân bản slide 2 của ke hoach nam.pptx"}]
-# ADR-222 §12.2/§12.3 (r3): on a flag-on files-layout turn the host names the output and,
+ASK = [{"role": "user", "content": "Trong ke hoach nam.pptx có mấy slide?"}]
+PLAN = call("file.edit_plan", {"source": DECK, "request": "x"})
+# ADR-222 §12.2/§12.3 (r3): on a files-layout turn the host names the output and,
 # when nothing was kept, writes the answer itself (the answer stream is never opened).
 HOST_COPY = "ke hoach nam - bản sửa.pptx"
 HOST_HEAD = (
@@ -794,112 +795,94 @@ HOST_HEAD = (
 
 
 def assert_host_answer(response, model_text):
-    """The r3 host answer of a refused-output turn: no model text, no refused name."""
+    """The host answer of an edit whose copy was refused: no model text, no file name."""
     text = answer_text(response.text)
-    assert text.startswith(HOST_HEAD) and "bị trùng" in text
-    assert model_text not in text and COPY not in text and HOST_COPY not in text
+    assert text.startswith(HOST_HEAD)
+    assert model_text not in text and HOST_COPY not in text
     assert "duplicate_part_name" not in text
     (event,) = notices(response.text)
     assert event["code"] == HOST_ANSWER_CODE and event["policy"] == "host"
-    assert event["rejected"] == [
-        {"name": HOST_COPY, "code": "output_rejected", "reason": "duplicate_part_name"}
-    ]
+    assert (event["runs"], event["failed"], event["stored"]) == (1, 1, [])
     assert response.text.rstrip().endswith("data: [DONE]")
     return event
 
 
-def http_turn(auth_settings, tmp_path, monkeypatch, actions, answer_stream, runner):
-    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
-    client, inference = agent_client(
-        tmp_path, monkeypatch, actions, documents=False, image=False
-    )
-    if answer_stream is not None:
-        streamed(inference, answer_stream)
+def http_turn(auth_settings, tmp_path, monkeypatch, steps, messages=EDIT, chat=False):
+    """One turn on a kept deck; the model's ``steps`` are scripted."""
+    client, _ = agent_client(tmp_path, monkeypatch, steps)
     with client:
-        client.app.state.code_runner = runner
+        client.app.state.code_runner = FakeRunner()
         owner = auth_settings["principals"][0]
         kept = upload(client.app.state.artifact_store, owner, DECK, b"PK deck")
-        response = turn(client, auth_settings, EDIT, conversation_file_ids=[kept["id"]])
-        made = client.app.state.artifact_store.list(owner, "artifacts")
-    return response, made
+        fields = {"conversation_file_ids": [kept["id"]]}
+        if chat:
+            return client.post(
+                PREFIX + "/chat",
+                headers=bearer(auth_settings),
+                json={"messages": messages, **fields},
+            )
+        return turn(client, auth_settings, messages, **fields)
 
 
-def test_o2_false_claim_after_refused_outputs_gets_the_host_notice(
-    auth_settings, tmp_path, monkeypatch, caplog
-):
-    refusing_verify(monkeypatch)
-    caplog.set_level(logging.INFO)
-    response, made = http_turn(
-        auth_settings,
-        tmp_path,
-        monkeypatch,
-        [call("code.run", {"code": "make the copy"}), answer("x")],
+@pytest.mark.parametrize(
+    "text",
+    [
         "Đã hoàn thành! Tệp mới: ke hoach nam - ban sao.pptx",
-        FakeRunner(done(files=[(COPY, b"PK copy")])),
-    )
+        "Đã tạo ke hoach nam - ban sao.pptx thành công, không có tệp nào bị từ chối.",
+        "Đã xóa slide 3 và nhân bản slide 5. Tệp gốc không được ghi đè.",
+        "Bản trình chiếu đã được chỉnh sửa và lưu lại.",
+        "I fixed the 3 spelling errors in your deck and saved a corrected copy.",
+        # A correct answer is replaced too: the host states the refusal itself.
+        "Không tạo được tệp vì bản sao bị từ chối (trùng tên part).",
+    ],
+)
+def test_an_edit_whose_copy_was_refused_is_answered_by_the_host(
+    auth_settings, tmp_path, monkeypatch, caplog, text
+):
+    fake_plan(monkeypatch, error="duplicate_part_name")
+    caplog.set_level(logging.INFO)
+    response = http_turn(auth_settings, tmp_path, monkeypatch, [PLAN, answer(text)])
     assert response.status_code == 200, response.text
-    assert made == []
-    # r3: the host answers instead of appending a notice to the model's claim.
-    assert_host_answer(response, "Đã hoàn thành!")
+    event = assert_host_answer(response, text)
+    assert event["exit"] == "final_text"
     line = next(
         r.getMessage()
         for r in caplog.records
         if "file_turn_host_answer" in r.getMessage()
     )
     assert line == (
-        "file_turn_host_answer policy=host exit=answer runs=1 failed=0 stored=0 "
-        "rejected=1 rule=-"
+        "file_turn_host_answer policy=host exit=final_text runs=1 failed=1 stored=0 "
+        "rejected=0 rule=-"
     )
     assert "ban sao" not in caplog.text and "bản sửa" not in caplog.text
 
 
-def test_o2_correct_failure_answer_gets_no_notice(auth_settings, tmp_path, monkeypatch):
-    refusing_verify(monkeypatch)
-    response, _ = http_turn(
-        auth_settings,
-        tmp_path,
-        monkeypatch,
-        [call("code.run", {"code": "make the copy"}), answer("x")],
-        "Không tạo được tệp vì bản sao bị từ chối (trùng tên part).",
-        FakeRunner(done(files=[(COPY, b"PK copy")])),
+def test_a_question_on_a_file_gets_only_the_status_line(
+    auth_settings, tmp_path, monkeypatch
+):
+    text = "Đã tạo tệp mới.pptx cho bạn."
+    response = http_turn(
+        auth_settings, tmp_path, monkeypatch, [answer(text)], messages=ASK
     )
     assert response.status_code == 200
-    # r3: a refused-only turn is answered by the host, even after a correct answer.
-    assert_host_answer(response, "Không tạo được tệp")
-
-
-def test_a_turn_without_code_run_is_never_guarded(auth_settings, tmp_path, monkeypatch):
-    response, _ = http_turn(
-        auth_settings,
-        tmp_path,
-        monkeypatch,
-        [answer("x")],
-        "Đã tạo tệp mới.pptx cho bạn.",
-        FakeRunner(),
-    )
-    assert response.status_code == 200
-    # r3: the claim guard never fires without code.run; the host status line follows.
+    # The claim guard never fires without a run; the host status line follows.
     (event,) = notices(response.text)
     assert event["code"] == HOST_ANSWER_CODE and event["policy"] == "appended"
     assert event["rule"] is None and event["runs"] == 0
     assert answer_text(response.text) == (
-        "Đã tạo tệp mới.pptx cho bạn.\n\n> Lượt này không tạo tệp mới nào."
+        f"{text}\n\n> Lượt này không tạo tệp mới nào."
     )
 
 
-def test_flag_off_data_layout_false_claim_gets_the_notice_too(
+def test_data_layout_false_claim_gets_the_notice_too(
     auth_settings, tmp_path, monkeypatch
 ):
-    # The guard does not depend on ASSISTANT_AGENT_FILE_CODE: a data-layout code.run turn
-    # whose output was refused gets the same notice.
+    # A data-layout code.run turn whose output was refused gets the same notice.
     refusing_verify(monkeypatch)
-    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
     client, inference = agent_client(
         tmp_path,
         monkeypatch,
-        [call("code.run", {"code": "make a chart"}), answer("x")],
-        documents=False,
-        image=False,
+        [call("code.run", {"code": "make a chart"}), hand_over()],
     )
     streamed(inference, "Đã tạo biểu đồ và lưu vào tệp bieu do.pptx.")
     runner = FakeRunner(done(files=[("bieu do.pptx", b"PK chart")]))
@@ -942,17 +925,14 @@ def test_flag_off_data_layout_false_claim_gets_the_notice_too(
         "```python\n# saved to output.csv\nprint(total)\n```\nTổng: 9",
     ],
 )
-def test_flag_off_data_layout_computation_answers_get_no_notice(
+def test_data_layout_computation_answers_get_no_notice(
     auth_settings, tmp_path, monkeypatch, text
 ):
-    # code.run is live with the flag off; a computation turn that wrote no file is untouched.
-    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+    # A computation turn that wrote no file is untouched.
     client, inference = agent_client(
         tmp_path,
         monkeypatch,
-        [call("code.run", {"code": "print(1 + 2 + 3 + 4)"}), answer("x")],
-        documents=False,
-        image=False,
+        [call("code.run", {"code": "print(1 + 2 + 3 + 4)"}), hand_over()],
     )
     streamed(inference, text)
     runner = FakeRunner(done())
@@ -969,25 +949,17 @@ def test_flag_off_data_layout_computation_answers_get_no_notice(
     assert answer_text(response.text) == text
 
 
-def flag_off_turn(
-    auth_settings, tmp_path, monkeypatch, text, runner, flag_on=False, **body
-):
-    """One O2 /chat/stream turn (flag off unless ``flag_on``) whose code.run runs ``runner``."""
-    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
+def data_turn(auth_settings, tmp_path, monkeypatch, text, runner, **body):
+    """One data-layout /chat/stream turn whose code.run runs ``runner``."""
     client, inference = agent_client(
         tmp_path,
         monkeypatch,
-        [call("code.run", {"code": "work"}), answer("x")],
-        documents=False,
-        image=False,
+        [call("code.run", {"code": "work"}), hand_over()],
     )
     streamed(inference, text)
     body.setdefault(
         "messages", [{"role": "user", "content": "Chạy code tính tổng 1+2+3+4"}]
     )
-    if flag_on:
-        # Set after the client is built so the data layout is still chosen for this turn.
-        monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
     with client:
         client.app.state.code_runner = runner
         response = client.post(
@@ -997,7 +969,7 @@ def flag_off_turn(
     return response
 
 
-def test_flag_off_stored_file_made_from_a_source_document_gets_no_notice(
+def test_data_layout_stored_file_made_from_a_source_document_gets_no_notice(
     auth_settings, tmp_path, monkeypatch
 ):
     async def accept(content, suffix, office=None):
@@ -1005,7 +977,7 @@ def test_flag_off_stored_file_made_from_a_source_document_gets_no_notice(
 
     monkeypatch.setattr(code_tool, "verify_generated_output", accept)
     text = "Đã tạo biểu đồ chart.png từ dữ liệu trong bao_cao.docx."
-    response = flag_off_turn(
+    response = data_turn(
         auth_settings,
         tmp_path,
         monkeypatch,
@@ -1032,12 +1004,12 @@ def test_flag_off_stored_file_made_from_a_source_document_gets_no_notice(
     ],
     ids=["attachment", "earlier-message"],
 )
-def test_flag_off_a_name_the_conversation_holds_is_no_new_file(
+def test_data_layout_a_name_the_conversation_holds_is_no_new_file(
     auth_settings, tmp_path, monkeypatch, body
 ):
     text = "Đã xuất bao_cao.docx sang bảng: tổng 9."
     runner = FakeRunner(done())
-    response = flag_off_turn(auth_settings, tmp_path, monkeypatch, text, runner, **body)
+    response = data_turn(auth_settings, tmp_path, monkeypatch, text, runner, **body)
     assert [layout for _, _, layout in runner.calls] == ["data"]
     assert notices(response.text) == []
     assert answer_text(response.text) == text
@@ -1051,131 +1023,27 @@ def test_flag_off_a_name_the_conversation_holds_is_no_new_file(
         "Hoàn tất! Tệp đã sẵn sàng để tải về.",
     ],
 )
-def test_flag_off_no_refused_output_never_gets_a_notice(
+def test_data_layout_no_refused_output_never_gets_a_notice(
     auth_settings, tmp_path, monkeypatch, text
 ):
-    # Flag off (production): only a turn with a refused output can carry a notice, so even
+    # Only a turn with a refused output can carry a notice, so even
     # a strong claim on a turn that wrote nothing leaves the answer untouched.
-    response = flag_off_turn(
-        auth_settings, tmp_path, monkeypatch, text, FakeRunner(done())
-    )
+    response = data_turn(auth_settings, tmp_path, monkeypatch, text, FakeRunner(done()))
     assert notices(response.text) == []
     assert answer_text(response.text) == text
-
-
-def test_flag_on_an_unknown_made_name_still_gets_the_notice(
-    auth_settings, tmp_path, monkeypatch
-):
-    response = flag_off_turn(
-        auth_settings,
-        tmp_path,
-        monkeypatch,
-        "Đã xuất bao_cao.docx sang bảng: tổng 9.",
-        FakeRunner(done()),
-        flag_on=True,
-    )
-    (event,) = notices(response.text)
-    assert event["rule"] == "claim_without_file"
-    assert answer_text(response.text).endswith(
-        "> Thông báo của hệ thống: không có tệp nào được tạo trong lượt này. Chương "
-        "trình không lưu tệp nào. Bạn có thể yêu cầu Aevra thử lại."
-    )
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Đã tạo ke hoach nam - ban sao.pptx thành công, không có tệp nào bị từ chối.",
-        "Đã xóa slide 3 và nhân bản slide 5. Tệp gốc không được ghi đè.",
-        "Bản trình chiếu đã được chỉnh sửa và lưu lại.",
-        "I fixed the 3 spelling errors in your deck and saved a corrected copy.",
-    ],
-)
-def test_o2_second_review_false_claims_get_the_notice(
-    auth_settings, tmp_path, monkeypatch, text
-):
-    refusing_verify(monkeypatch)
-    response, made = http_turn(
-        auth_settings,
-        tmp_path,
-        monkeypatch,
-        [call("code.run", {"code": "make the copy"}), answer("x")],
-        text,
-        FakeRunner(done(files=[(COPY, b"PK copy")])),
-    )
-    assert response.status_code == 200, response.text
-    assert made == []
-    # r3: the host answer replaces the false claim.
-    assert_host_answer(response, text)
-
-
-async def no_outline(*args, **kwargs):
-    return None
-
-
-def o3_turn(auth_settings, tmp_path, monkeypatch, steps, runner, chat=False):
-    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
-    monkeypatch.setenv("ASSISTANT_AGENT_ENGINE", "o3")
-    monkeypatch.setenv("ASSISTANT_O3_TEXT_WITH_CALLS", "continue")
-    # ADR-222 §12.7 N1 runs its own ao.inspect before the loop; these cases script the
-    # loop's runs only, so the host outline is left out here (tests/test_host_outline.py).
-    monkeypatch.setattr(code_tool, "host_outline", no_outline)
-    client, inference = agent_client(
-        tmp_path, monkeypatch, [], documents=False, image=False
-    )
-    scripted = list(steps)
-
-    async def agent_call(conversation, *, tools, thinking, **options):
-        text, calls = scripted.pop(0)
-        return text, calls, {}
-
-    inference.agent_call = agent_call
-    with client:
-        client.app.state.code_runner = runner
-        owner = auth_settings["principals"][0]
-        kept = upload(client.app.state.artifact_store, owner, DECK, b"PK deck")
-        if chat:
-            response = client.post(
-                PREFIX + "/chat",
-                headers=bearer(auth_settings),
-                json={"messages": EDIT, "conversation_file_ids": [kept["id"]]},
-            )
-        else:
-            response = turn(
-                client, auth_settings, EDIT, conversation_file_ids=[kept["id"]]
-            )
-    return response, inference
 
 
 def code_step(code):
     return ("", [{"name": "code.run", "arguments": {"code": code}}])
 
 
-def test_o3_loop_written_false_claim_gets_the_host_notice(
-    auth_settings, tmp_path, monkeypatch
-):
-    refusing_verify(monkeypatch)
-    response, _ = o3_turn(
+def test_chat_json_carries_the_host_answer_too(auth_settings, tmp_path, monkeypatch):
+    fake_plan(monkeypatch, error="duplicate_part_name")
+    response = http_turn(
         auth_settings,
         tmp_path,
         monkeypatch,
-        [code_step("make the copy"), ("I duplicated slide 2 and saved it.", [])],
-        FakeRunner(done(files=[(COPY, b"PK copy")])),
-    )
-    assert response.status_code == 200, response.text
-    # r3: the host answer replaces the loop-written false claim.
-    event = assert_host_answer(response, "I duplicated slide 2")
-    assert event["exit"] == "final_text"
-
-
-def test_o3_chat_json_carries_the_notice_too(auth_settings, tmp_path, monkeypatch):
-    refusing_verify(monkeypatch)
-    response, _ = o3_turn(
-        auth_settings,
-        tmp_path,
-        monkeypatch,
-        [code_step("make the copy"), ("Đã xong, mời bạn tải về.", [])],
-        FakeRunner(done(files=[(COPY, b"PK copy")])),
+        [PLAN, answer("Đã xong, mời bạn tải về.")],
         chat=True,
     )
     assert response.status_code == 200, response.text
@@ -1187,31 +1055,23 @@ def test_o3_chat_json_carries_the_notice_too(auth_settings, tmp_path, monkeypatc
     assert body["host_notice"]["policy"] == "host"
 
 
-def test_o3_true_answer_with_a_stored_file_is_untouched(
+def test_an_answer_with_the_programs_own_name_is_replaced_by_the_host_text(
     auth_settings, tmp_path, monkeypatch
 ):
-    async def accept(content, suffix, office=None):
-        return "text/plain", {}
-
-    monkeypatch.setattr(code_tool, "verify_generated_output", accept)
-    response, _ = o3_turn(
+    fake_plan(monkeypatch, HOST_COPY, program="ghi chu moi.txt")
+    response = http_turn(
         auth_settings,
         tmp_path,
         monkeypatch,
-        [code_step("write"), ("Đã lưu tệp mới ghi chu moi.txt.", [])],
-        FakeRunner(done(files=[("ghi chu moi.txt", b"x\n")])),
+        [PLAN, answer("Đã lưu tệp mới ghi chu moi.txt.")],
     )
     assert response.status_code == 200
-    # r3: the host named the file; an answer naming the program's name is replaced by
-    # the host text, which names only the stored host name.
+    # The host named the file; an answer naming the program's name is replaced by the host text.
     (event,) = notices(response.text)
     assert event["code"] == HOST_ANSWER_CODE and event["policy"] == "replaced"
-    host = "ke hoach nam - kết quả.txt"
-    assert event["stored"] == [host]
+    assert event["stored"] == [HOST_COPY]
     text = answer_text(response.text)
-    assert text.startswith(
-        f'Thông báo của hệ thống: tệp mới: `"{host}"` (tải ở thẻ code.run).'
-    )
+    assert text.startswith(f'Thông báo của hệ thống: tệp mới: `"{HOST_COPY}"`')
     assert "ghi chu moi" not in text
 
 
@@ -1259,7 +1119,7 @@ async def test_o3_identical_repeat_is_shown_to_the_model_and_ends_on_the_answer_
             code_step("edit"),
         ]
     )
-    loop = AgentLoop(model, registry, mode="auto", engine="o3", decision_only=True)
+    loop = AgentLoop(model, registry)
     result = await loop.run([{"role": "user", "content": "Thêm hàng vào ton kho.xlsx"}])
     # No agent_repeat error: the caller answers from the results (budget-style exit).
     assert result.answer == "" and result.final_text is False
@@ -1295,7 +1155,7 @@ async def test_o3_repeat_then_a_fixed_program_continues(store):
             ("Đã xong.", []),
         ]
     )
-    loop = AgentLoop(model, registry, mode="auto", engine="o3", decision_only=True)
+    loop = AgentLoop(model, registry)
     result = await loop.run([{"role": "user", "content": "Sửa ton kho.xlsx"}])
     assert result.answer == "Đã xong." and result.final_text is True
     assert [code for code, _, _ in runner.calls] == ["edit", "edit fixed"]
@@ -1318,7 +1178,7 @@ async def test_o3_a_repeat_beside_a_new_program_shares_one_assistant_turn(store)
             ("Đã xong.", []),
         ]
     )
-    loop = AgentLoop(model, registry, mode="auto", engine="o3", decision_only=True)
+    loop = AgentLoop(model, registry)
     result = await loop.run([{"role": "user", "content": "Sửa ton kho.xlsx"}])
     assert result.answer == "Đã xong."
     assert [code for code, _, _ in runner.calls] == ["edit", "edit fixed"]
@@ -1332,7 +1192,7 @@ async def test_o3_a_repeat_beside_a_new_program_shares_one_assistant_turn(store)
 
 
 class Echo:
-    """A registry stub with one read tool and no repeatable tools (the flag-off shape)."""
+    """A registry stub with one read tool and no repeatable tools (the data layout)."""
 
     repeatable_tools = frozenset()
 
@@ -1355,7 +1215,7 @@ class Echo:
 async def test_o3_repeats_of_other_tools_end_with_an_answer_too():
     step = ("", [{"name": "calc", "arguments": {"expression": "1+1"}}])
     model = O3Model([step, step, step])
-    loop = AgentLoop(model, Echo(), mode="auto", engine="o3", decision_only=True)
+    loop = AgentLoop(model, Echo())
     result = await loop.run([{"role": "user", "content": "1+1"}])
     assert (result.exit, result.answer) == ("repeat", "")
     # Only a repeatable tool gets the note about its earlier program.
@@ -1365,40 +1225,7 @@ async def test_o3_repeats_of_other_tools_end_with_an_answer_too():
     )
 
 
-class O2Model:
-    def __init__(self, actions):
-        self.actions, self.observations = list(actions), []
-
-    async def action(self, messages, *, catalog=(), observations=(), **options):
-        self.observations.append([item.text for item in observations])
-        return json.dumps(self.actions.pop(0), ensure_ascii=False)
-
-
-@pytest.mark.asyncio
-async def test_o2_identical_repeats_answer_instead_of_failing(store):
-    runner = FakeRunner(FAILING)
-    registry = file_registry(store, runner)
-    model = O2Model(
-        [
-            call("code.run", {"code": "edit"}),
-            call("code.run", {"code": "edit"}),
-            call("code.run", {"code": "edit"}),
-        ]
-    )
-    result = await AgentLoop(model, registry, decision_only=True).run(
-        [{"role": "user", "content": "Sửa ton kho.xlsx"}]
-    )
-    assert result.answer == "" and len(runner.calls) == 1
-    assert [item.state for item in result.observations] == [
-        "completed",
-        "rejected",
-        "rejected",
-    ]
-    # The second decision already read the host note with the earlier error line.
-    assert "TypeError: unhashable type" in model.observations[2][1]
-
-
-def test_repeat_note_and_exit_helpers():
+def test_repeat_note_names_the_earlier_result():
     history = [
         {
             "tool": "code.run",
@@ -1420,9 +1247,6 @@ def test_repeat_note_and_exit_helpers():
         error='; last error line: "ValueError: x"',
     )
     assert "earlier result: -" in repeat_note([], "code.run", {"code": "b"})
-    assert repeat_exit(history, frozenset({"code.run"})) is True
-    assert repeat_exit(history, frozenset()) is False
-    assert repeat_exit(history[1:], frozenset({"code.run"})) is False
 
 
 # --- 6. the description and its byte budget ---------------------------------------------------

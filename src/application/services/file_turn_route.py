@@ -1,8 +1,8 @@
 """Whether a turn with the user's files keeps the measured data path (ADR-230 §17).
 
-With the edit-plan flag on, ``file.edit_plan`` replaces ``code.run`` on every turn whose
+``file.edit_plan`` replaces ``code.run`` on every turn whose
 conversation holds a file. A request to compute or draw a chart from data needs
-``code.run``, so such a turn keeps the path it has with the flags off. An edit request
+``code.run``, so such a turn keeps the measured data path. An edit request
 always keeps the measured edit path. Only the user's own latest message is read, never file
 or tool text.
 """

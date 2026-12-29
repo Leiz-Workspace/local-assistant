@@ -2,7 +2,7 @@
 
 Three lease kinds share one GPU (ADR-228): ``residency`` (one voice group), ``short`` (an image
 or OCR job beside CORE) and ``exclusive`` (a job that needs the whole GPU while the host pauses
-CORE). Exclusive leases exist only when ASSISTANT_GPU_EXCLUSIVE_JOBS=1 configured them; while one
+CORE). Exclusive leases exist only when the app configured them (video or music on); while one
 is held, or while the host reports CORE paused, guarded inference fails fast with CorePaused.
 """
 
@@ -55,10 +55,10 @@ class CorePaused(AdmissionBusy):
 class Lease:
     """One short or exclusive lease token; identity, never equality, decides ownership."""
 
-    __slots__ = ("kind", "job_id", "holder")
+    __slots__ = ("kind", "job_id")
 
-    def __init__(self, kind, job_id=None, holder=None):
-        self.kind, self.job_id, self.holder = kind, job_id, holder
+    def __init__(self, kind, job_id=None):
+        self.kind, self.job_id = kind, job_id
 
     def __repr__(self):
         return f"Lease(kind={self.kind!r})"
@@ -83,7 +83,7 @@ class GPUAdmission:
         self.clock = clock
 
     def configure_exclusive(self, *, host_pause=None):
-        """Allow exclusive leases (ASSISTANT_GPU_EXCLUSIVE_JOBS=1) and read the host pause state.
+        """Allow exclusive leases (video or music on) and read the host pause state.
 
         ``host_pause`` is a callable returning None while CORE runs, or an object with
         ``retry_after`` while the guard reports it paused; it must not raise.
@@ -152,11 +152,8 @@ class GPUAdmission:
         self.poisoned = True
         LOGGER.error("gpu_admission_quarantined")
 
-    def grant_short(self, holder=None):
-        """Lend one short lease without waiting; None while anything else may hold the GPU.
-
-        ``holder`` names the borrower for status and logs only (None: an image job).
-        """
+    def grant_short(self):
+        """Lend one short lease without waiting; None while anything else may hold the GPU."""
         if (
             self.poisoned
             or self.residency is not None
@@ -166,14 +163,14 @@ class GPUAdmission:
             or self.host_paused() is not None
         ):
             return None
-        self.short = Lease("short", holder=holder)
+        self.short = Lease("short")
         return self.short
 
-    def try_lease(self, kind="short", *, holder=None):
+    def try_lease(self, kind="short"):
         """Return a short lease or None at once; the other kinds have their own entry points."""
         if kind != "short":
             raise ValueError("gpu_lease_kind_invalid")
-        lease = self.grant_short(holder)
+        lease = self.grant_short()
         LOGGER.info("gpu_short_lease_%s", "denied" if lease is None else "acquired")
         return lease
 

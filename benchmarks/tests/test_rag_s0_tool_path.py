@@ -31,7 +31,6 @@ def report_path(tmp_path):
 def clean_env(monkeypatch):
     for name in s0.ENV_REFUSED:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("ASSISTANT_AGENT_CREATE_TOOLS", "1")
 
 
 @pytest.fixture
@@ -74,7 +73,7 @@ def run_s0(
             or s0.offline_index_factory(inputs, run_plan["items"]),
             counter=counter,
             mode="dry_run",
-            environ={"ASSISTANT_AGENT_CREATE_TOOLS": "1"},
+            environ={},
         )
     )
     path = output / "answers.jsonl"
@@ -101,7 +100,7 @@ def test_plan_covers_the_121_a1_rows_in_three_arms(inputs):
     assert summary["injection_items"] == 20
     assert sum(summary["first_arm_counts"].values()) == 121
     assert summary["arms"] == ["T0-nat", "T0-forced", "K0"]
-    assert summary["service"]["agent_engine"] == "o3"
+    assert summary["service"] == {"tools_authorized": True, "profile": "core"}
     for name in (
         "runner_sha256",
         "s0_scoring_sha256",
@@ -433,10 +432,9 @@ def test_index_exit_and_determinism_mismatch_abort_before_core(inputs, tmp_path)
     assert records == [] and fake.agent_calls == []
 
 
-def test_env_guards_name_refused_flags_and_passive(monkeypatch):
+def test_env_guards_name_refused_flags(monkeypatch):
     clean = {
-        "ASSISTANT_AGENT_CREATE_TOOLS": "1",
-        "ASSISTANT_RAG_DEPLOYMENT_ENABLED": "1",
+        "DATABASE_URL": "postgresql://unused",
         "ASSISTANT_INGESTION_CONFIG_FILE": "/x/ingestion.json",
     }
     assert s0.env_problems(clean, live=True) == []
@@ -444,22 +442,20 @@ def test_env_guards_name_refused_flags_and_passive(monkeypatch):
     for name in s0.ENV_REFUSED:
         problems = s0.env_problems({**clean, name: "1"}, live=True)
         assert f"env_set:{name}" in problems, name
-    assert "passive_enabled" in s0.env_problems({"ASSISTANT_RAG_PASSIVE": "1"}, False)
     missing = s0.env_problems({}, live=True)
-    assert "env_required:ASSISTANT_RAG_DEPLOYMENT_ENABLED" in missing
+    assert "env_required:DATABASE_URL" in missing
     assert "env_required:ASSISTANT_INGESTION_CONFIG_FILE" in missing
 
 
 @pytest.mark.parametrize(
     "name",
     [
-        "ASSISTANT_RAG_PASSIVE",
         "ASSISTANT_CONNECTOR_GOOGLE_ENABLED",
         "ASSISTANT_CONNECTOR_ACTIONS_ENABLED",
         "ASSISTANT_MCP_CONFIG_FILE",
     ],
 )
-def test_dry_run_refuses_passive_or_connector_flags(
+def test_dry_run_refuses_connector_or_mcp_flags(
     report_path, monkeypatch, clean_env, capsys, name
 ):
     monkeypatch.chdir(ROOT)
@@ -525,7 +521,7 @@ def live_ready(report_path, monkeypatch, clean_env):
             "registered": True,
         },
     )
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
     monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", "/nonexistent/ingestion.json")
 
     def no_service(*args, **kwargs):
@@ -620,7 +616,7 @@ def test_full_dry_run_through_main(
     for name in s0.OUTPUTS:
         assert (output / name).exists(), name
     meta = json.loads((output / "run_meta.json").read_text())
-    assert meta["mode"] == "dry_run" and meta["passive_enabled"] is False
+    assert meta["mode"] == "dry_run"
     assert meta["qdrant_counts_before"] == "not taken (dry run)"
     view = v3.read_jsonl(grading / "grading_view.jsonl")
     mapping = v3.read_jsonl(output / "grading_map.jsonl")

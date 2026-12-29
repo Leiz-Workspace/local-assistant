@@ -1,5 +1,7 @@
 # D30-T03 — Explicit message memory selection and retention
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): memory comes on with `DATABASE_URL`; `ASSISTANT_MEMORY_ENABLED` is gone. The owner settings and consents below are unchanged.
+
 **Purpose:** Describe implemented opt-in source-literal memory extraction, owner export and bounded expiry cleanup with honest acceptance limits.
 
 **Status:** D30 PASS locally. Focused147 PASS/6.91s,0 SKIP; final full1570 PASS/1357.69s (22:37),0 SKIP, exit0. Clean [post-audit](../evidence/d30-final-post-audit.json) and [acceptance](../evidence/d30-memory-acceptance.json). [ADR-047](../ADR/047-explicit-message-memory-selection-and-retention.md), [export ADR-048](../ADR/048-owner-memory-export.md). D30 remains open.

@@ -9,7 +9,6 @@ import pytest
 from pydantic import ValidationError
 
 from apps.harness import chat_tools, document_tools, earlier_picture_need, routes
-from apps.harness.inference import action_required_evidence, build_action_request
 from src.application.services.created_files import NO_NEW_FILE_ANSWER
 from src.application.services.memory_policy import MemoryTurn
 from src.application.services.plan_script import chat_wants_east_asian
@@ -195,20 +194,12 @@ def test_tool_results_take_their_slots_before_earlier_pictures(
     two = body(earlier_pictures=[PICTURE, {"name": "b.jpg", "content": "b"}])
     old = [routes.earlier_picture_evidence(item) for item in two.earlier_pictures]
     reads = [seen("web.fetch", f"PAGE{i}") for i in range(results)]
-    agent = SimpleNamespace(steps=reads, observations=reads, loaded_skills=())
+    agent = SimpleNamespace(steps=reads, observations=reads)
     evidence = routes.agent_answer_options({"evidence": old}, agent)["evidence"]
     assert evidence[0] == f"PAGE{results - 1}".encode()
     assert len(evidence) == min(4, results + 2)
     assert sum(item in old for item in evidence) == pictures
     assert all(item in old for item in evidence[len(evidence) - pictures :])
-
-    messages = [{"role": "user", "content": "So sánh"}]
-    _, _, decided = build_action_request(
-        messages, catalog=(), observations=reads, attachments=old
-    )
-    (latest,) = action_required_evidence(reads, old)
-    assert f"PAGE{results - 1}".encode() in decided[latest]
-    assert sum(item in old for item in decided) == pictures
 
 
 def test_a_foreign_sign_stays_readable_on_the_follow_up_turn():
@@ -275,17 +266,15 @@ def test_too_many_or_too_large_pictures_are_refused(pictures):
 def test_http_the_agent_step_and_the_answer_read_the_picture(
     auth_settings, tmp_path, monkeypatch, caplog, field
 ):
-    client, inference = agent_client(
-        tmp_path, monkeypatch, [answer("Không có người.")], documents=False, image=False
-    )
+    client, inference = agent_client(tmp_path, monkeypatch, [answer("Không có người.")])
     seen = []
-    original = inference.action
+    original = inference.agent_call
 
-    async def action(messages, *, catalog=(), **options):
+    async def agent_call(messages, **options):
         seen.append(options)
-        return await original(messages, catalog=catalog, **options)
+        return await original(messages, **options)
 
-    inference.action = action
+    inference.agent_call = agent_call
     caplog.set_level(logging.INFO)
     sent = body().model_dump(mode="json", include={"messages"})
     if field:

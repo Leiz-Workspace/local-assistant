@@ -1,4 +1,4 @@
-"""Initialize separately default-off approved snapshot checks only with durable checkpoint composition and explicit private runtime configuration."""
+"""Initialize default-off approved snapshot checks only with durable checkpoint composition and explicit private runtime configuration."""
 
 import logging
 import os
@@ -8,6 +8,7 @@ from apps.api.services.checkpoint_patches import CheckpointPatchService
 from apps.api.services.checks import CheckService
 from apps.api.services.files import file_io
 from apps.api.services.workspaces import joined_work
+from apps.api.storage.coding_switch import coding_enabled
 from src.infrastructure.check_jobs import CheckJobStore
 from src.infrastructure.check_runtime import RuntimeSpec
 
@@ -24,7 +25,8 @@ RUNTIME_SETTINGS = (
 
 async def initialize_check_service(workspace, approvals, patches):
     """Require explicit trusted roots/tool hashes and live scope/approval/checkpoint dependencies before admitting isolated checks."""
-    if os.environ.get("ASSISTANT_CHECKS_ENABLED", "0") != "1":
+    settings = [os.environ.get(name) for name in RUNTIME_SETTINGS]
+    if not coding_enabled() or not any(settings):
         logger.info("checks_disabled")
         return None
     if (
@@ -39,7 +41,6 @@ async def initialize_check_service(workspace, approvals, patches):
         raise RuntimeError(
             "Approved checks require live workspace, approval and durable checkpoint services"
         )
-    settings = [os.environ.get(name) for name in RUNTIME_SETTINGS]
     if not all(settings):
         raise RuntimeError(
             "Approved checks require an explicit existing private root and trusted runtime paths/hashes"

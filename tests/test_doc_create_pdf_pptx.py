@@ -187,7 +187,9 @@ async def test_pdf_plans_a_word_document_converts_it_and_keeps_only_the_pdf(
         ("convert", "docx", "pdf"),
     ]
     assert office.calls[1][3] == document
-    (call,) = planner.calls
+    # The writing library's question, then one plan call.
+    question, call = planner.calls
+    assert "template" in question["schema"]["properties"]
     assert call["schema"] == without_east_asian(
         response_schema("docx", allow_images=False)
     )

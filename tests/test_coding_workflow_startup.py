@@ -13,30 +13,31 @@ from apps.api.storage import coding_workflows as module
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("switch", ["0", "true", "1"])
 async def test_disabled_workflow_does_not_inspect_dependencies_or_construct_inference(
-    monkeypatch,
+    monkeypatch, switch
 ):
-    """Keep the new default-off initializer inert without credentials, source roots or model/service construction."""
-    monkeypatch.delenv("ASSISTANT_CODING_WORKFLOW_ENABLED", raising=False)
+    """Stay inert with the switch off, or on without a configured check service."""
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", switch)
 
     def forbidden(*arguments, **options):
         """Fail if disabled startup constructs any model-facing workflow service."""
         pytest.fail("disabled workflow initialized")
 
-    monkeypatch.setattr(module, "CodingWorkflowService", forbidden)
+    monkeypatch.setattr(module, "ControlledCodingWorkflowService", forbidden)
     assert (
         await module.initialize_coding_workflow_service(None, None, None, None) is None
     )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("missing", range(4))
+@pytest.mark.parametrize("missing", range(3))
 async def test_enabled_workflow_requires_each_actual_authority_dependency(
     workflow_service, monkeypatch, missing
 ):
-    """Reject every missing workspace/approval/durable-patch/check dependency before constructing the new service."""
+    """Reject every missing workspace/approval/durable-patch dependency before constructing the new service."""
     service = workflow_service[0]
-    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     values = [service.workspace, service.approvals, service.patches, service.checks]
     values[missing] = None
     with pytest.raises(RuntimeError, match="require live durable"):
@@ -60,7 +61,7 @@ async def test_draining_or_mismatched_workflow_composition_is_rejected(
 ):
     """Refuse independent or draining scopes instead of linking approvals/checks belonging to different live compositions."""
     service = workflow_service[0]
-    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     if fault.endswith("closing"):
         item = {
             "workspace_closing": service.workspace,
@@ -87,7 +88,7 @@ async def test_explicit_live_workflow_initialization_creates_no_approval_or_mode
 ):
     """Bind only matching accepted services and drain the new empty controller before keeping its dependencies alive."""
     original = workflow_service[0]
-    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     service = await module.initialize_coding_workflow_service(
         original.workspace, original.approvals, original.patches, original.checks
     )
@@ -102,17 +103,15 @@ async def test_explicit_live_workflow_initialization_creates_no_approval_or_mode
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("controls", ["0", "1"])
 async def test_unrestricted_profile_refuses_coding_workflows(
-    workflow_service, monkeypatch, caplog, controls
+    workflow_service, monkeypatch, caplog
 ):
     """ADR-201 2.6: outside core the initializer logs a refusal and returns None so routes answer 503."""
     from apps.api.core import deployment
 
     caplog.set_level("INFO")
     original = workflow_service[0]
-    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED", controls)
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
     deployment.reset_for_tests()
 
@@ -120,7 +119,6 @@ async def test_unrestricted_profile_refuses_coding_workflows(
         """Fail if a refused profile constructs a model-facing workflow service."""
         pytest.fail("coding workflow constructed under unrestricted")
 
-    monkeypatch.setattr(module, "CodingWorkflowService", forbidden)
     monkeypatch.setattr(module, "ControlledCodingWorkflowService", forbidden)
     assert (
         await module.initialize_coding_workflow_service(
@@ -142,11 +140,13 @@ async def test_unrestricted_refusal_still_checks_composition_first(
     """A broken composition still fails startup under unrestricted rather than being hidden by the refusal."""
     from apps.api.core import deployment
 
-    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
     deployment.reset_for_tests()
     with pytest.raises(RuntimeError, match="require live durable"):
-        await module.initialize_coding_workflow_service(None, None, None, None)
+        await module.initialize_coding_workflow_service(
+            None, None, None, workflow_service[0].checks
+        )
 
 
 def test_later_lifespan_failure_drains_actual_controller_before_native_authorities(
@@ -156,7 +156,7 @@ def test_later_lifespan_failure_drains_actual_controller_before_native_authoriti
     from apps.api.main import app
     from apps.api.storage import lifecycle
 
-    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     original = lifecycle.initialize_coding_workflow_service
     completed = []
 

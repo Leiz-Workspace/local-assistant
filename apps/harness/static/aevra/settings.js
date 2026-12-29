@@ -2,6 +2,7 @@
 import { MAX_PASTE_THRESHOLD, parsePasteThreshold } from "./limits.js";
 import { confirmDialog, dialog, h, toast } from "./ui/dom.js";
 import { instructionsSettingsView } from "./ui/instructions_view.js";
+import { ownerSettingsView } from "./ui/owner_settings.js";
 import { modelStatusView, serverStatusView } from "./ui/status_views.js";
 import { deleteAll, exportConversations, importConversations, listConversations, storage } from "./store.js";
 import { LANE_LABEL } from "./voice/voice.js";
@@ -88,7 +89,7 @@ export function downloadConversation(data, title) {
 }
 
 /** Settings sections in navigation order; the dialog opens on "general" for an unknown name. */
-export const SETTINGS_SECTIONS = [["general", "Chung"], ["display", "Hiển thị"], ["instructions", "Hướng dẫn tùy chỉnh"], ["model", "Model và context"], ["server", "Năng lực máy chủ"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["data", "Dữ liệu"], ["advanced", "Nâng cao"]];
+export const SETTINGS_SECTIONS = [["general", "Chung"], ["display", "Hiển thị"], ["instructions", "Hướng dẫn tùy chỉnh"], ["model", "Model và context"], ["server", "Năng lực máy chủ"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["privacy", "Internet và tệp"], ["data", "Dữ liệu"], ["advanced", "Nâng cao"]];
 export const AUTO_COMPACT_HINT = "Ngưỡng thấp hơn tốn ít context hơn; Aevra tóm tắt tin nhắn cũ sớm hơn";
 export const AUTO_COMPACT_PENDING = "Mặc định đang Off cho tới khi đo xong độ giữ thông tin (HAR-009).";
 export const ADVANCED_HINT = "Tùy chọn thí nghiệm HAR-009. Chỉ dùng khi hội thoại chưa có bản tóm tắt và tự động tóm tắt đang Off.";
@@ -99,7 +100,7 @@ function autoCompactField() {
   return field("Tự động tóm tắt khi đạt", select(AUTO_COMPACT, settings.autoCompact, (value) => updateSettings({ autoCompact: value, autoCompactChosen: true })), pending ? `${AUTO_COMPACT_HINT}. ${AUTO_COMPACT_PENDING}` : `${AUTO_COMPACT_HINT}. Mỗi hội thoại có thể đặt riêng trong mục Context.`);
 }
 
-export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}, section = "general", voice = null, switchStack = null }) {
+export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}, section = "general", voice = null, switchStack = null, onServerSettings = () => {} }) {
   const sections = {
     general: () => [
       field("Giao diện", select(THEMES, settings.theme, (value) => updateSettings({ theme: value }))),
@@ -159,6 +160,7 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
       });
       return [field("Workspace mặc định", input, "Dùng cho run, AEVRA.md và skill của workspace trong chat."), result];
     },
+    privacy: () => [ownerSettingsView({ onSaved: onServerSettings })],
     data: () => {
       const file = h("input", { type: "file", accept: "application/json,.json", hidden: true, on: { change: async () => {
         const chosen = file.files?.[0];

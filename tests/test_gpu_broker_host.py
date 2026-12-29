@@ -776,6 +776,44 @@ def test_the_example_worker_list_is_accepted_once_private(tmp_path):
     assert EXCLUSIVE_SECONDS <= worker.max_seconds <= broker.MAX_JOB_SECONDS
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"argv": ["/usr/bin/true", "{job_dir}"], "max_seconds": 60},
+        {"argv": ["relative"], "max_seconds": "long", "unknown": True},
+        None,
+    ],
+    ids=["whole", "odd", "empty"],
+)
+def test_a_retired_kind_in_the_owners_list_is_ignored(layout, recorded, entry):
+    """An old line about lip sync must not take video away, and never runs anything."""
+    video = json.loads(layout["config"].read_text())["workers"]["video"]
+    write_config(layout, {"lipsync": entry, "video": video})
+    assert set(broker.load_workers(layout["config"])) == {"video"}
+    host = FakeHost()
+    write_request(layout)
+    assert handle(layout, host) == broker.EXIT_OK
+    assert recorded[-1] == "done" and len(host.spawned) == 1
+    # Only that one name is forgiven, and the kept kinds are checked as strictly as ever.
+    broken = video | {"argv": ["relative"]}
+    for workers in ({"lipsink": entry, "video": video}, {"video": broken}):
+        write_config(layout, workers)
+        with pytest.raises(broker.BrokerRefused) as error:
+            broker.load_workers(layout["config"])
+        assert error.value.code == "config_invalid"
+
+
+def test_a_request_for_a_retired_kind_is_refused(layout, recorded):
+    worker = {"argv": [str(layout["worker"]), "{job_dir}"], "max_seconds": 60}
+    write_config(layout, {"lipsync": worker})
+    host = FakeHost()
+    write_request(layout, job_kind="lipsync")
+    handle(layout, host)
+    assert recorded == [("failed", "request_invalid")]
+    assert host.spawned == [] and "llama-pause" not in host.commands()
+    assert "lipsync" not in broker.JOB_KINDS
+
+
 def test_install_units_renders_this_checkout(tmp_path):
     target = tmp_path / "units"
     written = broker.install_units(target, PROJECT, PROJECT / "stacks" / "systemd")
@@ -861,10 +899,12 @@ def test_a_request_the_app_writes_is_valid_for_the_host(tmp_path):
     directory = tmp_path / "d"
     directory.mkdir(mode=0o700)
     job_id = str(uuid4())
-    app_broker.write_request(directory, job_id, "lipsync", "unrestricted", 75)
+    app_broker.write_request(directory, job_id, "image_edit", "unrestricted", 75)
     raw = (directory / app_broker.REQUEST).read_bytes()
     reason, job = broker.validate_request(raw, time.time())
-    assert reason is None and job == broker.Job(job_id, "lipsync", "unrestricted", 75)
+    assert reason is None and job == broker.Job(
+        job_id, "image_edit", "unrestricted", 75
+    )
     reason, _ = broker.validate_request(raw, time.time() + 121)
     assert reason == "expired"
 

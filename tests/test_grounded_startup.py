@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from test_grounded_answer import hits as hits
-from test_grounded_service import Port, Retrieval
+from test_grounded_service import Retrieval
 
 from apps.api.main import app
 from apps.api.routes.grounded import GroundedInput
@@ -15,13 +15,9 @@ from src.application.ports.inference import InferenceFailure
 
 
 @pytest.mark.asyncio
-async def test_default_off_and_enabled_dependency(monkeypatch, hits):
-    """Require explicit enablement/live retrieval and leave disabled startup free of model/collection work."""
-    monkeypatch.delenv("ASSISTANT_GROUNDED_ENABLED", raising=False)
+async def test_absent_without_retrieval_and_live_dependency(hits):
+    """Do no model/collection work without retrieval, and refuse a retrieval that is closing."""
     assert await initialize_grounded_service(None) is None
-    monkeypatch.setenv("ASSISTANT_GROUNDED_ENABLED", "1")
-    with pytest.raises(RuntimeError):
-        await initialize_grounded_service(None)
     dense = Retrieval(hits)
     service = await initialize_grounded_service(dense)
     assert service.retrieval is dense

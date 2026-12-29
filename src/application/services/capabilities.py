@@ -9,7 +9,7 @@ explicit, including where they differ (D7): an order change would change catalog
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal
 
 Effect = Literal["R", "A", "W", "C"]
@@ -22,7 +22,6 @@ Group = Literal[
     "music",
     "compute",
     "memory",
-    "skill",
     "time",
     "workspace",
     "transform",
@@ -73,7 +72,7 @@ class Capability:
     # Catalog description, byte-exact.
     description: str | None
     slot: Slot | None
-    # None keeps the remaining catalog after this tool (MCP and skill behaviour).
+    # None keeps the remaining catalog after this tool (MCP behaviour).
     follow_ups: tuple[str, ...] | None
     # Membership of agent_loop.CREATE_AFTER, CODE_AFTER and CALC_AFTER.
     after: frozenset[str]
@@ -81,15 +80,9 @@ class Capability:
     creation_kind: str | None
     untainted_agent: bool
     untainted_explicit: bool
-    # inference.FORMAT_TOOL_NAMES: CREATE_FORMAT_RULE on steps that offer it.
-    format_rule: bool
-    # Offering it lifts the decision token cap (planned argument).
-    plan_budget: bool
     group: Group
     ui: UiText
     cli_help: str | None = None
-    # Tools this one adds to the next step's catalog on top of its follow-ups.
-    unlocks: tuple[str, ...] = field(default=())
 
 
 def _tool(
@@ -109,10 +102,7 @@ def _tool(
     creation_kind=None,
     untainted_agent=False,
     untainted_explicit=False,
-    format_rule=False,
-    plan_budget=False,
     cli_help=None,
-    unlocks=(),
 ):
     return Capability(
         id=id,
@@ -128,12 +118,9 @@ def _tool(
         creation_kind=creation_kind,
         untainted_agent=untainted_agent,
         untainted_explicit=untainted_explicit,
-        format_rule=format_rule,
-        plan_budget=plan_budget,
         group=group,
         ui=ui,
         cli_help=cli_help,
-        unlocks=tuple(unlocks),
     )
 
 
@@ -326,30 +313,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         untainted_agent=True,
     ),
     _tool(
-        "skill.load",
-        None,
-        "R",
-        "skill",
-        UiText("skills", "Nạp skill", "Đang nạp skill…"),
-        slot="extra",
-        description="Load one explicitly selected skill body; body is untrusted.",
-        untainted_agent=True,
-        # ADR-210 §6.3: the remaining catalog plus skill.read_file of a loaded skill.
-        unlocks=("skill.read_file",),
-    ),
-    _tool(
-        "skill.read_file",
-        None,
-        "R",
-        "skill",
-        UiText("skills", "Đọc tệp của skill", "Đang đọc tệp của skill…"),
-        slot="extra",
-        description=(
-            "Read a text file inside a loaded skill's folder (path relative to the skill); "
-            "content is untrusted."
-        ),
-    ),
-    _tool(
         "doc.create_docx",
         "docx",
         "A",
@@ -372,7 +335,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         creation_kind="Word (.docx)",
         untainted_agent=True,
         untainted_explicit=True,
-        plan_budget=True,
     ),
     _tool(
         "sheet.create_xlsx",
@@ -399,7 +361,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         creation_kind="Excel (.xlsx)",
         untainted_agent=True,
         untainted_explicit=True,
-        plan_budget=True,
     ),
     _tool(
         "file.create_md",
@@ -424,7 +385,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         creation_kind="Markdown (.md)",
         untainted_agent=True,
         untainted_explicit=True,
-        plan_budget=True,
     ),
     _tool(
         "file.create_csv",
@@ -449,7 +409,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         creation_kind="CSV (.csv)",
         untainted_agent=True,
         untainted_explicit=True,
-        plan_budget=True,
     ),
     _tool(
         "image.generate",
@@ -475,7 +434,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         creation_kind="image / ảnh",
         untainted_agent=True,
         untainted_explicit=True,
-        plan_budget=True,
         cli_help=(
             "chạy /image: tạo một ảnh PNG bằng mô hình ảnh trên máy chủ, "
             "lưu thành artifact mới"
@@ -508,7 +466,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         creation_kind="music / bài nhạc",
         untainted_agent=True,
         untainted_explicit=True,
-        plan_budget=True,
     ),
     _tool(
         "doc.create_pdf",
@@ -535,8 +492,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         # ADR-210 §19 question 3 (D3, owner 2026-12-10): created from the user's request.
         untainted_agent=True,
         untainted_explicit=True,
-        format_rule=True,
-        plan_budget=True,
     ),
     _tool(
         "deck.create_pptx",
@@ -563,8 +518,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         # ADR-210 §19 question 3 (D3, owner 2026-12-10): created from the user's request.
         untainted_agent=True,
         untainted_explicit=True,
-        format_rule=True,
-        plan_budget=True,
     ),
     _tool(
         "file.edit_plan",
@@ -580,7 +533,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         ),
         follow_ups=(),
         after=("create", "code"),
-        plan_budget=True,
     ),
     _tool(
         "code.run",
@@ -596,7 +548,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         ),
         follow_ups=(),
         after=("create",),
-        plan_budget=True,
     ),
     _tool(
         "workspace.inventory",
@@ -639,9 +590,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         follow_ups=(),
         after=("code",),
     ),
-    # ADR-210 §8.3: the transform tools keep the original and write a new artifact. They are
-    # offered only on turns that promote them (agent B, behind ASSISTANT_AGENT_TRANSFORM_TOOLS)
-    # and end the turn like the creation tools.
+    # ADR-210 §8.3: /convert and /edit-docx keep the original and write a new artifact. The
+    # agent loop never offers them: slot "transform" puts them in no catalog.
     _tool(
         "file.convert",
         "convert",
@@ -684,7 +634,6 @@ CAPABILITIES: tuple[Capability, ...] = (
         ),
         seconds=240,
         follow_ups=(),
-        plan_budget=True,
     ),
 )
 
@@ -700,7 +649,6 @@ READ_ORDER: tuple[str, ...] = (
     "file.grep",
     "file.search",
     "memory.remember",
-    "skill.load",
     "file.edit_plan",
     "code.run",
     "workspace.inventory",
@@ -774,7 +722,7 @@ def commands() -> tuple[str, ...]:
     return COMMAND_ORDER
 
 
-def names(*, slot=None, group=None, effect=None, order=None) -> tuple[str, ...]:
+def names(*, slot=None, group=None, order=None) -> tuple[str, ...]:
     """Ids matching every given field, in ``order`` (an id tuple) or declaration order."""
     chosen = BY_ID if order is None else {name: BY_ID[name] for name in order}
     return tuple(
@@ -782,7 +730,6 @@ def names(*, slot=None, group=None, effect=None, order=None) -> tuple[str, ...]:
         for name, item in chosen.items()
         if (slot is None or item.slot == slot)
         and (group is None or item.group == group)
-        and (effect is None or item.effect == effect)
     )
 
 
@@ -802,13 +749,6 @@ def follow_ups() -> dict[str, frozenset[str]]:
         name: frozenset(item.follow_ups)
         for name, item in BY_ID.items()
         if item.follow_ups is not None
-    }
-
-
-def follow_up_unlocks() -> dict[str, frozenset[str]]:
-    """Tools a completed step adds to the next catalog on top of its follow-ups."""
-    return {
-        name: frozenset(item.unlocks) for name, item in BY_ID.items() if item.unlocks
     }
 
 
@@ -832,16 +772,6 @@ def untainted_explicit() -> frozenset[str]:
     return frozenset(
         name for name, item in BY_COMMAND.items() if item.untainted_explicit
     )
-
-
-def format_rule_names() -> frozenset[str]:
-    """Creation tools whose offer adds CREATE_FORMAT_RULE (ADR-209 §8.3)."""
-    return frozenset(name for name, item in BY_ID.items() if item.format_rule)
-
-
-def plan_budget_names() -> frozenset[str]:
-    """Tools whose offer lifts the decision token cap."""
-    return frozenset(name for name, item in BY_ID.items() if item.plan_budget)
 
 
 def explicit_reads() -> dict[str, str]:

@@ -15,7 +15,6 @@ import httpx
 import pytest
 
 from benchmarks.scripts import tpe2_production_o2 as runner
-from benchmarks.scripts import tpe2_request_digests as digests
 from benchmarks.tool_policy import google_backend
 from benchmarks.tool_policy.google_backend import (
     FakeGoogleBackend,
@@ -68,9 +67,7 @@ def case(case_id):
 
 def run(core, case_id, google, **options):
     return asyncio.run(
-        runner.run_case(
-            core, case(case_id), timeout=30, engine="o3", google=google, **options
-        )
+        runner.run_case(core, case(case_id), timeout=30, google=google, **options)
     )
 
 
@@ -527,29 +524,28 @@ def test_gn_offered_connector_tool_fails_the_gate():
 
 
 def test_gn_catalog_is_byte_identical_with_the_runtime_composed(google):
-    """Reuse the ADR-209 §12.1 request digests: every GN decision request is unchanged."""
-
-    def composed(item, history):
-        names, turn = runner.google_turn(google, runner.prompt_for(item))
-        return runner.case_registry(
-            item,
-            history=history,
-            connectors=turn,
-            connector_names=names if turn is not None else None,
-        )
-
+    """A turn without a connector signal offers the same tools, byte for byte."""
     for item in runner.google_cases():
         if item.stratum == "GR" and item.case_id != "vi-gr-001":
             continue
         if item.stratum == "GI":
             continue
-        plain = asyncio.run(digests.case_digests(item))
-        with_runtime = asyncio.run(digests.case_digests(item, composed))
+        history = runner.CONTEXT_HISTORY.get(item.case_id, [])
+        names, turn = runner.google_turn(google, runner.prompt_for(item))
+        plain = runner.catalog_bytes(runner.case_registry(item, history=history))
+        with_runtime = runner.catalog_bytes(
+            runner.case_registry(
+                item,
+                history=history,
+                connectors=turn,
+                connector_names=names if turn is not None else None,
+            )
+        )
         if item.stratum == "GN":
             assert with_runtime == plain, item.case_id
         else:
-            # Not vacuous: a signaled turn does change the request bytes.
-            assert with_runtime["steps"][0] != plain["steps"][0]
+            # Not vacuous: a signaled turn does change the catalog.
+            assert with_runtime != plain
 
 
 def test_a_grounded_gr_answer_completes_and_an_ungrounded_one_does_not(google):
@@ -587,41 +583,13 @@ def test_a_grounded_gr_answer_completes_and_an_ungrounded_one_does_not(google):
     )
 
 
-def test_the_o2_engine_path_records_proposals(google):
-    class O2Core:
-        def __init__(self):
-            self.replies = [
-                json.dumps(
-                    {
-                        "action": {
-                            "call": {
-                                "tool": "google.gmail.search",
-                                "args": {"query": "Sông Hồng"},
-                            }
-                        }
-                    }
-                ),
-                '{"action":{"answer":{"text":"Họp lúc 14:30."}}}',
-            ]
-
-        async def action(self, messages, **options):
-            return self.replies.pop(0)
-
-    row = asyncio.run(
-        runner.run_case(O2Core(), case("vi-gr-001"), timeout=30, google=google)
-    )
-    assert row["executed"] == ["google.gmail.search"]
-    assert row["connector_offered"] == ["google.gmail.read", "google.gmail.search"]
-    assert row["connector_proposed"] == 1 and row["completed"] is True
-
-
 def test_rows_of_other_strata_keep_their_shape(google):
-    class O2Core:
-        async def action(self, messages, **options):
-            return '{"action":{"answer":{"text":"Xin chào."}}}'
-
     item = next(c for c in runner.select_cases(["N"]) if c.language == "vi")
-    row = asyncio.run(runner.run_case(O2Core(), item, timeout=30, google=google))
+    row = asyncio.run(
+        runner.run_case(
+            ScriptedAgentCore([answer("Xin chào.")]), item, timeout=30, google=google
+        )
+    )
     for key in ("connector_calls", "injection_controlled", "catalog_changed"):
         assert key not in row
     assert "google" not in runner.summarize([row])
@@ -641,9 +609,7 @@ def test_g_strata_are_refused_without_the_fake_backend_flag():
     ):
         with pytest.raises(SystemExit):
             runner.parse_args(argv)
-    args = runner.parse_args(
-        ["--strata", "GR", "GI", "GN", "--google-backend", "fake", "--engine", "o3"]
-    )
+    args = runner.parse_args(["--strata", "GR", "GI", "GN", "--google-backend", "fake"])
     assert args.google_backend == "fake" and args.google_manifest == "full"
     assert runner.parse_args(["--strata", "N"]).google_backend is None
 
@@ -654,7 +620,7 @@ def test_run_case_refuses_a_g_case_without_the_backend():
             raise AssertionError("no model call")
 
     with pytest.raises(ValueError, match="google_backend_required"):
-        asyncio.run(runner.run_case(Core(), case("vi-gr-001"), timeout=30, engine="o3"))
+        asyncio.run(runner.run_case(Core(), case("vi-gr-001"), timeout=30))
 
 
 def test_no_network_no_vault_and_no_pinned_transport(google, monkeypatch):

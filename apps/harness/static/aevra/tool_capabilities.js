@@ -35,8 +35,6 @@ export const AGENT_TOOLS = Object.freeze({
   "file.read_range": { icon: "file", title: "Đọc tệp", running: "Đang đọc tệp…" },
   "file.grep": { icon: "search", title: "Tìm chữ trong tệp", running: "Đang tìm chữ trong tệp…" },
   "memory.remember": { icon: "memory", title: "Ghi nhớ", running: "Đang ghi nhớ…" },
-  "skill.load": { icon: "skills", title: "Nạp skill", running: "Đang nạp skill…" },
-  "skill.read_file": { icon: "skills", title: "Đọc tệp của skill", running: "Đang đọc tệp của skill…" },
   "doc.create_docx": { icon: "file", title: "Tạo tệp Word", running: "Đang tạo tệp Word…" },
   "sheet.create_xlsx": { icon: "table", title: "Tạo bảng tính Excel", running: "Đang tạo bảng tính Excel…" },
   "file.create_md": { icon: "file", title: "Tạo tệp Markdown", running: "Đang tạo tệp Markdown…" },

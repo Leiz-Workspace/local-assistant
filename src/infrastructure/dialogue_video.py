@@ -47,9 +47,7 @@ from src.application.services.media_audio import pcm16_wav
 from src.infrastructure import video_generation as video
 
 LOGGER = logging.getLogger(__name__)
-FLAG = "ASSISTANT_DIALOGUE_VIDEO_ENABLED"
 READINESS_REASONS = (
-    "dialogue_video_disabled",
     "dialogue_pictures_unavailable",
     "dialogue_voice_unavailable",
 )
@@ -107,11 +105,6 @@ SOLO_MOTION = (
     "{setting} The person stays in place and looks around calmly, hands resting, face "
     "uncovered. Static camera, natural motion."
 )
-
-
-def flag_enabled(environ):
-    """Read the opt-in flag; only exactly "1" turns spoken clips on."""
-    return environ.get(FLAG, "0") == "1"
 
 
 def worker_seconds(config, frames):
@@ -286,8 +279,6 @@ class DialogueVideoBackend:
 
     def readiness(self):
         """Report the first unmet prerequisite as a finite reason, or "configured"."""
-        if not flag_enabled(self.environ):
-            return video.VideoReadiness(False, "dialogue_video_disabled")
         if "image_edit" not in getattr(self.image_backend, "kinds", ()):
             return video.VideoReadiness(False, "dialogue_pictures_unavailable")
         if self.voices is None or self.writer is None:
@@ -482,10 +473,6 @@ class DialogueVideoBackend:
         if not video.frames_ready(frames_path, plan.frames_bytes):
             raise GenerationError("video_output_invalid")
         request, fps = plan.request, plan.config.envelope["fps"]
-        if plan.film.label:
-            await plan.film.label_frames(
-                frames_path, request.width, request.height, plan.frames
-            )
         self.film.report(progress, "muxing")
         starts = line_starts(plan.shots, fps)
         video.write_private(job_dir / SOUND_NAME, pcm16_wav(plan.track(), SAMPLE_RATE))
@@ -496,7 +483,6 @@ class DialogueVideoBackend:
         content, muxed = await plan.film.encode(
             frames_path,
             request.model_copy(update={"fps": fps}),
-            plan.config,
             plan.frames,
             audio=job_dir / SOUND_NAME,
             subtitles=job_dir / SUBTITLE_NAME,
@@ -521,7 +507,6 @@ class DialogueVideoBackend:
             seed=plan.seed,
             device="cuda",
             seconds=round(float(receipt["seconds"]), 3),
-            ai_label=bool(plan.film.label),
             peak_cuda_reserved_mib=receipt["peak_cuda_reserved_mib"],
             peak_rss_mib=receipt["peak_rss_mib"],
             mp4_bytes=int(muxed.get("bytes", len(content))),
@@ -548,11 +533,11 @@ class DialogueVideoBackend:
 def create_dialogue_backend(
     film, image_backend, writer, voices, environ=None, longer=None
 ):
-    """Return (backend or None, readiness); with the flag off only the flag is read."""
+    """Return (backend or None, readiness); without the video backend there are no spoken clips."""
     backend = DialogueVideoBackend(
         film, image_backend, writer, voices, longer=longer, environ=environ
     )
-    if film is None and flag_enabled(backend.environ):
+    if film is None:
         readiness = video.VideoReadiness(False, "video_unavailable")
     else:
         readiness = backend.readiness()

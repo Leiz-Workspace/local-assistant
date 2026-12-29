@@ -58,10 +58,8 @@ export const VIDEO_ERRORS = Object.freeze({
   video_worker_missing: "Máy chủ thiếu chương trình chạy mô hình video.",
   video_mux_unavailable: "Máy chủ thiếu công cụ ghép khung hình thành MP4.",
   uv_missing: "Máy chủ thiếu công cụ uv để chạy mô hình video.",
-  media_safety_disabled: "Máy chủ chưa bật bước kiểm tra an toàn (ASSISTANT_MEDIA_SAFETY=1) nên chưa tạo video được.",
   generation_capability_unavailable: "Tạo video chưa sẵn sàng trên máy chủ này.",
   // Spoken clips (ADR-235).
-  dialogue_video_disabled: "Máy chủ chưa bật video có lời thoại.",
   dialogue_pictures_unavailable: "Video có lời thoại cần phần sửa ảnh, mà máy chủ chưa bật.",
   dialogue_voice_unavailable: "Máy chủ chưa sẵn sàng phần giọng đọc nên chưa làm được video có lời thoại.",
   dialogue_script_failed: "Chưa viết được kịch bản cho video này; hãy thử lại hoặc mô tả rõ hơn ai nói gì.",
@@ -412,7 +410,7 @@ export function videoRequest({ prompt, width, height, seconds, pictureId = null,
   if (effects && [...noises].length > MUSIC_CHARS) return { error: "clip_effects_too_long" };
   const sound = { ...(music ? { music: tune } : {}), ...(effects ? { effects: noises } : {}) };
   // A spoken clip is as long as its lines, and its pictures are drawn, so it takes neither.
-  if (talk) return capability.talk?.available ? { body: { kind: "dialogue", prompt: text, width, height, ...sound } } : { error: capability.talk?.reason || "dialogue_video_disabled" };
+  if (talk) return capability.talk?.available ? { body: { kind: "dialogue", prompt: text, width, height, ...sound } } : { error: capability.talk?.reason || "video_unavailable" };
   if (!whole(seconds, longestClip(capability))) return { error: "video_options_invalid" };
   if (pictureId !== null && seconds > longestClip(capability, true)) return { error: "video_picture_too_long" };
   const body = { kind: "video", prompt: text, width, height, seconds, fps: capability.fps, ...sound };

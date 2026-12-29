@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from uuid import UUID
 
 import pytest
@@ -35,6 +34,7 @@ from src.infrastructure.repositories.message_repository import (
 from src.infrastructure.repositories.inference_run_repository import (
     PostgresInferenceRunRepository,
 )
+from tests.private_roots import ask_for_database
 
 
 MODEL_ID = "qwen3.5-9b-core"
@@ -71,9 +71,7 @@ class FakeInference:
         return CompletionResult(
             content="Xin chào! Đây là câu trả lời thử nghiệm.",
             model_id=MODEL_ID,
-            preset_selected=(
-                "fast" if preset == "auto" else preset
-            ),
+            preset_selected=("fast" if preset == "auto" else preset),
             finish_reason="stop",
             input_tokens=24,
             output_tokens=12,
@@ -84,12 +82,10 @@ class FakeInference:
 
 @pytest.mark.asyncio
 async def test_conversation_manager_persistence_and_idempotency():
-    url = os.environ.get("DATABASE_URL")
-
-    if not url:
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
 
-    engine = create_database_engine(url)
+    engine = create_database_engine()
     factory = create_session_factory(engine)
 
     conversation_ids: list[UUID] = []
@@ -108,9 +104,7 @@ async def test_conversation_manager_persistence_and_idempotency():
 
         async with factory() as session:
             async with session.begin():
-                repository = PostgresConversationRepository(
-                    session
-                )
+                repository = PostgresConversationRepository(session)
 
                 conversation = await repository.create(
                     title="D15-T04 idempotency test",
@@ -198,16 +192,12 @@ async def test_conversation_manager_persistence_and_idempotency():
 
         async with factory() as session:
             async with session.begin():
-                repository = PostgresConversationRepository(
-                    session
-                )
+                repository = PostgresConversationRepository(session)
                 failed_conversation = await repository.create(
                     title="D15-T04 failure test",
                     profile="core",
                 )
-                conversation_ids.append(
-                    failed_conversation.id
-                )
+                conversation_ids.append(failed_conversation.id)
 
         with pytest.raises(
             InferenceFailure,
@@ -227,16 +217,12 @@ async def test_conversation_manager_persistence_and_idempotency():
                 messages = PostgresMessageRepository(session)
                 runs = PostgresInferenceRunRepository(session)
 
-                history = await messages.list(
-                    failed_conversation.id
-                )
+                history = await messages.list(failed_conversation.id)
 
                 assert len(history) == 1
                 assert history[0].role == "user"
 
-                failed_run = await runs.get_by_user_message_id(
-                    history[0].id
-                )
+                failed_run = await runs.get_by_user_message_id(history[0].id)
 
                 assert failed_run is not None
                 assert failed_run.status == "failed"
@@ -249,23 +235,17 @@ async def test_conversation_manager_persistence_and_idempotency():
                 async with session.begin():
                     await session.execute(
                         delete(InferenceRunModel).where(
-                            InferenceRunModel.conversation_id.in_(
-                                conversation_ids
-                            )
+                            InferenceRunModel.conversation_id.in_(conversation_ids)
                         )
                     )
                     await session.execute(
                         delete(MessageModel).where(
-                            MessageModel.conversation_id.in_(
-                                conversation_ids
-                            )
+                            MessageModel.conversation_id.in_(conversation_ids)
                         )
                     )
                     await session.execute(
                         delete(ConversationModel).where(
-                            ConversationModel.id.in_(
-                                conversation_ids
-                            )
+                            ConversationModel.id.in_(conversation_ids)
                         )
                     )
 

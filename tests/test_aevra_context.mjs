@@ -169,12 +169,14 @@ test("a skill selection is sent as {scope, name}; the pre-ADR-210 shape is never
   const request = { messages: [{ role: "user", content: "hi" }] };
   const body = (skill) => chatBody(request, { preset: "fast", strategy: "strict", history: "", threshold: null, skill });
   assert.deepEqual(body({ scope: "user", name: "a", label: "/a" }).skill, { scope: "user", name: "a" });
-  assert.deepEqual(skillBody({ scope: "claude", name: "x-1" }), { scope: "claude", name: "x-1" });
+  assert.deepEqual(skillBody({ scope: "workspace", name: "x-1" }), { scope: "workspace", name: "x-1" });
   for (const skill of [
     null,
     undefined,
     { installation_id: "123e4567-e89b-12d3-a456-426614174000", workspace_id: "123e4567-e89b-12d3-a456-426614174000", label: "old@1" },
     { scope: "system", name: "a" },
+    // A conversation kept from the time of the ~/.claude/skills root is shown, never re-sent.
+    { scope: "claude", name: "a" },
     { scope: "user", name: "Bad" },
     { scope: "user" },
     "user:a",
@@ -661,11 +663,7 @@ test("the panel snapshot falls back to the last answer's usage, decision and fal
   const snapshot = controller.snapshot();
   assert.equal(snapshot.usage.input_tokens, 1000);
   assert.deepEqual(snapshot.decision, { input_tokens: 900, tools_tokens: 300 });
-  assert.equal(snapshot.router, null);
   assert.deepEqual(snapshot.lastFallback, { droppedPairs: 2, messageId: "a1" });
-  // ADR-210 §10.4: the last answer's router meter reaches the panel snapshot.
-  const routed = pathOf(2, { current: false, extra: (index) => (index === 1 ? { context: { input_tokens: 5, usage: usage({ router: { prompt_n: 120 } }) } } : {}) });
-  assert.deepEqual(harness({ path: routed }).controller.snapshot().router, { prompt_n: 120 });
   // The legacy window is not a fallback, so the panel shows no notice for it.
   const legacy = pathOf(2, { current: false, extra: (index) => (index === 1 ? { context: { input_tokens: 5, compact: null, trimmed_messages: 16 } } : {}) });
   assert.equal(harness({ path: legacy }).controller.snapshot().lastFallback, null);

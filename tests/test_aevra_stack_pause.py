@@ -36,6 +36,7 @@ LLAMA_ID = "a" * 64
 TOTAL_MIB = 16376
 JOB = "job-0001"
 CORE = guard.STACKS["core"]
+VIDEO, MUSIC = guard.EXCLUSIVE_KEYS
 
 
 class PauseHost(FakeHost):
@@ -43,7 +44,7 @@ class PauseHost(FakeHost):
 
     ``free`` is derived from what the processes hold, so stopping llama frees its memory unless
     ``release_stuck`` keeps it (a driver that did not let go). ``app_flag`` is the running app's
-    ASSISTANT_GPU_EXCLUSIVE_JOBS value (None: its environment is unreadable).
+    video switch (None: its environment is unreadable); its music switch is ``app_music``.
     """
 
     def __init__(self, stack="core"):
@@ -57,6 +58,7 @@ class PauseHost(FakeHost):
         self.reserve_mib = 500
         self.release_stuck = False
         self.app_flag = "1"
+        self.app_music = ""
         self.processes_error = False
         self.on_sleep = None
 
@@ -114,7 +116,7 @@ class PauseHost(FakeHost):
 
     def unit_env_value(self, name, key, env):
         self.calls.append(("unit_env", name, key))
-        return self.app_flag
+        return {VIDEO: self.app_flag, MUSIC: self.app_music}[key]
 
     def sleep(self, seconds):
         super().sleep(seconds)
@@ -124,9 +126,9 @@ class PauseHost(FakeHost):
 
 @pytest.fixture
 def exclusive(layout):  # noqa: F811
-    """The layout with ASSISTANT_GPU_EXCLUSIVE_JOBS=1 in common.env."""
+    """The layout with video switched on in common.env."""
     common = layout["common"]
-    common.write_text(common.read_text() + f"{guard.EXCLUSIVE_KEY}=1\n")
+    common.write_text(common.read_text() + f"{VIDEO}=1\n")
     return layout
 
 
@@ -204,8 +206,10 @@ def test_pause_stops_only_llama_and_records_core_paused(exclusive, caplog):
     assert before + 1200 - 2 <= end <= time.time() + 1200 + 2
     assert record_path(exclusive).stat().st_mode & 0o777 == 0o600
     assert f"aevra_stack_llama_paused stack={CORE} job={JOB}" in caplog.text
-    # The running app was asked whether it loaded the flag, by key only.
-    assert ("unit_env", "aevra-app-core.service", guard.EXCLUSIVE_KEY) in host.calls
+    # The running app was asked for both switches, by key only.
+    assert [c for c in host.calls if c[0] == "unit_env"] == [
+        ("unit_env", "aevra-app-core.service", key) for key in guard.EXCLUSIVE_KEYS
+    ]
 
 
 def test_the_app_reads_the_guard_record_as_core_paused(exclusive):
@@ -235,19 +239,25 @@ def test_the_app_reads_the_guard_record_as_core_paused(exclusive):
 def configure(host, layout, case):  # noqa: F811
     """Put the host or the layout into one refusal case."""
     if case == "flag_off":
-        layout["common"].write_text(
-            layout["common"]
-            .read_text()
-            .replace(f"{guard.EXCLUSIVE_KEY}=1", f"{guard.EXCLUSIVE_KEY}=0")
-        )
+        text = layout["common"].read_text()
+        layout["common"].write_text(text.replace(f"{VIDEO}=1", f"{VIDEO}=0"))
     elif case == "flag_missing":
+        text = layout["common"].read_text()
+        layout["common"].write_text(text.replace(f"{VIDEO}=1\n", ""))
+    elif case == "only_the_old_switch":
+        text = layout["common"].read_text()
         layout["common"].write_text(
-            layout["common"].read_text().replace(f"{guard.EXCLUSIVE_KEY}=1\n", "")
+            text.replace(f"{VIDEO}=1", "ASSISTANT_GPU_EXCLUSIVE_JOBS=1")
         )
+    elif case == "flag_not_exactly_1":
+        text = layout["common"].read_text()
+        layout["common"].write_text(text.replace(f"{VIDEO}=1", f"{VIDEO}=true"))
     elif case == "app_flag_off":
         host.app_flag = "0"
     elif case == "app_env_unreadable":
         host.app_flag = None
+    elif case == "app_music_unreadable":
+        host.app_music = None
     elif case == "voice_resident":
         host.app_mib = 3200
     elif case == "switch_processing":
@@ -290,8 +300,11 @@ def configure(host, layout, case):  # noqa: F811
     [
         ("flag_off", "exclusive_jobs_disabled"),
         ("flag_missing", "exclusive_jobs_disabled"),
+        ("only_the_old_switch", "exclusive_jobs_disabled"),
+        ("flag_not_exactly_1", "exclusive_jobs_disabled"),
         ("app_flag_off", "app_flag_not_loaded"),
         ("app_env_unreadable", "app_environment_unreadable"),
+        ("app_music_unreadable", "app_environment_unreadable"),
         ("voice_resident", "app_gpu_resident"),
         ("switch_processing", "switch_in_progress"),
         ("switch_request", "switch_in_progress"),
@@ -321,6 +334,16 @@ def test_pause_refusal_matrix_changes_nothing(exclusive, caplog, case, code):
         record_path(exclusive).read_bytes() if record_path(exclusive).exists() else None
     )
     assert after == before
+
+
+def test_music_alone_allows_a_pause(exclusive, caplog):
+    """Either feature may ask for the whole card, here and in the running app."""
+    common = exclusive["common"]
+    common.write_text(common.read_text().replace(f"{VIDEO}=1", f"{MUSIC}=1"))
+    host = PauseHost()
+    host.app_flag, host.app_music = "0", "1"
+    code, _ = run(exclusive, "llama-pause", "core", "--job", JOB, host=host)
+    assert code == guard.EXIT_OK
 
 
 def test_an_old_switch_request_does_not_block_a_pause(exclusive):
@@ -845,8 +868,9 @@ def test_every_reader_uses_the_guard_record_name_and_bounds():
     assert guard.PAUSE_MAX_SECONDS == gpu_pause_state.MAX_RETRY_SECONDS
     assert guard.PAUSE_MAX_SECONDS == gpu_admission.MAX_EXCLUSIVE_SECONDS
     assert guard.PAUSE_JOB.pattern == gpu_admission.JOB_ID.pattern
-    assert guard.EXCLUSIVE_KEY == gpu_pause_state.FLAG
-    assert guard.APP_FLAGS[guard.EXCLUSIVE_KEY] == frozenset({"", "0", "1"})
+    assert guard.EXCLUSIVE_KEYS == gpu_pause_state.SWITCHES
+    old = guard.switches.REMOVED["ASSISTANT_GPU_EXCLUSIVE_JOBS"]
+    assert old.needs == guard.EXCLUSIVE_KEYS and old.any_need
 
 
 def test_a_record_holds_labels_only(exclusive):

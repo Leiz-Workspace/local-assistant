@@ -21,7 +21,9 @@ from apps.harness.inference import ProductInference
 from apps.harness.main import compose
 from src.application.ports.search import SearchBatch
 from src.application.services.assistant_prompt import ANSWER_POLICY
+from src.application.services.harness_settings import HarnessSettings
 from src.application.services.web_fetch_policy import WebFetchError
+from tests.plain_inference import PlainProductInference
 from tests.test_product_harness import (
     PREFIX,
     UI_HEADERS,
@@ -274,7 +276,6 @@ def test_waiting_turn_gets_a_busy_status_naming_the_tool(
 def test_status_reports_the_chat_tools(product_client, monkeypatch):
     """/status lists each tool and whether it can run now; idle admission is reported as free."""
     client, _, settings, _ = product_client
-    monkeypatch.delenv(chat_tools.FETCH_ENV, raising=False)
     body = client.get(PREFIX + "/status", headers=bearer(settings)).json()
     assert body["chat_tools"] == dict(
         enabled=True,
@@ -464,7 +465,6 @@ def test_browser_cookie_session_runs_a_tool_under_csrf(product_client):
 @needs_bwrap
 def test_kept_upload_is_read_by_range_and_owned(auth_settings, tmp_path, monkeypatch):
     """An extracted upload is kept in files/; /read reads its lines; another owner and deletion hide it."""
-    monkeypatch.delenv("ASSISTANT_KEEP_UPLOADS", raising=False)
     inference = FixtureInference()
     data = "cot_a,cot_b\n1,2\n3,4\n5,6\n".encode()
     with client_for(tmp_path, inference, state=True) as client:
@@ -503,7 +503,7 @@ def test_kept_upload_is_read_by_range_and_owned(auth_settings, tmp_path, monkeyp
             STREAM, headers=bearer(auth_settings), json=turn(f"/read {file_id}")
         )
         assert tool_events(frames(gone.text))[1]["code"] == "read_file_not_found"
-        monkeypatch.setenv("ASSISTANT_KEEP_UPLOADS", "0")
+        client.app.state.user_settings.write(HarnessSettings(keep_uploads=False))
         skipped = client.post(
             PREFIX + "/attachments/extract", content=data, headers=headers
         )
@@ -523,29 +523,28 @@ def test_files_routes_need_the_store(product_client):
 
 
 @needs_bwrap
-@pytest.mark.parametrize("flag", [None, "yes"])
+@pytest.mark.parametrize("settings", [None, "unreadable"])
 def test_keeping_an_upload_never_fails_its_extraction(
-    auth_settings, tmp_path, monkeypatch, caplog, flag
+    auth_settings, tmp_path, monkeypatch, caplog, settings
 ):
-    """A store refusal, or an invalid keep switch, only skips keeping; the extracted text still returns."""
+    """A store refusal, or an unreadable settings file, only skips keeping; the extracted text still returns."""
     from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
 
-    if flag is None:
-        monkeypatch.delenv("ASSISTANT_KEEP_UPLOADS", raising=False)
+    if settings is None:
 
         def full(self, *args, **kwargs):
             """Refuse like a full disk."""
             raise ArtifactStoreError("artifact_store_full", 507)
 
         monkeypatch.setattr(ArtifactStore, "put", full)
-    else:
-        monkeypatch.setenv("ASSISTANT_KEEP_UPLOADS", flag)
     headers = {
         **auth_settings["headers"][0],
         "Content-Type": "text/plain",
         "X-Aevra-Filename": quote("ghi-chu-PRIVATE.txt", safe=""),
     }
     with client_for(tmp_path, FixtureInference(), state=True) as client:
+        if settings is not None:
+            (client.app.state.user_settings.root / "settings.json").write_text("{")
         with caplog.at_level(logging.INFO):
             response = client.post(
                 PREFIX + "/attachments/extract",
@@ -556,7 +555,7 @@ def test_keeping_an_upload_never_fails_its_extraction(
     body = response.json()
     assert body["file_id"] is None and "hai" in body["content"]
     assert "kept=False" in caplog.text and "PRIVATE" not in caplog.text
-    if flag is None:
+    if settings is None:
         assert "product_attachment_keep_failed" in caplog.text
         assert "code=artifact_store_full" in caplog.text
 
@@ -578,7 +577,7 @@ def test_dropped_tool_evidence_fails_the_turn_instead_of_answering_blind(
 
     monkeypatch.setattr(inference_module, "compose_context", dropping)
     backend = Backend(upstream(chunk(content="x"), chunk(finish="stop")))
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     attachment = {"name": "a.md", "content": "Ghi chú"}
     with client_for(tmp_path, inference) as client:
         streamed = client.post(
@@ -748,7 +747,6 @@ def test_kept_images_are_offered_to_docx_and_repeat_uploads_are_reused(
     from apps.harness import attachments, document_tools
     from src.infrastructure.artifact_store import ArtifactStore
 
-    monkeypatch.delenv("ASSISTANT_KEEP_UPLOADS", raising=False)
     root = tmp_path / "state"
     root.mkdir(mode=0o700)
     store = ArtifactStore(root, free_reserve_bytes=0)

@@ -130,7 +130,7 @@ async def test_the_model_reads_the_not_found_guidance_after_a_bad_id():
     inference = Scripted(
         [call("google.sheets.read", {"file_id": "1A2B3C4D5E6F7G8H9I0J"}), answer("x")]
     )
-    result = await AgentLoop(inference, registry, mode="auto").run(
+    result = await AgentLoop(inference, registry).run(
         [{"role": "user", "content": "đọc google sheets"}]
     )
     observation = result.observations[-1]
@@ -201,7 +201,7 @@ async def test_o3_sends_the_not_found_guidance_to_the_next_decision(core):  # no
     core["replies"].append(
         {"finish_reason": "stop", "message": {"content": "Không tìm thấy tệp."}}
     )
-    result = await AgentLoop(core["inference"], registry, mode="auto", engine="o3").run(
+    result = await AgentLoop(core["inference"], registry).run(
         [{"role": "user", "content": "đọc google sheets"}]
     )
     failed = [o for o in result.observations if o.state == "failed"]

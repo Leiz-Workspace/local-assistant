@@ -95,7 +95,10 @@ export const ERRORS = {
   tool_internal_error: "Công cụ gặp lỗi nội bộ.",
   tool_cancelled: "Đã dừng trước khi công cụ chạy xong.",
   search_unavailable: "Máy chủ chưa bật tìm kiếm web (SearXNG).",
-  fetch_disabled: "Máy chủ đã tắt /fetch (ASSISTANT_WEB_FETCH_ENABLED=0).",
+  fetch_disabled: "Aevra đang không được ra mạng nên không mở được trang web. Chủ máy bật lại ở Cài đặt › Internet và tệp › Cho Aevra ra mạng.",
+  internet_off: "Aevra đang không được ra mạng nên không tìm được trên web. Chủ máy bật lại ở Cài đặt › Internet và tệp › Cho Aevra ra mạng.",
+  settings_owner_only: "Chỉ chủ máy đổi được mục này, trên trang Aevra mở ngay tại máy chủ.",
+  settings_unavailable: "Máy chủ không lưu được cài đặt; chưa có gì thay đổi.",
   calc_invalid: "Biểu thức không hợp lệ.",
   calc_unsupported: "Biểu thức dùng phép toán hoặc tên không được phép.",
   calc_too_complex: "Biểu thức quá dài hoặc quá phức tạp.",
@@ -193,7 +196,6 @@ export const ERRORS = {
   image_vram_insufficient: "GPU không đủ bộ nhớ để tạo ảnh lúc này; hãy thử lại sau.",
   image_memory_insufficient: "Máy chủ không đủ RAM trống để tạo ảnh lúc này; hãy đóng bớt ứng dụng rồi thử lại.",
   image_exclusive_required: "Ảnh cỡ này cần dùng riêng GPU (phải tạm dừng mô hình trò chuyện), mà máy chủ chưa có cơ chế cấp GPU độc quyền; ảnh chưa được tạo.",
-  image_prompt_failed: "Không chuyển được mô tả sang tiếng Anh cho mô hình ảnh; hãy thử lại hoặc viết mô tả bằng tiếng Anh.",
   music_disabled: "Máy chủ chưa bật tạo nhạc (cần ASSISTANT_MUSIC_GENERATION_ENABLED=1).",
   music_config_invalid: "Cấu hình tạo nhạc trên máy chủ không hợp lệ nên chưa dùng được.",
   music_weights_missing: "Máy chủ thiếu tệp mô hình nhạc, hoặc ổ chứa mô hình chưa được gắn.",
@@ -223,8 +225,6 @@ export const ERRORS = {
   media_consent_required: "Cần đánh dấu \"Tôi có quyền dùng khuôn mặt và giọng nói này\" trước khi sửa ảnh hoặc ghép khẩu hình.",
   edit_reference_limit: "Mô hình ảnh hiện tại không nhận nhiều ảnh tham chiếu đến vậy.",
   edit_mask_invalid: "Mặt nạ phải là PNG cùng kích thước với ảnh gốc và có vùng trắng để sửa.",
-  media_label_missing: "Kết quả thiếu nhãn \"AI\" bắt buộc nên không được lưu.",
-  media_label_write_failed: "Host không ghi được siêu dữ liệu đánh dấu nội dung AI vào tệp (đang bật ASSISTANT_MEDIA_AI_LABEL) nên kết quả không được giữ.",
   generation_review_timeout: "Kiểm tra an toàn kết quả quá thời gian cho phép nên kết quả không được giữ.",
   generation_review_invalid: "Bước kiểm tra an toàn trả về kết quả không hợp lệ nên kết quả không được giữ.",
   agent_timeout: "Aevra làm quá thời gian cho phép của một lượt; hãy chia nhỏ yêu cầu rồi thử lại.",
@@ -376,8 +376,6 @@ export const ERRORS = {
   index_token_preflight_failed: "Chưa đếm được token của tệp nên chưa index; hãy thử lại sau.",
   rag_scope_invalid: "Danh sách tệp tra cứu không hợp lệ.",
   workspace_tools_unavailable: "Công cụ workspace chưa bật.",
-  // file.convert / doc.edit_docx in the agent loop (ADR-210 §9); agent steps read it too.
-  transform_source_invalid: "Không xác định được tệp nguồn cần chuyển đổi hoặc sửa; hãy đính kèm lại tệp.",
   // SKILL.md skills (ADR-210).
   ...SKILL_ERRORS,
   // The Google connector (ADR-213 §16).

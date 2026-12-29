@@ -14,15 +14,10 @@ from fastapi.testclient import TestClient
 
 from apps.api.core.model_config import get_model_profile
 from apps.harness import context_routes, routes
-from apps.harness.inference import (
-    DECISION_HISTORY_CONTEXT,
-    ProductInference,
-    decision_history_policy,
-)
 from apps.harness.main import compose
 from apps.harness.service import AdmissionPreempted
 from src.application.services import compact_summary as cs
-from src.application.services.context_reduction import HistoryPolicy
+from tests.plain_inference import PlainProductInference
 from tests.test_product_harness import PREFIX, bearer, fixture_assets
 
 LOGGER = logging.getLogger(__name__)
@@ -128,7 +123,7 @@ def client_for(tmp_path, inference):
 
 def product(backend=None):
     backend = backend or Backend()
-    return ProductInference(transport=httpx.MockTransport(backend)), backend
+    return PlainProductInference(transport=httpx.MockTransport(backend)), backend
 
 
 def summary_json(covered=2, **extra):
@@ -391,7 +386,7 @@ def test_usage_overflow_and_counter_failure(auth_settings, tmp_path):
         )
     assert overflow.status_code == 422
     assert overflow.json()["detail"]["code"] == "context_overflow"
-    failing = ProductInference(transport=httpx.MockTransport(broken))
+    failing = PlainProductInference(transport=httpx.MockTransport(broken))
     second = tmp_path / "second"
     second.mkdir()
     with client_for(second, failing) as client:
@@ -745,137 +740,7 @@ def test_status_default_mirrors_the_browser_default():
     assert found[0] == routes.CONTEXT_AUTO_COMPACT_DEFAULT
 
 
-def test_usage_decision_is_merged_into_the_context_frame():
-    frame = b'event: context\ndata: {"usage": {"decision": null, "exact": true}}\n\n'
-    patched = routes.with_usage_decision(frame, {"input_tokens": 10, "tools_tokens": 4})
-    payload = json.loads(patched.split(b"data: ", 1)[1])
-    assert payload["usage"]["decision"] == {"input_tokens": 10, "tools_tokens": 4}
-    assert routes.with_usage_decision(frame, None) == frame
-    no_usage = b'event: context\ndata: {"usage": null}\n\n'
-    assert routes.with_usage_decision(no_usage, {"input_tokens": 1}) == no_usage
-
-
-def test_usage_decision_adds_the_measured_skill_catalog_sub_row():
-    """ADR-210 §6.4: the decision's catalog tokens become a "skills" child outside the total."""
-    frame = (
-        b'event: context\ndata: {"usage": {"categories": '
-        b'[{"id": "skills", "tokens": 7, "in_request": true}]}}\n\n'
-    )
-    plain = routes.with_usage_decision(frame, {"input_tokens": 10, "tools_tokens": 4})
-    (row,) = json.loads(plain.split(b"data: ", 1)[1])["usage"]["categories"]
-    assert "children" not in row
-    meter = {"input_tokens": 10, "tools_tokens": 4, "skill_catalog_tokens": 3}
-    patched = routes.with_usage_decision(frame, meter)
-    (row,) = json.loads(patched.split(b"data: ", 1)[1])["usage"]["categories"]
-    assert row["tokens"] == 7
-    assert row["children"] == [
-        {"id": "skill_catalog", "tokens": 3, "in_request": False}
-    ]
-
-
-# --- decision step -----------------------------------------------------------------------
-
-CATALOG = [
-    {
-        "name": "web.search",
-        "effect": "R",
-        "description": "Search the web.",
-        "args": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["query"],
-            "properties": {"query": {"type": "string"}},
-        },
-    }
-]
-
-
-@pytest.mark.asyncio
-async def test_decision_meter_records_tool_tokens_without_changing_bytes():
-    plain, backend_plain = product()
-    await plain.action([CURRENT], catalog=CATALOG)
-    metered, backend = product()
-    meter = {}
-    await metered.action([CURRENT], catalog=CATALOG, usage_meter=meter)
-    assert backend.payloads == backend_plain.payloads
-    assert meter["decision"]["input_tokens"] > meter["decision"]["tools_tokens"] > 0
-    before = backend.counted
-    await metered.action([CURRENT], catalog=CATALOG, usage_meter=meter)
-    # Recorded once: the second decision adds no meter count.
-    assert backend.counted - before == backend_plain.counted
-
-
-class RecordingInference(ProductInference):
-    """Record the keyword arguments each plan() call receives."""
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.plans = []
-
-    async def plan(self, messages, **options):
-        self.plans.append(options)
-        return json.dumps({"type": "answer"}), {}
-
-
-@pytest.mark.asyncio
-async def test_plan_gets_history_context_only_when_present():
-    inference = RecordingInference()
-    await inference.action([CURRENT], catalog=CATALOG)
-    assert not set(DECISION_HISTORY_CONTEXT) & set(inference.plans[-1])
-    compact = {"summary": None, "covered_pairs": 0}
-    rows = [{"message": 0, "calls": [{"tool": "web.search", "state": "done"}]}]
-    policy = HistoryPolicy(mode="sliding-window", window_turns=3)
-    await inference.action(
-        HISTORY + [CURRENT],
-        catalog=CATALOG,
-        compact=compact,
-        turn_tools=rows,
-        decision_history_policy=policy,
-        history_policy=policy,
-    )
-    sent = inference.plans[-1]
-    assert sent["compact"] == compact and sent["turn_tools"] == rows
-    assert sent["decision_history_policy"] == policy
-    assert "history_policy" not in sent
-
-
-def test_decision_history_policy_is_derived_only_with_history():
-    full = HistoryPolicy(
-        mode="token-budget",
-        window_turns=5,
-        pinned_turns=(1,),
-        working_state=True,
-        evicted_summary=True,
-        history_offset=3,
-    )
-    assert decision_history_policy(full, [CURRENT]) is None
-    assert decision_history_policy(None, HISTORY + [CURRENT]) is None
-    derived = decision_history_policy(full, HISTORY + [CURRENT])
-    assert derived.mode == "token-budget" and derived.window_turns == 5
-    assert derived.pinned_turns == (1,)
-    assert not derived.working_state and not derived.evicted_summary
-    assert derived.history_offset == 0 and derived.carried_state == ()
-    extractive = HistoryPolicy(mode="extractive-compact", recall_ids=())
-    assert (
-        decision_history_policy(extractive, HISTORY + [CURRENT]).mode
-        == "sliding-window"
-    )
-
-
-@pytest.mark.asyncio
-async def test_derived_policy_adds_no_rule_text_to_the_decision():
-    plain, backend_plain = product()
-    await plain.action(HISTORY + [CURRENT], catalog=CATALOG)
-    derived, backend = product()
-    await derived.action(
-        HISTORY + [CURRENT],
-        catalog=CATALOG,
-        decision_history_policy=HistoryPolicy(mode="sliding-window"),
-    )
-    assert (
-        backend.payloads[0]["messages"][0] == backend_plain.payloads[0]["messages"][0]
-    )
-    assert backend.payloads[0]["messages"][1:3] == HISTORY[:2]
+# --- the agent turn -----------------------------------------------------------------------
 
 
 class FakeRegistry:
@@ -937,8 +802,7 @@ async def test_run_agent_taints_memory_for_assistant_notes(monkeypatch, assistan
     )
     service = SimpleNamespace(
         tools_authorized=True,
-        agent_loop="auto",
-        inference=SimpleNamespace(action=None),
+        inference=SimpleNamespace(agent_call=lambda: None),
         chat_tools=object(),
         skills=SimpleNamespace(catalog_for=lambda owner: []),
         profile="core",
@@ -948,30 +812,4 @@ async def test_run_agent_taints_memory_for_assistant_notes(monkeypatch, assistan
     await routes.run_agent(body, "owner", service, options)
     registry = FakeRegistry.instances[-1]
     assert registry.tainted_by == (["history_summary"] if assistant_note else [])
-    assert "decision_history_policy" not in FakeLoop.seen[-1]
     assert FakeLoop.seen[-1]["compact"] is body.compact
-
-
-@pytest.mark.asyncio
-async def test_run_agent_derives_the_decision_policy_with_history(monkeypatch):
-    monkeypatch.setattr(routes, "ToolRegistry", FakeRegistry)
-    monkeypatch.setattr(routes, "AgentLoop", FakeLoop)
-    FakeLoop.seen.clear()
-    service = SimpleNamespace(
-        tools_authorized=True,
-        agent_loop="auto",
-        inference=SimpleNamespace(action=None),
-        chat_tools=object(),
-        skills=SimpleNamespace(catalog_for=lambda owner: []),
-        profile="core",
-        mcp_registry=None,
-        context_archive=SimpleNamespace(put=None, get=None),
-    )
-    for messages, expected in ((HISTORY + [CURRENT], True), ([CURRENT], False)):
-        body = routes.ChatInput.model_validate(
-            {"messages": messages, "history_policy": {"mode": "token-budget"}}
-        )
-        options, _ = routes.chat_options(body, "owner", service)
-        await routes.run_agent(body, "owner", service, options)
-        assert ("decision_history_policy" in FakeLoop.seen[-1]) is expected
-    LOGGER.info("test_context_routes_decision_policy_verified")

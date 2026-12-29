@@ -1,4 +1,4 @@
-"""Capture every tool-list constant and a matrix of O2 catalogs as one canonical JSON (ADR-210 §8.4).
+"""Capture every tool-list constant and a matrix of agent catalogs as one canonical JSON (ADR-210 §8.4).
 
 The golden is captured once from a clean checkout of the base commit (C1) and compared byte for
 byte after the capability registry refactor (C2). Run it against any checkout with
@@ -115,16 +115,12 @@ def python_constants(m):
         "tool_registry.PROMOTED_ITEMS": list(tr.PROMOTED_ITEMS),
         "tool_registry.WORKSPACE_TOOLS": list(tr.WORKSPACE_TOOLS),
         "tool_registry.CODE_RUN_SECONDS": tr.CODE_RUN_SECONDS,
-        "inference.CREATE_TOOL_NAMES": sorted(inf.CREATE_TOOL_NAMES),
-        "inference.FORMAT_TOOL_NAMES": sorted(inf.FORMAT_TOOL_NAMES),
-        "inference.CODE_TOOL_NAMES": sorted(inf.CODE_TOOL_NAMES),
         "inference.DOCUMENT_CREATE_TOOLS": sorted(inf.DOCUMENT_CREATE_TOOLS),
         "agent_loop.FOLLOW_UPS": ordered_set_map(al.FOLLOW_UPS),
         "agent_loop.CREATE_AFTER": sorted(al.CREATE_AFTER),
         "agent_loop.CODE_AFTER": sorted(al.CODE_AFTER),
         "agent_loop.CALC_AFTER": sorted(al.CALC_AFTER),
         "agent_loop.CREATION_KINDS": lookup(al.CREATION_KINDS),
-        "agent_loop.DATA_READS": sorted(al.DATA_READS),
         "agent_loop.NOT_SOURCES": sorted(al.NOT_SOURCES),
         "memory_policy.UNTAINTED_AGENT_TOOLS": sorted(mp.UNTAINTED_AGENT_TOOLS),
         "memory_policy.UNTAINTED_EXPLICIT_TOOLS": sorted(mp.UNTAINTED_EXPLICIT_TOOLS),
@@ -214,11 +210,11 @@ def matrix():
     """Yield (key, settings) for every catalog input combination of ADR-210 §8.4."""
     for creation, documents, image, music in CREATION:
         for requested, kinds in REQUESTED if documents else REQUESTED[:1]:
-            for memory, skill, code, rag, workspace, files in itertools.product(
-                (False, True), (False, True), CODE, (False, True), (False, True), FILES
+            for memory, code, rag, workspace, files in itertools.product(
+                (False, True), CODE, (False, True), (False, True), FILES
             ):
                 key = (
-                    f"c={creation};r={requested};m={int(memory)};s={int(skill)};"
+                    f"c={creation};r={requested};m={int(memory)};"
                     f"k={code};g={int(rag)};w={int(workspace)};f={files}"
                 )
                 yield (
@@ -229,7 +225,6 @@ def matrix():
                         music=music,
                         requested=None if kinds is None else frozenset(kinds),
                         memory=memory,
-                        skill=skill,
                         code=code,
                         rag=rag,
                         workspace=workspace,
@@ -253,15 +248,6 @@ def registry(m, settings):
         retrieval=SimpleNamespace() if "retrieval" in files else None,
         store=SimpleNamespace() if "store" in files else None,
         memory=SimpleNamespace(),
-        skill_registry=SimpleNamespace() if settings["skill"] else None,
-        installed_skill=(
-            SimpleNamespace(
-                manifest=SimpleNamespace(identifier="repo-review"),
-                workspace_id=UUID(int=2),
-            )
-            if settings["skill"]
-            else None
-        ),
         creation=tr.CreationFlags(
             settings["documents"],
             settings["image"],
@@ -281,17 +267,14 @@ def catalogs(m):
     """Catalog digests for every matrix case, in matrix order, and each distinct catalog.
 
     A case is "<catalog digest> <code_seconds> <creation_seconds>"; ``distinct`` maps a
-    catalog digest to its tool names and the digest of its action grammar.
+    catalog digest to its tool names.
     """
     keys, cases, distinct = [], [], {}
     for key, settings in matrix():
         built = registry(m, settings)
         catalog = list(built.catalog())
         identity = digest(catalog)
-        distinct[identity] = dict(
-            names=",".join(item["name"] for item in catalog),
-            schema=digest(m.agent_loop.build_action_schema(catalog)),
-        )
+        distinct[identity] = dict(names=",".join(item["name"] for item in catalog))
         keys.append(key)
         cases.append(f"{identity} {built.code_seconds()} {built.creation_seconds()}")
     return dict(

@@ -19,11 +19,9 @@ from apps.harness.artifacts import router as artifact_router
 from apps.harness.attachments import router as attachment_router
 from apps.harness.attachments import upload_slot
 from apps.harness.connector_routes import (
-    actions_off_router as connector_actions_off_router,
     actions_router as connector_actions_router,
     build_google_connector,
     callback_router as connector_callback_router,
-    connector_actions_requested,
     connector_destructive_requested,
     connector_google_requested,
     off_router as connector_off_router,
@@ -41,12 +39,14 @@ from apps.harness.memory_jobs import MemoryJobs
 from apps.harness.index_jobs import IndexJobs
 from apps.harness.memory_routes import router as memory_router
 from apps.harness.route_hints import router as route_hint_router
-from apps.harness import assistant_flags, media_flags, media_prompt, search_topics
-from apps.harness.media_review import build_media_review, media_label_mode
+from apps.harness.settings_routes import router as settings_router
+from apps.harness import api_keys, media_flags, media_prompt, search_topics
+from apps.harness.media_review import build_media_review
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
 from apps.harness.service import HarnessError, ProductHarness
 from apps.harness.shot_writer import ShotWriter
+from src.application.services import switches
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError
 from src.application.services.file_storage_policy import DOCUMENT_REASONS
@@ -56,7 +56,6 @@ from src.application.services.connector_actions import ConnectorActions
 from src.infrastructure.harness_history import HarnessHistoryStore
 from src.infrastructure.skill_library import (
     SkillLibrary,
-    default_claude_root,
     default_config_root,
 )
 from src.infrastructure.skill_store import SkillStore, SkillStoreError
@@ -64,6 +63,11 @@ from src.application.services.harness_memory import HarnessMemoryStore, MemoryEr
 from src.application.services.harness_instructions import (
     HarnessInstructionsStore,
     InstructionsError,
+)
+from src.application.services.harness_settings import (
+    INTERNET_OFF_CODES,
+    INTERNET_OFF_TEXT,
+    HarnessSettingsStore,
 )
 from src.application.services.harness_index import (
     HarnessIndexError,
@@ -84,17 +88,9 @@ from apps.harness.gpu_routes import router as gpu_router
 from src.infrastructure.dialogue_video import create_dialogue_backend
 from src.infrastructure.talking_film import create_talking_film
 from src.infrastructure.dialogue_voices import DialogueVoices
-from src.infrastructure.expressive_voices import FLAG as EXPRESSIVE_VOICES_ENV
 from src.infrastructure.expressive_voices import ExpressiveVoices
 from src.infrastructure.long_video import LongVideoBackend
-from src.infrastructure.speech_synthesis import create_speech_backend
 from src.infrastructure.video_generation import create_video_backend
-from src.application.services.document_chunks_v2 import CHUNKER_V2
-from src.application.services.hybrid_rag import (
-    HybridReindex,
-    build_hybrid_service,
-    hybrid_enabled,
-)
 from src.infrastructure.rag_deployment import create_harness_rag
 from src.infrastructure.qwen_query_worker import prewarm_enabled
 from src.infrastructure.qwen_token_preflight import preflight_plan_async
@@ -102,41 +98,6 @@ from src.infrastructure.qwen_token_preflight import preflight_plan_async
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
 VOICE_ENV = "ASSISTANT_VOICE_ENABLED"
-AGENT_ENV = "ASSISTANT_AGENT_LOOP"
-ENGINE_ENV = "ASSISTANT_AGENT_ENGINE"
-TEXT_WITH_CALLS_ENV = "ASSISTANT_O3_TEXT_WITH_CALLS"
-API_DOCS_ENV = "ASSISTANT_API_DOCS"
-
-
-def agent_mode():
-    value = os.environ.get(AGENT_ENV, "off")
-    if value not in {"off", "propose", "auto"}:
-        raise RuntimeError("agent_loop_flag_invalid")
-    return value
-
-
-def agent_engine():
-    """Read the agent loop engine (ADR-212 D4): o3 only by explicit config, o2 otherwise."""
-    value = os.environ.get(ENGINE_ENV, "o2")
-    if value not in {"o2", "o3"}:
-        raise RuntimeError("agent_engine_flag_invalid")
-    return value
-
-
-def agent_text_with_calls():
-    """Read how O3 treats text beside calls (ADR-212 Amendment 1): answer unless set."""
-    value = os.environ.get(TEXT_WITH_CALLS_ENV, "answer")
-    if value not in {"answer", "continue"}:
-        raise RuntimeError("o3_text_with_calls_flag_invalid")
-    return value
-
-
-def api_docs_requested():
-    """Read the Swagger UI opt-in; unset, empty or 0 keeps /docs off, anything but 1 stops startup."""
-    value = os.environ.get(API_DOCS_ENV, "0")
-    if value not in {"", "0", "1"}:
-        raise RuntimeError("api_docs_flag_invalid")
-    return value == "1"
 
 
 def voice_settings(voice):
@@ -145,7 +106,7 @@ def voice_settings(voice):
 
 
 def voice_idle(voice):
-    """Return whether no voice group is resident or busy, so a speech job may load its reader."""
+    """Return whether no voice group is resident or busy, so a clip may load its reader."""
 
     def idle():
         """Read the voice admission without changing it."""
@@ -161,18 +122,15 @@ def voice_idle(voice):
 
 def voice_requested():
     """Read the voice opt-in; unset or 0 keeps every voice module out of the process, anything but 1 fails."""
-    value = os.environ.get(VOICE_ENV, "0")
-    if value not in {"0", "1"}:
-        raise RuntimeError("voice_flag_invalid")
-    return value == "1"
+    return switches.enabled(VOICE_ENV)
 
 
 def gpu_admission_for(voice, profile, environ=None):
     """Return the GPU admission image jobs lease from, configured for ADR-228 when enabled.
 
-    With ASSISTANT_GPU_EXCLUSIVE_JOBS off this is exactly the ADR-204 choice: the voice admission
-    when voice is composed, else None. With it on, a standalone admission stands in when voice
-    is off, and the admission reads the guard's CORE pause state for this profile.
+    With video and music both off this is exactly the ADR-204 choice: the voice admission when
+    voice is composed, else None. With either on, a standalone admission stands in when voice is
+    off, and the admission reads the guard's CORE pause state for this profile.
     """
     if not exclusive_jobs_enabled(environ):
         return None if voice is None else voice.admission
@@ -225,7 +183,7 @@ CODE_VENV_ENV = "ASSISTANT_CODE_VENV"
 
 def code_run_requested():
     """Read the code.run opt-in; only the exact value 1 enables it (ADR-209 §7.7)."""
-    return os.environ.get(CODE_RUN_ENV, "0") == "1"
+    return switches.enabled(CODE_RUN_ENV)
 
 
 def start_code_runner():
@@ -258,7 +216,7 @@ async def stop_code_runner(runner, probe):
 async def share_query_encoder(base_retrieval, index_service):
     """Serve the base API retrieval from the harness's resident query worker when models match.
 
-    The base lifespan's RetrievalService (ASSISTANT_RETRIEVAL_ENABLED, also used by grounded
+    The base lifespan's RetrievalService (on with the ingestion configuration, also used by grounded
     answers) would otherwise start a second resident worker in the same process.  Its own
     encoder has served no request yet, so closing it never kills a process.
     """
@@ -281,14 +239,14 @@ def compose(
     history_dir=None,
     voice_runtime=None,
     mcp_registry=None,
-    skill_roots=None,
+    skill_root=None,
     google_connector=None,
     connector_runtime=None,
 ):
     """Own an opt-in coordinator and browser boundary around the unchanged base lifespan and routes.
 
-    ``skill_roots`` is the (config, claude) pair of SKILL.md roots; ``create_app`` passes the
-    real ones, and without it the library has no filesystem root (tests, fixtures).
+    ``skill_root`` is the owner's SKILL.md folder; ``create_app`` passes the real one, and
+    without it the library has no filesystem root (tests, fixtures).
     ``google_connector`` injects a built connector (tests); otherwise the Google connector
     routes exist only with ASSISTANT_CONNECTOR_GOOGLE_ENABLED=1 and the connector is built
     from its configuration files at startup.
@@ -299,31 +257,14 @@ def compose(
     # A bad flag value stops startup like ASSISTANT_VOICE_ENABLED; off, only a hidden 404 route
     # (outside the OpenAPI schema) answers the connector paths.
     google_enabled = connector_google_requested() or google_connector is not None
-    # P8 8.5 (ADR-213 §18): the approval cards of connector A tools, only with the Google
-    # connector; a bad value stops startup even while the connector is off.
-    actions_enabled = connector_actions_requested() and google_enabled
-    # ADR-213 §19: the X tools need their own opt-in on top of the approval cards; a bad
-    # value stops startup even while either is off.
-    destructive_enabled = connector_destructive_requested() and actions_enabled
+    # ADR-213 §18, §19: the approval cards of the A and W tools come with the Google connector;
+    # the X tools need their own opt-in, whose bad value stops startup even without Google.
+    destructive_enabled = connector_destructive_requested() and google_enabled
 
     @asynccontextmanager
     async def lifespan(app):
         """Close product tasks before the original workspace and database resources are released."""
         deployment = verify_deployment()
-        # A bad ADR-210 flag value stops startup, like ASSISTANT_AGENT_LOOP (ADR-210 §5.9).
-        assistant_flags.read_all()
-        # ADR-227 §7 (O5): ASSISTANT_MEDIA_AI_LABEL is off|metadata|visible (unset: off); any
-        # other value, or a label without ASSISTANT_MEDIA_SAFETY=1, stops startup here.
-        label_mode = media_label_mode()
-        # ADR-211 §10.2: the decision layer loads in the background only with its flag on;
-        # off, nothing is imported or read and /status reports "off".
-        decision = None
-        if assistant_flags.decision_layer():
-            from apps.harness.decision_runtime import DecisionRuntime
-
-            decision = DecisionRuntime()
-            decision.start()
-        app.state.decision_runtime = decision
         async with base.router.lifespan_context(app):
             # The base lifespan owns this service; the harness replaces it on app.state while
             # it runs and hands it back so the base finally still shuts it down.
@@ -339,6 +280,9 @@ def compose(
             artifacts = skills = tools = None
             plan_store = None
             plan_managers = {}
+            # The base lifespan owns its approval store; one made here is closed here.
+            shared_approvals = getattr(app.state, "approval_store", None)
+            own_approvals = None
             # A registry built here from the MCP config file; an injected one stays the caller's.
             owned_mcp = None
             # A Google runtime built here (P8 8.4b); an injected one stays the caller's.
@@ -353,7 +297,6 @@ def compose(
             app.state.gpu_admission = None
             app.state.gpu_jobs = None
             app.state.video_readiness = None
-            app.state.speech_readiness = None
             app.state.media_prompt = None
             app.state.media_review = None
             app.state.code_runner = None
@@ -377,17 +320,22 @@ def compose(
                 app.state.artifact_store = artifacts
                 app.state.memory_store = memory
                 app.state.instructions_store = open_instructions_store(history_dir)
-                app.state.memory_jobs = None
-                app.state.index_jobs = None
-                # Harness approvals are process-local and use the same owner/workspace catalog.
-                app.state.approval_store = (
-                    ApprovalStore(getattr(app.state, "workspace_service", None).catalog)
-                    if os.environ.get("ASSISTANT_APPROVAL_ENABLED", "0") == "1"
-                    and getattr(app.state, "workspace_service", None) is not None
+                app.state.user_settings = (
+                    HarnessSettingsStore(settings_root(history_dir))
+                    if history_dir is not None
                     else None
                 )
-                # Phase 5 is explicitly opt-in and remains disabled when either trusted prerequisite is absent.
+                app.state.memory_jobs = None
+                app.state.index_jobs = None
+                # Planning stays off when the state directory or the workspace configuration is absent.
                 workspace = getattr(app.state, "workspace_service", None)
+                # One process-local store: the base patch, check and workflow services file their
+                # requests in the same store the approval routes and the plans read.
+                if shared_approvals is None and workspace is not None:
+                    own_approvals = ApprovalStore(workspace.catalog)
+                app.state.approval_store = (
+                    own_approvals if shared_approvals is None else shared_approvals
+                )
                 # Pinned MCP servers (P8 8.2, ADR-213 §7): built once from the private config
                 # file unless the caller injected a registry. An A binding stops the chat
                 # loop for approval (host_effect W) and, with no approval callback here,
@@ -414,12 +362,7 @@ def compose(
                         LOGGER.error("product_mcp_disabled code=%s", error.code)
                         owned_mcp = None
                     active_mcp = owned_mcp
-                planning_enabled = (
-                    os.environ.get("ASSISTANT_PLANNING_ENABLED", "0") == "1"
-                )
-                if not planning_enabled:
-                    app.state.planning_reason = "planning_disabled"
-                elif history_dir is None:
+                if history_dir is None:
                     app.state.planning_reason = "checkpoint_unavailable"
                 elif workspace is None:
                     app.state.planning_reason = "workspace_unavailable"
@@ -491,26 +434,6 @@ def compose(
                     and app.state.index_service.ready
                     else None
                 )
-                # Hybrid `_v2` (ADR-221 PR 5c-2): off by default; nothing below runs and
-                # every path above keeps its pre-hybrid shape. On, the second service
-                # indexes into `la_chunks_<model>_v2` (chunker v2, dense + BM25) and
-                # retrieval goes through it; `_v1` keeps its rows and its collection.
-                app.state.hybrid_service = None
-                if (
-                    hybrid_enabled()
-                    and app.state.index_service is not None
-                    and app.state.index_service.ready
-                ):
-                    app.state.hybrid_service = build_hybrid_service(
-                        app.state.index_service, readiness.namespace_id
-                    )
-                    if app.state.hybrid_service is not None:
-                        app.state.retrieval_service = HarnessRetrievalService(
-                            app.state.hybrid_service
-                        )
-                        LOGGER.info("hybrid_service_enabled chunker=%s", CHUNKER_V2)
-                    else:
-                        LOGGER.warning("hybrid_service_refused")
                 if (
                     base_retrieval is not None
                     and app.state.index_service is not None
@@ -543,7 +466,7 @@ def compose(
                         owned_connectors = GoogleConnectorRuntime(
                             app.state.google_connector,
                             owners[0].owner_id,
-                            allow_actions=actions_enabled,
+                            allow_actions=True,
                             allow_destructive=destructive_enabled,
                         )
                         active_connectors = owned_connectors
@@ -556,10 +479,9 @@ def compose(
                             "product_connector_tools_disabled code=no_workspace_owner"
                         )
                 app.state.connector_runtime = active_connectors
-                if actions_enabled:
+                if google_enabled:
                     # Pending approval cards live in this process only (15 minutes each).
                     app.state.connector_actions = ConnectorActions()
-                config_root, claude_root = skill_roots or (None, None)
                 workspace_service = getattr(app.state, "workspace_service", None)
                 product = ProductHarness(
                     inference or ProductInference(profile=deployment["profile"]),
@@ -568,15 +490,11 @@ def compose(
                     skill_store=skills,
                     profile=deployment["profile"],
                     model_status=deployment["status"],
-                    agent_loop=agent_mode(),
-                    agent_engine=agent_engine(),
-                    agent_text_with_calls=agent_text_with_calls(),
                     mcp_registry=active_mcp,
                     connector_runtime=active_connectors,
                     # SKILL.md skills (ADR-210 §5.8): no state of its own, read per request.
                     skill_library=SkillLibrary(
-                        config_root=config_root,
-                        claude_root=claude_root,
+                        config_root=skill_root,
                         workspace_catalog=getattr(workspace_service, "catalog", None),
                     ),
                 )
@@ -600,21 +518,11 @@ def compose(
                     # earlier process left deferred are retried while CORE is idle
                     # (ADR-221 §4.3); with the switch off this does nothing.
                     index_jobs.start()
-                # The `_v2` fill worker (ADR-221 PR 5c-2): walks files active under `_v1`
-                # and indexes them into `_v2` while the CORE slot is idle. With the hybrid
-                # flag off there is no `_v2` service and nothing starts.
-                if app.state.hybrid_service is not None:
-                    app.state.hybrid_reindex = HybridReindex(
-                        app.state.index_service,
-                        app.state.hybrid_service,
-                        product.admission,
-                    )
-                    app.state.hybrid_reindex.start()
                 # Image generation stays off unless ASSISTANT_IMAGE_GENERATION_ENABLED=1 and the
                 # pinned weights, worker lock and uv are present (ADR-204); nothing loads here.
                 # With voice composed, image GPU jobs take a lease from the voice admission;
                 # without voice the backend is built exactly as before (no coordinator). With
-                # ASSISTANT_GPU_EXCLUSIVE_JOBS=1 (ADR-228) the admission also gates CORE pauses.
+                # video or music on (ADR-228) the admission also gates CORE pauses.
                 gpu_admission = gpu_admission_for(voice, deployment["profile"])
                 image_backend, app.state.image_readiness = (
                     create_image_backend()
@@ -630,49 +538,27 @@ def compose(
                 # Songs (ADR-234) stay off unless ASSISTANT_MUSIC_GENERATION_ENABLED=1 and the
                 # pinned weights and audio.cpp build are present; a job shares the image lease.
                 app.state.music_backend, app.state.music_readiness = (
-                    create_music_backend(
-                        gpu_coordinator=gpu_admission, label=label_mode != "off"
-                    )
-                )
-                # Background sounds of clips (ADR-241), off unless ASSISTANT_SOUND_EFFECTS_ENABLED=1.
-                effects_backend, _ = create_effects_backend(
-                    gpu_coordinator=gpu_admission
+                    create_music_backend(gpu_coordinator=gpu_admission)
                 )
                 search_topics.attach(
                     getattr(app.state, "web_search_service", None), product.inference
                 )
-                # ADR-224 §9: a reranker with ASSISTANT_RAG_RERANK_DEVICE=gpu-lease takes its
-                # short lease from this admission; with the rerank flag off nothing reads it.
-                if getattr(app.state, "index_service", None) is not None:
-                    app.state.index_service.gpu_coordinator = gpu_admission
-                # Port v2 kinds (image_edit, video, speech) are admitted only when
-                # their flag is 1 and a backend is wired (ADR-227); none is wired yet.
-                # Prompt translation + L0 (ASSISTANT_MEDIA_PROMPT_TRANSLATE) and the output
-                # safety substitute (ASSISTANT_MEDIA_SAFETY) are off by default; then both
-                # are None and the job manager and /image behave exactly as before.
+                # Every media request passes the L0 prompt screen and every result the output
+                # review (ADR-227 WP5, WP12). Without a CORE that answers the screen there is no
+                # translator, and pictures, edits and clips are all refused.
                 media_translator = media_prompt.build_translator(product.inference)
                 # Real people in edits (ASSISTANT_IMAGE_EDIT_PEOPLE): "consent" by default.
                 edit_people = media_flags.edit_people()
                 media_safety = build_media_review(edit_people=edit_people)
                 app.state.media_prompt = media_translator
                 app.state.media_review = media_safety
-                # With the safety substitute on and translation off, generation jobs still
-                # get the L0 screen (verdict only, prompt unchanged); /image is unaffected.
-                # Without any L0, image_edit, video and speech stay unavailable.
-                media_checker = (
-                    media_translator
-                    if media_translator is not None or media_safety is None
-                    else media_prompt.build_screen(product.inference)
-                )
                 media_backends = (
                     {} if image_backend is None else {"image": image_backend}
                 )
                 enabled_kinds = media_flags.enabled_kinds()
-                # Image edit (ADR-227 WP14) uses the same FLUX backend, only with
-                # ASSISTANT_IMAGE_EDIT=1; SD 1.5 cannot edit, so the kind stays unavailable.
-                if "image_edit" in enabled_kinds and "image_edit" in getattr(
-                    image_backend, "kinds", ()
-                ):
+                # Edits (ADR-227 WP14) use the same FLUX backend; SD 1.5 cannot edit, so with it
+                # the kind stays unavailable.
+                if "image_edit" in getattr(image_backend, "kinds", ()):
                     media_backends["image_edit"] = image_backend
                 # Video (ADR-227 WP15) stays off unless ASSISTANT_VIDEO_GENERATION_ENABLED=1
                 # and the pinned Wan2.2 files, worker lock, uv and the FFmpeg sandbox are all
@@ -680,8 +566,7 @@ def compose(
                 # A video runs only as an approved exclusive job (ADR-227 §17): the host broker
                 # holds the GPU, so the backend needs no lease of its own.
                 video_backend, app.state.video_readiness = create_video_backend(
-                    image_backend=image_backend,
-                    label=label_mode == "visible",
+                    image_backend=image_backend
                 )
                 if video_backend is not None:
                     media_backends["video"] = video_backend
@@ -693,27 +578,29 @@ def compose(
                         media_backends["image_edit"],
                         ShotWriter(product.inference),
                     )
-                # Spoken clips (ADR-235) stay off unless ASSISTANT_DIALOGUE_VIDEO_ENABLED=1.
-                # They need the video backend, picture edits and the voice lane's manifest.
-                # ADR-245: with ASSISTANT_TALKING_FILM_ENABLED=1 the mouths follow the voices;
-                # without it, or with a part of it missing, the clips are filmed as before.
-                talking_film, app.state.talking_film_readiness = create_talking_film(
-                    label=label_mode == "visible"
-                )
+                # Background sounds of clips (ADR-241) and talking faces (ADR-245) come with the
+                # clips; each reports its own missing part and the clips are then made without it.
+                effects_backend = talking_film = app.state.talking_film_readiness = None
+                if video_backend is not None:
+                    effects_backend, _ = create_effects_backend(
+                        gpu_coordinator=gpu_admission
+                    )
+                    talking_film, app.state.talking_film_readiness = (
+                        create_talking_film()
+                    )
+                # Spoken clips (ADR-235) need the video backend, picture edits and the voice
+                # lane's manifest.
                 dialogue_backend, app.state.dialogue_readiness = (
                     create_dialogue_backend(
                         None
                         if video_backend is None
                         else talking_film or video_backend,
                         media_backends.get("image_edit"),
-                        DialogueWriter(
-                            product.inference,
-                            delivery=os.environ.get(EXPRESSIVE_VOICES_ENV) == "1",
-                        ),
+                        DialogueWriter(product.inference),
                         None
                         if voice is None
-                        # ADR-244: with ASSISTANT_EXPRESSIVE_VOICES_ENABLED=1 every line is said
-                        # again with feeling; without it the reading stays as it was.
+                        # ADR-244: every line is said again with feeling; when a part of that is
+                        # missing the plain reading stays.
                         else ExpressiveVoices(
                             DialogueVoices(
                                 voice_settings(voice), idle=voice_idle(voice)
@@ -725,17 +612,9 @@ def compose(
                 )
                 if dialogue_backend is not None:
                     media_backends["dialogue"] = dialogue_backend
-                # Speech (ADR-227 WP16) needs the voice lane's held manifest and stays off
-                # unless ASSISTANT_SPEECH_SYNTHESIS_ENABLED=1; off, only the flag is read.
-                speech_backend, app.state.speech_readiness = create_speech_backend(
-                    settings=None if voice is None else voice_settings(voice),
-                    voice_idle=None if voice is None else voice_idle(voice),
-                )
-                if speech_backend is not None:
-                    media_backends["speech"] = speech_backend
                 if gpu_admission is not None and gpu_admission.exclusive_jobs:
                     # ADR-228 §5: owner-approved exclusive jobs through the host broker; with
-                    # the flag off nothing here exists and the /gpu/jobs routes answer 503.
+                    # video and music off nothing here exists and /gpu/jobs answers 503.
                     from apps.harness.gpu_jobs import ExclusiveGpuJobs
 
                     workspace_service = getattr(app.state, "workspace_service", None)
@@ -754,17 +633,13 @@ def compose(
                     backends=media_backends or None,
                     enabled_kinds=enabled_kinds,
                     store=app.state.artifact_store,
-                    prepare=None
-                    if media_translator is None and media_safety is None
-                    else media_prompt.generation_prepare(
-                        media_checker,
+                    prepare=media_prompt.generation_prepare(
+                        media_translator,
                         media_backends,
-                        screen=None
-                        if media_safety is None
-                        else media_safety.screen_inputs,
+                        screen=media_safety.screen_inputs,
                         edit_people=edit_people,
                     ),
-                    review=None if media_safety is None else media_safety.review,
+                    review=media_safety.review,
                     exclusive_jobs=gpu_jobs,
                     music=None
                     if app.state.music_backend is None
@@ -772,7 +647,7 @@ def compose(
                     effects=None
                     if effects_backend is None
                     else ClipEffects(product.inference, effects_backend),
-                    screen=None if media_safety is None else media_safety.screen_inputs,
+                    screen=media_safety.screen_inputs,
                 )
                 app.state.generation_jobs = jobs
                 # code.run stays off unless ASSISTANT_CODE_RUN=1 (ADR-209 §7.7); the probe
@@ -849,6 +724,7 @@ def compose(
                         app.state.memory_store = None
                         app.state.memory_jobs = None
                         app.state.instructions_store = None
+                        app.state.user_settings = None
                         app.state.index_service = None
                         app.state.retrieval_service = base_retrieval
                         app.state.rag_deployment = None
@@ -857,16 +733,12 @@ def compose(
                         app.state.gpu_admission = None
                         app.state.media_prompt = None
                         app.state.media_review = None
-                        approval_store = getattr(app.state, "approval_store", None)
-                        if approval_store is not None:
-                            approval_store.close()
-                        app.state.approval_store = None
+                        if own_approvals is not None:
+                            own_approvals.close()
+                            app.state.approval_store = None
                         for store in (artifacts, skills, history):
                             if store is not None:
                                 store.close()
-                        if decision is not None:
-                            decision.close()
-                        app.state.decision_runtime = None
 
     app = FastAPI(
         title="Aevra",
@@ -896,14 +768,12 @@ def compose(
     app.include_router(artifact_router)
     app.include_router(preview_router)
     app.include_router(route_hint_router)
+    app.include_router(settings_router)
     app.include_router(gpu_router)
     if google_enabled:
         app.include_router(connector_router)
         app.include_router(connector_callback_router)
-        if actions_enabled:
-            app.include_router(connector_actions_router)
-        else:
-            app.include_router(connector_actions_off_router)
+        app.include_router(connector_actions_router)
     else:
         app.include_router(connector_off_router)
     if voice_requested():
@@ -935,7 +805,7 @@ def compose(
             status_code=error.status_code,
         )
 
-    if api_docs_requested():
+    if api_keys.docs_requested():
         # Registered before the browser asset catch-all, which would otherwise answer /docs.
         from apps.harness.api_docs import docs_page
 
@@ -990,6 +860,9 @@ def compose(
 def error_detail(code, error):
     """Build the finite error body; a /chat answer that failed after a tool keeps its new artifacts."""
     detail = {"code": code}
+    if code in INTERNET_OFF_CODES:
+        # For an outside app, which has no table of texts for the codes.
+        detail["message"] = INTERNET_OFF_TEXT
     reason = getattr(error, "reason", None)
     if code == "document_too_large" and reason in DOCUMENT_REASONS:
         # Which bound a long document crossed, so the client can say what to do.
@@ -1004,26 +877,23 @@ def error_detail(code, error):
     return {"detail": detail}
 
 
+def settings_root(history_dir):
+    """Where the owner's settings lie: one place for every stack of this machine.
+
+    Under aevra-stack that is its state root, so switching stacks keeps the settings; an app
+    started otherwise keeps them in its own harness state directory.
+    """
+    return gpu_broker.measurement_root(history_dir) or history_dir
+
+
 def create_app():
-    """Keep the exact default application unless an explicit product entrypoint flag is enabled."""
+    """Compose the product app; without a principals file it would have no authentication, so it stops."""
     from apps.api.main import app as base
 
-    value = os.environ.get("ASSISTANT_HARNESS_ENABLED", "0")
-    if value == "0":
-        return base
-    if value != "1" or not os.environ.get("ASSISTANT_AUTH_FILE"):
-        raise RuntimeError("harness_requires_explicit_flag_and_auth_file")
+    if not os.environ.get("ASSISTANT_AUTH_FILE"):
+        raise RuntimeError("harness_requires_auth_file")
     return compose(
         base,
         history_dir=os.environ.get("ASSISTANT_HARNESS_STATE_DIR"),
-        skill_roots=skill_roots(),
-    )
-
-
-def skill_roots(environ=None):
-    """The SKILL.md roots: ~/.config/aevra/skills, and ~/.claude/skills only when opted in."""
-    claude = assistant_flags.skills_claude_dir(environ)
-    return (
-        default_config_root(environ),
-        default_claude_root(environ) if claude else None,
+        skill_root=default_config_root(),
     )

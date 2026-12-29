@@ -47,9 +47,9 @@ TOOL_NAME = re.compile(
     r"[a-z][a-z0-9]{0,31}\.[a-z][a-z0-9]{0,31}\.[a-z][a-z0-9_]{0,63}"
 )
 HASH = re.compile(r"[0-9a-f]{64}")
-# Names a connector may not take: the MCP prefix and every built-in tool group.
+# Names a connector may not take: the MCP prefix, "skill" and every built-in tool group.
 RESERVED_IDS = frozenset(
-    {"mcp"} | {name.split(".", 1)[0] for name in capabilities.names()}
+    {"mcp", "skill"} | {name.split(".", 1)[0] for name in capabilities.names()}
 )
 # A link to one of these hosts in the user's text signals the services it serves.
 SIGNAL_HOSTS = {

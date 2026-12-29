@@ -115,7 +115,6 @@ class Rig:
             no_spawn,
             image_backend=self.image,
             mux=self.mux,
-            label=False,
             **options,
         )
         self.jobs = GenerationJobs(
@@ -243,7 +242,7 @@ async def test_text_to_video_draws_asks_runs_reviews_and_keeps_one_clip(rig, cap
     assert (body["prompt"], body["seed"], body["frames"]) == (ENGLISH, 7, FPS + 1)
     assert first_frame == r.image.content
     assert r.reviews == [(PROMPT, MP4)]
-    assert row["details"]["mode"] == "t2v" and row["details"]["ai_label"] is False
+    assert row["details"]["mode"] == "t2v" and "ai_label" not in row["details"]
     assert row["details"]["first_frame_model"] == "fixture-image"
     assert row["prompt_en"] == ENGLISH and row["mime_type"] == "video/mp4"
     _, stream = r.store.open(OWNER, UUID(row["artifact_id"]), "artifacts")
@@ -795,10 +794,8 @@ async def test_status_describes_video_only_while_its_flag_is_on(rig, broker_dir)
     assert reason() == "approval_unavailable"
     r.jobs.prepare = None
     assert reason() == "generation_capability_unavailable"
-    r.jobs.review = None
-    assert reason() == "media_safety_disabled"
     r.jobs.exclusive_jobs = None
-    assert reason() == "gpu_exclusive_disabled"
+    assert reason() == "generation_capability_unavailable"
     r.jobs.backends = {}
     assert reason() == "video_weights_missing"
     assert video_capability(app, r.jobs)["sizes"] == []
@@ -807,25 +804,18 @@ async def test_status_describes_video_only_while_its_flag_is_on(rig, broker_dir)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("exclusive", [True, False])
 async def test_the_app_wires_video_to_the_exclusive_jobs(
     tmp_path,
     monkeypatch,
     auth_settings,
     layout,  # noqa: F811
-    exclusive,
+    private_home,
 ):
     from apps.harness import main
     from test_harness_voice_composition import UI, build, client, pair
 
-    runtime = tmp_path / "run"
-    runtime.mkdir(mode=0o700)
-    (runtime / gpu_broker.DIRECTORY_NAME).mkdir(mode=0o700)
-    monkeypatch.setenv("ASSISTANT_GPU_EXCLUSIVE_JOBS", "1" if exclusive else "0")
+    (tmp_path / "runtime" / gpu_broker.DIRECTORY_NAME).mkdir(mode=0o700)
     monkeypatch.setenv("ASSISTANT_VIDEO_GENERATION_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_MEDIA_SAFETY", "1")
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
     options = {}
 
@@ -839,14 +829,48 @@ async def test_the_app_wires_video_to_the_exclusive_jobs(
         await pair(http, auth_settings)
         jobs = app.state.generation_jobs
         assert "gpu_coordinator" not in options and "exclusive_broker" not in options
-        assert jobs.exclusive_jobs is app.state.gpu_jobs
-        assert (jobs.exclusive_jobs is not None) is exclusive
+        assert jobs.exclusive_jobs is app.state.gpu_jobs is not None
         assert jobs.screen is not None and jobs.review is not None
         block = (await http.get("/api/v1/harness/status", headers=UI)).json()["video"]
         assert block["minutes"] == 13 and block["fps"] == FPS
-        if not exclusive:
-            assert block["reason"] == "gpu_exclusive_disabled"
-            assert not jobs.available("video")
+        # This CORE cannot answer the prompt screen, so no clip is ever admitted.
+        assert block["reason"] == "generation_capability_unavailable"
+        assert not jobs.available("video")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False])
+async def test_faces_and_sounds_are_looked_for_only_with_the_clips(
+    tmp_path,
+    monkeypatch,
+    auth_settings,
+    layout,  # noqa: F811
+    private_home,
+    on,
+):
+    """Music alone wants the GPU jobs, but never reads the files of the clip workers."""
+    from apps.harness import main
+    from test_harness_voice_composition import build
+
+    monkeypatch.setenv("ASSISTANT_MUSIC_GENERATION_ENABLED", "1")
+    if on:
+        monkeypatch.setenv("ASSISTANT_VIDEO_GENERATION_ENABLED", "1")
+        ready = module.VideoReadiness(True, "configured")
+        monkeypatch.setattr(
+            main,
+            "create_video_backend",
+            lambda **_: (backend_for(layout, no_spawn), ready),
+        )
+    asked = []
+    for name in ("create_talking_film", "create_effects_backend"):
+        monkeypatch.setattr(
+            main, name, lambda name=name, **_: asked.append(name) or (None, None)
+        )
+    app, _, _ = build(tmp_path, monkeypatch, voice=False)
+    async with app.router.lifespan_context(app):
+        assert app.state.gpu_jobs is not None
+        assert ("video" in app.state.generation_jobs.enabled) is on
+    assert sorted(asked) == ["create_effects_backend", "create_talking_film"] * on
 
 
 # -- background music ---------------------------------------------------------------------------

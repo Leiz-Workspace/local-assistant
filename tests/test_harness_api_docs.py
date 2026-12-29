@@ -1,4 +1,4 @@
-"""Opt-in read-only Swagger UI on the product app: flag values, route order, sandbox and headers."""
+"""Read-only Swagger UI on the product app, served with ASSISTANT_API_KEYS_DOCS=1: route order, sandbox and headers."""
 
 import base64
 import hashlib
@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from apps.harness import api_docs, main
+from apps.harness import api_docs, api_keys
 from apps.harness.browser import SECURITY
 from apps.harness.main import compose
 
@@ -25,22 +25,24 @@ async def get(app, path):
 @pytest.mark.parametrize("value", [None, "", "0"])
 def test_flag_off_values(monkeypatch, value):
     if value is None:
-        monkeypatch.delenv("ASSISTANT_API_DOCS", raising=False)
+        monkeypatch.delenv(api_keys.DOCS_ENV, raising=False)
     else:
-        monkeypatch.setenv("ASSISTANT_API_DOCS", value)
-    assert main.api_docs_requested() is False
+        monkeypatch.setenv(api_keys.DOCS_ENV, value)
+    assert all(
+        getattr(route, "path", None) != "/docs" for route in compose(FastAPI()).routes
+    )
 
 
 @pytest.mark.parametrize("value", ["true", "yes", "1 # bật", " 1", "2"])
 def test_invalid_flag_stops_composition(monkeypatch, value):
-    monkeypatch.setenv("ASSISTANT_API_DOCS", value)
-    with pytest.raises(RuntimeError, match="api_docs_flag_invalid"):
+    monkeypatch.setenv(api_keys.DOCS_ENV, value)
+    with pytest.raises(RuntimeError, match="api_keys_docs_flag_invalid"):
         compose(FastAPI())
 
 
 @pytest.mark.asyncio
 async def test_docs_stay_with_the_ui_asset_route_when_off(monkeypatch, tmp_path):
-    monkeypatch.delenv("ASSISTANT_API_DOCS", raising=False)
+    monkeypatch.delenv(api_keys.DOCS_ENV, raising=False)
     app = compose(FastAPI(), asset_root=tmp_path / "missing")
     response = await get(app, "/docs")
     assert response.status_code in {404, 503}
@@ -55,7 +57,7 @@ async def test_docs_stay_with_the_ui_asset_route_when_off(monkeypatch, tmp_path)
 async def test_docs_serve_a_sandboxed_read_only_swagger_page_when_on(
     monkeypatch, tmp_path
 ):
-    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
     app = compose(FastAPI(), asset_root=tmp_path / "missing")
     response = await get(app, "/docs")
     assert response.status_code == 200
@@ -84,7 +86,7 @@ async def test_docs_serve_a_sandboxed_read_only_swagger_page_when_on(
 @pytest.mark.filterwarnings("ignore:Duplicate Operation ID:UserWarning")
 @pytest.mark.asyncio
 async def test_head_docs_matches_get_when_on(monkeypatch, tmp_path):
-    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
     app = compose(FastAPI(), asset_root=tmp_path / "missing")
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
@@ -107,7 +109,7 @@ def test_init_hash_matches_the_inline_script():
 
 
 def test_docs_route_precedes_the_ui_asset_catch_all(monkeypatch, tmp_path):
-    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
     app = compose(FastAPI(), asset_root=tmp_path / "missing")
     paths = [getattr(route, "path", "") for route in app.routes]
     catch_all = [i for i, path in enumerate(paths) if ":path}" in path]
@@ -117,7 +119,7 @@ def test_docs_route_precedes_the_ui_asset_catch_all(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_other_docs_paths_stay_closed_when_on(monkeypatch, tmp_path):
-    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
     app = compose(FastAPI(), asset_root=tmp_path / "missing")
     for path in ("/redoc", "/docs/oauth2-redirect"):
         response = await get(app, path)

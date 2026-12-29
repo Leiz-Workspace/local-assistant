@@ -361,7 +361,7 @@ export function createChatView(handlers) {
     return blocks.length === 1 ? blocks[0] : h("div", { class: "agent-step-blocks" }, blocks);
   }
 
-  /** One compact row per O2 step: what Aevra is doing now, then Đã xong or the Vietnamese failure text. */
+  /** One compact row per agent step: what Aevra is doing now, then Đã xong or the Vietnamese failure text. */
   function stepRow(step) {
     {
       const view = agentStepView(step, (code) => ERRORS[code]);

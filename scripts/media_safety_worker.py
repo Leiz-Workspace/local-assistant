@@ -3,11 +3,10 @@
 The host launches this worker once per check. It reads one JSON request from stdin, reads the
 frames f0.img .. f<n-1>.img the host wrote into the work directory, runs the Stable Diffusion
 1.5 safety checker and the Falconsai NSFW ViT (BFL's FLUX.2 reference filter) on every frame in
-float32 on the CPU, and prints one JSON receipt. On request it also writes labeled.png (the
-single frame with the host's AI label rectangles painted after classification) and sheet.png
-(a contact sheet for the CORE vision review, of the frames or, when the host also wrote
-s0.img .. s<m-1>.img, of those). It never downloads, never contacts the network and
-prints no content, path or exception text. Same locked dependencies as the image worker.
+float32 on the CPU, and prints one JSON receipt. On request it also writes sheet.png (a contact
+sheet for the CORE vision review, of the frames or, when the host also wrote s0.img .. s<m-1>.img,
+of those). It never downloads, never contacts the network and prints no content, path or exception
+text. Same locked dependencies as the image worker.
 """
 # /// script
 # requires-python = ">=3.12,<3.13"
@@ -39,11 +38,10 @@ import time
 MAX_FRAMES = 24
 MAX_FRAME_BYTES = 32 * 1024 * 1024
 MAX_PIXELS = 4096 * 4096
-MAX_RECTS = 128
 NSFW_LABEL = "nsfw"
 SHEET_WIDTH = 1280
 SHEET_MAX_HEIGHT = 1280
-REQUEST_KEYS = frozenset({"frames", "label", "sheet", "shown"})
+REQUEST_KEYS = frozenset({"frames", "sheet", "shown"})
 
 
 def fail(code):
@@ -72,26 +70,6 @@ def read_request(raw):
         value["shown"] and not value["sheet"]
     ):
         raise ValueError("shown")
-    label = value["label"]
-    if label is not None:
-        if value["frames"] != 1 or type(label) is not list:
-            raise ValueError("label")
-        if not 1 <= len(label) <= MAX_RECTS:
-            raise ValueError("label")
-        for rect in label:
-            if (
-                type(rect) is not list
-                or len(rect) != 2
-                or type(rect[0]) is not list
-                or len(rect[0]) != 4
-                or not all(plain_int(item, 0, 8192) for item in rect[0])
-                or type(rect[1]) is not list
-                or len(rect[1]) != 3
-                or not all(plain_int(item, 0, 255) for item in rect[1])
-                or rect[0][0] >= rect[0][2]
-                or rect[0][1] >= rect[0][3]
-            ):
-                raise ValueError("label_rect")
     return value
 
 
@@ -198,19 +176,6 @@ def write_png(path, image):
         image.save(stream, format="PNG", optimize=False)
 
 
-def paint(image, rects):
-    """Paint the host's label rectangles onto a copy of the image."""
-    from PIL import ImageDraw
-
-    labeled = image.copy()
-    draw = ImageDraw.Draw(labeled)
-    for (x0, y0, x1, y1), color in rects:
-        if x1 > labeled.width or y1 > labeled.height:
-            raise ValueError("label_outside")
-        draw.rectangle((x0, y0, x1 - 1, y1 - 1), fill=tuple(color))
-    return labeled
-
-
 def contact_sheet(images):
     """Tile the frames into one RGB sheet at most 1280 px wide and high, in order."""
     from PIL import Image
@@ -292,15 +257,10 @@ def main():
         "results": [
             {"sd15": flag, "nsfw": round(score, 6)} for flag, score in zip(sd15, scores)
         ],
-        "labeled": None,
         "sheet": None,
         "seconds": round(time.monotonic() - started, 3),
     }
     try:
-        if request["label"] is not None:
-            labeled = paint(images[0], request["label"])
-            write_png(os.path.join(args.workdir, "labeled.png"), labeled)
-            receipt["labeled"] = {"width": labeled.width, "height": labeled.height}
         if request["sheet"]:
             sheet = contact_sheet(shown or images)
             write_png(os.path.join(args.workdir, "sheet.png"), sheet)

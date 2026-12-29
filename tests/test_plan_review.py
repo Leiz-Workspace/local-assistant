@@ -1,5 +1,6 @@
 """Check the host review of valid plans: wrong formulas, lost details, open places (ADR-203 §30)."""
 
+import json
 from datetime import date
 from uuid import uuid4
 
@@ -306,13 +307,18 @@ def test_an_open_document_number_is_an_open_place():
 
 
 class Plans(Planner):
-    """Answer each plan call with the next reply; an exception is raised."""
+    """Answer each plan call with the next reply; an exception is raised.
+
+    The question of the writing library (ADR-238) is answered "no template" and not recorded.
+    """
 
     def __init__(self, *replies):
         super().__init__()
         self.replies = list(replies)
 
     async def plan(self, messages, **options):
+        if set(options["schema"]["properties"]) == {"words", "template", "question"}:
+            return json.dumps(dict(words="new", template="khac", question=False)), {}
         self.reply = self.replies.pop(0)
         self.error = self.reply if isinstance(self.reply, Exception) else None
         return await super().plan(messages, **options)

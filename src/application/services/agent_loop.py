@@ -1,4 +1,4 @@
-"""Bounded host-owned O2 JSON action loop for chat turns."""
+"""Bounded host-owned loop of native tool calls for chat turns."""
 
 from __future__ import annotations
 
@@ -43,10 +43,6 @@ from src.application.services.fetch_provenance import (
 
 logger = logging.getLogger(__name__)
 
-CONTRACT = "aevra-agent-action-v1"
-DEFAULT_STEPS = 6
-# Phase 5 keeps every autonomous turn finite. Six is the shared ceiling for O2 and plans.
-MAX_STEPS = 6
 # The O3 loop's own ceiling (ADR-212 §4): 12 by default, more only by explicit config.
 MAX_STEPS_O3 = 20
 DEFAULT_STEPS_O3 = 12
@@ -57,8 +53,6 @@ MAX_CALLS_PER_STEP = 3
 # (agent.js CALL_ID) accept, and n = 9 is above any position a step can use
 # (MAX_CALLS_PER_STEP), so it never collides with a model call's id.
 HOST_CALL_ID = "0.9"
-# The call steps keep the measured fast plan; only the stop step thinks (§5.3).
-AGENT_TOOLS_SPEC = "{type: function, function: {name, description, parameters}}"
 OBSERVATION_BYTES = 16384
 COMPACT_EVIDENCE_BYTES = 8192
 SEARCH_BYTES = 12288
@@ -86,11 +80,6 @@ class AgentError(Exception):
 class ActionCall:
     tool: str
     args: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class ActionAnswer:
-    text: str
 
 
 @dataclass(frozen=True)
@@ -135,99 +124,17 @@ class AgentResult:
     observations: list[ToolObservation] = field(default_factory=list)
     # Stored artifact rows of completed creation steps, in step order.
     artifacts: list[dict[str, Any]] = field(default_factory=list)
-    # How the loop ended: "answer" (the model chose no further tool) or "incomplete" (a
-    # decision-only loop whose decision call did not finish; ADR-203 §15).
+    # How the loop ended: "answer" (the model chose no further tool) or "incomplete" (an
+    # agent call did not finish; ADR-203 §15).
     decision: str = "answer"
-    # True when the O3 loop wrote the final text itself (ADR-212 section 6); the route then
-    # skips the second answer call. False for O2 and for every fallback path.
+    # True when the loop wrote the final text itself (ADR-212 section 6); the route then
+    # skips the second answer call. False for every fallback path.
     final_text: bool = False
-    # Which exit ended the loop (ADR-222 §12.3): O3 "final_text", "repeat", "budget",
-    # "incomplete", "markup" or "run_cap"; O2 "repeat" or "budget". Every other exit keeps
-    # "answer".
+    # Which exit ended the loop (ADR-222 §12.3): "final_text", "repeat", "budget",
+    # "incomplete", "markup" or "run_cap".
     exit: str = "answer"
 
 
-def _loads(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, dict):
-        value = raw
-    elif isinstance(raw, str):
-        if len(raw.encode("utf-8")) > 65536:
-            raise AgentError("agent_invalid_action")
-        try:
-            value = json.loads(
-                raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError())
-            )
-        except (ValueError, TypeError):
-            raise AgentError("agent_invalid_action") from None
-    else:
-        raise AgentError("agent_invalid_action")
-    # "thought" is an optional, bounded one-sentence reasoning note written before the
-    # action (ReAct style). It is model text: never authority, never executed, never copied
-    # into a host block.
-    if (
-        not isinstance(value, dict)
-        or "action" not in value
-        or not set(value) <= {"action", "thought"}
-    ):
-        raise AgentError("agent_invalid_action")
-    if "thought" in value and (
-        not isinstance(value["thought"], str) or len(value["thought"]) > THOUGHT_CHARS
-    ):
-        raise AgentError("agent_invalid_action")
-    action = value["action"]
-    if not isinstance(action, dict) or len(action) != 1:
-        raise AgentError("agent_invalid_action")
-    return value
-
-
-def parse_action(raw: Any, *, decision_only: bool = False) -> ActionCall | ActionAnswer:
-    """Parse the strict one-action envelope without repair or reinterpretation.
-
-    With ``decision_only`` (the product path, which writes the reply afterwards on the
-    normal answer path) the answer text is never shown, so a blank answer is still an
-    unambiguous "no tool" decision. Without it (TPE-2, which scores the answer) a blank
-    answer is refused with ``agent_answer_invalid``.
-    """
-    value = _loads(raw)["action"]
-    if "answer" in value:
-        answer = value["answer"]
-        if (
-            not isinstance(answer, dict)
-            or set(answer) != {"text"}
-            or not isinstance(answer["text"], str)
-        ):
-            raise AgentError("agent_answer_invalid")
-        if not decision_only and not answer["text"].strip():
-            raise AgentError("agent_answer_invalid")
-        return ActionAnswer(answer["text"])
-    call = value.get("call")
-    if not isinstance(call, dict) or set(call) != {"tool", "args"}:
-        raise AgentError("agent_invalid_action")
-    if (
-        not isinstance(call["tool"], str)
-        or not call["tool"]
-        or not isinstance(call["args"], dict)
-    ):
-        raise AgentError("agent_invalid_action")
-    return ActionCall(call["tool"], call["args"])
-
-
-# The measured answer variant (TPE-2 2026-12-03). A 300-character bound plus a "short note"
-# policy rule was tried on 2026-12-04 and made CORE answer instead of calling tools; the
-# decision call is bounded by its output tokens instead (ProductInference.action).
-ANSWER_VARIANT: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["answer"],
-    "properties": {
-        "answer": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["text"],
-            "properties": {"text": {"type": "string", "minLength": 1}},
-        }
-    },
-}
 OPEN_ARGS: dict[str, Any] = {"type": "object"}
 
 # The narrowed catalog of a step whose every tool was spent still sends the native shape
@@ -245,71 +152,6 @@ def _tool_spec(item: Mapping) -> dict[str, Any]:
             "description": item.get("description") or "",
             "parameters": copy.deepcopy(dict(item.get("args") or OPEN_ARGS)),
         },
-    }
-
-
-THOUGHT_CHARS = 300
-
-
-def build_action_schema(catalog, *, thought: bool = False) -> dict[str, Any]:
-    """Build the O2 response grammar from the host-owned catalog offered for this step.
-
-    Each catalog entry becomes one call variant whose tool name is a constant and whose
-    arguments follow the entry's host-declared ``args`` schema. This only constrains
-    decoding: the host still parses and validates every returned action. An empty catalog
-    leaves only the answer variant.
-    """
-    calls: list[dict[str, Any]] = []
-    names: set[str] = set()
-    for item in catalog:
-        if not isinstance(item, Mapping):
-            raise ValueError("invalid_action_catalog")
-        name = item.get("name")
-        if type(name) is not str or not name or name in names:
-            raise ValueError("invalid_action_catalog")
-        names.add(name)
-        args = item.get("args")
-        if not isinstance(args, Mapping) or args.get("type") != "object":
-            args = OPEN_ARGS
-        calls.append(
-            {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["tool", "args"],
-                "properties": {
-                    "tool": {"const": name},
-                    "args": copy.deepcopy(dict(args)),
-                },
-            }
-        )
-    variants: list[dict[str, Any]] = []
-    if calls:
-        variants.append(
-            {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["call"],
-                "properties": {"call": {"anyOf": calls}},
-            }
-        )
-    variants.append(copy.deepcopy(ANSWER_VARIANT))
-    return {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["thought", "action"] if thought else ["action"],
-        "properties": (
-            # Declared first so constrained decoding writes the thought before the action.
-            {
-                "thought": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": THOUGHT_CHARS,
-                },
-                "action": {"anyOf": variants},
-            }
-            if thought
-            else {"action": {"anyOf": variants}}
-        ),
     }
 
 
@@ -388,9 +230,9 @@ def bound_observation(text: str, limit: int = OBSERVATION_BYTES) -> tuple[str, b
 
 
 # Host-owned follow-up graph: after a built-in tool completes, the next step may only call
-# one of its natural follow-ups, or answer. This narrows the grammar for a small model that
+# one of its natural follow-ups, or answer. This narrows the catalog for a small model that
 # otherwise explores unrelated tools; it never adds a tool the catalog did not offer.
-# Tools without an entry (MCP, skills) keep the whole remaining catalog.
+# Tools without an entry (MCP) keep the whole remaining catalog.
 # calc after a completed read is added by CALC_AFTER below, not here. After a failed read the
 # catalog is the retry plus these follow-ups plus the requested creation tools (CREATE_AFTER).
 FOLLOW_UPS: dict[str, frozenset[str]] = capabilities.follow_ups()
@@ -450,31 +292,6 @@ UNREAD_NOTE = (
 )
 
 
-def last_executed(action_history):
-    """Return the latest step that ran (completed or failed), past any rejected steps."""
-    for item in reversed(list(action_history)):
-        if isinstance(item, Mapping) and item.get("state") in EXECUTED:
-            return item
-    return None
-
-
-def source_step(action_history):
-    """Return the latest step that ran and is not a creation step: the data a file is made from."""
-    for item in reversed(list(action_history)):
-        if (
-            isinstance(item, Mapping)
-            and item.get("state") in EXECUTED
-            and item.get("tool") not in CREATION_KINDS
-        ):
-            return item
-    return None
-
-
-# Read steps whose completed result holds source data a file can be made from. calc and
-# time.now bring none: after them a failed search still leaves the figures unknown.
-DATA_READS: frozenset[str] = CREATE_AFTER - {"calc", "time.now"}
-
-
 def empty_search(item):
     """True for a web.search step that completed with no relevant hit (no source data).
 
@@ -501,14 +318,6 @@ def code_failed(item):
         and item.get("tool") == "code.run"
         and item.get("state") == "completed"
         and item.get("code_failed") is True
-    )
-
-
-def no_source_data(item):
-    """True for a read step that brought no source data: it failed, or found nothing."""
-    return isinstance(item, Mapping) and (
-        (item.get("state") == "failed" and item.get("tool") in CREATE_AFTER)
-        or empty_search(item)
     )
 
 
@@ -546,7 +355,7 @@ def turn_sources(action_history, owner=""):
     """Return the source text of the turn's executed read steps, or None if none ran.
 
     A read is any executed step that is not a creation or a host utility: web, knowledge
-    and file reads, and MCP or skill tools (review 2026-12-05). The text is each completed
+    and file reads, and MCP tools (review 2026-12-05). The text is each completed
     read's observation without its query line, then the owner's own words and memory
     (``owner``). A failed read or a search with no relevant hit still counts as a read that
     ran but adds no text: the host source check then marks every person name that the
@@ -570,17 +379,6 @@ def turn_sources(action_history, owner=""):
         and isinstance(item.get("observation"), str)
     )
     return texts + ((owner,) if owner else ())
-
-
-def data_read(action_history):
-    """True when a read step of this turn completed with source data (DATA_READS)."""
-    return any(
-        isinstance(item, Mapping)
-        and item.get("state") == "completed"
-        and item.get("tool") in DATA_READS
-        and not empty_search(item)
-        for item in action_history
-    )
 
 
 def page_key(target):
@@ -841,18 +639,6 @@ def created_artifacts(result) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, Mapping) and row.get("id")]
 
 
-# The grammar fixes the envelope prefix, so an unfinished decision that already wrote the
-# "answer" key had chosen "no tool" (with or without the leading thought).
-ANSWER_PREFIX = re.compile(
-    r'\s*\{\s*(?:"thought"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"action"\s*:\s*\{\s*"answer"'
-)
-
-
-def is_answer_prefix(partial: Any) -> bool:
-    """True when the text of an unfinished decision is already the answer variant."""
-    return isinstance(partial, str) and ANSWER_PREFIX.match(partial) is not None
-
-
 # Raw tool-call markup the server did not parse into native calls (ADR-222 §12.5): the
 # XML or JSON body after <tool_call> (a JSON array too), a <tool_call> line that ends the
 # text, or a <function=NAME> tag followed by a <parameter= line. Tool names may hold '-'
@@ -1049,7 +835,7 @@ def next_catalog(
     followed by web.fetch again while a page in ``owner_urls`` (the exact addresses the
     owner's latest message names) is unread, up to MAX_FETCHES fetches. A rejected step never
     ran and unlocks nothing: the next step offers what the step before it offered, minus the
-    tools it spent. Tools without a graph entry (MCP, skills) keep the whole remaining
+    tools it spent. Tools without a graph entry (MCP) keep the whole remaining
     catalog whether they completed or failed.
     """
     effects = {item["name"]: item.get("effect") for item in catalog}
@@ -1135,11 +921,10 @@ def next_catalog(
     if last.get("state") in EXECUTED and (
         tool in CREATE_AFTER or tool in optional or (more_files and tool in creation)
     ):
-        # Built-in creation tools only: an MCP or skill entry never gains a place here. A
+        # Built-in creation tools only: an MCP entry never gains a place here. A
         # failed read keeps them too (ADR-203 §19 item 8): they are in the catalog only when
         # the user's own message asks for that file, so a provider outage must not take the
-        # requested file away. The decision then gets inference.CREATE_AFTER_FAILURE_RULE and
-        # the planner a host note (after_failed_read) to leave the missing data empty.
+        # requested file away.
         allowed |= creation
     return tuple(item for item in remaining if item["name"] in allowed)
 
@@ -1162,7 +947,7 @@ def run_cap_reached(catalog, action_history, repeatable):
     """True when a repeatable tool spent MAX_REPEATED_RUNS and nothing is left to offer.
 
     ADR-222 §12.5 ``run_cap``: the loop then ends without a zero-tool ``agent_call``.
-    Without repeatable tools (the flag off) this is never True.
+    Without repeatable tools this is never True.
     """
     return (
         bool(repeatable)
@@ -1361,29 +1146,6 @@ def repeat_note(action_history, tool, args):
     return REPEAT_NOTE.format(status=status, error=error)
 
 
-def repeat_exit(action_history, repeatable):
-    """True when the trailing rejections are repeats of repeatable tools after a result.
-
-    The loop then answers from the results it has (the budget exit) instead of raising
-    agent_repeat. Without repeatable tools this is always False, so nothing changes.
-    """
-    if not repeatable:
-        return False
-    trailing = []
-    for item in reversed(action_history):
-        if item.get("state") != "rejected":
-            break
-        trailing.append(item)
-    return (
-        bool(trailing)
-        and all(
-            item.get("code") == "repeated_action" and item.get("tool") in repeatable
-            for item in trailing
-        )
-        and any(item.get("state") == "completed" for item in action_history)
-    )
-
-
 def next_catalog_o3(
     catalog,
     action_history,
@@ -1395,11 +1157,11 @@ def next_catalog_o3(
     """The O3 catalog narrowing (ADR-212 §5.2, siết after TPE-2-O3 2026-12-15).
 
     A completed read stays offered only while it is a real follow-up of the last step: the
-    measured O2 graph (``next_catalog``) decides, so a completed ``web.search`` no longer
+    measured graph (``next_catalog``) decides, so a completed ``web.search`` no longer
     comes back for a second query and a completed ``file.read_range`` no longer comes back
     at all (the second live run failed 87 cases by repeating a finished read). Within one
     turn the pair guard still admits several calls of one tool, each with its own args.
-    A failed read keeps one retry like O2; a failed effect-A call is never offered again,
+    A failed read keeps one retry; a failed effect-A call is never offered again,
     since it may have acted.
     """
     effects = {item["name"]: item.get("effect") for item in catalog}
@@ -1436,7 +1198,7 @@ def next_catalog_o3(
             )
             if item["name"] in {entry["name"] for entry in remaining}
         )
-    # The O2 graph after this step, over the same history: a completed read narrows to its
+    # The graph after this step, over the same history: a completed read narrows to its
     # follow-ups (or leaves), a failed one keeps its single retry, creation keeps its rule.
     allowed = {
         item["name"]
@@ -1623,23 +1385,16 @@ class AgentLoop:
         inference,
         registry,
         *,
-        mode="auto",
-        max_steps=None,
+        max_steps=DEFAULT_STEPS_O3,
         timeout=300,
-        decision_only=False,
         incomplete=(),
         approval=None,
-        engine="o2",
-        text_with_calls="answer",
         song_check=None,
     ):
-        """``decision_only`` marks a caller that writes the reply itself afterwards.
+        """An exception listed in ``incomplete`` (the agent step did not finish) ends the loop.
 
-        Such a loop accepts any answer variant as "no tool" (see ``parse_action``), and an
-        exception listed in ``incomplete`` (the decision call did not finish) ends it as a
-        "no tool" decision with ``AgentResult.decision == "incomplete"``, keeping the steps
-        already executed. Without ``decision_only`` both stay finite failures, as TPE-2
-        measures them.
+        ``AgentResult.decision`` is then ``"incomplete"`` and the steps already executed are
+        kept, so the caller answers from them; any other exception is raised.
 
         ``approval`` is an optional host callback ``approval(tool, args)`` awaited exactly once
         when a step stops for approval. It returns host-owned fields for that step's result
@@ -1647,45 +1402,22 @@ class AgentLoop:
         ends the step and the run with that finite code instead of ``approval_required``,
         and any other failure ends them with ``approval_unavailable``.
 
-        ``engine="o3"`` runs the native tool-calling loop of ADR-212 §5; ``"o2"`` (the
-        default) is the measured ADR-203 loop, byte-identical.
-
-        ``text_with_calls`` decides an O3 reply that carries both text and calls
-        (ADR-212 Amendment 1): ``"answer"`` (default, the measured §5.1 step 6) runs the
-        calls and returns the text as the answer; ``"continue"`` runs the calls, drops the
-        text (written before any result, so it is a preamble) and goes on to the next step.
-
         ``song_check`` is an optional host callback ``song_check(text)`` awaited at most once a
         run, when the model answers a message after a song in words only (ADR-234 §4).
         """
         if approval is not None and not callable(approval):
             raise ValueError("invalid_approval_callback")
-        if engine not in {"o2", "o3"}:
-            raise ValueError("invalid_engine")
-        if text_with_calls not in {"answer", "continue"}:
-            raise ValueError("invalid_text_with_calls")
-        ceiling = MAX_STEPS_O3 if engine == "o3" else MAX_STEPS
-        default_steps = DEFAULT_STEPS_O3 if engine == "o3" else DEFAULT_STEPS
-        if max_steps is None:
-            max_steps = default_steps
-        if max_steps < 1 or max_steps > ceiling:
+        if max_steps < 1 or max_steps > MAX_STEPS_O3:
             raise ValueError("invalid_step_limit")
-        if mode not in {"propose", "auto"}:
-            raise ValueError("invalid_agent_mode")
         incomplete = tuple(incomplete)
-        if incomplete and not decision_only:
-            raise ValueError("incomplete_requires_decision_only")
         if not all(
             isinstance(item, type) and issubclass(item, Exception)
             for item in incomplete
         ):
             raise ValueError("invalid_incomplete_errors")
-        self.inference, self.registry, self.mode = inference, registry, mode
+        self.inference, self.registry = inference, registry
         self.max_steps, self.timeout = max_steps, timeout
-        self.decision_only, self.incomplete = decision_only is True, incomplete
-        self.approval = approval
-        self.engine = engine
-        self.text_with_calls = text_with_calls
+        self.incomplete, self.approval = incomplete, approval
         self.song_check = song_check
 
     async def wants_song(self, asked, deadline):
@@ -1771,8 +1503,8 @@ class AgentLoop:
         (live check 2026-12-04, 4 of 4), which claims a write that never happened. When the
         user's own message asks to remember (ToolRegistry.memory_fact) and memory.remember
         was offered on this turn and not yet tried, the loop calls it with the user's fact
-        instead. It runs like the model's own call: saved at once with Undo, a proposal in a
-        tainted turn, and a stop for approval only in propose mode (ADR-207 §7.3).
+        instead. It runs like the model's own call: saved at once with Undo, or a proposal in a
+        tainted turn (ADR-207 §7.3).
         """
         fact = getattr(self.registry, "memory_fact", None)
         if not isinstance(fact, str) or not fact or "memory.remember" in previous:
@@ -1842,12 +1574,11 @@ class AgentLoop:
         Owner decision 2026-12-17 (ADR-212 Amendment 2): when the user's own message is only
         a request to remember (ToolRegistry.memory_fact) and memory.remember is offered, the
         host saves the fact first, so the model writes its answer after the save and the
-        answer matches the memory card. The step runs like the model's own call and like
-        the O2 memory_fallback: saved at once with Undo, a proposal in a tainted turn, and a
-        stop for approval in propose mode. The model then reads it as a completed call of
+        answer matches the memory card. The step runs like the model's own call:
+        saved at once with Undo, or a proposal in a tainted turn. The model then reads it as a completed call of
         its own turn (an assistant call row and a role `tool` result with HOST_CALL_ID).
         A turn whose first step is forced keeps its forced step; the answer exits then run
-        the O2 fallback instead (_o3_memory_exit).
+        the fallback instead (_o3_memory_exit).
         """
         if forced is not None:
             return False
@@ -1860,7 +1591,7 @@ class AgentLoop:
         if spec is None:
             raise AgentError("agent_unknown_tool")
         logger.info("agent_memory_host_presave engine=o3")
-        if self.mode == "propose" or effective_effect(spec) in {"W", "X"}:
+        if effective_effect(spec) in {"W", "X"}:
             await self.stop_for_approval(
                 HOST_CALL_ID, spec, fallback.args, observations, steps, on_event
             )
@@ -1919,7 +1650,7 @@ class AgentLoop:
         on_event,
         host_history=(),
     ):
-        """The O2 memory_fallback on an O3 answer exit, when no save was tried this turn.
+        """The memory_fallback on an answer exit, when no save was tried this turn.
 
         The pre-save normally runs first, and then memory.remember is in the history and
         this does nothing; so does a turn where the model called memory.remember itself.
@@ -1936,7 +1667,7 @@ class AgentLoop:
         spec = self.registry.get(fallback.tool)
         if spec is None:
             raise AgentError("agent_unknown_tool")
-        if self.mode == "propose" or effective_effect(spec) in {"W", "X"}:
+        if effective_effect(spec) in {"W", "X"}:
             await self.stop_for_approval(
                 index, spec, fallback.args, observations, steps, on_event
             )
@@ -1951,7 +1682,7 @@ class AgentLoop:
             on_event,
         )
 
-    async def run_o3(
+    async def run(
         self, messages, *, forced=None, on_event=None, cancel=None, **options
     ):
         """The ADR-212 §5 loop: native tool calls, parallel read execution, a written answer.
@@ -1959,8 +1690,8 @@ class AgentLoop:
         Each step is one `agent_call` at the harness_agent site: the model returns native
         tool calls, plain text (the final answer) or both. The host validates each call in
         the order the model named them, runs the reads in parallel and every A/W/X call
-        alone, and feeds each result back as a role `tool` message. A step whose reply
-        carries text ends the run with that text — no second completion call.
+        alone, and feeds each result back as a role `tool` message. A reply with
+        text and no call ends the run with that text — no second completion call.
         """
         observations: list[ToolObservation] = []
         steps: list[dict[str, Any]] = []
@@ -2095,7 +1826,7 @@ class AgentLoop:
                 raise AgentError("agent_timeout", 504) from None
             except self.incomplete as error:
                 # The stop step's thinking ran out or the call did not finish: the loop
-                # ends and the caller answers on the normal O2 path with the results
+                # ends and the caller answers on the normal path with the results
                 # gathered so far (ADR-212 §5.5).
                 status = getattr(error, "status", None)
                 logger.warning(
@@ -2103,17 +1834,6 @@ class AgentLoop:
                     index,
                     status if isinstance(status, str) and len(status) <= 32 else "-",
                 )
-                answered = is_answer_prefix(getattr(error, "partial", None))
-                if answered:
-                    await self._o3_memory_exit(
-                        index,
-                        deadline,
-                        observations,
-                        steps,
-                        action_history,
-                        on_event,
-                        host_history,
-                    )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
                 return AgentResult(
@@ -2121,7 +1841,7 @@ class AgentLoop:
                     steps,
                     observations,
                     artifacts,
-                    "answer" if answered else "incomplete",
+                    "incomplete",
                     exit="incomplete",
                 )
             text, calls, _report = raw
@@ -2223,7 +1943,7 @@ class AgentLoop:
                         [{"name": EDIT_TOOL, "arguments": {"source": source}}],
                     )
                     had_calls = True
-            if text.strip() and calls and self.text_with_calls == "continue":
+            if text.strip() and calls:
                 # Text beside calls was written before any of their results: a preamble,
                 # not an answer (ADR-212 Amendment 1). Run the calls and go on, so only a
                 # reply without calls ends the run. On the last step the budget exit
@@ -2267,28 +1987,8 @@ class AgentLoop:
                     refused_steps = 1
                     logger.info("agent_preamble_refused engine=o3 step=%d", index)
                     continue
-                # The calls ran once above; the stop below must not run them again.
-                calls = []
             if text.strip():
-                # A stop step: the answer is written; pending calls still run first.
-                if calls:
-                    await self._run_o3_calls(
-                        calls,
-                        index,
-                        deadline,
-                        observations,
-                        steps,
-                        artifacts,
-                        action_history,
-                        seen,
-                        offered,
-                        previous,
-                        forced,
-                        on_event,
-                        trusted_urls,
-                        options,
-                        conversation,
-                    )
+                # A stop step: the answer is written, and its calls already ran above.
                 if has_call_markup(text):
                     # Raw call markup the server did not parse (ADR-222 §12.5) is never
                     # shown: it is stripped, and a reply with nothing left takes the
@@ -2334,8 +2034,7 @@ class AgentLoop:
                     exit="final_text",
                 )
             if not calls:
-                # Neither a call nor an answer: one invalid step ends the run finite, as
-                # an unparseable decision does in O2.
+                # Neither a call nor an answer: one invalid step ends the run finite.
                 raise AgentError("agent_invalid_action")
             ran = await self._run_o3_calls(
                 calls,
@@ -2399,7 +2098,7 @@ class AgentLoop:
                     )
         if cancel is not None and cancel.is_set():
             raise AgentError("agent_cancelled", 499)
-        # Budget exhausted: like the O2 decision_only exit, the caller answers from the
+        # Budget exhausted: the caller answers from the
         # results gathered so far when at least one step completed.
         if action_history and any(
             item.get("state") == "completed" for item in action_history
@@ -2441,7 +2140,7 @@ class AgentLoop:
 
         Calls run in the order the model named them. Reads run concurrently; a step with
         an A/W/X call runs ``split_calls`` of it, one after another. Rejections append their
-        observation and continue with the next call, like an O2 rejected repeat.
+        observation and continue with the next call.
         """
         if len(calls) > MAX_CALLS_PER_STEP:
             calls = calls[:MAX_CALLS_PER_STEP]
@@ -2591,7 +2290,7 @@ class AgentLoop:
         # Approvals and the A/W/X isolation run before anything executes: a step with a
         # non-read call runs that call alone, and an unapproved W stops the run.
         for _position, spec, args in specs:
-            if self.mode == "propose" or effective_effect(spec) in {"W", "X"}:
+            if effective_effect(spec) in {"W", "X"}:
                 await self.stop_for_approval(
                     index, spec, args, observations, steps, on_event
                 )
@@ -2687,8 +2386,8 @@ class AgentLoop:
         result (framed, with the host-issued id) is appended after execution
         (ADR-212 §3.2, §5.1). The assistant call turn was already appended by
         ``_run_o3_calls`` before the first call ran. ``trusted_urls`` is the run's
-        shared set: a completed web.search adds its validated hit URLs in place,
-        like the O2 loop does (fetch_provenance).
+        shared set: a completed web.search adds its validated hit URLs in place
+        (fetch_provenance).
         """
         call_id = call_id or f"{index}.{position}"
         if on_event:
@@ -2701,7 +2400,7 @@ class AgentLoop:
                     "approval": "none",
                 },
             )
-        # The part of a page the request is about, as in the O2 loop (ADR-233): the native loop
+        # The part of a page the request is about, (ADR-233): without it the loop
         # kept only a page's head and tail, whatever the user had asked for.
         focus = (
             page_focus(args.get("url"), conversation or ())
@@ -2782,7 +2481,7 @@ class AgentLoop:
             and isinstance(display, dict)
             and display.get("status") != "completed"
         ):
-            # The program ran but failed; the model may retry once (code_failed), as in O2.
+            # The program ran but failed; the model may retry once (code_failed).
             step["code_failed"] = True
         action_history.append(step)
         steps.append({"index": call_id, "tool": spec.name, "state": state})
@@ -2806,7 +2505,7 @@ class AgentLoop:
     ):
         """Execute the host's own memory.remember call on the budget-spent exit.
 
-        No decision call is left there, so the step runs here with the same result record
+        No agent call is left there, so the step runs here with the same result record
         as a loop step: a failure is the measured "Tool failed." with its finite code.
         """
         effect = effective_effect(spec)
@@ -2857,460 +2556,3 @@ class AgentLoop:
         steps.append({"index": index, "tool": spec.name, "state": state})
         if on_event:
             await on_event("tool_result", observation)
-
-    def calc_fallback(self, offered, previous, index):
-        """The host's calc proposal when the model answered a message that is only arithmetic.
-
-        Live 2026-12-08: CORE answered "2349242235654 + 6243523642345" by adding the digits
-        in its reasoning instead of calling calc. When the user's own message is only an
-        expression (ToolRegistry.calc_expression) and this step offers calc not yet tried,
-        the loop runs calc with that expression; the reply is then written from its result.
-        """
-        expression = getattr(self.registry, "calc_expression", None)
-        if not isinstance(expression, str) or not expression:
-            return None
-        if "calc" in previous or "calc" not in offered:
-            return None
-        logger.info("agent_calc_host_proposal step=%d", index)
-        return ActionCall("calc", {"expression": expression})
-
-    def host_fallback(self, offered, previous, index):
-        """The host's own proposal for an answer decision, or None to let the answer stand."""
-        return self.memory_fallback(offered, previous, index) or self.calc_fallback(
-            offered, previous, index
-        )
-
-    async def run(
-        self, messages, *, forced=None, on_event=None, cancel=None, **options
-    ):
-        """Run until a verified answer, finite failure, cancellation or budget exhaustion."""
-        if self.engine == "o3":
-            return await self.run_o3(
-                messages, forced=forced, on_event=on_event, cancel=cancel, **options
-            )
-        observations: list[ToolObservation] = []
-        steps: list[dict[str, Any]] = []
-        artifacts: list[dict[str, Any]] = []
-        action_history: list[dict[str, Any]] = []
-        seen: set[tuple[str, str]] = set()
-        repeats = 0
-        # Exact fetch addresses the owner typed; web.search hits are added as they arrive.
-        trusted_urls = owner_targets(owner_text(messages))
-        # Pages the latest request names; a completed fetch may be followed by the next one.
-        owner_urls = latest_owner_urls(messages)
-        # Built-in creation tools in the turn's catalog: the kinds the user's message asks for.
-        requested: list[str] = []
-        # The kinds are alternatives or a fallback ("Excel hoặc CSV"): one file is wanted.
-        alternatives = alternative_files(messages)
-        deadline = asyncio.get_running_loop().time() + self.timeout
-        for index in range(self.max_steps):
-            # True when this step is the host's memory.remember in place of an answer.
-            host_answer = False
-            if cancel is not None and cancel.is_set():
-                raise AgentError("agent_cancelled", 499)
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise AgentError("agent_timeout", 504)
-            catalog = self.registry.catalog()
-            previous = {item["tool"] for item in action_history}
-            if index == 0:
-                requested = [
-                    item["name"]
-                    for item in catalog
-                    if item.get("effect") == "A"
-                    and item["name"] in CREATION_KINDS
-                    and not item.get("optional")
-                ]
-            else:
-                # calc follows a read only when the user's message asks to compute.
-                catalog = keep_repeatable(
-                    catalog,
-                    next_catalog(
-                        catalog,
-                        action_history,
-                        calc_after_reads=getattr(self.registry, "calc_requested", False)
-                        is True,
-                        owner_urls=owner_urls,
-                        more_files=len(requested) > 1 and not alternatives,
-                    ),
-                    action_history,
-                    getattr(self.registry, "repeatable_tools", frozenset()),
-                )
-            offered = {item["name"] for item in catalog}
-            # Audit: which host tools this step offered (names only, never arguments).
-            logger.info(
-                "agent_action_catalog step=%d tools=%s",
-                index,
-                ",".join(item["name"] for item in catalog) or "-",
-            )
-            try:
-                raw = await asyncio.wait_for(
-                    self.inference.action(
-                        messages,
-                        catalog=catalog,
-                        observations=observations,
-                        action_history=action_history,
-                        **options,
-                    ),
-                    remaining,
-                )
-            except TimeoutError:
-                # The loop deadline ended this model step: report a finite timeout code.
-                raise AgentError("agent_timeout", 504) from None
-            except self.incomplete as error:
-                # The decision call did not finish (e.g. it hit the fast plan's output cap).
-                # No tool runs for this step; the caller answers on its normal path with the
-                # results gathered so far. A cut inside the answer variant had already
-                # decided "no tool", so it ends as a normal answer decision; a cut call or
-                # an unknown prefix is reported as "incomplete". Audit: the finite status
-                # and a yes/no flag only, never the text.
-                status = getattr(error, "status", None)
-                answered = is_answer_prefix(getattr(error, "partial", None))
-                logger.warning(
-                    "agent_action_incomplete step=%d status=%s answer_prefix=%s",
-                    index,
-                    status if isinstance(status, str) and len(status) <= 32 else "-",
-                    "yes" if answered else "no",
-                )
-                fallback = (
-                    self.host_fallback(offered, previous, index) if answered else None
-                )
-                host_answer = (
-                    fallback is not None and fallback.tool == "memory.remember"
-                )
-                if fallback is None:
-                    note_unmade(observations, action_history, requested, alternatives)
-                    note_unread(observations, action_history, owner_urls)
-                    return AgentResult(
-                        "",
-                        steps,
-                        observations,
-                        artifacts,
-                        "answer" if answered else "incomplete",
-                    )
-                action = fallback
-            else:
-                action = parse_action(raw, decision_only=self.decision_only)
-            if isinstance(action, ActionAnswer):
-                fallback = self.host_fallback(offered, previous, index)
-                host_answer = (
-                    fallback is not None and fallback.tool == "memory.remember"
-                )
-                if fallback is None:
-                    logger.info("agent_action_answer step=%d", index)
-                    note_unmade(observations, action_history, requested, alternatives)
-                    note_unread(observations, action_history, owner_urls)
-                    return AgentResult(action.text, steps, observations, artifacts)
-                action = fallback
-            logger.info("agent_action_call step=%d tool=%s", index, action.tool)
-            spec = self.registry.get(action.tool)
-            if spec is None:
-                raise AgentError("agent_unknown_tool")
-            canonical = (
-                spec.name,
-                json.dumps(
-                    action.args,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                ),
-            )
-            if canonical in seen or (
-                spec.name not in offered and spec.name in previous
-            ):
-                # ADR-203 §6: a repeat never executes; it is reported and the model may
-                # answer or choose a different action. A second repeat ends the run.
-                repeatable = spec.name in self.repeatable()
-                observation = ToolObservation(
-                    str(index),
-                    spec.name,
-                    "rejected",
-                    "repeated_action",
-                    repeat_note(action_history, spec.name, action.args)
-                    if repeatable
-                    else "Repeated action rejected; it was not executed. Answer with the "
-                    "evidence you already have or choose a different listed action.",
-                )
-                observations.append(observation)
-                if on_event:
-                    await on_event("tool_result", observation)
-                repeats += 1
-                if repeats > 1:
-                    if repeatable and any(
-                        item.get("state") == "completed" for item in action_history
-                    ):
-                        # ADR-222 §10: answer from the results instead of agent_repeat.
-                        logger.info(
-                            "agent_repeat_answer step=%d steps=%d",
-                            index,
-                            len(action_history),
-                        )
-                        note_unmade(
-                            observations, action_history, requested, alternatives
-                        )
-                        note_unread(observations, action_history, owner_urls)
-                        return AgentResult(
-                            "", steps, observations, artifacts, exit="repeat"
-                        )
-                    raise AgentError("agent_repeat", 422)
-                action_history.append(
-                    {
-                        "tool": spec.name,
-                        "args": action.args,
-                        "state": "rejected",
-                        "code": "repeated_action",
-                        "observation": observation.text,
-                    }
-                )
-                continue
-            if spec.name not in offered:
-                # The step grammar listed only the offered tools; anything else is refused.
-                raise AgentError("agent_unknown_tool")
-            seen.add(canonical)
-            effect = effective_effect(spec)
-            if self.mode == "propose" or effect in {"W", "X"}:
-                await self.stop_for_approval(
-                    index, spec, action.args, observations, steps, on_event
-                )
-            if forced is not None and index == 0 and action.tool != forced:
-                raise AgentError("agent_policy_denied")
-            if spec.name == "web.fetch" and not fetch_url_trusted(
-                action.args.get("url") if isinstance(action.args, Mapping) else None,
-                trusted_urls,
-            ):
-                # Never executed: refused like a repeat, and the model may answer instead.
-                logger.warning("agent_fetch_url_untrusted step=%d", index)
-                observation = ToolObservation(
-                    str(index),
-                    spec.name,
-                    "rejected",
-                    "fetch_url_untrusted",
-                    FETCH_URL_UNTRUSTED,
-                )
-                observations.append(observation)
-                action_history.append(
-                    {
-                        "tool": spec.name,
-                        "args": action.args,
-                        "state": "rejected",
-                        "code": "fetch_url_untrusted",
-                        "observation": observation.text,
-                    }
-                )
-                steps.append(
-                    {
-                        "index": index,
-                        "tool": spec.name,
-                        "state": "rejected",
-                        "code": "fetch_url_untrusted",
-                    }
-                )
-                if on_event:
-                    await on_event(
-                        "tool_call",
-                        {
-                            "index": index,
-                            "tool": spec.name,
-                            "effect": effect,
-                            "approval": "denied",
-                        },
-                    )
-                    await on_event("tool_result", observation)
-                continue
-            if on_event:
-                await on_event(
-                    "tool_call",
-                    {
-                        "index": index,
-                        "tool": spec.name,
-                        "effect": effect,
-                        "approval": "none",
-                    },
-                )
-            if (
-                spec.effect == "A"
-                # A transform (ADR-210 §9.4) converts or edits the user's own file; it has no
-                # planner request to mark, so no UNSOURCED_NOTE.
-                and getattr(spec, "slot", None) != "transform"
-                and hasattr(self.registry, "after_failed_read")
-            ):
-                # Tell a creation tool when the read it follows failed (ADR-203 §19 item 8),
-                # past a rejected retry and past an earlier creation step of the same turn,
-                # unless an earlier read of the turn completed: a failed fetch after a
-                # completed web.search still leaves the search figures as source data.
-                source = source_step(action_history)
-                self.registry.after_failed_read = bool(
-                    source is not None
-                    and no_source_data(source)
-                    and not data_read(action_history)
-                )
-                if hasattr(self.registry, "sources"):
-                    self.registry.sources = turn_sources(
-                        action_history, owner_given(messages, options)
-                    )
-            focus = (
-                page_focus(
-                    action.args.get("url")
-                    if isinstance(action.args, Mapping)
-                    else None,
-                    messages,
-                )
-                if spec.name == "web.fetch"
-                else None
-            )
-            # tool_fetch keeps the same part of a page longer than its slot, so the cut below
-            # still has the requested section to keep (audit round 13, finding 9).
-            focus_token = FETCH_FOCUS.set(focus)
-            try:
-                result = await asyncio.wait_for(
-                    self.registry.execute(spec.name, action.args),
-                    max(0.001, deadline - asyncio.get_running_loop().time()),
-                )
-                text = result.text if hasattr(result, "text") else str(result)
-                state, code = "completed", None
-                found = None
-                memory = getattr(result, "memory_change", None)
-                # code.run and (ADR-230 §10) file.edit_plan publish the bounded host
-                # display record; the answer policy reads it from the observation.
-                display = (
-                    getattr(result, "display", None)
-                    if spec.name in ("code.run", "file.edit_plan")
-                    else None
-                )
-                # A tool that cut its own result (file.read_range, file.outline) says so.
-                truncated = getattr(result, "truncated", False) is True
-                stored = created_artifacts(result)
-                # The validated hit URLs of a search, never URLs parsed back out of its text.
-                # A result without the attribute reports no count, so it is never "empty".
-                hits = getattr(result, "urls", None)
-                opened = getattr(result, "pages", 0)
-                if spec.name == "web.search" and isinstance(hits, (list, tuple)):
-                    trusted_urls |= search_targets(hits)
-                    found = len(hits)
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                found = None
-                opened = 0
-                memory = None
-                display = None
-                # The observation text is the measured one (TPE-2 2026-12-03), except a
-                # google.* read that failed google_not_found (ADR-213 §24). Identical
-                # failure blocks are left out by the composer as duplicates; the decision
-                # call accepts that while the first copy is in the context (prepare()).
-                text, state, code, truncated = (
-                    failed_text(spec, failure_code(error)),
-                    "failed",
-                    failure_code(error),
-                    False,
-                )
-                # A failed step never reports an artifact.
-                stored = []
-            finally:
-                FETCH_FOCUS.reset(focus_token)
-            if spec.name == "web.fetch" and state == "completed":
-                # A page cannot be read again more narrowly, and the final answer reads
-                # only this text, so it gets the observation cap with the requested part
-                # kept (audit round 13, finding 9).
-                text, compacted = compact_tool_result(
-                    text, OBSERVATION_BYTES, page=focus
-                )
-            else:
-                text, cut = bound_observation(text)
-                truncated = truncated or cut
-                # A search that opened pages holds more than its snippets (ADR-233).
-                text, compacted = compact_tool_result(
-                    text,
-                    SEARCH_BYTES
-                    if spec.name == "web.search" and opened
-                    else COMPACT_EVIDENCE_BYTES,
-                )
-            observation = ToolObservation(
-                str(index),
-                spec.name,
-                state,
-                code,
-                text,
-                truncated or compacted,
-                memory=memory if isinstance(memory, dict) else None,
-                display=display if isinstance(display, dict) else None,
-            )
-            observations.append(observation)
-            self.note_read(spec.name, state)
-            step = {
-                "tool": spec.name,
-                "args": action.args,
-                "state": state,
-                "code": code,
-                "observation": text,
-            }
-            if spec.name == "web.search" and state == "completed" and found == 0:
-                # A search with no relevant hit brought no source data (empty_search).
-                step["empty"] = True
-            if (
-                spec.name == "code.run"
-                and state == "completed"
-                and isinstance(display, dict)
-                and display.get("status") != "completed"
-            ):
-                # The program ran but failed; the model may retry once (code_failed).
-                step["code_failed"] = True
-            action_history.append(step)
-            steps.append({"index": index, "tool": spec.name, "state": state})
-            artifacts.extend(stored)
-            if on_event:
-                await on_event("tool_result", observation)
-                for row in stored:
-                    await on_event("artifact", {"call_id": str(index), "row": row})
-            if host_answer and self.decision_only:
-                # The model had already chosen to answer; the host's save needs no second
-                # decision call, so the reply is written next (one CORE call fewer).
-                logger.info("agent_memory_host_answer step=%d", index)
-                note_unmade(observations, action_history, requested, alternatives)
-                note_unread(observations, action_history, owner_urls)
-                return AgentResult("", steps, observations, artifacts)
-        if cancel is not None and cancel.is_set():
-            raise AgentError("agent_cancelled", 499)
-        if (
-            self.decision_only
-            and action_history
-            and action_history[-1].get("state") in EXECUTED
-            and any(item.get("state") == "completed" for item in action_history)
-        ):
-            # The last allowed step ran and the turn holds a completed result (three typed
-            # pages and three requested files fill six steps): no decision call is left, so
-            # the loop ends as "answer" and the caller writes the reply from these results.
-            # A loop that ends on a rejection or never completed a step stays exhausted.
-            # A request to remember still gets the host's memory.remember call, as on every
-            # answer exit.
-            fallback = self.memory_fallback(
-                set(), {item["tool"] for item in action_history}, self.max_steps
-            )
-            if fallback is not None:
-                spec = self.registry.get(fallback.tool)
-                if spec is None:
-                    raise AgentError("agent_unknown_tool")
-                if self.mode == "propose" or effective_effect(spec) in {"W", "X"}:
-                    await self.stop_for_approval(
-                        self.max_steps,
-                        spec,
-                        fallback.args,
-                        observations,
-                        steps,
-                        on_event,
-                    )
-                await self.run_host_step(
-                    self.max_steps,
-                    spec,
-                    fallback.args,
-                    deadline,
-                    observations,
-                    steps,
-                    action_history,
-                    on_event,
-                )
-            logger.info("agent_budget_answer steps=%d", len(action_history))
-            note_unmade(observations, action_history, requested, alternatives)
-            note_unread(observations, action_history, owner_urls)
-            return AgentResult("", steps, observations, artifacts, exit="budget")
-        raise AgentError("agent_budget_exhausted", 422)

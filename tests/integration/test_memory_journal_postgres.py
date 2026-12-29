@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 from uuid import uuid4
 
 import pytest
@@ -18,6 +17,7 @@ from src.infrastructure.database.connection import (
     create_session_factory,
 )
 from src.infrastructure.repositories.memory_journal import PostgresMemoryJournal
+from tests.private_roots import ask_for_database
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 @pytest_asyncio.fixture
 async def memory_context():
     """Create only random owner probes and remove their child records/receipts/settings and conversations."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("existing app DATABASE_URL required")
     engine = create_database_engine()
     sessions = create_session_factory(engine)

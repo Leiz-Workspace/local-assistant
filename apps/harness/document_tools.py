@@ -21,7 +21,6 @@ import httpx
 
 from apps.api.services.files import file_io
 from apps.api.services.llama_gateway import GatewayError
-from apps.harness import assistant_flags
 from apps.harness.inference import IncompleteCompletion
 from apps.harness.tool_time import seconds_left
 from src.application.ports.inference import InferenceFailure
@@ -1460,7 +1459,8 @@ def reviewed(call, kind, decoded, plan, today):
         plan_wording.invented_amounts(content_texts(kind, decoded), review_source(call))
         if kind in ("docx", "md", "pptx")
         else (),
-        # A turn that read a source has its names checked by check_sources.
+        # ``sources`` is never set today, so check_sources does not run (ADR-248 section 9)
+        # and this check covers every turn.
         plan_wording.invented_people(content_texts(kind, decoded), people_source(call))
         if kind in ("docx", "md")
         and getattr(call, "sources", None) is None
@@ -1501,8 +1501,9 @@ DETAIL_SECONDS = 40
 async def detail_notes(tools, call, texts, review=()):
     """Lines on the details of a finished file that nobody gave, found by one CORE reading.
 
-    Only told, never deleted (ADR-233). A turn that read a source is left to check_sources, a
-    story may invent, and a check that fails costs nothing but its line.
+    Only told, never deleted (ADR-233). A turn that read a source is skipped, although
+    check_sources, which should cover it, does not run today (ADR-248 section 9). A story may
+    invent, and a check that fails costs nothing but its line.
     """
     ask = getattr(call, "owner_text", "")
     if (
@@ -2356,7 +2357,7 @@ async def planned_file(tools, owner, call, kind):
 
     if kind in ("docx", "pptx"):
         await picture_ask.settle(tools, call)
-    if kind == "docx" and assistant_flags.doc_templates():
+    if kind == "docx":
         request = owner_request(call)
         template = document_templates.choose_template(
             request, template_catalog.usable("word")

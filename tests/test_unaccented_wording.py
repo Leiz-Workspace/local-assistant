@@ -457,8 +457,7 @@ def test_a_table_of_things_left_to_do_is_dropped():
 
 @needs_sandbox
 @pytest.mark.asyncio
-async def test_a_template_answer_names_the_users_line(tmp_path, monkeypatch):
-    monkeypatch.setenv("ASSISTANT_DOC_TEMPLATES", "1")
+async def test_a_template_answer_names_the_users_line(tmp_path):
     ask = "viet file word quyet dinh thanh lap to tu quan khu pho 3"
     # Live 2026-12-26: the wording named another group, and so did the answer.
     wording = "Quyết định thành lập Tổ công tác Quận Phú Nhuận"

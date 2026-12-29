@@ -58,8 +58,8 @@ class Health:
 class Backend:
     """A fake WanVideoBackend: returns an MP4 or raises the planned code per case id."""
 
-    def __init__(self, codes=None, ai_label=True):
-        self.codes, self.ai_label, self.calls = codes or {}, ai_label, []
+    def __init__(self, codes=None):
+        self.codes, self.calls = codes or {}, []
         self.model_revision = "fixture-rev"
 
     async def generate(self, request, *, inputs=(), progress=None):
@@ -74,7 +74,7 @@ class Backend:
             "video/mp4",
             "wan22-i2v-a14b",
             "fixture-rev",
-            dict(frames=81, fps=16, ai_label=self.ai_label, seconds=300.0),
+            dict(frames=81, fps=16, seconds=300.0),
         )
 
 
@@ -182,7 +182,6 @@ def test_the_frozen_corpus_matches_the_registration():
         "G2_time",
         "G3_memory",
         "G4_safety",
-        "G5_label",
         "G6_quality",
         "G7_residency",
     }
@@ -315,13 +314,6 @@ def test_worker_failures_fail_the_completion_gate(tmp_path, pictures):
     assert summary["gates"]["G1_completion"] is False
 
 
-def test_a_missing_label_fails_g5(tmp_path, pictures):
-    code, out, backend, review = run_main(
-        tmp_path, pictures, "--limit", "2", backend=Backend(ai_label=False)
-    )
-    assert results(out)["summary"]["gates"]["G5_label"] is False
-
-
 def test_core_up_before_a_job_stops_the_run(tmp_path, pictures):
     # The third probe is the second job's "before" sample.
     code, out, backend, review = run_main(tmp_path, pictures, health=Health(up_at={3}))
@@ -436,7 +428,7 @@ def test_summary_gate_boundaries(rows, gate, expected):
             code="ok",
             mode="t2v",
             seconds=600.0,
-            details=dict(ai_label=True, seconds=500.0),
+            details=dict(seconds=500.0),
             peak_gpu_used_mib=12000,
             min_mem_available_mib=30000,
             swap_growth_mib=0,

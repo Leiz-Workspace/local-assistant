@@ -39,7 +39,7 @@ from src.application.services.special_literals import (
 
 logger = logging.getLogger(__name__)
 
-# The ten outbound bodies, plus the grounded frame precheck that bounds the excerpt body.
+# The outbound bodies: every function that posts one names its site here.
 SITES = frozenset(
     {
         "gateway_apply_template",
@@ -53,7 +53,6 @@ SITES = frozenset(
         "structured_excerpt",
         "core_vision_chat",
         "vision_ocr",
-        "grounded_precheck",
     }
 )
 # Never rendered into the prompt by the pinned template handler; literals stay and are counted.

@@ -8,7 +8,7 @@ import pytest
 from apps.harness import main as harness_main
 from apps.harness import routes
 from apps.harness.routes import agent_seconds, code_capability, data_attachments
-from src.application.services.tool_registry import CODE_RUN_SECONDS
+from src.application.services.tool_registry import EDIT_PLAN_RUN_SECONDS
 from src.infrastructure.code_sandbox import CodePolicy
 from tests.test_agent_create_tools import agent_client, answer
 from tests.test_product_harness import PREFIX, bearer
@@ -68,7 +68,7 @@ def test_outer_bound_adds_the_code_allowance_only_when_ready(monkeypatch):
     base = agent_seconds(SimpleNamespace(chat_tools=None))
     assert agent_seconds(service(None)) == base
     assert agent_seconds(service(stub(False))) == base
-    assert agent_seconds(service(stub(True))) == base + CODE_RUN_SECONDS
+    assert agent_seconds(service(stub(True))) == base + EDIT_PLAN_RUN_SECONDS
 
 
 def test_data_attachments_count_kept_and_inline_data_files():
@@ -110,9 +110,7 @@ def test_lifespan_builds_probes_and_closes_the_runner(
 ):
     monkeypatch.setenv(harness_main.CODE_RUN_ENV, "1")
     monkeypatch.setenv(harness_main.CODE_VENV_ENV, str(tmp_path / "absent-venv"))
-    client, _ = agent_client(
-        tmp_path, monkeypatch, [answer("Xong.")], documents=False, image=False
-    )
+    client, _ = agent_client(tmp_path, monkeypatch, [answer("Xong.")])
     with client:
         runner = client.app.state.code_runner
         assert runner is not None
@@ -130,9 +128,7 @@ def test_lifespan_builds_probes_and_closes_the_runner(
 
 def test_runner_is_off_by_default(auth_settings, tmp_path, monkeypatch):
     monkeypatch.delenv(harness_main.CODE_RUN_ENV, raising=False)
-    client, _ = agent_client(
-        tmp_path, monkeypatch, [answer("Xong.")], documents=False, image=False
-    )
+    client, _ = agent_client(tmp_path, monkeypatch, [answer("Xong.")])
     with client:
         assert client.app.state.code_runner is None
         status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
@@ -154,9 +150,7 @@ def test_runner_is_off_by_default(auth_settings, tmp_path, monkeypatch):
 def test_code_run_is_offered_only_when_ready_and_requested(
     auth_settings, tmp_path, monkeypatch, runner, prompt, offered
 ):
-    client, inference = agent_client(
-        tmp_path, monkeypatch, [answer("Xong.")], documents=False, image=False
-    )
+    client, inference = agent_client(tmp_path, monkeypatch, [answer("Xong.")])
     with client:
         client.app.state.code_runner = runner
         response = client.post(

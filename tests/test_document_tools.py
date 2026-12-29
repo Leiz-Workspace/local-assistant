@@ -185,8 +185,10 @@ async def test_docx_turn_plans_once_builds_and_stores_a_new_artifact(store, capl
     evidence = outcome.evidence.decode()
     assert row["id"] in evidence and "- KẾ HOẠCH DỰ ÁN" in evidence
     assert document_tools.UNTRUSTED in evidence and "Tool result: /docx" in evidence
+    # The writing library is asked first (ADR-238); no template of it was picked.
+    question, call = planner.calls
+    assert set(question["schema"]["properties"]) == {"words", "template", "question"}
     # One plan call: history kept, host task and the whole request in the last turn.
-    (call,) = planner.calls
     assert call["schema"] == without_east_asian(
         response_schema("docx", allow_images=False)
     )
@@ -623,14 +625,15 @@ async def test_docx_without_image_wording_offers_no_images(store):
     store.put(owner, picture.getvalue(), name="latest.png", tool="test.tool")
     planner = Planner(DOCUMENT_PLAN)
     outcome = await run_turn(
-        tools_for(store, planner), "/docx đơn xin nghỉ phép", owner=owner
+        tools_for(store, planner), "/docx Viết kế hoạch dự án Atlas", owner=owner
     )
     assert outcome.state == "done"
-    assert planner.calls[0]["schema"] == without_east_asian(
+    # The writing library's question came first.
+    assert planner.calls[1]["schema"] == without_east_asian(
         response_schema("docx", allow_images=False)
     )
     assert (
-        "No stored images are available" in planner.calls[0]["messages"][-1]["content"]
+        "No stored images are available" in planner.calls[1]["messages"][-1]["content"]
     )
 
 
@@ -867,9 +870,8 @@ def template_answer(identifier, **given):
 
 @needs_sandbox
 @pytest.mark.asyncio
-async def test_a_named_document_is_drawn_from_its_template(store, monkeypatch):
+async def test_a_named_document_is_drawn_from_its_template(store):
     """The planner only fills fields; invented facts are emptied and every gap is reported."""
-    monkeypatch.setenv("ASSISTANT_DOC_TEMPLATES", "1")
     owner = uuid4()
     planner = Planner(
         template_answer(
@@ -899,32 +901,27 @@ async def test_a_named_document_is_drawn_from_its_template(store, monkeypatch):
 
 @needs_sandbox
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "flag, request_text", [("0", LOAN), ("1", "Viết kế hoạch dự án Atlas")]
-)
-async def test_other_requests_keep_the_free_plan(
-    store, monkeypatch, flag, request_text
-):
-    """Flag off, or no document named: the same schema as before the library.
+async def test_other_requests_keep_the_free_plan(store):
+    """No document named: the same schema as before the library.
 
-    With the flag on CORE is first asked which kind of writing it is (ADR-238); an answer that
-    names none leaves the plan as it was.
+    CORE is first asked which kind of writing it is (ADR-238); an answer that names none
+    leaves the plan as it was.
     """
-    monkeypatch.setenv("ASSISTANT_DOC_TEMPLATES", flag)
     planner = Planner(DOCUMENT_PLAN)
-    outcome = await run_turn(tools_for(store, planner), f"/docx {request_text}")
+    outcome = await run_turn(
+        tools_for(store, planner), "/docx Viết kế hoạch dự án Atlas"
+    )
     assert outcome.state == "done"
-    # The plan is the first call, or the second behind the question of the writing library.
-    assert planner.calls[int(flag)]["schema"] == without_east_asian(
+    # The plan is the second call, behind the question of the writing library.
+    assert planner.calls[1]["schema"] == without_east_asian(
         response_schema("docx", allow_images=False)
     )
     assert "template" not in outcome.public(0)["result"]
 
 
 @pytest.mark.asyncio
-async def test_a_malformed_template_answer_stores_nothing(store, monkeypatch):
+async def test_a_malformed_template_answer_stores_nothing(store):
     """A value of the wrong shape is refused like any other invalid plan."""
-    monkeypatch.setenv("ASSISTANT_DOC_TEMPLATES", "1")
     owner = uuid4()
     planner = Planner(dict(template_answer("giay-vay-tien"), la="x"))
     outcome = await run_turn(tools_for(store, planner), f"/docx {LOAN}", owner=owner)

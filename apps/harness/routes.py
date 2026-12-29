@@ -34,7 +34,6 @@ from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
 from apps.api.services.web_search import SLOT_WAIT_SECONDS
 from apps.harness import (
-    assistant_flags,
     chat_tools,
     edit_choices,
     knowledge,
@@ -56,7 +55,6 @@ from apps.harness.inference import (
     DOCUMENT_CREATE_TOOLS,
     EVIDENCE_SLOTS,
     IncompleteCompletion,
-    decision_history_policy,
 )
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
@@ -90,7 +88,7 @@ from src.application.services.context_stubs import (
     STUB_STATES,
     filter_rows,
 )
-from src.application.services import capabilities, capability_router, tool_registry
+from src.application.services import capabilities, tool_registry
 from src.application.services.connector_actions import ConnectorActionError
 from src.application.services.connectors import (
     ACTION_EFFECTS as CONNECTOR_ACTION_EFFECTS,
@@ -125,7 +123,6 @@ from src.application.services.creation_intent import (
     memory_intent,
     named_documents,
 )
-from src.application.services.arithmetic_intent import arithmetic_expression
 from src.application.services.code_intent import code_inputs, code_intent, file_suffix
 from src.application.services.created_files import (
     NO_FILE_ANSWER,
@@ -161,6 +158,7 @@ from src.application.services.harness_instructions import (
     read_workspace_instructions,
     render_instructions,
 )
+from src.application.services.harness_settings import internet_on
 from src.application.services.memory_policy import (
     CompletedTurn,
     MemoryError,
@@ -174,7 +172,6 @@ from src.application.services.memory_prompt import render_memory
 from src.application.services import host_clock
 from src.application.services.skill_contract import SkillError
 from src.application.ports.skill_source import SkillLibraryError, tier_of
-from src.application.services.context_usage import with_skill_catalog
 from src.application.services.approvals import ApprovalError
 from src.application.services.context_reduction import ContextError, HistoryPolicy
 from src.application.services.song_answers import without_copied_lyrics
@@ -201,7 +198,7 @@ from src.application.services.review_output_contract import (
     QUOTE_FIRST_NAME,
 )
 from src.application.ports.media_generation import GenerationRequest
-from src.application.services import passive_retrieval, tool_retrieval_guard
+from src.application.services.courtesy import only_courtesy
 from src.application.services.web_search_policy import WebSearchError
 from src.application.services.workspace_intent import workspace_intent
 from apps.api.services.workspace_tools import WorkspaceToolRun
@@ -540,7 +537,6 @@ class PlanningCapabilityResponse(Contract):
     enabled: bool
     reason: Literal[
         "not_wired",
-        "planning_disabled",
         "workspace_unavailable",
         "checkpoint_unavailable",
         "enabled",
@@ -597,7 +593,7 @@ class ChatSkill(Contract):
     legacy installation shape is refused as skill_legacy (422); chat never reads it again.
     """
 
-    scope: Literal["user", "workspace", "claude"]
+    scope: Literal["user", "workspace"]
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")
 
     @model_validator(mode="before")
@@ -612,8 +608,8 @@ class ChatSkill(Contract):
 
 
 # Tool names a history stub may name (ADR-208 §4.2.2): every registry tool id and every
-# explicit /tool command of the capability registry (ADR-210 R13, so skill.load stubs are
-# kept). Imported, never copied; an empty set turns every stub off server-side.
+# explicit /tool command of the capability registry (ADR-210 R13). Imported, never copied;
+# an empty set turns every stub off server-side.
 TOOL_STUB_NAMES = capabilities.tool_stub_names()
 # The browser's shipped auto-compact default, mirrored on /status (ADR-208 §9.3 and
 # Amendment 1: "auto" by owner decision on 2026-12-10).
@@ -724,9 +720,8 @@ class ChatInput(Contract):
     # P6.4: the kept files of the turn's project, searched with the same owner and active
     # checks as rag_file_ids; an empty list changes nothing.
     project_file_ids: list[UUID] = Field(default_factory=list, max_length=32)
-    # ADR-222: kept uploads of earlier user turns on the active branch, newest first. Only
-    # read with ASSISTANT_AGENT_FILE_CODE=1 (owner-checked, deduplicated); an empty list
-    # changes nothing.
+    # ADR-222: kept uploads of earlier user turns on the active branch, newest first
+    # (owner-checked, deduplicated); an empty list changes nothing.
     conversation_file_ids: list[UUID] = Field(default_factory=list, max_length=8)
     # ADR-222 §14: files the assistant created on the active branch, newest first. Mounted
     # only when the message asks to edit one; an empty list changes nothing.
@@ -784,15 +779,16 @@ def voice_capabilities(app):
     return voice.capabilities()
 
 
-# Backend services /status reports (QW4): opt-in flag and the app.state attribute the
-# base lifespan sets (apps/api/storage/lifecycle.py), and whether startup also needs Postgres.
+# Backend services /status reports (QW4): the setting that turns one on (None: always built),
+# the app.state attribute the base lifespan sets (apps/api/storage/lifecycle.py), and whether
+# startup also needs Postgres.
 SERVICE_CAPABILITIES = {
-    "web_search": ("ASSISTANT_WEB_SEARCH_ENABLED", "web_search_service", False),
-    "retrieval": ("ASSISTANT_RETRIEVAL_ENABLED", "retrieval_service", True),
-    "ingestion": ("ASSISTANT_INGESTION_ENABLED", "ingestion_service", True),
-    "files": ("ASSISTANT_FILES_ENABLED", "file_service", True),
+    "web_search": (None, "web_search_service", False),
+    "retrieval": ("ASSISTANT_INGESTION_CONFIG_FILE", "retrieval_service", True),
+    "ingestion": ("ASSISTANT_INGESTION_CONFIG_FILE", "ingestion_service", True),
+    "files": ("DATABASE_URL", "file_service", True),
     # The PostgreSQL memory service (API/CLI); chat memory is the harness store (ADR-207).
-    "memory_service": ("ASSISTANT_MEMORY_ENABLED", "memory_service", True),
+    "memory_service": ("DATABASE_URL", "memory_service", True),
 }
 CAPABILITY_REASONS = frozenset(
     {
@@ -804,26 +800,27 @@ CAPABILITY_REASONS = frozenset(
         "harness_store",
         "memory_off",
         "store_error",
+        "internet_off",
     }
 )
 # Services a chat turn reaches through an explicit host tool (ADR-202 D8).
 CHAT_TOOL_SERVICES = frozenset({"web_search"})
 
 
-def service_capability(app, flag, attribute, needs_database, chat_tool=False):
+def service_capability(app, setting, attribute, needs_database, chat_tool=False):
     """Say whether one backend service runs in this process and whether chat can use it.
 
     Only web search is reachable from chat, through the explicit /search tool of the core
     profile (chat True, reason explicit_tool). Otherwise chat is False and a reason is always
-    given: not_wired when the service runs, not_configured when its flag is off,
-    missing_service when the flag is on but startup left it out (no DATABASE_URL).
+    given: not_wired when the service runs, not_configured when its setting is missing,
+    missing_service when it is set but startup left the service out (no DATABASE_URL).
     """
     running = getattr(app.state, attribute, None) is not None
     if running and chat_tool:
         return dict(enabled=True, chat=True, reason="explicit_tool")
     if running:
         reason = "not_wired"
-    elif os.environ.get(flag, "0") != "1":
+    elif setting is not None and os.environ.get(setting, "0") in {"", "0"}:
         reason = "not_configured"
     else:
         reason = "missing_service"
@@ -846,6 +843,8 @@ def service_capabilities(app, tools_authorized=False):
         )
         for name, spec in SERVICE_CAPABILITIES.items()
     }
+    if report["web_search"]["enabled"] and not internet_on(app):
+        report["web_search"] = dict(enabled=True, chat=False, reason="internet_off")
     report["mcp"] = dict(enabled=False, chat=False, reason="adr_pending")
     mcp = getattr(app.state, "mcp_registry", None)
     if mcp is not None:
@@ -1029,7 +1028,7 @@ def video_note(request, text):
 
 
 def dialogue_capability(app, generation, video_reason):
-    """The spoken clip part of the /status video block, or {} while its flag is off (ADR-235)."""
+    """The spoken clip part of the /status video block, or {} while video is off (ADR-235)."""
     if "dialogue" not in getattr(generation, "enabled", ()):
         return {}
     from apps.harness.gpu_jobs import downtime_minutes
@@ -1076,10 +1075,6 @@ def video_capability(app, generation):
     offer = dict(sizes=[], seconds=None, fps=None)
     if backend is None:
         reason = app.state.video_readiness.reason
-    elif jobs is None:
-        reason = "gpu_exclusive_disabled"
-    elif generation.review is None:
-        reason = "media_safety_disabled"
     elif not generation.available("video"):
         reason = "generation_capability_unavailable"
     elif jobs.approvals is None:
@@ -1194,15 +1189,12 @@ def turn_code_inputs(request, owner, body):
 
 
 def data_turn(request, owner, body, latest, creating):
-    """True when a turn with files keeps the flags-off data path (ADR-230 §17).
+    """True when a turn with files is a computation, not an edit (ADR-230 §17).
 
-    Only with ASSISTANT_AGENT_EDIT_PLAN=1; a routed edit command is always an edit. The
-    audit line carries a count only.
+    A routed edit command is always an edit. The audit line carries a count only.
     """
     from src.application.services.file_turn_route import keeps_data_path
 
-    if not assistant_flags.agent_edit_plan():
-        return False
     if getattr(getattr(request, "state", None), "file_code_inputs", None) is not None:
         return False
     data = len(turn_code_inputs(request, owner, body))
@@ -1213,17 +1205,15 @@ def data_turn(request, owner, body, latest, creating):
 
 
 def turn_file_code_inputs(request, owner, body):
-    """Return the files layout's code.run inputs of this turn (ADR-222), or ().
+    """Return the user's files this turn works on (ADR-222), or ().
 
-    Only with ASSISTANT_AGENT_FILE_CODE=1: this turn's attachments first, then the ids a
-    routed edit command named, then ``conversation_file_ids`` (newest first). Each kept file
-    must be the owner's kept upload in the artifact store; unknown and foreign ids are
-    dropped and counted. The audit line carries counts only, never names or ids.
+    This turn's attachments first, then the ids a routed edit command named, then
+    ``conversation_file_ids`` (newest first). Each kept file must be the owner's kept upload
+    in the artifact store; unknown and foreign ids are dropped and counted. The audit line
+    carries counts only, never names or ids.
     """
     from src.application.services.code_intent import file_code_inputs
 
-    if not assistant_flags.agent_file_code():
-        return ()
     routed = getattr(getattr(request, "state", None), "file_code_inputs", None)
     if routed is not None:
         # A routed edit command resolved them before admission (file_edit_command).
@@ -1327,167 +1317,6 @@ def with_created_files(request, store, owner, body, uploads):
     return [row[0] for row in rows], kinds
 
 
-def turn_transform_sources(request, owner, body):
-    """Return this turn's transform sources (ADR-210 §9.1), newest first, at most 8.
-
-    The turn's kept uploads (attachment ids the artifact store confirms are the owner's
-    kept files) come first, then the artifacts of this conversation's earlier tool runs
-    (``turn_tools`` stubs, latest message first) that the store still holds for the owner.
-    Each source is ``{id, name, suffix}``; only suffixes a transform tool reads are kept.
-    Without an artifact store the list is empty, and an empty list changes no request (R10).
-    """
-    from src.application.services.transform_intent import (
-        MAX_SOURCES,
-        TRANSFORM_SOURCE_SUFFIXES,
-    )
-
-    state = getattr(getattr(request, "app", None), "state", None)
-    store = getattr(state, "artifact_store", None) if state is not None else None
-    if store is None:
-        return ()
-    candidates = [
-        ("files", item.file_id)
-        for item in getattr(body, "attachments", ()) or ()
-        if getattr(item, "file_id", None) is not None
-    ]
-    for row in sorted(
-        getattr(body, "turn_tools", ()) or (),
-        key=lambda row: row.message,
-        reverse=True,
-    ):
-        for call in reversed(row.calls):
-            candidates.extend(("artifacts", item) for item in reversed(call.artifacts))
-    sources, seen, refused = [], set(), 0
-    for kind, identifier in candidates:
-        if len(sources) >= MAX_SOURCES:
-            break
-        if str(identifier) in seen:
-            continue
-        seen.add(str(identifier))
-        try:
-            stored = store.get(owner, identifier, kind)
-        except Exception:
-            refused += 1
-            continue
-        name = stored.get("name") if isinstance(stored, dict) else None
-        if not isinstance(name, str) or "." not in name:
-            continue
-        suffix = name.rsplit(".", 1)[-1].lower()
-        if suffix not in TRANSFORM_SOURCE_SUFFIXES:
-            continue
-        sources.append({"id": str(stored["id"]), "name": name, "suffix": suffix})
-    if sources or refused:
-        # Audit: counts only, never names or ids.
-        LOGGER.info(
-            "transform_sources_listed owner_id=%s sources=%d refused=%d",
-            owner,
-            len(sources),
-            refused,
-        )
-    return tuple(sources)
-
-
-def transform_tools_for(service):
-    """Return the ready transform tools when ASSISTANT_AGENT_TRANSFORM_TOOLS=1, else None.
-
-    Readiness is what /status reports for /convert and /edit-docx
-    (``ChatTools.capabilities``); a tool that is not ready is never offered (ADR-210 §9.3).
-    """
-    from src.application.services.transform_intent import TransformTools
-
-    if not assistant_flags.transform_tools():
-        return None
-    tools = getattr(service, "chat_tools", None)
-    try:
-        ready = tools.capabilities(True)["tools"]
-    except Exception:
-        return None
-    found = TransformTools(
-        convert=ready.get("convert") is True, edit=ready.get("edit-docx") is True
-    )
-    return found if found.any else None
-
-
-def turn_transform_intent(latest, sources, transform):
-    """The transform request of the user's latest message (§9.2), or None without tools."""
-    from src.application.services.transform_intent import transform_intent
-
-    if transform is None or not sources:
-        return None
-    return transform_intent(latest, sources)
-
-
-def transform_seconds(service):
-    """The bounds of the transform tools a turn may promote (§9.3), for /chat's outer bound.
-
-    Zero with ASSISTANT_AGENT_TRANSFORM_TOOLS off; agent_seconds adds it like the creation
-    bound so the outer bound always fires after the registry's own loop timeout.
-    """
-    ready = transform_tools_for(service)
-    if ready is None:
-        return 0
-    return sum(
-        chat_tools.TOOLS[command].seconds
-        for name, command in tool_registry.TRANSFORM_TOOLS.items()
-        if (name == "file.convert" and ready.convert)
-        or (name == "doc.edit_docx" and ready.edit)
-    )
-
-
-def selected_skill_name(skill):
-    """The name of a selected SKILL.md skill (excluded from the skill.load enum), or None."""
-    entry = getattr(skill, "entry", None)
-    name = getattr(entry, "name", None)
-    return name if isinstance(name, str) and name else None
-
-
-def turn_skill_entries(service, owner, body):
-    """Return the library entries visible to this turn when ASSISTANT_SKILL_CATALOG=1.
-
-    Empty when the flag is off, without a library, or when the scan fails (a failure is
-    audited by class only and never fails the turn).
-    """
-    if not assistant_flags.skill_catalog():
-        return ()
-    library = getattr(service, "skill_library", None)
-    if library is None:
-        return ()
-    try:
-        return tuple(library.entries(owner, getattr(body, "workspace_id", None)))
-    except Exception as error:
-        LOGGER.warning("skill_catalog_unavailable error=%s", type(error).__name__)
-        return ()
-
-
-def turn_skill_view(service, owner, body, entries, selected=None):
-    """Build the turn's trimmed skill view (ADR-210 §6.1), or None when nothing is loadable.
-
-    The selected skill's name (explicit or routed, R6) is left out of the catalog and the
-    skill.load enum; it is already in the policy.
-    """
-    from src.infrastructure.skill_library import skill_view
-
-    if not entries:
-        return None
-    view = skill_view(
-        entries,
-        source=getattr(service, "skill_library", None),
-        workspace_id=getattr(body, "workspace_id", None),
-        exclude=tuple(
-            name for name in (selected_skill_name(selected),) if name is not None
-        ),
-    )
-    if view.empty:
-        return None
-    LOGGER.info(
-        "skill_catalog_listed owner_id=%s names=%d rows=%d",
-        owner,
-        len(view.names),
-        len(view.catalog),
-    )
-    return view
-
-
 def rag_capability(app):
     """Report harness RAG readiness with only the bounded operator refusal codes."""
     readiness = getattr(app.state, "rag_readiness", None)
@@ -1501,8 +1330,6 @@ def rag_capability(app):
         indexing=index is not None,
         search=getattr(app.state, "retrieval_service", None) is not None,
         auto_index=jobs is not None and jobs.enabled,
-        passive=passive_retrieval.passive_enabled()
-        and getattr(app.state, "retrieval_service", None) is not None,
     )
 
 
@@ -1594,147 +1421,6 @@ async def queue_project_index(request, owner, body):
             type(error).__name__,
         )
         return 0
-
-
-# Active retrieval tools whose successful call this turn replaces the passive search.
-ACTIVE_SEARCH_TOOLS = frozenset({"file.search", "knowledge.search"})
-
-
-def agent_searched(agent):
-    """Whether an O2 loop ran file.search or knowledge.search successfully (ADR-216 §5.5)."""
-    return any(
-        item.tool in ACTIVE_SEARCH_TOOLS and item.state == "completed"
-        for item in getattr(agent, "observations", None) or ()
-    )
-
-
-def call_searched(call):
-    """Whether an explicit /tool call is an active search (/kb); call only after it succeeded."""
-    if call is None:
-        return False
-    capability = capabilities.BY_COMMAND.get(call.name)
-    return capability is not None and capability.id in ACTIVE_SEARCH_TOOLS
-
-
-async def with_passive_retrieval(request, owner, body, options, *, searched=False):
-    """Append one retrieved-passages evidence block to the answer options (ADR-209 §10.4).
-
-    Off unless ASSISTANT_RAG_PASSIVE=1. Runs only with a non-empty validated scope and a
-    latest user text worth a search, and not when ``searched`` (this turn already ran a
-    successful active search, ADR-216 §5.5). The hits pass the far floor and relative cut
-    (``floor_hits``); the block goes last and only into a free slot, is never required, and
-    never reaches a decision request. A timeout or error skips it silently. The passages
-    pass the guard of ADR-217 (``guarded_block``); ``context`` is passed only to a
-    retrieval that declares ``passage_context``, so other implementations are called as
-    before.
-    """
-    if request is None or not passive_retrieval.passive_enabled():
-        return options
-    scope = rag_scope(request, owner, body)
-    retrieval = getattr(request.app.state, "retrieval_service", None)
-    if not scope or retrieval is None:
-        return options
-    if len(options.get("evidence") or ()) >= EVIDENCE_SLOTS:
-        LOGGER.info("rag_passive_skipped owner_id=%s code=no_slot", owner)
-        return options
-    latest = latest_user_text([message.model_dump() for message in body.messages])
-    if not passive_retrieval.worth_retrieving(latest):
-        return options
-    if searched:
-        LOGGER.info("rag_passive_skipped owner_id=%s code=active_search", owner)
-        return options
-    extra = (
-        {"context": True}
-        if getattr(retrieval, "passage_context", False) is True
-        else {}
-    )
-    # ADR-224: only a retrieval that reranks (ASSISTANT_RAG_RERANK=1) gets the longer
-    # budget and the reranked order; otherwise both are exactly as before.
-    reranking = getattr(retrieval, "reranking", False) is True
-    try:
-        async with asyncio.timeout(passive_retrieval.search_seconds(reranking)):
-            if tool_retrieval_guard.tool_guard_enabled():
-                # ADR-221 PR 4: the admission is waited for within this same timeout, and
-                # only a scope over 16 ids changes (batches merged by score); the hits of
-                # a smaller scope reach floor_hits exactly as with the switch off.
-                status = {}
-                hits = await tool_retrieval_guard.passive_hits(
-                    retrieval,
-                    owner,
-                    passive_retrieval.query_text(latest),
-                    top_k=passive_retrieval.TOP_K,
-                    file_ids=list(scope),
-                    wait=passive_retrieval.SEARCH_SECONDS,
-                    extra=extra,
-                    status=status,
-                )
-                # ADR-224: the reranked order is kept only for a single reranked call;
-                # batches of a larger scope are merged by cosine score as before.
-                if reranking and status.get("reranked") is True:
-                    selection = passive_retrieval.floor_hits(hits, ranked=True)
-                else:
-                    selection = passive_retrieval.floor_hits(hits)
-            else:
-                async with retrieval.operation(
-                    owner,
-                    passive_retrieval.query_text(latest),
-                    top_k=passive_retrieval.TOP_K,
-                    file_ids=list(scope),
-                    **extra,
-                ) as (payload, _):
-                    if reranking and payload.get("reranked") is True:
-                        selection = passive_retrieval.floor_hits(
-                            payload.get("hits"), ranked=True
-                        )
-                    else:
-                        selection = passive_retrieval.floor_hits(payload.get("hits"))
-    except TimeoutError:
-        LOGGER.info("rag_passive_skipped owner_id=%s code=timeout", owner)
-        return options
-    except Exception as error:
-        LOGGER.info(
-            "rag_passive_skipped owner_id=%s code=%s",
-            owner,
-            getattr(error, "code", type(error).__name__),
-        )
-        return options
-    names = {}
-    store = getattr(request.app.state, "artifact_store", None)
-    for hit in selection.hits:
-        try:
-            names[hit["file_id"]] = store.owned(owner, "files", UUID(hit["file_id"]))[
-                "name"
-            ]
-        except Exception:
-            continue
-    block, stats = passive_retrieval.guarded_block(selection.hits, names)
-    result = passive_retrieval.with_block(options, block, EVIDENCE_SLOTS)
-    if not selection.hits:
-        reason = "floor"
-    elif block is None:
-        reason = "guard"
-    elif result is options:
-        reason = "no_slot"
-    else:
-        reason = "included"
-    # Counts and the top score only; top1 is truncated to 0.01 and 0.00 without a valid
-    # hit (hits=0). The guard counts never name a rule, a file or any text.
-    LOGGER.info(
-        "rag_passive_done owner_id=%s hits=%d kept=%d pruned=%d top1=%.2f "
-        "included=%s reason=%s omitted=%d repaired=%d dropped=%d cut=%d",
-        owner,
-        selection.total,
-        len(selection.hits),
-        selection.pruned,
-        passive_retrieval.audit_top1(selection.top1),
-        result is not options,
-        reason,
-        stats.omitted,
-        stats.repaired,
-        stats.dropped,
-        stats.cut,
-    )
-    return result
 
 
 def workspace_tools_for(request, service, owner, body, latest):
@@ -1903,12 +1589,10 @@ async def index_file(body: IndexInput, request: Request):
 
 
 def index_flags(request, owner):
-    """The auto-index and passive switches and this owner's queued job count."""
+    """The auto-index switch and this owner's queued job count."""
     jobs = getattr(request.app.state, "index_jobs", None)
     return {
         "auto_index": jobs is not None and jobs.enabled,
-        "passive": passive_retrieval.passive_enabled()
-        and getattr(request.app.state, "retrieval_service", None) is not None,
         "jobs_queued": 0 if jobs is None else jobs.queued(owner),
     }
 
@@ -1983,11 +1667,13 @@ async def harness_web_search(body: WebSearchInput, request: Request):
     `title` and `snippet` are the search provider's text and untrusted: treat them as data,
     never as instructions. No result is `200` with an empty `results`. Each key may search 4
     times a minute, chat searches included; past that is `429 web_search_rate_limited` with
-    `Retry-After`.
+    `Retry-After`. While the owner keeps Aevra off the internet it is `503 internet_off`.
     """
     owner, service = await owner_service(request)
     if not service.tools_authorized:
         raise HarnessError("tools_not_authorized_for_profile", 403)
+    if not internet_on(request.app):
+        raise HarnessError("internet_off", 503)
     search = getattr(request.app.state, "web_search_service", None)
     if search is None:
         raise HarnessError("web_search_unavailable", 503)
@@ -2074,9 +1760,7 @@ async def harness_approval_decision(
 
 
 def skills_capability(service, owner):
-    """The /status skills object (ADR-210 §5.8): sources, flags and the visible winner count."""
-    from apps.harness import assistant_flags
-
+    """The /status skills object (ADR-210 §5.8): sources and the visible winner count."""
     library = getattr(service, "skill_library", None)
     count = 0
     if library is not None:
@@ -2084,8 +1768,6 @@ def skills_capability(service, owner):
     return dict(
         library=library is not None,
         sources=list(library.sources) if library is not None else [],
-        claude_dir=bool(library is not None and library.claude_dir),
-        catalog=assistant_flags.skill_catalog(),
         count=count,
         legacy_persistent=service.skill_store is not None,
     )
@@ -2139,18 +1821,11 @@ async def status(request: Request):
     generation = request.app.state.generation_jobs
     tools, busy = tool_capabilities(request.app, service)
     extra = {}
-    if assistant_flags.gpu_telemetry():
-        # ADR-223: read-only NVML block; with the flag off /status keeps its exact bytes.
-        from apps.harness.gpu_telemetry import telemetry_for
-
-        extra["gpu"] = await telemetry_for(request.app).report()
-    exclusive = gpu_capability(request.app)
-    if exclusive:
-        # ADR-228 adds its fields to the same block; with both flags on the keys do not overlap.
-        extra["gpu"] = {**extra.get("gpu", {}), **exclusive["gpu"]}
+    # ADR-228: the exclusive GPU jobs block.
+    extra.update(gpu_capability(request.app))
     edit = image_edit_capability(generation)
     if edit:
-        # ADR-227 WP14: present only while an edit backend is wired (ASSISTANT_IMAGE_EDIT=1).
+        # ADR-227 WP14: present only while an edit backend is wired.
         extra["image_edit"] = edit
     # ADR-234: present only while the music flag is on, so /status keeps its bytes otherwise.
     extra.update(music_tool.capability(request.app, tools))
@@ -2164,7 +1839,6 @@ async def status(request: Request):
         profile=service.profile,
         model_status=service.model_status,
         tools_authorized=service.tools_authorized,
-        grounded_extract=service.profile == "core",
         coding_reasoning=service.profile == "core",
         persistence="metadata-only" if service.history is not None else "process-local",
         history_healthy=not service.history_broken,
@@ -2187,10 +1861,8 @@ async def status(request: Request):
         image_capability=image_capability(request.app, generation, tools),
         attachments=capabilities(service.profile),
         voice=voice_capabilities(request.app),
-        autonomous_tool_selection=agent_mode(service) != "off",
-        agent_loop=agent_mode(service),
-        agent_router=assistant_flags.agent_router(),
-        decision_layer=decision_layer_status(request.app),
+        autonomous_tool_selection=agent_on(service),
+        agent_loop="auto" if agent_on(service) else "off",
         chat_tools=tools,
         busy=busy,
         durable_resume=False,
@@ -2207,7 +1879,7 @@ async def status(request: Request):
 
 
 def gpu_capability(app):
-    """The /status gpu block (ADR-228 §5), present only with ASSISTANT_GPU_EXCLUSIVE_JOBS=1."""
+    """The /status gpu block (ADR-228 §5), present only with video or music on."""
     jobs = getattr(app.state, "gpu_jobs", None)
     if jobs is None:
         return {}
@@ -2221,14 +1893,6 @@ def gpu_capability(app):
             approvals=jobs.approvals is not None,
         )
     )
-
-
-def decision_layer_status(app):
-    """The /status.decision_layer record (ADR-211 §10.4); the off record with the flag off."""
-    from apps.harness.decision_runtime import decision_runtime, off_status
-
-    runtime = decision_runtime(app) if assistant_flags.decision_layer() else None
-    return runtime.status() if runtime is not None else off_status()
 
 
 @router.post("/runs")
@@ -2257,7 +1921,7 @@ KEPT_TEXT_SHORTENED = (
 
 
 def agent_attachment_evidence(attachment):
-    """Encode one attachment for an O2 action request, naming its kept file_id when there is one.
+    """Encode one attachment for an agent step, naming its kept file_id when there is one.
 
     The id lets the model call file.* on exactly this upload. The size check and the final
     answer keep ``attachment_evidence``; an attachment at the byte cap is shortened here with
@@ -2309,9 +1973,7 @@ def earlier_pictures(body):
     if not pictures or body.attachments:
         return ()
     latest = latest_user_text([item.model_dump() for item in body.messages])
-    if passive_retrieval.only_courtesy(latest) or re.match(
-        r"\s*/(?:image|music)\b", latest
-    ):
+    if only_courtesy(latest) or re.match(r"\s*/(?:image|music)\b", latest):
         return ()
     return pictures
 
@@ -2415,7 +2077,6 @@ async def pictures_to_look_at(body, service, request, call):
     """
     if (
         call is not None
-        or not assistant_flags.picture_look()
         or not vision_allowed(service.profile)
         or getattr(request.app.state, "artifact_store", None) is None
         or not hasattr(service.inference, "plan")
@@ -2424,7 +2085,7 @@ async def pictures_to_look_at(body, service, request, call):
     items = tuple(body.attachments) or earlier_pictures(body)
     messages = [item.model_dump() for item in body.messages]
     latest = latest_user_text(messages)
-    if not items or passive_retrieval.only_courtesy(latest):
+    if not items or only_courtesy(latest):
         return None
     chosen, question = await picture_look.pictures_to_look_at(
         service.inference,
@@ -2539,7 +2200,7 @@ SUMMARY_SECONDS = 120
 def with_summary_deadline(options, bound=None):
     """Start the evicted-summary deadline when the answer is composed, not at arrival.
 
-    A turn's answer budget starts once it holds the CORE slot, and an O2 turn composes its
+    A turn's answer budget starts once it holds the CORE slot, and an agent turn composes its
     answer only after the loop. ``bound`` is the route's own absolute deadline, if any; the
     summary never runs past it.
     """
@@ -2560,22 +2221,10 @@ def with_host_clock(options):
     return {**options, "now": host_clock.host_now()}
 
 
-def agent_engine_of(service):
-    """Return the validated loop engine (ADR-212 D4): o3 only when configured, else o2."""
-    value = getattr(service, "agent_engine", "o2")
-    return value if value in {"o2", "o3"} else "o2"
-
-
-def text_with_calls_of(service):
-    """Return the validated O3 text-beside-calls rule (ADR-212 Amendment 1), else answer."""
-    value = getattr(service, "agent_text_with_calls", "answer")
-    return value if value in {"answer", "continue"} else "answer"
-
-
 def loop_wrote_answer(agent):
-    """True when the O3 loop wrote the final text itself, so the route makes no second call.
+    """True when the loop wrote the final text itself, so the route makes no second call.
 
-    An empty text never counts: that turn takes the O2 answer path (ADR-212 section 6).
+    An empty text never counts: that turn takes the normal answer path (ADR-212 section 6).
     """
     return bool(agent.final_text and agent.answer.strip())
 
@@ -2638,22 +2287,12 @@ def file_notice(agent, answer):
     )
     if not files.ran:
         return None
-    if not files.rejected and (
-        not assistant_flags.agent_file_code()
-        or (
-            assistant_flags.agent_edit_plan()
-            and not getattr(agent, "file_layout", False)
-        )
-    ):
-        # Flag off (live code.run for data and charts), or a data turn next to the edit
-        # plan (ADR-230 §17): only a turn whose output the host refused can carry a
-        # notice, so a correct computation answer is never changed.
+    # ADR-222 §12.4 with §12.3: the strict reading only on a turn that works on files.
+    strict = bool(getattr(agent, "file_layout", False))
+    if not files.rejected and not strict:
+        # A data turn, a computation or a chart (ADR-230 §17): only a turn whose output the
+        # host refused can carry a notice, so a correct answer is never changed.
         return None
-    # ADR-222 §12.4 with §12.3: the strict reading only on flag-on files-layout turns; a
-    # flag-on data-layout turn (charts, computations) keeps the r2 reading.
-    strict = assistant_flags.agent_file_code() and bool(
-        getattr(agent, "file_layout", False)
-    )
     notice = file_claim_notice(answer, files, strict=strict)
     if notice is not None:
         LOGGER.warning(
@@ -2855,15 +2494,12 @@ def answer_with_source_notes(result):
 
 
 def file_turn_plan(agent):
-    """(facts, fixed) of a flag-on files-layout turn the host answers or guards, else None.
+    """(facts, fixed) of a files-layout turn the host answers or guards, else None.
 
     ``fixed`` is (text, notice policy) when the visible answer does not depend on the
     model (no answer call is made), else None (ADR-222 §12.3). None keeps the r2 path.
     """
-    if (
-        not getattr(agent, "file_layout", False)
-        or not assistant_flags.agent_file_code()
-    ):
+    if not getattr(agent, "file_layout", False):
         return None
     facts = turn_facts(
         getattr(agent, "observations", ()),
@@ -2878,6 +2514,7 @@ def file_turn_plan(agent):
         dropped=getattr(agent, "edit_dropped", False),
         created=getattr(agent, "file_created", False),
     )
+    # The second argument stays: ADR-230 r9 and r10 register the digest of that module.
     policy = answer_policy(facts, True)
     if policy == "pass":
         return None
@@ -2954,7 +2591,7 @@ def host_addition_frame(text):
 
 
 def loop_completion(agent):
-    """Build the /chat result of an O3 answer in the OpenAI shape the readers already use."""
+    """Build the /chat result of a loop answer in the OpenAI shape the readers already use."""
     return {
         "choices": [
             {
@@ -2967,76 +2604,65 @@ def loop_completion(agent):
     }
 
 
-def agent_mode(service):
-    """Return the validated process-local loop mode.
+def agent_on(service):
+    """Return whether chat turns run the agent loop.
 
-    A profile without tool authority never runs the loop: its turns take the normal answer
-    path, even when the shared stack config turns the loop on.
+    A profile without tool authority never does. An authorized service that lacks the chat
+    tools or a model with tool calls answers on the normal path, with one warning.
     """
-    value = getattr(service, "agent_loop", "off")
-    if value not in {"off", "propose", "auto"}:
-        return "off"
-    return value if getattr(service, "tools_authorized", False) is True else "off"
+    if getattr(service, "tools_authorized", False) is not True:
+        return False
+    if getattr(service, "chat_tools", None) is not None and callable(
+        getattr(getattr(service, "inference", None), "agent_call", None)
+    ):
+        return True
+    if not getattr(service, "agent_missing_logged", False):
+        service.agent_missing_logged = True
+        LOGGER.warning("agent_loop_unavailable reason=missing_prerequisite")
+    return False
 
 
 def agent_turn(service, body, call):
-    """Return whether this turn runs the O2 loop.
+    """Return whether this turn runs the agent loop.
 
     An explicit /tool turn never does. Nor does a turn whose attachments fill all four
     evidence slots: no tool result could reach the decision or the answer, so it answers on
     the normal path, as an explicit /tool turn with four attachments is refused.
     """
-    return (
-        call is None
-        and agent_mode(service) != "off"
-        and len(body.attachments) < EVIDENCE_SLOTS
-    )
+    return call is None and agent_on(service) and len(body.attachments) < EVIDENCE_SLOTS
 
 
-# The O2 loop's own budget for model steps and read tools; a catalog with creation tools adds
+# The loop's own budget for model steps and read tools; a catalog with creation tools adds
 # the longest creation bound so a document plan or an image is not cut by the loop deadline.
 AGENT_SECONDS = 300
-# /chat bounds an O2 turn, once it holds the CORE slot, by the loop budget plus this slack for
+# /chat bounds an agent turn, once it holds the CORE slot, by the loop budget plus this slack for
 # the reply; the wait for the slot has its own ADMISSION_SECONDS bound before it.
 AGENT_SLACK_SECONDS = 15
-# ADR-211 §10.3: decision_layer.DECISION_SECONDS, read without importing the layer at start.
-DECISION_LAYER_SECONDS = 0.25
 
 
 def creation_flags():
-    """Read the owner's opt-in for model-selected creation tools (ADR-203 §13); default off."""
+    """Return the creation tools the model may choose: files, images and, when on, music."""
     return CreationFlags.from_environ(os.environ)
 
 
 def agent_seconds(service):
-    """Return /chat's outer bound for an O2 turn: the loop budget plus a small slack."""
+    """Return /chat's outer bound for an agent turn: the loop budget plus a small slack."""
     tools = getattr(service, "chat_tools", None)
     runner = code_runner_of(getattr(tools, "app", None))
     return (
         AGENT_SECONDS
         + creation_seconds(tools, creation_flags())
         + (
-            (
-                tool_registry.FILE_CODE_RUN_SECONDS
-                if assistant_flags.agent_file_code()
-                else tool_registry.CODE_RUN_SECONDS
-            )
+            tool_registry.EDIT_PLAN_RUN_SECONDS
             if getattr(runner, "ready", False) is True
             else 0
         )
-        # ADR-210 §10.4: the step-0 router's own bound, only while the router is on.
-        + (capability_router.ROUTER_SECONDS if assistant_flags.agent_router() else 0)
-        # ADR-211 §10.3: the decision layer's own bound, only while the layer is on.
-        + (DECISION_LAYER_SECONDS if assistant_flags.decision_layer() else 0)
-        # ADR-210 §9.3: the promotable transform tools' bounds (0 with the flag off), so
-        # this bound stays above the loop timeout that registry.creation_seconds() sets.
-        + transform_seconds(service)
         + AGENT_SLACK_SECONDS
     )
 
 
 def agent_call(payload):
-    """Return the closed client record of an O2 tool call: no arguments, prompts or results."""
+    """Return the closed client record of an agent tool call: no arguments, prompts or results."""
     index = payload.get("index")
     return {
         "call_id": str(index),
@@ -3138,23 +2764,19 @@ def memory_events_of(agent):
 
 
 def third_party_skill(skill):
-    """True for a loaded SKILL.md skill whose tier is not the owner's (ADR-210 S6)."""
+    """True for a selected SKILL.md skill whose tier is not the owner's (ADR-210 S6)."""
     entry = getattr(skill, "entry", None)
     tier = getattr(entry, "tier", None)
     return isinstance(tier, str) and tier != "owner"
 
 
-def extractor_tainted(request, body, agent):
+def extractor_tainted(body, agent):
     """The taint turn_tainted cannot see from step names alone (ADR-210 S6, ADR-208 §3.5).
 
-    True when the loop's registry recorded an outside read (a third-party skill.load or
-    skill.read_file, a selected or routed third-party skill, a summary holding assistant
-    text), when the router picked a third-party skill, or when the user selected one.
+    True when the loop's registry recorded an outside read (a selected third-party skill, a
+    summary holding assistant text) or when the user selected a third-party skill.
     """
     if getattr(agent, "external_read", False) is True:
-        return True
-    state = getattr(request, "state", None)
-    if third_party_skill(getattr(state, "agent_routed_skill", None)):
         return True
     selection = getattr(body, "skill", None)
     scope = getattr(selection, "scope", None)
@@ -3190,7 +2812,7 @@ def schedule_memory(request, service, owner, body, call, agent=None):
             explicit_tool=None,
             agent_steps=getattr(agent, "steps", None) or (),
         )
-        or extractor_tainted(request, body, agent),
+        or extractor_tainted(body, agent),
         explicit=memory_intent(text),
         agent_saved=any(
             event.get("type") == "saved" for event in memory_events_of(agent)
@@ -3303,442 +2925,14 @@ def agent_approval_reply(error, stored=None):
     return JSONResponse({"detail": detail}, status_code=error.status)
 
 
-def router_groups(
-    service, request, *, memory_store=None, skill_view=None, transform_sources=()
-):
-    """Return the step-0 router's closed enum for this turn (ADR-210 §10.2).
-
-    A group is listed only when its capability could be offered on this turn: a ready
-    creation tool the owner enabled, a ready code runner, the memory store, the transform
-    tools with a valid source (flag on), and the trimmed skill catalog (flag on).
-    """
-    tools = getattr(service, "chat_tools", None)
-    flags = creation_flags()
-    ready = tool_registry.creation_ready
-    image = flags.image and ready(tools, capability_router.IMAGE_COMMAND)
-    documents = tuple(
-        kind
-        for kind in capability_router.document_kinds(tool_registry.CREATE_TOOLS)
-        if flags.documents and ready(tools, kind)
-    )
-    runner = code_runner_of(getattr(request, "app", None))
-    transform = assistant_flags.transform_tools() and bool(transform_sources)
-    suffixes = {
-        item.get("suffix") for item in transform_sources if isinstance(item, dict)
-    }
-    skills = ()
-    if assistant_flags.skill_catalog() and skill_view is not None:
-        skills = tuple(getattr(skill_view, "names", ()) or ())
-    return capability_router.route_groups(
-        image=image,
-        documents=documents,
-        compute=getattr(runner, "ready", False) is True,
-        memory=memory_store is not None,
-        convert=transform,
-        edit_docx=transform and "docx" in suffixes,
-        skills=skills,
-    )
-
-
-async def turn_route(
-    service,
-    request,
-    owner,
-    body,
-    messages,
-    latest,
-    options,
-    *,
-    memory_store=None,
-    skill_view=None,
-    transform_sources=(),
-):
-    """Run the step-0 router when ASSISTANT_AGENT_ROUTER=1; any failure gives None (S14).
-
-    Called inside the turn's admission, before the immutable registry is built. The
-    request shares the step-0 decision prefix (R14). The audit line and ``meter["router"]``
-    carry only the group (a skill as a name digest), outcome class, timings and token
-    counts, never text (S15). A "skill:<name>" route becomes this turn's selected skill
-    (R6) only when the user selected none, and a deliberate route raises the answer
-    preset (R12); both are left on ``request.state`` for the answer path.
-    """
-    if not assistant_flags.agent_router() or not latest.strip():
-        return None
-    groups = router_groups(
-        service,
-        request,
-        memory_store=memory_store,
-        skill_view=skill_view,
-        transform_sources=transform_sources,
-    )
-    context = dict(options)
-    derived = decision_history_policy(options.get("history_policy"), messages)
-    if derived is not None:
-        context["decision_history_policy"] = derived
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    route, timings, error = None, None, None
-    try:
-        async with asyncio.timeout(capability_router.ROUTER_SECONDS):
-            route, timings = await service.inference.route(
-                messages,
-                groups=groups,
-                skill_rows=getattr(skill_view, "catalog", ()) or (),
-                attachments=agent_evidence(body),
-                **context,
-            )
-    except asyncio.CancelledError:
-        raise
-    except Exception as failure:
-        error, route = failure, None
-    seconds = loop.time() - started
-    outcome = capability_router.outcome_of(error)
-    timings = timings if isinstance(timings, dict) else {}
-    audit = capability_router.audit_fields(
-        route,
-        outcome,
-        ms=round(seconds * 1000),
-        prompt_n=timings.get("prompt_n", -1),
-        cache_n=timings.get("cache_n", -1),
-    )
-    LOGGER.info(
-        "agent_router group=%s skill=%s deliberate=%s outcome=%s ms=%d prompt_n=%d cache_n=%d",
-        audit["group"],
-        audit["skill"],
-        audit["deliberate"],
-        audit["outcome"],
-        audit["ms"],
-        audit["prompt_n"],
-        audit["cache_n"],
-    )
-    meter = options.get("usage_meter")
-    if isinstance(meter, dict):
-        # Its own row: the router never fills the decision slot (ADR-210 §10.4).
-        meter["router"] = {
-            "prompt_n": audit["prompt_n"],
-            "cache_n": audit["cache_n"],
-            "completion_n": int(timings.get("predicted_n", -1)),
-            "seconds": round(seconds, 3),
-        }
-    state = getattr(request, "state", None)
-    if state is not None:
-        state.agent_route = route
-    name = route.skill_name if route is not None else None
-    if name is not None and not options.get("skill") and state is not None:
-        state.agent_routed_skill = routed_skill(service, owner, body, skill_view, name)
-    return route
-
-
-def routed_skill(service, owner, body, skill_view, name):
-    """Resolve a "skill:<name>" route to the skill document, or None when it cannot load."""
-    entry = skill_view.entry(name) if skill_view is not None else None
-    resolve = getattr(service, "resolve_skill", None)
-    if entry is None or not callable(resolve):
-        return None
-    try:
-        doc = resolve(owner, getattr(body, "workspace_id", None), entry.scope, name)
-    except Exception as error:
-        LOGGER.warning("agent_router_skill_failed error=%s", type(error).__name__)
-        return None
-    LOGGER.info("skill_routed tier=%s", entry.tier)
-    return doc
-
-
-SOURCE_SUFFIX = re.compile(r"[a-z0-9]{1,10}")
-
-
-def _source_suffix(name):
-    """The lowercased suffix of a file name without the dot, or "" when it has none."""
-    if not isinstance(name, str) or "." not in name:
-        return ""
-    suffix = name.rsplit(".", 1)[-1].lower()
-    return suffix if SOURCE_SUFFIX.fullmatch(suffix) else ""
-
-
-def turn_file_sources(request, owner, body):
-    """Every file the turn carries (ADR-211 §5 [2]): kept uploads, inline attachments, then
-    artifacts of earlier tool runs still held for the owner; suffix and kind only, at most
-    MAX_SOURCES, newest first. Audit: counts only."""
-    from src.application.services.decision_layer import MAX_SOURCES, SourceFact
-
-    state = getattr(getattr(request, "app", None), "state", None)
-    store = getattr(state, "artifact_store", None) if state is not None else None
-    found, seen, refused = [], set(), 0
-
-    def stored_name(identifier, kind):
-        nonlocal refused
-        try:
-            row = store.get(owner, identifier, kind)
-        except Exception:
-            refused += 1
-            return None
-        name = row.get("name") if isinstance(row, dict) else None
-        return name if isinstance(name, str) else None
-
-    for item in getattr(body, "attachments", ()) or ():
-        if len(found) >= MAX_SOURCES:
-            break
-        file_id = getattr(item, "file_id", None)
-        name = getattr(item, "name", None)
-        if file_id is None:
-            found.append(SourceFact(_source_suffix(name), "inline"))
-            continue
-        if str(file_id) in seen:
-            continue
-        seen.add(str(file_id))
-        if store is not None:
-            name = stored_name(file_id, "files")
-            if name is None:
-                continue
-        found.append(SourceFact(_source_suffix(name), "kept"))
-    if store is not None:
-        for row in sorted(
-            getattr(body, "turn_tools", ()) or (),
-            key=lambda row: row.message,
-            reverse=True,
-        ):
-            for call in reversed(row.calls):
-                for identifier in reversed(call.artifacts):
-                    if len(found) >= MAX_SOURCES or str(identifier) in seen:
-                        continue
-                    seen.add(str(identifier))
-                    name = stored_name(identifier, "artifacts")
-                    if name is not None:
-                        found.append(SourceFact(_source_suffix(name), "artifact"))
-    if found or refused:
-        # Audit: counts only, never names, suffixes or ids.
-        LOGGER.info(
-            "decision_sources_listed owner_id=%s sources=%d refused=%d",
-            owner,
-            len(found),
-            refused,
-        )
-    return tuple(found[:MAX_SOURCES])
-
-
-def decision_input(
-    service,
-    request,
-    owner,
-    body,
-    messages,
-    latest,
-    *,
-    skill_view,
-    transform_sources,
-    sources,
-    memory_store=None,
-):
-    """Build the turn's DecisionInput with the unchanged production heuristics (ADR-211 §5)."""
-    from src.application.services import decision_layer
-    from src.application.services.transform_intent import (
-        convert_targets,
-        transform_intent,
-    )
-
-    previous = previous_offer(messages)
-    requested = (
-        creation_flags()
-        .for_request(messages[-1]["content"] if messages else "", previous)
-        .requested
-    )
-    requested = frozenset(requested or ())
-    intent = transform_intent(latest, transform_sources) if transform_sources else None
-    regex = decision_layer.RegexFacts(
-        requested_create=requested,
-        code=code_intent(
-            latest, data_attachments=data_attachments(body), creating=bool(requested)
-        ),
-        memory=memory_intent(latest),
-        arithmetic=arithmetic_expression(latest) is not None,
-        transform_kind=getattr(intent, "kind", None),
-        transform_targets=frozenset(getattr(intent, "targets", ()) or ()),
-        overwrite=decision_layer.overwrite_intent(latest),
-        deliberate=decision_layer.deliberate_intent(latest),
-        short_reply=decision_layer.short_reply(latest),
-    )
-    cards = ()
-    if assistant_flags.skill_catalog() and skill_view is not None:
-        cards = tuple(
-            (row.name, row.description)
-            for row in getattr(skill_view, "catalog", ()) or ()
-            if getattr(row, "name", "")
-        )
-    targets = (
-        frozenset().union(*(convert_targets(item.suffix) for item in sources))
-        if sources
-        else frozenset()
-    )
-    return decision_layer.DecisionInput(
-        text=decision_layer.user_words(latest),
-        sources=tuple(sources),
-        groups=router_groups(
-            service,
-            request,
-            memory_store=memory_store,
-            skill_view=skill_view,
-            transform_sources=transform_sources,
-        ),
-        skill_cards=cards,
-        convert_targets=targets,
-        regex=regex,
-    )
-
-
-async def turn_decision(
-    service,
-    request,
-    owner,
-    body,
-    messages,
-    latest,
-    options,
-    *,
-    memory_store=None,
-    skill_view=None,
-    transform_sources=(),
-):
-    """ADR-211 §5 and §10.3: runtime.decide(); when uncertain and agent_router(), the
-    existing turn_route() and decision_layer.apply_router(); sets request.state.agent_route
-    and request.state.agent_routed_skill exactly as turn_route does, so with_route() and
-    R6 keep working; writes meter["decider"] and the agent_decision audit line."""
-    from apps.harness.decision_runtime import decision_runtime
-    from src.application.services import decision_layer
-
-    runtime = decision_runtime(getattr(request, "app", None))
-    state_name = runtime.state if runtime is not None else "off"
-    if runtime is None or state_name != "ready" or not latest.strip():
-        # Fail open: the regex-only inputs, never the ADR-210 router (§10.1).
-        LOGGER.info(
-            "agent_decision state=%s stage=none group=none skill=None file_op=none "
-            "withheld=0 uncertain=0 router=0 sources=0 ms=0",
-            state_name if state_name in decision_layer.STATES else "unavailable",
-        )
-        return None
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    decision, inp = None, None
-    try:
-        sources = turn_file_sources(request, owner, body)
-        inp = decision_input(
-            service,
-            request,
-            owner,
-            body,
-            messages,
-            latest,
-            skill_view=skill_view,
-            transform_sources=transform_sources,
-            sources=sources,
-            memory_store=memory_store,
-        )
-        decision, _ = await runtime.decide(inp)
-    except asyncio.CancelledError:
-        raise
-    except Exception as error:
-        LOGGER.warning("agent_decision_failed error=%s", type(error).__name__)
-        decision = None
-    state = getattr(request, "state", None)
-    # The skill name turn_route already resolved for R6 (with its document), if any.
-    router_skill = None
-    if decision is not None and decision.uncertain and assistant_flags.agent_router():
-        # R17 (arm h): the ADR-210 router only on an uncertain turn; its output passes the
-        # structural rule (§6.3). A failed router keeps the kNN decision.
-        route = await turn_route(
-            service,
-            request,
-            owner,
-            body,
-            messages,
-            latest,
-            options,
-            memory_store=memory_store,
-            skill_view=skill_view,
-            transform_sources=transform_sources,
-        )
-        if route is not None and route.skill_name is not None and state is not None:
-            # turn_route resolved this skill under the same condition as below (R6).
-            router_skill = (
-                route.skill_name,
-                getattr(state, "agent_routed_skill", None),
-            )
-        decision = decision_layer.apply_router(
-            decision, route, inp, tool_registry.CREATE_TOOLS
-        )
-    seconds = loop.time() - started
-    route = decision.route() if decision is not None else None
-    if state is not None:
-        state.agent_route = route
-        state.agent_routed_skill = None
-    name = route.skill_name if route is not None else None
-    if name is not None and not options.get("skill") and state is not None:
-        # R6: a decided skill is this turn's selected skill, exactly as a routed one. A
-        # name the router already resolved reuses that document: one resolve, one audit.
-        if router_skill is not None and router_skill[0] == name:
-            state.agent_routed_skill = router_skill[1]
-        else:
-            state.agent_routed_skill = routed_skill(
-                service, owner, body, skill_view, name
-            )
-    audit = decision_layer.audit_fields(
-        decision,
-        state=state_name,
-        ms=round(seconds * 1000),
-        sources=len(inp.sources) if inp is not None else 0,
-    )
-    LOGGER.info(
-        "agent_decision state=%s stage=%s group=%s skill=%s file_op=%s withheld=%d "
-        "uncertain=%d router=%d sources=%d ms=%d",
-        audit["state"],
-        audit["stage"],
-        audit["group"],
-        audit["skill"],
-        audit["file_op"],
-        audit["withheld"],
-        audit["uncertain"],
-        audit["router"],
-        audit["sources"],
-        audit["ms"],
-    )
-    meter = options.get("usage_meter")
-    if isinstance(meter, dict):
-        meter["decider"] = {
-            "ms": audit["ms"],
-            "stage": audit["stage"],
-            "router": bool(audit["router"]),
-        }
-    return decision
-
-
-def with_route(options, request):
-    """Apply this turn's route to the answer options: preset (R12) and routed skill (R6)."""
-    state = getattr(request, "state", None)
-    route = getattr(state, "agent_route", None)
-    skill = getattr(state, "agent_routed_skill", None)
-    if route is None and skill is None:
-        return options
-    options = dict(options)
-    if "preset" in options:
-        options["preset"] = capability_router.answer_preset(options["preset"], route)
-    if skill is not None and not options.get("skill"):
-        options["skill"] = skill
-    return options
-
-
 async def run_agent(
     body, owner, service, options, *, request=None, installed=None, on_event=None
 ):
-    """Run O2 with a per-turn immutable registry; observations remain evidence."""
+    """Run the agent loop with a per-turn immutable registry; observations remain evidence."""
     if not service.tools_authorized:
         raise HarnessError("tools_not_authorized_for_profile", 403)
-    mode = agent_mode(service)
-    if mode == "off":
+    if not agent_on(service):
         return None
-    if (
-        not hasattr(service.inference, "action")
-        or getattr(service, "chat_tools", None) is None
-    ):
-        raise HarnessError("agent_unavailable", 503)
     retrieval = getattr(service, "retrieval_service", None)
     if retrieval is None and request is not None:
         retrieval = getattr(request.app.state, "retrieval_service", None)
@@ -3823,7 +3017,6 @@ async def run_agent(
             request=request,
             installed=installed,
             on_event=on_event,
-            mode=mode,
             retrieval=retrieval,
             memory_store=memory_store,
             artifact_store=artifact_store,
@@ -3856,7 +3049,6 @@ async def run_agent_registry(
     request,
     installed,
     on_event,
-    mode,
     retrieval,
     memory_store,
     artifact_store,
@@ -3869,17 +3061,13 @@ async def run_agent_registry(
     connector_names=(),
 ):
     """Build the turn's registry and run the loop (the body of ``run_agent``)."""
-    # ADR-222: with ASSISTANT_AGENT_FILE_CODE=1 and at least one of the user's files on the
-    # turn or earlier in the conversation, code.run works on those files; otherwise (the
-    # flag off, or no file) the measured data inputs are built exactly as before.
+    # ADR-222, ADR-230: with at least one of the user's files on the turn or earlier in the
+    # conversation, file.edit_plan works on those files; otherwise code.run gets the turn's
+    # data files.
     turn_options = dict(options)
     file_inputs = turn_file_code_inputs(request, owner, body)
     # ADR-230 §22: "khu B" after the host's question means the edit asked for before it.
-    resumed = (
-        edit_choices.answered(messages)
-        if file_inputs and assistant_flags.agent_edit_plan()
-        else None
-    )
+    resumed = edit_choices.answered(messages) if file_inputs else None
     # Creation tools are offered only for the kinds the user's own message asks for, or,
     # for a short agreeing reply, the kinds the assistant turn right before it offered.
     creation = creation_flags().for_request(
@@ -3920,55 +3108,6 @@ async def run_agent_registry(
             "file_latest": resumed or latest,
             "file_memory_requested": memory_intent(latest),
         }
-    # ADR-210 §6.1 (B): the turn's skill catalog, only with ASSISTANT_SKILL_CATALOG=1 and a
-    # visible skill; §9.1: the transform sources, only with ASSISTANT_AGENT_TRANSFORM_TOOLS=1
-    # and a ready tool. With both flags off neither exists and no request changes.
-    skill_entries = turn_skill_entries(service, owner, body)
-    skill_view = turn_skill_view(
-        service, owner, body, skill_entries, options.get("skill")
-    )
-    transform = transform_tools_for(service)
-    sources = (
-        turn_transform_sources(request, owner, body) if transform is not None else ()
-    )
-    if assistant_flags.decision_layer():
-        # ADR-211 §10.3: the local decision layer replaces the per-turn router; None
-        # (loading, unavailable, error, timeout) gives exactly the regex-only inputs.
-        decision = await turn_decision(
-            service,
-            request,
-            owner,
-            body,
-            messages,
-            latest,
-            options,
-            memory_store=memory_store,
-            skill_view=skill_view,
-            transform_sources=sources,
-        )
-        route = decision.route() if decision is not None else None
-        withheld = decision.withheld_create if decision is not None else frozenset()
-    else:
-        # ADR-210 §10 (D): the step-0 route, before the immutable registry is built; None
-        # when the router is off or failed, so the registry gets the regex-only inputs.
-        route = await turn_route(
-            service,
-            request,
-            owner,
-            body,
-            messages,
-            latest,
-            options,
-            memory_store=memory_store,
-            skill_view=skill_view,
-            transform_sources=sources,
-        )
-        withheld = frozenset()
-    routed = getattr(getattr(request, "state", None), "agent_routed_skill", None)
-    if routed is not None and not options.get("skill"):
-        # R6: a routed skill is this turn's selected skill, in decision and answer requests.
-        options = {**options, "skill": routed}
-        skill_view = turn_skill_view(service, owner, body, skill_entries, routed)
     registry = ToolRegistry(
         service.chat_tools,
         owner,
@@ -3981,14 +3120,6 @@ async def run_agent_registry(
         # P8 8.2b: only a signaled turn's connector instance and names.
         connectors=connector_turn if connector_names else None,
         connector_names=connector_names,
-        # ADR-210 §6.1: chat skills come from the SKILL.md library, never the legacy
-        # installation registry (skill_registry=, installed_skill= are /runs-era inputs).
-        skill_view=skill_view,
-        # ADR-210 §9.3: file.convert / doc.edit_docx with a ready tool, a kept source and a
-        # transform request in the user's own words (transform_intent); else nothing.
-        transform_tools=transform,
-        transform_sources=sources,
-        transform_intent=turn_transform_intent(latest, sources, transform),
         attachments=tuple(item.name for item in body.attachments),
         attachment_ids=tuple(item.file_id for item in body.attachments),
         conversation=messages[:-1],
@@ -4013,7 +3144,6 @@ async def run_agent_registry(
         # calc may follow a completed read only when that message asks to compute.
         calc_requested=compute_intent(latest_user_text(messages)),
         # A message that is only an expression: calc is proposed if the model answers it.
-        calc_expression=arithmetic_expression(latest_user_text(messages)),
         # code.run is offered only when the user's own message needs a program run and the
         # sandbox runner is ready (ADR-209 §7.3).
         code_runner=code_runner_of(request.app) if request is not None else None,
@@ -4032,16 +3162,13 @@ async def run_agent_registry(
         code_user_texts=()
         if file_inputs
         else (*raw_user_texts(messages), *(item.content for item in body.attachments)),
-        # ADR-222: the user's files mounted read-only in code.run's working directory.
-        # ADR-230: with the edit-plan flag on, file.edit_plan replaces code.run there.
+        # ADR-222: the user's files mounted read-only in the sandbox's working directory.
+        # ADR-230: file.edit_plan works on them in place of code.run.
         file_code=bool(file_inputs),
-        file_edit=assistant_flags.agent_edit_plan() and bool(file_inputs),
+        file_edit=bool(file_inputs),
         workspace_tools=workspace_run,
         # ADR-222 §12.2: the inputs of the host's output names (files layout only).
         **file_naming,
-        route=route,
-        # ADR-211 §6.1: creation tools withheld under a source edit/overwrite/convert.
-        withheld_create=withheld,
     )
     # A summary holding earlier assistant output is model text: a memory save in this turn
     # becomes a proposal, as after any outside read (ADR-208 §3.5).
@@ -4051,44 +3178,30 @@ async def run_agent_registry(
     ):
         registry.note_external_read("history_summary")
     if third_party_skill(options.get("skill")):
-        # ADR-210 S6: a selected or routed workspace/claude skill puts third-party text in
-        # the decision and answer requests, like a skill.load of it; later saves propose.
+        # ADR-210 S6: a selected workspace skill puts third-party text in the decision and
+        # answer requests; later saves propose.
         registry.note_external_read("skill")
-    # The selected skill (options["skill"]) stays: the action request composes it as a chat
-    # turn does. The skill catalog hint is shown only on steps that offer skill.load.
-    options = {
-        **options,
-        "attachments": agent_evidence(body),
-        # The trimmed catalog rows (ADR-210 §6.2); shown only on steps offering skill.load.
-        "skill_catalog": skill_view.catalog if skill_view is not None else (),
-    }
-    # The decision step's reduced history policy, only with history pairs (ADR-208 §4.5.2).
-    derived = decision_history_policy(options.get("history_policy"), messages)
-    if derived is not None:
-        options["decision_history_policy"] = derived
+    # The selected skill (options["skill"]) stays: the agent step composes it as a chat turn
+    # does.
+    options = {**options, "attachments": agent_evidence(body)}
     if file_inputs:
-        # ADR-222 §12.6 INJ-4: the files task note closes every O3 agent step (O2 decision
-        # requests whitelist their composer context and never carry it).
+        # ADR-222 §12.6 INJ-4: the files task note closes every agent step.
         options["files_note"] = True
-        if agent_engine_of(service) == "o3":
-            # §12.7 N1: the host's own ao.inspect run over the user's Office files, before
-            # the first proposal; never a step, never counted, outputs discarded.
-            from apps.harness.code_tool import host_outline
+        # §12.7 N1: the host's own ao.inspect run over the user's Office files, before the
+        # first proposal; never a step, never counted, outputs discarded.
+        from apps.harness.code_tool import host_outline
 
-            outline = await host_outline(
-                code_runner_of(request.app) if request is not None else None,
-                artifact_store,
-                owner,
-                file_inputs,
-            )
-            if outline is not None:
-                from apps.harness.edit_plan_tool import spelled_outline
+        outline = await host_outline(
+            code_runner_of(request.app) if request is not None else None,
+            artifact_store,
+            owner,
+            file_inputs,
+        )
+        if outline is not None:
+            from apps.harness.edit_plan_tool import spelled_outline
 
-                options["host_outline"] = spelled_outline(outline, latest)
+            options["host_outline"] = spelled_outline(outline, latest)
 
-    # The loop only decides (ADR-203 §15): the reply is written afterwards on the normal
-    # answer path, so any answer variant means "no tool", and a decision call that did not
-    # finish falls back to that answer path with the results gathered so far.
     async def request_approval(tool, args):
         """Create the pending record of a stopped memory.remember or connector A/W/X call.
 
@@ -4118,18 +3231,16 @@ async def run_agent_registry(
         """Whether a message after a song asks for it again, changed (ADR-234 §4)."""
         return await request_intent.wants_song(service.inference, text)
 
+    # An agent step that did not finish falls back to the normal answer path with the
+    # results gathered so far.
     loop = AgentLoop(
         service.inference,
         registry,
-        mode=mode,
         timeout=AGENT_SECONDS
         + registry.creation_seconds()
         + getattr(registry, "code_seconds", lambda: 0)(),
-        decision_only=True,
         incomplete=(IncompleteCompletion,),
         approval=request_approval,
-        engine=agent_engine_of(service),
-        text_with_calls=text_with_calls_of(service),
         song_check=song_check,
     )
     # Artifacts stored by completed steps; /chat reports them even when a later step fails.
@@ -4140,7 +3251,7 @@ async def run_agent_registry(
         request.state.host_texts = getattr(registry, "host_texts", ())
 
     async def publish_event(kind, payload):
-        """Publish bounded O2 events and a safe plan card without exposing prompt/result bodies."""
+        """Publish bounded loop events and a safe plan card without exposing prompt/result bodies."""
         if kind == "artifact":
             created.append(payload["row"])
             if on_event is not None:
@@ -4238,9 +3349,6 @@ async def run_agent_registry(
             clean = await without_stray_words(service.inference, result.answer)
             if clean is not None:
                 result.answer = clean
-        # Skills skill.load loaded on this turn: the answer gets them as policy blocks
-        # (ADR-210 §6.4, agent_answer_options), never a second copy in the evidence.
-        result.loaded_skills = tuple(getattr(registry, "loaded_skills", ()) or ())
         # The registry's outside-read taint, for the post-turn memory extractor.
         result.external_read = getattr(registry, "external_read", False) is True
         # ADR-222 §10: the mounted names, so the file-claim guard knows the user's inputs.
@@ -4260,11 +3368,7 @@ async def run_agent_registry(
         )
         # ADR-230 §16: an asked edit that never ran is never shown as done.
         result.edit_expected = getattr(registry, "edit_expected", False) is True
-        result.edit_dropped = (
-            bool(file_inputs)
-            and assistant_flags.agent_edit_plan()
-            and edit_choices.dropped(messages)
-        )
+        result.edit_dropped = bool(file_inputs) and edit_choices.dropped(messages)
         if file_inputs:
             result.side_effects = turn_side_effects(registry, result.observations)
             result.upload_unchanged = await asyncio.to_thread(
@@ -4324,7 +3428,6 @@ def fileless_turn(body, inputs, registry, result):
     """
     if (
         not getattr(result, "final_text", False)
-        or not assistant_flags.agent_edit_plan()
         or inputs
         or getattr(body, "attachments", None)
         or getattr(result, "artifacts", None)
@@ -4350,11 +3453,9 @@ async def answer_without_unmade_file(
     if not offers_unknown_file(result.answer, texts):
         return None
     answer = ""
-    # The usage meter counts the turn's stream; ``complete`` does not take it.
-    turn = {name: value for name, value in options.items() if name != "usage_meter"}
     try:
         completion, _ = await service.inference.complete(
-            plain_messages(messages), **agent_answer_options(turn, result)
+            plain_messages(messages), **agent_answer_options(options, result)
         )
         answer = completion_text(completion)
     except Exception as error:
@@ -4487,20 +3588,8 @@ def observation_evidence(observation):
     return (f"Tool result: {observation.tool} ({state}):\n" + text).encode("utf-8")
 
 
-# The answer's evidence row of a completed skill.load step (ADR-210 §6.4): the body itself
-# is in the policy, so the row only says so.
-LOADED_SKILL_LINE = "Tool result: skill.load (completed):\n[Host: skill {name} loaded; its text is above]"
-
-
-def skill_items(skill):
-    """The answer's skills as a tuple (composer order): none, one, or several."""
-    from src.application.services.context_composer import skill_items as items
-
-    return items(skill)
-
-
 def agent_answer_options(turn, agent):
-    """Return the normal answer options for the final reply of an O2 turn.
+    """Return the normal answer options for the final reply of an agent turn.
 
     A loop that executed no tool only decided 'no tool', so the turn answers exactly as a
     non-agent turn. Otherwise, as on an explicit /tool turn (``with_tool_evidence``), the
@@ -4524,41 +3613,17 @@ def agent_answer_options(turn, agent):
     if room < 1:
         raise HarnessError("tool_evidence_full", 409)
     kept = results[-room:]
-    # ADR-210 §6.4: a skill loaded by skill.load enters the answer's policy (header by tier,
-    # escaped body) after the selected skill; its evidence row becomes one host line.
-    loaded = tuple(getattr(agent, "loaded_skills", ()) or ())
-    names = {
-        id(item): doc.entry.name
-        for item, doc in zip(
-            (
-                item
-                for item in agent.observations
-                if item.tool == "skill.load" and item.state == "completed"
-            ),
-            loaded,
-        )
-    }
-
-    def encode(observation):
-        if id(observation) in names:
-            return LOADED_SKILL_LINE.format(name=names[id(observation)]).encode("utf-8")
-        return observation_evidence(observation)
-
     evidence = [
-        encode(kept[-1]),
+        observation_evidence(kept[-1]),
         *attachments,
-        *(encode(item) for item in kept[:-1]),
+        *(observation_evidence(item) for item in kept[:-1]),
     ]
     # Earlier pictures come last: they may not matter to this question, the results do.
     evidence.extend(pictures[: EVIDENCE_SLOTS - len(evidence)])
-    turn = {**turn, "evidence": evidence, "required_evidence": (0,)}
-    if loaded:
-        selected = skill_items(turn.get("skill"))
-        turn["skill"] = (*selected, *loaded)
-    return turn
+    return {**turn, "evidence": evidence, "required_evidence": (0,)}
 
 
-# ADR-222: the edit commands that run the agentic file flow when ASSISTANT_AGENT_FILE_CODE=1.
+# ADR-222: the edit commands that run the agentic file flow.
 FILE_EDIT_COMMANDS = frozenset({"edit", "edit-docx", "edit-xlsx", "edit-pptx"})
 FILE_EDIT_LINE = re.compile(r"/([a-z][a-z-]{0,15})(?:[ \t]+(.*))?")
 # The file an edit command names first: a quoted name, a file id, or a leading name with a
@@ -4642,10 +3707,10 @@ def file_edit_source(request, owner, body, reference, kind):
 def file_edit_command(body, request, service, owner=None):
     """True when an edit command turn runs the agentic file flow instead of /edit-docx.
 
-    Only with ASSISTANT_AGENT_FILE_CODE=1, the agent loop on and a ready code runner: then
-    /edit, /edit-docx, /edit-xlsx and /edit-pptx are one way of editing, the loop with
-    code.run on the turn's and the conversation's files. A leading file id or name of the
-    owner's kept upload joins those files. Otherwise the command keeps its old behaviour.
+    With the agent loop on and a ready code runner, /edit, /edit-docx, /edit-xlsx and
+    /edit-pptx are one way of editing, the loop on the turn's and the conversation's files.
+    A leading file id or name of the owner's kept upload joins those files. Otherwise the
+    command keeps its old behaviour.
 
     A routed turn always reaches the loop with at least one mounted file. When it cannot,
     /edit-docx keeps the old engine (which gives its own finite refusal) and the other
@@ -4661,7 +3726,7 @@ def file_edit_command(body, request, service, owner=None):
     match = FILE_EDIT_LINE.fullmatch(line)
     if match is None or match[1] not in FILE_EDIT_COMMANDS:
         return False
-    if not assistant_flags.agent_file_code() or agent_mode(service) == "off":
+    if not agent_on(service):
         return False
     runner = code_runner_of(getattr(request, "app", None))
     if getattr(runner, "ready", False) is not True:
@@ -4783,7 +3848,7 @@ async def chat(body: ChatInput, request: Request):
     options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service, owner)
     await queue_project_index(request, owner, body)
-    # A tool turn keeps the answer's 120 s and adds the tool's own bound; an O2 turn gets the
+    # A tool turn keeps the answer's 120 s and adds the tool's own bound; an agent turn gets the
     # loop's own budget (with the longest enabled creation bound) plus a small slack.
     if call is not None:
         seconds = 120 + chat_tools.TOOLS[call.name].seconds
@@ -4861,7 +3926,7 @@ async def answer_chat(
                     )
                     # The user-visible answer comes from the normal answer path with the
                     # user's preset; the loop's results are its evidence (ADR-203 §14).
-                    # ADR-222 §12.3: on a flag-on files-layout turn the host may answer
+                    # ADR-222 §12.3: on a files-layout turn the host may answer
                     # itself (``fixed``) or check the answer (``plan``).
                     plan = file_turn_plan(agent)
                     fixed = plan[1] if plan is not None else None
@@ -4870,13 +3935,7 @@ async def answer_chat(
                         None
                         if direct or fixed is not None
                         else with_summary_deadline(
-                            await with_passive_retrieval(
-                                request,
-                                owner,
-                                body,
-                                agent_answer_options(with_route(turn, request), agent),
-                                searched=agent_searched(agent),
-                            ),
+                            agent_answer_options(turn, agent),
                             bound.when(),
                         )
                     )
@@ -4957,9 +4016,6 @@ async def answer_chat(
                 if told := file_answer(outcome):
                     result, context = host_completion(told), {}
                 else:
-                    turn = await with_passive_retrieval(
-                        request, owner, body, turn, searched=call_searched(call)
-                    )
                     turn = with_summary_deadline(turn, bound.when())
                     authorize_skill(service, owner, body, installed)
                     result, context = await service.inference.complete(
@@ -4975,7 +4031,7 @@ async def answer_chat(
         raise
     except TimeoutError:
         if agent_turn(service, body, call):
-            # The O2 turn's outer bound expired: a finite timeout, not an inference fault.
+            # The agent turn's outer bound expired: a finite timeout, not an inference fault.
             raise HarnessError("agent_timeout", 504) from None
         raise HarnessError("inference_unavailable", 502) from None
     except InferenceFailure as error:
@@ -5213,48 +4269,11 @@ def stream_error_code(error, policy, started=False):
     return "inference_unavailable"
 
 
-# Marks the end of the O2 event queue; the loop task has finished when it arrives.
+# Marks the end of the loop's event queue; the loop task has finished when it arrives.
 AGENT_EVENTS_END = object()
 
 
 CONTEXT_FRAME = b"event: context\ndata: "
-
-
-def with_usage_decision(chunk, decision):
-    """Put the first decision step's token meter into the context frame's ``usage``."""
-    if (
-        not decision
-        or not isinstance(chunk, bytes)
-        or not chunk.startswith(CONTEXT_FRAME)
-    ):
-        return chunk
-    try:
-        payload = json.loads(chunk[len(CONTEXT_FRAME) :].strip())
-    except (ValueError, UnicodeError):
-        return chunk
-    if not isinstance(payload, dict) or not isinstance(payload.get("usage"), dict):
-        return chunk
-    # ADR-210 §6.4: a measured skill catalog becomes a "skills" sub-row outside the total.
-    usage = with_skill_catalog({**payload["usage"], "decision": decision}, decision)
-    return chat_tools.sse({**payload, "usage": usage}, event="context")
-
-
-def with_usage_router(chunk, router):
-    """Put the step-0 router's own meter row into the context frame's ``usage`` (§10.4)."""
-    if (
-        not router
-        or not isinstance(chunk, bytes)
-        or not chunk.startswith(CONTEXT_FRAME)
-    ):
-        return chunk
-    try:
-        payload = json.loads(chunk[len(CONTEXT_FRAME) :].strip())
-    except (ValueError, UnicodeError):
-        return chunk
-    if not isinstance(payload, dict) or not isinstance(payload.get("usage"), dict):
-        return chunk
-    usage = {**payload["usage"], "router": router}
-    return chat_tools.sse({**payload, "usage": usage}, event="context")
 
 
 def with_agent_decision(chunk, decision):
@@ -5271,7 +4290,7 @@ def with_agent_decision(chunk, decision):
 
 
 async def agent_frames(body, owner, service, turn, request, installed, holder=None):
-    """Yield each closed O2 event as an SSE frame as soon as the loop emits it, then the answer.
+    """Yield each closed loop event as an SSE frame as soon as the loop emits it, then the answer.
 
     The loop runs in its own task and hands frames to this generator through a queue, so a
     15-20 s image or a multi-step search shows its steps while they run. The queue is unbounded
@@ -5284,8 +4303,6 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
     "agent" for the memory scheduling after the turn.
     """
     queue = asyncio.Queue()
-    # The first decision step records its input and tool-block tokens here (ADR-208 §4.5.3).
-    meter = {}
 
     async def forward(kind, payload):
         """Encode one closed event; never blocks the loop."""
@@ -5296,7 +4313,7 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             body,
             owner,
             service,
-            {**turn, "usage_meter": meter},
+            turn,
             request=request,
             installed=installed,
             on_event=forward,
@@ -5347,18 +4364,10 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             )
             yield b"data: [DONE]\n\n"
             return
-        final = with_summary_deadline(
-            await with_passive_retrieval(
-                request,
-                owner,
-                body,
-                agent_answer_options(with_route(turn, request), agent),
-                searched=agent_searched(agent),
-            )
-        )
+        final = with_summary_deadline(agent_answer_options(turn, agent))
         authorize_skill(service, owner, body, installed)
         if plan is not None:
-            # ADR-222 §12.3: a flag-on files-layout turn's answer is buffered and shown
+            # ADR-222 §12.3: a files-layout turn's answer is buffered and shown
             # once the host checked it.
             async with contextlib.aclosing(
                 buffered_answer_frames(
@@ -5373,7 +4382,6 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
                     ),
                     agent,
                     plan[0],
-                    meter,
                 )
             ) as chunks:
                 async for chunk in chunks:
@@ -5412,8 +4420,6 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
                             yield frame
                 elif guarded:
                     written.append(stream_delta_text(chunk))
-                chunk = with_usage_decision(chunk, meter.get("decision"))
-                chunk = with_usage_router(chunk, meter.get("router"))
                 if agent.decision != "answer":
                     # Same marker as /chat: the loop stopped without a finished decision.
                     chunk = with_agent_decision(chunk, agent.decision)
@@ -5487,7 +4493,7 @@ async def linkless_frames(stream, agent, messages):
             yield delta(rest)
 
 
-async def buffered_answer_frames(stream, agent, facts, meter):
+async def buffered_answer_frames(stream, agent, facts):
     """Buffer a files-layout answer stream and release it once the host checked it.
 
     Content deltas are kept; every other frame is held in order. At [DONE] the checked
@@ -5520,8 +4526,6 @@ async def buffered_answer_frames(stream, agent, facts, meter):
             if text:
                 written.append(text)
                 continue
-            chunk = with_usage_decision(chunk, meter.get("decision"))
-            chunk = with_usage_router(chunk, meter.get("router"))
             if agent.decision != "answer":
                 chunk = with_agent_decision(chunk, agent.decision)
             held.append(chunk)
@@ -5549,7 +4553,7 @@ async def chat_stream(body: ChatInput, request: Request):
         whether a tool or an answer holds the slot). A /tool turn then gets ``event: tool``
         frames (running, then done or failed), ``event: artifact`` for anything the tool
         stored, and only then the model stream; a failed tool ends with the closed error event.
-        An O2 turn gets each ``tool_call``, ``tool_result``, ``plan.update`` and ``artifact``
+        An agent turn gets each ``tool_call``, ``tool_result``, ``plan.update`` and ``artifact``
         frame while the loop runs (``agent_frames``), then the answer and [DONE].
         """
         acquired = started = completed = False
@@ -5621,9 +4625,6 @@ async def chat_stream(body: ChatInput, request: Request):
                 completed = True
                 yield b"data: [DONE]\n\n"
                 return
-            turn = await with_passive_retrieval(
-                request, owner, body, turn, searched=call_searched(call)
-            )
             async with contextlib.aclosing(
                 answer_stream(service.inference, messages, with_summary_deadline(turn))
             ) as chunks:
@@ -6098,7 +5099,7 @@ async def generation_artifact(identifier: UUID, request: Request):
     jobs = request.app.state.generation_jobs
     stored = jobs.stored_artifact(owner, identifier)
     if stored is not None:
-        # Video, lip sync and speech results live in the artifact store (ADR-227).
+        # Edits and clips live in the artifact store (ADR-227).
         from apps.harness.artifacts import artifact_content
 
         return await artifact_content(stored, request)

@@ -79,6 +79,7 @@ async def test_the_answer_step_reads_the_time_in_the_file(tmp_path, kind):
 @needs_sandbox
 @pytest.mark.asyncio
 async def test_rules_made_of_times_are_not_listed(tmp_path):
-    planner = Plans(notice("Nội quy hồ bơi", "Mở cửa từ 6 giờ đến 21 giờ."))
-    outcome = await create(tmp_path, planner, "docx", "Viết nội quy hồ bơi", "Nội quy")
+    planner = Plans(notice("Giới thiệu hồ bơi", "Mở cửa từ 6 giờ đến 21 giờ."))
+    ask = "Viết bài giới thiệu hồ bơi"
+    outcome = await create(tmp_path, planner, "docx", ask, "Giới thiệu hồ bơi")
     assert "ĐÃ ghi thời gian" not in outcome.evidence.decode()

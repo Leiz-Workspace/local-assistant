@@ -57,6 +57,10 @@ class Core:
                     headers={"content-type": "text/event-stream"},
                 )
             content = self.plan if isinstance(self.plan, str) else json.dumps(self.plan)
+            schema = body.get("response_format", {}).get("json_schema", {})
+            if "template" in schema.get("schema", {}).get("properties", {}):
+                # The writing library's question (ADR-238): no template fits.
+                content = '{"words":"new","template":"khac","question":false}'
             return httpx.Response(
                 200,
                 json={
@@ -103,7 +107,7 @@ def test_docx_turn_streams_tool_and_artifact_frames_then_answers(
         response = client.post(
             STREAM,
             headers=bearer(auth_settings),
-            json=turn("/docx Biên bản cuộc họp\nNgắn gọn", attachments=[attachment]),
+            json=turn("/docx Tài liệu cuộc họp\nNgắn gọn", attachments=[attachment]),
         )
         events = frames(response.text)
         kinds = [kind for kind, _ in events]
@@ -127,18 +131,18 @@ def test_docx_turn_streams_tool_and_artifact_frames_then_answers(
         assert content.headers["content-disposition"].startswith("attachment")
         texts = [p.text for p in Document(io.BytesIO(content.content)).paragraphs]
         assert texts == ["BIÊN BẢN HỌP", "Thống nhất lịch triển khai."]
-    plan, answer = core.payloads
-    # The plan call: non-stream, fast, temperature 0, schema-bound, sealed, with the attachment as evidence.
+    question, plan, answer = core.payloads
+    # After the writing library's question, the plan call: non-stream, fast, temperature 0, schema-bound, sealed, with the attachment as evidence.
     assert plan["stream"] is False and plan["temperature"] == 0
     assert plan["chat_template_kwargs"] == {"enable_thinking": False}
     assert "json_schema" in plan["response_format"]
-    for body in (plan, answer):
+    for body in (question, plan, answer):
         assert not {"tools", "tool_choice", "functions"} & set(body)
         serialized = json.dumps(body, ensure_ascii=False)
         assert "<|im_start|>" not in serialized and "</tool_response>" not in serialized
     assert "Ghi chú họp" in plan["messages"][-1]["content"]
     assert (
-        "User request:\nBiên bản cuộc họp\nNgắn gọn" in plan["messages"][-1]["content"]
+        "User request:\nTài liệu cuộc họp\nNgắn gọn" in plan["messages"][-1]["content"]
     )
     # The answer stream sees the creation receipt first, then the attachment.
     assert "response_format" not in answer and answer["stream"] is True

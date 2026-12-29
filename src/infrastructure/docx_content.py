@@ -398,7 +398,7 @@ def hidden_segments(runs, found, fallbacks):
 def inspect_document(package, root, mark_hidden=False):
     """Map body paragraphs, runs, tables, merges and style references into bounded structured text.
 
-    With ``mark_hidden`` (ADR-222 §12.6, flag-on reads only) a paragraph's ``text`` keeps
+    With ``mark_hidden`` (ADR-222 §12.6, reads a model sees) a paragraph's ``text`` keeps
     only what a reader sees, its hidden text goes to ``hidden`` segments and every run says
     whether it is hidden; without it the view has no ``hidden`` key at all.
     """

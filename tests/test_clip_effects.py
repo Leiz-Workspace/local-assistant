@@ -435,7 +435,7 @@ def backend(place, launcher=None, **options):
 
     return module.FoleyBackend(
         **dict(
-            environ={module.EFFECTS_FLAG: "1"},
+            environ={},
             config_path=place / "config.json",
             models_root=place / "models",
             code_dir=place / "code",
@@ -540,7 +540,6 @@ def test_every_clip_that_can_be_filmed_can_get_sounds():
 
 def test_readiness_names_the_first_thing_missing(place):
     assert backend(place).readiness().ready
-    assert backend(place, environ={}).readiness().reason == "effects_disabled"
     assert not backend(place, tools=lambda: False).readiness().ready
     # A changed or an added file of the program is not the pinned program.
     extra = place / "code/hunyuanvideo_foley/b.py"

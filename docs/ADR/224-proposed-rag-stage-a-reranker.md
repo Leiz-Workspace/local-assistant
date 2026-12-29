@@ -1,5 +1,7 @@
 # ADR-224: Reranker Stage A cho RAG (RAG-1): worker CPU Qwen3-Reranker-0.6B
 
+> **2026-12-29: đã bị xóa bởi [ADR-248](248-fewer-switches.md).** Reranker trong app, các arm embedder khác Qwen và các cờ của chúng không còn. Bộ thử D27 (`scripts/qwen_reranker*`) và mọi kết quả giữ nguyên.
+
 **Ngày:** 2026-12-17 (hoàn thiện 2026-12-18, sửa theo review 2026-12-18, §8)
 
 **Trạng thái:** Đề xuất. Mã nằm sau cờ `ASSISTANT_RAG_RERANK` (tắt mặc định, `0`). Chưa bật live. Muốn bật cần ba bước: lần đo offline ở §5 chạy xong, gate §5.3 đạt, và chủ dự án duyệt D5 (ADR-221 §10).

@@ -5,8 +5,6 @@ from uuid import uuid4
 
 import pytest
 
-from apps.harness.inference import build_action_request
-from src.application.services.agent_loop import build_action_schema
 from src.application.services.tool_registry import (
     ARGS_SCHEMAS,
     CODE_DESCRIPTION,
@@ -98,7 +96,6 @@ def test_code_run_takes_a_place_beyond_the_full_cap():
     assert entry["args"]["required"] == ["code"]
     # A turn without data inputs: no files property, no inputs list (ADR-209 §7.1).
     assert set(entry["args"]["properties"]) == {"code"}
-    assert "inputs" not in entry
     assert registry.code_seconds() == CODE_RUN_SECONDS
 
 
@@ -109,15 +106,9 @@ def test_code_run_follows_the_other_extras():
         code_runner=READY,
         code_requested=True,
         memory_requested=True,
-        skill_registry=SimpleNamespace(),
-        installed_skill=SimpleNamespace(
-            manifest=SimpleNamespace(identifier="sheet-helper")
-        ),
     )
     assert names(registry) == (
-        READ_TOOLS
-        + ["memory.remember", "skill.load", "code.run"]
-        + creation_names(tools)
+        READ_TOOLS + ["memory.remember", "code.run"] + creation_names(tools)
     )
 
 
@@ -207,15 +198,3 @@ def test_workspace_entries_take_places_beyond_the_cap(monkeypatch):
         workspace_tools=SimpleNamespace(),
     )
     assert names(under_cap)[-4:] == ["time.now", *WORKSPACE_TOOLS]
-
-
-def test_step_grammar_admits_the_code_run_call():
-    registry = full_registry(ReadyTools(), code_runner=READY, code_requested=True)
-    catalog = registry.catalog()
-    content, schema, _ = build_action_request(
-        [{"role": "user", "content": "Tính độ lệch chuẩn của 1, 2, 3, 4"}],
-        catalog=catalog,
-    )
-    assert schema == build_action_schema(catalog)
-    assert "code.run" in str(schema)
-    assert "[Host: code]" in content[-1]["content"]

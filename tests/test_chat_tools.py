@@ -20,6 +20,10 @@ from apps.harness import chat_tools
 from apps.harness.chat_tools import ChatTools, ToolCall, ToolFailure
 from src.application.ports.search import SearchBatch
 from src.application.ports.web_fetch import FetchedPage, PublicResponse
+from src.application.services.harness_settings import (
+    HarnessSettings,
+    HarnessSettingsStore,
+)
 from src.application.services.search_pipeline import SearchPipeline, SearchPipelineError
 from src.application.services.web_fetch_policy import WebFetchError
 from src.infrastructure.artifact_store import ArtifactStore
@@ -115,6 +119,7 @@ def test_missing_or_unsafe_arguments_are_refused(content):
         ("read_busy", "tool_busy"),
         ("search_unavailable", "tool_unavailable"),
         ("fetch_disabled", "tool_unavailable"),
+        ("internet_off", "tool_unavailable"),
         ("web_fetch_address_denied", "tool_failed"),
         ("calc_division_by_zero", "tool_failed"),
     ],
@@ -713,13 +718,28 @@ async def test_fetch_tool_refuses_a_public_name_pinned_to_a_private_address(addr
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value", ["0", "yes", ""])
-async def test_fetch_switch_turns_the_tool_off(monkeypatch, value):
-    """ASSISTANT_WEB_FETCH_ENABLED=0, or any value but 1, refuses before any fetch."""
-    monkeypatch.setenv(chat_tools.FETCH_ENV, value)
-    fetcher = FakeFetcher(page())
-    outcome = await run(tools_for(fetcher=fetcher), "fetch", "https://example.org/")
-    assert outcome.code == "fetch_disabled" and fetcher.urls == []
+@pytest.mark.parametrize("stored", ["off", "unreadable"])
+async def test_the_internet_setting_turns_both_web_tools_off_at_once(tmp_path, stored):
+    """Off, or a settings file that cannot be trusted, refuses before any search or fetch."""
+    fetcher, search = FakeFetcher(page()), search_service()
+    tools = tools_for(fetcher=fetcher, search=search)
+    store = tools.app.state.user_settings = HarnessSettingsStore(tmp_path)
+    if stored == "off":
+        store.write(HarnessSettings(internet=False))
+    else:
+        (tmp_path / "settings.json").write_text("{")
+    opened = await run(tools, "fetch", "https://example.org/")
+    found = await run(tools, "search", "atlas")
+    assert (opened.code, opened.status) == ("fetch_disabled", 503)
+    assert (found.code, found.status) == ("internet_off", 503)
+    assert fetcher.urls == [] and search.pipeline.provider.calls == []
+    offered = tools.capabilities(True)["tools"]
+    assert offered["search"] is False and offered["fetch"] is False
+    store.write(HarnessSettings())
+    assert not (await run(tools, "fetch", "https://example.org/")).failed
+    assert not (await run(tools, "search", "atlas")).failed
+    offered = tools.capabilities(True)["tools"]
+    assert offered["search"] is True and offered["fetch"] is True
 
 
 @pytest.mark.asyncio
@@ -1182,7 +1202,7 @@ async def test_read_resumes_inside_a_sheet_cut_after_earlier_sheets(store, monke
     monkeypatch.setattr(attachments, "sandbox_ready", lambda: True)
     monkeypatch.setattr(file_verifier, "verify_file", lambda *a, **k: None)
     monkeypatch.setitem(
-        attachments.OFFICE_READERS, "xlsx", (lambda s: "view", lambda v: sections)
+        attachments.MARKED_READERS, "xlsx", (lambda s: "view", lambda v: sections)
     )
     owner = uuid4()
     row = keep(store, owner, b"PK stand-in", "bang.xlsx")

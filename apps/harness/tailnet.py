@@ -17,12 +17,13 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 
+from src.application.services import switches
+
 LOGGER = logging.getLogger(__name__)
 
 ACCESS_ENV = "ASSISTANT_TAILNET_ACCESS"
 ORIGINS_ENV = "ASSISTANT_PUBLIC_ORIGINS"
 LOGINS_ENV = "ASSISTANT_TAILNET_LOGINS"
-FLAG_VALUES = frozenset({"", "0", "1"})
 MAX_ORIGINS = 4
 MAX_LOGINS = 8
 # https://<machine>.<tailnet>.ts.net[:port], lowercase, no path, user info or trailing dot. The port
@@ -131,10 +132,7 @@ def parse_logins(value):
 def load(environ=None):
     """Return the config when the flag is exactly 1, None when off; raise on any invalid value."""
     source = os.environ if environ is None else environ
-    value = source.get(ACCESS_ENV, "0")
-    if value not in FLAG_VALUES:
-        raise RuntimeError("tailnet_access_flag_invalid")
-    if value != "1":
+    if not switches.enabled(ACCESS_ENV, source):
         return None
     config = TailnetConfig(
         parse_origins(source.get(ORIGINS_ENV, "")),

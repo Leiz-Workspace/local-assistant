@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from apps.harness.routes import Contract, HarnessRoute
 from apps.harness.service import HarnessError
 from src.application.ports.connector_credentials import ConnectorCredentialError
+from src.application.services import switches
 from src.application.services.connector_actions import ConnectorActionError
 from src.application.services.connectors import approvable, connector_code
 from src.infrastructure.connector_credentials import VaultConnectorCredentialStore
@@ -33,9 +34,7 @@ from src.infrastructure.vault_kv import VaultKv, read_approle_file
 LOGGER = logging.getLogger(__name__)
 PREFIX = "/api/v1/harness"
 FLAG_ENV = "ASSISTANT_CONNECTOR_GOOGLE_ENABLED"
-# P8 8.5 (ADR-213 §18): the approval cards of connector A tools; only with the Google flag.
-ACTIONS_FLAG_ENV = "ASSISTANT_CONNECTOR_ACTIONS_ENABLED"
-# ADR-213 §19: the X tools (send mail, delete an event, trash a file); only with both flags.
+# ADR-213 §19: the X tools (send mail, delete an event, trash a file); only with the Google flag.
 DESTRUCTIVE_FLAG_ENV = "ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED"
 CLIENT_FILE_ENV = "ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE"
 APPROLE_FILE_ENV = "ASSISTANT_CONNECTOR_VAULT_APPROLE_FILE"
@@ -127,29 +126,12 @@ off_router = APIRouter(prefix=PREFIX)
 
 def connector_google_requested(environ=None):
     """Read the Google connector opt-in: unset or 0 is off, 1 is on, anything else stops startup."""
-    source = os.environ if environ is None else environ
-    value = source.get(FLAG_ENV, "0")
-    if value not in {"0", "1"}:
-        raise RuntimeError("connector_google_flag_invalid")
-    return value == "1"
-
-
-def connector_actions_requested(environ=None):
-    """Read the approval-card opt-in: unset or 0 is off, 1 is on, anything else stops startup."""
-    source = os.environ if environ is None else environ
-    value = source.get(ACTIONS_FLAG_ENV, "0")
-    if value not in {"0", "1"}:
-        raise RuntimeError("connector_actions_flag_invalid")
-    return value == "1"
+    return switches.enabled(FLAG_ENV, environ)
 
 
 def connector_destructive_requested(environ=None):
     """Read the X-tool opt-in: unset or 0 is off, 1 is on, anything else stops startup."""
-    source = os.environ if environ is None else environ
-    value = source.get(DESTRUCTIVE_FLAG_ENV, "0")
-    if value not in {"0", "1"}:
-        raise RuntimeError("connector_destructive_flag_invalid")
-    return value == "1"
+    return switches.enabled(DESTRUCTIVE_FLAG_ENV, environ)
 
 
 def build_google_connector(environ=None, *, transport=None, vault_transport=None):
@@ -309,9 +291,6 @@ async def connector_not_enabled(path: str):
 # --- approval cards of connector A tools (P8 8.5, ADR-213 §18) ----------------------------
 
 actions_router = APIRouter(prefix=PREFIX, route_class=HarnessRoute)
-# With the actions flag off (Google on), the two decision paths answer one finite 404 outside
-# the OpenAPI schema, so the published route set is unchanged.
-actions_off_router = APIRouter(prefix=PREFIX)
 
 
 class ConnectorActionDecision(Contract):
@@ -388,20 +367,6 @@ async def reject_connector_action(
     action = decided(store.discard, owner, action_id, body.conversation_id)
     LOGGER.info("connector_action_rejected tool=%s", action.tool)
     return {"request_id": action.id, "tool": action.tool, "state": "rejected"}
-
-
-@actions_off_router.api_route(
-    "/connectors/actions/{path:path}",
-    methods=["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"],
-    include_in_schema=False,
-)
-async def connector_actions_not_enabled(path: str):
-    """The approval cards are not part of this process (ASSISTANT_CONNECTOR_ACTIONS_ENABLED)."""
-    return JSONResponse(
-        {"detail": {"code": "connector_actions_not_enabled"}},
-        status_code=404,
-        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
-    )
 
 
 @callback_router.get(CALLBACK_PATH.removeprefix(PREFIX))

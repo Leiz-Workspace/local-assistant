@@ -1,5 +1,7 @@
 # D37 source-backed diagnosis and manual plans
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): `ASSISTANT_WORKSPACE_CODING=1` with a workspace file turns explanations and diagnoses on; the two old switches are gone.
+
 **Purpose:** Describe bounded source-cited diagnostic plans and the explicit distinction between a proposed reproduction and executed checks.
 
 **Status:** PASS within the source-selected manual-diagnosis scope. [ADR-055](../ADR/055-source-backed-diagnosis-without-execution.md), [acceptance](../evidence/d37-diagnosis-acceptance.json), [source freeze](../evidence/d37-diagnosis-freeze.json).

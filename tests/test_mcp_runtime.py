@@ -228,9 +228,7 @@ async def test_an_action_binding_stops_the_loop_for_approval_and_never_runs():
         # The catalog keeps the binding's effect A; the host runs it under the W gate.
         assert entry["effect"] == "A"
         assert (spec.effect, effective_effect(spec)) == ("A", "W")
-        loop = AgentLoop(
-            OneCall("mcp.fixture.echo", {"text": "hello"}), registry, mode="auto"
-        )
+        loop = AgentLoop(OneCall("mcp.fixture.echo", {"text": "hello"}), registry)
         with pytest.raises(AgentError) as raised:
             await loop.run([{"role": "user", "content": "echo hello"}])
         assert (raised.value.code, raised.value.status) == ("approval_required", 409)
@@ -620,7 +618,6 @@ def signal_client(tmp_path, monkeypatch, registry, turns):
     from tests.test_agent_create_tools import AgentInference, answer
     from tests.test_product_harness import fixture_assets
 
-    monkeypatch.setenv("ASSISTANT_AGENT_LOOP", "auto")
     state = tmp_path / "state"
     state.mkdir(mode=0o700, exist_ok=True)
     inference = AgentInference([answer("Xong.") for _ in range(turns)])

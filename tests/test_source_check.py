@@ -6,6 +6,7 @@ name of the file that neither the turn's source text nor the user's words contai
 marked "(cần kiểm tra)" in the file and reported in the creation observation.
 """
 
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -28,6 +29,7 @@ from src.application.services.source_check import (
 )
 from src.application.services.tool_registry import CREATE_TOOLS
 from tests.test_agent_create_tools import (
+    ALL_ON,
     ReadyTools,
     Scripted,
     answer,
@@ -148,6 +150,12 @@ def test_map_content_touches_every_visible_text_but_formulas_titles_and_code():
     assert content_texts("xlsx", sheet) == ["Tên", "x"]
     assert formula_texts(sheet) == ["=A1", "B1", "=C1"]
     assert content_texts("csv", {"rows": [["a", 1]], "header": ["h"]}) == ["h", "a"]
+
+
+def asked_registry(tools, name, **options):
+    """A registry whose message asks for this one file, so the loop does not ask for more."""
+    creation = replace(ALL_ON, requested=frozenset({name}))
+    return full_registry(tools, creation=creation, **options)
 
 
 def creation_call(sources, user="Tạo file Excel 3 cuốn sách lịch sử và tác giả"):
@@ -406,7 +414,7 @@ async def test_a_name_the_owner_typed_this_turn_is_not_marked():
         }
     ]
     tools = ReadyTools(CREATE_TOOLS.values())
-    registry = full_registry(tools, conversation=messages[:-1])
+    registry = asked_registry(tools, "sheet.create_xlsx", conversation=messages[:-1])
     original = registry.execute
 
     async def execute(name, args):
@@ -428,6 +436,7 @@ async def test_a_name_the_owner_typed_this_turn_is_not_marked():
     )
     await AgentLoop(inference, registry).run(messages)
     creation = tools.calls[0][1]
+    creation = replace(creation, sources=creation.given)
     paragraph = {
         "title": "x",
         "blocks": [{"type": "paragraph", "text": "Người lập: Lê Thị Hoa."}],
@@ -441,7 +450,7 @@ async def test_a_name_the_owner_typed_this_turn_is_not_marked():
 @pytest.mark.asyncio
 async def test_the_loop_hands_the_turn_sources_to_the_creation_tool():
     tools = ReadyTools(CREATE_TOOLS.values())
-    registry = full_registry(tools)
+    registry = asked_registry(tools, "sheet.create_xlsx")
     original = registry.execute
 
     async def execute(name, args):
@@ -460,7 +469,9 @@ async def test_the_loop_hands_the_turn_sources_to_the_creation_tool():
     await AgentLoop(inference, registry).run(
         [{"role": "user", "content": "Tạo file Excel sách lịch sử và tác giả"}]
     )
-    source, owner = tools.calls[0][1].sources
+    creation = tools.calls[0][1]
+    source, owner = creation.given
+    assert creation.read
     assert SOURCES[0] in source
     assert owner == "Tạo file Excel sách lịch sử và tác giả"
 
@@ -471,10 +482,12 @@ async def test_a_creation_without_reads_carries_no_sources():
     inference = Scripted(
         [call("sheet.create_xlsx", {"request": "Bảng chi tiêu"}), answer("Đã tạo.")]
     )
-    await AgentLoop(inference, full_registry(tools)).run(
+    await AgentLoop(inference, asked_registry(tools, "sheet.create_xlsx")).run(
         [{"role": "user", "content": "Tạo file Excel chi tiêu"}]
     )
-    assert tools.calls[0][1].sources is None
+    creation = tools.calls[0][1]
+    # Only the owner's own words; the file check for a turn that read nothing.
+    assert creation.given == ("Tạo file Excel chi tiêu",) and not creation.read
 
 
 def test_legacy_d_and_percent_encoded_urls_count_as_sourced():
@@ -525,7 +538,7 @@ def test_a_name_an_earlier_reply_gave_is_reported_but_not_marked():
 async def test_a_name_from_the_owner_memory_is_not_marked():
     # Review round 3: a name the owner saved in memory was marked.
     tools = ReadyTools(CREATE_TOOLS.values())
-    registry = full_registry(tools)
+    registry = asked_registry(tools, "sheet.create_xlsx")
     original = registry.execute
 
     async def execute(name, args):
@@ -553,6 +566,7 @@ async def test_a_name_from_the_owner_memory_is_not_marked():
         memory="Tên tôi là Lê Thị Hoa",
     )
     creation = tools.calls[0][1]
+    creation = replace(creation, sources=creation.given)
     doc = {
         "title": "x",
         "blocks": [{"type": "paragraph", "text": "Người lập: Lê Thị Hoa."}],
@@ -603,7 +617,7 @@ def test_the_owner_system_message_counts_as_the_owner_words():
 async def test_a_name_from_the_selected_skill_is_not_marked():
     # Review round 4: a selected skill reaches the model like memory does.
     tools = ReadyTools(CREATE_TOOLS.values())
-    registry = full_registry(tools)
+    registry = asked_registry(tools, "doc.create_docx")
     original = registry.execute
 
     async def execute(name, args):
@@ -625,7 +639,7 @@ async def test_a_name_from_the_selected_skill_is_not_marked():
         [{"role": "user", "content": "Tìm giá vàng rồi tạo báo cáo Word theo mẫu"}],
         skill=SimpleNamespace(instructions="Người ký: Trần Văn Bình"),
     )
-    (source, owner) = tools.calls[0][1].sources
+    (source, owner) = tools.calls[0][1].given
     assert "Trần Văn Bình" in owner and "Tìm giá vàng" in owner
 
 
@@ -634,7 +648,7 @@ async def test_a_name_from_aevra_md_is_the_owners_word():
     # ADR-207: the old default system message moves into AEVRA.md, so its names must stay
     # the owner's own words once they arrive as instructions instead of a system turn.
     tools = ReadyTools(CREATE_TOOLS.values())
-    registry = full_registry(tools)
+    registry = asked_registry(tools, "doc.create_docx")
     original = registry.execute
 
     async def execute(name, args):
@@ -656,7 +670,7 @@ async def test_a_name_from_aevra_md_is_the_owners_word():
         [{"role": "user", "content": "Tìm giá vàng rồi tạo báo cáo Word"}],
         instructions="Tôi làm ở công ty Leiz Workspace; người ký: Trần Văn Bình",
     )
-    (source, owner) = tools.calls[0][1].sources
+    (source, owner) = tools.calls[0][1].given
     assert "Trần Văn Bình" in owner and "Leiz Workspace" in owner
 
 

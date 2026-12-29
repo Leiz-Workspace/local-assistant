@@ -485,7 +485,6 @@ def test_proxied_docs_list_exactly_the_key_allowlist(
     mint(key_file)
     enable(monkeypatch, key_file)
     monkeypatch.setenv(api_keys.DOCS_ENV, "1")
-    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
     if tailnet_on:
         monkeypatch.setenv(tailnet.ACCESS_ENV, "1")
         monkeypatch.setenv(tailnet.ORIGINS_ENV, "https://aevra.tail1234.ts.net:7443")
@@ -581,7 +580,6 @@ def test_proxied_docs_stay_closed_without_the_docs_flag_or_for_other_methods(
 ):
     mint(key_file)
     enable(monkeypatch, key_file)
-    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
     monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
     monkeypatch.delenv(api_keys.DOCS_ENV, raising=False)
     with client_for(build(tmp_path)) as client:
@@ -740,7 +738,6 @@ def test_the_swagger_page_origin_is_the_only_browser_exception(
 
 def test_docs_flag_needs_keys_on(auth_settings, tmp_path, monkeypatch):
     """With keys off the docs flag adds nothing; a proxied /openapi.json is as before."""
-    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
     monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
     monkeypatch.setenv(api_keys.ACCESS_ENV, "0")
     with client_for(build(tmp_path)) as client:
@@ -761,7 +758,7 @@ def test_with_keys_on_a_proxied_request_without_a_key_is_closed(
     """Even with the tailnet gate off, a public tunnel never reaches pages, docs or bearer routes."""
     key, _ = mint(key_file)
     enable(monkeypatch, key_file)
-    monkeypatch.setenv("ASSISTANT_API_DOCS", "1")
+    monkeypatch.delenv(api_keys.DOCS_ENV, raising=False)
     monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
     tunnel = {
         "Host": "abc-def.trycloudflare.com",
@@ -776,7 +773,6 @@ def test_with_keys_on_a_proxied_request_without_a_key_is_closed(
             assert detail_code(response) == "proxy_key_required"
         keyed = client.get(PREFIX + "/status", headers={**tunnel, **bearer(key)})
         assert keyed.status_code == 200
-        assert client.get("/docs").status_code == 200
 
 
 def test_a_refused_path_is_logged_under_the_key_id(

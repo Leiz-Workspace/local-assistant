@@ -68,7 +68,7 @@ class PreemptibleAdmission:
         self._preempted = False
         self._idle = asyncio.Event()
         # ADR-228: a callable returning an object with ``retry_after`` while CORE is paused for an
-        # exclusive GPU job, else None. None (ASSISTANT_GPU_EXCLUSIVE_JOBS off) changes nothing.
+        # exclusive GPU job, else None. None (video and music off) changes nothing.
         self.pause_gate = None
 
     def paused(self):
@@ -190,9 +190,6 @@ class ProductHarness:
         skill_store=None,
         profile="core",
         model_status="approved",
-        agent_loop="off",
-        agent_engine="o2",
-        agent_text_with_calls="answer",
         mcp_registry=None,
         skill_library=None,
         connector_runtime=None,
@@ -200,9 +197,6 @@ class ProductHarness:
         """Bind existing host services and restore only persisted skill installations (ADR-202)."""
         self.inference, self.workspace = inference, workspace
         self.profile, self.model_status = profile, model_status
-        self.agent_loop = agent_loop
-        self.agent_engine = agent_engine
-        self.agent_text_with_calls = agent_text_with_calls
         self.mcp_registry = mcp_registry
         # Native connectors (P8 8.2b, ADR-213 §3): None unless the caller injects one.
         self.connector_runtime = connector_runtime

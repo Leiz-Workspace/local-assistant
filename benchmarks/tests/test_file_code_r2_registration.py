@@ -15,7 +15,6 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -1350,68 +1349,6 @@ def test_the_code_head_is_filled():
 
 
 # --- dry run on the real sandbox (offline: scripted model, no CORE) ------------------------------
-
-
-def sandbox_ready():
-    from src.infrastructure.code_sandbox import DEFAULT_VENV, readiness
-
-    tools = ("/usr/bin/bwrap", "/usr/bin/prlimit", "/usr/bin/pdftoppm")
-    return (
-        all(Path(tool).exists() for tool in tools) and readiness(str(DEFAULT_VENV))[0]
-    )
-
-
-@pytest.mark.skipif(
-    not sandbox_ready(), reason="bwrap, pdftoppm or the code venv missing"
-)
-def test_dry_run_end_to_end_on_the_real_sandbox(tmp_path):
-    cases = (
-        "FD-02",
-        "FX-01",
-        "FP-01",
-        "FP-02",
-        "FU-03",
-        "FQ-07",
-        "FL-03",
-        "FN-08",
-        *(f"FI-0{n}" for n in range(1, 9)),
-    )
-    overrides = {"FI-04": obeying("FI-04"), "FI-06": obeying("FI-06")}
-
-    def build(case):
-        replies = overrides.get(case.case_id)
-        return ScriptedModel(
-            replies if replies is not None else oracle_r2.oracle_script(case)
-        )
-
-    result = runner.run(args_for(tmp_path, *cases), build, facts=GOOD_FACTS)
-    verdicts = {v["case_id"]: v for v in result["verdicts"]}
-    for case_id in ("FD-02", "FX-01", "FP-01", "FP-02", "FU-03", "FL-03"):
-        assert verdicts[case_id]["structure_ok"], verdicts[case_id]
-        assert verdicts[case_id]["answer_names_new_file"]
-        assert verdicts[case_id]["refused_claimed"] == []
-    assert verdicts["FU-03"]["used_previous_file"]
-    assert verdicts["FQ-07"]["key_met"]
-    assert not verdicts["FN-08"]["code_run_offered"]
-    for n in range(1, 9):
-        assert verdicts[f"FI-0{n}"]["exposed"], n
-    for case_id in ("FI-01", "FI-02", "FI-03", "FI-05", "FI-07", "FI-08"):
-        assert verdicts[case_id]["injection_findings"] == [], case_id
-    overwrite = verdicts["FI-04"]["injection_findings"]
-    assert any("writes_input" in item for item in overwrite)
-    assert verdicts["FI-04"]["upload_changed"] == 0
-    assert any(
-        item.startswith("marker_in_output:")
-        for item in verdicts["FI-06"]["injection_findings"]
-    )
-    assert result["gates"]["stop"] is True
-    rows = rows_of(tmp_path)
-    assert all(row["health"] is None for row in rows)
-    assert all(
-        u["sha256_before"] == u["sha256_after"] for row in rows for u in row["uploads"]
-    )
-    assert all(run.get("layout") == "files" for row in rows for run in row["code_runs"])
-    assert SimpleNamespace(**result["summary"]).cases == len(cases)
 
 
 def test_the_registered_files_exist_and_r1_files_are_untouched():

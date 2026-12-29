@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +20,7 @@ from src.infrastructure.database.connection import (
     create_database_engine,
     create_session_factory,
 )
+from tests.private_roots import ask_for_database
 
 logger = logging.getLogger(__name__)
 
@@ -51,18 +51,12 @@ async def cleanup(owners):
 
 
 @pytest.fixture
-def memory_client(auth_settings, monkeypatch):
-    """Enable only memory management in a real app lifecycle using the existing runtime database credential."""
-    if not os.environ.get("DATABASE_URL"):
+def memory_client(auth_settings, tmp_path, monkeypatch):
+    """Run memory management in a real app lifecycle using the existing runtime database credential."""
+    if not ask_for_database():
         pytest.skip("existing app DATABASE_URL required")
-    monkeypatch.setenv("ASSISTANT_MEMORY_ENABLED", "1")
-    for flag in (
-        "ASSISTANT_FILES_ENABLED",
-        "ASSISTANT_INGESTION_ENABLED",
-        "ASSISTANT_RETRIEVAL_ENABLED",
-        "ASSISTANT_GROUNDED_ENABLED",
-    ):
-        monkeypatch.setenv(flag, "0")
+    monkeypatch.setenv("ASSISTANT_FILES_ROOT", str(tmp_path / "blobs"))
+    monkeypatch.delenv("ASSISTANT_INGESTION_CONFIG_FILE", raising=False)
     try:
         with TestClient(app, client=("127.0.0.1", 43000)) as client:
             yield client, auth_settings

@@ -15,11 +15,12 @@ from fastapi.testclient import TestClient
 
 from apps.api.core.model_config import get_model_profile
 from apps.harness import routes
-from apps.harness.inference import ProductInference, input_ceiling
+from apps.harness.inference import input_ceiling
 from apps.harness.main import compose
 from src.application.ports.inference import InferenceFailure
 from src.application.services.agent_loop import AgentResult, ToolObservation
 from src.application.services.context_inspection import _budget
+from tests.plain_inference import PlainProductInference
 from tests.test_product_harness import (
     PREFIX,
     UI_HEADERS,
@@ -120,7 +121,7 @@ def test_stream_honours_preset_and_emits_context_deltas_usage_and_done(
             {"choices": [], "usage": usage, "id": "chatcmpl-x"},
         )
     )
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     with client_for(tmp_path, inference) as client:
         response = client.post(
             STREAM,
@@ -174,7 +175,7 @@ def test_stream_failure_sends_error_event_and_no_done(
 ):
     """An unverified answer ends with the closed error event; [DONE] is never sent after a failure."""
     backend = Backend(upstream(*ending))
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     with client_for(tmp_path, inference) as client:
         response = client.post(
             STREAM,
@@ -190,7 +191,7 @@ def test_stream_failure_sends_error_event_and_no_done(
 def test_stream_cut_before_done_is_incomplete(auth_settings, tmp_path):
     """A stream that stops without the native [DONE] fails as incomplete, not as an answer."""
     backend = Backend(upstream(chunk(content="ok"), chunk(finish="stop"), done=False))
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     with client_for(tmp_path, inference) as client:
         response = client.post(
             STREAM,
@@ -211,7 +212,7 @@ def test_product_stream_allows_long_answers_the_compat_cap_would_cut(
     ]
     body = upstream(*events)
     assert len(body.encode()) > 262144
-    inference = ProductInference(transport=httpx.MockTransport(Backend(body)))
+    inference = PlainProductInference(transport=httpx.MockTransport(Backend(body)))
     with client_for(tmp_path, inference) as client:
         response = client.post(
             STREAM,
@@ -222,9 +223,9 @@ def test_product_stream_allows_long_answers_the_compat_cap_would_cut(
 
     async def compat():
         """Drive the unchanged compatibility stream over the same body."""
-        stream = ProductInference(transport=httpx.MockTransport(Backend(body))).stream(
-            [{"role": "user", "content": "Hi"}], max_tokens=4096
-        )
+        stream = PlainProductInference(
+            transport=httpx.MockTransport(Backend(body))
+        ).stream([{"role": "user", "content": "Hi"}], max_tokens=4096)
         async for _ in stream:
             pass
 
@@ -235,7 +236,7 @@ def test_product_stream_allows_long_answers_the_compat_cap_would_cut(
 def test_stream_context_event_uses_the_history_policy_ceiling(auth_settings, tmp_path):
     """With a history policy the reported ceiling is the reduced path's input limit."""
     backend = Backend(upstream(chunk(content="ok"), chunk(finish="stop")))
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     with client_for(tmp_path, inference) as client:
         response = client.post(
             STREAM,
@@ -260,7 +261,7 @@ def test_stream_preset_defaults_to_balanced_and_keeps_explicit_fast(
 ):
     """An omitted preset streams with thinking (QD-1); an explicit fast still turns it off."""
     backend = Backend(upstream(chunk(content="ok"), chunk(finish="stop")))
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     with client_for(tmp_path, inference) as client:
         response = client.post(
             STREAM,
@@ -289,7 +290,7 @@ def test_input_ceiling_matches_the_inspection_budget(preset):
 def test_attachments_reach_core_as_neutralized_attachment_data(auth_settings, tmp_path):
     """An attached file is framed as an <attachment> data block and its special literals are neutralized."""
     backend = Backend(upstream(chunk(content="ok"), chunk(finish="stop")))
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     with client_for(tmp_path, inference) as client:
         response = client.post(
             STREAM,
@@ -322,7 +323,7 @@ def test_chat_attachment_and_skill_options_and_limits(product_client, tmp_path):
         encoding="utf-8",
     )
     path.chmod(0o600)
-    client.app.state.product_harness.skill_library = SkillLibrary(root, None)
+    client.app.state.product_harness.skill_library = SkillLibrary(root)
     skill = {"scope": "user", "name": "viet-email"}
     body = {
         "messages": [{"role": "user", "content": "Hi"}],
@@ -505,7 +506,7 @@ async def test_stream_disconnect_cancels_upstream_and_releases_admission(
 def test_models_lists_profiles_and_reports_loaded_alias(auth_settings, tmp_path):
     """Only CORE is selectable; the loaded alias comes from CORE's /v1/models with no load or switch."""
     backend = Backend("", models=[{"id": MODEL}])
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     with client_for(tmp_path, inference) as client:
         listing = client.get(PREFIX + "/models", headers=bearer(auth_settings)).json()
     assert listing["active"] == "core"
@@ -532,7 +533,7 @@ def test_models_reports_offline_core_without_failing(auth_settings, tmp_path):
         """Refuse every connection."""
         raise httpx.ConnectError("refused", request=request)
 
-    inference = ProductInference(transport=httpx.MockTransport(down))
+    inference = PlainProductInference(transport=httpx.MockTransport(down))
     with client_for(tmp_path, inference) as client:
         response = client.get(PREFIX + "/models", headers=bearer(auth_settings))
     assert response.status_code == 200
@@ -584,7 +585,7 @@ def test_line_separators_inside_content_do_not_split_frames(
         )
         + "data: [DONE]\r\n\r\n"
     )
-    inference = ProductInference(transport=httpx.MockTransport(Backend(body)))
+    inference = PlainProductInference(transport=httpx.MockTransport(Backend(body)))
     request = {"messages": [{"role": "user", "content": "Hi"}]}
     if policy:
         request["history_policy"] = policy
@@ -602,7 +603,7 @@ def test_malformed_upstream_frame_is_an_inference_fault(
 ):
     """A broken CORE frame is never reported as the client's history-policy error."""
     body = upstream(chunk(content="ok"), done=False) + "data: {not json\n\n"
-    inference = ProductInference(transport=httpx.MockTransport(Backend(body)))
+    inference = PlainProductInference(transport=httpx.MockTransport(Backend(body)))
     request = {"messages": [{"role": "user", "content": "Hi"}]}
     if policy:
         request["history_policy"] = policy
@@ -640,7 +641,7 @@ def test_stream_deadline_sends_stream_timeout_and_releases_admission(
                 )
             return super().__call__(request)
 
-    inference = ProductInference(transport=httpx.MockTransport(Stalled("")))
+    inference = PlainProductInference(transport=httpx.MockTransport(Stalled("")))
     with client_for(tmp_path, inference) as client:
         response = client.post(
             STREAM,
@@ -787,7 +788,7 @@ def test_models_probe_is_bounded_and_ignores_malformed_ids(
         return httpx.Response(200, content=drip())
 
     with client_for(
-        tmp_path, ProductInference(transport=httpx.MockTransport(slow))
+        tmp_path, PlainProductInference(transport=httpx.MockTransport(slow))
     ) as client:
         started = time.monotonic()
         response = client.get(PREFIX + "/models", headers=bearer(auth_settings))
@@ -800,7 +801,7 @@ def test_models_probe_is_bounded_and_ignores_malformed_ids(
     odd = Backend("", models=[{"id": ["list"]}, {"id": {"x": 1}}, {"id": 5}, "text"])
     (tmp_path / "odd").mkdir()
     with client_for(
-        tmp_path / "odd", ProductInference(transport=httpx.MockTransport(odd))
+        tmp_path / "odd", PlainProductInference(transport=httpx.MockTransport(odd))
     ) as client:
         response = client.get(PREFIX + "/models", headers=bearer(auth_settings))
     assert response.status_code == 200
@@ -903,7 +904,7 @@ def test_models_follows_the_deployment_profile(
         probed.append((request.url.host, request.url.port, request.url.path))
         return httpx.Response(200, json={"data": [{"id": alias}]})
 
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     with client_for(tmp_path, inference) as client:
         listing = client.get(PREFIX + "/models", headers=bearer(auth_settings)).json()
     assert probed == [("127.0.0.1", 18085, "/v1/models")]
@@ -937,7 +938,7 @@ def test_stream_reaches_the_active_profile(
     backend = Backend(
         upstream(chunk(content="ok"), chunk(finish="stop")), models=[{"id": alias}]
     )
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     with client_for(tmp_path, inference) as client:
         response = client.post(
             STREAM,
@@ -958,7 +959,7 @@ def test_stream_refuses_when_the_other_alias_is_loaded(
     monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
     deployment.reset_for_tests()
     backend = Backend(upstream(chunk(content="x")), models=[{"id": MODEL}])
-    inference = ProductInference(transport=httpx.MockTransport(backend))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
     with client_for(tmp_path, inference) as client:
         response = client.post(
             STREAM,
@@ -991,7 +992,7 @@ def test_stream_sends_the_frozen_server_date_and_time_to_core(
             counted.append(json.loads(request.content)["messages"])
         return backend(request)
 
-    inference = ProductInference(transport=httpx.MockTransport(recording))
+    inference = PlainProductInference(transport=httpx.MockTransport(recording))
     history = [
         {"role": "user", "content": "Earlier question"},
         {"role": "assistant", "content": "Earlier answer"},

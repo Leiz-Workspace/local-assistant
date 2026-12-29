@@ -21,7 +21,7 @@ import pytest
 from src.application.ports.media_generation import GenerationError
 from src.application.services.media_audio import pcm16_wav
 from src.infrastructure import music_generation as module
-from src.infrastructure.lipsync import ConfigError, runtime_bin
+from src.infrastructure.audio_cpp import ConfigError
 from src.infrastructure.media_mux import MediaMuxError
 from src.infrastructure.music_generation import (
     AceMusicBackend,
@@ -30,8 +30,7 @@ from src.infrastructure.music_generation import (
     create_music_backend,
     load_config,
 )
-from tests.test_lipsync_backend import (
-    BUILD_FLAGS,
+from tests.audio_cpp_fixtures import (
     COMMIT,
     FakeCoordinator,
     host_path,
@@ -46,10 +45,6 @@ from tests.test_lipsync_backend import (
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs" / module.CONFIG_NAME
 MODEL_BYTES = 8192
-MUSIC_FLAGS = [
-    "-DAUDIOCPP_MODELS=ace_music" if "AUDIOCPP_MODELS" in flag else flag
-    for flag in BUILD_FLAGS
-]
 STYLE = "PRIVATE-STYLE warm acoustic ballad, 80 BPM"
 LYRICS = "PRIVATE-LYRICS dòng một\n[Chorus]\ndòng hai = hết"
 REQUEST = MusicRequest(STYLE, LYRICS, "vi", 15, 7)
@@ -83,7 +78,7 @@ def layout(tmp_path):
     config["envelope"]["threads"] = 1
     path = tmp_path / "music.json"
     path.write_text(json.dumps(config), encoding="utf-8")
-    build = make_build(tmp_path / "build", model_set="ace_music", configure=MUSIC_FLAGS)
+    build = make_build(tmp_path / "build", module.MODEL_SET)
     return dict(
         config=path,
         models=tmp_path / "models",
@@ -253,12 +248,10 @@ def test_the_default_build_directory_is_the_music_one(layout, tmp_path):
     assert backend.find_runtime(full=True) == root / "bin"
 
 
-def test_a_lip_sync_build_is_not_a_music_build(layout, tmp_path):
-    lipsync = make_build(tmp_path / "lipsync")
-    backend = backend_for(layout, runtime_dir=lipsync)
+def test_a_voice_build_is_not_a_music_build(layout, tmp_path):
+    voice = make_build(tmp_path / "voice", "voxcpm2")
+    backend = backend_for(layout, runtime_dir=voice)
     assert backend.readiness().reason == "music_runtime_missing"
-    assert runtime_bin(backend.config, lipsync) == lipsync / "bin"
-    assert runtime_bin(backend.config, layout["build"]) is None
 
 
 # ---------------------------------------------------------------- request and commands
@@ -346,17 +339,13 @@ async def test_an_instrumental_names_neither_lyrics_nor_language(layout):
 
 
 def test_the_mp3_sandbox_has_no_network_and_no_gpu(tmp_path):
-    command = module.mp3_command(tmp_path / "a.wav", tmp_path / "out", 1000, "", 7.25)
+    command = module.mp3_command(tmp_path / "a.wav", tmp_path / "out", 1000, 7.25)
     assert "--unshare-all" in command and "--share-net" not in command
     assert "--dev-bind" not in command and "/sys" not in command
     assert command[command.index("/in/music.wav") - 2] == "--ro-bind"
     assert command[command.index("-b:a") + 1] == "192k" and "--fsize=1000" in command
     assert command[command.index("-id3v2_version") + 1] == "0"
     assert "-metadata" not in command
-    labelled = module.mp3_command(
-        tmp_path / "a.wav", tmp_path / "out", 1000, "AI", 7.25
-    )
-    assert "comment=AI" in labelled
 
 
 # ---------------------------------------------------------------- one job
@@ -553,9 +542,19 @@ async def test_cancellation_during_the_gpu_probe_returns_the_lease(layout):
 
 
 FAKE_CLI = """#!/usr/bin/python3 -IS
-import os, struct, sys, time
+import os, socket, struct, sys, time
 assert not [name for name in os.listdir("/dev") if name.startswith("nvidia")]
 assert not os.path.exists("/home") and os.listdir("/out") == []
+for refused in (
+    lambda: open("/model/music.gguf", "ab"),
+    lambda: open("/opt/audiocpp/audiocpp_cli", "ab"),
+    lambda: socket.create_connection(("192.0.2.1", 53), timeout=1),
+):
+    try:
+        refused()
+        sys.exit(9)
+    except OSError:
+        pass
 args = sys.argv[1:]
 assert "language=vi" in args and any(item.startswith("lyrics=") for item in args)
 SLEEP
@@ -574,18 +573,16 @@ def real_backend(layout, sleep="", **over):
     shutil.rmtree(layout["build"])
     make_build(
         layout["build"],
+        module.MODEL_SET,
         files={"audiocpp_cli": FAKE_CLI.replace("SLEEP", sleep).encode()},
-        model_set="ace_music",
-        configure=MUSIC_FLAGS,
     )
     return backend_for(layout, module.run_cancellable, devices=lambda index: (), **over)
 
 
 @needs_real
-@pytest.mark.parametrize("label", [False, True])
 @pytest.mark.asyncio
-async def test_real_sandboxes_make_a_playable_mp3(layout, tmp_path, label):
-    result = await real_backend(layout, label=label).generate(REQUEST)
+async def test_real_sandboxes_make_a_playable_mp3(layout, tmp_path):
+    result = await real_backend(layout).generate(REQUEST)
     assert result.details["duration_seconds"] == 6.0 and leftovers(layout) == []
     path = tmp_path / "song.mp3"
     path.write_bytes(result.content)
@@ -605,11 +602,7 @@ async def test_real_sandboxes_make_a_playable_mp3(layout, tmp_path, label):
     assert stream["channels"] == 2
     assert abs(float(found["format"]["duration"]) - 6) < 0.1
     tags = found["format"].get("tags", {})
-    if label:
-        assert result.content[:3] == b"ID3"
-        assert tags["comment"].startswith("AI-generated by Aevra")
-    else:
-        assert result.content[:1] == b"\xff" and tags == {}
+    assert result.content[:1] == b"\xff" and tags == {}
 
 
 @needs_real
@@ -649,14 +642,13 @@ async def test_the_app_hands_the_backend_the_image_lease_and_drops_it_at_shutdow
         return backend, MusicReadiness(True, None)
 
     monkeypatch.setattr("apps.harness.main.create_music_backend", factory)
-    monkeypatch.delenv("ASSISTANT_MEDIA_AI_LABEL", raising=False)
     if not voice:
         monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
     app, _, _ = build(tmp_path, monkeypatch, voice=voice)
     async with app.router.lifespan_context(app):
         assert app.state.music_backend is backend and app.state.music_readiness.ready
         admission = app.state.harness_voice.admission if voice else None
-        assert received == [dict(gpu_coordinator=admission, label=False)]
+        assert received == [dict(gpu_coordinator=admission)]
     assert app.state.music_backend is None
 
 

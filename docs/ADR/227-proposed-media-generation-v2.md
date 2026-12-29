@@ -1,5 +1,7 @@
 # ADR-227: Media generation v2 — tạo ảnh, sửa ảnh, video, lip sync và kế hoạch model 2026-12-17
 
+> **2026-12-29: một phần đã bị xóa bởi [ADR-248](248-fewer-switches.md).** Đã xóa: lip sync LatentSync (§9.4, §16), đọc văn bản thành tệp âm thanh, và nhãn AI (§7). App không ghi nhãn hay siêu dữ liệu AI nào vào tệp; giấy phép FLUX 3 yêu cầu báo ảnh do AI làm ở nơi luật bắt buộc, nên khi chia sẻ ảnh FLUX 3 phải tự ghi nhãn. Lớp an toàn, dịch câu tả và soát bằng CORE nay luôn bật, không còn cờ. `benchmarks/edit_eval.py` đã đổi vì mã vẽ nhãn không còn: đăng ký cũ bên dưới chỉ đúng với bản cũ, lần chạy mới cần đăng ký mới. Cổng G5 (nhãn) của bộ đo video cũng không còn.
+
 **Ngày:** 2026-12-18 (ghi lại quyết định của chủ dự án ngày 2026-12-17)
 
 **Trạng thái (2026-12-29):** Đã triển khai và đang chạy trên máy chủ: tạo ảnh, sửa ảnh, video một cảnh và nhiều cảnh (§17), lớp an toàn, thẻ duyệt GPU. Lip sync LatentSync đã bỏ (§16); khẩu hình nay theo ADR-245. Đọc văn bản thành giọng (`speech`) có mã nhưng đang tắt. Phần dưới giữ nguyên lời đề xuất ban đầu.

@@ -40,7 +40,9 @@ def job_store(tmp_path, check_runtime_seed):
     ruff = next(
         (
             path
-            for path in (Path.home() / ".cache/uv/archive-v0").glob("*/bin/ruff")
+            for path in (Path.home() / ".cache/uv/archive-v0")
+            .resolve()
+            .glob("*/bin/ruff")
             if hashlib.sha256(path.read_bytes()).hexdigest() == sha
         ),
         None,

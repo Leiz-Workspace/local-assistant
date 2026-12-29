@@ -1,5 +1,7 @@
 # Generation candidate screening — chưa chọn model
 
+> **2026-12-29:** lip sync LatentSync đã bị xóa cùng cờ của nó theo [ADR-248](ADR/248-fewer-switches.md). Nội dung dưới đây giữ nguyên làm lịch sử.
+
 **Mục đích:** Ghi lại metadata ứng viên sinh ảnh/video để chuẩn bị quyết định sau HAR-010; không thay Model Registry hoặc chứng nhận khả năng chạy.
 
 **Ngày:** 2026-11-10. **Trạng thái:** SCREENING ONLY. Không tải weights, cài diffusion SDK, nạp hoặc chạy hai ứng viên dưới đây. Đây không phải shortlist đã duyệt, không đề xuất thay CORE/embedding/TTS/model hiện có.

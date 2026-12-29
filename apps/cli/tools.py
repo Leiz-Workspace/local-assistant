@@ -31,7 +31,7 @@ SLACK_SECONDS = 15
 # The server waits up to this long for the CORE slot before a turn's own bound starts
 # (apps/harness/routes.ADMISSION_SECONDS), so the client adds it to every chat timeout.
 ADMISSION_SECONDS = 120
-# A plain turn may run the O2 loop (ADR-203 §13): the server bounds it by the loop budget, the
+# A plain turn may run the agent loop (ADR-203 §13): the server bounds it by the loop budget, the
 # longest creation tool it may call and a slack (apps/harness/routes.AGENT_SECONDS and
 # AGENT_SLACK_SECONDS); the client waits for that bound plus its own slack.
 AGENT_SECONDS = 300
@@ -40,12 +40,12 @@ CREATION_TOOLS = tuple(
     capabilities.BY_ID[name].command for name in capabilities.CREATE_ORDER
 )
 # A ready code.run sandbox adds its bound (src/application/services/tool_registry.CODE_RUN_SECONDS),
-# or FILE_CODE_RUN_SECONDS when code.run works on the user's files (ADR-222). The client cannot
-# see the server's ASSISTANT_AGENT_FILE_CODE flag, so it waits for the larger one.
+# or FILE_CODE_RUN_SECONDS when a step works on the user's files (ADR-222). The client waits
+# for the larger one.
 CODE_RUN_SECONDS = 120
 FILE_CODE_RUN_SECONDS = 240
-# With ASSISTANT_AGENT_FILE_CODE=1 the server runs these as an O2 turn (ADR-222 §2.5); without
-# it /edit-docx is a tool turn. The client waits for the larger of the two bounds.
+# The server runs these as an agent turn (ADR-222 §2.5), or as a tool turn when it has no
+# sandbox runner. The client waits for the larger of the two bounds.
 FILE_EDIT_COMMANDS = frozenset({"edit", "edit-docx", "edit-xlsx", "edit-pptx"})
 ARGUMENT_CHARS = 2048
 QUESTION_BYTES = 65536
@@ -83,7 +83,7 @@ def request_seconds(name):
 
 
 def agent_turn_seconds():
-    """Client timeout for a plain turn: the server's O2 bound with any creation tool and code.run, plus slack."""
+    """Client timeout for a plain turn: the server's agent bound with any creation tool and code.run, plus slack."""
     return (
         ADMISSION_SECONDS
         + AGENT_SECONDS
@@ -95,7 +95,7 @@ def agent_turn_seconds():
 
 
 def chat_seconds(text):
-    """Client timeout for a chat turn: a /tool command's bound, else the O2 turn's bound."""
+    """Client timeout for a chat turn: a /tool command's bound, else the agent turn's bound."""
     match = COMMAND.match(text.split("\n", 1)[0])
     if match is None or match[1] not in CHAT_TOOL_SECONDS:
         return agent_turn_seconds()
@@ -123,7 +123,7 @@ def run_tool(client, name, words, *, question=None, attachments=(), preset="fast
         body,
         timeout=max(seconds, agent_turn_seconds()) if edit else seconds,
     )
-    # A routed edit command (ADR-222 §2.5) answers as an O2 turn, without a tool card.
+    # A routed edit command (ADR-222 §2.5) answers as an agent turn, without a tool card.
     tools = (
         reply.get("tools", [] if edit else None) if isinstance(reply, dict) else None
     )

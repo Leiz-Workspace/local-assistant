@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from apps.api.services.llama_gateway import LlamaGateway
 from apps.harness import inference as product_inference
-from apps.harness.inference import DECISION_PERSONAL_CONTEXT, ProductInference
+from apps.harness.inference import ProductInference
 from apps.harness.main import compose
 from src.application.services import host_clock
 from src.application.services.assistant_prompt import (
@@ -153,29 +153,6 @@ async def test_truncation_notice_follows_a_cut_file():
     )
 
 
-def test_decision_personal_context_is_the_rollback_lever():
-    assert DECISION_PERSONAL_CONTEXT == ("memory", "skill", "instructions")
-
-
-@pytest.mark.asyncio
-async def test_decide_passes_personal_context_only_when_present(monkeypatch):
-    seen = []
-
-    async def plan(self, messages, **options):
-        seen.append(options)
-        return "{}", {}
-
-    monkeypatch.setattr(ProductInference, "plan", plan)
-    inference = ProductInference()
-    await inference.decide([], {}, (), (), (), {"memory": "", "instructions": None})
-    await inference.decide([], {}, (), (), (), {"memory": "m", "instructions": "i"})
-    assert "memory" not in seen[0] and "instructions" not in seen[0]
-    assert seen[1]["memory"] == "m" and seen[1]["instructions"] == "i"
-    monkeypatch.setattr(product_inference, "DECISION_PERSONAL_CONTEXT", ("skill",))
-    await inference.decide([], {}, (), (), (), {"memory": "m", "instructions": "i"})
-    assert "memory" not in seen[2] and "instructions" not in seen[2]
-
-
 # --- route level: the composed answer and decision payloads ---------------------------------------
 
 
@@ -207,7 +184,6 @@ def capture_app(tmp_path, monkeypatch, *, state):
     monkeypatch.setattr(product_inference, "compose_context", capture)
     monkeypatch.setattr(LlamaGateway, "_verify_model", verified)
     monkeypatch.setattr(host_clock, "host_now", lambda: FROZEN)
-    monkeypatch.setenv("ASSISTANT_AGENT_LOOP", "auto")
     root = None
     if state:
         root = tmp_path / "state"
@@ -254,7 +230,7 @@ def test_empty_store_and_instructions_compose_the_pre_p2_payloads(
         payloads[pre_p2] = captured
     assert payloads[True] == payloads[False]
     identities = [item["identity"] for item in payloads[False]]
-    # The O2 decision request (measured policy) was composed.
+    # The agent step (measured policy) was composed.
     assert False in identities
     for item in payloads[False]:
         assert not item["memory"] and not item["instructions"]

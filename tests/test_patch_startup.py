@@ -12,16 +12,24 @@ from src.application.services.approvals import ApprovalStore
 @pytest.mark.asyncio
 async def test_default_off_patches_require_no_dependencies(monkeypatch):
     """Keep patch initialization inert without explicit enablement and without opening workspace/model/database resources."""
-    monkeypatch.delenv("ASSISTANT_PATCH_ENABLED", raising=False)
-    assert await initialize_patch_service(None, None) is None
+    monkeypatch.setenv("ASSISTANT_CHECKPOINT_ROOT", "/does/not/exist")
+    for value in (None, "0", "true"):
+        if value is None:
+            monkeypatch.delenv("ASSISTANT_WORKSPACE_CODING", raising=False)
+        else:
+            monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", value)
+        assert await initialize_patch_service(None, None) is None
 
 
 @pytest.mark.asyncio
 async def test_enabled_patches_require_live_workspace_and_approvals(
-    source_workspace, monkeypatch
+    source_workspace, tmp_path, monkeypatch
 ):
     """Require both actual accepted live dependencies and reject missing or draining services before mutation capability exists."""
-    monkeypatch.setenv("ASSISTANT_PATCH_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
+    root = tmp_path / "private-checkpoints"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("ASSISTANT_CHECKPOINT_ROOT", str(root))
     workspace = WorkspaceService(source_workspace[0])
     store = ApprovalStore(workspace.catalog)
     for pair in [(None, None), (workspace, None), (None, store)]:
@@ -39,7 +47,7 @@ async def test_enabled_patches_require_live_workspace_and_approvals(
 
 
 def test_later_startup_failure_drains_patch_before_invalidating_approval(
-    workspace_config, monkeypatch
+    workspace_config, tmp_path, monkeypatch
 ):
     """Exercise real optional initialization and observe patch→approval→workspace teardown after controlled engine failure."""
     from fastapi.testclient import TestClient
@@ -47,10 +55,11 @@ def test_later_startup_failure_drains_patch_before_invalidating_approval(
     from apps.api.main import app
     from apps.api.storage import lifecycle
 
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", str(workspace_config[0]))
-    monkeypatch.setenv("ASSISTANT_APPROVAL_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_PATCH_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
+    root = tmp_path / "private-checkpoints"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("ASSISTANT_CHECKPOINT_ROOT", str(root))
     monkeypatch.setenv("DATABASE_URL", "controlled-unavailable-url")
     events = []
 

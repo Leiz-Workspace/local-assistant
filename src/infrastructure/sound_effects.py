@@ -25,7 +25,7 @@ from pathlib import Path
 from src.application.ports.media_generation import GenerationError
 from src.application.services.media_audio import PCM, wav_info
 from src.infrastructure.image_generation import LocalImageBackend, available_memory_mib
-from src.infrastructure.lipsync import (
+from src.infrastructure.audio_cpp import (
     CONFIG_BYTES,
     CONFIG_DIR,
     MODELS_ROOT,
@@ -47,7 +47,6 @@ from src.infrastructure.script_environment import script_environment
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
-EFFECTS_FLAG = "ASSISTANT_SOUND_EFFECTS_ENABLED"
 MODEL_ID = "hunyuanvideo-foley-xxl"
 CONFIG_PATH = CONFIG_DIR / f"sound-model-{MODEL_ID}.json"
 WORKER = ROOT / "scripts" / "foley_worker.py"
@@ -270,9 +269,7 @@ class FoleyBackend:
         return self.environment
 
     def readiness(self):
-        """Report the first unmet prerequisite; with the flag off only the flag is read."""
-        if self.environ.get(EFFECTS_FLAG, "0") != "1":
-            return Readiness(False, "effects_disabled")
+        """Report the first unmet prerequisite as a finite reason."""
         try:
             for found, reason in (
                 (self.find_models, "effects_weights_missing"),

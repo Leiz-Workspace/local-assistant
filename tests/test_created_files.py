@@ -23,7 +23,7 @@ from src.application.services.file_turn_answer import (
     status_line,
     turn_facts,
 )
-from tests.test_agent_file_code import AGENT_FILE_CODE_ENV, store, upload  # noqa: F401
+from tests.test_agent_file_code import store, upload  # noqa: F401
 
 NAME = "Noi quy chung cu.docx"
 MADE = f'Đã tạo tệp Word "{NAME}" với ba câu.'
@@ -133,12 +133,7 @@ def turn_of(kept, owner, text, *, made=(), files=(), attachments=(), state=None)
     return routes.turn_file_code_inputs(request, owner, body)
 
 
-@pytest.fixture
-def flags(monkeypatch):
-    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
-
-
-def test_an_edit_mounts_the_created_file(store, flags):  # noqa: F811
+def test_an_edit_mounts_the_created_file(store):  # noqa: F811
     owner = uuid4()
     row = created(store, owner, NAME)
     (found,) = turn_of(store, owner, "đổi câu 2 thành cấm hút thuốc", made=[row])
@@ -152,14 +147,14 @@ def test_an_edit_mounts_the_created_file(store, flags):  # noqa: F811
     assert found.id == row["id"]
 
 
-def test_an_ordinary_turn_keeps_only_the_uploads(store, flags):  # noqa: F811
+def test_an_ordinary_turn_keeps_only_the_uploads(store):  # noqa: F811
     owner = uuid4()
     sent, row = upload(store, owner, "members.docx"), created(store, owner, NAME)
     (found,) = turn_of(store, owner, "tóm tắt giúp tôi", made=[row], files=[sent])
     assert (found.name, found.kind) == ("members.docx", "files")
 
 
-def test_a_second_edit_builds_on_the_first(store, flags):  # noqa: F811
+def test_a_second_edit_builds_on_the_first(store):  # noqa: F811
     owner = uuid4()
     sent = upload(store, owner, "members.docx")
     copy = created(store, owner, "members - bản sửa.docx")
@@ -168,7 +163,7 @@ def test_a_second_edit_builds_on_the_first(store, flags):  # noqa: F811
     assert found.id == copy["id"]
 
 
-def test_foreign_and_missing_created_files_are_left_out(store, flags):  # noqa: F811
+def test_foreign_and_missing_created_files_are_left_out(store):  # noqa: F811
     owner, other = uuid4(), uuid4()
     foreign = created(store, other, NAME)
     gone = {"id": str(uuid4())}
@@ -176,7 +171,7 @@ def test_foreign_and_missing_created_files_are_left_out(store, flags):  # noqa: 
     assert turn_of(store, owner, f"sửa {NAME}", made=[foreign, gone, image]) == ()
 
 
-def test_a_file_attached_now_is_the_one_meant(store, flags):  # noqa: F811
+def test_a_file_attached_now_is_the_one_meant(store):  # noqa: F811
     owner = uuid4()
     row, sent = created(store, owner, NAME), upload(store, owner, "moi.docx")
     now = {"name": "moi.docx", "content": "x", "file_id": sent["id"]}
@@ -202,7 +197,7 @@ def test_the_edit_command_finds_a_created_file_by_name(store):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_the_edit_tool_reads_a_created_file(store, flags):  # noqa: F811
+async def test_the_edit_tool_reads_a_created_file(store):  # noqa: F811
     owner = uuid4()
     row = created(store, owner, NAME, b"PK bytes")
     (found,) = turn_of(store, owner, f"sửa {NAME}", made=[row])
@@ -299,8 +294,7 @@ def turn_result(**changes):
     return SimpleNamespace(**{**values, **changes})
 
 
-def test_which_turns_had_no_file(monkeypatch):
-    monkeypatch.setattr(routes.assistant_flags, "agent_edit_plan", lambda: True)
+def test_which_turns_had_no_file():
     registry = SimpleNamespace(get=lambda name: None)
     bare = SimpleNamespace(attachments=())
     assert routes.fileless_turn(bare, (), registry, turn_result())
@@ -314,8 +308,6 @@ def test_which_turns_had_no_file(monkeypatch):
         {"final_text": False},
     ):
         assert not routes.fileless_turn(bare, (), registry, turn_result(**changes))
-    monkeypatch.setattr(routes.assistant_flags, "agent_edit_plan", lambda: False)
-    assert not routes.fileless_turn(bare, (), registry, turn_result())
 
 
 class Again:
@@ -345,7 +337,7 @@ async def test_an_unmade_file_in_a_plain_answer(again, expected):
         {"role": "assistant", "content": MADE},
         {"role": "user", "content": "kể một mẹo"},
     ]
-    options = {"preset": "fast", "usage_meter": object()}
+    options = {"preset": "fast"}
     answer = await routes.answer_without_unmade_file(
         SimpleNamespace(inference=inference),
         history,

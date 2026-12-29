@@ -18,11 +18,17 @@ from src.infrastructure.checkpoints import CheckpointStore
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["switch_off", "no_setting"])
 async def test_disabled_checks_are_inert_without_credentials_roots_or_dependencies(
-    monkeypatch,
+    monkeypatch, case
 ):
-    """Do not open storage, inspect tools or require any new configuration when the separate feature flag is off."""
-    monkeypatch.delenv("ASSISTANT_CHECKS_ENABLED", raising=False)
+    """Do not open storage or inspect tools with the switch off, or with it on and no check setting."""
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", str(int(case == "no_setting")))
+    for name in module.RUNTIME_SETTINGS:
+        if case == "no_setting":
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, "configured")
 
     def forbidden(*arguments, **options):
         """Fail if disabled initialization creates native storage or a runtime capability."""
@@ -38,7 +44,8 @@ async def test_enabled_checks_require_live_durable_approval_composition(
     monkeypatch, missing
 ):
     """Refuse isolated execution enablement when scope, approval or checkpoint safety dependencies are absent."""
-    monkeypatch.setenv("ASSISTANT_CHECKS_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
+    monkeypatch.setenv(module.RUNTIME_SETTINGS[0], "/configured")
     workspace = None if missing == "workspace" else SimpleNamespace(closing=False)
     approvals = None if missing == "approvals" else SimpleNamespace(closing=False)
     with pytest.raises(RuntimeError, match="live workspace"):
@@ -56,7 +63,7 @@ async def test_actual_explicit_runtime_initialization_drains_before_dependencies
     approvals = ApprovalStore(bootstrap.catalog)
     checkpoint_store = CheckpointStore(str(paths[2]), bootstrap.catalog)
     patches = CheckpointPatchService(workspace, approvals, checkpoint_store)
-    monkeypatch.setenv("ASSISTANT_CHECKS_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     values = [
         str(paths[1]),
         spec.python,
@@ -91,7 +98,7 @@ async def test_missing_explicit_runtime_setting_does_not_open_storage(
     patches = CheckpointPatchService(
         workspace, approvals, CheckpointStore(str(paths[2]), store.catalog)
     )
-    monkeypatch.setenv("ASSISTANT_CHECKS_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     for name, value in zip(
         module.RUNTIME_SETTINGS,
         [
@@ -157,14 +164,7 @@ def test_later_startup_failure_drains_checks_before_all_authority_dependencies(
         )
     )
     config.chmod(0o600)
-    for name in (
-        "ASSISTANT_WORKSPACE_ENABLED",
-        "ASSISTANT_APPROVAL_ENABLED",
-        "ASSISTANT_PATCH_ENABLED",
-        "ASSISTANT_CHECKPOINT_ENABLED",
-        "ASSISTANT_CHECKS_ENABLED",
-    ):
-        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", str(config))
     monkeypatch.setenv("ASSISTANT_CHECKPOINT_ROOT", str(paths[2]))
     monkeypatch.setenv("DATABASE_URL", "controlled-unused-url")
@@ -251,7 +251,7 @@ async def test_cancelled_initializer_joins_and_closes_late_native_result(
     patches = CheckpointPatchService(
         workspace, approvals, CheckpointStore(str(paths[2]), store.catalog)
     )
-    monkeypatch.setenv("ASSISTANT_CHECKS_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     for name, value in zip(
         module.RUNTIME_SETTINGS,
         [

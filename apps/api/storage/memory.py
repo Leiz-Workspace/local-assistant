@@ -1,7 +1,6 @@
-"""Initialize optional memory management only with reviewed schema and least-privilege runtime sessions."""
+"""Initialize memory management only with reviewed schema and least-privilege runtime sessions."""
 
 import logging
-import os
 
 from sqlalchemy import text
 
@@ -17,10 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 async def initialize_memory_service(sessions):
-    """Keep startup inert by default and refuse unknown schema or broadened grants before serving memory."""
-    if os.environ.get("ASSISTANT_MEMORY_ENABLED", "0") != "1":
-        logger.info("memory_management_disabled")
-        return None
+    """Refuse unknown schema or broadened grants before serving memory."""
     if sessions is None:
         raise RuntimeError("Memory management requires existing app sessions")
     async with sessions() as session:

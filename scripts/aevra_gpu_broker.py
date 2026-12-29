@@ -60,7 +60,9 @@ REQUEST_BYTES = 512
 STATE_BYTES = 4096
 CANCEL_BYTES = 256
 REQUEST_KEYS = frozenset({"id", "job_kind", "stack", "eta_seconds", "requested_at"})
-JOB_KINDS = ("image", "image_edit", "video", "lipsync")
+JOB_KINDS = ("image", "image_edit", "video")
+# Kinds that no longer exist; an owner allowlist may still name them, and they never run.
+RETIRED_KINDS = frozenset({"lipsync"})
 STACKS = ("core", "unrestricted")
 FINAL = frozenset({"done", "failed", "cancelled"})
 MAX_REQUEST_AGE_SECONDS = 120
@@ -314,7 +316,8 @@ def load_workers(path):
     The file must be a regular file of this user with no group or other bits, at most 16 KiB,
     JSON without duplicate keys: {"version": 1, "workers": {kind: {argv, max_seconds,
     mem_floor_mib}}}. argv[0] is an absolute executable; "{job_dir}" may appear only as a whole
-    argument. Anything else refuses every job with config_invalid.
+    argument. An entry of a retired kind is ignored, whatever it holds. Anything else refuses every
+    job with config_invalid.
     """
     try:
         descriptor = os.open(
@@ -345,12 +348,13 @@ def load_workers(path):
         or set(data) != {"version", "workers"}
         or data["version"] != 1
         or not isinstance(data["workers"], dict)
-        or not set(data["workers"]) <= set(JOB_KINDS)
+        or not set(data["workers"]) <= RETIRED_KINDS.union(JOB_KINDS)
     ):
         raise BrokerRefused("config_invalid")
     workers = {}
     for kind, entry in data["workers"].items():
-        workers[kind] = worker_entry(entry)
+        if kind not in RETIRED_KINDS:
+            workers[kind] = worker_entry(entry)
     return workers
 
 

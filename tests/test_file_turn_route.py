@@ -1,4 +1,4 @@
-"""ADR-230 §17: data and chart turns keep code.run while file.edit_plan is on.
+"""ADR-230 §17: data and chart turns take code.run, file edits take file.edit_plan.
 
 Software checks only: the model is stubbed, so answer quality is not measured here.
 """
@@ -10,9 +10,8 @@ from uuid import UUID, uuid4
 import pytest
 
 from apps.harness import routes
-from apps.harness.assistant_flags import AGENT_EDIT_PLAN_ENV, AGENT_FILE_CODE_ENV
 from src.application.services.file_turn_route import keeps_data_path
-from tests.test_agent_create_tools import agent_client, answer
+from tests.test_agent_create_tools import agent_client, hand_over
 from tests.test_agent_file_code import FakeRunner, Recorder, store, turn, upload
 
 __all__ = ["store"]
@@ -84,14 +83,9 @@ def test_no_registered_edit_leaves_the_measured_edit_path(round_):
 # --- the routes ---------------------------------------------------------------------------
 
 
-def catalogs(auth_settings, tmp_path, monkeypatch, message, on, name="data.csv"):
-    """The first step's catalog and host text of one turn with a kept attachment."""
-    for variable in (AGENT_FILE_CODE_ENV, AGENT_EDIT_PLAN_ENV):
-        monkeypatch.setenv(variable, "1" if on else "0")
-    tmp_path.mkdir(exist_ok=True)
-    client, inference = agent_client(
-        tmp_path, monkeypatch, [answer("Xong.")], documents=False, image=False
-    )
+def catalog(auth_settings, tmp_path, monkeypatch, message, name="data.csv"):
+    """The tools offered at the first step of one turn with a kept attachment."""
+    client, inference = agent_client(tmp_path, monkeypatch, [hand_over()])
     recorder = Recorder(inference)
     with client:
         client.app.state.code_runner = FakeRunner()
@@ -108,23 +102,17 @@ def catalogs(auth_settings, tmp_path, monkeypatch, message, on, name="data.csv")
             attachments=[{"name": name, "content": CSV, "file_id": kept["id"]}],
         )
     assert response.status_code == 200, response.text
-    return [entry["name"] for entry in recorder.catalogs[0]], recorder
+    return [entry["name"] for entry in recorder.catalogs[0]]
 
 
-def test_http_chart_turn_offers_code_run_with_both_flags_on(
-    auth_settings, tmp_path, monkeypatch
-):
-    off, _ = catalogs(auth_settings, tmp_path / "off", monkeypatch, CHART, False)
-    on, _ = catalogs(auth_settings, tmp_path / "on", monkeypatch, CHART, True)
-    assert "code.run" in on and "file.edit_plan" not in on
-    assert on == off
+def test_http_chart_turn_offers_code_run(auth_settings, tmp_path, monkeypatch):
+    names = catalog(auth_settings, tmp_path, monkeypatch, CHART)
+    assert "code.run" in names and "file.edit_plan" not in names
 
 
-def test_http_edit_turn_offers_the_edit_plan_with_both_flags_on(
-    auth_settings, tmp_path, monkeypatch
-):
-    names, _ = catalogs(
-        auth_settings, tmp_path, monkeypatch, "Thêm dòng tổng vào cuối bảng", True
+def test_http_edit_turn_offers_the_edit_plan(auth_settings, tmp_path, monkeypatch):
+    names = catalog(
+        auth_settings, tmp_path, monkeypatch, "Thêm dòng tổng vào cuối bảng"
     )
     assert "file.edit_plan" in names and "code.run" not in names
 
@@ -136,9 +124,7 @@ def request_with(store, **state):
     )
 
 
-def test_data_turn_needs_the_edit_flag_and_never_takes_an_edit_command(
-    store, monkeypatch
-):
+def test_data_turn_never_takes_an_edit_command(store):
     owner = uuid4()
     kept = upload(store, owner, "data.csv", CSV.encode())
     body = SimpleNamespace(
@@ -146,26 +132,14 @@ def test_data_turn_needs_the_edit_flag_and_never_takes_an_edit_command(
             SimpleNamespace(name="data.csv", file_id=UUID(kept["id"]), content=CSV)
         ]
     )
-    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
-    monkeypatch.setenv(AGENT_EDIT_PLAN_ENV, "0")
-    assert not routes.data_turn(request_with(store), owner, body, CHART, False)
-    monkeypatch.setenv(AGENT_EDIT_PLAN_ENV, "1")
     assert routes.data_turn(request_with(store), owner, body, CHART, False)
     routed = request_with(store, file_code_inputs=("mounted",))
     assert not routes.data_turn(routed, owner, body, CHART, False)
 
 
-@pytest.mark.parametrize(
-    ("edit_plan", "layout", "guarded"),
-    [("0", False, True), ("1", False, False), ("1", True, True)],
-    ids=["file-code-only", "data-turn", "file-turn"],
-)
-def test_the_claim_guard_leaves_data_turns_as_with_the_flags_off(
-    monkeypatch, edit_plan, layout, guarded
-):
+@pytest.mark.parametrize("layout", [False, True], ids=["data-turn", "file-turn"])
+def test_the_claim_guard_leaves_data_turns_alone(monkeypatch, layout):
     """A computation answer is read by the guard only on a files-layout turn."""
-    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
-    monkeypatch.setenv(AGENT_EDIT_PLAN_ENV, edit_plan)
     seen = []
     monkeypatch.setattr(
         routes, "turn_files", lambda *_: SimpleNamespace(ran=True, rejected=())
@@ -174,4 +148,4 @@ def test_the_claim_guard_leaves_data_turns_as_with_the_flags_off(
         routes, "file_claim_notice", lambda *a, **k: seen.append(k) or None
     )
     assert routes.file_notice(SimpleNamespace(file_layout=layout), "Xong.") is None
-    assert bool(seen) is guarded
+    assert bool(seen) is layout

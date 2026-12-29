@@ -547,7 +547,7 @@ async def test_prefix_cache_answer_only_arm_and_a_failed_decision(tmp_path):
     async def broken(messages, **options):
         raise InferenceFailure("down", code="inference_unavailable", status_code=503)
 
-    inference.action = broken
+    inference.agent_call = broken
     _, rows = await prefix.run(
         inference, tmp_path / "fail", sent=sent, decisions=decisions
     )

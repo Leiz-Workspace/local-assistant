@@ -1,4 +1,4 @@
-"""Initialize optional file resources only after explicit operator enablement and schema validation."""
+"""Initialize file storage from the configured principals only after schema validation."""
 
 import logging
 import os
@@ -16,9 +16,10 @@ COMPATIBLE_FILE_REVISIONS = frozenset({"0002", "0003", "0004", "0005", "0006", "
 
 
 async def initialize_file_service(session_factory):
-    """Validate reviewed V002-compatible schemas before opening an explicitly enabled file root."""
-    if os.environ.get("ASSISTANT_FILES_ENABLED", "0") != "1":
-        logger.info("file_storage_disabled")
+    """Validate reviewed V002-compatible schemas before opening the file root; None without principals."""
+    auth_path = os.environ.get("ASSISTANT_AUTH_FILE")
+    if not auth_path:
+        logger.info("file_storage_unavailable reason=no_principals")
         return None
     async with session_factory() as session:
         revision = await session.scalar(
@@ -35,9 +36,6 @@ async def initialize_file_service(session_factory):
     )
     storage = await file_io(LocalBlobStorage, root, close_result=True)
     try:
-        auth_path = os.environ.get("ASSISTANT_AUTH_FILE")
-        if not auth_path:
-            raise RuntimeError("File storage requires principal bindings")
         bindings = await file_io(load_principals, Path(auth_path))
         owners = list(set(bindings.values()))
         async with session_factory() as session:

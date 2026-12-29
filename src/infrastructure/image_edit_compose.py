@@ -1,15 +1,8 @@
-"""Host-side mask compositing for edited images, and the AI label painter of the EDIT-001 runner.
+"""Host-side mask compositing for edited images.
 
 The model never decides which pixels an inpainting edit keeps. With a mask, the host takes the
 model's output only where the mask is white (value >= 128) and the first reference everywhere
 else, so outside the mask the result equals the reference pixel for pixel (ADR-227 WP14).
-
-The app paints no label here: since owner decision O5 (ADR-227 §7) an edit follows
-ASSISTANT_MEDIA_AI_LABEL like every other kind, and the media review paints the visible label
-(mode visible, after compositing, so outside the mask only the label corner differs) and writes
-the metadata. ``label_png`` stays for the registered EDIT-001 runner (benchmarks/edit_eval.py),
-which runs bare workers; it uses the same rectangles as media_review and the video backends
-(media_safety.label_rects), so painting it twice changes nothing, and adds a PNG text chunk.
 
 All decoding is bounded: references are PNG, JPEG or WEBP already accepted by the upload
 normalizer, masks are PNG, every side is checked against the request before any full decode.
@@ -19,7 +12,6 @@ import io
 import math
 
 from src.application.ports.media_generation import GenerationError
-from src.application.services.media_safety import label_rects
 
 MASK_THRESHOLD = 128
 # Largest canvas one reference is conditioned on: its sides rounded up to the 16 px token grid
@@ -42,8 +34,6 @@ UPRIGHT = {
     7: "TRANSVERSE",
     8: "ROTATE_90",
 }
-AI_TEXT_KEY = "AI-Generated"
-AI_TEXT_VALUE = "true"
 
 
 def open_image(data, formats):
@@ -203,37 +193,8 @@ def compose_masked(output, reference, mask, width, height):
     return encode(Image.composite(generated, original, binary))
 
 
-def paint_label(image):
-    """Paint the AI label rectangles onto the image in place and return it."""
-    from PIL import ImageDraw
-
-    draw = ImageDraw.Draw(image)
-    for (x0, y0, x1, y1), color in label_rects(*image.size):
-        draw.rectangle((x0, y0, x1 - 1, y1 - 1), fill=tuple(color))
-    return image
-
-
-def encode(image, label=False):
-    """Encode RGB PNG bytes; with label, paint the AI label and add the AI text chunk."""
-    from PIL.PngImagePlugin import PngInfo
-
-    info = None
-    if label:
-        paint_label(image)
-        info = PngInfo()
-        info.add_text(AI_TEXT_KEY, AI_TEXT_VALUE)
+def encode(image):
+    """Encode RGB PNG bytes."""
     stream = io.BytesIO()
-    image.save(stream, format="PNG", pnginfo=info)
+    image.save(stream, format="PNG")
     return stream.getvalue()
-
-
-def label_png(content):
-    """Return the PNG with the visible AI label painted and the AI text chunk added."""
-    try:
-        image = rgb(content, ("PNG",))
-    except (ValueError, OSError):
-        raise GenerationError("image_output_invalid") from None
-    try:
-        return encode(image, label=True)
-    except ValueError:
-        raise GenerationError("image_output_invalid") from None

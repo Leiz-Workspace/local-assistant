@@ -84,7 +84,7 @@ def test_grep_reads_every_sheet_of_a_workbook(monkeypatch):
 
     sections = [(1, "Tháng 1", ["A1: Tên"]), (2, "Tháng 2", ["A9: Nguyễn Văn An"])]
     monkeypatch.setitem(
-        attachments.OFFICE_READERS,
+        attachments.MARKED_READERS,
         "xlsx",
         (lambda stream: "view", lambda view: sections),
     )
@@ -160,7 +160,7 @@ def test_read_range_without_unit_uses_the_files_natural_unit(monkeypatch, name, 
     suffix = name.rsplit(".", 1)[1]
     if suffix in ("xlsx", "pptx"):
         monkeypatch.setitem(
-            attachments.OFFICE_READERS,
+            attachments.MARKED_READERS,
             suffix,
             (lambda stream: seen.append((3, 5)) or "view", lambda view: sections),
         )
@@ -330,7 +330,7 @@ def sheets_reader(monkeypatch, sections):
     from apps.harness import attachments
 
     monkeypatch.setitem(
-        attachments.OFFICE_READERS,
+        attachments.MARKED_READERS,
         "xlsx",
         (lambda stream: "view", lambda view: sections),
     )
@@ -492,7 +492,7 @@ def test_read_range_says_when_a_single_docx_line_was_cut(monkeypatch):
 
     lines = ["ô" * 10000, "dòng hai"]
     monkeypatch.setitem(
-        attachments.OFFICE_READERS,
+        attachments.MARKED_READERS,
         "docx",
         (lambda stream: "view", lambda view: [(1, None, lines)]),
     )

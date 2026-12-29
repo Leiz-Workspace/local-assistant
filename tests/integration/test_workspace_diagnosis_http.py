@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,7 +22,7 @@ from src.infrastructure.inference.llama_adapter import LlamaInferenceAdapter
 @pytest.fixture
 def diagnosis_client(request, monkeypatch):
     """Enable only disposable scoped diagnosis and bind an explicitly controlled model port for transport cases."""
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     client, auth, specs, roots = request.getfixturevalue("explanation_client")
     (roots[0] / "calc.py").write_text(
         '"""Arithmetic fixture."""\ndef double(value):\n    return value + 1\n'
@@ -166,6 +167,8 @@ def test_default_off_diagnosis_is_unavailable(workspace_client):
 
 def test_actual_existing_core_frozen_diagnostic_plan(diagnosis_client):
     """Evaluate real unchanged CORE against authored source/bug/reproducer oracles without executing its steps."""
+    if os.environ.get("LOCAL_ASSISTANT_LIVE_E2E") != "1":
+        pytest.skip("LOCAL_ASSISTANT_LIVE_E2E not configured")
     client, auth, specs, roots = diagnosis_client
     source = (roots[0] / "calc.py").read_bytes()
     cases = [

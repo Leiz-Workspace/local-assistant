@@ -441,7 +441,7 @@ API đọc tên file từ môi trường; không tự tạo file hoặc credenti
 
 Chat stateless không cần database nhưng cần đúng model alias ở backend để sinh câu trả lời. Nếu không có `DATABASE_URL`, storage hội thoại/file/ingestion/retrieval/grounded/memory không được khởi tạo. Nếu có biến này, lifespan sẽ tạo pool và các tài nguyên liên quan; cấu hình không hợp lệ có thể làm startup thất bại. Không đặt URL giả chỉ để chạy health/chat và không tạo database mới thay cho hạ tầng dùng chung.
 
-Các dịch vụ tùy chọn còn cần cờ bật và cấu hình riêng; có router trong OpenAPI không đồng nghĩa dịch vụ đã bật. `/voice` và grounded extraction dùng composition tùy chọn riêng, không được tự bật bởi lệnh chạy API cơ bản trên. Dừng API ở terminal bằng `Ctrl+C` để lifespan đóng tài nguyên.
+Các dịch vụ tùy chọn chỉ bật khi có đủ thứ chúng cần (ADR-248); có router trong OpenAPI không đồng nghĩa dịch vụ đã bật. `/voice` dùng composition riêng, không được tự bật bởi lệnh chạy API cơ bản trên. Dừng API ở terminal bằng `Ctrl+C` để lifespan đóng tài nguyên.
 
 ### 2.5. Nhóm endpoint hiện có
 
@@ -641,7 +641,7 @@ Dùng lại setup inference ở mục 1.8 và auth ở phần 2. Conversation c�
 
 1. Dùng database `local_assistant`, schema `assistant` trên instance PostgreSQL dùng chung; host port hiện tại là 5433. Không tạo một container/database thay thế để chạy thử.
 2. Lấy runtime credential từ Vault KV v2 `secret/server/local-assistant/postgresql`: `username`, `password`, `host`, `port`, `database`. Role API là `local_assistant_app`, không dùng superuser hoặc role migrator cho API.
-3. Schema phải được provision/migrate trước khi chạy. Head migration trong checkout là `0006`; API không tự tạo schema hoặc chạy migration. Với môi trường mới, operator dùng quy trình migration riêng bằng `local_assistant_migrator`; không chạy migration tùy tiện trên instance đang dùng. [Runbook](progress/CONVERSATION_API_LOCAL_RUNBOOK.md) ghi prerequisite và role tương ứng.
+3. Schema phải được provision/migrate trước khi chạy. Head migration trong checkout là `0007`; API không tự tạo schema hoặc chạy migration. Với môi trường mới, operator dùng quy trình migration riêng bằng `local_assistant_migrator`; không chạy migration tùy tiện trên instance đang dùng. [Runbook](progress/CONVERSATION_API_LOCAL_RUNBOOK.md) ghi prerequisite và role tương ứng.
 4. Cấp `DATABASE_URL` qua môi trường terminal, định dạng `postgresql+psycopg://<user>:<password>@<host>:5433/local_assistant`; percent-encode thành phần credential có ký tự đặc biệt. API không tự đọc `.env` hoặc Vault.
 
 Ví dụ nhập kín URL đã chuẩn bị, rồi khởi động API ở thư mục repository:
@@ -876,7 +876,6 @@ Chuẩn bị thư mục cha `data/` rồi chạy từ repository, sau khi `DATAB
 ```bash
 mkdir -p data
 export ASSISTANT_AUTH_FILE="$PWD/data/auth/principals.json"
-export ASSISTANT_FILES_ENABLED=1
 export ASSISTANT_FILES_ROOT="$PWD/data/files"
 uv run --no-sync uvicorn apps.api.main:app \
   --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
@@ -884,7 +883,7 @@ uv run --no-sync uvicorn apps.api.main:app \
 
 Service có thể tạo root cuối khi chưa tồn tại; root phải thuộc UID API, private `0700`, không đi qua symlink, blob private `0600`. `.storage-namespace` gắn thư mục với journal. Không thay root bằng một thư mục rỗng khi principal đang có allocation; startup từ chối namespace mismatch. Giữ marker và resource-lock directories khi backup/restore.
 
-Không cần model để upload, PDF native, DOCX/XLSX hoặc Tesseract. Chỉ mode VLM cần CORE vision. Bật files không tự bật ingestion/retrieval/grounded hoặc tạo Qdrant collection. API không tự chạy migration hay tạo PostgreSQL/Vault mới.
+Không cần model để upload, PDF native, DOCX/XLSX hoặc Tesseract. Chỉ mode VLM cần CORE vision. File storage có khi có `DATABASE_URL` và file auth, không còn cờ riêng (ADR-248). Nó không tự bật ingestion/retrieval/grounded hoặc tạo Qdrant collection; các phần đó cần `ASSISTANT_INGESTION_CONFIG_FILE`. API không tự chạy migration hay tạo PostgreSQL/Vault mới.
 
 ### 4.6. Ví dụ upload và trích xuất PDF
 
@@ -1012,7 +1011,6 @@ RAG không huấn luyện lại model và không tự đưa mọi file/lịch s�
 | [Qdrant ingestion](../src/infrastructure/qdrant_ingestion.py), [retrieval](../src/infrastructure/qdrant_retrieval.py) | Ghi/xác minh vector trong collection được quản lý; tìm ứng viên với filter do server tạo. |
 | [RetrievalService](../apps/api/services/retrieval.py) | Đối chiếu active generation với SQL, tái dựng text từ nguồn và giữ quyền đọc tới lúc trả response. |
 | [GroundedService](../apps/api/services/grounded.py), [answer contract](../src/application/services/grounded_answer.py) | Gọi CORE với nguồn không tin cậy và gắn citation vào đoạn nguồn hợp lệ. |
-| [Structured extraction protocol](../src/application/services/grounded_extract.py), [optional app](../apps/api/grounded_extract.py) | Trích xuất field có kiểu dưới protocol D81, tách khỏi API mặc định. |
 
 ### 5.2. Embedding, collection và trạng thái lựa chọn
 
@@ -1032,7 +1030,7 @@ Qwen dùng batch 4, intra-op threads 2, inter-op threads 1; không dùng GPU. Co
 
 Fingerprint Qwen là `77a5716028f187821f9e6aa198b5c5774b5d69b54d95093701a7f2dfaaa0bc9b`; collection logic là `la_chunks_<fingerprint>_v1`, named vector `dense` 1024 chiều, Cosine, on-disk. [E5 rollback config](../configs/embedding-e5-rollback.json) giữ fingerprint/collection 768 chiều riêng. Không ghi vector Qwen vào collection E5 hoặc dùng một model để query vector space của model kia.
 
-File lựa chọn vẫn ghi `selected_not_deployed`: đây là trạng thái cấu hình đã phê duyệt, không có nghĩa code ingestion/retrieval chưa được viết. Các service đã có local opt-in acceptance nhưng mặc định tắt; tài liệu này không kiểm kê collection hoặc chứng minh production đang bật. Giữ nguyên các collection/dữ liệu hiện có; đổi model/fingerprint cần benchmark, migration/reindex riêng, rollback và phê duyệt.
+File lựa chọn vẫn ghi `selected_not_deployed`: đây là trạng thái cấu hình đã phê duyệt, không có nghĩa code ingestion/retrieval chưa được viết. Các service đã có local opt-in acceptance; nay bật khi có `DATABASE_URL` và file ingestion; tài liệu này không kiểm kê collection hoặc chứng minh production đang bật. Giữ nguyên các collection/dữ liệu hiện có; đổi model/fingerprint cần benchmark, migration/reindex riêng, rollback và phê duyệt.
 
 ### 5.3. Chunking và giữ nguồn gốc
 
@@ -1085,26 +1083,9 @@ Grounded answer giữ reader qua một lượt CORE `fast`, temperature 0, max o
 
 Citation phải trỏ source ID hợp lệ và quote xuất hiện nguyên văn, duy nhất trong evidence unit; server gắn file/hash/generation/locator/span thay vì tin metadata do model tự khai. Sai JSON, quote sai/mơ hồ hoặc completion chưa xong bị từ chối; không sửa câu trả lời để vượt validator. Trả lời có `answer_trust="model_generated"`, nguồn vẫn `untrusted`: kiểm citation chứng minh vị trí quote, **không chứng minh ngữ nghĩa toàn bộ answer đúng hoặc nguồn đáng tin**.
 
-### 5.6. Structured extraction — composition D81 tùy chọn
+### 5.6. Structured extraction — đã bỏ
 
-`POST /api/v1/grounded/extract` chỉ có khi chạy factory riêng với `ASSISTANT_GROUNDED_EXTRACT_ENABLED=1`; không tự xuất hiện trong `apps.api.main:app`. Đây là protocol hẹp `d81-grounded-extract-v1`, không phải endpoint tự nhận mọi JSON schema.
-
-Body nhận query và 1–3 field `{name, type, file_id}`; type chỉ `string` hoặc `integer`. Tên field và file UUID phải khác nhau giữa các field: hiện mỗi file chỉ được gán một field. Body tối đa 16 KiB; tên theo identifier contract, không dùng tên dành riêng `citations`.
-
-Retrieval phải tìm đúng một plain chunk cho mỗi file được khai báo. Structured table/cell provenance, thiếu/trùng chunk/file hoặc text vượt bound bị từ chối trước model; không nối/sửa nguồn để hợp thức hóa. Query chỉ dùng tìm nguồn; prompt extraction được server tạo từ field contract và nguồn đã bind, không đưa nguyên query thành lệnh tự do cho model.
-
-Ví dụ hình dạng request, cần thay UUID bằng nguồn thực tế đã index:
-
-```json
-{
-  "query": "Mã phiên bản được ghi trong tài liệu",
-  "fields": [
-    {"name": "release", "type": "string", "file_id": "<owned file UUID>"}
-  ]
-}
-```
-
-CORE vẫn là model hiện có, fast/temperature 0/max output 512, dùng schema/literal-string checks của adapter. Không có nguồn không gọi model; endpoint này vẫn ghi `answer_trust="model_generated"` theo contract D81 kể cả `no_sources`, khác `/grounded/answer`. Nhãn đó không được diễn giải là thực sự đã có inference khi không có nguồn. Code/fixture PASS không đóng gate chất lượng extraction trên owner chunks hoặc full-flow acceptance D81; native v4 và product activation chưa được thực hiện bởi nhiệm vụ tài liệu này.
+Đường `POST /api/v1/grounded/extract` và điểm chạy riêng của nó (ADR 177) đã bị xóa ngày 2026-12-29 theo [ADR-248](ADR/248-fewer-switches.md). App chưa từng bật nó. Các bộ đo D81 trong `benchmarks/` và kết quả đã ghi vẫn giữ.
 
 ### 5.7. Setup model, runtime và dịch vụ
 
@@ -1140,7 +1121,7 @@ Manifest gồm 4 artifact, tổng **1.203.020.554 byte**; cần thêm đĩa cho 
 
 #### Chuẩn bị Qdrant và private ingestion config
 
-Dùng instance Qdrant có sẵn; adapter hiện trỏ cố định `http://127.0.0.1:6333`. PostgreSQL phải ở revision `0004`, `0005` hoặc `0006` được service chấp nhận; checkout head là `0006`. API role cần quyền đúng: không UPDATE immutable `ingestion_jobs.manifest_json`, có UPDATE state. Không dùng superuser để bỏ qua kiểm grant.
+Dùng instance Qdrant có sẵn; adapter hiện trỏ cố định `http://127.0.0.1:6333`. PostgreSQL phải ở revision `0004` đến `0007` được service chấp nhận; checkout head là `0007`. API role cần quyền đúng: không UPDATE immutable `ingestion_jobs.manifest_json`, có UPDATE state. Không dùng superuser để bỏ qua kiểm grant.
 
 `ASSISTANT_INGESTION_CONFIG_FILE` trỏ file regular private `0600`, cùng UID API, không symlink, một hard link, tối đa 16 KiB, đúng hai key:
 
@@ -1161,26 +1142,13 @@ Chỉ chạy sau khi operator đã chuẩn bị đúng model/runtime, private co
 
 ```bash
 export ASSISTANT_AUTH_FILE="$PWD/data/auth/principals.json"
-export ASSISTANT_FILES_ENABLED=1
 export ASSISTANT_FILES_ROOT="$PWD/data/files"
 export ASSISTANT_INGESTION_CONFIG_FILE="$PWD/data/auth/ingestion.json"
-export ASSISTANT_INGESTION_ENABLED=1
-export ASSISTANT_RETRIEVAL_ENABLED=1
-export ASSISTANT_GROUNDED_ENABLED=1
 uv run --no-sync uvicorn apps.api.main:app \
   --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 ```
 
-Không cần CORE cho chunk/index/retrieval CPU; grounded answer/extraction cần đúng CORE ở 8080. Các cờ mặc định tắt; thiếu dependency có thể làm startup thất bại thay vì chạy một phần âm thầm. Ví dụ này không bật Memory/Voice và chưa được dùng để kích hoạt service khi viết tài liệu.
-
-Nếu chủ đích dùng structured extraction, giữ toàn bộ prerequisite trên, giữ `ASSISTANT_VOICE_ENABLED=0`, thêm `ASSISTANT_GROUNDED_EXTRACT_ENABLED=1` rồi **thay** lệnh uvicorn bằng:
-
-```bash
-uv run --no-sync uvicorn apps.api.grounded_extract:create_app --factory \
-  --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
-```
-
-Factory này từ chối thiếu DATABASE_URL/auth/ingestion config hoặc voice bật; không tự bật các flag còn thiếu. Không chạy hai API process cùng giữ cổng hoặc cùng worker scope để thử tính năng.
+Không cần CORE cho chunk/index/retrieval CPU; grounded answer cần đúng CORE ở 8080. Không có cờ riêng cho từng bước (ADR-248): có `DATABASE_URL` và file ingestion thì ingestion, retrieval và grounded cùng bật; thiếu file thì cả ba tắt; có file mà thiếu phần khác (Qdrant, model đã duyệt, quyền database) thì startup dừng thay vì chạy một phần âm thầm. Ví dụ này không bật Voice và chưa được dùng để kích hoạt service khi viết tài liệu.
 
 ### 5.8. Ví dụ chunk, index, tìm và hỏi trên file đã upload
 
@@ -1273,12 +1241,10 @@ env -u DATABASE_URL uv run --no-sync python -m pytest \
   tests/test_ingestion_adapters.py tests/test_retrieval_adapters.py \
   tests/test_retrieval_startup.py tests/test_grounded_answer.py \
   tests/test_grounded_service.py tests/test_grounded_startup.py \
-  tests/test_grounded_source_groups.py tests/test_grounded_extract_contract.py \
-  tests/test_grounded_extract_service.py tests/test_grounded_extract_startup.py \
-  tests/test_grounded_extract_gpu_admission.py -q
+  tests/test_grounded_source_groups.py -q
 ```
 
-Kiểm tra ngày 2026-11-10: **442 PASS, 0 FAIL, 0 SKIP trong 3.08 s**, phạm vi 15 file. Fixture/mock và bounded worker controls không thay thế live embedding/index/search/model hoặc chất lượng citation/extraction. Không tải weights, chạy lại benchmark, sửa config hoặc ghi vector/database trong lượt tài liệu này.
+Kiểm tra ngày 2026-11-10: **442 PASS, 0 FAIL, 0 SKIP trong 3.08 s**, phạm vi 15 file lúc đó (bốn file test của structured extraction đã xóa theo ADR-248). Fixture/mock và bounded worker controls không thay thế live embedding/index/search/model hoặc chất lượng citation/extraction. Không tải weights, chạy lại benchmark, sửa config hoặc ghi vector/database trong lượt tài liệu này.
 
 Các gate thật có [ingestion HTTP](../tests/integration/test_ingestion_http.py), [retrieval HTTP](../tests/integration/test_retrieval_http.py), [grounded HTTP](../tests/integration/test_grounded_http.py) và báo cáo/receipt riêng. Các checkpoint running/PARTIAL cũ trong guide cần đọc cùng final update; không tự cộng nhiều invocation thành một full-suite mới.
 
@@ -1328,7 +1294,7 @@ Text record không rỗng/toàn khoảng trắng, không NUL và tối đa **409
 ### 6.3. Ba lớp opt-in và consent epoch
 
 ```text
-Operator bật ASSISTANT_MEMORY_ENABLED=1 với đúng database/role
+Operator cấp DATABASE_URL với đúng database/role
   → Owner GET settings: chưa có row thì revision=0, cả hai flag=false
   → Owner PUT settings với expected_revision hiện tại
       → enabled=true; extraction_enabled chỉ bật khi chủ đích
@@ -1336,11 +1302,11 @@ Operator bật ASSISTANT_MEMORY_ENABLED=1 với đúng database/role
   → Capture chỉ được phép khi settings + receipt + source còn hợp lệ
 ```
 
-`enabled` và `extraction_enabled` là hai lựa chọn của owner; extraction không được true khi memory false. Muốn gọi extraction còn cần receipt `allow_extraction=true`. Chỉ bật operator flag không đồng nghĩa mọi user đã cho phép capture.
+`enabled` và `extraction_enabled` là hai lựa chọn của owner; extraction không được true khi memory false. Muốn gọi extraction còn cần receipt `allow_extraction=true`. Chỉ có service không đồng nghĩa mọi user đã cho phép capture.
 
 Mỗi lần PUT settings thành công tăng revision/epoch, kể cả gửi lại cùng flags, làm receipt thuộc epoch cũ mất hiệu lực. CAS sai revision trả `409`. Tắt rồi bật lại không khôi phục consent cũ; cần receipt mới cho capture mới. Thu hồi một receipt giữ dấu revoked, không tự xóa ngay mọi record của receipt đó.
 
-Khi owner tắt use hoặc receipt hết hạn/thu hồi, inspect/list/export/delete retained data vẫn dùng được **nếu operator service còn bật**. Nếu operator tắt cả service thì API Memory không được phục vụ, trả `503`; hai trạng thái này khác nhau. Code quản lý không tự suy ra consent từ lịch sử hoặc một câu model nói rằng người dùng đã đồng ý.
+Khi owner tắt use hoặc receipt hết hạn/thu hồi, inspect/list/export/delete retained data vẫn dùng được **nếu service còn chạy**. Nếu API chạy không có `DATABASE_URL` thì API Memory không được phục vụ, trả `503`; hai trạng thái này khác nhau. Code quản lý không tự suy ra consent từ lịch sử hoặc một câu model nói rằng người dùng đã đồng ý.
 
 ### 6.4. Hợp đồng API
 
@@ -1412,7 +1378,7 @@ Dùng dependency/API auth ở phần 1–2, database `local_assistant`/schema `a
 Startup bắt buộc revision **`0006`** và đúng least-privilege grant tuple:
 
 ```text
-version                                  = 0006
+version                                  = 0006 hoặc 0007
 UPDATE memories.owner_id                 = false
 UPDATE memories.text                     = true
 UPDATE memory_consents.settings_revision = false
@@ -1426,12 +1392,11 @@ Sau khi `DATABASE_URL` đã được cấp kín, chạy từ repository:
 
 ```bash
 export ASSISTANT_AUTH_FILE="$PWD/data/auth/principals.json"
-export ASSISTANT_MEMORY_ENABLED=1
 uv run --no-sync uvicorn apps.api.main:app \
   --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 ```
 
-Không cần thêm dependency/model download. Cờ trên chỉ tạo service/retention, chưa cấp consent cho owner. Client GET `/api/v1/memory/settings`, rồi chủ đích PUT theo revision vừa đọc; ví dụ cho owner mới hoàn toàn:
+Không cần thêm dependency/model download. Memory có khi có `DATABASE_URL`, không còn cờ riêng (ADR-248). Việc đó chỉ tạo service/retention, chưa cấp consent cho owner. Client GET `/api/v1/memory/settings`, rồi chủ đích PUT theo revision vừa đọc; ví dụ cho owner mới hoàn toàn:
 
 ```json
 {
@@ -1649,7 +1614,7 @@ POST workflow → một proposal từ model, chưa edit/chạy test
 
 Base workflow có tối đa một model-port attempt, một admitted edit attempt, một check-capture attempt và một admitted native attempt. Không auto repair loop, tự sửa test/oracle hoặc rollback để thử lại. Quota history hiện 16 workflow toàn process/4 mỗi owner; checks private store 32 jobs/8 mỗi owner. Failed/cancelled attempts vẫn giữ evidence và không tự hoàn quota; không có GC tùy tiện để bỏ lịch sử lỗi.
 
-`ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED=1` chọn controller tùy chọn: cancel/join đúng workflow và một explicit retry-proposal từ failed proposal **chưa publish component**, với options/source fences giữ nguyên. Retry tạo lineage member mới, không viết lại attempt cũ hoặc reuse approval. Cancel không tự undo edit đã commit; lịch sử sau restart không khôi phục quyền execute. [D44 guide](progress/D44_BOUNDED_WORKFLOW_CONTROLS.md) ghi điều kiện cụ thể.
+Workflow luôn chạy với controller có giới hạn (trước ADR-248 là tùy chọn): cancel/join đúng workflow và một explicit retry-proposal từ failed proposal **chưa publish component**, với options/source fences giữ nguyên. Retry tạo lineage member mới, không viết lại attempt cũ hoặc reuse approval. Cancel không tự undo edit đã commit; lịch sử sau restart không khôi phục quyền execute. [D44 guide](progress/D44_BOUNDED_WORKFLOW_CONTROLS.md) ghi điều kiện cụ thể.
 
 Các service nghiên cứu reasoning/feedback, gồm `coding_reasoning_v2`, có evidence riêng; không được chọn bằng field tự do của request trên và không phải default của main workflow factory. Chúng dùng model CORE đã có, không phải adoption một coding model mới.
 
@@ -1697,18 +1662,16 @@ Root phải tồn tại và đủ điều kiện reader; file config không tự
 ```bash
 export ASSISTANT_AUTH_FILE="$PWD/data/auth/principals.json"
 export ASSISTANT_WORKSPACE_CONFIG_FILE="$PWD/data/auth/workspaces.json"
-export ASSISTANT_WORKSPACE_ENABLED=1
-export ASSISTANT_WORKSPACE_EXPLAIN_ENABLED=1
-export ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED=1
+export ASSISTANT_WORKSPACE_CODING=1
 uv run --no-sync uvicorn apps.api.main:app \
   --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 ```
 
-Để chỉ đọc không gọi model, bỏ hai cờ EXPLAIN/DIAGNOSE; mặc định của chúng là 0. Cờ bật không tự nạp CORE; explain/diagnose cần đúng backend có sẵn. Không cần model download hoặc dịch vụ database/vector mới cho workspace.
+File cấu hình là đủ để đọc workspace. Để chỉ đọc không gọi model, bỏ dòng `ASSISTANT_WORKSPACE_CODING` (mặc định tắt). Cờ bật không tự nạp CORE; explain/diagnose cần đúng backend có sẵn. Không cần model download hoặc dịch vụ database/vector mới cho workspace.
 
 #### Bổ sung quyền patch/check/workflow khi chủ đích sử dụng
 
-Chuẩn bị hai private native roots **đã tồn tại**, owned `0700`, ngoài ancestry của mọi workspace và ngoài ancestry lẫn nhau/checkpoint theo policy. Không dùng thư mục `.git` project, không xóa/recreate root cũ để bỏ history. Bật `ASSISTANT_APPROVAL_ENABLED`, `ASSISTANT_PATCH_ENABLED` và `ASSISTANT_CHECKPOINT_ENABLED` cần cùng live workspace/approval dependencies.
+Chuẩn bị hai private native roots **đã tồn tại**, owned `0700`, ngoài ancestry của mọi workspace và ngoài ancestry lẫn nhau/checkpoint theo policy. Không dùng thư mục `.git` project, không xóa/recreate root cũ để bỏ history. Phần ghi chỉ có khi `ASSISTANT_WORKSPACE_CODING=1`, có file workspace và có các đường dẫn dưới đây; phiếu duyệt đi cùng workspace. Trên stack Aevra, bộ kiểm tra (`--features`) vẫn từ chối phần ghi tới khi giao diện web có trang duyệt.
 
 | Biến operator cần cấp | Giá trị |
 |---|---|
@@ -1722,20 +1685,15 @@ Chuẩn bị hai private native roots **đã tồn tại**, owned `0700`, ngoài
 
 Runtime capsule được capture từ các file đã provision, không tự `uv sync` trong workspace, cài plugin/dependency hay chạy project installer. Cần Git cho private checkpoint cùng isolation prerequisites của [D42 setup](progress/D42_APPROVED_SNAPSHOT_CHECKS.md); thiếu runtime/namespace/security policy thì startup/run từ chối. Không giả định đường dẫn seed/hashes của máy khác còn đúng trên máy mới.
 
-Sau khi cấp đủ các biến ở bảng và read-only config, **thay** process API cơ bản bằng composition chủ đích bật các cờ:
+Sau khi cấp đủ các biến ở bảng và read-only config, chạy lại API trong cùng terminal, với `ASSISTANT_WORKSPACE_CODING=1`:
 
 ```bash
-export ASSISTANT_APPROVAL_ENABLED=1
-export ASSISTANT_PATCH_ENABLED=1
-export ASSISTANT_CHECKPOINT_ENABLED=1
-export ASSISTANT_CHECKS_ENABLED=1
-export ASSISTANT_CODING_WORKFLOW_ENABLED=1
-export ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED=1
+export ASSISTANT_WORKSPACE_CODING=1
 uv run --no-sync uvicorn apps.api.main:app \
   --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 ```
 
-Các cờ default-off độc lập, có dependency checks; controls cần base workflow. Không chạy hai API process cùng giữ cổng hoặc coi chỉ bật PATCH là đã có durable checkpoints/check execution. Những lệnh này là hướng dẫn, không được thực thi để bật quyền trên workspace hiện tại khi viết tài liệu.
+`ASSISTANT_CHECKPOINT_ROOT` bật bản vá, luôn kèm checkpoint. Đủ sáu biến `ASSISTANT_CHECKS_*` bật check và workflow; chỉ có một phần thì startup dừng. Không chạy hai API process cùng giữ cổng. Những lệnh này là hướng dẫn, không được thực thi để bật quyền trên workspace hiện tại khi viết tài liệu.
 
 ### 7.9. Ví dụ đọc nguồn và quy trình review
 
@@ -1873,11 +1831,10 @@ Export DOCX/PDF giữ source/claim/citation metadata và hash artifact; archived
 
 ### 8.4. Setup và gọi search API
 
-Dùng instance SearXNG hiện có do hạ tầng Home Server quản lý, đúng engine/port đã review; không tạo thêm container hoặc tự sửa engine trong nhiệm vụ tài liệu. API không tự deploy SearXNG hay tải CORE. Sau setup auth/CORE phần 1–2, bật service trong terminal API:
+Dùng instance SearXNG hiện có do hạ tầng Home Server quản lý, đúng engine/port đã review; không tạo thêm container hoặc tự sửa engine trong nhiệm vụ tài liệu. API không tự deploy SearXNG hay tải CORE. Service tìm web luôn có (ADR-248); sau setup auth/CORE phần 1–2, chạy API:
 
 ```bash
 export ASSISTANT_AUTH_FILE="$PWD/data/auth/principals.json"
-export ASSISTANT_WEB_SEARCH_ENABLED=1
 uv run --no-sync uvicorn apps.api.main:app \
   --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 ```
@@ -2135,8 +2092,7 @@ Các component D75–D79 có local verified scope, nhưng chưa đồng nghĩa p
 
 | Entry point / tài nguyên | Vai trò |
 |---|---|
-| `apps.api.main:app` | API cơ bản; feature flags default-off, storage tùy DATABASE_URL. |
-| `apps.api.grounded_extract:create_app --factory` | Structured extraction optional, prerequisite/voice exclusion ở phần 5. |
+| `apps.api.main:app` | API cơ bản; mỗi tính năng bật khi có đủ thứ nó cần, storage tùy DATABASE_URL. |
 | `apps.api.voice:create_app --factory` | Main Voice integration evaluation, manifest/purpose ở phần 10. |
 | `scripts/start-core.py`, `scripts/start-model.py`, Compose | Cách khởi động inference đã phân biệt ở phần 1, một profile/cổng 8080. |
 | PostgreSQL, Vault, Qdrant, SearXNG | Hạ tầng dùng chung đã có; không tự tạo instance thứ hai để bỏ qua lỗi cấu hình. |

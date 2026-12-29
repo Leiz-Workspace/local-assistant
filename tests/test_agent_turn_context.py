@@ -1,4 +1,4 @@
-"""O2 agent turns see the turn's attachments, file ids, memory and skill, and answer on the normal path."""
+"""Agent turns see the turn's attachments, file ids, memory and skill, and answer on the normal path."""
 
 import asyncio
 import json
@@ -9,56 +9,22 @@ import pytest
 from test_harness_chat_stream import frames
 
 from apps.harness import routes
-from apps.harness.inference import (
-    ACTION_POLICY,
-    CREATE_ACTION_POLICY,
-    EVIDENCE_SLOTS,
-    IncompleteCompletion,
-    ProductInference,
-    action_required_evidence,
-    build_action_request,
-)
+from apps.harness.inference import IncompleteCompletion
 from src.application.services import context_composer
 from src.application.services.agent_loop import (
-    ActionAnswer,
     AgentLoop,
     AgentResult,
     ToolObservation,
-    build_action_schema,
     failure_code,
-    parse_action,
-    AgentError,
 )
 from src.infrastructure.skill_library import SkillLibrary
-from tests.test_agent_create_tools import agent_client, answer, call
+from tests.test_agent_create_tools import agent_client, answer, call, hand_over
 from tests.test_product_harness import PREFIX, bearer
 
 FILE_ID = "6f1c2b8e-3d4a-4b5c-9d6e-7f8091a2b3c4"
 CATALOG = (
     {"name": "calc", "effect": "R", "description": "calc", "args": {"type": "object"}},
 )
-SKILL_LOAD = {
-    "name": "skill.load",
-    "effect": "R",
-    "description": "skill",
-    "args": {"type": "object"},
-}
-
-
-class Stop(Exception):
-    """Ends a captured prepare() before any network access."""
-
-
-def capture_prepare(inference):
-    """Record the composer options that action() hands to prepare(), then stop."""
-    seen = {}
-
-    async def prepare(messages, **options):
-        seen["messages"], seen["options"] = messages, options
-        raise Stop
-
-    inference.prepare = prepare
-    return seen
 
 
 class Memory:
@@ -107,167 +73,20 @@ class Memory:
 
 
 def record_actions(inference, actions):
-    """Replace the scripted action with one that also records its options."""
+    """Replace the scripted agent step with one that also records its options."""
     seen, queue = [], list(actions)
 
-    async def action(messages, *, catalog=(), **options):
-        seen.append(dict(options, catalog=[item["name"] for item in catalog]))
-        return json.dumps(queue.pop(0), ensure_ascii=False)
+    async def agent_call(messages, *, tools=(), **options):
+        seen.append(dict(options, catalog=[item["function"]["name"] for item in tools]))
+        return queue.pop(0)
 
-    inference.action = action
+    inference.agent_call = agent_call
     return seen
-
-
-# --- the action request ------------------------------------------------------------------------
-
-
-def test_action_request_reserves_attachment_slots_then_latest_observations():
-    """Attachments reserve their slots; the latest observations fill the rest and come first."""
-    attachments = [f"Attached file: {index}.txt\n\nx".encode() for index in range(3)]
-    observations = [f"obs {index}" for index in range(3)]
-    _, _, evidence = build_action_request(
-        [{"role": "user", "content": "q"}],
-        catalog=CATALOG,
-        observations=observations,
-        attachments=attachments,
-    )
-    assert len(evidence) == EVIDENCE_SLOTS and evidence[0].endswith(b"obs 2")
-    assert evidence[1:] == attachments
-    assert action_required_evidence(observations, attachments) == (0,)
-    four = attachments + [b"Attached file: 3.txt\n\nx"]
-    _, _, evidence = build_action_request(
-        [{"role": "user", "content": "q"}],
-        observations=observations,
-        attachments=four,
-    )
-    assert evidence == four
-    assert action_required_evidence(observations, four) == ()
-    assert action_required_evidence([], attachments) == ()
-    assert action_required_evidence(observations * 2) == (3,)
-    with pytest.raises(ValueError, match="evidence_limit"):
-        build_action_request(
-            [{"role": "user", "content": "q"}], attachments=four + [b"x"]
-        )
-
-
-def test_turn_without_context_keeps_the_measured_request():
-    """No attachments, memory or skill: the same content, grammar and evidence as measured."""
-    messages = [{"role": "user", "content": "Tính 2+3"}]
-    observations = [f"obs {index}" for index in range(6)]
-    plain = build_action_request(messages, catalog=CATALOG, observations=observations)
-    empty = build_action_request(
-        messages, catalog=CATALOG, observations=observations, attachments=()
-    )
-    assert plain == empty
-    assert len(plain[2]) == 4 and plain[2][0].endswith(b"obs 2")
-    assert plain[0][-1]["content"].startswith("Tính 2+3\n\n[Host: action policy]")
-    assert ACTION_POLICY in plain[0][-1]["content"]
-
-
-def test_skill_catalog_hint_only_when_skill_load_is_offered():
-    """The hint names skill.load, so a step whose grammar lacks it never shows it."""
-    skills = [{"name": "sheet-helper", "description": "Bảng tính"}]
-    messages = [{"role": "user", "content": "q"}]
-    without, _, _ = build_action_request(
-        messages, catalog=CATALOG, skill_catalog=skills
-    )
-    assert "skill.load" not in without[-1]["content"]
-    assert "sheet-helper" not in without[-1]["content"]
-    offered, _, _ = build_action_request(
-        messages, catalog=CATALOG + (SKILL_LOAD,), skill_catalog=skills
-    )
-    assert "[Host: installed skills" in offered[-1]["content"]
-    assert "sheet-helper" in offered[-1]["content"]
-
-
-@pytest.mark.asyncio
-async def test_action_forwards_attachments_memory_and_skill_to_the_composer():
-    """Regression (audit 6/30/49): action() used to drop the attachment, memory and skill."""
-    inference = ProductInference()
-    seen = capture_prepare(inference)
-    skill = SimpleNamespace(identifier="sheet-helper")
-    with pytest.raises(Stop):
-        await inference.action(
-            [{"role": "user", "content": "Tóm tắt tệp đính kèm"}],
-            catalog=(),
-            evidence=[b"Attached file: hopdong.txt\n\nDieu 1 SECRETMARK"],
-            memory="Chủ sở hữu thích câu trả lời ngắn. MEMMARK",
-            skill=skill,
-            preset="deep",
-        )
-    options = seen["options"]
-    assert options["evidence"] == [b"Attached file: hopdong.txt\n\nDieu 1 SECRETMARK"]
-    assert options["memory"].endswith("MEMMARK")
-    assert options["skill"] is skill
-    # The decision step stays the bounded fast plan whatever the chat preset is.
-    assert options["preset"] == "fast"
-
-
-@pytest.mark.asyncio
-async def test_action_prefers_the_file_id_attachments_and_keeps_observation_slots():
-    """The O2 attachment blocks (with file ids) go first; observations fill free slots."""
-    inference = ProductInference()
-    seen = capture_prepare(inference)
-    kept = f"Attached file: a.pdf (file_id={FILE_ID})\n\nnội dung".encode()
-    with pytest.raises(Stop):
-        await inference.action(
-            [{"role": "user", "content": "q"}],
-            catalog=CATALOG,
-            observations=["obs 0", "obs 1"],
-            evidence=[b"Attached file: a.pdf\n\nnoi dung"],
-            attachments=[kept],
-        )
-    evidence = seen["options"]["evidence"]
-    assert len(evidence) == 3 and evidence[2] == kept
-    assert evidence[0].endswith(b"obs 0") and evidence[1].endswith(b"obs 1")
-    # The latest observation must reach the decision (audit round 2: attachment ordering).
-    assert seen["options"]["required_evidence"] == (1,)
-    assert seen["options"]["memory"] is None and seen["options"]["skill"] is None
 
 
 async def byte_tokens(messages):
     """A deterministic token counter: four UTF-8 bytes per token."""
     return sum(len(item["content"].encode()) for item in messages) // 4
-
-
-@pytest.mark.asyncio
-async def test_latest_observation_outranks_large_attachments_under_the_token_budget(
-    monkeypatch,
-):
-    """Regression (round 2): large attachments used to push the latest file.grep result out.
-
-    With attachments first the composer fitted them and silently omitted the observation, so
-    the model repeated the call. The observation now comes first and is required.
-    """
-    monkeypatch.setattr(context_composer, "require_current_binding", lambda: None)
-    attachments = [
-        ("Attached file: a0.txt (file_id=x)\n\n" + "x" * 65000).encode(),
-        ("Attached file: a1.txt (file_id=y)\n\n" + "y" * 60000).encode(),
-    ]
-    observations = [
-        ToolObservation(
-            "0", "file.grep", "completed", None, "Bên B: Nguyễn Văn A " * 50
-        )
-    ]
-    content, _, evidence = build_action_request(
-        [{"role": "user", "content": "Bên B tên gì?"}],
-        catalog=[],
-        observations=observations,
-        attachments=attachments,
-    )
-
-    async def omitted(blocks):
-        _, report = await context_composer.compose_context(
-            content, count_tokens=byte_tokens, preset="fast", evidence=blocks
-        )
-        return {entry["index"] for entry in report["omitted_evidence"]}
-
-    (required,) = action_required_evidence(observations, attachments)
-    assert evidence[required].endswith(("Bên B: Nguyễn Văn A " * 50).encode())
-    # The old attachments-first order dropped the observation (index 2) without an error.
-    assert await omitted([*evidence[1:], evidence[0]]) == {2}
-    # An attachment gives way, never the result of the call the model just made.
-    assert await omitted(evidence) == {2} and required == 0
 
 
 # --- attachment evidence with file ids ---------------------------------------------------------
@@ -393,9 +212,9 @@ def route_dir(tmp_path, path):
 def test_chat_agent_turn_sees_attachment_file_id_and_memory(
     auth_settings, tmp_path, monkeypatch
 ):
-    """The O2 action gets the attachment with its file_id and the owner memory (audit 6/30/49)."""
-    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
-    seen = record_actions(inference, [answer("Tóm tắt.")])
+    """The agent step gets the attachment with its file_id and the owner memory (audit 6/30/49)."""
+    client, inference = agent_client(tmp_path, monkeypatch, [])
+    seen = record_actions(inference, [hand_over()])
     body = chat_body(
         "Tóm tắt tệp này",
         preset="deep",
@@ -418,9 +237,12 @@ def test_chat_agent_turn_sees_attachment_file_id_and_memory(
     ]
     # The memory block is the rendered entry list (ADR-207 §5.3).
     assert options["memory"] == "- (fact) Chủ sở hữu tên Lan."
-    # A no-tool turn then answers on the normal path with the user's preset.
+    # A step without an answer then answers on the normal path with the user's preset.
     reply = response.json()
-    assert reply["result"]["choices"][0]["message"]["content"] == "fixture answer"
+    assert reply["result"]["choices"][0]["message"]["content"] == (
+        # The host states the file facts of a turn that holds a kept file (ADR-222 §12.3).
+        "fixture answer\n\n> Lượt này không tạo tệp mới nào."
+    )
     assert reply["agent_steps"] == [] and reply["context"]["agent_steps"] == []
     ((messages, final),) = inference.calls
     assert messages == body["messages"]
@@ -453,31 +275,21 @@ def write_skills(root, *names):
     return root
 
 
-def skill_client(tmp_path, monkeypatch, *names, catalog=True):
-    """An O2 client whose SKILL.md library reads only a temp user root."""
-    if catalog:
-        monkeypatch.setenv("ASSISTANT_SKILL_CATALOG", "1")
-    else:
-        monkeypatch.delenv("ASSISTANT_SKILL_CATALOG", raising=False)
-    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
-    root = write_skills(tmp_path / "config" / "aevra" / "skills", *names)
-    return client, inference, SkillLibrary(config_root=root)
-
-
 def test_selected_skill_is_honoured_on_an_agent_turn(
     auth_settings, tmp_path, monkeypatch
 ):
     """Regression (audit 7): run_agent used to replace the selected skill with None.
 
-    ADR-210 §6: the selected SKILL.md skill is in the policy, so it is left out of the
-    skill.load enum and the catalog; the other skills are offered one place beyond the cap.
+    The selected SKILL.md reaches the step and the answer; another installed skill is
+    never offered to the model, so the measured 8-entry catalog stays.
     """
-    client, inference, library = skill_client(
-        tmp_path, monkeypatch, "formal-email", "minutes"
+    client, inference = agent_client(tmp_path, monkeypatch, [])
+    root = write_skills(
+        tmp_path / "config" / "aevra" / "skills", "formal-email", "minutes"
     )
-    seen = record_actions(inference, [answer("Theo kỹ năng.")])
+    seen = record_actions(inference, [hand_over()])
     with client:
-        client.app.state.product_harness.skill_library = library
+        client.app.state.product_harness.skill_library = SkillLibrary(config_root=root)
         response = client.post(
             PREFIX + "/chat",
             headers=bearer(auth_settings),
@@ -488,87 +300,18 @@ def test_selected_skill_is_honoured_on_an_agent_turn(
     assert response.status_code == 200, response.text
     (options,) = seen
     assert options["skill"].entry.name == "formal-email"
-    assert options["catalog"][-1] == "skill.load"
-    assert len(options["catalog"]) == 9
-    assert [row.name for row in options["skill_catalog"]] == ["minutes"]
-    content, schema, _ = build_action_request(
-        [{"role": "user", "content": "Đọc nguồn"}],
-        catalog=[{"name": name} for name in options["catalog"]],
-        skill_catalog=options["skill_catalog"],
-    )
-    assert "use skill.load to disclose a body" in content[-1]["content"]
-    assert '"minutes"' in content[-1]["content"]
-    assert '"formal-email"' not in content[-1]["content"]
-    assert "skill.load" in json.dumps(schema)
+    assert len(options["catalog"]) == 8
+    assert not any(name.startswith("skill.") for name in options["catalog"])
+    assert "skill_catalog" not in options
     ((_, final),) = inference.calls
     assert final["skill"].entry.name == "formal-email"
-
-
-@pytest.mark.parametrize(
-    "names,catalog,selected",
-    [
-        (("formal-email",), True, True),  # the only skill is the selected one
-        (("formal-email", "minutes"), False, True),  # ASSISTANT_SKILL_CATALOG off
-        (("formal-email", "minutes"), False, False),
-    ],
-)
-def test_no_skill_load_without_another_loadable_skill_or_with_the_flag_off(
-    auth_settings, tmp_path, monkeypatch, names, catalog, selected
-):
-    """The measured 8-entry catalog stays when nothing else is loadable (R10)."""
-    client, inference, library = skill_client(
-        tmp_path, monkeypatch, *names, catalog=catalog
-    )
-    seen = record_actions(inference, [answer("Xong.")])
-    extra = {"skill": {"scope": "user", "name": "formal-email"}} if selected else {}
-    with client:
-        client.app.state.product_harness.skill_library = library
-        response = client.post(
-            PREFIX + "/chat",
-            headers=bearer(auth_settings),
-            json=chat_body("Đọc nguồn", **extra),
-        )
-    assert response.status_code == 200, response.text
-    (options,) = seen
-    assert "skill.load" not in options["catalog"]
-    assert len(options["catalog"]) == 8
-    assert tuple(options["skill_catalog"]) == ()
-
-
-def test_a_skill_loaded_by_the_model_reaches_the_answer_policy(
-    auth_settings, tmp_path, monkeypatch
-):
-    """skill.load on a catalog turn: the body goes to the answer's policy (§6.4)."""
-    client, inference, library = skill_client(tmp_path, monkeypatch, "minutes")
-    record_actions(
-        inference, [call("skill.load", {"name": "minutes"}), answer("Theo skill.")]
-    )
-    with client:
-        client.app.state.product_harness.skill_library = library
-        response = client.post(
-            PREFIX + "/chat",
-            headers=bearer(auth_settings),
-            json=chat_body("Viết biên bản họp"),
-        )
-    assert response.status_code == 200, response.text
-    ((_, final),) = inference.calls
-    (loaded,) = final["skill"]
-    assert loaded.entry.name == "minutes"
-    assert "Cách làm minutes." in loaded.instructions
-    rows = [item.decode() for item in final["evidence"]]
-    assert rows[0] == (
-        "Tool result: skill.load (completed):\n"
-        "[Host: skill minutes loaded; its text is above]"
-    )
 
 
 def test_stream_no_tool_turn_streams_the_normal_answer_with_the_preset(
     auth_settings, tmp_path, monkeypatch
 ):
-    """/chat/stream: a no-tool decision streams the ordinary answer, token frames included."""
-    client, inference = agent_client(
-        tmp_path, monkeypatch, [answer("Chào bạn.")], documents=False
-    )
+    """/chat/stream: a step without an answer streams the ordinary answer, token frames included."""
+    client, inference = agent_client(tmp_path, monkeypatch, [hand_over()])
     with client:
         response = client.post(
             PREFIX + "/chat/stream",
@@ -583,7 +326,7 @@ def test_stream_no_tool_turn_streams_the_normal_answer_with_the_preset(
         for event, data in parsed[:-1]
         if event == "message"
     ]
-    # The action's JSON answer text is not shown; the product stream's tokens are.
+    # The step's call markup is not shown; the product stream's tokens are.
     assert contents == ["fixture"]
     ((messages, options),) = inference.calls
     assert options["product"] is True and options["preset"] == "balanced"
@@ -605,9 +348,7 @@ def test_the_stream_field_picks_the_reply_form_on_either_chat_route(
     auth_settings, tmp_path, monkeypatch, path, stream, streamed
 ):
     """ADR-229: "stream" false gives /chat's JSON and true gives the stream; omitted keeps the route's."""
-    client, inference = agent_client(
-        tmp_path, monkeypatch, [answer("Chào bạn.")], documents=False
-    )
+    client, inference = agent_client(tmp_path, monkeypatch, [hand_over()])
     extra = {} if stream is None else {"stream": stream}
     with client:
         response = client.post(
@@ -627,7 +368,7 @@ def test_the_stream_field_picks_the_reply_form_on_either_chat_route(
 
 
 def test_the_stream_field_must_be_a_boolean(auth_settings, tmp_path, monkeypatch):
-    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
+    client, inference = agent_client(tmp_path, monkeypatch, [])
     with client:
         response = client.post(
             PREFIX + "/chat",
@@ -645,8 +386,7 @@ def test_stream_tool_turn_streams_the_answer_with_results_as_evidence(
     client, inference = agent_client(
         tmp_path,
         monkeypatch,
-        [call("calc", {"expression": "2+3"}), answer("5")],
-        documents=False,
+        [call("calc", {"expression": "2+3"}), hand_over()],
     )
     body = chat_body(
         "Tính 2+3 theo ghi chú",
@@ -684,7 +424,6 @@ def test_four_attachments_answer_on_the_normal_path_without_the_loop(
             route_dir(tmp_path, path),
             monkeypatch,
             [call("calc", {"expression": "2+3"}), answer("5")],
-            documents=False,
         )
         seen = record_actions(inference, [])
         with client:
@@ -701,101 +440,36 @@ def test_four_attachments_answer_on_the_normal_path_without_the_loop(
             assert frames(response.text)[-1] == ("message", "[DONE]")
 
 
-def test_whitespace_answer_is_a_no_tool_decision_on_the_product_path(
+def test_a_blank_step_keeps_its_code_on_either_route(
     auth_settings, tmp_path, monkeypatch
 ):
-    """Regression (round 2): a blank note failed the turn though the reply is written later."""
+    """A step with neither an answer nor a call ends the turn with one finite code."""
     for path in ("/chat", "/chat/stream"):
         client, inference = agent_client(
-            route_dir(tmp_path, path), monkeypatch, [answer(" ")], documents=False
+            route_dir(tmp_path, path), monkeypatch, [answer(" ")]
         )
         with client:
             response = client.post(
                 PREFIX + path, headers=bearer(auth_settings), json=chat_body("Chào")
             )
-        assert response.status_code == 200, response.text
-        ((messages, options),) = inference.calls
-        assert messages == [{"role": "user", "content": "Chào"}]
-        assert "evidence" not in options
-        if path == "/chat":
-            reply = response.json()
-            assert (
-                reply["result"]["choices"][0]["message"]["content"] == "fixture answer"
-            )
-            assert reply["agent_steps"] == []
-            assert "agent_decision" not in reply["context"]
-        else:
-            assert frames(response.text)[-1] == ("message", "[DONE]")
-    # TPE-2 scores the note, so the strict parser still refuses a blank one.
-    with pytest.raises(AgentError, match="agent_answer_invalid"):
-        parse_action('{"action":{"answer":{"text":"\\n"}}}')
-    assert parse_action(
-        '{"action":{"answer":{"text":"\\n"}}}', decision_only=True
-    ) == ActionAnswer("\n")
-
-
-def test_malformed_answer_keeps_its_code_on_the_stream(
-    auth_settings, tmp_path, monkeypatch
-):
-    """Regression (audit 14): the stream reported agent_answer_invalid as inference_unavailable."""
-    malformed = {"action": {"answer": {"text": ["Chào"]}}}
-    for path in ("/chat", "/chat/stream"):
-        client, _ = agent_client(
-            route_dir(tmp_path, path), monkeypatch, [malformed], documents=False
-        )
-        with client:
-            response = client.post(
-                PREFIX + path, headers=bearer(auth_settings), json=chat_body("Chào")
-            )
+        assert inference.calls == []
         if path == "/chat":
             assert response.status_code == 422
-            assert response.json()["detail"]["code"] == "agent_answer_invalid"
+            assert response.json()["detail"]["code"] == "agent_invalid_action"
         else:
             event, data = frames(response.text)[-1]
             assert (event, json.loads(data)["code"]) == (
                 "error",
-                "agent_answer_invalid",
+                "agent_invalid_action",
             )
 
 
-# --- the decision call only decides ------------------------------------------------------------
-
-
-def test_decision_call_keeps_the_measured_request_and_caps_its_output():
-    """The measured answer grammar and policy stay; an output cap ends a long no-tool answer.
-
-    A bounded "short note" grammar plus policy rule made CORE answer instead of calling tools
-    on TPE-2 (2026-12-04), so the decision is bounded by output tokens instead.
-    """
-    from apps.harness.inference import (
-        CREATE_DECISION_TOKENS,
-        DECISION_TOKENS,
-        decision_tokens,
-    )
-
-    schema = build_action_schema(CATALOG)
-    (_, answer_variant) = schema["properties"]["action"]["anyOf"]
-    text = answer_variant["properties"]["answer"]["properties"]["text"]
-    assert text == {"type": "string", "minLength": 1}
-    for policy in (ACTION_POLICY, CREATE_ACTION_POLICY):
-        assert "short note" not in policy and "ghi chú ngắn" not in policy
-    assert decision_tokens(CATALOG) == DECISION_TOKENS == 512
-    creating = [
-        *CATALOG,
-        {"name": "doc.create_docx", "effect": "A", "description": "w"},
-    ]
-    # A creation request can exceed 2000 tokens; its catalogs keep the fast plan budget.
-    assert decision_tokens(creating) is CREATE_DECISION_TOKENS is None
-    long_answer = "x" * 5000
-    assert parse_action(json.dumps(answer(long_answer))) == ActionAnswer(long_answer)
-    with pytest.raises(AgentError, match="agent_answer_invalid"):
-        parse_action(json.dumps(answer("   ")))
-    assert parse_action(json.dumps(answer("   ")), decision_only=True).text == "   "
+# --- a structured call and a cut step ----------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_plan_applies_the_output_cap_to_the_request():
-    """max_output_tokens lowers the llama max_tokens of the decision request only."""
+    """max_output_tokens lowers the llama max_tokens of the structured request only."""
     import httpx
 
     from apps.harness.inference import ProductInference
@@ -811,7 +485,7 @@ async def test_plan_applies_the_output_cap_to_the_request():
                     "choices": [
                         {
                             "finish_reason": "stop",
-                            "message": {"content": json.dumps(answer("ok"))},
+                            "message": {"content": json.dumps({"ok": True})},
                         }
                     ]
                 },
@@ -832,55 +506,38 @@ async def test_plan_applies_the_output_cap_to_the_request():
     raw, _ = await inference.plan(
         [{"role": "user", "content": "hi"}], schema={}, max_output_tokens=512
     )
-    assert json.loads(raw) == answer("ok")
+    assert json.loads(raw) == {"ok": True}
     assert sent["body"]["max_tokens"] == 512
 
 
-ANSWER_CUT = '{"action":{"answer":{"text":"Mùa thu Hà Nội'
-CALL_CUT = '{"action":{"call":{"tool":"calc","args":{"expression":"1+'
-
-
 def incomplete_actions(inference, actions):
-    """Script actions; "incomplete" (or ("incomplete", partial)) raises a length failure."""
+    """Script agent steps; "incomplete" raises the failure of a step cut by its length."""
     queue = list(actions)
 
-    async def action(messages, *, catalog=(), **options):
-        inference.catalogs.append([item["name"] for item in catalog])
+    async def agent_call(messages, *, tools=(), **options):
+        inference.catalogs.append([item["function"]["name"] for item in tools])
         item = queue.pop(0)
         if item == "incomplete":
-            raise IncompleteCompletion("INCOMPLETE")
-        if isinstance(item, tuple) and item[0] == "incomplete":
-            raise IncompleteCompletion("INCOMPLETE", item[1], capped=True)
-        return json.dumps(item, ensure_ascii=False)
+            raise IncompleteCompletion("INCOMPLETE", "Mùa thu", capped=True)
+        return item
 
-    inference.action = action
+    inference.agent_call = agent_call
 
 
-@pytest.mark.parametrize(
-    ("scripted", "expected"),
-    [
-        (("incomplete", ANSWER_CUT), None),
-        (("incomplete", CALL_CUT), "incomplete"),
-        ("incomplete", "incomplete"),
-    ],
-)
 def test_incomplete_decision_falls_back_to_the_normal_answer_path(
-    auth_settings, tmp_path, monkeypatch, scripted, expected
+    auth_settings, tmp_path, monkeypatch
 ):
-    """Regression (round 2): a decision that hit the fast output cap failed the whole turn.
+    """Regression (round 2): a step that hit the fast output cap failed the whole turn.
 
-    'Viết một bài văn dài' with preset deep must still be answered on the deep answer path.
-    Round 3: a decision cut inside the answer variant had already chosen "no tool", so it
-    carries no ``agent_decision`` marker; a cut call or an unknown prefix keeps it.
+    'Viết một bài văn dài' with preset deep must still be answered on the deep answer path,
+    with the ``agent_decision`` marker.
     """
     essay = chat_body(
         "Viết một bài văn dài khoảng 3000 chữ về mùa thu Hà Nội.", preset="deep"
     )
     for path in ("/chat", "/chat/stream"):
-        client, inference = agent_client(
-            route_dir(tmp_path, path), monkeypatch, [], documents=False
-        )
-        incomplete_actions(inference, [scripted])
+        client, inference = agent_client(route_dir(tmp_path, path), monkeypatch, [])
+        incomplete_actions(inference, ["incomplete"])
         with client:
             response = client.post(
                 PREFIX + path, headers=bearer(auth_settings), json=essay
@@ -894,7 +551,7 @@ def test_incomplete_decision_falls_back_to_the_normal_answer_path(
             assert (
                 reply["result"]["choices"][0]["message"]["content"] == "fixture answer"
             )
-            assert reply["context"].get("agent_decision") == expected
+            assert reply["context"]["agent_decision"] == "incomplete"
             assert reply["agent_steps"] == []
         else:
             parsed = frames(response.text)
@@ -913,16 +570,13 @@ def test_stream_context_frame_carries_an_incomplete_decision(
     for case, (scripted, expected) in enumerate(
         (
             (["incomplete"], "incomplete"),
-            ([("incomplete", CALL_CUT)], "incomplete"),
-            ([("incomplete", ANSWER_CUT)], None),
-            ([answer("ok")], None),
+            ([hand_over()], None),
         )
     ):
         client, inference = agent_client(
             route_dir(tmp_path, f"stream-{case}"),
             monkeypatch,
             [],
-            documents=False,
         )
         incomplete_actions(inference, scripted)
 
@@ -960,7 +614,7 @@ def test_incomplete_decision_after_a_tool_step_keeps_its_result(
     auth_settings, tmp_path, monkeypatch
 ):
     """The results gathered before an unfinished decision still reach the answer."""
-    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
+    client, inference = agent_client(tmp_path, monkeypatch, [])
     incomplete_actions(inference, [call("calc", {"expression": "2+3"}), "incomplete"])
     with client:
         response = client.post(
@@ -968,7 +622,9 @@ def test_incomplete_decision_after_a_tool_step_keeps_its_result(
         )
     assert response.status_code == 200, response.text
     reply = response.json()
-    assert reply["agent_steps"] == [{"index": 0, "tool": "calc", "state": "completed"}]
+    assert reply["agent_steps"] == [
+        {"index": "0.0", "tool": "calc", "state": "completed"}
+    ]
     assert reply["context"]["agent_decision"] == "incomplete"
     ((_, options),) = inference.calls
     assert options["evidence"][0].startswith(b"Tool result: calc (completed):")
@@ -979,7 +635,7 @@ def test_strict_loop_keeps_an_incomplete_decision_a_failure():
     """TPE-2's strict loop measures an unfinished decision instead of hiding it."""
 
     class Inference:
-        async def action(self, *args, **kwargs):
+        async def agent_call(self, *args, **kwargs):
             raise IncompleteCompletion("INCOMPLETE")
 
     class Registry:
@@ -992,15 +648,12 @@ def test_strict_loop_keeps_an_incomplete_decision_a_failure():
         AgentLoop(
             Inference(),
             Registry(),
-            decision_only=True,
             incomplete=(IncompleteCompletion,),
         ).run([])
     )
     assert (result.decision, result.answer, result.steps) == ("incomplete", "", [])
-    with pytest.raises(ValueError, match="incomplete_requires_decision_only"):
-        AgentLoop(Inference(), Registry(), incomplete=(IncompleteCompletion,))
     with pytest.raises(ValueError, match="invalid_incomplete_errors"):
-        AgentLoop(Inference(), Registry(), decision_only=True, incomplete=("x",))
+        AgentLoop(Inference(), Registry(), incomplete=("x",))
 
 
 # --- step failure codes ------------------------------------------------------------------------
@@ -1023,8 +676,8 @@ def test_invalid_tool_args_keep_their_code():
         def __init__(self):
             self.actions = [call("calc", {"expression": "x"}), answer("Lỗi.")]
 
-        async def action(self, *args, **kwargs):
-            return json.dumps(self.actions.pop(0))
+        async def agent_call(self, *args, **kwargs):
+            return self.actions.pop(0)
 
     result = asyncio.run(
         AgentLoop(Inference(), Registry()).run([{"role": "user", "content": "x"}])

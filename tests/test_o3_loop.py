@@ -116,7 +116,7 @@ class Registry:
 
 
 def o3_loop(inference, registry, **options):
-    return AgentLoop(inference, registry, mode="auto", engine="o3", **options)
+    return AgentLoop(inference, registry, **options)
 
 
 @pytest.mark.asyncio
@@ -153,25 +153,14 @@ async def test_two_parallel_reads_run_concurrently_and_the_loop_continues(core):
 
 
 @pytest.mark.asyncio
-async def test_a_stop_step_with_calls_runs_them_then_answers(core):
-    core["replies"].append(
-        {
-            "finish_reason": "stop",
-            "message": {
-                "content": "Xong.",
-                "tool_calls": [
-                    tool_call(1),
-                ],
-            },
-        }
-    )
+async def test_a_stop_step_with_calls_is_a_preamble_too(core):
+    """The finish reason does not matter: text beside a call that ran is no answer."""
+    stopped = dict(preamble_reply(1, content="Xong."), finish_reason="stop")
+    core["replies"] += [stopped, answer_reply("Hạn là 30/6.")]
     registry = Registry(core["executed"])
     result = await o3_loop(core["inference"], registry).run(MESSAGES)
-    assert result.answer == "Xong."
-    assert result.final_text is True
-    assert len(core["executed"]) == 1
-    # The default ("answer", the measured §5.1 step 6) makes no second CORE call.
-    assert len(core["bodies"]) == 1
+    assert result.answer == "Hạn là 30/6." and result.final_text is True
+    assert len(core["executed"]) == 1 and len(core["bodies"]) == 2
 
 
 def preamble_reply(position, content="Tôi sẽ tìm trong hai tệp.", **call):
@@ -190,9 +179,7 @@ async def test_continue_runs_a_preamble_step_and_answers_from_the_results(core):
     """ADR-212 Amendment 1: text beside calls is a preamble; the next step answers."""
     core["replies"] += [preamble_reply(1), answer_reply("Hạn là 30/6.")]
     registry = Registry(core["executed"])
-    result = await o3_loop(core["inference"], registry, text_with_calls="continue").run(
-        MESSAGES
-    )
+    result = await o3_loop(core["inference"], registry).run(MESSAGES)
     assert result.answer == "Hạn là 30/6."
     assert result.final_text is True
     assert len(core["executed"]) == 1 and len(core["bodies"]) == 2
@@ -210,9 +197,7 @@ async def test_continue_keeps_the_text_when_every_call_was_rejected(core, caplog
     """No call ran, so there is no new evidence: the text stands as the answer."""
     core["replies"].append(preamble_reply(1, name="file.unknown"))
     registry = Registry(core["executed"])
-    result = await o3_loop(core["inference"], registry, text_with_calls="continue").run(
-        MESSAGES
-    )
+    result = await o3_loop(core["inference"], registry).run(MESSAGES)
     assert result.answer == "Tôi sẽ tìm trong hai tệp."
     assert result.final_text is True
     assert core["executed"] == [] and len(core["bodies"]) == 1
@@ -223,7 +208,7 @@ async def test_continue_keeps_the_text_when_every_call_was_rejected(core, caplog
 
 @pytest.mark.asyncio
 async def test_continue_on_the_last_step_answers_on_the_budget_path(core):
-    """A preamble on the last allowed step leaves the answer to the route's O2 path."""
+    """A preamble on the last allowed step leaves the answer to the route."""
     for index in range(2):
         core["replies"].append(
             {
@@ -246,9 +231,7 @@ async def test_continue_on_the_last_step_answers_on_the_budget_path(core):
             }
         )
     registry = Registry(core["executed"], names=("web.fetch",))
-    result = await o3_loop(
-        core["inference"], registry, text_with_calls="continue", max_steps=2
-    ).run(
+    result = await o3_loop(core["inference"], registry, max_steps=2).run(
         [
             {
                 "role": "user",
@@ -262,12 +245,11 @@ async def test_continue_on_the_last_step_answers_on_the_budget_path(core):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["answer", "continue"])
-async def test_a_write_call_beside_text_stops_for_approval_in_both_modes(core, mode):
+async def test_a_write_call_beside_text_stops_for_approval(core):
     core["replies"].append(preamble_reply(1, name="file.write"))
     registry = Registry(core["executed"], effect="W", names=("file.write",))
     with pytest.raises(AgentError) as stopped:
-        await o3_loop(core["inference"], registry, text_with_calls=mode).run(MESSAGES)
+        await o3_loop(core["inference"], registry).run(MESSAGES)
     assert stopped.value.code == "approval_required"
     assert core["executed"] == []
 
@@ -284,16 +266,11 @@ async def test_continue_honours_cancellation_before_the_next_step(core):
             return await super().execute(name, args)
 
     with pytest.raises(AgentError) as cancelled:
-        await o3_loop(
-            core["inference"], Cancelling(executed), text_with_calls="continue"
-        ).run(MESSAGES, cancel=cancel)
+        await o3_loop(core["inference"], Cancelling(executed)).run(
+            MESSAGES, cancel=cancel
+        )
     assert cancelled.value.code == "agent_cancelled"
     assert len(core["bodies"]) == 1
-
-
-def test_an_unknown_text_with_calls_value_is_refused():
-    with pytest.raises(ValueError, match="invalid_text_with_calls"):
-        AgentLoop(object(), object(), engine="o3", text_with_calls="yes")
 
 
 @pytest.mark.asyncio
@@ -457,15 +434,12 @@ async def test_budget_exhaustion_without_any_completed_step_is_a_finite_failure(
 
 
 @pytest.mark.asyncio
-async def test_an_o2_engine_stays_byte_identical_and_o3_rejects_over_20_steps(core):
+async def test_a_run_takes_at_most_20_steps(core):
     registry = Registry(core["executed"])
-    with pytest.raises(ValueError):
-        AgentLoop(core["inference"], registry, mode="auto", engine="o3", max_steps=21)
-    with pytest.raises(ValueError):
-        AgentLoop(core["inference"], registry, mode="auto", engine="o9")
-    # The O2 constructor still takes the O2 ceiling only.
-    with pytest.raises(ValueError):
-        AgentLoop(core["inference"], registry, mode="auto", max_steps=7)
+    for steps in (0, 21):
+        with pytest.raises(ValueError, match="invalid_step_limit"):
+            AgentLoop(core["inference"], registry, max_steps=steps)
+    AgentLoop(core["inference"], registry, max_steps=20)
 
 
 @pytest.mark.asyncio
@@ -533,9 +507,7 @@ async def test_continue_on_the_last_step_keeps_the_text_when_the_calls_fail(core
     """No next step can answer from the results, so the text stands (no budget error)."""
     core["replies"].append(preamble_reply(1, content="Hạn là 30/6."))
     registry = Failing(core["executed"])
-    result = await o3_loop(
-        core["inference"], registry, text_with_calls="continue", max_steps=1
-    ).run(MESSAGES)
+    result = await o3_loop(core["inference"], registry, max_steps=1).run(MESSAGES)
     assert result.answer == "Hạn là 30/6." and result.final_text is True
     assert len(core["executed"]) == 1 and len(core["bodies"]) == 1
 
@@ -545,9 +517,7 @@ async def test_continue_past_the_deadline_keeps_the_text(core):
     """Calls that use up the deadline leave no next step: the text stands, no 504."""
     core["replies"].append(preamble_reply(1, content="Hạn là 30/6."))
     registry = Registry(core["executed"], delay=0.2)
-    result = await o3_loop(
-        core["inference"], registry, text_with_calls="continue", timeout=0.1
-    ).run(MESSAGES)
+    result = await o3_loop(core["inference"], registry, timeout=0.1).run(MESSAGES)
     assert result.answer == "Hạn là 30/6." and result.final_text is True
     assert len(core["executed"]) == 1 and len(core["bodies"]) == 1
 
@@ -557,9 +527,7 @@ async def test_continue_treats_blank_text_beside_calls_as_a_calls_step(core, cap
     caplog.set_level(logging.INFO)
     core["replies"] += [preamble_reply(1, content="  \n"), answer_reply("Xong.")]
     registry = Registry(core["executed"])
-    result = await o3_loop(core["inference"], registry, text_with_calls="continue").run(
-        MESSAGES
-    )
+    result = await o3_loop(core["inference"], registry).run(MESSAGES)
     assert result.answer == "Xong." and len(core["bodies"]) == 2
     assert "agent_call_preamble" not in caplog.text
     assert "agent_call_answer engine=o3 step=1 with_calls=0" in caplog.text
@@ -570,7 +538,7 @@ async def test_continue_logs_the_preamble_length_only(core, caplog):
     caplog.set_level(logging.INFO)
     core["replies"] += [preamble_reply(1), answer_reply("Hạn là 30/6.")]
     registry = Registry(core["executed"])
-    await o3_loop(core["inference"], registry, text_with_calls="continue").run(MESSAGES)
+    await o3_loop(core["inference"], registry).run(MESSAGES)
     chars = len("Tôi sẽ tìm trong hai tệp.")
     assert f"agent_call_preamble engine=o3 step=0 chars={chars}" in caplog.text
     assert "Tôi sẽ tìm" not in caplog.text
@@ -679,42 +647,27 @@ class O3Script:
         return text, calls, {}
 
 
-class O2Script:
-    def __init__(self, actions):
-        self.actions = list(actions)
-
-    async def action(self, messages, *, catalog=(), **options):
-        return json.dumps(self.actions.pop(0), ensure_ascii=False)
-
-
 class Repeatable(Registry):
     repeatable_tools = frozenset({"file.search"})
 
 
 class Cut(Exception):
-    partial = '{"action": {"answer": {"text": "Hạn'
+    partial = "Hạn là"
 
 
 def search(query="hạn"):
     return [{"name": "file.search", "arguments": {"query": query}}]
 
 
-def o2_call(query="hạn"):
-    return {"action": {"call": {"tool": "file.search", "args": {"query": query}}}}
-
-
 @pytest.mark.asyncio
 async def test_exit_tag_per_exit():
-    """Every O3 and O2 exit names itself; the O2 answer keeps the default tag."""
+    """Every exit names itself."""
     run = [{"role": "user", "content": "Tìm hạn"}]
 
     async def o3(steps, registry=None, **options):
         loop = AgentLoop(
             O3Script(steps),
             registry or Registry([]),
-            mode="auto",
-            engine="o3",
-            decision_only=True,
             **options,
         )
         return await loop.run(run)
@@ -724,41 +677,20 @@ async def test_exit_tag_per_exit():
     assert (await o3([("", search())], max_steps=1)).exit == "budget"
     repeat = await o3([("", search()), ("", search()), ("", search())], Repeatable([]))
     assert repeat.exit == "repeat" and repeat.answer == ""
-    for partial in ('{"action": {"answer": {"text": "Hạn', "<tool_call>"):
-        Cut.partial = partial
-        cut = await o3([Cut()], incomplete=(Cut,))
-        assert cut.exit == "incomplete" and cut.final_text is False
-
-    async def o2(actions, registry=None, **options):
-        loop = AgentLoop(
-            O2Script(actions),
-            registry or Registry([]),
-            mode="auto",
-            decision_only=True,
-            **options,
-        )
-        return await loop.run(run)
-
-    answered = await o2([{"action": {"answer": {"text": "Hạn là 15."}}}])
-    assert answered.exit == "answer"
-    assert (await o2([o2_call()], max_steps=1)).exit == "budget"
-    repeated = await o2([o2_call(), o2_call(), o2_call()], Repeatable([]))
-    assert repeated.exit == "repeat"
+    cut = await o3([Cut()], incomplete=(Cut,))
+    assert cut.exit == "incomplete" and cut.final_text is False
 
 
-# --- route: flag off, the markup never reaches the client -------------------------------------
+# --- route: the markup never reaches the client -------------------------------------
 
 
 @pytest.mark.parametrize("path", ["/chat/stream", "/chat"])
-def test_flag_off_markup_never_streamed(auth_settings, tmp_path, monkeypatch, path):
-    from apps.harness.assistant_flags import AGENT_FILE_CODE_ENV
+def test_markup_is_never_streamed(auth_settings, tmp_path, monkeypatch, path):
     from tests.test_agent_create_tools import agent_client
     from tests.test_harness_chat_stream import frames
     from tests.test_product_harness import PREFIX, bearer
 
-    monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
-    monkeypatch.setenv("ASSISTANT_AGENT_ENGINE", "o3")
-    client, inference = agent_client(tmp_path, monkeypatch, [], image=False)
+    client, inference = agent_client(tmp_path, monkeypatch, [])
     agent_calls = []
 
     async def agent_call(conversation, *, tools, thinking, **options):

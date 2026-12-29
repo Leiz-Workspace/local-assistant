@@ -11,14 +11,14 @@ from apps.api.storage.workspace_diagnoses import initialize_workspace_diagnoses
 @pytest.mark.asyncio
 async def test_default_off_diagnosis_is_inert(monkeypatch):
     """Initialize no optional service or dependency unless diagnosis is explicitly enabled."""
-    monkeypatch.delenv("ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED", raising=False)
+    monkeypatch.delenv("ASSISTANT_WORKSPACE_CODING", raising=False)
     assert await initialize_workspace_diagnoses(None) is None
 
 
 @pytest.mark.asyncio
 async def test_enabled_diagnosis_requires_live_workspace(source_workspace, monkeypatch):
     """Bind the existing capability only and reject missing/draining dependencies without model loading."""
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     with pytest.raises(RuntimeError):
         await initialize_workspace_diagnoses(None)
     workspace = WorkspaceService(source_workspace[0])
@@ -39,10 +39,8 @@ def test_actual_later_startup_failure_drains_all_workspace_dependents(
     from apps.api.main import app
     from apps.api.storage import lifecycle
 
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", str(workspace_config[0]))
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_EXPLAIN_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.setenv("DATABASE_URL", "controlled-unavailable-url")
     events = []
 
@@ -100,7 +98,7 @@ async def test_diagnosis_is_refused_under_unrestricted(
     from apps.api.storage import workspace_diagnoses as module
 
     caplog.set_level("INFO")
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
     deployment.reset_for_tests()
 

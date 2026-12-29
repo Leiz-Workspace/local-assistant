@@ -28,14 +28,9 @@ from uuid import UUID
 
 from src.application.services.ingestion_contract import validate_model_contract
 from src.infrastructure.qdrant_ingestion import QdrantIngestion
-from src.infrastructure.rag_embedder_arms import (
-    EmbedderNotDeployed,
-    require_deployable_embedder,
-)
 from src.infrastructure.qwen_embedding import QwenEmbedding, model_artifacts_present
 
 ROOT = Path(__file__).resolve().parents[2]
-ENABLED_FLAG = "ASSISTANT_RAG_DEPLOYMENT_ENABLED"
 NAMESPACE_RECORD = Path("index") / "rag_namespace.json"
 RECORD_VERSION = 1
 RECORD_KEYS = frozenset(
@@ -188,12 +183,6 @@ def approved_selection():
     The approval record binds the exact selected bytes, including ``status``; any other status
     would need a new owner approval, so ``selected_not_deployed`` is the deployable state.
     """
-    # ADR-224 §10: only the approved embedder is deployable; another ASSISTANT_RAG_EMBEDDER
-    # keeps RAG off instead of searching or writing with a model the collection was not built by.
-    try:
-        require_deployable_embedder()
-    except EmbedderNotDeployed:
-        raise RagConfigurationError(EmbedderNotDeployed.code) from None
     selected_path = ROOT / "configs/embedding-selected.json"
     try:
         selected_bytes = selected_path.read_bytes()
@@ -286,8 +275,6 @@ def _local_reasons(artifacts, history_dir, selection, reasons):
 
 def create_harness_rag(artifacts, history_dir):
     """Build the optional database-free deployment, returning bounded readiness on every failure."""
-    if os.environ.get(ENABLED_FLAG, "0") != "1":
-        return None, assess_rag_readiness(None, artifacts, history_dir)
     reasons: list[str] = []
     selection = None
     try:
@@ -318,49 +305,3 @@ def create_harness_rag(artifacts, history_dir):
         not reasons and deployment is not None, tuple(dict.fromkeys(reasons)), owner
     )
     return deployment, readiness
-
-
-def assess_rag_readiness(ingestion, artifacts, history_dir) -> RagReadiness:
-    """Check local operator intent and existing injected resources without touching Qdrant."""
-    reasons: list[str] = []
-    enabled = os.environ.get(ENABLED_FLAG, "0") == "1"
-    if not enabled:
-        reasons.append("deployment_not_enabled")
-    selection = getattr(ingestion, "selection", None)
-    owner = _local_reasons(
-        artifacts,
-        history_dir,
-        selection if isinstance(selection, dict) else None,
-        reasons,
-    )
-    if ingestion is None:
-        reasons.append("ingestion_service_missing")
-    else:
-        if selection is None:
-            reasons.append("qwen_selection_missing")
-        else:
-            try:
-                validate_model_contract(selection)
-                if selection.get("status") != "selected_not_deployed":
-                    reasons.append("qwen_selection_not_approved")
-            except Exception:
-                reasons.append("qwen_selection_invalid")
-        if getattr(ingestion, "encoder", None) is None:
-            reasons.append("qwen_encoder_missing")
-        if getattr(ingestion, "vectors", None) is None:
-            reasons.append("qdrant_adapter_missing")
-        storage_namespace = getattr(
-            getattr(getattr(ingestion, "files", None), "storage", None),
-            "namespace_id",
-            None,
-        )
-        if owner is not None and storage_namespace != owner:
-            reasons.append("namespace_owner_mismatch")
-    if enabled and not reasons and owner is not None:
-        try:
-            qdrant_key(owner)
-        except RagConfigurationError as error:
-            reasons.append(error.code)
-        except Exception:
-            reasons.append("rag_configuration_unavailable")
-    return RagReadiness(not reasons, tuple(dict.fromkeys(reasons)), owner)

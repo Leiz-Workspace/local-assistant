@@ -1,5 +1,7 @@
 # D41 private Git checkpoints and newly approved byte rollback
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): `ASSISTANT_WORKSPACE_CODING=1` with `ASSISTANT_CHECKPOINT_ROOT` turns patches on, always with a checkpoint; the old switches are gone. The Aevra stack refuses this half until the web UI can approve it.
+
 **Purpose:** Document durable bounded source history, truthful action journals and explicit fresh rollback consent without executing project Git hooks/configuration or resuming old approvals.
 
 **Status:** PASS within the defined local fixture scope. **2269 full PASS/1554.97s,0SKIP,exit0**,912 related PASS/40.32s as a subset;97 new cases,24 evaluated Python files/161 described functions/classes,371 source/377 unique protected hashes. [Acceptance](../evidence/d41-checkpoint-acceptance.json), [full result](../evidence/d41-full-regression.json), [clean audit](../evidence/d41-final-post-audit.json), ADR-059/061. Earlier intentionally interrupted/failed checkpoints below remain historical evidence; no production action or general coding-agent release.

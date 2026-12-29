@@ -17,6 +17,7 @@ from src.infrastructure.database.connection import (
 from src.infrastructure.models.conversation_model import ConversationModel
 from src.infrastructure.models.inference_run_model import InferenceRunModel
 from src.infrastructure.models.message_model import MessageModel
+from tests.private_roots import ask_for_database, without_memory_service
 
 logger = logging.getLogger(__name__)
 
@@ -60,9 +61,9 @@ async def cleanup_conversation(identifier):
 @pytest.mark.parametrize(
     "live_model", [False, True], ids=["postgres-fake-inference", "postgres-live-model"]
 )
-def test_http_persistence_after_pool_restart(live_model, auth_settings):
+def test_http_persistence_after_pool_restart(live_model, auth_settings, monkeypatch):
     """Recreate API resources and prove history, replay and lifecycle through HTTP."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip(
             "DATABASE_URL not configured; real PostgreSQL acceptance not executed"
         )
@@ -73,6 +74,7 @@ def test_http_persistence_after_pool_restart(live_model, auth_settings):
 
     from uuid import UUID
 
+    without_memory_service(monkeypatch)
     identifier = None
     inference = RecordingInference()
     body = {

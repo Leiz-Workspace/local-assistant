@@ -1,5 +1,7 @@
 # D39 explicit scoped approval review
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): approval requests come on with `ASSISTANT_WORKSPACE_CONFIG_FILE`; `ASSISTANT_APPROVAL_ENABLED` is gone.
+
 **Purpose:** Describe exact human review, expiring one-shot grants, bounded event ownership and tested CLI behavior before action execution exists.
 
 **Status:** PASS within the local process-local approval-contract/CLI scope. [ADR-057](../ADR/057-explicit-scoped-expiring-approval-events.md), [acceptance](../evidence/d39-approval-acceptance.json), [source freeze](../evidence/d39-approval-freeze.json).

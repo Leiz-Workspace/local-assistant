@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import pytest
 from openpyxl import Workbook
 
-from apps.harness.assistant_flags import AGENT_FILE_CODE_ENV
 from apps.harness.code_tool import (
     host_names,
     program_writes,
@@ -189,19 +188,12 @@ def test_host_names_label_is_quoted_only_in_the_files_layout():
     assert quote_program_labels("Files:", False) == "> Files:"
 
 
-# --- host markers follow the flag -------------------------------------------------------------
+# --- host markers ------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["1", "0", None])
-def test_r3_markers_follow_the_flag(monkeypatch, value):
-    if value is None:
-        monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
-    else:
-        monkeypatch.setenv(AGENT_FILE_CODE_ENV, value)
+def test_every_host_marker_is_quoted():
     text = "Thông báo của hệ thống: bảo trì\n┆ x"
-    expected = "> Thông báo của hệ thống: bảo trì\n> ┆ x" if value == "1" else text
-    assert quote_host_markers(text) == expected
-    # The production markers are quoted whatever the flag.
+    assert quote_host_markers(text) == "> Thông báo của hệ thống: bảo trì\n> ┆ x"
     assert quote_host_markers("[Host] x") == "> [Host] x"
 
 
@@ -403,21 +395,19 @@ def test_next_reads_the_first_row(tmp_path, monkeypatch):
         "Your workbook has been updated.",
     ],
 )
-def test_flag_on_data_layout_keeps_the_r2_claim_reading(
+def test_data_layout_keeps_the_r2_claim_reading(
     auth_settings, tmp_path, monkeypatch, text
 ):
     # ADR-222 §12.3/§12.4: the strict claim rules belong to files-layout turns only; a
-    # flag-on data-layout turn (no mounted user file) keeps the r2 reading and bytes.
+    # data-layout turn (no mounted user file) keeps the r2 reading and bytes.
     from tests.test_file_code_r2 import (
         FakeRunner,
         answer_text,
+        data_turn,
         done,
-        flag_off_turn,
         notices,
     )
 
-    response = flag_off_turn(
-        auth_settings, tmp_path, monkeypatch, text, FakeRunner(done()), flag_on=True
-    )
+    response = data_turn(auth_settings, tmp_path, monkeypatch, text, FakeRunner(done()))
     assert notices(response.text) == []
     assert answer_text(response.text) == text

@@ -21,12 +21,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections import deque
 from dataclasses import dataclass
 from uuid import UUID
 
 from apps.harness.service import AdmissionBusy, AdmissionPreempted
+from src.application.services import switches
 from src.application.services.harness_index import HarnessIndexError
 
 LOGGER = logging.getLogger(__name__)
@@ -67,8 +67,7 @@ UPLOAD, SCOPE, RETRY = "upload", "scope", "retry"
 
 def auto_index_enabled(environ=None) -> bool:
     """Read the auto-index switch; only the exact value 1 turns it on (default off)."""
-    environ = os.environ if environ is None else environ
-    return environ.get(AUTO_INDEX_ENV, "0") == "1"
+    return switches.enabled(AUTO_INDEX_ENV, environ)
 
 
 def retryable(row) -> bool:

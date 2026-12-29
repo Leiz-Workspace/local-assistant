@@ -1,7 +1,7 @@
 """Make one song per job with ACE Music V1 Flash through a pinned audio.cpp build (ADR-234).
 
 The CLI is the one scripts/build_audio_cpp.sh --model-set ace_music installs. It runs once per job
-in the bubblewrap sandbox lip sync already uses: no network, no host environment, the build and
+in the bubblewrap sandbox of audio_cpp.py: no network, no host environment, the build and
 the GGUF read-only, only the NVIDIA device nodes and a fresh /out. It runs beside CORE under the
 short GPU lease, which is never waited for. The finished WAV loses its silent end and becomes an
 MP3 in a second sandbox without a GPU, after the lease went back; the WAV is removed with the job
@@ -26,9 +26,10 @@ from functools import cached_property, partial
 from pathlib import Path
 
 from src.application.ports.media_generation import GeneratedMedia, GenerationError
+from src.application.services import switches
 from src.application.services.media_audio import PCM, pcm16_wav, sounding, wav_info
 from src.infrastructure.image_generation import LocalImageBackend, available_memory_mib
-from src.infrastructure.lipsync import (
+from src.infrastructure.audio_cpp import (
     CONFIG_BYTES,
     CONFIG_DIR,
     MIB,
@@ -53,7 +54,6 @@ from src.infrastructure.media_mux import (
     private_dir,
     run_cancellable,
 )
-from src.infrastructure.media_mux_worker import disclosure_description
 from src.infrastructure.model_store import store_root
 
 LOGGER = logging.getLogger(__name__)
@@ -250,7 +250,7 @@ def song_command(
     return command + ["--seed", str(seed), "--out", "/out/music.wav"]
 
 
-def mp3_command(wav, out, max_bytes, comment, duration):
+def mp3_command(wav, out, max_bytes, duration):
     """Return the bubblewrap command that turns the WAV into one MP3; no network and no GPU."""
     command = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session"]
     command += ["--cap-drop", "ALL", "--clearenv", "--ro-bind", "/usr", "/usr"]
@@ -266,12 +266,8 @@ def mp3_command(wav, out, max_bytes, comment, duration):
     command += ["-t", f"{duration:.3f}"]
     command += ["-map", "0:a:0", "-map_metadata", "-1", "-fflags", "+bitexact"]
     command += ["-c:a", "libmp3lame", "-b:a", f"{MP3_KBPS}k"]
-    # Without a label the file carries no tag block at all.
-    command += (
-        ["-id3v2_version", "3", "-metadata", f"comment={comment}"]
-        if comment
-        else ["-id3v2_version", "0"]
-    )
+    # The file carries no tag block at all.
+    command += ["-id3v2_version", "0"]
     return command + ["-f", "mp3", "/out/music.mp3"]
 
 
@@ -361,7 +357,6 @@ class AceMusicBackend:
         memory_probe=available_memory_mib,
         disk_probe=lambda path: shutil.disk_usage(path).free,
         work_root=None,
-        label=False,
         devices=nvidia_devices,
         launcher=run_cancellable,
         randbelow=secrets.randbelow,
@@ -375,7 +370,6 @@ class AceMusicBackend:
         self.gpu_probe = gpu_probe or LocalImageBackend(environ=self.environ).probe_gpus
         self.memory_probe, self.disk_probe = memory_probe, disk_probe
         self.work_root = work_root
-        self.label = label
         self.devices, self.launcher = devices, launcher
         self.randbelow, self.tools = randbelow, tools
         self.admission = asyncio.Lock()
@@ -423,12 +417,12 @@ class AceMusicBackend:
         if root is None:
             home = Path(self.environ.get("HOME") or Path.home())
             root = home / RUNTIME_DIR / self.config.runtime["commit"]
-        return runtime_bin(self.config, root, full, MODEL_SET)
+        return runtime_bin(self.config, root, full, model_set=MODEL_SET)
 
     def readiness(self):
         """Report the first unmet prerequisite; with the flag off only the flag is read."""
         reason = None
-        if self.environ.get(MUSIC_FLAG, "0") != "1":
+        if not switches.enabled(MUSIC_FLAG, self.environ):
             reason = "music_disabled"
         else:
             try:
@@ -572,9 +566,8 @@ class AceMusicBackend:
                 return content, duration, seed
             duration = await asyncio.to_thread(song_seconds, wav, request.seconds)
             self.report(progress, "muxing")
-            comment = disclosure_description("trained") if self.label else ""
             await self.run_sandbox(
-                mp3_command(wav, mp3.parent, mp3_limit(duration), comment, duration),
+                mp3_command(wav, mp3.parent, mp3_limit(duration), duration),
                 MP3_SECONDS,
             )
             content = await asyncio.to_thread(read_mp3, mp3, duration)

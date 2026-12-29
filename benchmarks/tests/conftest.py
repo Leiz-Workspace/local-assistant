@@ -1,10 +1,28 @@
 """Exclude the frozen HAR-006 v2 design tests at HEAD and reset the process-wide model binding
 and the edit-plan capture wrappers per test."""
 
+import os
+
 import pytest
 
 from benchmarks.tests import har006_v2_pin as pin
 from src.application.services.special_literals import reset_binding_for_tests
+from tests.private_roots import restored, without_private_settings
+
+
+@pytest.fixture(scope="session", autouse=True)
+def private_settings_out_of_reach(tmp_path_factory):
+    """Run the session without the database, stored files and settings of the owner's shell."""
+    with without_private_settings(tmp_path_factory.mktemp("private-roots")):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def no_inherited_file_root(private_settings_out_of_reach):
+    """Show a runner no inherited setting; without a database no file root is opened."""
+    with restored(("ASSISTANT_FILES_ROOT",)):
+        os.environ.pop("ASSISTANT_FILES_ROOT", None)
+        yield
 
 
 @pytest.fixture(autouse=True)

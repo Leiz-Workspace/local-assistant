@@ -107,7 +107,7 @@ def test_a_short_lease_blocks_voice_a_second_short_and_exclusive():
     admission = exclusive_admission()
     short = admission.try_lease("short")
     assert isinstance(short, gpu_admission.Lease) and short.kind == "short"
-    assert admission.image_lease is short
+    assert admission.short is short
     assert admission.try_lease() is None
     with pytest.raises(AdmissionBusy, match="gpu_busy"):
         admission.acquire()
@@ -526,9 +526,19 @@ def test_an_unusable_runtime_dir_gives_no_probe(environ, stack, caplog):
         ("true", False),
     ],
 )
-def test_the_flag_is_on_only_for_exactly_one(value, enabled):
-    environ = {} if value is None else {gpu_pause_state.FLAG: value}
-    assert gpu_pause_state.exclusive_jobs_enabled(environ) is enabled
+def test_exclusive_jobs_come_with_video_or_music_set_to_exactly_one(value, enabled):
+    video, music = gpu_pause_state.SWITCHES
+    assert (video, music) == (
+        "ASSISTANT_VIDEO_GENERATION_ENABLED",
+        "ASSISTANT_MUSIC_GENERATION_ENABLED",
+    )
+    for name, other in ((video, music), (music, video)):
+        for rest in ({}, {other: "0"}, {"ASSISTANT_GPU_EXCLUSIVE_JOBS": "0"}):
+            environ = rest if value is None else rest | {name: value}
+            assert gpu_pause_state.exclusive_jobs_enabled(environ) is enabled
+    # The switch it once had decides nothing any more.
+    old = {"ASSISTANT_GPU_EXCLUSIVE_JOBS": "1"}
+    assert gpu_pause_state.exclusive_jobs_enabled(old) is False
 
 
 # -- the harness CORE slot ------------------------------------------------------------------------
@@ -732,12 +742,15 @@ def test_flag_off_keeps_the_adr204_admission_choice():
     assert harness_main.gpu_admission_for(voice, "core", {}) is voice.admission
     assert not voice.admission.exclusive_jobs
     for value in ("", "0", "yes"):
-        environ = {gpu_pause_state.FLAG: value}
+        environ = dict.fromkeys(gpu_pause_state.SWITCHES, value)
         assert harness_main.gpu_admission_for(None, "core", environ) is None
 
 
-def test_flag_on_configures_the_voice_or_a_standalone_admission(tmp_path):
-    environ = {gpu_pause_state.FLAG: "1", "XDG_RUNTIME_DIR": str(tmp_path)}
+@pytest.mark.parametrize("switch", gpu_pause_state.SWITCHES)
+def test_video_or_music_configures_the_voice_or_a_standalone_admission(
+    tmp_path, switch
+):
+    environ = {switch: "1", "XDG_RUNTIME_DIR": str(tmp_path)}
 
     class Voice:
         admission = HarnessGPUAdmission()
@@ -757,7 +770,6 @@ def test_flag_on_configures_the_voice_or_a_standalone_admission(tmp_path):
 
 @pytest.mark.asyncio
 async def test_flag_off_composition_sets_no_gate(tmp_path, monkeypatch):
-    monkeypatch.delenv(gpu_pause_state.FLAG, raising=False)
     monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
     from test_harness_voice_composition import build
 
@@ -769,14 +781,12 @@ async def test_flag_off_composition_sets_no_gate(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_flag_on_composition_fails_chat_fast_while_the_host_is_paused(
-    tmp_path, monkeypatch, auth_settings
+    tmp_path, monkeypatch, auth_settings, private_home
 ):
     from test_harness_voice_composition import UI, build, client, pair
 
-    runtime = tmp_path / "run"
-    runtime.mkdir(mode=0o700)
-    monkeypatch.setenv(gpu_pause_state.FLAG, "1")
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    runtime = tmp_path / "runtime"
+    monkeypatch.setenv("ASSISTANT_VIDEO_GENERATION_ENABLED", "1")
     monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
     app, _, inference = build(tmp_path, monkeypatch, voice=False)
     async with app.router.lifespan_context(app), client(app) as http:
@@ -796,14 +806,11 @@ async def test_flag_on_composition_fails_chat_fast_while_the_host_is_paused(
 
 @pytest.mark.asyncio
 async def test_voice_prepare_answers_core_paused_while_an_exclusive_job_runs(
-    tmp_path, monkeypatch, auth_settings
+    tmp_path, monkeypatch, auth_settings, private_home
 ):
     from test_harness_voice_composition import VOICE, UI, build, client, code, pair
 
-    runtime = tmp_path / "run"
-    runtime.mkdir(mode=0o700)
-    monkeypatch.setenv(gpu_pause_state.FLAG, "1")
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("ASSISTANT_MUSIC_GENERATION_ENABLED", "1")
     app, harness, _ = build(tmp_path, monkeypatch)
     async with app.router.lifespan_context(app), client(app) as http:
         await pair(http, auth_settings)

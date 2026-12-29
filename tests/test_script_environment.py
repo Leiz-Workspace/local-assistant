@@ -36,9 +36,7 @@ def test_only_the_complete_environment_of_the_script_counts(uv, tmp_path):
 
 
 def test_the_sounds_are_not_ready_with_the_environment_of_the_project(uv, monkeypatch):
-    backend = sounds.FoleyBackend(
-        environ={sounds.EFFECTS_FLAG: "1"}, tools=lambda: True
-    )
+    backend = sounds.FoleyBackend(environ={}, tools=lambda: True)
     monkeypatch.setattr(backend, "find_models", lambda: True)
     monkeypatch.setattr(backend, "find_code", lambda: True)
     monkeypatch.setattr(backend.host, "uv", lambda: uv(complete=False))

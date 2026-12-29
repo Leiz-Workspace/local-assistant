@@ -27,6 +27,7 @@ from src.infrastructure.repositories.conversation_repository import (
 from src.infrastructure.repositories.inference_run_repository import (
     PostgresInferenceRunRepository,
 )
+from tests.private_roots import ask_for_database
 
 logger = logging.getLogger(__name__)
 MODEL = "qwen3.5-9b-core"
@@ -63,7 +64,7 @@ class ControlledInference:
 @pytest_asyncio.fixture
 async def database():
     """Use the existing app database and clean only conversations created by this fixture."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
     engine = create_database_engine()
     factory = create_session_factory(engine)

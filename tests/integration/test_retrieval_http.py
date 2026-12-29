@@ -10,8 +10,7 @@ from src.infrastructure.qwen_query import ROOT
 
 @pytest.fixture
 def retrieval_client(auth_settings, tmp_path, monkeypatch):
-    """Enable retrieval before actual lifespan and reuse the owned removable ingestion probe fixture."""
-    monkeypatch.setenv("ASSISTANT_RETRIEVAL_ENABLED", "1")
+    """Reuse the owned removable ingestion probe fixture, which starts retrieval with it."""
     yield from ingest_client.__wrapped__(auth_settings, tmp_path, monkeypatch)
 
 

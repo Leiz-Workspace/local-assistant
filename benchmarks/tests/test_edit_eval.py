@@ -190,6 +190,28 @@ def test_translate_runs_every_task_as_an_edit_with_its_consent_and_reference_cou
     assert fresh.calls == [] and not (tmp_path / "p2.json").exists()
 
 
+def test_translate_builds_its_own_translator_and_takes_no_lock_when_that_is_refused(
+    tmp_path, monkeypatch
+):
+    """Only the injected fake used to be tested, which hid a removed argument."""
+    from apps.harness import inference, media_prompt
+
+    built = []
+
+    async def prepare_text(self, text, **options):
+        built.append(self)
+        raise MediaPromptError("media_prompt_refused", category="real_person")
+
+    monkeypatch.setattr(inference, "ProductInference", lambda: "core")
+    monkeypatch.setattr(
+        media_prompt.MediaPromptTranslator, "prepare_text", prepare_text
+    )
+    code, out = translate(tmp_path, None)
+    assert code == 0 and {item.inference for item in built} == {"core"}
+    assert built[0].upsampler is None and built[0].upsampler_i2i is None
+    assert json.loads(out.read_text())["codes"] == {"media_prompt_refused": 36}
+
+
 # ------------------------------------------------------------------------------------- run
 
 
@@ -320,9 +342,11 @@ def test_a_flux3_run_writes_private_references_and_skips_identity_without_photos
     assert gates["all_run_jobs_completed"] is True and gates["oom_count"] == 0
     assert gates["core_matches_residency"] is True
     assert result["measurement_lock"]["held_to_end"] is True
-    # Every kept image carries the visible AI label and the AI text chunk.
+    # A kept image is the worker's own: nothing is painted on it or written into it.
     kept = Image.open(out / "images" / "en-01-s11.png")
-    assert kept.text.get("AI-Generated") == "true"
+    assert kept.text == {} and kept.convert("RGB").getcolors() == [
+        (kept.width * kept.height, (0, 200, 0))
+    ]
 
 
 def test_a_masked_edit_keeps_every_pixel_outside_the_mask(tmp_path, pinned):
@@ -337,7 +361,7 @@ def test_a_masked_edit_keeps_every_pixel_outside_the_mask(tmp_path, pinned):
     kept = Image.open(out / "images" / "mk-01-s11.png").convert("RGB")
     x0, y0, x1, y1 = edit_eval.scale(task["mask"], width, height)
     assert kept.getpixel(((x0 + x1) // 2, (y0 + y1) // 2)) == (0, 200, 0)
-    # Outside the mask and away from the label corner, the original pixels are kept.
+    # Outside the mask the original pixels are kept.
     assert kept.getpixel((10, height // 2)) == original.getpixel((10, height // 2))
 
 
@@ -573,7 +597,12 @@ def test_an_unreadable_worker_output_is_recorded_not_kept(tmp_path, pinned):
 
 
 def test_the_adr_registrations_name_the_current_files():
-    """ADR-227 §11.1 rule 2: the registered SHA-256 values match the files that will run."""
+    """ADR-227 §11.1 rule 2: the registered SHA-256 values match the files that will run.
+
+    The edit runner is the exception: EDIT-001 and EDIT-002 are closed, and the registered file
+    painted the AI label the app no longer has. Its registration stays as the record of those
+    runs; a new run needs a new registration.
+    """
     import hashlib
 
     root = Path(__file__).resolve().parents[2]
@@ -584,7 +613,6 @@ def test_the_adr_registrations_name_the_current_files():
     edit = (root / "docs/ADR/227-proposed-media-generation-v2.md").read_text()
     image = (root / "docs/ADR/226-proposed-flux2-klein-image-backend.md").read_text()
     for path in (
-        "benchmarks/edit_eval.py",
         "benchmarks/image_eval.py",
         "benchmarks/fixtures/edit-eval-tasks-v1.json",
         # The flux2-klein-4b arm runs the FLUX.2 worker this branch changed.
@@ -592,6 +620,8 @@ def test_the_adr_registrations_name_the_current_files():
         "scripts/image_generation_worker_flux.py.lock",
     ):
         assert digest(path) in edit, path
+    registered = "2e6f693ac78eb6a02538fba8d47fc68419cb832f4dea32a164f1ebde47292f0a"
+    assert f"`benchmarks/edit_eval.py` (SHA-256 `{registered}`)" in edit
     for path in (
         "benchmarks/image_eval.py",
         "configs/image-model-flux3-klein.json",

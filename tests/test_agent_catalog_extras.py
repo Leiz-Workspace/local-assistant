@@ -1,4 +1,4 @@
-"""ADR-203 §16: skill.load and memory.remember beyond the measured cap, and calc after reads."""
+"""ADR-203 §16: memory.remember beyond the measured cap, and calc after reads."""
 
 from types import SimpleNamespace
 from uuid import uuid4
@@ -6,13 +6,11 @@ from uuid import uuid4
 import pytest
 
 from apps.harness import routes
-from apps.harness.inference import build_action_request
 from src.application.services.agent_loop import (
     CALC_AFTER,
     CREATE_AFTER,
     FOLLOW_UPS,
     AgentLoop,
-    build_action_schema,
     next_catalog,
 )
 from src.application.services.mcp_adapter import McpAdapter, McpServer, McpTool
@@ -22,7 +20,6 @@ from src.application.services.tool_registry import (
     CREATE_TOOLS,
     EXTRA_ITEMS,
     MAX_CONNECTOR_TOOLS,
-    MAX_ITEMS,
     CreationFlags,
     ToolRegistry,
 )
@@ -42,7 +39,6 @@ from src.application.services.memory_policy import MemoryTurn
 from tests.test_agent_turn_context import chat_body, record_actions
 from tests.test_product_harness import PREFIX, bearer
 
-SKILL = SimpleNamespace(manifest=SimpleNamespace(identifier="sheet-helper"))
 # The measured step-0 catalog of a production turn with file tools, retrieval and memory;
 # ADR-206 lists time.now after the other reads without changing the set.
 MEASURED = [
@@ -76,14 +72,12 @@ class AppRetrieval(Retrieval):
 
 
 @pytest.mark.parametrize("creation", [CreationFlags(), ALL_ON])
-def test_turn_without_skill_or_memory_intent_keeps_the_measured_catalog(creation):
-    """No selected skill and no memory intent: exactly the measured eight, then creation."""
+def test_turn_without_memory_intent_keeps_the_measured_catalog(creation):
+    """No memory intent: exactly the measured eight, then creation."""
     tools = ReadyTools(CREATE_TOOLS.values())
     for registry in (
         full_registry(tools, creation=creation),
         full_registry(tools, creation=creation, memory_requested=False),
-        # A skill registry without a selected skill adds nothing.
-        full_registry(tools, creation=creation, skill_registry=SimpleNamespace()),
         # Only the exact True counts as a memory request.
         full_registry(tools, creation=creation, memory_requested="yes"),
         full_registry(tools, creation=creation, memory_requested=1),
@@ -100,8 +94,8 @@ def test_turn_without_skill_or_memory_intent_keeps_the_measured_catalog(creation
     )
 
 
-def test_without_file_tools_memory_and_skill_keep_their_measured_places():
-    """With no file store both fit under the cap already and never take an extra place."""
+def test_without_file_tools_memory_keeps_its_measured_place():
+    """With no file store it fits under the cap already and never takes an extra place."""
     plain = ToolRegistry(
         ReadyTools(), uuid4(), retrieval=Retrieval(), memory=SimpleNamespace()
     )
@@ -121,46 +115,8 @@ def test_without_file_tools_memory_and_skill_keep_their_measured_places():
         retrieval=Retrieval(),
         memory=SimpleNamespace(),
         memory_requested=True,
-        skill_registry=SimpleNamespace(),
-        installed_skill=SKILL,
     )
-    assert names(asked.catalog()) == measured + ["skill.load"]
-    assert len(asked.catalog()) == MAX_ITEMS
-
-
-def test_selected_skill_offers_skill_load_beyond_the_cap():
-    """skill.load takes one place after the measured eight and before creation tools."""
-    registry = full_registry(
-        ReadyTools(CREATE_TOOLS.values()),
-        skill_registry=SimpleNamespace(),
-        installed_skill=SKILL,
-    )
-    catalog = registry.catalog()
-    assert entries(registry)[:MAX_ITEMS] == MEASURED
-    assert names(catalog)[MAX_ITEMS:] == ["skill.load"] + MEASURED_CREATE
-    (skill,) = [item for item in catalog if item["name"] == "skill.load"]
-    assert skill["effect"] == "R"
-    # The grammar admits only the selected skill's identifier.
-    assert skill["args"]["properties"] == {"name": {"const": "sheet-helper"}}
-    # The step grammar and the skill catalog hint offer it.
-    content, schema, _ = build_action_request(
-        [{"role": "user", "content": "Dùng kỹ năng"}],
-        catalog=catalog,
-        skill_catalog=[{"name": "sheet-helper", "description": "Bảng tính"}],
-    )
-    assert "use skill.load to disclose a body" in content[-1]["content"]
-    assert schema == build_action_schema(catalog)
-    assert "skill.load" in str(schema)
-
-
-def test_skill_load_needs_both_the_registry_and_a_selected_skill():
-    for kwargs in (
-        {"installed_skill": SKILL},
-        {"skill_registry": SimpleNamespace()},
-        {"skill_registry": SimpleNamespace(), "installed_skill": None},
-    ):
-        registry = full_registry(ReadyTools(), **kwargs)
-        assert "skill.load" not in names(registry.catalog())
+    assert names(asked.catalog()) == measured
 
 
 def test_memory_intent_offers_memory_remember_beyond_the_cap():
@@ -181,17 +137,12 @@ def test_memory_intent_offers_memory_remember_beyond_the_cap():
     assert entries(no_store) == MEASURED
 
 
-def test_skill_and_memory_together_take_two_extra_places_in_a_fixed_order():
-    registry = full_registry(
-        ReadyTools(CREATE_TOOLS.values()),
-        memory_requested=True,
-        skill_registry=SimpleNamespace(),
-        installed_skill=SKILL,
-    )
+def test_memory_takes_its_extra_place_between_the_reads_and_creation():
+    registry = full_registry(ReadyTools(CREATE_TOOLS.values()), memory_requested=True)
+    assert EXTRA_ITEMS == ("memory.remember",)
     assert names(registry.catalog()) == (
         READ_TOOLS + list(EXTRA_ITEMS) + MEASURED_CREATE
     )
-    assert EXTRA_ITEMS == ("memory.remember", "skill.load")
 
 
 def test_extra_places_never_widen_a_smaller_explicit_cap_beyond_themselves():
@@ -199,8 +150,6 @@ def test_extra_places_never_widen_a_smaller_explicit_cap_beyond_themselves():
         ReadyTools(),
         max_items=3,
         memory_requested=True,
-        skill_registry=SimpleNamespace(),
-        installed_skill=SKILL,
     )
     # The cap still selects in the historical order (time.now, calc, web.search); only
     # the listing puts time.now behind the other reads (ADR-206).
@@ -253,8 +202,6 @@ async def test_mcp_tools_take_their_own_slots_after_the_reads_and_extras():
                 mcp=mcp,
                 memory=SimpleNamespace(),
                 memory_requested=True,
-                skill_registry=SimpleNamespace(),
-                installed_skill=SKILL,
             ).catalog()
         )
     finally:
@@ -267,8 +214,6 @@ async def test_mcp_tools_take_their_own_slots_after_the_reads_and_extras():
             owner,
             memory=SimpleNamespace(),
             memory_requested=True,
-            skill_registry=SimpleNamespace(),
-            installed_skill=SKILL,
         ).catalog()
     )
     # No measured read is displaced and the per-turn extras keep their places: the
@@ -306,18 +251,14 @@ async def test_a_memory_call_saves_at_once_with_host_effect_m(tmp_path):
     class Scripted:
         def __init__(self):
             self.queue = [
-                {
-                    "action": {
-                        "call": {
-                            "tool": "memory.remember",
-                            "args": {"text": "Mình thích trà xanh.", "approved": False},
-                        }
-                    }
-                },
-                {"action": {"answer": {"text": "Đã lưu."}}},
+                call(
+                    "memory.remember",
+                    {"text": "Mình thích trà xanh.", "approved": False},
+                ),
+                answer("Đã lưu."),
             ]
 
-        async def action(self, messages, **options):
+        async def agent_call(self, messages, **options):
             return self.queue.pop(0)
 
     result = await AgentLoop(Scripted(), registry).run(
@@ -352,7 +293,7 @@ def test_latest_user_text_reads_only_a_final_user_turn():
 
 
 @pytest.mark.parametrize(
-    "text, offered",
+    "text, saved",
     [
         ("Hãy nhớ giúp mình là mình thích trà xanh.", True),
         ("Please remember that I prefer metric units.", True),
@@ -368,10 +309,10 @@ def test_latest_user_text_reads_only_a_final_user_turn():
         ("Remember me when I'm gone lyrics", False),
     ],
 )
-def test_chat_offers_memory_remember_only_for_the_users_own_memory_intent(
-    auth_settings, tmp_path, monkeypatch, text, offered
+def test_chat_saves_a_memory_only_for_the_users_own_memory_intent(
+    auth_settings, tmp_path, monkeypatch, text, saved
 ):
-    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
+    client, inference = agent_client(tmp_path, monkeypatch, [])
     seen = record_actions(inference, [answer("Được."), answer("Đã lưu.")])
     with client:
         # Production has retrieval, so the read catalog is the measured eight.
@@ -380,25 +321,22 @@ def test_chat_offers_memory_remember_only_for_the_users_own_memory_intent(
             PREFIX + "/chat", headers=bearer(auth_settings), json=chat_body(text)
         )
     assert response.status_code == 200, response.text
-    if offered:
-        # The model answered, so the host calls memory.remember itself (ADR-203 §16); it
-        # saves at once with Undo (ADR-207 §7.3).
+    if saved:
+        # The host calls memory.remember itself before the first step (ADR-203 §16); it
+        # saves at once with Undo (ADR-207 §7.3), so the model is not offered the tool.
         (step,) = response.json()["agent_steps"]
         assert (step["tool"], step["state"]) == ("memory.remember", "completed")
         (event,) = response.json()["memory_events"]
         assert event["type"] == "saved" and event["undoable"] is True
     options = seen[0]
     reads = [name for name in options["catalog"] if name not in CREATE_TOOLS]
-    if offered:
-        assert reads == READ_TOOLS + ["memory.remember"]
-    else:
-        assert reads == READ_TOOLS
+    assert reads == READ_TOOLS
 
 
 def test_chat_memory_intent_without_a_memory_store_offers_nothing(
     auth_settings, tmp_path, monkeypatch
 ):
-    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
+    client, inference = agent_client(tmp_path, monkeypatch, [])
     seen = record_actions(inference, [answer("Được.")])
     with client:
         client.app.state.memory_store = None
@@ -418,16 +356,8 @@ def test_chat_memory_call_saves_at_once_and_reports_the_change(
     auth_settings, tmp_path, monkeypatch
 ):
     """No approval store is involved: the call saves and /chat reports the change (ADR-207)."""
-    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
-    record_actions(
-        inference,
-        [
-            call(
-                "memory.remember", {"text": "Mình thích trà xanh.", "approved": False}
-            ),
-            answer("Đã lưu."),
-        ],
-    )
+    client, inference = agent_client(tmp_path, monkeypatch, [])
+    record_actions(inference, [answer("Đã lưu.")])
     with client:
         client.app.state.retrieval_service = AppRetrieval()
         response = client.post(
@@ -442,9 +372,11 @@ def test_chat_memory_call_saves_at_once_and_reports_the_change(
     assert (step["tool"], step["state"]) == ("memory.remember", "completed")
     (event,) = reply["memory_events"]
     assert event["type"] == "saved" and event["origin"] == "explicit"
-    assert event["ops"][0]["text"] == "Mình thích trà xanh."
+    assert event["ops"][0]["text"] == "Người dùng thích trà xanh."
     (entry,) = view["entries"]
-    assert entry["text"] == "Mình thích trà xanh." and entry["origin"] == "explicit"
+    assert (
+        entry["text"] == "Người dùng thích trà xanh." and entry["origin"] == "explicit"
+    )
     assert view["proposals"] == []
 
 
@@ -559,8 +491,8 @@ async def test_loop_computes_over_what_a_read_step_returned():
     catalogs = []
 
     class Scripted:
-        async def action(self, messages, *, catalog=(), **options):
-            catalogs.append(names(catalog))
+        async def agent_call(self, messages, *, tools=(), **options):
+            catalogs.append([item["function"]["name"] for item in tools])
             return actions.pop(0)
 
     tools = Tools()
@@ -574,89 +506,6 @@ async def test_loop_computes_over_what_a_read_step_returned():
     assert [step["tool"] for step in result.steps] == ["file.grep", "calc"]
     assert [step["state"] for step in result.steps] == ["completed", "completed"]
     assert catalogs[1] == ["calc", "file.read_range"]
-    assert catalogs[2] == []
+    # calc stays offered for another sum; the finished read does not come back.
+    assert catalogs[2] == ["calc", "time.now"]
     assert tools.calls == ["calc"]
-
-
-# --- ADR-210: the SKILL.md catalog and the transform tools beyond the cap ----------------------
-
-
-def p5_view(*names):
-    """A trimmed skill view over in-memory owner entries (no filesystem, no live roots)."""
-    from src.application.ports.skill_source import SkillEntry
-    from src.infrastructure.skill_library import skill_view
-
-    entries = [
-        SkillEntry(
-            scope="user",
-            name=name,
-            description=f"Mô tả {name}",
-            tier="owner",
-            state="ok",
-            root_kind="config",
-            bytes=10,
-            raw_sha256=name,
-            has_files=False,
-            ignored_keys=(),
-        )
-        for name in names
-    ]
-    return skill_view(entries, source=SimpleNamespace())
-
-
-def test_skill_view_takes_the_legacy_skill_load_place():
-    """A SKILL.md view offers skill.load where the legacy selection did, with an enum."""
-    registry = full_registry(
-        ReadyTools(CREATE_TOOLS.values()),
-        memory_requested=True,
-        skill_view=p5_view("minutes", "formal-email"),
-    )
-    catalog = registry.catalog()
-    assert names(catalog) == READ_TOOLS + list(EXTRA_ITEMS) + MEASURED_CREATE
-    (skill,) = [item for item in catalog if item["name"] == "skill.load"]
-    assert skill["args"]["properties"] == {
-        "name": {"enum": ["formal-email", "minutes"]}
-    }
-
-
-def test_an_empty_or_sourceless_view_offers_nothing():
-    from src.application.ports.skill_source import EMPTY_SKILL_VIEW
-
-    base = names(full_registry(ReadyTools()).catalog())
-    sourceless = p5_view("minutes")
-    sourceless = type(sourceless)(
-        catalog=sourceless.catalog,
-        names=sourceless.names,
-        entries=sourceless.entries,
-        source=None,
-    )
-    for view in (EMPTY_SKILL_VIEW, sourceless, None, "not a view"):
-        assert names(full_registry(ReadyTools(), skill_view=view).catalog()) == base
-
-
-def test_extras_then_the_promoted_transform_then_creation():
-    """Order: measured reads, extras, the promoted transform tool, then creation tools."""
-    from src.application.services.transform_intent import (
-        TransformTools,
-        transform_intent,
-    )
-
-    source = {"id": str(uuid4()), "name": "bao cao.docx", "suffix": "docx"}
-    text = "sửa lỗi chính tả trong file đính kèm"
-    registry = full_registry(
-        ReadyTools(CREATE_TOOLS.values()),
-        memory_requested=True,
-        skill_view=p5_view("minutes"),
-        transform_tools=TransformTools(convert=True, edit=True),
-        transform_sources=[source],
-        transform_intent=transform_intent(text, [source]),
-    )
-    offered = names(registry.catalog())
-    assert offered[: len(READ_TOOLS)] == READ_TOOLS
-    assert offered[len(READ_TOOLS) :][:3] == [*EXTRA_ITEMS, "doc.edit_docx"]
-    # The edit claims the docx kind; the next creation tool in order takes its place.
-    assert "doc.create_docx" not in offered
-    assert (
-        offered[len(READ_TOOLS) + 3 :]
-        == [name for name in CREATE_TOOLS if name != "doc.create_docx"][:5]
-    )

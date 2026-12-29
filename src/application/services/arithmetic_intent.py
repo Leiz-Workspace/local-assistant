@@ -1,17 +1,15 @@
 """Recognise a user message that is only an arithmetic expression (ADR-203 §18, roadmap 1.3).
 
-The agent loop proposes calc with this expression when the model answers such a message
-directly instead of calling calc (live 2026-12-08: CORE added two 13-digit numbers digit by
-digit in its reasoning). Only the user's own words are read, never tool results, and the
-match is deliberately narrow: a short ask phrase around a body made of numbers, operators
-and parentheses. Anything else (dates, phone numbers, prose with numbers) returns None and
-the model's answer stands.
+``code_intent`` uses it to leave such a message to calc instead of offering code.run. Only
+the user's own words are read, never tool results, and the match is deliberately narrow: a
+short ask phrase around a body made of numbers, operators and parentheses. Anything else
+(dates, phone numbers, prose with numbers) returns None.
 """
 
 import re
 import unicodedata
 
-# The longest expression the host proposes; calc itself accepts up to 1024 characters.
+# The longest expression it recognises; calc itself accepts up to 1024 characters.
 MAX_EXPRESSION_CHARS = 256
 
 # Ask words before the expression: "tính giúp mình", "cho mình hỏi", "what is", ...

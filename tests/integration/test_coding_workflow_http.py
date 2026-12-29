@@ -18,7 +18,6 @@ from test_workspace_http import workspace_client as workspace_client
 @pytest.fixture
 def workflow_client(request, monkeypatch):
     """Enable only disposable explicit workflow dependencies and assert controller drain precedes actual native authority shutdown."""
-    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_ENABLED", "1")
     value = request.getfixturevalue("check_client")
     service = value[0].app.state.coding_workflow_service
     core = ControlledCore()
@@ -190,16 +189,30 @@ def test_client_cannot_widen_workflow_scope_commands_or_model_routing(
     assert not core.calls and not client.app.state.coding_workflow_service.records
 
 
-def test_default_off_workflow_route_is_inert(check_client):
-    """Keep controller generation/actions unavailable even with accepted native dependencies when the new flag remains off."""
-    client, auth, specs, roots, _, _ = check_client
+def test_switch_off_makes_every_coding_route_inert(request, tmp_path, monkeypatch):
+    """Without the switch a workspace stays read-only even when the write half is configured."""
+    checkpoints = tmp_path / "private-checkpoints"
+    checkpoints.mkdir(mode=0o700)
+    monkeypatch.delenv("ASSISTANT_WORKSPACE_CODING", raising=False)
+    monkeypatch.setenv("ASSISTANT_CHECKPOINT_ROOT", str(checkpoints))
+    monkeypatch.setenv("ASSISTANT_CHECKS_ROOT", str(tmp_path / "absent"))
+    client, auth, specs, roots = request.getfixturevalue("workspace_client")
     assert (
         client.post(
             base(specs[0]), headers=auth["headers"][0], json=proposal_body(roots[0])
         ).status_code
         == 503
     )
-    assert client.app.state.coding_workflow_service is None
+    for name in (
+        "workspace_explanation_service",
+        "workspace_diagnosis_service",
+        "patch_service",
+        "check_service",
+        "coding_workflow_service",
+    ):
+        assert getattr(client.app.state, name) is None
+    assert client.app.state.workspace_service is not None
+    assert not list(checkpoints.iterdir())
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@
  * Exclusive GPU jobs (ADR-228 §5): the CORE-paused banner, the composer note, job cards and the
  * approval flow texts. No DOM access, so Node tests can import it.
  *
- * GET /gpu/state answers {enabled: false} while ASSISTANT_GPU_EXCLUSIVE_JOBS is off; the page then
+ * GET /gpu/state answers {enabled: false} while video and music are both off; the page then
  * shows nothing. A job that pauses CORE starts only after the owner approves its card: the page
  * reads GET /gpu/jobs/{id}/review and posts the exact digest and nonce to /decision.
  */
@@ -20,7 +20,6 @@ export const KIND_LABELS = Object.freeze({
   image: "tạo ảnh",
   image_edit: "sửa ảnh",
   video: "tạo video",
-  lipsync: "lip sync",
 });
 
 export const STATE_TEXT = Object.freeze({
@@ -38,7 +37,7 @@ export const STATE_TEXT = Object.freeze({
 
 /** Vietnamese text for every code the job service, its routes and the host broker report. */
 export const GPU_ERRORS = Object.freeze({
-  gpu_exclusive_disabled: "Máy chủ chưa bật tác vụ GPU độc quyền (ASSISTANT_GPU_EXCLUSIVE_JOBS).",
+  gpu_exclusive_disabled: "Máy chủ chưa bật tác vụ GPU độc quyền (cần bật tạo video hoặc tạo nhạc).",
   gpu_jobs_unavailable: "Dịch vụ tác vụ GPU đang tắt.",
   gpu_job_kind_invalid: "Loại tác vụ GPU không hợp lệ.",
   gpu_job_eta_invalid: "Thời lượng tác vụ GPU phải từ 1 đến 2700 giây.",
@@ -93,8 +92,8 @@ export const GPU_ERRORS = Object.freeze({
   switch_in_progress: "Đang chuyển stack; không tạm dừng được.",
   core_not_running: "CORE không chạy hoặc chưa sẵn sàng; không tạm dừng được.",
   core_already_paused: "CORE đã đang tạm dừng.",
-  exclusive_jobs_disabled: "common.env chưa bật ASSISTANT_GPU_EXCLUSIVE_JOBS=1.",
-  app_flag_not_loaded: "App đang chạy chưa nạp cờ ASSISTANT_GPU_EXCLUSIVE_JOBS; cần down/up stack.",
+  exclusive_jobs_disabled: "common.env chưa bật tạo video hoặc tạo nhạc.",
+  app_flag_not_loaded: "App đang chạy chưa nạp cờ tạo video hoặc tạo nhạc; cần down/up stack.",
   foreign_gpu_over_budget: "Một chương trình khác đang dùng nhiều VRAM.",
   gpu_release_unverified: "VRAM chưa được giải phóng; CORE giữ dừng để không tranh GPU.",
 });

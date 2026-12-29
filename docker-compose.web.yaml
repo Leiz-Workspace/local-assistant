@@ -19,7 +19,6 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      ASSISTANT_HARNESS_ENABLED: "1"
       ASSISTANT_AUTH_FILE: /run/aevra/principals.json
       ASSISTANT_WEB_AUTO_SESSION: "${AEVRA_WEB_AUTO_SESSION:-1}"
       AEVRA_CORE_BASE_URL: "${AEVRA_CORE_BASE_URL:-http://127.0.0.1:8080}"

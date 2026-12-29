@@ -16,11 +16,10 @@ process-group kill and reap, bounded receipt, PNG verification) and changes four
   an exclusive broker grants the GPU; without one the job is refused with
   image_exclusive_required, and the live stack is never paused from here.
 
-With ASSISTANT_IMAGE_EDIT=1 the same backend also serves ``image_edit`` jobs (ADR-227 WP14):
+The same backend also serves ``image_edit`` jobs (ADR-227 WP14):
 one to ``max_references`` host-resolved reference images (written into the private job
 directory as ref0..), and an optional mask composited on the host (image_edit_compose). The
-backend paints no AI label: like every other kind, an edit is labelled only by the media review
-when ASSISTANT_MEDIA_AI_LABEL is metadata or visible (ADR-227 §7, owner decision O5). The
+backend paints no AI label and writes none into the file (ADR-227 §7, owner decision O5). The
 text-to-image request bytes are unchanged. Every reference
 is downscaled on the host to at most a 1 MP token canvas before it is written, and an edit runs
 in a shared mode only when that mode carries a measured ``edit_max_references``; otherwise it
@@ -252,7 +251,7 @@ class FluxImageBackend(LocalImageBackend):
     devices = DEVICES
     steps = STEPS
     guidance = GUIDANCE
-    # Kinds this backend can serve; main wires image_edit only with ASSISTANT_IMAGE_EDIT=1.
+    # Kinds this backend can serve; main wires each of them.
     kinds = frozenset({"image", "image_edit"})
     # FLUX.2 [klein] 4B conditions on one to four reference images.
     max_references = 4
@@ -540,7 +539,7 @@ class FluxImageBackend(LocalImageBackend):
         return references, (masks[0] if masks else None)
 
     async def finish_output(self, content, request, references, mask):
-        """Composite a masked edit on the host; the AI label is left to the media review (O5)."""
+        """Composite a masked edit on the host."""
         from src.infrastructure import image_edit_compose
 
         if mask is not None:

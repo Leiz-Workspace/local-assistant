@@ -1,5 +1,7 @@
 # ADR-211: Lớp quyết định "System One" kiểu Jev cho Aevra (P5.1)
 
+> **2026-12-29: đã bị xóa bởi [ADR-248](248-fewer-switches.md).** Lớp quyết định, bộ mã hóa e5-small, `configs/decision/` và cờ của nó không còn trong app; app chưa từng bật.
+
 **Ngày:** 2026-12-10
 
 **Trạng thái:** Đề xuất (bản nháp). Đây là đặc tả triển khai cho ba agent song song (A, B, C; mục 15), một tác giả held-out mù (W; mục 13.6) và một bước đo (M; mục 13). Chưa có gì trong tài liệu này được đo trên CORE. Các con số ở mục 8.2 là phép đo thử tài nguyên lúc thiết kế, không phải đo chất lượng.

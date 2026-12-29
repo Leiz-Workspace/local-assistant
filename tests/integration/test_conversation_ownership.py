@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import os
 from uuid import UUID
 
 import pytest
@@ -25,6 +24,7 @@ from src.infrastructure.models.message_model import MessageModel
 from src.infrastructure.repositories.conversation_repository import (
     PostgresConversationRepository,
 )
+from tests.private_roots import ask_for_database, without_memory_service
 
 logger = logging.getLogger(__name__)
 
@@ -78,10 +78,11 @@ async def create_legacy():
         await engine.dispose()
 
 
-def test_http_owner_isolation(auth_settings):
+def test_http_owner_isolation(auth_settings, monkeypatch):
     """Reject every cross-owner operation, guessed UUID and replay while preserving own access."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
+    without_memory_service(monkeypatch)
     ids = []
     inference = OwnerInference()
     headers_a, headers_b = auth_settings["headers"]
@@ -179,7 +180,7 @@ def test_http_owner_isolation(auth_settings):
 @pytest.mark.asyncio
 async def test_manager_fences_cross_owner_reservation(auth_settings):
     """Enforce ownership at the row lock even if a caller bypasses the HTTP service read."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
     engine = create_database_engine()
     factory = create_session_factory(engine)

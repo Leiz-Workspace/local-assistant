@@ -35,10 +35,12 @@ def workspace_config(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_disabled_startup_never_loads_catalog(monkeypatch):
+@pytest.mark.parametrize("path", [None, ""])
+async def test_startup_without_config_never_loads_catalog(monkeypatch, path):
     """Keep default startup free of workspace registration, roots, model calls and credential lookup."""
-    monkeypatch.delenv("ASSISTANT_WORKSPACE_ENABLED", raising=False)
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", "/does/not/exist")
+    monkeypatch.delenv("ASSISTANT_WORKSPACE_CONFIG_FILE", raising=False)
+    if path is not None:
+        monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", path)
     assert await initialize_workspace_service() is None
 
 
@@ -48,7 +50,6 @@ async def test_enabled_explicit_catalog_initializes_and_drains(
 ):
     """Initialize only the configured roots independently of database/model availability and drain cleanly."""
     path, payload, _ = workspace_config
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", str(path))
     service = await initialize_workspace_service()
     assert len(service.catalog.specifications) == 1
@@ -129,7 +130,6 @@ def test_unsafe_or_ambiguous_operator_config_rejected(
 @pytest.mark.asyncio
 async def test_failed_startup_error_and_logs_hide_private_values(monkeypatch, caplog):
     """Sanitize native control-plane errors rather than logging configuration paths or raw source diagnostics."""
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_ENABLED", "1")
     monkeypatch.setenv(
         "ASSISTANT_WORKSPACE_CONFIG_FILE", "/PRIVATE-CONFIG-CANARY/missing"
     )
@@ -146,7 +146,6 @@ def test_later_database_startup_failure_drains_workspace(workspace_config, monke
     from apps.api.storage import lifecycle
 
     path, _, _ = workspace_config
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", str(path))
     monkeypatch.setenv("DATABASE_URL", "controlled-unavailable-url")
 

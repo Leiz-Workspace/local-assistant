@@ -227,7 +227,7 @@ async def test_o3_inspect_edit_check_adds_member_18_as_a_new_file(venv, store):
             ("Đã thêm thành viên 18 vào tệp mới members-18.docx.", []),
         ]
     )
-    loop = AgentLoop(model, registry, mode="auto", engine="o3", decision_only=True)
+    loop = AgentLoop(model, registry)
     result = await loop.run(
         [
             {
@@ -356,7 +356,7 @@ async def test_cancelling_mid_code_run_joins_the_sandbox_and_keeps_nothing(venv,
             )
         ]
     )
-    loop = AgentLoop(model, registry, mode="auto", engine="o3", decision_only=True)
+    loop = AgentLoop(model, registry)
     task = asyncio.create_task(
         loop.run([{"role": "user", "content": "Sửa ghi chu.txt"}])
     )

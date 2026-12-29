@@ -231,20 +231,18 @@ async def test_index_files_without_services():
 
 
 @pytest.mark.asyncio
-async def test_index_status_reports_switches(monkeypatch):
-    monkeypatch.setenv("ASSISTANT_RAG_PASSIVE", "0")
+async def test_index_status_reports_the_queue_and_auto_index():
     jobs = SimpleNamespace(enabled=True, queued=lambda owner: 3)
     request = request_for(index_service=IndexService(), index_jobs=jobs)
     reply = await routes.index_status(request)
     assert (reply["queued"], reply["deferred"], reply["jobs_queued"]) == (2, 1, 3)
-    assert reply["auto_index"] is True and reply["passive"] is False
+    assert reply["auto_index"] is True and "passive" not in reply
     request = request_for(index_service=None, index_jobs=None)
     reply = await routes.index_status(request)
     assert reply["ready"] is False and reply["auto_index"] is False
 
 
-def test_rag_capability_reports_switches(monkeypatch):
-    monkeypatch.setenv("ASSISTANT_RAG_PASSIVE", "1")
+def test_rag_capability_reports_auto_index():
     app = SimpleNamespace(
         state=SimpleNamespace(
             rag_readiness=SimpleNamespace(ready=True, reasons=()),
@@ -254,7 +252,7 @@ def test_rag_capability_reports_switches(monkeypatch):
         )
     )
     capability = routes.rag_capability(app)
-    assert capability["auto_index"] is False and capability["passive"] is True
+    assert capability["auto_index"] is False and "passive" not in capability
 
 
 class Jobs:

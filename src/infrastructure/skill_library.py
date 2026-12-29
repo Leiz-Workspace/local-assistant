@@ -1,11 +1,11 @@
 """Read SKILL.md skills trusted by filesystem ownership (ADR-210 §5.2-§5.6).
 
-Four roots, in precedence order: the owner's config folder (scope ``user``), an owned
-workspace's ``.aevra/skills`` and ``.claude/skills`` (scope ``workspace``) and, opt-in,
-``~/.claude/skills`` (scope ``claude``). Every directory and file is opened without
-following symlinks (``openat`` per component, or ``openat2`` beneath the workspace),
-checked for owner and mode, and bounded in size. A skill grants nothing: frontmatter keys
-such as ``allowed-tools`` are recorded as ignored and never read again.
+Three roots, in precedence order: the owner's config folder (scope ``user``) and an owned
+workspace's ``.aevra/skills`` and ``.claude/skills`` (scope ``workspace``). Every directory
+and file is opened without following symlinks (``openat`` per component, or ``openat2``
+beneath the workspace), checked for owner and mode, and bounded in size. A skill grants
+nothing: frontmatter keys such as ``allowed-tools`` are recorded as ignored and never read
+again.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import errno
 import fcntl
 import grp
 import hashlib
-import json
 import logging
 import os
 import pwd
@@ -32,22 +31,13 @@ from uuid import uuid4
 import yaml
 
 from src.application.ports.skill_source import (
-    MAX_CATALOG_BYTES,
-    MAX_CATALOG_DESCRIPTION_BYTES,
     MAX_SKILL_BODY_BYTES,
     MAX_SKILL_FILE_BYTES,
-    MAX_SKILL_READ_CHUNK_BYTES,
-    MAX_SKILL_READ_FILE_BYTES,
-    MAX_SKILL_READ_OFFSET,
-    MAX_SKILL_READ_PATH_BYTES,
     ROOT_KINDS,
     SCOPES,
-    SkillCatalogRow,
     SkillDoc,
     SkillEntry,
-    SkillFileChunk,
     SkillLibraryError,
-    SkillView,
     tier_of,
 )
 from src.application.services.harness_instructions import escape_instructions
@@ -55,16 +45,12 @@ from src.application.services.workspace_policy import WorkspaceAccessError
 
 LOGGER = logging.getLogger(__name__)
 NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
-BUNDLE = re.compile(r"[A-Za-z0-9_-]{1,128}")
-PATH_PART = re.compile(r"[A-Za-z0-9._-]+")
 SKILL_FILE = "SKILL.md"
-SYNCED = "synced"
 FILE_DIRS = ("scripts", "references", "assets")
 ROOT_SCOPE = {
     "config": "user",
     "workspace_aevra": "workspace",
     "workspace_claude": "workspace",
-    "claude": "claude",
 }
 WORKSPACE_PREFIX = {
     "workspace_aevra": ".aevra/skills",
@@ -80,8 +66,6 @@ SCAN_SECONDS = 0.05
 BODY_TRUNCATED = (
     "\n[Only the first 12000 bytes of this skill are used; the rest was cut.]"
 )
-ELLIPSIS = "…"
-MORE_ROW = "+{count} more skills; ask the user"
 # The YAML core schema; any other explicit tag (python/*, binary, set, omap ...) is refused.
 CORE_TAGS = frozenset(
     "tag:yaml.org,2002:" + name
@@ -113,12 +97,6 @@ def default_config_root(environ=None):
     if not base or not os.path.isabs(base):
         base = os.path.join(source.get("HOME") or os.path.expanduser("~"), ".config")
     return Path(base) / "aevra" / "skills"
-
-
-def default_claude_root(environ=None):
-    """Return ~/.claude/skills (used only while ASSISTANT_SKILLS_CLAUDE_DIR=1)."""
-    source = os.environ if environ is None else environ
-    return Path(source.get("HOME") or os.path.expanduser("~")) / ".claude" / "skills"
 
 
 # ---------------------------------------------------------------------------------------
@@ -284,81 +262,6 @@ def deliver_body(body):
         return text, False
     room = MAX_SKILL_BODY_BYTES - len(BODY_TRUNCATED.encode("utf-8"))
     return cut_utf8(text, room) + BODY_TRUNCATED, True
-
-
-# ---------------------------------------------------------------------------------------
-# Catalog trimming (ADR-210 §6.2, pure)
-
-
-def catalog_description(text):
-    """Escape a description and cut it at a UTF-8 boundary to at most 120 B (… when cut)."""
-    escaped = escape_instructions(" ".join(str(text).split()))
-    if len(escaped.encode("utf-8")) <= MAX_CATALOG_DESCRIPTION_BYTES:
-        return escaped
-    room = MAX_CATALOG_DESCRIPTION_BYTES - len(ELLIPSIS.encode("utf-8"))
-    return cut_utf8(escaped, room).rstrip() + ELLIPSIS
-
-
-def _catalog_size(rows):
-    return len(
-        json.dumps(
-            [row.as_json() for row in rows], ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8")
-    )
-
-
-def _more(count):
-    return SkillCatalogRow(name="", description=MORE_ROW.format(count=count))
-
-
-def catalog_order(entries):
-    """Loadable winners in catalog order: user, workspace (.aevra, .claude), claude; then name."""
-    winners = [entry for entry in entries if entry.state == "ok"]
-    return sorted(
-        winners, key=lambda entry: (ROOT_KINDS.index(entry.root_kind), entry.name)
-    )
-
-
-def catalog_rows(entries, *, exclude=()):
-    """Trim the winners into model catalog rows (≤ 2400 B JSON) and their loadable names.
-
-    Rows are appended in catalog order while the JSON, with the "+k more" row when winners
-    are left out, stays within the budget; the first row that does not fit stops the loop.
-    Names in ``exclude`` (an explicitly selected skill) are left out entirely.
-    """
-    winners = [entry for entry in catalog_order(entries) if entry.name not in exclude]
-    candidates = [
-        SkillCatalogRow(
-            name=entry.name, description=catalog_description(entry.description)
-        )
-        for entry in winners
-    ]
-    accepted = []
-    for row in candidates:
-        trial = accepted + [row]
-        rest = len(candidates) - len(trial)
-        if _catalog_size(trial + ([_more(rest)] if rest else [])) > MAX_CATALOG_BYTES:
-            break
-        accepted = trial
-    names = tuple(row.name for row in accepted)
-    omitted = len(candidates) - len(accepted)
-    rows = tuple(accepted) + ((_more(omitted),) if omitted else ())
-    return rows, names
-
-
-def skill_view(entries, *, source=None, workspace_id=None, exclude=()):
-    """Build one turn's SkillView from library entries (the inert empty view when none fit)."""
-    rows, names = catalog_rows(entries, exclude=exclude)
-    if not names:
-        return SkillView()
-    by_name = {entry.name: entry for entry in catalog_order(entries)}
-    return SkillView(
-        catalog=rows,
-        names=names,
-        entries=tuple(by_name[name] for name in names),
-        source=source,
-        workspace_id=workspace_id,
-    )
 
 
 # ---------------------------------------------------------------------------------------
@@ -530,8 +433,6 @@ class _Record:
 
     entry: SkillEntry
     parts: tuple[str, ...]
-    bundle: str
-    mtime_ns: int
     truncated: bool
     version: str | None
     # A name past MAX_ENTRIES_PER_LEVEL: never opened or listed, it only keeps its root's
@@ -574,14 +475,12 @@ class SkillLibrary:
     def __init__(
         self,
         config_root=None,
-        claude_root=None,
-        workspace_catalog=None,
         *,
+        workspace_catalog=None,
         scan_seconds=SCAN_SECONDS,
         clock=time.monotonic,
     ):
         self.config_root = Path(config_root) if config_root is not None else None
-        self.claude_root = Path(claude_root) if claude_root is not None else None
         self.workspace_catalog = workspace_catalog
         self.scan_seconds = scan_seconds
         self.clock = clock
@@ -598,13 +497,8 @@ class SkillLibrary:
         enabled = {
             "user": self.config_root is not None,
             "workspace": self.workspace_catalog is not None,
-            "claude": self.claude_root is not None,
         }
         return [scope for scope in SCOPES if enabled[scope]]
-
-    @property
-    def claude_dir(self):
-        return self.claude_root is not None
 
     def workspaces(self, owner):
         """The owner's workspaces as (workspace_id, label), from the catalog only."""
@@ -640,8 +534,6 @@ class SkillLibrary:
             limited |= self._scan_fs("config", self.config_root, deadline, found)
         if workspace_id is not None and self.owns_workspace(owner, workspace_id):
             limited |= self._scan_workspace(owner, workspace_id, deadline, found)
-        if self.claude_root is not None:
-            limited |= self._scan_fs("claude", self.claude_root, deadline, found)
         records = self._shadow(found)
         self.last_scan_limited = limited
         LOGGER.info(
@@ -702,64 +594,34 @@ class SkillLibrary:
             LOGGER.warning("skill_workspace_unavailable workspace_id=%s", workspace_id)
         return limited
 
-    def _candidates(self, kind, tree, base_fd):
-        """(parts, bundle, name, reserved) of each possible skill directory under one root.
+    @staticmethod
+    def _candidates(base_fd):
+        """(name, reserved) of each possible skill directory under one root.
 
         reserved is True for a name past MAX_ENTRIES_PER_LEVEL: it is not opened, only
         reserved against lower roots.
         """
         out = []
         examined, overflow = _listing(base_fd)
-        out.extend(
-            ((name,), "", name, True) for name in overflow if NAME.fullmatch(name)
-        )
+        out.extend((name, True) for name in overflow if NAME.fullmatch(name))
         for name in examined:
-            if kind == "claude" and name == SYNCED:
-                try:
-                    synced = tree.open((SYNCED,), directory=True)
-                except _Refused:
-                    continue
-                try:
-                    bundles = [
-                        item for item in _listing(synced)[0] if BUNDLE.fullmatch(item)
-                    ]
-                finally:
-                    os.close(synced)
-                for bundle in bundles:
-                    try:
-                        folder = tree.open((SYNCED, bundle), directory=True)
-                    except _Refused:
-                        continue
-                    try:
-                        names, past = _listing(folder)
-                    finally:
-                        os.close(folder)
-                    out.extend(
-                        ((SYNCED, bundle, item), bundle, item, item in past)
-                        for item in names + past
-                        if NAME.fullmatch(item)
-                    )
-            elif NAME.fullmatch(name):
-                out.append(((name,), "", name, False))
+            if NAME.fullmatch(name):
+                out.append((name, False))
         return out
 
     def _scan_tree(self, kind, tree, base_fd, deadline, found, workspace_id):
         limited = False
         ok = 0
-        for parts, bundle, name, reserved in self._candidates(kind, tree, base_fd):
+        for name, reserved in self._candidates(base_fd):
             if reserved:
                 limited = True
-                found.append(
-                    self._limited(
-                        kind, parts, bundle, name, workspace_id, reserved=True
-                    )
-                )
+                found.append(self._limited(kind, name, workspace_id, reserved=True))
                 continue
             if ok >= MAX_SKILLS_PER_ROOT or self.clock() > deadline:
                 limited = True
-                found.append(self._limited(kind, parts, bundle, name, workspace_id))
+                found.append(self._limited(kind, name, workspace_id))
                 continue
-            record = self._skill(kind, tree, parts, bundle, name, workspace_id)
+            record = self._skill(kind, tree, name, workspace_id)
             if record is None:
                 continue
             found.append(record)
@@ -788,19 +650,18 @@ class SkillLibrary:
             **fields,
         )
 
-    def _limited(self, kind, parts, bundle, name, workspace_id, *, reserved=False):
+    def _limited(self, kind, name, workspace_id, *, reserved=False):
         return _Record(
             self._entry(kind, name, workspace_id, state="scan_limit"),
-            parts,
-            bundle,
-            0,
+            (name,),
             False,
             None,
             reserved,
         )
 
-    def _skill(self, kind, tree, parts, bundle, name, workspace_id):
+    def _skill(self, kind, tree, name, workspace_id):
         """Scan one skill directory; None when it holds no SKILL.md (not a skill)."""
+        parts = (name,)
         try:
             folder = tree.open(parts, directory=True)
         except _Refused as refused:
@@ -809,8 +670,6 @@ class SkillLibrary:
             return _Record(
                 self._entry(kind, name, workspace_id, state=refused.state),
                 parts,
-                bundle,
-                0,
                 False,
                 None,
             )
@@ -830,8 +689,6 @@ class SkillLibrary:
                         has_files=has_files,
                     ),
                     parts,
-                    bundle,
-                    0,
                     False,
                     None,
                 )
@@ -865,8 +722,6 @@ class SkillLibrary:
                 ignored_keys=frontmatter.ignored_keys if frontmatter else (),
             ),
             parts,
-            bundle,
-            info.st_mtime_ns,
             bool(frontmatter)
             and len(frontmatter.body.strip().encode("utf-8")) > MAX_SKILL_BODY_BYTES,
             frontmatter.version if frontmatter else None,
@@ -894,17 +749,13 @@ class SkillLibrary:
         Root order decides across roots, so a lower root never takes a name a higher root
         already uses (even a broken one, or one past MAX_ENTRIES_PER_LEVEL: a reserved
         record shadows lower roots and is then dropped, so the overflow adds no rows).
-        Within one root (bundles of the claude root) an ok entry beats a refused one, then
-        the newest SKILL.md, then the smaller bundle name.
+        Within one root every name is unique (one directory level).
         """
         ordered = sorted(
             found,
             key=lambda record: (
                 record.entry.name,
                 ROOT_KINDS.index(record.entry.root_kind),
-                record.entry.state != "ok",
-                -record.mtime_ns,
-                record.bundle,
             ),
         )
         seen, out = set(), []
@@ -924,8 +775,6 @@ class SkillLibrary:
             key=lambda record: (
                 ROOT_KINDS.index(record.entry.root_kind),
                 record.entry.name,
-                record.entry.state == "shadowed",
-                record.bundle,
             ),
         )
 
@@ -956,9 +805,8 @@ class SkillLibrary:
             except WorkspaceAccessError:
                 raise SkillLibraryError("skill_not_found") from None
             return
-        root = self.config_root if kind == "config" else self.claude_root
         try:
-            root_fd = os.open(str(root), _DIR_FLAGS)
+            root_fd = os.open(str(self.config_root), _DIR_FLAGS)
         except OSError:
             raise SkillLibraryError("skill_not_found") from None
         try:
@@ -1079,61 +927,6 @@ class SkillLibrary:
         if size > MAX_SKILL_FILE_BYTES:
             return record, None, sha256
         return record, raw.decode("utf-8", "replace"), sha256
-
-    def read_file(self, owner, workspace_id, scope, name, path, offset):
-        """Return one bounded text chunk of a file beneath an ok skill's directory (S4, S9)."""
-        parts = read_path_parts(path)
-        if (
-            isinstance(offset, bool)
-            or not isinstance(offset, int)
-            or not 0 <= offset <= MAX_SKILL_READ_OFFSET
-        ):
-            raise SkillLibraryError("skill_path_invalid")
-        record = self._loadable(owner, workspace_id, scope, name)
-        with self._tree(owner, record, workspace_id) as tree:
-            try:
-                descriptor = tree.open(record.parts + parts, directory=False)
-            except _Refused as refused:
-                raise SkillLibraryError(
-                    "skill_file_not_found"
-                    if refused.state == "absent"
-                    else STATE_CODES.get(refused.state, "skill_file_not_found")
-                ) from None
-            try:
-                if os.fstat(descriptor).st_size > MAX_SKILL_READ_FILE_BYTES:
-                    raise SkillLibraryError("skill_file_too_large")
-                raw, _ = _read_file(descriptor, MAX_SKILL_READ_FILE_BYTES)
-            finally:
-                os.close(descriptor)
-        if len(raw) > MAX_SKILL_READ_FILE_BYTES:
-            raise SkillLibraryError("skill_file_too_large")
-        if b"\x00" in raw:
-            raise SkillLibraryError("skill_file_binary")
-        try:
-            raw.decode("utf-8")
-        except UnicodeDecodeError:
-            raise SkillLibraryError("skill_file_binary") from None
-        start = min(offset, len(raw))
-        while start < len(raw) and raw[start] & 0xC0 == 0x80:
-            start += 1
-        end = min(start + MAX_SKILL_READ_CHUNK_BYTES, len(raw))
-        while end < len(raw) and end > start and raw[end] & 0xC0 == 0x80:
-            end -= 1
-        LOGGER.info(
-            "skill_file_read scope=%s name_sha=%s bytes=%d",
-            scope,
-            name_digest(name),
-            end - start,
-        )
-        return SkillFileChunk(
-            scope=scope,
-            name=name,
-            path="/".join(parts),
-            offset=start,
-            text=raw[start:end].decode("utf-8"),
-            next_offset=end if end < len(raw) else None,
-            file_bytes=len(raw),
-        )
 
     # -- writing (user scope only, S10) ------------------------------------------------
 
@@ -1341,25 +1134,6 @@ def validate_skill_text(text, name):
     if frontmatter.name != name:
         raise SkillLibraryError("skill_name_mismatch")
     return raw
-
-
-def read_path_parts(path):
-    """Validate a skill.read_file path (S9): relative, ≤ 255 B, [A-Za-z0-9._-] parts, no dot-start."""
-    if not isinstance(path, str) or not path:
-        raise SkillLibraryError("skill_path_invalid")
-    try:
-        size = len(path.encode("utf-8"))
-    except UnicodeError:
-        raise SkillLibraryError("skill_path_invalid") from None
-    if size > MAX_SKILL_READ_PATH_BYTES:
-        raise SkillLibraryError("skill_path_invalid")
-    parts = tuple(path.split("/"))
-    if any(
-        not part or part.startswith(".") or not PATH_PART.fullmatch(part)
-        for part in parts
-    ):
-        raise SkillLibraryError("skill_path_invalid")
-    return parts
 
 
 def skill_template(name, description="khi nào dùng skill này, 1-2 câu"):

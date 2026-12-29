@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from apps.cli import tools as cli_tools
-from apps.harness import chat_tools, document_tools, inference, route_hints, routes
+from apps.harness import chat_tools, document_tools, route_hints, routes
 from src.application.ports.skill_source import SKILL_ERROR_CODES
 from src.application.services import (
     agent_loop,
@@ -22,7 +22,7 @@ from src.application.services import (
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "src/application/services/capabilities.py"
 AEVRA = ROOT / "apps/harness/static/aevra"
-P5_ROWS = ("skill.read_file", "file.convert", "doc.edit_docx")
+TRANSFORM_ROWS = ("file.convert", "doc.edit_docx")
 
 
 def test_each_id_and_command_appears_exactly_once():
@@ -44,7 +44,6 @@ def test_graph_names_known_tools_only():
     ids = set(capabilities.BY_ID)
     for item in capabilities.CAPABILITIES:
         assert set(item.follow_ups or ()) <= ids, item.id
-        assert set(item.unlocks) <= ids, item.id
         assert item.after <= {"create", "code", "calc"}, item.id
         if item.slot == "create":
             assert item.effect == "A" and item.creation_kind and item.follow_ups == ()
@@ -52,10 +51,9 @@ def test_graph_names_known_tools_only():
             assert item.description and item.slot and item.effect, item.id
 
 
-def test_p5_rows_follow_section_8_3():
+def test_transform_rows_follow_section_8_3():
     convert = capabilities.BY_ID["file.convert"]
     edit = capabilities.BY_ID["doc.edit_docx"]
-    read_file = capabilities.BY_ID["skill.read_file"]
     assert (convert.command, convert.effect, convert.slot, convert.seconds) == (
         "convert",
         "A",
@@ -69,37 +67,25 @@ def test_p5_rows_follow_section_8_3():
         240,
     )
     assert convert.follow_ups == () and edit.follow_ups == ()
-    assert (convert.plan_budget, edit.plan_budget) == (False, True)
-    assert (read_file.effect, read_file.slot, read_file.group) == (
-        "R",
-        "extra",
-        "skill",
-    )
-    assert read_file.follow_ups is None and read_file.command is None
-    assert capabilities.BY_ID["skill.load"].follow_ups is None
-    assert capabilities.follow_up_unlocks() == {
-        "skill.load": frozenset({"skill.read_file"})
-    }
-    for name in P5_ROWS:
+    for name in TRANSFORM_ROWS:
         assert not capabilities.BY_ID[name].untainted_agent, name
-    assert capabilities.names(slot="transform") == ("file.convert", "doc.edit_docx")
+    assert capabilities.names(slot="transform") == TRANSFORM_ROWS
     assert (convert.ui.title, convert.ui.running) == (
         "Chuyển định dạng",
         "Đang chuyển định dạng…",
     )
     assert (edit.ui.title, edit.ui.running) == ("Sửa tệp Word", "Đang sửa tệp Word…")
-    assert read_file.ui.title == "Đọc tệp của skill"
 
 
-def test_p5_rows_stay_out_of_the_measured_lists():
-    """The P5 rows are inert data: no measured order or count includes them."""
-    for name in P5_ROWS:
+def test_transform_rows_stay_out_of_every_agent_list():
+    """Only the chat commands /convert and /edit-docx reach them, never the model."""
+    for name in TRANSFORM_ROWS:
         assert name not in capabilities.READ_ORDER
         assert name not in capabilities.CREATE_ORDER
         assert name not in tool_registry.EXTRA_ITEMS
         assert name not in tool_registry.PROMOTED_ITEMS
         assert name not in tool_registry.CREATE_TOOLS
-    assert tool_registry.EXTRA_ITEMS == ("memory.remember", "skill.load")
+    assert tool_registry.EXTRA_ITEMS == ("memory.remember",)
 
 
 def test_registry_constants_are_derived():
@@ -134,20 +120,14 @@ def test_registry_constants_are_derived():
 
 
 def test_inference_and_loop_constants_are_derived():
-    assert inference.CREATE_TOOL_NAMES == frozenset(capabilities.CREATE_ORDER)
-    assert inference.FORMAT_TOOL_NAMES == capabilities.format_rule_names()
-    assert inference.FORMAT_TOOL_NAMES == {"doc.create_pdf", "deck.create_pptx"}
-    assert inference.CODE_TOOL_NAMES == frozenset(capabilities.names(effect="C"))
-    assert inference.CODE_TOOL_NAMES == {"code.run", "file.edit_plan"}
+    code = {name for name, item in capabilities.BY_ID.items() if item.effect == "C"}
+    assert code == {"code.run", "file.edit_plan"}
     assert agent_loop.FOLLOW_UPS == capabilities.follow_ups()
     assert agent_loop.CREATE_AFTER == capabilities.after("create")
     assert agent_loop.CODE_AFTER == capabilities.after("code")
     assert agent_loop.CALC_AFTER == capabilities.after("calc")
     assert agent_loop.CREATION_KINDS == capabilities.creation_kinds()
     assert set(agent_loop.CREATION_KINDS) == set(tool_registry.CREATE_TOOLS)
-    # Tools without a follow-up entry keep the remaining catalog (MCP, skills).
-    assert "skill.load" not in agent_loop.FOLLOW_UPS
-    assert "skill.read_file" not in agent_loop.FOLLOW_UPS
 
 
 def test_taint_lists_are_derived_and_d3_is_fixed():
@@ -157,7 +137,6 @@ def test_taint_lists_are_derived_and_d3_is_fixed():
         "time.now",
         "calc",
         "memory.remember",
-        "skill.load",
         "doc.create_docx",
         "sheet.create_xlsx",
         "file.create_md",
@@ -233,23 +212,19 @@ def test_route_hints_tool_literal_is_built_from_the_commands():
 
 
 def test_tool_stub_names_cover_every_id_and_command():
-    """D4: skill.load history stubs are kept now (R13)."""
     assert routes.TOOL_STUB_NAMES == frozenset(capabilities.BY_ID) | frozenset(
         capabilities.BY_COMMAND
     )
-    assert {"skill.load", "skill.read_file", "file.convert", "doc.edit_docx"} <= (
-        routes.TOOL_STUB_NAMES
-    )
+    assert set(TRANSFORM_ROWS) <= routes.TOOL_STUB_NAMES
     assert frozenset(tool_registry.ARGS_SCHEMAS) <= routes.TOOL_STUB_NAMES
 
 
 def test_args_schemas_name_known_ids():
     assert set(tool_registry.ARGS_SCHEMAS) <= set(capabilities.BY_ID)
-    # Every id except the skill tools (whose grammar is built per turn) has a static schema.
-    assert set(capabilities.BY_ID) - set(tool_registry.ARGS_SCHEMAS) <= {
-        "skill.load",
-        "skill.read_file",
-    }
+    # Every id the model can be offered has a static schema.
+    assert set(capabilities.BY_ID) - set(tool_registry.ARGS_SCHEMAS) == set(
+        TRANSFORM_ROWS
+    )
 
 
 def test_document_kinds_are_creation_ids():
@@ -301,9 +276,8 @@ def test_every_status_code_has_a_browser_text():
     assert sorted(set(chat_tools.STATUS) - texts) == []
 
 
-def test_status_covers_the_skill_and_transform_codes():
+def test_status_covers_the_skill_codes():
     assert SKILL_ERROR_CODES <= set(chat_tools.STATUS)
-    assert chat_tools.STATUS["transform_source_invalid"] == 422
     assert chat_tools.STATUS["skill_legacy"] == 422
     # §6.5: an unresolvable explicit selection answers 409 before any inference.
     for code in ("skill_not_found", "skill_unsafe_permissions"):

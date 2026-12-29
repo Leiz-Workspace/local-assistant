@@ -20,7 +20,6 @@ import functools
 import io
 import logging
 import math
-import os
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace
@@ -45,6 +44,7 @@ from apps.harness.inference import sse
 from src.application.services import capabilities, host_clock
 from src.application.services.assistant_prompt import quote_host_markers
 from src.application.services.harness_index import HarnessIndexError
+from src.application.services.harness_settings import internet_on
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.web_fetch_policy import WebFetchError
 from src.application.services.web_search_policy import WebSearchError
@@ -59,7 +59,6 @@ LOGGER = logging.getLogger(__name__)
 TOOL_EVIDENCE_BYTES = 32768
 ARGUMENT_CHARS = 2048
 SUMMARY_CHARS = 160
-FETCH_ENV = "ASSISTANT_WEB_FETCH_ENABLED"
 LIST_LIMIT = 20
 # The image backend's whole-job bound (capabilities.IMAGE_TOOL_SECONDS).
 IMAGE_TOOL_SECONDS = capabilities.IMAGE_TOOL_SECONDS
@@ -102,6 +101,7 @@ STATUS = {
     "tools_not_authorized_for_profile": 403,
     "search_unavailable": 503,
     "fetch_disabled": 503,
+    "internet_off": 503,
     "calc_invalid": 422,
     "calc_unsupported": 422,
     "calc_too_complex": 422,
@@ -173,7 +173,6 @@ STATUS = {
     "image_vram_insufficient": 503,
     "image_memory_insufficient": 503,
     "image_exclusive_required": 503,
-    "image_prompt_failed": 503,
     "image_worker_failed": 502,
     "image_timeout": 504,
     "image_output_invalid": 502,
@@ -200,7 +199,6 @@ STATUS = {
     "media_safety_unavailable": 503,
     "media_review_refused": 422,
     "media_review_unavailable": 503,
-    "media_label_write_failed": 503,
     # code.run and its outputs (ADR-209 §7.8).
     "code_run_unavailable": 503,
     "code_run_busy": 429,
@@ -230,13 +228,6 @@ STATUS = {
     "skill_conflict": 409,
     "skill_read_only": 403,
     "skill_legacy": 422,
-    "skill_load_limit": 422,
-    "skill_file_not_found": 404,
-    "skill_file_too_large": 413,
-    "skill_file_binary": 415,
-    "skill_path_invalid": 422,
-    # file.convert / doc.edit_docx in the agent loop (ADR-210 §9).
-    "transform_source_invalid": 422,
     **office_create.STATUS,
 }
 # The stream's closed error event carries one of these umbrella codes; the tool event has the detail.
@@ -269,7 +260,8 @@ class ToolCall:
     attachment_ids: tuple = ()
     # The source text of the agent turn before this creation step: its read results and the
     # owner's own words (agent_loop.turn_sources); None outside an agent turn that read
-    # anything. The host checks the created file's person names against it (source_check).
+    # anything. The agent loop does not set it today, so document_tools.check_sources, which
+    # compares a new file's person names with it, does not run (ADR-248 section 9).
     sources: tuple | None = None
     # The owner's own current message in an agent turn, where ``argument`` is the model's
     # wording of it; the document templates trust only this text for facts (ADR-232).
@@ -371,7 +363,7 @@ def stream_code(code):
         return "tool_timeout"
     if code.endswith(("_busy", "_rate_limited")):
         return "tool_busy"
-    if code.endswith(("_unavailable", "_disabled", "_unconfigured")):
+    if code.endswith(("_unavailable", "_disabled", "_unconfigured", "_off")):
         return "tool_unavailable"
     return "tool_failed"
 
@@ -396,15 +388,6 @@ def frame_evidence(name, text):
     if cut > len(body) // 2:
         body = body[:cut]
     return (head + body + marker).encode("utf-8"), True
-
-
-def fetch_enabled():
-    """Read the fetch switch (QĐ-13: on by default); any value but 0 or 1 fails closed."""
-    value = os.environ.get(FETCH_ENV, "1")
-    if value not in {"0", "1"}:
-        LOGGER.warning("chat_tool_fetch_flag_invalid")
-        return False
-    return value == "1"
 
 
 def fetch_address(url):
@@ -480,7 +463,7 @@ def artifact_frame(row):
 
 
 def agent_artifact(call_id, row):
-    """Return the public record of an artifact an O2 step stored (ADR-203 §8).
+    """Return the public record of an artifact an agent step stored (ADR-203 §8).
 
     It carries the explicit artifact frame's keys, so existing clients render it unchanged, plus
     the step's ``call_id`` and ``artifact_id``.
@@ -1501,7 +1484,7 @@ def read_office(stream, suffix, first, last, budget):
     from apps.harness import office_text
     from apps.harness.attachments import office_reader
 
-    # ADR-222 §12.6: with the flag on, hidden text is fenced as in attachments.
+    # ADR-222 §12.6: hidden text is fenced as in attachments.
     reader, render = office_reader(suffix)
     sections = render(reader(stream))
     if suffix == "docx":
@@ -1643,9 +1626,11 @@ class ChatTools:
         store = getattr(self.app.state, "artifact_store", None)
         from apps.harness.attachments import sandbox_ready
 
+        online = internet_on(self.app)
         available = dict(
-            search=getattr(self.app.state, "web_search_service", None) is not None,
-            fetch=fetch_enabled(),
+            search=online
+            and getattr(self.app.state, "web_search_service", None) is not None,
+            fetch=online,
             time=True,
             calc=True,
             read=store is not None and sandbox_ready(),
@@ -1669,7 +1654,7 @@ class ChatTools:
     def creation_ready(self, name):
         """Report whether one creation tool can run now.
 
-        /status and the O2 registry both read this, so a model-selected creation tool is offered
+        /status and the agent's registry both read this, so a model-selected creation tool is offered
         exactly when the explicit command would be reported available.
         """
         store = getattr(self.app.state, "artifact_store", None)
@@ -1818,6 +1803,8 @@ class ChatTools:
 
     async def tool_search(self, owner, call, run_id):
         """Ask the owned SearXNG through the existing search service for cited snippets only."""
+        if not internet_on(self.app):
+            raise ToolFailure("internet_off")
         service = getattr(self.app.state, "web_search_service", None)
         if service is None:
             raise ToolFailure("search_unavailable")
@@ -1842,7 +1829,8 @@ class ChatTools:
             today = self.clock().date()
             lines[1] = "Đoạn trích của nhà cung cấp và vài trang đã mở. " + UNTRUSTED
             lines.append(search_pages.date_warning(today))
-            if fetch_enabled():
+            # Asked again: the owner may have turned the internet off during the search.
+            if internet_on(self.app):
                 pages = await search_pages.opened_pages(
                     self.fetcher,
                     hits,
@@ -1875,7 +1863,7 @@ class ChatTools:
 
     async def tool_fetch(self, owner, call, run_id):
         """Fetch one public HTTPS page the user named, through the D49 address policy."""
-        if not fetch_enabled():
+        if not internet_on(self.app):
             raise ToolFailure("fetch_disabled")
         from src.application.services.fetch_provenance import (
             FETCH_FOCUS,

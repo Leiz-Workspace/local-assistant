@@ -3,7 +3,7 @@
 Indexing a file under a second binding (a `_v2` collection) must leave the row that search
 under the first binding relies on, so `_v1` keeps answering for that file. Fakes only: no
 Qdrant, no Qwen and no owner data. The D22 model contract still pins the `_v1` collection
-name (PR 5c extends it), so the `v2_contract` fixture lets a `_v2` name through.
+name, so the `v2_contract` fixture lets a `_v2` name through.
 """
 
 import asyncio
@@ -119,7 +119,7 @@ class Collection:
 
 
 def services(tmp_path, files=None, preflight=None):
-    """A `_v1` service and a `_v2` service sharing one journal store, as PR 5c will."""
+    """A `_v1` service, and a `_v2` service working on the same journal store."""
     store = Library(files or {FILE: FITTING})
     v1_vectors, v2_vectors = Collection(), Collection()
     v1 = HarnessIndexService(
@@ -133,14 +133,14 @@ def services(tmp_path, files=None, preflight=None):
     )
     v2 = HarnessIndexService(
         store,
-        tmp_path / "state",
+        tmp_path / "second",
         selection=V2,
         encoder=Encoder(),
         vectors=v2_vectors,
         namespace_id=OWNER,
         preflight=preflight,
-        journal_store=v1.journal_store,
     )
+    v2.journal_store = v1.journal_store
     return v1, v2, v1_vectors, v2_vectors
 
 
@@ -544,8 +544,8 @@ async def test_a_later_chunker_never_claims_rows_without_a_chunker(tmp_path):
         vectors=Collection(),
         namespace_id=OWNER,
     )
-    # A later chunker on the same collection (the constructor refuses that pairing for
-    # indexing; the journal semantics are what is checked here).
+    # A later chunker on the same collection (the ingestion contract refuses it for indexing;
+    # the journal semantics are what is checked here).
     v1.chunker = "structured-chunks-v2"
     assert v1._binding()["chunker"] == "structured-chunks-v2"
     assert await v1.journal.get(OWNER, FILE) is None
@@ -685,11 +685,11 @@ async def test_a_crash_during_a_primary_switch_loses_no_row(tmp_path, monkeypatc
     assert (await again_v1.journal.get(OWNER, FILE))["state"] == "active"
     again_v2 = HarnessIndexService(
         Library(files),
-        tmp_path / "state",
+        tmp_path / "second",
         selection=V2,
         namespace_id=OWNER,
-        journal_store=again_v1.journal_store,
     )
+    again_v2.journal_store = again_v1.journal_store
     assert await again_v2.journal.get(OWNER, FILE) == v2_row
     await again_v1.close()
 

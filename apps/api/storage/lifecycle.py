@@ -21,6 +21,7 @@ from apps.api.storage.web_search import initialize_web_search_service
 from apps.api.storage.workspace_diagnoses import initialize_workspace_diagnoses
 from apps.api.storage.workspace_explanations import initialize_workspace_explanations
 from apps.api.storage.workspaces import initialize_workspace_service
+from src.application.services import switches
 from src.infrastructure.database.connection import (
     create_database_engine,
     create_session_factory,
@@ -31,9 +32,24 @@ from src.infrastructure.repositories.template_store import TemplateStore
 logger = logging.getLogger(__name__)
 
 
+def check_removed_switches(environ=None):
+    """Name old switch lines once; stop when one asks for something the app no longer does.
+
+    aevra-stack applies the same table before it stops anything and leaves the names out of the
+    app's environment, so this speaks only when the app runs without it.
+    """
+    without_effect, refused = switches.removed_lines(environ)
+    if refused:
+        logger.error("removed_switch_unsafe keys=%s", ",".join(refused))
+        raise RuntimeError("removed_switch_unsafe")
+    if without_effect:
+        logger.warning("switches_without_effect keys=%s", ",".join(without_effect))
+
+
 @asynccontextmanager
 async def conversation_lifespan(app: FastAPI):
     """Create one pool per process and dispose it without logging credentials."""
+    check_removed_switches()
     engine = None
     telemetry = None
     sampler = None

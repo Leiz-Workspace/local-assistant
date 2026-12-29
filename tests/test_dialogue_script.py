@@ -488,15 +488,13 @@ def test_an_odd_way_of_speaking_never_costs_the_script(note, kept):
     assert module.check_lines([row], ["Bố"])[0].delivery == kept
 
 
-def test_how_a_line_is_said_is_asked_only_for_voices_that_follow_it():
-    for wanted in (False, True):
-        core = Core(plan(lines=[]), plan())
-        asyncio.run(DialogueWriter(core, delivery=wanted)(REQUEST))
-        for messages, options in core.calls:
-            fields = options["schema"]["properties"]["lines"]["items"]["properties"]
-            assert ("delivery" in fields) is wanted
-            assert ("delivery:" in messages[0]["content"]) is wanted
-            assert "{delivery}" not in messages[0]["content"]
+def test_how_a_line_is_said_is_always_asked():
+    core = Core(plan(lines=[]), plan())
+    asyncio.run(DialogueWriter(core)(REQUEST))
+    assert len(core.calls) == 2
+    for messages, options in core.calls:
+        fields = options["schema"]["properties"]["lines"]["items"]["properties"]
+        assert "delivery" in fields and "delivery:" in messages[0]["content"]
     row = line("Bố")
     del row["delivery"]
     assert module.check_lines([row], ["Bố"])[0].delivery == module.PLAIN_DELIVERY

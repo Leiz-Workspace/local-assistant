@@ -78,28 +78,45 @@ def test_changed_selected_model_requires_new_approval(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_default_off_ingestion_does_not_read_credentials(monkeypatch):
-    """Keep existing API startup unchanged when the feature has not been explicitly enabled."""
-    monkeypatch.delenv("ASSISTANT_INGESTION_ENABLED", raising=False)
-    assert await ingestion.initialize_ingestion_service(None) is None
+@pytest.mark.parametrize("missing", ["files", "path"])
+async def test_ingestion_without_files_or_config_does_not_read_credentials(
+    monkeypatch, tmp_path, missing
+):
+    """Start without ingestion, and read no credential, when either prerequisite is absent."""
+    built = startup_probe(monkeypatch, tmp_path, approved_selection())
+
+    def unread(path):
+        """Fail if an absent prerequisite still leads to the private file."""
+        pytest.fail("ingestion credentials were read")
+
+    monkeypatch.setattr(ingestion, "read_configuration", unread)
+    if missing == "path":
+        monkeypatch.delenv("ASSISTANT_INGESTION_CONFIG_FILE")
+    files = None if missing == "files" else SimpleNamespace(closing=False)
+    assert await ingestion.initialize_ingestion_service(files) is None
+    assert built == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["files", "closing", "path"])
-async def test_enabled_ingestion_requires_existing_source_resources_and_config(
-    monkeypatch, case
+@pytest.mark.parametrize("case", ["closing", "missing_file"])
+async def test_configured_ingestion_refuses_closing_files_and_an_absent_config(
+    monkeypatch, tmp_path, case
 ):
-    """Refuse partial startup before constructing a vector client or background task."""
-    monkeypatch.setenv("ASSISTANT_INGESTION_ENABLED", "1")
-    monkeypatch.delenv("ASSISTANT_INGESTION_CONFIG_FILE", raising=False)
-    files = None if case == "files" else SimpleNamespace(closing=case == "closing")
+    """Stop startup before any resource when a prerequisite that is set cannot be used."""
+    read = ingestion.read_configuration
+    built = startup_probe(monkeypatch, tmp_path, approved_selection())
+    if case == "missing_file":
+        monkeypatch.setattr(ingestion, "read_configuration", read)
+        monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(tmp_path / "absent"))
     with pytest.raises(RuntimeError):
-        await ingestion.initialize_ingestion_service(files)
+        await ingestion.initialize_ingestion_service(
+            SimpleNamespace(closing=case == "closing")
+        )
+    assert built == []
 
 
 def startup_probe(monkeypatch, tmp_path, selection):
-    """Enable ingestion with a private config and record which startup resources get constructed."""
-    monkeypatch.setenv("ASSISTANT_INGESTION_ENABLED", "1")
+    """Configure ingestion with a private file and record which startup resources get constructed."""
     monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(private_config(tmp_path)))
     owner = UUID("00000000-0000-0000-0000-000000000001")
     monkeypatch.setattr(
@@ -189,8 +206,8 @@ def test_http_feature_off_and_auth_boundaries(auth_settings, monkeypatch):
 
     from apps.api.main import app
 
-    monkeypatch.setenv("ASSISTANT_INGESTION_ENABLED", "0")
-    monkeypatch.setenv("ASSISTANT_FILES_ENABLED", "0")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("ASSISTANT_INGESTION_CONFIG_FILE", raising=False)
     identifier = "00000000-0000-0000-0000-000000000001"
     headers = auth_settings["headers"][0]
     with TestClient(app, client=("127.0.0.1", 43000)) as client:

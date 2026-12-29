@@ -7,7 +7,8 @@ from uuid import uuid4
 import pytest
 
 from apps.harness import routes
-from src.application.services.agent_loop import AgentError, AgentLoop
+from src.application.services import agent_loop
+from src.application.services.agent_loop import HOST_CALL_ID, AgentError, AgentLoop
 from src.application.services.harness_memory import HarnessMemoryStore
 from src.application.services.memory_policy import MAX_ENTRY_CHARS
 from tests.test_agent_create_tools import agent_client, answer, call
@@ -17,6 +18,8 @@ from tests.test_product_harness import PREFIX, bearer
 
 TEXT = "Mình thích trà xanh không đường."
 INTENT = "Hãy nhớ giúp mình là mình thích trà xanh không đường."
+# A request to remember that gives the host no fact of its own, so the model calls the tool.
+ASKS_MORE = INTENT + " Mấy giờ rồi?"
 
 
 # --- the loop's host approval callback ----------------------------------------------------------
@@ -28,9 +31,9 @@ class OneCall:
     def __init__(self, tool, args):
         self.tool, self.args, self.calls = tool, args, 0
 
-    async def action(self, *args, **kwargs):
+    async def agent_call(self, *args, **kwargs):
         self.calls += 1
-        return {"action": {"call": {"tool": self.tool, "args": self.args}}}
+        return call(self.tool, self.args)
 
 
 class Registry:
@@ -55,7 +58,7 @@ def memory_args(text=TEXT):
     return {"text": text, "approved": False}
 
 
-async def run_stopped(approval, *, registry=None, args=None, mode="auto"):
+async def run_stopped(approval, *, registry=None, args=None):
     """Run the loop until it stops for approval; return (error, events, callback calls)."""
     events = []
 
@@ -68,7 +71,6 @@ async def run_stopped(approval, *, registry=None, args=None, mode="auto"):
             args or memory_args(),
         ),
         registry or Registry(),
-        mode=mode,
         approval=approval,
     )
     with pytest.raises(AgentError) as raised:
@@ -163,10 +165,10 @@ async def test_a_callback_returning_none_keeps_approval_required():
         return None
 
     error, events = await run_stopped(
-        approval, registry=Registry("time.now", "R"), args={}, mode="propose"
+        approval, registry=Registry("mcp.notes_write", "X"), args={}
     )
     assert (error.code, error.status) == ("approval_required", 409)
-    assert seen == ["time.now"]
+    assert seen == ["mcp.notes_write"]
     assert "approval" not in error.steps[-1]
 
 
@@ -281,22 +283,27 @@ def test_missing_or_corrupt_memory_is_finite(memory, tmp_path):
     assert path.read_bytes() == b"{broken"
 
 
-# --- end to end through /chat and /chat/stream in propose mode ----------------------------------
+# --- end to end through /chat and /chat/stream, with a memory tool that must be approved -------
 
 
 def memory_client(tmp_path, monkeypatch, actions):
-    """A propose-mode O2 client: every tool call stops, memory.remember as a proposal."""
-    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
+    """A client whose memory.remember has the host effect W, so its calls stop for the owner."""
+    client, inference = agent_client(tmp_path, monkeypatch, [])
     record_actions(inference, actions)
-    monkeypatch.setenv("ASSISTANT_AGENT_LOOP", "propose")
+    saved_at_once = agent_loop.effective_effect
+    monkeypatch.setattr(
+        agent_loop,
+        "effective_effect",
+        lambda spec: "W" if spec.name == "memory.remember" else saved_at_once(spec),
+    )
     return client
 
 
-def propose(client, auth_settings, text=TEXT, index=0):
+def propose(client, auth_settings, text=TEXT, index=0, ask=ASKS_MORE):
     response = client.post(
         PREFIX + "/chat",
         headers=bearer(auth_settings, index),
-        json=chat_body(INTENT, conversation_id=str(uuid4()), turn_id=str(uuid4())),
+        json=chat_body(ask, conversation_id=str(uuid4()), turn_id=str(uuid4())),
     )
     assert response.status_code == 409, response.text
     detail = response.json()["detail"]
@@ -335,7 +342,10 @@ def test_chat_answer_to_a_request_to_remember_ends_with_the_proposal(
     with client:
         # The host's text is the user's fact rewritten about the user (owner_fact_text).
         request_id = propose(
-            client, auth_settings, "Người dùng thích trà xanh không đường."
+            client,
+            auth_settings,
+            "Người dùng thích trà xanh không đường.",
+            ask=INTENT,
         )
         view = client.get(PREFIX + "/memory", headers=bearer(auth_settings)).json()
     assert [item["id"] for item in view["proposals"]] == [request_id]
@@ -352,7 +362,7 @@ def test_stream_reports_the_proposal_on_the_step_then_approval_required(
         response = client.post(
             PREFIX + "/chat/stream",
             headers=bearer(auth_settings),
-            json=chat_body(INTENT),
+            json=chat_body(ASKS_MORE),
         )
         view = client.get(PREFIX + "/memory", headers=bearer(auth_settings)).json()
     assert response.status_code == 200
@@ -384,7 +394,7 @@ def test_stream_secret_proposal_ends_with_a_finite_code(
         response = client.post(
             PREFIX + "/chat/stream",
             headers=bearer(auth_settings),
-            json=chat_body(INTENT),
+            json=chat_body(ASKS_MORE),
         )
         view = client.get(PREFIX + "/memory", headers=bearer(auth_settings)).json()
     events = frames(response.text)
@@ -415,13 +425,13 @@ def test_stream_keeps_the_store_code_instead_of_core_unavailable(code, status):
 def test_other_agent_failures_keep_the_plain_error_body(
     auth_settings, tmp_path, monkeypatch
 ):
-    client = memory_client(tmp_path, monkeypatch, [call("not.a.tool", {})])
+    client = memory_client(tmp_path, monkeypatch, [("", [], {})])
     with client:
         response = client.post(
-            PREFIX + "/chat", headers=bearer(auth_settings), json=chat_body(INTENT)
+            PREFIX + "/chat", headers=bearer(auth_settings), json=chat_body(ASKS_MORE)
         )
         view = client.get(PREFIX + "/memory", headers=bearer(auth_settings)).json()
-    assert response.json()["detail"] == {"code": "agent_unknown_tool"}
+    assert response.json()["detail"] == {"code": "agent_invalid_action"}
     assert view["proposals"] == []
 
 
@@ -453,9 +463,9 @@ class Answers:
     def __init__(self):
         self.calls = 0
 
-    async def action(self, *args, **kwargs):
+    async def agent_call(self, *args, **kwargs):
         self.calls += 1
-        return {"action": {"answer": {"text": "Đã lưu."}}}
+        return answer("Đã lưu.")
 
 
 class FactRegistry(Registry):
@@ -480,13 +490,15 @@ async def test_an_answer_to_a_request_to_remember_becomes_the_hosts_proposal():
         }
 
     inference = Answers()
-    loop = AgentLoop(inference, FactRegistry(), approval=approval, decision_only=True)
+    loop = AgentLoop(inference, FactRegistry(), approval=approval)
     with pytest.raises(AgentError) as raised:
         await loop.run([{"role": "user", "content": INTENT}])
     assert (raised.value.code, raised.value.status) == ("approval_required", 409)
     assert calls == [("memory.remember", memory_args())]
     assert raised.value.steps[-1]["tool"] == "memory.remember"
-    assert inference.calls == 1
+    assert raised.value.steps[-1]["index"] == HOST_CALL_ID
+    # The host stops before the model writes "Đã lưu.", so no answer claims a save.
+    assert inference.calls == 0
 
 
 @pytest.mark.asyncio
@@ -494,23 +506,23 @@ async def test_an_answer_to_a_request_to_remember_becomes_the_hosts_proposal():
     "registry", [FactRegistry(fact=None), FactRegistry(offered=False)]
 )
 async def test_without_a_fact_or_an_offered_tool_the_answer_stands(registry):
-    loop = AgentLoop(Answers(), registry, decision_only=True)
+    loop = AgentLoop(Answers(), registry)
     result = await loop.run([{"role": "user", "content": "Xin chào"}])
     assert result.decision == "answer" and result.steps == []
 
 
 @pytest.mark.asyncio
-async def test_a_cut_answer_decision_also_becomes_the_hosts_proposal():
+async def test_a_cut_answer_also_becomes_the_hosts_proposal():
+    """The host proposes before the first reply, so a reply that is cut loses nothing."""
+
     class Cut(Exception):
         partial = '{"action":{"answer":{"text":"Đã'
 
     class CutInference:
-        async def action(self, *args, **kwargs):
+        async def agent_call(self, *args, **kwargs):
             raise Cut()
 
-    loop = AgentLoop(
-        CutInference(), FactRegistry(), decision_only=True, incomplete=(Cut,)
-    )
+    loop = AgentLoop(CutInference(), FactRegistry(), incomplete=(Cut,))
     with pytest.raises(AgentError) as raised:
         await loop.run([{"role": "user", "content": INTENT}])
     assert raised.value.code == "approval_required"
@@ -559,13 +571,16 @@ def test_memory_fact_drops_the_request_words(text, fact):
 
 @pytest.mark.asyncio
 async def test_the_host_proposal_follows_an_earlier_step_that_narrowed_the_catalog():
-    """Live: CORE called time.now first; the next step offered nothing, then it answered."""
+    """memory.remember is offered only after the first catalog; the answer still proposes."""
 
     class TwoTools(FactRegistry):
+        read = False
+
         def catalog(self):
+            late = {"name": "memory.remember", "effect": "W", "description": "x"}
             return (
                 {"name": "time.now", "effect": "R", "description": "x"},
-                {"name": "memory.remember", "effect": "W", "description": "x"},
+                *((late,) if self.read else ()),
             )
 
         def get(self, name):
@@ -578,19 +593,17 @@ async def test_the_host_proposal_follows_an_earlier_step_that_narrowed_the_catal
 
         async def execute(self, name, args):
             assert name == "time.now"
+            self.read = True
             return "2026-12-04"
 
     class TimeThenAnswer:
         def __init__(self):
-            self.queue = [
-                {"action": {"call": {"tool": "time.now", "args": {}}}},
-                {"action": {"answer": {"text": "Đã ghi nhớ."}}},
-            ]
+            self.queue = [call("time.now", {}), answer("Đã ghi nhớ.")]
 
-        async def action(self, *args, catalog=(), **kwargs):
+        async def agent_call(self, *args, **kwargs):
             return self.queue.pop(0)
 
-    loop = AgentLoop(TimeThenAnswer(), TwoTools(), decision_only=True)
+    loop = AgentLoop(TimeThenAnswer(), TwoTools())
     with pytest.raises(AgentError) as raised:
         await loop.run([{"role": "user", "content": INTENT}])
     assert raised.value.code == "approval_required"

@@ -71,7 +71,6 @@ def isolated_model(monkeypatch):
     """Point the active profile at an unused port; vision calls go to the mock transport only."""
     monkeypatch.delenv("AEVRA_CORE_BASE_URL", raising=False)
     monkeypatch.setenv("AEVRA_MODEL_BASE_URL", "http://127.0.0.1:9")
-    monkeypatch.delenv(attachments.ENABLED_ENV, raising=False)
 
 
 def raster(image, fmt, **options):
@@ -830,7 +829,6 @@ def route(auth_settings, tmp_path, monkeypatch):
     """A loopback client with a kept-files store and the mocked vision model."""
     from src.infrastructure.artifact_store import ArtifactStore
 
-    monkeypatch.delenv("ASSISTANT_KEEP_UPLOADS", raising=False)
     core = MockCore(
         reply={"text": "CHỮ TRONG ẢNH", "tables": [], "uncertain_regions": []}
     )

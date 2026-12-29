@@ -9,18 +9,14 @@ from apps.api.storage.approvals import initialize_approval_store
 
 
 @pytest.mark.asyncio
-async def test_disabled_approvals_need_no_workspace(monkeypatch):
-    """Keep startup inert without explicit approval enablement or credentials/database/model operations."""
-    monkeypatch.delenv("ASSISTANT_APPROVAL_ENABLED", raising=False)
+async def test_approvals_are_absent_without_a_workspace():
+    """Keep startup inert without configured workspaces or credentials/database/model operations."""
     assert await initialize_approval_store(None) is None
 
 
 @pytest.mark.asyncio
-async def test_enabled_approvals_need_live_catalog(source_workspace, monkeypatch):
-    """Bind only an existing configured catalog and reject missing/draining workspace services."""
-    monkeypatch.setenv("ASSISTANT_APPROVAL_ENABLED", "1")
-    with pytest.raises(RuntimeError):
-        await initialize_approval_store(None)
+async def test_approvals_need_a_live_catalog(source_workspace):
+    """Bind only an existing configured catalog and reject a draining workspace service."""
     workspace = WorkspaceService(source_workspace[0])
     store = await initialize_approval_store(workspace)
     assert store.catalog is workspace.catalog and not store._records
@@ -39,11 +35,8 @@ def test_later_startup_failure_invalidates_approvals_before_dependents(
     from apps.api.main import app
     from apps.api.storage import lifecycle
 
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", str(workspace_config[0]))
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_EXPLAIN_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_APPROVAL_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.setenv("DATABASE_URL", "controlled-unavailable-url")
     events = []
 

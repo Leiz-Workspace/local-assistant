@@ -932,8 +932,7 @@ def harness_client(tmp_path, inference):
 
 
 def test_base_handler_is_copied_by_every_composition(tmp_path):
-    """The harness, voice and grounded-extract compositions keep the base SpecialLiteralsStale handler."""
-    from apps.api.grounded_extract import compose as compose_grounded
+    """The harness and voice compositions keep the base SpecialLiteralsStale handler."""
     from apps.api.voice import compose as compose_voice
     from apps.harness.main import compose as compose_harness
     from tests.test_main_voice_routes import Runtime
@@ -942,7 +941,6 @@ def test_base_handler_is_copied_by_every_composition(tmp_path):
     for app in (
         compose_harness(main.app, inference=Recording()),
         compose_voice(main.app, auth_file=tmp_path / "auth", runtime_factory=Runtime),
-        compose_grounded(main.app),
     ):
         assert app.exception_handlers[SpecialLiteralsStale] is handler
 

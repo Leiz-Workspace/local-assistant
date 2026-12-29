@@ -46,7 +46,6 @@ def isolated_model(monkeypatch):
     """Point the active profile at an unused port and refuse any vision call without a mock transport."""
     monkeypatch.delenv("AEVRA_CORE_BASE_URL", raising=False)
     monkeypatch.setenv("AEVRA_MODEL_BASE_URL", MOCK_BASE)
-    monkeypatch.delenv(attachments.ENABLED_ENV, raising=False)
     original = attachments.transcribe_image
 
     async def guarded(image_base64, *, transport=None, **options):
@@ -1298,24 +1297,13 @@ def test_unrestricted_status_reports_image_false(unrestricted):
     }
 
 
-@pytest.mark.parametrize("value", ["0", "yes", ""])
-def test_kill_switch_disables_status_and_route(harness, monkeypatch, value):
-    """ASSISTANT_ATTACHMENTS_ENABLED=0 (or any value but 1) turns the feature off."""
-    client, _, settings = harness
-    monkeypatch.setenv(attachments.ENABLED_ENV, value)
-    capability = status_of(client, settings)["attachments"]
-    assert capability["pdf"] is False and capability["image"] is False
-    assert capability["office"] is False and capability["extensions"] == []
-    response = upload(client, settings, b"%PDF-1.4")
-    assert response.status_code == 503
-    assert code(response) == "attachments_unavailable"
-
-
 def test_missing_sandbox_tools_make_the_route_unavailable(harness, monkeypatch):
     """Without bwrap or pdftoppm the route and /status report attachments as unavailable."""
     client, _, settings = harness
     monkeypatch.setattr(attachments, "SANDBOX_TOOLS", ("/nonexistent/bwrap",))
-    assert status_of(client, settings)["attachments"]["pdf"] is False
+    capability = status_of(client, settings)["attachments"]
+    assert capability["pdf"] is False and capability["image"] is False
+    assert capability["office"] is False and capability["extensions"] == []
     response = upload(client, settings, b"%PDF-1.4")
     assert response.status_code == 503
     assert code(response) == "attachments_unavailable"

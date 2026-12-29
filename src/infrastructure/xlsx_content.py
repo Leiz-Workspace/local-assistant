@@ -411,7 +411,7 @@ def sheet_states(package):
 def inspect_workbook(package, parts, mark_hidden=False):
     """Build bounded native sheets/cells/formulas/styles with explicit uncomputed cache semantics.
 
-    With ``mark_hidden`` (ADR-222 §12.6, flag-on reads only) every sheet says whether it is
+    With ``mark_hidden`` (ADR-222 §12.6, reads a model sees) every sheet says whether it is
     hidden and a cell no reader sees carries its ``hidden`` kind.
     """
     styled = style_hidden(package) if mark_hidden else {}

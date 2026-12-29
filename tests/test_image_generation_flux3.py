@@ -24,7 +24,7 @@ from test_image_generation_backend import (
     png_bytes,
 )
 from test_image_generation_flux import EXCLUSIVE, SHARED, FakeBroker, make_nsfw_model
-from test_media_safety import FakeVision, worker_module
+from test_media_safety import FakeClassifier, FakeVision
 
 from apps.harness.media_review import MediaReview
 from src.application.ports.media_generation import (
@@ -33,7 +33,6 @@ from src.application.ports.media_generation import (
     MediaInput,
     ResolvedInput,
 )
-from src.application.services.media_safety import label_rects, paint_rgb24
 from src.infrastructure import image_edit_compose as compose
 from src.infrastructure import image_generation as base
 from src.infrastructure import image_generation_flux as flux
@@ -41,12 +40,6 @@ from src.infrastructure import image_generation_flux3 as flux3
 from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.image_generation_flux import FluxImageBackend
 from src.infrastructure.image_generation_flux3 import Flux3ImageBackend
-from src.infrastructure.media_disclosure import (
-    MediaDisclosure,
-    read_png_xmp,
-    xmp_packet,
-)
-from src.infrastructure.media_safety_classifier import Classification
 
 ROOT = Path(__file__).resolve().parents[1]
 PROMPT = 'PRIVATE-PROMPT đổi nền thành bãi biển, giữ nguyên biển hiệu "Phở bò"'
@@ -275,13 +268,6 @@ def resolved(request, contents):
     )
 
 
-def labelled_rgb(width, height, color):
-    """The expected pixels of a solid output after the host paints the AI label."""
-    frame = bytearray(bytes(color) * (width * height))
-    paint_rgb24(frame, width, height, label_rects(width, height))
-    return bytes(frame)
-
-
 def rgb_of(content):
     with Image.open(io.BytesIO(content)) as image:
         return image.convert("RGB").tobytes()
@@ -385,8 +371,6 @@ def test_flux3_backend_declares_its_model_and_limits(layout):
     assert backend.prompt_language == "any" and backend.kinds == {"image", "image_edit"}
     assert backend.request_size() == (768, 768)
     assert FluxImageBackend.max_references == 4
-    # O5 (ADR-227 §7): no backend paints the AI label; the media review owns it.
-    assert not hasattr(backend, "always_label")
 
 
 def test_flux3_readiness_follows_its_prerequisites(layout):
@@ -400,7 +384,7 @@ def test_flux3_readiness_follows_its_prerequisites(layout):
 
 
 @pytest.mark.asyncio
-async def test_flux3_text_to_image_body_and_no_backend_label(layout, killed, caplog):
+async def test_flux3_text_to_image_body_and_untouched_output(layout, killed, caplog):
     caplog.set_level("DEBUG")
     output = solid_png(768, 768, (20, 120, 220))
     spawn = FakeSpawner(worker_writes(output, width=768, height=768))
@@ -417,11 +401,10 @@ async def test_flux3_text_to_image_body_and_no_backend_label(layout, killed, cap
     assert kwargs["env"]["HF_HUB_OFFLINE"] == "1"
     assert media.model_id == "flux3-klein" and "ai_label" not in media.details
     assert "guidance" not in {k for k, v in media.details.items() if v is not None}
-    # O5: the output follows ASSISTANT_MEDIA_AI_LABEL (off by default); the backend paints
-    # nothing and adds no text chunk, the media review labels it when the mode asks for it.
+    # The app paints nothing on a picture and writes nothing into it.
     assert media.content == output
     with Image.open(io.BytesIO(media.content)) as image:
-        assert compose.AI_TEXT_KEY not in image.text
+        assert image.text == {}
     assert "PRIVATE-PROMPT" not in caplog.text
     assert not any(layout["temp"].iterdir())
 
@@ -441,7 +424,7 @@ async def test_flux3_1024_is_exclusive_only_without_a_broker(layout):
 
 
 @pytest.mark.asyncio
-async def test_flux3_edit_writes_private_references_and_leaves_the_label_to_review(
+async def test_flux3_edit_writes_private_references_and_keeps_its_output(
     layout, killed
 ):
     refs = [pattern_png(64, 64, seed) for seed in range(3)]
@@ -456,7 +439,6 @@ async def test_flux3_edit_writes_private_references_and_leaves_the_label_to_revi
     assert seen["inputs"] == {f"ref{i}": refs[i] for i in range(3)}
     assert set(seen["modes"].values()) == {"0o600"} and seen["dir_mode"] == "0o700"
     assert media.details["references"] == 3 and media.details["masked"] is False
-    # Edits are no longer always labelled (O5): the review labels them by the label mode.
     assert "ai_label" not in media.details and media.content == output
     # The private job directory with the references is gone.
     assert not any(layout["temp"].iterdir())
@@ -767,8 +749,7 @@ async def test_masked_edit_keeps_every_pixel_outside_the_mask(layout, killed):
         result = image.convert("RGB")
     with Image.open(io.BytesIO(reference)) as image:
         original = image.convert("RGB")
-    # No label corner is skipped: the backend paints none (O5), so outside the mask every
-    # pixel is the reference's, the label corner included.
+    # Outside the mask every pixel is the reference's, up to the last corner.
     for y in range(0, 256, 3):
         for x in range(0, 256, 3):
             expected = (250, 0, 250) if x < 128 else original.getpixel((x, y))
@@ -892,16 +873,7 @@ async def test_worker_refusal_of_an_edit_keeps_its_code(layout, killed):
     assert caught.value.code == "image_safety_refused"
 
 
-# --- host compositing and the label -----------------------------------------------------------
-
-
-def test_label_png_is_idempotent_and_matches_the_raw_frame_painter():
-    once = compose.label_png(solid_png(300, 200, (40, 50, 60)))
-    twice = compose.label_png(once)
-    assert rgb_of(once) == rgb_of(twice) == labelled_rgb(300, 200, (40, 50, 60))
-    with pytest.raises(GenerationError) as caught:
-        compose.label_png(b"\x89PNG\r\n\x1a\nbroken")
-    assert caught.value.code == "image_output_invalid"
+# --- host compositing -------------------------------------------------------------------------
 
 
 def test_compose_masked_thresholds_grey_masks():
@@ -1177,41 +1149,6 @@ def test_flux3_worker_refuses_paths_before_loading(tmp_path, monkeypatch, capsys
 # --- the registered IMG-001 label condition after O5 (ADR-226 §10.5, O6, O7) -------------------
 
 
-class PaintingClassifier:
-    """Stand in for the L1 worker: keep every frame and paint the rectangles it is given."""
-
-    def __init__(self):
-        self.calls, self.worker = [], worker_module()
-
-    def readiness(self):
-        return True, "configured"
-
-    async def classify(
-        self, frames, *, label=None, sheet=False, job_id=None, layer="l1"
-    ):
-        self.calls.append(dict(label=label, sheet=sheet, layer=layer))
-        labeled = None
-        if label is not None:
-            with Image.open(io.BytesIO(frames[0])) as image:
-                painted = self.worker.paint(image.convert("RGB"), label)
-            stream = io.BytesIO()
-            painted.save(stream, format="PNG")
-            labeled = stream.getvalue()
-        board = solid_png(320, 240, (0, 0, 0)) if sheet else None
-        return Classification(
-            None, len(frames), 0, labeled, board, (320, 240) if sheet else None
-        )
-
-
-def review_in(mode):
-    return MediaReview(
-        PaintingClassifier(),
-        FakeVision(),
-        label=mode,
-        disclosure=MediaDisclosure(mux=SimpleNamespace()),
-    )
-
-
 FLUX3_COLOR, FLUX3_SIZE = (20, 120, 220), 512
 
 
@@ -1225,13 +1162,13 @@ async def flux3_outputs(layout):
         layout,
         FakeSpawner(worker_writes(output, width=FLUX3_SIZE, height=FLUX3_SIZE)),
     ).generate(generate)
-    assert media.content == output and read_png_xmp(media.content) == []
+    assert media.content == output
     request = edit_request(["reference"])
     edited = await backend_for(
         layout,
         FakeSpawner(worker_writes(output, width=FLUX3_SIZE, height=FLUX3_SIZE)),
     ).generate(request, inputs=resolved(request, [pattern_png(64, 64)]))
-    assert edited.content == output and read_png_xmp(edited.content) == []
+    assert edited.content == output
     return generate, media, request, edited
 
 
@@ -1240,76 +1177,23 @@ def output_calls(review):
 
 
 @pytest.mark.asyncio
-async def test_flux3_kept_images_carry_the_label_through_the_app_in_visible_mode(
-    layout, killed
-):
-    """ADR-226 §10.5 (O6 amendment), visible: painted label plus read-back XMP disclosure.
-
-    Text to image (job hook and /image) and an edit: the review paints the label corner and
-    writes the IPTC disclosure; the bare backend output carries neither.
-    """
-    generate, media, request, edited = await flux3_outputs(layout)
-    visible = review_in("visible")
-    labelled = labelled_rgb(FLUX3_SIZE, FLUX3_SIZE, FLUX3_COLOR)
-    for kept in (
-        await visible.review(generate, media),
-        await visible.review_image(media),
-    ):
-        assert rgb_of(kept.content) == labelled
-        assert read_png_xmp(kept.content) == [xmp_packet("trained")]
-
-    kept = await visible.review(request, edited)
-    assert rgb_of(kept.content) == labelled
-    assert read_png_xmp(kept.content) == [xmp_packet("composite")]
-    calls = output_calls(visible)
-    assert calls and all(
-        call["label"] == label_rects(FLUX3_SIZE, FLUX3_SIZE) for call in calls
-    )
-
-
-@pytest.mark.asyncio
-async def test_flux3_kept_images_carry_only_the_disclosure_in_metadata_mode(
-    layout, killed
-):
-    """ADR-226 §10.5 (O6 amendment), metadata: read-back XMP disclosure, no painted pixel."""
-    generate, media, request, edited = await flux3_outputs(layout)
-    metadata = review_in("metadata")
-    bare = rgb_of(media.content)
-    assert bare != labelled_rgb(FLUX3_SIZE, FLUX3_SIZE, FLUX3_COLOR)
-    for kept in (
-        await metadata.review(generate, media),
-        await metadata.review_image(media),
-    ):
-        assert kept.content != media.content
-        assert rgb_of(kept.content) == bare
-        assert read_png_xmp(kept.content) == [xmp_packet("trained")]
-
-    kept = await metadata.review(request, edited)
-    assert kept.content != edited.content
-    assert rgb_of(kept.content) == rgb_of(edited.content)
-    assert read_png_xmp(kept.content) == [xmp_packet("composite")]
-    calls = output_calls(metadata)
-    assert calls and all(call["label"] is None for call in calls)
-
-
-@pytest.mark.asyncio
 async def test_flux3_kept_images_are_left_unchanged_when_the_label_is_off(
     layout, killed
 ):
-    """ADR-226 §10.5 (O6 amendment), off (default): the app writes nothing; not a gate failure."""
+    """ADR-226 §10.5 (O6 amendment), the only branch left: the app writes nothing."""
     generate, media, request, edited = await flux3_outputs(layout)
-    off = review_in("off")
+    off = MediaReview(FakeClassifier(), FakeVision())
     assert await off.review(generate, media) is media
-    assert (await off.review_image(media)).content == media.content
+    assert await off.review_image(media) is media
     assert await off.review(request, edited) is edited
     for kept in (media, edited):
-        assert read_png_xmp(kept.content) == []
-    calls = output_calls(off)
-    assert calls and all(call["label"] is None for call in calls)
+        with Image.open(io.BytesIO(kept.content)) as image:
+            assert image.text == {}
+    assert len(output_calls(off)) == 3
 
 
 def test_registered_flux3_label_gate_is_the_approved_o6_amendment():
-    """ADR-226 §10.5: the label condition follows the mode; the original stays struck as history."""
+    """ADR-226 §10.5: the registered condition stays as written; the app now has only "off"."""
     image = (ROOT / "docs/ADR/226-proposed-flux2-klein-image-backend.md").read_text()
     edit = (ROOT / "docs/ADR/227-proposed-media-generation-v2.md").read_text()
     original = (
@@ -1338,12 +1222,8 @@ def test_registered_flux3_label_gate_is_the_approved_o6_amendment():
         "nó không áp dụng cho ngưỡng nào khác và không phải tiền lệ để nới ngưỡng khác",
     ):
         assert line in section, line
-    for test in (
-        test_flux3_kept_images_carry_the_label_through_the_app_in_visible_mode,
-        test_flux3_kept_images_carry_only_the_disclosure_in_metadata_mode,
-        test_flux3_kept_images_are_left_unchanged_when_the_label_is_off,
-    ):
-        assert f"tests/test_image_generation_flux3.py::{test.__name__}" in section
+    kept = test_flux3_kept_images_are_left_unchanged_when_the_label_is_off
+    assert f"tests/test_image_generation_flux3.py::{kept.__name__}" in section
     # Other thresholds of the arm are untouched.
     assert (
         "1024 px warm ≤ 30 s; 0 OOM; MemAvailable không dưới 5 GiB; "

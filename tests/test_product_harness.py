@@ -827,16 +827,19 @@ def test_browser_csrf_auth_revocation_and_asset_tampering(product_client):
     assert client.get("/props").status_code == 401
 
 
-def test_default_entrypoint_is_unchanged(monkeypatch):
-    """Preserve the original app identity unless the new product flag is explicitly enabled."""
+def test_product_entrypoint_needs_a_principals_file(auth_settings, monkeypatch):
+    """The entry point always composes the product, and never without its authentication."""
     from apps.api.main import app
     from apps.harness.main import create_app
 
-    monkeypatch.delenv("ASSISTANT_HARNESS_ENABLED", raising=False)
-    assert create_app() is app
-    monkeypatch.setenv("ASSISTANT_HARNESS_ENABLED", "invalid")
-    with pytest.raises(RuntimeError):
-        create_app()
+    product = create_app()
+    assert product is not app and product.title == "Aevra"
+    for value in (None, ""):
+        monkeypatch.delenv("ASSISTANT_AUTH_FILE", raising=False)
+        if value is not None:
+            monkeypatch.setenv("ASSISTANT_AUTH_FILE", value)
+        with pytest.raises(RuntimeError, match="harness_requires_auth_file"):
+            create_app()
 
 
 def test_product_route_audit_redacts_tokens_and_query_strings(product_client, caplog):
@@ -1484,7 +1487,7 @@ def test_status_reports_the_deployment_profile(
         again = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
     assert body["profile"] == profile and body["model_status"] == status
     assert body["tools_authorized"] is authorized
-    assert body["grounded_extract"] is authorized
+    assert "grounded_extract" not in body
     assert body["coding_reasoning"] is authorized
     assert body["workspace_tools"] is False
     assert again["workspace_tools"] is authorized
@@ -1768,21 +1771,21 @@ def test_chat_refuses_a_client_supplied_clock(product_client, monkeypatch, field
     assert inference.calls == [] and pending == []
 
 
-SERVICE_FLAGS = {
-    "web_search": "ASSISTANT_WEB_SEARCH_ENABLED",
-    "retrieval": "ASSISTANT_RETRIEVAL_ENABLED",
-    "ingestion": "ASSISTANT_INGESTION_ENABLED",
-    "files": "ASSISTANT_FILES_ENABLED",
-    "memory_service": "ASSISTANT_MEMORY_ENABLED",
+SERVICE_SETTINGS = {
+    # Always built; whether it may be used is the owner's internet setting.
+    "web_search": None,
+    "retrieval": "ASSISTANT_INGESTION_CONFIG_FILE",
+    "ingestion": "ASSISTANT_INGESTION_CONFIG_FILE",
+    "files": "DATABASE_URL",
+    "memory_service": "DATABASE_URL",
 }
-SERVICE_NAMES = [*SERVICE_FLAGS, "mcp"]
+SERVICE_NAMES = [*SERVICE_SETTINGS, "mcp"]
 
 
 def clear_service_env(monkeypatch):
-    """Remove every opt-in flag and DATABASE_URL so each case sets only what it names."""
-    for flag in SERVICE_FLAGS.values():
-        monkeypatch.delenv(flag, raising=False)
-    monkeypatch.delenv("DATABASE_URL", raising=False)
+    """Remove every service setting so each case sets only what it names."""
+    for setting in filter(None, SERVICE_SETTINGS.values()):
+        monkeypatch.delenv(setting, raising=False)
 
 
 def read_status(client, settings):
@@ -1793,11 +1796,11 @@ def read_status(client, settings):
 
 
 def test_status_services_default_to_not_configured(product_client, monkeypatch):
-    """QW4: with no flags every service is off with a finite reason and MCP waits for its ADR."""
+    """QW4: with no setting every service is off with a finite reason and MCP waits for its ADR."""
     client, _, settings, _ = product_client
     clear_service_env(monkeypatch)
     body = read_status(client, settings)
-    for name in SERVICE_FLAGS:
+    for name in SERVICE_SETTINGS.keys() - {"web_search"}:
         assert body[name] == dict(enabled=False, chat=False, reason="not_configured")
     assert body["mcp"] == dict(enabled=False, chat=False, reason="adr_pending")
     # Existing keys keep their meaning.
@@ -1806,42 +1809,43 @@ def test_status_services_default_to_not_configured(product_client, monkeypatch):
     )
 
 
-def test_status_flag_without_database_reports_missing_service(
+def test_status_setting_without_database_reports_missing_service(
     product_client, monkeypatch
 ):
-    """A flag that is on while startup left the service out says what is missing."""
+    """A service that is configured while startup left it out says what is missing."""
     client, _, settings, _ = product_client
     clear_service_env(monkeypatch)
-    for flag in SERVICE_FLAGS.values():
-        monkeypatch.setenv(flag, "1")
+    monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", "/PRIVATE_PATH_VALUE")
     body = read_status(client, settings)
-    for name in ("retrieval", "ingestion", "files", "memory_service"):
+    for name in ("files", "memory_service"):
+        assert body[name]["reason"] == "not_configured"
+    for name in ("retrieval", "ingestion"):
         assert body[name] == dict(
             enabled=False, chat=False, reason="missing_service", missing="database"
         )
-    # Web search needs no database; its absence with the flag on is a startup gap.
+    # Web search needs no database or setting; its absence is a startup gap.
     assert body["web_search"] == dict(
         enabled=False, chat=False, reason="missing_service", missing="startup"
     )
     monkeypatch.setenv("DATABASE_URL", "postgresql://PRIVATE_DSN_VALUE@127.0.0.1/x")
     response = client.get(PREFIX + "/status", headers=bearer(settings))
-    assert "PRIVATE_DSN_VALUE" not in response.text
+    assert "PRIVATE_" not in response.text
     assert "ASSISTANT_" not in response.text
-    for name in SERVICE_FLAGS:
+    for name in SERVICE_SETTINGS:
         assert response.json()[name]["missing"] == "startup"
 
 
-@pytest.mark.parametrize("value", ["0", "", "true", "yes", " 1", "1 ", "01", "2"])
-def test_status_flag_parsing_matches_the_initializers(
+@pytest.mark.parametrize("value", ["0", ""])
+def test_status_empty_or_zero_setting_is_not_configured(
     product_client, monkeypatch, value
 ):
-    """Only the exact value 1 counts as requested, the same test every initializer uses."""
+    """A setting left empty, or written as 0, does not count as configured."""
     client, _, settings, _ = product_client
     clear_service_env(monkeypatch)
-    for flag in SERVICE_FLAGS.values():
-        monkeypatch.setenv(flag, value)
+    for setting in filter(None, SERVICE_SETTINGS.values()):
+        monkeypatch.setenv(setting, value)
     body = read_status(client, settings)
-    for name in SERVICE_FLAGS:
+    for name in SERVICE_SETTINGS.keys() - {"web_search"}:
         assert body[name]["reason"] == "not_configured"
 
 
@@ -1868,19 +1872,19 @@ def test_status_running_service_is_not_wired_to_chat(product_client, monkeypatch
 
 
 def test_status_service_reasons_are_finite(product_client, monkeypatch):
-    """Every combination of flag, database and service yields a reason from the finite set."""
+    """Every combination of setting, database and service yields a reason from the finite set."""
     from apps.harness.routes import CAPABILITY_REASONS
 
     client, _, settings, _ = product_client
     seen = set()
-    for flag_on in (False, True):
+    for configured in (False, True):
         for database in (False, True):
             for running in (False, True):
                 clear_service_env(monkeypatch)
                 if database:
                     monkeypatch.setenv("DATABASE_URL", "postgresql://x@127.0.0.1/x")
-                for flag in SERVICE_FLAGS.values():
-                    monkeypatch.setenv(flag, "1" if flag_on else "0")
+                if configured:
+                    monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", "/x")
                 client.app.state.retrieval_service = object() if running else None
                 client.app.state.web_search_service = object() if running else None
                 body = read_status(client, settings)
@@ -1898,8 +1902,14 @@ def test_status_service_reasons_are_finite(product_client, monkeypatch):
                     seen.add(entry["reason"])
     client.app.state.retrieval_service = None
     client.app.state.web_search_service = None
-    # The other memory-store reasons need a state directory (tests/test_memory_routes.py).
-    assert seen == CAPABILITY_REASONS - {"harness_store", "memory_off", "store_error"}
+    # The other reasons need a state directory (tests/test_memory_routes.py and, for
+    # internet_off, tests/test_harness_settings.py).
+    assert seen == CAPABILITY_REASONS - {
+        "harness_store",
+        "memory_off",
+        "store_error",
+        "internet_off",
+    }
 
 
 def test_planning_capability_is_authenticated_and_not_wired(product_client):
@@ -1910,7 +1920,7 @@ def test_planning_capability_is_authenticated_and_not_wired(product_client):
     assert status.status_code == 200
     assert status.json() == {
         "enabled": False,
-        "reason": "planning_disabled",
+        "reason": "checkpoint_unavailable",
         "start": False,
         "resume": False,
         "status": False,
@@ -1973,22 +1983,23 @@ def test_planning_routes_do_not_cross_owner_boundary(product_client):
 
 
 def test_status_service_table_matches_the_storage_initializers():
-    """Each reported flag is the one its initializer reads and each attribute is one the lifespan sets."""
+    """Each reported setting is one that startup reads and each attribute is one the lifespan sets."""
     from apps.harness.routes import SERVICE_CAPABILITIES
 
-    assert list(SERVICE_CAPABILITIES) == list(SERVICE_FLAGS)
+    assert list(SERVICE_CAPABILITIES) == list(SERVICE_SETTINGS)
     lifecycle = Path("apps/api/storage/lifecycle.py").read_text()
-    modules = {
+    # Retrieval starts from the ingestion service; files and memory from the database branch.
+    readers = {
         "web_search": "web_search",
-        "retrieval": "retrieval",
+        "retrieval": "ingestion",
         "ingestion": "ingestion",
-        "files": "files",
-        "memory_service": "memory",
+        "files": "lifecycle",
+        "memory_service": "lifecycle",
     }
-    for name, (flag, attribute, needs_database) in SERVICE_CAPABILITIES.items():
-        assert flag == SERVICE_FLAGS[name]
-        source = Path(f"apps/api/storage/{modules[name]}.py").read_text()
-        assert f'os.environ.get("{flag}", "0") != "1"' in source
+    for name, (setting, attribute, needs_database) in SERVICE_CAPABILITIES.items():
+        assert setting == SERVICE_SETTINGS[name]
+        source = Path(f"apps/api/storage/{readers[name]}.py").read_text()
+        assert setting is None or f'os.environ.get("{setting}"' in source
         assert f"app.state.{attribute} = None" in lifecycle
         assert f"app.state.{attribute} = await initialize_" in lifecycle
         # Only web search starts outside the DATABASE_URL branch.
@@ -2079,11 +2090,9 @@ def plan_body(workspace, **extra):
 
 
 def test_enabled_planning_runs_real_reads_and_recovers_after_restart(
-    auth_settings, tmp_path, monkeypatch
+    auth_settings, tmp_path
 ):
     """Planning is enabled only with managers, runs read steps, and status survives a restart."""
-    monkeypatch.setenv("ASSISTANT_PLANNING_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_APPROVAL_ENABLED", "1")
     history = str(tmp_path / "history")
     owner = auth_settings["principals"][0]
     app, spec = planning_app(tmp_path, owner, history)
@@ -2170,33 +2179,102 @@ def test_enabled_planning_runs_real_reads_and_recovers_after_restart(
         assert missing.json() == {"detail": {"code": "not_found"}}
 
 
-def test_planning_managers_have_no_approval_without_the_flag(
-    auth_settings, tmp_path, monkeypatch
+def test_an_approval_store_made_by_the_harness_is_closed_with_it(
+    auth_settings, tmp_path
 ):
-    monkeypatch.setenv("ASSISTANT_PLANNING_ENABLED", "1")
-    monkeypatch.delenv("ASSISTANT_APPROVAL_ENABLED", raising=False)
+    """A base without its own store gets one from the harness, which also closes it."""
     app, _ = planning_app(
         tmp_path, auth_settings["principals"][0], str(tmp_path / "history")
     )
     with planning_client(app):
-        assert app.state.approval_store is None
-        assert app.state.plan_managers
-        assert all(m.approval is None for m in app.state.plan_managers.values())
+        store = app.state.approval_store
+        assert store is not None and not store.closing
+    assert store.closing and app.state.approval_store is None
+
+
+def test_patch_requests_reach_the_approval_routes_of_the_product(
+    auth_settings, tmp_path, monkeypatch
+):
+    """The base patch service and the product's approval routes use one store, closed once."""
+    from apps.api.main import app as base
+    from src.application.services.approvals import ApprovalStore
+
+    owner, workspace = auth_settings["principals"][0], uuid4()
+    root, checkpoints = tmp_path / "repo", tmp_path / "checkpoints"
+    root.mkdir(mode=0o700)
+    checkpoints.mkdir(mode=0o700)
+    (root / "main.py").write_text("VALUE = 1\n")
+    (root / "main.py").chmod(0o644)
+    config = tmp_path / "workspaces.json"
+    config.write_text(
+        json.dumps(
+            dict(
+                description="Synthetic workspace config.",
+                workspaces=[
+                    dict(
+                        owner_id=str(owner),
+                        workspace_id=str(workspace),
+                        root=str(root),
+                        name="demo",
+                    )
+                ],
+            )
+        )
+    )
+    config.chmod(0o600)
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", str(config))
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
+    monkeypatch.setenv("ASSISTANT_CHECKPOINT_ROOT", str(checkpoints))
+    closed = []
+    close = ApprovalStore.close
+
+    def counted(store):
+        closed.append(store)
+        close(store)
+
+    monkeypatch.setattr(ApprovalStore, "close", counted)
+    app = compose(
+        base,
+        inference=FixtureInference(),
+        asset_root=fixture_assets(tmp_path),
+        history_dir=str(tmp_path / "history"),
+    )
+    with planning_client(app) as client:
+        store = app.state.approval_store
+        assert app.state.patch_service.approvals is store
+        assert all(m.approval is store for m in app.state.plan_managers.values())
+        proposed = client.post(
+            f"/api/v1/workspaces/{workspace}/patches",
+            headers=bearer(auth_settings),
+            json=dict(
+                path="main.py",
+                expected_sha256=hashlib.sha256(
+                    (root / "main.py").read_bytes()
+                ).hexdigest(),
+                replacement="VALUE = 2\n",
+            ),
+        )
+        assert proposed.status_code == 200, proposed.text
+        identifier = proposed.json()["approval_id"]
+        shown = client.get(
+            f"/api/v1/approvals/{identifier}", headers=bearer(auth_settings)
+        )
+        assert shown.status_code == 200, shown.text
+        assert closed == []
+    assert closed == [store] and app.state.approval_store is None
 
 
 @pytest.mark.parametrize(
-    ("planning", "history", "workspaces", "reason"),
+    ("history", "workspaces", "reason"),
     [
-        ("0", True, 1, "planning_disabled"),
-        ("1", False, 1, "checkpoint_unavailable"),
-        ("1", True, None, "workspace_unavailable"),
-        ("1", True, 0, "workspace_unavailable"),
+        (False, 1, "checkpoint_unavailable"),
+        (True, None, "workspace_unavailable"),
+        (True, 0, "workspace_unavailable"),
     ],
 )
 def test_planning_reports_disabled_without_managers(
-    auth_settings, tmp_path, monkeypatch, planning, history, workspaces, reason
+    auth_settings, tmp_path, history, workspaces, reason
 ):
-    monkeypatch.setenv("ASSISTANT_PLANNING_ENABLED", planning)
     app, spec = planning_app(
         tmp_path,
         auth_settings["principals"][0],
@@ -2254,7 +2332,6 @@ def test_status_names_a_missing_ingestion_config_without_reading_vault(
 
     for name in rag_tests.ENV:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("ASSISTANT_RAG_DEPLOYMENT_ENABLED", "1")
     monkeypatch.setattr(rag_deployment, "model_artifacts_present", lambda s: True)
     history = tmp_path / "history"
     history.mkdir(mode=0o700)

@@ -42,6 +42,10 @@ uv run --no-sync aevra keys revoke <id>
 
 Bật tính năng (một lần) theo ADR-229 mục 7: thêm `ASSISTANT_API_KEYS=1` và `ASSISTANT_API_KEYS_FILE=<đường dẫn tuyệt đối>` vào `common.env`, chạy preflight rồi khởi động lại stack.
 
+Thêm `ASSISTANT_API_KEYS_DOCS=1` nếu muốn mở hai thứ qua địa chỉ tunnel: trang Swagger của các endpoint dành cho khóa (`/docs`), và trang đăng nhập giao diện web bằng khóa (`/aevra-key-login/`). Trên chính máy chủ, cờ này cũng mở trang `/docs` chỉ đọc của toàn bộ API. Không cần hai thứ đó thì để tắt.
+
+Khóa đi theo hai công tắc của chủ máy chủ ở **Cài đặt › Internet và tệp**: tắt "Cho Aevra ra mạng" thì khóa cũng không tìm web được (`503 internet_off`); tắt "Giữ tệp đã tải lên" thì tệp gửi bằng khóa chỉ dùng cho lượt đó. Khóa không đổi được hai công tắc này.
+
 ## 3. Gọi API
 
 Trong các ví dụ: `AEVRA=http://127.0.0.1:7090/api/v1/harness` và `KEY` là khóa.
@@ -193,6 +197,7 @@ Lỗi có dạng `{"detail": {"code": "…"}}`. App nên xử lý theo `code`:
 | 429 | `api_key_rate_limited` | Quá số request/phút; chờ đúng `Retry-After` giây |
 | 429 | `api_key_busy` | Đã đủ số lượt chat cùng lúc của khóa; chờ lượt trước xong |
 | 503 | `api_keys_unavailable` | Kho khóa trên máy chủ đang lỗi; báo chủ máy chủ |
+| 503 | `internet_off` | Chủ máy chủ đã tắt "Cho Aevra ra mạng"; chat vẫn dùng được, chỉ không tìm web |
 | 413 / 415 / 422 | `request_limit`, `json_required`, lỗi kiểm dữ liệu | Body quá lớn, sai kiểu, sai trường |
 
 Aevra chạy một model trên một GPU: lượt chat của mọi người dùng xếp hàng chung. Đặt timeout đủ dài (vài phút cho `deep`), và dùng stream để người dùng thấy tiến trình.

@@ -2,8 +2,8 @@
 
 ``stacks/bin/aevra-stack llama-pause`` writes ``$XDG_RUNTIME_DIR/aevra-gpu-state.json`` before it
 stops the llama container and ``llama-resume`` removes it once llama is healthy again. The app
-reads it only with ASSISTANT_GPU_EXCLUSIVE_JOBS=1; a file it cannot trust reads as paused, so a
-broken record never sends chat to a stopped CORE.
+reads it only while a feature that needs the whole card is switched on (``SWITCHES``); a file it
+cannot trust reads as paused, so a broken record never sends chat to a stopped CORE.
 """
 
 import json
@@ -16,8 +16,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from src.application.services import switches
+
 LOGGER = logging.getLogger(__name__)
-FLAG = "ASSISTANT_GPU_EXCLUSIVE_JOBS"
+# The features whose jobs pause CORE to use the whole card. The guard applies the same rule.
+SWITCHES = (
+    "ASSISTANT_VIDEO_GENERATION_ENABLED",
+    "ASSISTANT_MUSIC_GENERATION_ENABLED",
+)
 # Must equal scripts/aevra_stack.py GPU_STATE_NAME and GPU_STATE_MAX_BYTES; a test pins them.
 STATE_NAME = "aevra-gpu-state.json"
 MAX_BYTES = 4096
@@ -38,9 +44,8 @@ def unique_object(pairs):
 
 
 def exclusive_jobs_enabled(environ=None):
-    """Exclusive GPU jobs are on only for exactly "1"; unset, empty, "0" or anything else is off."""
-    environ = os.environ if environ is None else environ
-    return environ.get(FLAG, "0") == "1"
+    """Exclusive GPU jobs are on when video or music is on, each only for exactly "1"."""
+    return any(switches.enabled(name, environ) for name in SWITCHES)
 
 
 @dataclass(frozen=True)

@@ -636,7 +636,7 @@ async function panel(over = {}, { instructions = { global: globalView(), workspa
   requests = [];
   const root = new FakeEl("section");
   closeMemoryPanel();
-  await renderMemoryPanel(root, () => true, { memoryRow: { tone: "on", text: "bật, chat dùng được · 3 ghi nhớ" }, serviceRow: { tone: "off", text: "tắt · chưa cấu hình (cần ASSISTANT_MEMORY_ENABLED=1)" } });
+  await renderMemoryPanel(root, () => true, { memoryRow: { tone: "on", text: "bật, chat dùng được · 3 ghi nhớ" }, serviceRow: { tone: "off", text: "tắt · chưa cấu hình (cần DATABASE_URL)" } });
   return root;
 }
 

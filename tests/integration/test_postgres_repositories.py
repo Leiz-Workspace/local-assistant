@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import os
 
 import pytest
-from sqlalchemy import select
 
 from src.infrastructure.database.connection import (
     check_database_connection,
@@ -21,16 +19,15 @@ from src.infrastructure.repositories.message_repository import (
 from src.infrastructure.repositories.inference_run_repository import (
     PostgresInferenceRunRepository,
 )
+from tests.private_roots import ask_for_database
 
 
 @pytest.mark.asyncio
 async def test_postgres_repository_lifecycle() -> None:
-    database_url = os.environ.get("DATABASE_URL")
-
-    if not database_url:
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
 
-    engine = create_database_engine(database_url)
+    engine = create_database_engine()
     session_factory = create_session_factory(engine)
 
     conversation_id = None
@@ -131,9 +128,7 @@ async def test_postgres_repository_lifecycle() -> None:
 
             assert persisted_run is not None
             assert persisted_run.status == "completed"
-            assert persisted_run.assistant_message_id == (
-                assistant_message.id
-            )
+            assert persisted_run.assistant_message_id == (assistant_message.id)
 
         # Transaction 6: Verify archive / soft delete behavior.
         async with transactional_session(session_factory) as session:
@@ -143,9 +138,7 @@ async def test_postgres_repository_lifecycle() -> None:
             assert archived is not None
             assert archived.status == "archived"
 
-            deleted = await conversations.soft_delete(
-                conversation_id
-            )
+            deleted = await conversations.soft_delete(conversation_id)
             assert deleted is True
 
             assert await conversations.get(conversation_id) is None

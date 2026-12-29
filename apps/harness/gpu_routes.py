@@ -1,7 +1,7 @@
 """Routes for exclusive GPU jobs and the CORE-paused banner (ADR-228 §5, INFRA-4).
 
 ``GET /gpu/state`` feeds the web banner and answers ``{"enabled": false}`` while
-ASSISTANT_GPU_EXCLUSIVE_JOBS is off. The job routes answer 503 gpu_exclusive_disabled then. A job
+video and music are both off. The job routes answer 503 gpu_exclusive_disabled then. A job
 starts only through ``POST /gpu/jobs/{id}/decision`` with the owner's exact review digest and
 nonce from ``GET /gpu/jobs/{id}/review``: the decision is the approval card of approvals.py, and
 an approval is consumed there and then. Every job route is loopback-only (tailnet.py), like the
@@ -38,12 +38,12 @@ class GpuJobInput(Contract):
     writes the worker's inputs; a card without inputs would pause CORE for nothing.
     """
 
-    job_kind: Literal["image", "image_edit", "lipsync", "video"]
+    job_kind: Literal["image", "image_edit", "video"]
     eta_seconds: int = Field(ge=1, le=MAX_EXCLUSIVE_SECONDS)
 
 
 def gpu_jobs(request):
-    """The composed job service, or 503 gpu_exclusive_disabled while the flag is off."""
+    """The composed job service, or 503 gpu_exclusive_disabled while video and music are off."""
     service = getattr(request.app.state, "gpu_jobs", None)
     if service is None:
         raise HarnessError("gpu_exclusive_disabled", 503)

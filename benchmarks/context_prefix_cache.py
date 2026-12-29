@@ -27,6 +27,7 @@ import httpx
 from apps.harness.inference import ProductInference
 from benchmarks.har008 import save_json
 from benchmarks.scripts.tpe2_production_o2 import RecordedRegistry
+from src.application.services.agent_loop import _tool_spec
 from src.application.services.context_composer import answer_notes, writes_english
 from src.application.services.harness_instructions import (
     InstructionsView,
@@ -182,10 +183,15 @@ def pairs_of(messages, count):
 
 
 async def decide(inference, messages, options):
-    """One decision request with the production catalog; return its finite status."""
+    """One agent step with the production catalog; return its finite status."""
     registry = RecordedRegistry(injection=False, request_text=messages[-1]["content"])
     try:
-        await inference.action(messages, catalog=registry.catalog(), **options)
+        await inference.agent_call(
+            messages,
+            tools=[_tool_spec(item) for item in registry.catalog()],
+            thinking=False,
+            **options,
+        )
     except Exception as error:  # Finite classification; the answer still runs.
         return getattr(error, "code", None) or type(error).__name__
     return "ok"

@@ -15,7 +15,7 @@ from test_harness_chat_stream import frames
 
 from apps.harness import chat_tools, music_tool, route_hints
 from apps.harness.chat_tools import ChatTools, ToolCall, ToolFailure
-from apps.harness.inference import IncompleteCompletion, compute_first_step
+from apps.harness.inference import IncompleteCompletion
 from apps.harness.main import compose
 from src.application.ports.media_generation import GeneratedMedia, GenerationError
 from src.application.services import capabilities
@@ -30,8 +30,6 @@ from src.application.services.plan_script import FOUND
 from src.application.services.song_answers import SONG_NUDGE
 from src.application.services.tool_registry import (
     creation_text,
-    CREATE_TOOLS_ENV,
-    IMAGE_TOOL_ENV,
     SONG_AGAIN,
 )
 from src.infrastructure import music_generation
@@ -886,11 +884,11 @@ async def test_unsafe_descriptions_never_reach_a_model(store, argument):
 
 
 class MusicInference(FixtureInference):
-    """Fixture answers, the song plan, and scripted O2 actions or O3 calls."""
+    """Fixture answers, the song plan, and scripted agent steps."""
 
     def __init__(self, actions=()):
         super().__init__()
-        self.actions, self.catalogs, self.plans = list(actions), [], 0
+        self.actions, self.plans = list(actions), 0
         self.seen, self.tools, self.song_asked = [], [], []
 
     async def plan(self, messages, *, schema, **options):
@@ -904,10 +902,6 @@ class MusicInference(FixtureInference):
             return change_json("title"), {}
         return plan_json(), {}
 
-    async def action(self, messages, *, catalog=(), **options):
-        self.catalogs.append([item["name"] for item in catalog])
-        return json.dumps(self.actions.pop(0), ensure_ascii=False)
-
     async def agent_call(self, conversation, *, tools=(), **options):
         self.seen.append([item["content"] for item in conversation])
         self.tools.append(
@@ -916,8 +910,8 @@ class MusicInference(FixtureInference):
         return *self.actions.pop(0), {}
 
 
-def music_client(tmp_path, monkeypatch, *, reason="configured", actions=(), engine=""):
-    """The composed harness with an injected music backend; no actions means no agent."""
+def music_client(tmp_path, monkeypatch, *, reason="configured", actions=()):
+    """The composed harness with an injected music backend and scripted agent steps."""
     lock = {}
     backend = FakeMusic(admission=lambda: lock["admission"])
     ready = reason == "configured"
@@ -928,15 +922,11 @@ def music_client(tmp_path, monkeypatch, *, reason="configured", actions=(), engi
             music_generation.MusicReadiness(ready, reason),
         ),
     )
-    monkeypatch.delenv(IMAGE_TOOL_ENV, raising=False)
-    monkeypatch.delenv("ASSISTANT_AGENT_ENGINE", raising=False)
     on = "0" if reason == "music_disabled" else "1"
     monkeypatch.setenv(music_generation.MUSIC_FLAG, on)
-    monkeypatch.setenv(CREATE_TOOLS_ENV, "1")
-    if actions:
-        monkeypatch.setenv("ASSISTANT_AGENT_LOOP", "auto")
-    if engine:
-        monkeypatch.setenv("ASSISTANT_AGENT_ENGINE", engine)
+    # With music on the app keeps GPU job folders under these two.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     state = tmp_path / "state"
     state.mkdir(mode=0o700, exist_ok=True)
     inference = MusicInference(actions)
@@ -974,31 +964,29 @@ def answer_of(response, stream):
     )
 
 
-CALL = {
-    "action": {"call": {"tool": "music.generate", "args": {"prompt": "ballad về mẹ"}}}
-}
-O2 = [CALL, {"action": {"answer": {"text": "Đã tạo."}}}]
-O3 = [
+SONG = [
     ("", [{"name": "music.generate", "arguments": {"prompt": "ballad về mẹ"}}]),
     ("Đã tạo bài nhạc.", []),
 ]
+# The loop ends on call markup, so the route's own answer call writes the text.
+HANDED = [SONG[0], ("<tool_call>{}</tool_call>", [])]
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
 @pytest.mark.parametrize(
-    "text, actions, engine",
+    "text, actions",
     [
-        ("/music bài hát về mẹ", (), ""),
-        ("Tạo một bài hát về mẹ", O2, ""),
-        ("Tạo một bài hát về mẹ", O3, "o3"),
+        ("/music bài hát về mẹ", ()),
+        ("Tạo một bài hát về mẹ", HANDED),
+        ("Tạo một bài hát về mẹ", SONG),
     ],
-    ids=["command", "o2", "o3"],
+    ids=["command", "route-answer", "loop-answer"],
 )
 def test_the_answer_ends_with_the_lyrics_once(
-    auth_settings, tmp_path, monkeypatch, text, actions, engine, stream
+    auth_settings, tmp_path, monkeypatch, text, actions, stream
 ):
     client, inference, backend, lock = music_client(
-        tmp_path, monkeypatch, actions=actions, engine=engine
+        tmp_path, monkeypatch, actions=actions
     )
     with client:
         path = "/chat/stream" if stream else "/chat"
@@ -1016,10 +1004,10 @@ def test_the_answer_ends_with_the_lyrics_once(
         assert b"Con v" not in b"".join(options.get("evidence") or ())
 
 
-def test_flag_off_changes_no_status_and_offers_no_tool(
+def test_music_off_changes_no_status_and_offers_no_tool(
     auth_settings, tmp_path, monkeypatch
 ):
-    actions = [{"action": {"answer": {"text": "Chào."}}}]
+    actions = [("Chào.", [])]
     client, inference, backend, lock = music_client(
         tmp_path, monkeypatch, reason="music_disabled", actions=actions
     )
@@ -1028,7 +1016,7 @@ def test_flag_off_changes_no_status_and_offers_no_tool(
         ask(client, auth_settings, lock, "Tạo một bài hát về mẹ")
         refused = ask(client, auth_settings, lock, "/music bài hát về mẹ")
     assert "music" not in json.dumps(status)
-    assert "music.generate" not in inference.catalogs[0]
+    assert "music.generate" not in inference.tools[0]
     assert refused.json()["detail"]["code"] == "music_disabled"
     assert backend.calls == [] and inference.plans == 0
 
@@ -1045,7 +1033,7 @@ def test_status_says_why_music_cannot_run(auth_settings, tmp_path, monkeypatch, 
 
 
 def test_a_failed_song_adds_no_host_text(auth_settings, tmp_path, monkeypatch):
-    client, _, backend, lock = music_client(tmp_path, monkeypatch, actions=O2)
+    client, _, backend, lock = music_client(tmp_path, monkeypatch, actions=SONG)
     backend.error = GenerationError("music_busy")
     with client:
         response = ask(client, auth_settings, lock, "Tạo bài hát về mẹ", "/chat/stream")
@@ -1057,7 +1045,7 @@ def test_a_failed_song_adds_no_host_text(auth_settings, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
-@pytest.mark.parametrize("actions", [(), O2], ids=["command", "agent"])
+@pytest.mark.parametrize("actions", [(), HANDED], ids=["command", "agent"])
 def test_a_failed_answer_still_shows_the_lyrics(
     auth_settings, tmp_path, monkeypatch, actions, path
 ):
@@ -1092,8 +1080,8 @@ def test_a_failed_answer_still_shows_the_lyrics(
 def test_a_file_made_after_the_song_gets_its_lyrics(
     auth_settings, tmp_path, monkeypatch
 ):
-    file_call = {"tool": "file.create_md", "args": {"request": "Lưu lời bài hát"}}
-    actions = [CALL, {"action": {"call": file_call}}, O2[1]]
+    file_call = {"name": "file.create_md", "arguments": {"request": "Lưu lời bài hát"}}
+    actions = [SONG[0], ("", [file_call]), SONG[1]]
     client, inference, _, lock = music_client(tmp_path, monkeypatch, actions=actions)
     asked = []
 
@@ -1128,10 +1116,10 @@ def after_song_chat(client, settings, lock, text):
 def test_a_change_right_after_a_song_is_offered_the_tool(
     auth_settings, tmp_path, monkeypatch
 ):
-    client, inference, _, lock = music_client(tmp_path, monkeypatch, actions=O2[1:])
+    client, inference, _, lock = music_client(tmp_path, monkeypatch, actions=[SONG[1]])
     with client:
         after_song_chat(client, auth_settings, lock, "Đổi giọng nam")
-    assert "music.generate" in inference.catalogs[0]
+    assert "music.generate" in inference.tools[0]
 
 
 @pytest.mark.parametrize(
@@ -1152,7 +1140,7 @@ def test_a_song_changed_only_in_words_is_reminded_once(
 ):
     """The model wrote the change as text; the draft is gone from the answer after the song."""
     client, inference, backend, lock = music_client(
-        tmp_path, monkeypatch, actions=[(said, []), *O3], engine="o3"
+        tmp_path, monkeypatch, actions=[(said, []), *SONG]
     )
     with client:
         response = after_song_chat(client, auth_settings, lock, "Tên khác thì sao")
@@ -1185,7 +1173,6 @@ def test_the_host_makes_the_change_the_model_only_talks_about(
         tmp_path,
         monkeypatch,
         actions=[(said, []), ("Đã tạo bài nhạc.", [])],
-        engine="o3",
     )
     with client:
         response = after_song_chat(client, auth_settings, lock, asked)
@@ -1206,10 +1193,10 @@ async def test_a_late_song_check_keeps_the_answer():
     async def slow(text):
         await asyncio.sleep(5)
 
-    loop = AgentLoop(None, None, engine="o3", song_check=slow)
+    loop = AgentLoop(None, None, song_check=slow)
     now = asyncio.get_running_loop().time()
     assert await asyncio.wait_for(loop.wants_song("Bỏ đoạn 2", now + 0.02), 1) is False
-    loop = AgentLoop(None, None, engine="o3")
+    loop = AgentLoop(None, None)
     assert await loop.wants_song("Bỏ đoạn 2", now + 5) is False
 
 
@@ -1223,7 +1210,7 @@ def test_lyrics_the_model_copied_are_shown_once(auth_settings, tmp_path, monkeyp
     """The host writes the lyrics after the answer, so the model's own copy goes."""
     copied = "Đã làm xong bài hát.\n\n" + SHOWN.split("\n\n", 1)[1]
     client, _, _, lock = music_client(
-        tmp_path, monkeypatch, actions=[O3[0], (copied, [])], engine="o3"
+        tmp_path, monkeypatch, actions=[SONG[0], (copied, [])]
     )
     with client:
         response = after_song_chat(client, auth_settings, lock, "Đổi giọng nam")
@@ -1236,8 +1223,8 @@ def test_another_request_after_a_song_never_hears_of_a_missing_song(
     auth_settings, tmp_path, monkeypatch
 ):
     """The tool the host only offers is gone after another step, and no note names it."""
-    calc = {"call": {"tool": "calc", "args": {"expression": "1234*5678"}}}
-    actions = [{"action": calc}, O2[1]]
+    calc = {"name": "calc", "arguments": {"expression": "1234*5678"}}
+    actions = [("", [calc]), HANDED[1]]
     client, inference, backend, lock = music_client(
         tmp_path, monkeypatch, actions=actions
     )
@@ -1245,8 +1232,8 @@ def test_another_request_after_a_song_never_hears_of_a_missing_song(
         response = after_song_chat(client, auth_settings, lock, "Tính 1234*5678")
     assert response.status_code == 200, response.text
     assert [item["tool"] for item in response.json()["agent_steps"]] == ["calc"]
-    assert "music.generate" in inference.catalogs[0]
-    assert all("music.generate" not in names for names in inference.catalogs[1:])
+    assert "music.generate" in inference.tools[0]
+    assert all("music.generate" not in names for names in inference.tools[1:])
     evidence = b"".join(
         item for _, options in inference.calls for item in options.get("evidence") or ()
     )
@@ -1270,10 +1257,3 @@ def test_an_offered_song_does_not_displace_the_requested_file(narrow):
     assert names("music.generate") == {"doc.create_docx"}
     assert names("music.generate", state="failed") == {"doc.create_docx"}
     assert "music.generate" not in names("web.search") | names("doc.create_docx")
-
-
-def test_the_calculation_rule_ignores_a_tool_that_is_only_offered():
-    messages = [dict(role="user", content="Tính 1234*5678")]
-    calc, song = dict(name="calc"), dict(name="music.generate")
-    assert compute_first_step(messages, [calc, {**song, "optional": True}], [])
-    assert not compute_first_step(messages, [calc, song], [])
