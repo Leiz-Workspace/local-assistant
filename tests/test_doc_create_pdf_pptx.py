@@ -28,7 +28,7 @@ from src.application.services.office_plan_contract import (
     validate_plan,
     worker_payload,
 )
-from src.application.services.plan_script import without_east_asian
+from src.application.services.plan_script import stray_scripts, without_east_asian
 from src.infrastructure import office_create
 from src.infrastructure.artifact_store import ArtifactStore
 from src.infrastructure.office_create import OfficeWorker, OfficeWorkerError
@@ -191,7 +191,7 @@ async def test_pdf_plans_a_word_document_converts_it_and_keeps_only_the_pdf(
     question, call = planner.calls
     assert "template" in question["schema"]["properties"]
     assert call["schema"] == without_east_asian(
-        response_schema("docx", allow_images=False)
+        response_schema("docx", allow_images=False), stray_scripts([])
     )
     assert call["messages"][-1]["content"].startswith(
         "Host task: write the plan of a Word document"
@@ -314,7 +314,7 @@ async def test_pptx_plans_a_deck_and_stores_a_verified_artifact(store, caplog):
         "color",
     }
     assert call["schema"] == without_east_asian(
-        readable(response_schema("pptx", allow_images=False), "")
+        readable(response_schema("pptx", allow_images=False), ""), stray_scripts([])
     )
     task = call["messages"][-1]["content"]
     assert task.startswith("Host task: write the plan of a PowerPoint slide deck")
@@ -364,7 +364,8 @@ async def test_pptx_places_only_offered_images(store, monkeypatch):
     assert schema == without_east_asian(
         readable(
             response_schema("pptx", allow_images=True, image_ids=(image["id"],)), ""
-        )
+        ),
+        stray_scripts([]),
     )
     foreign = dict(plan, slides=[dict(plan["slides"][0], image=str(uuid4()))])
     outcome = await run_turn(

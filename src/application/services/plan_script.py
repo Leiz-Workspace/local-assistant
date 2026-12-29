@@ -20,6 +20,17 @@ EAST_ASIAN = (
     "\uac00-\ud7ff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef\U00020000-\U0003ffff"
 )
 FOUND = re.compile(f"[{EAST_ASIAN}]")
+# Cyrillic, Armenian, Hebrew, Arabic, the scripts of India, Thai and Lao: a story got "сутул" in
+# the middle of a Vietnamese sentence (measured 2026-12-29). Greek stays, for formulas.
+OTHER_SCRIPTS = "\u0400-\u06ff\u0900-\u0eff"
+OTHER_FOUND = re.compile(f"[{OTHER_SCRIPTS}]")
+# English "thai" and "lao" stay out: "mang thai" and "lao động" are Vietnamese.
+OTHER_ASKED = re.compile(
+    r"\b(?:(?:tiếng|chữ) (?:nga|ukraina|bungari|ả rập|do thái|ba tư|thái|lào|hindi|phạn|khmer)"
+    r"|tieng (?:nga|ukraina|bungari|a rap|do thai|ba tu|thai|lao|hindi|phan|khmer)"
+    r"|song ngữ|đa ngữ|russian|ukrainian|bulgarian|arabic|hebrew|persian|hindi|sanskrit"
+    r"|cyrillic)\b"
+)
 # The JSON string body: a plain character outside those ranges, or one JSON escape. A \u
 # escape is left out: CORE writes characters directly, and one could spell a refused character.
 PATTERN = r'^([^"\\\x7F\x00-\x1F' + EAST_ASIAN + r']|[\\]["\\bfnrt])*$'
@@ -141,16 +152,27 @@ def chat_wants_east_asian(messages, evidence=(), rules=()):
     )
 
 
-def without_east_asian(schema):
-    """Return a copy of a response schema whose free strings refuse East Asian characters."""
+def stray_scripts(words):
+    """The characters a file must not get: East Asian ones, and others nobody asked for."""
+    if any(
+        OTHER_FOUND.search(text) or OTHER_ASKED.search(normal(text)) for text in words
+    ):
+        return EAST_ASIAN
+    return EAST_ASIAN + OTHER_SCRIPTS
+
+
+def without_east_asian(schema, refused=EAST_ASIAN):
+    """Return a copy of a response schema whose free strings refuse the characters ``refused``."""
     if type(schema) is list:
-        return [without_east_asian(item) for item in schema]
+        return [without_east_asian(item, refused) for item in schema]
     if type(schema) is not dict:
         return schema
     if type(schema.get("type")) is list and "string" in schema["type"]:
         rest = {key: value for key, value in schema.items() if key != "type"}
         return {
-            "anyOf": [without_east_asian({**rest, "type": t}) for t in schema["type"]]
+            "anyOf": [
+                without_east_asian({**rest, "type": t}, refused) for t in schema["type"]
+            ]
         }
     if schema.get("type") == "string" and schema.get("pattern") in (
         ONE_LINE,
@@ -160,10 +182,10 @@ def without_east_asian(schema):
     ):
         # The class of allowed characters is the last one: "]+" or "]{1,900}".
         head, tail = schema["pattern"].rsplit("]", 1)
-        closed = f"{head}{EAST_ASIAN}]{tail}"
+        closed = f"{head}{refused}]{tail}"
         return {**schema, "pattern": closed}
     if schema.get("type") == "string" and not {"enum", "const", "pattern"} & set(
         schema
     ):
-        return {**schema, "pattern": PATTERN}
-    return {key: without_east_asian(value) for key, value in schema.items()}
+        return {**schema, "pattern": PATTERN.replace(EAST_ASIAN, refused)}
+    return {key: without_east_asian(value, refused) for key, value in schema.items()}

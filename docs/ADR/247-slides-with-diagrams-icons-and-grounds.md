@@ -28,7 +28,7 @@ Chủ dự án xem một bộ slide thật (phong cách "Học đường", khung
 9. **Bài về một chu trình luôn có trang vòng tròn.** Thử trên app thật, slide vòng đời của bướm chia bốn giai đoạn thành hai trang hai cột và không có trang nào cho thấy cả vòng, dù lời dặn soạn slide đã yêu cầu. Nay sau khi có nội dung, app hỏi CORE một câu đóng: các giai đoạn là gì, thuộc loại nào (vòng đời, chu trình tự nhiên, công việc lặp lại, lịch sử, quy trình làm một lần, các phần, không có), có phải chủ đề của cả bài không. Đúng là chu trình thì trang đã liệt kê đủ các giai đoạn được vẽ thành vòng tròn; chưa có trang như vậy thì app thêm một trang ngay trước trang nói kỹ về từng giai đoạn.
    - Bước này chạy trước bước đặt ảnh, vì ảnh sẽ chiếm chỗ của sơ đồ.
    - Tên giai đoạn phải có sẵn trong bài; cần 3 đến 5 giai đoạn. Không trả lời được thì slide làm như trước.
-   - Người dùng nói rõ số trang thì app không thêm trang, chỉ đánh dấu trang đã có.
+   - Người dùng nói rõ số trang thì app không thêm trang, chỉ đánh dấu trang đã có (ADR-249: hoặc thay một trang ít cần nhất).
 10. **Trang luyện tập và đáp án không vẽ thành dòng thời gian.** Trang có quá nửa là câu hỏi, trang ngay sau nó có cùng số ý, và trang tên "Đáp án" hoặc "Lời giải" đều dùng kiểu thường. Tiêu đề có chữ "quy trình" chỉ quyết định kiểu trang khi CORE chưa đọc các ý; trước đó trang "Khi nào dùng quy trình này" thành dòng thời gian.
 
 ## 3. Đo
@@ -43,7 +43,7 @@ Chủ dự án xem một bộ slide thật (phong cách "Học đường", khung
 
 ## 4. Giới hạn
 
-- Người dùng nói rõ số trang mà bài chưa có trang liệt kê đủ giai đoạn thì vẫn không có vòng tròn.
+- Người dùng nói rõ số trang mà bài chưa có trang liệt kê đủ giai đoạn thì vẫn không có vòng tròn (đã sửa ở ADR-249).
 - Chu trình có hơn 5 giai đoạn không vẽ thành vòng tròn vì chữ quá nhỏ.
 - Biểu tượng do model 9B chọn theo nghĩa của từng ý, có lúc chỉ gần đúng.
 - Kiểu "Cổ điển" không có các phần mới này.

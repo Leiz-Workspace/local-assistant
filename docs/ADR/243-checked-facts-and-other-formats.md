@@ -103,7 +103,7 @@ Chủ dự án hỏi bốn việc sau khi có kho mẫu:
 - App chỉ đúng tới mức của trang đã đọc. Bảng nhiều cột trên web khi thành chữ dễ bị model ghép nhầm hàng: bảng so sánh lực lượng ở slide Điện Biên Phủ sai như vậy.
 - Bước đối chiếu là phán đoán của model 9B, vẫn bỏ sót lỗi. Cần người đọc lại bài trước khi nộp.
 - Ô bảng sai mà không vá được thì để nguyên và báo người dùng, app không tự viết lại.
-- Truyện vẫn là bản nháp: còn lặp ý, lặp đồ vật giữa các cảnh; vài câu vẫn lẫn "con" với "cháu", "chị" với "em", và người không có trong dàn ý thì không được giữ xưng hô.
+- Truyện vẫn là bản nháp: còn lặp ý, lặp đồ vật giữa các cảnh (ADR-249 giảm bớt); vài câu vẫn lẫn "con" với "cháu", "chị" với "em", và người không có trong dàn ý thì không được giữ xưng hô.
 - Khi không tra được web, bài viết từ trí nhớ như trước.
 - PivotTable đã mở bằng LibreOffice, nhận đúng là bảng tổng hợp gốc và cộng đúng; chưa mở bằng Microsoft Excel.
 

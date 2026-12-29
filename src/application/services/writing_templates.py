@@ -457,6 +457,44 @@ def story_plan_task(template, count):
     )
 
 
+# Two scenes that share more of their word pairs than this tell one event.
+SAME_SHARE = 0.4
+
+
+def same_events(plot):
+    """The scenes of an outline that tell the event of an earlier one: [(number, earlier)].
+
+    Measured 2026-12-29: three of five scenes had the same man sit on the same chair and watch
+    the same dog; whatever the writer of a scene was told, the story went round in circles.
+    """
+    pairs = [word_pairs(f"{item['viec']} {item['thay_doi']}") for item in plot]
+    events = [word_pairs(item["viec"]) for item in plot]
+    found = []
+    for number, mine in enumerate(pairs):
+        for earlier in range(number):
+            least = min(len(mine), len(pairs[earlier])) or 1
+            event = min(len(events[number]), len(events[earlier])) or 1
+            if (
+                len(mine & pairs[earlier]) > SAME_SHARE * least
+                or len(events[number] & events[earlier]) > SAME_SHARE * event
+            ):
+                found.append((number + 1, earlier + 1))
+                break
+    return found
+
+
+def other_events(plot, same):
+    """What CORE is told when scenes of its outline say the same."""
+    named = "; ".join(
+        f"cảnh {number} lặp cảnh {earlier} (“{plot[number - 1]['viec'][:90]}”)"
+        for number, earlier in same
+    )
+    return (
+        f"\nBản trước bị trả lại vì {named}. Lập lại dàn ý: mỗi cảnh một việc khác hẳn, làm tình "
+        "thế đổi đi, có thêm người, tin mới hoặc quyết định mới."
+    )
+
+
 def told_texts(least, most, pairs):
     """What a story tells: paragraphs, or stretches of telling and labelled speech."""
     shape = texts(least, most, NO_QUOTES)
@@ -529,7 +567,18 @@ def telling_note(people):
     )
 
 
-def cast(plan):
+def thing_line(thing, told):
+    """One thing of the sheet; ``told``: the telling so far, which may have shown it already."""
+    line = (
+        f"- {thing['ten']}: {thing['ta']}. Chỉ nhắc khi việc của cảnh cần tới, và khi nhắc "
+        "thì đúng như vậy."
+    )
+    if told and f" {fold(thing['ten'])} " in f" {fold(told)} ":
+        line += " Cảnh trước đã tả rồi: gọi ngắn gọn, không tả lại chất liệu, màu sắc."
+    return line
+
+
+def cast(plan, told=""):
     """The people of a story, with one name each and the words they use to one another."""
     teller = plan.get(TELLER_NAME) if plan[TELLER] == "xung_toi" else None
     lines = []
@@ -552,25 +601,54 @@ def cast(plan):
     lines += [
         # Told to keep them in every scene, CORE told of the bell and the paper in every
         # paragraph (measured 2026-12-29).
-        f"- {thing['ten']}: {thing['ta']}. Chỉ nhắc khi việc của cảnh cần tới, và khi nhắc "
-        "thì đúng như vậy."
+        thing_line(thing, told)
         for thing in plan[THINGS]
     ]
     return "\n".join(lines)
 
 
-def scene_task(template, plan, index, before, words):
-    """What CORE is told for one scene: the plan and only the last lines written."""
+def place(item):
+    """Where a scene is, without its hour: “Nhà kho, trưa” is “nha kho”."""
+    # fold() drops the comma, so the hour goes first.
+    return fold(re.split(r"[,;.–(]", item["o_dau"])[0])
+
+
+def so_far(scenes, index):
+    """What stands when a scene begins, so it goes on from there instead of starting over.
+
+    Measured 2026-12-29: three scenes of one story in the same room each opened its door and let
+    the same person come in, because nothing said that it had happened.
+    """
+    if not index:
+        return ""
+    done = "\n".join(
+        f"- {item['viec']} → {item['thay_doi']}" for item in scenes[:index]
+    )
+    text = f"\nĐã xảy ra rồi, người đọc đã biết, không kể hay dựng lại:\n{done}\n"
+    if place(scenes[index]) == place(scenes[index - 1]):
+        text += (
+            "Vẫn ở nơi cũ: ai đang ở đó thì vẫn ở đó, không cho bước vào lần nữa, không tả lại "
+            "căn phòng, đồ vật, âm thanh; vào ngay việc mới.\n"
+        )
+    return text
+
+
+def scene_task(template, plan, index, before, words, told=""):
+    """What CORE is told for one scene: the plan and only the last lines written.
+
+    ``told`` is the whole story so far.
+    """
     listed = "\n".join(
         f"{number}. {item['o_dau']}: {item['viec']}"
-        for number, item in enumerate(plan[PLOT], 1)
+        for number, item in enumerate(plan[PLOT][index:], index + 1)
     )
-    people = cast(plan)
+    people = cast(plan, told)
     current, last = plan[PLOT][index], index + 1 == len(plan[PLOT])
     text = (
         f"Host task: viết cảnh {index + 1} của “{plan['title']}”. Chỉ trả về một đối tượng "
         f"JSON.\n{COMMON}\nCách viết: {template['guide']}\n"
-        f"Người kể: {TELLERS[plan[TELLER]]}\nNhân vật:\n{people}\n\nCác cảnh:\n{listed}\n"
+        f"Người kể: {TELLERS[plan[TELLER]]}\nNhân vật:\n{people}\n"
+        f"{so_far(plan[PLOT], index)}\nCác cảnh từ đây:\n{listed}\n"
     )
     if before:
         text += f"\nCảnh trước dừng ở đây, viết tiếp ngay sau đó, không kể lại:\n…{before}\n"
