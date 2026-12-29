@@ -1,37 +1,6 @@
 import pytest
 
-from src.application.services.agent_loop import (
-    AgentError,
-    AgentLoop,
-    ActionAnswer,
-    parse_action,
-)
-
-
-def test_strict_actions():
-    assert isinstance(parse_action('{"action":{"answer":{"text":"ok"}}}'), ActionAnswer)
-    with pytest.raises(AgentError, match="agent_invalid_action"):
-        parse_action('{"action":{"call":{"tool":"x","args":{}},"answer":{"text":"y"}}}')
-
-
-@pytest.mark.asyncio
-async def test_propose_stops_after_approval_required():
-    class FakeInference:
-        async def action(self, *args, **kwargs):
-            return {"action": {"call": {"tool": "time.now", "args": {}}}}
-
-    class R:
-        def catalog(self):
-            return ({"name": "time.now", "effect": "R", "description": "time"},)
-
-        def get(self, name):
-            return type("S", (), {"name": name, "effect": "R"})()
-
-        async def execute(self, name, args):
-            raise AssertionError("not executed")
-
-    with pytest.raises(AgentError, match="approval_required"):
-        await AgentLoop(FakeInference(), R(), mode="propose").run([])
+from src.application.services.agent_loop import AgentError, AgentLoop
 
 
 @pytest.mark.asyncio
@@ -40,47 +9,16 @@ async def test_auto_reaches_answer():
         def __init__(self):
             self.n = 0
 
-        async def action(self, *args, **kwargs):
+        async def agent_call(self, *args, **kwargs):
             self.n += 1
-            return {"action": {"answer": {"text": "done"}}}
+            return "done", [], {}
 
     class R:
         def catalog(self):
             return ()
 
-    result = await AgentLoop(FakeInference(), R(), mode="auto").run([])
+    result = await AgentLoop(FakeInference(), R()).run([])
     assert result.answer == "done"
-
-
-@pytest.mark.asyncio
-async def test_unknown_tool_is_rejected_by_loop_not_parser():
-    """parse_action stays a strict envelope parser; the loop refuses tools outside the catalog."""
-    assert (
-        parse_action('{"action":{"call":{"tool":"shell","args":{}}}}').tool == "shell"
-    )
-
-    class FakeInference:
-        def __init__(self):
-            self.catalogs = []
-
-        async def action(self, *args, catalog=(), **kwargs):
-            self.catalogs.append(catalog)
-            return {"action": {"call": {"tool": "shell", "args": {}}}}
-
-    class R:
-        def catalog(self):
-            return ({"name": "time.now", "effect": "R", "description": "time"},)
-
-        def get(self, name):
-            return None
-
-        async def execute(self, name, args):
-            raise AssertionError("not executed")
-
-    inference = FakeInference()
-    with pytest.raises(AgentError, match="agent_unknown_tool"):
-        await AgentLoop(inference, R(), mode="auto").run([])
-    assert inference.catalogs == [R().catalog()]
 
 
 @pytest.mark.asyncio
@@ -89,12 +27,12 @@ async def test_completed_tool_is_removed_from_next_catalog():
         def __init__(self):
             self.catalogs = []
             self.replies = [
-                {"action": {"call": {"tool": "time.now", "args": {}}}},
-                {"action": {"answer": {"text": "done"}}},
+                ("", [{"name": "time.now", "arguments": {}}], {}),
+                ("done", [], {}),
             ]
 
-        async def action(self, *args, catalog=(), **kwargs):
-            self.catalogs.append(tuple(item["name"] for item in catalog))
+        async def agent_call(self, *args, tools=(), **kwargs):
+            self.catalogs.append(tuple(item["function"]["name"] for item in tools))
             return self.replies.pop(0)
 
     class R:
@@ -111,10 +49,10 @@ async def test_completed_tool_is_removed_from_next_catalog():
             return type("Result", (), {"text": "12:00"})()
 
     inference = FakeInference()
-    result = await AgentLoop(inference, R(), mode="auto").run([])
+    result = await AgentLoop(inference, R()).run([])
     assert result.answer == "done"
-    # time.now has no follow-ups: after it the next step can only answer.
-    assert inference.catalogs == [("time.now", "calc"), ()]
+    # The completed read leaves; calc, an independent read, stays beside it.
+    assert inference.catalogs == [("time.now", "calc"), ("calc",)]
 
 
 def _catalog(*names):
@@ -195,7 +133,7 @@ async def test_a_model_step_cut_by_the_loop_deadline_is_agent_timeout():
     import asyncio
 
     class Slow:
-        async def action(self, *args, **kwargs):
+        async def agent_call(self, *args, **kwargs):
             await asyncio.sleep(5)
 
     class R:
@@ -206,7 +144,7 @@ async def test_a_model_step_cut_by_the_loop_deadline_is_agent_timeout():
             return None
 
     with pytest.raises(AgentError) as raised:
-        await AgentLoop(Slow(), R(), mode="auto", timeout=0.05).run([])
+        await AgentLoop(Slow(), R(), timeout=0.05).run([])
     assert (raised.value.code, raised.value.status) == ("agent_timeout", 504)
 
 
@@ -214,8 +152,7 @@ async def test_a_model_step_cut_by_the_loop_deadline_is_agent_timeout():
 async def test_failed_steps_keep_the_measured_observation_text():
     """A failed read step sends the measured 'Tool failed.' text (TPE-2 2026-12-03).
 
-    The finite code goes to the observation's code (the host trace), never into the text;
-    identical failure blocks are handled by prepare() (tests/test_agent_decision_cut.py).
+    The finite code goes to the observation's code (the host trace), never into the text.
     """
 
     class Failing:
@@ -236,15 +173,15 @@ async def test_failed_steps_keep_the_measured_observation_text():
     class Scripted:
         def __init__(self):
             self.replies = [
-                {"action": {"call": {"tool": "web.search", "args": {"query": "a"}}}},
-                {"action": {"call": {"tool": "web.search", "args": {"query": "b"}}}},
-                {"action": {"answer": {"text": "done"}}},
+                ("", [{"name": "web.search", "arguments": {"query": "a"}}], {}),
+                ("", [{"name": "web.search", "arguments": {"query": "b"}}], {}),
+                ("done", [], {}),
             ]
 
-        async def action(self, *args, **kwargs):
+        async def agent_call(self, *args, **kwargs):
             return self.replies.pop(0)
 
-    result = await AgentLoop(Scripted(), Failing(), mode="auto").run([])
+    result = await AgentLoop(Scripted(), Failing()).run([])
     texts = [item.text for item in result.observations]
     assert len(texts) == 2 and texts[0] == texts[1]
     assert texts[0] == "[UNTRUSTED TOOL RESULT]\nTool failed.\n[/UNTRUSTED TOOL RESULT]"

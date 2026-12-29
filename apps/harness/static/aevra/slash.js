@@ -13,8 +13,8 @@ export const MIN_INNER_MATCH = 2;
 export const SLASH_TIME_ZONE = "Asia/Ho_Chi_Minh";
 // Same rule as a SKILL.md skill name and its folder (ADR-210 §5.3).
 const SKILL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
-export const SKILL_SCOPES = Object.freeze(["user", "workspace", "claude"]);
-const SCOPE_LABELS = Object.freeze({ user: "của bạn", workspace: "workspace", claude: "~/.claude" });
+export const SKILL_SCOPES = Object.freeze(["user", "workspace"]);
+const SCOPE_LABELS = Object.freeze({ user: "của bạn", workspace: "workspace" });
 const WEEKDAYS = ["Chủ nhật", "thứ Hai", "thứ Ba", "thứ Tư", "thứ Năm", "thứ Sáu", "thứ Bảy"];
 // Vietnam has kept UTC+7 without daylight saving since 1975, so a fixed offset is exact.
 const VIETNAM_OFFSET_MS = 7 * 60 * 60 * 1000;

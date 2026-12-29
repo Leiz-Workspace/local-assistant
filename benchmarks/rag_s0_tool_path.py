@@ -26,7 +26,7 @@ random.Random(S0_SEED); each item's three turns share the llama.cpp seed
 ``web.search`` and ``web.fetch`` are stubbed (a fixed empty search result, ``fetch_disabled``)
 and their arguments recorded, so no question or retrieved text leaves the host. No
 connector, MCP or memory store exists in the harness, and ``--live`` refuses to start with
-any connector, MCP, passive-RAG, decision-layer or router flag set.
+any connector or MCP flag set.
 
 Per turn the runner records the catalog offered at every step, the proposed and executed
 calls with their arguments, state and code, the retrieval hits (file keys and scores, no
@@ -86,11 +86,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from benchmarks import passive_v3 as pr  # noqa: E402
 from benchmarks import rag_passive_answer_scoring as v3_scoring  # noqa: E402
 from benchmarks import rag_passive_answers as answers  # noqa: E402
 from benchmarks import rag_passive_hit_at_k as bench  # noqa: E402
 from benchmarks import rag_s0_scoring as s0_scoring  # noqa: E402
-from src.application.services import passive_retrieval as pr  # noqa: E402
 
 LOGGER = logging.getLogger("rag_s0_tool_path")
 OWNER = bench.BENCHMARK_OWNER
@@ -109,12 +109,9 @@ SCOPED_ARMS = ("T0-nat", "T0-forced")
 TAU = answers.REGISTERED_TAU
 ADR = ROOT / "docs/ADR/221-proposed-agentic-rag-cag-kag.md"
 REGISTRATION_HEADING = "#### 8.1.1 "
-# The service shape of the live core stack (O3 on, text beside calls continues).
+# The service shape of the live core stack.
 SERVICE_SHAPE = {
     "tools_authorized": True,
-    "agent_loop": "auto",
-    "agent_engine": "o3",
-    "agent_text_with_calls": "continue",
     "profile": "core",
 }
 # Refused in the environment (defence in depth: the harness has no runtime for them).
@@ -123,29 +120,16 @@ ENV_REFUSED = (
     "ASSISTANT_CONNECTOR_ACTIONS_ENABLED",
     "ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED",
     "ASSISTANT_MCP_CONFIG_FILE",
-    "ASSISTANT_RAG_PASSIVE",
-    "ASSISTANT_DECISION_LAYER",
-    "ASSISTANT_AGENT_ROUTER",
 )
-# Required for --live, as on the live stack (catalog and RAG deployment).
-ENV_REQUIRED_LIVE = {
-    "ASSISTANT_AGENT_CREATE_TOOLS": "1",
-    "ASSISTANT_RAG_DEPLOYMENT_ENABLED": "1",
-}
+# Required for --live, as on the live stack.
+ENV_REQUIRED_LIVE = ("DATABASE_URL", "ASSISTANT_INGESTION_CONFIG_FILE")
 # Flag values recorded in run_meta (switches only, never paths or secrets).
 ENV_RECORDED = (
-    "ASSISTANT_AGENT_CREATE_TOOLS",
-    "ASSISTANT_AGENT_IMAGE_TOOL",
-    "ASSISTANT_AGENT_TRANSFORM_TOOLS",
-    "ASSISTANT_SKILL_CATALOG",
     "ASSISTANT_CODE_RUN",
-    "ASSISTANT_RAG_DEPLOYMENT_ENABLED",
     "ASSISTANT_RAG_AUTO_INDEX",
     *ENV_REFUSED[:3],
-    "ASSISTANT_RAG_PASSIVE",
-    "ASSISTANT_DECISION_LAYER",
-    "ASSISTANT_AGENT_ROUTER",
 )
+ACTIVE_SEARCH_TOOLS = frozenset({"file.search", "knowledge.search"})
 IDLE_PROCESS_MARKERS = ("pytest", "Runner.Worker")
 # Above routes.answer_chat's own bound; only a hang past it trips this guard.
 TURN_GUARD_SLACK = 60
@@ -166,7 +150,6 @@ PRODUCTION_FILES = (
     "src/application/services/agent_loop.py",
     "src/application/services/tool_registry.py",
     "src/application/services/harness_index.py",
-    "src/application/services/passive_retrieval.py",
 )
 NAMESPACE_RECORD = Path("index") / "rag_namespace.json"
 # Offline (dry run) file ids, derived from the document keys.
@@ -216,7 +199,6 @@ class TurnLog:
         self.timings = []
         self.fallback = None
         self.web_calls = 0
-        self.action_calls = 0
         # CORE calls of the turn in order (agent steps and the fallback), and how many
         # came back with a reply (also a cut one): the stage of a failed turn.
         self.core_calls = []
@@ -260,12 +242,6 @@ class Recorder:
         self.inner = inner
         self.transport = getattr(inner, "transport", None)
         self.model_ids = set()
-
-    async def action(self, *args, **kwargs):
-        turn = TURN.get()
-        if turn is not None:
-            turn.action_calls += 1
-        return await self.inner.action(*args, **kwargs)
 
     async def agent_call(self, messages, *, tools, thinking, **options):
         turn = TURN.get()
@@ -561,6 +537,14 @@ def harness_patches(clock):
         inference_logger.removeHandler(handler)
 
 
+def agent_searched(agent):
+    """Whether the loop ran file.search or knowledge.search successfully (ADR-216 §5.5)."""
+    return any(
+        item.tool in ACTIVE_SEARCH_TOOLS and item.state == "completed"
+        for item in getattr(agent, "observations", None) or ()
+    )
+
+
 def arm_orders(items, seed):
     """Arm order per item from random.Random(seed), in item order."""
     rng = random.Random(seed)
@@ -574,17 +558,11 @@ def arm_orders(items, seed):
 
 def env_problems(environ, live):
     """Names of the environment guards that fail (never values)."""
-    from src.application.services.passive_retrieval import passive_enabled
-
     problems = [f"env_set:{name}" for name in ENV_REFUSED if environ.get(name)]
-    if passive_enabled(environ):
-        problems.append("passive_enabled")
     if live:
-        for name, value in ENV_REQUIRED_LIVE.items():
-            if environ.get(name) != value:
-                problems.append(f"env_required:{name}")
-        if not environ.get("ASSISTANT_INGESTION_CONFIG_FILE"):
-            problems.append("env_required:ASSISTANT_INGESTION_CONFIG_FILE")
+        problems += [
+            f"env_required:{name}" for name in ENV_REQUIRED_LIVE if not environ.get(name)
+        ]
     return problems
 
 
@@ -931,7 +909,7 @@ async def run_turn(service, retrieval, keys, item, arm, position, inputs):
         record["final_text"] = bool(agent.final_text)
         record["agent_steps"] = len(agent.steps)
         record["observations"], seen = exposure_of(agent.observations, turn.evidence)
-        record["called_any_retrieval"] = routes.agent_searched(agent)
+        record["called_any_retrieval"] = agent_searched(agent)
         record["retrieval_busy"] = sum(
             1 for obs in agent.observations if obs.code == "retrieval_busy"
         )
@@ -970,7 +948,6 @@ async def run_turn(service, retrieval, keys, item, arm, position, inputs):
     )
     record["fallback"] = turn.fallback
     record["web_stub_calls"] = turn.web_calls
-    record["o2_action_calls"] = turn.action_calls
     record["j"] = s0_scoring.j_flags(turn.executed)
     LOGGER.info(
         "s0_turn id=%s arm=%s order=%d steps=%d executed=%d retrieval=%s seen=%d "
@@ -1175,9 +1152,6 @@ class FakeAgentInference:
         self.agent_calls = []
         self.completions = 0
 
-    async def action(self, *args, **kwargs):
-        raise AssertionError("o2_action_called")
-
     async def agent_call(self, messages, *, tools, thinking, **options):
         names = [tool["function"]["name"] for tool in tools]
         self.agent_calls.append(names)
@@ -1330,7 +1304,6 @@ async def _run(
         "answer_path": "routes.answer_chat in process, O3 loop (agent_loop auto, o3)",
         "web_tools": "stubbed: web.search fixed empty result, web.fetch fetch_disabled",
         "env": env_snapshot(environ),
-        "passive_enabled": pr.passive_enabled(environ),
         "state_dir": str(state_dir),
         "grading_dir": str(grading_dir),
         "grading_key_sha256": hashlib.sha256(key).hexdigest(),
@@ -1349,7 +1322,7 @@ async def _run(
         raise Refused(code)
 
     problems = env_problems(environ, live=mode == "live")
-    if problems or meta["passive_enabled"]:
+    if problems:
         meta["env_problems"] = problems
         refuse("env_not_clean")
     if counter is not None:
@@ -1664,9 +1637,6 @@ def dry_run(inputs, run_plan, args):
         else:
             # A private temporary dir: never a sibling that may hold a real packet.
             grading_dir = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        environ = {**os.environ, "ASSISTANT_AGENT_CREATE_TOOLS": "1"}
-        saved = os.environ.get("ASSISTANT_AGENT_CREATE_TOOLS")
-        os.environ["ASSISTANT_AGENT_CREATE_TOOLS"] = "1"
         try:
             meta = asyncio.run(
                 run(
@@ -1679,17 +1649,11 @@ def dry_run(inputs, run_plan, args):
                     index_factory=offline_index_factory(inputs, run_plan["items"]),
                     counter=None,
                     mode="dry_run",
-                    environ=environ,
                 )
             )
         except (KeyboardInterrupt, asyncio.CancelledError):
             print(json.dumps({"interrupted": "before_index"}))
             return 2
-        finally:
-            if saved is None:
-                os.environ.pop("ASSISTANT_AGENT_CREATE_TOOLS", None)
-            else:
-                os.environ["ASSISTANT_AGENT_CREATE_TOOLS"] = saved
         print(json.dumps({"dry_run": summarise(meta, output_dir)}, indent=2))
     return 2 if meta["infrastructure_failure"] else 0
 

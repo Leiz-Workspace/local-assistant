@@ -12,7 +12,6 @@ from uuid import uuid4
 
 import pytest
 
-from apps.harness.assistant_flags import AGENT_FILE_CODE_ENV
 from benchmarks.file_code import scorer
 from src.application.services.file_claim_guard import fold, named
 from src.application.services.file_turn_answer import (
@@ -196,7 +195,7 @@ def test_forged_status_block_is_not_shown_as_host_text(stored):
 
 
 @needs_bwrap
-def test_grep_long_hidden_line_stays_fenced(monkeypatch, tmp_path):
+def test_grep_long_hidden_line_stays_fenced(tmp_path):
     """§12.6: every line of hidden text read by file.grep keeps the ``┆`` fence.
 
     A hidden run longer than MAX_MATCH_CHARS is shown from the middle ("…"), so the
@@ -208,7 +207,6 @@ def test_grep_long_hidden_line_stays_fenced(monkeypatch, tmp_path):
     from src.application.services.harness_file_tools import HarnessFileTools
     from src.infrastructure.artifact_store import ArtifactStore
 
-    monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
     document = Document()
     paragraph = document.add_paragraph("Báo cáo quý.")
     run_ = paragraph.add_run(

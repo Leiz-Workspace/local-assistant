@@ -181,11 +181,10 @@ class Shot:
     frames: int
 
 
-def plan_schema(count=None, least=1, delivery=False):
+def plan_schema(count=None, least=1):
     """Return the closed JSON schema of CORE's plan.
 
-    ``count`` lines fill the wished length; ``least`` is one line for each person;
-    ``delivery`` also asks how each line is said.
+    ``count`` lines fill the wished length; ``least`` is one line for each person.
     """
     text = {"type": "string"}
     english = {"type": "string", "pattern": ENGLISH}
@@ -203,9 +202,9 @@ def plan_schema(count=None, least=1, delivery=False):
         speaker=text,
         text=text,
         action=english,
+        # How it is said (ADR-244).
+        delivery=english,
     )
-    if delivery:
-        line["delivery"] = english
     fields = dict(
         refuse={"type": "boolean"},
         category={"type": "string", "enum": list(CATEGORIES)},

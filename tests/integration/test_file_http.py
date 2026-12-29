@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import io
 import logging
-import os
 import threading
 import time
 from dataclasses import replace
@@ -33,6 +32,7 @@ from src.infrastructure.database.connection import (
 )
 from src.infrastructure.local_blob_storage import BlobWriter, LocalBlobStorage
 from src.infrastructure.repositories.file_journal import PostgresFileJournal
+from tests.private_roots import ask_for_database, without_memory_service
 
 logger = logging.getLogger(__name__)
 
@@ -102,9 +102,9 @@ async def counts(service, owner):
 @pytest.fixture
 def file_client(auth_settings, tmp_path, monkeypatch):
     """Enable files only for a disposable private root and real application DB tests."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
-    monkeypatch.setenv("ASSISTANT_FILES_ENABLED", "1")
+    without_memory_service(monkeypatch)
     root = tmp_path / "blobs"
     monkeypatch.setenv("ASSISTANT_FILES_ROOT", str(root))
     try:
@@ -405,11 +405,9 @@ def test_io_failure_keeps_journal_honest_and_cleans_known_bytes(
     assert not list(root.rglob("*.blob")) and not list(root.rglob("*.part"))
 
 
-def test_feature_disabled_does_not_create_blob_root(
-    auth_settings, tmp_path, monkeypatch
-):
-    """Keep existing deployments inert until explicit file feature enablement."""
-    monkeypatch.setenv("ASSISTANT_FILES_ENABLED", "0")
+def test_no_database_does_not_create_blob_root(auth_settings, tmp_path, monkeypatch):
+    """Open no file root in a deployment without a database."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     root = tmp_path / "must-not-exist"
     monkeypatch.setenv("ASSISTANT_FILES_ROOT", str(root))
     with TestClient(app, client=("127.0.0.1", 43000)) as client:
@@ -421,7 +419,7 @@ def test_feature_disabled_does_not_create_blob_root(
 @pytest_asyncio.fixture
 async def owned_service(tmp_path):
     """Create a directly testable async service sharing one loop, pool and private root."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
     engine = create_database_engine()
     sessions = create_session_factory(engine)

@@ -30,8 +30,10 @@ CANCEL = "cancel.json"
 REQUEST_BYTES = 512
 STATE_BYTES = 4096
 CANCEL_BYTES = 256
-JOB_KINDS = ("image", "image_edit", "video", "lipsync")
+JOB_KINDS = ("image", "image_edit", "video")
 STACKS = ("core", "unrestricted")
+# Equal to benchmarks.measurement_lock.STACK_DIRS (pinned by a test): a packaged app has no benchmarks.
+STACK_DIRS = ("aevra-core-stack", "aevra-unrestricted-stack")
 # Equal to gpu_admission.MAX_EXCLUSIVE_SECONDS and the host's MAX_JOB_SECONDS (pinned by tests).
 MAX_JOB_SECONDS = 2700
 # The host handler writes these, in order; done, failed and cancelled are final.
@@ -333,12 +335,10 @@ def measurement_root(harness_dir):
     aevra-stack starts the app with ASSISTANT_HARNESS_STATE_DIR=<state root>/<stack dir>/harness,
     and every stack's measurement lock lives at <state root>/<stack dir>/measurement.lock.
     """
-    from benchmarks.measurement_lock import STACK_DIRS
-
     if not harness_dir or not os.path.isabs(harness_dir):
         return None
     path = Path(harness_dir)
-    if path.name != "harness" or path.parent.name not in STACK_DIRS.values():
+    if path.name != "harness" or path.parent.name not in STACK_DIRS:
         return None
     return path.parent.parent
 

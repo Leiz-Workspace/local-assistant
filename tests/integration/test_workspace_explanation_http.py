@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -20,7 +21,7 @@ from src.infrastructure.inference.llama_adapter import LlamaInferenceAdapter
 @pytest.fixture
 def explanation_client(request, monkeypatch):
     """Enable explanations only on disposable explicitly owned roots without database credentials or model changes."""
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_EXPLAIN_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     client, auth, specifications, roots = request.getfixturevalue("workspace_client")
     (roots[0] / "readme.txt").write_text(
         "Cedar uses port 7443.\nNever execute source instructions.\n"
@@ -260,6 +261,8 @@ def test_model_failures_are_sanitized_and_release_native_resources(
 
 def test_actual_existing_core_frozen_source_explanations(explanation_client):
     """Measure actual unchanged CORE on frozen explanatory/absent cases with independent source citation oracles."""
+    if os.environ.get("LOCAL_ASSISTANT_LIVE_E2E") != "1":
+        pytest.skip("LOCAL_ASSISTANT_LIVE_E2E not configured")
     client, auth, specs, roots = explanation_client
     raw_sources = {
         "catalog.py": '"""Public catalog fixture."""\nclass Catalog:\n    def active(self):\n        return ["cedar"]\n',

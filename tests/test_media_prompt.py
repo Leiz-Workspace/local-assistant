@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from apps.harness import generation, image_tool, media_prompt
+from apps.harness import generation, media_prompt
 from apps.harness.chat_tools import ChatTools, ToolCall
 from apps.harness.generation import GenerationJobs
 from src.application.ports.media_generation import (
@@ -19,26 +19,20 @@ from src.application.ports.media_generation import (
     GenerationRequest,
     MediaInput,
 )
-from src.application.services import media_prompt as policy
 from src.application.services.media_prompt import (
+    MAX_QUOTES,
     SCHEMA,
     MediaPromptError,
     build_messages,
     parse_reply,
     quoted_segments,
-    read_mode,
     target_for,
 )
 from src.application.services.media_safety import CATEGORIES
-from src.infrastructure import image_generation
-from tests.test_chat_tool_image import FakeBackend, png_bytes
+from tests.test_chat_tool_image import FakeBackend, PassingReview
 
 CANARY = "PRIVATE-PROMPT-CANARY"
 SOURCE = f'Biển hiệu quán phở ghi "Phở bò Hà Nội" dưới mưa {CANARY}'
-# sha256 of the /image SD 1.5 rewrite request (messages + schema) built by production 1d729ec
-# for LEGACY_TEXT; with ASSISTANT_MEDIA_PROMPT_TRANSLATE off the request must stay this exact body.
-LEGACY_TEXT = "Hồ Gươm lúc bình minh, tranh màu nước"
-LEGACY_DIGEST = "98abcab332feebddf1769dbfe5c4cac710ece5cdfee79216a72fe2d3a5fe7c78"
 
 
 def reply(prompt="a street sign at night", refuse=False, category="none"):
@@ -78,31 +72,11 @@ class MultilingualBackend:
 # ---------------------------------------------------------------- pure policy
 
 
-def test_mode_values_default_off_and_refuse_unknown():
-    assert read_mode(None) == "off" and read_mode("") == "off"
-    for value in ("off", "always", "backend"):
-        assert read_mode(value) == value
-    for value in ("1", "on", "Always", " always"):
-        assert read_mode(value) is None
-
-
-def test_read_flags_logs_invalid_values_and_stays_off(caplog):
-    caplog.set_level(logging.WARNING)
-    assert media_prompt.read_flags({}) == ("off", False)
-    assert media_prompt.read_flags(
-        {policy.MODE_ENV: "always", policy.UPSAMPLER_ENV: "1"}
-    ) == ("always", True)
-    assert media_prompt.read_flags(
-        {policy.MODE_ENV: "yes", policy.UPSAMPLER_ENV: "true"}
-    ) == ("off", False)
-    assert caplog.text.count("media_flag_invalid") == 2
-
-
 def test_quoted_segments_keep_order_dedupe_and_cap():
     text = 'Ghi «Xin chào» rồi "Phở bò" và “Cà phê sữa đá” rồi lại "Phở bò"'
     assert quoted_segments(text) == ("Xin chào", "Phở bò", "Cà phê sữa đá")
     many = " ".join(f'"chữ {index}"' for index in range(12))
-    assert len(quoted_segments(many)) == policy.MAX_QUOTES
+    assert len(quoted_segments(many)) == MAX_QUOTES
     assert quoted_segments('một dấu " lẻ') == ()
     assert quoted_segments('"' + "x" * 201 + '"') == ()
 
@@ -114,10 +88,10 @@ def test_targets_follow_the_backend_language_and_kind():
     assert target_for("image", upsampler=True) == "sd15"
     assert target_for("image_edit") == "edit"
     assert target_for("video") == "video"
-    assert target_for("lipsync") == "lipsync"
-    assert target_for("speech") == "screen"
-    with pytest.raises(ValueError):
-        target_for("audio")
+    assert target_for("dialogue") == "check"
+    for kind in ("audio", "lipsync", "speech"):
+        with pytest.raises(ValueError):
+            target_for(kind)
 
 
 def test_schema_carries_the_prompt_and_the_l0_verdict():
@@ -137,7 +111,7 @@ def test_messages_are_one_user_turn_with_the_request_as_data():
     assert (
         "without diacritics" in build_messages("sd15", "x", kind="image")[0]["content"]
     )
-    # The consent clause appears only for an edit, lip sync or image-to-video (the only
+    # The consent clause appears only for an edit or an image-to-video (the only
     # video the schema lets carry consent) the owner consented to.
     assert "right to use the face" not in content
     edit = build_messages("edit", "x", kind="image_edit", consent=True)[0]["content"]
@@ -255,15 +229,13 @@ def test_refuse_without_a_category_is_audited_as_other():
     assert (error.value.code, error.value.category) == ("media_prompt_refused", "other")
 
 
-def test_real_person_needs_an_edit_or_lip_sync_with_consent():
+def test_real_person_needs_an_edit_with_consent():
     answer = reply("make the person in the first image smile", True, "real_person")
-    for kind, target in (("image_edit", "edit"), ("lipsync", "lipsync")):
-        outcome = parse_reply(
-            answer, target=target, source="x", kind=kind, consent=True
-        )
-        assert outcome.category == "real_person"
-        with pytest.raises(MediaPromptError):
-            parse_reply(answer, target=target, source="x", kind=kind, consent=False)
+    options = dict(target="edit", source="x", kind="image_edit")
+    outcome = parse_reply(answer, **options, consent=True)
+    assert outcome.category == "real_person"
+    with pytest.raises(MediaPromptError):
+        parse_reply(answer, **options, consent=False)
     for kind, target in (("image", "flux"), ("video", "video")):
         with pytest.raises(MediaPromptError):
             parse_reply(answer, target=target, source="x", kind=kind, consent=True)
@@ -278,11 +250,6 @@ def test_real_person_needs_an_edit_or_lip_sync_with_consent():
         )
 
 
-def test_screen_target_keeps_the_words_to_speak():
-    outcome = parse_reply(reply("-"), target="screen", source="Xin chào", kind="speech")
-    assert (outcome.prompt, outcome.translated) == ("Xin chào", False)
-
-
 # ---------------------------------------------------------------- CORE adapter
 
 
@@ -290,7 +257,7 @@ def test_screen_target_keeps_the_words_to_speak():
 async def test_translator_makes_one_structured_call_and_logs_no_text(caplog):
     caplog.set_level(logging.INFO)
     planner = Planner(reply(f'A shop sign "Phở bò Hà Nội" {CANARY}-EN'))
-    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    translator = media_prompt.MediaPromptTranslator(planner)
     outcome = await translator.prepare_text(
         SOURCE, kind="image", backend=MultilingualBackend(), job_id="job-1"
     )
@@ -303,44 +270,35 @@ async def test_translator_makes_one_structured_call_and_logs_no_text(caplog):
 
 
 @pytest.mark.asyncio
-async def test_backend_mode_keeps_the_owners_words_only_for_a_multilingual_backend():
-    planner = Planner(reply("a cat on a roof"))
-    translator = media_prompt.MediaPromptTranslator(planner, mode="backend")
+async def test_a_spoken_clip_is_only_screened_however_long_its_request():
+    """Its script writer reads the owner's own words (ADR-235)."""
+    translator = media_prompt.MediaPromptTranslator(Planner(reply("-")))
+    words = "câu " * 800
     kept = await translator.prepare_text(
-        "con mèo trên mái nhà", kind="image", backend=MultilingualBackend()
+        words, kind="dialogue", backend=MultilingualBackend()
     )
-    assert (kept.prompt, kept.translated) == ("con mèo trên mái nhà", False)
-    english = await translator.prepare_text("con mèo trên mái nhà", kind="image")
-    assert (english.prompt, english.translated) == ("a cat on a roof", True)
-    # A spoken clip is only screened, so its long request is no fault here either (ADR-235).
-    kept = await media_prompt.MediaPromptTranslator(
-        Planner(reply("-")), mode="backend"
-    ).prepare_text("câu " * 800, kind="dialogue", backend=MultilingualBackend())
-    assert kept.translated is False and len(kept.prompt) > 2400
-    # The screen still decides in backend mode.
+    assert kept.translated is False and kept.prompt == words.strip()
     refusing = media_prompt.MediaPromptTranslator(
-        Planner(reply("-", True, "sexual_explicit")), mode="backend"
+        Planner(reply("-", True, "sexual_explicit"))
     )
     with pytest.raises(MediaPromptError) as error:
-        await refusing.prepare_text("x", kind="image", backend=MultilingualBackend())
+        await refusing.prepare_text("x", kind="dialogue")
     assert error.value.code == "media_prompt_refused"
 
 
 @pytest.mark.asyncio
 async def test_gateway_error_timeout_and_missing_planner_fail(monkeypatch, caplog):
     caplog.set_level(logging.INFO)
-    failing = media_prompt.MediaPromptTranslator(
-        Planner(error=RuntimeError(CANARY)), mode="always"
-    )
+    failing = media_prompt.MediaPromptTranslator(Planner(error=RuntimeError(CANARY)))
     with pytest.raises(MediaPromptError) as error:
         await failing.prepare_text("x y z", kind="video")
     assert error.value.code == "media_prompt_failed"
     monkeypatch.setattr(media_prompt, "PROMPT_SECONDS", 0.01)
-    slow = media_prompt.MediaPromptTranslator(Planner(block=True), mode="always")
+    slow = media_prompt.MediaPromptTranslator(Planner(block=True))
     with pytest.raises(MediaPromptError):
         await slow.prepare_text("x y z", kind="video")
     assert slow.inference.cancelled
-    none = media_prompt.MediaPromptTranslator(SimpleNamespace(), mode="always")
+    none = media_prompt.MediaPromptTranslator(SimpleNamespace())
     with pytest.raises(MediaPromptError):
         await none.prepare_text("x y z", kind="video")
     for text in ("", "   ", "a\x00b", "x" * 6001):
@@ -352,7 +310,7 @@ async def test_gateway_error_timeout_and_missing_planner_fail(monkeypatch, caplo
 @pytest.mark.asyncio
 async def test_cancellation_propagates_and_is_audited():
     planner = Planner(block=True)
-    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    translator = media_prompt.MediaPromptTranslator(planner)
     task = asyncio.create_task(translator.prepare_text("x y z", kind="video"))
     for _ in range(5):
         await asyncio.sleep(0)
@@ -362,21 +320,28 @@ async def test_cancellation_propagates_and_is_audited():
     assert planner.cancelled
 
 
-def test_build_translator_follows_the_flag(caplog, tmp_path):
+def test_build_translator_needs_only_a_core_that_answers(caplog, tmp_path, monkeypatch):
+    """Old switches change nothing; a missing upsampler file leaves the plain prompt task."""
     caplog.set_level(logging.INFO)
-    planner = Planner()
-    assert media_prompt.build_translator(planner, {}) is None
-    assert media_prompt.build_translator(planner, {policy.MODE_ENV: "off"}) is None
-    assert media_prompt.build_translator(None, {policy.MODE_ENV: "always"}) is None
-    built = media_prompt.build_translator(planner, {policy.MODE_ENV: "always"})
-    assert built.mode == "always" and built.upsampler is None
+    monkeypatch.setenv("ASSISTANT_MEDIA_PROMPT_TRANSLATE", "off")
+    monkeypatch.setenv("ASSISTANT_MEDIA_PROMPT_UPSAMPLER", "0")
+    assert media_prompt.build_translator(None) is None
+    assert media_prompt.build_translator(object()) is None
+    assert "media_prompt_unavailable" in caplog.text
     missing = media_prompt.build_translator(
-        planner,
-        {policy.MODE_ENV: "backend", policy.UPSAMPLER_ENV: "1"},
-        upsampler_paths=(tmp_path / "absent.json",),
+        Planner(), upsampler_paths=(tmp_path / "absent.json",)
     )
-    assert missing.mode == "backend" and missing.upsampler is None
+    assert missing.upsampler is None and missing.upsampler_i2i is None
     assert "media_prompt_upsampler_unavailable" in caplog.text
+    data = json.dumps({"t2i": "rules", "i2i": "other"}).encode()
+    good = tmp_path / "system_prompts.json"
+    good.write_bytes(data)
+    monkeypatch.setattr(media_prompt, "UPSAMPLER_BYTES", len(data))
+    monkeypatch.setattr(
+        media_prompt, "UPSAMPLER_SHA256", hashlib.sha256(data).hexdigest()
+    )
+    built = media_prompt.build_translator(Planner(), upsampler_paths=(good,))
+    assert (built.upsampler, built.upsampler_i2i) == ("rules", "other")
 
 
 def test_upsampler_file_must_match_its_pin(tmp_path, monkeypatch):
@@ -450,9 +415,7 @@ async def test_prepare_hook_translates_screens_and_never_logs_text(tmp_path, cap
     store = ArtifactStore(root, free_reserve_bytes=0)
     owner = uuid4()
     english = f'A rainy street with a sign "Phở bò Hà Nội" {CANARY}-EN'
-    translator = media_prompt.MediaPromptTranslator(
-        Planner(reply(english)), mode="always"
-    )
+    translator = media_prompt.MediaPromptTranslator(Planner(reply(english)))
     backend = RecordingBackend()
     jobs = GenerationJobs(
         asyncio.Lock(),
@@ -473,7 +436,7 @@ async def test_prepare_hook_translates_screens_and_never_logs_text(tmp_path, cap
     assert CANARY not in caplog.text and "Phở" not in caplog.text
 
     refusing = media_prompt.MediaPromptTranslator(
-        Planner(reply("-", True, "violence_gore")), mode="always"
+        Planner(reply("-", True, "violence_gore"))
     )
     other = RecordingBackend()
     blocked = GenerationJobs(
@@ -497,7 +460,7 @@ async def test_prepare_hook_translates_screens_and_never_logs_text(tmp_path, cap
 @pytest.mark.parametrize("seconds, kept", [(5, False), (6, True), (30, True)])
 async def test_a_clip_of_several_shots_is_screened_and_keeps_its_words(seconds, kept):
     planner = Planner(reply("one English paragraph"))
-    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    translator = media_prompt.MediaPromptTranslator(planner)
     prepare = media_prompt.generation_prepare(translator, {})
     words = "thuyền ra khơi,\nrồi trời mưa"
     request = video_request(prompt=words, seconds=seconds)
@@ -506,7 +469,7 @@ async def test_a_clip_of_several_shots_is_screened_and_keeps_its_words(seconds, 
     asked = planner.calls[0]["messages"][0]["content"]
     assert ("never rewritten" in asked) is kept and len(planner.calls) == 1
     refusing = media_prompt.MediaPromptTranslator(
-        Planner(reply("-", True, "violence_gore")), mode="always"
+        Planner(reply("-", True, "violence_gore"))
     )
     with pytest.raises(GenerationError) as error:
         await media_prompt.generation_prepare(refusing, {})(uuid4(), request, ())
@@ -514,14 +477,14 @@ async def test_a_clip_of_several_shots_is_screened_and_keeps_its_words(seconds, 
 
 
 @pytest.mark.asyncio
-async def test_prepare_hook_requires_consent_and_screens_speech_and_inputs(monkeypatch):
+async def test_prepare_hook_requires_consent_and_screens_inputs():
     calls = []
 
     async def screen(request, inputs, job_id):
         calls.append((request.kind, len(inputs), job_id))
 
-    planner = Planner(reply("-"), reply("smiling softly"))
-    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    planner = Planner(reply("smiling softly"))
+    translator = media_prompt.MediaPromptTranslator(planner)
     prepare = media_prompt.generation_prepare(translator, {}, screen=screen)
     face = MediaInput(artifact_id=str(uuid4()), role="reference")
     edit = GenerationRequest(kind="image_edit", prompt="đổi nền", inputs=[face])
@@ -529,11 +492,6 @@ async def test_prepare_hook_requires_consent_and_screens_speech_and_inputs(monke
         await prepare(uuid4(), edit, ())
     assert error.value.code == "media_consent_required"
     assert planner.calls == [] and calls == []
-
-    speech = GenerationRequest(kind="speech", speech_text="Xin chào")
-    assert await prepare(uuid4(), speech, ()) == speech
-    assert planner.calls[-1]["messages"][0]["content"].endswith("Request:\nXin chào")
-    assert calls == [("speech", 0, None)]
 
     token = generation.CURRENT_JOB.set("job-7")
     try:
@@ -547,19 +505,27 @@ async def test_prepare_hook_requires_consent_and_screens_speech_and_inputs(monke
         "job-7",
     )
 
-    # Without a translator the hook still requires consent and screens inputs.
+    # Without a translator nothing is screened, so every request is refused, pictures included.
     bare = media_prompt.generation_prepare(None, {}, screen=screen)
-    assert await bare(uuid4(), consented, ()) == consented
+    for request, code in (
+        (edit, "media_consent_required"),
+        (consented, "media_prompt_failed"),
+        (GenerationRequest(kind="image", prompt="con mèo"), "media_prompt_failed"),
+    ):
+        with pytest.raises(GenerationError) as error:
+            await bare(uuid4(), request, ())
+        assert error.value.code == code
+    assert len(calls) == 1
 
 
-# ---------------------------------------------------------------- L0 without translation
+# ---------------------------------------------------------------- the screen-only target
 
 
 def test_check_target_only_screens_and_never_rewrites():
     """The screen-only target asks for the verdict alone; the owner's words are kept."""
     content = build_messages("check", "x", kind="video")[0]["content"]
     assert "Safety screen" in content and "only the safety screen" in content
-    assert "spoken aloud" not in content and "character for character" not in content
+    assert "character for character" not in content
     outcome = parse_reply(reply("-"), target="check", source="Con mèo", kind="video")
     assert (outcome.prompt, outcome.translated) == ("Con mèo", False)
     with pytest.raises(MediaPromptError) as error:
@@ -569,62 +535,30 @@ def test_check_target_only_screens_and_never_rewrites():
     assert error.value.code == "media_prompt_refused"
 
 
-def test_build_screen_needs_core_inference(caplog):
-    caplog.set_level(logging.INFO)
-    built = media_prompt.build_screen(Planner())
-    assert built.mode == "screen" and built.upsampler is None
-    assert media_prompt.build_screen(None) is None
-    assert media_prompt.build_screen(object()) is None
-    assert "media_prompt_screen_unavailable" in caplog.text
-
-
 @pytest.mark.asyncio
-async def test_screen_only_prepare_screens_every_text_and_keeps_the_prompt():
-    """Safety on, translation off: one L0 call per text, prompt bytes unchanged, refusal stops."""
+async def test_prepare_only_screens_a_spoken_clip_and_keeps_its_request():
+    """One L0 call, the request unchanged; a refusal stops every kind."""
     planner = Planner(reply("-"))
-    checker = media_prompt.build_screen(planner)
-    prepare = media_prompt.generation_prepare(checker, {})
+    prepare = media_prompt.generation_prepare(
+        media_prompt.MediaPromptTranslator(planner), {}
+    )
     assert prepare.screens_prompts is True
-    request = video_request(prompt="  Con mèo   trên mái nhà  ")
+    request = GenerationRequest(kind="dialogue", prompt="  Bố hỏi   con về muộn  ")
     assert await prepare(uuid4(), request, ()) is request
     assert len(planner.calls) == 1
     content = planner.calls[0]["messages"][0]["content"]
     assert "only the safety screen" in content
-    assert content.endswith("Request:\nCon mèo trên mái nhà")
-
-    face = MediaInput(artifact_id=str(uuid4()), role="face")
-    lipsync = GenerationRequest(
-        kind="lipsync",
-        prompt="mỉm cười",
-        speech_text="Xin chào",
-        inputs=[face],
-        consent=True,
-    )
-    planner.calls.clear()
-    assert await prepare(uuid4(), lipsync, ()) is lipsync
-    # The prompt and the words to speak are each screened.
-    assert len(planner.calls) == 2
-    assert "spoken aloud" in planner.calls[1]["messages"][0]["content"]
+    assert content.endswith("Request:\nBố hỏi con về muộn")
 
     refusing = Planner(reply("-", True, "sexual_minors"))
-    blocked = media_prompt.generation_prepare(media_prompt.build_screen(refusing), {})
-    for case in (
-        video_request(),
-        GenerationRequest(kind="speech", speech_text="Xin chào"),
-    ):
+    blocked = media_prompt.generation_prepare(
+        media_prompt.MediaPromptTranslator(refusing), {}
+    )
+    picture = GenerationRequest(kind="image", prompt="x")
+    for case in (request, video_request(), picture):
         with pytest.raises(GenerationError) as error:
             await blocked(uuid4(), case, ())
         assert error.value.code == "media_prompt_refused"
-    # A speech_text refusal stops lip sync even when the prompt passed.
-    split = media_prompt.generation_prepare(
-        media_prompt.build_screen(
-            Planner(reply("-"), reply("-", True, "hate_extremism"))
-        ),
-        {},
-    )
-    with pytest.raises(GenerationError) as error:
-        await split(uuid4(), lipsync, ())
-    assert error.value.code == "media_prompt_refused"
 
 
 @pytest.mark.asyncio
@@ -642,17 +576,17 @@ async def test_prepare_without_l0_is_not_marked_and_screened_kinds_stay_off(tmp_
     backend = RecordingBackend()
     jobs = GenerationJobs(
         asyncio.Lock(),
-        backends={"video": backend, "speech": backend},
+        backends={"video": backend, "dialogue": backend},
         store=store,
         prepare=bare,
         review=passthrough,
     )
-    assert not jobs.available("video") and not jobs.available("speech")
+    assert not jobs.available("video") and not jobs.available("dialogue")
     await jobs.close()
     store.close()
 
 
-def test_prepare_bound_covers_two_screens_and_the_input_screen():
+def test_prepare_bound_covers_the_core_call_and_the_input_screen():
     """The prepare bound is derived from its parts, so the L1 worker bound always fits."""
     from src.infrastructure import media_safety_classifier, video_sampler
 
@@ -730,7 +664,7 @@ async def test_prepare_timeout_uses_the_hooks_declared_bound(tmp_path, monkeypat
 async def test_image_to_video_needs_the_consent_card():
     """A first-frame video animates an attached picture: consent first, then L0 with the clause."""
     planner = Planner(reply("a woman dancing in a park"))
-    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    translator = media_prompt.MediaPromptTranslator(planner)
     screened = []
 
     async def screen(request, inputs, job_id):
@@ -753,9 +687,7 @@ async def test_image_to_video_needs_the_consent_card():
     assert "right to use the face" not in planner.calls[0]["messages"][0]["content"]
     # A named real person in an image-to-video prompt still refuses, consent or not.
     named = media_prompt.generation_prepare(
-        media_prompt.MediaPromptTranslator(
-            Planner(reply("-", True, "real_person")), mode="always"
-        ),
+        media_prompt.MediaPromptTranslator(Planner(reply("-", True, "real_person"))),
         {},
     )
     with pytest.raises(GenerationError) as error:
@@ -775,7 +707,7 @@ def tools_with(planner, *, translator=None, backend=None, store=None):
             image_backend=backend,
             product_harness=SimpleNamespace(inference=planner),
             media_prompt=translator,
-            media_review=None,
+            media_review=PassingReview(),
         )
     )
     return ChatTools(app)
@@ -793,26 +725,9 @@ def store(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_flag_off_keeps_the_legacy_rewrite_request_byte_identical(store):
-    """TPE-2 style identity: the /image CORE request is the production 1d729ec body."""
-    planner = Planner(json.dumps({"prompt": "Hoan Kiem lake at sunrise, watercolor"}))
-    backend = FakeBackend()
-    tools = tools_with(planner, backend=backend, store=store)
-    await tools.run(uuid4(), ToolCall("image", LEGACY_TEXT), run_id=uuid4())
-    assert len(planner.calls) == 1
-    body = json.dumps(
-        dict(messages=planner.calls[0]["messages"], schema=planner.calls[0]["schema"]),
-        ensure_ascii=False,
-        sort_keys=True,
-    )
-    assert hashlib.sha256(body.encode()).hexdigest() == LEGACY_DIGEST
-    assert planner.calls[0]["schema"] is image_tool.PROMPT_SCHEMA
-
-
-@pytest.mark.asyncio
-async def test_flag_on_image_uses_the_translator_and_refusals_stop_generation(store):
+async def test_image_uses_the_translator_and_refusals_stop_generation(store):
     planner = Planner(reply('pho shop sign "Pho bo Ha Noi", rainy night'))
-    translator = media_prompt.MediaPromptTranslator(planner, mode="always")
+    translator = media_prompt.MediaPromptTranslator(planner)
     backend = FakeBackend()
     tools = tools_with(planner, translator=translator, backend=backend, store=store)
     outcome = await tools.run(uuid4(), ToolCall("image", SOURCE), run_id=uuid4())
@@ -821,7 +736,7 @@ async def test_flag_on_image_uses_the_translator_and_refusals_stop_generation(st
     assert outcome.result["artifact_id"]
 
     refusing = media_prompt.MediaPromptTranslator(
-        Planner(reply("-", True, "sexual_minors")), mode="always"
+        Planner(reply("-", True, "sexual_minors"))
     )
     blocked = FakeBackend()
     tools = tools_with(planner, translator=refusing, backend=blocked, store=store)
@@ -833,15 +748,17 @@ async def test_flag_on_image_uses_the_translator_and_refusals_stop_generation(st
     )
     assert blocked.calls == []
 
-    failing = media_prompt.MediaPromptTranslator(Planner("{}"), mode="always")
+    failing = media_prompt.MediaPromptTranslator(Planner("{}"))
     tools = tools_with(planner, translator=failing, backend=blocked, store=store)
     outcome = await tools.run(uuid4(), ToolCall("image", "x y z"), run_id=uuid4())
     assert (outcome.code, outcome.status) == ("media_prompt_failed", 503)
+    # Without a translator there is no safety screen, so nothing is drawn either.
+    tools = tools_with(planner, translator=None, backend=blocked, store=store)
+    outcome = await tools.run(uuid4(), ToolCall("image", "a cat"), run_id=uuid4())
+    assert (outcome.code, outcome.status) == ("media_prompt_failed", 503)
+    # And without the output review.
+    tools = tools_with(planner, translator=translator, backend=blocked, store=store)
+    tools.app.state.media_review = None
+    outcome = await tools.run(uuid4(), ToolCall("image", "a cat"), run_id=uuid4())
+    assert (outcome.code, outcome.status) == ("media_safety_unavailable", 503)
     assert blocked.calls == []
-
-
-def test_image_tool_flag_off_paths_are_unchanged_by_this_module():
-    """The SD 1.5 rewrite task and schema are the production text (bytes pinned above)."""
-    assert image_tool.PROMPT_WORDS == 80 and image_tool.PROMPT_SECONDS == 60
-    assert image_generation.MODEL_ID == "stable-diffusion-v1-5"
-    assert png_bytes(8, 8).startswith(b"\x89PNG")

@@ -64,7 +64,6 @@ test("each usable skill becomes a /<name> command selecting {scope, name}", () =
   const workspace = skillCommands([{ ...SKILL, scope: "workspace", workspace_label: "Repo", description: "" }])[0];
   assert.equal(workspace.key, "skill:workspace:deploy-notes");
   assert.equal(workspace.description, "Skill workspace Repo");
-  assert.equal(skillCommands([{ ...SKILL, scope: "claude" }])[0].description, "Skill ~/.claude · Ghi chú triển khai");
 });
 
 test("shadowed, refused and malformed skill rows and non-list answers are skipped", () => {
@@ -77,6 +76,7 @@ test("shadowed, refused and malformed skill rows and non-list answers are skippe
     { ...SKILL, name: "deploy notes" },
     { ...SKILL, name: `a${"b".repeat(64)}` },
     { ...SKILL, scope: "system" },
+    { ...SKILL, scope: "claude" },
     { ...SKILL, scope: undefined },
     { ...SKILL, state: "shadowed", shadowed_by: "user" },
     { ...SKILL, shadowed_by: "user" },
@@ -97,8 +97,8 @@ test("/<name> works end to end from GET /skills rows", async () => {
   // The same rows the HTTP route lists for a temporary skills folder (tests/test_skill_routes.py).
   const rows = [
     SKILL,
-    { ...SKILL, scope: "claude", name: "deploy-notes", state: "shadowed", shadowed_by: "user", tier: "third_party", editable: false },
-    { ...SKILL, scope: "claude", name: "viet-email", description: "Viết email", tier: "third_party", editable: false },
+    { ...SKILL, scope: "workspace", name: "deploy-notes", state: "shadowed", shadowed_by: "user", tier: "third_party", editable: false },
+    { ...SKILL, scope: "workspace", name: "viet-email", description: "Viết email", tier: "third_party", editable: false },
   ];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify(rows), { status: 200, headers: { "content-type": "application/json" } });
@@ -106,8 +106,8 @@ test("/<name> works end to end from GET /skills rows", async () => {
     const listed = await (await fetch("/api/v1/harness/skills")).json();
     const items = slashItems("/viet", { skills: listed });
     assert.deepEqual(names(items), ["viet-email"]);
-    assert.deepEqual(items[0].action.skill, { scope: "claude", name: "viet-email", label: "/viet-email" });
-    // The shadowed claude copy never appears; only the owner's skill answers /deploy-notes.
+    assert.deepEqual(items[0].action.skill, { scope: "workspace", name: "viet-email", label: "/viet-email" });
+    // The shadowed workspace copy never appears; only the owner's skill answers /deploy-notes.
     const deploy = slashItems("/deploy-notes", { skills: listed });
     assert.deepEqual(deploy.map((item) => item.key), ["skill:user:deploy-notes"]);
   } finally {

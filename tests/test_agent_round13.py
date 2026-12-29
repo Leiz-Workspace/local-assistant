@@ -1,10 +1,8 @@
-"""Round 13 audit fixes in the O2 loop: rejected steps, unread typed URLs and two files.
+"""Round 13 audit fixes in the loop: rejected steps, unread typed URLs and two files.
 
 Findings 3-6 (2026-12-05), reproduced with a real AgentLoop and fake inference:
 - 3: a rejected step (repeat or untrusted fetch URL) took away the creation tools the read
   before it had kept, so the requested file was never created.
-- 4: after a failed web.search the failure rule ordered an empty file although web.fetch of
-  the URL the owner typed was offered and untried.
 - 5: a request naming two URLs could read only the first page.
 - 6: "a Word report and an Excel file" created only the Word file, and nothing told the
   reply that the Excel file was never made.
@@ -15,19 +13,6 @@ from types import SimpleNamespace
 import pytest
 
 from apps.harness import routes as harness_routes
-from apps.harness.inference import (
-    COMPUTE_RULE,
-    CREATE_AFTER_FAILURE_RULE,
-    CREATE_AFTER_FAILURE_URL_RULE,
-    CREATE_AFTER_READS_RULE,
-    CREATE_NEXT_FILE_RULE,
-    CREATE_TOOL_NAMES,
-    build_action_request,
-    compute_step,
-    create_after_failure,
-    create_after_reads,
-    create_next_file,
-)
 from src.application.services.agent_loop import (
     CREATION_KINDS,
     MAX_FETCHES,
@@ -41,7 +26,6 @@ from src.application.services.agent_loop import (
 from src.application.services.fetch_provenance import owner_targets
 from src.application.services.tool_registry import (
     CREATE_TOOLS,
-    UNSOURCED_NOTE,
     CreationFlags,
 )
 from tests.test_agent_create_tools import (
@@ -58,8 +42,6 @@ XLSX = "sheet.create_xlsx"
 DOCX = "doc.create_docx"
 TWO_URLS = "So sánh giá trên https://a.vn/p và https://b.vn/p rồi tạo file Excel"
 
-UNREAD_URL = "[Host: unread URL]"
-
 
 def catalog_with(*creation):
     """The measured read catalog plus the given creation tools (the requested kinds)."""
@@ -74,13 +56,6 @@ def fetch(url, state="completed", code=None):
 
 def user(text):
     return [{"role": "user", "content": text}]
-
-
-def host_text(messages, catalog, history):
-    content, _, _ = build_action_request(
-        messages, catalog=catalog, action_history=history
-    )
-    return content[-1]["content"]
 
 
 def error(code):
@@ -121,7 +96,7 @@ def unmade(*kinds):
 def test_creation_kinds_name_every_creation_tool():
     from src.application.services import capabilities
 
-    assert set(CREATION_KINDS) == set(CREATE_TOOLS) == set(CREATE_TOOL_NAMES)
+    assert set(CREATION_KINDS) == set(CREATE_TOOLS)
     assert CREATION_KINDS == capabilities.creation_kinds()
 
 
@@ -182,47 +157,14 @@ def test_a_rejected_step_spends_a_read_tool_on_its_second_failure():
 def test_a_rejection_with_no_executed_step_keeps_the_first_catalog():
     """Boundary: with nothing executed before it, a rejection offers the first step's
     catalog again (sweep 2026-12-05: it used to narrow to ["web.fetch"], dropping the
-    web.search and creation tool step 0 had offered); no creation rule is shown."""
+    web.search and creation tool step 0 had offered)."""
     history = [fetch("https://evil.example/x", "rejected", "fetch_url_untrusted")]
     assert names(next_catalog(catalog_with(XLSX), history)) == READ_TOOLS + [XLSX]
-    assert not create_after_failure(catalog_with(XLSX), history)
-    assert not create_after_reads([{"name": XLSX, "effect": "A"}], history)
-
-
-def test_the_rules_look_past_a_trailing_rejected_step():
-    """Audit finding 3: both creation rules checked only action_history[-1]."""
-    failed = [
-        fetch("https://sjc.com.vn/gia-vang", "failed"),
-        fetch("https://sjc.com.vn/gia-vang", "rejected", "repeated_action"),
-    ]
-    catalog = next_catalog(catalog_with(XLSX), failed)
-    assert create_after_failure(catalog, failed)
-    text = host_text(
-        user("Đọc https://sjc.com.vn/gia-vang rồi tạo file Excel"), catalog, failed
-    )
-    assert CREATE_AFTER_FAILURE_RULE in text
-    read = [
-        {"tool": "web.search", "state": "completed"},
-        fetch("https://example.com/a"),
-        fetch("https://example.com/a", "rejected", "repeated_action"),
-    ]
-    catalog = next_catalog(catalog_with(XLSX), read)
-    assert names(catalog) == [XLSX]
-    assert create_after_reads(catalog, read)
-    assert CREATE_AFTER_READS_RULE in host_text(
-        user("Tìm rồi làm Excel"), catalog, read
-    )
-    computed = [
-        {"tool": "file.read_range", "state": "completed"},
-        {"tool": "file.read_range", "state": "rejected", "code": "repeated_action"},
-    ]
-    offered = next_catalog(catalog_with(), computed, calc_after_reads=True)
-    assert names(offered) == ["calc"] and compute_step(offered, computed)
 
 
 @pytest.mark.asyncio
 async def test_a_refused_identical_fetch_retry_still_creates_the_file():
-    """Audit finding 3 case A through the loop: the file is created, with the unsourced note."""
+    """Audit finding 3 case A through the loop: the file is created."""
     url = "https://sjc.com.vn/gia-vang"
     tools, registry, executed = registry_for(
         XLSX, outcomes={"web.fetch": [error("web_fetch_timeout")]}
@@ -235,15 +177,13 @@ async def test_a_refused_identical_fetch_retry_still_creates_the_file():
             answer("Đã tạo."),
         ]
     )
-    result = await AgentLoop(inference, registry, decision_only=True).run(
+    result = await AgentLoop(inference, registry).run(
         user(f"Đọc {url} rồi tạo file Excel bảng giá vàng")
     )
-    assert inference.catalogs[2] == [XLSX]
+    assert XLSX in inference.catalogs[2]
     assert [name for name, _ in executed] == ["web.fetch", XLSX]
     assert result.observations[1].code == "repeated_action"
     assert [row["name"] for row in result.artifacts] == ["xlsx.out"]
-    # The planner still learns that the read it depended on failed.
-    assert tools.calls[0][1].argument.endswith(UNSOURCED_NOTE)
 
 
 @pytest.mark.asyncio
@@ -257,74 +197,19 @@ async def test_a_refused_search_hit_copy_still_offers_the_file():
     inference = Scripted(
         [
             call("web.search", {"query": "giá iPhone 16"}),
-            call("web.fetch", {"url": "https://example.com/iphone-16"}),
+            call("web.fetch", {"url": "https://example.com/"}),
             call(XLSX, {"request": "Bảng so sánh giá iPhone 16"}),
             answer("Đã tạo."),
         ]
     )
-    result = await AgentLoop(inference, registry, decision_only=True).run(
+    result = await AgentLoop(inference, registry).run(
         user("Tìm giá iPhone 16 rồi tạo file Excel so sánh")
     )
-    assert inference.catalogs[2] == ["web.fetch", XLSX]
-    # The shortened URL never reached the fetcher.
+    assert {"web.fetch", XLSX} <= set(inference.catalogs[2])
+    # The shortened URL never reached the fetcher (a near copy opens the hit itself, ADR-233).
     assert [name for name, _ in executed] == ["web.search", XLSX]
     assert result.steps[1]["code"] == "fetch_url_untrusted"
     assert [row["name"] for row in result.artifacts] == ["xlsx.out"]
-    assert UNSOURCED_NOTE not in tools.calls[0][1].argument
-
-
-# --- finding 4: a typed URL is fetched before an empty file is made --------------------------
-
-
-def test_a_failed_search_with_an_untried_typed_url_asks_for_the_fetch():
-    """Audit finding 4: the failure rule ordered an empty file instead of the trusted fetch."""
-    messages = user(
-        "Tìm giá vàng SJC hôm nay trên https://sjc.com.vn rồi lập bảng Excel"
-    )
-    history = [{"tool": "web.search", "state": "failed", "code": "search_rate_limited"}]
-    catalog = next_catalog(catalog_with(XLSX), history)
-    assert names(catalog) == ["web.search", "web.fetch", XLSX]
-    text = host_text(messages, catalog, history)
-    assert CREATE_AFTER_FAILURE_URL_RULE in text
-    assert CREATE_AFTER_FAILURE_RULE not in text
-    # Once that page was tried and failed too, the empty-file rule applies (bare host form
-    # or its "www." form alike).
-    for url in ("https://sjc.com.vn", "https://www.sjc.com.vn/"):
-        tried = [*history, fetch(url, "failed", "web_fetch_timeout")]
-        catalog = next_catalog(catalog_with(XLSX), tried)
-        text = host_text(messages, catalog, tried)
-        assert CREATE_AFTER_FAILURE_RULE in text
-        assert CREATE_AFTER_FAILURE_URL_RULE not in text
-
-
-@pytest.mark.parametrize(
-    "messages",
-    [
-        # No URL: the measured rule (§19 item 8) is unchanged.
-        user("Làm bảng tính Excel so sánh giá 5 mẫu điện thoại"),
-        # A URL from an earlier turn is not a pending read of this request.
-        [
-            {"role": "user", "content": "Đọc https://sjc.com.vn giúp mình"},
-            {"role": "assistant", "content": "Đã đọc."},
-            {"role": "user", "content": "Tìm giá vàng hôm nay rồi lập bảng Excel"},
-        ],
-    ],
-)
-def test_the_empty_file_rule_stays_without_an_untried_typed_url(messages):
-    history = [{"tool": "web.search", "state": "failed", "code": "search_rate_limited"}]
-    catalog = next_catalog(catalog_with(XLSX), history)
-    text = host_text(messages, catalog, history)
-    assert CREATE_AFTER_FAILURE_RULE in text
-    assert CREATE_AFTER_FAILURE_URL_RULE not in text
-
-
-def test_the_fetch_rule_needs_web_fetch_offered():
-    messages = user("Tìm giá vàng trên https://sjc.com.vn rồi lập bảng Excel")
-    history = [{"tool": "web.search", "state": "failed", "code": "x"}]
-    catalog = [{"name": "web.search", "effect": "R"}, {"name": XLSX, "effect": "A"}]
-    text = host_text(messages, catalog, history)
-    assert CREATE_AFTER_FAILURE_RULE in text
-    assert CREATE_AFTER_FAILURE_URL_RULE not in text
 
 
 # --- finding 5: every typed URL may be read, up to MAX_FETCHES -------------------------------
@@ -358,8 +243,6 @@ def test_a_single_typed_url_keeps_the_measured_catalog(text):
     history = [fetch(url)]
     assert not unread_owner_urls(owner, history)
     assert names(next_catalog(catalog_with(XLSX), history, owner_urls=owner)) == [XLSX]
-    catalog = next_catalog(catalog_with(XLSX), history, owner_urls=owner)
-    assert CREATE_AFTER_READS_RULE in host_text(user(text), catalog, history)
 
 
 def test_search_hits_never_unlock_a_second_fetch():
@@ -391,27 +274,6 @@ def test_a_second_failed_fetch_still_spends_web_fetch():
     )
 
 
-def test_the_unread_url_rule_comes_before_compute_and_then_stops():
-    messages = user(TWO_URLS)
-    owner = latest_owner_urls(messages)
-    first = [fetch("https://a.vn/p")]
-    catalog = next_catalog(catalog_with(XLSX), first, True, owner_urls=owner)
-    text = host_text(messages, catalog, first)
-    assert UNREAD_URL in text and COMPUTE_RULE not in text
-    # The rule names the owner-typed page still to read, not the one already read.
-    assert "and https://b.vn/p is still unread" in text
-    both = [*first, fetch("https://b.vn/p")]
-    catalog = next_catalog(catalog_with(XLSX), both, True, owner_urls=owner)
-    text = host_text(messages, catalog, both)
-    assert UNREAD_URL not in text and COMPUTE_RULE in text
-    # A single typed URL never shows the rule.
-    single = user("Đọc https://a.vn/p rồi tạo file Excel")
-    catalog = next_catalog(
-        catalog_with(XLSX), first, True, owner_urls=owner_targets("")
-    )
-    assert UNREAD_URL not in host_text(single, catalog, first)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "refused, code",
@@ -439,16 +301,15 @@ async def test_two_typed_urls_are_both_read_and_refusals_stay(refused, code):
             answer("Đã tạo."),
         ]
     )
-    result = await AgentLoop(inference, registry, decision_only=True).run(
-        user(TWO_URLS)
-    )
+    result = await AgentLoop(inference, registry).run(user(TWO_URLS))
     assert [args.get("url") for name, args in executed if name == "web.fetch"] == [
         "https://a.vn/p",
         "https://b.vn/p",
     ]
     assert result.observations[1].code == code
-    assert inference.catalogs[1] == inference.catalogs[2] == ["web.fetch", XLSX]
-    assert inference.catalogs[3] == [XLSX]
+    for offered in inference.catalogs[1:3]:
+        assert {"web.fetch", XLSX} <= set(offered)
+    assert XLSX in inference.catalogs[3]
     assert [row["name"] for row in result.artifacts] == ["xlsx.out"]
     assert "[Host note" not in result.observations[-1].text
 
@@ -474,20 +335,6 @@ def test_a_creation_step_keeps_the_other_requested_kinds():
     )
 
 
-def test_the_next_file_rule_follows_a_creation_with_only_creation_left():
-    history = [{"tool": DOCX, "state": "completed"}]
-    catalog = next_catalog(catalog_with(DOCX, XLSX), history, more_files=True)
-    assert create_next_file(catalog, history)
-    text = host_text(
-        user("Tạo file Word báo cáo và file Excel số liệu"), catalog, history
-    )
-    assert CREATE_NEXT_FILE_RULE in text and CREATE_AFTER_READS_RULE not in text
-    assert not create_next_file((), history)
-    read = [{"tool": "web.search", "state": "completed"}, fetch("https://x.vn")]
-    assert not create_next_file(next_catalog(catalog_with(DOCX), read), read)
-    assert not create_next_file(catalog_with(DOCX), [])
-
-
 @pytest.mark.asyncio
 async def test_a_word_and_excel_request_creates_both_files():
     """Audit finding 6 through the loop: both files, and no host note."""
@@ -499,7 +346,7 @@ async def test_a_word_and_excel_request_creates_both_files():
             answer("Đã tạo hai tệp."),
         ]
     )
-    result = await AgentLoop(inference, registry, decision_only=True).run(
+    result = await AgentLoop(inference, registry).run(
         user(
             "Tạo một file Word báo cáo doanh thu quý 3 và một file Excel số liệu chi tiết"
         )
@@ -516,8 +363,10 @@ async def test_a_word_and_excel_request_creates_both_files():
 async def test_an_uncreated_requested_kind_is_named_for_the_reply():
     """Audit finding 6: the reply only saw "the file was created" for the Word step."""
     tools, registry, _ = registry_for(DOCX, XLSX, outcomes={})
-    inference = Scripted([call(DOCX, {"request": "Báo cáo"}), answer("Xong.")])
-    result = await AgentLoop(inference, registry, decision_only=True).run(
+    inference = Scripted(
+        [call(DOCX, {"request": "Báo cáo"}), answer("Xong."), answer("Xong.")]
+    )
+    result = await AgentLoop(inference, registry).run(
         user("Tạo một file Word báo cáo và một file Excel số liệu")
     )
     assert result.observations[0].text.endswith(unmade(XLSX))
@@ -531,8 +380,14 @@ async def test_a_read_then_answer_names_the_file_that_was_not_made():
     tools, registry, _ = registry_for(
         XLSX, outcomes={"web.search": [SimpleNamespace(text="[S1] x", urls=())]}
     )
-    inference = Scripted([call("web.search", {"query": "giá"}), answer("Giá là ...")])
-    result = await AgentLoop(inference, registry, decision_only=True).run(
+    inference = Scripted(
+        [
+            call("web.search", {"query": "giá"}),
+            answer("Giá là ..."),
+            answer("Giá là ..."),
+        ]
+    )
+    result = await AgentLoop(inference, registry).run(
         user("Tìm giá vàng rồi làm bảng Excel")
     )
     assert result.observations[0].text.endswith(unmade(XLSX))
@@ -546,36 +401,13 @@ async def test_no_note_without_a_request_for_a_file_or_without_an_executed_step(
         outcomes={"web.search": [SimpleNamespace(text="[S1] x", urls=())]}
     )
     inference = Scripted([call("web.search", {"query": "giá"}), answer("Giá là ...")])
-    result = await AgentLoop(inference, registry, decision_only=True).run(
-        user("Tìm giá vàng")
-    )
+    result = await AgentLoop(inference, registry).run(user("Tìm giá vàng"))
     assert "[Host note" not in result.observations[0].text
     _, registry, _ = registry_for(XLSX, outcomes={})
-    result = await AgentLoop(
-        Scripted([answer("...")]), registry, decision_only=True
-    ).run(user("Làm bảng Excel"))
+    result = await AgentLoop(Scripted([answer("..."), answer("...")]), registry).run(
+        user("Làm bảng Excel")
+    )
     assert result.observations == []
-
-
-@pytest.mark.asyncio
-async def test_a_second_file_after_a_failed_read_keeps_the_unsourced_note():
-    """The planner of the second file also learns that the read it depended on failed."""
-    tools, registry, _ = registry_for(
-        DOCX, XLSX, outcomes={"web.search": [error("web_search_provider_unavailable")]}
-    )
-    inference = Scripted(
-        [
-            call("web.search", {"query": "doanh thu"}),
-            call(DOCX, {"request": "Báo cáo doanh thu"}),
-            call(XLSX, {"request": "Số liệu doanh thu"}),
-            answer("Đã tạo."),
-        ]
-    )
-    await AgentLoop(inference, registry, decision_only=True).run(
-        user("Tìm doanh thu rồi tạo file Word báo cáo và file Excel số liệu")
-    )
-    assert [item[1].name for item in tools.calls] == ["docx", "xlsx"]
-    assert all(item[1].argument.endswith(UNSOURCED_NOTE) for item in tools.calls)
 
 
 # --- round 13 review: file names are not unread pages; alternatives ask for one file -------
@@ -614,20 +446,18 @@ def test_bare_hosts_stay_trusted_for_web_fetch():
     assert not latest_owner_urls(user(text))
 
 
-def test_a_typed_url_plus_a_file_name_keeps_the_measured_reads_rule():
-    """Round 13 review (a): web.fetch stayed offered with UNREAD_URL_RULE after the page."""
+def test_a_typed_url_plus_a_file_name_leaves_no_page_to_read():
+    """Round 13 review (a): web.fetch stayed offered after the page."""
     messages = user("Đọc https://sjc.com.vn/gia-vang rồi tạo file Excel giavang.xlsx")
     owner = latest_owner_urls(messages)
     history = [fetch("https://sjc.com.vn/gia-vang")]
     catalog = next_catalog(catalog_with(XLSX), history, owner_urls=owner)
     assert names(catalog) == [XLSX]
-    text = host_text(messages, catalog, history)
-    assert CREATE_AFTER_READS_RULE in text and UNREAD_URL not in text
 
 
 @pytest.mark.asyncio
 async def test_a_read_page_plus_a_file_name_creates_a_sourced_file():
-    """Round 13 review (a) through the loop: no bogus fetch, so no unsourced note."""
+    """Round 13 review (a) through the loop: no bogus fetch of the file name."""
     tools, registry, executed = registry_for(
         XLSX, outcomes={"web.fetch": [SimpleNamespace(text="SJC 80")]}
     )
@@ -638,34 +468,12 @@ async def test_a_read_page_plus_a_file_name_creates_a_sourced_file():
             answer("Đã tạo."),
         ]
     )
-    result = await AgentLoop(inference, registry, decision_only=True).run(
+    result = await AgentLoop(inference, registry).run(
         user("Đọc https://sjc.com.vn/gia-vang rồi tạo file Excel giavang.xlsx")
     )
-    assert inference.catalogs[1] == [XLSX]
+    assert XLSX in inference.catalogs[1]
     assert [name for name, _ in executed] == ["web.fetch", XLSX]
     assert [row["name"] for row in result.artifacts] == ["xlsx.out"]
-    assert not tools.calls[0][1].argument.endswith(UNSOURCED_NOTE)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Tìm giá vàng SJC hôm nay rồi tạo file giavang.xlsx",
-        "Tìm giá vàng SJC hôm nay rồi tạo file Excel",
-        "Tìm hướng dẫn Node.js rồi lập bảng Excel",
-        "Tìm giá vàng trên sjc.com.vn rồi lập bảng Excel",
-    ],
-)
-def test_a_failed_search_with_a_file_name_keeps_the_measured_failure_rule(text):
-    """Round 13 review (b): CREATE_AFTER_FAILURE_URL_RULE replaced §19 item 8's rule."""
-    messages = user(text)
-    history = [{"tool": "web.search", "state": "failed", "code": "search_rate_limited"}]
-    catalog = next_catalog(
-        catalog_with(XLSX), history, owner_urls=latest_owner_urls(messages)
-    )
-    text = host_text(messages, catalog, history)
-    assert CREATE_AFTER_FAILURE_RULE in text
-    assert CREATE_AFTER_FAILURE_URL_RULE not in text
 
 
 ALTERNATIVES = [
@@ -706,23 +514,10 @@ async def test_alternative_kinds_create_one_file_and_no_unmade_note(text):
     when the model answered, a note claiming the CSV file was also asked for."""
     _, registry, _ = registry_for(XLSX, CSV, outcomes={})
     inference = Scripted([call(XLSX, {"request": "Bảng giá vàng"}), answer("Đã tạo.")])
-    result = await AgentLoop(inference, registry, decision_only=True).run(user(text))
+    result = await AgentLoop(inference, registry).run(user(text))
     assert inference.catalogs[1] == []
     assert [row["name"] for row in result.artifacts] == ["xlsx.out"]
     assert all("[Host note" not in item.text for item in result.observations)
-
-
-def test_alternative_kinds_never_get_the_next_file_rule():
-    """Defence in depth: even a catalog holding the other kind gets no next-file order."""
-    history = [{"tool": XLSX, "state": "completed"}]
-    catalog = [{"name": CSV, "effect": "A"}]
-    assert create_next_file(catalog, history)
-    assert CREATE_NEXT_FILE_RULE not in host_text(
-        user(ALTERNATIVES[0]), catalog, history
-    )
-    assert CREATE_NEXT_FILE_RULE in host_text(
-        user("Tạo file Excel và file CSV bảng giá vàng"), catalog, history
-    )
 
 
 @pytest.mark.asyncio
@@ -731,8 +526,14 @@ async def test_alternative_kinds_with_no_file_are_named_as_alternatives():
     tools, registry, _ = registry_for(
         XLSX, CSV, outcomes={"web.search": [SimpleNamespace(text="[S1] x", urls=())]}
     )
-    inference = Scripted([call("web.search", {"query": "giá"}), answer("Giá là ...")])
-    result = await AgentLoop(inference, registry, decision_only=True).run(
+    inference = Scripted(
+        [
+            call("web.search", {"query": "giá"}),
+            answer("Giá là ..."),
+            answer("Giá là ..."),
+        ]
+    )
+    result = await AgentLoop(inference, registry).run(
         user("Tìm giá vàng rồi làm file Excel hoặc CSV")
     )
     note = UNMADE_NOTE.format(kinds="Excel (.xlsx) or CSV (.csv)")
@@ -752,7 +553,7 @@ async def test_a_declined_second_page_reaches_the_reply_as_unread():
     inference = Scripted(
         [call("web.fetch", {"url": "https://a.vn/p"}), answer("A là 10.")]
     )
-    result = await AgentLoop(inference, registry, decision_only=True).run(
+    result = await AgentLoop(inference, registry).run(
         user("Đọc https://a.vn/p, còn https://b.vn/p thì thôi")
     )
     assert [args.get("url") for name, args in executed if name == "web.fetch"] == [

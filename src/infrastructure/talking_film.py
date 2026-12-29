@@ -10,7 +10,8 @@ The model runs in ComfyUI, a separate program under GPL-3.0 whose Python files a
 digest. The sandbox has no network, no view of the home directory and a memory limit of its own: the
 program plans how much of the weights it keeps in RAM by that limit.
 
-With ASSISTANT_TALKING_FILM_ENABLED unset only the flag is read, and spoken clips are filmed as before.
+The app asks for it only when the silent video backend is ready. While a part of it is missing, the
+silent model films spoken clips.
 """
 
 import hashlib
@@ -20,12 +21,11 @@ from pathlib import Path
 
 from src.application.ports.media_generation import GenerationError
 from src.infrastructure import video_generation as video
-from src.infrastructure.lipsync import nvidia_devices, tools_present
+from src.infrastructure.audio_cpp import nvidia_devices, tools_present
 from src.infrastructure.model_store import store_root
 from src.infrastructure.script_environment import script_environment
 
 LOGGER = logging.getLogger(__name__)
-FLAG = "ASSISTANT_TALKING_FILM_ENABLED"
 MODEL_ID = "longcat-avatar-1.6"
 CONFIG_NAME = f"video-model-{MODEL_ID}.json"
 WORKER = video.ROOT / "scripts" / "talk_video_worker.py"
@@ -39,18 +39,12 @@ RECEIPT_KEYS = {
     *("seconds", "peak_cuda_reserved_mib", "peak_rss_mib"),
 }
 READINESS_REASONS = (
-    "talking_film_disabled",
     "talking_film_config_invalid",
     "talking_film_weights_missing",
     "talking_film_program_missing",
     "talking_film_environment_missing",
     "talking_film_sandbox_missing",
 )
-
-
-def flag_enabled(environ):
-    """Read the opt-in flag; only exactly "1" turns the talking film on."""
-    return environ.get(FLAG, "0") == "1"
 
 
 def check_config(value):
@@ -205,9 +199,7 @@ class TalkingFilm(video.WanVideoBackend):
         return self.environment
 
     def readiness(self):
-        """Report the first unmet prerequisite; with the flag off only the flag is read."""
-        if not flag_enabled(self.environ):
-            return video.VideoReadiness(False, "talking_film_disabled")
+        """Report the first unmet prerequisite as a finite reason, or "configured"."""
         try:
             config = self.config()
         except video.ConfigError:
@@ -343,7 +335,7 @@ class TalkingFilm(video.WanVideoBackend):
 
 
 def create_talking_film(environ=None, **options):
-    """Return (film or None, readiness); with the flag off only the flag is read."""
+    """Return (film or None, readiness): None while a part of it is missing."""
     film = TalkingFilm(environ=environ, **options)
     readiness = film.readiness()
     LOGGER.info(

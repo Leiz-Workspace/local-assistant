@@ -92,7 +92,7 @@ def restored(text):
     return text.replace(ESCAPED_LT, "<")
 
 
-def test_site_registry_lists_the_ten_bodies_and_the_grounded_precheck():
+def test_site_registry_lists_exactly_the_outbound_bodies():
     assert SITES == {
         "gateway_apply_template",
         "gateway_classifier",
@@ -105,7 +105,6 @@ def test_site_registry_lists_the_ten_bodies_and_the_grounded_precheck():
         "structured_excerpt",
         "core_vision_chat",
         "vision_ocr",
-        "grounded_precheck",
     }
     with pytest.raises(CoreRequestRejected) as error:
         seal_payload(body("x"), "unknown")

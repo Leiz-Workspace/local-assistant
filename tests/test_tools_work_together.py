@@ -57,7 +57,7 @@ class Registry:
 
 async def run(steps, effects, messages=ASK, texts=None):
     model, registry = Model(steps), Registry(effects, texts)
-    loop = AgentLoop(model, registry, mode="auto", engine="o3", decision_only=True)
+    loop = AgentLoop(model, registry)
     return await loop.run(messages), model, registry
 
 
@@ -197,7 +197,7 @@ async def test_what_the_loop_read_reaches_the_planner_of_the_file():
     model = Model(
         [("", [call("web.search", query="a")]), ("", [call(WORD)]), ("Xong.", [])]
     )
-    loop = AgentLoop(model, registry, mode="auto", engine="o3", decision_only=True)
+    loop = AgentLoop(model, registry)
     await loop.run([{"role": "user", "content": "Tìm lãi suất rồi viết file Word"}])
     made = SimpleNamespace(
         evidence=(),
@@ -225,10 +225,6 @@ async def test_a_preamble_beside_a_refused_search_is_not_the_answer():
     loop = AgentLoop(
         model,
         registry,
-        mode="auto",
-        engine="o3",
-        decision_only=True,
-        text_with_calls="continue",
     )
     result = await loop.run([{"role": "user", "content": "Làm slide về xuất khẩu gạo"}])
     assert registry.ran == ["web.search", DECK]

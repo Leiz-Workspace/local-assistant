@@ -1,4 +1,4 @@
-/** Live O2 agent steps in the web UI: event validation, step merging, Vietnamese labels, image thumbnails and media players (no DOM, unit-tested in Node). */
+/** Live agent steps in the web UI: event validation, step merging, Vietnamese labels, image thumbnails and media players (no DOM, unit-tested in Node). */
 import { agentStepMessage } from "./codes.js";
 import { CONNECTOR_APPROVAL_LABELS, CONNECTOR_CLASS_LABELS, CONNECTOR_DANGER_TEXT, CONNECTOR_TOOL_BADGES, connectorActionClass, isConnectorAction } from "./connector_tools.js";
 import { storableMemory } from "./memory.js";
@@ -6,8 +6,7 @@ import { AGENT_TOOLS } from "./tool_capabilities.js";
 
 // Same prefix as API in api.js; kept here so this module loads without the browser session client.
 export const API_ROOT = "/api/v1/harness";
-// The loop's absolute step ceiling: 20 for the O3 engine (ADR-212 §4), which also bounds O2's
-// six steps plus its rejected repeats. Rejected repeats of O3 still count, so the cap stays.
+// The loop's absolute step ceiling (ADR-212 §4); rejected repeats count too.
 export const MAX_AGENT_STEPS = 20;
 export const THUMBNAIL_MEDIA = Object.freeze(["image/png", "image/jpeg", "image/webp"]);
 // Larger images keep their card only; a thumbnail never downloads more than this.
@@ -18,7 +17,7 @@ export const PLAYER_MEDIA = Object.freeze({ "audio/mpeg": "audio", "audio/wav": 
 export const MAX_PLAYER_BYTES = 50 * 1024 * 1024;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-// O2 ids are integers; O3 ids are "<step>.<position>" with the same bounds (ADR-212 §3.2).
+// "<step>.<position>" (ADR-212 §3.2); a step the host runs itself has the bare step number.
 const CALL_ID = /^(?:[0-9]{1,3}|[0-9]{1,4}\.[0-9]{1,3})$/;
 const TOOL = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -152,7 +151,7 @@ export function normalizeConnectorApproval(payload) {
 }
 
 /**
- * Validate one O2 frame (`tool_call` or `tool_result`) into a step record, or null when it is malformed.
+ * Validate one agent frame (`tool_call` or `tool_result`) into a step record, or null when it is malformed.
  * Only closed fields are kept; anything else in the frame is dropped.
  */
 export function normalizeAgentEvent(event, payload) {
@@ -382,10 +381,10 @@ export function memoryApprovalNotice(message) {
 // --- connector approval cards (ADR-213 §18) ---------------------------------------------------------
 
 // Codes after which the same pending call can never be decided from this card: no buttons any more.
-const FINAL_CONNECTOR_CODES = new Set(["connector_action_not_found", "connector_action_expired", "connector_action_used", "connector_action_conversation_mismatch", "connector_actions_not_enabled"]);
+const FINAL_CONNECTOR_CODES = new Set(["connector_action_not_found", "connector_action_expired", "connector_action_used", "connector_action_conversation_mismatch"]);
 // Approve failures the server answers before it consumes the record: the call certainly did not run.
 // Any other approve failure (no reply, a 5xx, a malformed reply) may come after the call reached Google.
-const NOT_RUN_CODES = new Set(["connector_action_not_found", "connector_action_expired", "connector_action_conversation_mismatch", "connector_actions_not_enabled", "connector_disabled", "session_required", "ui_session_required"]);
+const NOT_RUN_CODES = new Set(["connector_action_not_found", "connector_action_expired", "connector_action_conversation_mismatch", "connector_disabled", "session_required", "ui_session_required"]);
 
 function actionPath(approval, action) {
   if (!plainObject(approval) || typeof approval.request_id !== "string" || !UUID.test(approval.request_id)) {

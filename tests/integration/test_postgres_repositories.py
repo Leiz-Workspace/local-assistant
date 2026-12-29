@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 
 import pytest
 from sqlalchemy import select
@@ -21,16 +20,15 @@ from src.infrastructure.repositories.message_repository import (
 from src.infrastructure.repositories.inference_run_repository import (
     PostgresInferenceRunRepository,
 )
+from tests.private_roots import ask_for_database
 
 
 @pytest.mark.asyncio
 async def test_postgres_repository_lifecycle() -> None:
-    database_url = os.environ.get("DATABASE_URL")
-
-    if not database_url:
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
 
-    engine = create_database_engine(database_url)
+    engine = create_database_engine()
     session_factory = create_session_factory(engine)
 
     conversation_id = None

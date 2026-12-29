@@ -86,7 +86,7 @@ def test_cli_docx_saves_the_artifact_and_assets_commands_find_it(
     first, second = auth_settings["tokens"]
     with client_for(tmp_path, core) as client:
         code, out, err = cli_on(
-            client, first, "docx", "Biên bản cuộc họp", "--save-to", str(saved)
+            client, first, "docx", "Tài liệu cuộc họp", "--save-to", str(saved)
         )
         assert code == 0, err
         assert "Tệp mới: Biên bản họp.docx" in err

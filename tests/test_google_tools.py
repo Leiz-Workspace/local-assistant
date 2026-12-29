@@ -1649,7 +1649,7 @@ async def test_a_gmail_read_through_the_loop_is_untrusted_and_network_tainting()
     inference = Scripted(
         [call("google.gmail.read", {"message_id": MESSAGE_ID}), answer("Xong.")]
     )
-    result = await AgentLoop(inference, registry, mode="auto").run(
+    result = await AgentLoop(inference, registry).run(
         [{"role": "user", "content": "đọc thư gmail mới nhất"}]
     )
     await turn.close()
@@ -1703,7 +1703,7 @@ async def test_every_google_read_taints_the_network(name, args, route, reply):
         ReadyTools(), runtime.owner, connectors=turn, connector_names=(name,)
     )
     inference = Scripted([call(name, args), answer("Xong.")])
-    result = await AgentLoop(inference, registry, mode="auto").run(
+    result = await AgentLoop(inference, registry).run(
         [{"role": "user", "content": "đọc giúp mình"}]
     )
     await turn.close()
@@ -1725,7 +1725,7 @@ async def test_a_calendar_read_taints_the_turn_and_the_network():
         connector_names=("google.calendar.list",),
     )
     inference = Scripted([call("google.calendar.list", {}), answer("Xong.")])
-    await AgentLoop(inference, registry, mode="auto").run(
+    await AgentLoop(inference, registry).run(
         [{"role": "user", "content": "lịch họp tuần này"}]
     )
     await turn.close()
@@ -1749,7 +1749,7 @@ async def test_a_drive_failure_reaches_the_step_as_its_finite_code():
     inference = Scripted(
         [call("google.drive.read_export", {"file_id": FILE_ID}), answer("Xong.")]
     )
-    result = await AgentLoop(inference, registry, mode="auto").run(
+    result = await AgentLoop(inference, registry).run(
         [{"role": "user", "content": "đọc tệp drive"}]
     )
     await turn.close()
@@ -1788,7 +1788,6 @@ def google_client(tmp_path, monkeypatch, turns, owner=None, **compose_args):
     from tests.test_agent_create_tools import AgentInference
     from tests.test_product_harness import PLAN_WORKSPACE, fixture_assets
 
-    monkeypatch.setenv("ASSISTANT_AGENT_LOOP", "auto")
     state = tmp_path / "state"
     state.mkdir(mode=0o700, exist_ok=True)
     root = tmp_path / "repo"
@@ -1866,7 +1865,7 @@ def test_a_built_connector_serves_the_workspace_owner_and_closes_on_shutdown(
             runtime = app.state.connector_runtime
             assert isinstance(runtime, GoogleConnectorRuntime)
             assert app.state.product_harness.connector_runtime is runtime
-            assert runtime.owner == owner and runtime.allow_actions is False
+            assert runtime.owner == owner and runtime.allow_actions is True
             assert chat(client, auth_settings, "Mấy giờ rồi?").status_code == 200
             response = chat(client, auth_settings, "Đọc thư gmail mới nhất")
             assert response.status_code == 200, response.text
@@ -1878,7 +1877,10 @@ def test_a_built_connector_serves_the_workspace_owner_and_closes_on_shutdown(
     assert again == plain
     # Nothing was called, so no transport was opened and no token was fetched.
     assert opened == [] and provider.fetched == 0
-    assert "product_connector_tools_enabled connector=google tools=9" in caplog.text
+    tools = len(R_TOOLS) + len(A_TOOLS) + len(W_TOOLS)
+    assert f"product_connector_tools_enabled connector=google tools={tools}" in (
+        caplog.text
+    )
 
 
 def test_a_connector_without_a_workspace_owner_offers_no_tools(

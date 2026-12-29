@@ -342,7 +342,7 @@ def test_reader_failures_map_to_finite_codes(harness, monkeypatch, error, expect
     """Every Office reader failure reaches the client as a code the UI explains."""
     client, settings = harness
 
-    def failing(source, operation="read", plan=None):
+    def failing(source, operation="read", plan=None, **_):
         """Stand in for the sandboxed workbook reader."""
         raise error
 
@@ -404,7 +404,7 @@ async def test_cancelling_an_office_read_waits_for_the_worker(monkeypatch):
     """A cancelled extraction returns only after the reader thread has finished."""
     release, started, finished = threading.Event(), threading.Event(), []
 
-    def blocking(source, operation="read", plan=None):
+    def blocking(source, operation="read", plan=None, **_):
         """Hold the reader until the test releases it."""
         started.set()
         release.wait(5)

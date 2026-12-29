@@ -78,6 +78,8 @@ CONNECTOR_ROUTES = {
     ("GET", STATUS),
     ("POST", DISCONNECT),
     ("GET", CALLBACK_PATH),
+    ("POST", PREFIX + "/connectors/actions/{action_id}/approve"),
+    ("POST", PREFIX + "/connectors/actions/{action_id}/reject"),
 }
 OWNER = UUID("3f2b8c4e-1d5a-4c7b-9e0f-a1b2c3d4e5f6")
 PLANTED = (CLIENT_SECRET, ACCESS, REFRESH, OLD_REFRESH, CODE)
@@ -1615,7 +1617,7 @@ def test_flag_off_keeps_routes_and_touches_neither_vault_nor_google(
 
 
 @pytest.mark.filterwarnings("ignore:Duplicate Operation ID:UserWarning")
-def test_flag_on_adds_exactly_the_four_connector_routes(monkeypatch):
+def test_flag_on_adds_exactly_the_six_connector_routes(monkeypatch):
     monkeypatch.delenv("ASSISTANT_CONNECTOR_GOOGLE_ENABLED", raising=False)
     baseline = route_set(compose(FastAPI()))
     monkeypatch.setenv("ASSISTANT_CONNECTOR_GOOGLE_ENABLED", "1")

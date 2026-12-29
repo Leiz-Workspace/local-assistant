@@ -193,7 +193,6 @@ def test_image_request_keeps_the_v1_defaults_and_option_keys():
         {"width": 1088},
         {"height": 1280},
         {"seconds": 2, "fps": 8},
-        {"speech_text": "xin chào"},
         {"consent": True},
         {"prompt": None},
         {"prompt": "   "},
@@ -203,7 +202,7 @@ def test_image_request_keeps_the_v1_defaults_and_option_keys():
     ],
 )
 def test_image_request_refuses_out_of_envelope_fields(override):
-    """Image keeps the v1 envelope and accepts no input, speech, consent, model or path."""
+    """Image keeps the v1 envelope and accepts no input, consent, model or path."""
     with pytest.raises(ValidationError):
         GenerationRequest.model_validate(
             {"kind": "image", "prompt": "fixture", **override}
@@ -240,7 +239,6 @@ def test_video_defaults_to_the_first_preset_and_presets_are_fixed():
         {"fps": 25},
         {"seconds": 0},
         {"prompt": None},
-        {"speech_text": "xin chào"},
         {"consent": True},
         {"inputs": [{"artifact_id": str(uuid4()), "role": "reference"}]},
         {
@@ -323,10 +321,11 @@ def test_inputs_refuse_extra_fields_duplicates_and_more_than_eleven():
         )
     with pytest.raises(ValidationError):
         GenerationRequest(
-            kind="lipsync",
-            consent=True,
-            speech_text="xin chào",
-            inputs=[media_input(uuid4(), "face") for _ in range(5)],
+            kind="video",
+            prompt="fixture",
+            seconds=2,
+            fps=16,
+            inputs=[media_input(uuid4(), "first_frame") for _ in range(5)],
         )
     with pytest.raises(ValidationError):
         GenerationRequest(
@@ -368,89 +367,43 @@ def test_image_edit_takes_one_to_ten_references_and_one_trailing_mask():
     "kind, roles, extra",
     [
         ("video", ["mask"], {"seconds": 2, "fps": 16}),
-        ("lipsync", ["face", "mask"], {"speech_text": "x", "consent": True}),
+        ("video", ["first_frame", "mask"], {"seconds": 2, "fps": 16}),
+        ("dialogue", ["mask"], {}),
         ("image", ["mask"], {}),
     ],
 )
 def test_mask_role_is_refused_outside_image_edit(kind, roles, extra):
     """Only an edit takes a mask; every other kind refuses the role."""
-    body = {"prompt": "x"} if kind != "lipsync" else {}
     with pytest.raises(ValidationError):
         GenerationRequest(
             kind=kind,
             inputs=[media_input(uuid4(), role) for role in roles],
-            **body,
+            prompt="x",
             **extra,
         )
 
 
 @pytest.mark.parametrize(
-    ("values", "valid"),
+    "body",
     [
-        ({"roles": ["face", "audio"], "consent": True}, True),
-        ({"roles": ["face"], "speech": True, "consent": True}, True),
-        ({"roles": ["face"], "speech": True, "consent": True, "prompt": "x"}, True),
-        ({"roles": ["face", "audio"], "speech": True, "consent": True}, False),
-        ({"roles": ["face"], "consent": True}, False),
-        ({"roles": ["face", "audio"]}, False),
-        ({"roles": ["audio"], "speech": True, "consent": True}, False),
-        ({"roles": ["face", "face"], "speech": True, "consent": True}, False),
-        ({"roles": ["face", "audio", "audio"], "consent": True}, False),
-        ({"roles": ["face", "reference"], "speech": True, "consent": True}, False),
-        ({"roles": ["face"], "speech": True, "consent": True, "fps": 25}, False),
-        ({"roles": ["face"], "speech": True, "consent": True, "width": 512}, False),
-        ({"roles": ["face"], "speech": True, "consent": True, "seconds": 3}, False),
+        {"kind": "speech", "prompt": "x"},
+        {"kind": "lipsync", "prompt": "x"},
+        {"kind": "image", "prompt": "x", "speech_text": "xin chào"},
+        {"kind": "dialogue", "prompt": "x", "speech_text": "xin chào"},
     ],
 )
-def test_lipsync_needs_one_face_one_voice_and_consent(values, valid):
-    """Lip sync takes exactly one face, one voice (audio input xor speech text) and consent."""
-    payload = {
-        "kind": "lipsync",
-        "inputs": [
-            {"artifact_id": str(uuid4()), "role": role} for role in values["roles"]
-        ],
-        "consent": values.get("consent", False),
-    }
-    if values.get("speech"):
-        payload["speech_text"] = "Xin chào các bạn"
-    for key in ("prompt", "fps", "width", "seconds"):
-        if key in values:
-            payload[key] = values[key]
-    if valid:
-        GenerationRequest.model_validate(payload)
-    else:
-        with pytest.raises(ValidationError):
-            GenerationRequest.model_validate(payload)
-
-
-@pytest.mark.parametrize(
-    "override",
-    [
-        {},
-        {"prompt": "x"},
-        {"width": 512},
-        {"seconds": 2},
-        {"consent": True},
-        {"inputs": [{"artifact_id": str(uuid4()), "role": "audio"}]},
-        {"speech_text": " "},
-        {"speech_text": "x" * 1201},
-    ],
-)
-def test_speech_takes_only_bounded_words_to_speak(override):
-    """Speech takes 1..1200 characters of text and nothing else (preset voice, no clone)."""
-    payload = {"kind": "speech", "speech_text": "Xin chào"}
-    payload.update(override)
-    if not override:
-        payload.pop("speech_text")
+def test_the_removed_kinds_and_their_field_are_refused(body):
+    """Speech files and lip sync no longer exist, nor does the text they read."""
     with pytest.raises(ValidationError):
-        GenerationRequest.model_validate(payload)
-    assert GenerationRequest(kind="speech", speech_text="x" * 1200).speech_text
+        GenerationRequest.model_validate(body)
+    for role in ("face", "audio"):
+        with pytest.raises(ValidationError):
+            MediaInput(artifact_id=str(uuid4()), role=role)
 
 
 def test_kind_limits_match_the_adr_227_envelope():
-    """Video and lip sync run at most 2400 s; images keep 930 s in memory; media is mp4/wav."""
+    """Video runs at most 2400 s; images keep 930 s."""
     assert KIND_LIMITS["video"].max_job_seconds == 2400
-    assert KIND_LIMITS["lipsync"].max_job_seconds == 2400
     assert KIND_LIMITS["image"].max_job_seconds == 930
     assert KIND_LIMITS["image_edit"].max_job_seconds == 930
     assert {kind: limit.suffix for kind, limit in KIND_LIMITS.items()} == {
@@ -458,8 +411,6 @@ def test_kind_limits_match_the_adr_227_envelope():
         "image_edit": "png",
         "video": "mp4",
         "dialogue": "mp4",
-        "lipsync": "mp4",
-        "speech": "wav",
     }
     # A spoken clip films several shots in one pause (ADR-235).
     assert KIND_LIMITS["dialogue"].max_job_seconds == 2700
@@ -467,7 +418,6 @@ def test_kind_limits_match_the_adr_227_envelope():
     assert not KIND_LIMITS["image"].persist and KIND_LIMITS["video"].persist
     # A silent clip over 5 seconds is joined from several shots (ADR-227 §17).
     assert KIND_LIMITS["video"].max_media_seconds == 30
-    assert KIND_LIMITS["lipsync"].max_media_seconds == 30
     assert all(limit.max_bytes <= 48 * 1024**2 for limit in KIND_LIMITS.values())
 
 
@@ -494,54 +444,42 @@ def test_media_duration_accepts_only_finite_positive_numbers(details, expected):
 # ---------------------------------------------------------------- flags and names
 
 
-def test_media_flags_default_off_and_only_exact_one_enables(caplog):
-    """Every v2 kind is off by default; only "1" turns one on; other values warn and stay off."""
-    assert media_flags.enabled_kinds({}) == {"image"}
-    assert media_flags.enabled_kinds(
-        {
-            "ASSISTANT_VIDEO_GENERATION_ENABLED": "0",
-            "ASSISTANT_SPEECH_SYNTHESIS_ENABLED": "",
-            "ASSISTANT_IMAGE_EDIT": "0",
-        }
-    ) == {"image"}
-    everything = media_flags.enabled_kinds(
-        {variable: "1" for variable in media_flags.KIND_FLAGS.values()}
-    )
-    assert everything == {"image", "image_edit", "video", "dialogue", "speech"}
-    # Lip sync was dropped (ADR-227 §16): its old flag admits nothing.
-    assert media_flags.enabled_kinds({"ASSISTANT_LIPSYNC_ENABLED": "1"}) == {"image"}
+def test_the_video_switch_admits_both_kinds_of_clip(caplog):
+    """Pictures and edits are always admitted; clips, silent and spoken, only with exactly 1."""
+    pictures = {"image", "image_edit"}
+    assert media_flags.enabled_kinds({}) == pictures
+    for value in ("", "0"):
+        assert media_flags.enabled_kinds({media_flags.VIDEO_ENV: value}) == pictures
+    assert media_flags.enabled_kinds({media_flags.VIDEO_ENV: "1"}) == {
+        *pictures,
+        "video",
+        "dialogue",
+    }
     caplog.set_level(logging.WARNING, logger=media_flags.__name__)
     for value in ("yes", "true", " 1", "1 # bật", "2"):
-        assert media_flags.enabled_kinds(
-            {"ASSISTANT_VIDEO_GENERATION_ENABLED": value}
-        ) == {"image"}
+        assert media_flags.enabled_kinds({media_flags.VIDEO_ENV: value}) == pictures
     assert (
         "media_flag_invalid variable=ASSISTANT_VIDEO_GENERATION_ENABLED" in caplog.text
     )
     assert media_flags.VIDEO_ENV == "ASSISTANT_VIDEO_GENERATION_ENABLED"
-    assert media_flags.IMAGE_EDIT_ENV == "ASSISTANT_IMAGE_EDIT"
 
 
 def test_media_flags_read_the_process_environment(monkeypatch):
-    """Without an explicit mapping the flags come from os.environ."""
-    for variable in media_flags.KIND_FLAGS.values():
-        monkeypatch.delenv(variable, raising=False)
-    assert media_flags.enabled_kinds() == {"image"}
-    monkeypatch.setenv("ASSISTANT_VIDEO_GENERATION_ENABLED", "1")
-    assert media_flags.enabled_kinds() == {"image", "video"}
+    """Without an explicit mapping the switch comes from os.environ."""
+    assert "video" not in media_flags.enabled_kinds()
+    monkeypatch.setenv(media_flags.VIDEO_ENV, "1")
+    assert {"video", "dialogue"} <= media_flags.enabled_kinds()
 
 
-def test_stack_guard_checks_the_media_flags_with_the_apps_values():
+def test_stack_guard_checks_the_video_switch_with_the_apps_values():
     """--features refuses the same values the app reads as off (feature_flag_invalid)."""
     from scripts import aevra_stack as guard
 
-    for variable in media_flags.KIND_FLAGS.values():
-        assert guard.APP_FLAGS[variable] == media_flags.FLAG_VALUES, variable
+    assert guard.APP_FLAGS[media_flags.VIDEO_ENV] == {"", "0", "1"}
     refused = guard.app_flag_refusals({"ASSISTANT_VIDEO_GENERATION_ENABLED": "yes"})
     assert [row.line() for row in refused] == [
         "code=feature_flag_invalid key=ASSISTANT_VIDEO_GENERATION_ENABLED"
     ]
-    assert guard.app_flag_refusals({"ASSISTANT_LIPSYNC_ENABLED": "0"}) == []
 
 
 @pytest.mark.parametrize(
@@ -765,43 +703,26 @@ async def test_input_removed_or_changed_before_the_read_fails_the_job(store, tmp
 
 
 @pytest.mark.asyncio
-async def test_lipsync_and_speech_results_are_kept_with_their_names(store, caplog):
-    """Lip sync reads a stored face video and logs consent; speech becomes a WAV artifact."""
+async def test_an_edit_logs_consent_and_never_the_words(store, caplog):
+    """A kept edit is named after the request; the log says consent and carries no prompt."""
     caplog.set_level(logging.INFO)
     owner = uuid4()
-    face = store.put(owner, MP4, name="mat.mp4", tool="video.generate")
-    lipsync = V2Backend(details={"duration_seconds": 12.5})
-    jobs = GenerationJobs(
-        asyncio.Lock(),
-        backends={"lipsync": lipsync, "speech": V2Backend(WAV, "audio/wav")},
-        enabled_kinds={"image", "lipsync", "speech"},
-        store=store,
-        prepare=screening(screened),
-        review=passthrough,
-    )
+    picture = store.put(owner, PNG, name="mat.png", tool="image.generate")
+    backend = V2Backend(PNG, "image/png", details={})
+    jobs = jobs_for("image_edit", backend, store)
     request = GenerationRequest(
-        kind="lipsync",
-        inputs=[media_input(face["id"], "face")],
-        speech_text="Xin chào PRIVATE-SPEECH-CANARY",
+        kind="image_edit",
+        inputs=[media_input(picture["id"], "reference")],
+        prompt="Đổi màu PRIVATE-EDIT-CANARY",
         consent=True,
     )
-    identifier = UUID(jobs.start(owner, request)["id"])
-    row = await finished(jobs, owner, identifier)
+    row = await finished(jobs, owner, UUID(jobs.start(owner, request)["id"]))
     assert row["state"] == "succeeded", row
-    assert row["name"] == "lipsync-xin-chao-private-speech-canary.mp4"
-    assert row["options"]["consent"] is True and "speech_text" not in row["options"]
-    assert lipsync.calls[0][1][0].media_type == "video/mp4"
+    assert row["name"] == "anh-sua-doi-mau-private-edit-canary.png"
+    assert row["options"]["consent"] is True and "prompt" not in row["options"]
+    assert backend.calls[0][1][0].media_type == "image/png"
     assert "consent=yes" in caplog.text
-    speech = UUID(
-        jobs.start(owner, GenerationRequest(kind="speech", speech_text="Xin chào"))[
-            "id"
-        ]
-    )
-    row = await finished(jobs, owner, speech)
-    assert row["state"] == "succeeded", row
-    assert row["name"] == "giong-xin-chao.wav"
-    assert store.get(owner, UUID(row["artifact_id"]))["media_type"] == "audio/wav"
-    assert "PRIVATE-SPEECH-CANARY" not in caplog.text
+    assert "PRIVATE-EDIT-CANARY" not in caplog.text
     await jobs.close()
 
 
@@ -809,6 +730,7 @@ async def test_lipsync_and_speech_results_are_kept_with_their_names(store, caplo
     ("content", "mime", "details", "override"),
     [
         (MP4, "video/webm", {"duration_seconds": 2}, {}),
+        (WAV, "audio/wav", {"duration_seconds": 2}, {}),
         (b"\x00" * 64, "video/mp4", {"duration_seconds": 2}, {}),
         (MP4, "video/mp4", {}, {}),
         (MP4, "video/mp4", {"duration_seconds": 2.6}, {}),
@@ -871,11 +793,10 @@ class SlowBackend:
 
 
 def test_job_seconds_caps_each_kind_and_accepts_a_per_kind_function():
-    """The backend bound is capped per kind (2400 s video/lipsync, 930 s images)."""
+    """The backend bound is capped per kind (2400 s video, 930 s images)."""
     assert job_seconds(SlowBackend(), "video") == 2400
-    assert job_seconds(SlowBackend(), "lipsync") == 2400
     assert job_seconds(SlowBackend(), "image") == 930
-    assert job_seconds(SlowBackend(), "speech") == 300
+    assert job_seconds(SlowBackend(), "dialogue") == 2700
     assert job_seconds(SlowBackend()) == 930
 
     class PerKind:
@@ -884,7 +805,7 @@ def test_job_seconds_caps_each_kind_and_accepts_a_per_kind_function():
 
     assert job_seconds(PerKind(), "video") == 1800
     assert job_seconds(PerKind(), "image") == 600
-    assert job_seconds(PerKind(), "lipsync") == generation.DEFAULT_JOB_SECONDS
+    assert job_seconds(PerKind(), "dialogue") == generation.DEFAULT_JOB_SECONDS
     for odd in (True, 0, -5, float("nan"), float("inf"), "900", None):
         backend = type("Odd", (), {"timeout_seconds": odd})()
         assert job_seconds(backend, "video") == generation.DEFAULT_JOB_SECONDS
@@ -1141,11 +1062,10 @@ def harness_app(tmp_path):
 
 @pytest.mark.parametrize("flag", ["0", "1"])
 def test_api_refuses_v2_kinds_without_a_wired_backend(
-    auth_settings, tmp_path, monkeypatch, flag
+    auth_settings, tmp_path, private_home, monkeypatch, flag
 ):
-    """Flags alone wire nothing: every v2 kind answers 503 and no job is kept."""
-    for variable in media_flags.KIND_FLAGS.values():
-        monkeypatch.setenv(variable, flag)
+    """The switch alone wires nothing: every v2 kind answers 503 and no job is kept."""
+    monkeypatch.setenv(media_flags.VIDEO_ENV, flag)
     app = harness_app(tmp_path)
     face = str(uuid4())
     bodies = [
@@ -1155,13 +1075,7 @@ def test_api_refuses_v2_kinds_without_a_wired_backend(
             "prompt": "x",
             "inputs": [{"artifact_id": face, "role": "reference"}],
         },
-        {
-            "kind": "lipsync",
-            "inputs": [{"artifact_id": face, "role": "face"}],
-            "speech_text": "xin chào",
-            "consent": True,
-        },
-        {"kind": "speech", "speech_text": "xin chào"},
+        {"kind": "dialogue", "prompt": "x"},
     ]
     with TestClient(
         app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
@@ -1186,20 +1100,26 @@ def test_api_refuses_v2_kinds_without_a_wired_backend(
             },
         )
         assert invalid.status_code == 422
+        for kind in ("speech", "lipsync"):
+            removed = client.post(
+                PREFIX + "/generations",
+                headers=headers,
+                json={"kind": kind, "speech_text": "xin chào"},
+            )
+            assert removed.status_code == 422
         assert client.get(PREFIX + "/generations", headers=headers).json() == []
 
 
-def test_compose_safety_on_translation_off_still_runs_the_l0_screen(
-    auth_settings, tmp_path, monkeypatch
+def test_the_composed_app_screens_every_media_prompt(
+    auth_settings, tmp_path, private_home, monkeypatch
 ):
-    """ASSISTANT_MEDIA_SAFETY=1 with translation at its default off: video still gets L0.
+    """The screen, the input check and the review are always wired, whatever old values say.
 
-    /image keeps its legacy path (no translator in app.state), but generation jobs get a
-    screen-only CORE call; a refused prompt never reaches the backend.
+    A refused prompt never reaches the backend.
     """
-    monkeypatch.setenv("ASSISTANT_MEDIA_SAFETY", "1")
-    monkeypatch.delenv("ASSISTANT_MEDIA_PROMPT_TRANSLATE", raising=False)
-    monkeypatch.setenv(media_flags.KIND_FLAGS["video"], "1")
+    for name in ("MEDIA_SAFETY", "MEDIA_PROMPT_TRANSLATE", "MEDIA_AI_LABEL"):
+        monkeypatch.setenv(f"ASSISTANT_{name}", "off")
+    monkeypatch.setenv(media_flags.VIDEO_ENV, "1")
     calls = []
 
     class PlanningInference(FixtureInference):
@@ -1225,7 +1145,9 @@ def test_compose_safety_on_translation_off_still_runs_the_l0_screen(
     ) as client:
         state = client.app.state
         jobs = state.generation_jobs
-        assert state.media_prompt is None and state.media_review is not None
+        assert state.media_prompt is not None
+        assert jobs.review == state.media_review.review
+        assert jobs.screen == state.media_review.screen_inputs
         assert jobs.prepare.screens_prompts is True
         backend = V2Backend()
         jobs.backends["video"] = backend
@@ -1251,23 +1173,37 @@ def test_compose_safety_on_translation_off_still_runs_the_l0_screen(
             "code": "media_prompt_refused"
         }
         assert backend.calls == [] and len(calls) == 1
-        assert "only the safety screen" in calls[0][0]["content"]
+        assert "Safety screen" in calls[0][0]["content"]
 
 
-def test_compose_safety_on_without_core_screen_keeps_screened_kinds_off(
-    tmp_path, monkeypatch
+def test_the_composed_app_without_a_core_screen_makes_nothing(
+    auth_settings, tmp_path, private_home, monkeypatch
 ):
-    """Without a CORE structured call there is no L0, so video and speech stay unavailable."""
-    monkeypatch.setenv("ASSISTANT_MEDIA_SAFETY", "1")
-    monkeypatch.delenv("ASSISTANT_MEDIA_PROMPT_TRANSLATE", raising=False)
-    for kind in ("video", "speech"):
-        monkeypatch.setenv(media_flags.KIND_FLAGS[kind], "1")
+    """Without a CORE structured call there is no L0: pictures, edits and clips are refused."""
+    monkeypatch.setenv(media_flags.VIDEO_ENV, "1")
     app = harness_app(tmp_path)
-    with TestClient(app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)):
+    with TestClient(
+        app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
+    ) as client:
         jobs = app.state.generation_jobs
-        jobs.backends.update(video=V2Backend(), speech=V2Backend(WAV, "audio/wav"))
+        drawn = LegacyImageBackend()
+        jobs.backends.update(image=drawn, image_edit=V2Backend(), video=V2Backend())
+        assert app.state.media_prompt is None
         assert getattr(jobs.prepare, "screens_prompts", False) is False
-        assert not jobs.available("video") and not jobs.available("speech")
+        assert not jobs.available("video") and not jobs.available("image_edit")
+        headers = bearer(auth_settings)
+        created = client.post(
+            PREFIX + "/generations",
+            headers=headers,
+            json={"kind": "image", "prompt": "x"},
+        )
+        assert created.status_code == 200, created.text
+        url = PREFIX + f"/generations/{created.json()['id']}"
+        deadline = time.monotonic() + 10
+        while (row := client.get(url, headers=headers).json())["state"] != "failed":
+            assert time.monotonic() < deadline and row["state"] != "succeeded"
+            time.sleep(0.02)
+        assert row["error"] == {"code": "media_prompt_failed"} and drawn.calls == 0
 
 
 def test_api_downloads_a_stored_video_only_for_its_owner(auth_settings, tmp_path):

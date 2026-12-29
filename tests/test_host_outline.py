@@ -14,7 +14,6 @@ import pytest
 from docx import Document
 
 from apps.harness import code_tool
-from apps.harness.assistant_flags import AGENT_FILE_CODE_ENV
 from apps.harness.code_tool import OUTLINE_BYTES, host_outline
 from src.application.services.assistant_prompt import (
     FILES_TASK_NOTE,
@@ -246,16 +245,9 @@ def test_invalid_outline_refused():
         asyncio.run(compose([], {"text": "x"}))
 
 
-def outline_turn(auth_settings, tmp_path, monkeypatch, *, flag=True, engine="o3"):
+def outline_turn(auth_settings, tmp_path, monkeypatch):
     """One files-layout turn on the route; returns the runner, the agent_call options and body."""
-    if flag:
-        monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
-    else:
-        monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
-    monkeypatch.setenv("ASSISTANT_AGENT_ENGINE", engine)
-    client, inference = agent_client(
-        tmp_path, monkeypatch, [{"action": "answer"}], documents=False, image=False
-    )
+    client, inference = agent_client(tmp_path, monkeypatch, [])
     seen = []
 
     async def agent_call(conversation, *, tools, thinking, **options):
@@ -284,24 +276,10 @@ def test_not_recorded_as_proposal(auth_settings, tmp_path, monkeypatch):
     options, tools = seen[0]
     assert options["host_outline"]["earlier"] is True
     assert OLD_PHONE in options["host_outline"]["text"]
-    assert "code.run" in tools
+    assert "file.edit_plan" in tools
     events = {event for event, _ in frames(body)}
     assert "tool_call" not in events and "tool_result" not in events
     assert stored == []
-
-
-def test_absent_flag_off_or_no_files(auth_settings, tmp_path, monkeypatch):
-    """Flag off: no outline run; the O2 engine (no agent_call) runs none either.
-
-    A turn with no Office input runs none: test_absent_without_office_input_or_runner.
-    """
-    runner, seen, _, _ = outline_turn(auth_settings, tmp_path, monkeypatch, flag=False)
-    assert runner.calls == [] and all("host_outline" not in o for o, _ in seen)
-    (tmp_path / "o2").mkdir()
-    runner, seen, _, _ = outline_turn(
-        auth_settings, tmp_path / "o2", monkeypatch, engine="o2"
-    )
-    assert not any("aevra_office" in code for code, _, _ in runner.calls)
 
 
 def test_code_input_earlier_is_not_compared():

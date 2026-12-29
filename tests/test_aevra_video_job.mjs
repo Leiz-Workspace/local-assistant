@@ -226,7 +226,7 @@ const PYTHON_CODES = [
 const NOT_CODES = /_released$|_release_failed$|_granted$|_still_alive$|_probe_failed$|_sink_failed$|cleanup_incomplete$|^generation_job$|^media_type$/;
 
 test("every code of the server and every /status reason has Vietnamese text", () => {
-  const codes = new Set(["approval_rejected", "approval_expired", "approval_unavailable", "gpu_jobs_closed", "gpu_broker_unavailable", "gpu_broker_busy", "gpu_exclusive_disabled", "gpu_job_failed", "gpu_job_timeout", "gpu_job_memory_floor", "gpu_exclusive_voice_resident", "core_resume_failed", "measurement_lock_held", "worker_failed", "media_safety_disabled", "generation_capability_unavailable", "generation_capacity", "generation_not_found", "media_prompt_refused", "media_prompt_failed", "media_consent_required", "invalid_request", "video_picture_pending", "video_shots_failed", "video_picture_too_long"]);
+  const codes = new Set(["approval_rejected", "approval_expired", "approval_unavailable", "gpu_jobs_closed", "gpu_broker_unavailable", "gpu_broker_busy", "gpu_exclusive_disabled", "gpu_job_failed", "gpu_job_timeout", "gpu_job_memory_floor", "gpu_exclusive_voice_resident", "core_resume_failed", "measurement_lock_held", "worker_failed", "generation_capability_unavailable", "generation_capacity", "generation_not_found", "media_prompt_refused", "media_prompt_failed", "media_consent_required", "invalid_request", "video_picture_pending", "video_shots_failed", "video_picture_too_long"]);
   for (const [file, pattern] of PYTHON_CODES) for (const [, code] of source(file).matchAll(pattern)) if (!NOT_CODES.test(code)) codes.add(code);
   assert.ok(codes.size > 60);
   for (const code of codes) {
@@ -506,7 +506,7 @@ test("the spoken clip part of the capability is read with its own reason", () =>
 test("a spoken clip asks for no length and no picture", () => {
   const wanted = { prompt: " Bố và mẹ nói chuyện ", width: 832, height: 480, seconds: 5, talk: true, capability: TALKING };
   assert.deepEqual(videoRequest(wanted), { body: { kind: "dialogue", prompt: "Bố và mẹ nói chuyện", width: 832, height: 480 } });
-  assert.deepEqual(videoRequest({ ...wanted, capability: READY }), { error: "dialogue_video_disabled" });
+  assert.deepEqual(videoRequest({ ...wanted, capability: READY }), { error: "video_unavailable" });
   assert.equal(videoRequest({ ...wanted, talk: false }).body.kind, "video");
   assert.equal(videoRequest({ ...wanted, width: 1280, height: 704 }).error, "video_options_invalid");
 });

@@ -2,13 +2,12 @@
  * Image edit (ADR-227 WP14): the "Sửa ảnh" action on an image artifact. No DOM access, so Node
  * tests can import it.
  *
- * /status carries an image_edit block only while the server wires an edit backend
- * (ASSISTANT_IMAGE_EDIT=1 with a FLUX image model); without it the page offers nothing. An edit
+ * /status carries an image_edit block only while the server wires an edit backend (picture
+ * creation with a FLUX image model); without it the page offers nothing. An edit
  * is one POST /generations of kind image_edit with the artifact as the first reference, the
  * owner's consent card (required for every edit: the picture may show a real person) and a size
  * derived from the picture. The job is then followed through GET /generations/{id}; the edited
- * PNG is kept as a new artifact; its AI label follows the host setting ASSISTANT_MEDIA_AI_LABEL
- * (off by default, owner decision O5), so the UI promises no label.
+ * PNG is kept as a new artifact without an AI label, so the UI promises none.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -40,7 +39,7 @@ export const STATE_TEXT = Object.freeze({
 export const EDIT_ERRORS = Object.freeze({
   edit_reference_limit: "Mô hình ảnh hiện tại không nhận nhiều ảnh tham chiếu đến vậy.",
   edit_mask_invalid: "Mặt nạ phải là PNG cùng kích thước với ảnh gốc và có vùng trắng để sửa.",
-  edit_capability_missing: "Máy chủ chưa bật sửa ảnh (cần ASSISTANT_IMAGE_EDIT=1 và mô hình FLUX).",
+  edit_capability_missing: "Máy chủ chưa bật sửa ảnh (cần tạo ảnh và mô hình FLUX).",
   edit_prompt_required: "Hãy mô tả cần sửa gì trong ảnh.",
   edit_prompt_too_long: `Mô tả dài quá ${PROMPT_CHARS} ký tự.`,
   edit_consent_required: "Cần xác nhận quyền dùng ảnh trước khi sửa.",

@@ -381,6 +381,7 @@ function validAttachment(item) {
     && (item.fileId === undefined || item.fileId === null || keptFileId(item.fileId) !== null);
 }
 
+// "claude" is no longer a scope; conversations kept from before may still hold it.
 const SKILL_SCOPES = new Set(["user", "workspace", "claude"]);
 const SKILL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 
@@ -468,7 +469,7 @@ const plain = (value) => Boolean(value) && typeof value === "object" && !Array.i
 const USAGE_NUMBERS = ["schema_version", "context_size", "input_limit", "input_tokens", "untrimmed_tokens", "percent_used", "output_reserve", "output_max", "context_reserve", "autocompact_buffer", "free", "trimmed_pairs"];
 const USAGE_FLAGS = ["exact", "probe", "preset_assumed", "fallback"];
 const CATEGORY_IDS = new Set(["system", "instructions", "memory", "skills", "tools", "summary", "messages", "evidence", "mcp"]);
-const CHILD_IDS = new Set(["aevra_md", "conversation_system", "history", "tool_stubs", "current", "evidence", "skill_catalog"]);
+const CHILD_IDS = new Set(["aevra_md", "conversation_system", "history", "tool_stubs", "current", "evidence"]);
 const EVIDENCE_KINDS = new Set(["attachment", "tool_result", "source"]);
 const tokens = (value) => (value === null || isAmount(value) ? value : null);
 
@@ -498,11 +499,7 @@ function pickUsage(usage) {
     })) } : {}),
   })) : null;
   out.decision = plain(usage.decision) && isAmount(usage.decision.input_tokens) && isAmount(usage.decision.tools_tokens)
-    ? { input_tokens: usage.decision.input_tokens, tools_tokens: usage.decision.tools_tokens, ...(isAmount(usage.decision.skill_catalog_tokens) ? { skill_catalog_tokens: usage.decision.skill_catalog_tokens } : {}) } : null;
-  // The step-0 router's own meter row (ADR-210 §10.4), outside the answer's total.
-  if (plain(usage.router) && isAmount(usage.router.prompt_n)) {
-    out.router = { prompt_n: usage.router.prompt_n, ...(isAmount(usage.router.cache_n) ? { cache_n: usage.router.cache_n } : {}), ...(isAmount(usage.router.completion_n) ? { completion_n: usage.router.completion_n } : {}), ...(isAmount(usage.router.seconds) ? { seconds: usage.router.seconds } : {}) };
-  }
+    ? { input_tokens: usage.decision.input_tokens, tools_tokens: usage.decision.tools_tokens } : null;
   return out;
 }
 

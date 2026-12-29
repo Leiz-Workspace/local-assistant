@@ -1,4 +1,4 @@
-"""The code.run inputs of a turn: kept and inline data files, the files enum and the host line.
+"""The code.run inputs of a turn: kept and inline data files and the files enum.
 
 Live CORE 2026-12-09 (docs/P4_CODE_DOCS_RAG_RESULT.md): without a data file the model filled
 files with an invented UUID; an inline CSV never offered code.run; a kept CSV whose evidence
@@ -15,17 +15,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from apps.harness import routes
-from apps.harness.inference import (
-    CODE_INPUTS_HEAD,
-    CODE_RUN_RULE,
-    build_action_request,
-    code_inputs_line,
-)
-from src.application.services.agent_loop import (
-    AgentLoop,
-    build_action_schema,
-    next_catalog,
-)
+from src.application.services.agent_loop import AgentLoop
 from src.application.services.code_intent import (
     CodeInput,
     code_inputs,
@@ -103,11 +93,6 @@ def test_a_turn_without_data_files_offers_code_run_without_files(store):
     assert entry["args"] == ARGS_SCHEMAS["code.run"]
     assert set(entry["args"]["properties"]) == {"code"}
     assert entry["args"]["additionalProperties"] is False
-    assert "inputs" not in entry
-    (variant,) = build_action_schema([entry])["properties"]["action"]["anyOf"][0][
-        "properties"
-    ]["call"]["anyOf"]
-    assert set(variant["properties"]["args"]["properties"]) == {"code"}
     # A prose attachment or a pdf gives no input either.
     body = SimpleNamespace(
         attachments=[attachment("notes.txt"), attachment("a.pdf", file_id=uuid4())]
@@ -130,9 +115,6 @@ def test_a_kept_file_gives_an_enum_of_its_id(store):
     entry = code_entry(registry_with(FakeRunner(), store, inputs))
     assert entry["args"]["properties"]["files"]["items"] == {"enum": [row["id"]]}
     assert entry["args"]["required"] == ["code"]
-    assert entry["inputs"] == [
-        {"id": row["id"], "name": "sales.csv", "size": row["size"]}
-    ]
     # Another owner's file id, or no artifact store, lists nothing.
     assert routes.turn_code_inputs(request_with(store), other, body) == ()
     assert routes.turn_code_inputs(request_with(None), owner, body) == ()
@@ -316,45 +298,10 @@ async def test_an_invented_id_is_rejected_and_nothing_runs(store):
         assert runner.calls == []
 
 
-# --- the decision request line -----------------------------------------------------------------
+# --- the catalog -----------------------------------------------------------------
 
 
-def request_text(catalog, history=()):
-    content, schema, evidence = build_action_request(
-        [{"role": "user", "content": PROMPT}], catalog=catalog, action_history=history
-    )
-    return content[-1]["content"], schema, evidence
-
-
-def test_the_decision_request_lists_the_inputs_only_when_code_run_is_offered(store):
-    owner = uuid4()
-    row = store.put(
-        owner, b"a,b\n1,2\n", name="kept.csv", kind="files", source="upload"
-    )
-    inputs = code_inputs(
-        [attachment("sales.csv"), attachment("kept.csv", "-", UUID(row["id"]))],
-        lambda file_id: ("kept.csv", row["size"]),
-    )
-    catalog = registry_with(FakeRunner(), store, inputs).catalog()
-    line = code_inputs_line(catalog)
-    assert line == (
-        CODE_INPUTS_HEAD
-        + f'inline-1 = "sales.csv" ({len(SALES.encode())} bytes); '
-        + f'{row["id"]} = "kept.csv" ({row["size"]} bytes)'
-    )
-    assert "\n" not in line
-    text, _, _ = request_text(catalog)
-    assert text.count(CODE_INPUTS_HEAD) == 1
-    assert CODE_RUN_RULE + "\n\n" + line in text
-    # After a failed run code.run is offered again, and so is the line.
-    failed = [{"tool": "code.run", "state": "completed", "code_failed": True}]
-    assert line in request_text(next_catalog(catalog, failed), failed)[0]
-    # After a clean run code.run is spent: no line.
-    clean = [{"tool": "code.run", "state": "completed"}]
-    assert CODE_INPUTS_HEAD not in request_text(next_catalog(catalog, clean), clean)[0]
-
-
-def test_requests_without_an_offered_code_run_keep_their_bytes(store):
+def test_a_catalog_without_an_offered_code_run_is_unchanged(store):
     inputs = code_inputs([attachment("sales.csv")])
     plain = registry_with(None, store, requested=False).catalog()
     for catalog in (
@@ -363,15 +310,9 @@ def test_requests_without_an_offered_code_run_keep_their_bytes(store):
         registry_with(None, store, inputs).catalog(),
     ):
         assert catalog == plain
-        assert request_text(catalog) == request_text(plain)
-    # code.run offered without inputs: no line, and its schema has no files.
-    bare = registry_with(FakeRunner(), store).catalog()
-    text, schema, _ = request_text(bare)
-    assert CODE_INPUTS_HEAD not in text and CODE_RUN_RULE in text
-    assert "files" not in json.dumps(schema)
-    # A catalog entry without well-formed inputs gives no line.
-    assert code_inputs_line([{"name": "code.run", "inputs": [{"id": 1}]}]) is None
-    assert code_inputs_line([{"name": "calc", "inputs": [{"id": "x"}]}]) is None
+    # code.run offered without inputs: its schema has no files.
+    bare = code_entry(registry_with(FakeRunner(), store))
+    assert set(bare["args"]["properties"]) == {"code"}
 
 
 # --- materialization on the real sandbox -------------------------------------------------------
@@ -463,16 +404,14 @@ def test_chat_stream_runs_code_on_an_inline_csv(
             call("code.run", {"code": SUM_BY_REGION, "files": ["inline-1"]}),
             answer("Xong."),
         ],
-        documents=False,
-        image=False,
     )
-    entries, original = [], inference.action
+    entries, original = [], inference.agent_call
 
-    async def action(messages, *, catalog=(), **options):
-        entries.append([dict(item) for item in catalog])
-        return await original(messages, catalog=catalog, **options)
+    async def agent_call(messages, *, tools=(), **options):
+        entries.append([item["function"] for item in tools])
+        return await original(messages, tools=tools, **options)
 
-    inference.action = action
+    inference.agent_call = agent_call
     caplog.set_level(logging.DEBUG)
     with client:
         runner = asyncio.run(probed_runner(minimal_venv))
@@ -487,10 +426,8 @@ def test_chat_stream_runs_code_on_an_inline_csv(
         )
     assert response.status_code == 200, response.text
     (entry,) = [item for item in entries[0] if item["name"] == "code.run"]
-    assert entry["args"]["properties"]["files"]["items"] == {"enum": ["inline-1"]}
-    assert entry["inputs"] == [
-        {"id": "inline-1", "name": "sales.csv", "size": len(SALES.encode())}
-    ]
+    files = entry["parameters"]["properties"]["files"]
+    assert files["items"] == {"enum": ["inline-1"]}
     result = json.loads(
         next(data for kind, data in frames(response.text) if kind == "tool_result")
     )

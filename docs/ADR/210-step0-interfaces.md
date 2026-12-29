@@ -1,5 +1,7 @@
 # ADR-210 step 0: shared interfaces (to be folded into ADR-210)
 
+> **2026-12-29: partly removed by [ADR-248](248-fewer-switches.md);** see the note at the top of ADR-210.
+
 Status: landed in the worktree on branch `feat/aevra-p5-skills-router` (base P4 `e3ec571`), not committed.
 Scope: the names and signatures that agents A, B, C and D import from each other, so they can work in parallel. Every item is inert: no request, catalog, schema or route changes. `benchmarks/tests/test_tpe2_request_identity_p4.py` stays green.
 

@@ -2,14 +2,6 @@
 
 import pytest
 
-from apps.harness.inference import (
-    ACTION_POLICY,
-    CREATE_ACTION_POLICY,
-    CREATE_FORMAT_RULE,
-    CREATE_TOOL_NAMES,
-    build_action_request,
-    decision_tokens,
-)
 from benchmarks.scripts import tpe2_production_o2 as runner
 from src.application.services.agent_loop import CREATION_KINDS
 from src.application.services.capabilities import CREATE_ORDER
@@ -129,7 +121,7 @@ def test_no_tpe2_runner_prompt_asks_for_a_pdf_or_deck():
     assert asked == []
 
 
-def test_registry_loop_and_inference_name_the_same_creation_tools():
+def test_registry_and_loop_name_the_same_creation_tools():
     """The new tools are appended after image.generate, so the measured order does not move."""
     assert list(CREATE_TOOLS)[-3:] == [PDF, PPTX, "music.generate"]
     assert list(CREATE_TOOLS)[:5] == [
@@ -140,7 +132,7 @@ def test_registry_loop_and_inference_name_the_same_creation_tools():
         "image.generate",
     ]
     assert CREATE_TOOLS[PDF] == "pdf" and CREATE_TOOLS[PPTX] == "pptx"
-    assert set(CREATE_TOOLS) == set(CREATE_DESCRIPTIONS) == set(CREATE_TOOL_NAMES)
+    assert set(CREATE_TOOLS) == set(CREATE_DESCRIPTIONS)
     assert set(CREATION_KINDS) == set(CREATE_TOOLS)
     # All of them come from the capability registry's CREATE_ORDER (ADR-210 §8.2).
     assert list(CREATE_TOOLS) == list(CREATE_DESCRIPTIONS) == list(CREATE_ORDER)
@@ -148,41 +140,3 @@ def test_registry_loop_and_inference_name_the_same_creation_tools():
     assert CREATION_KINDS[PDF] == "PDF (.pdf)"
     assert CREATION_KINDS[PPTX] == "PowerPoint (.pptx)"
     assert MAX_CREATE_ITEMS == 5
-
-
-def item(name, effect="A"):
-    """Return one catalog entry."""
-    return {"name": name, "effect": effect, "description": CREATE_DESCRIPTIONS[name]}
-
-
-def final_text(catalog):
-    """Return the host text appended to the final user message for one catalog."""
-    content, _, _ = build_action_request(
-        [{"role": "user", "content": "Tạo slide giới thiệu Aevra"}], catalog=catalog
-    )
-    return content[-1]["content"]
-
-
-def test_format_rule_follows_the_policy_only_when_pdf_or_pptx_is_offered():
-    """CREATE_FORMAT_RULE comes right after the creation policy, and only with pdf/pptx."""
-    assert CREATE_FORMAT_RULE.startswith("[Host: file formats]\n")
-    for name in (PDF, PPTX):
-        text = final_text([item(name)])
-        assert CREATE_ACTION_POLICY + "\n\n" + CREATE_FORMAT_RULE in text
-        assert text.count(CREATE_FORMAT_RULE) == 1
-        assert decision_tokens([item(name)]) is None
-    for catalog in ([item("doc.create_docx")], []):
-        assert CREATE_FORMAT_RULE not in final_text(catalog)
-    assert ACTION_POLICY in final_text([])
-
-
-def test_format_rule_text_is_pinned():
-    """The exact rule text of ADR-209 §8.3."""
-    assert CREATE_FORMAT_RULE == (
-        "[Host: file formats]\n"
-        "To create a new PDF document call doc.create_pdf; to create a new PowerPoint slide "
-        "deck call deck.create_pptx. Pass the user's full request, with every fact, figure "
-        "and source URL the file needs. Tạo tệp PDF mới -> gọi doc.create_pdf; tạo bài "
-        "trình chiếu PowerPoint mới -> gọi deck.create_pptx, đưa đủ yêu cầu và dữ kiện vào "
-        "request."
-    )

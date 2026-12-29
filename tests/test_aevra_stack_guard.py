@@ -18,7 +18,6 @@ import sys
 import threading
 import time
 import types
-import uuid
 from pathlib import Path
 
 import pytest
@@ -27,6 +26,7 @@ import yaml
 from apps.api.runtime.presets import CONTEXT_LADDER, CONTEXT_SIZE
 from scripts import aevra_stack as guard
 from scripts.aevra_stack import Container, Unit
+from src.application.services import switches
 
 ROOT = Path(__file__).resolve().parents[1]
 GIB = 1024 * 1024
@@ -232,7 +232,7 @@ def layout(tmp_path):
     secrets.mkdir(mode=0o700)
     secrets.chmod(0o700)
     common = secrets / "common.env"
-    common.write_text(f"ASSISTANT_WEB_SEARCH_ENABLED=1\nDATABASE_URL={SECRET}\n")
+    common.write_text(f"ASSISTANT_CODE_RUN=1\nDATABASE_URL={SECRET}\n")
     common.chmod(0o600)
     principals = tmp_path / "principals.json"
     principals.write_text("{}")
@@ -399,15 +399,13 @@ def expected_app_env(layout, stack, enabled="1", reason=""):
         "PATH": layout["environ"]["PATH"],
         "XDG_RUNTIME_DIR": layout["environ"]["XDG_RUNTIME_DIR"],
         "LANG": "C.UTF-8",
-        "ASSISTANT_WEB_SEARCH_ENABLED": "1",
+        "ASSISTANT_CODE_RUN": "1",
         "DATABASE_URL": SECRET,
         "AEVRA_PROFILE": stack,
         "AEVRA_MODEL_BASE_URL": "http://127.0.0.1:8080",
-        "ASSISTANT_HARNESS_ENABLED": "1",
         "ASSISTANT_HARNESS_STATE_DIR": str(state / "harness"),
         "ASSISTANT_AUTH_FILE": str(layout["principals"]),
         "ASSISTANT_WEB_AUTO_SESSION": "1",
-        "ASSISTANT_ATTACHMENTS_ENABLED": "1",
         "ASSISTANT_ATTACHMENTS_SPOOL_DIR": str(state / "attachment-spool"),
         "ASSISTANT_VOICE_ENABLED": enabled,
         "ASSISTANT_VOICE_OFF_REASON": reason,
@@ -3154,26 +3152,27 @@ def database_calls(host):
     return [c[2] for c in host.calls if c[0] == "database"]
 
 
-def test_web_search_flag_is_allowed_in_common_env_and_reaches_the_app(layout, caplog):
-    """QW6: ASSISTANT_WEB_SEARCH_ENABLED=1 is not a locked key and arrives in the app unit as 1."""
+def test_a_switch_of_common_env_reaches_the_app_and_is_listed(layout, caplog):
+    """A kept switch is not a locked key, arrives in the app unit as 1 and is named by --features."""
     caplog.set_level(logging.INFO)
-    assert not guard.locked_key("ASSISTANT_WEB_SEARCH_ENABLED")
-    set_common(layout, "ASSISTANT_WEB_SEARCH_ENABLED=1")
+    assert not guard.locked_key("ASSISTANT_CODE_RUN")
+    set_common(layout, "ASSISTANT_CODE_RUN=1")
     code, host = run(layout, "up", "core", "--features", host=services_up())
     assert code == guard.EXIT_OK
-    assert app_env(host)["ASSISTANT_WEB_SEARCH_ENABLED"] == "1"
+    assert app_env(host)["ASSISTANT_CODE_RUN"] == "1"
     assert (
-        "aevra_stack_features stack=aevra-core-stack enabled=web_search" in caplog.text
+        "aevra_stack_features stack=aevra-core-stack enabled=ASSISTANT_CODE_RUN\n"
+        in caplog.text
     )
     assert not database_calls(host)
 
 
 def test_without_features_the_guard_skips_every_feature_check(layout, caplog):
-    """Backward compatible: a bad DATABASE_URL, missing SearXNG and a write flag do not block plain up."""
+    """Backward compatible: a bad DATABASE_URL, missing SearXNG and the write half do not block plain up."""
     set_common(
         layout,
-        "ASSISTANT_WEB_SEARCH_ENABLED=1",
-        "ASSISTANT_PATCH_ENABLED=1",
+        "ASSISTANT_WORKSPACE_CODING=1",
+        "ASSISTANT_CHECKPOINT_ROOT=/x",
         f"DATABASE_URL={SECRET}",
     )
     code, host = run(layout, "preflight", "core")
@@ -3188,14 +3187,15 @@ def test_without_features_the_guard_skips_every_feature_check(layout, caplog):
 def test_features_with_an_empty_common_env_report_none(layout, caplog):
     caplog.set_level(logging.INFO)
     set_common(layout)
-    code, host = run(layout, "preflight", "core", "--features")
+    code, host = run(layout, "preflight", "core", "--features", host=services_up())
     assert code == guard.EXIT_OK
     assert "enabled=none" in caplog.text
     assert not database_calls(host)
 
 
 def test_missing_searxng_refuses_up_with_features_before_any_change(layout, caplog):
-    set_common(layout, "ASSISTANT_WEB_SEARCH_ENABLED=1")
+    """Web search is part of the app, so --features always wants its search engine."""
+    set_common(layout)
     code, host = run(layout, "up", "core", "--features")
     assert code == guard.EXIT_REFUSED
     assert "code=searxng_unavailable port=8889" in caplog.text
@@ -3205,84 +3205,31 @@ def test_missing_searxng_refuses_up_with_features_before_any_change(layout, capl
 
 @pytest.mark.parametrize("value", ["true", "yes", "on", "01", "2", " 1", "-1", "1.0"])
 def test_a_flag_the_app_would_read_as_off_is_refused_by_name(layout, value):
-    set_common(layout, f"ASSISTANT_MEMORY_ENABLED={value}")
-    assert feature_lines(layout) == ["code=feature_flag_invalid feature=memory"]
+    set_common(layout, f"ASSISTANT_CODE_RUN={value}")
+    assert feature_lines(layout) == ["code=feature_flag_invalid key=ASSISTANT_CODE_RUN"]
 
 
 @pytest.mark.parametrize("value", ["", "0"])
 def test_an_off_flag_needs_nothing(layout, value):
-    set_common(layout, f"ASSISTANT_INGESTION_ENABLED={value}")
+    set_common(
+        layout, f"ASSISTANT_WORKSPACE_CODING={value}", "ASSISTANT_CHECKS_ROOT=/x"
+    )
     assert feature_lines(layout) == []
 
 
+CODING = "ASSISTANT_WORKSPACE_CODING=1"
 FEATURE_CASES = [
-    (
-        ["ASSISTANT_INGESTION_ENABLED=1"],
-        [
-            "code=feature_requires feature=ingestion requires=files",
-            "code=feature_requires_database feature=ingestion",
-            "code=ingestion_config_missing",
-        ],
-    ),
-    (
-        ["ASSISTANT_RETRIEVAL_ENABLED=1", f"DATABASE_URL={GOOD_URL}"],
-        ["code=feature_requires feature=retrieval requires=ingestion"],
-    ),
-    (
-        ["ASSISTANT_GROUNDED_ENABLED=1", f"DATABASE_URL={GOOD_URL}"],
-        ["code=feature_requires feature=grounded requires=retrieval"],
-    ),
-    (
-        ["ASSISTANT_FILES_ENABLED=1"],
-        ["code=feature_requires_database feature=files"],
-    ),
-    (
-        ["ASSISTANT_MEMORY_ENABLED=1", "DATABASE_URL="],
-        ["code=feature_requires_database feature=memory"],
-    ),
     ([f"DATABASE_URL=postgresql://u:{SECRET}@h/db"], ["code=database_url_invalid"]),
+    ([f"DATABASE_URL=sqlite:///{SECRET}"], ["code=database_url_invalid"]),
+    (["DATABASE_URL="], []),
     (
-        ["ASSISTANT_FILES_ENABLED=1", f"DATABASE_URL=sqlite:///{SECRET}"],
-        ["code=database_url_invalid"],
-    ),
-    (
-        ["ASSISTANT_WORKSPACE_EXPLAIN_ENABLED=1", "ASSISTANT_APPROVAL_ENABLED=1"],
+        [CODING],
         [
-            "code=feature_requires feature=workspace_explain requires=workspace",
-            "code=feature_requires feature=approval requires=workspace",
+            "code=feature_requires key=ASSISTANT_WORKSPACE_CODING "
+            "requires=ASSISTANT_WORKSPACE_CONFIG_FILE"
         ],
     ),
-    (
-        ["ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED=1"],
-        ["code=feature_requires feature=workspace_diagnose requires=workspace"],
-    ),
-    (
-        ["ASSISTANT_PLANNING_ENABLED=1"],
-        ["code=feature_requires feature=planning requires=workspace"],
-    ),
-    (
-        ["ASSISTANT_PATCH_ENABLED=1"],
-        [
-            "code=feature_needs_ui_approval feature=patch",
-            "code=feature_requires feature=patch requires=workspace",
-            "code=feature_requires feature=patch requires=approval",
-        ],
-    ),
-    (
-        [
-            "ASSISTANT_CHECKPOINT_ENABLED=1",
-            "ASSISTANT_CHECKS_ENABLED=1",
-            "ASSISTANT_CODING_WORKFLOW_ENABLED=1",
-            "ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED=1",
-        ],
-        [
-            "code=feature_needs_ui_approval feature=checkpoint",
-            "code=feature_requires feature=checkpoint requires=patch",
-            "code=feature_needs_ui_approval feature=checks",
-            "code=feature_needs_ui_approval feature=coding_workflow",
-            "code=feature_needs_ui_approval feature=coding_workflow_controls",
-        ],
-    ),
+    (["ASSISTANT_CHECKPOINT_ROOT=/x", "ASSISTANT_CHECKS_ROOT=/y"], []),
 ]
 
 
@@ -3293,94 +3240,91 @@ def test_feature_dependencies_match_the_app_initializers(layout, lines, expected
     assert feature_lines(layout) == expected
 
 
+def coding_common(layout, tmp_path, *lines):
+    """The coding features over a valid workspace file, plus more lines."""
+    config = private_file(tmp_path / "workspaces.json", b"{}")
+    set_common(layout, CODING, f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}", *lines)
+
+
+def test_workspace_coding_is_accepted_without_its_write_half(layout, tmp_path):
+    coding_common(layout, tmp_path, "ASSISTANT_CHECKPOINT_ROOT=")
+    assert feature_lines(layout) == []
+
+
+@pytest.mark.parametrize("key", guard.CODING_WRITE_KEYS)
+def test_the_write_half_of_coding_waits_for_an_approval_page(layout, tmp_path, key):
+    """A checkpoint root or any checks setting would let the app change files (plan QW6)."""
+    coding_common(layout, tmp_path, f"{key}=/x")
+    assert feature_lines(layout) == [f"code=feature_needs_ui_approval key={key}"]
+
+
+def test_the_write_half_keys_are_the_ones_the_app_reads():
+    from apps.api.storage import checks
+
+    assert set(guard.CODING_WRITE_KEYS) == {
+        "ASSISTANT_CHECKPOINT_ROOT",
+        *checks.RUNTIME_SETTINGS,
+    }
+
+
 def test_database_features_on_a_reviewed_schema_pass_with_minimal_queries(layout):
-    """files and memory at 0006 with the reviewed grants: one revision and one grants query."""
-    set_common(
-        layout,
-        f"DATABASE_URL={GOOD_URL}",
-        "ASSISTANT_FILES_ENABLED=1",
-        "ASSISTANT_MEMORY_ENABLED=1",
-    )
+    """DATABASE_URL turns files and memory on: one revision and one grants query at 0006."""
+    set_common(layout, f"DATABASE_URL={GOOD_URL}")
     host = services_up()
     assert feature_lines(layout, host) == []
     assert database_calls(host) == [guard.REVISION_QUERY, guard.MEMORY_GRANTS_QUERY]
     assert all(c[1] == GOOD_URL for c in host.calls if c[0] == "database")
 
 
-def test_database_url_alone_is_not_probed(layout):
-    set_common(layout, f"DATABASE_URL={GOOD_URL}")
-    host = services_up()
-    assert feature_lines(layout, host) == []
-    assert not database_calls(host)
-
-
 @pytest.mark.parametrize(
-    ("flags", "revision", "expected"),
+    ("ingestion", "revision", "expected"),
     [
-        (["FILES"], "0002", []),
-        (["FILES"], "0006", []),
-        (["FILES", "MEMORY"], "0007", []),
+        (False, "0006", []),
+        (True, "0007", []),
+        (False, "0002", [("memory", "0006-0007", "0002")]),
+        (False, "0005", [("memory", "0006-0007", "0005")]),
+        (True, "0004", [("memory", "0006-0007", "0004")]),
         (
-            ["FILES"],
-            "0001",
-            [
-                "code=database_schema_incompatible accepted=0002-0007 "
-                "feature=files revision=0001"
-            ],
-        ),
-        (
-            ["FILES"],
-            "0008",
-            [
-                "code=database_schema_incompatible accepted=0002-0007 "
-                "feature=files revision=0008"
-            ],
-        ),
-        (
-            ["MEMORY"],
-            "0005",
-            [
-                "code=database_schema_incompatible accepted=0006-0007 "
-                "feature=memory revision=0005"
-            ],
-        ),
-        (
-            ["FILES", "INGESTION"],
+            True,
             "0003",
-            [
-                "code=database_schema_incompatible accepted=0004-0007 "
-                "feature=ingestion revision=0003"
-            ],
+            [("ingestion", "0004-0007", "0003"), ("memory", "0006-0007", "0003")],
         ),
-        (["FILES", "INGESTION"], "0004", []),
         (
-            ["FILES"],
+            False,
+            "0001",
+            [("files", "0002-0007", "0001"), ("memory", "0006-0007", "0001")],
+        ),
+        (
+            False,
+            "0008",
+            [("files", "0002-0007", "0008"), ("memory", "0006-0007", "0008")],
+        ),
+        (
+            False,
             "0006; DROP TABLE x",
-            [
-                "code=database_schema_incompatible accepted=0002-0007 "
-                "feature=files revision=unknown"
-            ],
+            [("files", "0002-0007", "unknown"), ("memory", "0006-0007", "unknown")],
         ),
         (
-            ["MEMORY"],
+            False,
             None,
-            [
-                "code=database_schema_incompatible accepted=0006-0007 "
-                "feature=memory revision=unknown"
-            ],
+            [("files", "0002-0007", "unknown"), ("memory", "0006-0007", "unknown")],
         ),
     ],
 )
-def test_alembic_revision_boundaries(layout, tmp_path, flags, revision, expected):
+def test_alembic_revision_boundaries(layout, tmp_path, ingestion, revision, expected):
     """Each feature accepts exactly the revisions its initializer accepts; odd values are not echoed."""
-    config = private_file(tmp_path / "ingestion.json", ingestion_json())
     lines = [f"DATABASE_URL={GOOD_URL}"]
-    lines += [f"ASSISTANT_{flag}_ENABLED=1" for flag in flags]
-    lines.append(f"ASSISTANT_INGESTION_CONFIG_FILE={config}")
+    if ingestion:
+        config = private_file(tmp_path / "ingestion.json", ingestion_json())
+        lines.append(f"ASSISTANT_INGESTION_CONFIG_FILE={config}")
     set_common(layout, *lines)
     host = services_up()
     host.database[guard.REVISION_QUERY] = () if revision is None else (revision,)
-    assert feature_lines(layout, host) == expected
+    assert feature_lines(layout, host) == [
+        f"code=database_schema_incompatible accepted={accepted} "
+        f"feature={feature} revision={shown}"
+        for feature, accepted, shown in expected
+    ]
     if expected:
         assert guard.MEMORY_GRANTS_QUERY not in database_calls(host)
 
@@ -3397,8 +3341,6 @@ def test_broadened_or_missing_grants_are_refused(layout, tmp_path, flag, query):
     set_common(
         layout,
         f"DATABASE_URL={GOOD_URL}",
-        "ASSISTANT_FILES_ENABLED=1",
-        f"ASSISTANT_{flag}_ENABLED=1",
         f"ASSISTANT_INGESTION_CONFIG_FILE={config}",
     )
     name = flag.lower()
@@ -3418,7 +3360,7 @@ def test_broadened_or_missing_grants_are_refused(layout, tmp_path, flag, query):
 
 
 def test_unreachable_database_is_one_code_without_the_url(layout, caplog):
-    set_common(layout, f"DATABASE_URL={GOOD_URL}", "ASSISTANT_MEMORY_ENABLED=1")
+    set_common(layout, f"DATABASE_URL={GOOD_URL}")
     host = services_up()
     host.database_down = {guard.REVISION_QUERY}
     code, _ = run(layout, "preflight", "core", "--features", host=host)
@@ -3431,8 +3373,6 @@ def ingestion_layout(layout, config):
     set_common(
         layout,
         f"DATABASE_URL={GOOD_URL}",
-        "ASSISTANT_FILES_ENABLED=1",
-        "ASSISTANT_INGESTION_ENABLED=1",
         f"ASSISTANT_INGESTION_CONFIG_FILE={config}",
     )
 
@@ -3446,7 +3386,7 @@ def test_a_valid_ingestion_config_passes_and_its_key_never_reaches_the_log(
     )
     code, _ = run(layout, "preflight", "core", "--features", host=services_up())
     assert code == guard.EXIT_OK
-    assert "enabled=files,ingestion" in caplog.text
+    assert "aevra_stack_preflight stack=aevra-core-stack ready=1" in caplog.text
     assert API_KEY not in caplog.text and SECRET not in caplog.text
 
 
@@ -3486,7 +3426,6 @@ def make_directory(tmp_path):
 @pytest.mark.parametrize(
     ("make", "code"),
     [
-        (lambda tmp: "", "ingestion_config_missing"),
         (lambda tmp: tmp / "absent.json", "ingestion_config_missing"),
         (lambda tmp: "relative/ingestion.json", "ingestion_config_relative"),
         (
@@ -3512,7 +3451,6 @@ def make_directory(tmp_path):
         (make_directory, "ingestion_config_permissions"),
     ],
     ids=[
-        "unset",
         "absent",
         "relative",
         "group-readable",
@@ -3564,11 +3502,27 @@ def test_ingestion_api_key_length_boundaries(layout, tmp_path, length):
     assert feature_lines(layout) == []
 
 
+def test_an_ingestion_file_without_a_database_is_checked_but_needs_no_listener(
+    layout, tmp_path
+):
+    """The harness index uses the same file without DATABASE_URL, so the app must start."""
+    config = private_file(tmp_path / "ingestion.json", ingestion_json())
+    host = services_up()
+    host.busy = {guard.SEARXNG_PORT}
+    set_common(layout, f"ASSISTANT_INGESTION_CONFIG_FILE={config}")
+    assert feature_lines(layout, host) == [] and not database_calls(host)
+    config.chmod(0o640)
+    assert feature_lines(layout, host) == ["code=ingestion_config_permissions"]
+    set_common(layout, "ASSISTANT_INGESTION_CONFIG_FILE=")
+    assert feature_lines(layout, host) == []
+
+
 def test_ingestion_needs_a_qdrant_listener(layout, tmp_path):
     ingestion_layout(
         layout, private_file(tmp_path / "ingestion.json", ingestion_json())
     )
     host = FakeHost()
+    host.busy = {guard.SEARXNG_PORT}
     assert feature_lines(layout, host) == ["code=qdrant_unavailable port=6333"]
 
 
@@ -3587,42 +3541,31 @@ def test_workspace_config_needs_mode_exactly_0600(
     layout, tmp_path, mode, size, expected
 ):
     config = private_file(tmp_path / "workspaces.json", b"x" * size, mode)
-    set_common(
-        layout,
-        "ASSISTANT_WORKSPACE_ENABLED=1",
-        f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}",
-    )
+    set_common(layout, f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}")
     assert feature_lines(layout) == expected
 
 
-def test_workspace_without_config_file_is_refused(layout):
-    set_common(layout, "ASSISTANT_WORKSPACE_ENABLED=1")
+def test_a_named_workspace_file_must_exist(layout, tmp_path):
+    """Without the setting there are no workspaces; with it, a missing file is refused."""
+    set_common(layout, "ASSISTANT_WORKSPACE_CONFIG_FILE=")
+    assert feature_lines(layout) == []
+    set_common(layout, f"ASSISTANT_WORKSPACE_CONFIG_FILE={tmp_path / 'absent.json'}")
     assert feature_lines(layout) == ["code=workspace_config_missing"]
 
 
 def planning_common(layout, tmp_path):
+    """A workspace file turns plans on, whose signed checkpoints live in the harness state."""
     config = private_file(tmp_path / "workspaces.json", b"{}")
-    set_common(
-        layout,
-        "ASSISTANT_WORKSPACE_ENABLED=1",
-        f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}",
-        "ASSISTANT_PLANNING_ENABLED=1",
-    )
-
-
-def test_only_planning_declares_the_harness_state_requirement():
-    """Planning keeps signed checkpoints under the harness state dir that app_env always sets."""
-    assert {f.name for f in guard.FEATURES if f.harness_state} == {"planning"}
-    assert guard.locked_key("ASSISTANT_HARNESS_STATE_DIR")
+    set_common(layout, f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}")
 
 
 def test_planning_reaches_the_app_with_the_stack_harness_state_dir(layout, tmp_path):
     planning_common(layout, tmp_path)
-    code, host = run(layout, "up", "core", "--features")
+    assert guard.locked_key("ASSISTANT_HARNESS_STATE_DIR")
+    code, host = run(layout, "up", "core", "--features", host=services_up())
     assert code == guard.EXIT_OK
     env = app_env(host)
     harness = layout["state"] / "aevra-core-stack/harness"
-    assert env["ASSISTANT_PLANNING_ENABLED"] == "1"
     assert env["ASSISTANT_HARNESS_STATE_DIR"] == str(harness)
     assert harness.is_dir() and harness.stat().st_mode & 0o777 == 0o700
 
@@ -3712,36 +3655,23 @@ def test_planning_checks_the_checkpoint_signing_key(layout, tmp_path, kind):
     assert feature_lines(layout) == expected
 
 
-def test_harness_state_is_not_checked_when_planning_is_off(layout, tmp_path):
-    config = private_file(tmp_path / "workspaces.json", b"{}")
-    set_common(
-        layout,
-        "ASSISTANT_WORKSPACE_ENABLED=1",
-        f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}",
-    )
-    make_harness(layout, 0o750)
+def test_plan_state_is_not_checked_without_workspaces(layout):
+    """check_files still refuses a loose harness directory at every start (tested below)."""
+    set_common(layout)
+    make_harness(layout, 0o700, 0o750)
     assert feature_lines(layout) == []
-    (layout["state"] / "aevra-core-stack/harness").chmod(0o700)
 
 
 def test_core_only_features_warn_on_unrestricted_without_refusing(
     layout, tmp_path, caplog
 ):
-    """One common.env serves both stacks: explain and diagnose are simply off on unrestricted."""
-    config = private_file(tmp_path / "workspaces.json", b"{}")
-    set_common(
-        layout,
-        "ASSISTANT_WORKSPACE_ENABLED=1",
-        f"ASSISTANT_WORKSPACE_CONFIG_FILE={config}",
-        "ASSISTANT_WORKSPACE_EXPLAIN_ENABLED=1",
-        "ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED=1",
-    )
+    """One common.env serves both stacks: workspace coding is simply off on unrestricted."""
+    coding_common(layout, tmp_path)
     assert feature_lines(layout, stack="unrestricted") == []
-    for name in ("workspace_explain", "workspace_diagnose"):
-        assert (
-            "aevra_stack_feature_inactive stack=aevra-unrestricted-stack "
-            f"feature={name} reason=profile_not_supported"
-        ) in caplog.text
+    assert (
+        "aevra_stack_feature_inactive stack=aevra-unrestricted-stack "
+        "key=ASSISTANT_WORKSPACE_CODING reason=profile_not_supported"
+    ) in caplog.text
     caplog.clear()
     assert feature_lines(layout, stack="core") == []
     assert "feature_inactive" not in caplog.text
@@ -3749,25 +3679,26 @@ def test_core_only_features_warn_on_unrestricted_without_refusing(
 
 def test_feature_refusals_are_listed_with_the_host_refusals(layout, caplog):
     """One preflight on a running stack still shows the feature codes the operator must fix."""
-    set_common(layout, "ASSISTANT_WEB_SEARCH_ENABLED=yes", "ASSISTANT_FILES_ENABLED=1")
+    set_common(layout, "ASSISTANT_CODE_RUN=yes", f"DATABASE_URL=sqlite:///{SECRET}")
     host = FakeHost()
     host.busy = {8080, 7090}
     code, _ = run(layout, "preflight", "core", "--features", host=host)
     assert code == guard.EXIT_REFUSED
     for expected in (
         "code=port_busy port=8080",
-        "code=feature_flag_invalid feature=web_search",
-        "code=feature_requires_database feature=files",
+        "code=feature_flag_invalid key=ASSISTANT_CODE_RUN",
+        "code=database_url_invalid",
+        "code=searxng_unavailable port=8889",
     ):
         assert expected in caplog.text
 
 
 def test_an_unusable_common_env_is_reported_once_by_the_base_checks(layout, caplog):
-    set_common(layout, "PATH=/x", "ASSISTANT_PATCH_ENABLED=1")
+    set_common(layout, "PATH=/x", CODING)
     code, _ = run(layout, "preflight", "core", "--features")
     assert code == guard.EXIT_REFUSED
     assert caplog.text.count("code=common_env_locked_key key=PATH") == 1
-    assert "feature_needs_ui_approval" not in caplog.text
+    assert "feature_requires" not in caplog.text
     layout["common"].chmod(0o644)
     caplog.clear()
     assert run(layout, "preflight", "core", "--features")[0] == guard.EXIT_REFUSED
@@ -3783,28 +3714,17 @@ def test_features_flag_is_accepted_only_by_up_and_preflight(layout):
     assert not guard.parser().parse_args(["preflight", "core"]).features
 
 
-def test_feature_table_covers_every_flag_the_app_reads():
-    """Every ASSISTANT_*_ENABLED flag in apps/api/storage is a guard feature, read the same way."""
-    sources = (
-        "".join(
-            path.read_text()
-            for path in sorted((ROOT / "apps/api/storage").glob("*.py"))
-        )
-        + (ROOT / "apps/harness/main.py").read_text()
-    )
-    flags = set(re.findall(r'"(ASSISTANT_[A-Z_]+_ENABLED)", "0"\) != "1"', sources))
-    flags |= set(re.findall(r'"(ASSISTANT_[A-Z_]+_ENABLED)", "0"\) == "1"', sources))
-    assert flags == {f.flag for f in guard.FEATURES}
-    names = {f.name for f in guard.FEATURES}
-    for feature in guard.FEATURES:
-        assert set(feature.requires) <= names
-        assert not feature.writes or feature.name in {
-            "patch",
-            "checkpoint",
-            "checks",
-            "coding_workflow",
-            "coding_workflow_controls",
-        }
+def test_every_kept_switch_has_a_place_that_checks_its_value():
+    """--features names what the app reads as off; every preflight names what stops the app."""
+    stops = {n for n, s in switches.SWITCHES.items() if s.refusal is not None}
+    # The guard sets these two itself: common.env may not hold the first, stack.env has the second.
+    own = {switches.VOICE, switches.WEB_AUTO_SESSION}
+    assert guard.locked_key(switches.VOICE)
+    checked = set(guard.APP_FLAGS) - switches.SETTINGS
+    assert checked == set(switches.SWITCHES) - stops - own
+    for name in stops - own:
+        (refusal,) = guard.app_value_refusals({name: "yes"})
+        assert refusal.line() == f"code={switches.SWITCHES[name].refusal} key={name}"
 
 
 def test_schema_expectations_match_the_app_initializers():
@@ -3831,16 +3751,29 @@ def test_schema_expectations_match_the_app_initializers():
     assert guard.INGESTION_GRANTS == (False, True)
 
 
-def test_runbook_and_template_name_every_feature_key():
+def test_runbook_and_template_name_every_kept_key_and_no_removed_one():
+    """The template offers every switch the owner sets there; an old name appears in neither table."""
     runbook = (ROOT / "docs/AEVRA_STACKS_RUNBOOK.md").read_text()
     template = (ROOT / "stacks/common.env.example").read_text()
-    for feature in guard.FEATURES:
-        assert f"`{feature.flag}" in runbook
-        assert feature.flag in template
-    for key in ("DATABASE_URL", "ASSISTANT_INGESTION_CONFIG_FILE"):
-        assert f"`{key}`" in runbook and key in template
+    for name in switches.SWITCHES:
+        assert f"| `{name}` |" in runbook, name
+        if name not in {switches.VOICE, switches.WEB_AUTO_SESSION}:
+            assert f"# {name}=" in template, name
+    for name in switches.REMOVED:
+        assert not re.search(rf"{name}(?![A-Z0-9_])", template), name
+        assert f"| `{name}`" not in runbook, name
+    for key in (
+        "DATABASE_URL",
+        "ASSISTANT_INGESTION_CONFIG_FILE",
+        "ASSISTANT_WORKSPACE_CONFIG_FILE",
+        "ASSISTANT_VIDEO_MODEL",
+        "ASSISTANT_IMAGE_EDIT_PEOPLE",
+        guard.MODEL_STORE_KEY,
+    ):
+        assert f"`{key}`" in runbook and f"# {key}=" in template, key
     assert "ASSISTANT_ATTACHMENTS_SPOOL_DIR" in template
-    assert "preflight core --features" in runbook and "up core --features" in runbook
+    for command in ("preflight", "up"):
+        assert re.search(rf"\b{command} (core|<stack>) --features", runbook), command
     codes = set(
         re.findall(
             r"Refusal\(\s*\"([a-z_]+)\"", (ROOT / "scripts/aevra_stack.py").read_text()
@@ -3851,8 +3784,11 @@ def test_runbook_and_template_name_every_feature_key():
         for prefix in ("ingestion_config", "workspace_config")
         for suffix in ("missing", "relative", "permissions")
     }
+    assert "removed_switch_unsafe" in codes
     for code in codes:
-        if code.startswith(("feature_", "database_", "ingestion_", "workspace_")):
+        if code.startswith(
+            ("feature_", "database_", "ingestion_", "workspace_", "removed_")
+        ):
             assert f"`{code}" in runbook, code
     assert "`searxng_unavailable" in runbook and "`qdrant_unavailable" in runbook
 
@@ -3920,21 +3856,6 @@ def test_private_config_never_follows_a_symlink_to_a_valid_file(tmp_path):
         str(link), "ingestion_config", max_bytes=16384, exact_mode=False
     )
     assert data is None and refusal.code == "ingestion_config_permissions"
-
-
-def test_feature_flags_unit():
-    enabled, refusals = guard.feature_flags(
-        {
-            "ASSISTANT_WEB_SEARCH_ENABLED": "1",
-            "ASSISTANT_FILES_ENABLED": "0",
-            "ASSISTANT_MEMORY_ENABLED": "",
-            "ASSISTANT_PATCH_ENABLED": "TRUE",
-            "UNRELATED_ENABLED": "1",
-        }
-    )
-    assert enabled == {"web_search"}
-    assert [r.line() for r in refusals] == ["code=feature_flag_invalid feature=patch"]
-    assert uuid.UUID(OWNER)
 
 
 # QW7: the single context-size parameter.
@@ -4175,85 +4096,157 @@ def test_a_prepared_rung_applies_with_one_value_plus_models_yaml(layout, caplog,
 # --- audit findings 40, 42, 43: values and state the app refuses at start -------------------
 
 
-@pytest.mark.parametrize("value", ["0", "1", "", "auto # on", "AUTO", "on"])
-def test_preflight_refuses_an_agent_loop_value_the_app_stops_on(layout, caplog, value):
-    """ASSISTANT_AGENT_LOOP takes off|propose|auto; 0 or 1 would kill the app after llama loads."""
-    set_common(layout, f"ASSISTANT_AGENT_LOOP={value}")
-    code, host = run(layout, "preflight", "core")
-    assert code == guard.EXIT_REFUSED
-    assert "code=agent_loop_flag_invalid key=ASSISTANT_AGENT_LOOP" in caplog.text
-    # The refusal names the key, never the value.
-    assert "auto # on" not in caplog.text
+# The owner's file on 2026-12-29: every switch it names that the app no longer has.
+OWNER_LINES = [
+    "ASSISTANT_AGENT_CREATE_TOOLS=1",
+    "ASSISTANT_AGENT_EDIT_PLAN=1",
+    "ASSISTANT_AGENT_ENGINE=o3",
+    "ASSISTANT_AGENT_FILE_CODE=1",
+    "ASSISTANT_AGENT_IMAGE_TOOL=1",
+    "ASSISTANT_AGENT_LOOP=auto",
+    "ASSISTANT_API_DOCS=1",
+    "ASSISTANT_APPROVAL_ENABLED=1",
+    "ASSISTANT_CONNECTOR_ACTIONS_ENABLED=1",
+    "ASSISTANT_DIALOGUE_VIDEO_ENABLED=1",
+    "ASSISTANT_DOC_TEMPLATES=1",
+    "ASSISTANT_EXPRESSIVE_VOICES_ENABLED=1",
+    "ASSISTANT_FILES_ENABLED=1",
+    "ASSISTANT_GPU_EXCLUSIVE_JOBS=1",
+    "ASSISTANT_GROUNDED_ENABLED=1",
+    "ASSISTANT_IMAGE_EDIT=1",
+    "ASSISTANT_INGESTION_ENABLED=1",
+    "ASSISTANT_MEDIA_PROMPT_TRANSLATE=always",
+    "ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1",
+    "ASSISTANT_MEDIA_SAFETY=1",
+    "ASSISTANT_MEMORY_ENABLED=1",
+    "ASSISTANT_O3_TEXT_WITH_CALLS=continue",
+    "ASSISTANT_PICTURE_LOOK=1",
+    "ASSISTANT_PLANNING_ENABLED=1",
+    "ASSISTANT_RAG_DEPLOYMENT_ENABLED=1",
+    "ASSISTANT_RAG_HYBRID=0",
+    "ASSISTANT_RETRIEVAL_ENABLED=1",
+    "ASSISTANT_SOUND_EFFECTS_ENABLED=1",
+    "ASSISTANT_TALKING_FILM_ENABLED=1",
+    "ASSISTANT_WEB_SEARCH_ENABLED=1",
+    "ASSISTANT_WORKSPACE_ENABLED=1",
+]
+OWNER_NAMES = [line.split("=")[0] for line in OWNER_LINES]
 
 
-@pytest.mark.parametrize("value", ["off", "propose", "auto", None])
-def test_preflight_accepts_the_three_agent_loop_modes(layout, caplog, value):
-    set_common(layout, *([f"ASSISTANT_AGENT_LOOP={value}"] if value else []))
-    code, _ = run(layout, "preflight", "core")
-    assert code == guard.EXIT_OK
-    assert "agent_loop_flag_invalid" not in caplog.text
-
-
-@pytest.mark.parametrize("value", ["0", "1", "", "O3", "o1", "on"])
-def test_preflight_refuses_an_agent_engine_value_the_app_stops_on(
-    layout, caplog, value
-):
-    """ASSISTANT_AGENT_ENGINE takes o2|o3; any other value would kill the app after llama loads."""
-    set_common(layout, f"ASSISTANT_AGENT_ENGINE={value}")
-    code, host = run(layout, "preflight", "core")
-    assert code == guard.EXIT_REFUSED
-    assert "code=agent_engine_flag_invalid key=ASSISTANT_AGENT_ENGINE" in caplog.text
-    # The refusal names the key, never the value.
-    assert "O3" not in caplog.text
-
-
-@pytest.mark.parametrize("value", ["o2", "o3", None])
-def test_preflight_accepts_the_two_agent_engines(layout, caplog, value):
-    set_common(layout, *([f"ASSISTANT_AGENT_ENGINE={value}"] if value else []))
-    code, _ = run(layout, "preflight", "core")
-    assert code == guard.EXIT_OK
-    assert "agent_engine_flag_invalid" not in caplog.text
-
-
-@pytest.mark.parametrize("value", ["0", "1", "", "Continue", "on", "yes"])
-def test_preflight_refuses_an_o3_text_with_calls_value_the_app_stops_on(
-    layout, caplog, value
-):
-    """ASSISTANT_O3_TEXT_WITH_CALLS takes answer|continue (ADR-212 Amendment 1)."""
-    set_common(layout, f"ASSISTANT_O3_TEXT_WITH_CALLS={value}")
-    code, _ = run(layout, "preflight", "core")
-    assert code == guard.EXIT_REFUSED
-    assert (
-        "code=o3_text_with_calls_flag_invalid key=ASSISTANT_O3_TEXT_WITH_CALLS"
-        in caplog.text
+def owner_common(layout, tmp_path):
+    """The owner's kind of common.env: every kept switch in use there, and the old lines."""
+    mint = private_file(tmp_path / "api-keys.json", '{"version": 1, "keys": []}')
+    set_common(
+        layout,
+        *connector_files(layout, tmp_path),
+        "ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED=1",
+        "ASSISTANT_API_KEYS=1",
+        f"ASSISTANT_API_KEYS_FILE={mint}",
+        "ASSISTANT_API_KEYS_DOCS=1",
+        "ASSISTANT_CODE_RUN=1",
+        "ASSISTANT_IMAGE_GENERATION_ENABLED=1",
+        "ASSISTANT_VIDEO_GENERATION_ENABLED=1",
+        "ASSISTANT_MUSIC_GENERATION_ENABLED=1",
+        "ASSISTANT_SEARCH_OPEN_SOURCES=1",
+        "ASSISTANT_RAG_AUTO_INDEX=1",
+        f"DATABASE_URL={GOOD_URL}",
+        "ASSISTANT_INGESTION_CONFIG_FILE="
+        + str(private_file(tmp_path / "ingestion.json", ingestion_json())),
+        "ASSISTANT_WORKSPACE_CONFIG_FILE="
+        + str(private_file(tmp_path / "workspaces.json", b"{}")),
+        *OWNER_LINES,
     )
-    assert "Continue" not in caplog.text
 
 
-@pytest.mark.parametrize("value", ["answer", "continue", None])
-def test_preflight_accepts_the_two_o3_text_with_calls_rules(layout, caplog, value):
-    set_common(layout, *([f"ASSISTANT_O3_TEXT_WITH_CALLS={value}"] if value else []))
-    code, _ = run(layout, "preflight", "core")
+def test_the_owners_common_env_starts_without_a_refusal(layout, tmp_path, caplog):
+    """Old lines that ask for what the app does change nothing: one note, and not in the unit."""
+    owner_common(layout, tmp_path)
+    code, _ = run(layout, "preflight", "core", "--features", host=services_up())
     assert code == guard.EXIT_OK
-    assert "o3_text_with_calls_flag_invalid" not in caplog.text
+    note = (
+        "aevra_stack_switches_without_effect stack=aevra-core-stack keys="
+        + ",".join(sorted(OWNER_NAMES))
+        + "\n"
+    )
+    assert caplog.text.count(note) == 1
+    caplog.clear()
+    code, host = run(layout, "up", "core", "--features", host=services_up())
+    assert code == guard.EXIT_OK
+    assert caplog.text.count("aevra_stack_switches_without_effect") == 1
+    assert note in caplog.text
+    env = app_env(host)
+    assert not set(env) & set(switches.REMOVED)
+    assert env["ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED"] == "1"
+    for secret in (SECRET, API_KEY, "always", "continue"):
+        assert secret not in caplog.text
 
 
-@pytest.mark.parametrize("value", ["true", "yes", "1 # bật", "on", "2"])
-def test_preflight_refuses_an_api_docs_value_the_app_stops_on(layout, caplog, value):
-    """ASSISTANT_API_DOCS takes 1, 0 or empty; anything else would kill the app after llama loads."""
-    set_common(layout, f"ASSISTANT_API_DOCS={value}")
-    code, _ = run(layout, "preflight", "core")
+def test_a_switch_names_the_old_lines_once(layout, tmp_path, caplog):
+    owner_common(layout, tmp_path)
+    host = services_up()
+    host.gpu_free = [15800]
+    host.rows = [Container(guard.LLAMA, guard.STACKS["unrestricted"], "exited", "")]
+    code, _ = run(layout, "switch", "core", host=host)
+    assert code == guard.EXIT_OK
+    assert caplog.text.count("aevra_stack_switches_without_effect") == 1
+
+
+def test_a_file_without_old_lines_logs_no_note(layout, caplog):
+    assert run(layout, "up", "core")[0] == guard.EXIT_OK
+    assert "without_effect" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "ASSISTANT_WEB_SEARCH_ENABLED=0",
+        "ASSISTANT_KEEP_UPLOADS=0",
+        "ASSISTANT_MEDIA_SAFETY=0",
+        "ASSISTANT_AGENT_LOOP=off",
+        "ASSISTANT_AGENT_LOOP=propose",
+        "ASSISTANT_AGENT_ENGINE=o2",
+        "ASSISTANT_RAG_HYBRID=1",
+        "ASSISTANT_MEDIA_AI_LABEL=visible",
+        "ASSISTANT_LIPSYNC_ENABLED=1",
+        "ASSISTANT_DOC_TEMPLATES=SEEN-NOWHERE",
+        "ASSISTANT_MEMORY_ENABLED=1",
+        "ASSISTANT_PATCH_ENABLED=1",
+    ],
+)
+def test_an_old_line_that_asks_for_something_else_is_refused_by_name(
+    layout, caplog, line
+):
+    """Every command that starts a stack refuses it before anything stops, with or without --features."""
+    key, value = line.split("=")
+    set_common(layout, line)
+    host = FakeHost()
+    host.rows = [
+        Container(guard.LLAMA, guard.STACKS["unrestricted"], "running", "healthy")
+    ]
+    code, host = run(layout, "switch", "core", host=host)
     assert code == guard.EXIT_REFUSED
-    assert "code=api_docs_flag_invalid key=ASSISTANT_API_DOCS" in caplog.text
-    assert "1 # bật" not in caplog.text
+    assert composes(host) == []
+    for command in ("preflight", "up"):
+        caplog.clear()
+        code, host = run(layout, command, "core")
+        assert code == guard.EXIT_REFUSED and composes(host) == []
+        assert f"code=removed_switch_unsafe key={key}\n" in caplog.text
+        assert value == "1" or f"={value}" not in caplog.text
 
 
-@pytest.mark.parametrize("value", ["1", "0", "", None])
-def test_preflight_accepts_the_api_docs_values(layout, caplog, value):
-    set_common(layout, *([] if value is None else [f"ASSISTANT_API_DOCS={value}"]))
-    code, _ = run(layout, "preflight", "core")
-    assert code == guard.EXIT_OK
-    assert "api_docs_flag_invalid" not in caplog.text
+def test_the_guard_reads_the_switch_table_without_the_project_on_its_path(tmp_path):
+    """aevra-stack runs `python -I` from any directory; the table is loaded by its path."""
+    result = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "scripts/aevra_stack.py"), "--help"],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == guard.EXIT_OK, result.stderr
+    assert guard.switches.SWITCHES.keys() == switches.SWITCHES.keys()
+    assert guard.switches.REMOVED.keys() == switches.REMOVED.keys()
 
 
 TAILNET_ORIGIN = "https://aevra.tail1234.ts.net"
@@ -4364,47 +4357,49 @@ def test_preflight_accepts_tailnet_values(layout, caplog, lines):
     assert "tailnet_" not in caplog.text
 
 
-def test_api_docs_edited_during_the_llama_wait_fails_before_the_app(layout, caplog):
+def test_a_switch_edited_during_the_llama_wait_fails_before_the_app(layout, caplog):
     host = FakeHost()
-    host.on_manifest = lambda: layout["common"].write_text("ASSISTANT_API_DOCS=yes\n")
+    host.on_manifest = lambda: layout["common"].write_text(
+        "ASSISTANT_TAILNET_ACCESS=yes\n"
+    )
     code, _ = run(layout, "up", "core", host=host)
     assert code == guard.EXIT_FAILED
     assert not [c for c in host.calls if c[0] == "systemd_run"]
-    assert "cause=api_docs_flag_invalid" in caplog.text
+    assert "cause=tailnet_access_flag_invalid" in caplog.text
 
 
-def test_agent_loop_edited_during_the_llama_wait_fails_before_the_app(layout, caplog):
+def test_an_old_switch_edited_during_the_llama_wait_fails_before_the_app(
+    layout, caplog
+):
     host = FakeHost()
-    host.on_manifest = lambda: layout["common"].write_text("ASSISTANT_AGENT_LOOP=0\n")
+    host.on_manifest = lambda: layout["common"].write_text("ASSISTANT_AGENT_LOOP=off\n")
     code, _ = run(layout, "up", "core", host=host)
     assert code == guard.EXIT_FAILED
     assert not [c for c in host.calls if c[0] == "systemd_run"]
-    assert "cause=agent_loop_flag_invalid" in caplog.text
+    assert "cause=removed_switch_unsafe" in caplog.text
 
 
 @pytest.mark.parametrize(
     ("line", "key"),
     [
-        ("ASSISTANT_AGENT_CREATE_TOOLS=1 # bật", "ASSISTANT_AGENT_CREATE_TOOLS"),
+        ("ASSISTANT_CODE_RUN=1 # bật", "ASSISTANT_CODE_RUN"),
+        ("ASSISTANT_RAG_AUTO_INDEX=true", "ASSISTANT_RAG_AUTO_INDEX"),
+        ("ASSISTANT_RAG_TOOL_GUARD=yes", "ASSISTANT_RAG_TOOL_GUARD"),
+        ("ASSISTANT_SEARCH_OPEN_SOURCES=on", "ASSISTANT_SEARCH_OPEN_SOURCES"),
+        ("ASSISTANT_WORKSPACE_CODING=on", "ASSISTANT_WORKSPACE_CODING"),
         (
             "ASSISTANT_IMAGE_GENERATION_ENABLED=yes",
             "ASSISTANT_IMAGE_GENERATION_ENABLED",
         ),
-        ("ASSISTANT_WEB_FETCH_ENABLED=false", "ASSISTANT_WEB_FETCH_ENABLED"),
-        ("ASSISTANT_KEEP_UPLOADS=", "ASSISTANT_KEEP_UPLOADS"),
-        ("ASSISTANT_IMAGE_MODEL=flux", "ASSISTANT_IMAGE_MODEL"),
         (
-            "ASSISTANT_EXPRESSIVE_VOICES_ENABLED=on",
-            "ASSISTANT_EXPRESSIVE_VOICES_ENABLED",
-        ),
-        (
-            "ASSISTANT_TALKING_FILM_ENABLED=on",
-            "ASSISTANT_TALKING_FILM_ENABLED",
+            "ASSISTANT_VIDEO_GENERATION_ENABLED=2",
+            "ASSISTANT_VIDEO_GENERATION_ENABLED",
         ),
         (
             "ASSISTANT_MUSIC_GENERATION_ENABLED=on",
             "ASSISTANT_MUSIC_GENERATION_ENABLED",
         ),
+        ("ASSISTANT_IMAGE_MODEL=flux", "ASSISTANT_IMAGE_MODEL"),
         ("ASSISTANT_IMAGE_MODEL=FLUX2-KLEIN-4B", "ASSISTANT_IMAGE_MODEL"),
         ("ASSISTANT_IMAGE_MODEL=flux4-klein", "ASSISTANT_IMAGE_MODEL"),
     ],
@@ -4417,12 +4412,11 @@ def test_features_refuse_app_flags_the_app_would_read_as_off(layout, line, key):
 def test_features_accept_plain_app_flag_values(layout):
     set_common(
         layout,
-        "ASSISTANT_AGENT_CREATE_TOOLS=1",
-        "ASSISTANT_AGENT_IMAGE_TOOL=0",
+        "ASSISTANT_CODE_RUN=1",
+        "ASSISTANT_RAG_AUTO_INDEX=0",
         "ASSISTANT_IMAGE_GENERATION_ENABLED=",
         "ASSISTANT_MUSIC_GENERATION_ENABLED=1",
-        "ASSISTANT_WEB_FETCH_ENABLED=0",
-        "ASSISTANT_KEEP_UPLOADS=1",
+        "ASSISTANT_SEARCH_OPEN_SOURCES=1",
     )
     assert feature_lines(layout) == []
 
@@ -4454,10 +4448,9 @@ def test_features_accept_each_edit_people_policy(layout, value):
         "ASSISTANT_IMAGE_EDIT_PEOPLE=1",
         "ASSISTANT_IMAGE_MODEL=flux3",
         "ASSISTANT_IMAGE_MODEL=sd15",
-        "ASSISTANT_LIPSYNC_ENABLED=1",
         "ASSISTANT_MODEL_STORE=Games/Aevra-models",
         "ASSISTANT_MODEL_STORE=/mnt/../Aevra-models",
-        "ASSISTANT_LIPSYNC_MODEL=latentsync-1.6",
+        "ASSISTANT_VIDEO_MODEL=sd15",
     ],
 )
 def test_features_refuse_unknown_edit_people_or_model(layout, line):
@@ -4535,24 +4528,13 @@ def test_host_linger_probe_reads_only_the_linger_property(monkeypatch):
     assert guard.Host().linger() == "unknown"
 
 
-def test_runbook_and_template_document_the_app_only_keys_and_image_numbers():
-    """Audit findings 40, 42, 45, 47: operator docs name every app key with the code's numbers."""
+def test_runbook_and_template_document_the_image_numbers():
+    """Audit findings 45, 47: operator docs give the code's own numbers."""
     from apps.harness import chat_tools
     from src.infrastructure import image_generation as image
 
     runbook = (ROOT / "docs/AEVRA_STACKS_RUNBOOK.md").read_text()
     template = (ROOT / "stacks/common.env.example").read_text()
-    assert "| `ASSISTANT_AGENT_LOOP=off\\|propose\\|auto` |" in runbook
-    assert "never `0`" in runbook and "ASSISTANT_AGENT_LOOP=auto" in template
-    for key in guard.APP_FLAGS:
-        assert f"`{key}" in runbook and key in template, key
-    assert guard.MODEL_STORE_KEY in runbook and guard.MODEL_STORE_KEY in template
-    assert "| `ASSISTANT_WEB_FETCH_ENABLED=0` |" in runbook
-    assert "| `ASSISTANT_KEEP_UPLOADS=0` |" in runbook
-    assert (
-        "| `ASSISTANT_API_DOCS=1` |" in runbook and "ASSISTANT_API_DOCS=1" in template
-    )
-    assert "`api_docs_flag_invalid key=ASSISTANT_API_DOCS`" in runbook
 
     def spaced(number):
         return f"{number:,}".replace(",", " ")
@@ -4755,31 +4737,19 @@ def test_connector_flag_is_rechecked_right_before_the_app_starts():
         )
 
 
-@pytest.mark.parametrize("value", ["", "true", "2", "on"])
-def test_preflight_refuses_an_actions_flag_value_the_app_stops_on(
-    layout, caplog, value
-):
-    set_common(layout, f"ASSISTANT_CONNECTOR_ACTIONS_ENABLED={value}")
-    code, _ = run(layout, "preflight", "core")
-    assert code == guard.EXIT_REFUSED
-    assert (
-        "code=connector_actions_flag_invalid key=ASSISTANT_CONNECTOR_ACTIONS_ENABLED"
-        in caplog.text
+@pytest.mark.parametrize(
+    ("google", "actions", "refused"),
+    [("1", "1", False), ("1", "0", True), ("0", "0", False), ("0", "1", False)],
+)
+def test_the_old_actions_switch_follows_the_connector(google, actions, refused):
+    """Making and changing Google files comes with the connector, so 0 beside it is refused."""
+    key = "ASSISTANT_CONNECTOR_ACTIONS_ENABLED"
+    refusals = guard.app_value_refusals(
+        {guard.CONNECTOR_GOOGLE_KEY: google, key: actions}
     )
-
-
-def test_actions_flag_is_rechecked_and_matches_the_app():
-    from apps.harness import connector_routes
-
-    assert guard.CONNECTOR_ACTIONS_KEY == connector_routes.ACTIONS_FLAG_ENV
-    refusals = guard.app_value_refusals({guard.CONNECTOR_ACTIONS_KEY: "yes"})
-    assert [r.line() for r in refusals] == [
-        "code=connector_actions_flag_invalid key=ASSISTANT_CONNECTOR_ACTIONS_ENABLED"
-    ]
-    for value in ("0", "1"):
-        assert guard.app_value_refusals({guard.CONNECTOR_ACTIONS_KEY: value}) == []
-    template = (ROOT / "stacks/common.env.example").read_text()
-    assert f"# {guard.CONNECTOR_ACTIONS_KEY}=1" in template
+    assert refusals == (
+        [guard.Refusal("removed_switch_unsafe", {"key": key})] if refused else []
+    )
 
 
 @pytest.mark.parametrize("value", ["", "true", "2", "on"])
@@ -5250,12 +5220,3 @@ def test_a_runner_cannot_take_the_lock_while_a_guard_command_runs(layout):
         with pytest.raises(MeasurementLockRefused) as error:
             lock.acquire()
     assert error.value.code == "stack_operation_in_progress"
-
-
-def test_topic_search_needs_the_web_search_switch():
-    """ADR-246: the switch alone would change nothing, so preflight says so."""
-    key = guard.OPEN_SOURCES_KEY
-    (refusal,) = guard.app_flag_refusals({key: "1"})
-    assert refusal == guard.Refusal("feature_flag_invalid", {"key": key})
-    assert guard.app_flag_refusals({key: "1", guard.WEB_SEARCH_KEY: "1"}) == []
-    assert guard.app_flag_refusals({key: "0"}) == []

@@ -1,5 +1,7 @@
 # D42 approved snapshot checks
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): `ASSISTANT_WORKSPACE_CODING=1` with the checkpoint root and all `ASSISTANT_CHECKS_*` settings turns checks and the coding workflow on, always with its controls; the old switches are gone. The Aevra stack refuses this half until the web UI can approve it.
+
 **Purpose:** Describe the finite test/lint execution contract, exact approval workflow, retained evidence and limits without suggesting arbitrary host commands or automatic quality approval.
 
 **Status:** PASS (local finite approved snapshot scope). Fresh **2461 full PASS/1536.84s,0SKIP,exit0**,1104 related PASS/62.41s subset,192 new cases;396 source/409 protected hashes and clean readonly audit. [Acceptance](../evidence/d42-checks-acceptance.json), [full result](../evidence/d42-full-regression.json), [audit](../evidence/d42-final-post-audit.json), [ADR-060](../ADR/060-approved-snapshot-checks-without-host-execution.md), [freeze](../evidence/d42-checks-freeze.json), [related result](../evidence/d42-related-regression.json). These are overlapping gates, not additive counts.

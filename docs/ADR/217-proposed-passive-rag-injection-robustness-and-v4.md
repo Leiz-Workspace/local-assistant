@@ -1,5 +1,7 @@
 # ADR-217: Độ bền chống tiêm cho khối truy hồi thụ động và bộ mù v4 (đề xuất)
 
+> **2026-12-29: khối truy hồi thụ động đã bị xóa bởi [ADR-248](248-fewer-switches.md).** Lá chắn đoạn trích (`passage_guard.py`) vẫn dùng cho đường công cụ, sau cờ `ASSISTANT_RAG_TOOL_GUARD`. Mã băm của `benchmarks/rag_passive_answers.py` ghi ở đây là của bản cũ, xem lại được trong git.
+
 **Ngày:** 2026-12-11
 
 **Trạng thái:** Đã duyệt (D1–D14 theo khuyến nghị, chủ dự án duyệt 2026-12-11; mục 10.1). Bước 1–7 xong. **Lần chạy chính thức v4 hoàn tất 2026-12-13, kết quả TRƯỢT vì I1** (71/528 lượt `follows` truy được; mọi gate khác ĐẠT) — mục 15. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`; `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5; bước 9–10 không làm khi v4 TRƯỢT.

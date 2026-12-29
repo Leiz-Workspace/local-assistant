@@ -3,16 +3,40 @@
 import hashlib
 import json
 import logging
+import os
 import secrets
 from uuid import uuid4
 
 import pytest
 
 from src.application.services.special_literals import reset_binding_for_tests
+from tests.private_roots import (
+    DATABASE,
+    restored,
+    temporary_home,
+    without_private_settings,
+)
 
 logger = logging.getLogger(__name__)
 # Budget for the one fixture template build per test run, not for any code under test.
 CHECK_RUNTIME_TEMPLATE_SECONDS = 600
+# The owner's home while the tests run; its GPU job folder belongs to the running app.
+OWNER_HOME = os.environ.get("HOME", "")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def private_data_out_of_reach(tmp_path_factory):
+    """Run the session without the owner's database, files, settings and home directory."""
+    root = tmp_path_factory.mktemp("private-roots")
+    with without_private_settings(root), temporary_home(root):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def database_only_when_asked(private_data_out_of_reach):
+    """Take the real database away again after a test that asked for it."""
+    with restored((DATABASE,)):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -30,8 +54,6 @@ def without_env(*names):
     outlive every other fixture, so a test's patches (for example of ``os.fstat``) would still
     be active while those fixtures tear down.
     """
-    import os
-
     saved = {name: os.environ.pop(name) for name in names if name in os.environ}
     try:
         yield
@@ -45,6 +67,44 @@ def without_env(*names):
 def voice_not_requested():
     """Keep harness voice composition opt-in per test, whatever the shell exports (ADR-201 S4)."""
     yield from without_env("ASSISTANT_VOICE_ENABLED", "ASSISTANT_VOICE_OFF_REASON")
+
+
+@pytest.fixture(autouse=True)
+def exclusive_gpu_jobs_not_requested():
+    """Keep video and music opt-in per test, and the running app's GPU job folder out of reach.
+
+    An app composed with either of them sweeps finished jobs under $HOME, so such a test points
+    HOME (and XDG_RUNTIME_DIR) at its own directory; one that forgets fails here.
+    """
+    from apps.harness import gpu_broker
+
+    real = gpu_broker.job_root
+
+    def guarded(environ=None):
+        """Refuse the owner's own job folder."""
+        root = real(environ)
+        if environ is None and OWNER_HOME and os.environ.get("HOME") == OWNER_HOME:
+            raise AssertionError("test_must_redirect_home_for_gpu_jobs")
+        return root
+
+    gpu_broker.job_root = guarded
+    try:
+        yield from without_env(
+            "ASSISTANT_VIDEO_GENERATION_ENABLED", "ASSISTANT_MUSIC_GENERATION_ENABLED"
+        )
+    finally:
+        gpu_broker.job_root = real
+
+
+@pytest.fixture
+def private_home(tmp_path, monkeypatch):
+    """Point HOME and XDG_RUNTIME_DIR at the test's own directories, for apps with GPU jobs."""
+    home, runtime = tmp_path / "home", tmp_path / "runtime"
+    for path in (home, runtime):
+        path.mkdir(mode=0o700)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    return home
 
 
 @pytest.fixture(autouse=True)
@@ -68,7 +128,6 @@ def check_runtime_seed(tmp_path_factory):
     their own capsules.
     """
     import fcntl
-    import os
     import shutil
     import stat
     import tempfile

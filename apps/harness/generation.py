@@ -1,8 +1,8 @@
 """Own optional generation jobs and bounded owner-scoped artifacts without model auto-selection (ADR-204, ADR-227).
 
-Port v2 kinds (image_edit, video, lipsync, speech) are admitted only when their flag is on and the
-host wired a backend. Inputs are owner artifact ids resolved and checked here, never paths. Still
-images stay in process memory as in v1; video, lip sync and speech are kept in the artifact store.
+Port v2 kinds (image_edit, video, dialogue) are admitted only when they are switched on and the host
+wired a backend. Inputs are owner artifact ids resolved and checked here, never paths. New pictures
+stay in process memory as in v1; edits and clips are kept in the artifact store.
 
 A backend with an ``exclusive_kind`` (video, ADR-227 §17) needs the GPU that CORE holds. Its job
 prepares under the CORE slot, gives the slot back, shows the owner an approval card, lets the host
@@ -68,7 +68,7 @@ GPU_ROW_STATES = {
     "running": "running",
     "resuming": "running",
 }
-# The injected review hook (L1 classifiers, L2 CORE vision review, AI label) runs under its own
+# The injected review hook (L1 classifiers, L2 CORE vision review) runs under its own
 # bound: this long for each shot of a silent clip, which is reviewed shot by shot. It covers the
 # sampler, the classifiers and the longest wait for a busy CORE (media_review.VISION_WAIT_SECONDS).
 REVIEW_SECONDS = 720
@@ -114,10 +114,10 @@ def job_seconds(backend, kind="image"):
 
 
 def screening(hook):
-    """Mark a prepare hook as one that runs the L0 screen on every prompt and speech text.
+    """Mark a prepare hook as one that runs the L0 screen on every prompt.
 
-    Kinds in SCREEN_KINDS are admitted only with such a hook (ADR-227 WP12): the reviewed
-    kinds and speech never reach a backend unscreened, whatever the translation flag says.
+    Kinds in SCREEN_KINDS are admitted only with such a hook (ADR-227 WP12), so none of them
+    reaches a backend unscreened.
     """
     hook.screens_prompts = True
     return hook
@@ -163,7 +163,7 @@ def request_options(request):
     options = {
         key: value
         for key, value in values.items()
-        if key not in ("prompt", "speech_text", "inputs", "consent", "music", "effects")
+        if key not in ("prompt", "inputs", "consent", "music", "effects")
     }
     if request.inputs:
         options["inputs"] = [
@@ -180,15 +180,11 @@ def request_options(request):
 
 
 def signature_ok(suffix, content):
-    """Check the container signature of a v2 result: PNG, ISO-BMFF ftyp, or RIFF/WAVE."""
+    """Check the container signature of a v2 result: PNG or ISO-BMFF ftyp."""
     if suffix == "png":
         return content.startswith(b"\x89PNG\r\n\x1a\n")
     if suffix == "mp4":
         return len(content) >= 12 and content[4:8] == b"ftyp"
-    if suffix == "wav":
-        return (
-            len(content) >= 44 and content[:4] == b"RIFF" and content[8:12] == b"WAVE"
-        )
     return False
 
 
@@ -251,10 +247,9 @@ class GenerationJobs:
         ``enabled_kinds`` (from apps.harness.media_flags) limits which wired kinds are admitted;
         None admits every wired kind. ``prepare(owner, request, inputs)`` may return the request
         with a rewritten prompt and nothing else changed. ``review(request, result, inputs)`` is
-        the output safety substitute (ADR-227 WP12): it returns the result to keep (possibly
-        relabelled) or raises GenerationError; image_edit, video and lipsync are never admitted
-        without it. Those kinds and speech also need a prepare hook marked by ``screening``
-        (consent card plus the L0 screen of every prompt and speech text).
+        the output safety substitute (ADR-227 WP12): it returns the result to keep or raises
+        GenerationError; edits and clips are never admitted without it. They also need a prepare
+        hook marked by ``screening`` (consent card plus the L0 screen of every prompt).
 
         ``exclusive_jobs`` (gpu_jobs.ExclusiveGpuJobs) runs backends that declare an
         ``exclusive_kind``; ``screen(request, inputs, job_id)`` is the L1 picture check their
@@ -453,7 +448,7 @@ class GenerationJobs:
         return result
 
     async def reviewed(self, request, result, inputs):
-        """Run the injected review hook; it may relabel the content but not change its kind or model."""
+        """Run the injected review hook; it may not change the kind or the model."""
         if self.review is None:
             return result
         try:
@@ -502,7 +497,7 @@ class GenerationJobs:
     async def publish(self, owner, request, result):
         """Keep a v2 result as a new tool artifact; a cancelled publish removes what it wrote."""
         limits = KIND_LIMITS[request.kind]
-        text = request.prompt if request.prompt is not None else request.speech_text
+        text = request.prompt
         put = asyncio.create_task(
             asyncio.to_thread(
                 partial(
@@ -861,7 +856,7 @@ class GenerationJobs:
         return self.artifacts[identifier]
 
     def stored_artifact(self, owner, identifier):
-        """Return the store id of a completed kept result (video, lip sync, speech), else None."""
+        """Return the store id of a completed kept result (an edit or a clip), else None."""
         row = self.get(owner, identifier)
         if row["state"] != "succeeded" or "artifact_id" not in row:
             return None

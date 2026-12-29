@@ -15,12 +15,6 @@ import pytest
 
 from apps.harness import edit_plan_checks as checks
 from apps.harness import edit_plan_tool
-from apps.harness.inference import (
-    CHART_RULE,
-    CODE_RUN_RULE,
-    asks_chart,
-    build_action_request,
-)
 from src.application.services.agent_loop import CHART_NUDGE, CHART_RETRY, AgentLoop
 from src.application.services.code_intent import (
     CodeInput,
@@ -34,7 +28,6 @@ from tests.test_agent_file_code import FakeRunner, done
 from tests.test_code_run_tool import ReadyTools, Retrieval
 from tests.test_edit_plan_wave5 import Recording
 from tests.test_edit_plan_wave6 import deck, saved, shape_op
-from tests.test_o2_action_grammar import CODE_CATALOG
 
 edit_plan_tool.use_library()
 
@@ -553,30 +546,6 @@ def test_the_user_counts_slides_from_one(said, slide, noted):
 @pytest.mark.parametrize(
     ("text", "chart"),
     [
-        ("Vẽ biểu đồ cột doanh thu", True),
-        ("ve bieu do duong", True),
-        ("Plot a line chart", True),
-        ("Tính dân số đô thị trung bình", False),
-        ("Tính trung vị cột điểm", False),
-    ],
-)
-def test_the_chart_rule_is_shown_only_for_a_chart(text, chart):
-    messages = [{"role": "user", "content": text + " của 12, 15, 18"}]
-    assert asks_chart(messages) is chart
-    content, _, _ = build_action_request(
-        messages, catalog=CODE_CATALOG, action_history=[]
-    )
-    shown = content[-1]["content"]
-    assert (CHART_RULE in shown) is (chart and CODE_RUN_RULE in shown)
-    without, _, _ = build_action_request(
-        messages, catalog=CODE_CATALOG[:2], action_history=[]
-    )
-    assert CHART_RULE not in without[-1]["content"]
-
-
-@pytest.mark.parametrize(
-    ("text", "chart"),
-    [
         ("Vẽ biểu đồ cột doanh thu theo tháng", True),
         ("ve bieu do cot doanh thu theo thang, ghi so tren cot", True),
         ("Draw a bar chart of the quantity", True),
@@ -623,11 +592,7 @@ def chart_loop(store, steps, ask=DRAW, inputs=True, max_steps=4):
     loop = AgentLoop(
         model,
         registry,
-        mode="auto",
-        engine="o3",
-        decision_only=True,
         max_steps=max_steps,
-        text_with_calls="continue",
     )
     return loop, model, runner, [{"role": "user", "content": ask}]
 

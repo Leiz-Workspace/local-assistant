@@ -1,22 +1,20 @@
 /**
  * The Skills panel (ADR-210 §5.8): SKILL.md skills grouped by scope with their state, a workspace
  * picker, the Markdown editor of the owner's own skills (saved with sha256_base, so an edit made on
- * disk meanwhile is a conflict, never overwritten) and "Tạo skill" from a template. Workspace and
- * ~/.claude skills are read-only. Built with h() only, so it stays strict-CSP compatible.
+ * disk meanwhile is a conflict, never overwritten) and "Tạo skill" from a template. Workspace
+ * skills are read-only. Built with h() only, so it stays strict-CSP compatible.
  */
 import { api, describe, put, remove } from "../api.js";
 import { confirmDialog, h } from "./dom.js";
 
-export const SKILL_SCOPES = Object.freeze(["user", "workspace", "claude"]);
+export const SKILL_SCOPES = Object.freeze(["user", "workspace"]);
 export const SCOPE_TITLES = Object.freeze({
   user: "Của bạn",
   workspace: "Workspace (chỉ đọc)",
-  claude: "~/.claude/skills (chỉ đọc)",
 });
 export const SCOPE_HINTS = Object.freeze({
   user: "~/.config/aevra/skills/<tên>/SKILL.md, sửa được ở đây hoặc bằng aevra skills edit.",
   workspace: ".aevra/skills và .claude/skills của workspace đang chọn.",
-  claude: "Bật bằng ASSISTANT_SKILLS_CLAUDE_DIR=1; skill của bên thứ ba, chỉ đọc.",
 });
 export const STATE_LABELS = Object.freeze({
   ok: "Dùng được",

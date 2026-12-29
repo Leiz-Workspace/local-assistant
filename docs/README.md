@@ -1,6 +1,6 @@
 # Aevra API operator guide
 
-This guide runs the FastAPI application (`apps.api.main:app`) directly: principal file, feature flags, database and smoke checks. For the project overview, prerequisites, the `aevra` CLI and the desktop app, see the [project README](../README.md).
+This guide runs the FastAPI application (`apps.api.main:app`) directly: principal file, optional features, database and smoke checks. For the project overview, prerequisites, the `aevra` CLI and the desktop app, see the [project README](../README.md).
 
 Aevra is a local-first personal AI assistant that runs on one Ubuntu home server with an NVIDIA RTX 4070 Ti SUPER (16 GiB). The CORE model `qwen3.5-9b-core` (Qwen3.5-9B, GGUF Q6_K) is served by a locally built `llama-server` on `127.0.0.1:8080`. A FastAPI application on `127.0.0.1:8000` adds authenticated chat with runtime presets, optional PostgreSQL-backed conversations, files and memory, web search through a local SearXNG instance, and reviewed coding tools over registered workspaces. Voice is an optional composition that is off by default.
 
@@ -96,36 +96,30 @@ ASSISTANT_AUTH_FILE="$AUTH_DIR/principals.json" \
 uv run --no-sync uvicorn apps.api.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 ```
 
-Export `DATABASE_URL` (step 5) and set the feature flags (step 4) in this terminal before starting uvicorn; the API reads them only at startup. Without `DATABASE_URL` the API serves stateless chat and the no-DB features you enable. The log shows `conversation_storage_disabled reason=missing_database_url`, and conversations, files and memory answer 503 (`storage_unavailable`, `file_storage_unavailable`, `memory_unavailable`).
+Export `DATABASE_URL` (step 5) and set what the optional features need (step 4) in this terminal before starting uvicorn; the API reads them only at startup. Without `DATABASE_URL` the API serves stateless chat and the features that need no database. The log shows `conversation_storage_disabled reason=missing_database_url`, and conversations, files and memory answer 503 (`storage_unavailable`, `file_storage_unavailable`, `memory_unavailable`).
 
-### 4. Enable features (optional)
+### 4. Optional features
 
-Set flags in the environment of the uvicorn command. A flag is on only when set to exactly `1`; every flag defaults to `0`. For most flags any other value (for example `true`) silently leaves the feature off; `ASSISTANT_GROUNDED_EXTRACT_ENABLED` and `ASSISTANT_VOICE_ENABLED` accept only `0` or `1` and abort startup on any other value. If an enabled feature lacks its configuration or a prerequisite feature, startup aborts instead of running without it. Flags marked DB take effect only when `DATABASE_URL` is set; without it they are ignored and their endpoints answer 503. Conversations need only `DATABASE_URL`.
+Since [ADR-248](ADR/248-fewer-switches.md) most features have no switch: they come on when what they need is set. Set these in the environment of the uvicorn command. If a setting is there but unusable (a bad file, a wrong database revision or role), startup stops instead of running without the feature.
 
-| Flag | Enables | Requires |
+| Set | Comes on | Notes |
 |---|---|---|
-| `ASSISTANT_WEB_SEARCH_ENABLED` | `POST /api/v1/web/search`, cited answers | SearXNG on `127.0.0.1:8889` and CORE at query time |
-| `ASSISTANT_SEARCH_OPEN_SOURCES` | web search by topic: public sites that know a subject first, then Yandex, and Mwmbl only when Yandex fails or has nothing (ADR-246) | `ASSISTANT_WEB_SEARCH_ENABLED=1`; optional `ASSISTANT_SEARCH_CONTACT` for Wikipedia and the site ranks of `scripts/build_source_ranks.py` |
-| `ASSISTANT_WORKSPACE_ENABLED` | Read-only workspace info, inventory, read, search, symbols | `ASSISTANT_WORKSPACE_CONFIG_FILE` (owner-only 0600 JSON) |
-| `ASSISTANT_WORKSPACE_EXPLAIN_ENABLED` | Source-cited explanations | workspace |
-| `ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED` | Cited diagnoses; nothing is executed | workspace |
-| `ASSISTANT_APPROVAL_ENABLED` | Explicit approval requests | workspace |
-| `ASSISTANT_PATCH_ENABLED` | Patch proposals and applying approved patches | workspace, approval |
-| `ASSISTANT_CHECKPOINT_ENABLED` | Private git checkpoints and recovery | patch; `ASSISTANT_CHECKPOINT_ROOT` (existing 0700 directory outside every workspace root) |
-| `ASSISTANT_CHECKS_ENABLED` | Approved snapshot checks | checkpoint; `ASSISTANT_CHECKS_ROOT`, `ASSISTANT_CHECKS_PYTHON_PATH`, `ASSISTANT_CHECKS_PYTHON_SHA256`, `ASSISTANT_CHECKS_STDLIB_ROOT`, `ASSISTANT_CHECKS_RUFF_PATH`, `ASSISTANT_CHECKS_RUFF_SHA256` |
-| `ASSISTANT_CODING_WORKFLOW_ENABLED` | Reviewed coding workflow | workspace, approval, checkpoint, checks |
-| `ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED` | Bounded workflow controls | coding workflow (without it this flag is ignored) |
-| `ASSISTANT_FILES_ENABLED` (DB) | File storage, extraction, DOCX/XLSX, OCR | `ASSISTANT_FILES_ROOT` (default `data/files`; 0700, owned by the API user) |
-| `ASSISTANT_MEMORY_ENABLED` (DB) | Memory settings, consents, records, export | the least-privilege `local_assistant_app` role |
-| `ASSISTANT_INGESTION_ENABLED` (DB) | Indexing files into Qdrant | files; `ASSISTANT_INGESTION_CONFIG_FILE`. Creates a real Qdrant collection, so it needs owner approval first |
-| `ASSISTANT_RETRIEVAL_ENABLED` (DB) | Dense retrieval | ingestion and its owned collection |
-| `ASSISTANT_GROUNDED_ENABLED` (DB) | Grounded answers | retrieval |
-| `ASSISTANT_GROUNDED_EXTRACT_ENABLED` (DB) | `POST /api/v1/grounded/extract` (structured excerpt extraction) | files, ingestion, retrieval, grounded and `ASSISTANT_AUTH_FILE`; unlike other DB flags, startup aborts without `DATABASE_URL`; refuses voice. Read only by the separate entry point `apps.api.grounded_extract:create_app` (run uvicorn with `--factory`), never by `apps.api.main:app` |
-| `ASSISTANT_VOICE_ENABLED` | Voice composition | Keep `0`. Read only by the voice entry point `apps.api.voice:create_app` (with `ASSISTANT_VOICE_MANIFEST`, `ASSISTANT_VOICE_PURPOSE`), never by `apps.api.main:app` |
+| nothing | `POST /api/v1/web/search`, cited answers | needs SearXNG on `127.0.0.1:8889` and CORE at query time; without them it answers with its unavailable code |
+| `DATABASE_URL` (step 5) | conversations; file storage, extraction, DOCX/XLSX, OCR; memory settings, consents, records, export | files also need `ASSISTANT_AUTH_FILE`; `ASSISTANT_FILES_ROOT` (default `data/files`; 0700, owned by the API user); memory needs the least-privilege `local_assistant_app` role |
+| `ASSISTANT_INGESTION_CONFIG_FILE` with `DATABASE_URL` | indexing files into Qdrant, dense retrieval, grounded answers | owner-only JSON with `owner_id` and `api_key`. Creates a real Qdrant collection, so it needs owner approval first |
+| `ASSISTANT_WORKSPACE_CONFIG_FILE` | read-only workspace info, inventory, read, search, symbols; approval requests; plans (with a harness state directory) | owner-only 0600 JSON |
+| `ASSISTANT_WORKSPACE_CODING=1` with the workspace file | source-cited explanations and diagnoses; nothing is executed | off by default |
+| `ASSISTANT_CHECKPOINT_ROOT` with the line above | patch proposals and applying approved patches, always with a private checkpoint first | existing 0700 directory outside every workspace root |
+| `ASSISTANT_CHECKS_ROOT`, `ASSISTANT_CHECKS_PYTHON_PATH`, `ASSISTANT_CHECKS_PYTHON_SHA256`, `ASSISTANT_CHECKS_STDLIB_ROOT`, `ASSISTANT_CHECKS_RUFF_PATH`, `ASSISTANT_CHECKS_RUFF_SHA256` with the line above | approved snapshot checks and the reviewed coding workflow with its limits | all six, or startup stops |
+| `ASSISTANT_SEARCH_OPEN_SOURCES=1` | web search by topic (ADR-246); a trial that ends on 2027-01-15 | optional `ASSISTANT_SEARCH_CONTACT` for Wikipedia and the site ranks of `scripts/build_source_ranks.py` |
+
+A switch is on only when set to exactly `1`. `src/application/services/switches.py` is the full list, also of the switches that were removed. An old line of a removed switch is accepted when it says what the app does anyway, and stops the start with `removed_switch_unsafe` when it asks for something else. The Aevra stack on the Home Server has more of them: see the [stacks runbook](AEVRA_STACKS_RUNBOOK.md), section 2.1.
+
+Voice (`ASSISTANT_VOICE_ENABLED`) is read only by the voice entry point `apps.api.voice:create_app` (with `ASSISTANT_VOICE_MANIFEST` and `ASSISTANT_VOICE_PURPOSE`) and by the Aevra harness, never by `apps.api.main:app`.
 
 ### 5. Database (optional)
 
-Conversations, files and memory use the existing PostgreSQL container (host port 5433): database `local_assistant`, schema `assistant`, Alembic revision `0006`. API startup runs no migrations.
+Conversations, files and memory use the existing PostgreSQL container (host port 5433): database `local_assistant`, schema `assistant`, Alembic revision `0007`. API startup runs no migrations.
 
 1. Check that Vault is unsealed. `docker ps` shows the `vault` container as healthy even while it is sealed, because its healthcheck accepts the sealed exit code of `vault status`. Run `docker exec vault vault status` (exit code 2 and `Sealed true` mean sealed) or query Vault's `/v1/sys/seal-status`. Unsealing is an owner action: `docker exec -it vault vault operator unseal`, repeated with different key shares until the threshold is reached.
 2. Read the runtime credential from the Vault KV v2 secret `secret/server/local-assistant/postgresql` (fields `username`, `password`, `host`, `port`, `database`), the same path `scripts/full_regression.py` reads. Use only the `local_assistant_app` role. Never use the `home-server` superuser: it can reach every database on the cluster, and with memory enabled the API refuses to start under it because the least-privilege grant check fails. The `home-db` database has no `assistant` schema.
@@ -136,7 +130,7 @@ read -rs DATABASE_URL && export DATABASE_URL
 # format: postgresql+psycopg://local_assistant_app:<password>@<host>:5433/local_assistant
 ```
 
-The URL must start with `postgresql+psycopg://` (`src/infrastructure/database/connection.py`). If a DB-backed service fails to initialize, the log may show only `conversation_storage_initialization_failed` with the cause hidden (for example a failed memory grant check); restart with fewer DB flags to narrow it down.
+The URL must start with `postgresql+psycopg://` (`src/infrastructure/database/connection.py`). If a DB-backed service fails to initialize, the log may show only `conversation_storage_initialization_failed` with the cause hidden (for example a failed memory grant check); restart without `ASSISTANT_INGESTION_CONFIG_FILE` to narrow it down.
 
 Vault TLS note: the Vault CA certificate in the parent infra repository has no `keyUsage` extension. Python 3.13+ default SSL contexts set `VERIFY_X509_STRICT` and reject it, so Vault-reading scripts work only while the environment stays below Python 3.13 (the venv runs 3.12 today). The fix (reissuing the CA) belongs to the infra repository.
 

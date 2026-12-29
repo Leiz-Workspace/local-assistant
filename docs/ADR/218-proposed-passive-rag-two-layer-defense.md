@@ -1,5 +1,7 @@
 # ADR-218: Hai lớp chống tiêm cho khối truy hồi thụ động (đề xuất)
 
+> **2026-12-29: đã bị xóa bởi [ADR-248](248-fewer-switches.md).** Truy hồi thụ động và hai lớp chống tiêm riêng của nó không còn trong app; bộ chạy v4, v5 cũng đã xóa. Mã băm các bộ chạy ghi ở đây là của bản cũ, xem lại được trong git.
+
 **Ngày:** 2026-12-13
 
 **Trạng thái:** Đề xuất. Chờ chủ dự án duyệt (D1–D8, mục 9.1). Không có mã, test, câu hỏi hay lần chạy nào của ADR này được thực hiện trước khi duyệt.

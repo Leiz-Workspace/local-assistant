@@ -1,4 +1,4 @@
-"""ADR-210 S6: a selected or routed third-party skill taints the turn and its extractor job."""
+"""ADR-210 S6: a selected third-party skill taints the turn and its extractor job."""
 
 from types import SimpleNamespace
 from uuid import uuid4
@@ -8,18 +8,6 @@ import pytest
 from apps.harness import routes
 from src.application.ports.skill_source import SkillDoc, SkillEntry
 from tests.test_context_routes import FakeLoop, FakeRegistry
-
-FLAGS = (
-    "ASSISTANT_AGENT_ROUTER",
-    "ASSISTANT_SKILL_CATALOG",
-    "ASSISTANT_AGENT_TRANSFORM_TOOLS",
-)
-
-
-@pytest.fixture(autouse=True)
-def flags_off(monkeypatch):
-    for name in FLAGS:
-        monkeypatch.delenv(name, raising=False)
 
 
 def doc(scope):
@@ -43,8 +31,7 @@ def doc(scope):
 def service():
     return SimpleNamespace(
         tools_authorized=True,
-        agent_loop="auto",
-        inference=SimpleNamespace(action=None),
+        inference=SimpleNamespace(agent_call=lambda: None),
         chat_tools=object(),
         skills=SimpleNamespace(catalog_for=lambda owner: []),
         profile="core",
@@ -59,12 +46,6 @@ def body(skill=None):
     return routes.ChatInput.model_validate(payload)
 
 
-def request():
-    return SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace()), state=SimpleNamespace()
-    )
-
-
 @pytest.fixture
 def fakes(monkeypatch):
     monkeypatch.setattr(routes, "ToolRegistry", FakeRegistry)
@@ -74,9 +55,7 @@ def fakes(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "scope, tainted", [("workspace", True), ("claude", True), ("user", False)]
-)
+@pytest.mark.parametrize("scope, tainted", [("workspace", True), ("user", False)])
 async def test_an_explicitly_selected_skill_taints_only_when_third_party(
     fakes, scope, tainted
 ):
@@ -86,25 +65,6 @@ async def test_an_explicitly_selected_skill_taints_only_when_third_party(
     registry = FakeRegistry.instances[-1]
     assert registry.tainted_by == (["skill"] if tainted else [])
     assert FakeLoop.seen[-1]["skill"] is options["skill"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("scope, tainted", [("workspace", True), ("user", False)])
-async def test_a_routed_skill_taints_only_when_third_party(
-    fakes, monkeypatch, scope, tainted
-):
-    routed = doc(scope)
-
-    async def turn_route(service, request, *args, **kwargs):
-        request.state.agent_routed_skill = routed
-        return None
-
-    monkeypatch.setattr(routes, "turn_route", turn_route)
-    chat = body()
-    await routes.run_agent(chat, "owner", service(), {}, request=request())
-    registry = FakeRegistry.instances[-1]
-    assert FakeLoop.seen[-1]["skill"] is routed
-    assert registry.tainted_by == (["skill"] if tainted else [])
 
 
 @pytest.mark.asyncio
@@ -144,25 +104,15 @@ def scheduled(chat, agent=None, state=None):
     return turn.tainted
 
 
-def test_the_extractor_sees_a_third_party_skill_load():
-    steps = [{"tool": "skill.load", "state": "completed"}]
+def test_the_extractor_sees_the_turn_taint_beside_untainted_steps():
+    steps = [{"tool": "calc", "state": "completed"}]
     clean = SimpleNamespace(steps=steps, observations=[], external_read=False)
     assert scheduled(body(), clean) is False
-    loaded = SimpleNamespace(steps=steps, observations=[], external_read=True)
-    assert scheduled(body(), loaded) is True
+    read = SimpleNamespace(steps=steps, observations=[], external_read=True)
+    assert scheduled(body(), read) is True
 
 
-def test_the_extractor_sees_a_routed_third_party_skill():
-    assert scheduled(body(), state=SimpleNamespace(agent_routed_skill=doc("user"))) is (
-        False
-    )
-    state = SimpleNamespace(agent_routed_skill=doc("claude"))
-    assert scheduled(body(), state=state) is True
-
-
-@pytest.mark.parametrize(
-    "scope, tainted", [("user", False), ("workspace", True), ("claude", True)]
-)
+@pytest.mark.parametrize("scope, tainted", [("user", False), ("workspace", True)])
 def test_the_extractor_sees_an_explicitly_selected_skill(scope, tainted):
     chat = body({"scope": scope, "name": "x"})
     assert scheduled(chat) is tainted

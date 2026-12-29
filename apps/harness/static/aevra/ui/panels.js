@@ -15,7 +15,7 @@ const TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 export const PANELS = {
   context: ["Context", "Context của hội thoại đang mở: token theo từng loại và tự động tóm tắt"],
   memory: ["Memory", "Bộ nhớ của Aevra, tóm tắt và hướng dẫn tùy chỉnh"],
-  skills: ["Skills", "Skill SKILL.md của bạn, của workspace và (nếu bật) ~/.claude/skills; gọi bằng /tên-skill"],
+  skills: ["Skills", "Skill SKILL.md của bạn và của workspace; gọi bằng /tên-skill"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
   connectors: ["Kết nối", "Các dịch vụ và nguồn dữ liệu Aevra dùng được trong chat"],
 };

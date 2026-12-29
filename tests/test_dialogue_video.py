@@ -19,11 +19,12 @@ import pytest
 from PIL import Image as Picture
 from pydantic import ValidationError
 
-from apps.harness import media_flags, routes
+from apps.harness import main, routes
 from apps.harness.clip_music import PLAIN_STYLE, VOICELESS, ClipMusic, cut
 from apps.harness.dialogue_writer import DialogueWriter
 from apps.harness.generation import GenerationJobs, screening
 from apps.harness.media_prompt import MediaPromptTranslator, generation_prepare
+from apps.harness.voice import HarnessGPUAdmission
 from scripts import video_job_run as wrapper
 from src.application.ports.inference import InferenceFailure
 from src.application.ports.media_generation import (
@@ -150,16 +151,14 @@ class Rig:
 
     def __init__(self, layout, broker_dir, job_root, tmp_path, **options):  # noqa: F811
         self.image, self.mux = options.get("image") or Image(), Mux()
-        self.film = backend_for(
-            layout, None, image_backend=self.image, mux=self.mux, label=False
-        )
+        self.film = backend_for(layout, None, image_backend=self.image, mux=self.mux)
         self.core = options.get("core") or Core(plan())
         self.backend = module.DialogueVideoBackend(
             self.film,
             self.image,
             DialogueWriter(self.core),
             options.get("voices", voices),
-            environ={module.FLAG: "1"},
+            environ={},
             randbelow=lambda _: 5,
         )
         self.host = Host(broker_dir, job_root, self.film)
@@ -354,7 +353,6 @@ async def test_one_speaker_gets_a_scene_of_their_own(rig):
         dict(prompt=None),
         dict(seconds=5),
         dict(fps=16),
-        dict(speech_text="chào"),
         dict(consent=True),
         dict(width=500),
         dict(height=None),
@@ -419,20 +417,28 @@ def test_the_shot_request_is_bounded_and_the_host_checks_it_again(filmed):
 def test_readiness_names_the_first_thing_missing(layout):  # noqa: F811
     film = backend_for(layout, None)
 
-    def reason(film=film, image=Image(), writer=object(), read=voices, flag="1"):
-        return module.create_dialogue_backend(
-            film, image, writer, read, {module.FLAG: flag}
-        )[1].reason
+    def reason(film=film, image=Image(), writer=object(), read=voices):
+        return module.create_dialogue_backend(film, image, writer, read, {})[1].reason
 
     assert reason() == "configured"
-    assert reason(flag="0") == reason(film=None, flag="") == "dialogue_video_disabled"
     assert reason(film=None) == "video_unavailable"
     assert reason(image=None) == "dialogue_pictures_unavailable"
     assert reason(read=None) == "dialogue_voice_unavailable"
-    assert module.FLAG == media_flags.KIND_FLAGS["dialogue"]
 
 
-def test_status_offers_spoken_clips_only_with_the_flag():
+def test_a_clip_loads_its_reader_only_while_no_voice_group_is_there():
+    voice = SimpleNamespace(admission=HarnessGPUAdmission(), settings="manifest")
+    idle = main.voice_idle(voice)
+    assert idle() is True
+    voice.admission.residency = object()
+    assert idle() is False
+    voice.admission.residency = None
+    voice.admission.poisoned = True
+    assert idle() is False
+    assert main.voice_settings(voice)() == "manifest"
+
+
+def test_status_offers_spoken_clips_only_with_the_video_switch():
     backend = SimpleNamespace(exclusive_seconds=2340)
     app = SimpleNamespace(
         state=SimpleNamespace(
@@ -660,13 +666,11 @@ async def test_failed_music_is_none_and_cancelling_stays_cancelled(error, caplog
         await ClipMusic(core, Songs(error=asyncio.CancelledError()))("x", "", 5)
 
 
-@pytest.mark.parametrize("kind", ["image", "speech"])
-def test_only_clips_take_music_and_sounds(kind):
-    words = dict(speech_text="x") if kind == "speech" else dict(prompt="x")
+def test_only_clips_take_music_and_sounds():
     with pytest.raises(ValueError):
-        GenerationRequest(kind=kind, music="", **words)
+        GenerationRequest(kind="image", prompt="x", music="")
     with pytest.raises(ValueError):
-        GenerationRequest(kind=kind, effects="", **words)
+        GenerationRequest(kind="image", prompt="x", effects="")
     for name in ("music", "effects"):
         with pytest.raises(ValueError):
             talk(**{name: "x" * 201})

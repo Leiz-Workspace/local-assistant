@@ -24,6 +24,7 @@ from apps.harness import document_tools, search_pages
 from src.application.services import plan_review, writing_templates
 from src.application.services.fetch_provenance import page_excerpt, request_terms
 from src.application.services.file_claim_guard import CAPITALS, fold
+from src.application.services.harness_settings import internet_on
 
 LOGGER = logging.getLogger(__name__)
 NEED_SECONDS, SEARCH_SECONDS, CHECK_SECONDS = 30, 45, 240
@@ -205,8 +206,9 @@ async def gathered(tools, owner, call, inference, now):
     """The pages for a file that needs facts, or None; they join the evidence of the call."""
     if getattr(call, "read", False) or getattr(call, "sources", None) is not None:
         return None
-    state = getattr(getattr(tools, "app", None), "state", None)
-    if getattr(state, "web_search_service", None) is None:
+    app = getattr(tools, "app", None)
+    state = getattr(app, "state", None)
+    if getattr(state, "web_search_service", None) is None or not internet_on(app):
         return None
     request = plan_review.read_words(document_tools.owner_request(call))
     try:
@@ -248,6 +250,8 @@ async def gathered(tools, owner, call, inference, now):
 
 async def opened(tools, call, address):
     """One page of the encyclopedia through the same bounded fetcher as /fetch, or None."""
+    if not internet_on(getattr(tools, "app", None)):
+        return None
     try:
         async with asyncio.timeout(document_tools.seconds_left(call, ARTICLE_SECONDS)):
             return await tools.fetcher.fetch(address)
@@ -280,9 +284,7 @@ async def title_for(tools, call, words):
 
 async def articles(tools, call, names, subject, request, found):
     """The articles of the encyclopedia: the one on the subject, then those CORE named."""
-    from apps.harness.chat_tools import fetch_enabled
-
-    if getattr(tools, "fetcher", None) is None or not fetch_enabled():
+    if getattr(tools, "fetcher", None) is None:
         return
     terms, seen = request_terms(request), set()
     if subject and plain(subject) not in map(plain, names[:1]):

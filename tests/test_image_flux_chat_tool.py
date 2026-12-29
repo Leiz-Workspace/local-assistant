@@ -1,9 +1,9 @@
-"""Check /image with a FLUX-like backend (ADR-226): no English rewrite, its label and size; SD unchanged."""
+"""Check /image with a FLUX-like backend (ADR-226): the FLUX prompt, its label and size; SD unchanged."""
 
 from uuid import uuid4
 
 import pytest
-from test_chat_tool_image import EnglishPlanner, FakeBackend, run, tools_for
+from test_chat_tool_image import EnglishPlanner, FakeBackend, english, run, tools_for
 
 from apps.harness import image_tool
 from apps.harness.chat_tools import ToolCall
@@ -27,8 +27,8 @@ class FluxLikeBackend(FakeBackend):
 
 
 @pytest.mark.asyncio
-async def test_flux_backend_gets_the_vietnamese_description_as_written(tmp_path):
-    planner = EnglishPlanner()
+async def test_flux_backend_gets_the_quoted_words_with_their_diacritics(tmp_path):
+    planner = EnglishPlanner(english('A shop sign reading "Phở bò Hà Nội"'))
     backend = FluxLikeBackend()
     store = ArtifactStore(tmp_path / "state")
     outcome = await run(
@@ -36,9 +36,9 @@ async def test_flux_backend_gets_the_vietnamese_description_as_written(tmp_path)
         'Biển hiệu quán ghi "Phở bò Hà Nội"',
     )
     assert outcome.state == "done"
-    assert planner.calls == []
+    assert len(planner.calls) == 1
     (call,) = backend.calls
-    assert call.prompt == 'Biển hiệu quán ghi "Phở bò Hà Nội"'
+    assert call.prompt == 'A shop sign reading "Phở bò Hà Nội"'
     assert (call.width, call.height) == (768, 768)
     text = outcome.evidence.decode()
     assert "bằng mô hình FLUX.2 [klein] 4B chạy cục bộ" in text
@@ -80,7 +80,7 @@ async def test_a_raising_request_size_keeps_the_default(tmp_path):
 
 @pytest.mark.asyncio
 async def test_sd15_and_unlabelled_backends_keep_the_rewrite_and_evidence(tmp_path):
-    """The ADR-204 path is unchanged: rewrite through CORE, 512x512, the same label."""
+    """An SD 1.5 picture: rewrite through CORE, 512x512, the same label."""
     planner = EnglishPlanner()
     backend = FakeBackend()
     store = ArtifactStore(tmp_path / "state")
@@ -105,7 +105,7 @@ async def test_sd15_and_unlabelled_backends_keep_the_rewrite_and_evidence(tmp_pa
 async def test_the_users_own_words_choose_the_shape(tmp_path, asked, size):
     """The model's shorter description left "dọc" out (live 2026-12-27)."""
     backend = FluxLikeBackend()
-    reader = EnglishPlanner('{"shape": "tall"}')
+    reader = EnglishPlanner(shape="tall")
     tools = tools_for(
         backend=backend, store=ArtifactStore(tmp_path / "state"), planner=reader
     )
@@ -113,7 +113,8 @@ async def test_the_users_own_words_choose_the_shape(tmp_path, asked, size):
     outcome = await tools.run(uuid4(), call, run_id=uuid4())
     assert outcome.state == "done"
     assert (backend.calls[-1].width, backend.calls[-1].height) == size
-    assert len(reader.calls) == ("dọc" in asked)
+    # One prompt call, and the shape question only when the user names a shape.
+    assert len(reader.calls) == 1 + ("dọc" in asked)
 
 
 def test_real_backends_declare_their_prompt_language_and_label():

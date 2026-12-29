@@ -1,7 +1,7 @@
 """Read and write bounded RIFF/WAVE headers without decoding audio (ADR-227 WP16/WP17).
 
-The speech and lip-sync backends use this to measure a WAV's length before any sandbox runs and
-to wrap synthesized PCM. Only uncompressed PCM, IEEE float and WAVE_FORMAT_EXTENSIBLE carrying
+The song and clip backends use this to measure a WAV's length before any sandbox runs and to wrap
+synthesized PCM. Only uncompressed PCM, IEEE float and WAVE_FORMAT_EXTENSIBLE carrying
 one of them are understood; everything else is refused with ValueError.
 """
 

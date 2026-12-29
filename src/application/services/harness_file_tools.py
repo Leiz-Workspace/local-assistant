@@ -186,7 +186,7 @@ class HarnessFileTools:
         with stream:
             verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
             stream.seek(0)
-            # ADR-222 §12.6: with the flag on, hidden text is fenced as in attachments.
+            # ADR-222 §12.6: hidden text is fenced as in attachments.
             reader, render = office_reader(suffix)
             sections = render(reader(stream))
         selected = [
@@ -417,8 +417,7 @@ class HarnessFileTools:
                 return total, self._scan_pdf(stream, visit, SOURCE_POLICY)
             if suffix in OFFICE_READERS:
                 reader, render = office_reader(suffix)
-                if (reader, render) != OFFICE_READERS[suffix]:
-                    fence = FENCE
+                fence = FENCE
                 sections = render(reader(stream))
                 if suffix == "docx":
                     lines = [line for line in sections[0][2] if line.strip()]

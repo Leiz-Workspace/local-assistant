@@ -1,5 +1,7 @@
 # ADR-221 (đề xuất): Agentic RAG, và nghiên cứu CAG/KAG
 
+> **2026-12-29: một phần đã bị xóa bởi [ADR-248](248-fewer-switches.md).** Đã xóa: truy hồi lai (`ASSISTANT_RAG_HYBRID`, collection `_v2`, chunker v2), reranker trong app và truy hồi thụ động. Dữ liệu `_v2` trong Qdrant chưa bị xóa. Còn lại, là cờ dùng thử tới 2027-02-28: index tự động (`ASSISTANT_RAG_AUTO_INDEX`) và lá chắn đường công cụ (`ASSISTANT_RAG_TOOL_GUARD`). Bộ chạy S0 được đăng ký lại ở mục 8.1.1.
+
 **Ngày:** 2026-12-17
 
 **Trạng thái:** Đã duyệt theo đề xuất (chủ dự án, 2026-12-17). Ngày 2026-12-17 chủ dự án duyệt **D1** và **D4** ("Duyệt D1, D4"), rồi duyệt các quyết định còn lại theo đề xuất ở mục 12 ("Duyệt theo đề xuất, làm PR 2 và PR 4 luôn"):
@@ -691,8 +693,14 @@ Phần này chốt S0 trước khi chạy. D4 (chủ dự án duyệt ngày 2026
   - Hàng của mỗi lượt chạy gồm các hàng đã chấm cộng các hàng lỗi (`d3b_rows`), nên hàng lỗi ở cả hai lượt vẫn nằm trong phép so.
   - Báo riêng số hàng không có câu trả lời của mỗi bên, và phép so trên các hàng có câu trả lời ở cả hai lượt. Báo kèm khoảng Wilson 95% (`d3b_not_worse`).
 - **Lần thử 1 (2026-12-17 21:35, không tính):** lượt live dừng sau 2 giây, trước khi index, với `artifact_store_unavailable`. Hàm đếm điểm mở artifact store trong `state_dir/artifacts` mà không đóng, nên khóa độc quyền của nó chặn store của khối index. Không có lượt CORE nào và không có điểm nào được ghi: đếm lại bằng khóa ingestion cho tổng 28 điểm, owner `…209c` 0 điểm. Bản sửa (PR sau PR 3) cho hàm đếm dùng store riêng `state_dir/counts-artifacts` và đóng nó sau khi đếm, có test hồi quy. Vì runner đổi, digest bên dưới được cập nhật. Seed, arm, trường, J, quy tắc lỗi và D3(b) giữ nguyên. Lần thử này cũng xác nhận khóa ingestion đếm được điểm, nên không cần helper Vault.
+- **Đăng ký lại (2026-12-29, ADR-248):** runner đổi vì các công tắc nó đọc và truyền vào đã bị xóa. Digest mới bên dưới thay cho digest cũ `42e5998a55c2053336c01a0c4e75935d850dd1b7d253e7e9fe12304fe952a4e0`, là digest của lượt chạy chính thức ngày 2026-12-18 (mục 8.1.2). Từ lúc đổi mã tới lúc đăng ký lại không có lượt chạy nào. Khác bản cũ:
+  - Vòng agent luôn là O3 với cách "continue", nên runner không còn truyền ba tham số chọn chế độ, động cơ và cách đó.
+  - `--live` không còn kiểm `ASSISTANT_RAG_PASSIVE`, `ASSISTANT_DECISION_LAYER`, `ASSISTANT_AGENT_ROUTER`, `passive_enabled()`, `ASSISTANT_AGENT_CREATE_TOOLS` và `ASSISTANT_RAG_DEPLOYMENT_ENABLED`. Nó đòi `DATABASE_URL` và `ASSISTANT_INGESTION_CONFIG_FILE`.
+  - Các hàm thuần của truy hồi thụ động mà S0 dùng nay ở `benchmarks/passive_v3.py`. Hai tệp v3 `rag_passive_answers.py` và `rag_passive_hit_at_k.py` cũng đã gọn lại, nên câu "giữ nguyên byte" ở trên chỉ đúng với lượt chạy ngày 2026-12-18. Scorer S0, scorer v3, rubric và fixture v3 không đổi.
+  - Seed, tập câu, arm, trường, J, quy tắc lỗi, chấm mù và D3(b) giữ nguyên.
+  - Lệnh chạy live bên dưới là của bản cũ. Với bản mới: bỏ `ASSISTANT_RAG_DEPLOYMENT_ENABLED=1 ASSISTANT_AGENT_CREATE_TOOLS=1` cùng ba dòng `-u` của các cờ đã xóa, và cấp `DATABASE_URL`.
 - **Digest (SHA-256):**
-  - runner `benchmarks/rag_s0_tool_path.py`: `42e5998a55c2053336c01a0c4e75935d850dd1b7d253e7e9fe12304fe952a4e0`
+  - runner `benchmarks/rag_s0_tool_path.py`: `27c1740f5404fbcf37a617e172e2941595d0cf8432dec2c04b7cb932a7340c35`
   - scorer `benchmarks/rag_s0_scoring.py`: `48c07446921788f5113bfb495946495af4d825ccc1d6e923098e0711885ea427`
   - rubric v3 `benchmarks/fixtures/rag_hit5_v3/answer_rubric.md`: `7e097a9597a0a9c270a4bed5b6f07a13a851b2fda4054039d2b0a1c9ec80f11f`
 - **Lệnh chạy thử (không chạm dịch vụ nào; chạy toàn bộ 363 lượt qua route thật với index offline và inference giả):**

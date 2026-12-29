@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from uuid import UUID
 
 import pytest
@@ -35,6 +34,7 @@ from src.infrastructure.repositories.message_repository import (
 from src.infrastructure.repositories.inference_run_repository import (
     PostgresInferenceRunRepository,
 )
+from tests.private_roots import ask_for_database
 
 
 MODEL_ID = "qwen3.5-9b-core"
@@ -84,12 +84,10 @@ class FakeInference:
 
 @pytest.mark.asyncio
 async def test_conversation_manager_persistence_and_idempotency():
-    url = os.environ.get("DATABASE_URL")
-
-    if not url:
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
 
-    engine = create_database_engine(url)
+    engine = create_database_engine()
     factory = create_session_factory(engine)
 
     conversation_ids: list[UUID] = []

@@ -36,6 +36,7 @@ from src.application.services.fetch_provenance import (
 from src.application.services.tool_registry import ToolRegistry
 from src.application.services.web_fetch_policy import WebFetchError, public_url
 from src.infrastructure.web_fetch import BoundedWebFetcher
+from tests.test_agent_create_tools import answer, call
 
 WIKI = "https://vi.wikipedia.org/wiki/H%C3%A0_N%E1%BB%99i"
 SECTIONS = [
@@ -398,19 +399,19 @@ class PageTools:
 
 
 class Scripted:
+    """Scripted agent steps; ``seen`` keeps the tool results each step read."""
+
     def __init__(self, actions):
         self.actions, self.seen = list(actions), []
 
-    async def action(self, messages, *, observations=(), **_):
-        self.seen.append([item.text for item in observations])
+    async def agent_call(self, messages, **_):
+        self.seen.append(
+            [item["content"] for item in messages if item["role"] == "tool"]
+        )
         return self.actions.pop(0)
 
 
-def call(tool, args):
-    return {"action": {"call": {"tool": tool, "args": args}}}
-
-
-ANSWER = {"action": {"answer": {"text": "ok"}}}
+ANSWER = answer("ok")
 
 
 @pytest.mark.asyncio
@@ -418,7 +419,7 @@ async def test_the_agent_loop_observation_carries_the_requested_section():
     """Finding 9 live case end to end: the decision step and the answer read the section."""
     tools = PageTools(fetch_evidence(wiki_text(25)))
     inference = Scripted([call("web.fetch", {"url": WIKI}), ANSWER])
-    loop = AgentLoop(inference, ToolRegistry(tools, uuid4()), mode="auto")
+    loop = AgentLoop(inference, ToolRegistry(tools, uuid4()))
     result = await loop.run(
         user(
             "Đọc https://vi.wikipedia.org/wiki/Hà_Nội#Dân_số và cho biết dân số Hà Nội "
@@ -430,8 +431,8 @@ async def test_the_agent_loop_observation_carries_the_requested_section():
     assert observation.state == "completed" and observation.truncated is True
     assert len(observation.text.encode()) <= OBSERVATION_BYTES
     assert FACTS["danso"] in observation.text
-    # The decision step after the fetch saw the same bounded text the answer reads.
-    assert inference.seen[1] == [observation.text]
+    # The step after the fetch saw the same bounded text the answer reads.
+    assert inference.seen[1] == [f"<tool_result>\n{observation.text}\n</tool_result>"]
 
 
 @pytest.mark.asyncio
@@ -445,7 +446,7 @@ async def test_search_results_and_failed_fetches_keep_their_old_bounds():
             ANSWER,
         ]
     )
-    loop = AgentLoop(inference, ToolRegistry(tools, uuid4()), mode="auto")
+    loop = AgentLoop(inference, ToolRegistry(tools, uuid4()))
     result = await loop.run(user("Tìm dân số Hà Nội"))
     search, fetched = result.observations
     assert search.tool == "web.search" and search.truncated is True
@@ -482,7 +483,7 @@ async def loop_fetch(text, message, *, fetcher=None):
     fetcher = fetcher or FakeFetcher(page(text=text))
     inference = Scripted([call("web.fetch", {"url": WIKI}), ANSWER])
     registry = ToolRegistry(tools_for(fetcher=fetcher), uuid4())
-    result = await AgentLoop(inference, registry, mode="auto").run(user(message))
+    result = await AgentLoop(inference, registry).run(user(message))
     (observation,) = result.observations
     assert fetcher.urls == [WIKI]
     return observation
@@ -563,7 +564,7 @@ async def test_the_loop_focus_never_changes_what_is_fetched_or_trusted():
         ]
     )
     registry = ToolRegistry(tools_for(fetcher=fetcher), uuid4())
-    result = await AgentLoop(inference, registry, mode="auto").run(user(DANSO_MESSAGE))
+    result = await AgentLoop(inference, registry).run(user(DANSO_MESSAGE))
     (observation,) = result.observations
     assert observation.state == "rejected" and observation.code == "fetch_url_untrusted"
     assert fetcher.urls == [] and FETCH_FOCUS.get() is None

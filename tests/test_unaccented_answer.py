@@ -166,8 +166,7 @@ async def test_a_notice_leaves_the_person_open_and_the_answer_says_so(tmp_path):
 
 @needs_sandbox
 @pytest.mark.asyncio
-async def test_a_template_answer_gets_the_subject_of_the_file(tmp_path, monkeypatch):
-    monkeypatch.setenv("ASSISTANT_DOC_TEMPLATES", "1")
+async def test_a_template_answer_gets_the_subject_of_the_file(tmp_path):
     reply = template_answer("quyet-dinh")
     fields = json.loads(reply) if type(reply) is str else dict(reply)
     fields["trich_yeu"] = "Về việc thành lập Tổ tự quản khu phố 3"
@@ -225,9 +224,7 @@ async def test_the_loop_shows_the_heard_call_and_runs_the_models_own(core):
     registry = Registry(core["executed"], effect="A")
     registry.given = ()
     registry.heard_arguments = lambda name, args: {**args, "query": "họp tổ dân phố"}
-    result = await o3_loop(core["inference"], registry, text_with_calls="continue").run(
-        MESSAGES
-    )
+    result = await o3_loop(core["inference"], registry).run(MESSAGES)
     assert result.answer == "Xong."
     assert core["executed"][0][1]["query"] == "hop doi tac"
     called = [m for m in core["bodies"][1]["messages"] if m.get("tool_calls")]

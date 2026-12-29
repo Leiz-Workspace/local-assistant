@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import importlib.util
 import logging
-import os
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -27,6 +26,7 @@ from src.infrastructure.database.connection import (
 )
 from src.infrastructure.local_blob_storage import BlobIdentity, LocalBlobStorage
 from src.infrastructure.repositories.file_journal import PostgresFileJournal
+from tests.private_roots import ask_for_database
 
 logger = logging.getLogger(__name__)
 FREE_BYTES = 100 * 1024**3
@@ -35,7 +35,7 @@ FREE_BYTES = 100 * 1024**3
 @pytest_asyncio.fixture
 async def context():
     """Provide isolated owners and clean only their allocations under the global lock."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
     engine = create_database_engine()
     sessions = create_session_factory(engine)

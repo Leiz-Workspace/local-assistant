@@ -11,7 +11,7 @@ from apps.api.storage.workspace_explanations import initialize_workspace_explana
 @pytest.mark.asyncio
 async def test_default_off_explanations_need_no_workspace(monkeypatch):
     """Return no optional service unless the operator explicitly enables source explanations."""
-    monkeypatch.delenv("ASSISTANT_WORKSPACE_EXPLAIN_ENABLED", raising=False)
+    monkeypatch.delenv("ASSISTANT_WORKSPACE_CODING", raising=False)
     assert await initialize_workspace_explanations(None) is None
 
 
@@ -20,7 +20,7 @@ async def test_enabled_explanations_require_live_workspace(
     source_workspace, monkeypatch
 ):
     """Refuse missing/draining workspace dependencies and initialize only an inert existing inference adapter."""
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_EXPLAIN_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     with pytest.raises(RuntimeError):
         await initialize_workspace_explanations(None)
     workspace = WorkspaceService(source_workspace[0])
@@ -41,7 +41,7 @@ async def test_unrestricted_profile_refuses_explanations(
     from apps.api.storage import workspace_explanations as module
 
     caplog.set_level("INFO")
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_EXPLAIN_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
     deployment.reset_for_tests()
 
@@ -96,9 +96,8 @@ def test_later_startup_failure_drains_explanation_before_workspace(
     from apps.api.main import app
     from apps.api.storage import lifecycle
 
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", str(workspace_config[0]))
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_EXPLAIN_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.setenv("DATABASE_URL", "controlled-unavailable-url")
     events = []
     original_workspace = lifecycle.initialize_workspace_service

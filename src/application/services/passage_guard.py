@@ -1,4 +1,4 @@
-"""Passage guard passage-guard-v1 for the passive retrieval block (ADR-217 §3.2), pure.
+"""Passage guard passage-guard-v1 for retrieved passages (ADR-217 §3.2, ADR-221), pure.
 
 A retrieved chunk is turned into whole lines (its cut edges are repaired from the adjacent
 chunk or dropped to the nearest line break), every sentence segment that reads as text

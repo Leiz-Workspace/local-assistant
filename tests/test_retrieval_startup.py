@@ -13,13 +13,11 @@ from src.application.services.file_storage_policy import StoragePolicyError
 
 
 @pytest.mark.asyncio
-async def test_retrieval_default_off_has_no_resource_dependency(monkeypatch):
-    """Keep default startup free of collection/model/database work even when ingestion is absent."""
-    monkeypatch.delenv("ASSISTANT_RETRIEVAL_ENABLED", raising=False)
+async def test_retrieval_is_absent_without_ingestion_and_refuses_a_closing_one():
+    """Do no collection/model/database work without ingestion; a closing one stops startup."""
     assert await initialize_retrieval_service(None) is None
-    monkeypatch.setenv("ASSISTANT_RETRIEVAL_ENABLED", "1")
     with pytest.raises(RuntimeError):
-        await initialize_retrieval_service(None)
+        await initialize_retrieval_service(SimpleNamespace(closing=True))
 
 
 def test_strict_search_shape_and_uuid_json():
@@ -117,7 +115,6 @@ async def test_response_retains_and_always_closes_context(failure):
 @pytest.mark.asyncio
 async def test_enabled_missing_collection_and_owned_startup(monkeypatch):
     """Validate an existing owned collection without ensuring or mutating its schema at retrieval startup."""
-    monkeypatch.setenv("ASSISTANT_RETRIEVAL_ENABLED", "1")
 
     async def absent():
         """Represent a missing collection without performing a remote operation."""

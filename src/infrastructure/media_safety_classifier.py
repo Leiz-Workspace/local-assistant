@@ -67,7 +67,6 @@ WALL_SECONDS = 240
 RECEIPT_BYTES = 16 * 1024
 MAX_INPUT_BYTES = 32 * MIB
 MAX_TOTAL_BYTES = 96 * MIB
-MAX_LABELED_BYTES = 8 * MIB
 MAX_SHEET_BYTES = 4 * MIB
 # The two filters together measured ~2.5 GB RSS in the FLUX worker; keep a margin for the host.
 MIN_AVAILABLE_MIB = 4096
@@ -88,7 +87,6 @@ class Classification:
     code: str | None
     sampled: int
     flagged: int
-    labeled: bytes | None = field(default=None, repr=False)
     sheet: bytes | None = field(default=None, repr=False)
     sheet_size: tuple[int, int] | None = None
     seconds: float = 0.0
@@ -209,7 +207,7 @@ def write_frames(workdir, frames, letter="f"):
             stream.write(content)
 
 
-def parse_receipt(stdout, returncode, frames, label, sheet):
+def parse_receipt(stdout, returncode, sheet):
     """Validate the worker receipt; return the dict or raise media_safety_unavailable."""
     try:
         value = json.loads(stdout.decode("utf-8"))
@@ -225,8 +223,7 @@ def parse_receipt(stdout, returncode, frames, label, sheet):
     if (
         returncode != 0
         or value.get("ok") is not True
-        or set(value) != {"ok", "results", "labeled", "sheet", "seconds"}
-        or (value["labeled"] is None) == label
+        or set(value) != {"ok", "results", "sheet", "seconds"}
         or (value["sheet"] is None) == sheet
         or type(value["seconds"]) not in (int, float)
     ):
@@ -435,15 +432,12 @@ class MediaSafetyClassifier:
             raise MediaSafetyError("media_safety_unavailable") from None
         return workdir
 
-    async def classify(
-        self, frames, *, label=None, sheet=False, job_id=None, layer="l1", shown=()
-    ):
+    async def classify(self, frames, *, sheet=False, job_id=None, layer="l1", shown=()):
         """Classify 1-24 frames (PNG, JPEG or WebP bytes) and return a Classification.
 
-        ``label`` is the AI label rectangles (media_safety.label_rects) to paint on a single
-        frame after it is classified; ``sheet`` asks for a contact sheet, of the ``shown`` frames
-        when they are given (the same moments as the viewer sees them). Unavailability raises
-        MediaSafetyError; a refusal is returned as the verdict code so the caller can audit it.
+        ``sheet`` asks for a contact sheet, of the ``shown`` frames when they are given (the same
+        moments as the viewer sees them). Unavailability raises MediaSafetyError; a refusal is
+        returned as the verdict code so the caller can audit it.
         """
         started = time.monotonic()
         code, verdict, result = "media_safety_unavailable", None, None
@@ -458,7 +452,6 @@ class MediaSafetyClassifier:
                 )
                 or (shown and (not sheet or len(shown) > MAX_FRAMES))
                 or sum(len(item) for item in every) > MAX_TOTAL_BYTES
-                or (label is not None and count != 1)
             ):
                 raise MediaSafetyError("media_safety_unavailable")
             ready, reason = self.readiness()
@@ -476,14 +469,7 @@ class MediaSafetyClassifier:
                 raise MediaSafetyError("media_safety_unavailable")
             command = self.which("uv", path=self.path())
             body = json.dumps(
-                dict(
-                    frames=count,
-                    label=None
-                    if label is None
-                    else [[list(box), list(color)] for box, color in label],
-                    sheet=bool(sheet),
-                    shown=len(shown),
-                )
+                dict(frames=count, sheet=bool(sheet), shown=len(shown))
             ).encode("utf-8")
             workdir = self.make_workdir()
             try:
@@ -492,20 +478,9 @@ class MediaSafetyClassifier:
                 stdout, returncode = await self.run_worker(
                     self.argv(command, filters, workdir), body, workdir
                 )
-                receipt = parse_receipt(
-                    stdout, returncode, count, label is not None, bool(sheet)
-                )
+                receipt = parse_receipt(stdout, returncode, bool(sheet))
                 verdict = classifier_verdict(receipt["results"], count)
-                labeled = sheet_png = sheet_size = None
-                if verdict.code is None and label is not None:
-                    labeled = read_private(
-                        Path(workdir) / "labeled.png", MAX_LABELED_BYTES
-                    )
-                    if labeled is None or png_size(labeled) != (
-                        receipt["labeled"].get("width"),
-                        receipt["labeled"].get("height"),
-                    ):
-                        raise MediaSafetyError("media_safety_unavailable")
+                sheet_png = sheet_size = None
                 if verdict.code is None and sheet:
                     sheet_png = read_private(
                         Path(workdir) / "sheet.png", MAX_SHEET_BYTES
@@ -525,7 +500,6 @@ class MediaSafetyClassifier:
                 verdict.code,
                 verdict.sampled,
                 verdict.flagged,
-                labeled,
                 sheet_png,
                 sheet_size,
                 round(time.monotonic() - started, 3),

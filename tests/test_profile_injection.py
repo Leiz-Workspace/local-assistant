@@ -89,7 +89,6 @@ async def test_web_search_root_injects_the_active_profile(monkeypatch):
     from apps.api.storage.web_search import initialize_web_search_service
 
     deployed(monkeypatch, "unrestricted")
-    monkeypatch.setenv("ASSISTANT_WEB_SEARCH_ENABLED", "1")
     service = await initialize_web_search_service()
     assert service.pipeline.profile == "unrestricted"
 
@@ -103,8 +102,7 @@ async def test_grounded_and_explanation_roots_inject_the_active_profile(monkeypa
     )
 
     deployed(monkeypatch, "unrestricted")
-    monkeypatch.setenv("ASSISTANT_GROUNDED_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_EXPLAIN_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     live = SimpleNamespace(closing=False)
     assert (await initialize_grounded_service(live)).profile == "unrestricted"
     # ADR-201 2.6: workspace explanations are refused outside core.
@@ -119,7 +117,6 @@ async def test_roots_fail_closed_on_an_invalid_profile(monkeypatch):
 
     monkeypatch.setenv("AEVRA_PROFILE", "Core")
     deployment.reset_for_tests()
-    monkeypatch.setenv("ASSISTANT_GROUNDED_ENABLED", "1")
     with pytest.raises(ModelConfigError, match="invalid_deployment_profile"):
         await initialize_grounded_service(SimpleNamespace(closing=False))
 

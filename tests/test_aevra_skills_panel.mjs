@@ -45,7 +45,7 @@ test("the panel is registered with the SKILL.md description", () => {
 });
 
 test("every skill code has Vietnamese text and reaches api.js ERRORS", () => {
-  for (const code of ["skill_not_found", "skill_invalid_frontmatter", "skill_name_mismatch", "skill_too_large", "skill_unsafe_permissions", "skill_not_owner", "skill_symlink", "skill_scan_limit", "skill_exists", "skill_conflict", "skill_read_only", "skill_legacy", "skill_load_limit", "skill_file_not_found", "skill_file_too_large", "skill_file_binary", "skill_path_invalid"]) {
+  for (const code of ["skill_not_found", "skill_invalid_frontmatter", "skill_name_mismatch", "skill_too_large", "skill_unsafe_permissions", "skill_not_owner", "skill_symlink", "skill_scan_limit", "skill_exists", "skill_conflict", "skill_read_only", "skill_legacy"]) {
     assert.ok(SKILL_ERRORS[code], code);
     assert.equal(ERRORS[code], SKILL_ERRORS[code], code);
   }
@@ -54,8 +54,8 @@ test("every skill code has Vietnamese text and reaches api.js ERRORS", () => {
 });
 
 test("rows group by scope in precedence order with state labels", () => {
-  const groups = groupSkills([row({ scope: "claude", name: "b" }), row(), row({ scope: "workspace", name: "c" }), null, { scope: "system", name: "x" }]);
-  assert.deepEqual(groups.map((group) => group.scope), ["user", "workspace", "claude"]);
+  const groups = groupSkills([row({ scope: "workspace", name: "c" }), row(), row({ scope: "claude", name: "b" }), null, { scope: "system", name: "x" }]);
+  assert.deepEqual(groups.map((group) => group.scope), ["user", "workspace"]);
   assert.equal(groups[0].title, SCOPE_TITLES.user);
   assert.deepEqual(groupSkills("x"), []);
   assert.equal(stateLabel(row()), STATE_LABELS.ok);
@@ -69,14 +69,14 @@ test("rows group by scope in precedence order with state labels", () => {
 test("the panel lists skills of the chosen workspace and opens one read-only", async () => {
   const calls = serve({
     "GET /skills/workspaces": [{ workspace_id: WORKSPACE, label: "Repo" }],
-    [`GET /skills?workspace_id=${WORKSPACE}`]: [row(), row({ scope: "workspace", name: "ws-skill", tier: "third_party", editable: false, workspace_label: "Repo", path_hint: "Repo/.aevra/skills/ws-skill/SKILL.md" }), row({ scope: "claude", name: "viet-email", state: "shadowed", shadowed_by: "user", tier: "third_party", editable: false })],
+    [`GET /skills?workspace_id=${WORKSPACE}`]: [row(), row({ scope: "workspace", name: "ws-skill", tier: "third_party", editable: false, workspace_label: "Repo", path_hint: "Repo/.aevra/skills/ws-skill/SKILL.md" }), row({ scope: "workspace", name: "viet-email", state: "shadowed", shadowed_by: "user", tier: "third_party", editable: false })],
     [`GET /skills/workspace/ws-skill?workspace_id=${WORKSPACE}`]: { ...row({ scope: "workspace", name: "ws-skill", editable: false }), text: TEXT, sha256: SHA },
   });
   const root = document.createElement("div");
   await renderSkillsPanel(root, () => true, { workspaceId: WORKSPACE });
   const groups = byClass(root, "skill-group");
-  assert.deepEqual(groups.map((node) => node.dataset.scope), ["user", "workspace", "claude"]);
-  assert.match(groups[2].textContent, /Bị che bởi/);
+  assert.deepEqual(groups.map((node) => node.dataset.scope), ["user", "workspace"]);
+  assert.match(groups[1].textContent, /Bị che bởi/);
   assert.equal(byClass(root, "skill-workspace")[0].value, WORKSPACE);
   const wsRow = byClass(root, "skill-row").find((node) => node.dataset.name === "ws-skill");
   byClass(wsRow, "skill-open")[0].click();

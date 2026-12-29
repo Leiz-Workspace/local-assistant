@@ -628,7 +628,7 @@ def test_runbook_busy_codes_match_main_wiring():
     row = next(
         line
         for line in runbook.splitlines()
-        if line.startswith("| `ASSISTANT_RAG_DEPLOYMENT_ENABLED=1`")
+        if line.startswith("| ") and "harness_rag_readiness" in line
     )
     assert "index_busy" in row and "retrieval_busy" in row
     pending = "**Not yet live:**" in row

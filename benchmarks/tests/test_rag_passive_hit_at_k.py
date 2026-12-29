@@ -641,7 +641,7 @@ def test_far_floor_selection_is_the_production_floor_and_cut():
     assert bench.hit_rate([fifth], 0.5) == 1.0
     hits = kept["hits"]
     assert bench.included(hits, 0.5, rule=FAR) == list(
-        bench.passive_retrieval.floor_hits(hits, 0.5).hits
+        bench.passive_v3.floor_hits(hits, 0.5).hits
     )
     # The floor: τ exactly at the best score includes, just above it does not.
     assert bench.false_inclusion([far("dev", 0.45)], 0.45, FAR) == 1.0
@@ -919,7 +919,7 @@ def test_far_floor_live_asks_heldout_only_after_a_dev_go(tmp_path, monkeypatch):
     results, off_topic, _ = asyncio.run(bench.live(manifest, tmp_path))
     # Dev hits nothing: NO-GO (dev), and the held-out questions were never asked.
     assert [query for query, _ in asked] == ["dev q", "dev o"]
-    assert all(top_k == bench.passive_retrieval.TOP_K for _, top_k in asked)
+    assert all(top_k == bench.passive_v3.TOP_K for _, top_k in asked)
     assert [r["id"] for r in results + off_topic] == ["q1", "o1"]
     asked.clear()
     scores["dev q"] = 0.9

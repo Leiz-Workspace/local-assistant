@@ -178,7 +178,6 @@ def test_cli_attach_extracts_a_native_pdf_through_the_sandbox(
     """The raw upload contract (percent-encoded Vietnamese name) is accepted end to end."""
     from tests import test_harness_attachments as attachment_tests
 
-    monkeypatch.delenv("ASSISTANT_ATTACHMENTS_ENABLED", raising=False)
     app, _ = attachment_tests.make_app(tmp_path)
     path = tmp_path / "Báo cáo quý.pdf"
     path.write_bytes(attachment_tests.text_pdf([["Alpha 123"]]))

@@ -1,5 +1,5 @@
 """ADR-221 PR 4: with ASSISTANT_RAG_TOOL_GUARD off, file.search, knowledge.search, the
-retrieval admission and the passive search keep their previous bytes and calls.
+retrieval admission keep their previous bytes and calls.
 
 This file imports nothing added by PR 4, so it runs unchanged on the commit before it and
 pins the same results there.
@@ -8,12 +8,10 @@ pins the same results there.
 import asyncio
 import contextlib
 import json
-from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 
-from apps.harness import routes
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_index import HarnessRetrievalService
 from src.application.services.tool_registry import ToolRegistry
@@ -213,35 +211,3 @@ async def test_a_second_search_without_wait_is_refused_at_once():
     retrieval.encoder.release.set()
     assert (await task)["hits"] == []
     assert not retrieval._admission.locked()
-
-
-class PassiveStore:
-    def owned(self, owner, kind, file_id):
-        return {"name": "a.txt"}
-
-
-@pytest.mark.asyncio
-async def test_passive_search_makes_one_call_with_the_whole_scope(
-    guard_off, monkeypatch
-):
-    monkeypatch.setenv("ASSISTANT_RAG_PASSIVE", "1")
-    turn = [uuid4() for _ in range(16)]
-    project = [uuid4() for _ in range(4)]
-    retrieval = StrictRetrieval(HITS)
-    state = SimpleNamespace(retrieval_service=retrieval, artifact_store=PassiveStore())
-    request = SimpleNamespace(app=SimpleNamespace(state=state), state=SimpleNamespace())
-    body = routes.ChatInput(
-        messages=[{"role": "user", "content": "Hợp đồng này hết hạn khi nào?"}],
-        rag_file_ids=turn,
-        project_file_ids=project,
-    )
-    options = {"evidence": []}
-    result = await routes.with_passive_retrieval(request, OWNER, body, options)
-    # The 20-id scope is one 422 call and the passive block is skipped, as before.
-    assert result is options
-    assert len(retrieval.calls) == 1
-    assert retrieval.calls[0][2] == {
-        "top_k": 4,
-        "file_ids": [*turn, *project],
-        "context": True,
-    }

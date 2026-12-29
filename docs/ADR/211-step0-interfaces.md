@@ -1,5 +1,7 @@
 # ADR-211 bước 0: giao diện dùng chung cho các agent P5.1
 
+> **2026-12-29: đã bị xóa bởi [ADR-248](248-fewer-switches.md);** xem ghi chú đầu ADR-211.
+
 **Trạng thái:** đặc tả, chưa có code. Gốc `origin/production` `c5390e3`. Tài liệu này ghi đúng tên module, chữ ký hàm, định dạng tệp dữ liệu và quyền sở hữu tệp để agent A, B, C làm song song (ADR-211 §15). Đổi tên hay bỏ một tên được liệt kê ở đây cần báo cho mọi agent import nó.
 
 **Quy tắc chung (nhắc lại từ nhiệm vụ):**

@@ -159,7 +159,7 @@ def test_a_picture_seen_again_keeps_its_place_beside_many_tool_results():
         )
         for n in range(5)
     ]
-    agent = SimpleNamespace(steps=5, observations=rows, loaded_skills=())
+    agent = SimpleNamespace(steps=5, observations=rows)
     turn = {"evidence": [other, looked]}
     evidence = routes.agent_answer_options(turn, agent)["evidence"]
     assert len(evidence) == routes.EVIDENCE_SLOTS
@@ -275,8 +275,7 @@ def chat_body(latest=ASK, field="earlier_pictures", **fields):
     )
 
 
-def gate(body, monkeypatch, *, flag="1", profile="core", store=object(), call=None):
-    monkeypatch.setenv("ASSISTANT_PICTURE_LOOK", flag)
+def gate(body, *, profile="core", store=object(), call=None):
     asked = Asked(reply([1]))
     service = SimpleNamespace(profile=profile, inference=asked)
     request = SimpleNamespace(
@@ -287,16 +286,16 @@ def gate(body, monkeypatch, *, flag="1", profile="core", store=object(), call=No
 
 
 @pytest.mark.parametrize("field", ["earlier_pictures", "attachments"])
-def test_a_turn_with_a_picture_is_decided_once(field, monkeypatch):
-    assert gate(chat_body(field=field), monkeypatch) == (((0,), ASK), 1)
+def test_a_turn_with_a_picture_is_decided_once(field):
+    assert gate(chat_body(field=field)) == (((0,), ASK), 1)
 
 
 @pytest.mark.parametrize(
     "options",
-    [{"flag": "0"}, {"profile": "agent"}, {"store": None}, {"call": object()}],
+    [{"profile": "agent"}, {"store": None}, {"call": object()}],
 )
-def test_the_decision_is_skipped_where_no_look_is_possible(options, monkeypatch):
-    assert gate(chat_body(), monkeypatch, **options) == (None, 0)
+def test_the_decision_is_skipped_where_no_look_is_possible(options):
+    assert gate(chat_body(), **options) == (None, 0)
 
 
 @pytest.mark.parametrize(
@@ -307,8 +306,8 @@ def test_the_decision_is_skipped_where_no_look_is_possible(options, monkeypatch)
         ("/image một con mèo", "earlier_pictures"),
     ],
 )
-def test_thanks_and_a_new_image_ask_nothing(latest, field, monkeypatch):
-    assert gate(chat_body(latest, field), monkeypatch) == (None, 0)
+def test_thanks_and_a_new_image_ask_nothing(latest, field):
+    assert gate(chat_body(latest, field)) == (None, 0)
 
 
 @pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
@@ -316,22 +315,18 @@ def test_thanks_and_a_new_image_ask_nothing(latest, field, monkeypatch):
 def test_the_answer_reads_what_the_second_look_saw(
     path, field, tmp_path, monkeypatch, auth_settings
 ):
-    monkeypatch.setenv("ASSISTANT_PICTURE_LOOK", "1")
-
     async def look(*args, **options):
         return SEEN
 
     monkeypatch.setattr(picture_look, "look", look)
-    client, inference = agent_client(
-        tmp_path, monkeypatch, [answer("Màu vàng lục.")], documents=False, image=False
-    )
-    steps, original = [], inference.action
+    client, inference = agent_client(tmp_path, monkeypatch, [answer("Màu vàng lục.")])
+    steps, original = [], inference.agent_call
 
-    async def action(messages, *, catalog=(), **options):
+    async def agent_call(messages, **options):
         steps.append(options)
-        return await original(messages, catalog=catalog, **options)
+        return await original(messages, **options)
 
-    inference.action = action
+    inference.agent_call = agent_call
     asked = Asked(reply([1]))
     inference.plan = asked.plan
     sent = {
@@ -354,22 +349,18 @@ def test_the_answer_reads_what_the_second_look_saw(
 def test_a_failed_look_leaves_the_turn_without_the_rule(
     path, tmp_path, monkeypatch, auth_settings
 ):
-    monkeypatch.setenv("ASSISTANT_PICTURE_LOOK", "1")
-
     async def look(*args, **options):
         raise ArtifactStoreError("file_not_found", 404)
 
     monkeypatch.setattr(picture_look, "look", look)
-    client, inference = agent_client(
-        tmp_path, monkeypatch, [answer("Không rõ.")], documents=False, image=False
-    )
-    steps, original = [], inference.action
+    client, inference = agent_client(tmp_path, monkeypatch, [answer("Không rõ.")])
+    steps, original = [], inference.agent_call
 
-    async def action(messages, *, catalog=(), **options):
+    async def agent_call(messages, **options):
         steps.append(options)
-        return await original(messages, catalog=catalog, **options)
+        return await original(messages, **options)
 
-    inference.action = action
+    inference.agent_call = agent_call
     inference.plan = Asked(reply([1])).plan
     sent = {
         "messages": [{"role": "user", "content": ASK}],

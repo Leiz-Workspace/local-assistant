@@ -13,23 +13,20 @@ from src.infrastructure.checkpoints import CheckpointStore
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_enablement_requires_patch_and_explicit_root(
+async def test_patches_exist_only_with_an_explicit_checkpoint_root(
     monkeypatch, source_workspace, tmp_path
 ):
-    """Reject independent enablement/missing root and initialize only an explicit existing owned private directory."""
-    monkeypatch.setenv("ASSISTANT_CHECKPOINT_ENABLED", "1")
-    monkeypatch.delenv("ASSISTANT_PATCH_ENABLED", raising=False)
-    with pytest.raises(RuntimeError):
-        await initialize_patch_service(None, None)
-    monkeypatch.setenv("ASSISTANT_PATCH_ENABLED", "1")
+    """Offer no edit without a root, refuse an absent one and initialize only an owned private directory."""
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.delenv("ASSISTANT_CHECKPOINT_ROOT", raising=False)
     workspace = WorkspaceService(source_workspace[0])
     approvals = ApprovalStore(workspace.catalog)
-    with pytest.raises(RuntimeError):
-        await initialize_patch_service(workspace, approvals)
+    assert await initialize_patch_service(workspace, approvals) is None
     path = tmp_path / "private-checkpoints"
-    path.mkdir(mode=0o700)
     monkeypatch.setenv("ASSISTANT_CHECKPOINT_ROOT", str(path))
+    with pytest.raises(WorkspaceAccessError):
+        await initialize_patch_service(workspace, approvals)
+    path.mkdir(mode=0o700)
     service = await initialize_patch_service(workspace, approvals)
     assert isinstance(service, CheckpointPatchService)
     await service.shutdown()
@@ -45,8 +42,7 @@ async def test_root_inside_workspace_is_rejected_without_backup_creation(
     """Fail enabled checkpoint startup before creating any storage lock inside the configured source root."""
     workspace = WorkspaceService(source_workspace[0])
     approvals = ApprovalStore(workspace.catalog)
-    monkeypatch.setenv("ASSISTANT_PATCH_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_CHECKPOINT_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.setenv(
         "ASSISTANT_CHECKPOINT_ROOT", workspace.catalog.specifications[0].root
     )
@@ -67,13 +63,7 @@ def test_later_engine_startup_failure_releases_private_root_lock(
 
     path = tmp_path / "private-checkpoints"
     path.mkdir(mode=0o700)
-    for name in (
-        "ASSISTANT_WORKSPACE_ENABLED",
-        "ASSISTANT_PATCH_ENABLED",
-        "ASSISTANT_APPROVAL_ENABLED",
-        "ASSISTANT_CHECKPOINT_ENABLED",
-    ):
-        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", str(workspace_config[0]))
     monkeypatch.setenv("ASSISTANT_CHECKPOINT_ROOT", str(path))
     monkeypatch.setenv("DATABASE_URL", "controlled-unavailable-url")

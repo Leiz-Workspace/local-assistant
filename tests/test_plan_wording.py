@@ -189,7 +189,10 @@ def letter(*texts):
     "ask,said",
     [
         (ASK, "Chỗ còn để trống trong tệp: trước …… giờ."),
-        ("viết nội quy chung cư ra file word", "người dùng chưa cho: trước 17 giờ."),
+        (
+            "viết tài liệu về chung cư ra file word",
+            "người dùng chưa cho: trước 17 giờ.",
+        ),
     ],
 )
 async def test_the_answer_is_told_of_the_deadline(tmp_path, ask, said):

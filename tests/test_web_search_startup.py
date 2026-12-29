@@ -1,4 +1,4 @@
-"""Verify default-off inert search initialization and joined cleanup on later application startup failures."""
+"""Verify inert search initialization and joined cleanup on later application startup failures."""
 
 import pytest
 
@@ -6,33 +6,11 @@ from apps.api.storage.web_search import initialize_web_search_service
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("flag", [None, "0", "true", "yes"])
-async def test_default_off_does_not_construct_provider_or_inference(flag, monkeypatch):
-    """Require the exact operator flag without reading a credential or constructing a network dependency."""
-    from apps.api.storage import web_search
-
-    if flag is None:
-        monkeypatch.delenv("ASSISTANT_WEB_SEARCH_ENABLED", raising=False)
-    else:
-        monkeypatch.setenv("ASSISTANT_WEB_SEARCH_ENABLED", flag)
-
-    def forbidden(*args, **kwargs):
-        """Fail if disabled startup attempts any optional dependency construction."""
-        raise AssertionError("dependency_constructed")
-
-    monkeypatch.setattr(web_search, "SearxNGSearchAdapter", forbidden)
-    monkeypatch.setattr(web_search, "LlamaInferenceAdapter", forbidden)
-    assert await initialize_web_search_service() is None
-
-
-@pytest.mark.asyncio
-async def test_enabled_initializer_is_inert_and_uses_only_selected_fixed_dependencies(
+async def test_the_initializer_is_inert_and_uses_only_selected_fixed_dependencies(
     monkeypatch,
 ):
     """Construct the owned-instance/original-CORE pipeline without making a request, loading a model or using a workspace."""
     import httpx
-
-    monkeypatch.setenv("ASSISTANT_WEB_SEARCH_ENABLED", "1")
 
     def forbidden(*args, **kwargs):
         """Reject any accidental client construction during service initialization."""
@@ -57,7 +35,6 @@ async def test_only_1_searches_by_topic(flag, monkeypatch):
     from src.infrastructure import source_search
     from src.infrastructure.searxng_search import SearxNGSearchAdapter
 
-    monkeypatch.setenv("ASSISTANT_WEB_SEARCH_ENABLED", "1")
     monkeypatch.delenv("ASSISTANT_SEARCH_OPEN_SOURCES", raising=False)
     if flag is not None:
         monkeypatch.setenv("ASSISTANT_SEARCH_OPEN_SOURCES", flag)
@@ -91,7 +68,6 @@ def test_later_startup_failure_drains_actual_search_service(monkeypatch):
     from apps.api.main import app
     from apps.api.storage import lifecycle
 
-    monkeypatch.setenv("ASSISTANT_WEB_SEARCH_ENABLED", "1")
     created = []
     original = lifecycle.initialize_web_search_service
 

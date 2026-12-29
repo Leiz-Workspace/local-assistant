@@ -666,7 +666,6 @@ def planning_capability(*, enabled: bool = False, reason: str | None = None) -> 
         reason = "enabled"
     elif reason not in {
         "not_wired",
-        "planning_disabled",
         "workspace_unavailable",
         "checkpoint_unavailable",
     }:

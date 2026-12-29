@@ -14,10 +14,12 @@ from scripts.review_approval import review_approval
 
 
 @pytest.fixture
-def patch_client(request, monkeypatch):
+def patch_client(request, tmp_path, monkeypatch):
     """Enable patch and approval only for the accepted synthetic two-owner temporary workspace fixture."""
-    monkeypatch.setenv("ASSISTANT_APPROVAL_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_PATCH_ENABLED", "1")
+    monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
+    root = tmp_path / "durable-checkpoints"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("ASSISTANT_CHECKPOINT_ROOT", str(root))
     value = request.getfixturevalue("workspace_client")
     for root in value[3]:
         root.chmod(0o700)

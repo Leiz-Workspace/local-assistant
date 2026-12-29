@@ -1,5 +1,5 @@
 /**
- * Vietnamese text for finite codes that api.js ERRORS does not cover: failures of O2 agent steps
+ * Vietnamese text for finite codes that api.js ERRORS does not cover: failures of agent steps
  * (file, grep, memory and knowledge tools) and of the Approvals and Runs / Jobs panel actions.
  * No DOM, unit-tested in Node.
  */
@@ -104,39 +104,6 @@ export const PANEL_ERRORS = Object.freeze({
   video_timeout: "Tạo video quá thời gian cho phép nên đã dừng; không có gì được lưu.",
   video_output_invalid: "Worker tạo video trả về kết quả không hợp lệ nên không lưu.",
   video_mux_failed: "Không đóng gói được khung hình thành MP4 hợp lệ nên không lưu.",
-  // Speech synthesis (ADR-227 WP16): codes a speech job row can end with.
-  speech_unavailable: "Máy chủ chưa bật đọc thành tệp WAV (cần ASSISTANT_SPEECH_SYNTHESIS_ENABLED=1 và giọng nói đã được nối).",
-  speech_busy: "Bộ đọc đang bận (đang đọc tệp khác hoặc giọng nói đang mở); hãy thử lại sau.",
-  speech_request_invalid: "Yêu cầu đọc không hợp lệ (chỉ nhận lời cần đọc, không nhận tệp đầu vào).",
-  speech_text_unsupported: "Lời cần đọc có ký tự điều khiển, câu quá dài hoặc từ mà giọng đọc chưa hỗ trợ.",
-  speech_text_too_long: "Lời cần đọc quá dài; hãy chia thành nhiều đoạn ngắn hơn.",
-  speech_too_long: "Giọng đọc dài hơn 30 giây nên không lưu; hãy rút ngắn lời cần đọc.",
-  speech_memory_insufficient: "Máy chủ không đủ RAM trống (cần 14 GiB) để nạp bộ đọc lúc này.",
-  speech_workdir_unavailable: "Thư mục làm việc của job media không an toàn hoặc không tạo được nên chưa đọc.",
-  speech_worker_failed: "Bộ đọc gặp lỗi và đã dừng; không có gì được lưu.",
-  speech_timeout: "Đọc quá thời gian cho phép nên đã dừng; không có gì được lưu.",
-  speech_output_invalid: "Bộ đọc trả về âm thanh không hợp lệ nên không lưu.",
-  // Lip sync (ADR-227 WP17): codes a lip-sync job row can end with.
-  lipsync_unavailable: "Máy chủ chưa bật ghép khẩu hình (cần ASSISTANT_LIPSYNC_ENABLED=1, tệp LatentSync đã ghim, bản build audio.cpp đã ghim và sandbox FFmpeg).",
-  lipsync_busy: "GPU hoặc bộ đọc đang bận (đang tạo video, ghép khẩu hình hay giọng nói đang mở); hãy thử lại sau.",
-  lipsync_request_invalid: "Yêu cầu ghép khẩu hình cần đúng một khuôn mặt (ảnh hoặc video) và một giọng (tệp WAV hoặc lời cần đọc).",
-  lipsync_consent_required: "Cần đánh dấu \"Tôi có quyền dùng khuôn mặt và giọng nói này\" trước khi ghép khẩu hình.",
-  lipsync_audio_invalid: "Tệp giọng nói không đọc được hoặc quá ngắn (cần WAV dài ít nhất nửa giây).",
-  lipsync_audio_too_long: "Giọng nói dài hơn 30 giây; hãy cắt ngắn rồi thử lại.",
-  lipsync_voice_unavailable: "Máy chủ chưa bật bộ đọc nên không ghép được từ lời cần đọc; hãy đính kèm tệp WAV.",
-  lipsync_voice_failed: "Không đọc được lời cần đọc thành giọng nói nên chưa ghép khẩu hình.",
-  lipsync_face_invalid: "Ảnh hoặc video khuôn mặt không đọc được, quá nhỏ hoặc quá dài (video tối đa 60 giây, cạnh tối đa 1920).",
-  lipsync_talk_unavailable: "Chưa bật tạo video nên chưa làm được clip đang nói từ ảnh; hãy dùng một video khuôn mặt.",
-  lipsync_talk_failed: "Không tạo được clip đang nói từ ảnh khuôn mặt này.",
-  lipsync_exclusive_required: "Ghép khẩu hình cần gần trọn GPU: CORE vẫn đang chiếm VRAM nên chưa chạy; cần một cửa sổ GPU độc quyền.",
-  lipsync_gpu_unavailable: "Không thấy thiết bị GPU NVIDIA cho sandbox ghép khẩu hình.",
-  lipsync_memory_insufficient: "Máy chủ không đủ RAM trống để ghép khẩu hình lúc này.",
-  lipsync_disk_insufficient: "Ổ đĩa còn quá ít chỗ trống (dưới mức sàn 42 GiB cộng dung lượng khung hình) nên không ghép khẩu hình.",
-  lipsync_workdir_unavailable: "Thư mục làm việc của job media không an toàn hoặc không tạo được nên không ghép khẩu hình.",
-  lipsync_worker_failed: "Tiến trình audio.cpp gặp lỗi (có thể không thấy khuôn mặt rõ trong khung hình) và đã dừng; không có gì được lưu.",
-  lipsync_timeout: "Ghép khẩu hình quá thời gian cho phép nên đã dừng; không có gì được lưu.",
-  lipsync_output_invalid: "audio.cpp trả về khung hình không hợp lệ nên không lưu.",
-  lipsync_mux_failed: "Không đóng gói được khung hình và giọng nói thành MP4 hợp lệ nên không lưu.",
 });
 
 /**
@@ -144,7 +111,7 @@ export const PANEL_ERRORS = Object.freeze({
  * manager vocabulary (run_planner.py PlanError, phase5_planning.py Phase5Error) mapped to Vietnamese.
  */
 export const PLAN_ERRORS = Object.freeze({
-  plan_not_wired: "Máy chủ chưa nối PlanManager (kiểm tra ASSISTANT_PLANNING_ENABLED và workspace).",
+  plan_not_wired: "Máy chủ chưa nối PlanManager (kiểm tra ASSISTANT_WORKSPACE_CONFIG_FILE và ASSISTANT_HARNESS_STATE_DIR).",
   plan_disabled: "Lập kế hoạch bounded chưa bật trên máy chủ này.",
   not_found: "Không tìm thấy plan run này.",
   stale: "Checkpoint đã cũ so với run hiện tại; hãy tải lại trạng thái rồi thử lại.",
@@ -159,8 +126,8 @@ export const PLAN_ERRORS = Object.freeze({
 });
 
 /**
- * SKILL.md skill codes (ADR-210 §5.6): the Skills panel, the slash menu, chat selection and the
- * agent's skill.load / skill.read_file steps. api.js spreads them into ERRORS.
+ * SKILL.md skill codes (ADR-210 §5.6): the Skills panel, the slash menu and chat selection.
+ * api.js spreads them into ERRORS.
  */
 export const SKILL_ERRORS = Object.freeze({
   skill_not_found: "Không tìm thấy skill này (có thể đã bị xoá, đổi tên hoặc bị skill cùng tên ưu tiên hơn che).",
@@ -175,11 +142,6 @@ export const SKILL_ERRORS = Object.freeze({
   skill_conflict: "Skill đã thay đổi trên đĩa kể từ khi bạn mở; hãy tải lại rồi sửa tiếp.",
   skill_read_only: "Skill này chỉ đọc; chỉ skill của bạn (~/.config/aevra/skills) mới sửa được ở đây.",
   skill_legacy: "Cách chọn skill cũ (manifest JSON) không còn dùng trong chat; hãy chọn lại skill bằng /tên-skill.",
-  skill_load_limit: "Lượt này đã nạp đủ số skill cho phép.",
-  skill_file_not_found: "Không tìm thấy tệp này trong thư mục skill.",
-  skill_file_too_large: "Tệp trong skill vượt 64 KiB nên không đọc.",
-  skill_file_binary: "Tệp trong skill không phải văn bản UTF-8.",
-  skill_path_invalid: "Đường dẫn tệp trong skill không hợp lệ.",
 });
 
 /**
@@ -208,7 +170,6 @@ export const CONNECTOR_ERRORS = Object.freeze({
   vault_root_token_refused: "Vault cấp token root cho AppRole nên Aevra từ chối dùng.",
   vault_cas_conflict: "Bản ghi kết nối vừa bị thay đổi ở nơi khác. Hãy kết nối lại.",
   // Approval cards of connector create tools (ADR-213 §18).
-  connector_actions_not_enabled: "Máy chủ chưa bật thẻ duyệt thao tác Google (ASSISTANT_CONNECTOR_ACTIONS_ENABLED).",
   connector_action_not_found: "Không còn yêu cầu duyệt này trên máy chủ (đã hết hạn, máy chủ đã khởi động lại hoặc thuộc phiên khác).",
   connector_action_expired: "Thẻ duyệt đã hết hạn (15 phút) nên thao tác không được thực hiện.",
   connector_action_used: "Thẻ duyệt này đã được quyết định rồi; mỗi thẻ chỉ dùng được một lần.",

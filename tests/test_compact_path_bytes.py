@@ -1,8 +1,7 @@
-"""Pin decision and answer payload bytes of requests without the ADR-208 fields (section 7).
+"""Pin the answer payload bytes of requests without the ADR-208 fields (section 7).
 
 The golden file was captured from origin/production 1a0744a before the compact path was
-added. Any request that carries no ``compact``, no ``turn_tools`` and no decision history
-policy must keep exactly these bytes.
+added. Any request that carries no ``compact`` and no ``turn_tools`` must keep exactly these bytes.
 """
 
 import json
@@ -19,19 +18,6 @@ from apps.harness.inference import ProductInference
 LOGGER = logging.getLogger(__name__)
 GOLDEN = Path(__file__).resolve().parent / "fixtures/harness/compact_path_bytes.json"
 NOW = datetime(2026, 12, 9, 10, 30, tzinfo=timezone(timedelta(hours=7)))
-CATALOG = (
-    {
-        "name": "web.search",
-        "effect": "R",
-        "description": "Search the web for current pages.",
-        "args": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["query"],
-            "properties": {"query": {"type": "string", "maxLength": 200}},
-        },
-    },
-)
 PRIOR = [
     {"role": "user", "content": "Kho Đà Nẵng giữ kệ VK-634R cho dự án Sấu Non."},
     {"role": "assistant", "content": "Đã ghi nhận: kệ VK-634R tại kho Đà Nẵng."},
@@ -87,11 +73,11 @@ class Backend:
         raise AssertionError(path)
 
 
-async def decision_payload(messages, **options):
-    """Return the CORE payload of one decision request."""
+async def step_payload(messages, **options):
+    """Return the CORE payload of one agent step."""
     backend = Backend()
     inference = ProductInference(transport=httpx.MockTransport(backend))
-    await inference.action(messages, catalog=list(CATALOG), now=NOW, **options)
+    await inference.agent_call(messages, tools=[], thinking=False, now=NOW, **options)
     assert len(backend.payloads) == 1
     return backend.payloads[0]
 
@@ -109,13 +95,6 @@ async def answer_payload(messages, **options):
 
 
 CASES = {
-    "decision_single_turn": (decision_payload, [CURRENT], {}),
-    "decision_one_prior_pair": (decision_payload, PRIOR + [CURRENT], {}),
-    "decision_one_prior_pair_personal": (
-        decision_payload,
-        PRIOR + [CURRENT],
-        {"memory": MEMORY, "instructions": INSTRUCTIONS},
-    ),
     "answer_single_turn": (answer_payload, [CURRENT], {}),
     "answer_one_prior_pair": (answer_payload, PRIOR + [CURRENT], {}),
     "answer_one_prior_pair_personal": (
@@ -152,9 +131,9 @@ async def test_null_summary_compact_on_a_single_turn_adds_nothing():
     """compact with summary null and no history pair keeps the single-turn bytes (section 7)."""
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     compact = {"summary": None, "covered_pairs": 0}
-    decision = await decision_payload([dict(CURRENT)], compact=compact)
+    step = await step_payload([dict(CURRENT)], compact=compact)
     answer = await answer_payload([dict(CURRENT)], compact=compact)
-    assert decision == golden["decision_single_turn"]
+    assert step == await step_payload([dict(CURRENT)])
     assert answer == golden["answer_single_turn"]
 
 
@@ -169,7 +148,7 @@ def filler_pairs(count):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "build", [decision_payload, answer_payload], ids=["decision", "answer"]
+    "build", [step_payload, answer_payload], ids=["step", "answer"]
 )
 @pytest.mark.parametrize("pairs", [1, 11])
 async def test_null_summary_compact_keeps_legacy_bytes_up_to_eleven_pairs(build, pairs):
@@ -184,7 +163,7 @@ async def test_null_summary_compact_keeps_legacy_bytes_up_to_eleven_pairs(build,
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "build", [decision_payload, answer_payload], ids=["decision", "answer"]
+    "build", [step_payload, answer_payload], ids=["step", "answer"]
 )
 @pytest.mark.parametrize("pairs", [12, 14])
 async def test_null_summary_compact_sends_more_than_eleven_pairs_by_design(

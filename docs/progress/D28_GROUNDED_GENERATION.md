@@ -1,5 +1,7 @@
 # D28 — Source-held grounded generation
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): grounded answers come on with `DATABASE_URL` and `ASSISTANT_INGESTION_CONFIG_FILE`; `ASSISTANT_GROUNDED_ENABLED` is gone.
+
 **Purpose:** Describe the opt-in grounded API, exact source-citation contract and observed acceptance boundaries.
 
 **Status:** PASS for local opt-in scope. Full1334 PASS/1387.90s, then2 additional real native-field cases PASS/1.21s, each0 SKIP/exit0;1336 unique tests across checkpoints, not one1336-case full invocation. [Acceptance](../evidence/d28-grounded-acceptance.json), [post-audit](../evidence/d28-final-post-audit.json).

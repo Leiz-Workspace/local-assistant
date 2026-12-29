@@ -25,6 +25,8 @@ ERROR_STATUS = {
     "web_search_json_invalid": 422,
     "web_search_request_invalid": 422,
     "web_search_media_type": 415,
+    # The owner turned the internet off for Aevra (harness_settings).
+    "internet_off": 503,
 }
 
 

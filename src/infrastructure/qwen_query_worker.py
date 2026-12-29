@@ -33,7 +33,7 @@ DIMENSION = 1024
 MAX_TOKENS = 512
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_REPLY_BYTES = 64 * 1024
-# Warm requests take about 0.1 s (0.9 s for a 422-token query); passive retrieval allows 4 s.
+# Warm requests take about 0.1 s (0.9 s for a 422-token query).
 REQUEST_SECONDS = 3.0
 # Covers digest verification and model load on a cold page cache (measured 9-10 s).
 START_SECONDS = 180.0
@@ -244,8 +244,8 @@ class QwenQueryWorker:
     async def _ensure(self):
         """Return a ready worker, starting one in a task that a cancelled caller does not stop.
 
-        A caller cancelled while waiting (for example passive retrieval's 4 s budget during a
-        cold start) leaves the start running, so the next request finds a warm worker.
+        A caller cancelled while waiting (for example a stopped chat turn during a cold
+        start) leaves the start running, so the next request finds a warm worker.
         """
         starting = self._starting
         if starting is not None and starting.done():

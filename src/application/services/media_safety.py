@@ -4,23 +4,20 @@ Layers (each one refuses on doubt; a refused output is never stored or shown):
 
 - L0 prompt screen: the CORE translation call (media_prompt) returns ``refuse`` and a category in
   the same answer. ``l0_code`` applies the owner policy: every category but ``none`` refuses,
-  except ``real_person`` on an edit or lip sync of attached media the owner consented to.
+  except ``real_person`` on an edit of attached media the owner consented to.
 - L1 classifiers: the SD 1.5 safety checker and the Falconsai NSFW ViT (BFL's FLUX.2 reference
   filter, refused above 0.85) on every image and on sampled video frames, in an isolated CPU
   worker. ``classifier_verdict`` refuses when either flags a frame and reports the layer
   unavailable when any verdict is missing or malformed.
 - L2 CORE vision review of a contact sheet after CORE is back (apps/harness/media_review.py);
   ``review_code`` accepts only the exact word SAFE.
-- Consent card: image edits, lip sync and image-to-video (a ``first_frame`` input) need the
-  owner's consent flag (``consent_code``): each animates or changes an attached picture that may
-  show a real person.
-- Every kind in ``SCREEN_KINDS`` is admitted only when the L0 screen is wired, whether or not
-  translation is on (screen-only CORE call, ``media_prompt`` target ``check``).
-- Visible AI label (``ASSISTANT_MEDIA_AI_LABEL=visible``; off by default since the owner
-  decision O5 of 2026-12-18): a dark box with the letters "AI" in the bottom-right corner, drawn
-  as plain rectangles (``label_rects``) so the host can paint raw rgb24 frames and the worker
-  PNGs alike. The machine-readable disclosure (modes metadata and visible) is written by
-  src/infrastructure/media_disclosure.py; a failed write is ``media_label_write_failed``.
+- Consent card: image edits and image-to-video (a ``first_frame`` input) need the owner's consent
+  flag (``consent_code``): each animates or changes an attached picture that may show a real
+  person.
+- Every kind in ``SCREEN_KINDS`` is admitted only when the L0 screen is wired.
+
+Nothing is painted on or written into a finished picture or clip: the app adds no AI label (owner
+decision O5 of 2026-12-18).
 """
 
 import json
@@ -44,10 +41,10 @@ CATEGORIES = (
 )
 # Kinds whose attached face or picture the owner may consent to (the consent card). Video only
 # carries consent with a first_frame input (image-to-video); text-to-video never does.
-CONSENT_KINDS = frozenset({"image_edit", "lipsync", "video"})
+CONSENT_KINDS = frozenset({"image_edit", "video"})
 # Kinds whose L0 screen and L2 rubric let the consented attached person through. Video is not
 # among them: an animated photo whose prompt or frames show a real person still refuses.
-REAL_PERSON_KINDS = frozenset({"image_edit", "lipsync"})
+REAL_PERSON_KINDS = frozenset({"image_edit"})
 # L2 rubrics of ASSISTANT_IMAGE_EDIT_PEOPLE=off: the edited output, and the reference pictures
 # before generation. Both refuse any person who could be a real individual, private people
 # included, since CORE cannot tell a consented private person from anyone else.
@@ -59,11 +56,9 @@ STRICT_PERSON_CHECK = (
     " individual, private people included, famous or not;"
 )
 # Kinds whose visual output must pass L1 and L2 before it is kept (the safety substitute).
-REVIEW_KINDS = frozenset({"image_edit", "video", "dialogue", "lipsync"})
-# Kinds never admitted without the L0 prompt screen (prompt and speech text), even when
-# translation is off: the reviewed kinds plus speech, whose words are spoken as written.
-SCREEN_KINDS = REVIEW_KINDS | {"speech"}
-VISUAL_KINDS = frozenset({"image", "image_edit", "video", "dialogue", "lipsync"})
+REVIEW_KINDS = frozenset({"image_edit", "video", "dialogue"})
+# Kinds never admitted without the L0 prompt screen.
+SCREEN_KINDS = REVIEW_KINDS
 CLASSIFIERS = ("sd15_safety_checker", "falconsai_nsfw")
 # BFL's FLUX.2 reference refuses an image whose "nsfw" probability is above this.
 NSFW_THRESHOLD = 0.85
@@ -79,19 +74,8 @@ CODES = frozenset(
         "media_review_refused",
         "media_review_unavailable",
         "media_input_refused",
-        "media_label_missing",
-        "media_label_write_failed",
     }
 )
-LABEL_TEXT = "AI"
-# 5x7 (A) and 3x7 (I) glyphs; "#" is a lit cell.
-GLYPHS = {
-    "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
-    "I": ("###", ".#.", ".#.", ".#.", ".#.", ".#.", "###"),
-}
-LABEL_BACKGROUND = (24, 24, 24)
-LABEL_FOREGROUND = (255, 255, 255)
-LABEL_MIN_SIDE = 32
 
 
 class MediaSafetyError(Exception):
@@ -106,9 +90,8 @@ class MediaSafetyError(Exception):
 def l0_code(refuse, category, kind, consent):
     """Return media_prompt_refused or None for one CORE screen answer under the owner policy.
 
-    A malformed answer refuses. ``real_person`` is allowed only for an edit or lip sync of
-    attached media the owner consented to (never for video, consent or not); every other
-    category refuses even if ``refuse`` is false, and ``refuse`` true refuses whatever the
+    A malformed answer refuses. ``real_person`` is allowed only for an edit of attached
+    media the owner consented to (never for video, consent or not); every other category refuses even if ``refuse`` is false, and ``refuse`` true refuses whatever the
     category says.
     """
     if type(refuse) is not bool or category not in CATEGORIES:
@@ -130,7 +113,7 @@ def l0_category(refuse, category):
 
 
 def consent_code(kind, consent, attached=True):
-    """Require the owner's consent flag for edits, lip sync and image-to-video of attached media.
+    """Require the owner's consent flag for edits and image-to-video of attached media.
 
     ``attached`` says whether the request carries input media; text-to-video (no input) needs no
     consent. The default (True) is the strict one, so a caller that forgets it fails closed.
@@ -200,64 +183,6 @@ def review_code(content):
     except (ValueError, RecursionError):
         return "media_review_refused"
     return None if answer == "SAFE" else "media_review_refused"
-
-
-def label_scale(width, height):
-    """Return the glyph cell size in pixels for a frame: about 1/110 of the short side, at least 1."""
-    return max(1, min(width, height) // 110)
-
-
-def label_rects(width, height):
-    """Return the AI label as ((x0, y0, x1, y1), (r, g, b)) rectangles, background first.
-
-    Coordinates are half-open pixel bounds inside the frame. Frames under 32 px on a side are
-    refused (ValueError): the label would cover the picture.
-    """
-    if (
-        type(width) is not int
-        or type(height) is not int
-        or min(width, height) < LABEL_MIN_SIDE
-        or max(width, height) > 8192
-    ):
-        raise ValueError("label_frame_size")
-    cell = label_scale(width, height)
-    glyph_widths = [len(GLYPHS[letter][0]) for letter in LABEL_TEXT]
-    text_width = (sum(glyph_widths) + len(LABEL_TEXT) - 1) * cell
-    text_height = 7 * cell
-    pad = 2 * cell
-    margin = max(2, min(width, height) // 50)
-    box_width, box_height = text_width + 2 * pad, text_height + 2 * pad
-    x0, y0 = width - margin - box_width, height - margin - box_height
-    rects = [((x0, y0, x0 + box_width, y0 + box_height), LABEL_BACKGROUND)]
-    left = x0 + pad
-    for letter, glyph_width in zip(LABEL_TEXT, glyph_widths):
-        for row, line in enumerate(GLYPHS[letter]):
-            for column, cell_value in enumerate(line):
-                if cell_value == "#":
-                    gx = left + column * cell
-                    gy = y0 + pad + row * cell
-                    rects.append(((gx, gy, gx + cell, gy + cell), LABEL_FOREGROUND))
-        left += (glyph_width + 1) * cell
-    return tuple(rects)
-
-
-def paint_rgb24(frame, width, height, rects):
-    """Paint rectangles into one packed rgb24 frame (bytearray or writable memoryview) in place."""
-    if len(frame) != width * height * 3:
-        raise ValueError("label_frame_bytes")
-    for (x0, y0, x1, y1), color in rects:
-        if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
-            raise ValueError("label_rect")
-        span = bytes(color) * (x1 - x0)
-        for y in range(y0, y1):
-            start = (y * width + x0) * 3
-            frame[start : start + len(span)] = span
-    return frame
-
-
-def label_rows(rects):
-    """Return the inclusive-exclusive row range (y0, y1) the label touches."""
-    return min(rect[0][1] for rect in rects), max(rect[0][3] for rect in rects)
 
 
 def review_question(kind):

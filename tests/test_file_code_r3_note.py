@@ -3,12 +3,9 @@
 import pytest
 
 from apps.api.runtime.presets import ANSWER_RESERVE, CONTEXT_RESERVE, CONTEXT_SIZE
-from apps.harness.assistant_flags import AGENT_FILE_CODE_ENV
-from src.application.services import passive_retrieval as pr
 from src.application.services.assistant_prompt import FILES_TASK_NOTE
 from src.application.services.context_composer import (
     FILES_NOTE_LINE,
-    PASSIVE_NOTE_LINE,
     compose_context,
 )
 from tests.test_agent_create_tools import agent_client
@@ -52,7 +49,7 @@ async def test_note_closes_the_turn_after_every_attachment_block():
 
 @pytest.mark.asyncio
 async def test_absent_without_the_option_bytes_unchanged():
-    """files_note False (flag off or a turn without files) changes no byte."""
+    """files_note False (a turn without files) changes no byte."""
     plain, plain_report = await compose([ATTACHED])
     unset, unset_report = await compose([ATTACHED], files_note=False)
     assert plain == unset and plain_report == unset_report
@@ -89,29 +86,9 @@ async def test_note_counts_in_the_budget():
     assert await count(fitted) <= FIT_LIMIT
 
 
-@pytest.mark.asyncio
-async def test_note_follows_the_passive_note():
-    """With the passive block accepted, the passive note comes first, then the task note."""
-    hit = {"file_id": "f1", "chunk_id": "c1", "score": 0.9, "text": "Hạn 31/12."}
-    passive = pr.passive_block([hit], {"f1": "hợp đồng.txt"})
-    fitted, _ = await compose([ATTACHED, passive], passive_note=1, files_note=True)
-    assert fitted[-1]["content"].endswith(PASSIVE_NOTE_LINE + FILES_NOTE_LINE)
-    with pytest.raises(ValueError):
-        await compose(
-            [ATTACHED], files_note=True, history_policy={"mode": "token-budget"}
-        )
-
-
-def o3_options(auth_settings, tmp_path, monkeypatch, *, flag, with_file):
-    """One O3 turn; returns the keyword options of every agent_call."""
-    if flag:
-        monkeypatch.setenv(AGENT_FILE_CODE_ENV, "1")
-    else:
-        monkeypatch.delenv(AGENT_FILE_CODE_ENV, raising=False)
-    monkeypatch.setenv("ASSISTANT_AGENT_ENGINE", "o3")
-    client, inference = agent_client(
-        tmp_path, monkeypatch, [], documents=False, image=False
-    )
+def step_options(auth_settings, tmp_path, monkeypatch, *, with_file):
+    """One turn; returns the keyword options of every agent_call."""
+    client, inference = agent_client(tmp_path, monkeypatch, [])
     seen = []
 
     async def agent_call(conversation, *, tools, thinking, **options):
@@ -134,17 +111,12 @@ def o3_options(auth_settings, tmp_path, monkeypatch, *, flag, with_file):
     return seen
 
 
-@pytest.mark.parametrize(
-    "flag, with_file, expected",
-    [(True, True, True), (False, True, False), (True, False, False)],
-)
-def test_route_passes_the_note_only_on_flag_on_file_turns(
-    auth_settings, tmp_path, monkeypatch, flag, with_file, expected
+@pytest.mark.parametrize("with_file", [True, False])
+def test_route_passes_the_note_only_on_file_turns(
+    auth_settings, tmp_path, monkeypatch, with_file
 ):
-    seen = o3_options(
-        auth_settings, tmp_path, monkeypatch, flag=flag, with_file=with_file
-    )
+    seen = step_options(auth_settings, tmp_path, monkeypatch, with_file=with_file)
     assert seen
-    assert all(("files_note" in options) is expected for options in seen)
+    assert all(("files_note" in options) is with_file for options in seen)
     # A csv input has no Office outline: no host_outline either way.
     assert all("host_outline" not in options for options in seen)

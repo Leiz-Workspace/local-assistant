@@ -1,5 +1,7 @@
 # ADR-210: `SKILL.md` skills with filesystem trust, one capability registry, `file.convert`/`doc.edit_docx` in the loop, and a local step-0 router
 
+> **2026-12-29: partly removed by [ADR-248](248-fewer-switches.md).** Gone with their code: the skill folder of another program in the home directory (a read-only scope), the skill catalog and `skill.load` in the agent loop, the transform-tools switch and the step-0 router. Kept: the `SKILL.md` library in `~/.config/aevra/skills` and in workspaces, choosing a skill by hand, the capability registry, `/convert` and `/edit-docx`.
+
 **Date:** 2026-12-10
 
 **Status:** Proposed (draft). Roadmap `docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`, Mục 3 and Mục 7, P5 items 5.1-5.7, §4 ("Đổi trust model của skill; có đọc `~/.claude/skills` không", question 5 "0.3-1 s mỗi lượt cho router") and §5 ("Chạy `scripts/` trong skill: hoãn tới khi có sandbox `code.run`"). This document is the implementation spec for four parallel agents (A, B, C, D; section 15) plus a measurement step (M; section 13). Nothing here is measured yet.

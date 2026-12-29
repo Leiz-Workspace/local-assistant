@@ -12,7 +12,7 @@ from apps.cli.client import ClientError
 from apps.cli.instructions import editor_command
 
 PREFIX = "/api/v1/harness"
-SCOPES = ("user", "workspace", "claude")
+SCOPES = ("user", "workspace")
 MAX_SKILL_FILE_BYTES = 256 * 1024
 STATE_TITLES = {
     "ok": "dùng được",
@@ -28,7 +28,6 @@ STATE_TITLES = {
 SCOPE_TITLES = {
     "user": "Của bạn (~/.config/aevra/skills)",
     "workspace": "Workspace (chỉ đọc)",
-    "claude": "~/.claude/skills (chỉ đọc)",
 }
 PUBLIC_ACTIONS = "{list,show,new,edit,path,remove,migrate}"
 

@@ -1,5 +1,7 @@
 # ADR-212: O3 — agent loop tool calling native, nhiều call một lượt, tự viết câu trả lời cuối (đề xuất)
 
+> **2026-12-29: động cơ O2 đã bị xóa bởi [ADR-248](248-fewer-switches.md).** Vòng agent luôn là O3, với cách "continue" cho câu trả lời có chữ kèm lời gọi công cụ. Các cờ chọn động cơ, chọn chế độ và chọn cách này không còn. Kết quả đo O2 giữ nguyên. Bộ chạy TPE-2 (`benchmarks/scripts/tpe2_production_o2.py`) nay chỉ chạy O3, nên các lệnh bên dưới có `--engine` hoặc `--o3-text-with-calls` chỉ đúng với bản cũ.
+
 **Ngày:** 2026-12-15
 
 **Trạng thái:** Đề xuất. Chờ chủ dự án duyệt (các quyết định mục 11) trước khi viết bất kỳ mã nào. Không có mã, schema, ghim hay lần chạy nào được thực hiện trước duyệt.

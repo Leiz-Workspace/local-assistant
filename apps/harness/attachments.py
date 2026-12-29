@@ -24,7 +24,7 @@ from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.api.routes.conversations import require_local_client
 from apps.api.services.files import file_io
 from apps.api.services.vision_ocr import PAGE_MAX_TOKENS, transcribe_image
-from apps.harness import assistant_flags, office_text, routes
+from apps.harness import office_text, routes
 from apps.harness.picture_description import (
     DescriptionTime,
     describe_picture,
@@ -46,6 +46,7 @@ from src.application.services.file_storage_policy import (
     normalize_filename,
 )
 from src.application.services.harness_index import INDEX_TYPES
+from src.application.services.harness_settings import keep_uploads_on
 from src.application.services.plan_script import DESCRIPTION_LABEL
 from src.infrastructure.artifact_store import ArtifactStoreError
 from src.infrastructure.docx_processor import process_docx
@@ -62,8 +63,6 @@ from src.infrastructure.pptx_processor import process_pptx
 from src.infrastructure.xlsx_processor import process_xlsx
 
 LOGGER = logging.getLogger(__name__)
-ENABLED_ENV = "ASSISTANT_ATTACHMENTS_ENABLED"
-KEEP_ENV = "ASSISTANT_KEEP_UPLOADS"
 # Uploads the /read chat tool can open later are kept in the owner's files/ store (ADR-202 D8);
 # kept images are the ones /docx may place (D9).
 KEPT_SUFFIXES = frozenset(
@@ -183,7 +182,7 @@ def marked(read):
     return reader
 
 
-# ADR-222 §12.6: the same readers asking the worker to mark hidden text (flag on only).
+# ADR-222 §12.6: the same readers asking the worker to mark hidden text.
 MARKED_READERS = {
     "docx": (
         marked(lambda source: process_docx(source, "read", mark_hidden=True)),
@@ -200,15 +199,12 @@ MARKED_READERS = {
 }
 
 
-def office_reader(suffix, mark_hidden=None):
+def office_reader(suffix):
     """The (reader, render) pair a model-facing read of an Office suffix uses.
 
-    ``mark_hidden`` None follows ASSISTANT_AGENT_FILE_CODE: with the flag on, hidden text is
-    fenced after a label (ADR-222 §12.6); off, the measured readers run unchanged.
+    Hidden text is fenced after a label (ADR-222 §12.6).
     """
-    if mark_hidden is None:
-        mark_hidden = assistant_flags.agent_file_code()
-    return (MARKED_READERS if mark_hidden else OFFICE_READERS)[suffix]
+    return MARKED_READERS[suffix]
 
 
 # The final header is at most a few hundred bytes; pages are admitted against this reserve.
@@ -238,27 +234,9 @@ class AttachmentRoute(HarnessRoute):
 router = APIRouter(prefix="/api/v1/harness", route_class=AttachmentRoute)
 
 
-def attachments_enabled():
-    """Read the kill switch; unset means enabled and any value but 0 or 1 fails closed."""
-    value = os.environ.get(ENABLED_ENV, "1")
-    if value not in {"0", "1"}:
-        LOGGER.warning("product_attachments_flag_invalid")
-        return False
-    return value == "1"
-
-
-def keep_uploads():
-    """Read the upload keep switch; unset means keep and any value but 0 or 1 fails closed."""
-    value = os.environ.get(KEEP_ENV, "1")
-    if value not in {"0", "1"}:
-        LOGGER.warning("product_attachments_keep_flag_invalid")
-        return False
-    return value == "1"
-
-
 def keep_upload(store, owner, source, name, suffix):
     """Copy one verified upload into the owner's files/ store; a failure only skips keeping it."""
-    if store is None or suffix not in KEPT_SUFFIXES or not keep_uploads():
+    if store is None or suffix not in KEPT_SUFFIXES:
         return None
     try:
         source.seek(0)
@@ -289,7 +267,7 @@ def sandbox_ready():
 
 def capabilities(profile):
     """Publish what the extraction route can do for the active profile."""
-    pdf = attachments_enabled() and sandbox_ready()
+    pdf = sandbox_ready()
     image = pdf and vision_allowed(profile)
     return dict(
         pdf=pdf,
@@ -918,7 +896,7 @@ async def queue_index(request, owner, file_id, suffix):
 async def extract_attachment(request: Request):
     """Extract one raw PDF, image, Office or text body into text the composer attaches as untrusted evidence."""
     owner, service = await owner_service(request)
-    if not attachments_enabled() or not sandbox_ready():
+    if not sandbox_ready():
         raise HarnessError("attachments_unavailable", 503)
     name, suffix = upload_name(request)
     declared = declared_media(request, suffix)
@@ -947,7 +925,10 @@ async def extract_attachment(request: Request):
                 raise HarnessError("attachments_unavailable", 503)
             file_id = await file_io(
                 keep_upload,
-                getattr(request.app.state, "artifact_store", None),
+                # The owner may keep no uploads: then the file serves this turn only.
+                getattr(request.app.state, "artifact_store", None)
+                if keep_uploads_on(request.app)
+                else None,
                 owner,
                 document["source"],
                 document["name"],

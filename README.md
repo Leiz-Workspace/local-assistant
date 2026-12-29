@@ -14,11 +14,11 @@ Aevra (formerly Local Assistant) is a local-first personal AI assistant that run
 |---|---|---|
 | Inference | `llama-server` on `127.0.0.1:8080` with profiles `core` and `unrestricted` (one model serves the port at a time), presets `fast`/`auto`/`balanced`/`deep`/`unlimited` | started by the operator |
 | API | FastAPI `apps.api.main:app` on `127.0.0.1:8000`, bearer tokens from a digest-only principal file, loopback/Origin guard | on |
-| Conversations, files, memory | PostgreSQL-backed storage in schema `assistant` | off without `DATABASE_URL` |
+| Conversations, files, memory | PostgreSQL-backed storage in schema `assistant` | on with `DATABASE_URL` |
 | Document and media workers | PDF, OCR, DOCX/XLSX, audio, video and report export in bubblewrap sandboxes; a call returns only after the sandbox PID namespace is gone ([ADR179](docs/ADR/179-retire-sandbox-namespace-before-timeout-returns.md)) | with files |
-| Retrieval and grounding | Qdrant ingestion, dense retrieval, grounded answers and structured extraction | opt-in flags |
-| Web research | Search through a local SearXNG, cited answers | opt-in flag |
-| Coding tools | Workspace reads, explanations, diagnoses, approvals, patches, private checkpoints and checks | opt-in flags |
+| Retrieval and grounding | Qdrant ingestion, dense retrieval, grounded answers | on with an ingestion file |
+| Web research | Search through a local SearXNG, cited answers | on |
+| Coding tools | Workspace reads, explanations, diagnoses, approvals, patches, private checkpoints and checks | reads with a workspace file; the rest off |
 | Aevra harness | `aevra` CLI, read-only task runs, skills, context policies, pinned llama.cpp chat UI and the native GTK/WebKit desktop | opt-in (`aevra serve`) |
 | Voice | Separate entry point for evaluation only | off |
 
@@ -71,7 +71,7 @@ uv run --no-sync aevra desktop                    # terminal 3: native window (o
 
 `la` is a compatibility alias for `aevra`. The CLI never downloads, replaces or unloads a model. The [CLI and desktop runbook](docs/HARNESS_CLI_DESKTOP_RUNBOOK.md) covers chat, runs, skills, context policies and history.
 
-To run the plain API instead, follow the [API operator guide](docs/README.md). It covers the principal file, the uvicorn command, every feature flag and its prerequisites, the database and Vault steps, smoke checks and shutdown.
+To run the plain API instead, follow the [API operator guide](docs/README.md). It covers the principal file, the uvicorn command, what each optional feature needs, the database and Vault steps, smoke checks and shutdown.
 
 There are two ways to start CORE:
 - **`scripts/start-core.py`**: native, text-only, and the path the guides use.
@@ -101,7 +101,7 @@ A plain `pytest tests` needs the real services. In particular, `tests/test_core_
 | Where | What |
 |---|---|
 | [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) | Component documentation (Vietnamese) |
-| [docs/README.md](docs/README.md) | API operator guide: auth, flags, database, smoke checks |
+| [docs/README.md](docs/README.md) | API operator guide: auth, optional features, database, smoke checks |
 | [docs/AEVRA_DESKTOP.md](docs/AEVRA_DESKTOP.md), [docs/HARNESS_CLI_DESKTOP_RUNBOOK.md](docs/HARNESS_CLI_DESKTOP_RUNBOOK.md) | Aevra desktop and CLI |
 | [docs/HARNESS_PRODUCT_DESIGN.md](docs/HARNESS_PRODUCT_DESIGN.md), [docs/CONTEXT_MANAGEMENT_STRATEGIES.md](docs/CONTEXT_MANAGEMENT_STRATEGIES.md) | Harness design and context strategies |
 | [docs/ADR/](docs/ADR/) | Architecture decision records |

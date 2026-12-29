@@ -47,7 +47,6 @@ def workspace_client(auth_settings, tmp_path, monkeypatch):
         )
     )
     path.chmod(0o600)
-    monkeypatch.setenv("ASSISTANT_WORKSPACE_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_WORKSPACE_CONFIG_FILE", str(path))
     with TestClient(app, client=("127.0.0.1", 43000)) as client:
         yield client, auth_settings, specifications, roots
@@ -223,7 +222,7 @@ def test_actual_local_tcp_source_provenance_and_joined_delivery(workspace_client
 def test_disabled_auth_origin_and_remote_contract(auth_settings, monkeypatch):
     """Retain actual loopback/bearer/Origin policy and inert workspace startup without affecting other features."""
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.delenv("ASSISTANT_WORKSPACE_ENABLED", raising=False)
+    monkeypatch.delenv("ASSISTANT_WORKSPACE_CONFIG_FILE", raising=False)
     route = "/api/v1/workspaces/" + str(uuid4())
     with TestClient(app, client=("127.0.0.1", 43000)) as client:
         assert client.get(route).status_code == 401

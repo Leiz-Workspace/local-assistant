@@ -3,18 +3,19 @@
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from test_approvals import ARTIFACT
 from test_reranker_tcp_trial import localhost_server
 from test_workspace_http import workspace_client as workspace_client
 
+from apps.api.main import app
 from scripts.review_approval import review_approval
 from src.application.services.approvals import ApprovalError
 
 
 @pytest.fixture
-def approval_client(request, monkeypatch):
-    """Enable review only on a disposable configured catalog without production requests, actions, models or database access."""
-    monkeypatch.setenv("ASSISTANT_APPROVAL_ENABLED", "1")
+def approval_client(request):
+    """Review only on a disposable configured catalog without production requests, actions, models or database access."""
     client, auth, specs, roots = request.getfixturevalue("workspace_client")
     store = client.app.state.approval_store
     identifier = store.create(
@@ -209,7 +210,11 @@ def test_real_loopback_cli_review_and_one_shot_fixture_consumption(approval_clie
     assert (roots[0] / "main.py").read_bytes() == before
 
 
-def test_disabled_approval_review_is_inert(workspace_client):
-    """Keep the authenticated route unavailable under default-off startup without creating implicit requests."""
-    client, auth, _, _ = workspace_client
-    assert client.get(url(uuid4()), headers=auth["headers"][0]).status_code == 503
+def test_approval_review_without_a_workspace_is_inert(auth_settings, monkeypatch):
+    """Keep the authenticated route unavailable when no workspace is configured."""
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("ASSISTANT_WORKSPACE_CONFIG_FILE", raising=False)
+    with TestClient(app, client=("127.0.0.1", 43000)) as client:
+        response = client.get(url(uuid4()), headers=auth_settings["headers"][0])
+        assert response.status_code == 503
+        assert client.app.state.approval_store is None

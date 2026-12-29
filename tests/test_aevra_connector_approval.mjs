@@ -392,7 +392,7 @@ test("the Google card renders the tool list from the status reply", async () => 
 });
 
 test("every decision code has Vietnamese text in ERRORS", () => {
-  for (const code of ["connector_action_not_found", "connector_action_expired", "connector_action_used", "connector_action_conversation_mismatch", "connector_action_unavailable", "connector_actions_not_enabled"]) {
+  for (const code of ["connector_action_not_found", "connector_action_expired", "connector_action_used", "connector_action_conversation_mismatch", "connector_action_unavailable"]) {
     assert.ok(CONNECTOR_ERRORS[code], code);
     assert.equal(ERRORS[code], CONNECTOR_ERRORS[code], code);
   }

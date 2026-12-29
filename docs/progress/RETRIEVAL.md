@@ -18,7 +18,7 @@ Stale/deleted candidates are omitted within the explicit candidate budget; resul
 
 ## Startup and rollback
 
-`ASSISTANT_RETRIEVAL_ENABLED` defaults to0. Set1 only alongside explicitly enabled, approved D25 ingestion/files and their existing private operator credential/ownership file. Retrieval initialization checks the existing owned collection; it reads no additional secrets and makes no vector mutations. No production flags/configuration/collection were enabled during acceptance. Approved selection still records `selected_not_deployed`.
+Retrieval comes on together with approved D25 ingestion/files and their existing private operator credential/ownership file (its own switch was removed by ADR-248). Retrieval initialization checks the existing owned collection; it reads no additional secrets and makes no vector mutations. No production flags/configuration/collection were enabled during acceptance. Approved selection still records `selected_not_deployed`.
 
 Shutdown disables/cancels/joins retrieval responses and encoding before ingestion closes its encoder/vector/worker resources, then files/pool close. Rollback disables/drains retrieval and retains source, journals, collection and ownership; no migration/downgrade/deletion is needed. Existing schema0004 and all original model/source grants remain unchanged.
 

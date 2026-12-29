@@ -18,13 +18,16 @@ from apps.harness import chat_tools, generation, image_tool, route_hints
 from apps.harness.chat_tools import ChatTools, ToolCall, ToolFailure
 from apps.harness.generation import GenerationJobs
 from apps.harness.main import compose
+from apps.harness.media_prompt import MediaPromptTranslator
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
     GenerationRequest,
 )
+from src.application.services.media_prompt import SCHEMA
 from src.infrastructure import image_generation
 from src.infrastructure.artifact_store import ArtifactStore
+from src.infrastructure.media_safety_classifier import Classification
 from tests.test_harness_artifact_preview import (
     harness,  # noqa: F401  (pytest fixture)
     needs_sandbox,
@@ -95,32 +98,74 @@ def store(tmp_path):
     opened.close()
 
 
-class EnglishPlanner:
-    """Fake CORE prompt rewriter: records the request and returns a fixed English prompt."""
+def english(prompt="a calm lake at sunrise, watercolor", refuse=False, category="none"):
+    """Return one well-formed CORE answer: the English prompt and the safety verdict."""
+    return json.dumps(dict(prompt=prompt, refuse=refuse, category=category))
 
-    def __init__(
-        self, reply='{"prompt": "a calm lake at sunrise, watercolor"}', error=None
-    ):
-        self.reply, self.error, self.calls = reply, error, []
+
+class EnglishPlanner:
+    """Fake CORE: records every request; answers the prompt call, and the shape question."""
+
+    def __init__(self, reply=None, error=None, shape=None):
+        self.reply = english() if reply is None else reply
+        self.error, self.shape, self.calls = error, shape, []
 
     async def plan(self, messages, *, schema, evidence=(), now=None, **options):
         self.calls.append(dict(messages=messages, schema=schema))
         if self.error is not None:
             raise self.error
+        if "shape" in schema["properties"]:
+            return json.dumps(dict(shape=self.shape)), {}
+        return self.reply, {}
+
+
+class PassingReview:
+    """Stand in for the output review: every picture passes and is counted."""
+
+    def __init__(self):
+        self.seen = []
+
+    async def review_image(self, media, *, kind="image"):
+        self.seen.append(kind)
+        return media
+
+
+class PassingClassifier:
+    """Stand in for the two classifiers of a composed app: nothing is flagged."""
+
+    def readiness(self):
+        return True, "configured"
+
+    async def classify(self, frames, *, sheet=False, **options):
+        return Classification(None, len(frames), 0)
+
+
+class DrawingInference(EnglishPlanner, FixtureInference):
+    """The fixture CORE of a composed app that also answers the prompt call."""
+
+    def __init__(self, reply=None):
+        FixtureInference.__init__(self)
+        answered = self.calls
+        EnglishPlanner.__init__(self, reply)
+        self.planned, self.calls = self.calls, answered
+
+    async def plan(self, messages, *, schema, **options):
+        self.planned.append(dict(messages=messages, schema=schema))
         return self.reply, {}
 
 
 def tools_for(*, backend=None, store=None, planner=None):
-    """Build ChatTools over a minimal app state with a fake prompt rewriter."""
+    """Build ChatTools over a minimal app state with a fake CORE and a passing review."""
+    planner = planner if planner is not None else EnglishPlanner()
     app = SimpleNamespace(
         state=SimpleNamespace(
             artifact_store=store,
             web_search_service=None,
             index_service=None,
             image_backend=backend,
-            product_harness=SimpleNamespace(
-                inference=planner if planner is not None else EnglishPlanner()
-            ),
+            media_prompt=MediaPromptTranslator(planner),
+            media_review=PassingReview(),
+            product_harness=SimpleNamespace(inference=planner),
         )
     )
     return ChatTools(app)
@@ -242,8 +287,10 @@ async def test_image_stores_a_png_artifact_for_the_owner(store, caplog):
     owner, other = uuid4(), uuid4()
     backend = FakeBackend()
     argument = f"  Con   mèo PRIVATE-PROMPT owner={other} {INJECTION} "
-    outcome = await run(tools_for(backend=backend, store=store), argument, owner)
+    tools = tools_for(backend=backend, store=store)
+    outcome = await run(tools, argument, owner)
     assert outcome.state == "done", outcome.code
+    assert tools.app.state.media_review.seen == ["image"]
     request = backend.calls[0]
     assert request.kind == "image" and (request.width, request.height) == (512, 512)
     # The Vietnamese description is rewritten into an English prompt for SD 1.5; the raw
@@ -266,6 +313,7 @@ async def test_image_stores_a_png_artifact_for_the_owner(store, caplog):
     assert f'"{row["name"]}"' in text and row["id"] in text
     assert "chưa nhìn thấy ảnh" in text and "không được mô tả nội dung" in text
     assert "512×512 px" in text and "seed 77" in text
+    assert "Ảnh đã qua hai bộ lọc an toàn của host.\n" in text and "nhãn" not in text
     assert outcome.result == dict(
         artifact_id=row["id"],
         name=row["name"],
@@ -516,7 +564,7 @@ def harness_app(tmp_path, monkeypatch, backend):
                 image_generation.ImageReadiness(True, "configured"),
             ),
         )
-    inference = FixtureInference()
+    inference = DrawingInference()
     app = compose(
         FastAPI(),
         inference=inference,
@@ -553,6 +601,7 @@ def test_image_turn_stores_an_artifact_for_the_authenticated_owner(
         app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
     ) as client:
         holder["lock"] = client.app.state.product_harness.admission
+        client.app.state.media_review.classifier = PassingClassifier()
         status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
         assert status["image_generation"] is True
         assert status["image_capability"] == dict(
@@ -594,6 +643,7 @@ def test_generation_route_uses_the_injected_image_backend(
     with TestClient(
         app, base_url="http://127.0.0.1:7090", client=("127.0.0.1", 49001)
     ) as client:
+        client.app.state.media_review.classifier = PassingClassifier()
         response = client.post(
             PREFIX + "/generations",
             headers=bearer(auth_settings),
@@ -612,6 +662,7 @@ def test_generation_route_uses_the_injected_image_backend(
     assert row["model_id"] == "stable-diffusion-v1-5"
     assert row["model_revision"] == image_generation.MODEL_REVISION
     assert backend.calls[0].seed == 3
+    assert backend.calls[0].prompt == "a calm lake at sunrise, watercolor"
 
 
 # --- preview of a generated image -----------------------------------------------------------
@@ -661,24 +712,9 @@ async def test_english_request_also_goes_through_the_rewrite(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_ascii_request_falls_back_to_its_own_text_when_the_rewrite_fails(
-    tmp_path,
-):
-    """A failed rewrite of ASCII text uses the text; non-ASCII stays refused (tested below)."""
-    planner = EnglishPlanner(error=RuntimeError("down"))
-    backend = FakeBackend()
-    store = ArtifactStore(tmp_path / "state")
-    outcome = await run(
-        tools_for(backend=backend, store=store, planner=planner), "a red bicycle"
-    )
-    assert outcome.state == "done"
-    assert backend.calls[-1].prompt == "a red bicycle"
-
-
-@pytest.mark.asyncio
 async def test_unaccented_vietnamese_request_is_rewritten(tmp_path):
     """Audit finding 29: Vietnamese typed without diacritics is ASCII but still not English."""
-    planner = EnglishPlanner('{"prompt": "a cat sitting on a roof at sunset"}')
+    planner = EnglishPlanner(english("a cat sitting on a roof at sunset"))
     backend = FakeBackend()
     store = ArtifactStore(tmp_path / "state")
     outcome = await run(
@@ -692,20 +728,8 @@ async def test_unaccented_vietnamese_request_is_rewritten(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_short_english_prompt_does_not_need_the_planner(tmp_path):
-    """'/image a man on a boat' reaches the backend as written even with no planner."""
-    backend = FakeBackend()
-    store = ArtifactStore(tmp_path / "state")
-    tools = tools_for(backend=backend, store=store)
-    tools.app.state.product_harness = SimpleNamespace(inference=None)
-    outcome = await run(tools, "a man on a boat")
-    assert outcome.state == "done"
-    assert backend.calls[-1].prompt == "a man on a boat"
-
-
-@pytest.mark.asyncio
 async def test_unaccented_vietnamese_with_the_syllable_is_rewritten(tmp_path):
-    planner = EnglishPlanner('{"prompt": "vintage world map"}')
+    planner = EnglishPlanner(english("vintage world map"))
     backend = FakeBackend()
     store = ArtifactStore(tmp_path / "state")
     outcome = await run(
@@ -719,9 +743,7 @@ async def test_unaccented_vietnamese_with_the_syllable_is_rewritten(tmp_path):
 
 @pytest.mark.asyncio
 async def test_vietnamese_request_is_rewritten_and_diacritics_are_dropped(tmp_path):
-    planner = EnglishPlanner(
-        '{"prompt": "rice terraces of Mù Cang Chải, golden harvest"}'
-    )
+    planner = EnglishPlanner(english("rice terraces of Mù Cang Chải, golden harvest"))
     backend = FakeBackend()
     store = ArtifactStore(tmp_path / "state")
     outcome = await run(
@@ -730,7 +752,7 @@ async def test_vietnamese_request_is_rewritten_and_diacritics_are_dropped(tmp_pa
     )
     assert outcome.state == "done"
     (call,) = planner.calls
-    assert call["schema"] == image_tool.PROMPT_SCHEMA
+    assert call["schema"] == SCHEMA
     assert "Mù Cang Chải" in call["messages"][-1]["content"]
     assert backend.calls[-1].prompt == "rice terraces of Mu Cang Chai, golden harvest"
     assert outcome.result["name"].startswith("anh-ve-ruong-bac-thang")
@@ -743,20 +765,25 @@ async def test_vietnamese_request_is_rewritten_and_diacritics_are_dropped(tmp_pa
     [
         EnglishPlanner(error=RuntimeError("down")),
         EnglishPlanner("not json"),
-        EnglishPlanner('{"prompt": 3}'),
-        EnglishPlanner('{"prompt": "一只猫"}'),
-        EnglishPlanner('{"prompt": "' + "cat " * 120 + '"}'),
+        EnglishPlanner(english(3)),
+        EnglishPlanner(english("一只猫")),
+        EnglishPlanner(english("cat " * 120)),
+        EnglishPlanner('{"prompt": "a cat"}'),
     ],
 )
-async def test_failed_rewrite_never_falls_back_to_the_raw_text(tmp_path, planner):
+@pytest.mark.parametrize("argument", ["con mèo đang ngủ", "a red bicycle"])
+async def test_failed_rewrite_never_falls_back_to_the_raw_text(
+    tmp_path, planner, argument
+):
+    """No verdict, no picture: English words are refused like any other."""
     backend = FakeBackend()
     store = ArtifactStore(tmp_path / "state")
     outcome = await run(
-        tools_for(backend=backend, store=store, planner=planner), "con mèo đang ngủ"
+        tools_for(backend=backend, store=store, planner=planner), argument
     )
     assert (outcome.state, outcome.code, outcome.status) == (
         "failed",
-        "image_prompt_failed",
+        "media_prompt_failed",
         503,
     )
     assert backend.calls == []

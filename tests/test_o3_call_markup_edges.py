@@ -22,9 +22,6 @@ async def o3_answer(text):
     loop = AgentLoop(
         O3Script([(text, [])]),
         Registry([]),
-        mode="auto",
-        engine="o3",
-        decision_only=True,
     )
     return await loop.run(RUN)
 

@@ -28,7 +28,7 @@ UNITS = {
     "txt": "document",
 }
 UNIT_LABELS = {"sheet": "trang tính", "slide": "slide", "document": "phần"}
-# ADR-222 §12.6 (flag-on marked reads only): hidden text is never dropped; it follows this
+# ADR-222 §12.6 (marked reads only): hidden text is never dropped; it follows this
 # label verbatim, every line behind the fixed FENCE prefix, so no line break inside it can
 # start a line of its own. assistant_prompt._HOST_MARKER quotes a data line that imitates
 # either label or the fence.

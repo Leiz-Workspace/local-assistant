@@ -434,7 +434,8 @@ Lỗi do Aevra trả có dạng `{"detail": {"code": "…"}}`. Các lỗi `524`,
 | 429 | `api_key_busy` | Khóa đã dùng hết số lượt chat chạy cùng lúc; chờ lượt trước xong |
 | 429 | `web_search_rate_limited`, `web_search_busy` | Quá số lần tìm web mỗi phút, hoặc đang có lần tìm khác; chờ theo `Retry-After` |
 | 422 | `web_search_request_invalid`, `web_search_query_invalid`, `web_search_selector_forbidden` | `query` thiếu, quá dài, có xuống dòng, hoặc có từ bắt đầu bằng `!` hay `:` |
-| 503, 504 | `web_search_provider_unavailable`, `web_search_unavailable`, `web_search_timeout` | Công cụ tìm kiếm không trả lời, hoặc máy chủ đang tắt tìm web; thử lại sau |
+| 503 | `internet_off` | Chủ máy chủ đã tắt "Cho Aevra ra mạng" trong Cài đặt; hỏi chủ máy chủ |
+| 503, 504 | `web_search_provider_unavailable`, `web_search_unavailable`, `web_search_timeout` | Công cụ tìm kiếm không trả lời; thử lại sau |
 | 503 | `api_keys_unavailable` | Lỗi phía máy chủ; báo chủ máy chủ |
 | 413, 415, 422 | `request_limit`, `json_required`, lỗi kiểm dữ liệu | Body quá lớn, sai kiểu nội dung, hoặc sai trường |
 | 524 | (Cloudflare) | Hơn khoảng 100 giây chưa có phản hồi. Chat: dùng `/chat/stream`. `/attachments/extract` với PDF quét nhiều chữ: gửi từng trang, vì đường này chỉ trả lời khi đọc xong cả tệp |

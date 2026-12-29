@@ -1,10 +1,12 @@
 """Verify current-source full regression safeguards, in-memory credential preparation and explicit failure/skip accounting without launching the full suite."""
 
 import json
+import os
 
 import pytest
 
 from scripts import full_regression as module
+from tests import private_roots
 
 
 def test_environment_removes_operator_overrides_and_keeps_credentials_in_memory():
@@ -23,7 +25,7 @@ def test_environment_removes_operator_overrides_and_keeps_credentials_in_memory(
         dict(
             PATH="/usr/bin",
             VAULT_TOKEN="private-vault",
-            ASSISTANT_WEB_SEARCH_ENABLED="1",
+            ASSISTANT_SEARCH_OPEN_SOURCES="1",
             ASSISTANT_AUTH_FILE="private-file",
         ),
     )
@@ -33,6 +35,26 @@ def test_environment_removes_operator_overrides_and_keeps_credentials_in_memory(
         and value["LOCAL_ASSISTANT_EMBEDDING_COMPARE_LIVE"] == "1"
     )
     assert value["LOCAL_ASSISTANT_QDRANT_PROBE_KEY"] == "private-vector"
+
+
+def test_only_a_test_that_asks_gets_the_database_of_the_full_run(tmp_path):
+    """conftest hides the runner's DATABASE_URL from every test, and hands it over on request."""
+    secret = dict(
+        username="fixture",
+        password="private-fixture",
+        host="127.0.0.1",
+        port=5432,
+        database="fixture",
+    )
+    value = module.test_environment(
+        secret, secret, "private-vector", dict(PATH="/usr/bin")
+    )
+    with private_roots.restored(["DATABASE_URL"]):
+        os.environ["DATABASE_URL"] = value["DATABASE_URL"]
+        with private_roots.without_private_settings(tmp_path):
+            assert "DATABASE_URL" not in os.environ
+            assert private_roots.ask_for_database()
+            assert os.environ["DATABASE_URL"] == value["DATABASE_URL"]
 
 
 def test_redaction_handles_complete_url_raw_secrets_and_overlapping_values():

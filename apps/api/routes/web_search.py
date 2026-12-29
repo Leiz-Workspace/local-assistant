@@ -10,6 +10,11 @@ from starlette.responses import JSONResponse
 
 from apps.api.core.conversation_auth import authenticate_principal
 from apps.api.routes.conversations import require_local_client
+from src.application.services.harness_settings import (
+    INTERNET_OFF_CODES,
+    INTERNET_OFF_TEXT,
+    internet_on,
+)
 from src.application.services.web_search_policy import ERROR_STATUS, WebSearchError
 from src.application.services.workspace_policy import WorkspaceAccessError
 from src.application.services.workspace_requests import parse_workspace_json
@@ -31,8 +36,11 @@ def private_error(status, code, headers=None):
     if type(code) is not str or code not in known:
         code = "web_search_unavailable"
     logger.info("web_search_http_rejected code=%s", code)
+    detail = dict(code=code)
+    if code in INTERNET_OFF_CODES:
+        detail["message"] = INTERNET_OFF_TEXT
     return JSONResponse(
-        dict(detail=dict(code=code)),
+        dict(detail=detail),
         status_code=status,
         headers={**(headers or {}), **PRIVATE_HEADERS},
     )
@@ -113,6 +121,8 @@ class WebSearchInput(BaseModel):
 
 async def get_web_search_service(request: Request):
     """Require the explicitly initialized live optional service without triggering startup or provider fallback."""
+    if not internet_on(request.app):
+        raise WebSearchError("internet_off")
     service = getattr(request.app.state, "web_search_service", None)
     if service is None or service.closing:
         raise WebSearchError("web_search_unavailable")

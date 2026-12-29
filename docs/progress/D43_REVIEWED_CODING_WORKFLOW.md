@@ -1,5 +1,7 @@
 # D43 reviewed coding workflow
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): `ASSISTANT_WORKSPACE_CODING=1` with the checkpoint root and all `ASSISTANT_CHECKS_*` settings turns checks and the coding workflow on, always with its controls; the old switches are gone. The Aevra stack refuses this half until the web UI can approve it.
+
 **Purpose:** Document the finite issue→CORE plan/full-file proposal→diff→separate edit/check approvals→snapshot tests→trusted summary workflow and its actual evidence limits.
 
 **Status:** PASS (defined local finite reviewed workflow scope). **1190 related PASS/72.99s,0SKIP,exit0**, plus separately preserved first actual CORE sample **1 PASS/4.61s**;87 new cases,405 source/434 protected hashes and clean readonly audit. Not one1191-case invocation.2548 collected is not a fresh full; accepted D42 historical full2461 remains separate. [Acceptance](../evidence/d43-workflow-acceptance.json), [related](../evidence/d43-related-regression.json), [audit](../evidence/d43-final-post-audit.json), [ADR-062](../ADR/062-finite-owner-reviewed-coding-workflow.md), [freeze](../evidence/d43-workflow-freeze.json), [first live sample](../evidence/d43-core-live.json).

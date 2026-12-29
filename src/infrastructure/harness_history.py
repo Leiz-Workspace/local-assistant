@@ -18,6 +18,8 @@ STATES = {"created", "running", "succeeded", "failed", "cancelled", "interrupted
 STORE_DIRECTORIES = frozenset(
     {"artifacts", "files", "skills", "index", "memory", "plans", "instructions"}
 )
+# The owner's installation-wide settings and the draft of a write (harness_settings).
+SETTINGS_FILES = frozenset({"settings.json", "settings.json.new"})
 ERRORS = {
     None,
     "run_failed",
@@ -214,7 +216,7 @@ class HarnessHistoryStore:
             raise HistoryError("history_unavailable")
         records = []
         for name in names:
-            if name in {"history.key", "history.lock"}:
+            if name in {"history.key", "history.lock"} or name in SETTINGS_FILES:
                 continue
             if name in STORE_DIRECTORIES:
                 # The artifact and skill stores own these subdirectories (ADR-202); a file or link there is unknown.

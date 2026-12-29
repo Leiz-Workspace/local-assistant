@@ -650,7 +650,7 @@ def notice_text(rule, files):
     )
 
 
-# ADR-222 §12.4, strict mode (flag on only). Emphasis markers: "*", "~" and an "_" at a
+# ADR-222 §12.4, strict mode. Emphasis markers: "*", "~" and an "_" at a
 # word edge ("bao_cao.docx" keeps its underscore).
 EMPHASIS = re.compile(r"\*+|~+|(?<!\w)_+|_+(?!\w)")
 BLOCK_START = re.compile(r"^\s*(?:[-*+]\s|\d+[.)]\s|#|>|\|)")
@@ -791,7 +791,7 @@ def file_claim_notice(answer, files, strict=False):
       was never stored, or a claim sentence about this turn makes a document of a stored or
       refused type (or docx, xlsx, pptx, pdf) that is neither stored, an input nor known.
 
-    ``strict`` (ADR-222 §12.4, flag on only) reads ``strict_text`` and, when nothing was
+    ``strict`` (ADR-222 §12.4) reads ``strict_text`` and, when nothing was
     stored, also counts a claim that the user's file was saved or updated
     (``user_file_claim``) as ``claim_without_file``.
     """

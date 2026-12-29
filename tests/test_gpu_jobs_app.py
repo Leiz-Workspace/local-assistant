@@ -10,8 +10,10 @@ import json
 import logging
 import os
 import stat
+import sys
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -20,6 +22,7 @@ import pytest
 from apps.harness import gpu_broker, gpu_jobs
 from benchmarks import measurement_lock
 from apps.harness.gpu_jobs import ExclusiveGpuJobs, approval_text
+from apps.harness.main import settings_root
 from apps.harness.service import HarnessError, PreemptibleAdmission
 from apps.harness.voice import HarnessGPUAdmission
 from src.application.services.approvals import (
@@ -230,13 +233,13 @@ def test_the_gpu_exclusive_kind_is_an_interactive_approval():
 
 def test_the_request_names_only_a_kind_an_id_a_stack_an_eta_and_a_time(broker_dir):
     job_id = str(uuid4())
-    gpu_broker.write_request(broker_dir, job_id, "lipsync", "unrestricted", 75)
+    gpu_broker.write_request(broker_dir, job_id, "image_edit", "unrestricted", 75)
     path = broker_dir / gpu_broker.REQUEST
     info = os.lstat(path)
     assert stat.S_IMODE(info.st_mode) == 0o600
     data = json.loads(path.read_bytes())
     assert set(data) == {"id", "job_kind", "stack", "eta_seconds", "requested_at"}
-    assert data["id"] == job_id and data["job_kind"] == "lipsync"
+    assert data["id"] == job_id and data["job_kind"] == "image_edit"
     assert data["eta_seconds"] == 75
     assert len(path.read_bytes()) <= gpu_broker.REQUEST_BYTES
     with pytest.raises(FileExistsError):
@@ -867,12 +870,11 @@ def test_a_corrupt_state_file_is_logged_once_and_the_job_keeps_waiting(
 
 
 @pytest.mark.asyncio
-async def test_flag_off_routes_answer_disabled_and_status_has_no_gpu_block(
+async def test_without_video_and_music_routes_answer_disabled_and_status_has_no_gpu_block(
     tmp_path, monkeypatch, auth_settings
 ):
     from test_harness_voice_composition import UI, build, client, pair
 
-    monkeypatch.delenv("ASSISTANT_GPU_EXCLUSIVE_JOBS", raising=False)
     monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
     app, _, _ = build(tmp_path, monkeypatch, voice=False)
     async with app.router.lifespan_context(app), client(app) as http:
@@ -892,45 +894,15 @@ async def test_flag_off_routes_answer_disabled_and_status_has_no_gpu_block(
 
 
 @pytest.mark.asyncio
-async def test_telemetry_and_exclusive_jobs_share_one_status_gpu_block(
-    tmp_path, monkeypatch, auth_settings
+async def test_with_video_on_routes_run_the_card_flow_and_block_a_switch(
+    tmp_path, monkeypatch, auth_settings, private_home
 ):
     from test_harness_voice_composition import UI, build, client, pair
 
-    runtime = tmp_path / "run"
-    runtime.mkdir(mode=0o700)
-    (runtime / gpu_broker.DIRECTORY_NAME).mkdir(mode=0o700)
-    monkeypatch.setenv("ASSISTANT_GPU_EXCLUSIVE_JOBS", "1")
-    monkeypatch.setenv("ASSISTANT_GPU_TELEMETRY", "1")
-    monkeypatch.delenv("ASSISTANT_GPU_TELEMETRY_NVML", raising=False)
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
-    app, _, _ = build(tmp_path, monkeypatch, voice=False)
-    async with app.router.lifespan_context(app), client(app) as http:
-        await pair(http, auth_settings)
-        response = await http.get("/api/v1/harness/status", headers=UI)
-        assert response.status_code == 200, response.text
-        block = response.json()["gpu"]
-        # ADR-223 telemetry fields and ADR-228 exclusive-job fields live side by side.
-        assert block["telemetry"] == "nvml" and block["available"] is False
-        assert block["reason"] == "nvml_not_configured"
-        assert block["exclusive_jobs"] is True and block["mode"] == "shared"
-
-
-@pytest.mark.asyncio
-async def test_flag_on_routes_run_the_card_flow_and_block_a_switch(
-    tmp_path, monkeypatch, auth_settings
-):
-    from test_harness_voice_composition import UI, build, client, pair
-
-    runtime = tmp_path / "run"
-    runtime.mkdir(mode=0o700)
+    runtime = tmp_path / "runtime"
     (runtime / gpu_broker.DIRECTORY_NAME).mkdir(mode=0o700)
     (runtime / "aevra-switch").mkdir(mode=0o700)
-    monkeypatch.setenv("ASSISTANT_GPU_EXCLUSIVE_JOBS", "1")
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ASSISTANT_VIDEO_GENERATION_ENABLED", "1")
     monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
     app, _, _ = build(tmp_path, monkeypatch, voice=False)
     owner = auth_settings["principals"][0]
@@ -1154,6 +1126,17 @@ async def test_a_stale_measurement_lock_does_not_block_a_job(broker_dir, job_roo
 def test_the_measurement_root_follows_the_guard_layout(harness, expected):
     found = gpu_broker.measurement_root(harness)
     assert (None if found is None else str(found)) == expected
+
+
+def test_a_packaged_app_without_benchmarks_still_finds_its_state_root(monkeypatch):
+    """The wheel and the deb ship apps and src only; startup must not import benchmarks."""
+    from benchmarks.measurement_lock import STACK_DIRS
+
+    assert gpu_broker.STACK_DIRS == tuple(STACK_DIRS.values())
+    monkeypatch.setitem(sys.modules, "benchmarks", None)
+    monkeypatch.setitem(sys.modules, "benchmarks.measurement_lock", None)
+    assert settings_root("/s/aevra-core-stack/harness") == Path("/s")
+    assert settings_root("/elsewhere") == "/elsewhere"
 
 
 @pytest.mark.asyncio

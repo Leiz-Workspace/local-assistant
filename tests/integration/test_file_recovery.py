@@ -41,6 +41,7 @@ from src.infrastructure.local_blob_storage import (
     LocalBlobStorage,
 )
 from src.infrastructure.repositories.file_journal import PostgresFileJournal
+from tests.private_roots import ask_for_database, without_memory_service
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +49,7 @@ logger = logging.getLogger(__name__)
 @pytest.fixture
 def isolated_pair_db(tmp_path, monkeypatch):
     """Clone only schema into an exclusive same-instance probe so real user file data is never a test fixture."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
     operator = RecoveryAcceptance(tmp_path / "schema-operator")
     probe = PROBE_PREFIX + uuid4().hex
@@ -240,7 +241,7 @@ async def test_ready_redundant_link_removed_without_releasing_ready_quota(
 
 def create_ready_files(root, auth, monkeypatch):
     """Drain a real authenticated API after creating nonempty owner-scoped source payloads."""
-    monkeypatch.setenv("ASSISTANT_FILES_ENABLED", "1")
+    without_memory_service(monkeypatch)
     monkeypatch.setenv("ASSISTANT_FILES_ROOT", str(root))
     identifiers = []
     with TestClient(app, client=("127.0.0.1", 43000)) as client:
@@ -267,7 +268,7 @@ def test_actual_paired_restore_and_reopened_api_identity(
     auth_settings, tmp_path, monkeypatch, isolated_pair_db
 ):
     """Restore a real DB probe plus independent blobs/auth bindings and serve the restored bytes."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
     root = tmp_path / "source"
     try:
@@ -314,7 +315,7 @@ def test_paired_backup_refuses_unresolved_or_inconsistent_source(
     auth_settings, tmp_path, monkeypatch, fault, isolated_pair_db
 ):
     """Reject ambiguous data without deleting source bytes or certifying a partial backup."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
     root = tmp_path / "source"
     try:

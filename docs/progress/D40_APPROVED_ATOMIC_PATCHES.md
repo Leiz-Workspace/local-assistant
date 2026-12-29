@@ -1,5 +1,7 @@
 # D40 approved single-file atomic patches
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): `ASSISTANT_WORKSPACE_CODING=1` with `ASSISTANT_CHECKPOINT_ROOT` turns patches on, always with a checkpoint; the old switches are gone. The Aevra stack refuses this half until the web UI can approve it.
+
 **Purpose:** Document complete proposal review, native source-version fences and honest one-file commit receipts before durable rollback or general coding-agent release.
 
 **Status:** PASS within the local single-existing-file scope. [ADR-058](../ADR/058-approved-single-file-atomic-patch.md), [source freeze](../evidence/d40-patch-freeze.json), [related regression](../evidence/d40-related-regression.json). [Full regression](../evidence/d40-full-regression.json)2172 PASS/1543.21s,0 SKIP,exit0; [final audit](../evidence/d40-final-post-audit.json) clean. No production edit feature or host workspace is enabled.

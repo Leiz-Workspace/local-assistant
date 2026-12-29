@@ -1,21 +1,12 @@
 """Translate and screen media prompts with one CORE call before any GPU pause (ADR-227 WP5).
 
-``ASSISTANT_MEDIA_PROMPT_TRANSLATE`` (off | always | backend, default off until measured):
+/image and every generation job send the owner's words once to CORE, which returns the English
+prompt and the L0 verdict together; a refusal stops the job before any worker. Without a CORE
+that answers this call no picture and no clip is made.
 
-- off: nothing here runs; /image keeps its SD 1.5 rewrite (image_tool.english_prompt) and the
-  job manager gets no prepare hook, so every CORE request stays byte-identical;
-- always: /image and every generation job send the owner's words once to CORE, which returns
-  the English prompt and the L0 verdict together; a refusal stops the job before any worker;
-- backend: the same call, but a backend that declares ``prompt_language == "any"`` receives the
-  owner's own words (A/B arm of MODEL-EVAL-IMG-001 only); the screen still decides.
-
-``ASSISTANT_MEDIA_PROMPT_UPSAMPLER=1`` writes text-to-image prompts for a multilingual (FLUX)
-backend with BFL's published upsampler rules (system_prompts.json, pinned by SHA-256), and edit
-prompts for a multilingual edit backend (FLUX 3) with the same file's i2i rules.
-
-With ``ASSISTANT_MEDIA_SAFETY=1`` and translation off, generation jobs still get the L0 screen:
-``build_screen`` returns a screen-only translator (target ``check``) whose call returns only the
-verdict, and the owner's prompt goes to the backend unchanged. /image is not affected.
+Text-to-image prompts for a multilingual (FLUX) backend follow BFL's published upsampler rules
+(system_prompts.json, pinned by SHA-256), and edit prompts for a multilingual edit backend (FLUX 3)
+the same file's i2i rules. Without that file the plain prompt task is used.
 
 The call runs under the CORE admission the caller already holds (a chat turn or a job), so it
 always happens while CORE is up, before any exclusive GPU window. Audit lines carry counts and
@@ -36,25 +27,21 @@ from apps.harness.media_review import INPUT_REVIEW_SECONDS, INPUT_SCREEN_SECONDS
 from src.application.ports.media_generation import VIDEO_SHOT_SECONDS, GenerationError
 from src.application.services.media_prompt import (
     KIND_TARGETS,
-    MODE_ENV,
     SCREEN_TARGETS,
-    UPSAMPLER_ENV,
     MediaPromptError,
     SCHEMA,
     build_messages,
     parse_reply,
-    read_mode,
     source_text,
     target_for,
-    untranslated,
 )
 from src.application.services.media_safety import consent_code
 
 LOGGER = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 PROMPT_SECONDS = 60
-# The prepare hook screens at most two texts (prompt and lip-sync speech text), then runs the
-# L1 input screen under its own bound; this slack covers consent and input bookkeeping.
+# The prepare hook makes one CORE call, allowed twice its usual time, then runs the L1 input
+# screen under its own bound; this slack covers consent and input bookkeeping.
 PREPARE_SLACK_SECONDS = 20
 # BFL's FLUX prompt upsampler rules (black-forest-labs/flux-3-image-klein-pup, Apache-2.0).
 UPSAMPLER_REVISION = "a57899549f8f6f64c6c4d88db30827d496ff76d0"
@@ -65,20 +52,6 @@ UPSAMPLER_PATHS = (
     ROOT / "models/candidates/image/flux3-klein-pup-prompts/system_prompts.json",
 )
 UPSAMPLER_KEYS = ("t2i", "i2i", "t2i_bbox", "i2i_bbox")
-
-
-def read_flags(environ=None):
-    """Return (mode, upsampler) from the environment; an invalid mode logs and stays off."""
-    source = os.environ if environ is None else environ
-    mode = read_mode(source.get(MODE_ENV))
-    if mode is None:
-        LOGGER.warning("media_flag_invalid variable=%s", MODE_ENV)
-        mode = "off"
-    value = source.get(UPSAMPLER_ENV, "0")
-    if value not in ("", "0", "1"):
-        LOGGER.warning("media_flag_invalid variable=%s", UPSAMPLER_ENV)
-        value = "0"
-    return mode, value == "1"
 
 
 def load_upsampler(paths=UPSAMPLER_PATHS):
@@ -142,19 +115,15 @@ class MediaPromptTranslator:
         self,
         inference,
         *,
-        mode="always",
         upsampler=None,
         upsampler_i2i=None,
         clock=None,
     ):
-        """Bind the product inference (``plan``), the mode and the optional upsampler rules.
+        """Bind the product inference (``plan``) and the optional upsampler rules.
 
-        ``mode="screen"`` asks only for the L0 verdict (target ``check``) and never rewrites.
         ``upsampler_i2i`` (BFL's edit rules) is used only for edits of a multilingual backend.
         """
-        if mode not in ("always", "backend", "screen"):
-            raise ValueError("media_prompt_mode")
-        self.inference, self.mode, self.upsampler = inference, mode, upsampler
+        self.inference, self.upsampler = inference, upsampler
         self.upsampler_i2i = upsampler_i2i
         self.clock = clock
 
@@ -174,7 +143,7 @@ class MediaPromptTranslator:
         """Return a PromptOutcome for the owner's words, or raise MediaPromptError.
 
         ``references`` is the edit's reference image count (the i2i upsampler names them).
-        ``check_only`` asks only for the verdict, whatever the mode.
+        ``check_only`` asks only for the verdict.
         """
         started = time.monotonic()
         code, category, outcome, target = "media_prompt_failed", None, None, "none"
@@ -189,7 +158,7 @@ class MediaPromptTranslator:
                 upsampler=self.upsampler is not None,
                 upsampler_i2i=self.upsampler_i2i is not None,
             )
-            if (self.mode == "screen" or check_only) and target != "screen":
+            if check_only:
                 target = "check"
             words = backend_words(backend)
             rules = self.upsampler_i2i if target == "upsample_i2i" else self.upsampler
@@ -214,12 +183,6 @@ class MediaPromptTranslator:
                 consent=consent,
                 words=words,
             )
-            if (
-                self.mode == "backend"
-                and language == "any"
-                and target not in SCREEN_TARGETS
-            ):
-                outcome = untranslated(source, target=target)
             code, category = "ok", outcome.category
             return outcome
         except MediaPromptError as error:
@@ -230,13 +193,12 @@ class MediaPromptTranslator:
             raise
         finally:
             LOGGER.info(
-                "media_prompt_translated job_id=%s kind=%s target=%s mode=%s "
+                "media_prompt_translated job_id=%s kind=%s target=%s "
                 "source_chars=%d source_ascii=%s words=%d quotes=%d restored=%d "
                 "translated=%s category=%s ms=%d code=%s",
                 job_id or "-",
                 kind,
                 target,
-                self.mode,
                 chars,
                 "yes" if ascii_source else "no",
                 outcome.words if outcome else 0,
@@ -265,43 +227,24 @@ class MediaPromptTranslator:
         return raw
 
 
-def build_translator(inference, environ=None, *, upsampler_paths=UPSAMPLER_PATHS):
-    """Return a translator when the flag is always/backend and CORE inference exists, else None."""
-    mode, upsample = read_flags(environ)
-    if mode == "off" or inference is None or not hasattr(inference, "plan"):
-        LOGGER.info("media_prompt_translation enabled=no mode=%s", mode)
+def build_translator(inference, *, upsampler_paths=UPSAMPLER_PATHS):
+    """Return the translator, or None when CORE inference has no ``plan`` call to answer it."""
+    if inference is None or not hasattr(inference, "plan"):
+        LOGGER.warning("media_prompt_unavailable")
         return None
-    modes = load_upsampler_modes(upsampler_paths) if upsample else None
-    if upsample and modes is None:
+    modes = load_upsampler_modes(upsampler_paths)
+    if modes is None:
         LOGGER.warning("media_prompt_upsampler_unavailable")
-    LOGGER.info(
-        "media_prompt_translation enabled=yes mode=%s upsampler=%s",
-        mode,
-        "yes" if modes else "no",
-    )
+    LOGGER.info("media_prompt_ready upsampler=%s", "yes" if modes else "no")
     return MediaPromptTranslator(
         inference,
-        mode=mode,
         upsampler=None if modes is None else modes["t2i"],
         upsampler_i2i=None if modes is None else modes["i2i"],
     )
 
 
-def build_screen(inference):
-    """Return a screen-only translator (L0 verdict, no rewrite) when CORE inference exists, else None.
-
-    main.py wires it only with ASSISTANT_MEDIA_SAFETY=1 and translation off, so the L0 screen is
-    never skipped for generation jobs; without it the screened kinds stay unavailable.
-    """
-    if inference is None or not hasattr(inference, "plan"):
-        LOGGER.warning("media_prompt_screen_unavailable")
-        return None
-    LOGGER.info("media_prompt_screen enabled=yes")
-    return MediaPromptTranslator(inference, mode="screen")
-
-
 def prepare_seconds(screen, input_review=False):
-    """Return the prepare hook's bound: two CORE screens, the input screen, and slack.
+    """Return the prepare hook's bound: the CORE call, the input screen, and slack.
 
     ``input_review`` adds one CORE vision call for the L2 review of edit references
     (ASSISTANT_IMAGE_EDIT_PEOPLE=off).
@@ -317,17 +260,16 @@ def prepare_seconds(screen, input_review=False):
 def generation_prepare(translator, backends, *, screen=None, edit_people="consent"):
     """Return the GenerationJobs prepare hook: consent, L0 translate/screen, then L1 input screen.
 
-    ``translator`` is a MediaPromptTranslator (``always``/``backend`` rewrite the prompt,
-    ``screen`` only checks it) or None. ``screen(request, inputs, job_id)`` is the optional L1
-    input check (media_review). The hook returns the request with only its prompt replaced;
-    every failure is a GenerationError. A hook with a translator is marked ``screening`` so the
-    job manager admits the screened kinds; its ``timeout_seconds`` is derived from its parts.
+    ``translator`` is a MediaPromptTranslator, or None when CORE cannot answer it: then the hook
+    refuses every request and is not marked ``screening``, so the job manager admits none of the
+    screened kinds. ``screen(request, inputs, job_id)`` is the L1 input check (media_review). The
+    hook returns the request with only its prompt replaced; every failure is a GenerationError.
+    Its ``timeout_seconds`` is derived from its parts.
     ``edit_people="off"`` (ASSISTANT_IMAGE_EDIT_PEOPLE) screens an edit's prompt as if no consent
     was given, so a person named in it is refused; the screen (media_review) then also reviews
     the reference pictures and refuses any real person in them. The consent card itself is
     still required.
     """
-    rewrite = translator is not None and translator.mode != "screen"
 
     async def prepare(owner, request, inputs):
         """Run the pre-generation checks while CORE is still up."""
@@ -344,6 +286,8 @@ def generation_prepare(translator, backends, *, screen=None, edit_people="consen
                 code,
             )
             raise GenerationError(code)
+        if translator is None:
+            raise GenerationError("media_prompt_failed")
         backend = backends.get(request.kind)
         result = request
         consent = request.consent
@@ -360,32 +304,20 @@ def generation_prepare(translator, backends, *, screen=None, edit_people="consen
         if long_video:
             options["check_only"] = True
         try:
-            if translator is not None and request.prompt is not None:
-                outcome = await translator.prepare_text(
-                    request.prompt,
-                    kind=request.kind,
-                    backend=backend,
-                    consent=consent,
-                    width=request.width,
-                    height=request.height,
-                    job_id=job_id,
-                    **options,
-                )
-                if (
-                    rewrite
-                    and not long_video
-                    and KIND_TARGETS.get(request.kind) not in SCREEN_TARGETS
-                ):
-                    result = request.model_copy(update={"prompt": outcome.prompt})
-            if translator is not None and request.speech_text is not None:
-                await translator.prepare_text(
-                    request.speech_text,
-                    kind="speech",
-                    consent=request.consent,
-                    job_id=job_id,
-                )
+            outcome = await translator.prepare_text(
+                request.prompt,
+                kind=request.kind,
+                backend=backend,
+                consent=consent,
+                width=request.width,
+                height=request.height,
+                job_id=job_id,
+                **options,
+            )
         except MediaPromptError as error:
             raise GenerationError(error.code) from None
+        if not long_video and KIND_TARGETS.get(request.kind) not in SCREEN_TARGETS:
+            result = request.model_copy(update={"prompt": outcome.prompt})
         if screen is not None:
             await screen(request, inputs, job_id)
         return result

@@ -30,7 +30,7 @@ from src.application.services.dialogue_script import SAMPLE_RATE
 from src.application.services.media_audio import pcm16_wav
 from src.infrastructure.dialogue_voices import MAX_LINE_BYTES, read_wav
 from src.infrastructure.image_generation import available_memory_mib
-from src.infrastructure.lipsync import (
+from src.infrastructure.audio_cpp import (
     CONFIG_BYTES,
     CONFIG_DIR,
     MIB,
@@ -55,14 +55,12 @@ from src.infrastructure.media_mux import (
 from src.infrastructure.model_store import store_root
 
 LOGGER = logging.getLogger(__name__)
-FLAG = "ASSISTANT_EXPRESSIVE_VOICES_ENABLED"
 MODEL_ID = MODEL_SET = "voxcpm2"
 CONFIG_NAME = f"voice-model-{MODEL_ID}.json"
 MODEL_SUBDIRS = ("voice", "candidates/voice")
 RUNTIME_DIR = Path(".cache") / "aevra" / "audio-cpp-voice"
 TOOLS = ("/usr/bin/bwrap", "/usr/bin/prlimit")
 READINESS_REASONS = (
-    "expressive_voices_disabled",
     "expressive_voices_config_invalid",
     "expressive_voices_weights_missing",
     "expressive_voices_runtime_missing",
@@ -199,12 +197,10 @@ class ExpressiveVoices:
         if root is None:
             home = Path(self.environ.get("HOME") or Path.home())
             root = home / RUNTIME_DIR / self.config.runtime["commit"]
-        return runtime_bin(self.config, root, full, MODEL_SET)
+        return runtime_bin(self.config, root, full, model_set=MODEL_SET)
 
     def missing(self):
-        """Return the first unmet prerequisite, or None; with the flag off only the flag is read."""
-        if self.environ.get(FLAG, "0") != "1":
-            return "expressive_voices_disabled"
+        """Return the first unmet prerequisite, or None."""
         try:
             if self.find_model() is None:
                 return "expressive_voices_weights_missing"
@@ -308,8 +304,7 @@ class ExpressiveVoices:
         plain_rows = [row[:3] for row in lines]
         reason = await asyncio.to_thread(self.missing)
         if reason is not None:
-            if reason != "expressive_voices_disabled":
-                LOGGER.warning("expressive_voices_skipped reason=%s", reason)
+            LOGGER.warning("expressive_voices_skipped reason=%s", reason)
             return await self.plain(plain_rows)
         speeds = {voice: speed for voice, speed, _, _ in lines}
         read = await self.plain(

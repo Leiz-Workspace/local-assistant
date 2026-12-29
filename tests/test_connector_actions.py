@@ -38,7 +38,6 @@ CONVERSATION = str(uuid4())
 TURN = str(uuid4())
 DOC_ARGS = {"title": "Báo cáo tuần", "content": "Dòng một\nDòng hai"}
 CARD_KEYS = {"request_id", "kind", "tool", "preview", "tainted"}
-ACTIONS_ENV = "ASSISTANT_CONNECTOR_ACTIONS_ENABLED"
 # A request naming three R tools and one A tool; with the actions flag off its catalog is the
 # R-only one of 8.4 (ADR-213 §18 item 8), pinned here entry for entry.
 SIGNALED_TEXT = (
@@ -552,11 +551,15 @@ def pair_as(client, auth_settings, index=0):
 
 
 def actions_client(tmp_path, monkeypatch, auth_settings, google, *, enabled=True):
-    """A composed app with a Google runtime over ``google`` and the approval path on or off."""
-    if enabled:
-        monkeypatch.setenv(ACTIONS_ENV, "1")
-    else:
-        monkeypatch.delenv(ACTIONS_ENV, raising=False)
+    """A composed app with a Google runtime over ``google``; not enabled, one of R tools only."""
+    if not enabled:
+        return google_client(
+            tmp_path,
+            monkeypatch,
+            0,
+            auth_settings["principals"][0],
+            connector_runtime=runtime_for(google, owner=auth_settings["principals"][0]),
+        )
     monkeypatch.setattr(runtime_module, "PinnedGoogleTransport", google.transport)
     client, inference, app = google_client(
         tmp_path,
@@ -853,7 +856,7 @@ def test_the_stream_carries_the_card_frame_with_host_fields_only(
     assert google.requests == []
 
 
-def test_flag_off_offers_no_action_tool_and_keeps_the_catalog(
+def test_a_read_only_runtime_offers_no_action_tool_and_keeps_the_catalog(
     auth_settings, tmp_path, monkeypatch
 ):
     catalogs, full = {}, {}
@@ -866,16 +869,14 @@ def test_flag_off_offers_no_action_tool_and_keeps_the_catalog(
         )
         inference.actions = [answer("Xong."), answer("Xong.")]
         offered = []
-        original = inference.action
+        original = inference.agent_call
 
-        async def action(messages, *, catalog=(), _original=original, **options):
+        async def agent_call(messages, *, tools=(), _original=original, **options):
             # The whole catalog as the model receives it: names, descriptions, schemas.
-            offered.append(
-                json.dumps(list(catalog), ensure_ascii=False, sort_keys=True)
-            )
-            return await _original(messages, catalog=catalog, **options)
+            offered.append(json.dumps(list(tools), ensure_ascii=False, sort_keys=True))
+            return await _original(messages, tools=tools, **options)
 
-        inference.action = action
+        inference.agent_call = agent_call
         with client:
             assert (app.state.connector_actions is not None) is enabled
             assert app.state.connector_runtime.allow_actions is enabled
@@ -889,7 +890,7 @@ def test_flag_off_offers_no_action_tool_and_keeps_the_catalog(
     # A turn without a signal is byte-identical either way.
     assert off_plain == on_plain
     assert full[False][1] == full[True][1]
-    # The signaled flag-off catalog is the R-only one of 8.4, entry for entry.
+    # The signaled read-only catalog is the R-only one of 8.4, entry for entry.
     assert off_signaled == OFF_SIGNALED
     reference = runtime_for(FakeGoogle())
     turn = reference.turn(reference.owner)
@@ -898,18 +899,20 @@ def test_flag_off_offers_no_action_tool_and_keeps_the_catalog(
     finally:
         asyncio.run(turn.close())
     signaled_entries = {
-        item["name"]: item
+        item["function"]["name"]: item["function"]
         for item in json.loads(full[False][0])
-        if item["name"].startswith("google.")
+        if item["function"]["name"].startswith("google.")
     }
     assert set(signaled_entries) == {
         name for name in OFF_SIGNALED if name.startswith("google.")
     }
     for name, entry in signaled_entries.items():
-        assert {key: entry[key] for key in ("name", "effect", "description")} == (
-            r_entries[name]
-        )
-    # The flag-on catalog leads with the named create tool and keeps the slot limit.
+        assert r_entries[name] == {
+            "name": entry["name"],
+            "effect": "R",
+            "description": entry["description"],
+        }
+    # The full catalog leads with the named create tool and keeps the slot limit.
     assert on_signaled[len(OFF_SIGNALED) - 3 :][0] == "google.docs.create"
 
 
@@ -917,7 +920,6 @@ def test_a_runtime_offering_actions_without_the_table_never_offers_them(
     auth_settings, tmp_path, monkeypatch
 ):
     google = docs_google()
-    monkeypatch.delenv(ACTIONS_ENV, raising=False)
     runtime = runtime_for(
         google, allow_actions=True, owner=auth_settings["principals"][0]
     )
@@ -937,45 +939,26 @@ def test_a_runtime_offering_actions_without_the_table_never_offers_them(
 
 
 @pytest.mark.filterwarnings("ignore:Duplicate Operation ID:UserWarning")
-def test_the_flag_adds_exactly_the_two_decision_routes(monkeypatch):
+def test_the_decision_routes_come_with_the_google_connector(monkeypatch):
     from fastapi import FastAPI
 
     from apps.harness.main import compose
     from tests.test_google_connector import route_set
 
     monkeypatch.setenv("ASSISTANT_CONNECTOR_GOOGLE_ENABLED", "1")
-    monkeypatch.delenv(ACTIONS_ENV, raising=False)
-    baseline = route_set(compose(FastAPI()))
-    monkeypatch.setenv(ACTIONS_ENV, "0")
-    assert route_set(compose(FastAPI())) == baseline
-    monkeypatch.setenv(ACTIONS_ENV, "1")
-    added = route_set(compose(FastAPI())) - baseline
-    assert added == {
+    offered = route_set(compose(FastAPI()))
+    assert {row for row in offered if "/connectors/actions" in row[1]} == {
         ("POST", PREFIX + "/connectors/actions/{action_id}/approve"),
         ("POST", PREFIX + "/connectors/actions/{action_id}/reject"),
     }
-    # Without the Google connector the flag adds nothing.
+    # Without the Google connector there is no card to decide.
     monkeypatch.setenv("ASSISTANT_CONNECTOR_GOOGLE_ENABLED", "0")
     assert not any(
         "/connectors/actions" in path for _, path in route_set(compose(FastAPI()))
     )
 
 
-@pytest.mark.parametrize("value", ["", "true", "2", " 1"])
-def test_a_bad_flag_value_stops_composition(monkeypatch, value):
-    from fastapi import FastAPI
-
-    from apps.harness.connector_routes import connector_actions_requested
-    from apps.harness.main import compose
-
-    monkeypatch.setenv(ACTIONS_ENV, value)
-    with pytest.raises(RuntimeError, match="connector_actions_flag_invalid"):
-        compose(FastAPI())
-    assert connector_actions_requested({}) is False
-    assert connector_actions_requested({ACTIONS_ENV: "1"}) is True
-
-
-def test_flag_off_answers_the_decision_paths_with_a_finite_404(
+def test_google_off_answers_the_decision_paths_with_a_finite_404(
     auth_settings, tmp_path, monkeypatch
 ):
     google = docs_google()
@@ -986,7 +969,7 @@ def test_flag_off_answers_the_decision_paths_with_a_finite_404(
         pair_as(client, auth_settings)
         response = decide(client, str(uuid4()))
     assert response.status_code == 404
-    assert detail_code(response) == "connector_actions_not_enabled"
+    assert detail_code(response) == "connector_not_enabled"
 
 
 def test_status_lists_the_tools_by_group_when_a_runtime_exists(

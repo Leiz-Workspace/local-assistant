@@ -2,15 +2,13 @@
 
 It implements only the endpoints the adapters call, applies `must` filters exactly (a list
 payload matches when it contains the value), and records every request body so tests can
-check that each prefetch and count carries the tenant filter.
+check that each search carries the tenant filter.
 """
 
 import json
 import math
 
 import httpx
-
-RRF_K = 60
 
 
 def matches(payload, condition):
@@ -42,13 +40,6 @@ def cosine(left, right):
     return dot / norm if norm else 0.0
 
 
-def sparse_dot(query, stored):
-    weights = dict(zip(stored["indices"], stored["values"]))
-    return sum(
-        weights.get(i, 0.0) * v for i, v in zip(query["indices"], query["values"])
-    )
-
-
 class FakeQdrant:
     def __init__(self):
         self.collections = {}
@@ -68,13 +59,7 @@ class FakeQdrant:
             vector = point["vector"].get(using)
             if vector is None:
                 continue
-            if using == "dense":
-                score = cosine(query, vector)
-            else:
-                score = sparse_dot(query, vector)
-                if score <= 0:
-                    continue
-            scored.append((score, identifier))
+            scored.append((cosine(query, vector), identifier))
         scored.sort(key=lambda item: (-item[0], item[1]))
         return scored[:limit]
 
@@ -109,11 +94,11 @@ class FakeQdrant:
                 }
             )
         if request.method == "PUT" and not tail:
-            params = {"vectors": body["vectors"]}
-            if "sparse_vectors" in body:
-                params["sparse_vectors"] = body["sparse_vectors"]
             self.collections[name] = dict(
-                params=params, metadata=body.get("metadata"), schema={}, points={}
+                params={"vectors": body["vectors"]},
+                metadata=body.get("metadata"),
+                schema={},
+                points={},
             )
             return self.reply(True)
         if collection is None:
@@ -173,27 +158,6 @@ class FakeQdrant:
     def query(self, points, body):
         pool = selected(points, body.get("filter"))
         limit = body["limit"]
-        if "prefetch" in body:
-            assert body["query"] == {"fusion": "rrf"}
-            fused = {}
-            for prefetch in body["prefetch"]:
-                candidates = selected(pool, prefetch.get("filter"))
-                ranked = self.ranked(
-                    candidates, prefetch["query"], prefetch["using"], prefetch["limit"]
-                )
-                for rank, (_, identifier) in enumerate(ranked, start=1):
-                    fused[identifier] = fused.get(identifier, 0.0) + 1 / (RRF_K + rank)
-            order = sorted(fused.items(), key=lambda item: (-item[1], item[0]))[:limit]
-            return [
-                self.point_out(
-                    i,
-                    points[i],
-                    score,
-                    body.get("with_payload"),
-                    body.get("with_vector"),
-                )
-                for i, score in order
-            ]
         ranked = self.ranked(pool, body["query"], body["using"], limit)
         return [
             self.point_out(

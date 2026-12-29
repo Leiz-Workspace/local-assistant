@@ -1175,7 +1175,7 @@ def test_image_lease_is_lent_only_while_voice_leaves_the_gpu_free():
     lease = admission.try_image_lease()
     assert lease is not None and admission.try_image_lease() is None
     admission.release_image_lease(lease)
-    assert admission.image_lease is None
+    assert admission.short is None
     residency = admission.acquire()
     assert admission.try_image_lease() is None
     admission.release(residency)
@@ -1183,7 +1183,7 @@ def test_image_lease_is_lent_only_while_voice_leaves_the_gpu_free():
     assert admission.try_image_lease() is None
     admission.calls.clear()
     admission.quarantine()
-    assert admission.try_image_lease() is None and admission.image_lease is None
+    assert admission.try_image_lease() is None and admission.short is None
 
 
 def test_voice_residency_is_refused_during_an_image_lease_with_the_busy_error(caplog):
@@ -1197,7 +1197,7 @@ def test_voice_residency_is_refused_during_an_image_lease_with_the_busy_error(ca
     assert admission.residency is None and not admission.poisoned
     assert "gpu_residency_denied reason=image_job" in caplog.text
     admission.release_image_lease(object())
-    assert admission.image_lease is lease
+    assert admission.short is lease
     assert "gpu_image_lease_release_mismatch" in caplog.text
     admission.release_image_lease(lease)
     residency = admission.acquire()

@@ -54,14 +54,25 @@ def hold_admission(client):
 # --- [6] the agent loop on a profile without tool authority ---------------------------------
 
 
-@pytest.mark.parametrize("mode", ["auto", "propose"])
-def test_unrestricted_profile_answers_plain_turns_with_the_loop_configured_on(
-    auth_settings, tmp_path, monkeypatch, mode
+class LoopInference(FixtureInference):
+    """The fixture with a model step, which only a service with tool authority may run."""
+
+    async def agent_call(self, messages, **options):
+        raise AssertionError("not called")
+
+
+def loop_service(**changes):
+    """A service with every prerequisite of the loop, plus ``changes``."""
+    parts = dict(tools_authorized=True, chat_tools=object(), inference=LoopInference())
+    return SimpleNamespace(**{**parts, **changes})
+
+
+def test_unrestricted_profile_answers_plain_turns_without_the_loop(
+    auth_settings, tmp_path, monkeypatch
 ):
-    """A shared common.env turning the loop on leaves unrestricted on the normal answer path."""
+    """The loop needs tool authority, so unrestricted keeps the normal answer path."""
     deployed(monkeypatch, "unrestricted")
-    monkeypatch.setenv("ASSISTANT_AGENT_LOOP", mode)
-    inference = FixtureInference()
+    inference = LoopInference()
     with client_for(tmp_path, inference) as client:
         status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
         reply = client.post(CHAT, headers=bearer(auth_settings), json=turn())
@@ -84,40 +95,34 @@ def test_unrestricted_profile_answers_plain_turns_with_the_loop_configured_on(
     assert len(inference.calls) == 2
 
 
-def test_core_profile_keeps_the_configured_loop_mode(
-    auth_settings, tmp_path, monkeypatch
-):
-    """Control: the core profile still reports the loop it was composed with."""
-    monkeypatch.setenv("ASSISTANT_AGENT_LOOP", "auto")
-    with client_for(tmp_path, FixtureInference()) as client:
+def test_core_profile_reports_the_loop(auth_settings, tmp_path):
+    """Control: the core profile reports the loop."""
+    with client_for(tmp_path, LoopInference()) as client:
         status = client.get(PREFIX + "/status", headers=bearer(auth_settings)).json()
     assert status["tools_authorized"] is True
     assert status["agent_loop"] == "auto"
     assert status["autonomous_tool_selection"] is True
 
 
-def test_agent_mode_needs_tool_authority():
-    """The loop runs only on a service that reports tool authority, and only with a valid mode."""
-    assert routes.agent_mode(SimpleNamespace(agent_loop="auto", tools_authorized=True))
-    assert (
-        routes.agent_mode(SimpleNamespace(agent_loop="propose", tools_authorized=True))
-        == "propose"
-    )
-    assert (
-        routes.agent_mode(SimpleNamespace(agent_loop="auto", tools_authorized=False))
-        == "off"
-    )
-    assert routes.agent_mode(SimpleNamespace(agent_loop="auto")) == "off"
-    assert (
-        routes.agent_mode(SimpleNamespace(agent_loop="yes", tools_authorized=True))
-        == "off"
-    )
+def test_the_loop_needs_tool_authority_and_its_prerequisites(caplog):
+    """Without authority it is silently off; a missing part is logged once per service."""
+    caplog.set_level(logging.WARNING)
+    assert routes.agent_on(loop_service())
+    for changes in ({"tools_authorized": False}, {"tools_authorized": "yes"}):
+        assert not routes.agent_on(loop_service(**changes))
+    assert not routes.agent_on(SimpleNamespace(chat_tools=object()))
+    assert caplog.records == []
+    for changes in ({"chat_tools": None}, {"inference": FixtureInference()}):
+        service = loop_service(**changes)
+        assert not routes.agent_on(service) and not routes.agent_on(service)
+    lines = [record.getMessage() for record in caplog.records]
+    assert lines == ["agent_loop_unavailable reason=missing_prerequisite"] * 2
 
 
 @pytest.mark.asyncio
 async def test_run_agent_still_refuses_a_profile_without_tool_authority():
     """A direct run_agent call on such a profile fails closed before any model step."""
-    service = SimpleNamespace(agent_loop="auto", tools_authorized=False)
+    service = SimpleNamespace(tools_authorized=False)
     body = routes.ChatInput(**turn())
     with pytest.raises(routes.HarnessError) as raised:
         await routes.run_agent(body, uuid4(), service, {})
@@ -228,7 +233,7 @@ def plain_service(inference, **extra):
     return SimpleNamespace(
         admission=asyncio.Lock(),
         inference=inference,
-        agent_loop="off",
+        profile="core",
         tools_authorized=True,
         **extra,
     )
@@ -246,7 +251,9 @@ async def answer_after_wait(service, wait, seconds, options=None):
     try:
         return await routes.answer_chat(
             routes.ChatInput(**turn()),
-            SimpleNamespace(state=SimpleNamespace()),
+            SimpleNamespace(
+                state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace())
+            ),
             uuid4(),
             service,
             dict(options or {}),
@@ -359,6 +366,10 @@ class DeadlineInference(FixtureInference):
             yield chunk
 
 
+class LoopDeadlineInference(DeadlineInference, LoopInference):
+    """The same with a model step, so the turn runs the (patched) agent loop first."""
+
+
 def slow_agent(seconds, seen):
     """Stand in for run_agent: take ``seconds`` and decide on no tool."""
 
@@ -370,15 +381,14 @@ def slow_agent(seconds, seen):
     return agent
 
 
-def test_o2_summary_deadline_starts_when_the_answer_is_composed(
+def test_loop_summary_deadline_starts_when_the_answer_is_composed(
     auth_settings, tmp_path, monkeypatch
 ):
     """A slow loop no longer eats the opted-in summary's 120 s; the loop itself gets no deadline."""
     seen = []
     monkeypatch.setattr(routes, "run_agent", slow_agent(0.5, seen))
-    inference = DeadlineInference()
+    inference = LoopDeadlineInference()
     with client_for(tmp_path, inference) as client:
-        client.app.state.product_harness.agent_loop = "auto"
         reply = client.post(
             CHAT,
             headers=bearer(auth_settings),
@@ -390,15 +400,14 @@ def test_o2_summary_deadline_starts_when_the_answer_is_composed(
     assert routes.SUMMARY_SECONDS - 0.2 < left <= routes.SUMMARY_SECONDS
 
 
-def test_o2_summary_deadline_never_passes_the_route_bound(
+def test_loop_summary_deadline_never_passes_the_route_bound(
     auth_settings, tmp_path, monkeypatch
 ):
     """Boundary: with little of the turn's bound left, the summary deadline is that bound."""
     monkeypatch.setattr(routes, "run_agent", slow_agent(0.5, []))
     monkeypatch.setattr(routes, "agent_seconds", lambda service: 1.0)
-    inference = DeadlineInference()
+    inference = LoopDeadlineInference()
     with client_for(tmp_path, inference) as client:
-        client.app.state.product_harness.agent_loop = "auto"
         reply = client.post(
             CHAT,
             headers=bearer(auth_settings),

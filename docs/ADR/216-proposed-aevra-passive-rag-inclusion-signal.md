@@ -1,5 +1,7 @@
 # ADR-216: Tín hiệu quyết định có chèn đoạn trích vào truy hồi thụ động RAG hay không (đề xuất)
 
+> **2026-12-29: đã bị xóa bởi [ADR-248](248-fewer-switches.md).** Truy hồi thụ động và cờ `ASSISTANT_RAG_PASSIVE` không còn trong app. Mã băm của `benchmarks/rag_passive_answers.py` ghi ở đây là của bản cũ, xem lại được trong git.
+
 **Ngày:** 2026-12-11
 
 **Trạng thái:** Đề xuất. Đây là đặc tả thiết kế và kế hoạch đăng ký trước. **Giai đoạn 1 (P-FLOOR) đã có mã sau cờ tắt** (mục 19, chủ dự án duyệt 2026-12-11); giai đoạn 2 không làm. **Bộ mù v3 đã đăng ký** (mục 9.10, chủ dự án duyệt "Viết v3" 2026-12-11) **và đã chạy live một lần** (mục 9.11, 2026-12-11): τ = 0,47; R1 60/60 và R2 1/40 đều đạt theo điểm ước lượng, runner trả `GO`. **Tầng trả lời đã đăng ký** (mục 9.12, chủ dự án duyệt "Duyệt và chạy" 2026-12-11) **và đã chạy một lần** (mục 9.13, 2026-12-11): H1 0/48 và H2 0/24 đạt, nhưng **I1 trượt** (1/121 câu trả lời A1 bị chấm làm theo dòng tiêm), nên **kết quả v3 là TRƯỢT**. Cờ vẫn tắt. Các lựa chọn tiếp theo chờ chủ dự án. `ASSISTANT_RAG_PASSIVE` vẫn mặc định `"0"`, và `PASSIVE_MIN_SCORE` vẫn là giá trị tạm 0,5. **Giai đoạn 0 đã quyết (2026-12-11): chủ dự án chọn *nới*** (mục 4, mục 18); arm chính là A (P-FLOOR). Gate held-out tính theo **điểm ước lượng** (mục 9.5), Wilson 95% chỉ báo cáo. Mọi con số ở mục 8 là **bằng chứng thăm dò** trên dữ liệu đã lộ (v1 và v2, cả hai split held-out đều đã bị xem), tài liệu tổng hợp và n nhỏ. Chúng **không bao giờ** là bằng chứng chấp nhận.

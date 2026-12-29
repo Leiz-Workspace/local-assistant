@@ -254,7 +254,8 @@ def test_the_shape_limits_accept_their_boundaries():
 
 def test_every_built_in_tool_group_is_reserved():
     groups = {name.split(".", 1)[0] for name in capabilities.names()}
-    assert groups | {"mcp"} <= RESERVED_IDS
+    # "skill" names no built-in tool now, and a connector still may not take it.
+    assert groups | {"mcp", "skill"} <= RESERVED_IDS
     for group in sorted(RESERVED_IDS):
         with pytest.raises(ValueError):
             tool(f"{group}.drive.search", QueryArgs)
@@ -353,7 +354,6 @@ def test_without_names_the_catalog_is_byte_identical_to_no_connector():
 
 @pytest.mark.asyncio
 async def test_mcp_and_connector_tools_share_three_slots_after_time_now():
-    from tests.test_agent_catalog_extras import SKILL
     from tests.test_mcp_adapter import EchoArguments, Peer
 
     from src.application.services.mcp_adapter import McpAdapter, McpServer, McpTool
@@ -402,8 +402,6 @@ async def test_mcp_and_connector_tools_share_three_slots_after_time_now():
                 connector_names=wanted,
                 memory=SimpleNamespace(),
                 memory_requested=True,
-                skill_registry=SimpleNamespace(),
-                installed_skill=SKILL,
             )
         )
     finally:
@@ -459,7 +457,6 @@ async def test_an_action_tool_stops_the_loop_for_approval_and_never_runs():
     loop = AgentLoop(
         OneCall("google.gmail.draft", {"to": "a@b.example", "body": "Chào"}),
         registry,
-        mode="auto",
     )
     with pytest.raises(AgentError) as raised:
         await loop.run([{"role": "user", "content": "soạn thư cho a@b.example"}])
@@ -476,7 +473,6 @@ async def test_an_action_tool_stops_the_loop_for_approval_and_never_runs():
 def test_a_failed_connector_action_reads_neutral_text_and_creation_keeps_its_own():
     assert failed_text(SimpleNamespace(effect="R")) == "Tool failed."
     assert failed_text(SimpleNamespace(effect="A")) == FAILED_CREATION
-    assert failed_text(SimpleNamespace(effect="A", slot="transform")) == FAILED_CREATION
     assert failed_text(SimpleNamespace(effect="A", slot="connector")) == FAILED_ACTION
     assert FAILED_CREATION == (
         "Tool failed; nothing was created. Tell the user the file or image was not created. "
@@ -509,7 +505,7 @@ async def test_a_connector_read_taints_the_turn_and_a_google_read_the_network():
     inference = Scripted(
         [call("google.sheets.read", {"file_id": "abc"}), answer("Xong.")]
     )
-    await AgentLoop(inference, registry, mode="auto").run(
+    await AgentLoop(inference, registry).run(
         [{"role": "user", "content": "đọc google sheets abc"}]
     )
     assert turn.calls == [(owner, "google.sheets.read", {"file_id": "abc"})]
@@ -525,7 +521,7 @@ async def test_a_connector_read_taints_the_turn_and_a_google_read_the_network():
         connectors=turn,
         connector_names=("google.drive.search",),
     )
-    result = await AgentLoop(inference, registry, mode="auto").run(
+    result = await AgentLoop(inference, registry).run(
         [{"role": "user", "content": "tìm trên google drive báo cáo"}]
     )
     assert registry.external_read is True and registry.network_tainted is True
@@ -568,7 +564,7 @@ async def test_invalid_arguments_and_turn_failures_are_finite_codes(caplog):
     assert failed.value.code == "connector_unavailable"
     # A failed step's observation is the measured text and the code is finite.
     inference = Scripted([call("google.drive.search", {"query": "x"}), answer("Xong.")])
-    result = await AgentLoop(inference, registry, mode="auto").run(
+    result = await AgentLoop(inference, registry).run(
         [{"role": "user", "content": "google drive x"}]
     )
     step = result.observations[0]
@@ -601,8 +597,7 @@ def test_the_grammar_comes_from_the_strict_input_model():
 def agent_service(runtime, mcp=None):
     return SimpleNamespace(
         tools_authorized=True,
-        agent_loop="auto",
-        inference=SimpleNamespace(action=None),
+        inference=SimpleNamespace(agent_call=lambda: None),
         chat_tools=object(),
         mcp_registry=mcp,
         connector_runtime=runtime,
@@ -741,7 +736,6 @@ def connector_client(tmp_path, monkeypatch, runtime, turns):
     from tests.test_agent_create_tools import AgentInference
     from tests.test_product_harness import fixture_assets
 
-    monkeypatch.setenv("ASSISTANT_AGENT_LOOP", "auto")
     state = tmp_path / "state"
     state.mkdir(mode=0o700, exist_ok=True)
     inference = AgentInference([answer("Xong.") for _ in range(turns)])
@@ -944,7 +938,7 @@ async def test_any_runtime_failure_reaches_the_client_as_a_finite_code(code):
         await registry.execute("google.drive.search", {"query": "x"})
     assert failed.value.code == "connector_unavailable"
     inference = Scripted([call("google.drive.search", {"query": "x"}), answer("Xong.")])
-    result = await AgentLoop(inference, registry, mode="auto").run(
+    result = await AgentLoop(inference, registry).run(
         [{"role": "user", "content": "google drive x"}]
     )
     step = result.observations[0]

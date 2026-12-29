@@ -1,8 +1,9 @@
-"""Exercise the O2 creation tools: catalog readiness, schemas, follow-ups, artifacts and admission."""
+"""Exercise the agent's creation tools: catalog readiness, schemas, follow-ups, artifacts and admission."""
 
 import asyncio
 import json
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -11,35 +12,30 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_harness_chat_stream import frames
-from test_o2_action_grammar import conforms
 
 from apps.harness import chat_tools, document_tools
 from apps.harness.chat_tools import ChatTools
 from apps.harness.generation import GenerationJobs
-from apps.harness.inference import (
-    CREATE_ACTION_POLICY as ACTION_POLICY,
-    ProductInference,
-)
+from apps.harness.inference import ProductInference
 from apps.harness.main import compose
+from apps.harness.media_prompt import MediaPromptTranslator
+from apps.harness.service import ProductHarness
 from src.application.ports.media_generation import GenerationError
 from apps.harness import routes as harness_routes
 from src.application.services.agent_loop import (
     CREATE_AFTER,
     FAILED_CREATION,
     FOLLOW_UPS,
-    AgentError,
     AgentLoop,
-    build_action_schema,
     next_catalog,
 )
+from src.application.services.media_prompt import SCHEMA as PROMPT_SCHEMA
 from src.application.services.mcp_adapter import McpAdapter, McpServer, McpTool
 from src.application.services.mcp_registry import McpBinding, McpRegistry
 from src.application.services.tool_registry import (
     ARGS_SCHEMAS,
     CREATE_DESCRIPTIONS,
     CREATE_TOOLS,
-    CREATE_TOOLS_ENV,
-    IMAGE_TOOL_ENV,
     MAX_CREATE_ITEMS,
     MAX_ITEMS,
     MUSIC_TOOL_ENV,
@@ -53,7 +49,14 @@ from src.application.services.tool_registry import (
 from src.infrastructure import image_generation, office_create
 from src.infrastructure.artifact_store import ArtifactStore
 from src.infrastructure.music_generation import MUSIC_FLAG
-from tests.test_chat_tool_image import FakeBackend
+from tests.schema_check import conforms
+from tests.test_chat_tool_image import (
+    EnglishPlanner,
+    FakeBackend,
+    PassingClassifier,
+    PassingReview,
+    english,
+)
 from tests.test_product_harness import PREFIX, FixtureInference, bearer, fixture_assets
 
 # The measured production read catalog (ADR-203 §12): the historical first eight tools,
@@ -79,11 +82,18 @@ needs_sandbox = pytest.mark.skipif(
 
 
 def call(tool, args):
-    return {"action": {"call": {"tool": tool, "args": args}}}
+    """One scripted agent step that calls a tool."""
+    return "", [{"name": tool, "arguments": args}], {}
 
 
 def answer(text):
-    return {"action": {"answer": {"text": text}}}
+    """One scripted agent step that writes the final answer."""
+    return text, [], {}
+
+
+def hand_over():
+    """A step whose text is only call markup: the loop ends and the route writes the answer."""
+    return "<tool_call>{}</tool_call>", [], {}
 
 
 class ReadyTools:
@@ -128,14 +138,15 @@ def full_registry(tools, **kwargs):
 
 
 class Scripted:
-    """Return scripted O2 actions and record each step's offered catalog."""
+    """Return scripted agent steps and record each step's offered tools and options."""
 
     def __init__(self, actions):
-        self.actions, self.catalogs = list(actions), []
+        self.actions, self.catalogs, self.steps = list(actions), [], []
 
-    async def action(self, messages, *, catalog=(), **options):
-        self.catalogs.append([item["name"] for item in catalog])
-        return json.dumps(self.actions.pop(0), ensure_ascii=False)
+    async def agent_call(self, messages, *, tools=(), **options):
+        self.catalogs.append([item["function"]["name"] for item in tools])
+        self.steps.append(options)
+        return self.actions.pop(0)
 
 
 # --- catalog and schemas ---------------------------------------------------------------------
@@ -181,38 +192,19 @@ def test_tools_without_readiness_or_raising_fail_closed():
 
 
 def test_read_catalog_keeps_the_measured_first_eight_and_appends_creation_tools():
-    """file.search and memory.remember never enter through the creation tools; a selected
-    skill adds only skill.load beyond the eight measured reads (ADR-203 §16)."""
-    installed = SimpleNamespace(manifest=SimpleNamespace(identifier="sheet-helper"))
+    """file.search and memory.remember never enter through the creation tools."""
     for creation in (CreationFlags(), ALL_ON):
-        registry = full_registry(
-            ReadyTools(CREATE_TOOLS.values()),
-            skill_registry=SimpleNamespace(),
-            installed_skill=installed,
-            creation=creation,
-        )
+        registry = full_registry(ReadyTools(CREATE_TOOLS.values()), creation=creation)
         names = [item["name"] for item in registry.catalog()]
-        assert names[:MAX_ITEMS] == READ_TOOLS
-        assert names[MAX_ITEMS] == "skill.load"
-        assert not {"file.search", "memory.remember"} & set(names)
-        created = [name for name in names if name in CREATE_TOOLS]
-        assert created == (MEASURED_CREATE if creation == ALL_ON else [])
-        # Without a selected skill the read catalog is exactly the measured eight.
-        plain = full_registry(ReadyTools(CREATE_TOOLS.values()), creation=creation)
-        plain_names = [item["name"] for item in plain.catalog()]
-        assert [name for name in plain_names if name not in CREATE_TOOLS] == READ_TOOLS
+        # The read catalog is exactly the measured eight.
+        assert names == READ_TOOLS + (MEASURED_CREATE if creation == ALL_ON else [])
     assert (MAX_ITEMS, MAX_CREATE_ITEMS) == (8, 5)
     # An explicit larger read limit still cuts reads in catalog order; creation stays last.
-    wide = full_registry(
-        ReadyTools(CREATE_TOOLS.values()),
-        skill_registry=SimpleNamespace(),
-        installed_skill=installed,
-        max_items=16,
-    )
+    wide = full_registry(ReadyTools(CREATE_TOOLS.values()), max_items=16)
     # time.now stays behind every regular read, before the per-turn extras (ADR-206).
     assert [item["name"] for item in wide.catalog()] == (
         READ_TOOLS[:-1]
-        + ["file.search", "time.now", "memory.remember", "skill.load"]
+        + ["file.search", "time.now", "memory.remember"]
         + MEASURED_CREATE
     )
     # A smaller explicit limit cuts reads only.
@@ -322,23 +314,14 @@ class FakeReads:
         raise AssertionError("not called")
 
 
-def test_creation_flags_are_off_by_default_and_image_needs_both():
-    """Only the exact value "1" enables a flag; the image or music flag alone enables nothing."""
-    assert CreationFlags() == CreationFlags.from_environ({})
-    assert (CREATE_TOOLS_ENV, IMAGE_TOOL_ENV) == (
-        "ASSISTANT_AGENT_CREATE_TOOLS",
-        "ASSISTANT_AGENT_IMAGE_TOOL",
-    )
+def test_files_and_images_are_always_on_and_songs_follow_their_own_flag():
+    """Only the exact value "1" of the music flag adds songs; readiness still gates each tool."""
+    documents = CreationFlags(documents=True)
+    both = CreationFlags(documents=True, image=True)
+    assert CreationFlags.from_environ({}) == both
     for value in ("", "0", "true", "yes", " 1", "1 ", "01"):
-        assert not CreationFlags.from_environ({CREATE_TOOLS_ENV: value}).documents
-    assert CreationFlags.from_environ({IMAGE_TOOL_ENV: "1"}) == CreationFlags()
-    documents = CreationFlags.from_environ({CREATE_TOOLS_ENV: "1"})
-    assert documents == CreationFlags(documents=True, image=False)
-    both = CreationFlags.from_environ({CREATE_TOOLS_ENV: "1", IMAGE_TOOL_ENV: "1"})
-    assert both == CreationFlags(documents=True, image=True)
-    every = {CREATE_TOOLS_ENV: "1", IMAGE_TOOL_ENV: "1", MUSIC_TOOL_ENV: "1"}
-    assert CreationFlags.from_environ(every) == ALL_ON
-    assert CreationFlags.from_environ({MUSIC_TOOL_ENV: "1"}) == CreationFlags()
+        assert CreationFlags.from_environ({MUSIC_TOOL_ENV: value}) == both
+    assert CreationFlags.from_environ({MUSIC_TOOL_ENV: "1"}) == ALL_ON
     assert MUSIC_TOOL_ENV == MUSIC_FLAG
     ready = ReadyTools(CREATE_TOOLS.values())
 
@@ -381,12 +364,11 @@ def test_descriptions_are_distinct_and_bilingual():
         assert "Create" in text or "Generate" in text
 
 
-def test_creation_schemas_and_grammar():
-    """Documents take {request}, images and songs take {prompt}; the grammar has one variant each."""
+def test_creation_schemas():
+    """Documents take {request}, images and songs take {prompt}; each tool offers its schema."""
     for name in CREATE_TOOLS:
-        # One ready tool per catalog, so every creation tool gets its grammar variant.
         catalog = full_registry(ReadyTools({CREATE_TOOLS[name]})).catalog()
-        schema = build_action_schema(catalog)
+        (schema,) = [item["args"] for item in catalog if item["name"] == name]
         key, limit = (
             ("prompt", PROMPT_CHARS)
             if name in PROMPT_TOOLS
@@ -401,13 +383,13 @@ def test_creation_schemas_and_grammar():
                 key: {"type": "string", "minLength": 1, "maxLength": limit + 1}
             },
         }
-        assert conforms(schema, call(name, {key: "x" * (limit + 1)}))
-        assert not conforms(schema, call(name, {key: "x" * (limit + 2)}))
-        assert not conforms(schema, call(name, {key: ""}))
-        assert not conforms(schema, call(name, {}))
+        assert conforms(schema, {key: "x" * (limit + 1)})
+        assert not conforms(schema, {key: "x" * (limit + 2)})
+        assert not conforms(schema, {key: ""})
+        assert not conforms(schema, {})
         other = "request" if key == "prompt" else "prompt"
-        assert not conforms(schema, call(name, {other: "x"}))
-        assert not conforms(schema, call(name, {key: "x", "path": "/etc/passwd"}))
+        assert not conforms(schema, {other: "x"})
+        assert not conforms(schema, {key: "x", "path": "/etc/passwd"})
     assert (REQUEST_CHARS, PROMPT_CHARS) == (4000, 1000)
 
 
@@ -582,7 +564,7 @@ def test_a_completed_read_step_may_be_followed_by_creation(tool):
 
 
 def test_creation_after_read_is_not_widened_for_other_tools():
-    """file.search, memory.remember, MCP and skill tools keep their earlier rule."""
+    """file.search, memory.remember and MCP tools keep their earlier rule."""
     assert CREATE_AFTER == {
         "web.search",
         "web.fetch",
@@ -601,7 +583,6 @@ def test_creation_after_read_is_not_widened_for_other_tools():
         {"name": "file.search", "effect": "R"},
         {"name": "memory.remember", "effect": "W"},
         {"name": "mcp.notes", "effect": "R"},
-        {"name": "skill.load", "effect": "R"},
         {"name": "mcp.write_note", "effect": "A"},
     ]
     # An MCP effect A entry never joins the creation step after a read.
@@ -616,9 +597,12 @@ def test_creation_after_read_is_not_widened_for_other_tools():
     assert (
         next_catalog(catalog, [{"tool": "memory.remember", "state": "completed"}]) == ()
     )
-    for tool in ("mcp.notes", "skill.load"):
-        remaining = names(next_catalog(catalog, [{"tool": tool, "state": "completed"}]))
-        assert remaining == [item["name"] for item in catalog if item["name"] != tool]
+    remaining = names(
+        next_catalog(catalog, [{"tool": "mcp.notes", "state": "completed"}])
+    )
+    assert remaining == [
+        item["name"] for item in catalog if item["name"] != "mcp.notes"
+    ]
 
 
 @pytest.mark.asyncio
@@ -637,7 +621,9 @@ async def test_loop_searches_then_creates_a_document_in_one_turn():
             answer("Đã tạo báo cáo."),
         ]
     )
-    registry = full_registry(tools)
+    registry = full_registry(
+        tools, creation=replace(ALL_ON, requested=frozenset({"doc.create_docx"}))
+    )
     executed = []
     original = registry.execute
 
@@ -652,12 +638,9 @@ async def test_loop_searches_then_creates_a_document_in_one_turn():
         [{"role": "user", "content": "x"}]
     )
     assert executed == ["web.search", "doc.create_docx"]
-    assert inference.catalogs[1] == ["web.fetch"] + MEASURED_CREATE
-    # This registry is not narrowed by request, so the other kinds stay offered after the
-    # Word step (round 13 audit); production offers only the kinds the message asks for.
-    assert inference.catalogs[2] == [
-        name for name in MEASURED_CREATE if name != "doc.create_docx"
-    ]
+    assert "web.search" in inference.catalogs[1]
+    assert inference.catalogs[1][-1] == "doc.create_docx"
+    assert inference.catalogs[2] == []
     assert [row["name"] for row in result.artifacts] == ["docx.out"]
     assert tools.calls[0][1].argument.startswith("Báo cáo giá vàng")
 
@@ -678,9 +661,9 @@ async def test_a_failed_creation_step_is_never_run_again():
     )
     assert len(tools.calls) == 1
     assert inference.catalogs[1] == []
-    assert result.observations[1].code == "repeated_action"
+    assert result.observations[1].code == "agent_unknown_tool"
     assert result.answer == "Chưa tạo được tệp."
-    # A second rejected repeat ends the run instead of trying again.
+    # A second refused step ends the run without an answer of its own; nothing runs again.
     inference = Scripted(
         [
             call("file.create_csv", {"request": "Tạo CSV"}),
@@ -688,8 +671,8 @@ async def test_a_failed_creation_step_is_never_run_again():
             call("file.create_csv", {"request": "b"}),
         ]
     )
-    with pytest.raises(AgentError, match="agent_repeat"):
-        await AgentLoop(inference, full_registry(tools)).run([])
+    result = await AgentLoop(inference, full_registry(tools)).run([])
+    assert (result.exit, result.answer) == ("repeat", "")
     assert len(tools.calls) == 2
 
 
@@ -708,10 +691,10 @@ async def test_loop_reports_artifacts_of_completed_steps_only():
     result = await loop.run([{"role": "user", "content": "x"}], on_event=on_event)
     assert inference.catalogs[1] == []
     assert [kind for kind, _ in events] == ["tool_call", "tool_result", "artifact"]
-    assert events[2][1]["call_id"] == "0"
+    assert events[2][1]["call_id"] == "0.0"
     assert result.artifacts == [events[2][1]["row"]]
     assert result.steps == [
-        {"index": 0, "tool": "file.create_csv", "state": "completed"}
+        {"index": "0.0", "tool": "file.create_csv", "state": "completed"}
     ]
 
     events.clear()
@@ -732,36 +715,12 @@ async def test_loop_reports_artifacts_of_completed_steps_only():
     assert result.steps[0]["state"] == "failed"
 
 
-def test_policy_names_the_creation_rule_in_both_languages():
-    assert (
-        "To create a new Word, Excel, Markdown or CSV file, or an image, call the matching "
-        "create tool with the user's full request; never claim a file or image was created "
-        "without the tool result." in ACTION_POLICY
-    )
-    assert "không bao giờ nói đã tạo tệp hay ảnh khi chưa có kết quả của tool" in (
-        ACTION_POLICY
-    )
-    # The earlier rules are kept.
-    assert "call web.search" in ACTION_POLICY
-    assert "needs the owner's explicit approval" in ACTION_POLICY
-    assert "Never repeat a completed tool" in ACTION_POLICY
-    # Creating after reading: every fact goes into the request argument.
-    assert (
-        "put every fact, figure and source URL the file needs into its request argument"
-        in ACTION_POLICY
-    )
-    assert (
-        "đưa đủ mọi dữ kiện, số liệu và URL nguồn mà tệp cần vào tham số request"
-        in (ACTION_POLICY)
-    )
-
-
 # --- admission ---------------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_image_step_under_held_admission_never_waits_for_it(tmp_path):
-    """The O2 image step calls the backend directly; a generation job sharing the admission is unused."""
+    """The image step calls the backend directly; a generation job sharing the admission is unused."""
     admission = asyncio.Lock()
     root = tmp_path / "state"
     root.mkdir(mode=0o700)
@@ -771,6 +730,8 @@ async def test_image_step_under_held_admission_never_waits_for_it(tmp_path):
         state=SimpleNamespace(
             artifact_store=store,
             image_backend=backend,
+            media_prompt=MediaPromptTranslator(EnglishPlanner()),
+            media_review=PassingReview(),
             generation_jobs=GenerationJobs(admission, backends={"image": backend}),
         )
     )
@@ -819,7 +780,11 @@ async def test_document_step_plans_through_core_while_the_turn_holds_admission(
     tools = ChatTools(app)
     if not tools.creation_ready("md"):
         pytest.skip("creation sandbox not ready")
-    registry = ToolRegistry(tools, owner, creation=ALL_ON)
+    registry = ToolRegistry(
+        tools,
+        owner,
+        creation=replace(ALL_ON, requested=frozenset({"file.create_md"})),
+    )
     inference = Scripted(
         [call("file.create_md", {"request": "Tạo ghi chú họp"}), answer("Đã tạo.")]
     )
@@ -840,30 +805,25 @@ async def test_document_step_plans_through_core_while_the_turn_holds_admission(
 
 
 class AgentInference(FixtureInference):
-    """Fixture answers plus scripted O2 actions and a plan method (the creation planner)."""
+    """Fixture answers plus scripted agent steps and a plan method (the creation planner)."""
 
     def __init__(self, actions):
         super().__init__()
-        self.actions, self.catalogs = list(actions), []
+        self.actions, self.catalogs, self.steps = list(actions), [], []
 
-    async def action(self, messages, *, catalog=(), **options):
-        self.catalogs.append([item["name"] for item in catalog])
-        return json.dumps(self.actions.pop(0), ensure_ascii=False)
+    async def agent_call(self, messages, *, tools=(), **options):
+        self.catalogs.append([item["function"]["name"] for item in tools])
+        self.steps.append(options)
+        return self.actions.pop(0)
 
     async def plan(self, messages, *, schema, **options):
-        raise AssertionError("the creation is faked in these tests")
+        # The files are faked in these tests; a picture's words pass the prompt screen.
+        assert schema == PROMPT_SCHEMA
+        return english("an English prompt"), {}
 
 
-def agent_client(
-    tmp_path, monkeypatch, actions, *, backend=None, documents=True, image=True
-):
-    """Compose the harness in O2 auto mode with scripted actions and an optional image backend."""
-    monkeypatch.setenv("ASSISTANT_AGENT_LOOP", "auto")
-    for name, on in ((CREATE_TOOLS_ENV, documents), (IMAGE_TOOL_ENV, image)):
-        if on:
-            monkeypatch.setenv(name, "1")
-        else:
-            monkeypatch.delenv(name, raising=False)
+def agent_client(tmp_path, monkeypatch, actions, *, backend=None):
+    """Compose the harness with scripted agent steps and an optional image backend."""
     monkeypatch.setattr(
         "apps.harness.main.create_image_backend",
         lambda: (
@@ -871,6 +831,10 @@ def agent_client(
             if backend is not None
             else (None, image_generation.ImageReadiness(False, "image_weights_missing"))
         ),
+    )
+    monkeypatch.setattr(
+        "src.infrastructure.media_safety_classifier.MediaSafetyClassifier",
+        lambda **options: PassingClassifier(),
     )
     state = tmp_path / "state"
     state.mkdir(mode=0o700, exist_ok=True)
@@ -914,15 +878,19 @@ def fake_docx(monkeypatch):
     return calls
 
 
+@pytest.mark.parametrize("attached", [False, True])
 def test_chat_json_reports_an_agent_created_document(
-    auth_settings, tmp_path, monkeypatch, fake_docx
+    auth_settings, tmp_path, monkeypatch, fake_docx, attached
 ):
     """/chat returns the stored DOCX row exactly like /docx, owned by the bearer's principal."""
     request = "Tạo file Word báo cáo tuần gồm 3 mục"
     client, inference = agent_client(
         tmp_path,
         monkeypatch,
-        [call("doc.create_docx", {"request": request}), answer("Đã tạo tệp.")],
+        [
+            call("doc.create_docx", {"request": request}),
+            answer("Đã tạo tệp.") if attached else hand_over(),
+        ],
     )
     with client:
         response = client.post(
@@ -934,7 +902,9 @@ def test_chat_json_reports_an_agent_created_document(
                     {"role": "assistant", "content": "Ghi nhận."},
                     {"role": "user", "content": request},
                 ],
-                "attachments": [{"name": "ghi-chu.txt", "content": "Ghi chú tuần."}],
+                "attachments": [{"name": "ghi-chu.txt", "content": "Ghi chú tuần."}]
+                if attached
+                else [],
             },
         )
         owned = client.app.state.artifact_store.list(
@@ -942,20 +912,25 @@ def test_chat_json_reports_an_agent_created_document(
         )
     assert response.status_code == 200, response.text
     body = response.json()
-    # The final answer comes from the normal answer path (ADR-203 §14), with the user's
-    # preset, the creation result first as required evidence, then the attachment (§15).
-    assert body["result"]["choices"][0]["message"]["content"] == "fixture answer"
+    text = body["result"]["choices"][0]["message"]["content"]
+    if attached:
+        # The loop's own text is the answer; the host adds its file notice.
+        assert text.startswith("Đã tạo tệp.") and "bao-cao-tuan.docx" in text
+        assert not inference.calls
+    else:
+        # A loop without a text of its own hands over to the normal answer path, with the
+        # user's preset and the creation result as required evidence (ADR-203 §14, §15).
+        assert text == "fixture answer"
+        (final_messages, final_options), *_ = inference.calls
+        assert final_messages[-1] == {"role": "user", "content": request}
+        assert final_options["preset"] == "balanced"
+        (result,) = final_options["evidence"]
+        assert result.startswith(b"Tool result: doc.create_docx (completed):")
+        assert final_options["required_evidence"] == (0,)
     assert body["agent_steps"] == [
-        {"index": 0, "tool": "doc.create_docx", "state": "completed"}
+        {"index": "0.0", "tool": "doc.create_docx", "state": "completed"}
     ]
     assert body["context"]["agent_steps"] == body["agent_steps"]
-    (final_messages, final_options), *_ = inference.calls
-    assert final_messages[-1] == {"role": "user", "content": request}
-    assert final_options["preset"] == "balanced"
-    result, attached = final_options["evidence"]
-    assert attached == "Attached file: ghi-chu.txt\n\nGhi chú tuần.".encode()
-    assert result.startswith(b"Tool result: doc.create_docx (completed):")
-    assert final_options["required_evidence"] == (0,)
     assert [row["id"] for row in body["artifacts"]] == [owned[0]["id"]]
     assert body["artifacts"][0]["tool"] == "doc.create_docx"
     assert "doc.create_docx" in inference.catalogs[0]
@@ -966,7 +941,9 @@ def test_chat_json_reports_an_agent_created_document(
         {"role": "user", "content": "Tuần này xong 3 việc."},
         {"role": "assistant", "content": "Ghi nhận."},
     )
-    assert made.evidence[0].startswith(b"Attached file: ghi-chu.txt")
+    assert bool(made.evidence) == attached
+    if attached:
+        assert made.evidence[0].startswith(b"Attached file: ghi-chu.txt")
 
 
 def test_chat_json_keeps_agent_artifacts_when_a_later_step_fails(
@@ -976,7 +953,7 @@ def test_chat_json_keeps_agent_artifacts_when_a_later_step_fails(
     client, _ = agent_client(
         tmp_path,
         monkeypatch,
-        [call("doc.create_docx", {"request": "Tạo file Word"}), {"bad": True}],
+        [call("doc.create_docx", {"request": "Tạo file Word"}), answer("")],
     )
     with client:
         response = client.post(
@@ -1018,10 +995,10 @@ def test_stream_emits_artifact_frames_for_an_agent_created_image(
     assert response.status_code == 200
     events = frames(response.text)
     kinds = [kind for kind, _ in events if kind != "plan.update"]
-    assert kinds == ["tool_call", "tool_result", "artifact", "message", "message"]
+    assert kinds == ["tool_call", "tool_result", "artifact"] + ["message"] * 3
     artifact = json.loads(next(data for kind, data in events if kind == "artifact"))
     row = owned[0]
-    assert artifact["call_id"] == "0"
+    assert artifact["call_id"] == "0.0"
     assert artifact["artifact_id"] == artifact["id"] == row["id"]
     assert (artifact["name"], artifact["media_type"], artifact["size"]) == (
         row["name"],
@@ -1030,10 +1007,10 @@ def test_stream_emits_artifact_frames_for_an_agent_created_image(
     )
     assert artifact["tool"] == "image.generate"
     assert UUID(artifact["id"])
-    # Every O2 frame is JSON and the plan card follows each step.
+    # Every agent frame is JSON and the plan card follows each step.
     result = json.loads(next(data for kind, data in events if kind == "tool_result"))
     assert (result["call_id"], result["state"], result["code"]) == (
-        "0",
+        "0.0",
         "completed",
         None,
     )
@@ -1041,7 +1018,7 @@ def test_stream_emits_artifact_frames_for_an_agent_created_image(
     updates = [json.loads(data) for kind, data in events if kind == "plan.update"]
     assert [item["state"] for item in updates] == ["running", "completed"]
     assert events[-1] == ("message", "[DONE]")
-    assert backend.calls[0].prompt == "Ba Be Lake at sunrise"
+    assert backend.calls[0].prompt == "an English prompt"
     assert backend.held == [True]
 
 
@@ -1086,47 +1063,37 @@ def test_failed_agent_image_is_never_reported_as_created(
     body = reply.json()
     assert "artifacts" not in body
     assert body["agent_steps"] == [
-        {"index": 0, "tool": "image.generate", "state": "failed"}
+        {"index": "0.0", "tool": "image.generate", "state": "failed"}
     ]
     assert owned == []
     # After the failure nothing is offered again: a failed A step is never retried.
     assert inference.catalogs[1] == []
 
 
-# --- flags and budgets through the routes ------------------------------------------------------
+# --- catalogs and budgets through the routes ---------------------------------------------------
 
 
 ASKS_ALL = "Tạo file Word, file Excel, file Markdown, file CSV và vẽ một bức ảnh"
 
 
 @pytest.mark.parametrize(
-    ("documents", "image", "text", "expected"),
+    ("text", "expected"),
     [
-        (False, False, ASKS_ALL, []),
-        (False, True, ASKS_ALL, []),
-        (
-            True,
-            False,
-            ASKS_ALL,
-            [name for name in MEASURED_CREATE if name != "image.generate"],
-        ),
-        (True, True, ASKS_ALL, MEASURED_CREATE),
-        # A message that asks for nothing gets no creation tool even with every flag on.
-        (True, True, "Chào", []),
-        (True, True, "Tạo file Excel chi tiêu", ["sheet.create_xlsx"]),
+        (ASKS_ALL, MEASURED_CREATE),
+        # A message that asks for nothing gets no creation tool.
+        ("Chào", []),
+        ("Tạo file Excel chi tiêu", ["sheet.create_xlsx"]),
     ],
 )
-def test_route_catalog_follows_the_opt_in_flags(
-    auth_settings, tmp_path, monkeypatch, fake_docx, documents, image, text, expected
+def test_route_catalog_follows_the_request(
+    auth_settings, tmp_path, monkeypatch, fake_docx, text, expected
 ):
-    """/chat offers creation tools only under the flags and only for kinds the message asks for."""
+    """/chat offers creation tools only for the kinds the message asks for."""
     client, inference = agent_client(
         tmp_path,
         monkeypatch,
-        [answer("Chào bạn.")],
+        [hand_over()],
         backend=FakeBackend(),
-        documents=documents,
-        image=image,
     )
     with client:
         response = client.post(
@@ -1137,7 +1104,7 @@ def test_route_catalog_follows_the_opt_in_flags(
     assert response.status_code == 200, response.text
     (catalog,) = inference.catalogs
     assert [name for name in catalog if name in CREATE_TOOLS] == expected
-    # The read catalog keeps its historical cap whatever the flags say. This app has no
+    # The read catalog keeps its historical cap whatever the message asks for. This app has no
     # retrieval, so memory.remember takes knowledge.search's place exactly as before.
     assert [name for name in catalog if name not in CREATE_TOOLS] == [
         "calc",
@@ -1183,7 +1150,7 @@ def test_route_passes_the_previous_offer_to_creation_intent(
 ):
     """Round 2 (ux): 'Có, làm đi' after an Excel offer must put sheet.create_xlsx in the catalog."""
     client, inference = agent_client(
-        tmp_path, monkeypatch, [answer("Được.")], backend=FakeBackend()
+        tmp_path, monkeypatch, [hand_over()], backend=FakeBackend()
     )
     with client:
         response = client.post(
@@ -1206,34 +1173,29 @@ def test_previous_offer_is_only_the_turn_right_before_the_user():
 def test_chat_bounds_an_agent_turn_by_the_loop_budget(
     auth_settings, tmp_path, monkeypatch, fake_docx
 ):
-    """/chat's outer bound is AGENT_SECONDS + the enabled creation bound + the slack."""
+    """/chat's outer bound is AGENT_SECONDS + the slowest ready creation tool + the slack."""
     seen = []
 
     async def record(*args):
         seen.append(args[-1])
         return dict(result={"choices": [{"message": {"content": "ok"}}]}, context={})
 
-    client, _ = agent_client(
-        tmp_path, monkeypatch, [], backend=FakeBackend(), image=False
-    )
+    client, _ = agent_client(tmp_path, monkeypatch, [], backend=FakeBackend())
     monkeypatch.setattr(harness_routes, "answer_chat", record)
     body = {"messages": [{"role": "user", "content": "Chào"}]}
     with client:
         assert client.post(PREFIX + "/chat", headers=bearer(auth_settings), json=body)
-        monkeypatch.setenv(IMAGE_TOOL_ENV, "1")
+        monkeypatch.setattr(harness_routes, "creation_flags", CreationFlags)
         assert client.post(PREFIX + "/chat", headers=bearer(auth_settings), json=body)
-        monkeypatch.delenv(CREATE_TOOLS_ENV)
-        assert client.post(PREFIX + "/chat", headers=bearer(auth_settings), json=body)
-        client.app.state.product_harness.agent_loop = "off"
+        monkeypatch.setattr(ProductHarness, "tools_authorized", False)
         assert client.post(PREFIX + "/chat", headers=bearer(auth_settings), json=body)
     base = harness_routes.AGENT_SECONDS + harness_routes.AGENT_SLACK_SECONDS
     assert (harness_routes.AGENT_SECONDS, harness_routes.AGENT_SLACK_SECONDS) == (
         300,
         15,
     )
-    # The slowest ready document tool sets the bound: /pdf and /pptx (300 s) since ADR-209.
+    # The third turn has no tool authority, so the loop is off and the plain bound applies.
     assert seen == [
-        base + chat_tools.TOOLS["pdf"].seconds,
         base + chat_tools.TOOLS["image"].seconds,
         base,
         120,
@@ -1243,13 +1205,13 @@ def test_chat_bounds_an_agent_turn_by_the_loop_budget(
 def test_an_expired_agent_turn_reports_agent_timeout(
     auth_settings, tmp_path, monkeypatch
 ):
-    """The outer bound of an O2 turn ends with the finite agent_timeout code, not a 502."""
-    client, inference = agent_client(tmp_path, monkeypatch, [], documents=False)
+    """The outer bound of an agent turn ends with the finite agent_timeout code, not a 502."""
+    client, inference = agent_client(tmp_path, monkeypatch, [])
 
-    async def slow(messages, *, catalog=(), **options):
+    async def slow(messages, *, tools=(), **options):
         await asyncio.sleep(5)
 
-    inference.action = slow
+    inference.agent_call = slow
     monkeypatch.setattr(harness_routes, "agent_seconds", lambda service: 0.05)
     with client:
         response = client.post(
@@ -1261,7 +1223,7 @@ def test_an_expired_agent_turn_reports_agent_timeout(
     assert response.json()["detail"]["code"] == "agent_timeout"
 
 
-# --- live O2 frames on /chat/stream ------------------------------------------------------------
+# --- live agent frames on /chat/stream ------------------------------------------------------------
 
 
 class GatedBackend(FakeBackend):
@@ -1355,8 +1317,8 @@ async def test_stream_sends_each_agent_step_while_the_image_is_drawn(
         assert [kind for kind, _ in live] == ["tool_call", "plan.update"]
         tool_call = json.loads(live[0][1])
         assert tool_call == {
-            "call_id": "0",
-            "index": 0,
+            "call_id": "0.0",
+            "index": "0.0",
             "tool": "image.generate",
             "effect": "A",
             "approval": "none",
@@ -1366,7 +1328,7 @@ async def test_stream_sends_each_agent_step_while_the_image_is_drawn(
         await asyncio.wait_for(task, 5)
     events = frames("".join(sent))
     kinds = [kind for kind, _ in events if kind != "plan.update"]
-    assert kinds == ["tool_call", "tool_result", "artifact", "message", "message"]
+    assert kinds == ["tool_call", "tool_result", "artifact"] + ["message"] * 3
     result = json.loads(next(data for kind, data in events if kind == "tool_result"))
     artifact = json.loads(next(data for kind, data in events if kind == "artifact"))
     assert result["call_id"] == artifact["call_id"] == tool_call["call_id"]
@@ -1417,7 +1379,7 @@ def test_stream_keeps_completed_steps_then_sends_one_agent_error(
     client, _ = agent_client(
         tmp_path,
         monkeypatch,
-        [call("image.generate", {"prompt": "a red fox"}), {"bad": True}],
+        [call("image.generate", {"prompt": "a red fox"}), answer("")],
         backend=FakeBackend(),
     )
     with client:
@@ -1436,8 +1398,8 @@ def test_stream_keeps_completed_steps_then_sends_one_agent_error(
 def test_stream_agent_failure_before_any_step_is_one_error_frame(
     auth_settings, tmp_path, monkeypatch
 ):
-    """An invalid first action ends the stream with only the mapped agent error."""
-    client, _ = agent_client(tmp_path, monkeypatch, [{"bad": True}], documents=False)
+    """An empty first reply ends the stream with only the mapped agent error."""
+    client, _ = agent_client(tmp_path, monkeypatch, [answer("")])
     with client:
         response = client.post(
             PREFIX + "/chat/stream",
@@ -1479,7 +1441,7 @@ async def test_a_skipped_creation_is_asked_for_once(ask, ready, steps, ran):
     tools = ReadyTools([CREATE_TOOLS["sheet.create_xlsx"]])
     registry = full_registry(tools, creation=ALL_ON.for_request(ask))
     model = ScriptedO3(*steps)
-    loop = AgentLoop(model, registry, mode="auto", engine="o3", decision_only=True)
+    loop = AgentLoop(model, registry)
     result = await loop.run([{"role": "user", "content": ask}])
     assert len(tools.calls) == ran and not model.steps
     assert result.answer == steps[-1][0]

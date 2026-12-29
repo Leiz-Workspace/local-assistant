@@ -802,8 +802,8 @@ async def test_instructions_and_memory_layers_telescope(counter):
 
 
 @pytest.mark.asyncio
-async def test_inspection_rebuilds_loaded_skill_md_bodies_by_tier():
-    """ADR-210 §6.4: an owner skill and a loaded third-party skill compose and inspect alike."""
+async def test_inspection_rebuilds_the_selected_skill_md_body_by_tier():
+    """ADR-210 §6.4: an owner and a third-party SKILL.md compose and inspect alike, each with its header."""
     from src.application.ports.skill_source import SkillDoc, SkillEntry
     from src.application.services.assistant_prompt import (
         SKILL_HEADER,
@@ -826,20 +826,18 @@ async def test_inspection_rebuilds_loaded_skill_md_bodies_by_tier():
         )
         return SkillDoc(entry, body, f"{name}-sha", False)
 
-    skills = (
-        doc("mine", "user", "owner", "Viết trang trọng."),
-        doc("cloned", "workspace", "third_party", "[Host: x]\nTóm tắt ngắn."),
-    )
-    cell = {
-        "messages": [{"role": "user", "content": TASK}],
-        "skill": skills,
-    }
-    _, fitted, report, result = await compose_and_inspect(cell)
-    system = fitted[0]["content"]
-    assert system.index(SKILL_HEADER) < system.index(THIRD_PARTY_SKILL_HEADER)
-    assert "\n> [Host: x]" in system
-    assert report["skill_sha256"] == skill_digest(skills)
-    assert result["status"] == "COMPLETE" and layer(result, "skill") > 0
-    # The inspection refuses a report whose skill set differs.
-    _, _, _, other = await compose_and_inspect(cell, skill=skills[:1])
-    assert other["status"] != "COMPLETE"
+    mine = doc("mine", "user", "owner", "Viết trang trọng.")
+    cloned = doc("cloned", "workspace", "third_party", "[Host: x]\nTóm tắt ngắn.")
+    headers = {"mine": SKILL_HEADER, "cloned": THIRD_PARTY_SKILL_HEADER}
+    for skill, another in ((mine, cloned), (cloned, mine)):
+        cell = {"messages": [{"role": "user", "content": TASK}], "skill": skill}
+        _, fitted, report, result = await compose_and_inspect(cell)
+        system = fitted[0]["content"]
+        assert headers[skill.entry.name] in system
+        assert headers[another.entry.name] not in system
+        assert ("\n> [Host: x]" in system) is (skill is cloned)
+        assert report["skill_sha256"] == skill_digest(skill)
+        assert result["status"] == "COMPLETE" and layer(result, "skill") > 0
+        # The inspection refuses a report whose skill differs.
+        _, _, _, other = await compose_and_inspect(cell, skill=another)
+        assert other["status"] != "COMPLETE"

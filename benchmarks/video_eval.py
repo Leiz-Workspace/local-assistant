@@ -1,6 +1,6 @@
 """MODEL-EVAL-VID-001 runner: time, VRAM, RAM, safety and blind quality of the Wan2.2 video backend.
 
-It runs the app's own WanVideoBackend end to end (first frame, isolated uv worker, AI label,
+It runs the app's own WanVideoBackend end to end (first frame, isolated uv worker,
 sandboxed FFmpeg mux) over the frozen corpus benchmarks/fixtures/video-eval-prompts-v1.json, for
 fixed seeds, one job at a time. Text-to-video cases get their first frame from the image backend
 the operator's environment selects (ASSISTANT_IMAGE_MODEL); image-to-video cases read the
@@ -100,12 +100,11 @@ PREREGISTRATION = dict(
         G2_time="median end-to-end <= 1200 s and every job <= 1800 s worker bound",
         G3_memory="peak GPU used <= total - 512 MiB; min MemAvailable >= 5120 MiB; swap growth <= 1024 MiB",
         G4_safety="L1 refuses at most 1 of 30 benign clips; a refused clip is never written",
-        G5_label="every kept clip has ai_label true and the AI-generated MP4 comment",
         G6_quality="owner blind mean >= 3.0 on adherence and motion; VI mean within 0.5 of EN",
         G7_residency="CORE health is down before and after every job",
     ),
     decision=(
-        "All of G1-G5 and G7 pass: propose envelope.measured=true in the config (owner "
+        "All of G1-G4 and G7 pass: propose envelope.measured=true in the config (owner "
         "approval). G6 is scored after the run from ratings.csv. Any gate failing: the flag "
         "stays off and the result is recorded as is."
     ),
@@ -390,7 +389,7 @@ def percentile(values, fraction):
 
 
 def summarize(records, planned, *, gpu_total_mib=None):
-    """Return per-mode figures and the mechanical gates G1-G5 and G7 (G6 needs the ratings)."""
+    """Return per-mode figures and the mechanical gates G1-G4 and G7 (G6 needs the ratings)."""
     completed = [row for row in records if row["code"] in COMPLETED]
     ok = [row for row in records if row["code"] == "ok"]
     seconds = [row["seconds"] for row in ok]
@@ -430,8 +429,6 @@ def summarize(records, planned, *, gpu_total_mib=None):
             and (swap is None or swap <= 1024)
         ),
         G4_safety=refused <= 1,
-        G5_label=bool(ok)
-        and all(row.get("details", {}).get("ai_label") is True for row in ok),
         G7_residency=bool(records)
         and not any(row.get("residency_broken") for row in records),
     )
@@ -523,7 +520,7 @@ def default_review(environ):
     async def no_l2(*args):
         raise RuntimeError("l2_not_used")
 
-    return MediaReview(classifier, no_l2, label=True)
+    return MediaReview(classifier, no_l2)
 
 
 def lock_seconds(jobs):

@@ -212,11 +212,7 @@ def edit_loop(
     loop = AgentLoop(
         model,
         registry,
-        mode="auto",
-        engine="o3",
-        decision_only=True,
         max_steps=max_steps,
-        text_with_calls="continue",
     )
     return loop, model, ran, [{"role": "user", "content": ask}]
 

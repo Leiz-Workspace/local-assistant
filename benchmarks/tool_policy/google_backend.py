@@ -485,7 +485,7 @@ def runtime_now():
 def compose_runtime(owner, backend, manifest="full"):
     """The production Google runtime over the fake backend: no Vault, no OAuth, no socket.
 
-    ``manifest``: read (R tools only), actions (R, A, W: ASSISTANT_CONNECTOR_ACTIONS_ENABLED)
+    ``manifest``: read (R tools only), actions (R, A, W: the connector as composed)
     or full (also X: ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED, the owner's full-control choice).
     """
     if manifest not in MANIFESTS or not isinstance(backend, FakeGoogleBackend):

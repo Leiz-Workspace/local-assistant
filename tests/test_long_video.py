@@ -453,6 +453,7 @@ async def test_the_app_films_long_clips_only_when_it_can_edit_pictures(
     monkeypatch,
     auth_settings,
     filmed,  # noqa: F811
+    private_home,
     edit,
 ):
     from apps.harness import main
@@ -460,15 +461,15 @@ async def test_the_app_films_long_clips_only_when_it_can_edit_pictures(
 
     film = flow.backend_for(filmed, flow.no_spawn)
     monkeypatch.setenv("ASSISTANT_VIDEO_GENERATION_ENABLED", "1")
-    monkeypatch.setenv("ASSISTANT_IMAGE_EDIT", "1" if edit else "0")
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    pictures = Image()
+    pictures.kinds = ("image", "image_edit") if edit else ("image",)
     monkeypatch.delenv("ASSISTANT_VOICE_ENABLED", raising=False)
     configured = video_module.VideoReadiness(True, "configured")
     monkeypatch.setattr(
         main, "create_video_backend", lambda **options: (film, configured)
     )
     monkeypatch.setattr(
-        main, "create_image_backend", lambda **options: (Image(), configured)
+        main, "create_image_backend", lambda **options: (pictures, configured)
     )
     films = []
     real = main.create_dialogue_backend

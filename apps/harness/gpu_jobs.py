@@ -44,7 +44,6 @@ LABELS = {
     "image": "tạo ảnh",
     "image_edit": "sửa ảnh",
     "video": "tạo video",
-    "lipsync": "lip sync",
 }
 STATES = (
     "awaiting_approval",

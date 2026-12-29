@@ -27,11 +27,12 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from src.application.services import switches
+
 LOGGER = logging.getLogger(__name__)
 
 ACCESS_ENV = "ASSISTANT_API_KEYS"
 FILE_ENV = "ASSISTANT_API_KEYS_FILE"
-FLAG_VALUES = frozenset({"", "0", "1"})
 # ADR-229 appendix 3: a read-only Swagger page of the key surface only, served through a proxy.
 DOCS_ENV = "ASSISTANT_API_KEYS_DOCS"
 DOCS_PATHS = frozenset({"/docs", "/openapi.json"})
@@ -405,10 +406,7 @@ class KeyAccess:
 def load(environ=None):
     """Return a KeyAccess when the flag is exactly 1, None when off; raise on any invalid value."""
     source = os.environ if environ is None else environ
-    value = source.get(ACCESS_ENV, "0")
-    if value not in FLAG_VALUES:
-        raise RuntimeError("api_keys_flag_invalid")
-    if value != "1":
+    if not switches.enabled(ACCESS_ENV, source):
         return None
     path = source.get(FILE_ENV, "")
     if not path or not Path(path).is_absolute():
@@ -503,11 +501,7 @@ def same_origin(request):
 
 def docs_requested(environ=None):
     """Read the key Swagger opt-in; unset, empty or 0 is off, anything but 1 stops startup."""
-    source = os.environ if environ is None else environ
-    value = source.get(DOCS_ENV, "0")
-    if value not in FLAG_VALUES:
-        raise RuntimeError("api_keys_docs_flag_invalid")
-    return value == "1"
+    return switches.enabled(DOCS_ENV, environ)
 
 
 def references(node):

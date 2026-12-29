@@ -28,6 +28,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.application.services import switches
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
@@ -47,8 +48,8 @@ FLAG = "ASSISTANT_IMAGE_GENERATION_ENABLED"
 # §15): its class below is the base of the FLUX backends, and its snapshot stays for the safety
 # checker every output passes.
 MODEL_KEY = "ASSISTANT_IMAGE_MODEL"
-DEFAULT_MODEL = "flux2-klein-4b"
-IMAGE_MODELS = ("flux2-klein-4b", "flux3-klein")
+IMAGE_MODELS = switches.SWITCHES[MODEL_KEY].choices
+DEFAULT_MODEL = IMAGE_MODELS[0]
 MIB = 1024 * 1024
 MANIFEST = ROOT / "configs/image-model-selected.json"
 MANIFEST_BYTES = 64 * 1024
@@ -149,17 +150,12 @@ class DevicePlan:
 
 def flag_enabled(environ=None):
     """Read the opt-in flag; only exactly "1" turns image generation on."""
-    source = os.environ if environ is None else environ
-    return source.get(FLAG, "0") == "1"
+    return switches.enabled(FLAG, environ)
 
 
 def selected_model(environ=None):
     """Return the configured image model key, the default when unset or empty, None when unknown."""
-    source = os.environ if environ is None else environ
-    value = source.get(MODEL_KEY, "")
-    if value == "":
-        return DEFAULT_MODEL
-    return value if value in IMAGE_MODELS else None
+    return switches.choice(MODEL_KEY, environ)
 
 
 def regular_file(path, low, high):

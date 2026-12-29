@@ -414,12 +414,6 @@ def test_every_function_posting_a_template_route_seals_its_body():
             assert unsealed <= TEMPLATE_RENDERING
 
 
-def test_grounded_precheck_seals_without_naming_a_route():
-    found = scan()
-    routes, seals, _, _ = found["apps/api/services/grounded.py"]
-    assert routes == {} and seals == 1
-
-
 # Forms that reach a guarded CORE route through httpx without spelling it as an exact constant.
 ROGUE = {
     "relative": (
@@ -511,21 +505,6 @@ def test_a_new_unsealed_builder_becomes_an_unallowlisted_holder(tmp_path):
 
 # Every recorded digest of a CORE request, with the label it must carry (ADR-195 section 3).
 DIGEST_LABELS = (
-    (
-        "src/application/services/grounded_extract.py",
-        "    prompt_sha256: str",
-        "pre-seal",
-    ),
-    (
-        "src/application/services/grounded_extract.py",
-        "        digest = hashlib.sha256(canonical(dict(messages=messages))).hexdigest()",
-        "pre-seal",
-    ),
-    (
-        "src/application/services/grounded_extract.py",
-        "            prompt_sha256=provenance.prompt_sha256,",
-        "pre-seal",
-    ),
     (
         "src/application/services/profile_prompts.py",
         "            digest = hashlib.sha256(canonical(dict(messages=messages))).hexdigest()",

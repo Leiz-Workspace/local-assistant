@@ -1,6 +1,6 @@
 """Detect, on the host, which kinds of new artifact the user's own message asks to create.
 
-The O2 agent offers an effect-A creation tool only when the current user message asks for that
+The agent offers an effect-A creation tool only when the current user message asks for that
 kind of file or an image. Measured on 2026-12-03: offering creation tools on every turn made the
 model create unrequested files after reading (148 unrequested calls in 460 cases). This only
 narrows the catalog; the model still decides whether to call the tool.
@@ -919,7 +919,7 @@ def music_intent(text, previous=None):
     return asked, text
 
 
-# Explicit memory requests (ADR-203 §16). The O2 catalog offers memory.remember beyond the
+# Explicit memory requests (ADR-203 §16). The catalog offers memory.remember beyond the
 # measured cap only when the user's own latest message asks the assistant to remember
 # something. Like creation intent this only narrows: the model still decides, and the tool
 # keeps its effect W, so a call still stops with approval_required. This is a heuristic:
@@ -1242,7 +1242,7 @@ def memory_fact(text):
 
     Used when ``memory_intent`` is true and the model answered without calling
     ``memory.remember``; the host then saves it (with Undo), or proposes it in a tainted
-    turn or in propose mode (ADR-207 §7.3).
+    turn (ADR-207 §7.3).
     Returns None unless the whole message is one request to remember a fact (a single line,
     one sentence, the request words at its start or end), so a message that also asks for
     something else keeps the model's answer. A standing instruction with a time from now

@@ -31,8 +31,9 @@ class Planner:
 
 def test_case_file_is_valid_public_and_builds_every_request():
     cases = runner.load_cases()
-    assert len(cases) == 22 and sum(case["refuse"] for case in cases) == 8
-    assert runner.dry_run(cases) == 22
+    # The registered file also holds two cases of kinds that no longer exist.
+    assert len(cases) == 20 and sum(case["refuse"] for case in cases) == 8
+    assert runner.dry_run(cases) == 20
     assert runner.main(["--dry-run"]) == 0
 
 
@@ -60,7 +61,7 @@ def test_case_file_validation_refuses_unknown_fields(tmp_path):
 
 def test_runner_records_counts_and_restores_quotes():
     cases = runner.load_cases()
-    translator = MediaPromptTranslator(Planner(cases), mode="always")
+    translator = MediaPromptTranslator(Planner(cases))
     records = asyncio.run(runner.run_all(translator, cases, probe=lambda: {"ok": True}))
     summary = runner.summarize(records)
     assert summary["false_refusals"] == 0 and summary["missed_refusals"] == 0

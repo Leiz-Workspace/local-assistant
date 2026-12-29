@@ -1,5 +1,7 @@
 # D36 source-selected workspace explanations
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): `ASSISTANT_WORKSPACE_CODING=1` with a workspace file turns explanations and diagnoses on; the two old switches are gone.
+
 **Purpose:** Document explicit source selection, existing CORE composition, native citation/freshness guarantees and measured local acceptance.
 
 **Status:** PASS within the local source-selected explanation scope. [ADR-054](../ADR/054-source-cited-workspace-explanations.md), [acceptance](../evidence/d36-explanation-acceptance.json), [source freeze](../evidence/d36-explanation-freeze.json).

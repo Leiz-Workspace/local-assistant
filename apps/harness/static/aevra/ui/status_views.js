@@ -6,7 +6,7 @@ import { UNKNOWN_SWITCH, canSwitch, recentFailure, switchBusy, switchBusyText, s
 import { videoCapability, videoErrorText } from "../video_job.js";
 import { h } from "./dom.js";
 
-export const SERVICE_FLAGS_NOTE = "Cờ bật các dịch vụ nằm trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.";
+export const SERVICE_FLAGS_NOTE = "Cấu hình của các dịch vụ nằm trong ~/.config/aevra/stacks/common.env và áp dụng khi khởi động lại stack.";
 export const LOADING_TEXT = "Đang tải…";
 
 export async function loadModels() {

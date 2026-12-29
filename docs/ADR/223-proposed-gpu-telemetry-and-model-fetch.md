@@ -1,5 +1,7 @@
 # ADR-223: Đo GPU chỉ đọc trên /status và công cụ tải model ghim phiên bản (INFRA-1, DL-1)
 
+> **2026-12-29: phần đo GPU trên `/status` đã bị xóa bởi [ADR-248](248-fewer-switches.md).** Công cụ `scripts/fetch_model.py` vẫn giữ.
+
 **Ngày:** 2026-12-17
 
 **Trạng thái:** Đề xuất. Telemetry GPU nằm sau cờ `ASSISTANT_GPU_TELEMETRY` (tắt mặc định). `scripts/fetch_model.py` là công cụ cho người vận hành, app không dùng. Mỗi lần tải thật vẫn cần chủ dự án duyệt riêng từng mục (D1-D8 của kế hoạch model 2026-12-17).

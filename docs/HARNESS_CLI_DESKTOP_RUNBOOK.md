@@ -95,7 +95,7 @@ uv run --no-sync la runs cancel RUN_UUID
 uv run --no-sync la runs remove RUN_UUID
 ```
 
-`WORKSPACE_UUID`, `RUN_UUID` là placeholders. `tools.json` là list typed envelopes, ví dụ `[{"name":"workspace.read","arguments":{"path":"README.md"}}]`; không phải shell script. Workspace cần host catalog hiện có qua `ASSISTANT_WORKSPACE_ENABLED=1` và private `ASSISTANT_WORKSPACE_CONFIG_FILE`, theo [workspace documentation](DOCUMENTATION.md). `la init` không tự cho phép đọc toàn bộ repository hoặc ổ đĩa.
+`WORKSPACE_UUID`, `RUN_UUID` là placeholders. `tools.json` là list typed envelopes, ví dụ `[{"name":"workspace.read","arguments":{"path":"README.md"}}]`; không phải shell script. Workspace cần host catalog hiện có qua private `ASSISTANT_WORKSPACE_CONFIG_FILE`, theo [workspace documentation](DOCUMENTATION.md). `la init` không tự cho phép đọc toàn bộ repository hoặc ổ đĩa.
 
 Ba context strategies đã có:
 

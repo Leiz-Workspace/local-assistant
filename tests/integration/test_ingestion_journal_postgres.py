@@ -5,7 +5,6 @@ import hashlib
 import importlib.util
 import json
 import logging
-import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,6 +32,7 @@ from src.infrastructure.database.connection import (
 )
 from src.infrastructure.repositories.file_journal import PostgresFileJournal
 from src.infrastructure.repositories.ingestion_journal import PostgresIngestionJournal
+from tests.private_roots import ask_for_database
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest_asyncio.fixture
 async def context():
     """Provide isolated owners/source namespace and remove only their journal/allocations after each test."""
-    if not os.environ.get("DATABASE_URL"):
+    if not ask_for_database():
         pytest.skip("DATABASE_URL not configured")
     engine = create_database_engine()
     sessions = create_session_factory(engine)

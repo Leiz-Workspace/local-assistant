@@ -121,7 +121,7 @@ class Scripted:
     def __init__(self, actions):
         self.actions = list(actions)
 
-    async def action(self, messages, *, catalog=(), **_):
+    async def agent_call(self, messages, *, catalog=(), **_):
         return self.actions.pop(0)
 
 
@@ -131,61 +131,17 @@ async def test_the_loop_reports_a_cut_calc_as_failed_and_shows_no_value():
     loop = AgentLoop(
         Scripted(
             [
-                {"action": {"call": {"tool": "calc", "args": {"expression": cut}}}},
-                {"action": {"answer": {"text": "ok"}}},
+                ("", [{"name": "calc", "arguments": {"expression": cut}}], {}),
+                ("ok", [], {}),
             ]
         ),
         ToolRegistry(Tools(), uuid4()),
-        mode="auto",
     )
     result = await loop.run([{"role": "user", "content": "Tính tổng các khoản"}])
     assert result.steps[0]["state"] == "failed"
     observation = result.observations[0]
     assert observation.code == "calc_too_complex"
     assert "=" not in observation.text
-
-
-READ = {"tool": "file.read_range", "state": "completed", "code": None}
-CALC = {"name": "calc", "effect": "R", "description": "calc"}
-
-
-def host_text(catalog, history):
-    from apps.harness.inference import build_action_request
-
-    content, _, _ = build_action_request(
-        [{"role": "user", "content": "Tính tổng các khoản trong tệp"}],
-        catalog=catalog,
-        action_history=history,
-    )
-    return content[-1]["content"]
-
-
-@pytest.mark.parametrize(
-    ("catalog", "history", "shown"),
-    [
-        ([CALC], [READ], True),
-        ([CALC], [{**READ, "tool": "web.fetch"}], True),
-        ([CALC], [{**READ, "tool": "file.grep"}], True),
-        ([CALC], [{**READ, "tool": "knowledge.search"}], True),
-        # Step 0, or calc not offered, or the read failed, or calc already ran.
-        ([CALC], [], False),
-        ([], [READ], False),
-        ([{**CALC, "name": "file.grep"}], [READ], False),
-        ([CALC], [{**READ, "state": "failed", "code": "tool_failed"}], False),
-        ([CALC], [{**READ, "tool": "file.outline"}], False),
-        (
-            [CALC],
-            [READ, {"tool": "calc", "state": "failed", "code": "calc_invalid"}],
-            False,
-        ),
-    ],
-)
-def test_compute_rule_is_shown_only_when_calc_follows_a_completed_read(
-    catalog, history, shown
-):
-    from apps.harness.inference import COMPUTE_RULE
-
-    assert (COMPUTE_RULE in host_text(catalog, history)) is shown
 
 
 def string_bound(tool, key):

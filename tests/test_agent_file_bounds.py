@@ -43,7 +43,7 @@ def in_process_readers(monkeypatch):
         "src.infrastructure.file_verifier.verify_file", lambda *args, **kwargs: None
     )
     monkeypatch.setitem(
-        attachments.OFFICE_READERS,
+        attachments.MARKED_READERS,
         "pptx",
         (
             lambda stream: read_presentation(zipfile.ZipFile(stream)),
@@ -59,11 +59,11 @@ ROWS = [
 
 
 class ReadAll:
-    async def action(self, messages, *, catalog, observations, action_history, **_):
-        if not action_history:
+    async def agent_call(self, conversation, **_):
+        if conversation[-1]["role"] != "tool":
             args = {"file_id": self.file_id, "unit": "line", "start": 1, "end": 200}
-            return {"action": {"call": {"tool": "file.read_range", "args": args}}}
-        return {"action": {"answer": {"text": "ok"}}}
+            return "", [{"name": "file.read_range", "arguments": args}], {}
+        return "ok", [], {}
 
 
 @pytest.mark.asyncio
@@ -72,7 +72,7 @@ async def test_a_long_read_range_reaches_the_model_contiguous_with_an_exact_hint
     registry = ToolRegistry(object(), uuid4(), store=store)
     model = ReadAll()
     model.file_id = store.row["id"]
-    result = await AgentLoop(model, registry, decision_only=True).run(
+    result = await AgentLoop(model, registry).run(
         [{"role": "user", "content": "Tính tổng chi phí"}]
     )
     observation = result.observations[-1]

@@ -1,46 +1,38 @@
 #!/usr/bin/env bash
-# Build the pinned audio.cpp CLI for LatentSync 1.6 lip sync (ADR-227 WP17, ADR-227 §WP17-build),
-# or with --model-set ace_music for ACE Music V1 Flash songs (ADR-234) into
-# ~/.cache/aevra/audio-cpp-music, or with --model-set voxcpm2 for the voices with feeling (ADR-244)
-# into ~/.cache/aevra/audio-cpp-voice; everything below holds for all three, with that directory.
+# Build the pinned audio.cpp CLI for one model set: ace_music for ACE Music V1 Flash songs
+# (ADR-234), into ~/.cache/aevra/audio-cpp-music, or voxcpm2 for the voices with feeling (ADR-244),
+# into ~/.cache/aevra/audio-cpp-voice; <root> below is that directory.
 #
-# Operator tool, never run by the app. It fetches exactly one commit of audio.cpp (Apache-2.0,
-# the runtime the audio-cpp/LatentSync-1.6-GGUF model card points to) into
-# ~/.cache/aevra/audio-cpp/src-<commit>, refuses any other HEAD or a dirty tree, configures and
-# builds only the audiocpp_cli target with the LatentSync loader and the CUDA backend for one
-# architecture, with the network unshared for the whole configure and build (bubblewrap) and the
-# compiler at nice 10, then installs the binary and any shared libraries the build placed next to
-# it into ~/.cache/aevra/audio-cpp/<commit>/bin and writes BUILD.json (schema 2: commit, backend,
-# arch, build type, the exact configure flags, the toolchain versions, the shared libraries the
-# binary needs from the host, and the size and SHA-256 of every installed file). The app's
-# lip-sync backend (src/infrastructure/lipsync.py) runs only a build whose BUILD.json matches
-# configs/lipsync-model-latentsync-1.6.json and whose files still match their hashes; nothing is
-# downloaded at run time.
+# Operator tool, never run by the app. It fetches exactly one commit of audio.cpp (Apache-2.0)
+# into <root>/src-<commit>, refuses any other HEAD or a dirty tree, configures and builds only the
+# audiocpp_cli target with that model set's loader and the CUDA backend for one architecture, with
+# the network unshared for the whole configure and build (bubblewrap) and the compiler at nice 10,
+# then installs the binary and any shared libraries the build placed next to it into
+# <root>/<commit>/bin and writes BUILD.json (schema 2: commit, backend, arch, build type, the exact
+# configure flags, the toolchain versions, the shared libraries the binary needs from the host, and
+# the size and SHA-256 of every installed file). The app (src/infrastructure/audio_cpp.py) runs only
+# a build whose BUILD.json matches the pinned config of the model and whose files still match their
+# hashes; nothing is downloaded at run time.
 #
-# The pinned commit is on audio.cpp main (2026-12-17). LatentSync sources and its model spec are
-# unchanged there since #1388 (2026-11-24); the commits after it on main do not touch LatentSync.
-# The GGUF (audio-cpp/LatentSync-1.6-GGUF @ 937b95aa) was produced by audio.cpp 545b212f, a
-# pre-merge branch commit of #1001 that is not on main; its tensor names (face.scrfd.*,
-# face.landmarks.*, face.mask, unet.*, vae.*, whisper.encoder.*) and the embedded
-# detector_config/landmark_config sidecars are what the pinned loader reads.
+# The pinned commit is on audio.cpp main (2026-12-17).
 #
 # Reproducible flags: GCC 13 for C, C++ and as the CUDA host compiler (CUDA 12.4 does not accept
 # GCC 15), Ninja, Release, portable x86-64-v3 CPU kernels (AVX2/FMA/F16C/BMI2, no -march=native),
 # SASS for exactly one CUDA architecture, no NCCL, no cuDNN, no tests, no examples, no model
 # manager, specs compiled in (deployment build).
 #
-# Usage: scripts/build_audio_cpp.sh [--model-set latentsync|ace_music|voxcpm2] [--jobs N] [--cuda-arch 89] [--dry-run]
+# Usage: scripts/build_audio_cpp.sh --model-set ace_music|voxcpm2 [--jobs N] [--cuda-arch 89] [--dry-run]
 # --jobs is 1 to 4 (host policy). An existing install directory is never overwritten: remove it
 # first to rebuild. Every run reconfigures build-<commit> from scratch (cmake --fresh, cleared
 # environment); to also drop the object files, remove both directories:
-#   rm -rf ~/.cache/aevra/audio-cpp/<commit> ~/.cache/aevra/audio-cpp/build-<commit>
+#   rm -rf <root>/<commit> <root>/build-<commit>
 # Run under a memory cap when CORE is serving, e.g.
-#   systemd-run --user --scope -p MemoryMax=6G -p MemorySwapMax=0 scripts/build_audio_cpp.sh --jobs 4
+#   systemd-run --user --scope -p MemoryMax=6G -p MemorySwapMax=0 scripts/build_audio_cpp.sh --model-set voxcpm2 --jobs 4
 set -euo pipefail
 
 REPOSITORY="https://github.com/0xShug0/audio.cpp"
 COMMIT="cc4fc23255d8184e4d1ce1a4a20fe79a17cc8ae4"
-MODEL_SET="latentsync"
+MODEL_SET=""
 TARGET="audiocpp_cli"
 BUILD_TYPE="Release"
 CC_BIN="/usr/bin/gcc-13"
@@ -76,11 +68,10 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$MODEL_SET" in
-    latentsync) ROOT="${HOME}/.cache/aevra/audio-cpp" ;;
     ace_music) ROOT="${HOME}/.cache/aevra/audio-cpp-music" ;;
     voxcpm2) ROOT="${HOME}/.cache/aevra/audio-cpp-voice" ;;
     *)
-        echo "build_audio_cpp: --model-set must be latentsync, ace_music or voxcpm2" >&2
+        echo "build_audio_cpp: --model-set must be ace_music or voxcpm2" >&2
         exit 2
         ;;
 esac

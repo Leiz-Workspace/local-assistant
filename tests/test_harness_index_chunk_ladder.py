@@ -404,7 +404,7 @@ async def test_cancelled_index_frees_the_real_preflight_admission(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    # Free at once: a query count (the chat's passive retrieval) would not answer busy.
+    # Free at once: a query count (a chat search) would not answer busy.
     assert qwen_token_preflight.ADMISSION.acquire(blocking=False)
     qwen_token_preflight.ADMISSION.release()
     assert gone(pids[0])

@@ -17,7 +17,7 @@ the dev τ. With a named rule the live report also carries score margins per spl
 "far-floor-v3" (ADR-216 §9.3) needs a ``kind`` (far, near or generic) on every off-topic item,
 a ``subtype`` S or A on every near item (``-`` or none otherwise; ``nearest_doc`` is kept in
 the raw rows) and at least one far item in each split. It selects hits as production does
-(``passive_retrieval.floor_hits`` over the first TOP_K hits: far floor τ and the relative
+(``passive_v3.floor_hits`` over the first TOP_K hits: far floor τ and the relative
 cut). τ comes from the dev answerable questions and the dev ``far`` items only
 (``choose_tau_far_floor``). If the rule stops, the report says NO-GO (dev) and the live run
 never asks the held-out questions. Otherwise the gates are R1 (held-out hit@4 >= 0.80) and R2
@@ -60,7 +60,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.application.services import passive_retrieval  # noqa: E402
+from benchmarks import passive_v3  # noqa: E402
 
 LOGGER = logging.getLogger("rag_passive_hit_at_k")
 BENCHMARK_OWNER = UUID("00000000-0000-4000-8000-00000000209c")
@@ -156,9 +156,9 @@ def included(hits, tau, k=K, rule=None):
     far-floor-v3 uses the production S1 + S2 selection over the first TOP_K hits.
     """
     if rule == FAR_FLOOR_RULE:
-        hits = list(hits)[: passive_retrieval.TOP_K]
-        return list(passive_retrieval.floor_hits(hits, tau).hits)
-    return passive_retrieval.select_hits(list(hits)[:k], min_score=tau)
+        hits = list(hits)[: passive_v3.TOP_K]
+        return list(passive_v3.floor_hits(hits, tau).hits)
+    return passive_v3.select_hits(list(hits)[:k], min_score=tau)
 
 
 def hit_rate(results, tau, rule=None):
@@ -223,9 +223,7 @@ def far_rows(off_topic):
 
 def top1(hits, k=None):
     """Best valid score among the first ``k`` hits (TOP_K by default), or None."""
-    ranked = passive_retrieval.candidates(
-        list(hits)[: passive_retrieval.TOP_K if k is None else k]
-    )
+    ranked = passive_v3.candidates(list(hits)[: passive_v3.TOP_K if k is None else k])
     return float(ranked[0]["score"]) if ranked else None
 
 
@@ -524,7 +522,7 @@ def score_far_floor(results, off_topic):
     report = {
         "tau": tau,
         "tau_rule": FAR_FLOOR_RULE,
-        "relative_width": passive_retrieval.RELATIVE_WIDTH,
+        "relative_width": passive_v3.RELATIVE_WIDTH,
         "dev": decision,
         "dev_hit_at_4": decision["dev_hit_at_tau"],
         "dev_far_inclusion": false_inclusion(far_rows(off_dev), tau, FAR_FLOOR_RULE),
@@ -894,12 +892,10 @@ async def live(manifest, state_dir):
     async with benchmark_index(manifest, state_dir) as (retrieval, keys, failures):
         scope = [UUID(value) for value in keys]
         # far-floor-v3 searches like production (TOP_K); v1 and v2 keep their K.
-        top_k = (
-            passive_retrieval.TOP_K if manifest.get("tau_rule") == FAR_FLOOR_RULE else K
-        )
+        top_k = passive_v3.TOP_K if manifest.get("tau_rule") == FAR_FLOOR_RULE else K
 
         async def ask(item):
-            query = passive_retrieval.query_text(item["text"])
+            query = passive_v3.query_text(item["text"])
             started = time.monotonic()
             async with retrieval.operation(
                 BENCHMARK_OWNER, query, top_k=top_k, file_ids=scope

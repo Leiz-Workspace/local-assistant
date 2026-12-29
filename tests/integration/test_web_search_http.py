@@ -14,6 +14,11 @@ from test_web_search_policy import FakeClock
 
 from apps.api.main import app
 from apps.api.routes.web_search import WebSearchResponse
+from src.application.services.harness_settings import (
+    INTERNET_OFF_TEXT,
+    HarnessSettings,
+    HarnessSettingsStore,
+)
 from src.application.services.search_pipeline import SearchPipeline
 from src.application.services.web_search_policy import WebSearchError, WebSearchQuota
 
@@ -22,9 +27,8 @@ logger = logging.getLogger(__name__)
 
 @pytest.fixture
 def search_client(auth_settings, monkeypatch):
-    """Enable the real optional service on a two-principal fixture without database/provider/model network calls."""
+    """Run the real service on a two-principal fixture without database/provider/model network calls."""
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.setenv("ASSISTANT_WEB_SEARCH_ENABLED", "1")
     with TestClient(app, client=("127.0.0.1", 43000)) as client:
         current = app.state.web_search_service
         current.pipeline = SearchPipeline(
@@ -54,18 +58,23 @@ def assert_private(response):
     assert response.headers["x-content-type-options"] == "nosniff"
 
 
-def test_disabled_api_returns_private_unavailable_without_dependency_calls(
-    auth_settings, monkeypatch
+def test_internet_off_is_a_private_refusal_without_dependency_calls(
+    search_client, tmp_path, monkeypatch
 ):
-    """Keep registered search unavailable by default without creating an optional provider or model client."""
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.delenv("ASSISTANT_WEB_SEARCH_ENABLED", raising=False)
-    with TestClient(app, client=("127.0.0.1", 43000)) as client:
-        assert app.state.web_search_service is None
-        response = post(client, auth_settings)
+    """The owner's switch counts at once, for this bearer route too, and nothing is charged."""
+    client, auth, current = search_client
+    store = HarnessSettingsStore(tmp_path)
+    monkeypatch.setattr(app.state, "user_settings", store, raising=False)
+    store.write(HarnessSettings(internet=False))
+    response = post(client, auth)
     assert response.status_code == 503
-    assert response.json() == dict(detail=dict(code="web_search_unavailable"))
+    assert response.json() == dict(
+        detail=dict(code="internet_off", message=INTERNET_OFF_TEXT)
+    )
     assert_private(response)
+    assert current.quota.total == 0 and current.pipeline.provider.calls == []
+    store.write(HarnessSettings())
+    assert post(client, auth).status_code == 200
 
 
 def test_serialization_failure_closes_context_and_retains_charge(

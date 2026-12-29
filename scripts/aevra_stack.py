@@ -2,8 +2,8 @@
 
 llama runs in Compose; the Aevra app runs natively on the host as a transient systemd user unit, so
 the host bwrap sandbox (voice workers, PDF and image extraction) works. llama-pause and
-llama-resume stop and restart only the llama container for an exclusive GPU job (ADR-228), behind
-ASSISTANT_GPU_EXCLUSIVE_JOBS=1.
+llama-resume stop and restart only the llama container for an exclusive GPU job (ADR-228), while
+video or music is switched on.
 """
 
 import argparse
@@ -13,6 +13,7 @@ import errno
 import fcntl
 import hmac
 import http.client
+import importlib.util
 import json
 import logging
 import os
@@ -34,6 +35,20 @@ import yaml
 
 LOGGER = logging.getLogger("aevra_stack")
 PROJECT = Path(__file__).resolve().parents[1]
+
+
+def load_switches(project=PROJECT):
+    """Load the app's table of switches by path: python -I has no project on its import path."""
+    path = Path(project) / "src/application/services/switches.py"
+    spec = importlib.util.spec_from_file_location("aevra_switches", path)
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses looks the module up while it runs.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+switches = load_switches()
 STACKS = {"core": "aevra-core-stack", "unrestricted": "aevra-unrestricted-stack"}
 LLAMA, APP = "aevra-llama", "aevra-app"
 # APP stays a reserved container name: a stack started before option A still has an app container.
@@ -108,7 +123,6 @@ LOCKED_KEYS = frozenset(
         "TMPDIR",
         "WEB_CONCURRENCY",
         "ASSISTANT_AUTH_FILE",
-        "ASSISTANT_ATTACHMENTS_ENABLED",
         "ASSISTANT_ATTACHMENTS_SPOOL_DIR",
     }
 )
@@ -133,7 +147,9 @@ PID_NS_PATTERN = re.compile(r"pid:\[[0-9]{1,20}\]")
 # ADR-228 (INFRA-3): llama-pause / llama-resume for an exclusive GPU job. The pause record lives in
 # $XDG_RUNTIME_DIR (tmpfs, so a reboot clears it); the app reads it with the same name and bound
 # (src/infrastructure/gpu_pause_state.py; a test pins the two together).
-EXCLUSIVE_KEY = "ASSISTANT_GPU_EXCLUSIVE_JOBS"
+# Only video and music jobs pause CORE, so one of them must be on, here and in the running app
+# (gpu_pause_state.SWITCHES).
+EXCLUSIVE_KEYS = (switches.VIDEO, switches.MUSIC)
 GPU_STATE_NAME = "aevra-gpu-state.json"
 GPU_STATE_MAX_BYTES = 4096
 GPU_STATES = frozenset({"pausing", "paused", "resuming", "failed"})
@@ -162,150 +178,35 @@ LOCK_WAIT_POLL_SECONDS = 0.5
 ENVIRON_MAX_BYTES = 262144
 
 
-@dataclass(frozen=True)
-class Feature:
-    """One opt-in app feature common.env may enable, mirroring its apps/api/storage initializer."""
-
-    name: str
-    flag: str
-    requires: tuple = ()
-    database: bool = False
-    # Write capabilities stay off until the UI has an approval flow (plan QW6).
-    writes: bool = False
-    core_only: bool = False
-    # The feature keeps signed state under ASSISTANT_HARNESS_STATE_DIR, which app_env always sets.
-    harness_state: bool = False
-
-
-FEATURES = (
-    Feature("web_search", "ASSISTANT_WEB_SEARCH_ENABLED"),
-    Feature("files", "ASSISTANT_FILES_ENABLED", database=True),
-    Feature("ingestion", "ASSISTANT_INGESTION_ENABLED", ("files",), database=True),
-    Feature("retrieval", "ASSISTANT_RETRIEVAL_ENABLED", ("ingestion",), database=True),
-    Feature("grounded", "ASSISTANT_GROUNDED_ENABLED", ("retrieval",), database=True),
-    Feature("memory", "ASSISTANT_MEMORY_ENABLED", database=True),
-    Feature("workspace", "ASSISTANT_WORKSPACE_ENABLED"),
-    Feature(
-        "workspace_explain",
-        "ASSISTANT_WORKSPACE_EXPLAIN_ENABLED",
-        ("workspace",),
-        core_only=True,
-    ),
-    Feature(
-        "workspace_diagnose",
-        "ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED",
-        ("workspace",),
-        core_only=True,
-    ),
-    Feature("approval", "ASSISTANT_APPROVAL_ENABLED", ("workspace",)),
-    Feature(
-        "planning", "ASSISTANT_PLANNING_ENABLED", ("workspace",), harness_state=True
-    ),
-    Feature("patch", "ASSISTANT_PATCH_ENABLED", ("workspace", "approval"), writes=True),
-    Feature("checkpoint", "ASSISTANT_CHECKPOINT_ENABLED", ("patch",), writes=True),
-    Feature("checks", "ASSISTANT_CHECKS_ENABLED", ("checkpoint",), writes=True),
-    Feature(
-        "coding_workflow",
-        "ASSISTANT_CODING_WORKFLOW_ENABLED",
-        ("checks",),
-        writes=True,
-        core_only=True,
-    ),
-    Feature(
-        "coding_workflow_controls",
-        "ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED",
-        writes=True,
-    ),
-)
-# ASSISTANT_AGENT_LOOP is a three-mode setting, not an on/off flag: any other value, "0" and "1"
-# included, stops the app at start (apps/harness/main.py agent_mode), so preflight refuses it.
-AGENT_LOOP_KEY = "ASSISTANT_AGENT_LOOP"
-AGENT_LOOP_MODES = frozenset({"off", "propose", "auto"})
-# ASSISTANT_AGENT_ENGINE names the loop engine (ADR-212 D4): any value but o2|o3 stops the
-# app at start (apps/harness/main.py agent_engine), so preflight refuses it the same way.
-AGENT_ENGINE_KEY = "ASSISTANT_AGENT_ENGINE"
-AGENT_ENGINE_MODES = frozenset({"o2", "o3"})
-# ASSISTANT_O3_TEXT_WITH_CALLS (ADR-212 Amendment 1): answer|continue; any other value stops
-# the app at start (apps/harness/main.py agent_text_with_calls), so preflight refuses it.
-TEXT_WITH_CALLS_KEY = "ASSISTANT_O3_TEXT_WITH_CALLS"
-TEXT_WITH_CALLS_MODES = frozenset({"answer", "continue"})
-API_DOCS_KEY = "ASSISTANT_API_DOCS"
-# ASSISTANT_MEDIA_AI_LABEL (ADR-227 §7, owner decision O5 2026-12-18): off|metadata|visible,
-# unset or empty is off. Any other value, "0" and "1" included, stops the app at start
-# (apps/harness/assistant_flags.py media_ai_label), and so does metadata or visible without
-# ASSISTANT_MEDIA_SAFETY=1 (apps/harness/media_review.py media_label_mode); preflight refuses both.
-MEDIA_AI_LABEL_KEY = "ASSISTANT_MEDIA_AI_LABEL"
-MEDIA_AI_LABEL_MODES = frozenset({"", "off", "metadata", "visible"})
-MEDIA_SAFETY_KEY = "ASSISTANT_MEDIA_SAFETY"
-API_DOCS_VALUES = frozenset({"", "0", "1"})
-MODEL_STORE_KEY = "ASSISTANT_MODEL_STORE"
-OPEN_SOURCES_KEY = "ASSISTANT_SEARCH_OPEN_SOURCES"
-WEB_SEARCH_KEY = "ASSISTANT_WEB_SEARCH_ENABLED"
-# App-only switches the guard does not otherwise check. All but the last two are on only for
-# exactly "1"; the last two default on and treat any value but "0" or "1" as off with only a log
-# warning. The four media generation v2 kinds (ADR-227) are read by apps/harness/media_flags.py.
+# The switches only --features checks, because the app reads an unusable value as off instead of
+# stopping, and the choices among fixed values. WEB_AUTO_SESSION comes from stack.env.
 APP_FLAGS = {
-    "ASSISTANT_IMAGE_GENERATION_ENABLED": frozenset({"", "0", "1"}),
-    "ASSISTANT_AGENT_CREATE_TOOLS": frozenset({"", "0", "1"}),
-    "ASSISTANT_AGENT_IMAGE_TOOL": frozenset({"", "0", "1"}),
-    "ASSISTANT_RAG_DEPLOYMENT_ENABLED": frozenset({"", "0", "1"}),
-    "ASSISTANT_RAG_HYBRID": frozenset({"", "0", "1"}),
-    "ASSISTANT_IMAGE_EDIT": frozenset({"", "0", "1"}),
-    "ASSISTANT_VIDEO_GENERATION_ENABLED": frozenset({"", "0", "1"}),
-    # Lip sync was dropped (ADR-227 §16): only "off" is accepted, so an old line is noticed.
-    "ASSISTANT_LIPSYNC_ENABLED": frozenset({"", "0"}),
-    "ASSISTANT_DIALOGUE_VIDEO_ENABLED": frozenset({"", "0", "1"}),
-    "ASSISTANT_SPEECH_SYNTHESIS_ENABLED": frozenset({"", "0", "1"}),
-    # ADR-234: songs from the chat tool music.generate.
-    "ASSISTANT_MUSIC_GENERATION_ENABLED": frozenset({"", "0", "1"}),
-    # ADR-241: background sounds of a clip.
-    "ASSISTANT_SOUND_EFFECTS_ENABLED": frozenset({"", "0", "1"}),
-    # ADR-246: topic sites before search engines.
-    OPEN_SOURCES_KEY: frozenset({"", "0", "1"}),
-    "ASSISTANT_EXPRESSIVE_VOICES_ENABLED": frozenset({"", "0", "1"}),
-    "ASSISTANT_TALKING_FILM_ENABLED": frozenset({"", "0", "1"}),
+    name: switches.VALUES[switches.ONE]
+    for name, switch in switches.SWITCHES.items()
+    if switch.rule == switches.ONE and name != switches.WEB_AUTO_SESSION
+} | {
+    switches.IMAGE_MODEL: frozenset(
+        {"", *switches.SWITCHES[switches.IMAGE_MODEL].choices}
+    ),
     # ADR-227 WP15: the pinned video model (configs/video-model-<id>.json); empty is the default.
     "ASSISTANT_VIDEO_MODEL": frozenset({"", "wan22-i2v-a14b"}),
-    "ASSISTANT_LIPSYNC_MODEL": frozenset({""}),
-    # ADR-227 WP5/WP12: prompt translation + L0 screen, output safety substitute. The AI label
-    # (ASSISTANT_MEDIA_AI_LABEL) stops the app at start instead: see MEDIA_AI_LABEL_KEY.
-    "ASSISTANT_MEDIA_PROMPT_TRANSLATE": frozenset({"", "off", "always", "backend"}),
-    "ASSISTANT_MEDIA_PROMPT_UPSAMPLER": frozenset({"", "0", "1"}),
-    "ASSISTANT_MEDIA_SAFETY": frozenset({"", "0", "1"}),
-    "ASSISTANT_MEDIA_CORE_REVIEW_IMAGE": frozenset({"", "0", "1"}),
-    "ASSISTANT_WEB_FETCH_ENABLED": frozenset({"0", "1"}),
-    "ASSISTANT_KEEP_UPLOADS": frozenset({"0", "1"}),
-    # ADR-226: the image model; unset or empty is flux2-klein-4b, any other value leaves images off.
-    "ASSISTANT_IMAGE_MODEL": frozenset({"", "flux2-klein-4b", "flux3-klein"}),
     # ADR-227 WP14: real people in edits; empty is "consent" (the card on every edit).
     "ASSISTANT_IMAGE_EDIT_PEOPLE": frozenset({"", "consent", "off"}),
-    # ADR-228 exclusive GPU jobs; llama-pause also requires exactly "1".
-    "ASSISTANT_GPU_EXCLUSIVE_JOBS": frozenset({"", "0", "1"}),
 }
-# ADR-210 (P5) and ADR-211 (P5.1) switches, each off unless exactly "1". The app stops at start on any other
-# value (apps/harness/assistant_flags.py), so every preflight checks them, with the app's code.
-P5_FLAGS = {
-    "ASSISTANT_SKILLS_CLAUDE_DIR": "skills_claude_dir_flag_invalid",
-    "ASSISTANT_SKILL_CATALOG": "skill_catalog_flag_invalid",
-    "ASSISTANT_AGENT_TRANSFORM_TOOLS": "transform_tools_flag_invalid",
-    "ASSISTANT_AGENT_ROUTER": "agent_router_flag_invalid",
-    # ADR-211 (P5.1): the local decision layer.
-    "ASSISTANT_DECISION_LAYER": "decision_layer_flag_invalid",
-    # ADR-222: code.run on the user's files in the agent loop.
-    "ASSISTANT_AGENT_FILE_CODE": "agent_file_code_flag_invalid",
-    # ADR-230: file.edit_plan replaces code.run on files-layout turns.
-    "ASSISTANT_AGENT_EDIT_PLAN": "agent_edit_plan_flag_invalid",
-    # ADR-223: the read-only GPU telemetry block on /status.
-    "ASSISTANT_GPU_TELEMETRY": "gpu_telemetry_flag_invalid",
-    # ADR-232: Word files from the Vietnamese document template library.
-    "ASSISTANT_DOC_TEMPLATES": "doc_templates_flag_invalid",
-    "ASSISTANT_PICTURE_LOOK": "picture_look_flag_invalid",
-}
-P5_FLAG_VALUES = frozenset({"", "0", "1"})
+MODEL_STORE_KEY = "ASSISTANT_MODEL_STORE"
+# The write half of the coding features (patch, checks, workflow) needs these settings. It stays
+# refused until the web page has an approval flow (plan QW6).
+CODING_WRITE_KEYS = tuple(
+    sorted(
+        name
+        for name in switches.SETTINGS
+        if name == switches.CHECKPOINT_ROOT or name.startswith("ASSISTANT_CHECKS_")
+    )
+)
 # ADR-220 tailnet browser access, off unless exactly "1". The app stops at start on an invalid
 # flag, or with the flag on and a missing or malformed origin or login list
 # (apps/harness/tailnet.py); these rules mirror it so a preflight refuses the same values.
-TAILNET_ACCESS_KEY = "ASSISTANT_TAILNET_ACCESS"
+TAILNET_ACCESS_KEY = switches.TAILNET
 TAILNET_ORIGINS_KEY = "ASSISTANT_PUBLIC_ORIGINS"
 TAILNET_LOGINS_KEY = "ASSISTANT_TAILNET_LOGINS"
 TAILNET_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -315,20 +216,17 @@ TAILNET_ORIGIN = re.compile(
 TAILNET_LOGIN = re.compile(r"[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}")
 # ADR-229 `aevra-` keys for outside apps, off unless exactly "1". The app stops at start on an
 # invalid flag or, with it on, on a missing, unsafe or malformed key file (apps/harness/api_keys.py).
-API_KEYS_KEY = "ASSISTANT_API_KEYS"
+API_KEYS_KEY = switches.API_KEYS
 API_KEYS_FILE_KEY = "ASSISTANT_API_KEYS_FILE"
 API_KEYS_BYTES = 262144
-API_KEYS_DOCS_KEY = "ASSISTANT_API_KEYS_DOCS"
+API_KEYS_DOCS_KEY = switches.API_KEYS_DOCS
 # The Google connector (ADR-213 section 16): only 0, 1 or unset; anything else, empty included,
 # stops the app at start (apps/harness/connector_routes.py), so every preflight refuses it. When it
 # is 1, the app reads these private files at start and leaves the connector off (503) if one is
 # unusable, so preflight names the key of each missing or unsafe file. Values are never logged.
-CONNECTOR_GOOGLE_KEY = "ASSISTANT_CONNECTOR_GOOGLE_ENABLED"
-CONNECTOR_GOOGLE_VALUES = frozenset({"0", "1"})
-# Approval cards of the connector's create tools (ADR-213 section 18): same values and rule.
-CONNECTOR_ACTIONS_KEY = "ASSISTANT_CONNECTOR_ACTIONS_ENABLED"
+CONNECTOR_GOOGLE_KEY = switches.GOOGLE
 # The connector's X tools (ADR-213 section 19: send mail, delete an event, trash a file).
-CONNECTOR_DESTRUCTIVE_KEY = "ASSISTANT_CONNECTOR_DESTRUCTIVE_ENABLED"
+CONNECTOR_DESTRUCTIVE_KEY = switches.GOOGLE_DESTRUCTIVE
 GOOGLE_CLIENT_KEY = "ASSISTANT_GOOGLE_OAUTH_CLIENT_FILE"
 CONNECTOR_APPROLE_KEY = "ASSISTANT_CONNECTOR_VAULT_APPROLE_FILE"
 CONNECTOR_VAULT_ADDR_KEY = "ASSISTANT_CONNECTOR_VAULT_ADDR"
@@ -657,85 +555,44 @@ def read_common_env(path):
     return values
 
 
-def feature_flags(common):
-    """Split common.env feature flags into enabled names and refusals for values the app reads as off.
-
-    The app turns a feature on only for exactly "1"; unset, empty or "0" is off. Any other value is
-    also off in the app, which is rarely what the operator meant, so it is refused here by name.
-    """
-    enabled, refusals = set(), []
-    for feature in FEATURES:
-        value = common.get(feature.flag)
-        if value in (None, "", "0"):
-            continue
-        if value == "1":
-            enabled.add(feature.name)
-        else:
-            refusals.append(Refusal("feature_flag_invalid", {"feature": feature.name}))
-    return enabled, refusals
+def switch_refusals(common, *names):
+    """Refuse a switch value the app stops at start on; the refusal names the key, never the value."""
+    return [
+        Refusal(switches.SWITCHES[name].refusal, {"key": name})
+        for name in names
+        if not switches.usable(name, common.get(name))
+    ]
 
 
 def app_value_refusals(common):
-    """Refuse ASSISTANT_AGENT_LOOP, ASSISTANT_API_DOCS or ADR-210 flag values the app stops at start on (always checked)."""
-    refusals = []
-    value = common.get(AGENT_LOOP_KEY)
-    if value is not None and value not in AGENT_LOOP_MODES:
-        refusals.append(Refusal("agent_loop_flag_invalid", {"key": AGENT_LOOP_KEY}))
-    value = common.get(AGENT_ENGINE_KEY)
-    if value is not None and value not in AGENT_ENGINE_MODES:
-        refusals.append(Refusal("agent_engine_flag_invalid", {"key": AGENT_ENGINE_KEY}))
-    value = common.get(TEXT_WITH_CALLS_KEY)
-    if value is not None and value not in TEXT_WITH_CALLS_MODES:
-        refusals.append(
-            Refusal("o3_text_with_calls_flag_invalid", {"key": TEXT_WITH_CALLS_KEY})
-        )
-    value = common.get(API_DOCS_KEY)
-    if value is not None and value not in API_DOCS_VALUES:
-        refusals.append(Refusal("api_docs_flag_invalid", {"key": API_DOCS_KEY}))
-    value = common.get(MEDIA_AI_LABEL_KEY)
-    if value is not None and value not in MEDIA_AI_LABEL_MODES:
-        refusals.append(
-            Refusal("media_ai_label_flag_invalid", {"key": MEDIA_AI_LABEL_KEY})
-        )
-    elif value in ("metadata", "visible") and common.get(MEDIA_SAFETY_KEY) != "1":
-        refusals.append(
-            Refusal("media_ai_label_requires_safety", {"key": MEDIA_AI_LABEL_KEY})
-        )
-    for key, code in P5_FLAGS.items():
-        value = common.get(key)
-        if value is not None and value not in P5_FLAG_VALUES:
-            refusals.append(Refusal(code, {"key": key}))
-    value = common.get(CONNECTOR_GOOGLE_KEY)
-    if value is not None and value not in CONNECTOR_GOOGLE_VALUES:
-        refusals.append(
-            Refusal("connector_google_flag_invalid", {"key": CONNECTOR_GOOGLE_KEY})
-        )
-    value = common.get(CONNECTOR_ACTIONS_KEY)
-    if value is not None and value not in CONNECTOR_GOOGLE_VALUES:
-        refusals.append(
-            Refusal("connector_actions_flag_invalid", {"key": CONNECTOR_ACTIONS_KEY})
-        )
-    value = common.get(CONNECTOR_DESTRUCTIVE_KEY)
-    if value is not None and value not in CONNECTOR_GOOGLE_VALUES:
-        refusals.append(
-            Refusal(
-                "connector_destructive_flag_invalid", {"key": CONNECTOR_DESTRUCTIVE_KEY}
-            )
-        )
+    """Refuse the switch values the app stops at start on, old switches included (always checked)."""
+    refusals = [
+        Refusal("removed_switch_unsafe", {"key": name})
+        for name in switches.removed_lines(common)[1]
+    ]
+    refusals += switch_refusals(common, CONNECTOR_GOOGLE_KEY, CONNECTOR_DESTRUCTIVE_KEY)
     refusals.extend(tailnet_refusals(common))
     refusals.extend(api_key_refusals(common))
     return refusals
 
 
+def log_removed(stack, common):
+    """Name the common.env lines that no longer do anything; they may be deleted later."""
+    names = switches.removed_lines(common)[0]
+    if names:
+        LOGGER.warning(
+            "aevra_stack_switches_without_effect stack=%s keys=%s",
+            STACKS[stack],
+            ",".join(names),
+        )
+
+
 def api_key_refusals(common):
     """Refuse ADR-229 values the app stops at start on; refusals name the key, never a value."""
-    docs = common.get(API_KEYS_DOCS_KEY)
-    if docs is not None and docs not in P5_FLAG_VALUES:
-        return [Refusal("api_keys_docs_flag_invalid", {"key": API_KEYS_DOCS_KEY})]
-    value = common.get(API_KEYS_KEY)
-    if value is not None and value not in P5_FLAG_VALUES:
-        return [Refusal("api_keys_flag_invalid", {"key": API_KEYS_KEY})]
-    if value != "1":
+    refusals = switch_refusals(common, API_KEYS_DOCS_KEY, API_KEYS_KEY)
+    if refusals:
+        return refusals[:1]
+    if common.get(API_KEYS_KEY) != "1":
         return []
     data, refusal = private_config(
         common.get(API_KEYS_FILE_KEY, ""),
@@ -789,12 +646,9 @@ def tailnet_list_valid(value, pattern, limit, *, host=False):
 
 def tailnet_refusals(common):
     """Refuse ADR-220 values the app stops at start on; the refusal names the key, never the value."""
-    value = common.get(TAILNET_ACCESS_KEY)
-    if value is not None and value not in P5_FLAG_VALUES:
-        return [Refusal("tailnet_access_flag_invalid", {"key": TAILNET_ACCESS_KEY})]
-    if value != "1":
-        return []
-    refusals = []
+    refusals = switch_refusals(common, TAILNET_ACCESS_KEY)
+    if refusals or common.get(TAILNET_ACCESS_KEY) != "1":
+        return refusals
     origins = common.get(TAILNET_ORIGINS_KEY, "")
     if not tailnet_list_valid(origins, TAILNET_ORIGIN, 4, host=True):
         refusals.append(
@@ -813,9 +667,6 @@ def app_flag_refusals(common):
         for key, allowed in APP_FLAGS.items()
         if common.get(key) is not None and common[key] not in allowed
     ]
-    # ADR-246: the switch only changes how the web search finds pages.
-    if common.get(OPEN_SOURCES_KEY) == "1" and common.get(WEB_SEARCH_KEY) != "1":
-        refusals.append(Refusal("feature_flag_invalid", {"key": OPEN_SOURCES_KEY}))
     # ADR-226 §16: the app ignores a store that is not an absolute path. Whether the drive is
     # mounted is not checked: the app falls back to models/.
     store = common.get(MODEL_STORE_KEY) or ""
@@ -877,12 +728,35 @@ def ingestion_credentials_valid(data):
     )
 
 
-def config_refusals(common, enabled):
-    """Refusals for the private configuration files enabled features read at app startup."""
+def coding_refusals(common):
+    """Refuse coding features without a workspace, and their write half until the page can approve."""
+    if common.get(switches.WORKSPACE_CODING) != "1":
+        return []
     refusals = []
-    if "ingestion" in enabled:
+    if not common.get(switches.WORKSPACE_CONFIG):
+        refusals.append(
+            Refusal(
+                "feature_requires",
+                {
+                    "key": switches.WORKSPACE_CODING,
+                    "requires": switches.WORKSPACE_CONFIG,
+                },
+            )
+        )
+    refusals += [
+        Refusal("feature_needs_ui_approval", {"key": name})
+        for name in CODING_WRITE_KEYS
+        if common.get(name)
+    ]
+    return refusals
+
+
+def config_refusals(common):
+    """Refusals for the private configuration files the app reads at start, when they are named."""
+    refusals = []
+    if common.get(switches.INGESTION_CONFIG):
         data, refusal = private_config(
-            common.get("ASSISTANT_INGESTION_CONFIG_FILE"),
+            common[switches.INGESTION_CONFIG],
             "ingestion_config",
             max_bytes=INGESTION_CONFIG_BYTES,
             exact_mode=False,
@@ -893,9 +767,9 @@ def config_refusals(common, enabled):
             data
         ):
             refusals.append(Refusal("ingestion_config_invalid"))
-    if "workspace" in enabled:
+    if common.get(switches.WORKSPACE_CONFIG):
         _, refusal = private_config(
-            common.get("ASSISTANT_WORKSPACE_CONFIG_FILE"),
+            common[switches.WORKSPACE_CONFIG],
             "workspace_config",
             max_bytes=WORKSPACE_CONFIG_BYTES,
             exact_mode=True,
@@ -2138,10 +2012,11 @@ class Guard:
         return self.host.which("uv", self.app_pass_env()["PATH"])
 
     def check_features(self, stack):
-        """Refusals for the features common.env enables, so the app does not die at startup.
+        """Refusals for what the app's features need here, so the app does not die at startup.
 
-        Mirrors apps/api/storage/*.py: dependencies, DATABASE_URL, private config files, the Alembic
-        revision and grants, and the SearXNG and Qdrant listeners (probed by bind, never contacted).
+        Mirrors apps/api/storage/*.py: a feature is on when its DATABASE_URL or private config file
+        is set. Checks those, the Alembic revision and grants, and the SearXNG and Qdrant listeners
+        (probed by bind, never contacted).
         """
         path = self.settings.secrets_dir / "common.env"
         try:
@@ -2150,53 +2025,38 @@ class Guard:
         except (StackRefused, OSError):
             # check_files already reports an unusable common.env.
             return []
-        enabled, refusals = feature_flags(common)
-        refusals.extend(app_flag_refusals(common))
-        for feature in FEATURES:
-            if feature.name not in enabled:
-                continue
-            if feature.writes:
-                refusals.append(
-                    Refusal("feature_needs_ui_approval", {"feature": feature.name})
-                )
-            for need in feature.requires:
-                if need not in enabled:
-                    refusals.append(
-                        Refusal(
-                            "feature_requires",
-                            {"feature": feature.name, "requires": need},
-                        )
-                    )
-            if feature.harness_state:
-                refusals.extend(self.check_harness_state(stack))
-            if feature.core_only and stack != "core":
-                # The app starts and leaves the feature off (ADR-201 2.6); a shared common.env is fine.
-                LOGGER.warning(
-                    "aevra_stack_feature_inactive stack=%s feature=%s reason=profile_not_supported",
-                    STACKS[stack],
-                    feature.name,
-                )
-        database = [f.name for f in FEATURES if f.database and f.name in enabled]
-        url = common.get("DATABASE_URL")
+        refusals = app_flag_refusals(common) + coding_refusals(common)
+        url = common.get(switches.DATABASE)
         if url and not url.startswith(DATABASE_SCHEME):
             refusals.append(Refusal("database_url_invalid"))
-        elif database and not url:
-            refusals.extend(
-                Refusal("feature_requires_database", {"feature": name})
-                for name in database
-            )
-        elif database:
+        elif url:
+            enabled = {"files", "memory"}
+            if common.get(switches.INGESTION_CONFIG):
+                enabled.add("ingestion")
+                if self.host.port_free(QDRANT_PORT):
+                    refusals.append(
+                        Refusal("qdrant_unavailable", {"port": QDRANT_PORT})
+                    )
             refusals.extend(self.check_database(enabled, url))
-        refusals.extend(config_refusals(common, enabled))
-        if "web_search" in enabled and self.host.port_free(SEARXNG_PORT):
+        refusals.extend(config_refusals(common))
+        if common.get(switches.WORKSPACE_CONFIG):
+            # Planning keeps signed checkpoints under the harness state directory.
+            refusals.extend(self.check_harness_state(stack))
+        if self.host.port_free(SEARXNG_PORT):
             refusals.append(Refusal("searxng_unavailable", {"port": SEARXNG_PORT}))
-        if "ingestion" in enabled and self.host.port_free(QDRANT_PORT):
-            refusals.append(Refusal("qdrant_unavailable", {"port": QDRANT_PORT}))
+        if common.get(switches.WORKSPACE_CODING) == "1" and stack != "core":
+            # The app starts and leaves it off (ADR-201 2.6); a shared common.env is fine.
+            LOGGER.warning(
+                "aevra_stack_feature_inactive stack=%s key=%s reason=profile_not_supported",
+                STACKS[stack],
+                switches.WORKSPACE_CODING,
+            )
         if not refusals:
             LOGGER.info(
                 "aevra_stack_features stack=%s enabled=%s",
                 STACKS[stack],
-                ",".join(f.name for f in FEATURES if f.name in enabled) or "none",
+                ",".join(name for name in switches.SWITCHES if common.get(name) == "1")
+                or "none",
             )
         return refusals
 
@@ -2368,17 +2228,16 @@ class Guard:
         """The app environment the container had, plus the validated common.env values."""
         harness, voice, spool = self.state(stack)
         env = self.app_pass_env()
-        env.update(common)
+        # start_app already named the removed switches; the app need not repeat them.
+        env.update({k: v for k, v in common.items() if k not in switches.REMOVED})
         env.update(
             AEVRA_PROFILE=stack,
             AEVRA_MODEL_BASE_URL=MODEL_BASE_URL,
-            ASSISTANT_HARNESS_ENABLED="1",
             ASSISTANT_HARNESS_STATE_DIR=str(harness),
             ASSISTANT_AUTH_FILE=str(self.settings.principals),
             ASSISTANT_WEB_AUTO_SESSION=self.settings.values.get(
                 "AEVRA_WEB_AUTO_SESSION", "1"
             ),
-            ASSISTANT_ATTACHMENTS_ENABLED="1",
             # Raw uploads (up to 50 MiB) spool here on disk, not in the RAM-backed TMPDIR below.
             ASSISTANT_ATTACHMENTS_SPOOL_DIR=str(spool),
             ASSISTANT_VOICE_ENABLED=enabled,
@@ -2458,6 +2317,7 @@ class Guard:
         late = app_value_refusals(common)
         if late:
             raise StackFailed(late[0].code)
+        log_removed(stack, common)
         uv = self.uv()
         if not uv:
             raise StackFailed("uv_missing")
@@ -2859,8 +2719,9 @@ class Guard:
         except StackRefused as error:
             refusals.extend(error.refusals)
             common = {}
-        if common.get(EXCLUSIVE_KEY) != "1":
-            refusals.append(Refusal("exclusive_jobs_disabled", {"key": EXCLUSIVE_KEY}))
+        names = ",".join(EXCLUSIVE_KEYS)
+        if not any(common.get(key) == "1" for key in EXCLUSIVE_KEYS):
+            refusals.append(Refusal("exclusive_jobs_disabled", {"keys": names}))
         state, record = read_gpu_state(self.gpu_state_path())
         if state == "invalid":
             refusals.append(Refusal("gpu_state_invalid"))
@@ -2900,14 +2761,17 @@ class Guard:
         elif unit.active != "active":
             refusals.append(Refusal("app_unit_not_active", {"unit": unit_name(stack)}))
         else:
-            # The running app must have read the flag, or it would not fail fast while paused.
-            value = self.host.unit_env_value(unit_name(stack), EXCLUSIVE_KEY, env)
-            if value is None:
+            # The running app must have one of them on, or it would not fail fast while paused.
+            values = [
+                self.host.unit_env_value(unit_name(stack), key, env)
+                for key in EXCLUSIVE_KEYS
+            ]
+            if None in values:
                 refusals.append(
                     Refusal("app_environment_unreadable", {"unit": unit_name(stack)})
                 )
-            elif value != "1":
-                refusals.append(Refusal("app_flag_not_loaded", {"key": EXCLUSIVE_KEY}))
+            elif "1" not in values:
+                refusals.append(Refusal("app_flag_not_loaded", {"keys": names}))
         own = self.app_gpu_mib(stack)
         aevra = self.aevra_gpu_mib()
         try:
@@ -3405,7 +3269,7 @@ def parser():
         command.add_argument(
             "--features",
             action="store_true",
-            help="also check the prerequisites of the features common.env enables",
+            help="also check what the app's features need on this machine",
         )
     sub.add_parser(
         "status", help="show which stack runs and the host headroom"
@@ -3444,6 +3308,9 @@ def main(argv=None, *, host=None, environ=None, project=PROJECT):
             refusals = guard.preflight(args.stack, features=args.features)
             if refusals:
                 raise StackRefused(refusals)
+            log_removed(
+                args.stack, read_common_env(settings.secrets_dir / "common.env")
+            )
             LOGGER.info("aevra_stack_preflight stack=%s ready=1", STACKS[args.stack])
             return EXIT_OK
         if args.command == "config":

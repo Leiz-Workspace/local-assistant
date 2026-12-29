@@ -71,7 +71,7 @@ test("the paused banner names the job and the expected return time", () => {
 });
 
 test("pausing, resuming, an unknown end and a failed resume each have their own text", () => {
-  assert.match(gpuBanner(state({ mode: "pausing", job_kind: "lipsync" })).text, /Đang tạm dừng CORE để nhường GPU cho lip sync/);
+  assert.match(gpuBanner(state({ mode: "pausing", job_kind: "image_edit" })).text, /Đang tạm dừng CORE để nhường GPU cho sửa ảnh/);
   assert.match(gpuBanner(state({ mode: "resuming" })).text, /Đang khởi động lại CORE/);
   assert.match(gpuBanner(state({ mode: "paused" })).text, /một tác vụ GPU.*tới khi tác vụ xong/);
   const failed = gpuBanner(state({ mode: "failed" }));

@@ -339,10 +339,10 @@ test("export carries compact records without their conversation id; import remap
   assert.deepEqual(usage.categories.map((item) => item.id), ["messages", "skills"]);
   assert.deepEqual(usage.categories[0].children, [{ id: "history", tokens: 4, pairs: 1 }]);
   assert.equal("pairs" in usage.categories[0], false);
-  // ADR-210 §6.4 / §10.4: the skill catalog sub-row and the router row survive, closed.
-  assert.deepEqual(usage.categories[1].children, [{ id: "skill_catalog", tokens: 6 }]);
-  assert.deepEqual(usage.decision, { input_tokens: 50, tools_tokens: 20, skill_catalog_tokens: 6 });
-  assert.deepEqual(usage.router, { prompt_n: 120, cache_n: 100, completion_n: 9, seconds: 0.4 });
+  // Rows no turn measures any more (the skill catalog and the step-0 router) are dropped.
+  assert.equal(JSON.stringify(usage).includes("skill_catalog"), false);
+  assert.deepEqual(usage.decision, { input_tokens: 50, tools_tokens: 20 });
+  assert.equal("router" in usage, false);
   assert.equal("note" in usage, false);
   assert.deepEqual(byOld.get("p2").context.compact, { applied: true, summary_tokens: 30, covered_pairs: 1 });
   assert.equal(byOld.get("p2").context.fallback_dropped_pairs, 2);

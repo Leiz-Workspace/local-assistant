@@ -1,4 +1,4 @@
-"""Load explicitly enabled private workspace specifications without implicit roots, credential lookup or repository execution."""
+"""Load explicitly configured private workspace specifications without implicit roots, credential lookup or repository execution."""
 
 import json
 import logging
@@ -108,12 +108,12 @@ def load_workspace_catalog(path):
 
 
 async def initialize_workspace_service():
-    """Keep default startup inert and fail closed on enabled but unavailable private configuration."""
-    if os.environ.get("ASSISTANT_WORKSPACE_ENABLED", "0") != "1":
-        logger.info("workspace_disabled")
+    """Stay inert without a configuration file and fail closed on one that cannot be used."""
+    path = os.environ.get("ASSISTANT_WORKSPACE_CONFIG_FILE")
+    if not path:
+        logger.info("workspace_unavailable reason=no_config")
         return None
     try:
-        path = os.environ.get("ASSISTANT_WORKSPACE_CONFIG_FILE")
         catalog = await file_io(load_workspace_catalog, path)
     except Exception:
         logger.error("workspace_configuration_unavailable")

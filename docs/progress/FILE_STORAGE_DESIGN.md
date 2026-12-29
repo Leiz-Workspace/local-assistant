@@ -220,7 +220,7 @@ The isolated verifier now handles every allowed format from a sealed FD. [ADR-02
 
 ## 14. D17-T04 HTTP and root identity checkpoint — 2026-10-18
 
-Authenticated direct-loopback POST reservation, raw PUT, list/detail/download/delete are implemented behind `ASSISTANT_FILES_ENABLED=1`; default remains disabled. Explicit DTOs hide internal keys/leases/owner overrides. Service joins offloaded I/O on cancellation, preserves FD locks through fenced publication, uses per-reservation policy, enforces idle/wall deadlines and serves only size/hash-verified ready bytes. Delete returns 202 while physical cleanup is pending and 204 only after purge/release.
+Authenticated direct-loopback POST reservation, raw PUT, list/detail/download/delete are implemented; they come on with `DATABASE_URL` and `ASSISTANT_AUTH_FILE` (the switch was removed by ADR-248). Explicit DTOs hide internal keys/leases/owner overrides. Service joins offloaded I/O on cancellation, preserves FD locks through fenced publication, uses per-reservation policy, enforces idle/wall deadlines and serves only size/hash-verified ready bytes. Delete returns 202 while physical cleanup is pending and 204 only after purge/release.
 
 [ADR-023](../ADR/023-file-http-and-cancellation.md) specifies the HTTP/FD/cancellation protocol. [ADR-024](../ADR/024-storage-root-identity.md) binds immutable snapshots to a durable private `.storage-namespace` marker, scopes runtime journal/recovery and rejects startup against a wrong root for outstanding current-principal allocations. This closes wrong-root quota release without modifying V002. Restore must preserve namespace and principal UUIDs explicitly.
 

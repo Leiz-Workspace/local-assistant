@@ -537,7 +537,7 @@ def test_settings_parsing():
 
 def test_worker_environment_is_credential_free(monkeypatch):
     monkeypatch.setenv("VAULT_TOKEN", "private-vault")
-    monkeypatch.setenv("ASSISTANT_RAG_PASSIVE", "1")
+    monkeypatch.setenv("ASSISTANT_RAG_AUTO_INDEX", "1")
     env = module.worker_environment()
     assert "VAULT_TOKEN" not in env and not any(
         key.startswith("ASSISTANT_") for key in env
@@ -598,9 +598,7 @@ def rag_client(tmp_path, monkeypatch, *, base=None, encoder=RecordingQueryEmbedd
     if base is not None:
         monkeypatch.setattr(test_agent_create_tools, "FastAPI", lambda: base)
     RecordingQueryEmbedding.created.clear()
-    client, _ = agent_client(
-        tmp_path, monkeypatch, [answer("Xong.")], documents=False, image=False
-    )
+    client, _ = agent_client(tmp_path, monkeypatch, [answer("Xong.")])
     return client
 
 
@@ -631,7 +629,7 @@ def test_lifespan_prewarm_can_be_switched_off(auth_settings, tmp_path, monkeypat
 
 
 def base_with_retrieval(encoder, services):
-    """Mimic the base API lifespan owning a RetrievalService (ASSISTANT_RETRIEVAL_ENABLED=1)."""
+    """Mimic the base API lifespan owning a RetrievalService (on with the ingestion configuration)."""
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
 

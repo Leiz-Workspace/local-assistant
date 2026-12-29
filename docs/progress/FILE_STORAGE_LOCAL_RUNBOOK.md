@@ -6,12 +6,11 @@
 
 Use the existing PostgreSQL/Vault and one API worker bound directly to `127.0.0.1`. Follow the credential delivery in [conversation runbook](CONVERSATION_API_LOCAL_RUNBOOK.md): runtime receives app `DATABASE_URL` and protected digest-only `ASSISTANT_AUTH_FILE`, never an operator Vault token. Current app/API credentials already exist in Vault under `secret/server/local-assistant/postgresql` and `secret/server/local-assistant/api`; migration identity is separate. Token rotation must preserve principal UUIDs.
 
-File resources initialize only with `ASSISTANT_FILES_ENABLED=1`, revision V002 and matching principal/root bindings. `ASSISTANT_FILES_ROOT` defaults to `ai/data/files`; keep it dedicated, 0700, with private 0600 payloads/namespace marker. Changing to another empty root while these principals have allocations fails startup. Do not delete/replace `.storage-namespace` or persistent resource-lock directories.
+File resources initialize with `DATABASE_URL` and `ASSISTANT_AUTH_FILE` (no switch of their own since ADR-248), a reviewed revision from V002 on and matching principal/root bindings. `ASSISTANT_FILES_ROOT` defaults to `ai/data/files`; keep it dedicated, 0700, with private 0600 payloads/namespace marker. Changing to another empty root while these principals have allocations fails startup. Do not delete/replace `.storage-namespace` or persistent resource-lock directories.
 
 After secure app-credential delivery, from `ai/`:
 
 ```sh
-ASSISTANT_FILES_ENABLED=1 \
 ASSISTANT_AUTH_FILE="$PWD/data/auth/principals.json" \
 ASSISTANT_FILES_ROOT="$PWD/data/files" \
 uv run uvicorn apps.api.main:app --host 127.0.0.1 --port 8000 --workers 1
@@ -200,18 +199,18 @@ T02 accepted2026-10-19 after full914 PASS/120.13s,0 SKIP. File startup now accep
 
 **Purpose:** Record the accepted T03 integration and supersede earlier open-worker status without rewriting historical results.
 
-Indexing remains off by default. [INCREMENTAL_INGESTION.md](INCREMENTAL_INGESTION.md) defines `ASSISTANT_INGESTION_ENABLED` and the owner-only operator credential/ownership JSON file; no such production file/collection was provisioned during acceptance. API reads no Vault root material. Explicit authenticated `POST /api/v1/files/{file_id}/index?max_bytes=256` and owner-scoped job status reuse existing source/root/auth contracts; `/chunks` default2048 remains unchanged. Do not silently truncate token overflow. Disable/drain ingestion before closing file resources or maintenance; retain source/journal/vector ownership for forward repair. Existing0004 includes no extra migration in T03. Final979 PASS/0 SKIP, cleaned probes and no residual encoder/advisory lock.
+Indexing remains off by default. [INCREMENTAL_INGESTION.md](INCREMENTAL_INGESTION.md) defines the setting that turns it on, `ASSISTANT_INGESTION_CONFIG_FILE`, and the owner-only operator credential/ownership JSON file; no such production file/collection was provisioned during acceptance. API reads no Vault root material. Explicit authenticated `POST /api/v1/files/{file_id}/index?max_bytes=256` and owner-scoped job status reuse existing source/root/auth contracts; `/chunks` default2048 remains unchanged. Do not silently truncate token overflow. Disable/drain ingestion before closing file resources or maintenance; retain source/journal/vector ownership for forward repair. Existing0004 includes no extra migration in T03. Final979 PASS/0 SKIP, cleaned probes and no residual encoder/advisory lock.
 
 ## D26 local retrieval checkpoint — 2026-10-19
 
 **Purpose:** Record separately verified source-revalidated retrieval while preserving earlier model/indexing acceptance.
 
-`ASSISTANT_RETRIEVAL_ENABLED=1` requires already enabled approved ingestion/files and existing owned collection. Default is0; no new secret/bootstrap/configuration file. Strict authenticated loopback POST `/api/v1/retrieval/search` accepts query/top_k/optional file UUID narrowing; unknown caller ACL/filter/model inputs are rejected. The exact instructed512-token cap remains; no truncation or fallback. Read [RETRIEVAL.md](RETRIEVAL.md) for underfilled candidate budgets and delivery fencing. Disable/drain retrieval before ingestion, files or pool maintenance. D26 accepted locally with1030 PASS/0 SKIP, clean state; production flags remain disabled.
+Retrieval comes on with ingestion (ADR-248) and requires the existing owned collection; no new secret/bootstrap/configuration file. Strict authenticated loopback POST `/api/v1/retrieval/search` accepts query/top_k/optional file UUID narrowing; unknown caller ACL/filter/model inputs are rejected. The exact instructed512-token cap remains; no truncation or fallback. Read [RETRIEVAL.md](RETRIEVAL.md) for underfilled candidate budgets and delivery fencing. Disable/drain retrieval before ingestion, files or pool maintenance. D26 accepted locally with1030 PASS/0 SKIP, clean state; production flags remain disabled.
 
 
 ## D28 grounded answers — acceptance running
 
-`ASSISTANT_GROUNDED_ENABLED=1` additionally requires already enabled approved dense retrieval. Default0 creates no grounded resources. Authenticated local `POST /api/v1/grounded/answer` accepts query/top_k1–3/optional owned-file narrowing. The model may select opaque evidence IDs and exact quotes; it cannot supply authoritative file IDs/offsets: see [D28 guide](D28_GROUNDED_GENERATION.md) for opaque evidence IDs, exact quotes, native field spans, uncertainty and explicit semantic/privacy limits. Grounded operations must drain before retrieval/ingestion/files/pool maintenance. Source/vector/model/configuration choices remain unchanged; no production flag or collection was enabled. Focused82+TCP1 PASS; full regression and final acceptance pending.
+Grounded answers come on with dense retrieval (ADR-248). Authenticated local `POST /api/v1/grounded/answer` accepts query/top_k1–3/optional owned-file narrowing. The model may select opaque evidence IDs and exact quotes; it cannot supply authoritative file IDs/offsets: see [D28 guide](D28_GROUNDED_GENERATION.md) for opaque evidence IDs, exact quotes, native field spans, uncertainty and explicit semantic/privacy limits. Grounded operations must drain before retrieval/ingestion/files/pool maintenance. Source/vector/model/configuration choices remain unchanged; no production flag or collection was enabled. Focused82+TCP1 PASS; full regression and final acceptance pending.
 
 
 **D28 final update — 2026-10-19:** Local opt-in grounded generation PASS: full1334/1387.90s plus2 additional native-field tests/1.21s,0 SKIP;1336 unique tests across checkpoints, not one1336 full invocation. [Acceptance](../evidence/d28-grounded-acceptance.json), [guide](D28_GROUNDED_GENERATION.md), clean audit. Original models/source/schema/configuration preserved; production remains off. D29 memory contract NEXT. Earlier running-status paragraphs are historical checkpoints.

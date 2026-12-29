@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from apps.api.voice_admission import ManagedGPUCalls
 from apps.api.voice_identity import IdentityDenied, VoiceIdentity
 from apps.api.voice_routes import HEADERS, routes
+from src.application.services import switches
 from src.application.services.gpu_admission import (
     AdmissionBusy,
     CorePaused,
@@ -117,11 +118,14 @@ def create_app():
     """Return the unchanged original main app unless the owner explicitly enables evaluated voice composition."""
     from apps.api.main import app as base
 
-    value = os.environ.get("ASSISTANT_VOICE_ENABLED", "0")
-    if value == "0":
+    try:
+        requested = switches.enabled(switches.VOICE)
+    except RuntimeError:
+        raise RuntimeError("voice_requires_explicit_single_worker") from None
+    if not requested:
         LOGGER.info("main_voice_disabled")
         return base
-    if value != "1" or os.environ.get("WEB_CONCURRENCY", "1") != "1":
+    if os.environ.get("WEB_CONCURRENCY", "1") != "1":
         raise RuntimeError("voice_requires_explicit_single_worker")
     auth_file = os.environ.get("ASSISTANT_AUTH_FILE")
     manifest = os.environ.get("ASSISTANT_VOICE_MANIFEST")

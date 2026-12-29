@@ -34,6 +34,7 @@ from apps.harness.inference import IncompleteCompletion
 from apps.harness.routes import ClosingStreamingResponse
 from apps.harness.service import CorePausedError
 from apps.branding.identity import brand_index, resource
+from src.application.services import switches
 from src.application.services.special_literals import (
     SpecialLiteralsStale,
     require_current_binding,
@@ -548,16 +549,16 @@ def register_browser(app, *, asset_root=ASSETS):
                 request.state.tailnet_origin = "https://" + request.headers.get(
                     "host", ""
                 )
-                response = await call_next(request)
-                if request.method not in {"GET", "HEAD"} and response.status_code < 400:
-                    if (
-                        request.headers.get("origin")
-                        != "https://" + request.headers.get("host", "")
-                        or request.headers.get("x-harness-ui") != "1"
-                    ):
-                        response = JSONResponse(
-                            {"detail": {"code": "ui_csrf_required"}}, status_code=403
-                        )
+                if request.method not in {"GET", "HEAD"} and (
+                    request.headers.get("origin") != request.state.tailnet_origin
+                    or request.headers.get("x-harness-ui") != "1"
+                ):
+                    # Judged before the route runs, so a refused write never happens.
+                    response = JSONResponse(
+                        {"detail": {"code": "ui_csrf_required"}}, status_code=403
+                    )
+                else:
+                    response = await call_next(request)
                 if not request.url.path.startswith("/api/"):
                     response.headers.update(SECURITY)
                     if "content-security-policy" not in response.headers:
@@ -791,7 +792,7 @@ def register_browser(app, *, asset_root=ASSETS):
     @app.post("/ui/session/bootstrap")
     async def bootstrap_session(request: Request):
         """Create a browser session for the local web container without exposing a bearer token."""
-        if os.environ.get("ASSISTANT_WEB_AUTO_SESSION") != "1":
+        if not switches.enabled(switches.WEB_AUTO_SESSION):
             raise HTTPException(403, detail={"code": "auto_session_disabled"})
         remote = getattr(request.state, "tailnet_origin", None) is not None
         if not remote:

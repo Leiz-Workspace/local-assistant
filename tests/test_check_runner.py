@@ -369,7 +369,9 @@ def test_actual_pinned_ruff_works_with_thread_only_filter_and_ignores_noqa(nativ
     existing = next(
         (
             path
-            for path in (Path.home() / ".cache/uv/archive-v0").glob("*/bin/ruff")
+            for path in (Path.home() / ".cache/uv/archive-v0")
+            .resolve()
+            .glob("*/bin/ruff")
             if hashlib.sha256(path.read_bytes()).hexdigest() == expected
         ),
         None,

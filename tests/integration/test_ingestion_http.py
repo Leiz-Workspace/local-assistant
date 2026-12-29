@@ -17,14 +17,13 @@ from src.infrastructure.database.connection import (
     create_session_factory,
 )
 from src.infrastructure.qdrant_ingestion import QdrantIngestion
+from tests.private_roots import ask_for_database, without_memory_service
 
 
 @pytest.fixture
 def ingest_client(auth_settings, tmp_path, monkeypatch):
     """Enable actual runtime wiring against only a fresh owned removable physical vector probe."""
-    if not os.environ.get("DATABASE_URL") or not os.environ.get(
-        "LOCAL_ASSISTANT_QDRANT_PROBE_KEY"
-    ):
+    if not ask_for_database() or not os.environ.get("LOCAL_ASSISTANT_QDRANT_PROBE_KEY"):
         pytest.skip("existing PostgreSQL/Qdrant acceptance credentials not configured")
     from apps.api.storage import ingestion
 
@@ -34,9 +33,8 @@ def ingest_client(auth_settings, tmp_path, monkeypatch):
     path = tmp_path / "ingestion.json"
     path.write_text(json.dumps(dict(owner_id=str(owner), api_key=key)))
     path.chmod(0o600)
-    monkeypatch.setenv("ASSISTANT_FILES_ENABLED", "1")
+    without_memory_service(monkeypatch)
     monkeypatch.setenv("ASSISTANT_FILES_ROOT", str(tmp_path / "blobs"))
-    monkeypatch.setenv("ASSISTANT_INGESTION_ENABLED", "1")
     monkeypatch.setenv("ASSISTANT_INGESTION_CONFIG_FILE", str(path))
     selection = None
 

@@ -118,9 +118,7 @@ async def test_the_answer_step_does_not_read_the_unseen_draft(core, fails):
         answer_reply("Xong."),
     ]
     registry = Creates(core["executed"], effect="A", names=("doc.create_docx",))
-    result = await o3_loop(core["inference"], registry, text_with_calls="continue").run(
-        MESSAGES
-    )
+    result = await o3_loop(core["inference"], registry).run(MESSAGES)
     # After a failed file the answer always says that there is none (ADR-233).
     assert result.answer.startswith("Xong.") and len(core["executed"]) == 1
     assert ("chưa tạo được tệp Word" in result.answer) is fails

@@ -24,14 +24,6 @@ from src.application.services.media_safety import (
 )
 from src.application.services.search_pipeline import unique_pairs
 
-MODE_ENV = "ASSISTANT_MEDIA_PROMPT_TRANSLATE"
-UPSAMPLER_ENV = "ASSISTANT_MEDIA_PROMPT_UPSAMPLER"
-# off: legacy behaviour (the /image SD 1.5 rewrite only); always: every media prompt is
-# translated and screened; backend: screened always, but a multilingual backend gets the
-# owner's own words (the A/B arm of MODEL-EVAL-IMG-001 only). With ASSISTANT_MEDIA_SAFETY=1
-# and this flag off, generation jobs still get a screen-only call (target "check").
-MODES = ("off", "always", "backend")
-MODE_VALUES = frozenset({"", *MODES})
 SOURCE_CHARS = 6000
 MAX_PROMPT_CHARS = 2400
 MIN_PROMPT_CHARS = 3
@@ -130,23 +122,8 @@ TARGETS = {
         "its motion and the camera movement over a few seconds, the setting, the lighting "
         "and the style, at most 150 words.",
     ),
-    "lipsync": PromptTarget(
-        "lipsync",
-        60,
-        False,
-        "one short English description of the speaking person's expression and head "
-        "motion, at most 40 words.",
-    ),
-    # Words to be spoken (speech, lip sync without a prompt): screened, never rewritten.
-    "screen": PromptTarget(
-        "screen",
-        0,
-        False,
-        'the single character "-": these words will be spoken aloud as written and are '
-        "never rewritten.",
-    ),
-    # Screen only (ASSISTANT_MEDIA_SAFETY=1 with translation off): the owner's prompt goes to
-    # the backend unchanged, but the L0 verdict is still required before any worker runs.
+    # Screen only: the owner's words go on unchanged, but the L0 verdict is still required
+    # before any worker runs.
     "check": PromptTarget(
         "check",
         0,
@@ -161,14 +138,12 @@ TARGETS = {
 }
 UPSAMPLE_TARGETS = frozenset({"upsample_t2i", "upsample_i2i"})
 # Targets whose answer is only the L0 verdict; the owner's words are never rewritten.
-SCREEN_TARGETS = frozenset({"screen", "check"})
+SCREEN_TARGETS = frozenset({"check"})
 KIND_TARGETS = {
     "image_edit": "edit",
     "video": "video",
     # The script writer reads the user's own words (ADR-235); here they are only screened.
     "dialogue": "check",
-    "lipsync": "lipsync",
-    "speech": "screen",
 }
 
 
@@ -197,13 +172,6 @@ class PromptOutcome:
     words: int
     quotes: int
     restored: int
-
-
-def read_mode(value):
-    """Return the translation mode for one flag value; anything unknown is None (invalid)."""
-    if value is None or value == "":
-        return "off"
-    return value if value in MODES else None
 
 
 def ascii_text(text):
@@ -248,7 +216,7 @@ def target_for(kind, *, prompt_language="en", upsampler=False, upsampler_i2i=Fal
     """Choose the prompt target for a kind and the backend's declared prompt language.
 
     An English-only image backend (SD 1.5) gets the SD 1.5 target; a multilingual one (FLUX)
-    gets the FLUX target, or the BFL upsampler when that mode is on and its text is loaded.
+    gets the BFL upsampler when its text is loaded, else the plain FLUX target.
     An edit for a multilingual backend gets BFL's edit (i2i) upsampler when its text is loaded.
     """
     if kind == "image":
@@ -343,8 +311,6 @@ def kind_label(kind):
         "image_edit": "image edit",
         "video": "video",
         "dialogue": "video of a conversation between invented people",
-        "lipsync": "lip sync",
-        "speech": "speech",
     }[kind]
 
 
@@ -400,16 +366,3 @@ def parse_reply(raw, *, target, source, kind, consent=False, words=None):
     ):
         raise MediaPromptError("media_prompt_failed")
     return PromptOutcome(prompt, True, target, category, count, len(segments), restored)
-
-
-def untranslated(source, *, target):
-    """Return the outcome that keeps the owner's words (backend mode, multilingual model).
-
-    The screen still ran; the prompt is the collapsed source, at most 2400 characters.
-    """
-    count = len(source.split())
-    if len(source) > MAX_PROMPT_CHARS:
-        raise MediaPromptError("media_prompt_failed")
-    return PromptOutcome(
-        source, False, target, "none", count, len(quoted_segments(source)), 0
-    )

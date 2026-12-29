@@ -239,6 +239,8 @@ async def test_pool_disposal(monkeypatch):
     monkeypatch.setattr(lifecycle, "PoolTelemetry", lambda engine: observer)
     monkeypatch.setattr(lifecycle, "create_session_factory", lambda value: object())
     monkeypatch.setattr(lifecycle, "ConversationService", lambda factory: service)
+    for name in ("initialize_file_service", "initialize_memory_service"):
+        monkeypatch.setattr(lifecycle, name, AsyncMock(return_value=None))
     with pytest.raises(RuntimeError, match="test failure"):
         async with lifecycle.conversation_lifespan(app):
             assert app.state.conversation_service is service

@@ -1,22 +1,21 @@
-"""Initialize separately default-off finite coding workflows only with matching live checkpoint/check/approval/workspace dependencies."""
+"""Initialize default-off finite coding workflows only with matching live checkpoint/check/approval/workspace dependencies."""
 
 import logging
-import os
 
 from apps.api.core.deployment import active_profile
 from apps.api.services.checkpoint_patches import CheckpointPatchService
 from apps.api.services.checks import CheckService
-from apps.api.services.coding_workflows import CodingWorkflowService
 from apps.api.services.controlled_coding_workflows import (
     ControlledCodingWorkflowService,
 )
+from apps.api.storage.coding_switch import coding_enabled
 
 logger = logging.getLogger(__name__)
 
 
 async def initialize_coding_workflow_service(workspace, approvals, patches, checks):
     """Bind the established CORE adapter and existing native services without opening roots, loading a model or creating approvals."""
-    if os.environ.get("ASSISTANT_CODING_WORKFLOW_ENABLED", "0") != "1":
+    if not coding_enabled() or checks is None:
         logger.info("coding_workflow_disabled")
         return None
     if (
@@ -45,11 +44,8 @@ async def initialize_coding_workflow_service(workspace, approvals, patches, chec
             "coding_workflow_refused profile=%s code=profile_not_supported", profile
         )
         return None
-    service_type = (
-        ControlledCodingWorkflowService
-        if os.environ.get("ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED", "0") == "1"
-        else CodingWorkflowService
+    service = ControlledCodingWorkflowService(
+        workspace, approvals, patches, checks, profile=profile
     )
-    service = service_type(workspace, approvals, patches, checks, profile=profile)
     logger.info("coding_workflow_initialized")
     return service

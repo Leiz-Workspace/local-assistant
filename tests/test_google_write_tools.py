@@ -29,7 +29,6 @@ from src.infrastructure.google_connectors.runtime import (
 )
 from tests.test_agent_create_tools import ReadyTools, Scripted, answer, call
 from tests.test_connector_actions import (
-    ACTIONS_ENV,
     CONVERSATION,
     PREFIX,
     actions_client,
@@ -272,7 +271,7 @@ async def test_the_registry_never_runs_a_w_tool_and_the_loop_stops_for_approval(
     args = {"spreadsheet_id": FILE_ID, "range": "A1:A1", "values_csv": "1"}
     inference = Scripted([call("google.sheets.update_range", args), answer("Xong.")])
     with pytest.raises(AgentError) as stopped:
-        await AgentLoop(inference, registry, mode="auto").run(
+        await AgentLoop(inference, registry).run(
             [{"role": "user", "content": "cập nhật google sheet doanh thu"}]
         )
     assert stopped.value.code == "approval_required"
@@ -2564,7 +2563,7 @@ def test_without_the_destructive_flag_no_x_tool_is_offered(
     assert google.requests == []
 
 
-def test_flags_off_keep_the_catalog_byte_identical_and_offer_no_w_or_x_tool(
+def test_a_read_only_runtime_keeps_the_catalog_byte_identical_and_offers_no_w_or_x_tool(
     auth_settings, tmp_path, monkeypatch
 ):
     catalogs, full = {}, {}
@@ -2581,15 +2580,13 @@ def test_flags_off_keep_the_catalog_byte_identical_and_offer_no_w_or_x_tool(
         )
         inference.actions = [answer("Xong."), answer("Xong.")]
         offered = []
-        original = inference.action
+        original = inference.agent_call
 
-        async def action(messages, *, catalog=(), _original=original, **options):
-            offered.append(
-                json.dumps(list(catalog), ensure_ascii=False, sort_keys=True)
-            )
-            return await _original(messages, catalog=catalog, **options)
+        async def agent_call(messages, *, tools=(), _original=original, **options):
+            offered.append(json.dumps(list(tools), ensure_ascii=False, sort_keys=True))
+            return await _original(messages, tools=tools, **options)
 
-        inference.action = action
+        inference.agent_call = agent_call
         with client:
             runtime = app.state.connector_runtime
             assert runtime.allow_actions is (mode != "off")
@@ -2641,7 +2638,6 @@ def test_a_bad_destructive_flag_value_stops_composition(monkeypatch, value):
     from apps.harness.main import compose
 
     monkeypatch.setenv(DESTRUCTIVE_ENV, value)
-    monkeypatch.delenv(ACTIONS_ENV, raising=False)
     with pytest.raises(RuntimeError, match="connector_destructive_flag_invalid"):
         compose(FastAPI())
     assert connector_destructive_requested({}) is False

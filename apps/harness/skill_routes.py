@@ -1,7 +1,7 @@
 """SKILL.md skill routes (ADR-210 §7.1): list every scope, view one file, write user scope.
 
 Only ``user`` skills (the owner's config folder) can be created, replaced or removed here;
-``workspace`` and ``claude`` skills are read-only through Aevra. A skill grants nothing, and
+``workspace`` skills are read-only through Aevra. A skill grants nothing, and
 the text returned by these routes never reaches the model from here.
 """
 
@@ -34,7 +34,6 @@ STATUS = {
     "skill_name_mismatch": 422,
     "skill_too_large": 413,
     "skill_legacy": 422,
-    "skill_path_invalid": 422,
 }
 # The PUT body: exactly these keys (the text is the owner's own; never echoed on refusal).
 PUT_KEYS = frozenset({"text", "sha256_base"})
@@ -84,11 +83,7 @@ def path_hint(library, record, label):
         return f"$XDG_CONFIG_HOME/aevra/skills/{tail}"
     if entry.root_kind == "workspace_aevra":
         return f"{label or 'workspace'}/.aevra/skills/{tail}"
-    if entry.root_kind == "workspace_claude":
-        return f"{label or 'workspace'}/.claude/skills/{tail}"
-    if record.bundle:
-        return f"~/.claude/skills/…/{tail}"
-    return f"~/.claude/skills/{tail}"
+    return f"{label or 'workspace'}/.claude/skills/{tail}"
 
 
 def skill_rows(library, records, labels):
@@ -221,7 +216,7 @@ async def put_skill(name: str, request: Request):
 
 @router.put("/skills/{scope}/{name}")
 async def put_read_only(scope: str, name: str, request: Request):
-    """Workspace and claude skills are read-only through Aevra."""
+    """Workspace skills are read-only through Aevra."""
     await owner_service(request)
     raise HarnessError("skill_read_only", 403)
 
@@ -248,6 +243,6 @@ async def delete_skill(name: str, request: Request, sha256_base: str = ""):
 
 @router.delete("/skills/{scope}/{name}")
 async def delete_read_only(scope: str, name: str, request: Request):
-    """Workspace and claude skills are read-only through Aevra."""
+    """Workspace skills are read-only through Aevra."""
     await owner_service(request)
     raise HarnessError("skill_read_only", 403)

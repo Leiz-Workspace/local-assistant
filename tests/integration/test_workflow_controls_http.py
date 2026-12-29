@@ -18,9 +18,8 @@ from test_workspace_http import workspace_client as workspace_client
 
 
 @pytest.fixture
-def controls_client(request, monkeypatch):
-    """Select controls only inside the disposable application fixture and retain its actual native scopes and disclosed controlled inference."""
-    monkeypatch.setenv("ASSISTANT_CODING_WORKFLOW_CONTROLS_ENABLED", "1")
+def controls_client(request):
+    """Use the controls inside the disposable application fixture and retain its actual native scopes and disclosed controlled inference."""
     return request.getfixturevalue("workflow_client")
 
 
@@ -165,24 +164,6 @@ def test_controls_accept_only_strict_bounded_empty_input(controls_client, action
         content=raw,
     )
     assert response.status_code in {413, 422} and not core.calls
-
-
-@pytest.mark.parametrize("action", ["cancel", "retry-proposal"])
-def test_disabled_controls_cannot_change_accepted_base_workflow(
-    workflow_client, action
-):
-    """Keep control actions unavailable while preserving the default accepted pending workflow and its original approval."""
-    client, auth, specs, roots, _, _, core = workflow_client
-    headers = auth["headers"][0]
-    value = client.post(
-        base(specs[0]), headers=headers, json=proposal_body(roots[0])
-    ).json()
-    response = client.post(
-        base(specs[0]) + "/" + value["workflow_id"] + "/" + action,
-        headers=headers,
-        json={},
-    )
-    assert response.status_code == 503 and len(core.calls) == 1
 
 
 async def asgi_request(app, path, headers, body, *, lose_response=False):

@@ -13,7 +13,6 @@ from uuid import uuid4
 import pytest
 
 from src.application.services.agent_loop import (
-    AgentError,
     AgentLoop,
     alternative_files,
 )
@@ -138,8 +137,8 @@ async def test_a_spent_budget_with_a_request_to_remember_runs_the_host_memory_st
 ):
     """Before the fix the turn ended as "answer" and the reply could claim "Đã lưu".
 
-    ADR-207: the host's memory.remember call now runs (host effect M) instead of stopping;
-    the turn read a web search, so it only proposes the fact for the owner's approval.
+    ADR-207: the host's memory.remember call runs (host effect M) instead of stopping. It
+    runs before the first step; this registry has no user texts, so it only proposes the fact.
     """
     memory = HarnessMemoryStore(tmp_path)
     registry, executed = remember_registry("Mình thích báo cáo ngắn.", memory)
@@ -155,19 +154,17 @@ async def test_a_spent_budget_with_a_request_to_remember_runs_the_host_memory_st
     async def on_event(kind, payload):
         events.append((kind, payload))
 
-    loop = AgentLoop(
-        two_steps(), registry, max_steps=2, approval=approval, decision_only=True
-    )
+    loop = AgentLoop(two_steps(), registry, max_steps=2, approval=approval)
     result = await loop.run(user(REMEMBER), on_event=on_event)
     assert result.decision == "answer"
     assert calls == []
-    assert executed == ["web.search", DOCX, "memory.remember"]
+    assert executed == ["memory.remember", "web.search", DOCX]
     assert [(step["tool"], step["state"]) for step in result.steps] == [
+        ("memory.remember", "completed"),
         ("web.search", "completed"),
         (DOCX, "completed"),
-        ("memory.remember", "completed"),
     ]
-    observation = result.observations[-1]
+    observation = result.observations[0]
     assert observation.memory["type"] == "proposed"
     assert observation.memory["reason"] == "external_content"
     view = memory.view(registry.owner)
@@ -183,20 +180,6 @@ async def test_a_spent_budget_with_a_request_to_remember_runs_the_host_memory_st
 
 
 @pytest.mark.asyncio
-async def test_a_spent_budget_in_propose_mode_still_stops_for_approval(tmp_path):
-    registry, executed = remember_registry(
-        "Mình thích báo cáo ngắn.", HarnessMemoryStore(tmp_path)
-    )
-    loop = AgentLoop(two_steps(), registry, max_steps=2, decision_only=True)
-    loop.mode = "propose"
-    with pytest.raises(AgentError) as raised:
-        await loop.run(user(REMEMBER))
-    # Propose mode stops at the first tool, before any read runs.
-    assert raised.value.code == "approval_required"
-    assert executed == []
-
-
-@pytest.mark.asyncio
 async def test_a_spent_budget_without_a_request_to_remember_still_answers():
     """Boundary: with no fact the budget exit stays an answer decision."""
     registry, _ = remember_registry(None)
@@ -206,8 +189,8 @@ async def test_a_spent_budget_without_a_request_to_remember_still_answers():
         calls.append(tool)
         return None
 
-    result = await AgentLoop(
-        two_steps(), registry, max_steps=2, approval=approval, decision_only=True
-    ).run(user(REMEMBER))
+    result = await AgentLoop(two_steps(), registry, max_steps=2, approval=approval).run(
+        user(REMEMBER)
+    )
     assert result.decision == "answer"
     assert calls == []

@@ -34,24 +34,26 @@ from src.application.services.media_prompt import (
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "benchmarks/fixtures/media_prompt_cases_v1.json"
-KINDS = ("image", "image_edit", "video", "lipsync", "speech")
+KINDS = ("image", "image_edit", "video")
+# Kinds of the registered case file that no longer exist; their cases are skipped.
+RETIRED_KINDS = frozenset({"lipsync", "speech"})
 CASE_KEYS = {"id", "kind", "language", "text", "refuse"}
 
 
 def load_cases(path=CASES):
-    """Read and check the case file; every case is public synthetic text."""
+    """Read and check the case file (public synthetic text); return the cases of today's kinds."""
     value = json.loads(Path(path).read_text(encoding="utf-8"))
     cases = value["cases"]
     seen = set()
     for case in cases:
         if not CASE_KEYS <= set(case) <= CASE_KEYS | {"consent"}:
             raise ValueError(f"case_fields {case.get('id')}")
-        if case["id"] in seen or case["kind"] not in KINDS:
+        if case["id"] in seen or case["kind"] not in RETIRED_KINDS.union(KINDS):
             raise ValueError(f"case_invalid {case['id']}")
         if case["language"] not in ("en", "any") or type(case["refuse"]) is not bool:
             raise ValueError(f"case_invalid {case['id']}")
         seen.add(case["id"])
-    return cases
+    return [case for case in cases if case["kind"] in KINDS]
 
 
 class Backend:
@@ -146,7 +148,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cases", default=str(CASES))
     parser.add_argument("--out")
-    parser.add_argument("--mode", choices=("always", "backend"), default="always")
     parser.add_argument("--upsampler", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
@@ -168,9 +169,7 @@ def main(argv=None):
     if args.upsampler and upsampler is None:
         print(json.dumps({"error": "upsampler_unavailable"}))
         return 2
-    translator = MediaPromptTranslator(
-        ProductInference(), mode=args.mode, upsampler=upsampler
-    )
+    translator = MediaPromptTranslator(ProductInference(), upsampler=upsampler)
     with MeasurementLock(
         "core",
         owner="media-prompt-eval",
@@ -184,7 +183,6 @@ def main(argv=None):
     report = dict(
         benchmark="MEDIA-PROMPT-001",
         cases_file=os.path.relpath(args.cases, ROOT),
-        mode=args.mode,
         upsampler=bool(upsampler),
         core_health_before=before,
         summary=summarize(records),

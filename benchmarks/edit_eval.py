@@ -6,14 +6,13 @@ Two phases, run in this order by the orchestrator, never by a software test:
 MediaPromptTranslator over ProductInference.plan) once per task of the frozen corpus
 benchmarks/fixtures/edit-eval-tasks-v1.json, with kind image_edit, the task's consent and its
 reference count, and writes the English prompts (and each L0 verdict) to a new file. With
---upsampler it loads the pinned BFL t2i and i2i rules, as ASSISTANT_MEDIA_PROMPT_UPSAMPLE=1 does.
+--upsampler it loads the pinned BFL t2i and i2i rules, as the app does.
 
 ``run`` (exclusive GPU window at 1024 px unless a shared envelope was measured): renders the
 synthetic references and masks of every task, writes them as ref0..refN into a private input
 directory, and runs the same locked offline uv worker the app runs (one process per edit), then
-composites the mask on the host and paints the visible AI label like the app. It samples GPU
-memory and MemAvailable while each worker runs and writes results.json and the labelled PNGs that
-passed both safety filters. identity:<name> references are owner-consented photos read from
+composites the mask on the host like the app. It samples GPU memory and MemAvailable while each
+worker runs and writes results.json and the PNGs that passed both safety filters. identity:<name> references are owner-consented photos read from
 --identity-dir at run time; without it those tasks are recorded as not run.
 
 Both phases hold the stack's measurement lock (benchmarks/gpu_measurement_lock.py) and never
@@ -345,7 +344,6 @@ def translate_main(args, *, translator=None, lock_factory=MeasurementLock, probe
             return 2
         translator = MediaPromptTranslator(
             ProductInference(),
-            mode="always",
             upsampler=None if modes is None else modes["t2i"],
             upsampler_i2i=None if modes is None else modes["i2i"],
         )
@@ -465,10 +463,14 @@ def write_inputs(directory, references):
 
 
 def finish_image(content, references, mask, width, height):
-    """Composite the mask on the host and paint the AI label, like the app's edit path."""
+    """Composite the mask on the host, like the app's edit path."""
     if mask is not None:
-        content = compose.compose_masked(content, references[0], mask, width, height)
-    return compose.label_png(content)
+        return compose.compose_masked(content, references[0], mask, width, height)
+    try:
+        compose.rgb(content, ("PNG",))
+    except (ValueError, OSError):
+        raise GenerationError("image_output_invalid") from None
+    return content
 
 
 def base_record(job):

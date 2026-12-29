@@ -20,7 +20,6 @@ from src.application.services.dialogue_script import SAMPLE_RATE
 from src.infrastructure import dialogue_video, talking_film
 from src.infrastructure import video_generation as video
 from src.infrastructure.dialogue_voices import DialogueVoices
-from src.infrastructure.expressive_voices import FLAG as VOICES_FLAG
 from src.infrastructure.expressive_voices import ExpressiveVoices, Takes
 from src.infrastructure.model_store import STORE_ENV
 from tests.test_dialogue_script import Core, line, plan
@@ -73,13 +72,12 @@ def parts(tmp_path):
         mux_tools=lambda: True,
         disk_probe=lambda _: 2**45,
         which=lambda *_, **__: "/usr/bin/uv",
-        label=False,
     )
 
 
-def film(parts, *, flag="1", **over):
+def film(parts, **over):
     """The film over the stand-ins."""
-    environ = {"PATH": "/usr/bin", "HOME": "/nowhere", talking_film.FLAG: flag}
+    environ = {"PATH": "/usr/bin", "HOME": "/nowhere"}
     return talking_film.TalkingFilm(environ=environ, **{**parts, **over})
 
 
@@ -130,7 +128,6 @@ def test_a_changed_pin_is_refused(path, value):
 
 def test_readiness_names_the_first_missing_part(parts, tmp_path):
     assert film(parts).readiness() == video.VideoReadiness(True, "configured")
-    assert film(parts, flag="0").readiness().reason == "talking_film_disabled"
 
     def reason(**over):
         return film(parts, **over).readiness().reason
@@ -179,11 +176,11 @@ def test_an_environment_installed_half_way_is_not_ready(parts, tmp_path):
     assert answers(True).find_environment() == root
 
 
-def test_without_the_flag_nothing_is_read(tmp_path):
+def test_without_its_files_there_is_no_film(tmp_path):
     made, readiness = talking_film.create_talking_film(
         {}, config_dir=tmp_path / "none", models_root=tmp_path / "none"
     )
-    assert made is None and readiness.reason == "talking_film_disabled"
+    assert made is None and readiness.reason == "talking_film_config_invalid"
 
 
 # -- the request ----------------------------------------------------------------------------------
@@ -516,12 +513,13 @@ def test_a_receipt_of_another_request_is_refused(parts, tmp_path, over):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("on", [True, False])
-async def test_the_app_wires_both_features_only_with_their_flags(
+async def test_the_app_films_talking_faces_when_every_part_is_there(
     tmp_path,
     monkeypatch,
     auth_settings,
     parts,
     filmed,  # noqa: F811
+    private_home,
     on,
 ):
     from apps.harness import main
@@ -531,8 +529,6 @@ async def test_the_app_wires_both_features_only_with_their_flags(
     silent, talking = backend_for(filmed, no_spawn), film(parts)
     ready = video.VideoReadiness(True, "configured")
     monkeypatch.setenv("ASSISTANT_VIDEO_GENERATION_ENABLED", "1")
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv(VOICES_FLAG, "1" if on else "0")
     monkeypatch.setattr(main, "create_video_backend", lambda **_: (silent, ready))
     monkeypatch.setattr(
         main, "create_talking_film", lambda **_: (talking if on else None, ready)
@@ -547,10 +543,9 @@ async def test_the_app_wires_both_features_only_with_their_flags(
     app, _, _ = build(tmp_path, monkeypatch)
     async with app.router.lifespan_context(app), client(app) as http:
         await pair(http, auth_settings)
-    [(used, _, writer, voices, longer)] = made
+    [(used, _, _, voices, longer)] = made
     assert used is (talking if on else silent)
     assert longer is (silent if on else None)
-    assert writer.delivery is on
     # The first reader takes rows without a note; only this one may stand in front of it.
     assert isinstance(voices, ExpressiveVoices)
     assert isinstance(voices.plain, DialogueVoices)

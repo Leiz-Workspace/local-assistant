@@ -746,7 +746,6 @@ def test_a_lesson_on_a_form_asks_which_is_meant(monkeypatch):
 
     monkeypatch.setattr(writing_files, "written_file", written_file)
     monkeypatch.setattr(document_tools, "templated_file", templated_file)
-    monkeypatch.setattr(document_tools.assistant_flags, "doc_templates", lambda: True)
 
     def run(text):
         call = SimpleNamespace(

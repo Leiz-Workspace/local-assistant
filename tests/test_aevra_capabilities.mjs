@@ -17,26 +17,32 @@ test("a running service that chat does not call is partial, never on", () => {
   assert.equal(serviceReason("web_search", { enabled: false, chat: false, reason: "not_wired" }).tone, "off");
 });
 
-test("not_configured names the opt-in flag for each service", () => {
-  for (const [name, , flag] of SERVICES.filter(([, , flag]) => flag)) {
+test("not_configured names the setting each service needs", () => {
+  for (const [name, , setting] of SERVICES.filter(([, , setting]) => setting)) {
     const reason = serviceReason(name, { enabled: false, chat: false, reason: "not_configured" });
     assert.equal(reason.tone, "off");
-    assert.equal(reason.text, `tắt · chưa cấu hình (cần ${flag}=1)`);
+    assert.equal(reason.text, `tắt · chưa cấu hình (cần ${setting})`);
   }
   assert.equal(serviceReason("mcp", { reason: "not_configured" }).text, "tắt · chưa cấu hình");
 });
 
 test("missing_service names a known dependency and falls back for anything else", () => {
   assert.equal(serviceReason("files", { enabled: false, chat: false, reason: "missing_service", missing: "database" }).text,
-    "tắt · đã bật cờ nhưng thiếu Postgres (DATABASE_URL)");
+    "tắt · đã cấu hình nhưng thiếu Postgres (DATABASE_URL)");
   assert.equal(serviceReason("retrieval", { reason: "missing_service", missing: "startup" }).text,
-    "tắt · đã bật cờ nhưng máy chủ khởi động không kèm dịch vụ này");
+    "tắt · đã cấu hình nhưng máy chủ khởi động không kèm dịch vụ này");
   for (const missing of [undefined, null, "", "qdrant", "toString", "__proto__", 1, {}]) {
-    assert.equal(serviceReason("memory_service", { reason: "missing_service", missing }).text, "tắt · đã bật cờ nhưng thiếu dịch vụ phụ thuộc");
+    assert.equal(serviceReason("memory_service", { reason: "missing_service", missing }).text, "tắt · đã cấu hình nhưng thiếu dịch vụ phụ thuộc");
   }
-  // The harness memory store has no flag: a server without a state dir starts without it.
+  // The harness memory store has no setting: a server without a state dir starts without it.
   assert.equal(serviceReason("memory", { enabled: false, chat: false, reason: "missing_service", missing: "startup" }).text,
     "tắt · máy chủ khởi động không kèm bộ nhớ (thiếu thư mục trạng thái)");
+});
+
+test("web search has no setting: the owner's internet switch, or a missing service, is the reason", () => {
+  assert.equal(SERVICES.find(([name]) => name === "web_search")[2], null);
+  assert.deepEqual(serviceReason("web_search", { enabled: true, chat: false, reason: "internet_off" }),
+    { tone: "partial", text: "tắt · chủ máy đã tắt Cho Aevra ra mạng trong Cài đặt" });
 });
 
 test("adr_pending explains the MCP policy and stays generic elsewhere", () => {
@@ -88,5 +94,5 @@ test("the harness memory row explains the store reasons of ADR-207 §6.5 and cou
   // The PostgreSQL service is API/CLI only: a running one is partial and says chat uses the harness store.
   assert.deepEqual(serviceReason("memory_service", { enabled: true, chat: false, reason: "not_wired" }),
     { tone: "partial", text: "dịch vụ đang chạy · chỉ dùng qua API/CLI, chat dùng Bộ nhớ của Aevra" });
-  assert.equal(serviceReason("memory_service", { enabled: false, chat: false, reason: "not_configured" }).text, "tắt · chưa cấu hình (cần ASSISTANT_MEMORY_ENABLED=1)");
+  assert.equal(serviceReason("memory_service", { enabled: false, chat: false, reason: "not_configured" }).text, "tắt · chưa cấu hình (cần DATABASE_URL)");
 });

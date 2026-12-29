@@ -1,5 +1,7 @@
 # D34 bounded authenticated workspace reads
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): `ASSISTANT_WORKSPACE_CONFIG_FILE` alone turns workspace reads on; `ASSISTANT_WORKSPACE_ENABLED` is gone.
+
 **Purpose:** Document explicit local workspace setup, read-only endpoints, source provenance and tested limitations.
 
 [ADR-052](../ADR/052-bounded-authenticated-workspace-reads.md) composes the D33 Linux scope guard with the existing local bearer/Origin policy. The feature defaults off. No actual host workspace is registered by this change, and no model/git/shell/hooks/config/source instruction runs.

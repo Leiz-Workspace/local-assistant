@@ -203,9 +203,9 @@ test("the server status shows capabilities and chat services with their reasons 
   assert.match(text, /Lập kế hoạch boundedtắt · tắt · not_wired/);
   assert.match(text, /Dịch vụ cho chat/);
   assert.match(text, /Tìm kiếm webbật, chat dùng được/);
-  // ADR-207: chat memory is the harness store; the PostgreSQL service is a diagnostic row with its flag.
+  // ADR-207: chat memory is the harness store; the PostgreSQL service is a diagnostic row with its setting.
   assert.match(text, /Bộ nhớ của Aevrabật, chat dùng được · 3 ghi nhớ/);
-  assert.match(text, /Dịch vụ memory PostgreSQL \(API\/CLI\)tắt · chưa cấu hình \(cần ASSISTANT_MEMORY_ENABLED=1\)/);
+  assert.match(text, /Dịch vụ memory PostgreSQL \(API\/CLI\)tắt · chưa cấu hình \(cần DATABASE_URL\)/);
   // MCP belongs to the Plugins / Connectors panel, not this list.
   assert.doesNotMatch(text, /MCP/);
   assert.ok(text.includes(SERVICE_FLAGS_NOTE));

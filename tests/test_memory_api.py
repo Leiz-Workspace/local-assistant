@@ -35,11 +35,8 @@ def sessions_for(row):
 
 
 @pytest.mark.asyncio
-async def test_default_off_and_explicit_dependencies(monkeypatch):
-    """Keep default startup inert and require existing sessions with exact reviewed immutable/mutable grants."""
-    monkeypatch.delenv("ASSISTANT_MEMORY_ENABLED", raising=False)
-    assert await initialize_memory_service(None) is None
-    monkeypatch.setenv("ASSISTANT_MEMORY_ENABLED", "1")
+async def test_explicit_dependencies():
+    """Require existing sessions with exact reviewed immutable/mutable grants."""
     with pytest.raises(RuntimeError):
         await initialize_memory_service(None)
     service = await initialize_memory_service(
@@ -62,9 +59,8 @@ async def test_default_off_and_explicit_dependencies(monkeypatch):
         ("0006", False, True, False, True, True),
     ],
 )
-async def test_startup_refuses_unknown_schema_and_broadened_grants(monkeypatch, row):
+async def test_startup_refuses_unknown_schema_and_broadened_grants(row):
     """Reject unreviewed or overprivileged runtime storage rather than silently enabling memory."""
-    monkeypatch.setenv("ASSISTANT_MEMORY_ENABLED", "1")
     with pytest.raises(RuntimeError):
         await initialize_memory_service(sessions_for(row))
 

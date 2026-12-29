@@ -188,8 +188,7 @@ async def test_run_is_closed_at_turn_end(monkeypatch, outcome):
     monkeypatch.setattr(routes, "run_agent_registry", fake)
     service = SimpleNamespace(
         tools_authorized=True,
-        agent_loop="auto",
-        inference=SimpleNamespace(action=None),
+        inference=SimpleNamespace(agent_call=lambda: None),
         chat_tools=object(),
         mcp_registry=None,
     )

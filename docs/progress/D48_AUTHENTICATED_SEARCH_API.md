@@ -1,5 +1,7 @@
 # D48 authenticated bounded search API
 
+> Switches changed on 2026-12-29 by [ADR-248](../ADR/248-fewer-switches.md): web search is always built; `ASSISTANT_WEB_SEARCH_ENABLED` is gone. In the Aevra app the owner can turn it off under Cài đặt › Internet và tệp.
+
 **Purpose:** Document the explicit local search API, ownership/rate limits, measured acceptance and operational limits without changing the agreed models or provider.
 
 **Status:** PASS within the defined local authenticated explicit-query scope; fresh full-suite and readonly audit gates complete. D47 is committed at `416e75b`; its selected-provider acceptance and both earlier failing cohorts remain immutable. [ADR-066](../ADR/066-bounded-authenticated-search-api.md) records the design and the two necessary earlier-PASS composition changes.

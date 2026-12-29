@@ -28,10 +28,9 @@ PAGES = {1: "Page one: Alpha 123\nSecond line.", 2: "Xin ệ", 3: ""}
 
 @pytest.fixture
 def grounded_client(auth_settings, tmp_path, monkeypatch):
-    """Enable only the default-off grounded feature in the existing owned removable API acceptance fixture."""
+    """Use grounded answers in the existing owned removable API acceptance fixture."""
     if os.environ.get("LOCAL_ASSISTANT_LIVE_E2E") != "1":
         pytest.skip("explicit existing live model acceptance flag required")
-    monkeypatch.setenv("ASSISTANT_GROUNDED_ENABLED", "1")
     yield from retrieval_client.__wrapped__(auth_settings, tmp_path, monkeypatch)
 
 

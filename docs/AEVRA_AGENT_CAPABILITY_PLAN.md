@@ -1,5 +1,7 @@
 # Kế hoạch nâng năng lực agent của Aevra
 
+> **2026-12-29:** nhiều cờ `ASSISTANT_*` nêu trong kế hoạch này không còn (xem [ADR-248](ADR/248-fewer-switches.md)). Nội dung dưới đây giữ nguyên làm lịch sử.
+
 - Trạng thái: **Đề xuất — TPE-2 O2 trượt cổng M, chưa đủ điều kiện activation** (chờ chủ sở hữu quyết định, xem mục 5)
 - Ngày cập nhật: 2026-12-01
 - Nhánh và commit khảo sát: `feat/aevra-phase6-tpe2` @ `2e732de`

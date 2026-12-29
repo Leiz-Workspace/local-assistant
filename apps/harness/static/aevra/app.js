@@ -670,6 +670,8 @@ function showSettings(section) {
   openSettings({
     section,
     switchStack: (profile) => switchStack(profile),
+    // The composer offers /search and /fetch from /status.
+    onServerSettings: () => checkStatus(),
     voice: {
       describe: () => (voice.capabilities ? `Stack này đã bật giọng nói${voice.resident ? " và đang giữ nó trên GPU" : ""}.` : "Stack này chưa bật giọng nói (ASSISTANT_VOICE_ENABLED=0, hoặc máy chủ khởi động thiếu VRAM)."),
       release: voice.capabilities ? () => voice.release("owner") : null,

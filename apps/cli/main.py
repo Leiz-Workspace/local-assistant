@@ -140,7 +140,7 @@ def parser():
     chat.add_argument(
         "--skill",
         metavar="NAME|SCOPE:NAME",
-        help="apply one SKILL.md skill to every turn (scope user, workspace or claude)",
+        help="apply one SKILL.md skill to every turn (scope user or workspace)",
     )
     chat.add_argument("--workspace", type=UUID, help="workspace of a workspace skill")
     run = sub.add_parser("run")
@@ -742,7 +742,6 @@ def execute(args):
 
         if not 1024 <= args.port <= 65535:
             raise ClientError("invalid_port", 2)
-        os.environ["ASSISTANT_HARNESS_ENABLED"] = "1"
         if args.state_dir is not None:
             os.environ["ASSISTANT_HARNESS_STATE_DIR"] = str(args.state_dir.absolute())
         if args.auth_file is not None:
@@ -916,7 +915,7 @@ def execute(args):
                     body["history_policy"]["history_offset"] = offset
             try:
                 # A /tool turn gets the tool's bound on top of the answer's, like `aevra <tool>`;
-                # a plain turn gets the O2 loop's bound, which covers its creation tools.
+                # a plain turn gets the agent loop's bound, which covers its creation tools.
                 result = client.request(
                     "POST", PREFIX + "/chat", body, timeout=chat_seconds(text)
                 )

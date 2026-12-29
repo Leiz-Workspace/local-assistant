@@ -16,7 +16,7 @@ export const COMPACT_ENABLED = true;
 // body free of `skill` (rollback without a server change); the pre-ADR-210 {installation_id,
 // workspace_id} selection of stored messages is never re-sent (the server answers skill_legacy).
 export const SEND_SKILL_SELECTION = true;
-const SKILL_SCOPES = new Set(["user", "workspace", "claude"]);
+const SKILL_SCOPES = new Set(["user", "workspace"]);
 const SKILL_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 
 /** The ChatInput.skill object of a selection, or null for none or the legacy shape. */
@@ -463,7 +463,6 @@ export function createContextController() {
       usageState: state.usageState,
       usageError: state.usageError,
       decision: last?.context?.usage?.decision ?? null,
-      router: last?.context?.usage?.router ?? null,
       threshold: level,
       defaultReason: DEFAULT_AUTO_COMPACT === "off" ? "measurement_pending" : null,
       compact: record ? { id: record.id, coveredMessages: record.coveredMessages, coveredPairs: record.coveredPairs, createdAt: record.createdAt, mode: record.mode, status: record.status, summaryTokens: record.summaryTokens, summary: record.summary } : null,

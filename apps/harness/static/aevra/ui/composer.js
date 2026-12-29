@@ -451,7 +451,7 @@ export function createComposer(handlers) {
     }
     menu(plusButton, skills.map((skill) => ({
       label: `/${skill.name}`,
-      description: [skill.scope === "user" ? "của bạn" : skill.scope === "workspace" ? `workspace ${skill.workspace_label || ""}`.trim() : "~/.claude", skill.description || ""].filter(Boolean).join(" · "),
+      description: [skill.scope === "user" ? "của bạn" : `workspace ${skill.workspace_label || ""}`.trim(), skill.description || ""].filter(Boolean).join(" · "),
       icon: "skills",
       checked: state.skill?.scope === skill.scope && state.skill?.name === skill.name,
       onSelect: () => {
