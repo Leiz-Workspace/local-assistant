@@ -399,7 +399,7 @@ def test_only_other_sheets_are_planned_cell_by_cell(monkeypatch, built):
         office=SimpleNamespace(create=create),
     )
     call = ToolCall("xlsx", REQUEST, messages=(), owner_text=REQUEST)
-    content, plan, _ = asyncio.run(
+    content, plan = asyncio.run(
         document_tools.planned_file(tools, uuid4(), call, "xlsx")
     )
     assert content == b"file" and made == [sheet]

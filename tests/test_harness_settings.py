@@ -4,13 +4,14 @@ import json
 import os
 import stat
 import threading
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 
-from apps.harness import api_keys, knowledge, tailnet
+from apps.harness import api_keys, knowledge, routes, tailnet
 from apps.harness.main import compose, settings_root
 from src.application.services.harness_settings import (
     INTERNET_OFF_TEXT,
@@ -21,6 +22,8 @@ from src.application.services.harness_settings import (
     internet_on,
     keep_uploads_on,
 )
+from src.application.services.agent_loop import owner_given
+from src.application.services.context_composer import compose_context
 from src.application.services.tool_registry import ToolRegistry
 from src.infrastructure.harness_history import HarnessHistoryStore
 from tests.test_agent_create_tools import ReadyTools, agent_client, answer
@@ -467,6 +470,47 @@ def test_a_chat_turn_with_the_internet_off_never_offers_the_web(
     offered, withheld = (set(names) for names in inference.catalogs)
     assert offered - withheld == {"web.search", "web.fetch"}
     assert withheld <= offered
+    # The model is told that a setting did it, and nothing at all while the web is on.
+    on, off = inference.steps
+    assert "host_note" not in on and off["host_note"] == routes.OFFLINE_NOTE
+    assert "Cài đặt › Internet và tệp" in routes.OFFLINE_NOTE
+    # Google is not covered by the setting, and the note is not the owner's text.
+    assert "Google (Gmail, Drive, Lịch) không bị ảnh hưởng" in routes.OFFLINE_NOTE
+    assert "[Host]" not in owner_given(
+        [{"role": "user", "content": "Tìm giá vàng"}], off
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_offline_note_counts_with_the_policy_not_as_aevra_md():
+    async def count(rows):
+        return sum(len(row["content"]) for row in rows)
+
+    async def compose_with(**options):
+        return await compose_context(
+            [{"role": "user", "content": "Tìm giá vàng"}],
+            count_tokens=count,
+            preset="fast",
+            identity=True,
+            now=datetime(2026, 12, 30, tzinfo=timezone.utc),
+            layout=True,
+            **options,
+        )
+
+    plain, _ = await compose_with()
+    noted, report = await compose_with(host_note=routes.OFFLINE_NOTE)
+    assert noted[0]["content"].replace(routes.OFFLINE_NOTE, "") == plain[0]["content"]
+    assert noted[1:] == plain[1:]
+    assert "aevra_md" not in {name for name, _ in report["usage_layout"]["system"]}
+    assert (await compose_with(host_note=None))[0] == plain
+
+
+def test_no_offline_note_for_a_profile_without_tools_or_a_request(store):
+    app = SimpleNamespace(state=SimpleNamespace(user_settings=store))
+    store.write(HarnessSettings(internet=False))
+    request = SimpleNamespace(app=app)
+    assert routes.offline_note(request, SimpleNamespace(tools_authorized=False)) == ""
+    assert routes.offline_note(None, None) == ""
 
 
 @pytest.mark.asyncio

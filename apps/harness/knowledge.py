@@ -25,6 +25,7 @@ from src.application.services import plan_review, writing_templates
 from src.application.services.fetch_provenance import page_excerpt, request_terms
 from src.application.services.file_claim_guard import CAPITALS, fold
 from src.application.services.harness_settings import internet_on
+from src.application.services.source_check import warns
 
 LOGGER = logging.getLogger(__name__)
 NEED_SECONDS, SEARCH_SECONDS, CHECK_SECONDS = 30, 45, 240
@@ -204,7 +205,7 @@ def searchable(query):
 
 async def gathered(tools, owner, call, inference, now):
     """The pages for a file that needs facts, or None; they join the evidence of the call."""
-    if getattr(call, "read", False) or getattr(call, "sources", None) is not None:
+    if getattr(call, "read", False):
         return None
     app = getattr(tools, "app", None)
     state = getattr(app, "state", None)
@@ -986,6 +987,7 @@ SHOWN_NOTES = (
     "Các trang đã đọc không nói tới, ",
     "Chưa đối chiếu lại được bản viết xong",
     "Mới đối chiếu với nguồn ",
+    plan_review.UNSOURCED_PEOPLE,
 )
 
 
@@ -1004,6 +1006,20 @@ def linked(sources):
     return f"Nguồn đã tra khi viết: {shown}" + (
         f" và {more} trang khác." if more > 0 else "."
     )
+
+
+def warned_of(answer, names):
+    """True when the answer itself says of each of these people that they have to be checked.
+
+    A warning about a price, or about one of two people, leaves the others unsaid; telling them
+    twice does less harm than not telling them.
+    """
+    warned = " ".join(
+        plain(sentence)
+        for sentence in re.split(r"(?<=[.!?…;])\s+|\n+", answer)
+        if warns(re.sub(r"(?i)không cần (?:phải )?kiểm tra", " ", sentence))
+    )
+    return all(plain(name) in warned for name in names)
 
 
 def with_notes(answer, told):
@@ -1026,6 +1042,10 @@ def with_notes(answer, told):
                 left.append(linked(links))
             continue
         quotes = re.findall(r"“([^”]+)”", re.sub(r"\(trang ghi: “[^”]*”\)", "", line))
-        if not quotes or not all(plain(quote) in said for quote in quotes):
+        # A person named in the answer is not yet a person the user was told to check.
+        silent = line.startswith(plan_review.UNSOURCED_PEOPLE) and not warned_of(
+            answer, quotes
+        )
+        if silent or not quotes or not all(plain(quote) in said for quote in quotes):
             left.append(line)
     return "\n\n".join([answer.rstrip(), *left]) if left else None

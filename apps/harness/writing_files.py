@@ -904,6 +904,12 @@ async def written_file(tools, call, owner=None):
             if not question:
                 text = told(template, values, missing, writer)
                 built[1]["told"] = dict(template=template["name"], text=text)
+            if template["look"] not in FREE_LOOKS:
+                texts = writing.all_text(Writer.parts(values))
+                built = (
+                    content,
+                    document_tools.with_named_people(call, built[1], texts),
+                )
             outcome = "built"
     except asyncio.CancelledError:
         raise

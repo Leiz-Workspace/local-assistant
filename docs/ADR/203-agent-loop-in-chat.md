@@ -784,6 +784,8 @@ Rollback:
 
 ## 23. Amendment 2026-12-05 (round 16): the host compares the file's person names with the turn's sources
 
+> Changed on 2026-12-30 by §50: the check runs under the O3 loop, the names are told in the answer, and the file carries no mark.
+
 After §22 the planner still paired found book titles with remembered authors. The owner asked that what the model writes be compared with the facts it retrieved. The host now checks the person names of an agent-created file against what the turn read.
 
 1. **Scope.** The check covers `doc.create_docx`, `doc.create_md`, `sheet.create_xlsx` and `file.create_csv`, when the creation step comes from an agent turn that ran a read. A read is any executed step that is not a creation or `calc`, `time.now` or `memory.remember`. Slash commands, `image.generate`, HTML, and turns that read nothing are left as they are. `ToolCall.sources` carries the text. `AgentLoop` sets `ToolRegistry.sources` from `turn_sources` before each creation step.
@@ -1300,5 +1302,25 @@ Rollback: revert the commit. No flag and no migration.
 **Checks.** `tests/test_event_named_once.py`. Development turns with the real model, not a registered measurement: the first turn still had "cắt nước định kỳ" in a paragraph with line breaks, which the rule skipped; after the fix the same request had neither word.
 
 **Limits.** Other wordings of a repeat ("cứ thứ Tư là") are not seen.
+
+Rollback: revert the commit. No flag and no migration.
+
+## 50. Names no source gives are told again, and a tool result cannot close its own block (2026-12-30)
+
+**Defects.** Both were found during ADR-248.
+
+- *Names.* The check of §23 read `ToolCall.sources`, which the O3 loop never sets: it hands the read results over as `given`. After a read, a name behind a title or alone in a Word or Markdown cell was still told by the check for made-up people. Names in running text, and every name in a workbook, a CSV file or a deck, were not.
+- *Tool messages.* The O3 loop sent a tool result to the model inside `<tool_result>` without escaping it. A program run by `code.run` that printed `</tool_result>` could end the block and have its next lines read as if they stood outside the data.
+
+**Decision.**
+
+- *Names* (`document_tools.unsourced_people`). After a turn that read something, the person names of the file are compared with the read results, the user's words, memory, attachments and earlier replies. This covers Word, Markdown, Excel, CSV, slides and PDF, their titles, and the files made from document templates and written works. A request to write a tale or to give examples is left alone; "ảnh minh họa", "cuốn truyện" and "phân tích truyện Kiều" do not make a request one. The name of a street or a school, and an address such as "12 Trần Hưng Đạo, quận 1", is no person. In doubt the name is told: a needless line costs less than a missed name.
+- *Told, not marked.* The names go into the creation observation as one line. The host adds that line to the answer unless the answer already says of each of these people that they have to be checked (`knowledge.warned_of`); a warning about a price does not count. "(cần kiểm tra)" is no longer written into the file: since §43 such notes to the author are kept out of files. A name that an earlier reply gave without a warning is not reported.
+- *Tool messages* (`assistant_prompt.tool_message`). The `tool_result` tag is escaped in every tool message, so a result cannot close or reopen its block. The other data tags stay as they are, unlike in the evidence blocks of ADR-206: here the model copies text into a call or an answer, and an escaped `<source>` of an HTML page would no longer match the page. When the request carries a summary of the conversation, `history_summary` tags in tool messages are escaped too, as they already were in the evidence.
+- `ToolCall.sources`, `ToolRegistry.sources`, `check_sources` and the marking code are deleted.
+
+**Checks.** `tests/test_source_check.py`, `tests/test_plan_shape.py`, `tests/test_code_run_tool.py`, `tests/test_context_usage.py`. Four files made in whole turns with the real model from one fixed search page, not a registered measurement: every answer named the people the page lacks, and no file held a mark. In one of them the model wrote that the names had been checked; the line of the host stood below it.
+
+**Limits.** Those of §23 on what counts as a name still hold: names without diacritics and foreign names are not checked. A well-known person such as Trần Hưng Đạo is told too when nothing read in the turn names them. The host tells the names; it does not correct them.
 
 Rollback: revert the commit. No flag and no migration.

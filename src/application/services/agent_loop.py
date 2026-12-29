@@ -24,7 +24,11 @@ from src.application.services.song_answers import (
 )
 from src.application.services.source_check import owner_words
 from src.application.services.memory_policy import UNTAINTED_AGENT_TOOLS
-from src.application.services.assistant_prompt import QUOTED_LINE, quote_host_markers
+from src.application.services.assistant_prompt import (
+    QUOTED_LINE,
+    quote_host_markers,
+    tool_message,
+)
 from src.application.services.fetch_provenance import (
     FETCH_FOCUS,
     URL_TOKEN,
@@ -2281,7 +2285,7 @@ class AgentLoop:
                 conversation.append(
                     {
                         "role": "tool",
-                        "content": f"<tool_result>\n{observation.text}\n</tool_result>",
+                        "content": tool_message(observation.text),
                         "tool_call_id": f"{index}.{position}",
                     }
                 )
@@ -2315,7 +2319,7 @@ class AgentLoop:
                     conversation.append(
                         {
                             "role": "tool",
-                            "content": f"<tool_result>\n{NOT_RUN_NOTE}\n</tool_result>",
+                            "content": tool_message(NOT_RUN_NOTE),
                             "tool_call_id": f"{index}.{position}",
                         }
                     )
@@ -2490,7 +2494,7 @@ class AgentLoop:
             conversation.append(
                 {
                     "role": "tool",
-                    "content": f"<tool_result>\n{text}\n</tool_result>",
+                    "content": tool_message(text),
                     "tool_call_id": call_id,
                 }
             )

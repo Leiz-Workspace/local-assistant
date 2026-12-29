@@ -1001,6 +1001,24 @@ VIDEO_VERBS = re.compile(
 )
 
 
+# Live 2026-12-30: with internet access off the model said it had no way to reach the internet,
+# and the user was not reminded that a setting of theirs did it.
+OFFLINE_NOTE = (
+    "\n[Host] Việc tìm web và mở trang web đang bị tắt trong Cài đặt › Internet và tệp › “Cho "
+    "Aevra ra mạng”. Khi yêu cầu cần tìm web hoặc mở một trang web, hãy nói rõ là việc này đang "
+    "tắt trong Cài đặt và chủ máy bật lại ở đó thì tra được; không nói là Aevra không có khả "
+    "năng truy cập internet. Kết nối Google (Gmail, Drive, Lịch) không bị ảnh hưởng: có công cụ "
+    "thì dùng như thường. Yêu cầu không cần web thì trả lời bình thường, không nhắc tới việc này."
+)
+
+
+def offline_note(request, service):
+    """The note that the owner keeps Aevra off the web, or "" while it may go online."""
+    if request is None or not agent_on(service) or internet_on(request.app):
+        return ""
+    return OFFLINE_NOTE
+
+
 def video_note(request, text):
     """The note that this host makes clips itself, or "" when it cannot or nothing asks for one."""
     if request is None or not VIDEO_WORDS.search(text) or not VIDEO_VERBS.search(text):
@@ -2053,6 +2071,8 @@ def chat_options(body, owner, service, request=None):
     instructions += video_note(request, latest)
     if instructions:
         options["instructions"] = instructions
+    if note := offline_note(request, service):
+        options["host_note"] = note
     memory = personal_memory(request, owner, latest)
     if memory:
         options["memory"] = memory

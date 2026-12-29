@@ -2181,22 +2181,3 @@ def content_texts(kind, value):
 
     map_content(kind, value, keep)
     return texts
-
-
-def formula_texts(value):
-    """Return every formula text of a decoded workbook plan, in any of its three forms."""
-    texts = []
-    sheets = value.get("sheets") if type(value) is dict else None
-    for sheet in sheets if type(sheets) is list else []:
-        table = sheet.get("rows") if type(sheet) is dict else None
-        for row in table if type(table) is list else []:
-            for item in row if type(row) is list else []:
-                if type(item) is dict:
-                    if type(item.get("formula")) is str:
-                        # The formula slot needs no leading "=".
-                        texts.append(item["formula"])
-                        continue
-                    item = item.get("value")
-                if type(item) is str and item.startswith("="):
-                    texts.append(item)
-    return texts

@@ -256,7 +256,6 @@ def written(monkeypatch, request_text, *answers):
         owner_text=request_text,
         messages=[dict(role="user", content="/docx " + request_text)],
         evidence=(),
-        sources=None,
         given=(),
         read=False,
         attachments=(),
@@ -742,7 +741,7 @@ def test_a_lesson_on_a_form_asks_which_is_meant(monkeypatch):
         return b"PK", dict(title="Bài", work={}, review=[])
 
     async def templated_file(tools, owner, call, template):
-        return b"PK", template["id"], ((), ())
+        return b"PK", template["id"]
 
     monkeypatch.setattr(writing_files, "written_file", written_file)
     monkeypatch.setattr(document_tools, "templated_file", templated_file)

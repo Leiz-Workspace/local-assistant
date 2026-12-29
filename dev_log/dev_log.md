@@ -10354,3 +10354,19 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Test:** nhóm test liên quan chia bốn phần: 12.832 đạt, 27 bỏ qua, 63 trượt. 60 là các lỗi đã ghi ở mục ADR-243; ba lỗi mới ở `test_doc_create_pdf_pptx.py` do test còn so với luật chữ cũ, đã sửa và chạy lại riêng thì đạt. Không chạy cả bộ test trên máy này.
 - **Test sau khi ghép với PR #396:** cùng nhóm test, bỏ test tích hợp và các test đã bị xóa: 11.117 đạt, 8 bỏ qua, 1 xfail, 56 trượt, cả 56 là lỗi cũ.
 - **Còn lại:** nạp lại CORE và thử trên app thật.
+
+## 2026-12-30 — Sửa ba lỗi nhỏ: tên không có nguồn, kết quả công cụ, câu trả lời khi tắt mạng
+
+- **Yêu cầu của chủ dự án:** sửa ba lỗi đã ghi lại khi dọn công tắc (ADR-248) trong một PR.
+- **Đã sửa (ADR-203 §50, ADR-248 §6):**
+  - chữ `</tool_result>` do chương trình in ra không còn kết thúc được khối dữ liệu của nó;
+  - sau một lượt có đọc nguồn, tên người trong tệp mà không nguồn nào nêu được báo trong câu trả lời: Word, Markdown, Excel, CSV, slide, PDF, cả tệp làm theo mẫu;
+  - khi tắt "Cho Aevra ra mạng", model được nhắc nói rõ là việc tìm web đang tắt trong Cài đặt; kết nối Google không bị ảnh hưởng.
+- **Đổi cách làm:** không ghi "(cần kiểm tra)" vào tệp nữa, vì chủ dự án đã bỏ loại ghi chú này khỏi tệp (ADR-203 §43). Đã xóa `ToolCall.sources`, `check_sources` và phần đánh dấu.
+- **Rà soát:** hai vòng, mỗi điểm được kiểm chứng riêng. Vòng một xác nhận 11 điểm, vòng hai 5 điểm, đã sửa hết. Khi không chắc thì vẫn báo tên: một dòng thừa ít hại hơn một tên bị bỏ sót.
+- **Test (model giả, máy phát triển):** các nhóm test liên quan đạt khoảng 15.000. Một test giới hạn thời gian ở `test_o3_loop.py` trượt trên máy này ở cả bản cũ lẫn bản mới. Không chạy cả bộ test trên máy này.
+- **Thử với model thật (mã của nhánh, trang tìm kiếm cố định, không phải phép đo đăng ký):**
+  - tắt mạng: 5/5 câu cần web hoặc hỏi về mạng đều nói rõ là đang tắt trong Cài đặt; 3/3 câu thường không nhắc tới;
+  - bốn tệp (Excel, hai Word, một slide) sau khi tìm web: cả bốn câu trả lời đều báo đúng những tên không có trong nguồn, và không tệp nào có chữ "(cần kiểm tra)". Bảng Excel ghi ba tác giả không có trong nguồn; ở một tệp Word, model còn nói tên đã được kiểm tra, dòng của harness nói ngược lại.
+- **Giới hạn:** nhân vật lịch sử có thật như Trần Hưng Đạo cũng được báo khi nguồn vừa đọc không nhắc tới. Model vẫn có thể ghi tên sai; harness chỉ báo, không sửa.
+- **Còn lại:** nạp vào app và thử trên web, khi chủ dự án duyệt.
