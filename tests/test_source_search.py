@@ -146,10 +146,25 @@ def test_enough_official_pages_stop_the_search():
 
 def test_many_pages_of_one_site_are_not_enough():
     pages = tuple(hit(f"https://vtv.vn/{i}") for i in range(9))
-    engines = Engines(yandex=pages)
-    batch = run(build(engines))
-    assert engines.asked == ["yandex", "mwmbl"]
+    engines = Engines(gov=pages, yandex=(pages[0],))
+    batch = run(build(engines, topic=Topic("law", QUERY)))
+    assert engines.asked == ["gov", "yandex"]
     assert len(batch.hits) == 2
+
+
+@pytest.mark.parametrize("count", (1, 10))
+def test_mwmbl_is_not_asked_when_yandex_found_anything(count):
+    rows = tuple(hit(f"https://blog{i}.example.net/a") for i in range(count))
+    engines = Engines(yandex=rows, mwmbl=official(3))
+    assert len(run(build(engines)).hits) == min(count, 5)
+    assert engines.asked == ["yandex"]
+
+
+@pytest.mark.parametrize("yandex", ((), SearxNGError("searxng_upstream_unavailable")))
+def test_mwmbl_is_asked_when_yandex_has_nothing(yandex):
+    engines = Engines(yandex=yandex, mwmbl=official(1))
+    assert len(run(build(engines)).hits) == 1
+    assert engines.asked == ["yandex", "mwmbl"]
 
 
 def test_yandex_down_uses_mwmbl_and_rests_a_minute():
@@ -201,9 +216,12 @@ def test_silent_feeds_do_not_hide_that_the_engines_are_down():
 
 def test_the_same_page_twice_counts_once():
     page, other = hit("https://so.gov.vn/a"), hit("https://vtv.vn/b")
-    engines = Engines(gov=(page,), yandex=(hit("https://so.gov.vn/a/"), other))
-    run(build(engines, topic=Topic("law", QUERY)))
-    assert engines.asked == ["gov", "yandex", "mwmbl"]
+    again = hit("https://so.gov.vn/a/")
+    third = hit("https://so1.gov.vn/c")
+    engines = Engines(gov=(page, again, other), yandex=(third,))
+    batch = run(build(engines, topic=Topic("law", QUERY)))
+    assert engines.asked == ["gov", "yandex"]
+    assert len(batch.hits) == 3
 
 
 def test_slow_sources_leave_time_for_the_engines(monkeypatch):

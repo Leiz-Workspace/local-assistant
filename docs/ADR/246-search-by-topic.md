@@ -21,7 +21,7 @@ Tự thu thập cả web không làm được trên máy này: một lần quét
 1. CORE trả lời một câu hỏi đóng: câu này thuộc chủ đề nào, đối tượng là gì, từ khóa tiếng Anh, có cần tin mới không, có hỏi về nghiên cứu không. Quá 2,5 giây hoặc lỗi thì coi như không rõ chủ đề và sang bước 3.
 2. Hỏi thẳng các trang chuyên của chủ đề đó, cùng lúc, tối đa 2,5 giây.
 3. Chưa đủ thì hỏi Yandex.
-4. Vẫn chưa đủ, hoặc Yandex hỏng, thì hỏi Mwmbl.
+4. Chỉ khi Yandex hỏng hoặc không có kết quả nào thì mới hỏi Mwmbl (sửa ngày 2026-12-29, lý do ở mục 4.4).
 
 "Đủ" là có ít nhất ba trang vừa đúng câu hỏi vừa đáng tin, mỗi trang web tính tối đa hai.
 
@@ -126,6 +126,15 @@ CORE chọn đúng chủ đề 30/32, trung bình 0,65 giây.
 **Kết luận:** cách mới tốt hơn ở bộ này, nhưng 17 so với 9 trên 32 câu chưa đủ để loại trừ may rủi (kiểm định dấu, p khoảng 0,17). Số câu "có kết quả đủ để trả lời" gần như bằng nhau, nên phần hơn nằm ở độ đáng tin của nguồn.
 
 Lỗi thiết kế lộ ra: "vì sao nước biển mặn", "động đất xảy ra như thế nào" được xếp vào khoa học và bị giữ hai chỗ cho bài nghiên cứu tiếng Anh, trong khi người hỏi cần bài giải thích. Sau lần đo, CORE có thêm một ô riêng cho biết câu có hỏi về nghiên cứu hay không, và chỉ khi có thì mới giữ chỗ. Thử với 50 câu mới, nhãn đặt trước khi chạy, chạy một lần: nhận đúng 20/20 câu hỏi về nghiên cứu và 28/30 câu không hỏi. Hai câu nhầm là "cách viết đề cương nghiên cứu khoa học cho sinh viên" và "vì sao trời nồm ẩm ở miền Bắc"; hai câu này vẫn bị giữ chỗ cho bài nghiên cứu. Số đo ở bảng trên là của bản trước khi có ô này và chưa được đo lại.
+
+### 4.4 Năm câu đầu tiên trong app, và lý do đổi bước 4
+
+Bật trong app ngày 2026-12-29 lúc 19:51 rồi hỏi năm câu: cả năm đều có 5 kết quả. Lỗi thấy được:
+
+- **Chậm vì Mwmbl.** Bản đầu hỏi Mwmbl cả khi Yandex đã có kết quả nhưng chưa đủ trang đáng tin. Tối đó Mwmbl lỗi cả năm lần được gọi, và khi hết giờ thì mỗi lần mất khoảng 5 giây. Nay Yandex đã có kết quả thì không hỏi Mwmbl nữa.
+- **Đo lại 11 câu của mục 4.3 với chủ đề đã lưu:** câu gặp lúc Mwmbl hết giờ giảm từ 6,1 xuống 0,6 giây và ra đúng năm trang cũ; các câu khác không đổi đáng kể, vì khi đó Mwmbl đang bị tạm bỏ qua. Câu lâu nhất còn 2,2 giây.
+- **Chưa biết:** trong lần đo ở mục 4.3, Mwmbl có trả kết quả ở 10 trong 32 câu. Chưa đo lại xem bỏ chúng thì tỉ số 17, 9, 6 đổi thế nào.
+- **Chưa sửa:** câu về nghiên cứu có hai bài nghiên cứu trong kết quả nhưng câu trả lời chỉ dẫn báo; câu về luật nêu sai phần phạt thêm theo một trang không chuyên về luật.
 
 ## 5. Giới hạn
 
