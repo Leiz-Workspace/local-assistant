@@ -10303,3 +10303,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đo:** 12/12 bộ slide ra tệp, 76–148 giây chưa tính vẽ ảnh; đã xem ảnh của bảy bộ và một bộ làm trên giao diện (271 giây, bốn ảnh vẽ).
 - **Giới hạn:** loại trang và biểu tượng do model chọn, có trang được vẽ thành dòng thời gian dù các ý không nối tiếp nhau.
 - **Còn lại:** thử trên app thật sau khi merge.
+
+## 2026-12-29 — ADR-246: bật tìm web theo chủ đề, chỉ hỏi Mwmbl khi Yandex hỏng
+
+- **Đã bật trong app** lúc 19:51 theo lời chủ dự án ("Bật luôn"), cùng lần nạp lại với PR #389, commit `744a7359`. `ASSISTANT_SEARCH_OPEN_SOURCES=1`.
+- **Thử năm câu trên web:** nghiên cứu, luật, giá xăng, game, giải thích. Cả năm có kết quả; hai câu trả lời sai chi tiết (phần phạt thêm khi vượt đèn đỏ, tên nhân vật trợ giúp trong Elden Ring).
+- **Sửa:** Mwmbl lỗi cả năm lần được gọi tối đó và làm chậm khoảng 5 giây khi hết giờ. Nay chỉ hỏi khi Yandex hỏng hoặc không có kết quả nào. Đo trước và sau ở ADR-246 §4.4.
+- **Còn lại:** câu trả lời bỏ qua bài nghiên cứu đã tìm thấy; trang không chuyên lọt vào nhóm đầu ở câu về luật. Cả hai cần đo trên nhiều câu trước khi sửa. Bản sửa này cần merge và nạp lại.

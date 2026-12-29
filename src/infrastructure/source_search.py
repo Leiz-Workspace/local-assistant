@@ -5,7 +5,7 @@ The order for one question:
 2. the public sites and feeds of that topic, asked directly, and for law and public services also
    Yandex within gov.vn;
 3. Yandex, when the answers so far are not enough;
-4. Mwmbl, when Yandex fails or still leaves too little.
+4. Mwmbl, only when Yandex fails or has nothing: it is often slow and seldom adds a page.
 All results share one ranking (source_ranking). A source that fails rests for a while.
 """
 
@@ -172,10 +172,11 @@ class SourceSearch:
             if name in (PRIMARY_ENGINE, FALLBACK_ENGINE):
                 engine_answered = engine_answered or batches[0] is not None
             results += [item for batch in batches for item in batch or ()]
-            positions = self.positions(results)
-            enough = self.enough(results, positions)
             steps.append(f"{name}:{sum(map(len, filter(None, batches)))}")
-            if enough:
+            # What Yandex found is never worth the wait for the backup engine.
+            if name == PRIMARY_ENGINE and batches[0]:
+                break
+            if self.enough(results, self.positions(results)):
                 break
         # Feeds seldom hold a match, so their silence does not mean that nothing exists.
         if not results and not engine_answered:

@@ -105,7 +105,7 @@ Set flags in the environment of the uvicorn command. A flag is on only when set 
 | Flag | Enables | Requires |
 |---|---|---|
 | `ASSISTANT_WEB_SEARCH_ENABLED` | `POST /api/v1/web/search`, cited answers | SearXNG on `127.0.0.1:8889` and CORE at query time |
-| `ASSISTANT_SEARCH_OPEN_SOURCES` | web search by topic: public sites that know a subject first, then Yandex and Mwmbl (ADR-246) | `ASSISTANT_WEB_SEARCH_ENABLED=1`; optional `ASSISTANT_SEARCH_CONTACT` for Wikipedia and the site ranks of `scripts/build_source_ranks.py` |
+| `ASSISTANT_SEARCH_OPEN_SOURCES` | web search by topic: public sites that know a subject first, then Yandex, and Mwmbl only when Yandex fails or has nothing (ADR-246) | `ASSISTANT_WEB_SEARCH_ENABLED=1`; optional `ASSISTANT_SEARCH_CONTACT` for Wikipedia and the site ranks of `scripts/build_source_ranks.py` |
 | `ASSISTANT_WORKSPACE_ENABLED` | Read-only workspace info, inventory, read, search, symbols | `ASSISTANT_WORKSPACE_CONFIG_FILE` (owner-only 0600 JSON) |
 | `ASSISTANT_WORKSPACE_EXPLAIN_ENABLED` | Source-cited explanations | workspace |
 | `ASSISTANT_WORKSPACE_DIAGNOSE_ENABLED` | Cited diagnoses; nothing is executed | workspace |
