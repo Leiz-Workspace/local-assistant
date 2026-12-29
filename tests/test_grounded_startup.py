@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from test_grounded_answer import hits as hits
-from test_grounded_service import Port, Retrieval
+from test_grounded_service import Retrieval
 
 from apps.api.main import app
 from apps.api.routes.grounded import GroundedInput

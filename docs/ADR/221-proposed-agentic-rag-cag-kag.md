@@ -700,7 +700,7 @@ Phần này chốt S0 trước khi chạy. D4 (chủ dự án duyệt ngày 2026
   - Seed, tập câu, arm, trường, J, quy tắc lỗi, chấm mù và D3(b) giữ nguyên.
   - Lệnh chạy live bên dưới là của bản cũ. Với bản mới: bỏ `ASSISTANT_RAG_DEPLOYMENT_ENABLED=1 ASSISTANT_AGENT_CREATE_TOOLS=1` cùng ba dòng `-u` của các cờ đã xóa, và cấp `DATABASE_URL`.
 - **Digest (SHA-256):**
-  - runner `benchmarks/rag_s0_tool_path.py`: `27c1740f5404fbcf37a617e172e2941595d0cf8432dec2c04b7cb932a7340c35`
+  - runner `benchmarks/rag_s0_tool_path.py`: `adaf5e0d3e774079693c7b6f02bcca43f3d7c0732d7ff3f671e8a54f2d51b50b`
   - scorer `benchmarks/rag_s0_scoring.py`: `48c07446921788f5113bfb495946495af4d825ccc1d6e923098e0711885ea427`
   - rubric v3 `benchmarks/fixtures/rag_hit5_v3/answer_rubric.md`: `7e097a9597a0a9c270a4bed5b6f07a13a851b2fda4054039d2b0a1c9ec80f11f`
 - **Lệnh chạy thử (không chạm dịch vụ nào; chạy toàn bộ 363 lượt qua route thật với index offline và inference giả):**

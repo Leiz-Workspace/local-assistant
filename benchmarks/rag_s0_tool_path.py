@@ -561,7 +561,9 @@ def env_problems(environ, live):
     problems = [f"env_set:{name}" for name in ENV_REFUSED if environ.get(name)]
     if live:
         problems += [
-            f"env_required:{name}" for name in ENV_REQUIRED_LIVE if not environ.get(name)
+            f"env_required:{name}"
+            for name in ENV_REQUIRED_LIVE
+            if not environ.get(name)
         ]
     return problems
 

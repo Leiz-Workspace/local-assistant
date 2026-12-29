@@ -2,7 +2,6 @@ from __future__ import annotations
 
 
 import pytest
-from sqlalchemy import select
 
 from src.infrastructure.database.connection import (
     check_database_connection,
@@ -129,9 +128,7 @@ async def test_postgres_repository_lifecycle() -> None:
 
             assert persisted_run is not None
             assert persisted_run.status == "completed"
-            assert persisted_run.assistant_message_id == (
-                assistant_message.id
-            )
+            assert persisted_run.assistant_message_id == (assistant_message.id)
 
         # Transaction 6: Verify archive / soft delete behavior.
         async with transactional_session(session_factory) as session:
@@ -141,9 +138,7 @@ async def test_postgres_repository_lifecycle() -> None:
             assert archived is not None
             assert archived.status == "archived"
 
-            deleted = await conversations.soft_delete(
-                conversation_id
-            )
+            deleted = await conversations.soft_delete(conversation_id)
             assert deleted is True
 
             assert await conversations.get(conversation_id) is None
