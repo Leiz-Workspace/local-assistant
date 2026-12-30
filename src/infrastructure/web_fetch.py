@@ -143,7 +143,7 @@ class BoundedWebFetcher:
                     logger.info("web_fetch_redirect_validated count=%d", len(redirects))
                     continue
                 if response.status != 200:
-                    raise WebFetchError("web_fetch_http_status")
+                    raise WebFetchError("web_fetch_http_status", response.status)
                 media, encoding = representation(
                     response.headers, FETCH_BODY_BYTES, pdf=self.pdf
                 )

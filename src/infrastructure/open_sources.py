@@ -45,6 +45,8 @@ CONTACT = "ASSISTANT_SEARCH_CONTACT"
 CONTACT_SHAPE = re.compile(r"[A-Za-z0-9._~/@+:?=&%#-]{5,120}")
 # Seconds a service wants between two requests; the two Wikipedias share one limit.
 GAPS = {"arxiv": 3, "openstreetmap": 1, "wikipedia": 0.2}
+# The kinds of paper PubMed marks that weigh many studies together.
+REVIEWS = {"Systematic Review", "Meta-Analysis"}
 PUBMED = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 ATOM = "{http://www.w3.org/2005/Atom}"
 SNIPPET_BYTES = 1500
@@ -73,7 +75,7 @@ def cut(text):
     return text.encode()[:SNIPPET_BYTES].decode("utf-8", "ignore")
 
 
-def found(title, url, snippet, asked, day=None):
+def found(title, url, snippet, asked, day=None, review=False):
     """A result, or None when the row is not usable as evidence."""
     title = text_of(title)[:200]
     try:
@@ -81,7 +83,7 @@ def found(title, url, snippet, asked, day=None):
         validate_batch(SearchBatch("open", (hit,)), "open")
     except (SearchPipelineError, TypeError, ValueError):
         return None
-    return Found(hit, asked, day)
+    return Found(hit, asked, day, review=review)
 
 
 def contact():
@@ -152,6 +154,7 @@ def read_pubmed(raw, asked):
         if entered is not None:
             parts = [int(entered.findtext(name)) for name in ("Year", "Month", "Day")]
             day = date(*parts)
+        kinds = {kind.text for kind in paper.iterfind(".//PublicationType")}
         results.append(
             found(
                 "" if title is None else "".join(title.itertext()),
@@ -159,6 +162,7 @@ def read_pubmed(raw, asked):
                 " ".join(abstract),
                 asked,
                 day,
+                bool(kinds & REVIEWS),
             )
         )
     return results

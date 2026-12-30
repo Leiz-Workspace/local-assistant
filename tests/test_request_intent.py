@@ -309,3 +309,74 @@ async def test_a_message_that_names_no_file_costs_no_question():
     assert reader.asked == []
     assert named_documents("Slide về cá, bản WORD nữa") == {"deck.create_pptx", DOCX}
     assert named_documents(None) == frozenset()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "wanted"),
+    [
+        (
+            {
+                "kind": "law",
+                "wants": "mức phạt",
+                "about": " chậm sang tên ",
+            },
+            ("law", "mức phạt chậm sang tên"),
+        ),
+        (
+            {
+                "kind": "studies",
+                "wants": "nghiên cứu",
+                "about": "ngủ trưa",
+            },
+            ("studies", "nghiên cứu ngủ trưa"),
+        ),
+        (
+            {
+                "kind": "law",
+                "wants": "nghiên cứu",
+                "about": "nghỉ thai sản",
+            },
+            ("law", "quy định nghỉ thai sản"),
+        ),
+        ({"kind": "law", "wants": "mức phạt", "about": " "}, None),
+        ({"kind": "knowledge", "wants": "x", "about": "x"}, None),
+        ({"kind": "other", "wants": "", "about": ""}, None),
+        ({"kind": "law"}, None),
+        (InferenceFailure("down"), None),
+    ],
+)
+async def test_only_law_and_studies_are_looked_up(answer, wanted, caplog):
+    caplog.set_level("INFO")
+    reader = Reader(answer)
+    got = await request_intent.look_up(reader, "bí mật", "câu trước")
+    assert got == (wanted and request_intent.LookUp(*wanted))
+    assert '"earlier_message": "câu trước"' in reader.asked[0][0]
+    assert "bí mật" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["muc phat vuot den do", "mức phạt vượt đèn đỏ"])
+async def test_a_message_without_accents_is_read_with_them_first(text):
+    answer = {"kind": "law", "wants": "mức phạt", "about": "vượt đèn đỏ"}
+    if text.isascii():
+        answer = {"read_as": "Mức phạt vượt đèn đỏ?", **answer}
+    reader = Reader(answer)
+    got = await request_intent.look_up(reader, text)
+    assert got == request_intent.LookUp("law", "mức phạt vượt đèn đỏ")
+    assert ("read_as" in reader.asked[0][0]) == text.isascii()
+
+
+@pytest.mark.asyncio
+async def test_a_long_message_is_left_to_the_model():
+    """Its instruction may stand at the end, and pasted text must not reach a search site."""
+    reader = Reader({"kind": "law", "wants": "quy định", "about": "hợp đồng"})
+    text = "Điều 1. Bên A thuê bên B. " * 100 + "Tóm tắt giúp tôi, đừng tra mạng."
+    assert await request_intent.look_up(reader, text) is None
+    assert reader.asked == []
+    # Nor is it read as the message before a short question.
+    await request_intent.look_up(reader, "Nộp phạt ở đâu?", text)
+    assert (
+        'earlier_message": ' not in reader.asked[0][0]
+        and "Bên A" not in reader.asked[0][0]
+    )

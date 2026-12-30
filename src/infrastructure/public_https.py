@@ -290,7 +290,7 @@ class PublicHTTPSClient:
                 logger.info("web_fetch_redirect_received")
                 return PublicResponse(event.status_code, headers, b"", pin)
             if event.status_code != 200:
-                raise WebFetchError("web_fetch_http_status")
+                raise WebFetchError("web_fetch_http_status", event.status_code)
             gzipped = header_map(headers).get("content-encoding", "").lower() == "gzip"
             media, _ = representation(
                 headers, MAX_BODY_BYTES, gzip=gzipped, pdf=self.pdf

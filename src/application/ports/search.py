@@ -1,6 +1,7 @@
 """Describe immutable untrusted search snippets and the credential-free provider port."""
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Protocol
 
 
@@ -11,6 +12,11 @@ class SearchHit:
     title: str
     url: str
     snippet: str
+    # What the host's own lists say of the source, for a question that needs a certain kind of
+    # source (source_ranking.ROLES); empty for every other question. Never the page's own word.
+    role: str = ""
+    # For a question about the rule of a past year: the day that rule is asked for.
+    as_of: date | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)

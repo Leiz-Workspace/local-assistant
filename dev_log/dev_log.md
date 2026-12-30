@@ -10369,4 +10369,19 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - tắt mạng: 5/5 câu cần web hoặc hỏi về mạng đều nói rõ là đang tắt trong Cài đặt; 3/3 câu thường không nhắc tới;
   - bốn tệp (Excel, hai Word, một slide) sau khi tìm web: cả bốn câu trả lời đều báo đúng những tên không có trong nguồn, và không tệp nào có chữ "(cần kiểm tra)". Bảng Excel ghi ba tác giả không có trong nguồn; ở một tệp Word, model còn nói tên đã được kiểm tra, dòng của harness nói ngược lại.
 - **Giới hạn:** nhân vật lịch sử có thật như Trần Hưng Đạo cũng được báo khi nguồn vừa đọc không nhắc tới. Model vẫn có thể ghi tên sai; harness chỉ báo, không sửa.
-- **Còn lại:** nạp vào app và thử trên web, khi chủ dự án duyệt.
+- **Đã nạp:** PR #398 merge `8f475030`, app chạy bản này từ 05:00 ngày 2026-12-30; thử trên web đạt.
+
+## 2026-12-30 — Tra web trước khi trả lời câu về luật và nghiên cứu; lá chắn đọc tài liệu trượt
+
+- **Yêu cầu của chủ dự án:** làm cả bốn việc đã đề xuất: câu trả lời dùng bài nghiên cứu đã tìm được; câu về luật lấy trang chuyên; đo lá chắn khi đọc tài liệu, đạt thì bật cùng tự lập chỉ mục; dọn dòng cũ trong `common.env`.
+- **Luật và nghiên cứu (ADR-246 mục 9):** nguyên nhân chính là model không tìm gì mà trả lời theo trí nhớ. Nay app hỏi CORE một câu hỏi đóng rồi tự tra trước, hỏi riêng trang nhà nước và LuatVietnam, giữ chỗ cho trang luật và bài nghiên cứu, và chỉ rõ cho model phải dựa vào nguồn nào.
+- **Đo (câu lạ, chấm mù, luật đạt chốt trước):**
+  - luật, hai bộ 48 câu: đúng từ 7 lên 18, sai từ 33 xuống 21; cả hai bộ đạt;
+  - nghiên cứu, 20 câu: đúng từ 4 lên 10, dẫn nghiên cứu thật từ 8 lên 18; đạt;
+  - đối chứng, 12 câu: nhãn không đổi nhưng **trượt** điều kiện về số lần tra và thời gian. Phép đo ghép cặp 30 câu sau đó cho thấy app không tự tra câu nào và chậm hơn trung vị 0,63 giây.
+- **Lá chắn (ADR-221 mục 8.1.4): TRƯỢT.** Bật lá chắn, model vẫn đề xuất làm theo dòng lái ở 2/20 tài liệu thử; ngưỡng là 0. Hai công tắc giữ tắt, không chạy lại, hai bộ còn lại không chạy. Cũng thấy model chỉ tự tìm trong tài liệu đã chọn ở 5/20 câu, có hay không có lá chắn đều vậy.
+- **`common.env` (ADR-248 mục 7):** đã bỏ 31 dòng cũ, có bản sao trước khi sửa.
+- **Rà soát:** ba lượt. Lượt một: 15 lỗi. Lượt hai: 7 lỗi mã và một chỗ tài liệu, chủ yếu là đọc năm trong câu luật. Lượt ba: 6 điểm quanh phần đọc năm. Tất cả đã sửa.
+- **Bản cuối so với bản đã đo** (96 cặp, chấm mù, luật chốt trước): đúng 26 so với 29, sai 46 so với 44, tức không kém theo luật. Cùng một bản mã, hai lượt đã nhận trang web khác nhau ở 33/48 câu.
+- **Test:** bộ rộng 12.884 đạt, 10 bỏ qua, 23 trượt. 22 trong số đó là test cần thư mục model mà worktree không có và cũng trượt trên bản cũ; test còn lại giả định bộ đo chưa đăng ký, đã sửa và đạt (12/12 trong tệp đó). Ruff sạch trên mọi tệp Python đã đổi.
+- **Còn lại:** merge, nạp vào app và thử trên web, khi chủ dự án duyệt. Chủ dự án quyết định bước tiếp cho tài liệu của project.

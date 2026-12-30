@@ -6,24 +6,36 @@ import json
 import logging
 import sqlite3
 import time
+import unicodedata
 from datetime import date
 from itertools import product
 
 import httpx
 import pytest
 
-from apps.harness.search_topics import SCHEMA, TopicReader, attach
+from apps.harness.search_topics import (
+    NEEDED,
+    SCHEMA,
+    TopicReader,
+    YearReader,
+    attach,
+    take_need,
+)
 from src.application.ports.search import SearchHit
 from src.application.services.source_ranking import TRUST as TRUST_WORTH
 from src.application.services.source_ranking import (
+    FRESH,
+    RULE_FRESH,
     Found,
     host_of,
     on_topic,
+    past_year,
     rank_trust,
     ranked,
+    rule_day,
     site_trust,
 )
-from src.infrastructure import open_sources
+from src.infrastructure import open_sources, source_search
 from src.infrastructure.open_sources import CONTACT, OpenSources, SourceError, day_of
 from src.infrastructure.searxng_search import SearxNGError
 from src.infrastructure.source_search import (
@@ -48,12 +60,13 @@ def hit(url, title=QUERY, snippet="chi tiết"):
 class Engines:
     """Engines that answer from a table and note every request."""
 
-    def __init__(self, yandex=(), mwmbl=(), gov=()):
-        self.rows = {"yandex": yandex, "mwmbl": mwmbl, "gov": gov}
+    def __init__(self, yandex=(), mwmbl=(), gov=(), law=()):
+        self.rows = {"yandex": yandex, "mwmbl": mwmbl, "gov": gov, "law": law}
         self.asked = []
 
     async def ask(self, query, engine, *, topic, limit):
         name = "gov" if "site:gov.vn" in query else engine
+        name = "law" if "site:luatvietnam.vn" in query else name
         self.asked.append(name)
         assert topic == QUERY
         rows = self.rows[name]
@@ -96,7 +109,7 @@ def build(engines, opened=None, topic=None, clock=None):
     )
     if topic:
 
-        async def read(query):
+        async def read(query, needed=""):
             return topic
 
         search.read_topic = read
@@ -128,27 +141,27 @@ def test_topic_sites_come_first_and_can_be_enough():
 def test_law_asks_gov_first_then_yandex_then_mwmbl():
     engines = Engines(gov=official(1), yandex=(), mwmbl=official(2))
     run(build(engines, topic=Topic("law", QUERY)))
-    assert engines.asked == ["gov", "yandex", "mwmbl"]
+    assert engines.asked == ["gov", "law", "yandex", "mwmbl"]
 
 
 def test_a_failed_gov_request_does_not_stop_yandex():
     broken = SearxNGError("searxng_response_invalid")
     engines = Engines(gov=broken, yandex=official(3))
     assert len(run(build(engines, topic=Topic("law", QUERY))).hits) == 3
-    assert engines.asked == ["gov", "yandex"]
+    assert engines.asked == ["gov", "law", "yandex"]
 
 
 def test_enough_official_pages_stop_the_search():
     engines = Engines(gov=official(3))
     run(build(engines, topic=Topic("law", QUERY)))
-    assert engines.asked == ["gov"]
+    assert engines.asked == ["gov", "law"]
 
 
 def test_many_pages_of_one_site_are_not_enough():
     pages = tuple(hit(f"https://vtv.vn/{i}") for i in range(9))
     engines = Engines(gov=pages, yandex=(pages[0],))
     batch = run(build(engines, topic=Topic("law", QUERY)))
-    assert engines.asked == ["gov", "yandex"]
+    assert engines.asked == ["gov", "law", "yandex"]
     assert len(batch.hits) == 2
 
 
@@ -220,7 +233,7 @@ def test_the_same_page_twice_counts_once():
     third = hit("https://so1.gov.vn/c")
     engines = Engines(gov=(page, again, other), yandex=(third,))
     batch = run(build(engines, topic=Topic("law", QUERY)))
-    assert engines.asked == ["gov", "yandex"]
+    assert engines.asked == ["gov", "law", "yandex"]
     assert len(batch.hits) == 3
 
 
@@ -247,8 +260,9 @@ def test_slow_sources_leave_time_for_the_engines(monkeypatch):
     opened.feed = hang
     search = build(engines, opened, Topic("law", QUERY))
     assert len(run(search).hits) == 1
-    assert engines.asked == ["yandex", "yandex", "mwmbl"]
-    assert {"yandex", "yandex_gov", "https://feed.test/a"} == set(search.resting)
+    assert engines.asked == ["yandex", "yandex", "yandex", "mwmbl"]
+    slow = {"yandex", "yandex_gov", "yandex_law", "https://feed.test/a"}
+    assert slow == set(search.resting)
     # A source cut short by the search itself is not at fault.
     search.resting.clear()
     assert asyncio.run(search.ask("x", hang, 0.5, 0.01)) is None
@@ -303,7 +317,7 @@ def test_foreign_papers_help_but_do_not_stop_the_search():
     assert sum(host_of(row.url) == "arxiv.org" for row in batch.hits) == 2
 
 
-def order(*items, fresh=False, positions=None):
+def order(*items, fresh=0, positions=None):
     results = ranked(items, TRUST, positions or {}, TODAY, fresh, 5)
     return [host_of(item.hit.url) for item in results]
 
@@ -343,7 +357,7 @@ def test_a_new_page_about_something_else_does_not_win():
     office = hit("https://thuvienphapluat.vn/a", "Liên hệ BHXH Thành phố Hồ Chí Minh")
     bonus = hit("https://site-nho.vn/a", "Thưởng Tết 2027 ở Thành phố Hồ Chí Minh")
     assert (
-        order(Found(office, question, TODAY), Found(bonus, question), fresh=True)[0]
+        order(Found(office, question, TODAY), Found(bonus, question), fresh=FRESH)[0]
         == "site-nho.vn"
     )
 
@@ -370,8 +384,8 @@ def paper(address, title, text="", asked="coffee heart disease risk", **more):
     )
 
 
-def kept(*items, count=5, papers=2, fresh=False):
-    rows = ranked(items, TRUST, {}, TODAY, fresh, count, papers)
+def kept(*items, count=5, papers=2, fresh=0):
+    rows = ranked(items, TRUST, {}, TODAY, fresh, count, "studies", papers)
     return [host_of(item.hit.url) for item in rows]
 
 
@@ -403,7 +417,7 @@ def test_a_kept_place_needs_the_key_words_anywhere_in_the_paper():
     half = paper("p1.org/a", "Kidney disease risk", day=TODAY)
     also = paper("p2.org/a", "Liver disease risk", day=TODAY)
     # New papers about something else do not use up the places of the older one on the subject.
-    assert kept(*PAGES, half, also, spread, fresh=True) == [*BEST[:4], "p0.org"]
+    assert kept(*PAGES, half, also, spread, fresh=FRESH) == [*BEST[:4], "p0.org"]
 
 
 def test_one_paper_at_two_addresses_takes_one_place():
@@ -445,15 +459,73 @@ def test_only_a_question_about_studies_keeps_places_for_papers():
             build(engines, opened, Topic(name, "sốt", "dengue child", studies=studies))
         )
         hosts = [host_of(row.url) for row in batch.hits]
-        assert hosts.count("pubmed.ncbi.nlm.nih.gov") == 2 * studies
+        assert hosts.count("pubmed.ncbi.nlm.nih.gov") == 3 * studies
         assert hosts[0].endswith("gov.vn")
+        papers_told = [row.role == "study" for row in batch.hits]
+        assert papers_told == [studies and "ncbi" in host for host in hosts]
+
+
+def test_a_question_about_studies_asks_the_paper_sites_whatever_its_topic():
+    opened = Open({"openalex": [hit("https://doi.org/1", "homework and grades")]})
+    topic = Topic("other", "bài tập", "homework grades", studies=True)
+    batch = run(build(Engines(yandex=official(1)), opened, topic))
+    assert [name for name, _ in opened.asked] == ["pubmed", "arxiv", "openalex"]
+    assert [row.role for row in batch.hits if "doi" in row.url] == ["study"]
+    science = Topic("science", "bài tập", "homework grades", studies=True)
+    run(build(Engines(), again := Open({"openalex": []}), science))
+    assert [name for name, _ in again.asked].count("pubmed") == 1
+
+
+def test_law_keeps_places_for_the_law_and_tells_what_each_source_is():
+    pages = [Found(hit(f"https://tin{i}.vn/a", QUERY, QUERY), QUERY) for i in range(6)]
+    # A law page answers in its text; a page about another decree gets no kept place.
+    law = [
+        Found(hit(f"https://{site}/a", "Nghị định 168", QUERY), QUERY)
+        for site in ("congan.gov.vn", "luatvietnam.vn", "thuvienphapluat.vn")
+    ]
+    off = Found(hit("https://moet.gov.vn/a", "Tuyển sinh", "lớp 10"), QUERY)
+    names = [
+        host_of(item.hit.url)
+        for item in ranked([*pages, off, *law], TRUST, {}, TODAY, False, 5, "law", 3)
+    ]
+    assert {"congan.gov.vn", "luatvietnam.vn", "thuvienphapluat.vn"} < set(names)
+    assert "moet.gov.vn" not in names and len(names) == 5
+
+    rows = [hit(f"https://{site}/a") for site in ("vnexpress.net", "tin1.vn")]
+    rows += [item.hit for item in law[:2]]
+    batch = run(build(Engines(gov=rows), topic=Topic("law", QUERY)))
+    roles = {host_of(row.url): row.role for row in batch.hits}
+    assert roles == {
+        "vnexpress.net": "press",
+        "tin1.vn": "other",
+        "congan.gov.vn": "official",
+        "luatvietnam.vn": "law",
+    }
+
+
+def test_the_newer_of_two_law_pages_comes_first():
+    rows = [
+        hit(f"https://{site}/{year}", QUERY, f"Ngày 1/2/{year}")
+        for site, year in (("luatvietnam.vn", 2022), ("hieuluat.vn", 2026))
+    ]
+    search = build(Engines(law=rows), topic=Topic("law", QUERY))
+    search.read_day = lambda row: date(int(row.url[-4:]), 2, 1)
+    assert [host_of(row.url) for row in run(search).hits] == [
+        "hieuluat.vn",
+        "luatvietnam.vn",
+    ]
+
+
+def test_other_questions_say_nothing_of_the_kind_of_source():
+    batch = run(build(Engines(yandex=official(3)), topic=Topic("other", QUERY)))
+    assert [row.role for row in batch.hits] == ["", "", ""]
 
 
 def test_recency_counts_only_for_questions_about_now():
     old = Found(hit("https://vnexpress.net/a"), QUERY, date(2019, 1, 1))
     new = Found(hit("https://site-nho.vn/a"), QUERY, date(2026, 12, 28))
     assert order(old, new)[0] == "vnexpress.net"
-    assert order(old, new, fresh=True)[0] == "site-nho.vn"
+    assert order(old, new, fresh=FRESH)[0] == "site-nho.vn"
 
 
 def test_same_address_once():
@@ -590,6 +662,8 @@ def test_pubmed_searches_then_reads_the_papers():
         b"<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>9</PMID><Article>"
         b"<ArticleTitle>Dengue <i>in</i> children</ArticleTitle><Abstract>"
         b"<AbstractText>Fever</AbstractText><AbstractText>and rash</AbstractText></Abstract>"
+        b"<PublicationTypeList><PublicationType>Journal Article</PublicationType>"
+        b"<PublicationType>Meta-Analysis</PublicationType></PublicationTypeList>"
         b"</Article></MedlineCitation><PubmedData><History>"
         b'<PubMedPubDate PubStatus="pubmed"><Year>2024</Year><Month>5</Month><Day>2</Day>'
         b"</PubMedPubDate></History></PubmedData></PubmedArticle></PubmedArticleSet>"
@@ -609,6 +683,7 @@ def test_pubmed_searches_then_reads_the_papers():
         "Dengue in children", "https://pubmed.ncbi.nlm.nih.gov/9/", "Fever and rash"
     )
     assert item.day == date(2024, 5, 2) and "id=9&" in seen[1]
+    assert item.review is True
     numbers.clear()
     assert asyncio.run(source.site("pubmed", "dengue")) == []
 
@@ -759,6 +834,232 @@ def test_core_reads_the_topic():
     assert topic == Topic("general", "lỗ đen", "black hole", False, True)
 
 
+@pytest.mark.parametrize(
+    ("needed", "topic", "studies"),
+    [("", "general", False), ("law", "law", False), ("studies", "general", True)],
+)
+def test_the_kind_of_the_message_outweighs_the_search_words(needed, topic, studies):
+    class Core:
+        async def plan(self, messages, schema):
+            answer = dict(
+                topic="general", subject="x", english="x", fresh=False, studies=False
+            )
+            if "studied" in schema["required"]:
+                answer |= dict(studied="car seats", outcome="injury")
+            assert set(answer) == set(schema["required"])
+            return json.dumps(answer), None
+
+    read_topic = asyncio.run(TopicReader(Core())("ghế trẻ em", needed))
+    assert (read_topic.name, read_topic.studies) == (topic, studies)
+    # Papers are asked for by the thing studied and its outcome, with no other word.
+    assert read_topic.english == ("car seats injury" if studies else "x")
+
+
+def test_the_kind_of_the_message_counts_for_the_first_search_only():
+    """A turn may ask for a wage rule and then for the price of gold."""
+
+    async def turn(*searches):
+        NEEDED.set([("law", "lương tối thiểu 2022")])
+        # Each tool runs in a task of its own, with a copy of the context.
+        return [await asyncio.create_task(one(words)) for words in searches]
+
+    async def one(words):
+        return take_need(words)
+
+    # The host puts this year in the place of an old one.
+    wage = "lương tối thiểu 2026"
+    assert asyncio.run(turn(wage, wage)) == ["law", ""]
+    split = unicodedata.normalize("NFD", wage)
+    assert asyncio.run(turn(split)) == ["law"]
+    # The host's search never came here: the next one is the model's own.
+    assert asyncio.run(turn("giá vàng", wage)) == ["", ""]
+
+
+@pytest.mark.parametrize("needed", ["law", "studies"])
+def test_the_kind_of_the_message_is_kept_when_core_is_late(needed):
+    search = build(Engines(gov=official(3)))
+
+    async def late(query, needed):
+        raise TimeoutError
+
+    search.read_topic, search.take_need = late, lambda query: needed
+    topic = asyncio.run(search.topic(QUERY))
+    assert (topic.name == "law", topic.studies) == (
+        needed == "law",
+        needed == "studies",
+    )
+
+
+def test_a_page_that_is_no_paper_is_no_source_of_what_studies_found():
+    rows = (
+        hit("https://vinmec.com/a"),
+        hit("https://a.gov.vn/b"),
+        hit("https://vnexpress.net/c"),
+    )
+    batch = run(build(Engines(yandex=rows), topic=Topic("health", QUERY, studies=True)))
+    assert {host_of(h.url): h.role for h in batch.hits} == {
+        "vinmec.com": "other",
+        "a.gov.vn": "other",
+        "vnexpress.net": "press",
+    }
+
+
+def test_an_engine_row_does_not_hide_that_the_address_is_a_paper():
+    url = "https://pubmed.ncbi.nlm.nih.gov/1/"
+    paper = Found(hit(url), QUERY, foreign=True, paper=True)
+    chosen = ranked([Found(hit(url), QUERY), paper], {}, {}, TODAY, 0, 5, "studies", 3)
+    assert chosen == [paper]
+
+
+@pytest.mark.parametrize(
+    ("query", "year"),
+    [
+        ("lương tối thiểu vùng năm 2022", 2022),
+        ("luật đất đai năm 1993", 1993),
+        ("lương hưu từ 1/7/2022", 2022),
+        ("nghỉ hưu của người sinh năm 1966", 1966),
+        ("mức phạt pháp luật về lao động năm 2022", 2022),
+        ("lương tối thiểu vùng năm 2026", None),
+        ("lương tối thiểu vùng", None),
+        ("thuế đất ở 2000m2", None),
+        # The name of a law or a decree is not the year asked about.
+        ("nghỉ phép theo Bộ luật Lao động 2019", None),
+        ("nghị định 100/2019 nồng độ cồn", None),
+        ("mức phạt nghị định 168 năm 2024 vượt đèn đỏ", None),
+        ("quyết định số 595 năm 2017 đóng bhxh", None),
+        ("mức phạt theo 100/2019/NĐ-CP", None),
+    ],
+)
+def test_the_past_year_a_question_names(query, year):
+    assert past_year(query, TODAY) == year
+
+
+@pytest.mark.parametrize(
+    ("answer", "words", "as_of"),
+    [
+        (True, "lương năm 2022", date(2022, 12, 31)),
+        (False, "lương năm 2022 2026", None),
+        (TimeoutError(), "lương năm 2022 2026", None),
+        (None, "lương năm 2022 2026", None),
+    ],
+    ids=["that-year", "today", "core-is-late", "no-core"],
+)
+def test_the_rule_of_a_past_year_is_wanted_only_when_core_says_so(answer, words, as_of):
+    """Otherwise the newest pages are asked for: a birth year is not the year of the rule."""
+    asked, query = [], "lương năm 2022"
+
+    class Noting:
+        async def ask(self, words, engine, *, topic, limit):
+            asked.append(words)
+            return [hit("https://a.gov.vn/x", query)] if "site:gov.vn" in words else []
+
+    async def wants(text, year):
+        assert (text, year) == (query, 2022)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    search = build(Noting(), topic=Topic("law", query))
+    search.wants_year = None if answer is None else wants
+    batch = asyncio.run(search.search(query=query, max_results=5))
+    assert [row.as_of for row in batch.hits] == [as_of]
+    assert all(one.startswith(words) for one in asked)
+    assert ("2026" in asked[0]) is (as_of is None)
+
+
+def test_the_two_questions_to_core_share_one_limit(monkeypatch):
+    monkeypatch.setattr(source_search, "TOPIC_SECONDS", 0.05)
+    query, asked = "lương năm 2022", []
+
+    async def slow(*_):
+        asked.append(1)
+        await asyncio.sleep(5)
+
+    search = build(Engines())
+    search.read_topic = search.wants_year = slow
+    search.take_need = lambda _: "law"
+    search.stages = lambda *_: ()
+    begun = time.monotonic()
+    with pytest.raises(SourceError):
+        asyncio.run(search.search(query=query, max_results=5))
+    assert time.monotonic() - begun < 1 and len(asked) <= 2
+
+
+@pytest.mark.parametrize(
+    ("query", "added"),
+    [
+        ("mức phạt vượt đèn đỏ", True),
+        ("nồng độ cồn theo nghị định 100/2019", True),
+        ("nghỉ phép Bộ luật Lao động 2019", True),
+        ("nghỉ tết năm 2027", False),
+        ("lương tối thiểu 2026", False),
+    ],
+)
+def test_this_year_is_added_unless_the_question_names_it(query, added):
+    search = build(Engines())
+    steps = search.stages(Topic("law", query), query)
+    asked = []
+    search.engine = lambda name, words, *_: asked.append(words)
+    for _ in steps:
+        pass
+    assert asked and all((f"{query} 2026" in words) is added for words in asked)
+
+
+@pytest.mark.parametrize("kind", ["rule", "event", "name"])
+def test_core_tells_what_a_past_year_is_the_year_of(kind):
+    class Core:
+        async def plan(self, messages, *, schema):
+            assert kind in schema["properties"]["year_of"]["enum"]
+            text = messages[0]["content"]
+            assert "1966" in text and "{year}" not in text
+            return json.dumps({"year_of": kind}), None
+
+    wanted = asyncio.run(YearReader(Core())("người sinh năm 1966", 1966))
+    assert wanted is (kind == "rule")
+
+
+@pytest.mark.parametrize(
+    ("title", "day"),
+    [
+        ("Theo Bộ luật Dân sự 2015 là 30 năm", None),
+        ("Luật số 45/2019/QH14 quy định", None),
+        ("Bộ luật Lao động 2019, áp dụng năm 2025", date(2025, 12, 31)),
+        ("Mức phạt năm 2022", date(2022, 12, 31)),
+        ("Nghị định 144/2021/NĐ-CP", date(2021, 12, 31)),
+        ("Phí gửi xe 2000 đồng", None),
+        ("Nam sinh năm 1966 nghỉ hưu vào năm 2028", None),
+        ("Gọi tổng đài 1900 6192 để hỏi mức phạt", None),
+    ],
+)
+def test_the_name_of_a_law_is_not_the_age_of_a_page(title, day):
+    assert rule_day(Found(hit("https://moj.gov.vn/x", title), QUERY), TODAY) == day
+
+
+def test_a_systematic_review_comes_first_whatever_library_it_is_kept_from():
+    def paper(url, title, review=False):
+        return Found(
+            hit(url, title),
+            "blue light glasses eye strain",
+            foreign=True,
+            paper=True,
+            review=review,
+        )
+
+    title = "Blue-light filtering glasses for eye health: many trials"
+    single = [
+        paper(f"https://doi.org/{i}", f"Blue light glasses eye strain, trial {i}")
+        for i in range(4)
+    ]
+    rows = [
+        *single,
+        paper("https://doi.org/review", title),
+        paper("https://pubmed.ncbi.nlm.nih.gov/9/", title, True),
+    ]
+    chosen = ranked(rows, {}, {}, TODAY, 0, 5, "studies", 3)
+    assert chosen[0].hit.title == title
+    assert sum(item.hit.title == title for item in chosen) == 1
+
+
 def test_attach_only_touches_the_search_by_topic():
     class Holder:
         pass
@@ -770,6 +1071,8 @@ def test_attach_only_touches_the_search_by_topic():
         service.pipeline.provider = provider
         attach(service, "core")
     assert provider.read_topic.inference == "core"
+    assert provider.take_need is take_need
+    assert provider.wants_year.inference == "core"
     assert provider.read_day(hit("https://a.vn/x", "Giá vàng 28/12/2026")) == date(
         2026, 12, 28
     )
@@ -787,3 +1090,48 @@ def test_every_feed_topic_and_site_is_known():
     assert set(trust) == set(TRUST_WORTH)
     names = [name for group in trust.values() for name in group]
     assert len(names) == len(set(names))
+
+
+@pytest.mark.parametrize(
+    ("title", "day", "speaks_for"),
+    [
+        ("Từ 01/01/2027, lương tối thiểu vùng tăng", None, TODAY),
+        (f"Mức phạt mới nhất năm {TODAY.year}", date(2020, 5, 1), TODAY),
+        ("Nghị định 144/2021/NĐ-CP về xử phạt", None, date(2021, 12, 31)),
+        ("Phạt 2.020.000 đồng", None, None),
+        ("Không ghi năm nào", date(2024, 3, 1), date(2024, 3, 1)),
+        ("Kế hoạch đến năm 2045", None, None),
+    ],
+)
+def test_a_page_about_a_rule_speaks_for_the_newest_year_it_names(
+    title, day, speaks_for
+):
+    page = Found(hit("https://luatvietnam.vn/a", title), QUERY, day)
+    assert rule_day(page, TODAY) == speaks_for
+
+
+def test_an_article_on_a_replaced_decree_comes_after_the_new_one():
+    question = "mức phạt không đăng ký tạm trú"
+    old = hit(
+        "https://thuvienphapluat.vn/a", "Mức phạt không đăng ký tạm trú", "144/2021"
+    )
+    new = hit("https://bao-nho.vn/a", "Mức phạt không đăng ký tạm trú", str(TODAY.year))
+    rows = [
+        Found(page, question, rule_day(Found(page, question), TODAY))
+        for page in (old, new)
+    ]
+    assert order(*rows, fresh=RULE_FRESH)[0] == "bao-nho.vn"
+
+
+def test_no_place_is_kept_for_a_law_page_on_an_old_rule():
+    question = "mức phạt không đăng ký tạm trú"
+    others = [Found(hit(f"https://bao{i}.vn/a", question), question) for i in range(6)]
+    old, new = (
+        Found(
+            hit(f"https://thuvienphapluat.vn/{day}", "Đăng ký tạm trú"), question, day
+        )
+        for day in (date(2021, 12, 31), TODAY)
+    )
+    chosen = ranked([*others, old, new], TRUST, {}, TODAY, RULE_FRESH, 5, "law", 3)
+    assert new in chosen
+    assert old not in chosen

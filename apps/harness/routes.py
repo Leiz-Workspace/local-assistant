@@ -40,6 +40,7 @@ from apps.harness import (
     music_tool,
     picture_look,
     request_intent,
+    search_topics,
     stack_switch,
 )
 from apps.harness.answer_denials import (
@@ -3251,6 +3252,28 @@ async def run_agent_registry(
         """Whether a message after a song asks for it again, changed (ADR-234 §4)."""
         return await request_intent.wants_song(service.inference, text)
 
+    async def look_up(text):
+        """The words to search for before the model answers, or None (ADR-246 §9)."""
+        found = await request_intent.look_up(
+            service.inference, text, previous_user_text(messages)
+        )
+        if found is None:
+            return None
+        search_topics.NEEDED.set([(found.kind, found.query)])
+        return found.query
+
+    # With files, pictures, a project or a connected app the answer may lie in the user's own
+    # material, so the model chooses; a turn with nothing to ask is not asked about.
+    own_material = (
+        body.attachments
+        or inputs
+        or earlier_pictures(body)
+        or rag_scope(request, owner, body)
+        or workspace_run is not None
+        or mcp_names
+        or connector_names
+    )
+    asks = not (own_material or only_courtesy(latest) or memory_intent(latest))
     # An agent step that did not finish falls back to the normal answer path with the
     # results gathered so far.
     loop = AgentLoop(
@@ -3262,6 +3285,7 @@ async def run_agent_registry(
         incomplete=(IncompleteCompletion,),
         approval=request_approval,
         song_check=song_check,
+        look_up=look_up if asks else None,
     )
     # Artifacts stored by completed steps; /chat reports them even when a later step fails.
     created = []
