@@ -39,6 +39,11 @@ test("the status line says a picture is being looked at", () => {
   assert.equal(waitingText({ state: "looked" }), "");
 });
 
+test("the status line says the model thinks before a Balanced or Deep answer", () => {
+  assert.equal(waitingText({ state: "thinking" }), "Đang suy nghĩ để viết câu trả lời…");
+  assert.equal(waitingText({ state: "thought" }), "");
+});
+
 test("only pictures are carried, once each, and none from an answer", () => {
   const path = [
     user([{ name: "a.pdf", content: "p" }, { name: "b.txt", content: "t" }, { name: "c.jpg" }, picture("d.jpg")]),

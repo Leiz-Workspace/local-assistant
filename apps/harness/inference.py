@@ -70,6 +70,20 @@ class IncompleteCompletion(GatewayError):
         self.capped = capped is True
 
 
+class ContextDoesNotFit(IncompleteCompletion):
+    """The larger budget of a level would drop messages or evidence the first step had."""
+
+    def __init__(self):
+        super().__init__("CONTEXT")
+
+
+# What a thinking answer must hold as the step before it did.
+CONTEXT_KEPT = ("retained_messages", "trimmed_messages", "included_evidence")
+# The levels that think before the final answer (ADR-250). Deep needs far more free room than
+# Balanced, so a long conversation it cannot hold is thought about at the smaller budget.
+THINKING_LEVELS = {"balanced": ("balanced",), "deep": ("deep", "balanced")}
+
+
 def verify_stream_completion(finish_reason, parts):
     """Classify the streamed answer as the non-stream gateway does and refuse anything but PASS."""
     status = classify_completion(
@@ -706,19 +720,22 @@ class ProductInference:
         files_note=False,
         host_outline=None,
         host_note=None,
+        preset="unlimited",
+        same_as=None,
         **_,
     ):
         """One agent step at the harness_agent seal site (ADR-212 §5.1).
 
         The host-built catalog becomes the native ``tools`` array; the model answers with
         native tool calls, plain text (the final answer) or both. ``thinking`` picks the
-        preset's decision plan: a call step sends preset fast with a bounded output cap, a
-        stop step sends the user's preset so the answer's reasoning budget is the normal
-        one. Returns ``(text, tool_calls, report)`` where ``tool_calls`` is the host's
-        parsed list of ``{"name", "arguments"}`` dicts (possibly empty) and ``text`` the
-        plain content (possibly empty). The template renders tool results sent back as
-        role ``tool`` inside <tool_response> tags; the host frames them with data_block
-        before the seal ever sees the message (ADR-212 §3.2).
+        plan: a call step sends preset fast, a thinking step sends ``preset``. With
+        ``same_as``, the report of an earlier step over the same messages, a request that
+        would hold less than that one is refused before the model runs. Returns
+        ``(text, tool_calls, report)`` where ``tool_calls`` is the host's parsed list of
+        ``{"name", "arguments"}`` dicts (possibly empty) and ``text`` the plain content
+        (possibly empty). The template renders tool results sent back as role ``tool``
+        inside <tool_response> tags; the host frames them with data_block before the seal
+        ever sees the message (ADR-212 §3.2).
         """
         require_current_binding()
         extra = {}
@@ -731,12 +748,11 @@ class ProductInference:
             extra["files_note"] = True
         if host_outline is not None:
             extra["host_outline"] = host_outline
-        # A call step keeps the measured fast plan (thinking off, bounded output); a stop
-        # step writes the final answer, so it takes the user's own preset and reasoning
-        # budget. Both keep the decision policy bytes (identity False, ADR-206).
+        # A call step keeps the measured fast plan (thinking off, bounded output). Both plans
+        # keep the decision policy bytes (identity False, ADR-206).
         gateway, fitted, report = await self.prepare(
             messages,
-            preset="fast" if not thinking else "unlimited",
+            preset=preset if thinking else "fast",
             evidence=evidence,
             now=now,
             memory=memory,
@@ -749,6 +765,10 @@ class ProductInference:
             identity=False,
             **extra,
         )
+        if same_as is not None and any(
+            report.get(key) != same_as.get(key) for key in CONTEXT_KEPT
+        ):
+            raise ContextDoesNotFit()
         plan = calculate_budget(
             preset=report["preset_selected"],
             input_tokens=report["input_tokens"],
@@ -831,6 +851,35 @@ class ProductInference:
             len(text),
         )
         return text, calls, report
+
+    async def think_answer(self, messages, *, preset, report, **options):
+        """The final answer written again with thinking, or "" when the level gives none.
+
+        ``messages`` and ``options`` are those of the step that wrote the first answer and
+        ``report`` is its report. No tool is offered (ADR-250). A level that would drop part
+        of that context is passed over for the next smaller one.
+        """
+        for level in THINKING_LEVELS.get(preset, ()):
+            try:
+                text, _, _ = await self.agent_call(
+                    messages,
+                    tools=[],
+                    thinking=True,
+                    preset=level,
+                    same_as=report,
+                    **options,
+                )
+                return text
+            except ContextDoesNotFit:
+                reason = "trimmed"
+            except InferenceFailure as error:
+                if error.code != "context_overflow":
+                    raise
+                reason = error.code
+            LOGGER.info(
+                "product_thinking_answer_no_room preset=%s reason=%s", level, reason
+            )
+        return ""
 
     async def plan(
         self,
