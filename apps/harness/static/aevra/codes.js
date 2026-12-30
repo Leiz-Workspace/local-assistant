@@ -182,10 +182,12 @@ export const CONNECTOR_ERRORS = Object.freeze({
 
 /**
  * Codes whose api.js text fits a /tool card but not an agent step: ERRORS.tool_failed points to
- * "the tool card", which an agent step does not have. These win over `messageFor`.
+ * "the tool card", which an agent step does not have, and incomplete_completion speaks of the answer
+ * where a step means its own cut call. These win over `messageFor`.
  */
 export const AGENT_STEP_OVERRIDES = Object.freeze({
   tool_failed: "Bước này không chạy xong và máy chủ không gửi lý do; hãy thử lại lượt này.",
+  incomplete_completion: "Lệnh gọi công cụ bị cắt giữa chừng nên bước này chưa chạy.",
 });
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -210,6 +212,13 @@ export const OUTPUT_REASONS = Object.freeze({
  * marked as host text by this code only, never by a prefix in the answer text (ADR-222 §12.3).
  */
 export const HOST_NOTICES = Object.freeze(["file_claim_unverified", "file_turn_host_answer"]);
+
+/**
+ * The notice of an agent turn with no room for the oldest pairs, mostly because of its tool results. It is marked apart from
+ * HOST_NOTICES (`message.historyLeftOut`), because a turn may carry both.
+ */
+export const HISTORY_LEFT_OUT = "history_left_out";
+export const HISTORY_LEFT_OUT_TEXT = "Lượt này không đủ chỗ cho cả hội thoại nên Aevra trả lời mà không đọc các cặp hỏi/đáp cũ nhất; chúng vẫn còn trong hội thoại.";
 
 /**
  * The Vietnamese text of an agent step's failure code: AGENT_STEP_OVERRIDES, then api.js ERRORS

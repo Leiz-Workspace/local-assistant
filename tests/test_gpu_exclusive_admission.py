@@ -620,7 +620,7 @@ async def test_a_cancelled_waiter_leaves_the_slot_consistent_while_paused():
     with pytest.raises(asyncio.CancelledError):
         await waiter
     admission.release()
-    assert not admission._lock.locked() and admission._waiting == 0
+    assert not admission._lock.locked() and admission._queue == []
 
 
 @pytest.mark.asyncio

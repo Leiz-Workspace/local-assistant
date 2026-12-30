@@ -606,12 +606,15 @@ class PreemptibleAdmission:
     @asynccontextmanager
     async def background(self)      # acquires only if unlocked with no waiters, else raises AdmissionBusy;
                                     # records the current task as cancellable holder
+    async def queue(self, seconds, every)  # acquire() for a stream: yields how many foreground
+                                    # requests are ahead (2026-12-30, ADR-203 §51)
 ```
 
 Rules:
 - **Preemption.** `acquire()` calls `holder.cancel()` on the background task and then awaits the lock. The background task's `finally` releases it.
 - **Cancellation.** The task closes its httpx request to llama. Whether llama-server b11557 stops a non-stream request when the client disconnects must be verified live (section 10). If it does not, the foreground waits at most the extractor's remaining output, at most 384 tokens.
 - **Fast path.** `background()` takes the lock without suspending (asyncio's fast path), so no foreground request can slip in between the check and the acquire.
+- **Paused CORE (2026-12-30).** While the host keeps CORE paused with the slot free, `background()` waits one second before it raises `AdmissionBusy`. `wait_idle()` returns without suspending there, so a job that asked again at once stopped every other request of the app.
 
 ### 7.2 `MemoryJobs` (`apps/harness/memory_jobs.py`; agent A ships the stub)
 
@@ -638,7 +641,7 @@ class MemoryJobs:
 3. `await admission.wait_idle()`;
 4. `async with admission.background()`, then run the job under `asyncio.timeout(call_seconds)`.
 
-A job cancelled by preemption is requeued once (`retried=True`); a second preemption drops it with the event `extraction` state `cancelled`. `AdmissionBusy` loops back to `wait_idle`. Shutdown (`close`) cancels everything and publishes nothing.
+A job cancelled by preemption goes back in the queue: at most 5 calls (`MAX_TRIES`), however long a chat or a GPU job holds the slot in between. After that it is dropped with the event `extraction` state `cancelled`. Every try waits for `wait_idle` again, so chat always goes first. (Before 2026-12-30 it was retried once, and 58 of 353 queued turns were lost to a quick next message.) `AdmissionBusy` loops back to `wait_idle`. Shutdown (`close`) cancels everything and publishes nothing.
 
 **When a turn is scheduled.** `routes` calls `turn_completed` after a turn finished successfully: `[DONE]` sent, or `/chat` returned. The call comes after admission is released, and only when:
 - the latest message role is `user`;
@@ -678,8 +681,11 @@ A job cancelled by preemption is requeued once (`retried=True`); a second preemp
 9. Otherwise call `store.apply(ops, origin)` and publish `saved` (`undoable: true`), then extraction `saved`. The origin is `explicit` when `turn.explicit`, else `auto`.
 
 **Audit lines:**
-- `memory_extraction_done owner_id=%s added=%d updated=%d deleted=%d proposed=%d dropped=%d ms=%d`
+- `memory_extraction_done owner_id=%s state=%s code=%s output_tokens=%d added=%d updated=%d deleted=%d proposed=%d dropped=%d ms=%d`
 - `memory_extraction_failed owner_id=%s code=%s`
+- `memory_extraction_skipped owner_id=%s code=gate`
+
+`code` is the last drop reason (None when nothing was dropped); `output_tokens` is -1 when the inference port does not report it.
 
 **Summary** (`src/application/services/memory_summary.py`, pure, plus `memory_jobs`):
 - **Debounce.** It runs `summary_delay` after the last change, at most once per `summary_min_interval` (10 s minimum for an explicit request). It is skipped while an extraction is queued for the owner.

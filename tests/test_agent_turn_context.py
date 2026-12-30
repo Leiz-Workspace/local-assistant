@@ -601,6 +601,46 @@ def test_stream_context_frame_carries_an_incomplete_decision(
         assert parsed[-1] == ("message", "[DONE]")
 
 
+@pytest.mark.parametrize(
+    "preset, text, before, rewritten",
+    [
+        ("fast", "Kể dài về mùa thu Hà Nội.", [], False),
+        # The other levels may write more than the step could.
+        ("balanced", "Kể dài về mùa thu Hà Nội.", [], True),
+        ("auto", "Kể dài về mùa thu Hà Nội.", [], True),
+        # A result or an order still needs the route's own answer.
+        (
+            "fast",
+            "2+3 bằng mấy, giải thích dài",
+            [call("calc", {"expression": "2+3"})],
+            True,
+        ),
+        ("fast", "Tạo file Word nội quy lớp học", [], True),
+    ],
+)
+def test_a_cut_plain_answer_is_not_written_twice(
+    auth_settings, tmp_path, monkeypatch, preset, text, before, rewritten
+):
+    """At level fast the second writing has the same limit, so the first one is sent."""
+    client, inference = agent_client(tmp_path, monkeypatch, [])
+    incomplete_actions(inference, [*before, "incomplete"])
+    with client:
+        response = client.post(
+            PREFIX + "/chat/stream",
+            headers=bearer(auth_settings),
+            json=chat_body(text, preset=preset),
+        )
+    parsed = frames(response.text)
+    assert bool(inference.calls) == rewritten
+    if rewritten:
+        assert "Mùa thu" not in routes.stream_delta_text(response.content)
+        return
+    assert routes.stream_delta_text(response.content) == "Mùa thu"
+    ((event, data),) = [item for item in parsed if item[0] == "error"]
+    assert json.loads(data)["code"] == "incomplete_completion"
+    assert parsed[-1] == (event, data)
+
+
 def test_with_agent_decision_leaves_other_frames_unchanged():
     token = b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n'
     assert routes.with_agent_decision(token, "incomplete") is token

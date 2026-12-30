@@ -9,7 +9,13 @@ import pytest
 import pytest_asyncio
 
 from apps.harness.inference import IncompleteCompletion
-from apps.harness.memory_jobs import FEED_SIZE, MAX_WAITERS, QUEUE_SIZE, MemoryJobs
+from apps.harness.memory_jobs import (
+    FEED_SIZE,
+    MAX_TRIES,
+    MAX_WAITERS,
+    QUEUE_SIZE,
+    MemoryJobs,
+)
 from apps.harness.service import HarnessError, PreemptibleAdmission
 from src.application.services.harness_memory import HarnessMemoryStore
 from src.application.services.memory_policy import CompletedTurn
@@ -44,7 +50,7 @@ class Blocked:
 
 class FakeInference:
     def __init__(self, replies=()):
-        self.replies, self.calls = list(replies), []
+        self.replies, self.calls, self.report = list(replies), [], {}
 
     async def plan(self, messages, *, schema, max_output_tokens=None, **options):
         self.calls.append(
@@ -55,7 +61,7 @@ class FakeInference:
             reply = await reply()
         if isinstance(reply, BaseException):
             raise reply
-        return reply, {}
+        return reply, dict(self.report)
 
 
 class Service:
@@ -375,7 +381,7 @@ async def test_an_auto_entry_can_be_corrected(setup):
 
 
 @pytest.mark.asyncio
-async def test_a_foreground_request_preempts_and_the_job_is_retried_once(setup):
+async def test_a_foreground_request_preempts_and_the_job_is_retried(setup):
     blocked = Blocked()
     jobs, service, store = setup([blocked, NAME])
     owner = uuid4()
@@ -397,20 +403,147 @@ async def test_a_foreground_request_preempts_and_the_job_is_retried_once(setup):
     assert len(store.view(owner).entries) == 1
 
 
+async def interrupt(service, blocked):
+    """Let one chat turn arrive while ``blocked`` runs, and measure how long it waits."""
+    loop = asyncio.get_running_loop()
+    await asyncio.wait_for(blocked.started.wait(), 3)
+    began = loop.time()
+    await service.admission.acquire()
+    waited = loop.time() - began
+    service.admission.release()
+    return waited
+
+
 @pytest.mark.asyncio
-async def test_a_second_preemption_cancels_the_job(setup):
-    first, second = Blocked(), Blocked()
-    jobs, service, store = setup([first, second])
+async def test_a_job_cancelled_four_times_is_still_saved(setup, caplog):
+    """Quick messages in a row used to lose the fact on the second one."""
+    caplog.set_level(logging.INFO)
+    blocks = [Blocked() for _ in range(MAX_TRIES - 1)]
+    jobs, service, store = setup([*blocks, NAME])
     owner = uuid4()
     item = turn(owner)
     jobs.turn_completed(item)
-    for blocked in (first, second):
-        await blocked.started.wait()
-        await service.admission.acquire()
-        service.admission.release()
+    for blocked in blocks:
+        assert await interrupt(service, blocked) < 0.5
+    events = await terminal(jobs, owner, item.turn_id)
+    assert [event["type"] for event in events] == ["saved", "extraction"]
+    assert len(service.inference.calls) == MAX_TRIES
+    assert len(store.view(owner).entries) == 1
+    assert "code=preempted" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_last_try_cancelled_ends_the_job(setup, caplog):
+    caplog.set_level(logging.INFO)
+    blocks = [Blocked() for _ in range(MAX_TRIES)]
+    jobs, service, store = setup([*blocks, NAME])
+    owner = uuid4()
+    item = turn(owner)
+    jobs.turn_completed(item)
+    for blocked in blocks:
+        await interrupt(service, blocked)
     (event,) = await terminal(jobs, owner, item.turn_id)
     assert (event["state"], event["code"]) == ("cancelled", "preempted")
+    await asyncio.sleep(0.05)
+    assert len(service.inference.calls) == MAX_TRIES and not jobs.pending()
     assert store.view(owner).entries == ()
+    assert f"code=preempted tries={MAX_TRIES}" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_slot_held_for_long_does_not_cost_the_fact(setup):
+    """A clip can hold the slot for a quarter of an hour (2026-12-28)."""
+    blocked = Blocked()
+    jobs, service, store = setup([blocked, NAME])
+    owner = uuid4()
+    item = turn(owner)
+    jobs.turn_completed(item)
+    await blocked.started.wait()
+    await service.admission.acquire()
+    await asyncio.sleep(0.15)
+    service.admission.release()
+    events = await terminal(jobs, owner, item.turn_id)
+    assert events[-1]["state"] == "saved" and len(service.inference.calls) == 2
+    assert len(store.view(owner).entries) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_retry_never_goes_before_a_waiting_chat_turn(setup):
+    blocked = Blocked()
+    jobs, service, _ = setup([blocked, NAME])
+    owner = uuid4()
+    item = turn(owner)
+    jobs.turn_completed(item)
+    await blocked.started.wait()
+    await service.admission.acquire()
+    chats = [asyncio.create_task(service.admission.acquire()) for _ in range(3)]
+    for chat in chats:
+        await asyncio.sleep(0.02)
+        service.admission.release()
+        await asyncio.wait_for(chat, 1)
+        assert len(service.inference.calls) == 1
+    service.admission.release()
+    events = await terminal(jobs, owner, item.turn_id)
+    assert events[-1]["state"] == "saved"
+
+
+@pytest.mark.asyncio
+async def test_closing_drops_a_job_that_waits_for_its_next_try(setup):
+    blocked = Blocked()
+    jobs, service, store = setup([blocked, NAME])
+    owner = uuid4()
+    jobs.turn_completed(turn(owner))
+    await blocked.started.wait()
+    await service.admission.acquire()
+    await asyncio.sleep(0.02)
+    await jobs.close()
+    service.admission.release()
+    await asyncio.sleep(0.05)
+    assert len(service.inference.calls) == 1 and store.view(owner).entries == ()
+
+
+@pytest.mark.asyncio
+async def test_a_paused_core_does_not_freeze_the_app(setup, monkeypatch):
+    """A job waiting while the host pauses CORE with the slot free leaves the loop to others."""
+    monkeypatch.setattr("apps.harness.service.PAUSED_WAIT_SECONDS", 0.01)
+    jobs, service, _ = setup([NAME])
+    paused = [object()]
+    # Bounded, so a loop that never suspends fails here instead of hanging the test run.
+    asked = []
+
+    def gate():
+        asked.append(1)
+        return paused[0] if paused and len(asked) < 5000 else None
+
+    service.admission.pause_gate = gate
+    owner = uuid4()
+    item = turn(owner)
+    jobs.turn_completed(item)
+    await asyncio.sleep(0.1)
+    assert 1 <= len(asked) < 100 and service.inference.calls == []
+    paused.clear()
+    events = await terminal(jobs, owner, item.turn_id)
+    assert events[-1]["state"] == "saved"
+
+
+@pytest.mark.asyncio
+async def test_the_audit_lines_carry_codes_and_counts_but_no_text(setup, caplog):
+    caplog.set_level(logging.INFO)
+    jobs, service, _ = setup([NOTHING, output([{"kind": "fact", "text": "Zebra"}])])
+    service.inference.report = {"output_tokens": 22}
+    owner = uuid4()
+    short, nothing, ungrounded = turn(owner, "cảm ơn nhé"), turn(owner), turn(owner)
+    jobs.turn_completed(short)
+    assert f"memory_extraction_skipped owner_id={owner} code=gate" in caplog.text
+    jobs.turn_completed(nothing)
+    await terminal(jobs, owner, nothing.turn_id)
+    assert "state=none code=None output_tokens=22 added=0" in caplog.text
+    service.inference.report = {}
+    jobs.turn_completed(ungrounded)
+    await terminal(jobs, owner, ungrounded.turn_id)
+    assert "state=none code=ungrounded output_tokens=-1 added=0" in caplog.text
+    for text in ("cảm ơn", "Leiz", "Zebra"):
+        assert text not in caplog.text
 
 
 @pytest.mark.asyncio

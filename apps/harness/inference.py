@@ -2,8 +2,10 @@
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
+import math
 
 import httpx
 
@@ -77,11 +79,128 @@ class ContextDoesNotFit(IncompleteCompletion):
         super().__init__("CONTEXT")
 
 
-# What a thinking answer must hold as the step before it did.
-CONTEXT_KEPT = ("retained_messages", "trimmed_messages", "included_evidence")
 # The levels that think before the final answer (ADR-250). Deep needs far more free room than
 # Balanced, so a long conversation it cannot hold is thought about at the smaller budget.
 THINKING_LEVELS = {"balanced": ("balanced",), "deep": ("deep", "balanced")}
+# The levels an agent turn's answer may go down to when the asked one leaves too little room.
+ANSWER_LEVELS = {
+    "deep": ("deep", "balanced", "fast"),
+    "balanced": ("balanced", "fast"),
+    "auto": ("auto", "fast"),
+}
+# Stands in an agent step for evidence that has no room even without the earlier pairs.
+UNREAD_TEXT = (
+    "[text left out here: it does not fit beside this request, so you have not read it. Do not "
+    "guess what it says. Read the part you need with a file tool when one is offered; "
+    "otherwise tell the user it was not read.]"
+)
+# Closes an answer written without the text of the turn's latest tool result.
+RESULT_LEFT_OUT_ANSWER = (
+    "\n\n**Lưu ý:** tin nhắn này quá dài, không còn chỗ cho kết quả công cụ mới nhất, nên câu "
+    "trả lời trên không dựa vào kết quả đó."
+)
+# How often one step whose call was cut by the window is sent again with more room.
+CUT_CALL_RESENDS = 2
+# The chat template's own words around a tool list (configs/chat_templates), rounded up.
+TOOL_TEXT_BYTES = 1100
+# Thinking within this share of its budget counts as cut: the size is an estimate.
+BUDGET_USED_SHARE = 0.95
+
+
+def holds_less(report, before):
+    """Whether a request left out messages or evidence that the one ``before`` it held."""
+
+    def texts(rows):
+        """The digests of the evidence that reached a request."""
+        return {row["sha256"] for row in rows["included_evidence"]}
+
+    return (
+        report["retained_messages"] < before["retained_messages"]
+        or report["trimmed_messages"] > before["trimmed_messages"]
+        or not texts(before) <= texts(report)
+    )
+
+
+def lost_evidence(report):
+    """The indices of the evidence whose text is nowhere in the request.
+
+    A duplicate is left out because the same bytes are already in the context, but only if its
+    first copy was actually included: the composer marks a later copy a duplicate even when
+    the first copy was itself omitted (token or byte limit).
+    """
+    present = {entry["sha256"] for entry in report.get("included_evidence", [])}
+    return {
+        entry["index"]
+        for entry in report.get("omitted_evidence", [])
+        if entry.get("reason") != "duplicate_evidence"
+        or entry.get("sha256") not in present
+    }
+
+
+def tool_tokens(tools):
+    """A high guess of what a tool list adds to the prompt; /apply-template does not count it."""
+    if not tools:
+        return 0
+    size = len(json.dumps(tools, ensure_ascii=False).encode("utf-8", "replace"))
+    return math.ceil((size + TOOL_TEXT_BYTES) / 3)
+
+
+def unread_item(raw):
+    """One piece of evidence without its text: what it is, and that it was not read."""
+    head = raw.split(b"\n", 1)[0][:512].decode("utf-8", "ignore")
+    return (head + "\n\n" + UNREAD_TEXT).encode("utf-8")
+
+
+def cut_by_window(reply, allowed, wanted):
+    """Whether a tool call was cut although the level's own output limit was not reached.
+
+    ``allowed`` is the output sent, ``wanted`` the level's limit (None: no limit). CORE also
+    stops at the end of the window, because the tool list is in no count of the host.
+    """
+    try:
+        choice = reply["choices"][0]
+        if choice["finish_reason"] != "length" or not choice["message"]["tool_calls"]:
+            return False
+    except (KeyError, IndexError, TypeError):
+        return False
+    made = (reply.get("usage") or {}).get("completion_tokens")
+    stopped = isinstance(made, int) and 0 < made < allowed
+    return stopped or (wanted is not None and allowed < wanted)
+
+
+def over_context(response):
+    """Whether CORE refused a prompt longer than its window (llama.cpp's own error type)."""
+    if response.status_code != 400:
+        return False
+    try:
+        error = response.json()["error"]
+        return error["type"] == "exceed_context_size_error"
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def log_thinking(message, timings, plan):
+    """Log how much of a finite thinking budget was used; sizes only, never the text.
+
+    CORE reports only the whole output (``predicted_n``), so the thinking gets the share its
+    text has. Without that text or that number there is nothing to estimate and no line.
+    """
+    thought = message.get("reasoning_content") if isinstance(message, dict) else None
+    total, budget = timings_fields(timings)[3], plan.reasoning_budget
+    if not plan.thinking or not budget or budget < 0 or total <= 0:
+        return
+    if not isinstance(thought, str) or not thought:
+        return
+    size = len(thought.encode("utf-8", "replace"))
+    rest = len(str(message.get("content") or "").encode("utf-8", "replace"))
+    used = round(total * size / (size + rest))
+    LOGGER.info(
+        "product_agent_call_thinking preset=%s estimated_tokens=%d budget=%d used_up=%d",
+        plan.preset.value,
+        used,
+        budget,
+        used >= budget * BUDGET_USED_SHARE,
+    )
 
 
 def verify_stream_completion(finish_reason, parts):
@@ -319,6 +438,10 @@ class ProductInference:
         files_note=False,
         host_outline=None,
         host_note=None,
+        turn_rows=None,
+        turn_only=False,
+        dropped=False,
+        reserved_tokens=0,
     ):
         """Verify the loaded model and fit actual templated input to one resolved preset.
 
@@ -334,6 +457,10 @@ class ProductInference:
         request reports ``None`` when accounting fails, a draft request raises.
         ``files_note`` and ``host_outline`` (ADR-222 §12.6, §12.7) reach the composer only
         when set, on files-layout agent steps, and so does ``host_note`` (ADR-248 §6).
+        ``turn_rows`` is the length of an agent turn that holds a host reminder and
+        ``turn_only`` leaves out every pair before the turn; ``dropped`` reports the pairs
+        left out for lack of room also without ``compact``;
+        ``reserved_tokens`` is added to every count, for prompt parts outside the messages.
         """
         config = get_model_profile(self.profile or active_profile())
         gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
@@ -350,7 +477,7 @@ class ProductInference:
 
             async def count(candidate):
                 """Count the exact approved backend template with the resolved thinking mode."""
-                return await gateway._count_input_tokens(
+                return reserved_tokens + await gateway._count_input_tokens(
                     client, candidate, thinking=get_preset(selected).thinking
                 )
 
@@ -363,7 +490,7 @@ class ProductInference:
                 summarizer = GatewaySummarizer(
                     gateway, client, deadline=summary_deadline, cache=summary_cache
                 )
-            extra = {}
+            extra = {"dropped": True} if dropped else {}
             if compact is not None:
                 extra["compact"] = compact
             if turn_tools:
@@ -376,6 +503,10 @@ class ProductInference:
                 extra["host_outline"] = host_outline
             if host_note:
                 extra["host_note"] = host_note
+            if turn_rows is not None:
+                extra["turn_rows"] = turn_rows
+            if turn_only:
+                extra["turn_only"] = True
             fitted, report = await compose_context(
                 messages,
                 count_tokens=count,
@@ -429,17 +560,7 @@ class ProductInference:
                     memory=memory,
                     host_note=host_note,
                 )
-        # A duplicate is left out because the same bytes are already in the context, but
-        # only if its first copy was actually included: the composer marks a later copy a
-        # duplicate even when the first copy was itself omitted (token or byte limit).
-        present = {entry["sha256"] for entry in report.get("included_evidence", [])}
-        omitted = {
-            entry["index"]
-            for entry in report.get("omitted_evidence", [])
-            if entry.get("reason") != "duplicate_evidence"
-            or entry.get("sha256") not in present
-        }
-        if omitted & set(required_evidence):
+        if lost_evidence(report) & set(required_evidence):
             LOGGER.warning(
                 "product_required_evidence_omitted preset=%s", selected.value
             )
@@ -451,6 +572,118 @@ class ProductInference:
         report["preset_selected"] = selected.value
         report["model_id"] = config["model_id"]
         return gateway, fitted, report
+
+    async def prepare_answer(self, messages, *, steps_down=None, **options):
+        """``prepare`` for a visible answer; an agent turn's answer gives way step by step.
+
+        ``steps_down`` (routes.agent_answer_options) comes with an agent turn whose own steps
+        left little room. ``wanted``: evidence for which a smaller level is chosen before any
+        of it is lost. ``shorter``: shorter forms of the first item, the latest result, the
+        last one saying only that it was left out. ``note``: a host note given up last.
+        """
+        if steps_down is None:
+            return await self.prepare(messages, **options)
+        evidence = list(options.pop("evidence", None) or ())
+        required = options.pop("required_evidence", ())
+        plain_note = options.pop("host_note", None)
+        asked = options.pop("preset", "fast")
+        levels = ANSWER_LEVELS.get(asked, (asked,))
+        note = (plain_note or "") + steps_down.get("note", "") or None
+        shorter = steps_down.get("shorter", ())
+        forms = [evidence, *([item, *evidence[1:]] for item in shorter)]
+        tries = [(level, evidence, steps_down["wanted"], note) for level in levels]
+        # What fits at no level is no reason for a smaller one: a level is good enough when it
+        # holds as much of the evidence as the smallest does.
+        tries += [(level, evidence, None, note) for level in levels[:-1]]
+        tries += [(levels[-1], form, required, note) for form in forms]
+        if note != plain_note:
+            tries.append((levels[-1], forms[-1], required, plain_note))
+        failure = least = None
+        for level, items, needed, told in tries:
+            if needed is None:
+                if least is None:
+                    least = await self.lost_at_least(
+                        messages,
+                        preset=levels[-1],
+                        evidence=evidence,
+                        required_evidence=required,
+                        host_note=note,
+                        **options,
+                    )
+                needed = tuple(set(steps_down["wanted"]) - least)
+            try:
+                prepared = await self.prepare(
+                    messages,
+                    preset=level,
+                    evidence=items,
+                    required_evidence=needed,
+                    host_note=told,
+                    **options,
+                )
+            except InferenceFailure as error:
+                if error.code not in {"context_overflow", "tool_evidence_omitted"}:
+                    raise
+                failure = error
+                continue
+            lost = lost_evidence(prepared[2]) & set(steps_down["wanted"])
+            if lost:
+                prepared = await self.with_unread_named(
+                    prepared,
+                    lost,
+                    messages,
+                    preset=level,
+                    evidence=items,
+                    required_evidence=needed,
+                    host_note=told,
+                    **options,
+                )
+            left_out = bool(shorter) and items is forms[-1]
+            prepared[2]["result_left_out"] = left_out
+            if failure is not None:
+                LOGGER.info(
+                    "product_answer_stepped_down preset=%s shorter=%d left_out=%d",
+                    prepared[2]["preset_selected"],
+                    items is not evidence,
+                    left_out,
+                )
+            return prepared
+        raise failure
+
+    async def lost_at_least(self, messages, **options):
+        """The evidence the smallest level loses; nothing when it cannot hold the turn."""
+        try:
+            return lost_evidence((await self.prepare(messages, **options))[2])
+        except InferenceFailure as error:
+            if error.code not in {"context_overflow", "tool_evidence_omitted"}:
+                raise
+            return set()
+
+    async def with_unread_named(self, prepared, lost, messages, *, evidence, **options):
+        """``prepared`` composed again with a line for each ``lost`` item of evidence.
+
+        The model reads that it did not see them; the report still lists them as omitted.
+        """
+        named = [
+            unread_item(raw) if index in lost else raw
+            for index, raw in enumerate(evidence)
+        ]
+        try:
+            again = await self.prepare(messages, evidence=named, **options)
+        except InferenceFailure as error:
+            if error.code not in {"context_overflow", "tool_evidence_omitted"}:
+                raise
+            return prepared
+        report = again[2]
+        if lost_evidence(report) - lost_evidence(prepared[2]):
+            return prepared
+        kept = {row["index"] for row in report["included_evidence"]} - lost
+        report["included_evidence"] = [
+            row for row in report["included_evidence"] if row["index"] in kept
+        ]
+        report["omitted_evidence"] = [
+            row for row in prepared[2]["omitted_evidence"] if row["index"] not in kept
+        ]
+        return again
 
     async def account_usage(
         self,
@@ -610,7 +843,7 @@ class ProductInference:
         contract_name = options.get("output_contract", "text")
         # Only a text answer carries the Aevra identity; the structured source and review
         # contracts were measured (HAR-008) with the decision policy and keep its bytes.
-        gateway, fitted, report = await self.prepare(
+        gateway, fitted, report = await self.prepare_answer(
             messages,
             answer_language=True,
             identity=contract_name == "text",
@@ -699,6 +932,8 @@ class ProductInference:
             max_tokens=options.get("max_tokens"),
         )
         LOGGER.info("product_inference_completed preset=%s", report["preset_selected"])
+        if report.get("result_left_out"):
+            result["choices"][0]["message"]["content"] += RESULT_LEFT_OUT_ANSWER
         return result, report
 
     async def agent_call(
@@ -708,6 +943,7 @@ class ProductInference:
         tools,
         thinking,
         evidence=(),
+        attachments=(),
         now=None,
         memory=None,
         skill=None,
@@ -722,6 +958,7 @@ class ProductInference:
         host_note=None,
         preset="unlimited",
         same_as=None,
+        turn_rows=None,
         **_,
     ):
         """One agent step at the harness_agent seal site (ADR-212 §5.1).
@@ -733,9 +970,18 @@ class ProductInference:
         would hold less than that one is refused before the model runs. Returns
         ``(text, tool_calls, report)`` where ``tool_calls`` is the host's parsed list of
         ``{"name", "arguments"}`` dicts (possibly empty) and ``text`` the plain content
-        (possibly empty). The template renders tool results sent back as role ``tool``
-        inside <tool_response> tags; the host frames them with data_block before the seal
-        ever sees the message (ADR-212 §3.2).
+        (possibly empty). Arguments that are not JSON are None, and every call of a reply cut
+        by its output limit also has ``"cut": True``. The template renders tool results sent
+        back as role ``tool`` inside <tool_response> tags; the host frames them with
+        data_block before the seal ever sees the message (ADR-212 §3.2).
+
+        The tool list is not in any count, so a step is first fitted with a high guess of it.
+        When that would cost the turn's own content, or CORE refuses, the turn is sent
+        without the earlier pairs and without the guess: CORE decides. Evidence that has no
+        room even then is replaced by a line that says so (``report["unread_evidence"]``),
+        with its file id when ``attachments``, the same items as ``evidence``, names one.
+        A call cut by the end of the window makes room in the same order and is asked again.
+        A turn that still does not fit raises context_overflow.
         """
         require_current_binding()
         extra = {}
@@ -748,12 +994,14 @@ class ProductInference:
             extra["files_note"] = True
         if host_outline is not None:
             extra["host_outline"] = host_outline
+        if turn_rows is not None:
+            extra["turn_rows"] = turn_rows
         # A call step keeps the measured fast plan (thinking off, bounded output). Both plans
         # keep the decision policy bytes (identity False, ADR-206).
-        gateway, fitted, report = await self.prepare(
+        prepare = functools.partial(
+            self.prepare,
             messages,
             preset=preset if thinking else "fast",
-            evidence=evidence,
             now=now,
             memory=memory,
             skill=skill,
@@ -763,41 +1011,82 @@ class ProductInference:
             instructions=instructions,
             host_note=host_note,
             identity=False,
+            dropped=True,
             **extra,
         )
-        if same_as is not None and any(
-            report.get(key) != same_as.get(key) for key in CONTEXT_KEPT
-        ):
-            raise ContextDoesNotFit()
-        plan = calculate_budget(
-            preset=report["preset_selected"],
-            input_tokens=report["input_tokens"],
+        reserved = tool_tokens(tools)
+        resends, kept = 0, None
+        unread = (
+            set(same_as.get("unread_evidence", ())) if same_as is not None else set()
         )
-        payload = build_generation_params(plan)
-        if max_output_tokens is not None and max_output_tokens < payload["max_tokens"]:
-            payload["max_tokens"] = max_output_tokens
-        payload.update(
-            model=gateway.model_id,
-            messages=fitted,
-            tools=tools,
-            tool_choice="auto",
-            stream=False,
-        )
-        payload, counts = seal_payload(payload, "harness_agent")
-        async with httpx.AsyncClient(
-            base_url=gateway.base_url,
-            transport=self.transport,
-            timeout=gateway._timeout(),
-            trust_env=False,
-        ) as client:
-            response = await client.post("/v1/chat/completions", json=payload)
-            response.raise_for_status()
-            if len(response.content) > 262144:
-                raise GatewayError("plan_too_large")
-            try:
-                result = response.json()
-            except ValueError:
-                raise GatewayError("invalid_response") from None
+        rooms = [{"reserved_tokens": reserved}]
+        if same_as is None:
+            rooms.append({"turn_only": True})
+        refused = sent = None
+        names = attachments if len(attachments) == len(evidence) else evidence
+        while sent is None:
+            lost = set()
+            shown = [
+                unread_item(names[index]) if index in unread else raw
+                for index, raw in enumerate(evidence)
+            ]
+            overflow = False
+            for room in rooms:
+                lost = set()
+                try:
+                    gateway, fitted, report = await prepare(evidence=shown, **room)
+                except InferenceFailure as error:
+                    if error.code != "context_overflow" or same_as is not None:
+                        raise
+                    continue
+                lost = lost_evidence(report)
+                if same_as is not None and (lost or holds_less(report, same_as)):
+                    raise ContextDoesNotFit()
+                # The guess decides what fits; the reply gets the room there really is.
+                report["input_tokens"] -= room.get("reserved_tokens", 0)
+                if lost:
+                    continue
+                overflow = True
+                if fitted == refused:
+                    continue
+                sent = await self.send_step(
+                    gateway, fitted, report, tools, max_output_tokens
+                )
+                if sent is None:
+                    refused = fitted
+                    continue
+                if same_as is None and sent[2] and resends < CUT_CALL_RESENDS:
+                    # A call cut by the window would be cut again: make more room, if any.
+                    kept, refused = (sent, report, room), fitted
+                    resends, sent = resends + 1, None
+                    if "turn_only" in room:
+                        rooms = [room]
+                    continue
+                break
+            if sent is None:
+                left = set(range(len(evidence))) - unread
+                if not lost - unread and overflow and left:
+                    # CORE has no room for the last file beside the others: name it instead.
+                    lost = {max(left)}
+                if not lost - unread and kept is not None:
+                    sent, report, room = kept
+                    break
+                if not lost - unread:
+                    raise InferenceFailure(
+                        "The conversation and the tool list exceed context capacity.",
+                        code="context_overflow",
+                        status_code=422,
+                    )
+                unread |= lost
+        result, plan, _ = sent
+        report["unread_evidence"] = sorted(unread)
+        if unread or "turn_only" in room:
+            LOGGER.info(
+                "product_agent_call_tight reserved_tokens=%d turn_only=%d unread=%d",
+                reserved,
+                "turn_only" in room,
+                len(unread),
+            )
         status = classify_completion(result) if isinstance(result, dict) else "ERROR"
         # A tool-call reply carries its calls outside `content`, so an empty content with
         # calls is PASS, not INCOMPLETE; the gateway verifier never sees this site.
@@ -810,11 +1099,17 @@ class ProductInference:
             if status != "ERROR" and result.get("choices")
             else {}
         )
+        log_thinking(
+            message, result.get("timings") if isinstance(result, dict) else None, plan
+        )
+        cut = False
         if (
             status in {"INCOMPLETE", "UNVERIFIED"}
             and isinstance(message, dict)
             and message.get("tool_calls")
         ):
+            # The loop decides what may still run of a step cut by its output limit.
+            cut = result["choices"][0].get("finish_reason") == "length"
             status = "PASS"
         if status == "INCOMPLETE":
             choice = result["choices"][0]
@@ -833,12 +1128,22 @@ class ProductInference:
             if not isinstance(function, dict):
                 raise GatewayError("invalid_response")
             try:
-                arguments = json.loads(function.get("arguments") or "{}")
+                # Of a cut reply an empty text is a call cut right after its name.
+                empty = "" if cut else "{}"
+                arguments = json.loads(function.get("arguments") or empty)
             except ValueError:
                 # A native call whose arguments are not JSON is one invalid call: the
-                # loop reports it as invalid_tool_args and the model sees the rejection.
+                # loop reports it as invalid_tool_args and tells the model why.
                 arguments = None
-            calls.append({"name": function.get("name"), "arguments": arguments})
+            calls.append(
+                {
+                    "name": function.get("name"),
+                    "arguments": arguments,
+                    **({"cut": True} if cut else {}),
+                }
+            )
+        if cut:
+            LOGGER.warning("product_agent_call_cut calls=%d", len(calls))
         timings = timings_fields(result.get("timings"))
         LOGGER.info(
             "product_agent_call_timings prompt_n=%d cache_n=%d prompt_ms=%.0f predicted_n=%d",
@@ -851,6 +1156,47 @@ class ProductInference:
             len(text),
         )
         return text, calls, report
+
+    async def send_step(self, gateway, fitted, report, tools, max_output_tokens):
+        """Send one composed agent step; None when CORE says the prompt is too long.
+
+        Returns (reply, plan, whether the window rather than a limit cut its tool call).
+        """
+        require_current_binding()
+        plan = calculate_budget(
+            preset=report["preset_selected"],
+            input_tokens=report["input_tokens"],
+        )
+        payload = build_generation_params(plan)
+        limits = (get_preset(plan.preset).max_output, max_output_tokens)
+        wanted = min((limit for limit in limits if limit is not None), default=None)
+        if max_output_tokens is not None and max_output_tokens < payload["max_tokens"]:
+            payload["max_tokens"] = max_output_tokens
+        payload.update(
+            model=gateway.model_id,
+            messages=fitted,
+            tools=tools,
+            tool_choice="auto",
+            stream=False,
+        )
+        payload, counts = seal_payload(payload, "harness_agent")
+        async with httpx.AsyncClient(
+            base_url=gateway.base_url,
+            transport=self.transport,
+            timeout=gateway._timeout(),
+            trust_env=False,
+        ) as client:
+            response = await client.post("/v1/chat/completions", json=payload)
+            if over_context(response):
+                return None
+            response.raise_for_status()
+            if len(response.content) > 262144:
+                raise GatewayError("plan_too_large")
+            try:
+                reply = response.json()
+                return reply, plan, cut_by_window(reply, payload["max_tokens"], wanted)
+            except ValueError:
+                raise GatewayError("invalid_response") from None
 
     async def think_answer(self, messages, *, preset, report, **options):
         """The final answer written again with thinking, or "" when the level gives none.
@@ -993,7 +1339,8 @@ class ProductInference:
             report["preset_selected"],
             report["input_tokens"],
         )
-        return message["content"], report
+        output = timings_fields(result.get("timings"))[3]
+        return message["content"], {**report, "output_tokens": output}
 
     async def stream(
         self, messages, *, max_tokens=None, product=False, deadline=None, **options
@@ -1012,10 +1359,11 @@ class ProductInference:
         if product:
             # Per-category accounting of the exact answer request (ADR-208 §4.4.4).
             options["usage"] = {"request": "answer"}
+            options["dropped"] = True
         loop = asyncio.get_running_loop()
         try:
             async with asyncio.timeout_at(deadline or loop.time() + 120):
-                gateway, fitted, report = await self.prepare(
+                gateway, fitted, report = await self.prepare_answer(
                     messages,
                     max_tokens=max_tokens,
                     answer_language=True,
@@ -1104,6 +1452,9 @@ class ProductInference:
                 if value == "[DONE]":
                     verify_stream_completion(finish, parts)
                     finished = True
+                    if product and report.get("result_left_out"):
+                        told = {"delta": {"content": RESULT_LEFT_OUT_ANSWER}}
+                        yield sse({"choices": [told]})
                     yield b"data: [DONE]\n\n"
                     break
                 event = upstream_event(value)

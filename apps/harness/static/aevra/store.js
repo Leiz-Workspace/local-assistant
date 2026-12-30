@@ -1,6 +1,6 @@
 /** Device-local conversation store in IndexedDB, with an in-memory fallback. */
 import { DEFAULT_PRESET, validAutoCompact } from "./preferences.js";
-import { compactDigests } from "./history.js";
+import { compactDigests, searchKey } from "./history.js";
 import { keptFileId } from "./limits.js";
 import { MAX_AGENT_STEPS, normalizeStoredStep, storableMessage } from "./agent.js";
 import { HOST_NOTICES } from "./codes.js";
@@ -185,6 +185,38 @@ export async function saveConversation(conversation) {
   transaction.objectStore("conversations").put(conversation);
   await done(transaction);
   announceChange();
+  keepStorage();
+}
+
+let keepAsked = false;
+
+/** Ask the browser once per page not to evict the chats when the disk runs low; its answer changes nothing here. */
+function keepStorage() {
+  if (keepAsked) return;
+  keepAsked = true;
+  try {
+    globalThis.navigator?.storage?.persist?.()?.catch(() => {});
+  } catch { /* an older browser */ }
+}
+
+/**
+ * The ids among `ids` whose questions or answers hold the query (diacritics ignored), one at a time in
+ * the given order. Each chat is read on its own, so the page stays responsive; `signal` stops it.
+ */
+export async function* searchMessages(query, ids, signal) {
+  const key = searchKey(query);
+  if (!key) return;
+  const db = await open();
+  for (const id of ids) {
+    if (signal?.aborted) return;
+    const rows = db
+      ? await result(db.transaction("messages").objectStore("messages").index("conversation").getAll(id))
+      : [...memory.messages.values()].filter((message) => message.convId === id);
+    // A new task per chat: input and drawing get their turn between two of them.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (signal?.aborted) return;
+    if (rows.some((message) => (message.role === "user" || message.role === "assistant") && searchKey(message.content).includes(key))) yield id;
+  }
 }
 
 /** Persist messages; a memory approval's request id and proposed text are never written (storableMessage). */
@@ -198,6 +230,31 @@ export async function saveMessages(messages) {
   const transaction = db.transaction("messages", "readwrite");
   stored.forEach((message) => transaction.objectStore("messages").put(message));
   await done(transaction);
+}
+
+/** Persist a chat with messages of one turn, all of it or nothing. */
+export async function saveTurn(conversation, messages) {
+  const db = await open();
+  const stored = messages.map(storableMessage);
+  if (!db) {
+    stored.forEach((message) => memory.messages.set(message.id, structuredClone(message)));
+    memory.conversations.set(conversation.id, structuredClone(conversation));
+    return;
+  }
+  const transaction = db.transaction(["conversations", "messages"], "readwrite");
+  const finished = done(transaction);
+  try {
+    stored.forEach((message) => transaction.objectStore("messages").put(message));
+    transaction.objectStore("conversations").put(conversation);
+  } catch (error) {
+    // A value that cannot be stored must not leave the ones before it.
+    finished.catch(() => {});
+    transaction.abort();
+    throw error;
+  }
+  await finished;
+  announceChange();
+  keepStorage();
 }
 
 export async function deleteMessages(ids) {
@@ -425,6 +482,8 @@ function validMessage(message, convId) {
     && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= 4))
     && (message.duplicates === undefined || (Number.isInteger(message.duplicates) && message.duplicates >= 0 && message.duplicates <= 4))
     && (message.undecided === undefined || typeof message.undecided === "boolean")
+    && (message.unthought === undefined || typeof message.unthought === "boolean")
+    && (message.historyLeftOut === undefined || typeof message.historyLeftOut === "boolean")
     && (message.hostNotice === undefined || HOST_NOTICES.includes(message.hostNotice))
     && (message.memory === undefined || message.memory === null || (typeof message.memory === "object" && !Array.isArray(message.memory)))
     && numbers(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"])
@@ -668,6 +727,8 @@ export async function importConversations(data) {
       ...(message.omitted ? { omitted: message.omitted } : {}),
       ...(message.duplicates ? { duplicates: message.duplicates } : {}),
       ...(message.undecided ? { undecided: true } : {}),
+      ...(message.unthought ? { unthought: true } : {}),
+      ...(message.historyLeftOut ? { historyLeftOut: true } : {}),
       ...(message.hostNotice ? { hostNotice: message.hostNotice } : {}),
       // Tool records and artifact rows are re-validated field by field; malformed entries are dropped.
       ...(message.role === "assistant" && message.tools?.length ? { tools: message.tools.map((record) => normalizeTool(record?.state === "running" ? { ...record, state: "failed", code: "tool_cancelled" } : record)).filter(Boolean) } : {}),

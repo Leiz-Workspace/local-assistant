@@ -779,27 +779,18 @@ def test_loop_timeout_without_any_core_reply_is_infrastructure(
     assert meta["status"] == "stopped_infrastructure_error_rate"
 
 
-def test_loop_timeout_after_a_reply_is_an_agent_outcome_unless_core_stalled(
+def test_loop_timeout_after_a_search_is_answered_from_what_was_found(
     inputs, tmp_path, monkeypatch
 ):
+    """The loop's time ran out after a finished step: the turn still answers (ADR-212)."""
     from apps.harness import routes
-    from benchmarks import rag_s0_scoring
 
     monkeypatch.setattr(routes, "AGENT_SECONDS", 0.3)
     meta, _, records = run_s0(inputs, tmp_path, Slow(replies=1), limit=1)
     assert meta["infrastructure_errors"] == 0 and len(records) == 3
     for record in records:
-        assert record["error"] == "agent_timeout", record["arm"]
-        assert record["core_responses"] >= 1
-        assert record["stage"] == "completion" and record["error_class"] == "agent"
-    # The same timeout with the CORE call in flight past the stall bound: infrastructure.
-    monkeypatch.setattr(rag_s0_scoring, "CORE_STALL_SECONDS", 0.05)
-    meta, _, records = run_s0(
-        inputs, tmp_path, Slow(replies=1), limit=1, name="stalled"
-    )
-    record = records[0]
-    assert record["error"] == "agent_timeout" and record["stage"] == "core_stalled"
-    assert record["error_class"] == "infrastructure"
+        assert record["error"] is None, record["arm"]
+        assert record["answer_text"] and record["core_responses"] >= 1
 
 
 def test_grading_prelabels_read_the_blinded_answer(inputs):

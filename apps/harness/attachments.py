@@ -24,7 +24,7 @@ from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.api.routes.conversations import require_local_client
 from apps.api.services.files import file_io
 from apps.api.services.vision_ocr import PAGE_MAX_TOKENS, transcribe_image
-from apps.harness import office_text, routes
+from apps.harness import office_text
 from apps.harness.picture_description import (
     DescriptionTime,
     describe_picture,
@@ -84,7 +84,9 @@ UNREAD_PAGE_CODES = frozenset({"vision_incomplete_result", "vision_invalid_resul
 NO_TEXT = "(Không nhận ra chữ trên trang này.)"
 NO_DESCRIPTION = "(Chưa mô tả được hình ảnh; đính kèm lại để thử lần nữa.)"
 SEEN_TEXT_LABEL = "Chữ viết nhìn thấy trong chính bức ảnh này (chép nguyên văn):"
-ADMISSION_SECONDS = routes.ADMISSION_SECONDS
+# Below the chat turn's wait: up to four page reads each wait this long inside one request whose
+# reply is not streamed (apps/cli/attachments.EXTRACT_TIMEOUT_SECONDS counts on it).
+ADMISSION_SECONDS = 120
 SANDBOX_TOOLS = ("/usr/bin/bwrap", "/usr/bin/pdftoppm")
 KINDS = {
     "pdf": "pdf",

@@ -8,6 +8,7 @@ only, never message or summary text.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 from typing import Literal
@@ -28,10 +29,10 @@ from apps.harness.routes import (
     Contract,
     HarnessRoute,
     TurnTools,
-    admission_holder,
     chat_options,
     error_frame,
     owner_service,
+    slot_frames,
     stub_rows,
     with_host_clock,
 )
@@ -307,11 +308,12 @@ async def context_compact(body: CompactInput, request: Request):
                 LOGGER.info("context_compact_failed owner_id=%s code=%s", owner, code)
                 yield error_frame(code)
                 return
-            if service.admission.locked():
-                yield chat_tools.status_frame(admission_holder(request))
             try:
-                async with asyncio.timeout(ADMISSION_SECONDS):
-                    await service.admission.acquire()
+                async with contextlib.aclosing(
+                    slot_frames(request, service.admission, ADMISSION_SECONDS)
+                ) as waiting:
+                    async for frame in waiting:
+                        yield frame
             except TimeoutError:
                 code = "inference_busy"
                 LOGGER.warning(

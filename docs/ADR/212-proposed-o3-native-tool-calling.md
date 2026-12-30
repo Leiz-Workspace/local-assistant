@@ -256,3 +256,31 @@ Mỗi bước ruff sạch + test pass + PR riêng; bước 5 cần owner (CORE 3
 - **Lệch còn lại, không sửa ở đây:** `calc_fallback` vẫn không chạy trên O3 (cùng loại lệch với §5.4); để cho phần router/calc xử lý.
 - **Giới hạn:** bộ nhớ là dữ liệu về người dùng, **không cấp được tool** và không đổi effect hay approval (ADR-207 §3.1). Một ghi chú "phải tự chọn skill" không thể làm Aevra gọi `doc.edit_docx` khi host không đưa tool đó vào catalog của lượt; đó là việc của routing.
 - **Test:** `tests/test_o3_memory_presave.py` (lượt sạch: một `memory.remember` host trước bước 0, đúng 1 entry origin `explicit`; tainted: chỉ đề xuất; `propose`: dừng approval, 0 lượt CORE; không lưu lần hai; byte giữ nguyên khi không có fact; hủy trước/sau/trong bước host; lưu thất bại không thử lại; `forced` + ba lối thoát; id host qua seal và `agent.js`).
+
+## 16. Phụ lục 3 (2026-12-30): bước bị cắt, lời nhắc của host và hết giờ
+
+Trước đây một lời gọi bị cắt hoặc có đối số không đọc được bị bỏ mà model không biết, và câu đi kèm ("Tôi sẽ chạy chương trình…") thành câu trả lời cuối.
+
+- **Lời gọi không đọc được** (`invalid_tool_args`): model đọc lý do ở kết quả role `tool` của chính lời gọi đó (bị cắt do hết giới hạn viết, hay không phải một JSON object). Lời gọi gửi lại có đối số `{}`; host không điền hộ. Tên tool không có trong catalog thì không gửi lại, vì seal từ chối tên sai dạng.
+- **Bước bị cắt** (`finish_reason: "length"` mà có lời gọi): chỉ các lời gọi đọc (effect R) đã viết đủ được chạy. Lời gọi tạo, sửa, ghi, chạy chương trình bị từ chối với code `incomplete_completion` và model được bảo gọi lại; nó không bị tính là lặp, và tool tạo tệp vẫn còn trong catalog. Log `product_agent_call_cut calls=N`.
+- **Chữ đi kèm** một bước như vậy bị bỏ. Hai bước liên tiếp không có lời gọi nào chạy thì vòng lặp kết thúc như cũ (`repeat`), và route viết câu trả lời.
+- **Lời gọi thứ tư trở đi** của một bước không chạy như cũ, nhưng nay kết quả cuối của bước nói rõ còn bao nhiêu lời gọi chưa chạy.
+- **Lời nhắc của host sau một kết quả tool** không còn mở lượt mới: vòng lặp gửi `turn_rows` (số dòng của lượt) cho composer, nên câu hỏi, kết quả tool và bản nháp của lượt ở lại. Trước đó bước sau lời nhắc mất kết quả tìm kiếm của chính nó.
+- **Hết giờ:** khi đã có bước hoàn tất, bước model kế tiếp phải xong trước hạn 60 giây (vòng ngắn: một phần năm thời gian). Quá mốc đó vòng lặp dừng với exit `budget` (nhật ký ghi `late=1`) và route trả lời từ kết quả đã có, như khi hết số bước. Hạn của vòng lặp và giới hạn của `/chat` không đổi. Chưa có bước nào hoàn tất thì vẫn là `agent_timeout`.
+
+Lượt không có gì bị cắt giữ nguyên từng byte. Test: `tests/test_o3_cut_steps.py`.
+
+## 17. Phụ lục 4 (2026-12-30): lượt làm đầy cửa sổ của model
+
+Danh sách công cụ không nằm trong số token đếm được, nên mỗi bước giữ chỗ cho nó bằng một ước lượng cao. Chỗ giữ đó từng làm mất tệp đính kèm mà không báo, hoặc báo lỗi cho một tin nhắn vẫn vừa.
+
+- **Thứ tự nhường chỗ của một bước:** các cặp hỏi đáp cũ, rồi mới tới tệp đính kèm. Khi chỗ giữ làm mất nội dung của lượt, hoặc CORE từ chối (`exceed_context_size_error`), bước được ghép lại chỉ với lượt hiện tại, không giữ chỗ, và CORE quyết định. Kết quả công cụ và tin nhắn của lượt không bao giờ bị bỏ ở bước này. Log `product_agent_call_tight`.
+- **Chỗ cho câu trả lời của bước** tính theo số token thật, không trừ phần giữ chỗ. Lời gọi bị cắt vì hết cửa sổ được hỏi lại ngay, tối đa hai lần: lần đầu bỏ các cặp cũ, lần sau thay tệp cuối bằng dòng "chưa đọc". Khi CORE từ chối cả lượt hiện tại, các tệp cũng được thay dần như vậy trước khi vòng lặp dừng.
+- **Tệp vẫn không đủ chỗ** được thay bằng một dòng nói model chưa đọc nó, kèm `file_id` nếu có để mở bằng công cụ tệp. Câu trả lời kết thúc bằng một dòng nêu tên tệp đó (`with_unread`).
+- **Không còn vừa cả khi chỉ có lượt hiện tại:** vòng lặp dừng với exit `budget` và `window_full`, kể cả khi chưa có bước nào chạy. Route trả lời không kèm công cụ: thử mức nhỏ hơn (Deep, Balanced, Fast) khi nhờ đó giữ được nhiều nội dung hơn, rồi rút ngắn kết quả mới nhất (4.096, 1.024 byte), cuối cùng chỉ còn một dòng nói kết quả bị bỏ lại (`ProductInference.prepare_answer`). Host ghi một dòng "Lưu ý" ở cuối câu trả lời. Chỉ khi câu trả lời không công cụ cũng không vừa thì mới báo `context_overflow`.
+- **Giới hạn 256 tin nhắn** chỉ tính cho phần client gửi; lời gọi và kết quả của lượt được cộng thêm.
+- **Lời gọi được bảo gọi lại** (bị cắt, không đọc được, hoãn, hoặc quá ba lời gọi) vẫn có công cụ đó ở bước sau, dù bước đọc cạnh nó thu hẹp danh sách. Riêng tìm web sau khi đã đọc dữ liệu riêng, và thao tác tạo đã lỗi, thì vẫn đóng, và model được báo là không gọi lại nữa.
+- **Lời gọi bị cắt ngay sau tên** (đối số rỗng, `finish_reason: "length"`) là lời gọi không đọc được, không phải lời gọi không đối số.
+- **Lịch của host** (ADR-233) và dòng giờ luôn nằm ở tin nhắn của người dùng, cả ở bước sau lời nhắc của host.
+
+Lượt còn đủ chỗ giữ nguyên từng byte. Test: `tests/test_full_window.py`.

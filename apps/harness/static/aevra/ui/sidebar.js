@@ -1,9 +1,12 @@
 /** Collapsible sidebar: projects, conversations, search, workspace tools, settings and session. */
-import { titleMatches } from "../history.js";
+import { searchKey, titleMatches } from "../history.js";
 import { settings } from "../settings.js";
 import { MOD_KEY, h, icon, menu } from "./dom.js";
 
 const KEY = "aevra-sidebar";
+// The text of the chats is searched after a short pause in typing, from this many characters.
+const TEXT_SEARCH_DELAY_MS = 250;
+const TEXT_SEARCH_CHARS = 2;
 const TOOLS = [["context", "Context", "context"], ["memory", "Memory", "memory"], ["skills", "Skills", "skills"], ["runs", "Runs / Jobs", "runs"], ["connectors", "Kết nối", "plug"]];
 
 /** The sidebar marks the project whose page route is open. */
@@ -19,6 +22,10 @@ export function createSidebar(handlers) {
   let query = "";
   let pendingFocusId = null;
   let searching = false;
+  // The search in the text of the chats: the ids found so far, and the controller while it runs.
+  let found = new Set();
+  let reading = null;
+  let readTimer = 0;
   let model = { conversations: [], projects: [], activeId: null, panel: null, streamingIds: new Set() };
   let mobile = isMobile();
 
@@ -31,7 +38,7 @@ export function createSidebar(handlers) {
     handlers.onNewChat();
     if (isMobile()) toggle(false);
   } } }, h("img", { src: "/aevra/brand/icon-192.png", alt: "" }), h("strong", { class: "label", text: "Aevra" }));
-  const search = h("input", { type: "search", class: "sidebar-search", placeholder: "Tìm hội thoại…", "aria-label": "Tìm hội thoại", hidden: true, on: { input: () => { query = search.value.trim(); renderList(); }, keydown: (event) => {
+  const search = h("input", { type: "search", class: "sidebar-search", placeholder: "Tìm hội thoại…", "aria-label": "Tìm hội thoại", hidden: true, on: { input: () => { query = search.value.trim(); searchTexts(); renderList(); }, keydown: (event) => {
     if (event.key !== "Escape") return;
     // Escape closes only the search; on mobile the overlay stays open.
     event.stopPropagation();
@@ -103,9 +110,37 @@ export function createSidebar(handlers) {
     search.focus();
   }
 
+  /** Look for the query in the text of the chats whose title lacks it, newest first; a new query replaces the run. */
+  function searchTexts() {
+    reading?.abort();
+    window.clearTimeout(readTimer);
+    reading = null;
+    found = new Set();
+    if (!handlers.searchMessages || searchKey(query).length < TEXT_SEARCH_CHARS) return;
+    const run = reading = new AbortController();
+    readTimer = window.setTimeout(async () => {
+      let drawn = 0;
+      const others = model.conversations.filter((conversation) => !titleMatches(conversation.title, query)).map((conversation) => conversation.id);
+      try {
+        for await (const id of handlers.searchMessages(query, others, run.signal)) {
+          if (run.signal.aborted) return;
+          found.add(id);
+          // A common word matches most chats: the list is not drawn again for each of them.
+          if (Date.now() - drawn < TEXT_SEARCH_DELAY_MS) continue;
+          drawn = Date.now();
+          renderList();
+        }
+      } catch { /* storage failed: the matches found so far stay */ }
+      if (reading !== run) return;
+      reading = null;
+      renderList();
+    }, TEXT_SEARCH_DELAY_MS);
+  }
+
   function closeSearch() {
     searching = false;
     query = "";
+    searchTexts();
     search.value = "";
     search.hidden = true;
     renderList();
@@ -169,10 +204,12 @@ export function createSidebar(handlers) {
     const items = model.conversations.filter((conversation) => titleMatches(conversation.title, query));
     const pinned = items.filter((conversation) => conversation.pinned);
     const recent = items.filter((conversation) => !conversation.pinned);
+    const inText = query ? model.conversations.filter((conversation) => found.has(conversation.id) && !items.includes(conversation)) : [];
     const groups = [];
-    if (searching && query) groups.push(h("p", { class: "nav-heading", text: items.length ? "Kết quả tìm kiếm" : "Không tìm thấy hội thoại" }));
+    if (searching && query) groups.push(h("p", { class: "nav-heading", text: items.length || inText.length ? "Kết quả tìm kiếm" : reading ? "Đang tìm trong nội dung…" : "Không tìm thấy hội thoại" }));
     if (pinned.length) groups.push(h("p", { class: "nav-heading", text: "Đã ghim" }), h("ul", {}, pinned.map(row)));
     if (recent.length) groups.push(h("p", { class: "nav-heading", text: searching && query ? "" : "Gần đây" }), h("ul", {}, recent.map(row)));
+    if (inText.length) groups.push(h("p", { class: "nav-heading", text: "Có trong nội dung" }), h("ul", {}, inText.map(row)));
     if (!model.conversations.length) groups.push(h("p", { class: "muted empty-list", text: "Chưa có hội thoại nào." }));
     const focusedRow = listHost.contains(document.activeElement) ? document.activeElement.closest(".conversation") : null;
     const focusedId = focusedRow?.dataset.id;

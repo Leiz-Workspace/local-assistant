@@ -2623,7 +2623,7 @@ def observe(error, directory, headers):
 
 
 def test_11_api_mapping_observation_records_current_behaviour(tmp_path, principal):
-    """O1: default /chat masks overflow and strict trim as 502 inference_unavailable, /runs as run_failed; history_policy keeps 422."""
+    """O1: default /chat tells an overflow as 422 (ADR-212 §17) and masks a strict trim as 502, /runs says run_failed; history_policy keeps 422."""
     overflow = observe(
         InferenceFailure("overflow", code="context_overflow", status_code=422),
         tmp_path / "overflow",
@@ -2633,7 +2633,7 @@ def test_11_api_mapping_observation_records_current_behaviour(tmp_path, principa
         ValueError("strict_context_would_trim"), tmp_path / "strict", principal
     )
     assert overflow == dict(
-        default=[502, "inference_unavailable"],
+        default=[422, "context_overflow"],
         policy=[422, "context_overflow"],
         run=["failed", "run_failed", ["created", "running", "failed"]],
     )

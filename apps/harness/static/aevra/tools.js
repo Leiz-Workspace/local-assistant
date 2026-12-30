@@ -331,6 +331,9 @@ export function settleToolRecords(list, { stopped = false, code = null } = {}) {
 export function waitingText(payload) {
   if (payload?.state === "looking") return "Đang xem lại ảnh…";
   if (payload?.state === "thinking") return "Đang suy nghĩ để viết câu trả lời…";
+  if (payload?.state === "queued") {
+    return payload.ahead > 0 ? `Đang chờ ${payload.ahead} lượt trước…` : "Aevra đang xử lý…";
+  }
   if (!payload || payload.state !== "waiting") return "";
   return payload.holder === "tool" ? "Đang chờ: một công cụ đang chạy cho yêu cầu khác…" : "Đang chờ: model đang trả lời yêu cầu khác…";
 }

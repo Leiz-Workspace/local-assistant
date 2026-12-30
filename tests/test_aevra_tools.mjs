@@ -265,6 +265,9 @@ test("a failed stream gives still-running cards its own code; a stopped one canc
 test("the waiting frame names what holds the model slot", () => {
   assert.match(waitingText({ state: "waiting", holder: "tool" }), /công cụ/);
   assert.match(waitingText({ state: "waiting", holder: "inference" }), /model/);
+  assert.equal(waitingText({ state: "queued", ahead: 2 }), "Đang chờ 2 lượt trước…");
+  assert.equal(waitingText({ state: "queued", ahead: 0 }), "Aevra đang xử lý…");
+  assert.equal(waitingText({ state: "queued" }), "Aevra đang xử lý…");
   assert.equal(waitingText({ state: "done" }), "");
   assert.equal(waitingText(null), "");
 });

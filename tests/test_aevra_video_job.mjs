@@ -137,7 +137,7 @@ test("a sent message is read first and can still go to the chat", () => {
   assert.match(app, /else composer\.sendPlain\(\{ text, attachments \}\);/);
   // Stop ends the question, and a draft edited meanwhile is neither sent nor filmed.
   assert.match(app, /else if \(reading\) reading\.abort\("stopped"\);/);
-  assert.match(app, /controller\.signal\.reason === "stopped" \|\| \(activeId\(\) \|\| DRAFT\) !== key \|\| !holds\(\)/);
+  assert.match(app, /controller\.signal\.reason === "stopped"\) return;[^]*\(activeId\(\) \|\| DRAFT\) !== key\) \{[^]*if \(!holds\(\)\) return;/);
   assert.match(app, /holds = \(\) => composer\.holds\(\{ text, attachments \}\)/);
   assert.match(app, /label: "Gửi như tin nhắn", value: "plain"/);
 });
@@ -709,9 +709,9 @@ function readings(answer, { holds = true, capability = LONG, busy = false, state
   assert.ok(code.includes("function openVideoCommand("));
   const seen = { forms: [], plain: 0, asked: [], drawn: [], checks: new Map() };
   const page = { pending: new Set(), panel: null, ...state };
-  const composer = { setBusy: () => {}, holds: () => holds, sendPlain: () => { seen.plain += 1; } };
+  const composer = { setBusy: () => {}, holds: () => holds, sendPlain: () => { seen.plain += 1; }, hold: () => {} };
   const post = async (path, body, { signal }) => { seen.asked.push([path, body.text]); return typeof answer === "function" ? answer(signal, seen) : answer; };
-  const names = { videoAbility: capability, CLIP_CHECK_MS: 20, clipChecks: seen.checks, state: page, composer, post, clipWish, readClipValues, namedSeconds, mentionsSound, WISH_CHARS: 2000, isBusy: (key) => busy || page.pending.has(key), renderChat: () => seen.drawn.push([...page.pending]), activeId: () => null, DRAFT: "draft", openVideoForm: (values) => seen.forms.push(values) };
+  const names = { syncBusy: () => {}, toast: () => {}, videoAbility: capability, CLIP_CHECK_MS: 20, clipChecks: seen.checks, state: page, composer, post, clipWish, readClipValues, namedSeconds, mentionsSound, WISH_CHARS: 2000, isBusy: (key) => busy || page.pending.has(key), renderChat: () => seen.drawn.push([...page.pending]), activeId: () => null, DRAFT: "draft", openVideoForm: (values) => seen.forms.push(values) };
   const [open, chip] = new Function(...Object.keys(names), `${code}\nreturn [openVideoCommand, openVideoChip];`)(...Object.values(names));
   const answered = () => new Promise((resolve) => setTimeout(resolve, 40));
   return {

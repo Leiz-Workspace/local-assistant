@@ -214,7 +214,14 @@ Thứ tự khóa và lý do không giữ flock của guard suốt job: `llama-pa
 
 - Chỉ khi `/status.gpu.exclusive_jobs` là `true` trang mới đọc `GET /gpu/state` (5 s khi rảnh, 2 s khi có job hay CORE dừng). Lần đọc lỗi giữ trạng thái cũ, nên CORE đang dừng không bao giờ mở khóa ô soạn tin vì một lần mạng chập chờn.
 - Banner dưới thanh trên cùng: "GPU đang dùng cho tạo video. Chat và giọng nói tạm dừng, dự kiến quay lại lúc HH:MM." (`pausing`, `resuming` có câu riêng); `failed` hiện banner đỏ hướng dẫn chạy `stacks/bin/aevra-stack llama-resume core` hoặc down/up stack trên máy chủ. Không có nút "khởi động lại stack" vì `switch` bị guard từ chối khi bản ghi còn.
-- Ô soạn tin và nút giọng nói bị khóa (`setReadOnly` với ghi chú giờ quay lại); gửi tin khi đang dừng hiện thông báo thay vì gọi máy chủ.
+- Nút giọng nói bị khóa. Ô soạn tin thì không (từ 2026-12-30): tin gửi khi CORE đang dừng ở lại trong ô, kèm lý do và giờ quay lại nếu biết, rồi tự gửi đúng một lần khi CORE chạy lại. Mỗi hội thoại có tối đa một tin chờ; hội thoại không mở cũng được gửi.
+  - "Hủy chờ" hoặc sửa tin nhắn thì tin trở lại là bản nháp. Xóa hội thoại thì bỏ tin và có thông báo. Tin chỉ nằm trong bộ nhớ của trang, nên đóng trang khi còn tin chờ thì được hỏi lại trước (app desktop hỏi bằng hộp thoại của trang); đã đóng hay đăng xuất thì không gửi nữa.
+  - Tin gửi khi tệp đính kèm còn đang đọc (tệp văn bản cũng vậy) thì chờ hết các tệp. Tệp không đọc được thì không gửi, tin vẫn nằm trong ô. Ảnh hay trang quét gặp lúc model bận hoặc CORE đang dừng (`inference_busy`, `core_paused`) thì trang tự gửi đọc lại, không bỏ tệp.
+  - Tin đang được đọc xem có phải yêu cầu tạo clip mà bạn mở hội thoại khác, hoặc mất phiên, thì tiếp tục chờ rồi tự gửi.
+  - Trang chỉ biết CORE dừng ở lần đọc `/gpu/state` gần nhất. Nếu máy chủ từ chối bằng `core_paused` trước khi lượt có gì, câu trả lời chờ ngay trong hội thoại và tự chạy khi CORE chạy lại; "Dừng" hủy việc chờ. Máy chủ vẫn từ chối dù trạng thái báo CORE đang chạy thì thử tối đa 5 lần nữa rồi báo lỗi.
+  - Một lượt (gửi, tạo lại, sửa câu hỏi, clip) hoặc đã lưu trọn trên thiết bị và được chạy, hoặc không để lại gì: hàng tin nhắn và hội thoại ghi trong một transaction (`store.js` `saveTurn`); lỗi thì chữ và tệp trở lại ô soạn hoặc ô sửa, kèm một thông báo nêu tên hội thoại. Hội thoại mới chưa lưu được tin đầu thì bị bỏ, chữ về ô của "Chat mới". Không đọc được danh sách hội thoại thì không dừng lượt nào.
+  - Câu trả lời xong mà không lưu được thì thử thêm một lần, vẫn lỗi thì trang nhắc sao chép.
+  - Tạo lại, sửa câu hỏi và `/video` vẫn bị từ chối bằng thông báo khi CORE đang dừng.
 - Thẻ job: `awaiting_approval` có "Xem và duyệt" (mở hộp thoại với đúng văn bản thẻ của máy chủ và số giây còn lại, rồi gửi digest và nonce đã xem) và "Bỏ"; job chờ hay chạy có "Hủy tác vụ"; job xong hiện kết quả hoặc mã lỗi bằng tiếng Việt (`GPU_ERRORS`, test bảo đảm mọi mã của app, route và host đều có câu).
 - `api.js`: câu tiếng Việt cho `gpu_job_active`.
 

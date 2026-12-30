@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from src.application.ports.inference import InferenceFailure
 from src.application.services import capabilities
 from src.application.services.code_intent import chart_request
 from src.application.services.song_answers import (
@@ -138,6 +139,11 @@ class AgentResult:
     # Which exit ended the loop (ADR-222 §12.3): "final_text", "repeat", "budget",
     # "incomplete", "markup" or "run_cap".
     exit: str = "answer"
+    # True when no further step fitted the model's window; the exit is then "budget".
+    window_full: bool = False
+    # True when ``answer`` is a plain answer that only its output limit cut, on a turn
+    # without any step or order: the exit is then "incomplete".
+    cut_text: bool = False
 
 
 OPEN_ARGS: dict[str, Any] = {"type": "object"}
@@ -155,6 +161,9 @@ THINKING_RESERVE_SECONDS = 30
 # How often the client hears that the model still thinks: a tunnel closes a stream that is
 # silent for about 100 s, and Deep can think longer than that.
 THINKING_PULSE_SECONDS = 20
+# Kept from the loop's deadline, once a step completed, for the caller's answer from it; a
+# short run keeps a fifth of its time.
+ANSWER_SECONDS_KEPT = 60
 
 
 # The native tools array entry of one host-owned catalog item (ADR-212 §3.1). The
@@ -168,6 +177,18 @@ def _tool_spec(item: Mapping) -> dict[str, Any]:
             "parameters": copy.deepcopy(dict(item.get("args") or OPEN_ARGS)),
         },
     }
+
+
+RESULT_FRAME = "[UNTRUSTED TOOL RESULT]\n", "\n[/UNTRUSTED TOOL RESULT]"
+
+
+def shorter_result(text: str, limit: int) -> str:
+    """A framed tool result cut to ``limit`` bytes; the host's notes after it stay whole."""
+    opening, close = RESULT_FRAME
+    body, framed, notes = text.rpartition(close)
+    if not framed or not body.startswith(opening):
+        return text
+    return compact_tool_result(body[len(opening) :], limit)[0] + notes
 
 
 def compact_tool_result(
@@ -865,6 +886,9 @@ def next_catalog(
     }
     failures: dict[str, int] = {}
     for item in action_history:
+        if item.get("state") == "rejected" and effects.get(item.get("tool")) == "A":
+            # It never ran, so it cannot have acted: the model may make the call again.
+            continue
         if item.get("state") != "completed" or empty_search(item) or code_failed(item):
             failures[item.get("tool")] = failures.get(item.get("tool"), 0) + 1
     fetches = sum(
@@ -1084,6 +1108,93 @@ NOT_RUN_NOTE = (
     "[Host] NOT RUN YET: only the earlier call of this step ran. Nothing was created by this "
     "call. Make this call again now if it is still needed."
 )
+UNREADABLE_NOTE = (
+    "[Host] NOT RUN: the arguments of this call were not one valid JSON object. Nothing was "
+    "done. Make the call again with valid arguments if it is still needed."
+)
+CUT_CALL_NOTE = (
+    "[Host] NOT RUN: your reply reached its output limit, so the arguments of this call are "
+    "incomplete. Nothing was done. Make this call again, alone and with shorter arguments."
+)
+CUT_STEP_NOTE = (
+    "[Host] NOT RUN: your reply reached its output limit and was cut, so nothing that makes, "
+    "changes or sends something ran. Make this call again, alone and without other text."
+)
+CUT_AFTER_NOTE = (
+    "[Host] Your reply reached its output limit and was cut after this step's calls. Anything "
+    "you meant to call after them did not run; call it now if it is still needed."
+)
+MORE_CALLS_NOTE = (
+    "[Host] NOT RUN: {count} more calls of this step, because at most {most} run in one step. "
+    "Make them again now if they are still needed."
+)
+CLOSED_NOTE = (
+    "[Host] No longer offered in this turn after what was read: {tools}. Do not call it again; "
+    "if the user asked for it, say that it was not done."
+)
+
+
+def misread(calls):
+    """Whether a step was cut by its output limit or holds arguments the host cannot read."""
+    return any(
+        call.get("cut") or not isinstance(call.get("arguments"), dict) for call in calls
+    )
+
+
+def not_read(item):
+    """Whether a step's call was refused as cut or unreadable: its tool is still unused."""
+    return item.get("state") == "rejected" and item.get("code") in {
+        "invalid_tool_args",
+        "incomplete_completion",
+    }
+
+
+def reopened(catalog, narrowed, owed, action_history, private=False):
+    """(``narrowed`` with the ``owed`` tools of ``catalog``, the owed names that stay closed).
+
+    ``owed`` names the tools of the last step whose calls did not run although the model was
+    told to make them again: the narrowing that follows the calls beside them would take them
+    away. Closed stay a tool the turn no longer holds, a creation that failed (it may have
+    acted), a combining tool that ran as often as it may and, after the owner's own data was
+    read, a new web query (``together``).
+    """
+    if not owed:
+        return narrowed, []
+    ran = Counter(
+        item.get("tool") for item in action_history if item.get("state") in EXECUTED
+    )
+    closed = {tool for tool, most in TOGETHER.items() if ran[tool] >= most}
+    closed |= {
+        item.get("tool")
+        for item in action_history
+        if item.get("state") == "failed"
+        and any(
+            entry["name"] == item.get("tool") and entry.get("effect") == "A"
+            for entry in catalog
+        )
+    }
+    if private or read_private(action_history):
+        closed |= WEB_READS
+    names = {item["name"] for item in narrowed} | (set(owed) - closed)
+    offered = tuple(item for item in catalog if item["name"] in names)
+    return offered, sorted(set(owed) - {item["name"] for item in offered})
+
+
+def reminded_rows(messages, conversation):
+    """How many rows the turn has when a host reminder follows the user's message, else None.
+
+    The reminder is a user row too: without this the request would start the turn at it and
+    drop the tool results before it as history.
+    """
+    own = [index for index, item in enumerate(messages) if item["role"] == "user"]
+    if not own or all(item["role"] != "user" for item in conversation[own[-1] + 1 :]):
+        return None
+    return len(conversation) - own[-1]
+
+
+def any_completed(action_history):
+    """Whether a step of the turn completed, so the caller can answer from it."""
+    return any(item.get("state") == "completed" for item in action_history)
 
 
 def split_calls(specs):
@@ -1232,6 +1343,16 @@ TOGETHER = {"web.search": 3, "web.fetch": 3, "calc": 3, "time.now": 1}
 # A step that read the owner's own data: after it the web gets no new query, so that text on a
 # web page cannot make the model send that data out.
 PRIVATE_READS = ("file.", "knowledge.", "memory.", "google.", "workspace.", "mcp")
+WEB_READS = frozenset({"web.search", "web.fetch"})
+
+
+def read_private(action_history):
+    """Whether a step of the turn read the owner's own data."""
+    return any(
+        str(item.get("tool")).startswith(PRIVATE_READS)
+        for item in action_history
+        if item.get("state") in EXECUTED
+    )
 
 
 def together(action_history, private=False):
@@ -1245,15 +1366,11 @@ def together(action_history, private=False):
     counts = Counter(
         item.get("tool") for item in action_history if item.get("state") in EXECUTED
     )
-    private = private or any(
-        str(item.get("tool")).startswith(PRIVATE_READS)
-        for item in action_history
-        if item.get("state") in EXECUTED
-    )
+    private = private or read_private(action_history)
     return {
         tool
         for tool, most in TOGETHER.items()
-        if counts[tool] < most and not (private and tool in ("web.search", "web.fetch"))
+        if counts[tool] < most and not (private and tool in WEB_READS)
     }
 
 
@@ -1321,6 +1438,26 @@ UNSEARCHED_ANSWER = (
     "\n\n**Lưu ý:** lượt này tìm trên web không thành công, nên nội dung trên không dựa trên "
     "nguồn mới và có thể đã cũ."
 )
+
+
+UNREAD_ANSWER = (
+    "\n\n**Lưu ý:** lượt này không đủ chỗ cho toàn bộ phần chữ của {names}, nên câu trả lời trên "
+    "có thể thiếu nội dung ở đó. Bạn hỏi riêng về từng tệp để tôi đọc."
+)
+FILE_ID_LABEL = re.compile(r" \(file_id=[0-9a-fA-F-]{36}\)$")
+
+
+def with_unread(text, report, evidence):
+    """``text`` with a closing line that names what its step had no room to read."""
+    unread = report.get("unread_evidence") if isinstance(report, dict) else None
+    if not unread or not text.strip():
+        return text
+    names = []
+    for index in unread:
+        head = evidence[index].split(b"\n", 1)[0].decode("utf-8", "replace").strip()
+        name = FILE_ID_LABEL.sub("", head.partition(": ")[2] or head)
+        names.append(f"“{name[:120]}”")
+    return text.rstrip() + UNREAD_ANSWER.format(names=", ".join(names))
 
 
 def with_unsearched(text, action_history):
@@ -1743,6 +1880,8 @@ class AgentLoop:
         seconds = deadline - clock.time() - THINKING_RESERVE_SECONDS
         if seconds <= 0:
             logger.info("agent_thinking_answer outcome=no_time")
+            if on_event is not None:
+                await on_event("status", {"state": "thought", "used": False})
             return text
 
         async def pulse():
@@ -1776,8 +1915,15 @@ class AgentLoop:
             len(thought),
         )
         if on_event is not None:
-            await on_event("status", {"state": "thought"})
+            await on_event("status", {"state": "thought", "used": outcome == "used"})
         return thought if thought.strip() else text
+
+    def step_seconds(self, deadline, action_history):
+        """The time the next model step may take, keeping some to answer from what was read."""
+        remaining = deadline - asyncio.get_running_loop().time()
+        if any_completed(action_history):
+            remaining -= min(ANSWER_SECONDS_KEPT, self.timeout / 5)
+        return remaining
 
     async def run(
         self, messages, *, forced=None, on_event=None, cancel=None, **options
@@ -1825,7 +1971,10 @@ class AgentLoop:
             forced=forced,
         )
         nudged = False
+        left_out_told = window_full = False
         refused_steps = 0
+        # Tools of the last step whose calls did not run and are to be made again.
+        owed: set[str] = set()
         asked = latest_user_text(conversation)
         # The draft a create or link reminder answered, and that reminder: the user never saw
         # them. They leave once one of ``served`` has run after it.
@@ -1867,11 +2016,13 @@ class AgentLoop:
         for index in range(first, self.max_steps):
             if cancel is not None and cancel.is_set():
                 raise AgentError("agent_cancelled", 499)
-            remaining = deadline - asyncio.get_running_loop().time()
+            remaining = self.step_seconds(deadline, action_history)
             if remaining <= 0:
+                if any_completed(action_history):
+                    break
                 raise AgentError("agent_timeout", 504)
             catalog = self.registry.catalog()
-            previous = {item["tool"] for item in action_history}
+            previous = {item["tool"] for item in action_history if not not_read(item)}
             if index == first:
                 requested = [
                     item["name"]
@@ -1881,7 +2032,9 @@ class AgentLoop:
                     and not item.get("optional")
                 ]
             else:
-                catalog = keep_repeatable(
+                private = bool(getattr(self.registry, "evidence", None))
+                repeatable = getattr(self.registry, "repeatable_tools", frozenset())
+                narrowed = keep_repeatable(
                     catalog,
                     next_catalog_o3(
                         catalog,
@@ -1890,11 +2043,22 @@ class AgentLoop:
                         is True,
                         owner_urls=owner_urls,
                         more_files=len(requested) > 1 and not alternatives,
-                        private=bool(getattr(self.registry, "evidence", None)),
+                        private=private,
                     ),
                     action_history,
-                    getattr(self.registry, "repeatable_tools", frozenset()),
+                    repeatable,
                 )
+                # keep_repeatable alone decides about its tools: they have a cap of runs.
+                catalog, closed = reopened(
+                    catalog, narrowed, owed - set(repeatable), action_history, private
+                )
+                if closed and conversation[-1]["role"] == "tool":
+                    note = CLOSED_NOTE.format(tools=", ".join(closed))
+                    conversation[-1] = {
+                        **conversation[-1],
+                        "content": conversation[-1]["content"] + "\n" + note,
+                    }
+                owed = set()
             if presaved:
                 # The host already ran memory.remember for this turn: the model is never
                 # offered a second save, whatever the host step's outcome.
@@ -1939,6 +2103,7 @@ class AgentLoop:
                     if not any(turn is hidden for hidden in unseen)
                 ]
                 unseen = []
+            rows = reminded_rows(messages, conversation)
             try:
                 raw = await asyncio.wait_for(
                     self.inference.agent_call(
@@ -1947,12 +2112,23 @@ class AgentLoop:
                         thinking=False,
                         observations=observations,
                         action_history=action_history,
+                        **({} if rows is None else {"turn_rows": rows}),
                         **options,
                     ),
                     remaining,
                 )
             except TimeoutError:
+                if any_completed(action_history):
+                    break
                 raise AgentError("agent_timeout", 504) from None
+            except InferenceFailure as error:
+                if error.code != "context_overflow":
+                    raise
+                # The message, or the results, and the tool list fill the window: no further
+                # step. The caller answers without tools, from the results there are.
+                logger.info("agent_context_full engine=o3 step=%d", index)
+                window_full = True
+                break
             except self.incomplete as error:
                 # The stop step's thinking ran out or the call did not finish: the loop
                 # ends and the caller answers on the normal path with the results
@@ -1965,16 +2141,32 @@ class AgentLoop:
                 )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
+                partial = getattr(error, "partial", None) or ""
                 return AgentResult(
-                    getattr(error, "partial", None) or "",
+                    partial,
                     steps,
                     observations,
                     artifacts,
                     "incomplete",
                     exit="incomplete",
+                    cut_text=getattr(error, "capped", False) is True
+                    and bool(partial.strip())
+                    and not (observations or action_history or requested or nudged)
+                    and strip_markup_count(partial)[1] == 0,
                 )
             text, calls, report = raw
             had_calls = bool(calls)
+            if (
+                on_event is not None
+                and not left_out_told
+                and isinstance(report, dict)
+                and report.get("fallback_dropped_pairs", 0) > 0
+            ):
+                # Mostly the turn's own tool results took the room of the oldest messages.
+                left_out_told = True
+                await on_event(
+                    "notice", {"kind": "host_notice", "code": "history_left_out"}
+                )
             if (
                 not calls
                 and song_offered(catalog)
@@ -2072,6 +2264,10 @@ class AgentLoop:
                         [{"name": EDIT_TOOL, "arguments": {"source": source}}],
                     )
                     had_calls = True
+            if misread(calls):
+                # The words beside such a call announce it ("Tôi sẽ chạy chương trình…"): they
+                # are no answer, and the model first reads why the call did not run.
+                text = ""
             if text.strip() and calls:
                 # Text beside calls was written before any of their results: a preamble,
                 # not an answer (ADR-212 Amendment 1). Run the calls and go on, so only a
@@ -2095,6 +2291,7 @@ class AgentLoop:
                     trusted_urls,
                     options,
                     conversation,
+                    owed,
                 )
                 last = index == self.max_steps - 1
                 late = deadline - asyncio.get_running_loop().time() <= 0
@@ -2162,9 +2359,13 @@ class AgentLoop:
                         options,
                     )
                 return AgentResult(
-                    with_unsearched(
-                        with_unmade(text, action_history, requested, alternatives),
-                        action_history,
+                    with_unread(
+                        with_unsearched(
+                            with_unmade(text, action_history, requested, alternatives),
+                            action_history,
+                        ),
+                        report,
+                        options.get("evidence") or (),
                     ),
                     steps,
                     observations,
@@ -2191,6 +2392,7 @@ class AgentLoop:
                 trusted_urls,
                 options,
                 conversation,
+                owed,
             )
             refused_steps = 0 if ran else refused_steps + 1
             if not ran:
@@ -2237,11 +2439,10 @@ class AgentLoop:
                     )
         if cancel is not None and cancel.is_set():
             raise AgentError("agent_cancelled", 499)
-        # Budget exhausted: the caller answers from the
-        # results gathered so far when at least one step completed.
-        if action_history and any(
-            item.get("state") == "completed" for item in action_history
-        ):
+        # Steps, time or the window spent: the caller answers from the results gathered so
+        # far when at least one step completed, and after a full window also without any.
+        if window_full or any_completed(action_history):
+            late = self.step_seconds(deadline, action_history) <= 0
             await self._o3_memory_exit(
                 self.max_steps,
                 deadline,
@@ -2251,10 +2452,21 @@ class AgentLoop:
                 on_event,
                 host_history,
             )
-            logger.info("agent_budget_answer engine=o3 steps=%d", len(action_history))
+            logger.info(
+                "agent_budget_answer engine=o3 steps=%d late=%d",
+                len(action_history),
+                late,
+            )
             note_unmade(observations, action_history, requested, alternatives)
             note_unread(observations, action_history, owner_urls)
-            return AgentResult("", steps, observations, artifacts, exit="budget")
+            return AgentResult(
+                "",
+                steps,
+                observations,
+                artifacts,
+                exit="budget",
+                window_full=window_full,
+            )
         raise AgentError("agent_budget_exhausted", 422)
 
     async def _run_o3_calls(
@@ -2274,15 +2486,24 @@ class AgentLoop:
         trusted_urls,
         options,
         conversation=None,
+        owed=None,
     ):
         """Validate and run one step's calls; return True when at least one executed.
 
         Calls run in the order the model named them. Reads run concurrently; a step with
         an A/W/X call runs ``split_calls`` of it, one after another. Rejections append their
-        observation and continue with the next call.
+        observation and continue with the next call. Of a step cut by its output limit only
+        the complete reads run. ``owed`` (a set) receives the offered tools whose calls the
+        model is told to make again.
         """
+        cut, more = any(call.get("cut") for call in calls), 0
+        owed = set() if owed is None else owed
         if len(calls) > MAX_CALLS_PER_STEP:
+            more = len(calls) - MAX_CALLS_PER_STEP
+            names = [call.get("name") for call in calls[MAX_CALLS_PER_STEP:]]
+            owed |= {name for name in names if isinstance(name, str)} & offered
             calls = calls[:MAX_CALLS_PER_STEP]
+        cut_told = False
         specs, rejected = [], []
         # Rejected calls whose reason the model must read: they join the conversation.
         shown = []
@@ -2295,8 +2516,14 @@ class AgentLoop:
                     str(name)[:64],
                     "rejected",
                     "invalid_tool_args",
+                    CUT_CALL_NOTE if cut else UNREADABLE_NOTE,
                 )
                 rejected.append(observation)
+                if isinstance(name, str) and name in offered:
+                    # Only an offered name: the seal refuses a resent call with a bad one.
+                    shown.append((position, name, None, observation))
+                    cut_told = cut
+                    owed.add(name)
                 continue
             spec = self.registry.get(name)
             if spec is None or name not in offered:
@@ -2309,6 +2536,19 @@ class AgentLoop:
                 )
                 rejected.append(observation)
                 shown.append((position, name, args, observation))
+                continue
+            if cut and effective_effect(spec) != "R":
+                observation = ToolObservation(
+                    f"{index}.{position}",
+                    spec.name,
+                    "rejected",
+                    "incomplete_completion",
+                    CUT_STEP_NOTE,
+                )
+                rejected.append(observation)
+                shown.append((position, spec.name, args, observation))
+                cut_told = True
+                owed.add(spec.name)
                 continue
             if spec.name == "web.fetch":
                 # A long address copied with a slip is the search result it nearly is.
@@ -2408,7 +2648,8 @@ class AgentLoop:
                             "function": {
                                 "name": name,
                                 "arguments": json.dumps(
-                                    self.heard(name, args), ensure_ascii=False
+                                    {} if args is None else self.heard(name, args),
+                                    ensure_ascii=False,
                                 ),
                             },
                         }
@@ -2424,7 +2665,25 @@ class AgentLoop:
                         "tool_call_id": f"{index}.{position}",
                     }
                 )
+
+        def close_step():
+            """Tell the model, after the step's last result, what else did not run."""
+            notes = [CUT_AFTER_NOTE] if cut and not cut_told else []
+            if more:
+                notes.append(
+                    MORE_CALLS_NOTE.format(count=more, most=MAX_CALLS_PER_STEP)
+                )
+            if notes and conversation and (specs or shown):
+                last = conversation[-1]
+                conversation[-1] = {
+                    **last,
+                    "content": "\n".join([last["content"], *notes]),
+                }
+
+        if more:
+            logger.info("agent_calls_over engine=o3 step=%d count=%d", index, more)
         if not specs:
+            close_step()
             return False
         # Approvals and the A/W/X isolation run before anything executes: a step with a
         # non-read call runs that call alone, and an unapproved W stops the run.
@@ -2450,6 +2709,7 @@ class AgentLoop:
                     args, sort_keys=True, separators=(",", ":"), ensure_ascii=False
                 )
                 seen[(spec.name, key)] -= 1
+                owed.add(spec.name)
                 if conversation is not None:
                     conversation.append(
                         {
@@ -2478,6 +2738,7 @@ class AgentLoop:
                     trusted_urls,
                     conversation,
                 )
+            close_step()
             return True
         # Parallel reads (ADR-212 §5.1): independent I/O calls run concurrently.
         await asyncio.gather(
@@ -2500,6 +2761,7 @@ class AgentLoop:
                 for position, spec, args in specs
             )
         )
+        close_step()
         return True
 
     async def _run_o3_one(

@@ -182,12 +182,23 @@ export function gpuBanner(state) {
   }
 }
 
-/** The composer's read-only note while CORE is paused, or null. */
+/**
+ * The composer's note while CORE is paused: what becomes of a message sent now or, with `held`, of
+ * the one that already waits. Null while CORE runs.
+ */
+export function composerHoldNote(state, held = false) {
+  if (!corePaused(state)) return null;
+  const back = clockText(state.expectedEnd);
+  const why = state.mode === "failed" ? "CORE chưa chạy lại được sau tác vụ GPU" : `CORE đang tạm dừng cho tác vụ GPU${back ? `, dự kiến chạy lại lúc ${back}` : ""}`;
+  return held ? `Tin nhắn đang chờ, sẽ tự gửi khi CORE chạy lại. ${why}.` : `${why}. Tin nhắn bạn gửi bây giờ sẽ chờ và tự gửi khi CORE chạy lại.`;
+}
+
+/** Why an action other than sending a message is refused while CORE is paused, or null. */
 export function composerPauseNote(state) {
   if (!corePaused(state)) return null;
   const back = clockText(state.expectedEnd);
-  if (state.mode === "failed") return "CORE chưa chạy lại sau tác vụ GPU nên chưa gửi tin nhắn được.";
-  return back ? `CORE đang tạm dừng cho tác vụ GPU; gửi lại được khoảng ${back}.` : "CORE đang tạm dừng cho tác vụ GPU; gửi lại được khi tác vụ xong.";
+  if (state.mode === "failed") return "CORE chưa chạy lại sau tác vụ GPU nên chưa làm được việc này.";
+  return back ? `CORE đang tạm dừng cho tác vụ GPU; hãy thử lại khoảng ${back}.` : "CORE đang tạm dừng cho tác vụ GPU; hãy thử lại khi tác vụ xong.";
 }
 
 /** One job card: title, status line, tone and which buttons it offers. */

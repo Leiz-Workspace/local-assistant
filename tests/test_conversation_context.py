@@ -92,6 +92,31 @@ def test_o3_agent_turn_rejects_rows_it_cannot_own():
 
 
 @pytest.mark.asyncio
+async def test_a_host_reminder_stays_inside_the_turn_it_is_told():
+    """With ``turn_rows`` the reminder does not make the turn's own rows history."""
+    system = message("system", "system")
+    turn = [
+        message("user", "task"),
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "0.0"}]},
+        {"role": "tool", "content": "row", "tool_call_id": "0.0"},
+        message("assistant", "draft"),
+        message("user", "[Host] reminder"),
+    ]
+    context = [system, message("user", "old"), message("assistant", "reply"), *turn]
+    assert select_whole_turns(context, 24, turn_rows=5) == context
+    assert select_whole_turns(context, 1, turn_rows=5) == [system, *turn]
+
+    async def count_tokens(candidate):
+        return 32768 if len(candidate) > 6 else 32000
+
+    assert await fit_token_budget(
+        context, preset="fast", max_tokens=512, count_tokens=count_tokens, turn_rows=5
+    ) == [system, *turn]
+    with pytest.raises(InferenceFailure):
+        select_whole_turns(context, 24, turn_rows=4)
+
+
+@pytest.mark.asyncio
 async def test_budget_never_trims_the_agent_turn():
     """The role `tool` rows of the current turn are not trim candidates; only history pairs go."""
     system = message("system", "system")

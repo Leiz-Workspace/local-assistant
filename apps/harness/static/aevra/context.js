@@ -27,8 +27,6 @@ export function skillBody(skill) {
 }
 export const MAX_COMPACT_ROUNDS = 3;
 export const USAGE_DEBOUNCE_MS = 300;
-// The cheap precheck skips /context/usage while the estimate stays this share of the window below the trigger.
-export const PRECHECK_MARGIN = 0.1;
 // A /context/usage call replaced by a newer one (another tab), or refused as busy by an older
 // server, is retried this often.
 export const USAGE_RETRIES = 2;
@@ -40,12 +38,8 @@ export const COMPACT_WAITING = "Đang tóm tắt hội thoại cũ để giữ n
 export const STALE_TOAST = "Bản tóm tắt cũ không còn khớp với hội thoại nên đã bị bỏ.";
 
 export const compactFailureText = (reason) => `Không tóm tắt được (${reason}). Aevra sẽ bỏ các cặp cũ nhất nếu vẫn vượt giới hạn.`;
+export const usageFailureText = (reason) => `Chưa đo được độ dài hội thoại (${reason}). Nếu vượt giới hạn, Aevra sẽ bỏ các cặp hỏi/đáp cũ nhất.`;
 export const fallbackText = (pairs) => `Đã bỏ ${pairs} cặp hỏi/đáp cũ nhất khỏi ngữ cảnh vì vượt giới hạn.`;
-
-/** The same rough estimate as the composer ring: about three characters per token. */
-export function estimateTokens(text) {
-  return Math.ceil(String(text || "").length / 3);
-}
 
 /** The threshold a conversation uses: its own override, else the global preference. */
 export function effectiveThreshold(conversation, settings) {
@@ -82,18 +76,13 @@ export async function activeCompact(path, records) {
 }
 
 /**
- * Pairs the compact path dropped as its last-resort fallback (ADR-208 §5.6). The legacy path's
+ * Pairs the server dropped because they did not fit (ADR-208 §5.6). The legacy path's
  * fixed 11-pair window (trimmed_messages) is the production behaviour, not a fallback, so it is
  * never reported here.
  */
 export function droppedPairs(context) {
-  if (!context || typeof context !== "object" || !context.compact) return 0;
+  if (!context || typeof context !== "object") return 0;
   return Number.isInteger(context.fallback_dropped_pairs) && context.fallback_dropped_pairs > 0 ? context.fallback_dropped_pairs : 0;
-}
-
-/** Whether a turn's input left any history out (window or fallback), so its count understates the path. */
-function leftOutHistory(context) {
-  return droppedPairs(context) > 0 || (Number.isInteger(context?.trimmed_messages) && context.trimmed_messages > 0);
 }
 
 /**
@@ -279,6 +268,23 @@ export async function recordFrom(payload, pairs, path, previous, { convId, mode,
   };
 }
 
+/**
+ * Runs measurements one after another. The server keeps one per owner and gives up the older one, so
+ * the messages that go together when a pause ends would otherwise cancel each other's.
+ */
+export function measureInTurn(usage) {
+  let last = Promise.resolve();
+  return (body, { signal } = {}) => new Promise((resolve, reject) => {
+    // A turn that is stopped does not wait for the measurements before it.
+    const stop = () => reject(abortError());
+    signal?.addEventListener("abort", stop, { once: true });
+    last = last.then(async () => {
+      if (signal?.aborted) return stop();
+      return resolve(await usage(body, { signal }));
+    }).catch(reject).finally(() => signal?.removeEventListener("abort", stop));
+  });
+}
+
 const USAGE_RETRY_CODES = new Set(["context_usage_busy", "context_usage_superseded"]);
 
 /** POST /context/usage, retried briefly when another usage call of this owner replaced it. */
@@ -294,13 +300,16 @@ async function usageWithRetry(usage, body, { signal, sleep }) {
   }
 }
 
+// Neither the measurement nor the turn can go on: stopped, signed out, or CORE is paused and the turn waits.
+const ENDS_PREPARING = (error) => error?.name === "AbortError" || ["session_required", "core_paused"].includes(error?.code);
+
 /**
  * Auto-compact before sending (ADR-208 §5.5). Returns {record, request, rounds, failed}: the record and
  * request to send, how many compactions ran and the code of a failed compaction (null when none failed).
  * An abort (the turn's stop) rejects with an AbortError, and nothing is written after it.
  *
  * args: path (ending with the current user message), record, threshold, build(record) -> request,
- * body(request) -> body, draftTokens, preset, conversationId, convId, signal, and the ports usage,
+ * body(request) -> body, preset, conversationId, convId, signal, and the ports usage,
  * compact, save, newId, now, sleep, onWaiting(text), onStatus(payload), onRecord(record).
  */
 export async function autoCompactBeforeSend(args) {
@@ -312,21 +321,13 @@ export async function autoCompactBeforeSend(args) {
   if (!COMPACT_ENABLED || !request || !threshold?.ratio) return result();
   // No complete pair after the boundary: nothing could be summarized, so nothing is measured.
   if (!sendablePairs(path, { after: record?.boundaryId ?? null }).length) return result();
-  // Cheap precheck from the previous answer's numbers: far below the trigger means no usage call.
-  const last = lastContext(path.slice(0, -1));
-  const context = last?.context;
-  if (context && Number.isFinite(context.input_tokens) && Number.isFinite(context.input_limit) && context.input_limit > 0 && !leftOutHistory(context) && !request.droppedPairs) {
-    const trigger = Math.floor(threshold.ratio * context.input_limit);
-    const completion = Number.isFinite(last.usage?.completion_tokens) ? last.usage.completion_tokens : estimateTokens(last.content);
-    if (context.input_tokens + completion + (args.draftTokens || 0) < trigger - PRECHECK_MARGIN * context.input_limit) return result();
-  }
   for (;;) {
     if (signal?.aborted) throw abortError();
     let usage;
     try {
       usage = await usageWithRetry(args.usage, body(request), { signal, sleep: args.sleep });
     } catch (error) {
-      if (error?.name === "AbortError" || error?.code === "session_required") throw error;
+      if (ENDS_PREPARING(error)) throw error;
       // Without a measurement the turn goes as built; the server's fallback still applies.
       return result({ usageFailed: error?.code || "request_failed" });
     }
@@ -337,12 +338,12 @@ export async function autoCompactBeforeSend(args) {
     if (!compaction) return result();
     args.onWaiting?.(COMPACT_WAITING);
     // A CORE wait shows its own text; once the summary holds the slot the compaction text returns.
-    const onStatus = (frame) => (frame?.state === "waiting" ? args.onStatus?.(frame) : args.onWaiting?.(COMPACT_WAITING));
+    const onStatus = (frame) => (["waiting", "queued"].includes(frame?.state) ? args.onStatus?.(frame) : args.onWaiting?.(COMPACT_WAITING));
     let payload;
     try {
       payload = await args.compact(compaction.body, { signal, onStatus });
     } catch (error) {
-      if (error?.name === "AbortError" || error?.code === "session_required") throw error;
+      if (ENDS_PREPARING(error)) throw error;
       // Only the kept recent pairs remain: nothing to summarize is not a failure (no toast).
       if (error?.code === "compact_nothing") return result({ nothing: true });
       return result({ failed: error?.code || "inference_unavailable" });
@@ -700,7 +701,7 @@ export function createContextController() {
    * Everything generate() needs before streaming: the applicable record (stale ones deleted with one
    * toast), auto-compact when over the threshold, and the final request. Throws AbortError on stop.
    */
-  async function prepareSend({ conversation, path, system, maxBytes, attachments = [], skill = null, draftTokens = 0, signal, abort, onWaiting, onStatus }) {
+  async function prepareSend({ conversation, path, system, maxBytes, attachments = [], skill = null, signal, abort, onWaiting, onStatus }) {
     const level = threshold(conversation);
     // A store or digest failure never blocks the turn: it is then sent without a summary.
     const records = await deps.listCompacts(conversation.id).catch(() => []);
@@ -721,7 +722,6 @@ export function createContextController() {
         threshold: level,
         build,
         body: (request) => chatBody(request, { preset: conversation.preset || deps.settings.preset, strategy: deps.settings.strategy, history: deps.settings.history, threshold: level, attachments, earlierPictures: earlierPictures(path), skill, conversationId: conversation.id, workspace: deps.workspace?.() || null, isUuid: deps.isUuid || (() => false) }),
-        draftTokens,
         preset: conversation.preset || deps.settings.preset,
         conversationId: conversation.id,
         convId: conversation.id,
@@ -747,6 +747,7 @@ export function createContextController() {
         },
       });
       if (outcome.failed && outcome.failed !== "session_required") deps.toast?.(compactFailureText(deps.describe ? deps.describe({ code: outcome.failed }) : outcome.failed), "error", 8000);
+      if (outcome.usageFailed) deps.toast?.(usageFailureText(deps.describe ? deps.describe({ code: outcome.usageFailed }) : outcome.usageFailed), "error");
       return { ...outcome, threshold: level };
     } finally {
       if (started) {
@@ -759,7 +760,7 @@ export function createContextController() {
 
   return {
     bind(value) {
-      deps = value;
+      deps = { ...value, usage: measureInTurn(value.usage) };
       state.key = "";
       sync();
     },

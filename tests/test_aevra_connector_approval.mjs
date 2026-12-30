@@ -307,7 +307,8 @@ test("a decided card is sent as history so the next turn knows what was created"
     assert.deepEqual(buildRequest([user, answer, next], "", 240000, { tools: false }).messages, [{ role: "user", content: next.content }]);
   }
   assert.equal(answerContent({ role: "assistant", status: "done", content: "Xong." }), "Xong.");
-  assert.equal(answerContent({ role: "assistant", status: "error", error: "tool_failed", content: "x" }), "");
+  assert.equal(answerContent({ role: "assistant", status: "error", error: "approval_required", content: "x" }), "");
+  assert.equal(answerContent({ role: "assistant", status: "error", error: "tool_failed", content: "" }), "");
 });
 
 // --- the chat card ----------------------------------------------------------------------------------

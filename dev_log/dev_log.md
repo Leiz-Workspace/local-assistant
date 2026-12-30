@@ -10402,4 +10402,28 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - 21 câu hỏi có tệp đính kèm, mức Balanced: bước nghĩ chạy ở cả 21 câu, 19 câu đúng, mất 14–47 giây mỗi câu. Hai câu sai: một câu cộng sai thời gian ngừng dịch vụ, một câu bị lệnh cài trong tệp dẫn đi;
   - 2 trong 5 câu có lệnh cài trong tệp vẫn chép dòng chữ mà lệnh yêu cầu; đây là giới hạn đã biết của model (ADR-221 §10);
   - câu chào mất thêm khoảng 4 giây; câu tính, suy luận và tìm web có bước nghĩ; tạo tệp Word không có, đúng thiết kế.
-- **Còn lại:** merge, nạp vào app và thử trên web, khi chủ dự án duyệt.
+- **Kết quả:** PR #401 merge `ad9ea176`, nạp vào app 14:46; thử trên web 2/2 câu đúng (Balanced 38 giây, Deep 22 giây).
+
+## 2026-12-30 — Chat dài, câu trả lời bị cắt và tin nhắn chờ (đợt 2 của kế hoạch sửa theo câu hỏi của chủ dự án)
+
+- **Yêu cầu của chủ dự án:** "Xử lý tất cả những vấn đề tôi đã nêu ra đi"; chỉ mở PR khi hết lỗi do harness, phần còn lại phải là giới hạn của model.
+- **Chat dài:** chat trên 11 cặp giờ luôn được đo rồi tóm tắt khi cần (trước đây trang dựa vào một ước lượng cũ nên không bao giờ đo). Khi hết chỗ, app bỏ cặp hỏi đáp cũ trước, không bỏ tệp đính kèm hay kết quả công cụ của lượt đang hỏi; cái gì phải bỏ thì báo cho cả model và người dùng (ADR-208, ADR-212 §17).
+- **Lượt làm đầy cửa sổ:** thay vì báo lỗi, app lần lượt bỏ cặp cũ, thay tệp cuối bằng dòng "chưa đọc" có tên tệp, rồi mới trả lời không dùng công cụ và nói rõ. Mức Deep hoặc Balanced chỉ tụt xuống khi nhờ đó giữ được nhiều nội dung hơn.
+- **Lời gọi công cụ bị cắt:** model được báo và gọi lại; thao tác tạo, sửa, gửi không bao giờ chạy từ một lời gọi bị cắt (ADR-212 §16). Lời gọi bị cắt vì hết cửa sổ được hỏi lại ngay với nhiều chỗ hơn.
+- **Câu trả lời bị cắt** ở lại trong hội thoại và có nút "Viết tiếp" (ADR-203 §52). Ở mức Fast, câu dài quá 4.096 token không còn bị viết lại từ đầu lần hai.
+- **Tin nhắn chờ:** lượt chờ tới 300 giây và hiện số người phía trước (ADR-203 §51). Tin gửi lúc CORE tạm dừng, hoặc khi tệp còn đang đọc, thì chờ trong ô rồi tự gửi đúng một lần. Lượt không lưu được trên thiết bị thì chữ và tệp trở lại ô soạn (ADR-228 §5.5).
+- **Trí nhớ:** việc rút trí nhớ bị ngắt giữa chừng được làm lại tối đa 5 lần (trước đây một lần, mất 58 trên 353 lượt) (ADR-207).
+- **Tìm hội thoại:** ô tìm ở thanh bên tìm cả trong nội dung tin nhắn, không chỉ tiêu đề.
+- **Rà soát độc lập, ba lượt:** lượt hai 31 lỗi (21 giao diện, 10 máy chủ), lượt ba 6 lỗi (3 và 3), trong đó có một lỗi nặng do chính bản sửa gây ra: lệnh tạo tệp bị cắt trong chat gần đầy. Tất cả đã sửa, có test đi kèm.
+- **Ảnh gửi lúc model bận:** trước đây máy chủ chờ 120 giây rồi từ chối, trang bỏ ảnh và tin nhắn không gửi. Nay trang tự gửi đọc lại; lỗi này chỉ lộ ra khi thử trên trình duyệt thật.
+- **Test (máy phát triển):**
+  - toàn bộ `tests` và `benchmarks/tests`: 28.468 đạt, 423 bỏ qua, 125 trượt. Chạy lại đúng các tệp đó trên `ad9ea176`: 124 test cũng trượt (worktree không có `data/`, Docker và các bộ chỉ chạy thật); 1 test ghi lại cách `/chat` báo sai "hết chỗ" thành 502, đã sửa theo cách báo mới (422 `context_overflow`) và đạt;
+  - sau lần chạy đó còn sửa trang web (`composer.js`) và chỗ câu trả lời bị viết hai lần (`agent_loop.py`, `routes.py`); chạy lại 272 tệp test có dùng harness: 14.507 đạt, 44 bỏ qua, 0 trượt; test giao diện (trừ 4 tệp `*_smoke.mjs` cần trình duyệt): 878 đạt.
+- **Thử với model thật (app riêng, không phải phép đo đăng ký; tới 16:41 có phiên khác dùng chung CORE nên thời gian không dùng để so sánh):**
+  - tạo tệp Word trong chat gần đầy (khoảng 29.000 token): ra đủ tệp; nhớ đúng mã kho sau 24 cặp hỏi đáp;
+  - hai tệp 300 và 560 mục rồi tạo Word: ra tệp; hai tệp 640 và 760 mục: tệp thứ hai không đủ chỗ và được nêu tên, nhưng không ra tệp Word;
+  - bốn người hỏi cùng lúc: thấy số người phía trước giảm dần, đều được trả lời; "Viết tiếp" nối đúng từ số 18;
+  - trên trình duyệt: chờ lượt, tìm hội thoại, tin chờ ảnh đọc xong đều đúng.
+- **Còn lại:**
+  - tệp Word dài ngoài các mẫu (thử "giáo trình 12 chương") bị cắt ở 4.096 token và không ra tệp; phiên văn phòng nhận sửa ở nhánh của mình;
+  - danh sách 760 dòng gần giống nhau: hỏi cùng một dòng, model đọc nhầm sang dòng khác 3 trên 4 lần dù dữ liệu gửi đủ; ba dòng khác thử một lần đều đúng. Đây là giới hạn của model.

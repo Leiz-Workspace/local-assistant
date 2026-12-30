@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MAX_MESSAGES, boundedHistory, buildRequest, byteSize } from "../apps/harness/static/aevra/history.js";
+import { MAX_MESSAGES, boundedHistory, buildRequest, byteSize, cutAnswer } from "../apps/harness/static/aevra/history.js";
 
 function conversation(turns) {
   const messages = [];
@@ -63,6 +63,24 @@ test("buildRequest skips answers that failed or are empty", () => {
   const request = buildRequest(messages, "", 1e9);
   assert.deepEqual(request.messages.map((message) => message.content), ["u2", "kept", "current"]);
   assert.equal(request.droppedPairs, 0);
+});
+
+test("a cut answer with text is history, whatever cut it (compaction included)", async () => {
+  const cut = (n, error, content = `phần ${n}`) => [{ id: `u${n}`, role: "user", content: `hỏi ${n}` }, { id: `a${n}`, role: "assistant", content, status: "error", error }];
+  const messages = [
+    ...cut(1, "incomplete_completion"), ...cut(2, "stream_timeout"), ...cut(3, "stream_limit"),
+    ...cut(4, "incomplete_completion", " \n"), ...cut(5, "approval_required"), ...cut(6, undefined), ...cut(7, "inference_unavailable"), ...cut(9, "network_unavailable"),
+    { id: "u8", role: "user", content: "Viết tiếp" },
+  ];
+  const kept = ["hỏi 1", "phần 1", "hỏi 2", "phần 2", "hỏi 3", "phần 3", "hỏi 7", "phần 7", "hỏi 9", "phần 9"];
+  assert.deepEqual(buildRequest(messages, "", 1e9).messages.map((message) => message.content), [...kept, "Viết tiếp"]);
+  assert.deepEqual(compactRequest(messages, null).body.messages.map((message) => message.content), kept);
+  assert.deepEqual(messages.filter(cutAnswer).map((message) => message.id), ["a1", "a2", "a3", "a7", "a9"]);
+  assert.equal(cutAnswer({ role: "assistant", status: "stopped", content: "x" }), false);
+  assert.equal(cutAnswer(null), false);
+  // A record of an older page over a path with such an answer still matches: digests ignore the status.
+  const digests = await compactDigests(messages.slice(0, 2));
+  assert.deepEqual(await compactDigests([messages[0], { ...messages[1], status: "done", error: undefined }]), digests);
 });
 
 test("buildRequest puts the system message first and leaves room for it in the count", () => {

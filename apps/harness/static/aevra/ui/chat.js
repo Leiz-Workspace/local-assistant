@@ -1,7 +1,9 @@
 /** Conversation view: messages, tool cards, live agent steps, artifact chips, thumbnails and media players, reasoning, statistics, actions and version navigation. */
 import { agentStepView, stepsSummaryView, artifactContentUrl, connectorApprovalNotice, connectorApprovalView, memoryApprovalNotice, memoryApprovalView, planCardView, playerArtifacts, playerKind, thumbnailArtifacts } from "../agent.js";
 import { ERRORS, describe } from "../api.js";
+import { HISTORY_LEFT_OUT_TEXT } from "../codes.js";
 import { droppedPairs, fallbackText } from "../context.js";
+import { cutAnswer } from "../history.js";
 import { uploadPicture } from "../image_edit.js";
 import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
 import { renderMarkdown } from "../markdown.js";
@@ -15,7 +17,8 @@ import { summaryView } from "./summary_view.js";
 import { videoCard } from "./video_view.js";
 
 // Focus that was on a control which disappears after the action moves to the matching message action.
-const FOCUS_ALIAS = { "edit-save": "edit", "edit-cancel": "edit", editor: "edit", retry: "refresh" };
+const SEND_EDIT = "Gửi bản sửa";
+const FOCUS_ALIAS = { "edit-save": "edit", "edit-cancel": "edit", editor: "edit", retry: "refresh", continue: "refresh" };
 
 function actionButton(name, label, onClick, extra = {}) {
   return h("button", { type: "button", class: "icon-button small", title: label, "aria-label": label, dataset: { act: name }, on: { click: onClick }, ...extra }, icon(name));
@@ -135,7 +138,7 @@ export function createChatView(handlers) {
         navigator(nodes, message),
         h("span", { class: "message-actions" },
           actionButton("copy", "Sao chép", () => handlers.onCopy(message.content)),
-          actionButton("edit", "Sửa và gửi lại", () => openEditor(message, (text) => handlers.onEdit(message.id, text), "Gửi bản sửa"), { disabled: busy }),
+          actionButton("edit", "Sửa và gửi lại", () => openEditor(message, (text) => handlers.onEdit(message.id, text), SEND_EDIT), { disabled: busy }),
           actionButton("branch", "Tách nhánh thành hội thoại mới", () => handlers.onFork(message.id)),
           actionButton("trash", "Xóa", () => handlers.onDelete(message.id), { disabled: busy }))));
   }
@@ -147,8 +150,12 @@ export function createChatView(handlers) {
     }
     if (editing && editing.value !== editing.original && !await confirmDialog({ title: "Bỏ thay đổi", message: "Bỏ nội dung đang sửa ở tin nhắn khác?", confirmLabel: "Bỏ thay đổi", danger: true })) return;
     rawViews.delete(message.id);
-    editing = { id: message.id, convId: message.convId, value: message.content, original: message.content, onSave, saveLabel, start: message.content.length, end: message.content.length, focus: true };
+    edit(message, message.content, onSave, saveLabel);
     handlers.onRerender();
+  }
+
+  function edit(message, value, onSave, saveLabel) {
+    editing = { id: message.id, convId: message.convId, value, original: message.content, onSave, saveLabel, start: value.length, end: value.length, focus: true };
   }
 
   function editorFor(message, busy) {
@@ -195,6 +202,11 @@ export function createChatView(handlers) {
 
   function retryButton(message, busy) {
     return h("button", { type: "button", class: "secondary", text: "Thử lại", dataset: { act: "retry" }, disabled: busy, on: { click: () => handlers.onRegenerate(message.id) } });
+  }
+
+  /** "Viết tiếp" under a cut answer; only the last one, because the new question goes to the end of the chat. */
+  function continueButton(message, busy) {
+    return h("button", { type: "button", class: "secondary", text: "Viết tiếp", dataset: { act: "continue" }, disabled: busy, on: { click: () => handlers.onContinue(message.id) } });
   }
 
   function reasoningBlock(message, streaming) {
@@ -574,9 +586,11 @@ export function createChatView(handlers) {
     if (message.edited) notices.push(h("p", { class: "note muted", text: "Đã sửa tay." }));
     if (message.omitted) notices.push(h("p", { class: "note", text: `Model không nhận được ${message.omitted} tệp đính kèm (vượt ngân sách context hoặc kích thước).` }));
     if (message.hostNotice && ERRORS[message.hostNotice]) notices.push(h("p", { class: "note", dataset: { hostNotice: message.hostNotice }, text: ERRORS[message.hostNotice] }));
-    if (message.undecided) notices.push(h("p", { class: "note", text: "Lệnh gọi công cụ tiếp theo của Aevra bị cắt giữa chừng nên bước đó chưa chạy; Aevra đã trả lời từ những gì đang có." }));
+    if (message.undecided) notices.push(h("p", { class: "note", text: "Bước soạn trước câu trả lời này bị cắt giữa chừng, nên Aevra đã viết câu trả lời lại từ những gì đang có." }));
+    if (message.unthought && !streaming) notices.push(h("p", { class: "note muted", dataset: { unthought: "true" }, text: "Lượt này trả lời không qua bước suy nghĩ." }));
     if (message.duplicates) notices.push(h("p", { class: "note muted", text: `${message.duplicates} tệp đính kèm trùng nội dung với tệp khác nên chỉ gửi cho model một lần.` }));
-    if (!streaming) notices.push(fallbackNotice(message, busy, latest));
+    // The fallback notice already says that old pairs were left out.
+    if (!streaming) notices.push(fallbackNotice(message, busy, latest) || (message.historyLeftOut ? h("p", { class: "note muted", dataset: { historyLeftOut: "true" }, text: HISTORY_LEFT_OUT_TEXT }) : null));
     const memoryNote = memoryApprovalNotice(message);
     const actionNote = memoryNote ? null : connectorApprovalNotice(message, (code) => ERRORS[code]);
     if (memoryNote) {
@@ -585,7 +599,7 @@ export function createChatView(handlers) {
     } else if (actionNote) {
       // The turn stopped at a connector approval card (ADR-213 §18): same rule as the memory card.
       notices.push(h("div", { class: "message-note", dataset: { connectorNote: actionNote.kind } }, h("p", { class: "note", text: actionNote.text }), actionNote.retry ? retryButton(message, busy) : null));
-    } else if (message.status === "error") notices.push(h("div", { class: "message-error" }, h("p", { text: describe({ code: message.error }) }), retryButton(message, busy)));
+    } else if (message.status === "error") notices.push(h("div", { class: "message-error" }, h("p", { text: describe({ code: message.error }) }), latest && handlers.onContinue && cutAnswer(message) ? h("div", { class: "button-row" }, retryButton(message, busy), continueButton(message, busy)) : retryButton(message, busy)));
     const info = settings.showStats && !streaming && message.status === "done" ? stats(message) : "";
     const article = h("article", { class: `message assistant${streaming ? " streaming" : ""}${compacted ? " compacted" : ""}`, dataset: { id: message.id }, "aria-busy": streaming ? "true" : null },
       speaker("Aevra"),
@@ -734,10 +748,17 @@ export function createChatView(handlers) {
     if (!convId || editing?.convId === convId) editing = null;
   }
 
+  /** Open the editor of a question again with a text that could not be sent; false when another edit is open. */
+  function reopenEdit(message, text) {
+    if (editing && editing.value !== editing.original) return false;
+    edit(message, text, (value) => handlers.onEdit(message.id, value), SEND_EDIT);
+    return true;
+  }
+
   /** Whether the open editor still holds the text a question was asked about. */
   function holdsEdit(messageId, text) {
     return editing?.id === messageId && editing.value.trim() === text;
   }
 
-  return { node, render, updateStreaming, scrollToBottom, resetFollow, discardEdit, holdsEdit, updateSpeakers };
+  return { node, render, updateStreaming, scrollToBottom, resetFollow, discardEdit, reopenEdit, holdsEdit, updateSpeakers };
 }
