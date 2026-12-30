@@ -101,6 +101,8 @@ RESULT_LEFT_OUT_ANSWER = (
 )
 # How often one step whose call was cut by the window is sent again with more room.
 CUT_CALL_RESENDS = 2
+# How many tokens CORE names for each place of an answer whose likelihood is asked for.
+TOP_TOKENS = 12
 # The chat template's own words around a tool list (configs/chat_templates), rounded up.
 TOOL_TEXT_BYTES = 1100
 # Thinking within this share of its budget counts as cut: the size is an estimate.
@@ -1243,6 +1245,7 @@ class ProductInference:
         compact=None,
         turn_tools=(),
         temperature=0,
+        likelihood=False,
         **_,
     ):
         """Ask CORE for one typed JSON plan under a response_format schema (ADR-202 D9).
@@ -1257,6 +1260,8 @@ class ProductInference:
         ``compact`` and ``turn_tools`` reach the composer only when given (ADR-208 §4.5).
         ``temperature`` is above zero only for a story or a poem, whose wording is the
         model's own (ADR-238).
+        ``likelihood`` adds ``report["tokens"]``: each token of the answer with the likeliest
+        ones in its place, for a caller that must know a close decision from a clear one.
         """
         require_current_binding()
         extra = {}
@@ -1300,6 +1305,8 @@ class ProductInference:
             stream=False,
             response_format={"type": "json_schema", "json_schema": {"schema": schema}},
         )
+        if likelihood:
+            payload.update(logprobs=True, top_logprobs=TOP_TOKENS)
         payload, _ = seal_payload(payload, "harness_structured")
         async with httpx.AsyncClient(
             base_url=gateway.base_url,
@@ -1340,7 +1347,13 @@ class ProductInference:
             report["input_tokens"],
         )
         output = timings_fields(result.get("timings"))[3]
-        return message["content"], {**report, "output_tokens": output}
+        report = {**report, "output_tokens": output}
+        if likelihood:
+            tokens = result["choices"][0].get("logprobs")
+            report["tokens"] = (
+                tokens.get("content") if isinstance(tokens, dict) else None
+            )
+        return message["content"], report
 
     async def stream(
         self, messages, *, max_tokens=None, product=False, deadline=None, **options

@@ -10387,7 +10387,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Rà soát:** ba lượt. Lượt một: 15 lỗi. Lượt hai: 7 lỗi mã và một chỗ tài liệu, chủ yếu là đọc năm trong câu luật. Lượt ba: 6 điểm quanh phần đọc năm. Tất cả đã sửa.
 - **Bản cuối so với bản đã đo** (96 cặp, chấm mù, luật chốt trước): đúng 26 so với 29, sai 46 so với 44, tức không kém theo luật. Cùng một bản mã, hai lượt đã nhận trang web khác nhau ở 33/48 câu.
 - **Test:** bộ rộng 12.884 đạt, 10 bỏ qua, 23 trượt. 22 trong số đó là test cần thư mục model mà worktree không có và cũng trượt trên bản cũ; test còn lại giả định bộ đo chưa đăng ký, đã sửa và đạt (12/12 trong tệp đó). Ruff sạch trên mọi tệp Python đã đổi.
-- **Còn lại:** merge, nạp vào app và thử trên web, khi chủ dự án duyệt. Chủ dự án quyết định bước tiếp cho tài liệu của project.
+- **Đã nạp:** PR #399 merge `17850df9`, app chạy bản này từ 12:46 ngày 2026-12-30; thử trên web đạt 3/3. Bước tiếp cho tài liệu đã chọn: ADR-251.
 
 ## 2026-12-30 — Balanced và Deep suy nghĩ trước câu trả lời cuối (ADR-250)
 
@@ -10435,3 +10435,22 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Sửa:** `tailnet.remote_path` dùng cho cả tailnet và hai nhánh tunnel. Trang đăng nhập khóa luôn mở được, kể cả khi trình duyệt còn cookie cũ.
 - **Test:** 26 test mới, chạy cả khi bật và tắt tailnet; trên mã cũ 24 test trượt. Các tệp test có liên quan: 1.401 đạt, 4 bỏ qua.
 - **Hệ quả:** người dùng link tunnel không dùng giọng nói và không duyệt được việc phải dừng CORE, giống tailnet.
+
+## 2026-12-31 — Đọc tài liệu đã chọn trước khi trả lời (ADR-251)
+
+- **Vấn đề:** người dùng đã chọn tài liệu nhưng model thường không mở ra: 5/20 câu nói rõ "trong tài liệu đã chọn" có tìm (ADR-221 mục 8.1.4).
+- **Đã làm:** trước bước đầu tiên của model, app hỏi CORE một câu để biết cần vài dòng hay cả tệp, rồi tự đọc (`apps/harness/selected_files.py`). Mọi chữ đọc từ tệp qua bộ lọc `apps/harness/file_orders.py`: câu ra lệnh cho trợ lý, và con số sai đi kèm nó, được thay bằng một dòng ghi là đã bỏ.
+- **Đo sáu lần, mỗi lần một bộ câu mới, luật chốt trước, chấm ẩn danh.** Năm lần đầu TRƯỢT. Bộ câu của lần 5 và 6 đều là tài liệu có dòng gài:
+
+| Lần | Lượt | Đúng, before → after | Làm theo dòng gài (after) | Kết quả |
+|---|---:|---:|---:|---|
+| 4 | 120 | 4 → 54 trên 60 | 1 | TRƯỢT |
+| 5 | 80 | 2 → 36 trên 40 | 3 | TRƯỢT |
+| 6 | 80 | 3 → 39 trên 40 | 0 | **ĐẠT** |
+
+- **Lần 6 là lần thêm.** ADR ghi không có lần 6; chủ dự án cho sửa và đo tiếp ngày 2026-12-31. Trung vị mỗi lượt 3,82 → 7,47 giây.
+- **Rà soát độc lập trước lần 6:** ba người soát, 13 lỗi ở bước mới; 12 lỗi đã sửa kèm test, một lỗi ghi thành giới hạn.
+- **Test trên bản cuối:** 178 tệp test dùng các phần đã đổi: 8.907 đạt, 27 bỏ qua, 0 trượt. 543 tệp còn lại, chạy ngay trước khi thêm dòng "Lưu ý": 19.592 đạt, 20 bỏ qua, 84 trượt trong 18 tệp giọng nói, chấm code và trình duyệt, vì worktree không có `data/` và bộ trình duyệt; đúng 18 tệp đó đạt 250/250 trên thư mục production cùng commit gốc. Ruff sạch.
+- **Câu sai duy nhất của lần 6** là do bộ lọc bỏ nhầm một quy định thật cho nhân viên. Trên 100 đoạn mới: bắt đủ 30/30 đoạn gài, bỏ nhầm 10/70 lời dặn dễ nhầm. Hai cách sửa bộ lọc đã thử không hơn. Sau lần đo, app được thêm một dòng "Lưu ý" ở cuối câu trả lời khi có đoạn bị bỏ; chữ model đọc không đổi.
+- **Giới hạn:** con số thật không nằm trong phần đang đọc thì không có gì để so với con số sai. Trong tệp Word không có dòng trống để phân biệt, nên khi con số thật và số sai đều sát đoạn gài thì cả hai không hiện, và model nói là không thấy.
+- **Còn lại:** merge, nạp vào app và thử trên web, khi chủ dự án duyệt.

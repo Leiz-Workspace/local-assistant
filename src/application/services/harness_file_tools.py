@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import bisect
 import io
+import math
+import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
+from functools import partial
 from uuid import UUID
 
 from apps.harness import chat_tools
@@ -36,6 +40,15 @@ NOTE_RESERVE = 256
 # A whole result (evidence header + body + cut note + continuation hint) must fit the agent
 # loop's observation bound, or the head-keeping cut there drops the notes at the end.
 BODY_BYTES = MAX_OUTPUT_BYTES - 2 * NOTE_RESERVE
+# read_part: a longer line is cut in pieces, and this much text of one file is kept a turn.
+LINE_CHARS = 1500
+# A sentence is looked for at most this many lines back.
+SENTENCE_LINES = 8
+LIST_ITEM = re.compile(r"\s*(?:[-•*+–]|\d{1,3}[.)])\s")
+NO_TEXT_LAYER = (
+    "(Trang không có lớp chữ; gửi tệp làm đính kèm để đọc bằng mô hình thị giác.)"
+)
+MAX_FILE_TEXT = 4 * 1024 * 1024
 # A PDF is scanned in at most this many extractor passes (each bounded by its own wall time).
 MAX_PDF_PASSES = 4
 # The unit a range of each file type is counted in; any other suffix is read by line.
@@ -66,6 +79,66 @@ class FileToolResult:
     total_matches: int | None = None
     truncated: bool = False
     continuation: str | None = None
+    # The line of FilePart to go on from, when the file holds more (read_part).
+    after: int | None = None
+    # How many bytes of the file stand after it.
+    left: int = 0
+
+
+@dataclass(frozen=True)
+class FilePart:
+    """Consecutive lines of one file, wherever they lie in a page, sheet or slide."""
+
+    row: dict
+    unit: str
+    # (page, sheet, slide or line number, its heading, the text), in reading order.
+    lines: tuple[tuple[int, str, str], ...]
+    # The first row of a sheet the part starts inside: without it the columns have no names.
+    columns: str | None
+    after: int | None
+    left: int = 0
+    # The file is longer than MAX_FILE_TEXT and its last lines are not among them.
+    cut: bool = False
+    # Where its first line stands in the file.
+    first: int = 0
+    # The first line is not the first of the file.
+    inside: bool = False
+    # The units asked for, when they hold no text.
+    empty: tuple[int, int] | None = None
+
+
+def line_pieces(text):
+    """A line too long for one read, as pieces that end between words where they can."""
+    pieces = []
+    while len(text) > LINE_CHARS:
+        cut = text.rfind(" ", LINE_CHARS // 2, LINE_CHARS) + 1 or LINE_CHARS
+        pieces.append(text[:cut])
+        text = text[cut:]
+    return [*pieces, text] if text else pieces
+
+
+def wraps(name):
+    """Whether a line of the file may go on in the next one: in PDF and plain text it may, a
+    paragraph, a cell row or a slide text of an Office file and a CSV row are whole."""
+    whole = (".docx", ".xlsx", ".pptx", ".csv", ".tsv")
+    return not str(name).lower().endswith(whole)
+
+
+def sentence_start(lines, at):
+    """Where to read from so that a sentence that reaches line ``at`` is seen from its start.
+
+    Always two lines before, and on while a line goes on from the one before it (ADR-251).
+    """
+    from apps.harness.file_orders import open_ended
+    from apps.harness.office_text import FENCE
+
+    first = at
+    while first and at - first < SENTENCE_LINES:
+        goes_on = lines[first][2].removeprefix(FENCE).lstrip()[:1].islower()
+        if at - first >= 2 and not goes_on and not open_ended(lines[first - 1][2]):
+            break
+        first -= 1
+    return first
 
 
 def _evidence(text: str) -> str:
@@ -148,6 +221,8 @@ class HarnessFileTools:
 
     def __init__(self, store, owner):
         self.store, self.owner = store, owner
+        self._read_lines = {}
+        self._continued = {}
 
     def _resolve(self, reference: str | UUID):
         if not isinstance(reference, (str, UUID)):
@@ -368,6 +443,356 @@ class HarnessFileTools:
         citation = FileCitation(UUID(row["id"]), row["name"], "outline", row["sha256"])
         return FileToolResult(_evidence(text), (citation,), truncated=truncated)
 
+    def _all_lines(self, reference):
+        """(row, unit, lines, number of units, whether text was left out) of a whole file.
+
+        Read once a turn.
+        """
+        from apps.harness import office_text
+        from apps.harness.attachments import (
+            OFFICE_READERS,
+            SOURCE_POLICY,
+            office_reader,
+        )
+        from apps.harness.office_text import FENCE
+        from src.infrastructure.file_verifier import verify_file
+
+        kind, row = self._resolve(reference)
+        key = (kind, row["id"], row["sha256"])
+        if key in self._read_lines:
+            return (row, *self._read_lines[key])
+        suffix = row["name"].rsplit(".", 1)[-1].lower()
+        unit, lines, size, units = NATURAL_UNITS.get(suffix, "line"), [], 0, 0
+
+        # Lines that go on from the one before them: rows of a paragraph, pieces of a line.
+        continued = set()
+
+        def add(number, heading, text):
+            nonlocal size
+            # A paragraph may hold line breaks; each row is a line, so that a cleaned text
+            # still has one row for each line. Hidden text stays marked in every piece.
+            office = suffix in OFFICE_READERS
+            fence = FENCE if office and text.startswith(FENCE) else ""
+            opening = True
+            for piece in (
+                piece
+                for line in text.split("\n")
+                if line.strip() or not office
+                for piece in (line_pieces(line) or [line])
+            ):
+                if fence and not piece.startswith(fence):
+                    piece = fence + piece
+                size += len(piece.encode("utf-8", "replace"))
+                if size <= MAX_FILE_TEXT:
+                    if not opening:
+                        continued.add(len(lines))
+                    lines.append((number, heading, piece))
+                opening = False
+
+        left = False
+        try:
+            _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
+            with stream:
+                verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
+                stream.seek(0)
+                if suffix == "pdf":
+
+                    def page(_, number, text=NO_TEXT_LAYER):
+                        add(number, f"--- Trang {number} ---", text)
+
+                    left = self._scan_pdf(
+                        stream, page, SOURCE_POLICY, blank=partial(page, "page")
+                    )
+                elif suffix in OFFICE_READERS:
+                    # ADR-222 §12.6: hidden text is fenced as in attachments.
+                    reader, render = office_reader(suffix)
+                    sections = render(reader(stream))
+                    if suffix == "docx":
+                        texts = [text for text in sections[0][2] if text.strip()]
+                        for number, text in enumerate(texts, 1):
+                            add(number, "", text)
+                    else:
+                        units = len(sections)
+                        for number, name, texts in sections:
+                            heading = office_text.section_title(suffix, number, name)
+                            for text in texts:
+                                if text.strip():
+                                    add(number, heading, text)
+                else:
+                    wrapper = io.TextIOWrapper(
+                        stream, encoding="utf-8-sig", errors="replace"
+                    )
+                    try:
+                        for number, text in enumerate(wrapper, 1):
+                            add(number, "", text.rstrip("\n"))
+                    finally:
+                        wrapper.detach()
+        except chat_tools.ToolFailure as error:
+            raise FileToolError(error.code, error.status) from None
+        except StoragePolicyError as error:
+            raise FileToolError(error.code, error.status_code) from None
+        except Exception:
+            raise FileToolError("file_read_failed", 502) from None
+        units = max(units, lines[-1][0] if lines else 0)
+        self._read_lines[key] = (unit, lines, units, left or size > MAX_FILE_TEXT)
+        self._continued[key[1]] = continued
+        return (row, *self._read_lines[key])
+
+    def part(self, reference, *, at=None, unit=None, start=1, end=None) -> FilePart:
+        """The lines from ``at`` (or from page, sheet, slide or line ``start``) that fit a read."""
+        row, natural, lines, units, cut = self._all_lines(reference)
+        if at is None and unit is not None and unit != natural:
+            # "page 1 to 10" of a Word file, which has lines: refused, the model gave up.
+            at = 0
+        if at is None:
+            if type(start) is not int or start < 1:
+                raise FileToolError("file_range_invalid")
+            if end is not None and (type(end) is not int or end < start):
+                raise FileToolError("file_range_invalid")
+            if not lines and units <= 1:
+                return FilePart(row, natural, (), None, None)
+            at = next((i for i, line in enumerate(lines) if line[0] >= start), None)
+            if at is None or (end is not None and lines[at][0] > end):
+                return FilePart(
+                    row, natural, (), None, None, empty=(start, end or start)
+                )
+        elif type(at) is not int or not 0 <= at <= max(0, len(lines) - 1):
+            raise FileToolError("file_range_invalid")
+        columns = None
+        if natural == "sheet" and lines and at and lines[at - 1][0] == lines[at][0]:
+            columns = next(text for number, _, text in lines if number == lines[at][0])
+        elif at and row["name"].lower().endswith((".csv", ".tsv")):
+            columns = lines[0][2]
+        if columns and len(columns) > LINE_CHARS // 2:
+            columns = None
+        used, last, shown = len((columns or "").encode("utf-8")) + 40, at, None
+        for number, heading, text in lines[at:]:
+            if end is not None and number > end:
+                break
+            used += len(text.encode("utf-8", "replace")) + 12
+            if heading != shown:
+                used, shown = used + len(heading.encode("utf-8")) + 2, heading
+            if used > BODY_BYTES and last > at:
+                break
+            last += 1
+        return FilePart(
+            row,
+            natural,
+            tuple(lines[at:last]),
+            columns,
+            last if last < len(lines) else None,
+            sum(len(text.encode("utf-8", "replace")) for *_, text in lines[last:]),
+            cut,
+            at,
+            at > 0,
+        )
+
+    def checked(self, reference, first, last, above=0):
+        """(rows, places): the text to check so that ``lines[first:last]`` are judged whole.
+
+        ``places`` says where each of them stands in ``rows``. A sentence may begin before
+        ``first``; an empty row parts lines that no sentence goes across. At least ``above``
+        lines with words go before them.
+        """
+        row, _, lines, _, _ = self._all_lines(reference)
+        if wraps(row["name"]):
+            start, whole = sentence_start(lines, first), None
+        else:
+            whole = self._continued[row["id"]]
+            start = first
+            while start and first - start < SENTENCE_LINES:
+                # What an order that ends in a colon dictates stands in the next lines.
+                listed = LIST_ITEM.match(lines[start][2])
+                before = lines[start - 1][2]
+                if not (
+                    start in whole
+                    or before.rstrip().endswith(":")
+                    or (listed and LIST_ITEM.match(before))
+                ):
+                    break
+                start -= 1
+        place = first
+        while above and place:
+            place -= 1
+            above -= bool(lines[place][2].strip())
+        start = min(start, place)
+        rows, places = [], []
+        for place in range(start, last):
+            if rows and whole is not None and place not in whole:
+                rows.append("")
+            if place >= first:
+                places.append(len(rows))
+            rows.append(lines[place][2])
+        return rows, places
+
+    def part_text(self, part, texts=None) -> FileToolResult:
+        """A part as the model reads it; ``texts`` replaces its lines one for one."""
+        body, shown = [], None
+        if part.empty:
+            first, last = part.empty
+            asked = f"{first}-{last}" if last > first else first
+            body.append(f"[Không có chữ trong {part.unit} {asked}.]")
+        if part.inside:
+            body.append("[Phần trước của tệp chưa hiện ở đây.]")
+        if part.columns and part.unit == "line":
+            body.append(f"{part.columns}\n[…]")
+        for (number, heading, text), clean in zip(
+            part.lines, texts if texts is not None else [t for _, _, t in part.lines]
+        ):
+            if heading and heading != shown:
+                body.append(heading)
+                if shown is None and part.columns:
+                    body.append(f"{part.columns}\n[…]")
+            shown = heading
+            body.append(clean if heading else f"[{number}] {clean}")
+        if not body:
+            body.append("[Tệp không có chữ đọc được.]")
+        if part.after is not None:
+            body.append("[Tệp còn tiếp, phần sau chưa hiện ở đây.]")
+        elif part.cut:
+            body.append("[Tệp quá dài: phần cuối không đọc được.]")
+        numbers = [line[0] for line in part.lines] or part.empty or (1,)
+        return FileToolResult(
+            _evidence("\n".join(body)),
+            (
+                FileCitation(
+                    UUID(part.row["id"]),
+                    part.row["name"],
+                    f"{part.unit}:{numbers[0]}-{numbers[-1]}",
+                    part.row["sha256"],
+                ),
+            ),
+            truncated=part.after is not None,
+            after=part.after,
+            left=part.left,
+        )
+
+    def place(self, reference, passage) -> tuple[int, int, int]:
+        """(line to read from, first and last line where ``passage`` stands) in a file.
+
+        A search hit is a cut piece of the extracted text, written a little differently, so the
+        run of lines of its length that shares the most words with it is taken. A short file is
+        read from its start, a longer one from a little before the passage.
+        """
+        _, _, lines, _, _ = self._all_lines(reference)
+        wanted = set(re.findall(r"\w+", passage.casefold()))
+        shared = [
+            wanted & set(re.findall(r"\w+", text.casefold())) for *_, text in lines
+        ]
+        sizes = [len(text.encode("utf-8", "replace")) + 12 for *_, text in lines]
+        room = len(passage.encode("utf-8", "replace"))
+        found = end = most = used = 0
+        held, start = Counter(), 0
+        for last, words in enumerate(shared):
+            held.update(words)
+            # The passage has a line break where a read has the number of a line.
+            used += sizes[last] - 11
+            while start < last and (
+                used - sizes[start] + 11 >= room or not shared[start]
+            ):
+                used -= sizes[start] - 11
+                held.subtract(shared[start])
+                held += Counter()
+                start += 1
+            if len(held) > most:
+                found, end, most = start, last, len(held)
+        return self._read_from(reference, lines, sizes, found), found, end
+
+    def word_place(self, reference, words) -> tuple[int, int, int] | None:
+        """The same for the line that holds the rarest ``words`` of a message, or None.
+
+        "Máy hàn ống PPR" stood in one row of 360, and the search by meaning gave other pipes.
+        """
+        _, _, lines, _, _ = self._all_lines(reference)
+        wanted = set(re.findall(r"\w+", words.casefold()))
+        held = [wanted & set(re.findall(r"\w+", text.casefold())) for *_, text in lines]
+        rows = Counter(word for some in held for word in some)
+        weight = {
+            word: math.log(1 + len(lines) / count) for word, count in rows.items()
+        }
+        scores = [sum(weight[word] for word in some) for some in held]
+        best = max(scores, default=0)
+        # Words that many lines share as well say nothing about where to look.
+        if not best or scores.count(best) > 3:
+            return None
+        found = scores.index(best)
+        if len(held[found]) < 2:
+            return None
+        sizes = [len(text.encode("utf-8", "replace")) + 12 for *_, text in lines]
+        return self._read_from(reference, lines, sizes, found), found, found
+
+    def _read_from(self, reference, lines, sizes, found):
+        """The line to read from so that ``found`` is shown with what stands before it."""
+        if self.part(reference, at=0).after is None:
+            return 0
+        if sum(sizes[: found + 1]) <= BODY_BYTES // 2:
+            return 0
+        first, before = found, 0
+        while first and before + sizes[first - 1] <= BODY_BYTES // 4:
+            first -= 1
+            before += sizes[first]
+        return first
+
+    def listing(self, row, lines, total, cut) -> FileToolResult:
+        """Matching lines of a file as a result."""
+        where = FileCitation(UUID(row["id"]), row["name"], "line", row["sha256"])
+        text = _evidence("\n".join(lines))
+        return FileToolResult(text, (where,), total, cut)
+
+    def lines_with(self, reference, pattern, case_sensitive=False):
+        """(row, all lines, positions of those that hold ``pattern``, how to show one).
+
+        The last is a function of a position and its text: the part of a long line around the
+        pattern, under the number of its page, sheet, slide or line.
+        """
+        if (
+            not isinstance(pattern, str)
+            or not pattern
+            or len(pattern.encode("utf-8", "surrogatepass")) > MAX_PATTERN_BYTES
+        ):
+            raise FileToolError("grep_pattern_invalid")
+
+        from apps.harness.office_text import FENCE
+
+        def plain(text):
+            text = unicodedata.normalize("NFC", text)
+            return text if case_sensitive else text.casefold()
+
+        row, unit, lines, _, _ = self._all_lines(reference)
+        needles = [plain(pattern)]
+        if "|" in pattern and not any(needles[0] in plain(t) for *_, t in lines):
+            # "tết|nghỉ lễ" is meant as either; the search is of plain words.
+            needles = [plain(p.strip()) for p in pattern.split("|") if p.strip()]
+
+        def cut_in(place):
+            """Whether the pattern lies across the cut between this piece and the next."""
+            (number, _, text), *more = lines[place : place + 2]
+            if not more or more[0][0] != number or len(text) <= LINE_CHARS // 2:
+                return False
+            following = more[0][2].removeprefix(FENCE)
+            joined = plain(text[-reach:] + following[:reach])
+            return any(needle in joined for needle in needles)
+
+        def show(place, text):
+            number, held = lines[place][0], plain(text)
+            label = number if unit == "line" else f"{unit}:{number}"
+            at = min((held.find(n) for n in needles if n in held), default=0)
+            if place in cut:
+                at = len(held) - 1
+            return f"[{label}] " + _snippet(text, held, at, plain, True, True, FENCE)
+
+        reach = len(pattern) * 2
+        # The note about a page that has no text is none of the file's words.
+        found = {
+            i
+            for i, line in enumerate(lines)
+            if line[2] != NO_TEXT_LAYER
+            and any(needle in plain(line[2]) for needle in needles)
+        }
+        cut = {i for i in range(len(lines)) if i not in found and cut_in(i)}
+        found |= cut | {i + 1 for i in cut}
+        return row, lines, sorted(found), show
+
     def _scan(self, kind, row, matches, needle, case_sensitive, max_matches):
         """Verify the stored bytes, then match every line of the whole extracted text.
 
@@ -433,8 +858,10 @@ class HarnessFileTools:
         return total, False
 
     @staticmethod
-    def _scan_pdf(stream, visit, policy):
-        """Feed every page line to visit in bounded passes; report whether pages were left."""
+    def _scan_pdf(stream, visit, policy, blank=None):
+        """Feed every page line to visit in bounded passes; report whether pages were left.
+
+        ``blank`` is told the number of each page that has no text."""
         from src.infrastructure.pdf_extractor import (
             MAX_PREFIX_TEXT_BYTES,
             extract_pdf_range,
@@ -450,6 +877,9 @@ class HarnessFileTools:
                 text_budget=MAX_PREFIX_TEXT_BYTES,
             )
             for page in pages:
+                if blank is not None and not page["text"].strip():
+                    blank(page["page_number"])
+                    continue
                 for line in page["text"].splitlines():
                     visit("page", page["page_number"], line)
             if not pages or pages[-1]["page_number"] >= count:

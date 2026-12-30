@@ -142,6 +142,13 @@ def answer_notes(query, *, memory=None, instructions=None):
     return notes
 
 
+# No Vietnamese word is written like these either; the measured rule above does not count them.
+_MORE_ENGLISH = frozenset(
+    "after before work week use our whats thats much many money month year today tomorrow"
+    " got get need want still old new".split()
+)
+
+
 def writes_english(text):
     """Whether a message is English: listed English words clearly outnumber Vietnamese ones."""
     # Vietnamese words are counted outside quotes; a single one ("What is phở ...?") does
@@ -157,6 +164,15 @@ def writes_english(text):
     if vietnamese == 0 and english:
         english = sum(word in _ENGLISH_WORDS for word in _words(text))
     return english >= 2 and english > 3 * vietnamese
+
+
+def only_english(text):
+    """Whether a short message has an English word and none that is Vietnamese."""
+    words = _words(text)
+    return any(word in _ENGLISH_WORDS | _MORE_ENGLISH for word in words) and not any(
+        _VIETNAMESE_LETTER.search(word) or word in _UNACCENTED_VIETNAMESE
+        for word in words
+    )
 
 
 def with_time_line(messages, now, turn_rows=None):

@@ -3,6 +3,8 @@
 > **2026-12-29: một phần đã bị xóa bởi [ADR-248](248-fewer-switches.md).** Đã xóa: truy hồi lai (`ASSISTANT_RAG_HYBRID`, collection `_v2`, chunker v2), reranker trong app và truy hồi thụ động. Dữ liệu `_v2` trong Qdrant chưa bị xóa. Còn lại, là cờ dùng thử tới 2027-02-28: index tự động (`ASSISTANT_RAG_AUTO_INDEX`) và lá chắn đường công cụ (`ASSISTANT_RAG_TOOL_GUARD`). Bộ chạy S0 được đăng ký lại ở mục 8.1.1.
 >
 > **2026-12-30: lá chắn đường công cụ trượt phép đo đăng ký (mục 8.1.4).** `ASSISTANT_RAG_TOOL_GUARD` và `ASSISTANT_RAG_AUTO_INDEX` giữ tắt.
+>
+> **2026-12-31: việc host đọc tài liệu đã chọn trước câu trả lời (chế độ M2 ở dạng nhỏ nhất) và bộ lọc dòng gài mới nằm ở [ADR-251](251-read-selected-files-first.md).**
 
 **Ngày:** 2026-12-17
 

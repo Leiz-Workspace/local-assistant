@@ -41,6 +41,7 @@ from apps.harness import (
     picture_look,
     request_intent,
     search_topics,
+    selected_files,
     stack_switch,
 )
 from apps.harness.answer_denials import (
@@ -3268,18 +3269,58 @@ async def run_agent_registry(
         search_topics.NEEDED.set([(found.kind, found.query)])
         return found.query
 
+    selected = rag_scope(request, owner, body)
     # With files, pictures, a project or a connected app the answer may lie in the user's own
     # material, so the model chooses; a turn with nothing to ask is not asked about.
     own_material = (
         body.attachments
         or inputs
         or earlier_pictures(body)
-        or rag_scope(request, owner, body)
+        or selected
         or workspace_run is not None
         or mcp_names
         or connector_names
     )
     asks = not (own_material or only_courtesy(latest) or memory_intent(latest))
+    # Files selected before this message; one attached to it with its text is in the turn already.
+    reads_files = selected and not (
+        workspace_run is not None
+        or mcp_names
+        or connector_names
+        or only_courtesy(latest)
+        or memory_intent(latest)
+        or (
+            body.attachments
+            and (
+                inputs
+                or not {item.file_id for item in body.attachments} & set(selected)
+            )
+        )
+    )
+
+    named = []
+    for file_id in selected:
+        try:
+            row = artifact_store.owned(owner, "files", file_id)
+            named.append((file_id, row["name"]))
+        except Exception:
+            # Deleted since the scope was checked: the turn goes on without it.
+            LOGGER.info("selected_file_gone owner_id=%s", owner)
+    options = await selected_files.prepare(
+        registry, options, named, service.inference, latest
+    )
+
+    async def read_first(text):
+        """The reads of the selected files to run before the model answers (ADR-251)."""
+        return await selected_files.first_reads(
+            service.inference,
+            text,
+            named,
+            previous_user_text(messages),
+            registry.places,
+            makes_file=bool(creation.requested) and not inputs,
+        )
+
     # An agent step that did not finish falls back to the normal answer path with the
     # results gathered so far.
     loop = AgentLoop(
@@ -3292,6 +3333,7 @@ async def run_agent_registry(
         approval=request_approval,
         song_check=song_check,
         look_up=look_up if asks else None,
+        read_first=read_first if reads_files else None,
     )
     # Artifacts stored by completed steps; /chat reports them even when a later step fails.
     created = []
@@ -3390,6 +3432,7 @@ async def run_agent_registry(
                 turn_options,
                 result,
                 earlier_pictures(body),
+                known=getattr(registry, "shown_names", {}).values(),
             )
             if honest is not None:
                 result.answer = honest
@@ -3493,18 +3536,20 @@ def fileless_turn(body, inputs, registry, result):
 
 
 async def answer_without_unmade_file(
-    service, messages, latest, options, result, pictures=()
+    service, messages, latest, options, result, pictures=(), known=()
 ):
     """The answer of a fileless turn that claims a file, put right; None as it is.
 
     An asked edit gets the host's text. On any other question the model only copied the
     pattern of earlier edits, so it is asked once more without that pattern. A file name that
-    can be read in one of the earlier ``pictures`` is known.
+    can be read in one of the earlier ``pictures`` is known, and so are the ``known`` names of
+    the turn's selected files.
     """
     if claims_file_edit(latest, result.answer):
         LOGGER.info("answer_unmade_file outcome=edit")
         return NO_FILE_ANSWER
     texts = [item["content"] for item in messages] + [item.content for item in pictures]
+    texts += known
     if not offers_unknown_file(result.answer, texts):
         return None
     answer = ""
@@ -3677,6 +3722,33 @@ def shorter_results(observation):
     return [head + text.encode("utf-8") for text in texts]
 
 
+def both_read(first, second):
+    """Whether two reads completed: what was read is not shown under the head of a failure."""
+    return first.state == second.state == "completed"
+
+
+def joined_reads(results):
+    """The results, with the parts read of selected files as one, in reading order.
+
+    Five parts of a long file took more than the EVIDENCE_SLOTS, so the first pages were left
+    out and the last ones came first (ADR-251).
+    """
+    joined = []
+    for item in results:
+        part = item.tool == "file.read_range" and "\nTệp: " in item.text
+        if (
+            part
+            and joined
+            and joined[-1].tool == item.tool
+            and both_read(joined[-1], item)
+        ):
+            text = f"{joined[-1].text}\n\n{item.text}"
+            joined[-1] = replace(joined[-1], text=text)
+        else:
+            joined.append(item)
+    return joined
+
+
 def agent_answer_options(turn, agent):
     """Return the normal answer options for the final reply of an agent turn.
 
@@ -3703,6 +3775,7 @@ def agent_answer_options(turn, agent):
     attachments += [item for item in pictures if label in item]
     pictures = [item for item in pictures if label not in item]
     results = [item for item in agent.observations if item.state in ANSWER_STATES]
+    results = joined_reads(results)
     if not results:
         return plain
     room = EVIDENCE_SLOTS - len(attachments)

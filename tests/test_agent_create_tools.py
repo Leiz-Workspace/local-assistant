@@ -564,11 +564,12 @@ def test_a_completed_read_step_may_be_followed_by_creation(tool):
 
 
 def test_creation_after_read_is_not_widened_for_other_tools():
-    """file.search, memory.remember and MCP tools keep their earlier rule."""
+    """memory.remember and MCP tools keep their earlier rule; file.search joined in ADR-251."""
     assert CREATE_AFTER == {
         "web.search",
         "web.fetch",
         "knowledge.search",
+        "file.search",
         "file.outline",
         "file.read_range",
         "file.grep",
@@ -590,10 +591,11 @@ def test_creation_after_read_is_not_widened_for_other_tools():
         offered = names(next_catalog(catalog, [{"tool": tool, "state": "completed"}]))
         assert "mcp.write_note" not in offered
         assert set(CREATE_TOOLS) <= set(offered)
+    # What a private file says may lead to the asked file, never to a note, an app or the web.
     after_search = names(
         next_catalog(catalog, [{"tool": "file.search", "state": "completed"}])
     )
-    assert after_search == ["file.outline", "file.read_range"]
+    assert after_search == ["file.outline", "file.read_range", *CREATE_TOOLS]
     assert (
         next_catalog(catalog, [{"tool": "memory.remember", "state": "completed"}]) == ()
     )

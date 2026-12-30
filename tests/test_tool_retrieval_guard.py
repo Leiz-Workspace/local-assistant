@@ -844,11 +844,14 @@ async def test_three_parallel_searches_all_complete_with_the_guard_on(core, guar
 
 
 @pytest.mark.asyncio
-async def test_three_parallel_searches_collide_with_the_guard_off(core, monkeypatch):
+async def test_three_parallel_searches_wait_for_each_other_with_the_guard_off(
+    core, monkeypatch
+):
+    """Two of three were refused as busy until ADR-251."""
     monkeypatch.delenv(tg.TOOL_GUARD_ENV, raising=False)
     result, _ = await three_parallel_searches(core)
     codes = sorted(str(item.code) for item in result.observations)
-    assert codes == ["None", "retrieval_busy", "retrieval_busy"]
+    assert codes == ["None"] * 3
 
 
 @pytest.mark.asyncio

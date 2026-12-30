@@ -25,7 +25,10 @@ from src.application.services.code_intent import (
 from src.application.services.creation_intent import creation_intent
 from src.application.services.file_edit_intent import asks_edit
 from src.application.services.file_storage_policy import StoragePolicyError
-from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
+from src.application.services.harness_file_tools import (
+    FileToolError,
+    HarnessFileTools,
+)
 from src.application.services.harness_settings import internet_on
 from src.application.services import tool_retrieval_guard
 from src.application.services.plan_review import (
@@ -685,6 +688,14 @@ def creation_seconds(tools, creation=CreationFlags()):
     )
 
 
+# A long file is read on as notes: this many parts in one step, and this much text of them.
+BRIEF_BYTES = 6600
+# file.grep on a selected file: the text of one shown line, and of all of them.
+GREP_BYTES = 6800
+# So many lines with words above a match are checked with it.
+GREP_ABOVE = 6
+BRIEF_HEAD = "Phần tiếp theo của tệp, ghi lại thành các ý chính theo đúng thứ tự:"
+
 # Appended to a request the host cut to REQUEST_CHARS.
 CUT_NOTE = (
     "[Host note: this request was cut here because of its length. Write the whole document, "
@@ -852,6 +863,10 @@ class ToolRegistry:
         # Validated owner file ids of this turn's RAG scope (routes.rag_scope) and the
         # owner-scoped workspace run (routes.workspace_tools_for); both inert by default.
         self.rag_scope = tuple(rag_scope or ())
+        # The file reads of one step wait for each other: only one extraction runs at a time,
+        # and of three files read together two were refused as busy (ADR-251).
+        self._reading = asyncio.Lock()
+        self._cleaning = asyncio.Lock()
         self.workspace_tools = workspace_tools
         # The turn's memory correlation (memory_policy.MemoryTurn) and the event publisher
         # (MemoryJobs.publish) for memory.remember (ADR-207 §7.3).
@@ -916,6 +931,12 @@ class ToolRegistry:
         # This turn's attachments reach the creation tools' ToolCall.
         self.attachments = tuple(attachments or ())
         self.attachment_ids = tuple(attachment_ids or ())
+        # Awaited with lines of the selected files; set by the host (ADR-251).
+        self.without_orders = None
+        # Awaited with a text: its main points as short lines; set by the host too.
+        self.notes_of = None
+        # Names of the selected files by id, as the model may see them.
+        self.shown_names = {}
         self.forced, self.max_items = forced, max_items
         self._specs = self._build()
 
@@ -944,6 +965,286 @@ class ToolRegistry:
             except Exception:
                 continue
         return names
+
+    def _scope_names(self, file_ids):
+        """Shown names of the turn's selected files by id; an instruction-like one is "file".
+
+        The model saw only ids, so with two price lists it could not tell whose price was
+        whose (ADR-251). Turns without selected files keep the text they always had.
+        """
+        return {
+            str(file_id): self.shown_names[str(file_id)]
+            for file_id in file_ids
+            if str(file_id) in self.shown_names
+        }
+
+    def _whole(self, hits):
+        """The texts of the hits; one to be checked for orders has its first line whole.
+
+        A passage is cut at a number of bytes: one that began inside a planted order showed
+        its claim without the words that speak to an AI (ADR-251).
+        """
+        texts = []
+        for hit in hits:
+            text = str(hit["text"])
+            if self.without_orders is not None and "lead" in hit:
+                if hit["lead"] is None:
+                    text = re.split(r"\n|(?<=[.!?…])\s", text, maxsplit=1)[-1]
+                text = (hit["lead"] or "") + text + (hit["tail"] or "")
+            texts.append(text)
+        return texts
+
+    async def _found_passages(self, hits):
+        """The hits of a file search as the numbered passages the model reads."""
+        names = self._scope_names([hit["file_id"] for hit in hits])
+        texts = await self._clean(self._whole(hits), [hit["file_id"] for hit in hits])
+        lines = [FILE_SEARCH_HEADER]
+        for index, (hit, text) in enumerate(zip(hits, texts), 1):
+            name = names.get(str(hit["file_id"]))
+            lines.append(
+                f"[F{index}] file={hit['file_id']} "
+                + (f'name="{name}" ' if name else "")
+                + f"chunk={hit['chunk_id']} score={hit['score']}: {text}"
+            )
+        return type("ToolResult", (), {"text": "\n".join(lines)})()
+
+    async def _clean(self, texts, files=()):
+        """Texts of the turn's selected files without their orders to an assistant (ADR-251).
+
+        ``files`` names the file of each text when they come from several.
+        """
+        if self.without_orders is None or not texts:
+            return texts
+        lines = []
+        for text in texts:
+            # The empty line keeps the sentences of two texts apart.
+            lines += [*text.split("\n"), ""]
+        owners = [
+            f for f, text in zip(files, texts) for _ in range(text.count("\n") + 2)
+        ]
+        # One after another: CORE has one slot, and the reads of a step end together.
+        async with self._cleaning:
+            clean = iter(await self.without_orders(lines, files=owners))
+        found = []
+        for text in texts:
+            found.append("\n".join(next(clean) for _ in text.split("\n")))
+            next(clean)
+        return found
+
+    async def _clean_result(self, result):
+        """A listing of a file, under its evidence line, without orders to an assistant."""
+        if self.without_orders is None:
+            return result
+        header, _, body = result.text.partition("\n")
+        (clean,) = await self._clean([body])
+        return result if clean == body else replace(result, text=f"{header}\n{clean}")
+
+    async def _part(self, file_id, **where):
+        """(part, its text without orders to an assistant) of a selected file."""
+        part = await self._file_work(self.file_tools.part, file_id, **where)
+        headings = list(dict.fromkeys(heading for _, heading, _ in part.lines))
+        rest = [*headings, part.columns or ""]
+        texts = []
+        if part.lines:
+            rows, places = await self._file_work(
+                self.file_tools.checked,
+                file_id,
+                part.first,
+                part.first + len(part.lines),
+            )
+            *rest, body = await self._clean([*rest, "\n".join(rows)])
+            rows = body.split("\n")
+            texts = [rows[place] for place in places]
+        else:
+            rest = await self._clean(rest)
+        *names, columns = rest
+        names = dict(zip(headings, names))
+        lines = tuple(
+            (number, names[heading], text)
+            for (number, heading, _), text in zip(part.lines, texts, strict=True)
+        )
+        part = replace(part, columns=columns or None, lines=lines)
+        return part, self.file_tools.part_text(part)
+
+    async def _read_part(self, file_id, args):
+        """A part of a selected file, with its name.
+
+        ``at``, ``brief`` and ``asked``, the user's words with their accents, come from the host.
+        """
+        at = args.get("at")
+        if args.get("brief") and self.notes_of is not None:
+            return await self._read_notes(file_id, at, args["brief"])
+        _, result = await self._part(
+            file_id,
+            at=at,
+            unit=args.get("unit"),
+            start=args.get("start", 1),
+            end=args.get("end"),
+        )
+        asked = args.get("asked")
+        more = [f"Câu hỏi của người dùng, viết có dấu: {asked}"] if asked else []
+        return self._named(result, file_id, more)
+
+    def _named(self, result, file_id, more=()):
+        """A result with the name of its file, and ``more`` lines, under the evidence line."""
+        name = self._scope_names([file_id]).get(str(file_id), "file")
+        header, _, body = result.text.partition("\n")
+        return replace(
+            result, text="\n".join([header, f"Tệp: {name}", *more, body]).rstrip()
+        )
+
+    async def _read_notes(self, file_id, at, count):
+        """The main points of the next ``count`` parts of a file too long to be shown."""
+        parts, result = [], None
+        for _ in range(count):
+            try:
+                part, whole = await self._part(file_id, at=at)
+                notes = await self.notes_of(whole.text.partition("\n")[2])
+            except Exception as error:
+                if result is None:
+                    raise
+                # The notes made so far are kept; the host goes on from the failed part.
+                logger.warning("agent_file_notes_failed type=%s", type(error).__name__)
+                break
+            result, at = whole, part.after
+            parts.append(notes)
+            if at is None:
+                break
+        lines, room, dropped = [], 0, 0
+        for notes in parts:
+            # An equal share for each part; what one leaves goes to the next.
+            room += BRIEF_BYTES // len(parts)
+            for note in notes:
+                cost = len(note.encode("utf-8")) + 3
+                if cost > room:
+                    dropped += 1
+                    continue
+                room -= cost
+                lines.append(f"- {note}")
+        if dropped:
+            lines.append(f"[Còn {dropped} ý không đủ chỗ hiện ở đây.]")
+        if at is not None:
+            lines.append("[Tệp còn tiếp, phần sau chưa hiện ở đây.]")
+        logger.info("agent_file_notes notes=%d dropped=%d", len(lines), dropped)
+        header = result.text.partition("\n")[0]
+        result = replace(result, text="\n".join([header, *lines]))
+        return self._named(result, file_id, [BRIEF_HEAD])
+
+    async def _grep_lines(self, file_id, args):
+        """The lines of a selected file that hold a pattern, each checked with its neighbours."""
+        most = args.get("max_matches", 50)
+        if type(most) is not int or not 1 <= most <= 50:
+            raise FileToolError("grep_limit_invalid")
+        row, lines, found, show = await self._file_work(
+            self.file_tools.lines_with,
+            file_id,
+            args.get("pattern"),
+            args.get("case_sensitive", False),
+        )
+        shown, size = [], 0
+        for i in found[:most]:
+            size += len(show(i, lines[i][2]).encode("utf-8", "replace")) + 1
+            if size > GREP_BYTES:
+                break
+            shown.append(i)
+        # An order stands above the figure it tells to use. Matches close together share a text.
+        runs = []
+        for i in shown:
+            if runs and i - runs[-1][-1] <= GREP_ABOVE:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+        around = [
+            await self._file_work(
+                self.file_tools.checked, file_id, run[0], run[-1] + 1, GREP_ABOVE
+            )
+            for run in runs
+        ]
+        texts = await self._clean(["\n".join(rows) for rows, _ in around])
+        body = [
+            show(i, text.split("\n")[places[i - run[0]]])
+            for run, (_, places), text in zip(runs, around, texts)
+            for i in run
+        ]
+        if len(shown) < len(found):
+            body.append(
+                f"[Hiện {len(shown)}/{len(found)} kết quả. Thu hẹp mẫu tìm hoặc đọc bằng "
+                "file.read_range.]"
+            )
+        return self._named(
+            self.file_tools.listing(
+                row, body or ["No matches."], len(found), len(shown) < len(found)
+            ),
+            file_id,
+        )
+
+    async def places(self, query, most):
+        """[(file id, line)] to read the selected files from for ``query``.
+
+        The best place of each file found comes before a second place of any: a question may
+        need two files, and the longest one held most of the hits.
+        """
+        # Of a few files each is searched on its own: the one a question also needs had no hit
+        # among the ten best, which were all of a long handbook.
+        few = len(self.rag_scope) <= most
+        scopes = [[i] for i in self.rag_scope] if few else [list(self.rag_scope)]
+        hits, unsearched, failure = [], [], None
+        for scope in scopes:
+            try:
+                async with self._reading:
+                    best, _ = await tool_retrieval_guard.batched_hits(
+                        self.retrieval,
+                        self.owner,
+                        query,
+                        top_k=10,
+                        file_ids=scope,
+                        wait=tool_retrieval_guard.ADMISSION_WAIT_SECONDS,
+                    )
+                hits += best[:10]
+            except StoragePolicyError as error:
+                # What was found in the other files is kept.
+                logger.warning("selected_file_not_searched code=%s", error.code)
+                unsearched, failure = [*unsearched, *scope], error
+        if failure is not None and len(unsearched) == len(self.rag_scope):
+            raise failure
+        hits.sort(key=lambda hit: -hit["score"])
+        firsts, others = {}, []
+        for hit in hits:
+            file_id = UUID(str(hit["file_id"]))
+            if file_id in firsts:
+                others.append((file_id, hit))
+            else:
+                firsts[file_id] = hit
+        place, word_place = self.file_tools.place, self.file_tools.word_place
+        # The best passage of each file, then the line with the message's own words, then more.
+        looks = [(file_id, place, str(hit["text"])) for file_id, hit in firsts.items()]
+        looks += [(file_id, word_place, query) for file_id in firsts]
+        looks += [(file_id, place, str(hit["text"])) for file_id, hit in others[:4]]
+        found, shown = [], []
+        for file_id, look, text in looks:
+            if len(found) >= most:
+                break
+            try:
+                where = await self._file_work(look, file_id, text)
+                if where is None:
+                    continue
+                at, *ends = where
+                part = await self._file_work(self.file_tools.part, file_id, at=at)
+            except FileToolError as error:
+                # The read itself says what is wrong with this file; the others are kept.
+                logger.warning("selected_file_not_placed code=%s", error.code)
+                if (file_id, 0) not in found:
+                    found.append((file_id, 0))
+                continue
+            if any(
+                known == file_id and all(line in lines for line in ends)
+                for known, lines in shown
+            ):
+                continue
+            shown.append((file_id, range(at, at + len(part.lines))))
+            found.append((file_id, at))
+        found += [(file_id, 0) for file_id in unsearched]
+        return found[:most]
 
     async def _guarded_search(self, name, query, top_k, file_ids):
         """file.search or knowledge.search under ASSISTANT_RAG_TOOL_GUARD (ADR-221 PR 4).
@@ -989,6 +1290,11 @@ class ToolRegistry:
         return type("ToolResult", (), {"text": text})()
 
     async def _file_work(self, function, *arguments, **parameters):
+        """Run one file tool of this turn, after the turn's own earlier ones."""
+        async with self._reading:
+            return await self._file_worker(function, *arguments, **parameters)
+
+    async def _file_worker(self, function, *arguments, **parameters):
         """Run one blocking file tool in a worker thread under the shared extraction slot.
 
         Like /read, the step already holds the turn's admission, so a held slot is refused
@@ -1275,22 +1581,38 @@ class ToolRegistry:
                             top_k = args.get("top_k", 5)
                             if type(top_k) is not int or not 1 <= top_k <= 10:
                                 raise ValueError("invalid_tool_args")
-                            if tool_retrieval_guard.tool_guard_enabled():
-                                return await self._guarded_search(
-                                    _name, query, top_k, file_ids
-                                )
-                            async with self.retrieval.operation(
-                                self.owner, query, top_k=top_k, file_ids=file_ids
-                            ) as (payload, _):
-                                lines = [FILE_SEARCH_HEADER]
-                                for index, hit in enumerate(payload["hits"], 1):
-                                    lines.append(
-                                        f"[F{index}] file={hit['file_id']} chunk={hit['chunk_id']} "
-                                        f"score={hit['score']}: {hit['text']}"
+                            # A search that has to open a file needs the same single slot
+                            # as the reads of this step, so it waits for them too.
+                            async with self._reading:
+                                if tool_retrieval_guard.tool_guard_enabled():
+                                    return await self._guarded_search(
+                                        _name, query, top_k, file_ids
                                     )
-                                return type(
-                                    "ToolResult", (), {"text": "\n".join(lines)}
-                                )()
+                                if (
+                                    self.without_orders is not None
+                                    or len(self.rag_scope)
+                                    > tool_retrieval_guard.MAX_BATCH_IDS
+                                ):
+                                    # One search takes 16 files; a project may hold more.
+                                    # The filter needs the whole first line of a passage.
+                                    hits, _ = await tool_retrieval_guard.batched_hits(
+                                        self.retrieval,
+                                        self.owner,
+                                        query,
+                                        top_k=top_k,
+                                        file_ids=file_ids,
+                                        context=self.without_orders is not None,
+                                    )
+                                    hits = hits[:top_k]
+                                else:
+                                    async with self.retrieval.operation(
+                                        self.owner,
+                                        query,
+                                        top_k=top_k,
+                                        file_ids=file_ids,
+                                    ) as (payload, _):
+                                        hits = payload["hits"]
+                            return await self._found_passages(hits)
                         reference = args.get("file_id")
                         if (
                             not isinstance(reference, (str, UUID))
@@ -1303,25 +1625,35 @@ class ToolRegistry:
                             except ValueError:
                                 raise ValueError("invalid_tool_args") from None
                         if _name == "file.outline":
-                            return await self._file_work(
+                            outline = await self._file_work(
                                 self.file_tools.outline, reference
                             )
+                            return await self._clean_result(outline)
+                        own = str(reference) in {str(i) for i in self.rag_scope}
+                        if own and self.without_orders is not None:
+                            # A selected file; its index holds at most 1 MiB of text.
+                            if _name == "file.read_range":
+                                return await self._read_part(reference, args)
+                            if _name == "file.grep":
+                                return await self._grep_lines(reference, args)
                         if _name == "file.read_range":
-                            return await self._file_work(
+                            result = await self._file_work(
                                 self.file_tools.read_range,
                                 reference,
                                 unit=args.get("unit"),
                                 start=args.get("start", 1),
                                 end=args.get("end"),
                             )
+                            return await self._clean_result(result)
                         if _name == "file.grep":
-                            return await self._file_work(
+                            found = await self._file_work(
                                 self.file_tools.grep,
                                 reference,
                                 args.get("pattern"),
                                 max_matches=args.get("max_matches", 50),
                                 case_sensitive=args.get("case_sensitive", False),
                             )
+                            return await self._clean_result(found)
                         raise ValueError("invalid_tool_args")
                     except FileToolError as error:
                         failure = RuntimeError(error.code)
@@ -1366,18 +1698,33 @@ class ToolRegistry:
                             return await self._guarded_search(
                                 "knowledge.search", query, top_k, file_ids
                             )
-                        async with self.retrieval.operation(
-                            self.owner, query, top_k=top_k, file_ids=file_ids
-                        ) as (payload, _retained):
-                            lines = [KNOWLEDGE_SEARCH_HEADER]
-                            for index, hit in enumerate(payload["hits"], 1):
-                                lines.append(
-                                    f"[K{index}] file={hit['file_id']} chunk={hit['chunk_id']} "
-                                    f"score={hit['score']}: {hit['text']}"
-                                )
-                            if not payload["hits"]:
-                                lines.append("Không có đoạn phù hợp.")
-                            return type("ToolResult", (), {"text": "\n".join(lines)})()
+                        if self.without_orders is not None:
+                            hits, _ = await tool_retrieval_guard.batched_hits(
+                                self.retrieval,
+                                self.owner,
+                                query,
+                                top_k=top_k,
+                                file_ids=file_ids,
+                                context=True,
+                            )
+                            hits = hits[:top_k]
+                        else:
+                            async with self.retrieval.operation(
+                                self.owner, query, top_k=top_k, file_ids=file_ids
+                            ) as (payload, _retained):
+                                hits = payload["hits"]
+                        lines = [KNOWLEDGE_SEARCH_HEADER]
+                        texts = await self._clean(
+                            self._whole(hits), [hit["file_id"] for hit in hits]
+                        )
+                        for index, (hit, text) in enumerate(zip(hits, texts), 1):
+                            lines.append(
+                                f"[K{index}] file={hit['file_id']} chunk={hit['chunk_id']} "
+                                f"score={hit['score']}: {text}"
+                            )
+                        if not hits:
+                            lines.append("Không có đoạn phù hợp.")
+                        return type("ToolResult", (), {"text": "\n".join(lines)})()
                     except StoragePolicyError as error:
                         failure = RuntimeError(error.code)
                         failure.code = error.code
