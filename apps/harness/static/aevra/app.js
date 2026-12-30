@@ -882,8 +882,10 @@ async function generate(active, assistantId) {
       signal: controller.signal,
       onStatus: (payload) => {
         const text = waitingText(payload);
+        // The server repeats "thinking" to keep the stream open: nothing changed on the page.
+        if (text && text === assistant.waiting) return;
         if (text) assistant.waiting = text;
-        else if (payload?.state === "looked") delete assistant.waiting;
+        else if (["looked", "thought"].includes(payload?.state)) delete assistant.waiting;
         else return;
         redraw();
       },

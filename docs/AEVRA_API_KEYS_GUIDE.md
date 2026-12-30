@@ -95,7 +95,7 @@ curl -N "$AEVRA/chat/stream" \
 Mỗi khung là một dòng `data: {...}` cách nhau bằng dòng trống:
 
 - `data: {"choices":[{"delta":{"content":"…"}}]}`: một mẩu câu trả lời, nối lại theo thứ tự.
-- `event: status`, `event: tool`, `event: artifact`, `event: context`, `event: notice`: trạng thái chờ, tool đang chạy, tài liệu vừa tạo, mức dùng ngữ cảnh, thông báo. App có thể bỏ qua những loại không cần.
+- `event: status`, `event: tool`, `event: artifact`, `event: context`, `event: notice`: trạng thái chờ hoặc đang suy nghĩ, tool đang chạy, tài liệu vừa tạo, mức dùng ngữ cảnh, thông báo. App có thể bỏ qua những loại không cần.
 - `data: [DONE]`: câu trả lời đã hoàn chỉnh. Nếu kết nối đóng mà không có `[DONE]`, coi lượt đó là hỏng.
 
 Dừng lượt đang chạy: đóng kết nối stream.

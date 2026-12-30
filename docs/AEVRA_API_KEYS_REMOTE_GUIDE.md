@@ -101,7 +101,7 @@ Body:
 | Trường | Bắt buộc | Ý nghĩa |
 |---|---|---|
 | `messages` | có | Toàn bộ hội thoại, cũ trước mới sau, tối đa 256 tin. `role` là `system`, `user` hoặc `assistant` |
-| `preset` | không | `fast` (nhanh, không suy luận), `balanced` (mặc định, có suy luận), `deep` (suy luận sâu, lâu hơn) |
+| `preset` | không | `fast` (nhanh, không suy luận), `balanced` (mặc định, suy luận trước câu trả lời cuối), `deep` (suy luận sâu, lâu hơn) |
 | `stream` | không | `false`: trả một JSON có sẵn cả câu (như mục 3.2); `true`: trả stream. Bỏ trống thì `/chat/stream` trả stream, `/chat` trả JSON |
 | `attachments` | không | Tối đa 4 file đã trích theo mục 3.4 |
 | `conversation_id`, `turn_id` | không | UUID của app để đối chiếu log; không đi vào prompt |
@@ -111,7 +111,7 @@ Phản hồi là Server-Sent Events. Mỗi khung gồm một dòng `event:` (có
 | Khung | Nghĩa |
 |---|---|
 | `data: {"choices":[{"delta":{"content":"…"}}]}` (không có `event:`) | Một phần câu trả lời; nối các phần theo thứ tự |
-| `event: status` | Trạng thái chờ, ví dụ `{"state":"waiting"}` khi model đang bận với lượt khác |
+| `event: status` | Trạng thái chờ, ví dụ `{"state":"waiting"}` khi model đang bận với lượt khác, `{"state":"thinking"}` khi model đang suy nghĩ để viết câu trả lời (lặp lại mỗi 20 giây) |
 | `event: tool_call`, `event: tool_result`, `event: plan.update` | Aevra đang dùng tool, kết quả tool, bước kế hoạch; có thể hiện cho người dùng xem tiến trình |
 | `event: artifact` | Aevra vừa tạo một tài liệu: `{"id", "name", "media_type", "size", …}` (xem mục 3.5) |
 | `event: context`, `event: notice` | Mức dùng ngữ cảnh, thông báo |

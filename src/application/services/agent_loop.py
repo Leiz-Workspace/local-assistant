@@ -147,6 +147,16 @@ OPEN_ARGS: dict[str, Any] = {"type": "object"}
 _NO_TOOLS: list[dict[str, Any]] = []
 
 
+# The levels whose final answer is thought about once more (ADR-250). Auto keeps the first
+# answer: only these two were measured.
+THINKING_PRESETS = frozenset({"balanced", "deep"})
+# Kept from the loop's deadline for the host's own checks after the answer.
+THINKING_RESERVE_SECONDS = 30
+# How often the client hears that the model still thinks: a tunnel closes a stream that is
+# silent for about 100 s, and Deep can think longer than that.
+THINKING_PULSE_SECONDS = 20
+
+
 # The native tools array entry of one host-owned catalog item (ADR-212 §3.1). The
 # description rides in the exempt tools field; the seal bounds its bytes.
 def _tool_spec(item: Mapping) -> dict[str, Any]:
@@ -1706,6 +1716,69 @@ class AgentLoop:
             on_event,
         )
 
+    async def _o3_thought(
+        self, text, conversation, report, deadline, action_history, on_event, options
+    ):
+        """The final answer after thinking (ADR-250), or ``text`` as it is.
+
+        Only for Balanced and Deep, and only when every step that ran just read: an answer
+        about a made file, a saved memory or a sent message tells what was done and is not
+        written twice, nor is one to a request to edit the user's file. ``text`` is a complete
+        answer, so whatever goes wrong here keeps it.
+        """
+        think = getattr(self.inference, "think_answer", None)
+        if (
+            think is None
+            or options.get("preset") not in THINKING_PRESETS
+            or getattr(self.registry, "edit_expected", False) is True
+            or any(
+                (spec := self.registry.get(item["tool"])) is None
+                or effective_effect(spec) != "R"
+                for item in action_history
+                if item.get("state") != "rejected"
+            )
+        ):
+            return text
+        clock = asyncio.get_running_loop()
+        seconds = deadline - clock.time() - THINKING_RESERVE_SECONDS
+        if seconds <= 0:
+            logger.info("agent_thinking_answer outcome=no_time")
+            return text
+
+        async def pulse():
+            """Tell the client again and again that the model still thinks."""
+            while on_event is not None:
+                await asyncio.sleep(THINKING_PULSE_SECONDS)
+                await on_event("status", {"state": "thinking"})
+
+        if on_event is not None:
+            await on_event("status", {"state": "thinking"})
+        started = clock.time()
+        thought, outcome = "", "empty"
+        telling = asyncio.create_task(pulse())
+        try:
+            thought = await asyncio.wait_for(
+                think(conversation, report=report, **options), seconds
+            )
+            if has_call_markup(thought):
+                thought, outcome = "", "markup"
+        except Exception as error:
+            outcome = type(error).__name__
+        finally:
+            telling.cancel()
+        if thought.strip():
+            outcome = "used"
+        logger.info(
+            "agent_thinking_answer outcome=%s preset=%s seconds=%.1f chars=%d",
+            outcome,
+            options["preset"],
+            clock.time() - started,
+            len(thought),
+        )
+        if on_event is not None:
+            await on_event("status", {"state": "thought"})
+        return thought if thought.strip() else text
+
     async def run(
         self, messages, *, forced=None, on_event=None, cancel=None, **options
     ):
@@ -1715,7 +1788,8 @@ class AgentLoop:
         tool calls, plain text (the final answer) or both. The host validates each call in
         the order the model named them, runs the reads in parallel and every A/W/X call
         alone, and feeds each result back as a role `tool` message. A reply with
-        text and no call ends the run with that text — no second completion call.
+        text and no call ends the run with that text; Balanced and Deep first write it once
+        more with thinking (ADR-250).
         """
         observations: list[ToolObservation] = []
         steps: list[dict[str, Any]] = []
@@ -1899,7 +1973,7 @@ class AgentLoop:
                     "incomplete",
                     exit="incomplete",
                 )
-            text, calls, _report = raw
+            text, calls, report = raw
             had_calls = bool(calls)
             if (
                 not calls
@@ -2076,6 +2150,16 @@ class AgentLoop:
                 if markup_only:
                     return AgentResult(
                         "", steps, observations, artifacts, exit="markup"
+                    )
+                if not (had_calls or nudged or presaved):
+                    text = await self._o3_thought(
+                        text,
+                        conversation,
+                        report,
+                        deadline,
+                        action_history,
+                        on_event,
+                        options,
                     )
                 return AgentResult(
                     with_unsearched(

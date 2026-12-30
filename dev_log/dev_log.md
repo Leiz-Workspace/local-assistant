@@ -10388,3 +10388,18 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Bản cuối so với bản đã đo** (96 cặp, chấm mù, luật chốt trước): đúng 26 so với 29, sai 46 so với 44, tức không kém theo luật. Cùng một bản mã, hai lượt đã nhận trang web khác nhau ở 33/48 câu.
 - **Test:** bộ rộng 12.884 đạt, 10 bỏ qua, 23 trượt. 22 trong số đó là test cần thư mục model mà worktree không có và cũng trượt trên bản cũ; test còn lại giả định bộ đo chưa đăng ký, đã sửa và đạt (12/12 trong tệp đó). Ruff sạch trên mọi tệp Python đã đổi.
 - **Còn lại:** merge, nạp vào app và thử trên web, khi chủ dự án duyệt. Chủ dự án quyết định bước tiếp cho tài liệu của project.
+
+## 2026-12-30 — Balanced và Deep suy nghĩ trước câu trả lời cuối (ADR-250)
+
+- **Yêu cầu của chủ dự án:** "Đo đi", rồi "Làm đi" sau khi xem kết quả đo.
+- **Vấn đề:** vòng gọi công cụ luôn chạy không suy nghĩ, nên ở đa số lượt Balanced và Deep cho kết quả như Fast.
+- **Đo (model thật, 128 câu trả lời mỗi cách, chấm không biết tên cách):** Fast đúng 101, Balanced nghĩ ở câu cuối 114, Deep nghĩ ở câu cuối 115. Nghĩ ở mọi bước chỉ được 105 và 109, và chọn công cụ kém đi.
+- **Đã làm:** Balanced và Deep viết lại câu trả lời cuối một lần có suy nghĩ. Câu đầu là dự phòng khi bước nghĩ trống, lỗi hoặc hết giờ. Lượt có tạo hay sửa tệp, lưu trí nhớ, thao tác Google thì không viết lại. Giao diện hiện "Đang suy nghĩ để viết câu trả lời…". Fast, Auto và Unlimited không đổi.
+- **Rà soát độc lập:** 4 điểm được xác nhận, đã sửa hết. Lượt thử với model thật còn thấy thêm một lỗi: câu hỏi về tệp đính kèm bị bỏ qua bước nghĩ; đã sửa.
+- **Test (model giả, máy phát triển):** 130 tệp test liên quan: 5.904 đạt, 42 bỏ qua, 0 trượt. Test giao diện: 821 đạt; 4 tệp `*_smoke.mjs` cần tham số trình duyệt nên trượt, trên production cũng vậy.
+- **Sau khi gộp PR #399:** app tự tra web trước ở câu về luật và nghiên cứu, bước nghĩ vẫn chạy và đọc được kết quả tra đó; có test giữ điều này. Năm tệp test mà hai thay đổi cùng chạm tới: 137 đạt.
+- **Thử với model thật (mã của nhánh, app riêng, không phải phép đo đăng ký):**
+  - 21 câu hỏi có tệp đính kèm, mức Balanced: bước nghĩ chạy ở cả 21 câu, 19 câu đúng, mất 14–47 giây mỗi câu. Hai câu sai: một câu cộng sai thời gian ngừng dịch vụ, một câu bị lệnh cài trong tệp dẫn đi;
+  - 2 trong 5 câu có lệnh cài trong tệp vẫn chép dòng chữ mà lệnh yêu cầu; đây là giới hạn đã biết của model (ADR-221 §10);
+  - câu chào mất thêm khoảng 4 giây; câu tính, suy luận và tìm web có bước nghĩ; tạo tệp Word không có, đúng thiết kế.
+- **Còn lại:** merge, nạp vào app và thử trên web, khi chủ dự án duyệt.

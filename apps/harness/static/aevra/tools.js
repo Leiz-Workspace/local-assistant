@@ -330,6 +330,7 @@ export function settleToolRecords(list, { stopped = false, code = null } = {}) {
 /** The waiting notice for an `event: status` frame, or "" when the frame is not a waiting state. */
 export function waitingText(payload) {
   if (payload?.state === "looking") return "Đang xem lại ảnh…";
+  if (payload?.state === "thinking") return "Đang suy nghĩ để viết câu trả lời…";
   if (!payload || payload.state !== "waiting") return "";
   return payload.holder === "tool" ? "Đang chờ: một công cụ đang chạy cho yêu cầu khác…" : "Đang chờ: model đang trả lời yêu cầu khác…";
 }
