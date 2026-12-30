@@ -338,6 +338,9 @@ def test_a_story_is_planned_before_its_scenes():
     middle, last = (writing.scene(220, 340, end) for end in (False, True))
     assert list(middle["properties"]) == ["doan"]
     assert list(last["properties"]) == ["doan", writing.ENDING]
+    # The story ends in the telling: 49 of 162 stopped at a line of speech (2026-12-30).
+    end = last["properties"][writing.ENDING]["items"]["pattern"]
+    assert re.search(end, "Cơn mưa đã tạnh.") and not re.search(end, "– Anh hứa sao?")
     pattern = without_east_asian(last)["properties"]["doan"]["items"]["pattern"]
     assert re.search(pattern, "Cơn mưa đêm nay.")
     assert not re.search(pattern, "- 'Ai?'") and not re.search(pattern, "mưa 雨")
@@ -609,10 +612,53 @@ def test_a_scene_told_again_is_drawn_once_more(monkeypatch):
         scenes[0],
         dict(doan=told_scene(0)),
         *scenes[1:],
+        scenes[4],
+        scenes[4],
+    )
+    heats = [item["temperature"] for item in core.asked]
+    # The last scene, too, is drawn again for its end, twice at most.
+    assert len(heats) == 10 and heats[4] > heats[3] and heats[9] == heats[8] > heats[7]
+    assert any("cái kết" in line for line in built[1]["review"])
+
+
+def test_a_last_scene_without_an_end_is_drawn_once_more(monkeypatch):
+    """The end that was told before is dropped as said twice; the second try has one."""
+    scenes = [dict(doan=told_scene(n)) for n in range(5)]
+    lost = scenes[4] | {writing.ENDING: [EVENTS[0]]}
+    built, core, _ = written(
+        monkeypatch,
+        "viết truyện ngắn về người chạy xe ôm",
+        pick("truyen-ngan"),
+        story_plan(),
+        *scenes[:4],
+        lost,
+        scenes[4] | {writing.ENDING: [END]},
+    )
+    assert built[1]["page"].rstrip().endswith(END)
+    assert not any("cái kết" in line for line in built[1]["review"])
+
+
+def test_a_scene_with_a_word_of_another_language_is_drawn_once_more(monkeypatch):
+    """ "Tiệm Bakery Bà Tư" (2026-12-30); a word of the outline is no such word."""
+    scenes = [dict(doan=told_scene(n)) for n in range(5)]
+    scenes[4][writing.ENDING] = [END]
+    mixed = dict(doan=[*told_scene(1), "Bà đứng trong tiệm Bakery nhìn ra đường."])
+    plan = story_plan()
+    plan["chi_tiet"][0]["ta"] = "một chiếc vali xanh"
+    scenes[2]["doan"].append("Anh đặt chiếc vali xuống hiên nhà.")
+    built, core, _ = written(
+        monkeypatch,
+        "viết truyện ngắn về người chạy xe ôm",
+        pick("truyen-ngan"),
+        plan,
+        scenes[0],
+        mixed,
+        *scenes[1:],
     )
     heats = [item["temperature"] for item in core.asked]
     assert len(heats) == 8 and heats[4] > heats[3]
-    assert any("cái kết" in line for line in built[1]["review"])
+    page = built[1]["page"]
+    assert "Bakery" not in page and "chiếc vali" in page
 
 
 def test_the_answer_of_a_choice_is_worked_out_first():

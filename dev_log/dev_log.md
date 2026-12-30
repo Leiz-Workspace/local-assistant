@@ -10353,7 +10353,10 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Sự cố:** một lượt test đã gọi CORE thật 24 lần (22:35–22:37), xen vào phép đo của phiên khác; phiên đó đã đánh dấu 6 ca. Phần mã gây ra việc này đã bỏ.
 - **Test:** nhóm test liên quan chia bốn phần: 12.832 đạt, 27 bỏ qua, 63 trượt. 60 là các lỗi đã ghi ở mục ADR-243; ba lỗi mới ở `test_doc_create_pdf_pptx.py` do test còn so với luật chữ cũ, đã sửa và chạy lại riêng thì đạt. Không chạy cả bộ test trên máy này.
 - **Test sau khi ghép với PR #396:** cùng nhóm test, bỏ test tích hợp và các test đã bị xóa: 11.117 đạt, 8 bỏ qua, 1 xfail, 56 trượt, cả 56 là lỗi cũ.
-- **Còn lại:** nạp lại CORE và thử trên app thật.
+- **Đã nạp** lúc 01:28 ngày 2026-12-30, commit `ee172327`. Thử một truyện và một bộ slide trên web: đều ra tệp, slide có lỗi trình bày rõ (ADR-249 §7).
+- **Sửa sau khi thử:** mười chỗ, đều đã đo với CORE (ADR-249 §7): một vòng tròn mỗi bộ slide, gỡ "[Outline]", ảnh không có chữ, biểu đồ chỉ đếm thứ tự thành danh sách, xưng hô trong họ, từ tiếng Anh lạc, đoạn kết là lời kể, cảnh cuối có lượt viết lại riêng.
+- **Test sau khi ghép PR #399:** nhóm test liên quan chia bốn phần, bỏ test tích hợp: 11.182 đạt, 8 bỏ qua, 56 trượt, cả 56 là lỗi cũ.
+- **Còn lại:** nạp lại CORE và thử trên app thật (chủ dự án đã duyệt).
 
 ## 2026-12-30 — Sửa ba lỗi nhỏ: tên không có nguồn, kết quả công cụ, câu trả lời khi tắt mạng
 

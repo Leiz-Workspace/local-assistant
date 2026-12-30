@@ -334,6 +334,22 @@ def test_a_chart_of_zeros_is_a_chart_without_figures():
     assert {cell for row in slide["table"][1:] for cell in row[1:]} == {"……"}
 
 
+def test_a_chart_that_only_counts_its_rows_is_a_list():
+    """Measured 2026-12-30: the stages of a butterfly were drawn as columns of 1, 2, 3 and 4."""
+    names = ["Trứng", "Ấu trùng", "Nhộng", "Bướm"]
+    plan = plan_of(chart_slide(body=rows(*zip(names, (1, 2, 3, 4)))))
+    told = "làm đúng 8 slide về vòng đời của bướm cho lớp 4"
+    for page in ("", "gồm 1, 2, 3 rồi 4 giai đoạn"):
+        kept, lines = deck_figures.with_given_figures(plan, told, read=page)
+        slide = kept["slides"][0]
+        assert (slide["layout"], slide["bullets"], lines) == ("bullets", names, [])
+        assert "chart" not in slide
+    # Figures of the user stay a chart.
+    told = "số đơn mỗi tuần (triệu đồng): 1, 2, 3, 4"
+    kept, _ = deck_figures.with_given_figures(plan, told)
+    assert "chart" in kept["slides"][0]
+
+
 def test_a_zero_nobody_said_is_not_a_figure():
     """Measured 2026-12-29: one month was given and the line fell to 0 for the others."""
     body = rows(("Tháng 11", 210), ("Tháng 10", 0), ("Tháng 9", 0))

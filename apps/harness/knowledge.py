@@ -60,9 +60,11 @@ DATE = re.compile(r"(?<![\d/])(\d{1,2})\s*(?:/|tháng)\s*(\d{1,2})(?!\d)")
 # Two words or more with capitals: "Kim Lân", "Tôn Thất Thuyết".
 NAME = re.compile(rf"(?<!\w)[{CAPITALS}][^\W\d_]*(?: [{CAPITALS}][^\W\d_]*)+(?!\w)")
 # Measured 2026-12-29: the writer put the marks of the evidence into an essay ("[S1]") and
-# "[Wikipedia]" behind ten points of a deck.
+# "[Wikipedia]" behind ten points of a deck; on 2026-12-30 "[Outline]", the list of slides it
+# was given, behind four.
 SOURCE_MARK = re.compile(
-    r"\s*\[(?:S?\d+(?:\s*,\s*S?\d+)*|(?:theo |nguồn:? ?)?wikipedia[^\]]*|nguồn[^\]]*)\]",
+    r"\s*\[(?:S?\d+(?:\s*,\s*S?\d+)*|(?:theo |nguồn:? ?)?wikipedia[^\]]*|nguồn[^\]]*"
+    r"|(?:the )?(?:deck )?outline|dàn ý|host note)\]",
     re.I,
 )
 # How much of a quote its correction keeps: a sentence whose fact is mended, not another one.

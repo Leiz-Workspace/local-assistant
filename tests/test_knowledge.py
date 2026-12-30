@@ -727,3 +727,13 @@ async def test_the_days_of_a_stage_in_a_title_are_written_from_the_page():
     )
     changes = await knowledge.checked(request(), core, found, said, NOW, {}, {})
     assert changes == [(said, right)]
+
+
+def test_the_list_of_slides_is_no_source():
+    """Four points of a deck ended in "[Outline]" (in the running app, 2026-12-30)."""
+    said = {
+        "bullets": ["Bướm non chờ cánh khô [Outline].", "Cây [dàn ý]", "Lá [ghi chú]"]
+    }
+    assert knowledge.corrected(said, {}) == {
+        "bullets": ["Bướm non chờ cánh khô.", "Cây", "Lá [ghi chú]"]
+    }

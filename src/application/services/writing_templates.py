@@ -507,12 +507,21 @@ def told_texts(least, most, pairs):
     return shape | {"items": items}
 
 
+def ending():
+    """The slot for the end of a story: the narrator's words, never a line of speech.
+
+    49 of 162 stories stopped at "Anh hứa sao?" or a line like it (counted 2026-12-30).
+    """
+    items = {"type": "string", "pattern": NO_SPEECH}
+    return texts(1, 2) | {"items": items}
+
+
 def scene(low, high, last, pairs=()):
     """The schema of one scene, with a slot of its own for the end of the story."""
     least = max(3, low // 90)
     shape = {"doan": told_texts(least, max(least + 4, high // 22), pairs)}
     if last:
-        shape[ENDING] = told_texts(1, 3, pairs)
+        shape[ENDING] = ending()
     return strict(shape)
 
 
@@ -662,7 +671,9 @@ def scene_task(template, plan, index, before, words, told=""):
     if last:
         return (
             text
-            + f' "{ENDING}" là một đến ba đoạn khép lại cả truyện, sau khi việc đã xong.'
+            + f' "{ENDING}" là một hai đoạn lời kể khép lại cả truyện, không phải lời thoại: '
+            "điều nhân vật muốn rốt cuộc được hay mất, họ thành ra thế nào, bằng việc và hình ảnh "
+            "cụ thể."
         )
     return text + " Dừng khi việc của cảnh này xong, không viết sang cảnh sau."
 
@@ -685,8 +696,7 @@ def scenes(count, low, high, pairs=()):
     slot = told_texts(least, max(least + 3, high // count // 25), pairs)
     # A slot of its own for the end: a scene that met its limit left the story hanging.
     return strict(
-        {f"canh_{number}": slot for number in range(1, count + 1)}
-        | {ENDING: told_texts(1, 3, pairs)}
+        {f"canh_{number}": slot for number in range(1, count + 1)} | {ENDING: ending()}
     )
 
 

@@ -429,6 +429,7 @@ ACTS = (
     "hứa với và mang đưa lấy giữ đến tới vào ra lên xuống ngồi đứng ngủ yêu thương lo tin bận mệt buồn vui đói khỏe ốm ngoan nghĩ gửi mua giúp"
 ).split()
 ADDRESS = re.compile(r"\b(?:em|cháu|con)\b", re.I)
+UNCLES = ("cậu", "dì", "mợ", "thím", "dượng")
 ELDERS = set("ông bà cụ cô chú bác dì thầy anh chị bố ba mẹ má".split())
 
 
@@ -676,6 +677,7 @@ def kin_of_teller(people, pairs, own, request):
     "mẹ" and "chú Phong". These words name kin and nothing else; "chị Mai" or "bà Hiên" may
     be how anybody calls the wife or the mother of the one who tells, and are left alone.
     """
+    kin = {}
     if request.isascii():
         request, plain = request.casefold(), fold
     else:
@@ -704,6 +706,12 @@ def kin_of_teller(people, pairs, own, request):
         if word == "cậu" and (type(age) is not int or age < GROWN + 2):
             # "Cậu Phong" of sixteen is a boy, no uncle.
             continue
+        side = fold(found[0])
+        kin[person["goi"]] = (
+            word,
+            "nội" if " noi" in side or word == "thím" else "ngoại",
+            age,
+        )
         pairs = [
             pair | dict(tu_xung="cháu", goi_nguoi_kia=word)
             if (pair["ai"], pair["voi"]) == (own, person["goi"])
@@ -712,7 +720,29 @@ def kin_of_teller(people, pairs, own, request):
             else pair
             for pair in pairs
         ]
-    return pairs
+    return [
+        pair | between_kin(kin.get(pair["ai"]), kin.get(pair["voi"])) for pair in pairs
+    ]
+
+
+def between_kin(me, other):
+    """The words two of the teller's kin have for each other, or nothing to change.
+
+    "Bà ngoại Tư" and "cậu Hải" of one teller are mother and son; in both stories told that way
+    (2026-12-29 and 2026-12-30) he called her "bà" and himself "cháu" or "cậu".
+    """
+    if not me or not other or me[1] != other[1]:
+        return {}
+    parents = {"bà": "mẹ", "ông": "bố"}
+    if (me[0] in parents) == (other[0] in parents):
+        return {}
+    elder, younger = (me, other) if me[0] in parents else (other, me)
+    ages = [age for age in (elder[2], younger[2]) if type(age) is int]
+    if len(ages) == 2 and ages[0] - ages[1] < GENERATION:
+        return {}
+    word = parents[elder[0]]
+    own_word, theirs = (word, "con") if elder is me else ("con", word)
+    return dict(tu_xung=own_word, goi_nguoi_kia=theirs)
 
 
 def by_teller(people, pairs, teller, request=""):
@@ -798,6 +828,31 @@ def told_names(text, people):
             text,
         )
     return text
+
+
+def said_names(line, people):
+    """A line of speech with the uncles and aunts of the teller under one title.
+
+    Told by a boy about "cậu Hải", the boy said "chú Hải" to his grandmother (2026-12-30).
+    What a wife or a mother calls him, "anh Hải" or "con Hải", is left alone.
+    """
+    for person in people:
+        right = person.get("thay_ke")
+        if right not in UNCLES:
+            continue
+        name = re.escape(bare_name(person))
+        for wrong in ("chú", "bác", "cô"):
+            named = re.sub(
+                rf"\b(?i:{wrong})(?= {name}\b)",
+                lambda match, right=right: (
+                    right.capitalize() if match[0][0].isupper() else right
+                ),
+                line,
+            )
+            if named != line:
+                # "Chú Hải mang về, chú bảo": the title alone is the same uncle.
+                line = put_right(named, wrong, right)
+    return line
 
 
 def fitting(pairs, pair, words):

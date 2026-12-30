@@ -33,10 +33,18 @@ LEAST_SECONDS = 45
 # Three real pictures beside a chat took 120-136 s (measured 2026-12-27 and 2026-12-29).
 DRAW_SECONDS = {"pptx": 220, "docx": 120}
 PROMPT_CHARS = 400
+# Words in quotes are painted into the picture (media_prompt), here misspelt: the cover of a deck
+# read "Vông Đìn Cà Buím" (2026-12-30).
+QUOTES = re.compile(r"[\"“”«»„]")
 COVER_PROMPT = (
-    "One wide, calm scene in Vietnam that shows the subject “{title}”, soft daylight, "
-    "clean illustration, no text"
+    "One wide, calm scene in Vietnam that shows the subject {title}, soft daylight"
 )
+# The look is chosen, not told: "suitable for a Grade 4 textbook cover" made the image model
+# paint the misspelt words of a book cover over the picture (2026-12-30).
+STYLES = {
+    "photo": "Realistic photograph.",
+    "drawing": "Clean, colourful illustration.",
+}
 # What fits beside a picture on one slide.
 MOST_POINTS, MOST_POINT_CHARS = 8, 520
 # Two columns that are set against each other stay two columns: joined under one title, "Nên làm
@@ -64,8 +72,9 @@ TASK = (
     "Host task: choose which parts of the file below get an illustration that the host will "
     "draw. Choose at most {most} parts, the ones a picture helps most, spread over the file. "
     "For each give its number and a description in English of one concrete scene or object "
-    "that shows what that part is about: the subject, the place, the light and the style, at "
-    "most 50 words. The file is for readers in Vietnam: unless it is about another country, "
+    "that shows what that part is about: the subject, the place and the light, at most 50 words, "
+    "and its style. It is one single scene, never panels, steps or a series side by side, and "
+    "it never says what the picture is for (a cover, a book, a slide, a lesson). The file is for readers in Vietnam: unless it is about another country, "
     'name the people as Vietnamese and the place as in Vietnam, and never write "diverse" '
     "or a mix of ethnicities. Keep the real subject of the file (a place, a dish, a job) in every "
     "description, an animal or a plant where it really lives. Tiny things, as the eggs of an "
@@ -164,10 +173,11 @@ async def choose(tools, plan, options, most, seconds=CHOICE_SECONDS):
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["part", "description"],
+                    "required": ["part", "description", "style"],
                     "properties": {
                         "part": {"enum": [str(number + 1) for number in options]},
                         "description": {"type": "string", "maxLength": PROMPT_CHARS},
+                        "style": {"enum": list(STYLES)},
                     },
                 },
             }
@@ -186,11 +196,12 @@ async def choose(tools, plan, options, most, seconds=CHOICE_SECONDS):
     for item in json.loads(raw)["pictures"]:
         text = " ".join(str(item["description"]).split())
         if text:
-            chosen.setdefault(int(item["part"]) - 1, text[:PROMPT_CHARS])
+            text = f"{text[:PROMPT_CHARS].rstrip(' .')}. {STYLES[item['style']]}"
+            chosen.setdefault(int(item["part"]) - 1, text)
     if plan.get("design") and 0 in options and 0 not in chosen:
         # Not one page with a picture less: the last one gives way to the cover.
         chosen = dict(sorted(chosen.items())[: most - 1])
-        chosen[0] = COVER_PROMPT.format(title=plan["title"])
+        chosen[0] = f"{COVER_PROMPT.format(title=plan['title'])}. {STYLES['drawing']}"
     return sorted(chosen.items())[:most]
 
 
@@ -201,7 +212,9 @@ async def draw(tools, call, kind, chosen):
         async with asyncio.timeout(seconds_left(call, DRAW_SECONDS[kind])):
             for number, description in chosen:
                 try:
-                    media, _ = await image_tool.drawn_media(tools, description)
+                    media, _ = await image_tool.drawn_media(
+                        tools, QUOTES.sub("", description)
+                    )
                 except image_tool.CreationFailure as error:
                     LOGGER.warning(
                         "file_picture_failed tool_call_id=%s kind=%s code=%s",

@@ -36,12 +36,15 @@ OTHER = "khac"
 PICK_SECONDS, WRITE_SECONDS, BOOK_SECONDS = 30, 150, 700
 # A story or a poem read flat at temperature zero; facts and school work stay at zero.
 FREE = 0.7
-# A scene that came out too short, or told again, is drawn once more a little warmer.
+# A scene that came out too short, or told again, or the last one without an end, is drawn once
+# more a little warmer.
 FREER = 0.9
 SCENE_TAIL = 90
 # A scene is written once more when more of its telling than this was told before, at most this
 # many times in one story; one more scene takes some 11 s.
 ECHO_MOST, ECHO_TRIES = 0.06, 2
+# So is a scene with words of another language; one such word weighs as much as this share.
+STRAY_WEIGHT, STRAY_TRIES = 0.05, 2
 POEM_TRIES = 4
 # A paired poem: lines asked for at once, askings, and pairs CORE chooses from.
 FREE_LOOKS = ("truyen", "tho", "kich")
@@ -256,7 +259,9 @@ class Writer:
                     item[key] = story_speech.told_names(text, plan[writing.PEOPLE])
         title = writing.clean_title(plan["title"])
         facts, missing = writing.clean_facts(self.template, plan, self.source)
-        lines, seen, ends, again = [], [], False, ECHO_TRIES
+        lines, seen, ends = [], [], False
+        again, odd = ECHO_TRIES, STRAY_TRIES
+        known = f"{self.request} {json.dumps(plan, ensure_ascii=False)}"
         for index in range(count):
             last = index + 1 == count
             schema = writing.scene(
@@ -264,7 +269,9 @@ class Writer:
             )
             before = " ".join(" ".join(lines).split()[-SCENE_TAIL:])
             best = None
-            for heat in (None, FREER):
+            # The last scene has tries of its own: with those of the story spent before it, its
+            # end repeated 12 to 16 % in five of eight stories (measured 2026-12-30).
+            for heat in (None, FREER, FREER) if last else (None, FREER):
                 text = writing.scene_task(
                     self.template,
                     plan,
@@ -286,23 +293,28 @@ class Writer:
                 body = [line for key in answer for line in answer[key]]
                 if by_one:
                     body = [
-                        line
+                        story_speech.said_names(line, plan[writing.PEOPLE])
                         if line.startswith("–")
                         else story_speech.told_names(line, plan[writing.PEOPLE])
                         for line in story_speech.one_teller(body)
                     ]
                 told = writing.story_lines(writing.plain_list(body), marks)
-                whole = writing.word_count(told) >= low / count * 0.5
+                closed = not last or writing.told_end(told, answer[writing.ENDING])
+                whole = closed and writing.word_count(told) >= low / count * 0.5
                 share = story_echo.echo(told, lines)
-                # A whole scene before a short one, then the one that repeats less.
-                rank = (whole, -share if whole else writing.word_count(told))
+                strays = story_echo.strays(told, known)
+                # A whole scene before a short one, then the one that repeats less and has
+                # fewer words of another language.
+                cost = share + STRAY_WEIGHT * len(strays)
+                rank = (whole, closed, -cost if whole else writing.word_count(told))
                 if best is None or rank > best[2]:
                     best = told, marks, rank
-                    ends = last and writing.told_end(told, answer[writing.ENDING])
-                if whole and (share <= ECHO_MOST or not again):
+                    ends = last and closed
+                mixed = bool(strays and odd)
+                if whole and not mixed and (share <= ECHO_MOST or not (again or last)):
                     break
-                if whole and heat is None:
-                    again -= 1
+                if whole and heat is None and not last:
+                    odd, again = (odd - 1, again) if mixed else (odd, again - 1)
             lines, seen = [*lines, *best[0]], best[1]
         if not ends:
             self.notes.append(

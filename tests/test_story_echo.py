@@ -1,5 +1,7 @@
 """ADR-249: a story that tells the same thing over is seen, and told to CORE."""
 
+import pytest
+
 from src.application.services import story_echo
 from src.application.services import writing_templates as writing
 
@@ -52,3 +54,25 @@ def test_a_scene_goes_on_from_what_has_happened():
     # The same room: nobody comes in again. Another place is set as before.
     assert "Vẫn ở nơi cũ" in second
     assert "Vẫn ở nơi cũ" not in writing.so_far(PLOT, 2)
+
+
+@pytest.mark.parametrize(
+    "line, known, found",
+    [
+        (
+            "Lưỡi dao ấy sharper than any knife trong bếp",
+            "",
+            ["any", "knife", "sharper"],
+        ),
+        ("– Bà Six bảo con đi rồi", "", ["six"]),
+        ("Ánh đèn trong tiệm Bakery tắt dần", "", ["bakery"]),
+        ("Anh kéo chiếc vali, logo đã mờ", "chiếc vali có logo", []),
+        ("Khuya, ngoe nguẩy quanh xoong nghi ngút khoai", "", []),
+        ("She sharpened the knife and walked home", "", []),
+    ],
+)
+def test_words_of_another_language_are_found_in_a_story(line, known, found):
+    """Three of three stories had one (2026-12-30); a story in English is left alone."""
+    rest = " và rồi mọi người lại ngồi xuống ăn cơm cùng nhau" * 9
+    told = [line + ("" if line.startswith("She") else rest)]
+    assert story_echo.strays(told, known) == found

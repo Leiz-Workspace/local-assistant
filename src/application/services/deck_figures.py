@@ -216,6 +216,17 @@ class Given:
         )
 
 
+def only_order(chart):
+    """True for a chart whose figures only count its rows: 1, 2, 3, 4.
+
+    The stages of a butterfly were drawn as four rising columns (measured 2026-12-30).
+    """
+    values = [row["values"] for row in chart["rows"]]
+    return len(values) >= FEWEST_ROWS + 1 and values == [
+        [number] for number in range(1, len(values) + 1)
+    ]
+
+
 def with_given_figures(plan, text, sample=False, read=""):
     """(plan, lines for the answer): only figures the text gives stay in a chart.
 
@@ -250,6 +261,13 @@ def with_given_figures(plan, text, sample=False, read=""):
             for row in chart["rows"]
             if None not in row["values"] and all(map(known, row["values"]))
         ]
+        if only_order(chart) and not all(
+            given.holds(row["values"][0], unit) for row in chart["rows"]
+        ):
+            kept = {key: slide[key] for key in ("title", "notes") if key in slide}
+            names = [row["name"] for row in chart["rows"]]
+            plan["slides"][place] = dict(layout="bullets", bullets=names, **kept)
+            continue
         whole = sum(row["values"][0] or 0 for row in chart["rows"])
         if not any(value for row in chart["rows"] for value in row["values"]):
             # Nothing but zeros is how the model writes "not known" (measured 2026-12-29).

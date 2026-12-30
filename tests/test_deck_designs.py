@@ -447,6 +447,29 @@ def test_what_does_not_come_again_is_no_ring():
     assert ask_shows(dict(slide_1=said))[0]["slides"][0]["show"] == "plain"
 
 
+@pytest.mark.parametrize("found", [None, 2])
+def test_a_deck_has_one_ring(found):
+    """In the running app (2026-12-30) six of eight slides were rings."""
+    slides = [
+        dict(layout="bullets", title=f"Giai đoạn {n}", bullets=["Một", "Hai", "Ba"])
+        for n in range(4)
+    ]
+    if found is not None:
+        slides[found]["show"] = "cycle"
+    said = dict(
+        after_last="first_again",
+        other_order="wrong",
+        show="cycle",
+        icons=[["leaf", "sun"]] * 3,
+    )
+    plan = dict(title="Bướm", slides=slides)
+    answer = {f"slide_{n + 1}": said for n in range(4)}
+    richer = deck_shows.shown(plan, dict(enumerate(slides)), answer)
+    shows = [slide["show"] for slide in richer["slides"]]
+    kept = found or 0
+    assert shows == ["cycle" if n == kept else "plain" for n in range(4)]
+
+
 def test_a_slide_with_icons_is_no_bare_list_and_six_parts_are_no_branches():
     plain_points = ["Khóa vòi khi đánh răng", "Tắm nhanh", "Tưới cây", "Báo ống rò"]
     rows = [bullets(f"Trang {n}", plain_points, icons=NAMES) for n in range(5)]

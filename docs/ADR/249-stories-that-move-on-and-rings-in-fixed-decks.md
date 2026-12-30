@@ -1,6 +1,6 @@
 # ADR-249 — Truyện bớt lặp, vòng tròn khi đã định số trang, lời tả ảnh rõ hơn
 
-- **Trạng thái:** chủ dự án đã duyệt merge 2026-12-30; chưa nạp vào app
+- **Trạng thái:** đã merge (PR #397) và chạy trong app từ 01:28 ngày 2026-12-30; phần 7 chưa merge
 - **Ngày:** 2026-12-29
 - **Liên quan:** ADR-243 (truyện, đối chiếu), ADR-247 (vòng tròn, ảnh), ADR-233 (ảnh minh họa)
 
@@ -53,3 +53,35 @@ Vòng tròn khi đã định số trang: sáu bộ đã lưu về chu trình (m�
 ## 6. Quay lui
 
 Không có cờ mới, không đổi dữ liệu. Quay lui bằng cách hoàn lại commit rồi nạp lại CORE.
+
+## 7. Thử trên app thật và phần sửa thêm
+
+Ngày 2026-12-30, một truyện và một bộ slide làm trên giao diện web:
+
+- Truyện kể bằng lời Minh: 85 giây, lời kể lặp 3,4%, không cảnh nào dựng lại từ đầu. Lỗi: cậu Hải và bà Tư, hai mẹ con, xưng "bà – cháu"; có một câu tiếng Anh; chưa có cái kết (app đã báo).
+- Slide vòng đời của bướm, đúng 8 trang: 308 giây, vòng tròn thay một trang như thiết kế. Lỗi: sáu trang thành vòng tròn; "[Outline]" ở bốn ý; ảnh bìa có chữ vẽ sai; chỉ vẽ được hai trên bốn ảnh vì một ảnh mất 142 giây.
+
+Các lỗi này có từ trước quyết định ở phần 2. Sửa lần một, đo lại với CORE lúc 04:22–04:33 cùng ngày bằng hai truyện và ba bộ slide:
+
+1. Mỗi bộ slide nhiều nhất một vòng tròn, ưu tiên trang mà app đã tìm ra. Đo: cả ba bộ có đúng một vòng tròn.
+2. Tên mục trong lời giao việc ("Outline", "dàn ý") bị ghi như một nguồn thì được gỡ khỏi tệp. Đo: không còn trong cả ba bộ.
+3. Lời vẽ ảnh cho tệp không còn dấu ngoặc kép, vì chữ trong ngoặc được vẽ vào ảnh. Đo: chưa đủ, ảnh vẫn có chữ (xem dưới).
+4. Hai người thân của người kể cũng là người thân của nhau: ông bà ngoại với cậu, dì là "bố, mẹ – con"; bên nội với thím cũng vậy. Đo: đúng ở cả hai truyện.
+
+Bộ thứ ba vẽ đủ 3/3 ảnh, mỗi ảnh 31–56 giây. Hai bộ đầu không có ảnh vì bản thử thiếu đường dẫn tới bộ lọc an toàn, không phải lỗi của app. Lời kể lặp 8,1% và 5,5%: truyện của Minh vẫn trên mức 6%.
+
+Lần đo này lộ ba lỗi nữa. Sửa rồi đo lại lúc 05:03–05:11 bằng một bộ slide và hai truyện, trên mã đã ghép PR #398:
+
+5. Lời vẽ nói ảnh dùng để làm gì ("suitable for a Grade 4 cover") làm model vẽ chữ của bìa sách. CORE giờ chỉ tả một cảnh, không chia khung; kiểu ảnh là lựa chọn "photo" hoặc "drawing", harness ghi thành câu. Đo: 3/3 ảnh không có chữ.
+6. Biểu đồ chỉ đếm thứ tự (1, 2, 3, 4) thành danh sách, trừ khi người dùng đưa các số đó. Đo: bộ mới không có biểu đồ loại này; trang thứ tự là trang vòng tròn.
+7. Từ không viết được bằng âm tiết tiếng Việt và không có trong yêu cầu hay dàn ý ("Bà Six", "tiệm Bakery") làm cảnh được viết lại, nhiều nhất hai cảnh mỗi truyện. Từ mượn như "nilon" cũng có thể làm viết lại một lần, không làm mất từ đó. Đo: không còn từ tiếng Anh ở cả hai truyện, chỉ có "nilon"; mỗi truyện 103–110 giây (lần trước 85–87 giây).
+
+Lời kể lặp ở lần đo này: 3,2% và 1,0%.
+
+Còn hai lỗi truyện, sửa tiếp trên mã đã ghép PR #399 và đo bằng bốn truyện (12:49–13:05):
+
+8. Đoạn kết là lời kể. Trong 162 truyện đã lưu, 49 truyện dừng ở một câu thoại ("Anh hứa sao?") và 11 truyện mất đoạn kết. Ô kết giờ chỉ nhận lời kể, và cảnh cuối thiếu kết thì được viết lại. Đo: cả bốn truyện của lượt cuối có đoạn kết là lời kể, nói rõ chuyện thành ra thế nào.
+9. Cậu, dì, mợ, thím, dượng của người kể giữ một cách gọi cả trong lời thoại: "chú Hải" thành "cậu Hải". "Con Hải", "anh Hải" giữ nguyên. Đo: không còn trong bốn truyện có người cậu.
+10. Cảnh cuối có lượt viết lại riêng, nhiều nhất hai lần. Trước đó truyện dùng hết lượt ở các cảnh đầu, nên cảnh cuối lặp 12–16% ở năm trên tám truyện vẫn được giữ. Đo cùng bốn yêu cầu, trước và sau: 8,5; 7,1; 8,5; 6,0% thành 6,5; 2,7; 1,9; 6,4%. Mỗi truyện 106–135 giây (trước 83–128 giây).
+
+Chưa sửa: lời thoại đôi khi nhầm người nói; ảnh đôi khi sai tỉ lệ (con sâu to bằng cánh tay trẻ em); mỗi yêu cầu chỉ đo một lượt nên con số còn dao động. Chưa thử trên app.

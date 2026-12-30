@@ -175,6 +175,58 @@ def test_kin_words_of_the_user_beat_those_of_core_for_the_teller(request_text):
     assert ("bà Sáu", "cậu Phong", "mẹ", "con") in pairs
 
 
+MOTHER_AND_SON = [
+    dict(ai="bà Tư", voi="cậu Hải", tu_xung="bà", goi_nguoi_kia="cháu"),
+    dict(ai="cậu Hải", voi="bà Tư", tu_xung="cháu", goi_nguoi_kia="bà"),
+]
+
+
+@pytest.mark.parametrize(
+    "request_text, years, changed",
+    [
+        ("kể bằng lời của Minh về bà ngoại Tư và cậu Hải", 38, True),
+        ("ke bang loi cua Minh ve ba ngoai Tu va cau Hai", 38, True),
+        # A grandmother of the one side and an uncle of the other are no mother and son.
+        ("kể bằng lời của Minh về bà nội Tư và cậu Hải", 38, False),
+        ("kể bằng lời của Minh về bà Tư hàng xóm và cậu Hải", 38, False),
+        ("kể bằng lời của Minh về bà ngoại Tư và anh Hải", 38, False),
+        ("kể bằng lời của Minh về bà ngoại Tư và cậu Hải", 66, False),
+    ],
+)
+def test_two_of_the_kin_of_a_teller_are_kin_to_each_other(request_text, years, changed):
+    """In the running app (2026-12-30) an uncle called his own mother "bà"."""
+    people = [
+        dict(ten="Minh", goi="Minh", tuoi=15),
+        dict(ten="Tư", goi="bà Tư", tuoi=72),
+        dict(ten="Hải", goi="cậu Hải", tuoi=years),
+    ]
+    pairs = story_speech.kin_of_teller(people, MOTHER_AND_SON, "Minh", request_text)
+    said = [(pair["tu_xung"], pair["goi_nguoi_kia"]) for pair in pairs]
+    plain = [("bà", "cháu"), ("cháu", "bà")]
+    assert said == ([("mẹ", "con"), ("con", "mẹ")] if changed else plain)
+
+
+@pytest.mark.parametrize(
+    "line, right",
+    [
+        ("– Chú Hải mang về, chú bảo bà cần.", "– Cậu Hải mang về, cậu bảo bà cần."),
+        ("– Cháu nhớ lời chú Hải nhé.", "– Cháu nhớ lời cậu Hải nhé."),
+        ("– Con Hải thích ăn bánh.", "– Con Hải thích ăn bánh."),
+        ("– Anh Hải về rồi, chú ạ.", "– Anh Hải về rồi, chú ạ."),
+        ("– Chú Hảinh hay bác Tám đấy?", "– Chú Hảinh hay bác Tám đấy?"),
+        ("– Bác Tư bán bánh.", "– Bác Tư bán bánh."),
+    ],
+)
+def test_an_uncle_has_one_title_in_speech(line, right):
+    """Told about "cậu Hải", the boy said "chú Hải" to his grandmother (2026-12-30)."""
+    people = [
+        dict(ten="Minh", goi="Minh", ke=True),
+        dict(ten="Tư", goi="bà Tư", thay_ke="bà"),
+        dict(ten="Hải", goi="cậu Hải", thay_ke="cậu"),
+    ]
+    assert story_speech.said_names(line, people) == right
+
+
 def test_a_title_anybody_may_use_changes_no_pair():
     names, pairs = lan_tells("kể bằng lời của Lan về mẹ là bà Sáu và chú Phong")
     assert ("Lan", "bà Sáu", "con", "mẹ") in pairs and names[2] == "chú Phong"
@@ -355,20 +407,21 @@ PAIRS = [
 def test_every_line_names_its_speaker_before_its_words(last):
     """The label holds both words; the narrator's part has no place for speech."""
     parts = writing_templates.scene(220, 340, last, PAIRS)["properties"]
-    for part in parts.values():
-        stretch = part["items"]["properties"]
-        assert list(stretch) == [story_speech.TOLD, story_speech.SAID]
-        said = stretch[story_speech.SAID]["items"]["properties"]
-        assert list(said) == [story_speech.VOICE, story_speech.WORDS]
-        assert said[story_speech.VOICE]["enum"] == [
-            "Bà cụ nói với Lan (mẹ – con)",
-            "Lan nói với Bà cụ (con – mẹ)",
-            story_speech.SOMEONE,
-        ]
-        telling = without_east_asian(stretch[story_speech.TOLD])["pattern"]
-        assert re.search(telling, "Trời tối dần, gió nổi lên.")
-        for line in ("– Con về đây.", "Bà gọi: - Lan ơi.", "Bà nói 你好."):
-            assert not re.search(telling, line)
+    # The end is told, not said.
+    assert all("properties" not in parts[key]["items"] for key in set(parts) - {"doan"})
+    stretch = parts["doan"]["items"]["properties"]
+    assert list(stretch) == [story_speech.TOLD, story_speech.SAID]
+    said = stretch[story_speech.SAID]["items"]["properties"]
+    assert list(said) == [story_speech.VOICE, story_speech.WORDS]
+    assert said[story_speech.VOICE]["enum"] == [
+        "Bà cụ nói với Lan (mẹ – con)",
+        "Lan nói với Bà cụ (con – mẹ)",
+        story_speech.SOMEONE,
+    ]
+    telling = without_east_asian(stretch[story_speech.TOLD])["pattern"]
+    assert re.search(telling, "Trời tối dần, gió nổi lên.")
+    for line in ("– Con về đây.", "Bà gọi: - Lan ơi.", "Bà nói 你好."):
+        assert not re.search(telling, line)
 
 
 def test_only_the_words_reach_the_page():
