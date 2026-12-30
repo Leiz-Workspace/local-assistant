@@ -10,6 +10,7 @@ import {
   approvalDialog,
   cancelGpuJob,
   clockText,
+  composerHoldNote,
   composerPauseNote,
   corePaused,
   decideGpuJob,
@@ -70,6 +71,16 @@ test("the paused banner names the job and the expected return time", () => {
   assert.equal(nextGpuPoll(value), ACTIVE_POLL_MS);
 });
 
+test("the box says what becomes of a message during a pause, with the time when it is known", () => {
+  const paused = state({ mode: "paused", job_kind: "video", expected_end: END });
+  const clock = clockText(Date.parse(END));
+  assert.match(composerHoldNote(paused), new RegExp(`${clock}.*sẽ chờ và tự gửi`));
+  assert.match(composerHoldNote(paused, true), new RegExp(`^Tin nhắn đang chờ.*${clock}`));
+  assert.doesNotMatch(composerHoldNote(state({ mode: "paused" }), true), /lúc|null|NaN/);
+  assert.match(composerHoldNote(state({ mode: "failed" }), true), /chưa chạy lại được/);
+  for (const shared of [state({ mode: "shared" }), null, undefined]) assert.equal(composerHoldNote(shared, true), null);
+});
+
 test("pausing, resuming, an unknown end and a failed resume each have their own text", () => {
   assert.match(gpuBanner(state({ mode: "pausing", job_kind: "image_edit" })).text, /Đang tạm dừng CORE để nhường GPU cho sửa ảnh/);
   assert.match(gpuBanner(state({ mode: "resuming" })).text, /Đang khởi động lại CORE/);
@@ -77,7 +88,7 @@ test("pausing, resuming, an unknown end and a failed resume each have their own 
   const failed = gpuBanner(state({ mode: "failed" }));
   assert.equal(failed.tone, "error");
   assert.match(failed.text, /llama-resume core/);
-  assert.match(composerPauseNote(state({ mode: "failed" })), /chưa gửi tin nhắn/);
+  assert.match(composerPauseNote(state({ mode: "failed" })), /chưa làm được việc này/);
   assert.equal(clockText(NaN), null);
 });
 
@@ -183,7 +194,9 @@ test("app.js wires the banner, the composer note and the card flow", () => {
   const source = fs.readFileSync(new URL("../apps/harness/static/aevra/app.js", import.meta.url), "utf8");
   assert.match(source, /from "\.\/gpu_jobs\.js"/);
   assert.match(source, /status\?\.gpu\?\.exclusive_jobs === true\) startGpuPoll\(\)/);
-  assert.match(source, /composer\.setReadOnly\(lock \? lockNote\(lock\) : composerPauseNote\(gpuState\)\)/);
+  // A pause does not lock the box: a message sent now waits in it.
+  assert.match(source, /composer\.setReadOnly\(lock \? lockNote\(lock\) : null\)/);
+  assert.match(source, /composer\.setPause\(composerHoldNote\(gpuState\)\)/);
   assert.match(source, /decideGpuJob\(gpuClient, job, review, approved \? "approve" : "reject"\)/);
   // A failed poll keeps the last state, so a paused CORE never unlocks the composer.
   assert.match(source, /next = gpuState;/);

@@ -248,7 +248,8 @@ def test_chat_stream_queues_project_files_only_after_it_holds_the_slot():
 
     source = inspect.getsource(routes.chat_stream)
     events = source.index("async def events():")
-    acquire = source.index("await service.admission.acquire()")
+    # The slot is taken by the frames that tell the waiting client its place (ADR-203 §51).
+    acquire = source.index("slot_frames(request, service.admission")
     queued = source.index("await queue_project_index(request, owner, body)")
     assert events < acquire < queued
     assert source.index("acquired = True") < queued

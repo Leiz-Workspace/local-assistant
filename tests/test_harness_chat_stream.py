@@ -448,6 +448,126 @@ def test_stream_waits_for_admission_and_reports_busy(
     assert inference.calls == []
 
 
+class RawTurn:
+    """One /chat/stream request over raw ASGI: every frame as it is sent, and a disconnect."""
+
+    def __init__(self, app, headers):
+        body = json.dumps({"messages": [{"role": "user", "content": "Hi"}]}).encode()
+        self.leave, self.messages, delivered = asyncio.Event(), [], []
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": STREAM,
+            "raw_path": STREAM.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"host", b"127.0.0.1:7090"),
+                (b"authorization", headers["Authorization"].encode()),
+                (b"content-type", b"application/json"),
+            ],
+            "client": ("127.0.0.1", 49001),
+            "server": ("127.0.0.1", 7090),
+        }
+
+        async def receive():
+            if not delivered:
+                delivered.append(True)
+                return {"type": "http.request", "body": body, "more_body": False}
+            await self.leave.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            self.messages.append(message)
+
+        self.call = asyncio.create_task(app(scope, receive, send))
+
+    @property
+    def places(self):
+        """The ``ahead`` of every queued status frame so far."""
+        return [
+            json.loads(data)["ahead"]
+            for event, data in self.events
+            if event == "status" and json.loads(data)["state"] == "queued"
+        ]
+
+    @property
+    def events(self):
+        return frames(b"".join(row.get("body", b"") for row in self.messages).decode())
+
+    async def until(self, places):
+        """Wait until the turn has been told exactly these places."""
+        async with asyncio.timeout(5):
+            while self.places != places:
+                await asyncio.sleep(0.005)
+
+
+@pytest.mark.asyncio
+async def test_waiting_streams_start_at_once_and_tell_their_place(
+    auth_settings, tmp_path
+):
+    """Headers and the place go out before the slot is free; a turn that leaves frees its place."""
+    inference = FixtureInference()
+    app = compose(FastAPI(), inference=inference, asset_root=fixture_assets(tmp_path))
+    async with app.router.lifespan_context(app):
+        admission = app.state.product_harness.admission
+        await admission.acquire()
+        first = RawTurn(app, bearer(auth_settings))
+        await first.until([1])
+        second = RawTurn(app, bearer(auth_settings))
+        await second.until([2])
+        assert first.messages[0]["type"] == "http.response.start"
+        assert first.messages[0]["status"] == 200 and inference.calls == []
+        # An older page still gets the waiting frame it knows, first.
+        assert first.events[0] == (
+            "status",
+            json.dumps({"state": "waiting", "holder": "inference"}),
+        )
+        first.leave.set()
+        await asyncio.wait_for(first.call, 5)
+        await second.until([2, 1])
+        admission.release()
+        await asyncio.wait_for(second.call, 5)
+        assert second.places == [2, 1, 0]
+        assert second.events[-1] == ("message", "[DONE]")
+        assert first.places == [1] and len(inference.calls) == 1
+        assert not admission.locked() and admission._queue == []
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_stream_is_never_silent_for_long(
+    auth_settings, tmp_path, monkeypatch
+):
+    """The place is repeated, so a tunnel does not cut the stream."""
+    assert routes.QUEUE_FRAME_SECONDS <= 20 and routes.ADMISSION_SECONDS == 300
+    monkeypatch.setattr(routes, "QUEUE_FRAME_SECONDS", 0.02)
+    inference = FixtureInference()
+    app = compose(FastAPI(), inference=inference, asset_root=fixture_assets(tmp_path))
+    async with app.router.lifespan_context(app):
+        admission = app.state.product_harness.admission
+        await admission.acquire()
+        turn = RawTurn(app, bearer(auth_settings))
+        async with asyncio.timeout(5):
+            while len(turn.places) < 3:
+                await asyncio.sleep(0.005)
+        admission.release()
+        await asyncio.wait_for(turn.call, 5)
+    assert set(turn.places[:-1]) == {1} and turn.places[-1] == 0
+
+
+def test_a_free_slot_sends_no_status_frame(auth_settings, tmp_path):
+    with client_for(tmp_path, FixtureInference()) as client:
+        response = client.post(
+            STREAM,
+            headers=bearer(auth_settings),
+            json={"messages": [{"role": "user", "content": "Hi"}]},
+        )
+    assert "status" not in [event for event, _ in frames(response.text)]
+
+
 @pytest.mark.asyncio
 async def test_stream_disconnect_cancels_upstream_and_releases_admission(
     auth_settings, tmp_path, caplog

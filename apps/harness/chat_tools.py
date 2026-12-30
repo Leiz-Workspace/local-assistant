@@ -484,6 +484,11 @@ def status_frame(holder):
     return sse(dict(state="waiting", holder=holder), event="status")
 
 
+def queued_frame(ahead):
+    """Encode the ``event: status`` frame with the number of requests before this turn (0: its turn)."""
+    return sse(dict(state="queued", ahead=ahead), event="status")
+
+
 def looking_frame(done=False):
     """Encode the ``event: status`` frame that shows, then clears, "looking at the picture"."""
     return sse(dict(state="looked" if done else "looking"), event="status")

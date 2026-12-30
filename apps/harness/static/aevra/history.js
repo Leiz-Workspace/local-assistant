@@ -66,14 +66,23 @@ export function connectorDecisionNote(answer) {
   return lines.length ? ["[Host: this turn stopped for the owner's approval of Google actions. Outcome:]", ...lines].join("\n") : "";
 }
 
-/** The text an answer contributes as history: its own text when done or stopped, else a connector decision note. */
+/**
+ * Whether an answer failed after some text, whatever the reason: that text still stands and can be
+ * continued. A turn that stopped at an approval card has its own note instead.
+ */
+export function cutAnswer(answer) {
+  return answer?.role === "assistant" && answer.status === "error" && Boolean(answer.error) && answer.error !== "approval_required" && Boolean(answer.content?.trim());
+}
+
+/** The text an answer contributes as history: its own text when done, stopped or cut, else a connector decision note. */
 export function answerContent(answer) {
   if (answer?.role !== "assistant") return "";
   if ((answer.status === "done" || answer.status === "stopped") && answer.content?.trim()) return answer.content;
+  if (cutAnswer(answer)) return answer.content;
   return connectorDecisionNote(answer);
 }
 
-/** Whether an answer completes its question as history: done or stopped with text, or decided connector cards. */
+/** Whether an answer completes its question as history: text of its own, or decided connector cards. */
 function sendableAnswer(answer) {
   return Boolean(answerContent(answer));
 }

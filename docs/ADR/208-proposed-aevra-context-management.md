@@ -90,7 +90,7 @@ A request whose `compact.summary` has at least one `assistant_note` is treated a
 
 ### 3.6 Resource bounds
 
-- `/context/compact` holds the **foreground** CORE slot. It therefore preempts a P2 memory job exactly as a chat does, and that job is retried once.
+- `/context/compact` holds the **foreground** CORE slot. It therefore preempts a P2 memory job exactly as a chat does, and that job is retried (ADR-207 §7.2).
 - `/context/usage` takes **no** admission. llama-server answers `/apply-template` and `/tokenize` on HTTP threads without a slot. The endpoint runs one computation per owner: a newer call cancels the running one, which answers `409 context_usage_superseded` (a plain handler is not cancelled when its client aborts, so the latest measurement, the one a send waits for, wins). It writes nothing: an extractive-compact `history_policy` gets a dry archive that returns metadata without storing, and no summary cache is passed.
 - `/context/compact` checks with token counts (no slot) that something is left to summarize before it waits for admission, so a `compact_nothing` never preempts a P2 memory job.
 - Bodies are limited to `bounded_json` 256 KiB.
@@ -254,7 +254,11 @@ It is taken when `compact is not None`. With a `history_policy` as well, it rais
 5. The report keeps every schema-1 key the stream reads, with these changes and additions:
    - `strategy: "compact-v3"`;
    - `compact: {"summary_tokens": int|None, "covered_pairs": int, "summary_sha256": hex|None}`;
-   - `fallback_dropped_pairs: int`.
+   - `fallback_dropped_pairs: int`. It counts complete pairs before the user's current question; the tool rows, drafts and host reminders of an agent turn are no pairs (2026-12-30).
+
+   Agent steps and the answer stream report it without `compact` too: there it counts only the pairs dropped for lack of room, never the ones outside the 11-pair window.
+
+   An agent step counts the tool list too, as a fixed allowance from its size (`inference.tool_tokens`), because `/apply-template` gets only the messages. The allowance is a high guess, so it may cost old pairs but never the turn's own content: when evidence or the message would be lost, or CORE refuses the prompt, the step is sent again with the current turn only (ADR-212 §17). When a step of an agent turn drops pairs, the stream sends one `event: notice` `{"kind": "host_notice", "code": "history_left_out"}` for the turn.
 
 `inspect_context` keeps returning `UNSUPPORTED` for this path. It is not changed.
 
@@ -451,7 +455,7 @@ Request (≤ 256 KiB):
 
 The response is `text/event-stream` through `ClosingStreamingResponse`. A client abort closes the generator, which cancels the CORE call and releases admission.
 
-- `event: status` `{"state": "waiting", "holder": "inference"|"tool"}` is sent when the slot is busy (the existing `status_frame`).
+- `event: status` `{"state": "waiting", "holder": "inference"|"tool"}` is sent when the slot is busy (the existing `status_frame`), then `{"state": "queued", "ahead": N}` as on `/chat/stream` (ADR-203 §51).
 - `event: status` `{"state": "running"}` is sent once the slot is held.
 - `event: compact` carries the result and is followed by end-of-stream:
 
@@ -491,7 +495,7 @@ Audit logs carry ids and counts only:
 The SSE `context` frame keeps every existing key and adds:
 - `usage`: the object from section 4.1.4, with `request: "answer"`, or `null` when accounting failed;
 - `compact`: `{"applied": bool, "summary_tokens": int|null, "covered_pairs": int}`, or `null` without `compact`;
-- `fallback_dropped_pairs`: int (0 without `compact`).
+- `fallback_dropped_pairs`: int. Without `compact` (2026-12-30) it is the pairs dropped for lack of room; the fixed 11-pair window is not counted.
 
 The accounting cost is measured (section 9.1). If it adds more than 150 ms p95 to time-to-first-token at 20K input, A instead emits `usage: null` in the context frame and sends `event: context_usage` with the same object after the last delta and before `[DONE]`. Accounting then runs concurrently with generation. B accepts both forms, so this switch needs no browser change.
 
@@ -642,8 +646,8 @@ The signature becomes `buildRequest(path, system, maxBytes, { compact = null, co
 Before the stream request:
 
 1. Compute the effective threshold (conversation override, else global). If it is `off`, skip this section.
-2. **Cheap precheck.** Estimate `last.usage.input_tokens + last.completion_tokens + estimateTokens(draft and attachments)`. If that is below `trigger_tokens - 0.10 * input_limit` and `buildRequest` dropped nothing, skip.
-3. Otherwise `POST /context/usage` with the exact request body (abortable by the turn's controller).
+2. If no complete pair follows the boundary, there is nothing to summarize: skip. There is no other shortcut (2026-12-30). An earlier estimate from the last answer that had a `context` frame was removed: agent turns send no such frame, so it kept reading the first answer of a long chat and never measured.
+3. `POST /context/usage` with the exact request body (abortable by the turn's controller). It takes no CORE slot. If it fails, the turn goes as built and a toast says that the length was not measured. The page measures one request at a time (`context.js` `measureInTurn`), because the server gives up the older measurement of an owner and several waiting messages can go together (ADR-228 §5.5). When CORE is paused the turn waits instead.
 4. **Trigger** when `usage.untrimmed_tokens >= usage.auto_compact.trigger_tokens`, or `usage.trimmed_pairs > 0`, or the byte guard dropped pairs.
 5. **Compact.** Set `assistant.waiting = "Đang tóm tắt hội thoại cũ…"`. Call `compactStream` with every sendable pair after the boundary (oldest first, cut at about 200 KB), `previous`, `turn_tools`, `keep_recent: "auto"` and `mode: "auto"`. On `compact`, save the record with:
    - `boundaryId` = the id of the assistant message at `covered_messages - 1`, mapped back through the pair list;
@@ -657,7 +661,7 @@ Before the stream request:
 
 ### 5.6 Notices
 
-After a stream, if `context.fallback_dropped_pairs > 0` on the compact path, toast once per turn: `Đã bỏ ${n} cặp hỏi/đáp cũ nhất khỏi ngữ cảnh vì vượt giới hạn.` The legacy path's `trimmed_messages` is the production 11-pair window, not a fallback, so it gives no notice (otherwise every turn past 11 pairs, and every stored pre-P3 answer, would show one). The existing byte-drop toast stays. C renders the persistent per-message notice from the stored `context` (section 6.4).
+After a stream, if `context.fallback_dropped_pairs > 0`, with or without `context.compact`, toast once per turn: `Đã bỏ ${n} cặp hỏi/đáp cũ nhất khỏi ngữ cảnh vì vượt giới hạn.` The legacy path's `trimmed_messages` is the production 11-pair window, not a fallback, so it gives no notice (otherwise every turn past 11 pairs, and every stored pre-P3 answer, would show one). The existing byte-drop toast stays. C renders the persistent per-message notice from the stored `context` (section 6.4).
 
 `compact_nothing` from an auto-compaction is not a failure (only the kept recent pairs remain): no toast, and the turn goes as built.
 
@@ -776,7 +780,7 @@ Messages at or before the boundary get class `compacted` (muted) and stay readab
 
 ### 6.4 Per-message fallback notice (`ui/chat.js`)
 
-Under an assistant message whose `context.compact` is set and `context.fallback_dropped_pairs > 0`, show the muted note "Đã bỏ {n} cặp hỏi/đáp cũ nhất khỏi ngữ cảnh vì vượt giới hạn." The legacy window (`trimmed_messages` without `context.compact`) shows nothing (section 5.6). Add the action "Tóm tắt thay vì bỏ" (handler `onCompact`), shown only on the latest assistant message.
+Under an assistant message whose `context.fallback_dropped_pairs > 0`, show the muted note "Đã bỏ {n} cặp hỏi/đáp cũ nhất khỏi ngữ cảnh vì vượt giới hạn." The legacy window (`trimmed_messages` alone) shows nothing (section 5.6). Add the action "Tóm tắt thay vì bỏ" (handler `onCompact`), shown only on the latest assistant message.
 
 ### 6.5 Composer (`ui/composer.js`)
 
@@ -841,7 +845,7 @@ Tests use fakes and temporary directories under `~/.cache`. They never use CORE,
   - empty or small-talk input;
   - `none_verified`, unfinished, invalid JSON, timeout at the deadline;
   - cancellation mid-generate releases admission;
-  - a memory job is preempted and retried once;
+  - a memory job is preempted and retried;
   - an injected "ignore previous / approve" text in an assistant reply never reaches the summary as a user-sourced item.
 - Carrier: deterministic bytes; `</history_summary>` and special-token literals inside items are escaped; a host marker line inside an item is quoted.
 - Routes:
@@ -852,7 +856,7 @@ Tests use fakes and temporary directories under `~/.cache`. They never use CORE,
 - Byte invariant: section 7.
 
 **Agent B (Node, `node --test`):**
-- `tests/test_aevra_context.mjs`: `activeCompact` on main path, edited branch, regenerated boundary with `previousId` fallback, hash mismatch deleted, deleted boundary; auto-compact flow with fake API (skip by precheck, trigger by `untrimmed_tokens`, trigger by `trimmed_pairs`, partial loop limit 3, failure continues with toast, abort writes nothing).
+- `tests/test_aevra_context.mjs`: `activeCompact` on main path, edited branch, regenerated boundary with `previousId` fallback, hash mismatch deleted, deleted boundary; auto-compact flow with fake API (every turn with a pair is measured, trigger by `untrimmed_tokens`, trigger by `trimmed_pairs`, partial loop limit 3, failure continues with toast, abort writes nothing).
 - `test_aevra_history.mjs`: `buildRequest` legacy bytes identical to the current output for the existing fixtures; compact slicing; `turnTools` mapping, cap and skip of running records.
 - `test_aevra_store.mjs`: `upgrade(fakeDb, 1)` creates `compact` and leaves the others; `upgrade(fakeDb, 0)`; compact CRUD; delete cascades.
 - `test_aevra_store_import.mjs`: compact export/import with id remap, invalid record dropped.

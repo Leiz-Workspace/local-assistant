@@ -169,7 +169,7 @@ select, textarea, input[type="text"], input[type="number"], input[type="search"]
 .message-editor textarea { width: 100%; resize: vertical; }
 .message-editor .button-row { justify-content: flex-end; margin: 0; }
 .message-error { border: 1px solid var(--danger-line); color: var(--danger); border-radius: 12px; padding: 10px 12px; display: grid; gap: 8px; justify-items: start; }
-.message-error p, .note, .pending { margin: 0; }
+.message-error p, .note, .pending, .message-error .button-row { margin: 0; }
 .note { color: var(--warn); font-size: 13px; }
 .message-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .pending { color: var(--muted); font-style: italic; }
@@ -217,6 +217,8 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
 .send-button:disabled, .composer button:disabled { opacity: .45; cursor: not-allowed; }
 /* A conversation of another stack profile is read-only (ADR-201). */
 .composer-readonly { margin: 0; font-size: 13px; color: var(--warn); border: 1px solid var(--warn); border-radius: 10px; padding: 6px 10px; }
+.composer-hold { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+.composer-hold[hidden] { display: none; }
 .composer.read-only { border-style: dashed; }
 .composer.read-only textarea { cursor: not-allowed; }
 .ring { width: 22px; height: 22px; transform: rotate(-90deg); }

@@ -24,6 +24,7 @@ from src.application.services.memory_policy import reminder_request
 from src.application.services.conversation_context import (
     fit_token_budget,
     select_whole_turns,
+    turn_start,
 )
 from src.application.ports.inference import InferenceFailure
 from src.application.services.context_reduction import (
@@ -158,19 +159,27 @@ def writes_english(text):
     return english >= 2 and english > 3 * vietnamese
 
 
-def with_time_line(messages, now):
+def with_time_line(messages, now, turn_rows=None):
     """Close the current user turn with the clock time line; other rows stay as sent."""
-    return with_host_line(messages, time_line(now))
+    return with_host_line(messages, time_line(now), turn_rows)
 
 
-def with_host_line(messages, line):
+def with_host_line(messages, line, turn_rows=None):
     """Close the current user turn with one host line; other rows stay as sent.
 
     A text turn ends at the user message; an O3 agent turn (ADR-212 §5.1) carries
     assistant tool-call and role `tool` rows after it, and the line still lands on
     that user message. Any other trailing shape (a plain assistant turn) gets no line
-    and stays refused by the turn selection.
+    and stays refused by the turn selection. With ``turn_rows`` the turn also holds a host
+    reminder, and the line lands on the user's message, never on the reminder.
     """
+    if turn_rows is not None:
+        index = turn_start(messages, turn_rows)
+        if index is None:
+            return messages
+        current = messages[index]
+        closed = {"role": "user", "content": current["content"] + "\n\n" + line}
+        return [*messages[:index], closed, *messages[index + 1 :]]
     if messages and messages[-1]["role"] == "user":
         current = messages[-1]
         return messages[:-1] + [
@@ -201,9 +210,12 @@ def with_host_line(messages, line):
     return messages
 
 
-def complete_pairs(messages):
-    """Count the complete user/assistant pairs select_whole_turns can keep (no cap)."""
-    history = [item for item in messages[:-1] if item["role"] != "system"]
+def complete_pairs(messages, turn_rows=1):
+    """Count the complete user/assistant pairs select_whole_turns can keep (no cap).
+
+    The last ``turn_rows`` rows are the current turn, not history.
+    """
+    history = [item for item in messages[:-turn_rows] if item["role"] != "system"]
     return min(
         127,
         sum(
@@ -279,6 +291,9 @@ async def compose_context(
     files_note=False,
     host_outline=None,
     host_note=None,
+    turn_rows=None,
+    turn_only=False,
+    dropped=False,
 ):
     """Fit mandatory policy/task/skill and recent whole turns, omitting oversized evidence explicitly.
 
@@ -308,12 +323,17 @@ async def compose_context(
     (``{"text", "earlier"}``) is placed after the evidence blocks and before the note, and
     is dropped first: it is fitted last and left out when it would not fit or would trim
     history. The defaults change no byte.
+
+    ``turn_rows`` is how many of the last rows are the current turn of an O3 agent run in
+    which the host sent a reminder; without it the turn starts at the newest user message.
+    ``turn_only`` leaves out every earlier pair and counts them as dropped; a summary stays.
+    ``dropped`` reports ``fallback_dropped_pairs`` also without ``compact``.
     """
     require_current_binding()
     outline = outline_block(host_outline) if host_outline is not None else None
     if (files_note or outline) and history_policy is not None:
         raise ValueError("files_context_needs_whole_turns")
-    if not messages or len(messages) > 256:
+    if not messages:
         raise ValueError("invalid_messages")
 
     # The O3 agent loop appends host-framed tool results as role tool messages (ADR-212
@@ -343,6 +363,11 @@ async def compose_context(
         )
         for item in messages
     ):
+        raise ValueError("invalid_messages")
+    # The bound is for the conversation the client sent: the calls and results an agent turn
+    # adds after the question are the host's own, bounded by its steps.
+    asked_at = turn_start(messages, turn_rows)
+    if (len(messages) if asked_at is None else asked_at + 1) > 256:
         raise ValueError("invalid_messages")
     if len(evidence) > 4:
         raise ValueError("evidence_limit")
@@ -390,11 +415,16 @@ async def compose_context(
     if instructions:
         policy += instructions
         mark("aevra_md")
-    # The user's own words: on an O3 agent turn (ADR-212 §5.1) the newest user message
-    # sits before the role `tool` rows, so the last message is not necessarily the query.
-    query = next(
-        item["content"] for item in reversed(messages) if item["role"] == "user"
-    )
+    # The user's own words: on an O3 agent turn (ADR-212 §5.1) they sit before the role
+    # `tool` rows and any host reminder, so the last message is not necessarily the query.
+    asked_at = turn_start(messages, turn_rows)
+    if asked_at is None:
+        raise InferenceFailure(
+            "Context must end with the current user turn.",
+            code="invalid_context",
+            status_code=422,
+        )
+    query = messages[asked_at]["content"]
     if memory:
         policy += (
             "\n"
@@ -411,14 +441,14 @@ async def compose_context(
         policy += "\n" + date_line(now, identity=identity)
         asked = asks_time(query) if clock_time is None else clock_time
         if asked:
-            messages = with_time_line(messages, now)
+            messages = with_time_line(messages, now, turn_rows)
             time_chars = len(messages[-1]["content"]) - len(query)
         # ADR-233: the dates the message is about, worked out by the host. A caller that
         # decides ``clock_time`` itself (a measured decision request) gets none unless it asks.
         wanted = clock_time is None if calendar is None else calendar
         note = calendar_note(query, local_time(now).date()) if wanted else ""
         if note:
-            messages = with_host_line(messages, note)
+            messages = with_host_line(messages, note, turn_rows)
             time_chars += len(note) + 2
         if identity:
             # Answer requests of a live turn only (they always carry the host clock):
@@ -503,10 +533,19 @@ async def compose_context(
 
     original = [{"role": "system", "content": policy}] + messages
     # The compact path keeps every complete pair; the default keeps the newest 11 (ADR-208).
-    selected = select_whole_turns(original, 256 if compact is not None else 24)
+    window = select_whole_turns(
+        original, 256 if compact is not None else 24, turn_rows=turn_rows
+    )
+    selected = (
+        select_whole_turns(original, 1, turn_rows=turn_rows) if turn_only else window
+    )
     omitted, included, blocks = [], [], []
     fitted = await fit_token_budget(
-        selected, preset=preset, max_tokens=max_tokens, count_tokens=counter
+        selected,
+        preset=preset,
+        max_tokens=max_tokens,
+        count_tokens=counter,
+        turn_rows=turn_rows,
     )
     # Stub spans of the history kept so far; later fits only drop the oldest pairs.
     history_spans = [stubbed.get(id(item)) for item in fitted[1:-1]]
@@ -532,6 +571,7 @@ async def compose_context(
                 preset=preset,
                 max_tokens=max_tokens,
                 count_tokens=counter,
+                turn_rows=turn_rows,
             )
         except InferenceFailure as error:
             if error.code != "context_overflow":
@@ -558,6 +598,7 @@ async def compose_context(
                 preset=preset,
                 max_tokens=max_tokens,
                 count_tokens=counter,
+                turn_rows=turn_rows,
             )
         except InferenceFailure as error:
             if error.code != "context_overflow":
@@ -583,14 +624,18 @@ async def compose_context(
     }
     if outline is not None:
         report["host_outline"] = "included" if outline_chars else "omitted"
-    dropped_pairs = complete_pairs(original) - (len(fitted) - 2) // 2
+    # Tool rows and drafts of the current turn are no history pairs.
+    turn = len(original) - turn_start(original, turn_rows)
+    dropped_pairs = complete_pairs(original, turn) - (len(fitted) - 1 - turn) // 2
+    # Dropped for lack of room; the fixed window of the default path is no such loss.
+    if compact is not None or dropped:
+        report["fallback_dropped_pairs"] = (len(window) - len(fitted)) // 2
     if compact is not None:
         report["compact"] = {
             "summary_tokens": None,
             "covered_pairs": summary.covered_pairs if summary is not None else 0,
             "summary_sha256": summary_sha256(summary) if summary is not None else None,
         }
-        report["fallback_dropped_pairs"] = dropped_pairs
     if layout:
         history = len(fitted) - 2
         spans = history_spans[len(history_spans) - history :] if history else []

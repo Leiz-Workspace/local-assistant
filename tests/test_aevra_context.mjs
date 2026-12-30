@@ -29,6 +29,7 @@ const {
   droppedPairs,
   effectiveThreshold,
   fallbackText,
+  usageFailureText,
   recordFrom,
   requestFor,
   skillBody,
@@ -191,6 +192,7 @@ test("dropped pairs come only from the compact fallback, never from the legacy 1
   assert.equal(droppedPairs({ compact: { applied: false }, fallback_dropped_pairs: 0, trimmed_messages: 4 }), 0);
   // The legacy path (and answers stored before P3) report the fixed window as trimmed_messages.
   assert.equal(droppedPairs({ compact: null, trimmed_messages: 8 }), 0);
+  assert.equal(droppedPairs({ trimmed_messages: 8, fallback_dropped_pairs: 1 }), 1);
   assert.equal(droppedPairs({ trimmed_messages: 3, fallback_dropped_pairs: 0 }), 0);
   assert.equal(droppedPairs({ trimmed_messages: 0, fallback_dropped_pairs: 0 }), 0);
   assert.equal(droppedPairs({ compact: { applied: true }, fallback_dropped_pairs: -1 }), 0);
@@ -238,7 +240,6 @@ function fakePorts({ usages = [], compacts = [], abortOn = null } = {}) {
       threshold: AUTO,
       build: (record) => requestFor(path, { record, threshold: AUTO, system: "", maxBytes: 1e9 }),
       body: (request) => ({ messages: request.messages, compact: request.compact }),
-      draftTokens: 5,
       preset: "auto",
       conversationId: CONV,
       convId: CONV,
@@ -282,20 +283,36 @@ test("auto-compact does nothing when the threshold is off", async () => {
   assert.equal(result.request.compact, null);
 });
 
-test("the cheap precheck skips the usage call far below the trigger", async () => {
-  const path = pathOf(3, { extra: (index) => (index === 2 ? { context: { input_tokens: 2000, input_limit: 20000, trimmed_messages: 0 }, usage: { completion_tokens: 100 } } : {}) });
-  const ports = fakePorts({ usages: [usage()] });
+test("every turn is measured: a small count on the last answer does not hide a long chat", async () => {
+  // Only the first answer carries a context frame, as agent turns send none; 45 long pairs follow.
+  const path = pathOf(46, { extra: (index) => (index === 0 ? { context: { input_tokens: 2000, input_limit: 20000, trimmed_messages: 0 }, usage: { completion_tokens: 100 } } : { content: "dài ".repeat(400) }) });
+  const ports = fakePorts({ usages: [usage({ untrimmed_tokens: 60000 })], compacts: [covering(10)] });
   const result = await autoCompactBeforeSend(ports.args(path));
-  assert.equal(ports.calls.usage.length, 0);
-  assert.equal(result.rounds, 0);
-  // Close to the trigger (within 10% of the window) it measures.
-  const near = pathOf(3, { extra: (index) => (index === 2 ? { context: { input_tokens: 15100, input_limit: 20000 }, usage: { completion_tokens: 100 } } : {}) });
-  await autoCompactBeforeSend(ports.args(near));
   assert.equal(ports.calls.usage.length, 1);
-  // A previous turn the server trimmed is never trusted for the precheck.
-  const trimmed = pathOf(3, { extra: (index) => (index === 2 ? { context: { input_tokens: 100, input_limit: 20000, trimmed_messages: 2 } } : {}) });
-  await autoCompactBeforeSend(ports.args(trimmed));
-  assert.equal(ports.calls.usage.length, 2);
+  assert.equal(ports.calls.compact.length, 1);
+  assert.equal(result.rounds, 1);
+  // Below the trigger the measurement is all that happens; without a pair there is nothing to measure.
+  const short = fakePorts({ usages: [usage()] });
+  assert.equal((await autoCompactBeforeSend(short.args(pathOf(3)))).rounds, 0);
+  assert.deepEqual([short.calls.usage.length, short.calls.compact.length], [1, 0]);
+  const first = fakePorts({ usages: [usage()] });
+  await autoCompactBeforeSend(first.args(pathOf(0)));
+  assert.equal(first.calls.usage.length, 0);
+});
+
+test("a turn whose length could not be measured is sent, and a toast says so", async () => {
+  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" };
+  const send = (reply, signal = new AbortController().signal) => {
+    const page = harness({ path: pathOf(4), settings: { ...on }, usageReply: reply });
+    return [page, page.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path: pathOf(4), system: "", maxBytes: 1e9, signal })];
+  };
+  const [failing, sent] = send(new api.ApiError("inference_unavailable", 503));
+  assert.equal((await sent).request.compact.covered_pairs, 0);
+  assert.deepEqual(failing.log.toasts, [[usageFailureText("mô tả inference_unavailable"), "error"]]);
+  // A stop is not a failure.
+  const [stopped, cut] = send(new DOMException("Aborted", "AbortError"));
+  await assert.rejects(cut, { name: "AbortError" });
+  assert.deepEqual(stopped.log.toasts, []);
 });
 
 test("untrimmed tokens at the trigger start a compaction and the request is rebuilt after its boundary", async () => {
@@ -761,13 +778,14 @@ test("a CORE wait during compaction shows its own status, then the compaction st
   const result = await autoCompactBeforeSend(ports.args(path, {
     compact: async (body, { onStatus }) => {
       onStatus({ state: "waiting", holder: "inference" });
+      onStatus({ state: "queued", ahead: 1 });
       onStatus({ state: "running" });
       return covering(2)(body);
     },
     onStatus: (frame) => statuses.push(frame.state),
   }));
   assert.equal(result.rounds, 1);
-  assert.deepEqual(statuses, ["waiting"]);
+  assert.deepEqual(statuses, ["waiting", "queued"]);
   assert.deepEqual(ports.calls.waiting, [COMPACT_WAITING, COMPACT_WAITING]);
   // The controller marks one auto-compaction, not one per status frame.
   const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" };

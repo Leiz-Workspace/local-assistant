@@ -72,6 +72,7 @@ from src.application.services.agent_loop import (
     AgentLoop,
     ToolObservation,
     effective_effect,
+    shorter_result,
 )
 from src.application.services.phase5_planning import (
     Phase5Error,
@@ -2600,9 +2601,14 @@ def with_host_addition(result, text):
     return with_completion_text(result, f"{answer}\n\n{text}" if answer else text)
 
 
-def host_addition(request):
-    """The host's own part of this turn's answer: the lyrics of the songs it made (ADR-234)."""
-    texts = getattr(request.state, "host_texts", None) or ()
+def host_addition(request, answered=True):
+    """The host's own part of this turn's answer: the lyrics of the songs it made (ADR-234).
+
+    An ``answered`` turn that filled the model's window also says what that cost it.
+    """
+    texts = [*(getattr(request.state, "host_texts", None) or ())]
+    if answered:
+        texts.append(getattr(request.state, "window_note", None))
     return "\n\n".join(text for text in texts if text)
 
 
@@ -3393,6 +3399,11 @@ async def run_agent_registry(
             clean = await without_stray_words(service.inference, result.answer)
             if clean is not None:
                 result.answer = clean
+        if request is not None and getattr(result, "window_full", False):
+            ran = any(item.state in ANSWER_STATES for item in result.observations)
+            request.state.window_note = (
+                STOPPED_EARLY_ANSWER if ran else WITHOUT_TOOLS_ANSWER
+            )
         # The registry's outside-read taint, for the post-turn memory extractor.
         result.external_read = getattr(registry, "external_read", False) is True
         # ADR-222 §10: the mounted names, so the file-claim guard knows the user's inputs.
@@ -3632,27 +3643,68 @@ def observation_evidence(observation):
     return (f"Tool result: {observation.tool} ({state}):\n" + text).encode("utf-8")
 
 
+# How far the latest result is cut when it does not fit beside a long message.
+SHORTER_RESULT_BYTES = (4096, 1024)
+RESULT_LEFT_OUT_NOTE = (
+    "[Host] The text of this result does not fit beside the user's long message, so you have "
+    "not read it. Do not guess what it says; tell the user that it was left out."
+)
+WINDOW_FULL_NOTE = (
+    "\n[Host] The conversation filled the model's window, so no further tool could run in this "
+    "turn. Only what a tool result says was looked up, made, changed or sent; when the user "
+    "asked for more than that, say that it was not done because the message is too long."
+)
+# Added by the host to the answer of a turn whose message left no room for any tool.
+WITHOUT_TOOLS_ANSWER = (
+    "**Lưu ý:** tin nhắn này quá dài nên lượt này không dùng được công cụ nào: chưa tra cứu, "
+    "chưa tạo và chưa sửa gì."
+)
+# The same for a turn that ran some tools before its results filled the window.
+STOPPED_EARLY_ANSWER = (
+    "**Lưu ý:** cuộc trò chuyện đã đầy chỗ của mô hình nên lượt này dừng sớm: câu trả lời chỉ "
+    "dựa vào các bước đã chạy, việc nào chưa làm thì bạn nhắn lại."
+)
+
+
+def shorter_results(observation):
+    """Shorter forms of the latest result, the last one only naming what was left out."""
+    if memory_answer_text(observation) is not None:
+        return []
+    texts = [shorter_result(observation.text, size) for size in SHORTER_RESULT_BYTES]
+    texts.append(RESULT_LEFT_OUT_NOTE)
+    # The first line keeps the tool and its state, so a file that was made stays a made file.
+    head = observation_evidence(observation).split(b"\n", 1)[0] + b"\n"
+    return [head + text.encode("utf-8") for text in texts]
+
+
 def agent_answer_options(turn, agent):
     """Return the normal answer options for the final reply of an agent turn.
 
     A loop that executed no tool only decided 'no tool', so the turn answers exactly as a
-    non-agent turn. Otherwise, as on an explicit /tool turn (``with_tool_evidence``), the
-    latest executed result takes the first slot as required evidence, then the attachments,
+    non-agent turn; when it ended early, the answer may still go down to a smaller level
+    rather than fail (``steps_down``, ProductInference.prepare_answer). Otherwise, as on an
+    explicit /tool turn (``with_tool_evidence``), the latest executed result takes the first
+    slot as required evidence, then the attachments,
     then older results in the slots left. The composer fits blocks in list order, so large
-    attachments can never push out the latest result; if it does not fit at all composition
-    fails with tool_evidence_omitted, and with no slot left the turn is refused
+    attachments can never push out the latest result; when it does not fit, the answer takes a
+    smaller level and then a shorter result. With no slot left the turn is refused
     (tool_evidence_full).
     """
-    if not agent.steps:
-        return turn
+    note = {"note": WINDOW_FULL_NOTE} if getattr(agent, "window_full", False) else {}
     attachments, pictures = split_earlier_pictures(turn.get("evidence") or ())
+    plain = turn
+    if getattr(agent, "exit", "answer") != "answer":
+        wanted = tuple(range(len(attachments)))
+        plain = {**turn, "steps_down": {"wanted": wanted, **note}}
+    if not agent.steps:
+        return plain
     # A picture seen again for this very question counts like an attachment.
     label = LOOK_LABEL.encode("utf-8")
     attachments += [item for item in pictures if label in item]
     pictures = [item for item in pictures if label not in item]
     results = [item for item in agent.observations if item.state in ANSWER_STATES]
     if not results:
-        return turn
+        return plain
     room = EVIDENCE_SLOTS - len(attachments)
     if room < 1:
         raise HarnessError("tool_evidence_full", 409)
@@ -3664,7 +3716,16 @@ def agent_answer_options(turn, agent):
     ]
     # Earlier pictures come last: they may not matter to this question, the results do.
     evidence.extend(pictures[: EVIDENCE_SLOTS - len(evidence)])
-    return {**turn, "evidence": evidence, "required_evidence": (0,)}
+    return {
+        **turn,
+        "evidence": evidence,
+        "required_evidence": (0,),
+        "steps_down": {
+            "wanted": tuple(range(1 + len(attachments))),
+            "shorter": shorter_results(kept[-1]),
+            **note,
+        },
+    }
 
 
 # ADR-222: the edit commands that run the agentic file flow.
@@ -3869,6 +3930,21 @@ def admission_holder(request):
     return "tool" if tools is not None and tools.current else "inference"
 
 
+async def slot_frames(request, admission, seconds):
+    """Queue a stream for the CORE slot, telling its place; the slot is held once this ends.
+
+    The caller closes it (``aclosing``), which gives the place back. TimeoutError when the
+    slot stays taken for ``seconds``.
+    """
+    if admission.locked():
+        yield chat_tools.status_frame(admission_holder(request))
+    async with contextlib.aclosing(
+        admission.queue(seconds, QUEUE_FRAME_SECONDS)
+    ) as places:
+        async for ahead in places:
+            yield chat_tools.queued_frame(ahead)
+
+
 def authorize_skill(service, owner, body, installed):
     """A no-op for chat since ADR-210 §6.5: a SKILL.md skill grants nothing to revoke.
 
@@ -3918,7 +3994,7 @@ async def chat(body: ChatInput, request: Request):
             # Same status and code as before; the body also lists the stopped step and
             # the pending approval request the host created for it (ADR-203 §16).
             return agent_approval_reply(error, stored)
-        shown = host_addition(request)
+        shown = host_addition(request, answered=False)
         if shown and stored:
             # The song is made and kept; its lyrics are nowhere but in this answer.
             return dict(result=host_completion(shown), context={}, artifacts=stored)
@@ -4079,10 +4155,10 @@ async def answer_chat(
             raise HarnessError("agent_timeout", 504) from None
         raise HarnessError("inference_unavailable", 502) from None
     except InferenceFailure as error:
-        if error.code == "tool_evidence_omitted":
-            raise HarnessError(error.code, error.status_code) from None
-        if body.history_policy is not None:
+        if body.history_policy is not None and error.code != "tool_evidence_omitted":
             raise ContextError(error.code, error.status_code) from None
+        if error.code in {"tool_evidence_omitted", "context_overflow"}:
+            raise HarnessError(error.code, error.status_code) from None
         raise HarnessError("inference_unavailable", 502) from None
     except json.JSONDecodeError:
         # A non-JSON answer from CORE is a CORE fault, never the client's history policy.
@@ -4190,7 +4266,11 @@ def unverified_finish_reason(error):
     return match.group(1) if match else None
 
 
-ADMISSION_SECONDS = 120
+# Longest wait of a chat turn for the CORE slot. A Balanced or Deep turn holds it for up to a
+# minute or two, so a queue of a few of them is normal. The CLI adds the same value.
+ADMISSION_SECONDS = 300
+# A waiting stream repeats its place this often: tunnels cut one that is silent for about 100 s.
+QUEUE_FRAME_SECONDS = 20
 STREAM_MESSAGES = {
     "inference_unavailable": "Local inference could not complete.",
     "context_overflow": "The input does not fit the model context.",
@@ -4333,6 +4413,24 @@ def with_agent_decision(chunk, decision):
     return chat_tools.sse({**payload, "agent_decision": decision}, event="context")
 
 
+async def cut_answer(text):
+    """The answer the loop's step wrote until its output limit, ended like any cut stream."""
+    yield chat_tools.sse({"choices": [{"delta": {"content": text}}]})
+    raise IncompleteCompletion("INCOMPLETE")
+
+
+def answer_source(body, service, final, agent):
+    """The stream of a turn's answer after the loop.
+
+    At level fast the answer request has the same output limit as the step, so writing a cut
+    answer again would only make the user wait for the same length twice (ADR-203 §52).
+    """
+    if body.preset == "fast" and getattr(agent, "cut_text", False):
+        return cut_answer(agent.answer)
+    messages = [message.model_dump() for message in body.messages]
+    return answer_stream(service.inference, messages, final)
+
+
 async def agent_frames(body, owner, service, turn, request, installed, holder=None):
     """Yield each closed loop event as an SSE frame as soon as the loop emits it, then the answer.
 
@@ -4416,11 +4514,7 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             async with contextlib.aclosing(
                 buffered_answer_frames(
                     linkless_frames(
-                        answer_stream(
-                            service.inference,
-                            [message.model_dump() for message in body.messages],
-                            final,
-                        ),
+                        answer_source(body, service, final, agent),
                         agent,
                         [message.model_dump() for message in body.messages],
                     ),
@@ -4447,11 +4541,7 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
         written = []
         async with contextlib.aclosing(
             linkless_frames(
-                answer_stream(
-                    service.inference,
-                    [message.model_dump() for message in body.messages],
-                    final,
-                ),
+                answer_source(body, service, final, agent),
                 agent,
                 [message.model_dump() for message in body.messages],
             )
@@ -4594,7 +4684,8 @@ async def chat_stream(body: ChatInput, request: Request):
         """Hold admission for the tool and the whole stream; a disconnect cancels and releases it.
 
         A turn that must wait for the CORE slot first gets ``event: status`` (waiting, and
-        whether a tool or an answer holds the slot). A /tool turn then gets ``event: tool``
+        whether a tool or an answer holds the slot; then queued, with its place, until 0).
+        A /tool turn then gets ``event: tool``
         frames (running, then done or failed), ``event: artifact`` for anything the tool
         stored, and only then the model stream; a failed tool ends with the closed error event.
         An agent turn gets each ``tool_call``, ``tool_result``, ``plan.update`` and ``artifact``
@@ -4603,11 +4694,12 @@ async def chat_stream(body: ChatInput, request: Request):
         acquired = started = completed = False
         holder, outcome = {}, None
         try:
-            if service.admission.locked():
-                yield chat_tools.status_frame(admission_holder(request))
             try:
-                async with asyncio.timeout(ADMISSION_SECONDS):
-                    await service.admission.acquire()
+                async with contextlib.aclosing(
+                    slot_frames(request, service.admission, ADMISSION_SECONDS)
+                ) as waiting:
+                    async for frame in waiting:
+                        yield frame
             except TimeoutError:
                 code = "inference_busy"
                 LOGGER.warning("product_chat_stream_failed code=%s", code)
@@ -4693,7 +4785,7 @@ async def chat_stream(body: ChatInput, request: Request):
         except Exception as error:
             code = stream_error_code(error, policy, started)
             LOGGER.warning("product_chat_stream_failed code=%s", code)
-            if not completed and (added := host_addition(request)):
+            if not completed and (added := host_addition(request, answered=False)):
                 # The song is made and kept: its lyrics still reach the owner.
                 yield host_addition_frame(added)
             yield error_frame(code)

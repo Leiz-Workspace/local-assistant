@@ -43,6 +43,11 @@ def states(core):  # noqa: F811
     return [item["state"] for kind, item in core["events"] if kind == "status"]
 
 
+def used(core):  # noqa: F811
+    """What the last status frame says about the thinking answer."""
+    return [item for kind, item in core["events"] if kind == "status"][-1]["used"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "preset, budget, output", [("balanced", 1024, 8192), ("deep", 8192, 16384)]
@@ -79,7 +84,7 @@ async def test_the_level_thinks_once_about_the_final_answer(
     assert "ở Huế" in thinking["messages"][0]["content"]
     assert thinking["messages"] == answer_step["messages"]
     assert thinking["tools"] == []
-    assert states(core) == ["thinking", "thought"]
+    assert states(core) == ["thinking", "thought"] and used(core) is True
 
 
 @pytest.mark.asyncio
@@ -107,7 +112,7 @@ async def test_every_other_level_keeps_the_first_answer(core, preset):  # noqa: 
 async def test_a_failed_thinking_answer_keeps_the_first_one(core, reply):  # noqa: F811
     result = await run(core, FAST, reply, preset="balanced")
     assert (result.answer, result.final_text) == ("Hạn là ngày 15.", True)
-    assert states(core) == ["thinking", "thought"]
+    assert states(core) == ["thinking", "thought"] and used(core) is False
 
 
 @pytest.mark.asyncio
@@ -117,7 +122,7 @@ async def test_a_core_failure_keeps_the_first_answer(core, monkeypatch):  # noqa
 
     monkeypatch.setattr(core["inference"], "think_answer", broken)
     result = await run(core, FAST, preset="deep")
-    assert result.answer == "Hạn là ngày 15."
+    assert result.answer == "Hạn là ngày 15." and used(core) is False
 
 
 @pytest.mark.asyncio
@@ -155,7 +160,9 @@ async def test_a_long_thought_keeps_the_stream_alive(core, monkeypatch):  # noqa
 async def test_no_time_left_means_no_thinking(core):  # noqa: F811
     result = await run(core, FAST, preset="deep", loop={"timeout": 10})
     assert result.answer == "Hạn là ngày 15."
-    assert len(core["bodies"]) == 1 and states(core) == []
+    assert len(core["bodies"]) == 1
+    # The page is told although no "thinking" frame came before.
+    assert states(core) == ["thought"] and used(core) is False
 
 
 @pytest.mark.asyncio

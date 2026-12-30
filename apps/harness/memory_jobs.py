@@ -2,7 +2,8 @@
 
 One worker task runs every job in the background of the single CORE slot: it waits until
 the slot is idle, enters ``admission.background()``, and is cancelled by any foreground
-request (a new chat message, a stream, OCR, a run). A preempted extraction is retried once.
+request (a new chat message, a stream, OCR, a run). A preempted extraction goes back in the
+queue, for at most MAX_TRIES calls however long the slot is held in between.
 Nothing here ever delays an answer, and audit lines carry ids, counts and codes only.
 """
 
@@ -45,6 +46,7 @@ from src.application.services.memory_summary import (
 
 LOGGER = logging.getLogger(__name__)
 QUEUE_SIZE = 4
+MAX_TRIES = 5
 FEED_SIZE = 128
 MAX_WAITERS = 4
 EXPLICIT_SUMMARY_INTERVAL = 10.0
@@ -99,7 +101,9 @@ def same_turn_texts(turn, view, *, include_pending=True) -> list[str]:
 @dataclass
 class _Job:
     turn: object
-    retried: bool = False
+    tries: int = 0
+    # As the inference port reports it; -1 when it does not, as in the plan timings line.
+    output_tokens: int = -1
 
 
 class _Feed:
@@ -204,6 +208,7 @@ class MemoryJobs:
             self._skipped(turn, "disabled", "auto_save_off")
             return
         if not worth_extracting(turn.user_text, turn.explicit):
+            LOGGER.info("memory_extraction_skipped owner_id=%s code=gate", turn.owner)
             self._skipped(turn, "skipped", "gate")
             return
         if not self._ensure_worker():
@@ -365,16 +370,23 @@ class MemoryJobs:
         await asyncio.sleep(self.quiet_seconds)
         started = self._loop.time()
         try:
-            state, code, counts = await self._background(lambda: self._extract(turn))
+            state, code, counts = await self._background(lambda: self._extract(job))
         except AdmissionPreempted:
-            if not job.retried:
-                job.retried = True
+            if job.tries < MAX_TRIES:
                 queue = self._jobs.setdefault(owner, deque())
                 if len(queue) < QUEUE_SIZE:
                     queue.appendleft(job)
-                    LOGGER.info("memory_extraction_requeued owner_id=%s", owner)
+                    LOGGER.info(
+                        "memory_extraction_requeued owner_id=%s tries=%d",
+                        owner,
+                        job.tries,
+                    )
                     return
-            LOGGER.info("memory_extraction_failed owner_id=%s code=preempted", owner)
+            LOGGER.info(
+                "memory_extraction_failed owner_id=%s code=preempted tries=%d",
+                owner,
+                job.tries,
+            )
             self._extraction_event(turn, "cancelled", "preempted")
             return
         except TimeoutError:
@@ -402,9 +414,12 @@ class MemoryJobs:
         else:
             added, updated, deleted, proposed, dropped = counts
             LOGGER.info(
-                "memory_extraction_done owner_id=%s added=%d updated=%d deleted=%d "
-                "proposed=%d dropped=%d ms=%d",
+                "memory_extraction_done owner_id=%s state=%s code=%s output_tokens=%d "
+                "added=%d updated=%d deleted=%d proposed=%d dropped=%d ms=%d",
                 owner,
+                state,
+                code,
+                job.output_tokens,
                 added,
                 updated,
                 deleted,
@@ -414,8 +429,10 @@ class MemoryJobs:
             )
         self._extraction_event(turn, state, code)
 
-    async def _extract(self, turn):
+    async def _extract(self, job):
         """One extractor call; returns (state, code, (added, updated, deleted, proposed, dropped))."""
+        turn = job.turn
+        job.tries += 1
         owner = turn.owner
         view = self.store.view(owner)
         if not view.settings.get("auto_save") and not turn.explicit:
@@ -425,11 +442,12 @@ class MemoryJobs:
             raise ExtractionFailure("extractor_unavailable")
         aliases = aliases_for(select_entries(view.entries, turn.user_text))
         editable = editable_aliases(aliases)
-        raw, _ = await inference.plan(
+        raw, report = await inference.plan(
             build_extract_messages(aliases, turn.previous_user_text, turn.user_text),
             schema=build_extract_schema(editable),
             max_output_tokens=EXTRACT_TOKENS,
         )
+        job.output_tokens = report.get("output_tokens", -1)
         parsed = parse_extract_output(raw, editable)
         # Read again: the owner may have edited or removed entries during the call.
         fresh = self.store.view(owner)

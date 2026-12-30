@@ -1,7 +1,7 @@
 import { agentStepView, approveConnectorAction, artifactContentUrl, connectorApprovalView, failedApproval, failedConnectorApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, rejectConnectorAction, skipMemoryApproval } from "./agent.js";
 import { isConnectorAction } from "./connector_tools.js";
 import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi, previewItem } from "./api.js";
-import { HOST_NOTICES, memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
+import { HISTORY_LEFT_OUT, HOST_NOTICES, memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
 import { planCommand as parsePlanCommand, planRunView } from "./plan_command.js";
 import { chatBody, contextController, conversationArtifactIds, conversationFileIds, droppedPairs, earlierPictures, fallbackText, ragFileIds } from "./context.js";
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
@@ -11,9 +11,9 @@ import { MAX_PROJECT_FILES } from "./store.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
-import { canOpenInApp, openInApp } from "./desktop.js";
+import { canOpenInApp, desktopBridge, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
-import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, saveProject, storage, validProfile, watchConversations } from "./store.js";
+import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, saveProject, saveTurn, searchMessages, storage, validProfile, watchConversations } from "./store.js";
 import { IMAGE_EDIT_TOOL, attachEdited, convertedName, mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
@@ -25,7 +25,7 @@ import { PENDING, badgeNode, canIndex, indexButton, indexErrorText, indexState, 
 import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
-import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, visibleJobs } from "./gpu_jobs.js";
+import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerHoldNote, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, visibleJobs } from "./gpu_jobs.js";
 import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, WISH_CHARS, applyVideo, clipMinutes, clipShots, clipWish, createVideoTracker, earlierClip, firstFramePictures, lengthHint, mentionsClip, mentionsSound, namedSeconds, onHost, readClipValues, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest } from "./video_job.js";
 import { uploadFirstFrame, videoForm } from "./ui/video_view.js";
 
@@ -126,12 +126,15 @@ const feed = createFeedFollower({
   onReset: () => refreshMemoryViews(),
 });
 const isBusy = (id) => Boolean(id && (state.streams.has(id) || state.pending.has(id)));
+/** The send button follows the chat of the box, also while a panel or the session screen hides it. */
+const syncBusy = () => composer.setBusy(isBusy(activeId() || DRAFT));
 
 const chatView = createChatView({
   onCopy: (text) => copy(text),
   onEdit: (id, text) => editMessage(id, text),
   onEditAssistant: (id, text) => editAssistant(id, text),
   onRegenerate: (id) => regenerate(id),
+  onContinue: (id) => continueAnswer(id),
   onDelete: (id) => deleteMessage(id),
   onFork: (id) => forkFrom(id),
   onSwitch: (id, delta) => switchVersion(id, delta),
@@ -167,6 +170,10 @@ const composer = createComposer({
   getPreset: () => state.active?.conversation.preset || state.draftPreset || settings.preset,
   getSystemPrompt: () => (state.active ? state.active.conversation.systemPrompt || "" : state.draftSystemPrompt ?? defaultSystemPrompt(settings)),
   onSend: (draft) => send(draft),
+  // A message that cannot go yet waits in its box (ADR-228 §5.5); these say why and send it later.
+  waitNote: (key) => composerHoldNote(gpuState, true) || (state.sessionLost ? "Tin nhắn đang chờ, sẽ tự gửi khi phiên được kết nối lại." : isBusy(key) ? "Tin nhắn đang chờ, sẽ tự gửi khi câu trả lời hiện tại xong." : null),
+  isCommand: (text) => (videoAbility !== null && videoCommand(text) !== null) || Boolean(parsePlanCommand(text)),
+  onSendParked: (key, draft) => sendParked(key, draft),
   onVideo: (draft) => openVideoChip(draft),
   // Stop ends a running turn; otherwise it cancels a manual compaction of this conversation.
   onStop: () => {
@@ -178,7 +185,7 @@ const composer = createComposer({
   },
   onOpenContext: () => navigate("#/panel/context"),
   setPreset: async (preset) => {
-    if (state.active && !writable(state.active.conversation)) return;
+    if (state.active && !editable(state.active.conversation)) return;
     if (state.active) {
       state.active.conversation.preset = preset;
       await updateConversation(state.active.conversation.id, { preset });
@@ -187,7 +194,7 @@ const composer = createComposer({
     }
   },
   setSystemPrompt: async (value) => {
-    if (state.active && !writable(state.active.conversation)) return;
+    if (state.active && !editable(state.active.conversation)) return;
     if (state.active) await updateConversation(state.active.conversation.id, { systemPrompt: value });
     else state.draftSystemPrompt = value;
   },
@@ -242,6 +249,7 @@ contextController.bind({
     if (busy) state.pending.add(id);
     else state.pending.delete(id);
     if (activeId() === id && !state.panel && !state.sessionLost) renderChat();
+    else syncBusy();
   },
   onChange: () => {
     if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
@@ -269,6 +277,7 @@ const sidebar = createSidebar({
   onSettings: () => showSettings(),
   onLogout: () => logout(),
   onStop: (id) => state.streams.get(id)?.controller.abort(),
+  searchMessages,
   onPin: (conversation) => updateConversation(conversation.id, { pinned: !conversation.pinned }),
   onRename: (conversation) => renameConversation(conversation),
   onExport: async (conversation) => downloadConversation(await exportConversations([conversation.id]), conversation.title),
@@ -320,8 +329,8 @@ function lockNote(lock) {
   return `Hội thoại này thuộc profile ${profileName(lock.owner)}, còn stack đang chạy ${active}, nên chỉ xem được. Dùng "Tách nhánh" ở một tin nhắn để tiếp tục trong hội thoại mới của ${active}.`;
 }
 
-/** Whether this conversation may be written now; otherwise explain why and return false. */
-function writable(conversation) {
+/** Whether this conversation belongs to the running stack; otherwise explain why and return false. */
+function editable(conversation) {
   if (switching) {
     toast(`Đang chuyển sang ${profileName(switching.target)}; chờ chuyển xong rồi thử lại.`, "error");
     return false;
@@ -336,6 +345,12 @@ function writable(conversation) {
     toast(lockNote(lock), "error");
     return false;
   }
+  return true;
+}
+
+/** Whether this conversation may be written now, which also needs a CORE that runs; explains like editable. */
+function writable(conversation) {
+  if (!editable(conversation)) return false;
   const paused = composerPauseNote(gpuState);
   if (paused) {
     toast(paused, "error");
@@ -385,10 +400,17 @@ async function copy(text) {
   }
 }
 
+/** Read the lists again and draw them. A failed read keeps the lists shown and gives false: it stops nothing else. */
 async function refreshConversations() {
-  [state.conversations, state.projects] = await Promise.all([listConversations(), listProjects()]);
+  let read = true;
+  try {
+    [state.conversations, state.projects] = await Promise.all([listConversations(), listProjects()]);
+  } catch {
+    read = false;
+  }
   // The session screen shows no conversation, so none is highlighted until the user reconnects.
   sidebar.render({ conversations: state.conversations, projects: state.projects, activeId: state.sessionLost ? null : activeId(), panel: state.panel, streamingIds: new Set(state.streams.keys()) });
+  return read;
 }
 
 function titleFrom(text) {
@@ -396,22 +418,43 @@ function titleFrom(text) {
   return line.trim().slice(0, 60);
 }
 
-async function ensureConversation() {
-  if (state.active) return state.active;
+/** Store the conversation the "Chat mới" page describes; the page may be showing something else. */
+async function createConversation() {
   const now = Date.now();
   if (!stackProfile) throw new ApiError("profile_unknown", 409);
   // The old default system message is copied only until it reached the global AEVRA.md (ADR-207).
   const conversation = { id: newId(), title: "Hội thoại mới", createdAt: now, updatedAt: now, currNode: null, pinned: false, preset: state.draftPreset || settings.preset, systemPrompt: state.draftSystemPrompt ?? defaultSystemPrompt(settings), profile: stackProfile };
   // A "Chat mới trong dự án" click stamps the project before the first message exists (P6.2).
   if (state.draftProjectId && state.projects.some((project) => project.id === state.draftProjectId)) conversation.projectId = state.draftProjectId;
-  state.draftProjectId = null;
   await saveConversation(conversation);
-  state.active = { conversation, nodes: new Map() };
-  state.draftPreset = null;
-  state.draftSystemPrompt = null;
+  // Known from now on, also when the list cannot be read again.
+  state.conversations = [conversation, ...state.conversations];
+  const { draftPreset, draftSystemPrompt, draftProjectId } = state;
+  Object.assign(state, { draftPreset: null, draftSystemPrompt: null, draftProjectId: null });
+  // `fresh`, until its first turn is stored: what "Chat mới" gets back when that fails.
+  return { conversation, nodes: new Map(), fresh: { draftPreset, draftSystemPrompt, draftProjectId } };
+}
+
+/** Take back a chat whose first turn could not be stored: its box is the one of "Chat mới" again. */
+async function dropFresh({ conversation: { id }, fresh }) {
+  state.conversations = state.conversations.filter((item) => item.id !== id);
+  for (const [name, value] of Object.entries(fresh)) state[name] ??= value;
+  composer.rekeyDraft(id, DRAFT);
+  if (activeId() === id) {
+    state.active = null;
+    if (!state.panel) history.replaceState(null, "", "#/");
+  }
+  await deleteConversation(id).catch(() => {});
+}
+
+async function ensureConversation() {
+  if (state.active) return state.active;
+  state.active = await createConversation();
+  const { conversation } = state.active;
   // Anything typed while the new chat is being created now belongs to it.
   composer.rekeyDraft(DRAFT, conversation.id);
-  history.replaceState(null, "", `#/chat/${conversation.id}`);
+  // A message that waited may go while a panel is shown; the address then stays the panel's.
+  if (!state.panel) history.replaceState(null, "", `#/chat/${conversation.id}`);
   await refreshConversations();
   return state.active;
 }
@@ -722,7 +765,7 @@ function renderChat({ reveal = false } = {}) {
   const lock = state.active ? profileLock(state.active.conversation, stackProfile) : null;
   contextController.sync();
   chatView.render({ conversation: state.active?.conversation || null, nodes: state.active?.nodes || new Map(), path, streamingId: stream?.messageId || null, busy: isBusy(id), locked: Boolean(lock), reveal, compact: contextController.compactView() });
-  composer.setReadOnly(lock ? lockNote(lock) : composerPauseNote(gpuState));
+  composer.setReadOnly(lock ? lockNote(lock) : null);
   const lastAssistant = [...path].reverse().find((message) => message.role === "assistant" && message.context);
   // A stopped answer has no usage frame; estimate its tokens because it is sent as history.
   const usage = lastAssistant?.usage || (lastAssistant ? { completion_tokens: estimateTokens(lastAssistant.content) } : null);
@@ -730,7 +773,7 @@ function renderChat({ reveal = false } = {}) {
   composer.setContext(lastAssistant?.context ? { ...lastAssistant.context, usage } : null, estimateTokens(path.map((message) => message.content).join("")));
   // Server numbers when the last turn carried them (ADR-208 §6.5); otherwise the composer estimates.
   composer.setUsage?.(lastAssistant?.context?.usage || null, { completionTokens: usage?.completion_tokens || 0 });
-  composer.setBusy(isBusy(id));
+  syncBusy();
   composer.refresh();
   renderHeader();
 }
@@ -802,9 +845,46 @@ async function persistAfterStream(active, assistant) {
   if (!stored) return false;
   // Keep fields changed elsewhere (title, pin, preset) and own only the tree position.
   Object.assign(conversation, { ...stored.conversation, currNode: conversation.currNode, updatedAt: Date.now() });
-  await saveMessages([assistant]);
-  await saveConversation({ ...conversation });
+  await saveTurn(conversation, [assistant]);
   return true;
+}
+
+/** Store a finished answer, on a second try if need be; one that stays only on the page is told. */
+async function keepAnswer(active, assistant) {
+  try {
+    await persistAfterStream(active, assistant).catch(() => pause(300).then(() => persistAfterStream(active, assistant)));
+  } catch {
+    toast(`Không lưu được câu trả lời trong "${active.conversation.title}" trên thiết bị này; hãy sao chép nó trước khi rời trang.`, "error", 10000);
+  }
+}
+
+const CORE_ANSWER_WAITING = "CORE đang tạm dừng cho tác vụ GPU; câu trả lời sẽ tự chạy khi CORE chạy lại.";
+// How often a server that says "paused" while its GPU state says "running" is asked again.
+const CORE_PAUSED_TRIES = 5;
+
+/**
+ * One server call of a turn. CORE may be paused after the page last looked (ADR-228 §5.5): the turn then
+ * waits for it, as a message in the box does, and the call is made again. Stop ends the waiting, and a
+ * turn that already did or wrote something is not run twice.
+ */
+async function whenCoreRuns(call, assistant, signal, redraw) {
+  const begun = () => assistant.content || assistant.reasoning || [assistant.tools, assistant.agentSteps, assistant.artifacts].some((list) => list?.length);
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await call();
+    } catch (error) {
+      if (error?.code !== "core_paused" || !gpuPoll.on || tries > CORE_PAUSED_TRIES || begun()) throw error;
+    }
+    assistant.waiting = CORE_ANSWER_WAITING;
+    redraw();
+    refreshGpu();
+    do {
+      await pause(1000);
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      // A real pause may last as long as it takes.
+      if (corePaused(gpuState)) tries = 1;
+    } while (corePaused(gpuState) || state.sessionLost);
+  }
 }
 
 async function generate(active, assistantId) {
@@ -818,7 +898,6 @@ async function generate(active, assistantId) {
   const controller = new AbortController();
   state.streams.set(conversation.id, { controller, messageId: assistant.id, active });
   state.pending.delete(conversation.id);
-  state.pending.delete(DRAFT);
   const started = performance.now();
   let first = 0;
   try {
@@ -826,14 +905,13 @@ async function generate(active, assistantId) {
     if (state.active === active && !state.panel) renderChat({ reveal: true });
     const redraw = () => { if (state.active === active && !state.panel) renderChat(); };
     // The applicable summary, and auto-compact first when the request is over the threshold (ADR-208 §5.5).
-    const prepared = await contextController.prepareSend({
+    const prepared = await whenCoreRuns(() => contextController.prepareSend({
       conversation,
       path: pathTo(nodes, user.id),
       system,
       maxBytes: MAX_BYTES - envelopeBytes(system, [...attachments, ...pictures]),
       attachments,
       skill: user.skill,
-      draftTokens: estimateTokens(user.content) + [...attachments, ...pictures].reduce((total, file) => total + estimateTokens(file.content), 0),
       signal: controller.signal,
       abort: controller,
       onWaiting: (text) => {
@@ -846,7 +924,7 @@ async function generate(active, assistantId) {
         assistant.waiting = text;
         redraw();
       },
-    });
+    }), assistant, controller.signal, redraw);
     if (assistant.waiting) {
       delete assistant.waiting;
       redraw();
@@ -878,14 +956,18 @@ async function generate(active, assistantId) {
     });
     // Learn the feed cursor before the turn runs, so its extraction event is never behind it.
     if (shouldFollowFeed(state.memoryStatus, user.content)) feed.prime();
-    await streamChat(body, {
+    await whenCoreRuns(() => streamChat(body, {
       signal: controller.signal,
       onStatus: (payload) => {
         const text = waitingText(payload);
         // The server repeats "thinking" to keep the stream open: nothing changed on the page.
         if (text && text === assistant.waiting) return;
         if (text) assistant.waiting = text;
-        else if (["looked", "thought"].includes(payload?.state)) delete assistant.waiting;
+        else if (["looked", "thought"].includes(payload?.state)) {
+          delete assistant.waiting;
+          // Balanced or Deep whose thinking gave nothing usable: the message says so (ADR-250).
+          if (payload.state === "thought" && payload.used === false) assistant.unthought = true;
+        }
         else return;
         redraw();
       },
@@ -918,6 +1000,11 @@ async function generate(active, assistantId) {
         if (state.active === active) announce(planCardView(assistant.plan)?.text || "");
       },
       onNotice: (payload) => {
+        if (payload?.code === HISTORY_LEFT_OUT) {
+          assistant.historyLeftOut = true;
+          redraw();
+          return;
+        }
         // ADR-222 §10: the notice text itself arrives as answer text; this marks the message.
         if (!HOST_NOTICES.includes(payload?.code)) return;
         assistant.hostNotice = payload.code;
@@ -962,7 +1049,7 @@ async function generate(active, assistantId) {
         if (state.active === active) composer.setUsage?.(usage, { completionTokens: assistant.usage?.completion_tokens || 0 });
       },
       onUsage: (usage) => { assistant.usage = usage; },
-    });
+    }), assistant, controller.signal, redraw);
     if (assistant.content.trim()) {
       assistant.status = "done";
       setCoreReady(true);
@@ -973,8 +1060,8 @@ async function generate(active, assistantId) {
       const { omitted, duplicates } = classifyOmitted(assistant.context, attachments, evidenceLayout(assistant));
       if (omitted) assistant.omitted = omitted;
       if (duplicates) assistant.duplicates = duplicates;
-      // ADR-203 §15: the agent's next decision was cut inside a tool call (or before it could be
-      // read), so that step did not run; the answer uses the steps shown, if any.
+      // ADR-203 §15: the step before this answer was cut while it wrote text, so the answer was
+      // written anew from the steps shown, if any.
       if (assistant.context?.agent_decision === "incomplete") assistant.undecided = true;
       // Pairs the server left out to fit (compact fallback or the legacy window), once per turn (ADR-208 §5.6).
       const dropped = droppedPairs(assistant.context);
@@ -1000,11 +1087,12 @@ async function generate(active, assistantId) {
     const ended = performance.now();
     assistant.timing = { totalMs: ended - started, firstTokenMs: first ? first - started : null, generationMs: first ? ended - first : null };
     settleTools(assistant);
+    // Busy until the answer is stored: a reader of the device would still find the empty one.
+    await keepAnswer(active, assistant);
     state.streams.delete(conversation.id);
-    await persistAfterStream(active, assistant).catch(() => false);
     await refreshConversations();
     if (state.active === active && !state.panel && !state.sessionLost) renderChat();
-    else if (!state.panel && !state.sessionLost) composer.setBusy(isBusy(activeId()));
+    else syncBusy();
     contextController.turnEnded();
   }
 }
@@ -1039,22 +1127,34 @@ async function checkClip({ key, text, attachments, command = null, earlier = {},
   state.pending.add(key);
   composer.setBusy(true);
   let wish = null;
+  let lost = false;
   try {
     const asked = command === null ? text : `Tạo video: ${command}`;
     wish = clipWish(await post("/generations/wish", { text: asked.slice(0, WISH_CHARS) }, { signal: controller.signal }));
   } catch (error) {
-    if (error?.code === "session_required") return;
+    lost = error?.code === "session_required";
   } finally {
     clearTimeout(timer);
     clipChecks.delete(key);
     state.pending.delete(key);
     // The chat may have been drawn meanwhile, with its editor and buttons switched off.
     if ((activeId() || DRAFT) === key && !state.panel && !state.sessionLost) renderChat();
-    else composer.setBusy(isBusy(activeId()));
+    else syncBusy();
   }
-  // Stopped, edited meanwhile, or another conversation is open: the draft stays for the user to send.
-  if (controller.signal.reason === "stopped" || (activeId() || DRAFT) !== key || !holds()) return;
+  if (controller.signal.reason === "stopped") return;
+  // A message that was sent goes on waiting, for the session or as one of a chat that is not open.
+  const wait = (plain) => { if (command === null) composer.hold(key, { text, attachments }, plain); };
+  if (lost) return wait(false);
   const values = readClipValues({ text, wish, command, earlier });
+  if ((activeId() || DRAFT) !== key) {
+    // Another chat is open by now: the message still goes by itself, or says why not; a command only tells.
+    wait(!values);
+    if (command !== null) toast("Khung tạo video không mở vì bạn đã chuyển hội thoại; mô tả vẫn nằm ở hội thoại đó.", "info", 8000);
+    return;
+  }
+  // Edited meanwhile: the draft stays for the user to send.
+  if (command === null && !holds()) toast("Bạn vừa sửa tin nhắn nên nó chưa được gửi; bấm Gửi để gửi.", "info", 8000);
+  if (!holds()) return;
   if (values) openVideoForm({ ...values, attachments, parent, draft, onPlain: command === null ? () => composer.sendPlain({ text, attachments }) : null });
   else composer.sendPlain({ text, attachments });
 }
@@ -1093,41 +1193,148 @@ function send({ text, attachments, skill, plain = false }) {
     state.pending.add(key);
     composer.setBusy(true);
     runPlanCommand(planCommand)
-      .catch((error) => toast(planRunView(null, error, { planErrors: PLAN_ERRORS, describe }), "error"))
+      .catch((error) => {
+        composer.putBack(key, { text, attachments, skill });
+        toast(planRunView(null, error, { planErrors: PLAN_ERRORS, describe }), "error");
+      })
       .finally(() => {
         state.pending.delete(key);
-        composer.setBusy(isBusy(activeId()));
+        syncBusy();
       });
     return true;
   }
   if (!writable(state.active?.conversation || null)) return false;
   if (tooLarge(activeComposedSystem(), attachments, text)) return false;
-  state.pending.add(key);
-  composer.setBusy(true);
-  let started = null;
-  (async () => {
-    const active = await ensureConversation();
-    const { conversation, nodes } = active;
-    started = conversation.id;
-    state.pending.add(conversation.id);
-    const now = Date.now();
-    const userId = newId();
-    addNode(nodes, { id: userId, convId: conversation.id, parent: conversation.currNode, children: [], role: "user", content: text, attachments, skill, createdAt: now });
-    const assistantId = newId();
-    addNode(nodes, { id: assistantId, convId: conversation.id, parent: userId, children: [], role: "assistant", content: "", reasoning: "", status: "streaming", createdAt: now + 1 });
-    conversation.currNode = assistantId;
-    if (conversation.title === "Hội thoại mới") conversation.title = titleFrom(text);
-    await saveMessages([nodes.get(userId), nodes.get(assistantId)]);
-    await saveConversation(conversation);
-    await refreshConversations();
-    await generate(active, assistantId);
-  })().catch((error) => {
-    state.pending.delete(key);
-    if (started) state.pending.delete(started);
-    toast(describe(error), "error");
-    composer.setBusy(isBusy(activeId()));
-  });
+  ask(key, ensureConversation, { text, attachments, skill });
   return true;
+}
+
+/** The row of an answer that is still to be written. */
+function answerNode(convId, parent, createdAt = Date.now()) {
+  return { id: newId(), convId, parent, children: [], role: "assistant", content: "", reasoning: "", status: "streaming", createdAt };
+}
+
+/**
+ * Add rows to a chat and show the last one: on the device and in memory, or, when this throws, in neither.
+ * False when the chat was deleted meanwhile; then nothing of it is written back.
+ */
+async function storeTurn(active, rows, { title = null } = {}) {
+  const { conversation, nodes } = active;
+  const before = conversation.currNode;
+  const named = title && conversation.title === "Hội thoại mới" ? titleFrom(title) : null;
+  rows.forEach((row) => addNode(nodes, row));
+  conversation.currNode = rows.at(-1).id;
+  if (named) conversation.title = named;
+  try {
+    await saveTurn(conversation, rows.map(({ id }) => nodes.get(id)));
+  } catch (error) {
+    for (const { id, parent } of rows) {
+      nodes.delete(id);
+      const above = nodes.get(parent);
+      if (above) above.children = above.children.filter((child) => child !== id);
+    }
+    conversation.currNode = before;
+    if (named && conversation.title === named) conversation.title = "Hội thoại mới";
+    throw error;
+  }
+  delete active.fresh;
+  if (!state.deleted.has(conversation.id)) return true;
+  await deleteMessages(rows.map(({ id }) => id)).catch(() => {});
+  await deleteConversation(conversation.id).catch(() => {});
+  return false;
+}
+
+/**
+ * The one way a turn starts (ADR-228 §5.5): the rows `make` builds are stored in the chat `open` gives and
+ * the last of them is answered, or nothing of the turn is left, `back` returns its text to a box, and one
+ * toast, `failed` with the name of the chat, says so.
+ */
+async function startTurn(key, { open, make, title, back = null, failed }) {
+  state.pending.add(key);
+  syncBusy();
+  let active = null;
+  let answer = null;
+  let undone = false;
+  try {
+    active = await open();
+    if (active && !state.deleted.has(active.conversation.id)) {
+      state.pending.add(active.conversation.id);
+      const rows = make(active.conversation);
+      if (await storeTurn(active, rows, { title })) answer = rows.at(-1).id;
+    }
+  } catch (error) {
+    const id = active?.conversation.id;
+    if (!state.deleted.has(id)) {
+      undone = true;
+      const home = active?.fresh ? DRAFT : id || key;
+      const name = home === DRAFT ? "Chat mới" : state.conversations.find((item) => item.id === home)?.title || active?.conversation.title;
+      const dropped = active?.fresh ? dropFresh(active) : null;
+      back?.(home);
+      await dropped;
+      toast(`${failed(name)} ${turnError(error)}`, "error", 8000);
+    }
+  }
+  if (answer) await refreshConversations();
+  if (answer && !state.deleted.has(active.conversation.id)) {
+    // The user may have opened this chat meanwhile: show the copy that gets the answer.
+    if (activeId() === active.conversation.id) state.active = active;
+    state.pending.delete(key);
+    return generate(active, answer);
+  }
+  if (!undone && back) toast(WAITING_CHAT_GONE);
+  state.pending.delete(key);
+  if (active) state.pending.delete(active.conversation.id);
+  await refreshConversations();
+  if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+  else syncBusy();
+}
+
+/** Ask a question at the end of the chat `open` gives. */
+function ask(key, open, asked) {
+  startTurn(key, {
+    open,
+    title: asked.text,
+    make: ({ id, currNode }) => {
+      const question = { id: newId(), convId: id, parent: currNode, children: [], role: "user", content: asked.text, attachments: asked.attachments, skill: asked.skill, createdAt: Date.now() };
+      return [question, answerNode(id, question.id, question.createdAt + 1)];
+    },
+    back: (home) => composer.putBack(home, asked),
+    failed: (name) => `Chưa gửi được tin nhắn trong "${name}"; nó đã được đặt lại vào khung soạn.`,
+  });
+}
+
+const DEVICE_REFUSED = "Trình duyệt không lưu được dữ liệu trên thiết bị này; có thể đã hết chỗ trống.";
+/** Why a turn failed: what the server said, or else the storage of the device. */
+const turnError = (error) => error instanceof ApiError ? describe(error) : DEVICE_REFUSED;
+const WAITING_CHAT_GONE = "Đã bỏ tin nhắn chưa gửi vì hội thoại của nó đã bị xóa.";
+
+/** Send the message that waited in a chat which is not open; false leaves it in that chat's box. */
+function sendParked(key, { text, attachments, skill, plain }) {
+  const conversation = key === DRAFT ? null : state.conversations.find((item) => item.id === key);
+  if (conversation === undefined) {
+    toast(WAITING_CHAT_GONE);
+    return true;
+  }
+  if (!writable(conversation)) return false;
+  // What may be a request for a clip is read, and its form filled in, with the chat on the screen.
+  if (!plain && !skill && videoAbility?.available && mentionsClip(text)) {
+    toast(`Tin nhắn chờ trong "${conversation?.title || "Chat mới"}" có thể là yêu cầu tạo video nên chưa gửi; hãy mở hội thoại đó và bấm Gửi.`, "info", 8000);
+    return false;
+  }
+  const system = composeSystemPrompt({ conversationPrompt: conversation ? conversation.systemPrompt : state.draftSystemPrompt ?? defaultSystemPrompt(settings), projectInstructions: projectInstructionsFor(conversation) });
+  if (tooLarge(system, attachments, text)) return false;
+  ask(key, conversation ? () => readConversation(key) : createConversation, { text, attachments, skill });
+  return true;
+}
+
+const CONTINUE_TEXT = "Viết tiếp câu trả lời trên, từ đúng chỗ dừng.";
+
+/** "Viết tiếp" under a cut answer: a normal message with the files of its question, whose text is not sent again otherwise. */
+function continueAnswer(assistantId) {
+  const active = state.active;
+  if (!active || active.conversation.currNode !== assistantId) return;
+  const question = active.nodes.get(active.nodes.get(assistantId)?.parent);
+  if (question) send({ text: CONTINUE_TEXT, attachments: [...(question.attachments || [])], skill: null, plain: true });
 }
 
 async function regenerate(assistantId) {
@@ -1142,20 +1349,19 @@ async function regenerate(assistantId) {
     openVideoForm({ ...old.video, prompt, lengthHint: lengthHint(prompt, old.video.seconds), attachments: user.attachments, parent: user.parent });
     return;
   }
-  if (tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), user.attachments || [], user.content)) return;
-  state.pending.add(conversation.id);
-  try {
-    const id = newId();
-    addNode(nodes, { id, convId: conversation.id, parent: user.id, children: [], role: "assistant", content: "", reasoning: "", status: "streaming", createdAt: Date.now() });
-    conversation.currNode = id;
-    await saveMessages([nodes.get(id)]);
-    await saveConversation(conversation);
-    await generate(active, id);
-  } catch (error) {
-    toast(describe(error), "error");
-  } finally {
-    state.pending.delete(conversation.id);
-  }
+  if (pausedNow() || tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), user.attachments || [], user.content)) return;
+  startTurn(conversation.id, {
+    open: () => active,
+    make: () => [answerNode(conversation.id, user.id)],
+    failed: (name) => `Chưa tạo lại được câu trả lời trong "${name}"; câu trả lời cũ vẫn còn.`,
+  });
+}
+
+/** Says that nothing can be written again while CORE is paused, before the shown answer is replaced. */
+function pausedNow() {
+  const note = composerPauseNote(gpuState);
+  if (note) toast(note, "info", 8000);
+  return Boolean(note);
 }
 
 /** Edit a user turn into a sibling branch and regenerate; returns false when the edit is refused. */
@@ -1171,25 +1377,17 @@ function editMessage(userId, text) {
     openVideoCommand({ key: conversation.id, text, command: description, earlier, attachments: original.attachments, parent: original.parent, draft: false, holds: () => chatView.holdsEdit(userId, text) });
     return false;
   }
-  if (tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), original.attachments || [], text)) return false;
-  state.pending.add(conversation.id);
-  (async () => {
-    try {
-      const now = Date.now();
-      const editedId = newId();
-      addNode(nodes, { ...original, id: editedId, children: [], content: text, createdAt: now });
-      const assistantId = newId();
-      addNode(nodes, { id: assistantId, convId: conversation.id, parent: editedId, children: [], role: "assistant", content: "", reasoning: "", status: "streaming", createdAt: now + 1 });
-      conversation.currNode = assistantId;
-      await saveMessages([nodes.get(editedId), nodes.get(assistantId)]);
-      await saveConversation(conversation);
-      await generate(active, assistantId);
-    } catch (error) {
-      toast(describe(error), "error");
-    } finally {
-      state.pending.delete(conversation.id);
-    }
-  })();
+  if (pausedNow() || tooLarge(composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }), original.attachments || [], text)) return false;
+  startTurn(conversation.id, {
+    open: () => active,
+    make: () => {
+      const question = { ...original, id: newId(), children: [], content: text, createdAt: Date.now() };
+      return [question, answerNode(conversation.id, question.id, question.createdAt + 1)];
+    },
+    // Another open edit is not overwritten: the text then goes to the box of the chat.
+    back: () => { if (!chatView.reopenEdit(original, text)) composer.putBack(conversation.id, { text, attachments: original.attachments, skill: original.skill }); },
+    failed: (name) => `Chưa gửi được bản sửa trong "${name}"; nó đã được đặt lại để bạn gửi lại.`,
+  });
   return true;
 }
 
@@ -1495,16 +1693,30 @@ async function deleteMessage(id) {
   const active = state.active;
   if (!active || isBusy(active.conversation.id) || !writable(active.conversation)) return;
   const { conversation, nodes } = active;
-  const count = subtree(nodes, id).length;
+  const announced = subtree(nodes, id);
+  const count = announced.length;
   if (!await confirmDialog({ title: "Xóa tin nhắn", message: count > 1 ? `Xóa tin nhắn này và ${count - 1} tin nhắn sau nó trong nhánh? Không thể hoàn tác.` : "Xóa tin nhắn này? Không thể hoàn tác.", confirmLabel: count > 1 ? `Xóa ${count} tin nhắn` : "Xóa", danger: true })) return;
-  const { removed, next } = removeSubtree(nodes, id);
-  await deleteMessages(removed);
-  // A summary whose boundary was deleted goes with it (ADR-208 §5.3).
-  await deleteCompactsForMessages(removed, conversation.id).catch(() => []);
-  contextController.reload();
-  conversation.currNode = next;
-  await updateConversation(conversation.id, { currNode: next, updatedAt: Date.now() });
-  renderChat();
+  // A message that waited may have gone while the dialog was open: only what it named is deleted.
+  if (state.active !== active || isBusy(conversation.id) || subtree(nodes, id).join() !== announced.join()) {
+    toast("Hội thoại vừa có thay đổi nên chưa xóa gì; hãy bấm Xóa lại nếu vẫn muốn xóa.", "error", 8000);
+    return;
+  }
+  // Nothing is added to the chat until the deletion is done.
+  state.pending.add(conversation.id);
+  try {
+    await deleteMessages(announced);
+    const { next } = removeSubtree(nodes, id);
+    conversation.currNode = next;
+    // A summary whose boundary was deleted goes with it (ADR-208 §5.3).
+    await deleteCompactsForMessages(announced, conversation.id).catch(() => []);
+    contextController.reload();
+    await updateConversation(conversation.id, { currNode: next, updatedAt: Date.now() });
+  } catch (error) {
+    toast(`Chưa xóa xong tin nhắn. ${turnError(error)}`, "error", 8000);
+  } finally {
+    state.pending.delete(conversation.id);
+    renderChat();
+  }
 }
 
 /** Copy a branch into a new conversation of the active profile; this is the only write a read-only conversation allows. */
@@ -1571,6 +1783,20 @@ function buildNodes(messages) {
   return nodes;
 }
 
+/** A stored conversation as the page holds it, or null when it is gone. */
+async function readConversation(id) {
+  const loaded = await loadConversation(id);
+  if (!loaded) return null;
+  const nodes = buildNodes(loaded.messages);
+  applyOutcomes(id, nodes);
+  const conversation = { ...loaded.conversation };
+  if (!nodes.has(conversation.currNode)) {
+    const roots = [...nodes.values()].filter((message) => !message.parent);
+    conversation.currNode = roots.length ? latestLeaf(nodes, roots[roots.length - 1].id) : null;
+  }
+  return { conversation, nodes };
+}
+
 async function openConversation(id) {
   const streaming = state.streams.get(id);
   if (streaming) {
@@ -1579,20 +1805,15 @@ async function openConversation(id) {
     showChat();
     return;
   }
-  const loaded = await loadConversation(id);
-  if (!loaded) {
+  const active = await readConversation(id);
+  if (!active) {
     toast("Không tìm thấy hội thoại trên thiết bị này.", "error");
     navigate("#/");
     return;
   }
-  const nodes = buildNodes(loaded.messages);
-  applyOutcomes(id, nodes);
-  const conversation = { ...loaded.conversation };
-  if (!nodes.has(conversation.currNode)) {
-    const roots = [...nodes.values()].filter((message) => !message.parent);
-    conversation.currNode = roots.length ? latestLeaf(nodes, roots[roots.length - 1].id) : null;
-  }
-  state.active = { conversation, nodes };
+  // A message that waited here may have gone while the chat was read.
+  state.active = state.streams.get(id)?.active || active;
+  const { nodes } = state.active;
   chatView.resetFollow();
   showChat({ reveal: true });
   followVideos(id, nodes);
@@ -1640,10 +1861,17 @@ async function reconnect() {
   checkWorkspace();
 }
 
+/** Nothing goes by itself any more; every message stays in its box as a draft. */
+function stopWaiting() {
+  clipChecks.forEach((check) => check.abort("stopped"));
+  composer.cancelHeld();
+}
+
 async function logout() {
   // Free the voice group while the session cookie still works.
   if (voice.resident) await voiceApi.release().catch(() => {});
   voice.shutdown("logout");
+  stopWaiting();
   session.setSignedOut(true);
   state.streams.forEach((stream) => stream.controller.abort());
   try {
@@ -1810,7 +2038,29 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.defaultPrevented && !hasOpenDialog() && voice.handleKey(event)) event.preventDefault();
 });
 document.addEventListener("visibilitychange", () => voice.onVisibility(document.hidden));
-window.addEventListener("pagehide", () => voice.pageExit());
+window.addEventListener("pagehide", () => {
+  voice.pageExit();
+  // A page kept by the browser and shown again sends nothing by itself.
+  stopWaiting();
+});
+
+// Messages that wait are only in the memory of the page, so leaving it is asked first. A browser asks by
+// itself; the desktop app shows nothing and just stays open, so there the page asks.
+let askingToLeave = false;
+window.addEventListener("beforeunload", (event) => {
+  if (!composer.heldKeys().length && !clipChecks.size) return;
+  event.preventDefault();
+  event.returnValue = true;
+  if (!desktopBridge() || askingToLeave) return;
+  askingToLeave = true;
+  confirmDialog({ title: "Đóng Aevra", message: "Có tin nhắn đang chờ gửi. Đóng bây giờ thì tin nhắn đó không được gửi và mất.", confirmLabel: "Đóng", danger: true })
+    .then((leave) => {
+      askingToLeave = false;
+      if (!leave) return;
+      stopWaiting();
+      window.close();
+    });
+});
 
 document.addEventListener("keydown", (event) => {
   const modifier = event.ctrlKey || event.metaKey;
@@ -1969,9 +2219,11 @@ function applyGpuState(next) {
   const wasPaused = corePaused(gpuState);
   gpuState = next;
   renderGpu();
+  composer.setPause(composerHoldNote(gpuState));
   if (wasPaused !== corePaused(gpuState)) {
     // The composer note and the voice button follow the pause.
     if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+    composer.sendHeld();
   }
 }
 
@@ -2135,6 +2387,8 @@ async function cancelVideo(messageId) {
   }
 }
 
+const VIDEO_BUSY = "Đợi câu trả lời hiện tại xong rồi tạo video.";
+
 /**
  * The /video form. The clip becomes a question and an answer of the chat only after the server took the
  * job. `parent` is set when an earlier question is asked again, `draft` when the composer's draft asks.
@@ -2148,7 +2402,7 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
   const active = state.active;
   const key = activeId() || DRAFT;
   if (isBusy(key)) {
-    toast("Đợi câu trả lời hiện tại xong rồi tạo video.", "error");
+    toast(VIDEO_BUSY, "error");
     return;
   }
   if (state.sessionLost || !writable(active?.conversation || null)) return;
@@ -2177,6 +2431,12 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
     const built = answer.uploading ? { error: "video_picture_pending" } : videoRequest({ ...answer, capability });
     request = built.body;
     error = built.error ? videoErrorText(built.error, ERRORS) : null;
+    // A message that waited may have gone, or CORE paused, while the form was open: it stays, filled in.
+    const later = (activeId() || DRAFT) !== key ? null : isBusy(key) ? VIDEO_BUSY : composerPauseNote(gpuState);
+    if (request && later) {
+      request = null;
+      error = later;
+    }
     pictures = answer.pictures;
     filled = answer;
   }
@@ -2190,13 +2450,14 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
   composer.setBusy(true);
   let jobId = null;
   let conversationId = null;
-  let message = null;
+  let made = null;
   try {
     const row = await post("/generations", request);
     const view = videoJobView(row);
     jobId = row?.id ?? null;
     if (!view || !isUuid(jobId)) throw new ApiError("generation_failed", 502);
-    const { conversation, nodes } = active || await ensureConversation();
+    made = active || await ensureConversation();
+    const { conversation } = made;
     conversationId = conversation.id;
     state.pending.add(conversationId);
     const now = Date.now();
@@ -2204,14 +2465,14 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
     const file = answer.picture?.file;
     const { artifact, ...shown } = view;
     const shots = answer.talk ? 1 : clipShots(capability, request.seconds);
-    addNode(nodes, { id: userId, convId: conversationId, parent: parent ?? (draft ? conversation.currNode : null), children: [], role: "user", content: `/video ${request.prompt}`, attachments: file ? [file] : [], skill: null, createdAt: now });
+    const question = { id: userId, convId: conversationId, parent: parent ?? (draft ? conversation.currNode : null), children: [], role: "user", content: `/video ${request.prompt}`, attachments: file ? [file] : [], skill: null, createdAt: now };
     const assistantId = newId();
-    addNode(nodes, { id: assistantId, convId: conversationId, parent: userId, children: [], role: "assistant", content: "", reasoning: "", status: "done", createdAt: now + 1, video: { ...shown, id: jobId, width: request.width, height: request.height, seconds: request.seconds ?? null, ...(answer.talk ? { talk: true } : {}), ...(answer.music ? { music: true, musicKind: request.music } : {}), ...(!capability.effects ? {} : answer.effects ? { effectsKind: request.effects } : { effects: false }), ...(shots > 1 ? { shots } : {}), minutes: clipMinutes(capability, request.seconds), picture: answer.picture ? { id: answer.picture.id, name: answer.picture.name } : null } });
-    message = nodes.get(assistantId);
-    conversation.currNode = assistantId;
-    if (conversation.title === "Hội thoại mới") conversation.title = titleFrom(request.prompt);
-    await saveMessages([nodes.get(userId), nodes.get(assistantId)]);
-    await saveConversation(conversation);
+    const clip = { id: assistantId, convId: conversationId, parent: userId, children: [], role: "assistant", content: "", reasoning: "", status: "done", createdAt: now + 1, video: { ...shown, id: jobId, width: request.width, height: request.height, seconds: request.seconds ?? null, ...(answer.talk ? { talk: true } : {}), ...(answer.music ? { music: true, musicKind: request.music } : {}), ...(!capability.effects ? {} : answer.effects ? { effectsKind: request.effects } : { effects: false }), ...(shots > 1 ? { shots } : {}), minutes: clipMinutes(capability, request.seconds), picture: answer.picture ? { id: answer.picture.id, name: answer.picture.name } : null } };
+    if (!await storeTurn(made, [question, clip], { title: request.prompt })) {
+      post(`/generations/${jobId}/cancel`, {}).catch(() => {});
+      toast("Đã bỏ video vừa yêu cầu vì hội thoại của nó đã bị xóa.");
+      return;
+    }
     videos.follow({ conversationId, messageId: assistantId, jobId });
     chatView.discardEdit(conversationId);
     if (draft && activeId() === conversationId) composer.finishVideo(file?.fileId);
@@ -2219,16 +2480,17 @@ async function openVideoForm({ attachments = [], parent = null, draft = false, p
     announce(VIDEO_STATE_TEXT.created);
   } catch (failure) {
     // A job no message shows could not be followed or cancelled here, so it must not go on.
-    if (jobId && !videos.follows(jobId)) {
-      post(`/generations/${jobId}/cancel`, {}).catch(() => {});
-      if (message) applyVideo(message, { state: "cancelled", code: null }, attachEdited);
+    if (jobId && !videos.follows(jobId)) post(`/generations/${jobId}/cancel`, {}).catch(() => {});
+    if (made?.fresh) {
+      await dropFresh(made);
+      await refreshConversations();
     }
-    if (failure?.code !== "session_required") toast(failure?.code ? videoErrorText(failure.code, ERRORS) : describe(failure), "error", 8000);
+    if (failure?.code !== "session_required") toast(failure instanceof ApiError ? videoErrorText(failure.code, ERRORS) : `Chưa tạo video. ${DEVICE_REFUSED}`, "error", 8000);
   } finally {
     state.pending.delete(key);
     if (conversationId) state.pending.delete(conversationId);
     if (!state.panel && !state.sessionLost && !chatHost.hidden) renderChat({ reveal: Boolean(conversationId) });
-    else composer.setBusy(isBusy(activeId()));
+    else syncBusy();
   }
 }
 
@@ -2301,9 +2563,14 @@ async function checkStatus() {
 }
 
 setStatus("Đang kết nối…", "warn");
-await refreshConversations();
+if (!await refreshConversations()) toast("Chưa đọc được danh sách hội thoại trên thiết bị này; hãy tải lại trang.", "error", 10000);
 // A conversation started or changed in another tab of this origin joins "Gần đây" without a reload.
-watchConversations(() => { refreshConversations().catch(() => {}); });
+watchConversations(() => {
+  refreshConversations().then((read) => {
+    // A message that waits in a chat deleted there goes with it.
+    if (read) for (const key of composer.heldKeys()) if (key !== DRAFT && !state.conversations.some((item) => item.id === key)) composer.dropDraft(key);
+  });
+});
 await route(true);
 checkStatus().then(() => {
   migrateInstructions();

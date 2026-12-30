@@ -63,11 +63,16 @@ test("rejects a duplicate count outside 0..4", () => rejects([user(), assistant(
 
 test("rejects an undecided marker that is not a boolean", () => rejects([user(), assistant({ undecided: "yes" })]));
 
+test("rejects the notice markers of an answer that are not booleans", async () => {
+  await rejects([user(), assistant({ unthought: "yes" })]);
+  await rejects([user(), assistant({ historyLeftOut: 1 })]);
+});
+
 test("carries known metadata and drops unknown fields", async () => {
   const before = (await store.listConversations()).length;
   const count = await store.importConversations(wrap([
     user({ skill: { installation_id: UUID, workspace_id: UUID, label: "Review" }, extra: "dropped" }),
-    assistant({ usage: { prompt_tokens: 3, completion_tokens: 2 }, timing: { totalMs: 12.5, firstTokenMs: null }, context: { input_tokens: 10, preset_selected: "fast" }, omitted: 1, duplicates: 2, undecided: true, edited: true, error: "stream_timeout" }),
+    assistant({ usage: { prompt_tokens: 3, completion_tokens: 2 }, timing: { totalMs: 12.5, firstTokenMs: null }, context: { input_tokens: 10, preset_selected: "fast" }, omitted: 1, duplicates: 2, undecided: true, unthought: true, historyLeftOut: true, hostNotice: "file_claim_unverified", edited: true, error: "stream_timeout" }),
   ]));
   assert.equal(count, 1);
   const list = await store.listConversations();
@@ -81,6 +86,7 @@ test("carries known metadata and drops unknown fields", async () => {
   assert.equal(answer.omitted, 1);
   assert.equal(answer.duplicates, 2);
   assert.equal(answer.undecided, true);
+  assert.deepEqual([answer.unthought, answer.historyLeftOut, answer.hostNotice], [true, true, "file_claim_unverified"]);
   assert.equal(answer.edited, true);
   assert.equal(answer.error, "stream_timeout");
   assert.equal(question.skill.label, "Review");

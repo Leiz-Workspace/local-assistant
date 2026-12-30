@@ -25,6 +25,14 @@ const SLASH_MENU_ID = "composer-slash-menu";
 // Suggestion chips follow the draft after a short pause in typing.
 const ROUTE_DELAY_MS = 200;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// How often a waiting message looks whether it can go.
+const HOLD_CHECK_MS = 1000;
+// The server gives up a page after its own wait for CORE; the file is then sent again after this pause.
+const READ_AGAIN_MS = 3000;
+const HOLD_READING = "Tin nhắn đang chờ, sẽ tự gửi khi đọc xong tệp đính kèm.";
+const HOLD_EDITED = "Bạn vừa sửa tin nhắn nên nó không chờ gửi nữa; bấm Gửi để chờ lại.";
+const HOLD_UNREAD = "Chưa gửi tin nhắn vì có tệp không đọc được; tin nhắn vẫn nằm trong khung soạn.";
+const HOLD_DROPPED = "Đã bỏ tin nhắn đang chờ gửi cùng với hội thoại bị xóa.";
 const WORKSPACE_GONE_CODES = new Set(["workspace_not_found", "workspace_unavailable"]);
 
 /**
@@ -49,6 +57,8 @@ function usableSkills(rows) {
 
 function progressText(attachment) {
   if (attachment.phase === "upload") return `Đang tải ${Math.round((attachment.fraction || 0) * 100)}%`;
+  if (attachment.phase === "read") return "Đang đọc…";
+  if (attachment.phase === "busy") return "Chờ model rảnh để đọc…";
   if (attachment.phase === "extract") return attachment.kind === "image" ? "Đang đọc ảnh…" : "Đang trích…";
   return "Đang chờ…";
 }
@@ -105,16 +115,20 @@ function ring(percent, level) {
 }
 
 export function createComposer(handlers) {
-  const state = { attachments: [], skill: null, busy: false, readOnly: null, context: null, usage: null, completionTokens: 0, models: null, historyTokens: 0, documents: null, tools: null, video: null };
+  // held: {plain} while the draft was sent but has to wait (a file is being read, CORE is paused); it
+  // stays in the box until it goes. paused: the note of the box while CORE is paused.
+  const state = { attachments: [], skill: null, held: null, paused: null, busy: false, readOnly: null, context: null, usage: null, completionTokens: 0, models: null, historyTokens: 0, documents: null, tools: null, video: null };
   // Pre-router: the suggestions for the current draft, the last non-empty ones (reported when the
   // message is sent) and the suggestion set the owner dismissed.
   const route = { current: { rules: [], suggestions: [] }, shown: null, dismissed: "", timer: 0, video: null };
   // The server extracts one document at a time, so uploads run one after another.
   let uploads = Promise.resolve();
   const progressNodes = new Map();
-  // One unsent draft (text, files, skill) per conversation, so nothing follows the user into another chat.
+  // One unsent draft (text, files, skill, held) per conversation, so nothing follows the user into another chat.
   const drafts = new Map();
   let draftKey = null;
+  // How the chip of a sent file looked, for a message that comes back.
+  const chipLooks = new WeakMap();
   // Slash command menu: close is set while it is open; token tells the current menu from one it replaced.
   const slash = { close: null, token: null, items: [], active: -1, skills: [], skillRequest: 0 };
   const textarea = h("textarea", { rows: 1, placeholder: "Nhắn với Aevra…", "aria-label": "Tin nhắn", spellcheck: true });
@@ -138,8 +152,13 @@ export function createComposer(handlers) {
   const sendButton = h("button", { type: "submit", class: "send-button", title: "Gửi", "aria-label": "Gửi" }, icon("send"));
   // Shown while the open conversation belongs to another stack profile and is read-only (ADR-201).
   const readOnlyNote = h("p", { class: "composer-readonly", role: "note", id: "composer-readonly", hidden: true });
+  const holdText = h("span", { role: "status" });
+  const holdCancel = h("button", { type: "button", class: "chip-action", title: "Không tự gửi nữa; tin nhắn vẫn nằm trong khung để bạn sửa", on: { click: () => { unhold(); textarea.focus(); } } }, h("span", { text: "Hủy chờ" }));
+  const holdNote = h("div", { class: "composer-readonly composer-hold", hidden: true }, holdText, holdCancel);
+  let holdTimer = 0;
   const form = h("form", { class: "composer", "aria-label": "Soạn tin nhắn" },
     readOnlyNote,
+    holdNote,
     voiceBar,
     chips,
     suggestionRow,
@@ -197,7 +216,7 @@ export function createComposer(handlers) {
   function renderChips() {
     progressNodes.clear();
     const items = state.attachments.map(attachmentChip);
-    if (state.skill) items.push(h("span", { class: "chip-file chip-skill" }, icon("skills"), h("span", { class: "chip-name", text: `Skill ${state.skill.label}` }), h("button", { type: "button", class: "chip-remove", "aria-label": "Bỏ skill", title: "Bỏ", on: { click: () => { state.skill = null; renderChips(); } } }, icon("close"))));
+    if (state.skill) items.push(h("span", { class: "chip-file chip-skill" }, icon("skills"), h("span", { class: "chip-name", text: `Skill ${state.skill.label}` }), h("button", { type: "button", class: "chip-remove", "aria-label": "Bỏ skill", title: "Bỏ", on: { click: () => { unhold(HOLD_EDITED); state.skill = null; renderChips(); } } }, icon("close"))));
     if (handlers.getSystemPrompt()) items.push(h("span", { class: "chip-file chip-system" }, icon("system"), h("button", { type: "button", class: "chip-link", text: "System message", title: "Sửa system message", on: { click: () => editSystemPrompt() } })));
     chips.replaceChildren(...items);
     chips.hidden = items.length === 0;
@@ -216,7 +235,7 @@ export function createComposer(handlers) {
     const available = state.readOnly ? null : availableTools(state.tools);
     route.current = suggestTools(textarea.value, { attachments: state.attachments, available });
     if (route.current.suggestions.length) route.shown = route.current;
-    route.video = !state.readOnly && state.video?.available ? videoWish(textarea.value) : null;
+    route.video = !state.readOnly && !state.paused && state.video?.available ? videoWish(textarea.value) : null;
     renderRoute();
   }
 
@@ -244,6 +263,7 @@ export function createComposer(handlers) {
     if (state.readOnly) return;
     reportRouteHint(routeHint("accepted", route.current, { text: item.command, attachments: state.attachments.length }));
     closeSlash();
+    unhold(HOLD_EDITED);
     textarea.value = item.command;
     resize();
     textarea.focus();
@@ -275,6 +295,7 @@ export function createComposer(handlers) {
   }
 
   function removeAttachment(id) {
+    unhold(HOLD_EDITED);
     state.attachments.find((attachment) => attachment.id === id)?.controller?.abort();
     state.attachments = state.attachments.filter((attachment) => attachment.id !== id);
     renderChips();
@@ -287,14 +308,18 @@ export function createComposer(handlers) {
     return null;
   }
 
+  /** Drop a file that could not be read; a message waiting for it goes back to being a draft. */
   function discard(id) {
     if (state.attachments.some((attachment) => attachment.id === id)) {
+      unhold(HOLD_UNREAD);
       state.attachments = state.attachments.filter((attachment) => attachment.id !== id);
       renderChips();
       return;
     }
     for (const [key, stored] of drafts) {
-      if (stored.attachments?.some((attachment) => attachment.id === id)) drafts.set(key, { ...stored, attachments: stored.attachments.filter((attachment) => attachment.id !== id) });
+      if (!stored.attachments?.some((attachment) => attachment.id === id)) continue;
+      drafts.set(key, { ...stored, held: null, attachments: stored.attachments.filter((attachment) => attachment.id !== id) });
+      if (stored.held) toast(HOLD_UNREAD, "error", LONG_TOAST_MS);
     }
   }
 
@@ -314,39 +339,57 @@ export function createComposer(handlers) {
     return `${name}: profile đang chạy chưa bật đọc ảnh; chỉ trích được chữ có sẵn trong PDF.`;
   }
 
-  /** Queue one PDF or image for server-side extraction behind a pending chip. */
-  function addDocument(key, file, kind) {
+  /** Queue one file for server-side extraction behind a pending chip, `chip` when it has one; false when refused. */
+  function addDocument(file, kind, chip = null) {
     if (!documentAllowed(kind, state.documents)) {
       toast(documentRefusal(file.name, kind), "error");
-      return;
+      return false;
     }
     const limit = state.documents.max_upload_bytes || MAX_DOCUMENT_UPLOAD_BYTES;
     if (file.size === 0) {
       toast(`${file.name}: tệp rỗng.`, "error");
-      return;
+      return false;
     }
     if (file.size > limit) {
       toast(uploadTooLargeText(file.name, file.size, limit), "error", LONG_TOAST_MS);
-      return;
+      return false;
     }
-    const attachment = { id: crypto.randomUUID(), name: safeUploadName(file.name, file.type), size: file.size, content: "", kind, pending: true, phase: "queued", fraction: 0, file, controller: new AbortController() };
-    attach(key, attachment);
+    const attachment = Object.assign(chip || { id: crypto.randomUUID() }, { name: safeUploadName(file.name, file.type), size: file.size, content: "", kind, pending: true, phase: "queued", fraction: 0, file, controller: new AbortController() });
+    if (!chip) state.attachments.push(attachment);
     uploads = uploads.then(() => runUpload(attachment)).catch(() => {});
+    return true;
+  }
+
+  /** The file read by the server. A model busy with other turns, or paused, is no reason to lose it: ask again. */
+  async function readByServer(attachment) {
+    const { signal } = attachment.controller;
+    for (;;) {
+      attachment.phase = "upload";
+      showProgress(attachment);
+      try {
+        return await uploadAttachment(attachment.file, attachment.name, {
+          signal,
+          onProgress: ({ phase, fraction }) => {
+            attachment.phase = phase;
+            attachment.fraction = fraction;
+            showProgress(attachment);
+          },
+        });
+      } catch (error) {
+        // 524: a tunnel gave up on the silent wait before the server did.
+        if (!["inference_busy", "core_paused"].includes(error?.code) && error?.status !== 524) throw error;
+      }
+      attachment.phase = "busy";
+      showProgress(attachment);
+      do await new Promise((resolve) => window.setTimeout(resolve, READ_AGAIN_MS)); while (state.paused && !signal.aborted);
+      if (signal.aborted) throw new DOMException("Upload aborted", "AbortError");
+    }
   }
 
   async function runUpload(attachment) {
     if (attachment.controller.signal.aborted) return;
-    attachment.phase = "upload";
-    showProgress(attachment);
     try {
-      const result = await uploadAttachment(attachment.file, attachment.name, {
-        signal: attachment.controller.signal,
-        onProgress: ({ phase, fraction }) => {
-          attachment.phase = phase;
-          attachment.fraction = fraction;
-          showProgress(attachment);
-        },
-      });
+      const result = await readByServer(attachment);
       const list = holder(attachment.id);
       if (!list) return;
       const name = typeof result.name === "string" && result.name && result.name.length <= 256 ? result.name : attachment.name;
@@ -367,6 +410,7 @@ export function createComposer(handlers) {
       if (imageNotice) toast(imageNotice, "info", LONG_TOAST_MS);
       if (result.omitted_pages?.length) toast(`${name}: ${result.omitted_pages.length} trang quét chưa đọc (xem đầu tệp).`);
       if (state.attachments.includes(attachment)) renderChips();
+      sendHeld();
     } catch (error) {
       if (error?.name === "AbortError") return;
       discard(attachment.id);
@@ -380,61 +424,51 @@ export function createComposer(handlers) {
       toast(state.readOnly, "error");
       return;
     }
-    const key = draftKey;
-    const listFor = () => (key === draftKey ? state.attachments : drafts.get(key)?.attachments || []);
+    unhold(HOLD_EDITED);
+    const reading = [];
     for (const file of files) {
-      if (listFor().length >= MAX_ATTACHMENTS) {
+      if (state.attachments.length >= MAX_ATTACHMENTS) {
         toast(`Tối đa ${MAX_ATTACHMENTS} tệp mỗi lượt.`, "error");
         break;
       }
       if (!isTextFile(file)) {
         const kind = documentKind(file);
-        if (kind) addDocument(key, file, kind);
+        if (kind) addDocument(file, kind);
         else toast(`${file.name}: chỉ hỗ trợ tệp văn bản/code, PDF, ảnh PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC và tệp Word, Excel, PowerPoint.`, "error");
         continue;
       }
-      const text = await file.text().catch(() => null);
-      if (text === null || text.includes("\u0000")) {
-        toast(`${file.name}: không đọc được dưới dạng văn bản.`, "error");
-        continue;
-      }
-      if (!text.trim()) {
-        toast(`${file.name}: tệp rỗng.`, "error");
-        continue;
-      }
-      const name = file.name.slice(0, 256);
-      const bytes = evidenceBytes(name, text);
-      if (bytes > MAX_ATTACHMENT_BYTES && serverTextFile(file) && documentAllowed("text", state.documents)) {
-        // Long Markdown/CSV: the server keeps the first lines that fit and says it cut the rest.
-        addDocument(key, file, "text");
-        continue;
-      }
-      if (bytes > MAX_ATTACHMENT_BYTES) {
-        toast(`${file.name}: vượt ${MAX_ATTACHMENT_BYTES / 1024} KB văn bản cho một tệp.`, "error");
-        continue;
-      }
-      // Reading is asynchronous, so check the target draft again after the await.
-      const list = listFor();
-      if (list.length >= MAX_ATTACHMENTS) {
-        toast(`Tối đa ${MAX_ATTACHMENTS} tệp mỗi lượt.`, "error");
-        break;
-      }
-      if (attachedBytes(list) + bytes > MAX_ATTACHMENTS_TOTAL) {
-        toast(`${file.name}: tổng tệp đính kèm vượt ${MAX_ATTACHMENTS_TOTAL / 1024} KB.`, "error");
-        continue;
-      }
-      attach(key, { id: crypto.randomUUID(), name, size: file.size, content: text });
+      // Every chip is there before the first file is read, so a message sent now waits for all of them.
+      const attachment = { id: crypto.randomUUID(), name: file.name.slice(0, 256), size: file.size, content: "", pending: true, phase: "read" };
+      state.attachments.push(attachment);
+      reading.push([file, attachment]);
     }
-    if (key === draftKey) renderChips();
+    renderChips();
+    for (const [file, attachment] of reading) await readText(file, attachment);
   }
 
-  function attach(key, attachment) {
-    if (key === draftKey) {
-      state.attachments.push(attachment);
-      return;
+  /** Fill the chip of a chosen text file with its text, or drop the chip and say why. */
+  async function readText(file, attachment) {
+    const refuse = (text) => {
+      discard(attachment.id);
+      toast(`${file.name}: ${text}`, "error");
+    };
+    const text = await file.text().catch(() => null);
+    // Removed meanwhile, or its chat was deleted.
+    const list = holder(attachment.id);
+    if (!list) return;
+    if (text === null || text.includes("\u0000")) return refuse("không đọc được dưới dạng văn bản.");
+    if (!text.trim()) return refuse("tệp rỗng.");
+    const bytes = evidenceBytes(attachment.name, text);
+    if (bytes > MAX_ATTACHMENT_BYTES && serverTextFile(file) && documentAllowed("text", state.documents)) {
+      // Long Markdown/CSV: the server keeps the first lines that fit and says it cut the rest.
+      if (!addDocument(file, "text", attachment)) discard(attachment.id);
+      return renderChips();
     }
-    const stored = drafts.get(key) || { text: "", attachments: [], skill: null };
-    drafts.set(key, { ...stored, attachments: [...stored.attachments, attachment] });
+    if (bytes > MAX_ATTACHMENT_BYTES) return refuse(`vượt ${MAX_ATTACHMENT_BYTES / 1024} KB văn bản cho một tệp.`);
+    if (attachedBytes(list.filter((item) => !item.pending)) + bytes > MAX_ATTACHMENTS_TOTAL) return refuse(`tổng tệp đính kèm vượt ${MAX_ATTACHMENTS_TOTAL / 1024} KB.`);
+    Object.assign(attachment, { content: text, pending: false, phase: "done" });
+    if (state.attachments.includes(attachment)) renderChips();
+    sendHeld();
   }
 
   async function chooseSkill() {
@@ -455,6 +489,7 @@ export function createComposer(handlers) {
       icon: "skills",
       checked: state.skill?.scope === skill.scope && state.skill?.name === skill.name,
       onSelect: () => {
+        unhold(HOLD_EDITED);
         state.skill = skillSelection(skill);
         renderChips();
         textarea.focus();
@@ -568,7 +603,7 @@ export function createComposer(handlers) {
     micButton.replaceChildren(icon(mic.icon));
     micButton.title = mic.label;
     micButton.setAttribute("aria-label", mic.label);
-    micButton.setAttribute("aria-disabled", String(mic.disabled || Boolean(state.readOnly)));
+    micButton.setAttribute("aria-disabled", String(mic.disabled || Boolean(state.readOnly || state.paused)));
     micButton.setAttribute("aria-pressed", String(mic.pressed));
     micButton.dataset.tone = mic.tone;
     const view = voice.view();
@@ -609,6 +644,7 @@ export function createComposer(handlers) {
     if (dictationTarget === target) dictationTarget = null;
     if (key === draftKey) {
       closeSlash();
+      unhold(HOLD_EDITED);
       const { value, caret } = joinDictation(textarea.value, text, textarea.selectionStart ?? textarea.value.length, textarea.selectionEnd ?? textarea.value.length);
       textarea.value = value;
       resize();
@@ -617,8 +653,8 @@ export function createComposer(handlers) {
       return;
     }
     const stored = drafts.get(key) || { text: "", attachments: [], skill: null };
-    drafts.set(key, { ...stored, text: joinDictation(stored.text, text).value });
-    toast("Đã chèn văn bản đọc chính tả vào bản nháp của hội thoại lúc bắt đầu ghi.");
+    drafts.set(key, { ...stored, held: null, text: joinDictation(stored.text, text).value });
+    toast(`Đã chèn văn bản đọc chính tả vào bản nháp của hội thoại lúc bắt đầu ghi.${stored.held ? " Tin nhắn ở đó không chờ gửi nữa; bấm Gửi để chờ lại." : ""}`, "info", LONG_TOAST_MS);
   }
 
   /** A dictation whose draft is being dropped has nowhere to go, so it is cancelled. */
@@ -635,8 +671,12 @@ export function createComposer(handlers) {
     sendButton.title = busy ? "Dừng" : "Gửi";
     sendButton.setAttribute("aria-label", busy ? "Dừng tạo câu trả lời" : "Gửi");
     sendButton.classList.toggle("stop", busy);
-    // A read-only conversation cannot send, but a running answer can still be stopped.
-    sendButton.disabled = Boolean(state.readOnly) && !busy;
+    sendButton.disabled = sendLocked();
+  }
+
+  /** A read-only conversation or a waiting message cannot be sent, but a running answer can still be stopped. */
+  function sendLocked() {
+    return Boolean(state.readOnly || state.held) && !state.busy;
   }
 
   /** Lock the composer for a conversation of another profile (note text), or unlock it (null). */
@@ -653,8 +693,66 @@ export function createComposer(handlers) {
     else textarea.removeAttribute("aria-describedby");
     plusButton.disabled = Boolean(locked);
     reasoningButton.disabled = Boolean(locked);
-    setBusy(state.busy);
+    renderHold();
     renderVoice();
+  }
+
+  /** While CORE is paused (note text) a message still can be written and sent: it waits. Null when it runs. */
+  function setPause(note) {
+    const changed = Boolean(note) !== Boolean(state.paused);
+    state.paused = note || null;
+    renderHold();
+    if (!changed) return;
+    scheduleRoute(0);
+    renderVoice();
+  }
+
+  /** Why the message of a draft cannot go now, as the box says it, or null when it can. */
+  function waitNote(key, attachments) {
+    return handlers.waitNote?.(key) || (attachments.some((attachment) => attachment.pending) ? HOLD_READING : null);
+  }
+
+  function renderHold() {
+    const text = state.readOnly ? "" : (state.held ? waitNote(draftKey, state.attachments) : state.paused) || "";
+    holdNote.hidden = !text;
+    // The same text is not written again, so it is not read out again.
+    if (holdText.textContent !== text) holdText.textContent = text;
+    holdCancel.hidden = !state.held;
+    sendButton.disabled = sendLocked();
+  }
+
+  /** The message in the box is only a draft again; `note` says why when the user did not ask for it. */
+  function unhold(note = null) {
+    if (!state.held) return;
+    state.held = null;
+    renderHold();
+    if (note) toast(note, note === HOLD_UNREAD ? "error" : "info", LONG_TOAST_MS);
+  }
+
+  /** Send every waiting message that can go now, each once; the ones of chats that are not open go too. */
+  function sendHeld() {
+    if (state.held && !state.busy && !waitNote(draftKey, state.attachments)) {
+      const { plain } = state.held;
+      // Cleared first: whatever becomes of this try, it is not repeated.
+      state.held = null;
+      submit({ plain });
+    }
+    for (const [key, draft] of [...drafts]) {
+      if (!draft.held || waitNote(key, draft.attachments)) continue;
+      drafts.set(key, { ...draft, held: null });
+      const accepted = handlers.onSendParked?.(key, { text: draft.text.trim(), attachments: sentAttachments(draft.attachments), skill: draft.skill, plain: draft.held.plain });
+      if (accepted) drafts.delete(key);
+    }
+    renderHold();
+    if (!heldKeys().length) {
+      window.clearInterval(holdTimer);
+      holdTimer = 0;
+    }
+  }
+
+  /** The draft keys with a waiting message. */
+  function heldKeys() {
+    return [...(state.held ? [draftKey] : []), ...[...drafts].filter(([, draft]) => draft.held).map(([key]) => key)];
   }
 
   /** Whether a file of this draft is still being read; says so, because it cannot be used yet. */
@@ -664,12 +762,52 @@ export function createComposer(handlers) {
     return true;
   }
 
-  function sentAttachments() {
-    return state.attachments.map(({ name, content, size, fileId, truncated }) => ({ name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}), ...(truncated && keptFileId(fileId) ? { truncated: true } : {}) }));
+  function sentAttachments(attachments = state.attachments) {
+    return attachments.map(({ name, content, size, fileId, truncated, kind, badges, indexState: shown }) => {
+      const file = { name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}), ...(truncated && keptFileId(fileId) ? { truncated: true } : {}) };
+      chipLooks.set(file, { kind, badges, indexState: shown });
+      return file;
+    });
   }
 
   function holds({ text, attachments }) {
     return textarea.value.trim() === text && JSON.stringify(sentAttachments()) === JSON.stringify(attachments);
+  }
+
+  /** Put a message that could not be sent back into its box, before what was typed there since. */
+  function putBack(key, { text, attachments = [], skill = null }) {
+    joinDraft(key, { text, attachments: attachments.map((file) => ({ ...file, ...chipLooks.get(file), id: crypto.randomUUID() })), skill });
+  }
+
+  /** Put a draft before the one of a box; a file still being read keeps its object, which its reader fills in. */
+  function joinDraft(key, { text, attachments, skill, held }) {
+    const now = key === draftKey ? { text: textarea.value, attachments: state.attachments, skill: state.skill, held: state.held } : drafts.get(key);
+    const draft = { text: [text, now?.text].filter(Boolean).join("\n\n"), attachments: [...attachments, ...(now?.attachments || [])], skill: skill || now?.skill || null };
+    if (held || now?.held) toast(HOLD_EDITED, "info", LONG_TOAST_MS);
+    if (key === draftKey) restoreDraft(draft);
+    else drafts.set(key, { ...draft, held: null });
+  }
+
+  /** Let the unchanged message in the box of a chat, open or not, wait until it can go; false when it is not there. */
+  function hold(key, { text, attachments }, plain) {
+    if (key === draftKey) {
+      if (!holds({ text, attachments })) return false;
+      state.held = { plain };
+      renderHold();
+    } else {
+      const draft = drafts.get(key);
+      if (!draft || draft.text.trim() !== text || JSON.stringify(sentAttachments(draft.attachments)) !== JSON.stringify(attachments)) return false;
+      drafts.set(key, { ...draft, held: { plain } });
+    }
+    holdTimer ||= window.setInterval(sendHeld, HOLD_CHECK_MS);
+    return true;
+  }
+
+  function holdDraft(plain = false) {
+    state.held = { plain };
+    holdTimer ||= window.setInterval(sendHeld, HOLD_CHECK_MS);
+    closeSlash();
+    renderHold();
   }
 
   function submit({ plain = false } = {}) {
@@ -677,10 +815,15 @@ export function createComposer(handlers) {
       handlers.onStop();
       return;
     }
-    if (state.readOnly) return;
+    if (state.readOnly || state.held) return;
     const text = textarea.value.trim();
     if (!text) {
       textarea.focus();
+      return;
+    }
+    // A command of the page itself (/video, /plan) opens or runs now; only a message can wait.
+    if (!handlers.isCommand?.(text) && waitNote(draftKey, state.attachments)) {
+      holdDraft(plain);
       return;
     }
     if (pendingUpload()) return;
@@ -708,15 +851,17 @@ export function createComposer(handlers) {
     textarea.value = draft?.text || "";
     state.attachments = draft?.attachments || [];
     state.skill = draft?.skill || null;
+    state.held = draft?.held || null;
     resize();
     renderChips();
+    renderHold();
   }
 
   /** Switch the composer to another conversation's draft, keeping the current one for later. */
   function useDraft(key) {
     if (key === draftKey) return;
     if (draftKey !== null) {
-      if (hasDraft()) drafts.set(draftKey, { text: textarea.value, attachments: state.attachments, skill: state.skill });
+      if (hasDraft()) drafts.set(draftKey, { text: textarea.value, attachments: state.attachments, skill: state.skill, held: state.held });
       else drafts.delete(draftKey);
     }
     draftKey = key;
@@ -856,6 +1001,7 @@ export function createComposer(handlers) {
     submit();
   });
   textarea.addEventListener("input", () => {
+    unhold(HOLD_EDITED);
     resize();
     updateSlash();
     scheduleRoute();
@@ -880,7 +1026,10 @@ export function createComposer(handlers) {
     const modifier = event.ctrlKey || event.metaKey;
     if (modifier || (settings.sendOnEnter && !event.shiftKey)) {
       event.preventDefault();
+      const text = textarea.value.trim();
       if (!state.busy) submit();
+      // The button stops the running answer; during a pause Enter lets the message wait, as the note says.
+      else if (state.paused && text && !state.readOnly && !state.held && !handlers.isCommand?.(text)) holdDraft();
     }
   });
   textarea.addEventListener("paste", (event) => {
@@ -897,6 +1046,7 @@ export function createComposer(handlers) {
       const placement = pastePlacement({ attachments: state.attachments, text, draft: textarea.value });
       if (placement === "attach") {
         // The text is already in memory and every limit was checked, so attach it at once.
+        unhold(HOLD_EDITED);
         state.attachments.push({ id: crypto.randomUUID(), name: PASTE_FILE_NAME, size: new TextEncoder().encode(text).length, content: text });
         renderChips();
       } else if (placement === "inline") {
@@ -974,7 +1124,7 @@ export function createComposer(handlers) {
   });
   micButton.addEventListener("click", () => {
     // Dictation into a read-only conversation is refused, but a running one can still be stopped.
-    if (state.readOnly && voice?.mode === "idle") return;
+    if ((state.readOnly || state.paused) && voice?.mode === "idle") return;
     if (!voice || voice.micView().disabled) {
       popover(micButton, h("div", { class: "context-popover", "aria-label": "Nhập bằng giọng nói" }, h("h3", { text: "Nhập bằng giọng nói" }), h("p", { text: voiceUnavailableNote() })), { label: "Nhập bằng giọng nói" });
       return;
@@ -995,6 +1145,16 @@ export function createComposer(handlers) {
     focus: () => textarea.focus(),
     setBusy,
     setReadOnly,
+    setPause,
+    sendHeld,
+    heldKeys,
+    hold,
+    putBack,
+    /** Nothing waits any more (the page closes, or the user signs out); the messages stay as drafts. */
+    cancelHeld() {
+      unhold();
+      for (const [key, draft] of drafts) drafts.set(key, { ...draft, held: null });
+    },
     addFiles,
     setContext(context, historyTokens = 0) {
       state.context = context;
@@ -1037,8 +1197,11 @@ export function createComposer(handlers) {
     },
     /** Send the draft to the chat although it reads like a request for a clip. */
     sendPlain(asked = null) {
-      // While an answer runs, submitting would stop it; a draft edited meanwhile is not sent.
-      if (!state.busy && (!asked || holds(asked))) submit({ plain: true });
+      // A draft edited meanwhile is not sent; while an answer runs, submitting would stop it, so it waits.
+      if (asked && !holds(asked)) return;
+      if (state.busy) return void hold(draftKey, asked || { text: textarea.value.trim(), attachments: sentAttachments() }, true);
+      unhold();
+      submit({ plain: true });
     },
     /** Whether the box still holds the message a question was asked about. */
     holds,
@@ -1046,19 +1209,24 @@ export function createComposer(handlers) {
     finishVideo(fileId = null) {
       closeSlash();
       resetRoute();
+      unhold();
       textarea.value = "";
       state.attachments = state.attachments.filter((attachment) => !fileId || attachment.fileId !== fileId);
       renderChips();
       resize();
     },
-    /** Hand the current draft to a key without swapping, for a new chat that just got its conversation id. */
+    /** Hand the draft of one key to another without swapping: a new chat that got its id, or lost it again. */
     rekeyDraft(from, to) {
       if (dictationTarget?.key === from) dictationTarget.key = to;
-      if (draftKey === from) draftKey = to;
-      else if (drafts.has(from)) {
-        drafts.set(to, drafts.get(from));
-        drafts.delete(from);
-      }
+      const moved = drafts.get(from);
+      const there = drafts.get(to);
+      drafts.delete(from);
+      if (draftKey === from) {
+        draftKey = to;
+        drafts.delete(to);
+        if (there) joinDraft(to, there);
+      } else if (moved && (there || draftKey === to)) joinDraft(to, moved);
+      else if (moved) drafts.set(to, moved);
     },
     /** Prefill another conversation's draft, used when a fork opens with the forked question and its files. */
     seedDraft(key, draft) {
@@ -1068,9 +1236,11 @@ export function createComposer(handlers) {
     },
     dropDraft(key) {
       dropDictation(key);
+      if (heldKeys().includes(key)) toast(HOLD_DROPPED, "info", LONG_TOAST_MS);
       abortPending(drafts.get(key)?.attachments);
       drafts.delete(key);
       if (draftKey === key) {
+        unhold();
         abortPending(state.attachments);
         state.attachments = state.attachments.filter((attachment) => !attachment.pending);
         draftKey = null;
@@ -1079,6 +1249,8 @@ export function createComposer(handlers) {
     },
     clearDrafts() {
       dropDictation();
+      if (heldKeys().length) toast(HOLD_DROPPED, "info", LONG_TOAST_MS);
+      unhold();
       for (const stored of drafts.values()) abortPending(stored.attachments);
       abortPending(state.attachments);
       state.attachments = state.attachments.filter((attachment) => !attachment.pending);

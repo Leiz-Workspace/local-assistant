@@ -24,6 +24,8 @@ from src.application.services.special_literals import (
 LOGGER = logging.getLogger(__name__)
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
 RUN_TERMINAL = TERMINAL | {"interrupted"}
+# How long background work that finds CORE paused waits before it may ask again.
+PAUSED_WAIT_SECONDS = 1.0
 
 
 class HarnessError(Exception):
@@ -63,7 +65,8 @@ class PreemptibleAdmission:
 
     def __init__(self):
         self._lock = asyncio.Lock()
-        self._waiting = 0
+        # The tasks waiting in acquire(), in the order the lock serves them.
+        self._queue = []
         self._holder = None
         self._preempted = False
         self._idle = asyncio.Event()
@@ -108,12 +111,13 @@ class PreemptibleAdmission:
         if paused is not None:
             LOGGER.info("product_admission_core_paused stage=entry")
             raise paused
-        self._waiting += 1
+        waiter = asyncio.current_task()
+        self._queue.append(waiter)
         try:
             self._preempt()
             await self._lock.acquire()
         finally:
-            self._waiting -= 1
+            self._queue.remove(waiter)
             self._changed()
         try:
             paused = self.paused()
@@ -130,6 +134,48 @@ class PreemptibleAdmission:
         self._lock.release()
         self._changed()
 
+    async def queue(self, seconds, every):
+        """Acquire the slot as ``acquire`` does, yielding how many foreground requests are ahead.
+
+        A free slot yields nothing. Otherwise the count comes at once, on every change, at
+        least each ``every`` seconds, and as 0 when the turn comes. The caller holds the slot
+        once the iteration ends by itself; closing it earlier gives the place, or the slot,
+        back. TimeoutError after ``seconds``; CorePausedError as in ``acquire``.
+        """
+        loop = asyncio.get_running_loop()
+        deadline, due = loop.time() + seconds, loop.time() + every
+        task, held, shown = loop.create_task(self.acquire()), False, None
+        try:
+            # One step lets the task take the free slot or its place in the queue.
+            await asyncio.sleep(0)
+            while not task.done():
+                now = loop.time()
+                if now >= deadline:
+                    raise TimeoutError
+                ahead = self.locked() + self._queue.index(task)
+                if now >= due or (ahead and ahead != shown):
+                    shown, due = ahead, now + every
+                    yield ahead
+                    continue
+                changed = self._idle
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout_at(min(due, deadline)):
+                        await changed.wait()
+            task.result()
+            if shown:
+                yield 0
+            held = True
+        finally:
+            if not held:
+                # No await here: a second cancellation could otherwise leak the slot.
+                task.cancel()
+                task.add_done_callback(self._give_back)
+
+    def _give_back(self, task):
+        """Release the slot an abandoned ``queue()`` had already been given."""
+        if not task.cancelled() and task.exception() is None:
+            self.release()
+
     async def __aenter__(self):
         await self.acquire()
         return None
@@ -140,20 +186,24 @@ class PreemptibleAdmission:
 
     async def wait_idle(self):
         """Return once the slot is free and no foreground request waits for it."""
-        while self._lock.locked() or self._waiting:
+        while self._lock.locked() or self._queue:
             await self._idle.wait()
 
     @contextlib.asynccontextmanager
     async def background(self):
-        """Hold the slot as cancellable background work, or raise AdmissionBusy at once.
+        """Hold the slot as cancellable background work, or raise AdmissionBusy.
 
+        A held slot refuses at once. While CORE is paused the refusal comes after
+        PAUSED_WAIT_SECONDS: wait_idle() returns without suspending when the slot is free, so
+        a caller that asks again would otherwise keep the event loop to itself.
         The check and the acquire happen without a suspension (asyncio.Lock's fast path), so
         no foreground request can slip in between. A preemption surfaces as
         AdmissionPreempted; a cancellation from anywhere else stays CancelledError.
         """
-        if self._lock.locked() or self._waiting:
+        if self._lock.locked() or self._queue:
             raise AdmissionBusy("admission_busy")
         if self.paused() is not None:
+            await asyncio.sleep(PAUSED_WAIT_SECONDS)
             raise AdmissionBusy("core_paused")
         task = asyncio.current_task()
         await self._lock.acquire()
