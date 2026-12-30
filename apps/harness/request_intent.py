@@ -49,6 +49,90 @@ FILE_KINDS = {
     "in_chat": "it asks for the answer in the chat, or says that no file is wanted",
     "chat": "it only tells something, and asks for no file",
 }
+# What has to be looked up before it is answered. Measured 2026-12-30: 7 of 10 questions about law
+# and 2 of 5 about studies were answered from memory, with repealed decrees and old amounts.
+LOOKUP_KINDS = {
+    "law": "what the law, the state or one of its offices lays down about a real case or in "
+    "general: whether something is allowed, a fine, a tax, a fee, a wage or benefit set by the "
+    "state, insurance, leave, a contract, a right or duty, papers and procedures",
+    "studies": "asks for studies, trials, papers or scientific evidence, or whether science has "
+    "shown that something works or is true",
+    "knowledge": "a known fact, a person, place, date, word or meaning, a school subject, a law "
+    "of nature, how or why something happens, a comparison of two things, the rules of a game or "
+    "a sport",
+    "other": "anything else: advice, opinions, cooking, prices of goods, code, a text to write, "
+    "translate, correct or shorten, a file or message to handle, a reminder, thanks; also when "
+    "the message gives the rule or text to use itself, asks what the user's own contract or file "
+    "says, or says not to look anything up",
+}
+LOOKED_UP = ("law", "studies")
+# What a question about a rule can want to know, as the articles of law sites are titled.
+WANTS = (
+    "mức phạt",
+    "điều kiện",
+    "thủ tục",
+    "thời hạn",
+    "mức đóng",
+    "mức hưởng",
+    "cách tính",
+    "quy định",
+    "rules",
+    "nghiên cứu",
+    "studies",
+    "",
+)
+LOOKUP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": list(LOOKUP_KINDS)},
+        "wants": {"type": "string", "enum": list(WANTS)},
+        "about": {"type": "string", "maxLength": 120},
+    },
+    "required": ["kind", "wants", "about"],
+    "additionalProperties": False,
+}
+# Only for a message without a single accent: "nhap thanh trong co vua" was read as a rule about
+# imports, and in "nhin an gian doan" the fasting was lost.
+ACCENTS_FIRST = (
+    "The message may be Vietnamese typed without accents. read_as: its question in one short "
+    "sentence, Vietnamese with the right accents; choose the words that make sense together. "
+    "Then answer the rest from read_as.\n"
+)
+ACCENTS_SCHEMA = {
+    **LOOKUP_SCHEMA,
+    "properties": {
+        "read_as": {"type": "string", "maxLength": 200},
+        **LOOKUP_SCHEMA["properties"],
+    },
+    "required": ["read_as", *LOOKUP_SCHEMA["required"]],
+}
+# Measured 2026-12-30: "mua đất công chứng xong 2 tháng chưa sang tên sổ đỏ bị phạt bao nhiêu"
+# found no page of a law site, "mức phạt chậm sang tên sổ đỏ" found six. One field for all the
+# words kept the user's story in them.
+LOOKUP_QUESTION = (
+    "A user writes to an assistant. Choose what the message asks to know.\n"
+    + "\n".join(f"{kind}: {meaning}." for kind, meaning in LOOKUP_KINDS.items())
+    + "\nwants and about: empty for knowledge and other. For law and studies they are typed "
+    "into a search engine one after the other, in the language of the message, Vietnamese with "
+    "its accents.\n"
+    "wants: for law what the user wants to know of the rule: mức phạt only when they ask about "
+    "a punishment or whether doing something wrong has consequences, thủ tục for papers and what "
+    "to do, quy định for whether something is allowed or owed, for taxes, wages and all else, "
+    "rules in English; for studies nghiên cứu, or studies in English.\n"
+    "about: what the rule or the studies are about, 3 to 10 words as in the title of an "
+    "article. For law always name the tax, insurance, benefit, paper, contract or act that is "
+    "asked about, then whose or in which case, and call them what the law calls them: a noodle "
+    "shop is hộ kinh doanh. With mức phạt name the wrong itself, such as không đăng ký xe. For "
+    "studies always name both the thing studied and the outcome, and both things when two are "
+    "compared. Keep an age, a kind of vehicle or a sum only when the rule differs by it. "
+    "Leave out the user's story, how long ago it was and question words. Examples: “12 giờ đêm "
+    "hàng xóm còn hát karaoke thì có sao không” mức phạt + gây tiếng ồn ban đêm; “mẹ mất để lại "
+    "sổ tiết kiệm thì rút kiểu gì” thủ tục + rút tiền gửi tiết kiệm của người đã mất; "
+    "“uống trà xanh có hạ huyết áp không, khoa học nói gì” nghiên cứu + trà xanh và huyết áp. "
+    "No answer, no guess, no name of a law the message does not name, no private name.\n"
+    "earlier_message is what the user wrote before; use it only to understand a short "
+    "follow-up such as “thế còn xe máy?” or “nộp ở đâu?”, which is about the same thing."
+)
 CLIP_SCHEMA = {
     "type": "object",
     "properties": {
@@ -184,6 +268,14 @@ SHAPE_QUESTION = (
 
 
 @dataclass(frozen=True)
+class LookUp:
+    """What the host searches for before the model answers: "law" or "studies", and the words."""
+
+    kind: str
+    query: str
+
+
+@dataclass(frozen=True)
 class ClipWish:
     """What the video form is filled with."""
 
@@ -273,6 +365,32 @@ async def wished_files(inference, text, names):
         wanted = set(kinds.values())
     LOGGER.info("request_intent kind=file wanted=%s", ",".join(sorted(wanted)) or "-")
     return frozenset(wanted)
+
+
+async def look_up(inference, text, earlier=""):
+    """What a message needs looked up first, a LookUp, or None when it can be answered as it is.
+
+    A long message is not asked about, nor read as the one before: its instruction may stand after
+    the part CORE would read, and words of a pasted text must not go to a search site.
+    """
+    if len(text) > MESSAGE_CHARS:
+        return None
+    data = {"user_message": text}
+    if earlier and len(earlier) <= MESSAGE_CHARS:
+        data["earlier_message"] = earlier
+    question, schema = LOOKUP_QUESTION, LOOKUP_SCHEMA
+    if text.isascii():
+        question, schema = ACCENTS_FIRST + question, ACCENTS_SCHEMA
+    answer = await ask(inference, "lookup", question, schema, data)
+    kind = answer["kind"] if answer is not None else "-"
+    about = " ".join(answer["about"].split()) if answer is not None else ""
+    wants = answer["wants"] if about else ""
+    if kind == "law" and wants in ("nghiên cứu", "studies"):
+        wants = "quy định"
+    query = f"{wants} {about}".strip()
+    wanted = kind in LOOKED_UP and bool(query)
+    LOGGER.info("request_intent kind=lookup wanted=%s", kind if wanted else "-")
+    return LookUp(kind, query) if wanted else None
 
 
 async def wants_song(inference, text):

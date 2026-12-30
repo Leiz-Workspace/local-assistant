@@ -93,8 +93,9 @@ SPECIAL_SUFFIXES = (
 class WebFetchError(Exception):
     """Expose only a finite code without raw URLs, address answers, page content or dependency errors."""
 
-    def __init__(self, code):
-        """Replace unknown error values with a safe internal identifier."""
+    def __init__(self, code, status=0):
+        """Replace unknown error values with a safe internal identifier; keep the HTTP status."""
+        self.status = status
         self.code = (
             code if type(code) is str and code in ERROR_CODES else "web_fetch_internal"
         )

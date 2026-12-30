@@ -289,8 +289,10 @@ async def test_bad_trusted_port_response_is_finite_and_releases_ownership(
     caplog.set_level(logging.DEBUG)
     http = FixtureHTTP([value])
     current = BoundedWebFetcher(client=http)
-    with pytest.raises(WebFetchError, match=code):
+    with pytest.raises(WebFetchError, match=code) as failure:
         await current.fetch("https://example.org/private")
+    # The status tells a site that refuses from one whose page is gone.
+    assert failure.value.status == (500 if code == "web_fetch_http_status" else 0)
     assert (
         http.cleaned
         and len(http.calls) == 1

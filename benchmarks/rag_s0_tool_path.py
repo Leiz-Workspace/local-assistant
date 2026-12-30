@@ -56,6 +56,13 @@ Outputs (``--output-dir``, outside git): answers.jsonl, run_meta.json, preflight
 (file keys and scores, no text), grading_map.jsonl and grading_key.json; the blind packet
 (grading_view.jsonl with ``rag_s0_scoring.blind_s0`` answers, and the v3 rubric) goes to
 a separate ``--grading-dir``. No question, passage or answer text is logged.
+
+``--tool-guard`` runs the same 363 turns with ASSISTANT_RAG_TOOL_GUARD=1 for this process
+only (D3(b), registered in ADR-221 §8.1.3): the retrieval is recorded through
+``rag_tool_guard_retrieval.GuardRecordingRetrieval``, run_meta gains ``tool_guard`` (the
+options the retrieval declares), a retrieval that declares none of them stops the run before
+CORE, and ``--live`` holds the stack's measurement lock. Without the option the run is the
+one §8.1.1 describes. ``rag_tool_guard_compare`` pairs the result with the official S0.
 """
 
 from __future__ import annotations
@@ -91,6 +98,7 @@ from benchmarks import rag_passive_answer_scoring as v3_scoring  # noqa: E402
 from benchmarks import rag_passive_answers as answers  # noqa: E402
 from benchmarks import rag_passive_hit_at_k as bench  # noqa: E402
 from benchmarks import rag_s0_scoring as s0_scoring  # noqa: E402
+from src.application.services import switches  # noqa: E402
 
 LOGGER = logging.getLogger("rag_s0_tool_path")
 OWNER = bench.BENCHMARK_OWNER
@@ -109,6 +117,7 @@ SCOPED_ARMS = ("T0-nat", "T0-forced")
 TAU = answers.REGISTERED_TAU
 ADR = ROOT / "docs/ADR/221-proposed-agentic-rag-cag-kag.md"
 REGISTRATION_HEADING = "#### 8.1.1 "
+GUARD_REGISTRATION_HEADING = "#### 8.1.3 "
 # The service shape of the live core stack.
 SERVICE_SHAPE = {
     "tools_authorized": True,
@@ -129,6 +138,10 @@ ENV_RECORDED = (
     "ASSISTANT_RAG_AUTO_INDEX",
     *ENV_REFUSED[:3],
 )
+# The switch --tool-guard sets for the run; without the option it must not be set.
+TOOL_GUARD_ENV = switches.TOOL_GUARD
+# Expected length of a guarded run (the official S0 took 34 minutes), for the stack lock.
+GUARD_EXPECTED_SECONDS = 3600
 ACTIVE_SEARCH_TOOLS = frozenset({"file.search", "knowledge.search"})
 IDLE_PROCESS_MARKERS = ("pytest", "Runner.Worker")
 # Above routes.answer_chat's own bound; only a hang past it trips this guard.
@@ -150,6 +163,11 @@ PRODUCTION_FILES = (
     "src/application/services/agent_loop.py",
     "src/application/services/tool_registry.py",
     "src/application/services/harness_index.py",
+)
+# Also recorded by a --tool-guard run.
+GUARD_PRODUCTION_FILES = (
+    "src/application/services/tool_retrieval_guard.py",
+    "src/application/services/passage_guard.py",
 )
 NAMESPACE_RECORD = Path("index") / "rag_namespace.json"
 # Offline (dry run) file ids, derived from the document keys.
@@ -203,6 +221,8 @@ class TurnLog:
         # came back with a reply (also a cut one): the stage of a failed turn.
         self.core_calls = []
         self.core_responses = 0
+        # Closed questions the host asked CORE, such as what to look up (ADR-246 §9.2).
+        self.host_questions = 0
 
 
 class TimingCapture(logging.Handler):
@@ -305,6 +325,13 @@ class Recorder:
             self.model_ids.add(report["model_id"])
         return text, calls, report
 
+    async def plan(self, messages, **options):
+        """A closed question of the host. It fails quietly, so it is no CORE call of the turn."""
+        turn = TURN.get()
+        if turn is not None:
+            turn.host_questions += 1
+        return await self.inner.plan(messages, **options)
+
     async def complete(self, messages, **options):
         turn = TURN.get()
         record = {
@@ -355,6 +382,8 @@ def _tool_registry_class():
             spec = self.get(name)
             entry = {
                 "step": max(0, len(turn.steps) - 1),
+                # Before the model's first step only the host can have called.
+                "host": not turn.steps,
                 "tool": name,
                 "effect": getattr(spec, "effect", None),
                 "args": plain(args),
@@ -502,10 +531,36 @@ def build_service(inference, tools):
     )
 
 
-def build_request(retrieval):
+def recording_retrieval(retrieval, tool_guard=False):
+    """The recording wrapper of a turn; with the guard on, the one that passes its options."""
+    if tool_guard:
+        from benchmarks.rag_tool_guard_retrieval import GuardRecordingRetrieval
+
+        return GuardRecordingRetrieval(retrieval)
+    return RecordingRetrieval(retrieval)
+
+
+@contextlib.contextmanager
+def tool_guard_switch(tool_guard):
+    """Set the guard switch to "1" for the block and restore it; does nothing when off."""
+    if not tool_guard:
+        yield
+        return
+    saved = os.environ.get(TOOL_GUARD_ENV)
+    os.environ[TOOL_GUARD_ENV] = "1"
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop(TOOL_GUARD_ENV, None)
+        else:
+            os.environ[TOOL_GUARD_ENV] = saved
+
+
+def build_request(retrieval, tool_guard=False):
     """A fresh request per turn (``rag_scope`` caches on ``request.state``)."""
     state = SimpleNamespace(
-        retrieval_service=RecordingRetrieval(retrieval),
+        retrieval_service=recording_retrieval(retrieval, tool_guard),
         artifact_store=retrieval.index.store,
         index_service=retrieval.index,
         memory_store=None,
@@ -556,9 +611,12 @@ def arm_orders(items, seed):
     return orders
 
 
-def env_problems(environ, live):
+def env_problems(environ, live, tool_guard=False):
     """Names of the environment guards that fail (never values)."""
     problems = [f"env_set:{name}" for name in ENV_REFUSED if environ.get(name)]
+    if environ.get(TOOL_GUARD_ENV) and not tool_guard:
+        # The unguarded recorder hides the guard's options: such a run measures neither path.
+        problems.append(f"env_set:{TOOL_GUARD_ENV}")
     if live:
         problems += [
             f"env_required:{name}"
@@ -640,11 +698,11 @@ def sha256_file(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def registration_section(text):
+def registration_section(text, heading=REGISTRATION_HEADING):
     """The text of ADR-221 §8.1.1 (up to the next heading or rule), or None."""
     lines = text.splitlines()
     for start, line in enumerate(lines):
-        if line.startswith(REGISTRATION_HEADING):
+        if line.startswith(heading):
             break
     else:
         return None
@@ -655,10 +713,15 @@ def registration_section(text):
 
 
 def registration(adr_path, summary):
-    """Whether ADR-221 §8.1.1 registers this run (verbatim matches inside the section)."""
+    """Whether ADR-221 §8.1.1 registers this run (verbatim matches inside the section).
+
+    A --tool-guard run is registered by §8.1.3 instead, which also names its recorder.
+    """
     path = Path(adr_path)
     raw = path.read_bytes() if path.is_file() else b""
-    section = registration_section(raw.decode("utf-8")) or ""
+    guard = summary.get("tool_guard") is not None
+    heading = GUARD_REGISTRATION_HEADING if guard else REGISTRATION_HEADING
+    section = registration_section(raw.decode("utf-8"), heading) or ""
     checks = {
         "section": bool(section),
         "seed": f"`S0_SEED = {summary['seed']}`" in section,
@@ -667,6 +730,10 @@ def registration(adr_path, summary):
         "rubric_sha256": bool(summary["rubric_sha256"])
         and summary["rubric_sha256"] in section,
     }
+    if guard:
+        checks["guard_recorder_sha256"] = (
+            summary["tool_guard"]["recorder_sha256"] in section
+        )
     return {
         "adr_sha256": hashlib.sha256(raw).hexdigest() if raw else None,
         "checks": checks,
@@ -727,7 +794,7 @@ def harness_bounds():
     }
 
 
-def plan(inputs, seed, adr_path=None, limit=None):
+def plan(inputs, seed, adr_path=None, limit=None, tool_guard=False):
     """The run plan: items, arm orders, counts and the registered settings (no text)."""
     items = answers.select_items(inputs["manifest"], inputs["report"], TAU)
     if limit is not None:
@@ -776,6 +843,16 @@ def plan(inputs, seed, adr_path=None, limit=None):
             if (ROOT / name).is_file()
         },
     }
+    if tool_guard:
+        from benchmarks import rag_tool_guard_retrieval
+
+        summary["tool_guard"] = {
+            "switch": f"{TOOL_GUARD_ENV}=1 (this process only)",
+            "recorder_sha256": sha256_file(rag_tool_guard_retrieval.__file__),
+        }
+        summary["production_sha256"].update(
+            {name: sha256_file(ROOT / name) for name in GUARD_PRODUCTION_FILES}
+        )
     summary["registration"] = registration(adr_path or ADR, summary)
     return {"items": items, "orders": orders, "summary": summary}
 
@@ -837,10 +914,13 @@ def turn_record(item, arm, position, inputs):
         "web_stub_calls": 0,
         "core_completions": None,
         "core_responses": 0,
+        "host_questions": 0,
     }
 
 
-async def run_turn(service, retrieval, keys, item, arm, position, inputs):
+async def run_turn(
+    service, retrieval, keys, item, arm, position, inputs, tool_guard=False
+):
     """One /chat turn through ``routes.answer_chat``; failures are recorded, not raised."""
     from apps.harness import routes
 
@@ -848,7 +928,7 @@ async def run_turn(service, retrieval, keys, item, arm, position, inputs):
     turn = TurnLog(item, arm, keys, inputs["evidence"])
     scope = [UUID(value) for value in keys] if arm in SCOPED_ARMS else []
     record["scope_files"] = len(scope)
-    request = build_request(retrieval)
+    request = build_request(retrieval, tool_guard)
     body = routes.ChatInput(
         messages=[{"role": "user", "content": item["text"]}],
         preset=PRESET,
@@ -897,6 +977,7 @@ async def run_turn(service, retrieval, keys, item, arm, position, inputs):
     if transport is not None and sent is not None:
         record["core_completions"] = getattr(transport, "completions", sent) - sent
     record["core_responses"] = turn.core_responses
+    record["host_questions"] = turn.host_questions
     if record["error"]:
         record["stage"] = s0_scoring.failure_stage(
             turn.core_responses, turn.core_calls[-1] if turn.core_calls else None
@@ -1124,8 +1205,13 @@ class OfflineRetrieval:
         yield {"hits": hits[: max(20, top_k * 5)]}, ()
 
 
-def offline_index_factory(inputs, items):
+def offline_index_factory(inputs, items, tool_guard=False):
     """An index context like ``bench.benchmark_index`` that contacts no service."""
+    offline = OfflineRetrieval
+    if tool_guard:
+        from benchmarks.rag_tool_guard_retrieval import offline_guard_retrieval
+
+        offline = offline_guard_retrieval()
 
     @contextlib.asynccontextmanager
     async def offline_index(manifest, state_dir, cleanup=None):
@@ -1134,12 +1220,17 @@ def offline_index_factory(inputs, items):
             for document in manifest["documents"]
         }
         try:
-            yield OfflineRetrieval(inputs, items, keys), keys, []
+            yield offline(inputs, items, keys), keys, []
         finally:
             if cleanup is not None:
                 cleanup.update(plans=len(keys), deleted=len(keys), failed=0)
 
     return offline_index
+
+
+def nothing_to_look_up(schema):
+    """The offline answer to the host's closed question."""
+    return json.dumps({name: "" for name in schema["required"]} | {"kind": "other"}), {}
 
 
 class FakeAgentInference:
@@ -1171,6 +1262,9 @@ class FakeAgentInference:
         match = re.search(r"file=([0-9a-f-]{36})", seen)
         meta = f" (file={match.group(1)}, chunk=offline-0)" if match else ""
         return f"{FAKE_ANSWER} {label}{meta}", [], {"preset_selected": "fast"}
+
+    async def plan(self, messages, *, schema, **options):
+        return nothing_to_look_up(schema)
 
     async def complete(self, messages, **options):
         self.completions += 1
@@ -1224,6 +1318,15 @@ def env_snapshot(environ):
     return {name: environ.get(name) for name in ENV_RECORDED}
 
 
+def guard_ready(retrieval, record):
+    """Record which guard options the retrieval declares; False unless it declares all."""
+    from benchmarks.rag_tool_guard_retrieval import capabilities
+
+    record["capabilities"] = capabilities(recording_retrieval(retrieval, True))
+    record["enabled"] = switches.enabled(TOOL_GUARD_ENV)
+    return record["enabled"] and all(record["capabilities"].values())
+
+
 def install_signal_handlers(loop, handler):
     """Route RUN_SIGNALS to ``handler(name)`` on the running loop; the installed ones."""
     import signal
@@ -1265,8 +1368,10 @@ async def run(inputs, run_plan, **kwargs):
         task.cancel()
 
     installed = install_signal_handlers(loop, on_signal)
+    guard = run_plan["summary"].get("tool_guard") is not None
     try:
-        return await _run(inputs, run_plan, signals=state, **kwargs)
+        with tool_guard_switch(guard):
+            return await _run(inputs, run_plan, signals=state, **kwargs)
     finally:
         for number in installed:
             loop.remove_signal_handler(number)
@@ -1292,6 +1397,7 @@ async def _run(
     environ = os.environ if environ is None else environ
     items, orders = run_plan["items"], run_plan["orders"]
     seed = run_plan["summary"]["seed"]
+    tool_guard = run_plan["summary"].get("tool_guard") is not None
     index_factory = index_factory or bench.benchmark_index
     key = key or secrets.token_bytes(32)
     meta_path = output_dir / "run_meta.json"
@@ -1313,6 +1419,9 @@ async def _run(
         "infrastructure_failure": False,
         "infrastructure_reason": None,
     }
+    if tool_guard:
+        meta["tool_guard"] = dict(meta["tool_guard"])
+        meta["env"][TOOL_GUARD_ENV] = "1"
     record_path = Path(state_dir) / NAMESPACE_RECORD
     if record_path.is_file():
         meta["namespace_record_sha256_16"] = sha256_file(record_path)[:16]
@@ -1323,7 +1432,7 @@ async def _run(
         LOGGER.error("s0_refused code=%s", code)
         raise Refused(code)
 
-    problems = env_problems(environ, live=mode == "live")
+    problems = env_problems(environ, live=mode == "live", tool_guard=tool_guard)
     if problems:
         meta["env_problems"] = problems
         refuse("env_not_clean")
@@ -1356,6 +1465,12 @@ async def _run(
                     meta.update(
                         infrastructure_failure=True,
                         infrastructure_reason="index_failed",
+                    )
+                    status = "aborted_before_core"
+                elif tool_guard and not guard_ready(retrieval, meta["tool_guard"]):
+                    meta.update(
+                        infrastructure_failure=True,
+                        infrastructure_reason="guard_options_missing",
                     )
                     status = "aborted_before_core"
                 else:
@@ -1400,6 +1515,7 @@ async def _run(
                                     arm,
                                     position,
                                     inputs,
+                                    tool_guard,
                                 )
                                 record["llama_seed"] = llama_seed
                                 records.append(record)
@@ -1599,6 +1715,11 @@ def main(argv=None):
         help="operator's Vault-based count helper, if the ingestion key cannot count",
     )
     parser.add_argument("--limit", type=int, help="first N items only (--dry-run)")
+    parser.add_argument(
+        "--tool-guard",
+        action="store_true",
+        help=f"run with {TOOL_GUARD_ENV}=1 for this process (ADR-221 §8.1.3)",
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--live", action="store_true")
@@ -1611,7 +1732,7 @@ def main(argv=None):
     inputs = answers.load_inputs(
         args.manifest, args.evidence, args.retrieval_report, TAU
     )
-    run_plan = plan(inputs, args.seed, limit=args.limit)
+    run_plan = plan(inputs, args.seed, limit=args.limit, tool_guard=args.tool_guard)
     print(json.dumps(run_plan["summary"], indent=2))
     try:
         if args.dry_run:
@@ -1648,7 +1769,9 @@ def dry_run(inputs, run_plan, args):
                     output_dir=output_dir,
                     grading_dir=grading_dir,
                     inference=Recorder(FakeAgentInference()),
-                    index_factory=offline_index_factory(inputs, run_plan["items"]),
+                    index_factory=offline_index_factory(
+                        inputs, run_plan["items"], args.tool_guard
+                    ),
                     counter=None,
                     mode="dry_run",
                 )
@@ -1658,6 +1781,31 @@ def dry_run(inputs, run_plan, args):
             return 2
         print(json.dumps({"dry_run": summarise(meta, output_dir)}, indent=2))
     return 2 if meta["infrastructure_failure"] else 0
+
+
+@contextlib.contextmanager
+def stack_lock(tool_guard, purpose="ADR-221 8.1.3 guarded S0 run"):
+    """Hold the core stack's measurement lock during a guarded run (no-op without it)."""
+    if not tool_guard:
+        yield
+        return
+    from benchmarks.gpu_measurement_lock import MeasurementLock
+    from benchmarks.measurement_lock import MeasurementLockRefused
+
+    try:
+        lock = MeasurementLock(
+            "core",
+            owner="rag-tool-guard",
+            purpose=purpose,
+            expected_seconds=GUARD_EXPECTED_SECONDS,
+        )
+        lock.acquire()
+    except MeasurementLockRefused as error:
+        raise Refused(f"lock_{error.code}") from None
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def live(inputs, run_plan, args, parser):
@@ -1673,7 +1821,7 @@ def live(inputs, run_plan, args, parser):
         raise SystemExit(f"s0_not_registered missing={missing}")
     if not args.output_dir or not args.grading_dir or not args.state_dir:
         parser.error("--live needs --state-dir, --output-dir and --grading-dir")
-    problems = env_problems(os.environ, live=True)
+    problems = env_problems(os.environ, live=True, tool_guard=args.tool_guard)
     if problems:
         print(json.dumps({"env_problems": problems}))
         raise Refused("env_not_clean")
@@ -1697,9 +1845,17 @@ def live(inputs, run_plan, args, parser):
         raise SystemExit("output_dir_has_a_run")
     state_dir = Path(args.state_dir)
     try:
-        return live_run(
-            inputs, run_plan, args, output_dir, grading_dir, state_dir, idle, observed
-        )
+        with stack_lock(args.tool_guard):
+            return live_run(
+                inputs,
+                run_plan,
+                args,
+                output_dir,
+                grading_dir,
+                state_dir,
+                idle,
+                observed,
+            )
     finally:
         # The state dir holds the 12 document copies, the journal and the namespace
         # record copy; the operator deletes it after noting its path (ADR-221 §8.1.1).
@@ -1744,4 +1900,8 @@ def live_run(
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Run the imported module: the guard recorder shares its turn record (TURN) with it, and
+    # a second copy named __main__ would record no retrieval of a --tool-guard run.
+    from benchmarks import rag_s0_tool_path
+
+    raise SystemExit(rag_s0_tool_path.main())

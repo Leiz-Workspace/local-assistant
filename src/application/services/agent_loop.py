@@ -57,6 +57,7 @@ MAX_CALLS_PER_STEP = 3
 # (agent.js CALL_ID) accept, and n = 9 is above any position a step can use
 # (MAX_CALLS_PER_STEP), so it never collides with a model call's id.
 HOST_CALL_ID = "0.9"
+SEARCH_TOOL = "web.search"
 OBSERVATION_BYTES = 16384
 COMPACT_EVIDENCE_BYTES = 8192
 SEARCH_BYTES = 12288
@@ -1381,6 +1382,12 @@ def note_unread(observations, action_history, owner_urls):
             return
 
 
+def searches_only(catalog):
+    """Whether the web can be searched and nothing is to be made, a changed song included."""
+    names = {item["name"] for item in catalog}
+    return SEARCH_TOOL in names and not names & CREATION_KINDS.keys()
+
+
 class AgentLoop:
     """Execute at most one validated host action per step."""
 
@@ -1394,6 +1401,7 @@ class AgentLoop:
         incomplete=(),
         approval=None,
         song_check=None,
+        look_up=None,
     ):
         """An exception listed in ``incomplete`` (the agent step did not finish) ends the loop.
 
@@ -1408,6 +1416,9 @@ class AgentLoop:
 
         ``song_check`` is an optional host callback ``song_check(text)`` awaited at most once a
         run, when the model answers a message after a song in words only (ADR-234 §4).
+
+        ``look_up`` is an optional host callback ``look_up(text)`` awaited at most once a run,
+        before the first step: the words to search the web for, or None (ADR-246 §9).
         """
         if approval is not None and not callable(approval):
             raise ValueError("invalid_approval_callback")
@@ -1422,7 +1433,7 @@ class AgentLoop:
         self.inference, self.registry = inference, registry
         self.max_steps, self.timeout = max_steps, timeout
         self.incomplete, self.approval = incomplete, approval
-        self.song_check = song_check
+        self.song_check, self.look_up = song_check, look_up
 
     async def wants_song(self, asked, deadline):
         """Ask the host callback within the run's time; no answer in time keeps the model's text."""
@@ -1434,6 +1445,15 @@ class AgentLoop:
         except TimeoutError:
             logger.info("agent_song_check_late engine=o3")
             return False
+
+    async def words_to_look_up(self, asked, deadline):
+        """Ask the host callback within the run's time; without an answer the model decides."""
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await self.look_up(asked)
+        except TimeoutError:
+            logger.info("agent_look_up_late engine=o3")
+            return None
 
     async def request_approval(self, tool, args):
         """Ask the host callback once for a stopped step; return (code, status, host fields)."""
@@ -1739,7 +1759,38 @@ class AgentLoop:
         chart_due = bool(getattr(self.registry, "code_inputs", ())) and chart_request(
             latest_user_text(conversation)
         )
-        for index in range(self.max_steps):
+        first = 0
+        if (
+            self.look_up is not None
+            and not (presaved or forced or owner_urls)
+            and (cancel is None or not cancel.is_set())
+            and searches_only(catalog := self.registry.catalog())
+            and (words := await self.words_to_look_up(asked, deadline))
+        ):
+            # A question about the law or about studies is looked up before the model writes:
+            # it answered from memory, with repealed decrees (ADR-246 §9). The search is step 0,
+            # under the same checks as the model's own call.
+            logger.info("agent_host_search engine=o3")
+            first = int(
+                await self._run_o3_calls(
+                    [{"name": SEARCH_TOOL, "arguments": {"query": words}}],
+                    0,
+                    deadline,
+                    observations,
+                    steps,
+                    artifacts,
+                    action_history,
+                    seen,
+                    {item["name"] for item in catalog},
+                    set(),
+                    forced,
+                    on_event,
+                    trusted_urls,
+                    options,
+                    conversation,
+                )
+            )
+        for index in range(first, self.max_steps):
             if cancel is not None and cancel.is_set():
                 raise AgentError("agent_cancelled", 499)
             remaining = deadline - asyncio.get_running_loop().time()
@@ -1747,7 +1798,7 @@ class AgentLoop:
                 raise AgentError("agent_timeout", 504)
             catalog = self.registry.catalog()
             previous = {item["tool"] for item in action_history}
-            if index == 0:
+            if index == first:
                 requested = [
                     item["name"]
                     for item in catalog

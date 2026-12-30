@@ -800,3 +800,90 @@ async def test_no_link_reminder_when_it_is_not_due(core, ask, names):
         [{"role": "user", "content": ask}]
     )
     assert result.answer == "Trả lời." and len(core["bodies"]) == 1
+
+
+def looking(words, asked):
+    """A host callback that keeps what it was asked and returns the words to search for."""
+
+    async def look_up(text):
+        asked.append(text)
+        return words
+
+    return look_up
+
+
+@pytest.mark.asyncio
+async def test_the_host_searches_before_the_model_writes(core):
+    """ADR-246 §9: the search is step 0, and the model reads it as its own finished call."""
+    core["replies"].append(answer_reply("Phạt 2 triệu [S1]."))
+    registry = Registry(
+        core["executed"], names=("web.search", "web.fetch", "file.search")
+    )
+    asked = []
+    loop = o3_loop(
+        core["inference"], registry, look_up=looking("mức phạt sang tên", asked)
+    )
+    result = await loop.run([{"role": "user", "content": "chưa sang tên có sao không"}])
+    assert result.answer == "Phạt 2 triệu [S1]."
+    assert asked == ["chưa sang tên có sao không"]
+    assert core["executed"] == [("web.search", {"query": "mức phạt sang tên"})]
+    assert [(s["index"], s["tool"]) for s in result.steps] == [("0.0", "web.search")]
+    (body,) = core["bodies"]
+    call, found = body["messages"][-2:]
+    assert call["tool_calls"][0]["id"] == found["tool_call_id"] == "0.0"
+    # The model did not choose the search, so its first step still offers every tool.
+    offered = {tool["function"]["name"] for tool in body["tools"]}
+    assert {"web.search", "web.fetch", "file.search"} <= offered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("names", "ask", "words", "asks"),
+    [
+        (("web.search",), "Vì sao trời xanh?", None, 1),
+        (("file.search",), "Mức phạt?", "mức phạt", 0),
+        (("web.search", "web.fetch"), f"Đọc {PDF} xem phạt thế nào", "phạt", 0),
+        (("web.search", "doc.create_docx"), "Viết báo cáo", "phạt", 0),
+    ],
+    ids=["nothing-to-look-up", "no-web", "own-link", "a-file-to-make"],
+)
+async def test_the_model_decides_when_the_host_has_nothing_to_search(
+    core, names, ask, words, asks
+):
+    core["replies"] += [answer_reply("Trả lời.")] * 3
+    asked = []
+    loop = o3_loop(
+        core["inference"],
+        Registry(core["executed"], names=names),
+        look_up=looking(words, asked),
+    )
+    await loop.run([{"role": "user", "content": ask}])
+    assert len(asked) == asks and core["executed"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_search_of_the_host_that_fails_is_told(core):
+    """Without the web the answer says so instead of sounding looked up."""
+
+    class Offline(Registry):
+        async def execute(self, name, args):
+            raise OSError("down")
+
+    core["replies"].append(answer_reply("Có thể bị phạt."))
+    loop = o3_loop(
+        core["inference"],
+        Offline(core["executed"], names=("web.search",)),
+        look_up=looking("mức phạt", []),
+    )
+    result = await loop.run([{"role": "user", "content": "có bị phạt không"}])
+    assert "tìm trên web không thành công" in result.answer
+
+
+@pytest.mark.asyncio
+async def test_a_late_look_up_leaves_the_choice_to_the_model():
+    async def slow(text):
+        await asyncio.sleep(5)
+
+    loop = AgentLoop(None, None, look_up=slow)
+    now = asyncio.get_running_loop().time()
+    assert await loop.words_to_look_up("x", now + 0.02) is None

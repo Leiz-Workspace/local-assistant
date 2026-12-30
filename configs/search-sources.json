@@ -2,14 +2,14 @@
   "schema": 1,
   "trust": {
     "official": ["gov.vn", "chinhphu.vn", "quochoi.vn", "vbpl.vn", "who.int", "gov", "gov.uk", "europa.eu"],
-    "reference": ["wikipedia.org", "pubmed.ncbi.nlm.nih.gov", "openalex.org", "arxiv.org", "doi.org", "stackoverflow.com", "openstreetmap.org", "thuvienphapluat.vn"],
+    "reference": ["wikipedia.org", "pubmed.ncbi.nlm.nih.gov", "openalex.org", "arxiv.org", "doi.org", "stackoverflow.com", "openstreetmap.org"],
     "expert": [
       "benhvien108.vn", "benhvien103.vn", "benhvienk.vn", "benhvienvietduc.org", "bvdaihoc.com.vn", "tudu.com.vn", "nhidong.org.vn", "bvndtp.org.vn", "bvbnd.vn", "benhvienungbuou.vn",
       "viendinhduong.vn", "nihe.org.vn", "vnha.org.vn", "vienyhocungdung.vn",
       "vinmec.com", "tamanhhospital.vn", "medlatec.vn", "hoanmy.com", "fvhospital.com", "hongngochospital.vn", "benhvienthucuc.vn", "benhvienphuongdong.vn", "vnvc.vn",
-      "msdmanuals.com", "mayoclinic.org", "nhs.uk", "kidshealth.org", "healthychildren.org",
-      "luatvietnam.vn", "hieuluat.vn", "lsvn.vn", "tapchitoaan.vn", "kiemsat.vn", "liendoanluatsu.org.vn", "baophapluat.vn", "luatminhkhue.vn", "luatduonggia.vn"
+      "msdmanuals.com", "mayoclinic.org", "nhs.uk", "kidshealth.org", "healthychildren.org"
     ],
+    "law": ["thuvienphapluat.vn", "luatvietnam.vn", "hieuluat.vn", "lsvn.vn", "tapchitoaan.vn", "kiemsat.vn", "liendoanluatsu.org.vn", "baophapluat.vn", "luatminhkhue.vn", "luatduonggia.vn"],
     "school": ["edu.vn"],
     "press": ["vnexpress.net", "tuoitre.vn", "thanhnien.vn", "dantri.com.vn", "vietnamnet.vn", "nhandan.vn", "vtv.vn", "vov.vn", "laodong.vn", "tienphong.vn", "vietnamplus.vn", "qdnd.vn", "sggp.org.vn", "znews.vn", "plo.vn", "suckhoedoisong.vn"],
     "social": ["tiktok.com", "facebook.com", "instagram.com", "pinterest.com", "youtube.com", "x.com", "twitter.com", "threads.net", "threads.com", "linkedin.com", "vk.com", "t.me", "zalo.me", "youtu.be", "reddit.com", "quora.com"],
@@ -24,7 +24,6 @@
       "https://vietnamnet.vn/thoi-su.rss",
       "https://vtv.vn/rss/home.rss"
     ],
-    "health": ["https://suckhoedoisong.vn/rss/home.rss"],
-    "law": ["https://thuvienphapluat.vn/rss.xml"]
+    "health": ["https://suckhoedoisong.vn/rss/home.rss"]
   }
 }

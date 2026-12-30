@@ -10,19 +10,66 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 from contextvars import ContextVar
 from datetime import date
 
 from src.application.services.fetch_provenance import page_excerpt, request_terms
 from src.application.services.file_claim_guard import fold
+from src.application.services.source_ranking import (
+    LAW,
+    OFFICIAL,
+    OTHER,
+    PRESS,
+    RULE_DAYS,
+    STUDY,
+    host_of,
+    title_year,
+)
 
 LOGGER = logging.getLogger(__name__)
 # Set by the tool registry for the agent's searches; an explicit /search stays snippets only.
 OPEN_PAGES: ContextVar[bool] = ContextVar("open_search_pages", default=False)
 PAGES, TRIES = 2, 4
+ROLE_LABELS = {
+    STUDY: "bài nghiên cứu",
+    OFFICIAL: "cơ quan nhà nước",
+    LAW: "trang luật",
+    PRESS: "báo",
+    OTHER: "trang khác",
+}
+STUDY_RULE = (
+    "Người hỏi muốn biết các nghiên cứu nói gì. Trả lời trước hết bằng nguồn ghi “bài nghiên "
+    "cứu” ({marks}): nêu nghiên cứu về ai hay về gì, thấy gì, và trích mã nguồn đó. Báo và trang "
+    "khác chỉ để bổ sung."
+)
+LAW_RULE = (
+    "Đây là câu hỏi về luật. Mức phạt, điều kiện, thời hạn và số văn bản lấy từ nguồn ghi “cơ "
+    "quan nhà nước” hoặc “trang luật” ({marks}) và trích mã nguồn đó. Hai nguồn nêu hai "
+    "mức hay hai nghị định thì lấy nguồn mới hơn; không lấy số từ nguồn đã cũ quá 24 tháng khi "
+    "có nguồn mới hơn. Điều chỉ có ở báo hay trang khác thì nói rõ là nên kiểm tra lại. Câu cần "
+    "tính thì tính xong rồi mới kết luận."
+)
+LAW_THEN_RULE = (
+    "Đây là câu hỏi về quy định của năm {year}, không phải của hôm nay. Lấy mức, điều kiện và số "
+    "văn bản áp dụng trong năm đó từ nguồn ghi “cơ quan nhà nước” hoặc “trang luật” ({marks}) và "
+    "trích mã nguồn đó; không lấy mức của năm khác. Không nguồn nào ghi mức của năm đó thì nói rõ."
+)
+LAW_OLD_RULE = (
+    "Đây là câu hỏi về luật, nhưng các trang nhà nước và trang luật tìm được đều đã cũ quá 24 "
+    "tháng. Có nguồn khác mới hơn thì theo nguồn đó. Nói rõ với người hỏi rằng quy định có thể "
+    "đã đổi, nên kiểm tra lại."
+)
+UNSURE_RULE = (
+    "Không tìm được bài nghiên cứu hay trang nhà nước, trang luật nào cho câu này. Nói rõ với "
+    "người hỏi rằng câu trả lời chỉ dựa trên báo và trang khác, nên kiểm tra lại."
+)
 SECONDS, PAGE_SECONDS = 9, 5
 PAGE_BYTES = 3600
 MIN_TEXT = 200
+# A site that refused twice in a row, such as thuvienphapluat.vn, is not tried for an hour: each
+# try costs a second of the search. Its snippets are still used.
+REFUSALS, REFUSED_SECONDS, REFUSING = 2, 3600, (401, 403, 429)
 CLOSED = re.compile(
     r"\.(?:pdf|docx?|xlsx?|pptx?|zip|mp4|mp3)(?:$|\?)"
     r"|//(?:www\.|m\.)?(?:youtube|facebook|tiktok|instagram|x|twitter)\.com/|//youtu\.be/",
@@ -141,13 +188,67 @@ def current_query(query, owner_words, today):
     return re.sub(rf"\b({today.year})(?:\s+{today.year})+\b", r"\1", fresh)
 
 
+class Refusals:
+    """Sites that lately refused to be opened: how often in a row, and since when."""
+
+    def __init__(self, clock=time.monotonic):
+        """Start with no site known."""
+        self.clock, self.seen = clock, {}
+
+    def note(self, url, refused):
+        """Count a refusal; a page that opened clears its site."""
+        host = host_of(url)
+        count = self.seen.pop(host, (0, 0))[0]
+        if refused:
+            self.seen[host] = count + 1, self.clock()
+
+    def closed(self, url):
+        """Whether the site of an address is left alone for now."""
+        count, since = self.seen.get(host_of(url), (0, 0))
+        return count >= REFUSALS and self.clock() - since < REFUSED_SECONDS
+
+
+REFUSED = Refusals()
+
+
+def names_this_year(hit, today):
+    """Whether a result speaks of this year or the next one."""
+    shown = f"{hit.title} {hit.snippet}"
+    return any(str(year) in shown for year in (today.year, today.year + 1))
+
+
+def outdated(hit, page_text, today):
+    """Whether a page about a rule is too old to take the rule from."""
+    if names_this_year(hit, today) or re.search(
+        rf"\bnăm (?:{today.year}|{today.year + 1})\b", page_text, re.IGNORECASE
+    ):
+        return False
+    day = newest_date([hit.title, hit.snippet, page_text], hit.url, today)
+    if day is None and (year := title_year(hit.title, today)):
+        # Most of these pages carry no date, only the year of their rule in the title.
+        day = date(year, 12, 31)
+    return day is not None and (today - day).days > RULE_DAYS
+
+
 def order(hits, today):
-    """Positions of the hits to try: those that show this year first, then as ranked."""
-    usable = [i for i, hit in enumerate(hits) if not CLOSED.search(hit.url)]
+    """Positions of the hits to try.
+
+    Those that show this year come first, then sources of the kind a law question needs, then
+    as ranked: a law site's article on a replaced decree misled the answer. A paper is not opened:
+    its snippet is already its abstract.
+    """
+    usable = [
+        i
+        for i, hit in enumerate(hits)
+        if not CLOSED.search(hit.url)
+        and role(hit) != STUDY
+        and not REFUSED.closed(hit.url)
+    ]
     return sorted(
         usable,
         key=lambda i: (
-            str(today.year) not in f"{hits[i].title} {hits[i].snippet}",
+            not names_this_year(hits[i], today),
+            role(hits[i]) not in (OFFICIAL, LAW),
             i,
         ),
     )[:TRIES]
@@ -156,9 +257,10 @@ def order(hits, today):
 async def opened_pages(fetcher, hits, query, today, left=SECONDS):
     """{position: text} of up to PAGES opened hits; a failed or empty page is skipped."""
     terms, blocks = request_terms(query), {}
+    asked = asked_day(hits, today)
     try:
         async with asyncio.timeout(min(SECONDS, max(left, 0))):
-            for index in order(hits, today):
+            for index in order(hits, asked):
                 if len(blocks) == PAGES:
                     break
                 try:
@@ -168,11 +270,14 @@ async def opened_pages(fetcher, hits, query, today, left=SECONDS):
                     raise
                 except Exception as error:
                     # A refused address or a broken page leaves the snippet as it was.
+                    if getattr(error, "status", 0) in REFUSING:
+                        REFUSED.note(hits[index].url, True)
                     LOGGER.info(
                         "search_page_skipped error=%s",
                         getattr(error, "code", type(error).__name__),
                     )
                     continue
+                REFUSED.note(hits[index].url, False)
                 if len(page.text.strip()) < MIN_TEXT:
                     continue
                 text, _ = page_excerpt(page.text, PAGE_BYTES, (), terms)
@@ -181,6 +286,48 @@ async def opened_pages(fetcher, hits, query, today, left=SECONDS):
         LOGGER.info("search_pages_timeout opened=%d", len(blocks))
     LOGGER.info("search_pages_opened count=%d", len(blocks))
     return blocks
+
+
+def role(hit):
+    """What the host's lists say of a source, or nothing for most questions."""
+    return getattr(hit, "role", "")
+
+
+def role_label(hit):
+    """The words before the age of a source, when the question needs a kind of source."""
+    return f"{ROLE_LABELS[role(hit)]}, " if role(hit) in ROLE_LABELS else ""
+
+
+def asked_day(hits, today):
+    """The day the question is about: a page of a past year is not outdated when it asks for it."""
+    return next(filter(None, (getattr(hit, "as_of", None) for hit in hits)), today)
+
+
+def role_rule(hits, pages, today):
+    """How to answer a question that needs papers or the law itself, or None.
+
+    ``pages`` holds the text of the opened hits by position.
+    """
+    asked = asked_day(hits, today)
+    roles = [role(hit) for hit in hits]
+    if not any(roles):
+        return None
+
+    def marks(*wanted):
+        return ", ".join(f"[S{i}]" for i, r in enumerate(roles, 1) if r in wanted)
+
+    if STUDY in roles:
+        return STUDY_RULE.format(marks=marks(STUDY))
+    if marks(OFFICIAL, LAW) and asked < today:
+        return LAW_THEN_RULE.format(year=asked.year, marks=marks(OFFICIAL, LAW))
+    if marks(OFFICIAL, LAW):
+        roles = [
+            "" if outdated(hit, pages.get(i, ""), today) else role(hit)
+            for i, hit in enumerate(hits)
+        ]
+        current = marks(OFFICIAL, LAW)
+        return LAW_RULE.format(marks=current) if current else LAW_OLD_RULE
+    return UNSURE_RULE
 
 
 def date_warning(today):

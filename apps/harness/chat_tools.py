@@ -1837,11 +1837,16 @@ class ChatTools:
                     - 2
                     - (asyncio.get_running_loop().time() - started),
                 )
+            if rule := search_pages.role_rule(hits, pages, today):
+                lines.append(rule)
         for index, hit in enumerate(hits, 1):
             # Provider text stays on its own line, so it cannot pose as a "URL:" line.
             title, snippet = " ".join(hit.title.split()), " ".join(hit.snippet.split())
             opened = pages.get(index - 1, "")
-            age = f" ({search_pages.age_label(hit, opened, today)})" if today else ""
+            age = ""
+            if today:
+                known = search_pages.role_label(hit)
+                age = f" ({known}{search_pages.age_label(hit, opened, today)})"
             lines.append(f"\n[S{index}]{age} {title}\nURL: {hit.url}\n{snippet}")
             if opened:
                 lines.append(f"Nội dung trang [S{index}] đã mở:\n{opened}")

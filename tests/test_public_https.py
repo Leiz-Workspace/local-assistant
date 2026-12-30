@@ -286,8 +286,9 @@ async def test_complete_request_preserves_target_host_pin_and_owned_close(size, 
 async def test_invalid_framing_representation_and_limits_close_once(raw, code):
     """Refuse malformed, duplicate, oversized, compressed or upgraded responses without retries or partial evidence."""
     client, _, writer, resolved, connected = https_fixture(raw)
-    with pytest.raises(WebFetchError, match=code):
+    with pytest.raises(WebFetchError, match=code) as failure:
         await client.get("https://example.org/private")
+    assert failure.value.status == (403 if code == "web_fetch_http_status" else 0)
     assert writer.closed and len(connected) == len(resolved) == 1
 
 

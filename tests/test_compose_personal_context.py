@@ -10,6 +10,7 @@ from apps.api.services.llama_gateway import LlamaGateway
 from apps.harness import inference as product_inference
 from apps.harness.inference import ProductInference
 from apps.harness.main import compose
+from apps.harness.request_intent import LOOKUP_QUESTION
 from src.application.services import host_clock
 from src.application.services.assistant_prompt import (
     ANSWER_PERSONAL_NOTE,
@@ -266,6 +267,14 @@ def test_memory_and_instructions_reach_answers_and_decisions(
                 "preset": "fast",
             },
         )
+
+    # The closed question on what to look up (ADR-246 §9) needs nothing about the user.
+    def looks_up(item):
+        return item["fitted"][-1]["content"].startswith(LOOKUP_QUESTION)
+
+    lookups = [item for item in captured_other if looks_up(item)]
+    assert not any(item["memory"] or item["instructions"] for item in lookups)
+    captured_other = [item for item in captured_other if not looks_up(item)]
     assert captured_other, "no request was composed"
     for item in captured_other:
         system = item["fitted"][0]["content"]

@@ -104,6 +104,8 @@ Dòng cũ được đọc theo nghĩa của nó, không bị bỏ qua âm thầm
 
 Không giá trị nào được ghi ra log.
 
+**Bổ sung 2026-12-30.** Đã xóa 31 dòng cũ khỏi `common.env` trên máy đang chạy, sau khi bản mới chạy ổn. Bản sao trước khi dọn nằm cạnh tệp đó (`common.env.bak-before-cleanup-20261230`, chỉ chủ máy đọc được). Quay lui về mã trước ADR-248 thì phải chép lại bản sao này trước khi `up`.
+
 ## 8. Nâng cấp và quay lui
 
 **Nâng cấp.** App đang chạy khởi động các chương trình con (bộ lọc an toàn, ghép clip, giọng nói) từ mã trên đĩa. Bản này đổi dạng yêu cầu của hai chương trình trong số đó, nên thay mã khi app cũ còn chạy thì app từ chối mọi ảnh, và clip đang quay mất ở bước cuối. Phải theo đúng thứ tự:

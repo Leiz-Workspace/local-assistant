@@ -5,9 +5,8 @@ The pinned S0 runner's ``rag_s0_tool_path.RecordingRetrieval`` declares neither
 option, so with ASSISTANT_RAG_TOOL_GUARD=1 ``tool_retrieval_guard`` would send it none of
 them: no lead/tail edges, no bounded admission wait (parallel ``file.search`` calls answer
 ``retrieval_busy``) and one admission per batch. A run through it would not measure the
-path the flag enables. The pinned files stay byte-identical; a later, separately
-registered runner version swaps in ``GuardRecordingRetrieval`` and records
-``capabilities()`` in its run metadata.
+path the flag enables. ``rag_s0_tool_path --tool-guard`` (ADR-221 §8.1.3) and the RG strata
+swap in ``GuardRecordingRetrieval`` and record ``capabilities()`` in their run metadata.
 
 Like the S0 wrapper it records keys, scores and chunk ids, never text.
 """
@@ -113,3 +112,38 @@ class GuardRecordingRetrieval(RecordingRetrieval):
                     getattr(error, "code", None) or type(error).__name__
                 )
             raise
+
+
+def offline_guard_retrieval():
+    """The S0 dry-run retrieval that also accepts the guard options, like production's."""
+    from benchmarks.rag_s0_tool_path import OfflineRetrieval
+
+    class OfflineGuardRetrieval(OfflineRetrieval):
+        passage_context = True
+        admission_wait = True
+        batch_admission = True
+
+        @contextlib.asynccontextmanager
+        async def operation(
+            self,
+            owner,
+            query,
+            *,
+            top_k=5,
+            file_ids=None,
+            context=False,
+            wait=None,
+            file_id_batches=None,
+        ):
+            if file_id_batches is not None:
+                file_ids = [value for batch in file_id_batches for value in batch]
+            async with super().operation(
+                owner, query, top_k=top_k, file_ids=file_ids, context=context
+            ) as (payload, retained):
+                if context:
+                    # Whole paragraphs: without edges the guard would drop their lines.
+                    for hit in payload["hits"]:
+                        hit.update(lead="", tail="")
+                yield payload, retained
+
+    return OfflineGuardRetrieval
