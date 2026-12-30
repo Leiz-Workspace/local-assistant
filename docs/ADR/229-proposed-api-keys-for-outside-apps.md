@@ -185,6 +185,8 @@ Khi viết hướng dẫn cho app ngoài mạng, mỗi endpoint đã được g�
 - Web mở trên chính máy này (loopback) dùng phiên riêng, gắn với digest trong `ASSISTANT_AUTH_FILE`.
 - **Lỗi đã sửa:** từ #284, khi bật khóa thì mọi phiên đều bị đối chiếu với kho khóa. Phiên loopback không có trong kho khóa nên bị 401 `ui_session_required`: tạo phiên trả 200 nhưng web vẫn báo "Chưa có phiên". Nay chỉ request qua proxy mới đối chiếu với kho khóa; request loopback đối chiếu với tệp xác thực như trước #284.
 - Cookie loopback mang qua proxy vẫn bị từ chối. Test: `test_the_loopback_ui_keeps_its_session_with_keys_on`.
+- **Lỗi đã sửa (2026-12-30):** phiên đăng nhập bằng khóa qua tunnel không bị kiểm tra đường dẫn, nên gọi được các chức năng chỉ dành cho chính máy chủ (đổi stack, tác vụ GPU, giọng nói) và proxy model đầy đủ. Nay tunnel dùng cùng luật đường dẫn với tailnet (`tailnet.remote_path`), từ chối bằng `tailnet_path_loopback_only`.
+- **Lỗi đã sửa (2026-12-30):** sau khi app khởi động lại, trình duyệt còn cookie cũ bị 401 cả ở trang đăng nhập. Nay trang đăng nhập luôn mở được.
 
 ## Phụ lục 6: tìm web cho khóa (2026-12-28)
 

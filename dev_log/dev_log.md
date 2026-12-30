@@ -10427,3 +10427,11 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Còn lại:**
   - tệp Word dài ngoài các mẫu (thử "giáo trình 12 chương") bị cắt ở 4.096 token và không ra tệp; phiên văn phòng nhận sửa ở nhánh của mình;
   - danh sách 760 dòng gần giống nhau: hỏi cùng một dòng, model đọc nhầm sang dòng khác 3 trên 4 lần dù dữ liệu gửi đủ; ba dòng khác thử một lần đều đúng. Đây là giới hạn của model.
+
+## 2026-12-30 — Trình duyệt ở xa dùng chung một luật đường dẫn (ADR-229, phụ lục 5)
+
+- **Đợt 2 (PR #402)** đã merge `a18bd8f7` và chạy từ 17:15; thử trên web: ảnh gửi lúc model bận tự chờ rồi trả lời đúng.
+- **Lỗi:** phiên đăng nhập bằng khóa qua tunnel không theo luật đường dẫn của tailnet (`LOOPBACK_ONLY_API`, danh sách trang được mở). Dữ liệu vẫn tách theo tài khoản.
+- **Sửa:** `tailnet.remote_path` dùng cho cả tailnet và hai nhánh tunnel. Trang đăng nhập khóa luôn mở được, kể cả khi trình duyệt còn cookie cũ.
+- **Test:** 26 test mới, chạy cả khi bật và tắt tailnet; trên mã cũ 24 test trượt. Các tệp test có liên quan: 1.401 đạt, 4 bỏ qua.
+- **Hệ quả:** người dùng link tunnel không dùng giọng nói và không duyệt được việc phải dừng CORE, giống tailnet.

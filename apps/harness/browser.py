@@ -55,6 +55,8 @@ def product_assets(root=STATIC / "aevra"):
 
 
 COOKIE = "assistant_harness_session"
+# Served without a session: the browser has none yet, or one of before a restart.
+KEY_LOGIN_PAGES = frozenset({"/aevra-key-login/", "/aevra-key-login.js"})
 # API paths that authenticate themselves with a one-time server-side state (ADR-213 section 16):
 # Google's redirect back is a cross-site top-level navigation that carries no SameSite=Strict
 # cookie and may come through the tailnet gate, so the session and CSRF checks below do not apply.
@@ -339,10 +341,10 @@ def register_browser(app, *, asset_root=ASSETS):
             cookie_ok = (
                 COOKIE in request.cookies and "authorization" not in request.headers
             )
-            login_page = request.method in {"GET", "HEAD"} and request.url.path in {
-                "/aevra-key-login/",
-                "/aevra-key-login.js",
-            }
+            login_page = (
+                request.method in {"GET", "HEAD"}
+                and request.url.path in KEY_LOGIN_PAGES
+            )
             if (
                 not known
                 and not (
@@ -357,11 +359,17 @@ def register_browser(app, *, asset_root=ASSETS):
                 return JSONResponse(
                     {"detail": {"code": "proxy_key_required"}}, status_code=403
                 )
-            if cookie_ok and not (
-                request.method == "POST" and request.url.path == "/ui/session/key"
+            # A cookie of before a restart must not close the login itself.
+            if (
+                cookie_ok
+                and not login_page
+                and not (
+                    request.method == "POST" and request.url.path == "/ui/session/key"
+                )
             ):
                 try:
                     actor = sessions.actor(request, key_access)
+                    tailnet.remote_path(request, shell)
                 except HTTPException as error:
                     LOGGER.warning("harness_tunnel_session_denied")
                     return JSONResponse(
@@ -511,6 +519,21 @@ def register_browser(app, *, asset_root=ASSETS):
             # re-checks Host and cookie. Everything else without a key stays closed.
             request.state.tailnet_origin = "https://" + request.headers.get("host", "")
             return await call_next(request)
+        if (
+            key_access is not None
+            and key_docs
+            and tailnet.proxied(request)
+            and request.method in {"GET", "HEAD"}
+            and request.url.path in KEY_LOGIN_PAGES
+            and request.headers.get("host", "").endswith(".trycloudflare.com")
+            and "authorization" not in request.headers
+        ):
+            # The login page itself, whatever cookie the browser still holds.
+            response = await call_next(request)
+            response.headers.update(SECURITY)
+            if "content-security-policy" not in response.headers:
+                response.headers["Content-Security-Policy"] = content_policy()
+            return response
         if key_access is not None and key_docs and tailnet.proxied(request):
             from urllib.parse import urlsplit as split_host
 
@@ -523,12 +546,12 @@ def register_browser(app, *, asset_root=ASSETS):
                 and "cookie" in request.headers
                 and COOKIE in request.cookies
                 and request.method in {"GET", "POST", "PATCH", "DELETE", "HEAD"}
-                and not request.url.path.startswith("/api/v1/harness/stack")
             ):
                 # ADR-229 appendix 5: a browser logged in with a key through the tunnel; a
                 # valid session cookie acts like the tailnet UI's, else the request is denied.
                 try:
                     actor = sessions.actor(request, key_access)
+                    tailnet.remote_path(request, shell)
                 except HTTPException as error:
                     if (
                         request.url.path.startswith("/api/v1/harness")

@@ -216,14 +216,25 @@ def admit(request, config, shell=frozenset()):
         deny("tailnet_identity_denied")
     if headers.get("origin", origin) != origin:
         deny("tailnet_origin_denied")
-    path, method = request.url.path, request.method
+    if request.scope["path"] != GOOGLE_CALLBACK and headers.get(
+        "sec-fetch-site", "none"
+    ) not in {"none", "same-origin"}:
+        deny("tailnet_origin_denied")
+    return remote_path(request, shell)
+
+
+def remote_path(request, shell):
+    """Classify a path a remote browser may use, tailnet or public tunnel; deny every other one.
+
+    The path comes from the scope, as the router reads it: ``request.url`` also holds the
+    client's Host header.
+    """
+    path, method = request.scope["path"], request.method
     if path == GOOGLE_CALLBACK:
         # A top-level redirect back from Google: cross-site, carries ?code=&state=, no cookie.
         if method not in {"GET", "HEAD"}:
             deny("tailnet_path_loopback_only")
         return "callback"
-    if headers.get("sec-fetch-site", "none") not in {"none", "same-origin"}:
-        deny("tailnet_origin_denied")
     if path.startswith(API_PREFIX):
         if path.startswith(LOOPBACK_ONLY_API) or path + "/" in LOOPBACK_ONLY_API:
             deny("tailnet_path_loopback_only")
