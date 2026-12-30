@@ -451,6 +451,88 @@ def test_a_public_tunnel_logs_in_only_with_the_docs_flag(
         assert r.status_code == 403
 
 
+@pytest.fixture(params=["tailnet", "tunnel only"])
+def key_tunnel(request, monkeypatch, key_file, auth_settings, tmp_path):
+    """(client, headers, cookie) of a browser logged in with a key through the public tunnel."""
+    key, _ = mint(key_file)
+    enable(monkeypatch)
+    monkeypatch.setenv(api_keys.ACCESS_ENV, "1")
+    monkeypatch.setenv(api_keys.FILE_ENV, str(key_file))
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
+    if request.param == "tunnel only":
+        monkeypatch.delenv(tailnet.ACCESS_ENV, raising=False)
+    app = compose(
+        FastAPI(), inference=FixtureInference(), asset_root=fixture_assets(tmp_path)
+    )
+    host = "random-words-here.trycloudflare.com"
+    headers = {
+        "Host": host,
+        "X-Forwarded-For": "203.0.113.9",
+        "X-Forwarded-Host": host,
+        "X-Forwarded-Proto": "https",
+        "Origin": "https://" + host,
+        "X-Harness-UI": "1",
+        "Sec-Fetch-Site": "same-origin",
+    }
+    with TestClient(app, base_url=LOCAL, client=("127.0.0.1", 49003)) as tunnel:
+        login = tunnel.post("/ui/session/key", headers=headers, json={"key": key})
+        assert login.status_code == 200, login.text
+        value = login.cookies["assistant_harness_session"]
+        tunnel.cookies.clear()
+        yield tunnel, headers, {"Cookie": f"assistant_harness_session={value}"}
+
+
+@pytest.mark.parametrize(
+    "method, path",
+    [
+        ("GET", "/api/v1/harness/stack/switch"),
+        ("POST", "/api/v1/harness/stack/switch"),
+        ("GET", "/api/v1/harness/gpu/jobs"),
+        ("POST", "/api/v1/harness/gpu/jobs"),
+        (
+            "POST",
+            "/api/v1/harness/gpu/jobs/00000000-0000-4000-8000-000000000001/cancel",
+        ),
+        ("POST", "/api/v1/harness/ui-pairings"),
+        ("GET", "/api/v1/harness/voice/status"),
+        ("GET", "/api/v1/harness/%73tack/switch"),
+        ("GET", "/props"),
+        ("GET", "/tools"),
+        ("POST", "/v1/chat/completions"),
+    ],
+)
+def test_a_key_browser_in_the_tunnel_has_the_tailnet_paths_only(
+    key_tunnel, method, path
+):
+    """Host control, voice and the full model proxy stay closed, as they are on the tailnet."""
+    tunnel, headers, cookie = key_tunnel
+    response = tunnel.request(method, path, headers={**headers, **cookie}, json={})
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "tailnet_path_loopback_only"
+
+
+def test_a_key_browser_in_the_tunnel_still_uses_aevra(key_tunnel):
+    tunnel, headers, cookie = key_tunnel
+    signed = {**headers, **cookie}
+    for path in ("/", "/aevra-app/", "/healthz", PREFIX + "/status"):
+        assert tunnel.get(path, headers=signed).status_code == 200, path
+    body = {"messages": [{"role": "user", "content": "Hi"}]}
+    assert tunnel.post(PREFIX + "/chat", headers=signed, json=body).status_code == 200
+    assert tunnel.post("/ui/logout", headers=signed, json={}).status_code == 200
+
+
+def test_the_login_page_opens_with_a_cookie_of_before_a_restart(key_tunnel):
+    tunnel, headers, _ = key_tunnel
+    dead = {**headers, "Cookie": "assistant_harness_session=" + "A" * 43}
+    for path in ("/aevra-key-login/", "/aevra-key-login.js"):
+        for sent in (headers, dead):
+            page = tunnel.get(path, headers=sent)
+            assert page.status_code == 200, path
+            assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    refused = tunnel.get(PREFIX + "/status", headers=dead)
+    assert refused.status_code == 401
+
+
 def test_a_loopback_caller_cannot_mint_a_key_session(
     client, monkeypatch, key_file, auth_settings, tmp_path
 ):
