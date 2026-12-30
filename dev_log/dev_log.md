@@ -10356,7 +10356,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Đã nạp** lúc 01:28 ngày 2026-12-30, commit `ee172327`. Thử một truyện và một bộ slide trên web: đều ra tệp, slide có lỗi trình bày rõ (ADR-249 §7).
 - **Sửa sau khi thử:** mười chỗ, đều đã đo với CORE (ADR-249 §7): một vòng tròn mỗi bộ slide, gỡ "[Outline]", ảnh không có chữ, biểu đồ chỉ đếm thứ tự thành danh sách, xưng hô trong họ, từ tiếng Anh lạc, đoạn kết là lời kể, cảnh cuối có lượt viết lại riêng.
 - **Test sau khi ghép PR #399:** nhóm test liên quan chia bốn phần, bỏ test tích hợp: 11.182 đạt, 8 bỏ qua, 56 trượt, cả 56 là lỗi cũ.
-- **Còn lại:** nạp lại CORE và thử trên app thật (chủ dự án đã duyệt).
+- **Đã nạp** PR #400 lúc 13:25 ngày 2026-12-30, commit `d06522be`, và thử trên web: truyện và slide đạt các chỗ đã sửa, trừ ảnh bìa còn chữ sai. Đã sửa tiếp (ADR-249 §7, mục 11), chưa merge.
 
 ## 2026-12-30 — Sửa ba lỗi nhỏ: tên không có nguồn, kết quả công cụ, câu trả lời khi tắt mạng
 
@@ -10435,3 +10435,27 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Sửa:** `tailnet.remote_path` dùng cho cả tailnet và hai nhánh tunnel. Trang đăng nhập khóa luôn mở được, kể cả khi trình duyệt còn cookie cũ.
 - **Test:** 26 test mới, chạy cả khi bật và tắt tailnet; trên mã cũ 24 test trượt. Các tệp test có liên quan: 1.401 đạt, 4 bỏ qua.
 - **Hệ quả:** người dùng link tunnel không dùng giọng nói và không duyệt được việc phải dừng CORE, giống tailnet.
+
+## 2026-12-30 — Văn phòng: báo điều tự đặt, đọc đúng ngày và số, Word dài viết từng chương
+
+- **Yêu cầu của chủ dự án:** sửa tới khi không còn lỗi do harness rồi mới mở PR.
+- **Cách làm:** soát khoảng 50 yêu cầu tạo tệp với CORE thật theo từng đợt; đọc nội dung và xem ảnh tệp; sửa theo nhóm; làm lại đúng yêu cầu đã lỗi. Danh sách lỗi và cách sửa ở ADR-233 §2.7; ảnh, bìa và trang các bước ở ADR-249 §7 mục 11–17.
+- **Phần chính:** câu trả lời báo điều app tự viết về nơi của người dùng; ngày, tháng, quý không ghi năm được đọc theo ngày hôm nay; không mất số tiền; Excel không cộng hai lần một số tiền và không giấu dòng mẫu; slide về một nơi ai cũng biết không còn chờ thông tin của người dùng; ảnh bìa không có chữ; tài liệu Word dài ra tệp.
+- **Đo:** chọn khung slide 26/26; chọn mẫu Word dài 5/5, không giành yêu cầu của mẫu khác; giáo trình 12 chương ra đủ 12 chương trong 372 giây (trước đó không ra tệp). Các bộ yêu cầu này cũng được dùng khi sửa, nên không phải phép thử độc lập.
+- **Đã thử rồi bỏ:** gửi tên mục kèm từng dòng khi hỏi CORE dòng nào tự đặt: chỉ đúng 1/17, không kèm thì 16/17.
+- **Giới hạn của model:** có lúc tự đặt khoảng nghỉ Tết dù app đã cho biết ngày; dùng từ viết tắt trong ngành; tài liệu dài chỉ được đối chiếu với nguồn ở phần đầu, câu trả lời có nói rõ.
+- **Soát tiếp buổi tối (ADR-233 §2.8, ADR-253):**
+  - sửa và gửi lại tệp trong chat, vẽ lại ảnh có chữ sai trong slide;
+  - sửa được mọi ô chữ trong slide, dòng trong bảng Word và bảng Excel có tiêu đề gộp ô (trước đó mọi lần sửa các bảng này đều hỏng);
+  - không tự đặt giá, giờ, địa chỉ vào chỗ trống; harness tự kể từng chỗ đã sửa; hỏi về tệp vừa tạo thì đọc đúng tệp đó;
+  - tra web văn bản pháp luật được dẫn trong tệp Word, bỏ căn cứ hết hiệu lực do model tự ghi;
+  - Excel: harness tự viết công thức cho bảng tính từ vài con số; bảy mẫu mới; khung chung và tên có dấu cho bảng ngoài mẫu;
+  - đơn nghỉ phép tự tính ngày cuối; tiêu đề Viết Hoa Từng Chữ được sửa; tài liệu không còn dòng lặp.
+- **Soát luồng sửa tệp ngày 31/12 (ADR-253 mục 23–35):**
+  - thao tác mới: sửa ô bảng Word, đổi tên sheet, định dạng chữ trong Word, Excel và slide;
+  - chuyển trang đến đúng chỗ, xóa đúng dòng bảng theo tên, thêm trang và thêm ý không tràn khung;
+  - ngày âm lịch dịp Tết, ngày dương và thứ trong tuần đi cùng nhau khi sửa;
+  - câu chưa rõ thì hỏi lại, không báo lỗi chương trình.
+  - xóa cột, thêm bảng, thêm sheet, vẽ biểu đồ, tách trang slide đều có thao tác riêng.
+  - việc chưa làm được (hiệu ứng, khóa ô, chèn logo) thì nói thẳng, không làm việc khác thay rồi báo đã xong.
+  - thêm cột bảng Word, sắp xếp dòng Excel, chuyển cả mục Word, gộp trang slide, kẻ viền; trước đó hai việc chuyển mục và gộp trang làm mất nội dung.

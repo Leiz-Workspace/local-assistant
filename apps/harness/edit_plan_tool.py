@@ -16,11 +16,21 @@ import logging
 import re
 import sys
 import unicodedata
+import zipfile
 from pathlib import Path
 
-from apps.harness import edit_choices, edit_plan_checks as checks
+from apps.harness import edit_choices, edit_fit, edit_plan_checks as checks
+from apps.harness import picture_redraw
+from apps.harness import request_intent
 from apps.harness.attachments import sandbox_ready
 from apps.harness.code_tool import CodeRunError, in_thread, keep_output
+from src.application.services import edit_answer
+from src.application.services.file_claim_guard import fold
+from src.application.services.vietnam_calendar import (
+    calendar_note,
+    with_new_days,
+    with_right_weekdays,
+)
 from src.application.services.edit_plan_contract import (
     OfficePlanError,
     OPS,
@@ -34,6 +44,7 @@ from src.application.services.plan_script import (
     without_east_asian,
 )
 from src.application.services.tool_registry import ToolResult
+from src.infrastructure.office_create_worker import same_content
 from src.infrastructure.code_sandbox import FILES_LAYOUT, CodePolicy
 
 LOGGER = logging.getLogger(__name__)
@@ -59,105 +70,39 @@ PLAN_MOUNT = "edit-plan.json"
 # data (json.loads of a read-only mount), the source is mounted read-only, and the only
 # functions called are aevra_office helpers with bounded arguments.
 EXECUTOR_TEMPLATE = """import json
-import re
 
 import aevra_office as ao
-
-
-def typed_value(value, ws, row, column):
-    # The plan values are strings; under a numeric column a spelled number becomes a
-    # number (the r6 FX-01/FX-07 lesson: text under a SUM column broke the totals).
-    if not isinstance(value, str) or value.startswith("=") or not value.strip():
-        return value
-    probe = value.strip()
-    if not re.fullmatch(r"[-+]?\\d+", probe) and not re.fullmatch(
-        r"[-+]?(?:\\d+\\.\\d*|\\.\\d+|\\d+)(?:[eE][-+]?\\d+)?", probe
-    ):
-        return value
-    above = ws.cell(row=row - 1, column=column).value
-    if not isinstance(above, (int, float)) or isinstance(above, bool):
-        return value
-    return int(probe) if re.fullmatch(r"[-+]?\\d+", probe) else float(probe)
-
-
-# Rows a v2 plan names are rows of the outline (ADR-230 §16). ``added`` holds, per sheet,
-# the outline row each new row took and its number now.
-added = {}
-
-
-def row_now(sheet, row):
-    return row + sum(1 for old, _ in added.get(sheet, ()) if old <= row)
-
-
-def new_rows(sheet):
-    return {now for _, now in added.get(sheet, ())}
-
-
-def note_row(sheet, old, now):
-    rows = [(o, n + 1 if n >= now else n) for o, n in added.get(sheet, ())]
-    added[sheet] = rows + [(old, now)]
-
-
-def shape(value):
-    # A formula without its row numbers: the same shape is the same formula, moved.
-    if not isinstance(value, str) or not value.startswith("="):
-        return None
-    return re.sub(r"(\\$?[A-Z]{1,3}\\$?)\\d+", r"\\1#", value.upper().replace(" ", ""))
-
-
-def set_outline_cell(ws, op):
-    # The planner names the row by the outline or, for a row it just added or moved, by the
-    # number after the insertion. The cells decide; a rewrite of what the insertion already
-    # did (the new row's own value, a total the host moved and extended) is left alone.
-    sheet, value = op["sheet"], op.get("value", op.get("formula"))
-    column, row = re.fullmatch(r"([A-Z]+)(\\d+)", op["cell"].upper()).groups()
-    row = int(row)
-    moved = row_now(sheet, row)
-    last = ao._last_data_row(ws)
-    here, there = ws[f"{column}{row}"], ws[f"{column}{moved}"]
-    if shape(value) is not None:
-        same = shape(value) in (shape(there.value), shape(here.value))
-        if same and (":" in value or str(row) in re.findall(r"\\d+", value)):
-            return
-        use_here = shape(here.value) is not None and shape(there.value) is None
-    else:
-        typed = typed_value(value, ws, row, here.column)
-        if row in new_rows(sheet) and str(here.value) == str(typed):
-            return
-        use_here = False
-    if row in new_rows(sheet) and here.value is None:
-        use_here = True
-    # Past the data there is no outline row to move: the number is the one after the insertion.
-    if moved > last:
-        use_here = True
-    ao.set_text(here if use_here else there, value)
-
-
-def outline_area(ws, op):
-    # A new row keeps its own number; any other row moves with the rows added above it.
-    def place(match):
-        row = int(match.group(2))
-        moved = row_now(op["sheet"], row)
-        if row not in new_rows(op["sheet"]) and not moved > last >= row:
-            row = moved
-        return f"{match.group(1)}{row}"
-
-    last = ao._last_data_row(ws)
-    return re.sub(r"(\\$?[A-Za-z]{1,3}\\$?)(\\d+)", place, op["area"])
 
 
 with open("/work/out/%s", "rb") as handle:
     ops = json.loads(handle.read())["ops"]
 d = ao.load("/work/out/%s")
+rows = ao.OutlineRows()
+
+
+def shape_of(op):
+    slide, label = d.slides[op["slide"]], op["shape"]
+    if label.startswith("ph"):
+        return slide.placeholders[int(label[2:])]
+    # A box the app or the user drew: cards of a deck are such boxes.
+    return next(item for item in slide.shapes if item.shape_id == int(label[1:]))
+
+
+replaced = []
 for op in ops:
     name = op["op"]
     if name == "set_text":
         ao.set_text(d[op["where"]["block"]], op["text"])
     elif name == "find_replace":
         count = op.get("limit") or None
-        done = ao.replace_text(d, op["find"], op.get("replace", ""), count=count)
-        if not done:
+        done = ao.replace_text(
+            d, op["find"], op.get("replace", ""), count=count, missing_ok=True
+        )
+        # "Tiệm Hoa Mai", then "Hoa Mai" for the other places: there may be none left.
+        # Or an earlier pair already changed the words inside this longer one.
+        if not done and not any(op["find"] in t or t in op["find"] for t in replaced):
             raise LookupError(f"no match for the text {op['find']!r}")
+        replaced.append(op["find"])
     elif name == "add_paragraph_like":
         src = op["src"]["block"]
         after = op.get("after")
@@ -172,32 +117,71 @@ for op in ops:
         ao.copy_block(d, op["start"], end=op.get("end", op["start"]), after=op.get("after"))
     elif name == "delete_block":
         ao.delete_block(d, op["start"], end=op.get("end", op["start"]))
+    elif name == "add_table_row":
+        table, at = d[op["block"]], None
+        width = len(ao.table_cells(table, -1))
+        values = [str(value) for value in op["values"]][:width]
+        if (op.get("row") or "").strip():
+            at = ao.table_row_with(table, op["row"])
+        ao.add_table_row(table, values, after=at)
+    elif name == "set_table_row":
+        table = d[op["block"]]
+        ao.set_table_row(table, ao.table_row_with(table, op["row"]), op["values"])
+    elif name == "delete_table_row":
+        table = d[op["block"]]
+        ao.delete_table_row(table, ao.table_row_with(table, op["row"]))
     elif name == "append_row":
         ws = d[op["sheet"]]
         filled = ao._last_data_row(ws)
         row = ao.append_row_like(ws, op["values"])
         # Above a totals row the new row takes that row's number; below the list no row moves.
         if row <= filled:
-            note_row(op["sheet"], row - len(added.get(op["sheet"], ())), row)
+            rows.note_row(op["sheet"], row - len(rows.added.get(op["sheet"], ())), row)
     elif name == "add_column":
         ao.add_column_like(d[op["sheet"]], op["header"], op.get("formula"), like=op.get("like", -1))
     elif name == "set_cell":
         # FX-05: a formula op carries `formula`; set_text stores a "=..." string as one.
         # The validator guarantees exactly one of value/formula.
         if op.get("outline"):
-            set_outline_cell(d[op["sheet"]], op)
+            rows.set_cell(d[op["sheet"]], op)
         else:
             ao.set_text(d[op["sheet"]][op["cell"]], op.get("value", op.get("formula")))
     elif name == "insert_row":
-        at = row_now(op["sheet"], op["at"]) if op.get("outline") else op["at"]
+        at = rows.row_now(op["sheet"], op["at"]) if op.get("outline") else op["at"]
         row = ao.insert_row_like(d[op["sheet"]], at - 1, at=at)
-        note_row(op["sheet"], op["at"], row)
+        rows.note_row(op["sheet"], op["at"], row)
         for column, value in enumerate(op.get("values") or (), start=1):
-            value = typed_value(value, d[op["sheet"]], row, column)
+            value = ao._typed_value(value, d[op["sheet"]], row, column)
             ao.set_text(d[op["sheet"]].cell(row=row, column=column), value)
+    elif name == "delete_row":
+        ao.delete_row(d[op["sheet"]], rows.row_now(op["sheet"], op["at"]))
     elif name == "number_format":
-        area = outline_area(d[op["sheet"]], op) if op.get("outline") else op["area"]
+        area = rows.area(d[op["sheet"]], op) if op.get("outline") else op["area"]
         ao.set_number_format(d[op["sheet"]], area, op["format"])
+    elif name == "add_table_column":
+        ao.add_table_column(d[op["block"]], op["header"], op.get("values") or ())
+    elif name == "delete_table_column":
+        ao.delete_table_column(d[op["block"]], op["header"])
+    elif name == "add_table":
+        ao.add_table(d, op["rows"], after=d[op["after"]])
+    elif name == "delete_column":
+        ao.delete_column(d[op["sheet"]], op["header"])
+    elif name == "add_sheet":
+        ao.add_sheet(d, op["name"], op["rows"])
+    elif name == "add_chart":
+        ao.add_chart(d[op["sheet"]], op["kind"], op["labels"], op["values"], op["title"])
+    elif name == "sort_rows":
+        first, last = (rows.row_now(op["sheet"], op[key]) for key in ("first", "last"))
+        ao.sort_rows(d[op["sheet"]], op["column"], first, last, op.get("descending"))
+    elif name == "style_cells":
+        area = rows.area(d[op["sheet"]], op) if op.get("outline") else op["area"]
+        ao.style_cells(d[op["sheet"]], area, op)
+    elif name == "style_block":
+        ao.style_block(d[op["block"]], op, op.get("row"), op.get("text"))
+    elif name == "style_shape":
+        ao.style_shape(shape_of(op), op, op.get("text"), op.get("wide"))
+    elif name == "rename_sheet":
+        pass
     elif name == "duplicate_slide":
         ao.duplicate_slide(d, op["from"])
     elif name == "delete_slide":
@@ -209,10 +193,24 @@ for op in ops:
     elif name == "set_slide_text":
         ao.set_slide_lines(d, op["slide"], op["lines"])
     elif name == "set_shape_text":
-        ao.set_text(d.slides[op["slide"]].placeholders[int(op["shape"][2:])], op["text"])
+        slide, target = d.slides[op["slide"]], shape_of(op)
+        for number, higher in (op.get("grow") or {}).items():
+            card = next(s for s in slide.shapes if s.shape_id == int(number))
+            card.height = higher
+            if card.shape_id in op["same"] and op.get("fit"):
+                ao.set_shape_lines(card, card.text_frame.text, **op["fit"])
+        ao.set_shape_lines(target, op["text"], **op.get("fit", {}))
+        if op.get("band"):
+            ao.add_text_band(slide, **op["band"])
     else:
         raise ValueError(f"unknown op {name!r}")
-p = ao.save(d)
+if not any(op.get("apart") for op in ops):
+    rows.take_in(d)
+for op in ops:
+    if op["op"] == "rename_sheet":
+        ao.rename_sheet(d, op["sheet"], op["name"])
+# A plan that changed nothing is told to the user, not reported as a failed program.
+p = ao.save(d, allow_unchanged=True)
 print("PLAN_OK", len(ops))
 """
 
@@ -261,6 +259,22 @@ def question_result(resolved, question):
             "files": [],
             "question": question,
         },
+    )
+
+
+def done_result(resolved):
+    """A second call of the turn that found nothing more to change in the copy it had made.
+
+    The model edited the finished copy once more, failed, went back to the old file and gave
+    the user two files for one request (measured 2026-12-31).
+    """
+    LOGGER.info("edit_plan_already_done")
+    name = resolved["name"]
+    return ToolResult(
+        f'Việc sửa đã xong ở lần gọi trước, trong tệp "{name}". Không gọi tool nữa: trả lời '
+        "người dùng ngay, nêu đúng tên tệp đó.",
+        (),
+        display={"tool": TOOL, "writes": False, "source": name, "ops": 0, "files": []},
     )
 
 
@@ -369,8 +383,15 @@ async def run_edit_plan(
     user_texts,
     known,
     outputs,
+    shown=(),
+    again=False,
 ):
-    """Run one file.edit_plan call end to end; raise EditPlanError with a finite code."""
+    """Run one file.edit_plan call end to end; raise EditPlanError with a finite code.
+
+    ``shown`` is what the pictures attached to the message show (ADR-253). With ``again``
+    the source is the copy that this turn has made already: nothing left to change there
+    means that the edit is done, not that it failed.
+    """
     if runner is None or store is None or not sandbox_ready():
         raise EditPlanError("edit_unavailable", 503)
     source_name, request = edit_plan_args(args, inputs)
@@ -387,6 +408,62 @@ async def run_edit_plan(
         raise EditPlanError("plan_output_name_requested", 422)
     resolved = await resolve_source(store, owner, chosen)
     task = planner_task(request, user_texts)
+    wish, content, done = await picture_redraw.with_pictures(
+        tools, resolved, planner_task("", user_texts) or request, shown
+    )
+    if wish is not None and content is None and not wish.text_too:
+        why = picture_redraw.NO_PLACE if wish.nowhere else picture_redraw.NOT_DRAWN
+        return question_result(resolved, why)
+    source, note, seen = resolved, "", ""
+    if wish is not None:
+        seen = picture_redraw.told(wish, done)
+    if content is not None:
+        resolved = {**resolved, "bytes": content}
+        note = picture_redraw.note(wish, done)
+        task = f"{task}\n\n{picture_redraw.DONE_NOTE}"
+    elif wish is not None:
+        note = picture_redraw.note(wish, ())
+    stored = (store, owner, run_id)
+    named = (source, office, user_texts, known, outputs)
+    if content is not None and not wish.text_too:
+        stem = source["name"].rsplit(".", 1)[0]
+        program = f"{stem} - bản sửa.{source['suffix']}"
+        return await keep(
+            *stored, content, program, *named, [], note=note, pictures=seen
+        )
+    try:
+        written, program, ops, corrected = await edited_text(
+            tools, runner, task, resolved, user_texts
+        )
+    except EditNeedsChoice as choice:
+        if again:
+            return done_result(resolved)
+        LOGGER.info("edit_plan_question run_id=%s", run_id)
+        return question_result(resolved, choice.question)
+    except EditPlanError as error:
+        if again:
+            return done_result(resolved)
+        if content is None and error.code == "plan_target_mismatch":
+            # "Sắp xếp lại cho đẹp hơn" ended with "lỗi chương trình" (2026-12-31).
+            return question_result(resolved, UNSURE)
+        if content is None and error.code == "edit_step_failed":
+            return question_result(resolved, NO_FIT)
+        if content is None:
+            raise
+        # The new picture is worth keeping; the answer says that the text is as it was.
+        LOGGER.warning("edit_plan_text_unchanged code=%s", error.code)
+        stem = source["name"].rsplit(".", 1)[0]
+        written, program = content, f"{stem} - bản sửa.{source['suffix']}"
+        ops, corrected = [], False
+        note += " Phần chữ người dùng yêu cầu thì CHƯA sửa được: hãy nói rõ điều này."
+        seen += " Phần chữ bạn yêu cầu thì tôi chưa sửa được."
+    return await keep(
+        *stored, written, program, *named, ops, corrected, note=note, pictures=seen
+    )
+
+
+async def edited_text(tools, runner, task, resolved, user_texts):
+    """(file bytes, program name, operations, corrected) of the planned change of the text."""
     raw = await ask_plan(tools, task, resolved)
     try:
         ops = decode_edit_plan(raw)
@@ -407,28 +484,269 @@ async def run_edit_plan(
                 second.code, 502 if second.code == "plan_too_large" else 422
             ) from None
     said = planner_task("", user_texts)
-    try:
-        ops, corrected = await checked_plan(
-            tools, task, resolved, raw, ops, said, user_texts
-        )
-    except EditNeedsChoice as choice:
-        LOGGER.info("edit_plan_question run_id=%s", run_id)
-        return question_result(resolved, choice.question)
-    content, program = await execute(runner, resolved, ops)
-    return await keep(
-        store,
-        owner,
-        run_id,
-        content,
-        program,
-        resolved,
-        office,
-        user_texts,
-        known,
-        outputs,
-        ops,
-        corrected,
+    can_not(ops, user_texts)
+    await fits_the_wish(tools, ops, user_texts)
+    ops, corrected = await checked_plan(
+        tools, task, resolved, raw, ops, said, user_texts
     )
+    can_not(ops, user_texts)
+    if any(op["op"] in ("add_table", "add_chart", "sort_rows") for op in ops):
+        facts = await facts_of(resolved)
+        ops = edit_choices.given_tables(ops, facts, user_texts)
+        ops = [checks.one_unit(op, facts) for op in ops]
+    if clock := getattr(tools, "clock", None):
+        ops = dated(ops, await facts_of(resolved), clock().date())
+    ops = await in_thread(
+        edit_fit.as_asked, ops, resolved["suffix"], resolved["bytes"], said
+    )
+    if checks.counts_apart(said):
+        ops = [{**op, "apart": True} for op in ops]
+    if resolved["suffix"] == "pptx":
+        ops, full = await in_thread(
+            edit_fit.fitted, ops, resolved["bytes"], user_texts or ()
+        )
+        if full:
+            raise EditNeedsChoice(edit_choices.too_full_question(*full[0]))
+    if ops and all(
+        op.get("stuck")
+        and not {"bold", "italic", "underline", "color", "align"} & {*op}
+        for op in ops
+    ):
+        raise EditNeedsChoice(LARGEST)
+    content, program = await execute(runner, resolved, ops)
+    if any(op["op"] in STYLE_OPS for op in ops) and await in_thread(
+        same_content, content, [resolved["bytes"]]
+    ):
+        # The titles of a table were bold already; the answer said "lỗi chương trình"
+        # (measured 2026-12-31).
+        raise EditNeedsChoice(ALREADY)
+    if unchanged(ops, resolved["bytes"], content):
+        LOGGER.info("edit_plan_nothing_changed")
+        raise EditNeedsChoice(edit_choices.left_open(ops) or NOTHING_WRONG)
+    return content, program, ops, corrected
+
+
+def can_not(ops, user_texts=()):
+    """Stop a plan that names what no operation can do; another change is no answer to it.
+
+    "Vẽ biểu đồ" gave a column with the title "Biểu đồ", told as done (2026-12-31). The
+    user's own words name the wish: the planner's spoke of its list of operations.
+    """
+    for op in ops:
+        if op["op"] == "unsupported":
+            LOGGER.info("edit_plan_unsupported")
+            asked = " ".join(str(user_texts[-1]).split()) if user_texts else ""
+            what = asked if 0 < len(asked) <= 160 else op["what"].strip().rstrip(".")
+            raise EditNeedsChoice(
+                f"{edit_choices.NO_SUCH_EDIT}: “{what}”. Tệp giữ nguyên. Bạn "
+                "muốn tôi sửa cách khác, hay tạo tệp mới có phần đó?"
+            )
+
+
+NOT_FOUND = (
+    "Tôi không tìm thấy phần bạn nói trong tệp, nên tệp giữ nguyên. Bạn chép giúp tôi "
+    "đúng chữ ở dòng đó nhé?"
+)
+LARGEST = (
+    "Chữ ở khung này đã ở cỡ lớn nhất còn vừa khung, nên tệp giữ nguyên. Bạn muốn tôi rút gọn "
+    "nội dung để chữ to hơn không?"
+)
+ALREADY = "Phần bạn nói đã có đúng định dạng đó rồi, nên tệp giữ nguyên. Bạn muốn đổi gì khác không?"
+NO_FIT = (
+    "Tôi đã thử sửa theo lời bạn nhưng cách sửa đó không áp được vào tệp này, nên tệp giữ "
+    "nguyên. Bạn nói rõ giúp tôi muốn đổi trang, dòng, cột hoặc ô nào, và thành gì nhé?"
+)
+UNSURE = (
+    "Tôi chưa chắc cần sửa chỗ nào theo lời bạn nên giữ nguyên tệp. Bạn nói rõ giúp tôi: ở "
+    "trang, dòng hoặc ô nào, và sửa thành gì?"
+)
+NOTHING_WRONG = (
+    "Tôi đã đọc tệp nhưng chưa tìm được chỗ cần sửa theo lời bạn. Bạn nói rõ chữ nào, ở trang "
+    "hoặc dòng nào, và sửa thành gì nhé?"
+)
+TEXT_OPS = {
+    "set_text",
+    "find_replace",
+    "set_shape_text",
+    "set_slide_text",
+    "set_cell",
+}
+# What the host tells from the operation itself: no text of the file is new.
+STYLE_OPS = {
+    "style_cells",
+    "style_block",
+    "style_shape",
+    "sort_rows",
+    "delete_column",
+    "delete_table_column",
+    "add_chart",
+    "add_sheet",
+    "add_table",
+}
+ROW_OPS = {
+    "insert_row",
+    "append_row",
+    "set_cell",
+    "delete_row",
+    "add_column",
+    "rename_sheet",
+}
+SIZE_WORDS = re.compile(
+    r"\b(?:co chu|chu (?:\w+ ){0,4}(?:to|nho|lon|be)|(?:to|nho|lon|be) (?:len|hon|lai|di|ra)|"
+    r"phong to|thu nho|font|size)\b"
+)
+LUNAR_WORDS = re.compile(r"\b(?:(?:mung|mong) \d|chap\b)")
+DELETE_OPS = {"delete_slide", "delete_block", "delete_row", "delete_table_row"}
+TEXT_PART = re.compile(
+    r"(?:ppt/slides/|word/(?:document|header|footer)|xl/(?:sharedStrings|worksheets/))"
+    r"[^/]*\.xml$"
+)
+
+
+def unchanged(ops, before, after):
+    """True when a plan that only writes text left every text of the file as it was.
+
+    "sửa lại đúng chữ đi" wrote the same words again; the copy was saved and the answer said
+    that everything had been put right (measured 2026-12-30).
+    """
+    if any(op.get("op") not in TEXT_OPS for op in ops):
+        return False
+
+    def bare(xml):
+        # A formula without its spaces and its last value, which a saved copy does not hold.
+        return re.sub(
+            rb"(?s)<f\b[^>]*>(.*?)</f>\s*(?:<v>[^<]*</v>|<v\s*/>)?",
+            lambda found: b"<f>" + re.sub(rb"\s", b"", found[1]) + b"</f>",
+            xml,
+        )
+
+    def texts(content):
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            # Paragraph by paragraph: the same words in other runs are the same text.
+            return {
+                name: [
+                    line
+                    for part in re.split(
+                        rb"</(?:a|w):p>|</c>|</si>", bare(archive.read(name))
+                    )
+                    if (line := b"".join(re.findall(rb">([^<>]+)<", part)).strip())
+                ]
+                for name in archive.namelist()
+                if TEXT_PART.match(name)
+            }
+
+    try:
+        return texts(before) == texts(after)
+    except (zipfile.BadZipFile, KeyError, OSError):
+        return False
+
+
+def asks_besides(ops, user_texts):
+    """True when the message also asks something, which only the model can answer.
+
+    A question about a page that goes is answered by the account: it names what was on it.
+    """
+    said = user_texts[-1] if user_texts else ""
+    return "?" in said and any(op["op"] not in DELETE_OPS for op in ops or [{"op": ""}])
+
+
+async def told_by_host(source, content, ops, user_texts, pictures):
+    """The host's own account of the edit from both files, or "" when there is none.
+
+    The model told of pages it never changed (measured 2026-12-30).
+    """
+    if not user_texts or not user_texts[-1].strip():
+        return ""
+    looks = [op for op in ops if op["op"] in STYLE_OPS]
+    made = [op for op in looks if op["op"] in ("add_sheet", "add_table")]
+    ops = [op for op in ops if op["op"] not in STYLE_OPS]
+    if looks:
+        facts = await facts_of(source)
+        looks = edit_answer.styled_lines(looks, facts.places)
+        if not ops:
+            return edit_answer.with_styles("", looks)
+    rows = source["suffix"] == "xlsx" and any(op["op"] not in TEXT_OPS for op in ops)
+    if rows and any(op["op"] not in ROW_OPS for op in ops):
+        return ""
+    try:
+        if rows:
+            old = await in_thread(edit_answer.sheet_rows, source["bytes"])
+            new = await in_thread(edit_answer.sheet_rows, content)
+            for op in made:
+                new.pop(op.get("name"), None)
+            return edit_answer.with_styles(edit_answer.sheet_account(old, new), looks)
+        # A row of a Word table that came or went is told as one line, not cell by cell.
+        whole = any(op["op"] in ("add_table_row", "delete_table_row") for op in ops)
+        before = await in_thread(text_lines, source["suffix"], source["bytes"], whole)
+        after = await in_thread(text_lines, source["suffix"], content, whole)
+        for value in [str(v) for op in made for row in op["rows"] for v in row]:
+            place = next((n for n, line in enumerate(after) if line[1] == value), None)
+            if place is not None:
+                del after[place]
+    except Exception:
+        LOGGER.warning("edit_plan_account_unread suffix=%s", source["suffix"])
+        return ""
+    left_out = [line for op in ops for line in op.get("left_out", ())]
+    told = edit_answer.account(before, after, user_texts, pictures, left_out)
+    return edit_answer.with_styles(told, looks)
+
+
+def text_lines(suffix, content, whole_rows=False):
+    """(place, line) of every text line of an Office file in order, tables included.
+
+    ``whole_rows`` gives a row of a Word table as one line.
+    """
+
+    def with_rows(element):
+        for child in element:
+            if child.tag.endswith("}tr"):
+                yield " | ".join(paragraphs(child))
+            elif child.tag.endswith("}p"):
+                yield from paragraphs(child)
+            else:
+                yield from with_rows(child)
+
+    def paragraphs(element):
+        for item in element.iter():
+            if item.tag.endswith("}p"):
+                text = "".join(
+                    (node.text or "") if node.tag.endswith("}t") else " "
+                    for node in item.iter()
+                    if node.tag.endswith(("}t", "}br", "}tab"))
+                )
+                if text.strip():
+                    yield text.strip()
+
+    stream = io.BytesIO(content)
+    if suffix == "pptx":
+        from pptx import Presentation
+
+        return [
+            (f"Slide {number}", line)
+            for number, slide in enumerate(Presentation(stream).slides, 1)
+            for line in paragraphs(slide._element)
+        ]
+    if suffix == "docx":
+        from docx import Document
+
+        document = Document(stream)
+        parts = [document.element.body]
+        for section in document.sections:
+            parts += [section.header._element, section.footer._element]
+        read = with_rows if whole_rows else paragraphs
+        return [("", line) for part in parts for line in read(part) if line]
+    import openpyxl
+
+    return [
+        (
+            f"Sheet “{sheet.title}”, ô {cell.coordinate}",
+            edit_answer.cell_text(cell.value),
+        )
+        for sheet in openpyxl.load_workbook(stream).worksheets
+        for row in sheet.iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
 
 
 async def checked_plan(tools, task, resolved, raw, ops, said="", heard=()):
@@ -447,10 +765,27 @@ async def checked_plan(tools, task, resolved, raw, ops, said="", heard=()):
         raw, ops = cleaned, decode_edit_plan(cleaned)
     written = checks.plan_ops(raw)
     settle(written, facts, said, heard, resolved)
+    own = resolved["suffix"] != "xlsx" and await own_facts_of(
+        tools, written, facts, heard
+    )
+    if own:
+        written = edit_choices.without_own_figures(written, facts, heard)
+        raw = checks.with_ops(raw, written)
+        ops = decode_edit_plan(raw)
     notes = checks.plan_notes(written, facts, task, said)
+    if resolved["suffix"] == "pptx":
+        notes += await in_thread(edit_fit.tight_boxes, ops, resolved["bytes"], heard)
+    notes += [
+        f"- giờ mới đã xóa mất ngày {date}: người dùng chỉ đổi giờ, nên ghi cả hai, ví dụ "
+        f"“<giờ mới>, ngày {date}”"
+        for date in checks.lost_dates(
+            edit_choices.text_changes(written, facts), heard[-1] if heard else ""
+        )
+    ]
     if not notes:
         return ops, False
     LOGGER.info("edit_plan_checked notes=%d", len(notes))
+    first = checks.settled(raw, facts, task, said)
     # The agent's note carries the translation, so the planner reads the user's words alone.
     asked = said if checks.translated_values(written, said) else task
     again = (
@@ -470,14 +805,119 @@ async def checked_plan(tools, task, resolved, raw, ops, said="", heard=()):
         LOGGER.info("edit_plan_settled")
         second, better = settled, decode_edit_plan(settled)
     if checks.refused(checks.plan_ops(second), facts, task, said):
+        # The second plan may be the worse one: then the first, as the host settled it.
+        if not checks.refused(checks.plan_ops(first), facts, task, said):
+            LOGGER.info("edit_plan_first_kept")
+            second, better = first, decode_edit_plan(first)
+    if checks.refused(checks.plan_ops(second), facts, task, said):
         LOGGER.warning("edit_plan_refused code=plan_target_mismatch")
         raise EditPlanError("plan_target_mismatch", 422)
     settle(checks.plan_ops(second), facts, said, heard, resolved)
+    done = checks.plan_ops(second)
+    if (
+        len(checks.empty_deletions(done, facts, said)) == len(done)
+        or any(op.get("op") in ("delete_table_row", "set_table_row") for op in done)
+        and checks.lost_table_rows(done, facts)
+    ):
+        raise EditNeedsChoice(NOT_FOUND)
+    if own:
+        left = edit_choices.without_own_figures(checks.plan_ops(second), facts, heard)
+        better = decode_edit_plan(checks.with_ops(second, left))
     return better, True
+
+
+BLANK_TASK = (
+    "A file has places left open for facts that only the user knows. An assistant is about to "
+    "fill or remove such a place, or to write a number that nobody gave. Decide from the user's "
+    "message what it may do.\n"
+    "given: the message gives the facts itself, or says how to work the number out.\n"
+    "sample: the message asks for sample, example or made-up data.\n"
+    "write: the message asks for text to be written or added, such as a description, an "
+    "introduction or a slogan.\n"
+    "remove: the message asks to take the open places, or the part they stand in, out.\n"
+    "ask: none of these; the message only says that something is wrong or to be put right."
+)
+BLANK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "may": {
+            "type": "string",
+            "enum": ["given", "sample", "write", "remove", "ask"],
+        }
+    },
+    "required": ["may"],
+    "additionalProperties": False,
+}
+
+
+LOOK_TASK = (
+    "A user asks for a change in an office file. The only change an assistant can make for it "
+    "is the look of texts: bold, italic, underline, size, color, alignment, borders. Decide "
+    "whether that is what the user asks for.\n"
+    "does: true when it is, also for a loose wish such as making a title stand out or a page "
+    "look nicer; false when the user asks for another thing, such as motion, sound, a video, a "
+    "link, protection, a comment, a header or other content."
+)
+LOOK_SCHEMA = {
+    "type": "object",
+    "properties": {"does": {"type": "boolean"}},
+    "required": ["does"],
+    "additionalProperties": False,
+}
+
+
+async def fits_the_wish(tools, ops, user_texts):
+    """Stop looks planned for a wish that is no look, such as a page effect.
+
+    "Thêm hiệu ứng chuyển trang" made five titles bold, told as done (2026-12-31).
+    """
+    if not user_texts or not checks.look_in_place(ops, user_texts[-1]):
+        return
+    service = getattr(tools.app.state, "product_harness", None)
+    answer = await request_intent.ask(
+        getattr(service, "inference", None),
+        "file_look",
+        LOOK_TASK,
+        LOOK_SCHEMA,
+        {"user_message": str(user_texts[-1])[:USER_TEXT_CHARS]},
+    )
+    LOGGER.info("request_intent kind=file_look does=%s", answer and answer["does"])
+    if answer and not answer["does"]:
+        can_not([{"op": "unsupported", "what": str(user_texts[-1])[:160]}], user_texts)
+
+
+async def own_facts_of(tools, ops, facts, heard):
+    """True when ``ops`` may write text but hold facts of their own, which then go.
+
+    Raises EditNeedsChoice when the message asks for no text at all: "sửa lại đúng chữ đi" put
+    "Kronos" and "2020" into the open places of a deck, and once took every one of them out
+    (measured 2026-12-30).
+    """
+    found = edit_choices.own_facts(ops, facts, heard)
+    if found is None or not heard:
+        return False
+    service = getattr(tools.app.state, "product_harness", None)
+    answer = await request_intent.ask(
+        getattr(service, "inference", None),
+        "fill_blank",
+        BLANK_TASK,
+        BLANK_SCHEMA,
+        {"user_message": str(heard[-1])[:USER_TEXT_CHARS]},
+    )
+    may = answer["may"] if answer else ""
+    LOGGER.info("request_intent kind=fill_blank may=%s", may or "-")
+    if may == "ask":
+        raise EditNeedsChoice(edit_choices.new_text_question(found))
+    return may == "write"
 
 
 def settle(ops, facts, said, heard, resolved):
     """Raise EditNeedsChoice when the user must choose before ``ops`` may run."""
+    for gone, user in checks.rows_in_use(ops, facts):
+        raise EditNeedsChoice(
+            f"Dòng “{gone}” đang được dùng để tính “{user}”, nên xóa đi thì ô đó sẽ báo lỗi. "
+            "Bạn muốn đặt dòng này bằng 0, hay nói cách tính mới cho ô đó?"
+        )
     question = edit_choices.open_question(ops, facts, said, heard, resolved["name"])
     if question:
         raise EditNeedsChoice(question)
@@ -489,7 +929,7 @@ def done_text(ops, corrected):
     Cell addresses only, never text of the file or the plan.
     """
     text = ""
-    if all(op["op"] == "set_cell" for op in ops):
+    if ops and all(op["op"] == "set_cell" for op in ops):
         cells = ", ".join(str(op["cell"]).upper() for op in ops)
         text = f" Chỉ các ô này được sửa: {cells}."
     if corrected:
@@ -656,6 +1096,46 @@ def outline_evidence(resolved, outline):
     return ("\n".join(head) + outline).encode("utf-8")
 
 
+def dated(ops, facts, today):
+    """The plan with the date and the weekday that go with each day it changes."""
+
+    def right(old, new):
+        return with_right_weekdays(old, with_new_days(old, new, today), today)
+
+    def lines_right(old, new):
+        before, after = old.split("\n"), new.split("\n")
+        if len(before) != len(after):
+            before = [old] * len(after)
+        return "\n".join(right(*pair) for pair in zip(before, after))
+
+    made = []
+    for op in ops:
+        if op.get("op") in ("set_text", "set_shape_text"):
+            old = next((old for old, _ in edit_choices.text_changes([op], facts)), "")
+            if old:
+                op = {**op, "text": lines_right(old, str(op["text"]))}
+        made.append(op)
+    for old, new in checks.whole_changes(ops, facts):
+        for was, now in zip(old.split("\n"), new.split("\n")):
+            if (line := right(was, now)) != now:
+                made.append({"op": "find_replace", "find": now, "replace": line})
+    return made
+
+
+def dates_of(tools, request, outline):
+    """The calendar lines for the days the request names, or "".
+
+    "Đổi mùng 5 thành mùng 6" gave the right date with the weekday of the old one
+    (measured 2026-12-31).
+    """
+    clock = getattr(tools, "clock", None)
+    if clock is None:
+        return ""
+    if LUNAR_WORDS.search(fold(request)) and re.search(r"\btet\b", fold(outline)):
+        request = f"{request} (Tết)"
+    return calendar_note(request, clock().date())
+
+
 async def ask_plan(tools, request, resolved):
     """Ask CORE once for the edit plan; every failure is a finite EditPlanError."""
     service = getattr(tools.app.state, "product_harness", None)
@@ -666,6 +1146,13 @@ async def ask_plan(tools, request, resolved):
     schema = response_schema(resolved["suffix"])
     if not wants_east_asian((request, outline)):
         schema = without_east_asian(schema)
+    if dates := dates_of(tools, request, outline):
+        request = f"{request}\n\n{dates}"
+    if SIZE_WORDS.search(fold(request)):
+        sizes = await in_thread(
+            edit_fit.size_note, resolved["suffix"], resolved["bytes"]
+        )
+        request = f"{request}\n\n{sizes}"
     messages = [
         {
             "role": "user",
@@ -689,6 +1176,18 @@ async def ask_plan(tools, request, resolved):
     return raw
 
 
+# A step did not fit the file: the user can say it another way, nothing is out of order.
+STEP_ERRORS = {
+    "ValueError",
+    "LookupError",
+    "KeyError",
+    "IndexError",
+    "TypeError",
+    "AttributeError",
+    "StopIteration",
+}
+
+
 async def execute(runner, resolved, ops):
     """Run the generated executor program in the sandbox; return the output file's bytes."""
     payload = json.dumps(
@@ -703,6 +1202,16 @@ async def execute(runner, resolved, ops):
     except CodeRunError as error:
         raise EditPlanError(error.code, 503) from None
     if result.status != "completed" or result.exit_code != 0:
+        # The kind of the error only: its message may quote the file.
+        kinds = re.findall(rb"^([A-Za-z.]{3,60})(?::|$)", result.stderr or b"", re.M)
+        LOGGER.warning(
+            "edit_plan_program_failed status=%s error=%s ops=%s",
+            result.status,
+            kinds[-1].decode() if kinds else "-",
+            ",".join(sorted({op["op"] for op in ops})),
+        )
+        if kinds and kinds[-1].decode() in STEP_ERRORS:
+            raise EditPlanError("edit_step_failed")
         raise EditPlanError("edit_execute_failed")
     outputs = [item for item in result.files if item[0] != PLAN_MOUNT]
     if not outputs:
@@ -728,6 +1237,8 @@ async def keep(
     outputs,
     ops,
     corrected=False,
+    note="",
+    pictures="",
 ):
     """Name the copy with the host rule and keep it through the office checks.
 
@@ -759,11 +1270,15 @@ async def keep(
     if outcome.get("state") != "stored":
         raise EditPlanError(outcome.get("reason", "output_rejected"), 502)
     row = outcome["row"]
+    account = await told_by_host(resolved, content, ops, user_texts, pictures)
+    told = {"account": account} if account else {}
+    if account and asks_besides(ops, user_texts):
+        told["account_waits"] = True
     return ToolResult(
-        f'Host đã áp dụng kế hoạch sửa trên "{resolved["name"]}" ({len(ops)} thao tác) và '
+        f'Host đã áp dụng kế hoạch sửa trên "{resolved["name"]}" ({len(ops) or 1} thao tác) và '
         f'lưu bản sao mới "{outcome["name"]}". Tệp gốc không thay đổi. Trả lời người dùng '
         f'bằng đúng tên bản sao mới "{outcome["name"]}", không nói là đã sửa tệp gốc.'
-        f"{done_text(ops, corrected)}{await in_thread(new_rows_text, ops, content)}"
+        f"{note}{done_text(ops, corrected)}{await in_thread(new_rows_text, ops, content)}"
         f"{await in_thread(sheet_now_text, ops, content)}",
         (row,),
         display={
@@ -772,10 +1287,11 @@ async def keep(
             # the edit plan is a host write of a new copy.
             "writes": True,
             "source": resolved["name"],
-            "ops": len(ops),
+            "ops": len(ops) or 1,
             "files": [
                 {"name": outcome["name"], "state": "stored", "program_name": None}
             ],
+            **told,
         },
     )
 
@@ -811,6 +1327,14 @@ async def outline_of(resolved):
             return text
 
     text = await in_thread(read)
+    if resolved["suffix"] == "pptx":
+        # The user counts from 1: "trang 2" was edited as slide [2], the third one.
+        return re.sub(
+            r"^(\W*\[(\d+)\])(?= layout=)",
+            lambda line: f"{line[1]} (người dùng gọi là trang {int(line[2]) + 1})",
+            text,
+            flags=re.MULTILINE,
+        )
     if resolved["suffix"] != "docx":
         return text
     # Bold body lines are headings the outline does not show, so the host states the spans.
@@ -827,6 +1351,12 @@ OP_LINES = {
     "start) đến ngay sau khối after; bản gốc ở nguyên chỗ, các khối khác tự dời, không "
     "cần xóa hay chuyển gì thêm.",
     "delete_block": "op, start, (end) — XÓA khối start (đến hết end, mặc định = start).",
+    "add_table_row": "op, block, values[], (row) — thêm MỘT DÒNG vào bảng ở khối block (T trong "
+    'dàn ý); values theo đúng thứ tự cột của dòng tiêu đề, cột không biết thì để ""; bỏ row '
+    "= cuối bảng, có row = ngay dưới dòng chứa chữ đó.",
+    "set_table_row": "op, block, row, values[] — sửa các ô của MỘT dòng bảng: row là chữ của ô "
+    "đầu dòng đó; values là TOÀN BỘ các ô của dòng theo thứ tự cột, ô không đổi thì chép lại.",
+    "delete_table_row": "op, block, row — XÓA dòng của bảng ở khối block có chứa chữ row.",
     "find_replace": "op, find, (replace), (limit) — thay CHỮ TRONG NỘI DUNG tệp; tìm và "
     "thay nguyên văn cụm có thật; find phải đủ dài để chỉ khớp ĐÚNG chỗ cần sửa: kèm các "
     "chữ đứng cạnh, KHÔNG tìm riêng một con số; replace giữ lại các chữ kèm đó. KHÔNG đổi "
@@ -836,6 +1366,35 @@ OP_LINES = {
     "add_column": "op, sheet, header, (formula) — thêm cột ngay phải cột cuối; formula "
     'BẮT ĐẦU bằng dấu = và dùng {row} cho dòng hiện tại, ví dụ "=D{row}-4000".',
     "number_format": 'op, sheet, area, format — định dạng số cho area như "D2:D14".',
+    "style_cells": "op, sheet, area, (bold), (italic), (underline), (size), (color), (align), (fill), (border) "
+    '— định dạng các ô của area như "A14:D14" (cả dòng thì từ cột đầu đến cột cuối); chỉ ghi '
+    'thuộc tính cần đổi; color là màu chữ, fill là màu nền, dạng "#C00000"; border là đường viền quanh từng ô: thin, medium (đậm), thick hoặc none; '
+    "KHÔNG đổi chữ.",
+    "style_block": "op, block, (row), (text), (bold), (italic), (underline), (size), (color), (align), (border) "
+    "— định dạng một đoạn hay bảng ở khối block; row = chỉ dòng bảng có chữ đó; text = chỉ cụm "
+    'chữ đó trong đoạn; chỉ ghi thuộc tính cần đổi; color dạng "#C00000"; KHÔNG đổi chữ.',
+    "style_shape": "op, slide, shape, (text), (bold), (italic), (underline), (size), (color), (align) "
+    "— định dạng chữ trong một khung của slide; text = chỉ cụm chữ đó; chỉ ghi thuộc tính cần "
+    'đổi; color dạng "#C00000"; KHÔNG đổi chữ.',
+    "add_table_column": "op, block, header, values[] — thêm MỘT CỘT vào bên phải bảng Word ở khối "
+    'block; values là chữ cho từng dòng dưới dòng tiêu đề, chưa biết thì để "".',
+    "delete_table_column": "op, block, header — XÓA CỘT có tiêu đề header của bảng Word ở khối block.",
+    "add_table": "op, after, rows[][] — thêm một BẢNG MỚI ngay dưới khối after; rows[0] là các tiêu "
+    "cột, mỗi dòng đủ số ô.",
+    "delete_column": "op, sheet, header — XÓA CỘT có tiêu đề header trong sheet.",
+    "add_sheet": "op, name, rows[][] — thêm SHEET MỚI tên name; rows[0] là các tiêu đề cột; ô lấy "
+    "số từ sheet khác thì ghi công thức, ví dụ \"='Bảng tính'!B10\".",
+    "add_chart": "op, sheet, kind, labels, values, title — VẼ BIỂU ĐỒ dưới bảng: labels là vùng ô "
+    'tên như "A4:A8", values là vùng ô số cùng số dòng như "B4:B8", chỉ gồm các dòng cùng loại '
+    "(không gộp tổng với từng khoản); kind: column, bar, line, pie.",
+    "unsupported": "op, what — KHI KHÔNG thao tác nào ở trên làm được đúng điều người dùng xin: "
+    "trả về DUY NHẤT thao tác này, what nói ngắn gọn việc đó bằng tiếng Việt; KHÔNG làm thay "
+    "bằng việc khác.",
+    "sort_rows": "op, sheet, column, first, last, descending — sắp xếp các dòng từ first đến last "
+    "theo cột column (descending true = lớn đến nhỏ); first và last chỉ gồm các dòng cần sắp, "
+    "không gồm tiêu đề hay dòng tổng; công thức tự theo dòng. KHÔNG chép lại dòng.",
+    "rename_sheet": "op, sheet, name — đổi TÊN SHEET (tên ở thẻ dưới cùng của bảng tính) thành "
+    "name; công thức tự đổi theo. Đổi tiêu đề ghi trong ô thì dùng set_cell.",
     "set_cell": "op, sheet, cell, value HOẶC formula — sửa MỘT ô; cell là địa chỉ ghi "
     'trong dàn ý, ví dụ "B9"; ô công thức dùng formula bắt đầu bằng =, ví dụ '
     '"=SUM(D2:D12)".',
@@ -843,6 +1402,9 @@ OP_LINES = {
     "danh sách hay ngay trên dòng tổng thì dùng append_row); at là số row dòng mới sẽ "
     'chiếm (đếm như "row n" trong dàn ý, KHÔNG trừ 1; dòng đang ở đó bị đẩy xuống, công '
     "thức tổng tự dời); values điền từ cột A.",
+    "delete_row": "op, sheet, at — XÓA cả một dòng (at là số row n trong dàn ý); các dòng dưới "
+    "tự dời lên, công thức tự bỏ dòng đó. Bỏ một khoản, một món thì dùng thao tác này, KHÔNG "
+    "ghi đè các ô.",
     "duplicate_slide": "op, from — nhân đôi slide from (0-based), bản sao nằm ngay sau nó.",
     "delete_slide": "op, at — xóa slide tại (0-based).",
     "swap_slides": "op, first, second — hoán đổi hai slide (0-based).",
@@ -851,7 +1413,7 @@ OP_LINES = {
     "set_slide_text": "op, slide, lines[] — ghi đè TOÀN BỘ các dòng thân của slide; chỉ "
     "khi người dùng muốn thay toàn bộ.",
     "set_shape_text": "op, slide, shape, text — đổi chữ trong một khung của slide: shape là "
-    'nhãn trong dàn ý ("ph0" = tiêu đề, "ph1" = thân); text là TOÀN BỘ văn bản mới của '
+    'nhãn trong dàn ý ("ph0" = tiêu đề, "ph1" = thân, "s7" = một ô chữ); text là TOÀN BỘ văn bản mới của '
     "ĐÚNG khung đó: chép nguyên mọi dòng của khung (cách nhau bằng \\n), chỉ đổi dòng "
     "được yêu cầu; không thêm tiêu đề vào khung thân.",
 }
@@ -865,7 +1427,8 @@ SUFFIX_RULES = {
     "chèn dòng: host tự dời, đừng tính lại (chèn hai dòng liền nhau thì cả hai cùng một at). "
     "Chèn hay thêm dòng xong thì công thức tổng đã tự gồm dòng mới: KHÔNG sửa ô tổng. "
     "find_replace sửa cụm chữ trên MỌI sheet: chỉ sửa một ô thì dùng set_cell. ",
-    "pptx": "Số slide lấy từ [n] trong dàn ý (slide đầu là 0). ",
+    "pptx": "Số slide lấy từ [n] trong dàn ý (slide đầu là 0): người dùng nói trang 2 hay "
+    "slide 2 là [1]. ",
 }
 
 
@@ -950,7 +1513,8 @@ def planner_prompt(name, outline, request):
         "Luật ghi giá trị:\n"
         '- Số ghi số, không bọc trong chuỗi: values 7 và 2, không "7" và "2".\n'
         "- Nhiều dòng trong một text: dùng ký tự \\n thật sự giữa các dòng; không bao giờ "
-        'viết "…" hay "..." thay phần chưa viết hết.\n'
+        'viết "…" hay "..." thay phần chưa viết hết. Chỗ trống "……" có sẵn trong tệp thì '
+        "chép nguyên, trừ khi người dùng cho thông tin để điền.\n"
         "- find và replace phải là cụm chữ có thật trong tệp, nguyên vẹn.\n\n"
         f"Các thao tác dùng được cho tệp này:\n{ops}"
     )

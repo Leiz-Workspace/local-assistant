@@ -161,11 +161,11 @@ def call(**changes):
 
 
 @pytest.mark.asyncio
-async def test_the_check_costs_one_reading_and_never_the_file():
+async def test_the_check_costs_two_readings_and_never_the_file():
     reply = {"items": [item(3, "15.000.000 VND", "so_lieu")]}
     tools, asked = tools_answering(reply)
     (line,) = await document_tools.detail_notes(tools, call(), LINES)
-    assert proposed_in(line, PROPOSED_DETAILS) == ["15.000.000 VND"] and len(asked) == 1
+    assert proposed_in(line, PROPOSED_DETAILS) == ["15.000.000 VND"] and len(asked) == 2
     for broken in (RuntimeError("down"), {"nothing": []}):
         tools, _ = tools_answering(broken)
         assert await document_tools.detail_notes(tools, call(), LINES) == []

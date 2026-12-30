@@ -207,7 +207,7 @@
    "id": "tien-do-thi-cong",
    "name": "Tiến độ thi công",
    "group": "Xây dựng",
-   "use": "tiến độ thi công công trình, xây nhà theo tuần",
+   "use": "tiến độ thi công công trình, xây nhà, sửa nhà theo tuần; việc nọ nối việc kia, tự tính ngày bắt đầu và ngày kết thúc",
    "editions": [
     "ca_nhan"
    ],
@@ -334,7 +334,7 @@
       }
      ],
      "notes": [
-      "Điền ngày bắt đầu và số ngày: ngày kết thúc và các ô tuần tự hiện."
+      "Điền số ngày của từng việc. Việc nào để trống ngày bắt đầu thì nối ngay sau việc ở dòng trên; ngày kết thúc và các ô tuần tự hiện."
      ],
      "columns": [
       {
@@ -355,7 +355,7 @@
       },
       {
        "key": "bd",
-       "title": "Bắt đầu",
+       "title": "Bắt đầu, nếu đã định",
        "kind": "date"
       },
       {
@@ -366,12 +366,22 @@
        "until": "bd"
       },
       {
-       "key": "kt",
-       "title": "Kết thúc",
+       "key": "tu",
+       "title": "Từ ngày, nối sau việc trên",
        "kind": "date",
-       "formula": "{bd}+{so}-1",
+       "formula": "IF({bd}<>\"\",{bd},IF({kt:prev}=\"\",\"\",{kt:prev}+1))",
        "when": [
-        "bd",
+        "so"
+       ],
+       "first": "IF({bd}<>\"\",{bd},{$ngay})"
+      },
+      {
+       "key": "kt",
+       "title": "Đến ngày",
+       "kind": "date",
+       "formula": "IF({tu}=\"\",\"\",{tu}+{so}-1)",
+       "when": [
+        "tu",
         "so"
        ]
       },
@@ -386,9 +396,9 @@
        "title": "Tuần 1",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+6,{kt}>={$ngay}+0),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+6,{kt}>={$ngay}+0),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -398,9 +408,9 @@
        "title": "Tuần 2",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+13,{kt}>={$ngay}+7),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+13,{kt}>={$ngay}+7),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -410,9 +420,9 @@
        "title": "Tuần 3",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+20,{kt}>={$ngay}+14),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+20,{kt}>={$ngay}+14),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -422,9 +432,9 @@
        "title": "Tuần 4",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+27,{kt}>={$ngay}+21),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+27,{kt}>={$ngay}+21),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -434,9 +444,9 @@
        "title": "Tuần 5",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+34,{kt}>={$ngay}+28),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+34,{kt}>={$ngay}+28),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -446,9 +456,9 @@
        "title": "Tuần 6",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+41,{kt}>={$ngay}+35),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+41,{kt}>={$ngay}+35),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -458,9 +468,9 @@
        "title": "Tuần 7",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+48,{kt}>={$ngay}+42),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+48,{kt}>={$ngay}+42),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -470,9 +480,9 @@
        "title": "Tuần 8",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+55,{kt}>={$ngay}+49),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+55,{kt}>={$ngay}+49),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -482,9 +492,9 @@
        "title": "Tuần 9",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+62,{kt}>={$ngay}+56),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+62,{kt}>={$ngay}+56),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -494,9 +504,9 @@
        "title": "Tuần 10",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+69,{kt}>={$ngay}+63),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+69,{kt}>={$ngay}+63),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -506,9 +516,9 @@
        "title": "Tuần 11",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+76,{kt}>={$ngay}+70),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+76,{kt}>={$ngay}+70),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -518,9 +528,9 @@
        "title": "Tuần 12",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+83,{kt}>={$ngay}+77),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+83,{kt}>={$ngay}+77),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -530,9 +540,9 @@
        "title": "Tuần 13",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+90,{kt}>={$ngay}+84),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+90,{kt}>={$ngay}+84),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -542,9 +552,9 @@
        "title": "Tuần 14",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+97,{kt}>={$ngay}+91),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+97,{kt}>={$ngay}+91),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -554,9 +564,9 @@
        "title": "Tuần 15",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+104,{kt}>={$ngay}+98),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+104,{kt}>={$ngay}+98),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -566,9 +576,9 @@
        "title": "Tuần 16",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+111,{kt}>={$ngay}+105),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+111,{kt}>={$ngay}+105),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -578,9 +588,9 @@
        "title": "Tuần 17",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+118,{kt}>={$ngay}+112),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+118,{kt}>={$ngay}+112),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -590,9 +600,9 @@
        "title": "Tuần 18",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+125,{kt}>={$ngay}+119),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+125,{kt}>={$ngay}+119),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -602,9 +612,9 @@
        "title": "Tuần 19",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+132,{kt}>={$ngay}+126),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+132,{kt}>={$ngay}+126),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]
@@ -614,9 +624,9 @@
        "title": "Tuần 20",
        "kind": "short",
        "width": 6,
-       "formula": "IF(AND({bd}<={$ngay}+139,{kt}>={$ngay}+133),\"■\",\"\")",
+       "formula": "IF(AND({tu}<={$ngay}+139,{kt}>={$ngay}+133),\"■\",\"\")",
        "when": [
-        "bd",
+        "tu",
         "kt",
         "$ngay"
        ]

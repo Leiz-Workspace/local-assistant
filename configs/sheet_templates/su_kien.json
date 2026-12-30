@@ -444,7 +444,7 @@
    "id": "chia-tien-nhom",
    "name": "Bảng chia tiền nhóm",
    "group": "Sự kiện, du lịch",
-   "use": "chia tiền ăn uống, đi chơi chung: ai đã trả, ai còn thiếu",
+   "use": "chia tiền ăn uống, đi chơi chung, đều nhau hoặc mỗi người một tỷ lệ phần trăm: ai đã trả, ai còn thiếu",
    "editions": [
     "ca_nhan"
    ],
@@ -453,6 +453,22 @@
      "id": "ct",
      "name": "Chia tiền",
      "title": "CHIA TIỀN NHÓM",
+     "inputs": [
+      {
+       "key": "tong",
+       "label": "Tổng số tiền cần chia, nếu đã biết",
+       "kind": "money",
+       "hint": "the whole amount to be shared, only when the user gives one amount for all",
+       "optional": true
+      },
+      {
+       "key": "nguoi",
+       "label": "Người đã trả toàn bộ, nếu chỉ một người trả",
+       "kind": "short",
+       "optional": true,
+       "hint": "the name of the one person who paid the whole bill, exactly as in the list, only when the user says so"
+      }
+     ],
      "marks": [
       {
        "column": "dong",
@@ -461,7 +477,7 @@
       }
      ],
      "notes": [
-      "Chia đều cho mọi người có tên trong bảng."
+      "Ai có ghi tỷ lệ thì chịu theo tỷ lệ đó; phần còn lại chia đều cho những người khác có tên trong bảng."
      ],
      "columns": [
       {
@@ -484,11 +500,17 @@
        "total": true
       },
       {
+       "key": "pt",
+       "title": "Chịu bao nhiêu %, nếu không chia đều",
+       "kind": "rate",
+       "width": 14
+      },
+      {
        "key": "phai",
        "title": "Phần phải chịu",
        "kind": "money",
        "width": 18,
-       "formula": "{da:sum}/COUNTA({ten:all})",
+       "formula": "IF({pt}<>\"\",{pt}*IF({$tong}>0,{$tong},{da:sum}),IF({$tong}>0,{$tong},{da:sum})*(1-SUM({pt:all}))/(COUNTA({ten:all})-COUNT({pt:all})))",
        "when": [
         "ten"
        ],
@@ -499,7 +521,7 @@
        "title": "Được nhận lại",
        "kind": "money",
        "width": 16,
-       "formula": "MAX(0,{da}-{phai})",
+       "formula": "MAX(0,IF(AND({$nguoi}<>\"\",{ten}={$nguoi}),IF({$tong}>0,{$tong},{da:sum}),{da})-{phai})",
        "when": [
         "phai"
        ],
@@ -510,7 +532,7 @@
        "title": "Phải đóng thêm",
        "kind": "money",
        "width": 16,
-       "formula": "MAX(0,{phai}-{da})",
+       "formula": "MAX(0,{phai}-IF(AND({$nguoi}<>\"\",{ten}={$nguoi}),IF({$tong}>0,{$tong},{da:sum}),{da}))",
        "when": [
         "phai"
        ],

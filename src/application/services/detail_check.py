@@ -47,7 +47,7 @@ KINDS = (
 COUNTED = ("ngay_gio", "so_lieu")
 NAMED = ("dia_diem", "ten", "uu_dai")
 # "Rác thải tồn đọng, mùi hôi" in a report on a street the user only named.
-STORY = "phần mô tả tình hình và kết quả"
+STORY = "mọi việc đã làm, tình hình, kết quả trong tệp mà người dùng không nêu"
 # Names of public services, which are no fact about the user.
 PUBLIC = re.compile(
     r"\b(?:facebook|instagram|zalo|tiktok|youtube|google|gmail|excel|word|vietnam|viet nam|"
@@ -278,8 +278,15 @@ def _has_name(quote, line):
         return False
     start = line.find(quote)
     opens = start == 0 or line[:start].rstrip().endswith(("|", ".", "#"))
-    words = re.findall(r"\w+", quote)
+    # "Sửa chữa/Thay thế": what follows a stroke opens too.
+    words = re.findall(r"\w+", re.sub(r"(?<=[/–-])\s*\w+", " ", quote))
     return any(word[0].isupper() for word in (words[1:] if opens else words))
+
+
+def _names_known(quote, known):
+    """True when every word with a capital is the user's: "Đội ngũ nhân viên của Hoa Mai"."""
+    words = [word for word in re.findall(r"\w+", quote)[1:] if word[0].isupper()]
+    return bool(words) and all(fold(word) in known for word in words)
 
 
 def own_moments(lines, source):
@@ -298,12 +305,12 @@ def own_moments(lines, source):
     ]
 
 
-def unsupplied(items, lines, source, today, told=(), report=False):
+def unsupplied(items, lines, source, today, told=(), report=False, labels=()):
     """The quotes that stand in the file and in no source, each once, in the file's order.
 
     ``told`` are details the other rules already report. In a ``report`` three or more
     descriptions of what happened are named together, by ``STORY``; elsewhere such words are
-    the file's own reasoning.
+    the file's own reasoning. ``labels`` are lines that only name what stands below them.
     """
     years = {str(today.year + step) for step in (-1, 0, 1)}
     known_words = set(re.findall(r"\w+", fold(source)))
@@ -315,6 +322,8 @@ def unsupplied(items, lines, source, today, told=(), report=False):
     for item in [*moments, *items]:
         line, quote = item["line"], " ".join(item["quote"].split()).strip(" .:;,-–|")
         if not 0 < line <= len(lines) or not quote or quote not in lines[line - 1]:
+            continue
+        if lines[line - 1] in labels:
             continue
         quote = ROW_NUMBER.sub("", quote)
         if len(quote) > DETAIL_CHARS or (
@@ -344,6 +353,8 @@ def unsupplied(items, lines, source, today, told=(), report=False):
             label = len(words) <= 5 and quote == lines[line - 1].strip(" .:-–•*")
             if not label and not set(words) <= known_words:
                 story.add(fold(quote))
+            continue
+        if not numbers and _names_known(quote, known_words):
             continue
         if not numbers and 2 * sum(word in known_words for word in words) >= len(words):
             continue

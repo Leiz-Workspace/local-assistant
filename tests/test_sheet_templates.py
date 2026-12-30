@@ -469,6 +469,18 @@ def ask(monkeypatch, request, *answers, checks=()):
 LOAN = "Vay 500 triệu trong 5 năm lãi 9%/năm trả đều hằng tháng, làm Excel"
 
 
+def fit(*missing, kind="rule", title="", money="none", question=False):
+    """What CORE answers on the template: the words without a place, or none."""
+    return dict(
+        needs=[
+            dict(words=words, kind=kind, title=title, place=sheet_files.NOWHERE)
+            for words in missing
+        ],
+        money=money,
+        question=question,
+    )
+
+
 def loan(**inputs):
     """An answer for the loan template."""
     sheet = LIBRARY["vay-tra-deu"]["sheets"][0]["id"]
@@ -479,7 +491,7 @@ def loan(**inputs):
 
 
 def test_a_request_becomes_a_templated_workbook(monkeypatch):
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     (decoded, plan), core = ask(monkeypatch, LOAN, template, enough, loan())
     assert len(core.calls) == 4
     cells = [cell["value"] for row in plan["sheets"][0]["rows"] for cell in row]
@@ -489,7 +501,7 @@ def test_a_request_becomes_a_templated_workbook(monkeypatch):
 
 
 def test_an_amount_left_out_is_asked_for_once_more_and_then_told(monkeypatch):
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     answers = template, enough, loan(so=None), loan()
     (_, plan), core = ask(monkeypatch, LOAN, *answers)
     assert "500.000.000" in core.calls[4][0][-1]["content"]
@@ -514,7 +526,7 @@ def test_a_template_without_what_the_user_asks_is_not_used(monkeypatch):
     request = "Excel kế hoạch du lịch 3 ngày, dự phòng 10%"
     answers = (
         {"template": "ke-hoach-du-lich"},
-        {"missing": ["dự phòng 10%"], "question": False},
+        fit("dự phòng 10%"),
         {"template": sheet_files.OTHER},
     )
     got, core = ask(monkeypatch, request, *answers)
@@ -523,19 +535,20 @@ def test_a_template_without_what_the_user_asks_is_not_used(monkeypatch):
 
 def test_what_one_template_lacks_the_next_one_may_have(monkeypatch):
     """Measured 2026-12-29: sales by seller and by goods ended without any template."""
-    lacking = {"missing": ["trả đều hằng tháng"], "question": False}
-    enough = {"missing": [], "question": False}
+    lacking = fit("trả đều hằng tháng")
+    enough = fit()
     answers = {"template": "so-cho-vay"}, lacking, {"template": "vay-tra-deu"}, enough
     (_, plan), core = ask(monkeypatch, LOAN, *answers, loan())
     assert "Lịch trả góp đều" in plan["review"][0]
     offered = core.calls[2][1]["properties"]["template"]["enum"]
     assert "so-cho-vay" not in offered and "vay-tra-deu" in offered
+    lacking = fit("trong 5 năm")
     got, core = ask(monkeypatch, LOAN, *answers[:3], lacking)
     assert got is None and len(core.calls) == 4
 
 
 def test_a_template_that_loses_several_amounts_is_not_used(monkeypatch):
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     request = LOAN + ", phí hồ sơ 2 triệu, bảo hiểm 3 triệu"
     got, core = ask(monkeypatch, request, template, enough, loan(), loan())
     assert got is None and len(core.calls) == 7
@@ -544,7 +557,7 @@ def test_a_template_that_loses_several_amounts_is_not_used(monkeypatch):
 def test_a_missing_part_core_made_up_does_not_count(monkeypatch):
     template, invented = (
         {"template": "vay-tra-deu"},
-        {"missing": ["phí trả trước hạn"], "question": False},
+        fit("phí trả trước hạn"),
     )
     got, _ = ask(monkeypatch, LOAN, template, invented, loan())
     assert got
@@ -632,7 +645,7 @@ def test_a_day_without_a_cell_is_found(request_, first, lost):
 
 
 def test_a_day_left_out_is_asked_for_once_more(monkeypatch):
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     request = LOAN + ", bắt đầu từ 01/01/2027"
     answers = template, enough, loan(ngay=None), loan(ngay="01/01/2027")
     (_, plan), core = ask(monkeypatch, request, *answers)
@@ -642,12 +655,12 @@ def test_a_day_left_out_is_asked_for_once_more(monkeypatch):
 
 def test_the_host_describes_the_workbook(monkeypatch):
     """Live 2026-12-28 the model told of columns the loan table did not have."""
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     (_, plan), _ = ask(monkeypatch, LOAN, template, enough, loan())
     told = plan["told"]["text"]
     assert "giá mua: 500.000.000 đồng; Lãi suất một năm: 9%; Số tháng vay: 60" in told
     assert "Còn trống, bạn điền khi có: Ngày bắt đầu vay" in told
-    asked = {"missing": [], "question": True}
+    asked = fit(question=True)
     # No answer to the question comes: the file is still described.
     (_, plan), _ = ask(monkeypatch, LOAN, template, asked, loan(), {"answer": ""})
     assert plan["told"]["text"].startswith("- Đã ghi vào bảng")
@@ -660,7 +673,7 @@ def fact(words, stands, label=""):
 
 def test_a_fact_the_comparison_misses_is_filled_in_again_and_then_told(monkeypatch):
     """Measured 2026-12-28: six months without repaying were left out in silence."""
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     request = LOAN + ", ân hạn gốc sáu tháng đầu"
     gap = {"facts": [fact("ân hạn gốc sáu tháng đầu", "none")]}
     answers = template, enough, loan(), loan()
@@ -673,7 +686,7 @@ def test_a_fact_the_comparison_misses_is_filled_in_again_and_then_told(monkeypat
 
 def test_what_the_comparison_calls_missing_must_be_missing(monkeypatch):
     """The words are the user's, and the figure is nowhere in the table."""
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     found = [fact("Vay 500 triệu", "none"), fact("phí 9 triệu", "none")]
     found += [fact("5 năm", "wrong"), fact("làm Excel", "none")]
     answers = template, enough, loan()
@@ -682,7 +695,7 @@ def test_what_the_comparison_calls_missing_must_be_missing(monkeypatch):
 
 
 def test_a_fact_in_the_wrong_place_is_told(monkeypatch):
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     odd = {"facts": [fact("lãi 9%/năm", "wrong", "Số tháng vay")]}
     answers = template, enough, loan(), loan()
     (_, plan), _ = ask(monkeypatch, LOAN, *answers, checks=[odd, odd])
@@ -690,7 +703,7 @@ def test_a_fact_in_the_wrong_place_is_told(monkeypatch):
 
 
 def test_a_check_that_fails_changes_nothing(monkeypatch):
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     answers = template, enough, loan()
     (_, plan), _ = ask(monkeypatch, LOAN, *answers, checks=[{"other": 1}])
     assert "Số tháng vay: 60" in plan["told"]["text"]
@@ -698,7 +711,7 @@ def test_a_check_that_fails_changes_nothing(monkeypatch):
 
 def test_rows_without_a_name_are_asked_for_again(monkeypatch):
     """Measured 2026-12-28: a table of fees said what was paid and not by whom."""
-    template, enough = {"template": "thu-hoc-phi"}, {"missing": [], "question": False}
+    template, enough = {"template": "thu-hoc-phi"}, fit()
     request = "Excel học phí lớp vẽ: Na đóng 600 nghìn, mỗi tháng 600 nghìn, học thứ 7"
 
     def fees(name):
@@ -732,7 +745,7 @@ def test_rows_are_numbered_with_the_word_of_the_user(source, names):
 
 def test_a_table_that_leaves_most_out_gives_way_to_another(monkeypatch):
     """Four stalls to let were put into the meter readings of a home (2026-12-28)."""
-    enough = {"missing": [], "question": False}
+    enough = fit()
     left = ["Vay 500 triệu", "5 năm", "lãi 9%/năm", "trả đều hằng tháng"]
     empty = loan() | {"left": left}
     empty["sheets"] = {"v": {"inputs": dict.fromkeys(("so", "r", "n"))}}
@@ -868,12 +881,10 @@ def test_a_fact_in_a_cell_is_not_left_over():
 )
 def test_an_extra_figure_does_not_cost_the_template(monkeypatch, missing, used):
     """Live 2026-12-28 a fee without a cell gave up the loan table, and no file was made."""
-    template, fit = (
-        {"template": "vay-tra-deu"},
-        {"missing": [missing], "question": False},
-    )
+    template = {"template": "vay-tra-deu"}
+    answer = fit(missing, kind="extra" if used else "column")
     request = f"{LOAN}, {missing}"
-    got, _ = ask(monkeypatch, request, template, fit, loan() | {"left": [missing]})
+    got, _ = ask(monkeypatch, request, template, answer, loan() | {"left": [missing]})
     assert (got is not None) == used
     if used:
         assert f"không có ô riêng cho:** “{missing}”" in got[1]["told"]["text"]
@@ -881,7 +892,7 @@ def test_an_extra_figure_does_not_cost_the_template(monkeypatch, missing, used):
 
 def test_a_question_beside_the_table_is_answered_from_the_results(monkeypatch):
     """Measured 2026-12-28: "cho biết còn dư bao nhiêu" was told as a fact without a cell."""
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     request = f"{LOAN}, cho biết tổng lãi là bao nhiêu"
     asked = fact("cho biết tổng lãi là bao nhiêu", "asked")
     answer = loan() | {"left": [asked["words"]]}
@@ -901,12 +912,23 @@ def test_a_question_beside_the_table_is_answered_from_the_results(monkeypatch):
         )
 
 
-def test_a_missing_name_of_a_figure_is_no_missing_column():
-    """CORE wrote "phí hồ sơ" without its 2 triệu, and the table was given up."""
-    request = "Trả góp 800 triệu trong 10 năm, phí hồ sơ 2 triệu, có cột bảo hiểm"
-    assert sheet_files.with_figure("phí hồ sơ", request)
-    assert not sheet_files.with_figure("cột bảo hiểm", request)
-    assert not sheet_files.with_figure("VAT", "Báo giá 3 máy, VAT 8%")
+def test_core_can_only_name_places_the_template_has():
+    template = LIBRARY["vay-tra-deu"]
+    need = sheet_files.fit_schema(template)["properties"]["needs"]["items"]
+    places = need["properties"]["place"]["enum"]
+    assert places[-1] == sheet_files.NOWHERE and len(places) == len(set(places)) > 3
+    # The words of the task hold no example a small model could copy as an answer.
+    assert "bảo hành" not in sheet_files.FIT_TASK and "VAT" not in sheet_files.FIT_TASK
+
+
+def test_takings_and_costs_do_not_share_one_total(monkeypatch):
+    """The takings of four weeks stood as costs above the rent (2026-12-30)."""
+    request = "thu chi tháng 1: doanh thu 18 triệu, thuê nhà 12 triệu"
+    costs, other = {"template": "chi-phi-hoat-dong"}, {"template": sheet_files.OTHER}
+    assert ask(monkeypatch, request, costs, fit(money="both"), other)[0] is None
+    assert sheet_templates.one_way(LIBRARY["chi-phi-hoat-dong"], request)
+    assert not sheet_templates.one_way(LIBRARY["chi-phi-hoat-dong"], "chi 3 khoản")
+    assert not sheet_templates.one_way(LIBRARY["vay-tra-deu"], request)
 
 
 def test_a_unit_said_once_counts_for_the_whole_list(monkeypatch):
@@ -916,7 +938,7 @@ def test_a_unit_said_once_counts_for_the_whole_list(monkeypatch):
     rows = [dict(ten=None, lcb=n * 10**6) for n in (10, 12, 15, 20)]
     answer = dict(title="Bảng lương", unit="", period="", sheets={})
     answer["sheets"][sheet] = {"inputs": {}, "rows": rows, "size": 4}
-    template, enough = {"template": "bang-luong"}, {"missing": [], "question": False}
+    template, enough = {"template": "bang-luong"}, fit()
     (_, plan), _ = ask(monkeypatch, request, template, enough, answer, answer)
     assert "Tổng cộng, thực lĩnh: 57.000.000 đồng" in plan["told"]["text"]
 
@@ -954,7 +976,7 @@ def test_the_sum_of_a_price_and_a_count_goes_to_whom_it_is_said_of():
 
 def test_a_fact_with_a_figure_is_no_question(monkeypatch):
     """CORE called "Ba trực 10 ca" a question, and nobody was told that it had no cell."""
-    template, enough = {"template": "vay-tra-deu"}, {"missing": [], "question": False}
+    template, enough = {"template": "vay-tra-deu"}, fit()
     asked = fact("ân hạn 6 tháng", "asked")
     request = f"{LOAN}, ân hạn 6 tháng"
     answers = template, enough, loan(), loan()
@@ -1169,9 +1191,9 @@ def chart(kind="column", **more):
 
 def test_a_chart_the_user_asks_for_is_drawn_from_the_cells(monkeypatch):
     """Most templates have no chart; asking for one no longer gives up the template."""
-    fit = {"missing": ["biểu đồ cột"], "question": False}
+    lacks = fit("biểu đồ cột")
     asks = {"facts": [dict(words="biểu đồ cột", label="", stands="asked")]}
-    answers = {"template": "khach-moi"}, fit, guests(), chart()
+    answers = {"template": "khach-moi"}, lacks, guests(), chart()
     built, _ = ask(monkeypatch, GUESTS + ", vẽ biểu đồ cột", *answers, checks=[asks])
     (drawn,) = built[0]["sheets"][0]["charts"]
     assert drawn["type"] == "column" and drawn["titles_from_data"]
@@ -1181,16 +1203,16 @@ def test_a_chart_the_user_asks_for_is_drawn_from_the_cells(monkeypatch):
 
 def test_a_chart_that_can_not_be_drawn_leaves_the_template(monkeypatch):
     """The ordinary plan can still draw it."""
-    fit = {"missing": ["biểu đồ cột"], "question": False}
-    answers = {"template": "khach-moi"}, fit, guests(), TimeoutError()
+    lacks = fit("biểu đồ cột")
+    answers = {"template": "khach-moi"}, lacks, guests(), TimeoutError()
     built, _ = ask(monkeypatch, GUESTS + ", vẽ biểu đồ cột", *answers)
     assert built is None
 
 
 def test_no_chart_is_drawn_when_the_user_wants_none(monkeypatch):
     """ "Không cần biểu đồ" names a chart too."""
-    fit = {"missing": [], "question": False}
-    answers = {"template": "khach-moi"}, fit, guests(), chart("none")
+    lacks = fit()
+    answers = {"template": "khach-moi"}, lacks, guests(), chart("none")
     built, _ = ask(monkeypatch, GUESTS + ", không cần biểu đồ", *answers)
     assert built[0]["sheets"][0]["charts"] == []
 
@@ -1235,9 +1257,9 @@ def test_every_template_with_figures_can_have_a_chart():
 
 def test_a_guest_is_no_part_of_the_name_of_the_event(monkeypatch):
     """ "Đám cưới: gia đình chú Tám 5 người" names a wedding, then its first guest."""
-    fit = {"missing": [], "question": False}
+    lacks = fit()
     filled = guests("Đám cưới gia đình chú Tám")
-    built, _ = ask(monkeypatch, GUESTS, {"template": "khach-moi"}, fit, filled)
+    built, _ = ask(monkeypatch, GUESTS, {"template": "khach-moi"}, lacks, filled)
     assert "Sự kiện: Đám cưới;" in built[1]["told"]["text"]
 
 
@@ -1373,3 +1395,357 @@ def test_a_figure_with_the_word_of_an_empty_column_is_missed():
     ]
     rows[0]["tuoi"], rows[1]["tuoi"] = 34, 5
     assert sheet_templates.lost_measures(template, values, said) == []
+
+
+@pytest.mark.parametrize(
+    "ask, wrote, right",
+    [
+        ("theo dõi chi tiêu tháng 1", "Tháng 1 năm 2026", "Tháng 1 năm 2027"),
+        ("ngân sách quý 1", "Quý 1 năm 2026", "Quý 1 năm 2027"),
+        ("ngân sách quý I", "Quý I năm 2026", "Quý I năm 2027"),
+        ("ngân sách quý 1", "Quý I năm 2026", "Quý I năm 2027"),
+        ("ngân sách quý II", "Quý 1 năm 2027", None),
+        ("bảng lương tháng 12", "Tháng 12 năm 2026", "Tháng 12 năm 2026"),
+        ("bảng lương tháng 11", "Tháng 11 năm 2026", "Tháng 11 năm 2026"),
+        ("báo cáo doanh thu tháng 1", "Tháng 1 năm 2026", "Tháng 1 năm 2026"),
+        ("chi tiêu tháng 1/2026", "Tháng 1 năm 2026", "Tháng 1 năm 2026"),
+    ],
+)
+def test_a_month_without_a_year_is_the_coming_one(ask, wrote, right):
+    """On 30/12/2026 a budget for "tháng 1" was made for January 2026."""
+    rules = sheet_templates.Cleaner(ask, amounts(ask), date(2026, 12, 30))
+    assert rules.period(wrote) == right
+
+
+@pytest.mark.parametrize(
+    "ask, months",
+    [
+        ("kế hoạch doanh thu quý I", [1, 2, 3]),
+        ("doanh thu quý 2 và quý 3", [4, 5, 6, 7, 8, 9]),
+        ("doanh thu quý 1 đến 3", list(range(1, 10))),
+        ("tiền điện nước 6 tháng cuối năm", [7, 8, 9, 10, 11, 12]),
+        ("doanh thu cả năm", list(range(1, 13))),
+        ("doanh thu tháng 5, so với quý 1", list(range(1, 13))),
+        ("thu chi quỹ 3 lớp", list(range(1, 13))),
+    ],
+)
+def test_a_quarter_gets_its_own_months(ask, months):
+    """A plan for "quý I" had the rows of the twelve months (2026-12-30)."""
+    found = 0
+    for whole in sheet_templates.library().values():
+        for sheet in sheet_templates.for_months(whole, ask)["sheets"]:
+            cells = [row.get("cells", {}) for row in sheet["rows"].get("fixed", ())]
+            names = [cell.get("thang") for cell in cells]
+            if names and all(names):
+                found += 1
+                assert names == [f"Tháng {month}" for month in months]
+    assert found == 5
+    sheet_templates.check_template(sheet_templates.for_months(whole, ask), "one")
+
+
+def test_a_payroll_holds_the_rate_it_is_made_of():
+    """A payroll said that it left out "3 người" and "trừ bảo hiểm 10,5%" (2026-12-30)."""
+    template = sheet_templates.library()["bang-luong-bao-hiem-thue"]
+    sheet = template["sheets"][0]["id"]
+    values = dict(
+        title="Bảng lương",
+        unit="",
+        period="",
+        left=[],
+        sheets={
+            sheet: dict(inputs={}, rows=[dict(ten=n) for n in ("An", "Bình", "Chi")])
+        },
+    )
+    asked = ["3 người", "trừ bảo hiểm 10,5%", "4 người", "trừ bảo hiểm 12%"]
+    assert sheet_templates.truly_missing(template, values, asked) == asked[2:]
+    said = "tính lương 3 người, trừ bảo hiểm 10,5%"
+    assert sheet_templates.lost_measures(template, values, said) == []
+
+
+@pytest.mark.parametrize(
+    "ask, first, monthly",
+    [
+        ("tiết kiệm mỗi tháng 5 triệu trong 12 tháng lãi 6% một năm", None, 5000000),
+        ("gửi ban đầu 5 triệu, mỗi tháng thêm 5 triệu, 12 tháng", 5000000, 5000000),
+    ],
+)
+def test_an_amount_said_once_fills_one_input(ask, first, monthly):
+    """12 deposits of 5 million came to 65 million (2026-12-30)."""
+    (sheet,) = [
+        sheet
+        for one in sheet_templates.library().values()
+        for sheet in one["sheets"]
+        if {"Số tiền gửi ban đầu", "Gửi thêm mỗi tháng"}
+        <= {item["label"] for item in sheet.get("inputs", ())}
+    ]
+    keys = {item["label"]: item["key"] for item in sheet["inputs"]}
+    start, more = keys["Số tiền gửi ban đầu"], keys["Gửi thêm mỗi tháng"]
+    inputs = {start: 5000000, more: 5000000}
+    sheet_templates.without_twice(inputs, sheet, ask)
+    assert (inputs[start], inputs[more]) == (first, monthly)
+
+
+def test_a_column_the_template_has_is_not_missing():
+    """The guest list was made without its template over two columns it has (2026-12-30)."""
+    template = sheet_templates.library()["khach-moi"]
+    for phrase in ("cột số người", "tiền mừng"):
+        assert sheet_templates.has_place(template, phrase)
+    for phrase in ("cột bảo hành", "số", "VAT 8%"):
+        assert not sheet_templates.has_place(template, phrase)
+
+
+def test_a_comparison_with_one_side_is_no_comparison():
+    """Three internet plans were all goods of the first supplier (2026-12-30)."""
+    template = sheet_templates.library()["so-sanh-nha-cung-cap"]
+    (sheet,) = template["sheets"]
+
+    def values(*rows):
+        return {"sheets": {sheet["id"]: {"inputs": {}, "rows": list(rows)}}}
+
+    assert sheet_templates.one_sided(template, values(dict(g1=165000), dict(g1=185000)))
+    assert not sheet_templates.one_sided(template, values(dict(g1=165000, g2=185000)))
+    assert not sheet_templates.one_sided(template, values({}))
+
+
+def test_two_periods_with_the_same_amounts_compare_nothing():
+    """The plans stood as "Kỳ trước" and as "Kỳ này", 0% everywhere (2026-12-30)."""
+    (template,) = [
+        one
+        for one in sheet_templates.library().values()
+        if one["name"] == "Bảng so sánh hai kỳ"
+    ]
+    (sheet,) = template["sheets"]
+    before, now = [
+        column["key"]
+        for column in sheet_templates.asked_columns(sheet)
+        if column.get("kind") in ("money", "number")
+    ][:2]
+
+    def compared(*rows):
+        rows = [{before: one, now: two} for one, two in rows]
+        values = {"sheets": {sheet["id"]: {"inputs": {}, "rows": rows}}}
+        return sheet_templates.one_sided(template, values)
+
+    assert compared((165000, 165000), (185000, 185000))
+    assert not compared((165000, 165000), (185000, 190000))
+    assert not compared((165000, None), (185000, None))
+    assert not compared((165000, 165000))
+
+
+def test_a_whole_amount_is_shared_before_anybody_paid():
+    """1.2 million for five friends came to 0 each: the template had no place for it."""
+    rows = [dict(ten=name) for name in ("An", "Bình", "Chi", "Dũng", "Em")]
+    told = told_results("chia-tien-nhom", dict(tong=1200000), rows)
+    assert told["An, phần phải chịu"] == told["Em, phải đóng thêm"] == "240.000 đồng"
+    rows[0]["da"] = 1200000
+    told = told_results("chia-tien-nhom", dict(tong=1200000), rows)
+    assert told["An, được nhận lại"] == "960.000 đồng"
+
+
+def test_counts_that_stand_nowhere_are_found():
+    """Five goods with their numbers in stock were all "Hết hàng" (2026-12-30)."""
+    template = LIBRARY["nhap-xuat-ton"]
+    request = (
+        "kho 2 mặt hàng: bút 200 cái giá 4 nghìn, vở 150 quyển giá 9 nghìn, quý 12"
+    )
+    rows = [
+        dict(ma="", ten="Bút", dvt="cái", dau=None, gia=4000, min=None),
+        dict(ma="", ten="Vở", dvt="quyển", dau=None, gia=9000, min=None),
+    ]
+    empty = {"inputs": {}, "rows": []}
+    values = dict(
+        title="Kho",
+        left=[],
+        sheets={sheet["id"]: empty for sheet in template["sheets"]}
+        | {"ton": {"inputs": {}, "rows": rows}},
+    )
+    lost = sheet_templates.lost_counts(values, request)
+    assert lost == ["200 cái", "150 quyển"]
+    assert sheet_files.unfit(template, (values, [], [], [], [], [], lost))
+    rows[0]["dau"], rows[1]["dau"] = 200, 150
+    assert sheet_templates.lost_counts(values, request) == []
+
+
+def test_what_stands_in_the_cells_is_no_remark():
+    values = dict(
+        title="",
+        left=["phòng 1 dùng 85 số điện 6 khối nước", "toán và văn hệ số 2"],
+        sheets={"p": {"inputs": {}, "rows": [dict(ten="Phòng 1", dien=85, nuoc=6)]}},
+    )
+    assert sheet_templates.without_held(values, values["left"]) == [
+        "toán và văn hệ số 2"
+    ]
+
+
+def test_what_a_template_is_named_for_is_not_missing():
+    loan_table = LIBRARY["vay-tra-deu"]
+    assert sheet_templates.has_place(loan_table, "trả đều hằng tháng")
+    assert not sheet_templates.has_place(loan_table, "phí trả trước hạn")
+
+
+def test_an_even_saving_says_how_many_months_it_takes():
+    """Three million a month became a second thing to save for (2026-12-30)."""
+    told = told_results(
+        "muc-tieu-tiet-kiem", rows=[dict(ten="Laptop", can=25e6, co=4e6, du=3e6)]
+    )
+    assert told["Laptop, số tháng để đủ"] == "7"
+
+
+@pytest.mark.parametrize("weights, mean", [({}, "8"), (dict(h1=2, h2=2), "7,8")])
+def test_marks_are_weighed_only_when_the_user_says_so(weights, mean):
+    told = told_results("tong-ket-lop", weights, [dict(ten="Hà", toan=8, van=7, anh=9)])
+    assert told["Hà, trung bình"] == mean
+
+
+def shown_columns(key, inputs, rows, *columns):
+    """The shown cells of the named columns of the first sheet, for each row given."""
+    template = LIBRARY[key]
+    values = {"title": "", "unit": "", "period": "", "left": [], "sheets": {}}
+    for sheet in template["sheets"]:
+        given = rows if sheet is template["sheets"][0] else ()
+        empty = {one["key"]: None for one in sheet_templates.asked_columns(sheet)}
+        part = dict(inputs={}, rows=[empty | row for row in given], size=None)
+        sheet_templates.number_rows(sheet, part["rows"], None, "")
+        values["sheets"][sheet["id"]] = part
+    values["sheets"][template["sheets"][0]["id"]]["inputs"] = inputs
+    page = sheet_templates.Page(template["sheets"][0], values)
+    workbook = sheet_templates.workbook(template, values)
+    found = sheet_templates.Results(workbook, TODAY)
+    at = [[one["key"] for one in page.columns].index(key) + 1 for key in columns]
+    return [
+        [found.shown(page.sheet["name"], page.first + row, column) for column in at]
+        for row in range(len(rows))
+    ]
+
+
+def test_goods_below_the_common_limit_are_reported():
+    rows = [
+        dict(ten="Bút", dau=200),
+        dict(ten="Vở", dau=80),
+        dict(ten="Thước", dau=90, min=50),
+    ]
+    shown = shown_columns("nhap-xuat-ton", dict(min=100), rows, "bao")
+    assert shown == [["Đủ hàng"], ["Sắp hết"], ["Đủ hàng"]]
+
+
+def test_a_task_without_a_day_starts_after_the_one_above():
+    rows = [
+        dict(viec="Phá dỡ", bd="05/01/2027", so=5),
+        dict(viec="Điện nước", so=7),
+        dict(viec="Sơn", so=6),
+    ]
+    start = dict(ngay="05/01/2027")
+    shown = shown_columns("tien-do-thi-cong", start, rows, "tu", "kt")
+    first = (date(2027, 1, 5) - date(1899, 12, 30)).days
+    assert shown == [[first + a, first + b] for a, b in ((0, 4), (5, 11), (12, 17))]
+
+
+def test_a_number_that_grows_evenly():
+    inputs = dict(gi="Chạy bộ", dv="km", loai="Tuần", dau=10, r=0.1, n=8)
+    told = told_results("ke-hoach-tang-deu", inputs, size=8)
+    assert told["Tổng cộng, kế hoạch"] == "114,37"
+
+
+def test_the_cost_of_buying_and_using_is_compared():
+    rows = [
+        dict(ten="Xe điện", gia=32e6, dung=900, don=120),
+        dict(ten="Xe xăng", gia=28e6, dung=900, don=480),
+    ]
+    told = told_results("so-sanh-chi-phi-su-dung", dict(nam=3), rows)
+    assert told["Xe điện, tổng chi phí"] == "35.888.000 đồng"
+    assert told["Xe xăng, tổng chi phí"] == "43.552.000 đồng"
+
+
+def test_one_asset_is_written_off_year_by_year():
+    told = told_results("khau-hao-theo-nam", dict(ten="Máy pha", gia=48e6, nam=4))
+    assert told["Tổng cộng, khấu hao trong năm"] == "48.000.000 đồng"
+    assert told["Khấu hao một tháng"] == "1.000.000 đồng"
+
+
+def test_a_cost_that_is_a_share_of_the_takings():
+    """A month of rent stood in each of four weeks (2026-12-30)."""
+    rows = [
+        dict(nd=f"Tuần {n}", loai="Thu", so=so) for n, so in enumerate((18e6, 21e6), 1)
+    ]
+    rows += [
+        dict(nd="Nguyên liệu", loai="Chi", pt=0.35),
+        dict(nd="Nhà", loai="Chi", so=12e6),
+    ]
+    told = told_results("lai-lo-cua-hang", rows=rows)
+    assert told["Tổng chi"] == "25.650.000 đồng"
+    assert told["Lãi (số âm là lỗ)"] == "13.350.000 đồng"
+
+
+def test_a_list_of_amounts_and_the_file_itself_are_no_needs():
+    listed = "doanh thu tuần 1 là 18 triệu, tuần 2 21 triệu"
+    assert sheet_templates.is_listed(listed)
+    assert sheet_templates.is_listed("excel lịch chạy bộ 8 tuần")
+    assert sheet_templates.is_listed("được bao nhiêu")
+    assert sheet_templates.is_listed("cái nào rẻ hơn")
+    trip = "kế hoạch đi Huế 3 ngày"
+    assert sheet_templates.is_listed(trip, f"{trip} từ 10/1 có chi phí từng ngày")
+    for need in (
+        "mỗi tuần tăng 10%",
+        "bao nhiêu tháng thì đủ",
+        "theo từng tháng",
+        "tính ngày kết thúc",
+    ):
+        assert not sheet_templates.is_listed(need)
+    share = "chi nguyên liệu bằng 35% doanh thu"
+    assert sheet_templates.has_rate(LIBRARY["lai-lo-cua-hang"], share)
+    assert not sheet_templates.has_rate(LIBRARY["chi-phi-hoat-dong"], share)
+
+
+def test_costs_are_shared_by_the_rates_the_user_gives():
+    rows = [dict(ten="An", pt=0.4), dict(ten="Bình", pt=0.35), dict(ten="Chi")]
+    told = told_results("chia-tien-nhom", dict(tong=9e6), rows)
+    shares = [told[f"{name}, phần phải chịu"] for name in ("An", "Bình", "Chi")]
+    assert shares == ["3.600.000 đồng", "3.150.000 đồng", "2.250.000 đồng"]
+    assert sheet_templates.has_place(LIBRARY["tong-ket-lop"], "toán và văn hệ số 2")
+    assert not sheet_templates.is_listed("An chịu 40%, Bình 35%, Chi 25%")
+
+
+def test_a_price_times_a_count_in_one_row_is_not_paid_twice():
+    said = "xe điện 32 triệu, mỗi tháng đi 900 km, xe điện tốn 120 đồng một km"
+    row = dict(ten="Xe điện", gia=32e6, dung=900, don=120, khac=108000)
+    sheet_templates.without_own_product(row, said)
+    assert row["khac"] is None and row["don"] == 120
+    held = dict(sheets=dict(tk=dict(inputs=dict(r=0.06), rows=[])))
+    assert sheet_templates.without_held(held, ["lãi 0,5% một tháng", "lãi 7%"]) == [
+        "lãi 7%"
+    ]
+
+
+def test_the_one_who_paid_the_bill_gets_the_others_shares_back():
+    rows = [dict(ten="An", pt=0.4), dict(ten="Bình", pt=0.35), dict(ten="Chi", pt=0.25)]
+    told = told_results("chia-tien-nhom", dict(tong=9e6, nguoi="An"), rows)
+    assert told["An, được nhận lại"] == "5.400.000 đồng"
+    assert told["Bình, phải đóng thêm"] == "3.150.000 đồng"
+
+
+def test_lessons_missed_come_off_the_fee():
+    rows = [dict(ten="Mai", da=1e6), dict(ten="Tú")]
+    told = told_results("diem-danh-hoc-phi", dict(phi=1.5e6, tru=5e4), rows)
+    assert told["Mai, còn thiếu"] == "500.000 đồng"
+    assert told["Tú, học phí phải thu"] == "1.500.000 đồng"
+
+
+def test_a_commission_is_added_to_the_fixed_wage():
+    rows = [
+        dict(ten="Lan", lcb=6e6, ds=12e7),
+        dict(ten="Tú", lcb=5e6, ds=1e8, rieng=0.03),
+    ]
+    told = told_results("luong-ban-hang", dict(hh=0.02), rows)
+    assert told["Lan, thực lĩnh"] == "8.400.000 đồng"
+    assert told["Tú, thực lĩnh"] == "8.000.000 đồng"
+
+
+def test_the_wish_for_the_file_is_not_answered_as_a_question(monkeypatch):
+    """The answer of a file just made said that no file can be made (measured 2026-12-31)."""
+    said = "làm cho tôi một file excel khách mời đám cưới"
+    asks = {"facts": [dict(words=said, label="", stands="asked")]}
+    answers = {"template": "khach-moi"}, fit(), guests()
+    built, _ = ask(monkeypatch, said, *answers, checks=[asks])
+    assert built is not None and "không thể" not in built[1]["told"]["text"]
+    told = built[1]["told"]["text"]
+    assert told.startswith(("- ", "Đã"))

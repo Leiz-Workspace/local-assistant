@@ -737,3 +737,39 @@ def test_the_list_of_slides_is_no_source():
     assert knowledge.corrected(said, {}) == {
         "bullets": ["Bướm non chờ cánh khô.", "Cây", "Lá [ghi chú]"]
     }
+
+
+@pytest.mark.parametrize(
+    "subject, text, kept",
+    [
+        ("Du lịch Hà Giang", "Tuyến vận tải bí mật trên biển, có sông và làng.", False),
+        ("Du lịch Hà Giang", "Phố cổ Đồng Văn thuộc tỉnh Hà Giang.", True),
+        # Without a proper name there is nothing sure to look for.
+        ("Vòng đời của bướm", "Côn trùng cánh vảy.", True),
+        ("", "Bất kỳ bài nào.", True),
+    ],
+)
+def test_an_article_that_never_names_the_subject_is_no_source(subject, text, kept):
+    """ "Đường Hồ Chí Minh trên biển" stood among the sources on Hà Giang (2026-12-30)."""
+    assert knowledge.on_subject(SimpleNamespace(text=text, title=""), subject) is kept
+
+
+def test_the_price_of_the_user_is_not_held_against_another_company():
+    ask = "làm slide giới thiệu tour Đà Lạt 3 ngày 2 đêm giá 2,9 triệu"
+    assert knowledge.own_price("2.900.000", ask)
+    assert knowledge.own_price("Giá tour: 2,9 triệu đồng/khách", ask)
+    assert not knowledge.own_price("5.886.000", ask)
+    assert not knowledge.own_price("Đà Lạt cao 1.500 m", ask)
+
+
+def test_a_title_in_capitals_names_nobody():
+    """The cover line of a tour was told as written from memory (2026-12-30)."""
+    title = "3 Ngày 2 Đêm - Giá Rẻ - Trải Nghiệm Đầy Đủ"
+    assert knowledge.strangers(title, "tour Đà Lạt") == []
+    assert knowledge.strangers("Người mẹ của Kim Lân", "một trang khác") == ["Kim Lân"]
+
+
+def test_a_fraction_is_no_day():
+    said = "Học sinh nêu tên phân số 1/2, 1/4, 3/5."
+    assert knowledge.strangers(said, "bài phân số lớp 4") == []
+    assert knowledge.strangers("Trận đánh ngày 1/4", "ngày 2/5") == ["1/4"]

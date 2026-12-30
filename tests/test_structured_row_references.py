@@ -199,9 +199,10 @@ async def test_the_sandbox_writes_the_rewritten_formula(store, header):  # noqa:
     assert outcome.result["formulas"] == 2 and outcome.result["text_formulas"] == 0
     _, stream = store.open(owner, UUID(outcome.result["artifact_id"]))
     with stream:
-        sheet = load_workbook(io.BytesIO(stream.read()))["So_sanh"]
-    assert sheet["D2"].value == "=ROUND(C2/B2, 2)"
-    assert sheet["D3"].value == "=ROUND(C3/B3, 2)"
+        sheet = load_workbook(io.BytesIO(stream.read())).active
+    assert "_" not in sheet.title
+    assert sheet["D4"].value == "=ROUND(C4/B4, 2)"
+    assert sheet["D5"].value == "=ROUND(C5/B5, 2)"
 
 
 @pytest.mark.parametrize(

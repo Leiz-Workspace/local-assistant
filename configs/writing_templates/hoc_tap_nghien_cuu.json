@@ -223,6 +223,46 @@
     }
    ],
    "note": "Tài liệu tham khảo cần tự bổ sung từ nguồn thật."
+  },
+  {
+   "id": "tai-lieu-dai",
+   "name": "Giáo trình, tài liệu nhiều chương",
+   "group": "Học tập",
+   "use": "Giáo trình, sách hướng dẫn, sổ tay, cẩm nang, tài liệu đào tạo, chuyên khảo nhiều chương, không phải truyện",
+   "editions": [
+    "ca_nhan",
+    "hanh_chinh"
+   ],
+   "basis": [],
+   "way": "chapters",
+   "look": "tai_lieu",
+   "guide": "Văn phong rõ ràng, khách quan, đi từ cơ bản đến nâng cao; giải thích khái niệm, nêu cách làm và ví dụ dễ hiểu. Người dùng đưa danh sách hay tài liệu thì viết theo đúng nội dung đó, không thêm mục mới. Không bịa số liệu, tên nghiên cứu, tên tác giả, tên đơn vị, số hiệu văn bản.",
+   "words": [
+    700,
+    1000
+   ],
+   "chapters": [
+    4,
+    6
+   ],
+   "contents": true,
+   "facts": [
+    {
+     "key": "tac_gia",
+     "label": "Tên người biên soạn",
+     "hint": "chỉ khi người dùng nêu"
+    }
+   ],
+   "cover": {
+    "top": [
+     "{tac_gia}"
+    ],
+    "middle": [],
+    "bottom": [
+     "{year}"
+    ]
+   },
+   "note": "Nội dung chuyên môn do mô hình viết, cần người có chuyên môn đọc lại trước khi dùng."
   }
  ]
 }

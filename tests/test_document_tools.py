@@ -226,7 +226,8 @@ async def test_xlsx_md_and_csv_turns_store_their_files(store):
     _, stream = store.open(owner, UUID(outcome.result["artifact_id"]))
     with stream:
         sheet = load_workbook(io.BytesIO(stream.read()))["Chi phí"]
-    assert sheet["B4"].value == "=SUM(B2:B3)"
+    # The title of the table stands over it (ADR-249), so its rows start lower.
+    assert (sheet["A6"].value, sheet["B6"].value) == ("Tổng", "=SUM(B4:B5)")
     assert "Công thức được ghi dạng văn bản" in outcome.evidence.decode()
     note = {"title": "Ghi chú", "blocks": [{"type": "paragraph", "text": "<b>x</b>"}]}
     outcome = await run_turn(

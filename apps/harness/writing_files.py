@@ -19,6 +19,7 @@ from src.application.services import (
     dictated_content,
     file_answers,
     plan_review,
+    plan_wording,
     story_echo,
     story_speech,
     template_catalog,
@@ -28,11 +29,14 @@ from src.application.services import writing_templates as writing
 from src.application.services.document_templates import TemplateError
 from src.application.services.form_compose import layout_text
 from src.application.services.office_plan_contract import validate_plan
+from src.application.services.vietnam_calendar import with_named_date
 from src.infrastructure.form_pages import heading_pages
 from src.infrastructure.office_create import OfficeWorkerError
 
 LOGGER = logging.getLogger(__name__)
 OTHER = "khac"
+# The template of any long text that is no story and no school paper.
+LONG = "tai-lieu-dai"
 PICK_SECONDS, WRITE_SECONDS, BOOK_SECONDS = 30, 150, 700
 # A story or a poem read flat at temperature zero; facts and school work stay at zero.
 FREE = 0.7
@@ -46,6 +50,8 @@ ECHO_MOST, ECHO_TRIES = 0.06, 2
 # So is a scene with words of another language; one such word weighs as much as this share.
 STRAY_WEIGHT, STRAY_TRIES = 0.05, 2
 POEM_TRIES = 4
+OWN_DETAILS = "App tự viết, bạn chưa cho, hãy kiểm tra trước khi dùng: {}."
+MOST_DETAILS = 6
 # A paired poem: lines asked for at once, askings, and pairs CORE chooses from.
 FREE_LOOKS = ("truyen", "tho", "kich")
 CHECK_SECONDS = 40
@@ -874,6 +880,58 @@ async def drawn(tools, template, values, now):
         return content, layout
 
 
+async def built_work(tools, call, owner, inference, template, question):
+    """The Word bytes and plan of one work written under a template."""
+    now, words = (
+        tools.clock(),
+        plan_review.read_words(document_tools.owner_request(call)),
+    )
+    found = None
+    if template["look"] not in FREE_LOOKS:
+        found = await knowledge.gathered(tools, owner, call, inference, now)
+    writer = Writer(inference, call, template, now)
+    values, missing = await writer.write()
+    if found:
+        values = knowledge.corrected(values, ())
+        text = "\n".join(writing.all_text(Writer.parts(values)))
+        changes = await knowledge.checked(call, inference, found, text, now)
+        values = knowledge.corrected(values, changes)
+        writer.notes += knowledge.notes(found)
+    details = []
+    if template["id"] in writing.OWN_WORDS:
+        values = plan_wording.rewrite(
+            values,
+            lambda text: with_named_date(text, words, now.date()),
+        )
+        details = await document_tools.own_details(
+            tools, call, writing.all_text(Writer.parts(values)), about=True
+        )
+    content, layout = await drawn(tools, template, values, now)
+    built = (
+        content,
+        dict(
+            title=values["title"],
+            work={key: template[key] for key in ("id", "name", "basis")},
+            page=layout_text(layout),
+            review=review(template, values, missing, writer)
+            + plan_review.detail_lines(details),
+        ),
+    )
+    if not question:
+        if details:
+            shown = "; ".join(details[:MOST_DETAILS])
+            writer.notes.append(OWN_DETAILS.format(shown))
+        text = told(template, values, missing, writer)
+        built[1]["told"] = dict(template=template["name"], text=text)
+    if template["look"] not in FREE_LOOKS:
+        texts = writing.all_text(Writer.parts(values))
+        built = (
+            content,
+            document_tools.with_named_people(call, built[1], texts),
+        )
+    return built
+
+
 async def written_file(tools, call, owner=None):
     """The Word bytes and plan of a written work, or None for any other document.
 
@@ -892,36 +950,7 @@ async def written_file(tools, call, owner=None):
             template = templates.get(key)
         if template is not None:
             outcome = "failed"
-            found = None
-            if template["look"] not in FREE_LOOKS:
-                found = await knowledge.gathered(tools, owner, call, inference, now)
-            writer = Writer(inference, call, template, now)
-            values, missing = await writer.write()
-            if found:
-                values = knowledge.corrected(values, ())
-                text = "\n".join(writing.all_text(Writer.parts(values)))
-                changes = await knowledge.checked(call, inference, found, text, now)
-                values = knowledge.corrected(values, changes)
-                writer.notes += knowledge.notes(found)
-            content, layout = await drawn(tools, template, values, now)
-            built = (
-                content,
-                dict(
-                    title=values["title"],
-                    work={key: template[key] for key in ("id", "name", "basis")},
-                    page=layout_text(layout),
-                    review=review(template, values, missing, writer),
-                ),
-            )
-            if not question:
-                text = told(template, values, missing, writer)
-                built[1]["told"] = dict(template=template["name"], text=text)
-            if template["look"] not in FREE_LOOKS:
-                texts = writing.all_text(Writer.parts(values))
-                built = (
-                    content,
-                    document_tools.with_named_people(call, built[1], texts),
-                )
+            built = await built_work(tools, call, owner, inference, template, question)
             outcome = "built"
     except asyncio.CancelledError:
         raise
@@ -932,5 +961,30 @@ async def written_file(tools, call, owner=None):
         call.identifier,
         template["id"] if template else "",
         outcome,
+    )
+    return built
+
+
+async def long_file(tools, call, owner=None):
+    """The Word file of a text too long for one plan, written chapter by chapter, or None.
+
+    A course book of twelve chapters was asked for twice in one answer, ran into the output cap
+    both times, and the user waited four minutes for no file (2026-12-30).
+    """
+    template = template_catalog.usable("writing").get(LONG)
+    request = document_tools.owner_request(call)
+    if template is None or cost_sheet.is_english(request):
+        return None
+    outcome, built = "failed", None
+    try:
+        inference = document_tools.planner(tools)
+        built = await built_work(tools, call, owner, inference, template, False)
+        outcome = "built"
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        outcome = f"failed:{type(error).__name__}"
+    LOGGER.info(
+        "chat_tool_long_file tool_call_id=%s outcome=%s", call.identifier, outcome
     )
     return built

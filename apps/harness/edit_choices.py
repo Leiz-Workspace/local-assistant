@@ -17,6 +17,7 @@ from apps.harness.edit_plan_checks import (
     rewritten_place,
 )
 from src.application.services.file_claim_guard import fold
+from src.application.services.vietnamese_money import amounts
 from src.application.services.file_edit_intent import (
     EDIT_ASK,
     EDIT_ASK_PLAIN,
@@ -332,6 +333,10 @@ def slide_question(op, facts, said):
     )
 
 
+# "Địa chỉ: ……": what the app leaves for the user to give.
+OPEN_BLANK = re.compile(r"…{2,}|\.{4,}")
+
+
 def blank_question(ops, facts, said):
     """The question when a plan writes a blank to fill in ("[SỐ MỚI]") over a text."""
     if BLANK.search(said.text):
@@ -348,8 +353,35 @@ def blank_question(ops, facts, said):
     return None
 
 
+def too_full_question(page, line):
+    """The question when a text does not fit its box even in small print."""
+    return (
+        f"Khung “{clipped(line)}” ở slide {page} quá nhỏ cho đoạn chữ này. Bạn muốn tôi viết "
+        "ngắn hơn, hay đặt đoạn này ở một slide mới?"
+    )
+
+
+def left_open(ops):
+    """The question when a plan could only write open places back, or None.
+
+    Asked for "vài dòng vào chỗ còn trống", the planner had no address or hours to write and
+    kept the marks; the user is told which places need facts, not that nothing was found.
+    """
+    texts = [str(op.get("text") or op.get("replace") or "") for op in ops]
+    if not texts or not all(OPEN_BLANK.search(text) for text in texts):
+        return None
+    return new_text_question(texts[0] if len(texts) == 1 else "……")
+
+
 def new_text_question(old):
     """The question for the new text of a line."""
+    if OPEN_BLANK.search(old):
+        named = " ".join(OPEN_BLANK.sub(" ", old).split())
+        place = f"Chỗ “{clipped(named)}: ……”" if named else "Các chỗ “……” trong tệp"
+        return (
+            f"{place} còn thiếu thông tin và tôi không tự đặt ra. "
+            "Bạn gửi thông tin để tôi điền, hoặc nói rõ chữ nào ở trang nào cần sửa?"
+        )
     return f"Bạn muốn đổi thành nội dung nào? Hiện dòng này là “{clipped(old)}”."
 
 
@@ -367,6 +399,153 @@ def invented_name(new, sources, said):
         and not said.mentions(name)
         for name in names
     )
+
+
+def known_words(facts, heard):
+    """Everything the file and the user's messages say, as one text."""
+    tables = (line for lines in facts.table_lines.values() for line in lines)
+    return " ".join([*map(str, facts.places.values()), *tables, *heard])
+
+
+def text_changes(ops, facts):
+    """(old text, new text) of each operation that writes words on a page."""
+    for op in ops:
+        kind, new = op.get("op"), op.get("text")
+        if kind == "set_shape_text":
+            old = facts.places.get((op.get("slide"), op.get("shape")))
+        elif kind == "set_text":
+            old = facts.places.get((op.get("where") or {}).get("block"))
+        elif kind == "find_replace":
+            old, new = op.get("find"), op.get("replace")
+        elif kind == "add_paragraph_like":
+            old = ""
+        elif kind == "set_slide_text":
+            old, new = "", "\n".join(map(str, op.get("lines") or ()))
+        else:
+            continue
+        yield str(old or ""), str(new or "")
+
+
+FIGURE = re.compile(
+    r"\d[\d.,]*(?:\s?(?:đồng|đ|vnđ|vnd|k|nghìn|ngàn|triệu|tỷ|giờ|h|phút|%)(?!\w)\d{0,2})?",
+    re.IGNORECASE,
+)
+
+
+def own_figures(line, numbers):
+    """The figures of a line that nobody gave; a count such as "3 món" states no fact."""
+    line = re.sub(r"^\s*\d{1,2}[.)]\s", "", line)
+    return [
+        found[0]
+        for found in FIGURE.finditer(line)
+        if set(re.findall(r"\d+", found[0])) - numbers
+        and not any(("amount", value) in numbers for value in amounts(found[0]))
+        and (len(re.findall(r"\d", found[0])) > 1 or not found[0].strip().isdigit())
+    ]
+
+
+def given_numbers(facts, heard):
+    """Every number that the file or the user's messages hold, amounts by their value.
+
+    "Buổi lẻ 100 nghìn" was written as "100.000 VNĐ" and taken out again as a price that
+    nobody gave (measured 2026-12-31).
+    """
+    words = known_words(facts, heard)
+    return set(re.findall(r"\d+", words)) | {
+        ("amount", value) for value in amounts(words)
+    }
+
+
+def own_facts(ops, facts, heard):
+    """The first text a plan makes up or takes out, or None.
+
+    A place left open ("Địa chỉ: ……") is filled with unsaid words or goes, or a figure stands
+    in the new text that neither the user nor the file gave, such as a price.
+    """
+    given = {word for text in heard for word in spoken_words(text)}
+    given |= {fold(word) for word in given}
+    numbers, figure = given_numbers(facts, heard), None
+    for old, new in text_changes(ops, facts):
+        if len(OPEN_BLANK.findall(new)) < len(OPEN_BLANK.findall(old)):
+            held = set(spoken_words(old))
+            added = [word for word in spoken_words(new) if word not in held]
+            if not added or any(not {word, fold(word)} & given for word in added):
+                return old
+        if figure is None and own_figures(new, numbers):
+            figure = old or new
+    return figure
+
+
+def without_own_figures(ops, facts, heard):
+    """``ops`` with "……" for every price, hour or address nobody gave.
+
+    "tạo thêm slide về giá bánh" wrote seven prices of its own; asked again without them the
+    planner wrote the same ones (measured 2026-12-30).
+    """
+    numbers = given_numbers(facts, heard)
+
+    def line_of(line):
+        own = own_figures(line, numbers)
+        if not own:
+            return line
+        name, colon, _ = line.partition(":")
+        if colon and not own_figures(name, numbers):
+            return f"{name}: ……"
+        for figure in own:
+            line = line.replace(figure, "……", 1)
+        return line
+
+    def text_of(text, old=""):
+        new = "\n".join(line_of(line) for line in str(text).split("\n"))
+        if old and re.search(r"\d[/-]……|……[/-]\d", new):
+            # "28 tháng Chạp" was shortened to "28/01/2027": a date is not half open, so
+            # the old words stay (measured 2026-12-31).
+            return old
+        # Only the made-up fact was new: the place stays as it was.
+        return old if old and spoken_words(new) == spoken_words(old) else new
+
+    kept = []
+    for op in ops:
+        op = dict(op)
+        if isinstance(op.get("lines"), list):
+            op["lines"] = [text_of(line) for line in op["lines"]]
+        for name in ("text", "replace"):
+            if isinstance(op.get(name), str) and op.get("op") in WRITES:
+                old = next((old for old, _ in text_changes([op], facts)), "")
+                op[name] = text_of(op[name], old)
+        kept.append(op)
+    return kept
+
+
+def given_tables(ops, facts, heard):
+    """New tables without a date or price nobody gave, and without a column of no use.
+
+    A holiday table held 28/01/2027 for "28 tháng Chạp", beside an empty first column with
+    the name of the table as its title (measured 2026-12-31).
+    """
+    numbers, said = given_numbers(facts, heard), fold(" ".join(heard or ()))
+    made = []
+    for op in ops:
+        if op.get("op") == "add_table":
+            wide = max(len(row) for row in op["rows"])
+            rows = [[*map(str, row), *[""] * (wide - len(row))] for row in op["rows"]]
+            used = [
+                n
+                for n in range(wide)
+                if len(rows) == 1
+                or any(row[n].strip() for row in rows[1:])
+                or (rows[0][n].strip() and fold(rows[0][n]) in said and n)
+            ]
+            rows = [
+                ["……" if own_figures(row[n], numbers) else row[n] for n in used]
+                for row in rows
+            ]
+            op = {**op, "rows": rows} if used else op
+        made.append(op)
+    return made
+
+
+WRITES = ("set_text", "set_shape_text", "find_replace", "add_paragraph_like")
 
 
 def value_question(ops, facts, said, heard):
@@ -399,7 +578,8 @@ def value_question(ops, facts, said, heard):
             held = known | set(
                 re.findall(r"\d+", " ".join(map(str, facts.places.values())))
             )
-            if re.search(r"\d", old) and any(number not in held for number in digits):
+            open_place = re.search(r"\d", old) or OPEN_BLANK.search(old)
+            if open_place and any(number not in held for number in digits):
                 return new_text_question(old)
             if invented_name(new, [old, *facts.places.values(), *heard], said):
                 return new_text_question(old)
@@ -454,6 +634,9 @@ OTHER_TASK = opens_with(
     "vẽ|tóm tắt|tính|dịch|phân tích|liệt kê|so sánh|giải thích|kiểm tra|đọc|tìm|tạo|soạn|"
     "biết|xem|draw|plot|summarize|translate|explain|list|compare|analyze|create|show"
 )
+
+
+NO_SUCH_EDIT = "Tôi chưa làm được việc này trong tệp có sẵn"
 
 
 def wants_change(text):
@@ -527,6 +710,9 @@ def exchange(messages):
     if Said(reply).has(OTHER_TASK):
         return None
     if wants_change(reply) and not calls_off(reply) and not same_edit(first, reply):
+        return None
+    if NO_SUCH_EDIT in asked:
+        # Nothing was open: the next message is a request of its own (2026-12-31).
         return None
     if NOTHING_SAVED not in asked or "?" in reply:
         return None

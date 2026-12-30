@@ -113,13 +113,21 @@ async def test_a_plan_is_never_asked_for_a_third_time():
 
 
 @pytest.mark.asyncio
-async def test_a_harmless_formula_is_kept_as_text_without_a_retry():
-    """An unlisted function stays inert text, as before; only a plan refusal is retried."""
+async def test_a_formula_that_would_show_as_text_is_planned_once_more():
+    """ADR-249: "=PREV(...)" stood as text in five cells, so a second plan is asked for."""
     planner = Sequence(workbook("=ROW()"), GOOD)
     _, plan = await plan_with(planner)
+    assert len(planner.calls) == 2
+    assert plan["sheets"][0]["rows"][3][1]["formula"] == "=SUM(B2:B3)"
+
+
+@pytest.mark.asyncio
+async def test_a_formula_in_the_value_slot_needs_no_second_plan():
+    plan = copy.deepcopy(WORKBOOK_PLAN)
+    plan["sheets"][0]["rows"][3][1] = "=SUM(B2:B3)"
+    planner = Sequence(plan, GOOD)
+    await plan_with(planner)
     assert len(planner.calls) == 1
-    cell = plan["sheets"][0]["rows"][3][1]
-    assert cell["formula"] is None and cell["value"] == "=ROW()"
 
 
 @pytest.mark.asyncio

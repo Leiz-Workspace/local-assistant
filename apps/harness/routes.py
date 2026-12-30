@@ -37,6 +37,8 @@ from apps.harness import (
     chat_tools,
     edit_choices,
     knowledge,
+    made_file_text,
+    made_files,
     music_tool,
     picture_look,
     request_intent,
@@ -128,12 +130,16 @@ from src.application.services.creation_intent import (
 from src.application.services.code_intent import code_inputs, code_intent, file_suffix
 from src.application.services.created_files import (
     NO_FILE_ANSWER,
+    NOTHING_SENT_ANSWER,
     NO_NEW_FILE_ANSWER,
     asks_created_edit,
+    may_mean_file,
     claims_file_edit,
+    claims_file_sent,
     names_file,
     newest_versions,
     offers_unknown_file,
+    other_file_attached,
     plain_messages,
 )
 from src.application.services.plan_script import (
@@ -147,12 +153,15 @@ from src.application.services.file_claim_guard import (
     known_names,
     turn_files,
 )
+from src.application.services.edit_answer import with_real_names
+from src.application.services.file_edit_intent import asks_edit
 from src.application.services.file_turn_answer import (
     answer_policy,
     decide_guarded,
     fixed_answer,
     notice_event,
     turn_facts,
+    status_line,
 )
 from src.application.services.harness_index import INDEX_TYPES, HarnessIndexError
 from src.application.services.harness_instructions import (
@@ -185,6 +194,7 @@ from src.application.ports.inference import InferenceFailure
 from src.infrastructure.summary_cache import BoundSummaryCache
 from src.infrastructure.artifact_store import canonical_uuid
 from src.application.services.plan_review import (
+    BORROWED,
     PROPOSED,
     PROPOSED_DETAILS,
     PROPOSED_DUTIES,
@@ -1139,6 +1149,16 @@ def artifact_capabilities(app):
     )
 
 
+async def probed_runner(app, seconds=15):
+    """Wait for the first check of the sandbox, which runs beside the start of the app.
+
+    An edit asked for in those seconds had no tool, and the model said it can not edit files.
+    """
+    probe = getattr(getattr(app, "state", None), "code_probe", None)
+    if probe is not None and not probe.done():
+        await asyncio.wait({probe}, timeout=seconds)
+
+
 def code_runner_of(app):
     """Return the app's code runner when ASSISTANT_CODE_RUN enabled one, else None."""
     state = getattr(app, "state", None)
@@ -1282,7 +1302,7 @@ def with_created_files(request, store, owner, body, uploads):
     assistant created earlier (ADR-222 §14). Then the created files join them, newest first,
     and only the newest version of each file stays, so a second edit builds on the first.
     """
-    created = []
+    created, wish = [], None
     for identifier in body.conversation_artifact_ids:
         try:
             row = store.get(owner, identifier, "artifacts")
@@ -1308,13 +1328,16 @@ def with_created_files(request, store, owner, body, uploads):
             "",
         )
         creating = creation_flags().for_request(text, previous_offer(messages))
-        if not asks_created_edit(text, names, previous, bool(creating.requested)):
-            return uploads, {}
-        # A file attached to this message is the one meant, unless a created one is named.
-        if getattr(body, "attachments", None) and not any(
-            names_file(text, name) for name in names
-        ):
-            return uploads, {}
+        wish = getattr(getattr(request, "state", None), "made_wish", None)
+        if getattr(wish, "kind", None) != made_files.CHANGE:
+            if not asks_created_edit(text, names, previous, bool(creating.requested)):
+                return uploads, {}
+            # A file attached to this message is the one meant, unless a created one is
+            # named. A picture may show a page of the created file: CORE says so (ADR-253).
+            if getattr(body, "attachments", None) and not any(
+                names_file(text, name) for name in names
+            ):
+                return uploads, {}
     elif command or not created:
         return uploads, {}
     kept = []
@@ -1326,6 +1349,9 @@ def with_created_files(request, store, owner, body, uploads):
         kept.append((identifier, "files", row["name"], row["created_at"]))
     rows = sorted([*created, *kept], key=lambda row: row[3], reverse=True)
     rows = newest_versions([row[:3] for row in rows], text)
+    if wish is not None:
+        # The file CORE says is meant comes first: the first one is edited by default.
+        rows.sort(key=lambda row: row[0] != wish.identifier)
     kinds = {row[0]: row[1] for row in rows if row[1] == "artifacts"}
     # Audit: counts only, never names or ids.
     LOGGER.info(
@@ -1335,6 +1361,53 @@ def with_created_files(request, store, owner, body, uploads):
         len(rows) - len(kinds),
     )
     return [row[0] for row in rows], kinds
+
+
+async def made_file_wish(request, owner, body, service, store, messages):
+    """What the message wants with a file the assistant made (ADR-253), or None.
+
+    The rules on words go first: CORE is asked only about what they do not settle, and never
+    about a command, a new file or a message with a document of its own.
+    """
+    state = getattr(request, "state", None)
+    identifiers = getattr(body, "conversation_artifact_ids", None)
+    if state is None or store is None or not identifiers:
+        return None
+    state.made_wish, state.made_edit_asked, state.made_about = None, False, None
+    if getattr(state, "file_edit_ids", None) is not None or other_file_attached(
+        body.attachments
+    ):
+        return None
+    text = messages[-1]["content"] if messages else ""
+    # After a turn that saved nothing, "khu B" goes on with its edit, but "Gửi lại slide cho
+    # tôi đi" asks for the file (2026-12-30: it was run as the edit once more).
+    resuming = edit_choices.answered(messages) is not None
+    if resuming and not may_mean_file(text):
+        return None
+    rows = made_files.office_rows(store, owner, identifiers, file_suffix)
+    names = [row[2] for row in rows]
+    creating = creation_flags().for_request(text, previous_offer(messages)).requested
+    # "Vẽ lại ảnh bìa", "tạo thêm slide về giá": new, or a change of the file just made?
+    if creating and not may_mean_file(text):
+        return None
+    said = [item["content"] for item in messages if item["role"] == "assistant"]
+    if (
+        not creating
+        and not body.attachments
+        and asks_created_edit(text, names, said[-1] if said else "")
+    ):
+        state.made_edit_asked = True
+        return None
+    state.made_wish = await made_files.read_wish(
+        service.inference, rows, messages, [item.content for item in body.attachments]
+    )
+    kind = getattr(state.made_wish, "kind", None)
+    if kind == made_files.ABOUT:
+        # The answer needs what the file says; nothing is changed or sent.
+        state.made_about, state.made_wish = None if creating else state.made_wish, None
+    if (resuming and kind != made_files.SEND) or (creating and kind == made_files.SEND):
+        state.made_wish = None
+    return state.made_wish
 
 
 def rag_capability(app):
@@ -2351,19 +2424,21 @@ def link_sources(agent, messages):
     """What tells a real address from an invented one, or None when links are not cleaned.
 
     (text the user wrote and the tools returned, whether a file was stored), only on a turn
-    that ran a program, an edit or made a file; other answers keep every link (ADR-230 §22).
+    that ran a program, an edit or made a file, or that follows one; others keep every link (ADR-230 §22).
     """
     seen = getattr(agent, "observations", None) or ()
     made = ("code.run", "file.edit_plan", *DOCUMENT_CREATE_TOOLS)
-    if not any(item.tool in made for item in seen):
-        return None
-    earlier = (
+    earlier = [
         item["content"]
         for item in messages
         if isinstance(item, dict)
         and item.get("role") == "assistant"
         and isinstance(item.get("content"), str)
-    )
+    ]
+    # A question about a file of an earlier turn gets such links as well (2026-12-31).
+    told = any(re.search(r"\bTệp mới: `", text) for text in earlier[-3:])
+    if not told and not any(item.tool in made for item in seen):
+        return None
     known = "\n".join(
         (*raw_user_texts(messages), *earlier, *(item.text or "" for item in seen))
     )
@@ -2478,6 +2553,7 @@ def answer_with_proposed_details(result):
     figures = proposed_in(told, PROPOSED_FIGURES)
     duties = proposed_in(told, PROPOSED_DUTIES)
     details = proposed_in(told, PROPOSED_DETAILS)
+    borrowed = proposed_in(told, BORROWED)
     # Two new decks both have a slide 2: only the answer about one deck is counted.
     counted = (
         with_right_counts(result.answer, told) if len(result.artifacts) == 1 else None
@@ -2485,16 +2561,18 @@ def answer_with_proposed_details(result):
     if counted is not None:
         LOGGER.info("answer_slide_count_corrected")
     answer = with_proposal_note(
-        counted or result.answer, proposed, places, figures, duties, details
+        counted or result.answer, proposed, places, figures, duties, details, borrowed
     )
     if answer is not None:
         LOGGER.info(
-            "answer_proposal_note_added times=%d places=%d figures=%d duties=%d details=%d",
+            "answer_proposal_note_added times=%d places=%d figures=%d duties=%d details=%d "
+            "borrowed=%d",
             len(proposed),
             len(places),
             len(figures),
             len(duties),
             len(details),
+            len(borrowed),
         )
     return answer or counted
 
@@ -2540,7 +2618,35 @@ def file_turn_plan(agent):
     policy = answer_policy(facts, True)
     if policy == "pass":
         return None
+    if policy == "guarded" and (told := edit_account(agent, facts)):
+        return facts, (told, "host")
     return facts, fixed_answer(facts, policy)
+
+
+def guarded_answer(agent, text, facts):
+    """The checked answer; the app's account of the edit stands in for a refused one."""
+    decision = decide_guarded(with_real_names(text, facts), facts)
+    if decision.policy == "replaced" and (told := edit_account(agent, facts, True)):
+        return replace(decision, text=told)
+    return decision
+
+
+def edit_account(agent, facts, refused=False):
+    """The app's own account of the one edit of this turn, with the status line, or None.
+
+    It is read from both files; the model told of pages that it never changed (ADR-253). A
+    message that also asks something is the model's to answer unless that was ``refused``.
+    """
+    accounts = [
+        display["account"]
+        for item in getattr(agent, "observations", ())
+        if isinstance(display := getattr(item, "display", None), dict)
+        and display.get("account")
+        and (refused or not display.get("account_waits"))
+    ]
+    if len(accounts) != 1 or len(facts.stored) != 1 or facts.failed_after_save:
+        return None
+    return f"{accounts[0]}\n\n{status_line(facts)}"
 
 
 def host_answer_event(policy, facts, notice=None):
@@ -3092,6 +3198,27 @@ async def run_agent_registry(
     # conversation, file.edit_plan works on those files; otherwise code.run gets the turn's
     # data files.
     turn_options = dict(options)
+    wish = await made_file_wish(request, owner, body, service, artifact_store, messages)
+    if wish is not None or getattr(request and request.state, "made_edit_asked", False):
+        await probed_runner(request.app)
+    if wish is not None and wish.kind == made_files.SEND:
+        row = artifact_store.get(owner, wish.identifier, "artifacts")
+        request.state.tool_artifacts = [row]
+        if on_event is not None:
+            await on_event("artifact", chat_tools.agent_artifact("host-file", row))
+        LOGGER.info("made_file_sent_again owner_id=%s", owner)
+        return made_files.sent_again(row)
+    about = getattr(getattr(request, "state", None), "made_about", None)
+    if about is not None and (
+        held := await made_file_text.evidence(
+            service.chat_tools, artifact_store, owner, about
+        )
+    ):
+        # In place: the route composes the answer from the same options.
+        options["evidence"] = [*(options.get("evidence") or ()), held]
+        about = held
+    else:
+        about = None
     file_inputs = turn_file_code_inputs(request, owner, body)
     # ADR-230 §22: "khu B" after the host's question means the edit asked for before it.
     resumed = edit_choices.answered(messages) if file_inputs else None
@@ -3102,7 +3229,17 @@ async def run_agent_registry(
         previous_offer(messages),
         music_tool.recent_answers(messages[:-1]),
     )
-    if creation.documents and not creation.requested:
+    if wish is not None:
+        # The change goes into the file: no picture or file of its own is made beside it.
+        creation = replace(
+            creation, documents=False, image=False, requested=frozenset()
+        )
+    # "Thêm một slide …" about a file that is there was taken for a wish for another deck: it
+    # took three minutes and gave two files (measured 2026-12-31).
+    editing = getattr(getattr(request, "state", None), "made_edit_asked", False) or (
+        file_inputs and asks_edit(latest or "")
+    )
+    if creation.documents and not creation.requested and not editing:
         # "excel chia tiền …" names its file and no verb: CORE says what is meant.
         named = named_documents(latest_user_text(messages))
         if named:
@@ -3193,6 +3330,9 @@ async def run_agent_registry(
         # ADR-230: file.edit_plan works on them in place of code.run.
         file_code=bool(file_inputs),
         file_edit=bool(file_inputs),
+        edit_wished=bool(file_inputs)
+        and (wish is not None or getattr(request.state, "made_edit_asked", False)),
+        shown_texts=tuple(item.content for item in body.attachments),
         workspace_tools=workspace_run,
         # ADR-222 §12.2: the inputs of the host's output names (files layout only).
         **file_naming,
@@ -3210,7 +3350,10 @@ async def run_agent_registry(
         registry.note_external_read("skill")
     # The selected skill (options["skill"]) stays: the agent step composes it as a chat turn
     # does.
-    options = {**options, "attachments": agent_evidence(body)}
+    options = {
+        **options,
+        "attachments": [*agent_evidence(body), *([about] if about else ())],
+    }
     if file_inputs:
         # ADR-222 §12.6 INJ-4: the files task note closes every agent step.
         options["files_note"] = True
@@ -3274,6 +3417,7 @@ async def run_agent_registry(
         body.attachments
         or inputs
         or earlier_pictures(body)
+        or about
         or rag_scope(request, owner, body)
         or workspace_run is not None
         or mcp_names
@@ -3484,7 +3628,7 @@ def fileless_turn(body, inputs, registry, result):
     if (
         not getattr(result, "final_text", False)
         or inputs
-        or getattr(body, "attachments", None)
+        or other_file_attached(getattr(body, "attachments", None))
         or getattr(result, "artifacts", None)
     ):
         return False
@@ -3504,6 +3648,9 @@ async def answer_without_unmade_file(
     if claims_file_edit(latest, result.answer):
         LOGGER.info("answer_unmade_file outcome=edit")
         return NO_FILE_ANSWER
+    if claims_file_sent(latest, result.answer):
+        LOGGER.info("answer_unmade_file outcome=sent")
+        return NOTHING_SENT_ANSWER
     texts = [item["content"] for item in messages] + [item.content for item in pictures]
     if not offers_unknown_file(result.answer, texts):
         return None
@@ -4086,7 +4233,9 @@ async def answer_chat(
                         host_event = host_answer_event(fixed[1], plan[0])
                     elif plan is not None:
                         notice = None
-                        decision = decide_guarded(completion_text(result), plan[0])
+                        decision = guarded_answer(
+                            agent, completion_text(result), plan[0]
+                        )
                         result = with_completion_text(result, decision.text)
                         host_event = host_answer_event(
                             decision.policy, plan[0], decision.notice
@@ -4480,7 +4629,7 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
                     fixed[0], host_answer_event(fixed[1], plan[0])
                 )
             elif plan is not None:
-                decision = decide_guarded(agent.answer, plan[0])
+                decision = guarded_answer(agent, agent.answer, plan[0])
                 frames = host_text_frames(
                     decision.text,
                     host_answer_event(decision.policy, plan[0], decision.notice),
@@ -4644,7 +4793,7 @@ async def buffered_answer_frames(stream, agent, facts):
                 yield chunk
                 return
             if chunk == b"data: [DONE]\n\n":
-                decision = decide_guarded("".join(written), facts)
+                decision = guarded_answer(agent, "".join(written), facts)
                 yield chat_tools.sse(
                     {"choices": [{"delta": {"content": decision.text}}]}
                 )

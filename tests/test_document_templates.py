@@ -9,6 +9,7 @@ from datetime import date
 import pytest
 
 from src.application.services import document_templates as library_module
+from src.application.services import plan_wording
 from src.application.services.document_templates import (
     TemplateError,
     all_fields,
@@ -1509,3 +1510,129 @@ def test_a_clause_points_only_to_articles_the_document_has():
     page = page_text(compose(template, values, 2026))
     assert "sau khi báo trước." in page and "Điều 10" not in page
     assert "theo Điều 1." in page and "Điều 48 Bộ luật Lao động" in page
+
+
+def test_a_made_up_hour_does_not_take_the_day_along():
+    """Minutes of 28/12 lost their day with "08 giờ 00 ngày 28 tháng 12 năm 2027"."""
+    raw = {"bat_dau": "08 giờ 00 ngày 28 tháng 12 năm 2027"}
+    template = TEMPLATES["bien-ban"]
+    ask = "Viết biên bản họp phụ huynh lớp 3A ngày 28/12, có 32 phụ huynh dự"
+    values, *_ = clean_values(template, raw, ask, date(2026, 12, 30))
+    assert values["bat_dau"] == "ngày 28 tháng 12 năm 2026"
+    values, *_ = clean_values(template, raw, "Viết biên bản họp", date(2026, 12, 30))
+    assert values["bat_dau"] == ""
+
+
+RENT = "hợp đồng cho thuê phòng trọ, giá 2,5 triệu một tháng, cọc 1 tháng, thuê từ 1/2"
+
+
+@pytest.mark.parametrize(
+    "wrote, kept",
+    [
+        ("Hai triệu năm trăm nghìn đồng mỗi tháng", True),
+        ("Hai triệu năm trăm nghìn đồng", True),
+        ("Hai triệu đồng mỗi tháng", False),
+        ("Hai triệu năm trăm nghìn sáu trăm đồng", False),
+    ],
+)
+def test_a_rent_in_words_is_kept_and_a_lost_one_is_told(wrote, kept):
+    """A contract lost "2,5 triệu một tháng", spelled out by CORE, and nobody was told."""
+    template = library()["hop-dong-chung"]
+    values, _, dropped = clean_values(
+        template, {"gia_tri": wrote}, RENT, date(2026, 12, 30)
+    )
+    assert values["gia_tri"].startswith("2.500.000 đồng") == kept
+    assert values["gia_tri"].endswith("mỗi tháng") == kept
+    assert ("Giá trị hợp đồng" in dropped) != kept
+
+
+def test_a_count_written_in_words_is_on_the_page():
+    assert unused_figures("cọc 1 tháng", "Phương thức thanh toán: Cọc một tháng") == []
+    assert unused_figures("cọc 2 tháng", "Phương thức thanh toán: Cọc một tháng") == [
+        "2 tháng"
+    ]
+
+
+LEAVE = "đơn xin nghỉ phép {} của Trần Thu Hà, phòng kế toán, lý do {}"
+
+
+def leave(length, start, reason="về quê", kind="việc riêng có hưởng lương"):
+    """The leave request as CORE fills it, checked against the user's words."""
+    template = TEMPLATES["don-nghi-phep"]
+    answer = {field["key"]: "" for field in template["fields"]} | dict(
+        title="Đơn xin nghỉ phép",
+        kinh_gui=["Phòng Kế toán"],
+        ho_ten="Trần Thu Hà",
+        bo_phan="Phòng Kế toán",
+        loai=kind,
+        so_ngay=length,
+        tu_ngay=start,
+        den_ngay="09/01/2027",
+        ly_do=reason,
+    )
+    day = "/".join(str(int(part)) for part in start.split("/")[:2])
+    words = LEAVE.format(f"{length} từ {day}", reason)
+    return clean_values(template, answer, words, date(2026, 12, 30))
+
+
+@pytest.mark.parametrize(
+    "length, start, last",
+    [
+        ("03 ngày", "06/01/2027", "08/01/2027"),
+        ("1 ngày", "08/01/2027", "08/01/2027"),
+        ("3 ngày", "07/01/2027", ""),
+        ("nửa ngày", "06/01/2027", ""),
+    ],
+)
+def test_the_last_day_of_a_leave_follows_from_its_length(length, start, last):
+    """Only inside one working week: beyond it the user may mean working days."""
+    values, missing, dropped = leave(length, start)
+    assert values["den_ngay"] == last
+    assert ("Đến hết ngày" in dropped) == (not last)
+
+
+def test_a_kind_of_leave_nobody_named_is_the_usual_one():
+    """ "Về quê" was written as a private matter with full pay (2026-12-30)."""
+    assert leave("3 ngày", "06/01/2027")[0]["loai"] == "phép năm"
+    assert leave("3 ngày", "06/01/2027", "bị sốt", "ốm")[0]["loai"] == "ốm"
+
+
+def test_a_line_stands_once_in_a_list():
+    lines = [
+        "In sẵn 15 thẻ tên.",
+        "Mua bánh",
+        "In sẵn 15 thẻ tên",
+        "Mua bánh",
+        "……",
+        "……",
+    ]
+    kept = plan_wording.without_repeated_lines(lines, "sinh nhật")
+    assert kept == [lines[0], *lines[3:4], *lines[3:]]
+    twice = "in sẵn 15 thẻ tên; mua bánh; in sẵn 15 thẻ tên"
+    assert plan_wording.without_repeated_lines(lines, twice) == lines
+
+
+def test_articles_inside_an_article_get_their_own_number():
+    """A decision read "Điều 1. … Điều 1. …" and "1. Điều 2. …" (2026-12-30)."""
+    parts = [
+        {"heading": "Thành lập", "paragraphs": ["Điều 1. Lập tổ gồm:", "1. Ông Nam."]},
+        {
+            "heading": "Trách nhiệm",
+            "paragraphs": ["Điều 2. Tổ làm việc.", "Điều 3. Ông Nam báo cáo."],
+        },
+        {"heading": "Phạm vi", "paragraphs": ["Theo Điều 2 nêu trên."]},
+    ]
+    assert library_module.split_articles(parts) == [
+        {"heading": "Thành lập", "paragraphs": ["Lập tổ gồm:", "1. Ông Nam."]},
+        {"heading": "", "paragraphs": ["Tổ làm việc."]},
+        {"heading": "", "paragraphs": ["Ông Nam báo cáo."]},
+        parts[2],
+    ]
+
+
+def test_the_head_of_a_decision_names_who_decides():
+    sub = library_module.LABEL_PREFIX.sub
+    assert (
+        sub("", "Quyết định của Giám đốc Công ty Hoa Mai") == "Giám đốc Công ty Hoa Mai"
+    )
+    assert sub("", "Quyết định của người dùng") == "Quyết định của người dùng"

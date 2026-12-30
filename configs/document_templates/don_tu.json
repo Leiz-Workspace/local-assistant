@@ -1666,6 +1666,10 @@
       "việc riêng có hưởng lương",
       "ốm"
      ],
+     "stated": {
+      "việc riêng có hưởng lương": "việc riêng|cưới|kết hôn|tang|qua đời",
+      "ốm": "ốm|bệnh|sốt|khám|nhập viện|đau|sức khỏe"
+     },
      "default": "phép năm"
     },
     {

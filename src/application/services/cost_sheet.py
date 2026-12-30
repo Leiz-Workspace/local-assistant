@@ -3,7 +3,7 @@
 Measured 2026-12-28: five of eight such workbooks were wrong, each in its own way, because the
 model wrote the formulas and laid out the table itself. Here it only lists the items and says
 which rows follow them (ADR-233 §2.5). Every percentage is taken of the amount reached so far,
-in the order the user names the rows.
+in the order the user names the rows, or of the one item the row names.
 
 Pure functions: no store, no logging, no I/O.
 """
@@ -69,7 +69,8 @@ TASK = (
     "- reserve (dự phòng, phát sinh), profit, service_fee, tax (VAT), extra_cost (vận "
     "chuyển): added; discount (chiết khấu, giảm giá), already_paid (tạm ứng, đặt cọc): taken "
     "off. Give rate for a percentage (10 for 10%) or amount for a sum of money, the other is "
-    "null;\n"
+    "null. of: the exact name of an item when the percentage is of that item alone, as the "
+    "waste of a material or a fee on one purchase is; null when it is of the whole sum;\n"
     "- total: the amount after the rows above it, such as 'Tổng cộng', 'Tổng thanh toán' or, "
     "after already_paid, 'Còn phải trả';\n"
     "- per_unit: the total divided among people or things, count says how many.\n"
@@ -123,6 +124,7 @@ SCHEMA = _strict(
             kind={"enum": list(KINDS)},
             label=_TEXT,
             rate=_open("number"),
+            of=_open("string"),
             amount=_open("number"),
             count=_open("number"),
         ),
@@ -386,7 +388,7 @@ class Table:
     def __init__(self, titles, amount):
         self.titles, self.rows, self.amount = titles, [list(titles)], amount
         self.letters = column_letters(titles.index(amount) + 1)
-        self.reached = ""
+        self.reached, self.items = "", {}
 
     def add(self, cells):
         """Write one row; ``cells`` are named by the titles of their columns."""
@@ -413,6 +415,16 @@ def money(formula=None, value=None, bold=False):
     return {**cell, "number_format": "#,##0", **({"bold": True} if bold else {})}
 
 
+# "Công thợ 6 triệu" was one "triệu" at 6.000.000.
+MONEY_WORDS = {"dong", "vnd", "d", "nghin", "ngan", "k", "trieu", "ty", "ti", "usd"}
+
+
+def unit_of(item):
+    """The unit of an item; the unit of its price is none."""
+    unit = item["unit"]
+    return None if unit and fold(unit).strip(" .") in MONEY_WORDS else unit
+
+
 def workbook(bill):
     """The decoded workbook plan of a checked list, with every formula written here."""
     items, priced = items_of(bill), bill["priced"]
@@ -422,7 +434,7 @@ def workbook(bill):
     amount = product if priced else single
     titles = [order, item_title]
     # "đơn vị" as the unit of everything says nothing.
-    units = {fold(item["unit"] or "") for item in items} - {"", fold(unit)}
+    units = {fold(unit_of(item) or "") for item in items} - {"", fold(unit)}
     titles += [unit] if units else []
     titles += [quantity, price] if priced else []
     titles.append(amount)
@@ -443,7 +455,7 @@ def workbook(bill):
                 order: {"value": number, "align": "center"},
                 item_title: item["name"].strip(),
             }
-            cells |= {unit: item["unit"], note: item["note"]}
+            cells |= {unit: unit_of(item), note: item["note"]}
             if priced:
                 count, each = item["quantity"], item["price"]
                 if each is None and item["amount"] is not None:
@@ -457,6 +469,7 @@ def workbook(bill):
             else:
                 cells[amount] = money(value=item["amount"])
             table.add(cells)
+            table.items[fold(item["name"]).strip()] = table.cell()
         whole = f"SUM({table.letters}{first}:{table.letters}{len(table.rows)})"
         if len(sections) > 1:
             if fold(name).startswith(("phan ", "nhom ", "hang muc ")):
@@ -502,5 +515,6 @@ def write_summary(table, rows, words):
             if not RATE.search(label):
                 shown = rate.replace(".", ",") if words is WORDS["vi"] else rate
                 label += f" ({shown})"
-            table.line(label, money(f"{table.base()}*{rate}"))
+            of = table.items.get(fold(row.get("of") or "").strip())
+            table.line(label, money(f"{of or table.base()}*{rate}"))
             table.reached += ("-" if kind in TAKEN else "+") + table.cell()

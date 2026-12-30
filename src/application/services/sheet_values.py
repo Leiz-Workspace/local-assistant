@@ -324,6 +324,11 @@ class Results:
         item = rows[row - 1][column - 1]
         if not item.get("formula"):
             value = item.get("value")
+            if type(value) is str:
+                # The file holds a date here, which a formula can add days to.
+                if day := re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", value):
+                    given = date(int(day[3]), int(day[2]), int(day[1]))
+                    return float((given - DAY_ZERO).days)
             return float(value) if type(value) is int else value
         tokens = parsed(item["formula"])
         value = self.expression(tokens, sheet, 0)

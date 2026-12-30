@@ -11,7 +11,9 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
+from src.application.services.vietnamese_money import amounts
 from src.application.services.file_claim_guard import fold
 
 HEADING_CHARS = 80
@@ -118,6 +120,7 @@ ADDING = (
     "duplicate_slide",
     "append_row",
     "insert_row",
+    "delete_row",
     "add_column",
 )
 # The quoted text is to be worked on, not copied.
@@ -173,7 +176,8 @@ def _counted(noun):
 
 
 ORDINAL_ITEM = _counted(r"(?:bullet(?: point)?|gach dau dong|dau dong|list item)")
-ORDINAL_SLIDE = _counted("slide")
+# A page of a deck is a slide to the user; a Word page is none of the places read here.
+ORDINAL_SLIDE = _counted("(?:slide|trang|page)")
 # "cả hai dòng nội dung", "both lines under it": how many lines the named section holds.
 CONTENT_LINES = re.compile(
     rf"\b({_any({**_DIGITS, **_CARDINALS})}) (?:(?:dong|doan|cau) (?:noi dung|ben duoi"
@@ -207,13 +211,18 @@ class FileFacts:
     sections: tuple = ()
     # Word: the blocks that are tables.
     tables: tuple = ()
+    # Word: the lines of each table block, as the outline shows them.
+    table_lines: dict = field(default_factory=dict)
+    # Word: the cells of each row of a table block.
+    table_rows: dict = field(default_factory=dict)
     # Excel: the row of the last totals line of each sheet that has one.
     totals: dict = field(default_factory=dict)
     # Excel: the last row with a value, and every value by (sheet, cell).
     last_rows: dict = field(default_factory=dict)
     cells: dict = field(default_factory=dict)
-    # Excel: how many columns the header row of each sheet fills.
+    # Excel: how many columns the header row of each sheet fills, and that row.
     widths: dict = field(default_factory=dict)
+    heads: dict = field(default_factory=dict)
     # Word: the list items in order, when the file has exactly one unbroken list.
     items: tuple = ()
 
@@ -261,6 +270,13 @@ def sections_of(levels):
     return found
 
 
+def slide_place(shape):
+    """The label of a text shape, as the outline of the library writes it."""
+    if shape.is_placeholder:
+        return f"ph{shape.placeholder_format.idx}"
+    return f"s{shape.shape_id}"
+
+
 def read_facts(suffix, content):
     """Read the places and sections of one office file; {} and () for an unknown type."""
     if suffix == "docx":
@@ -268,8 +284,14 @@ def read_facts(suffix, content):
         import docx
 
         blocks = aevra_office.blocks(docx.Document(io.BytesIO(content)))
-        places, levels = {}, []
+        places, levels, table_lines, table_rows = {}, [], {}, {}
         for index, block in enumerate(blocks):
+            if hasattr(block, "_tbl"):
+                table_lines[index] = lines_of_table(block)
+                table_rows[index] = tuple(
+                    tuple(cell.text for cell in aevra_office.table_cells(block, number))
+                    for number in range(len(block.rows))
+                )
             is_text = hasattr(block, "_p")
             levels.append(heading_level(block) if is_text else None)
             if is_text:
@@ -287,6 +309,8 @@ def read_facts(suffix, content):
             places,
             sections,
             tables=tuple(i for i in range(len(blocks)) if i not in places),
+            table_lines=table_lines,
+            table_rows=table_rows,
             items=tuple(items) if one_list else (),
         )
     if suffix == "pptx":
@@ -294,11 +318,11 @@ def read_facts(suffix, content):
 
         return FileFacts(
             {
-                (number, f"ph{shape.placeholder_format.idx}"): shape.text_frame.text
+                (number, slide_place(shape)): shape.text_frame.text
                 for number, slide in enumerate(
                     pptx.Presentation(io.BytesIO(content)).slides
                 )
-                for shape in slide.placeholders
+                for shape in slide.shapes
                 if shape.has_text_frame
             }
         )
@@ -323,8 +347,12 @@ def read_facts(suffix, content):
                     places[(sheet.title, cell.coordinate)] = cell.value
                 if texts and TOTAL_ROW.match(fold(texts[0].value)):
                     totals[sheet.title] = texts[0].row
+        # The name of the table may stand over its column titles.
+        heads = {sheet.title: head_row(sheet) for sheet in book.worksheets}
         widths = {
-            sheet.title: sum(cell.value is not None for cell in sheet[1])
+            sheet.title: sum(
+                cell.value is not None for cell in sheet[heads[sheet.title]]
+            )
             for sheet in book.worksheets
         }
         return FileFacts(
@@ -333,6 +361,7 @@ def read_facts(suffix, content):
             last_rows=last_rows,
             cells=cells,
             widths=widths,
+            heads=heads,
         )
     return FileFacts()
 
@@ -611,6 +640,13 @@ def writes_same_text(op, ops, facts):
         where = op.get("where") if isinstance(op.get("where"), dict) else {}
         held = facts.places.get(where.get("block"))
         return bool(held) and held == op.get("text")
+    if name == "set_cell":
+        # "Khóa ô công thức" wrote each formula again without its spaces (2026-12-31).
+        held = facts.cells.get((op.get("sheet"), str(op.get("cell", "")).upper()))
+        new = op.get("formula", op.get("value"))
+        return str(held)[:1] == "=" and re.sub(r"\s", "", str(held)) == re.sub(
+            r"\s", "", str(new)
+        )
     if name not in ("set_slide_text", "set_shape_text"):
         return False
     slides = [op.get("slide")]
@@ -654,6 +690,291 @@ def cell_place(op):
     for char in match[1]:
         column = column * 26 + ord(char) - 64
     return column, int(match[2])
+
+
+def said_row(ops, said):
+    """The plan with the amount the user gave in the one row it adds.
+
+    "thêm tiền điện 300 nghìn" was planned as a name in row 6, the old 1.200.000 in B6 and
+    300.000 in B7: the new cost was 1.200.000 (measured 2026-12-31).
+    """
+    new = [op for op in ops if op.get("op") in ("insert_row", "append_row")]
+    wanted = {float(n) for n in amounts(said)}
+    if len(new) != 1 or not wanted or not isinstance(new[0].get("at"), int):
+        return ops
+    row, held = new[0], new[0].get("values") or []
+    if any(is_number(value) for value in held):
+        return ops
+    near = {}
+    for op in ops:
+        place = cell_place(op) if op.get("op") == "set_cell" else None
+        if place and op.get("sheet") == row.get("sheet") and "formula" not in op:
+            if row["at"] - 1 <= place[1] <= row["at"] + 1 and place[0] > len(held):
+                near.setdefault(place[1], {})[place[0]] = op
+    right = [
+        cells
+        for cells in near.values()
+        if any(
+            is_number(o.get("value")) and o["value"] in wanted for o in cells.values()
+        )
+    ]
+    if len(right) != 1 or sorted(right[0]) != [
+        len(held) + 1 + step for step in range(len(right[0]))
+    ]:
+        return ops
+    values = [*held, *(right[0][column].get("value") for column in sorted(right[0]))]
+    gone = [id(op) for cells in near.values() for op in cells.values()]
+    return [
+        {**op, "values": values} if op is row else op
+        for op in ops
+        if id(op) not in gone
+    ]
+
+
+def on_counted_slide(ops, facts, said):
+    """The plan with "trang 4" on the fourth slide when it was written on number 4 itself."""
+    counted = counted_out(ORDINAL_SLIDE, fold(said))
+    writes = [op for op in ops if op.get("op") in ("set_shape_text", "set_slide_text")]
+    if len(counted) != 1 or not writes or len(writes) != len(ops):
+        return ops
+    (number,) = counted
+    if any(
+        op.get("slide") != number
+        or op["op"] == "set_shape_text"
+        and (number - 1, op.get("shape")) not in facts.places
+        for op in writes
+    ):
+        return ops
+    return [{**op, "slide": number - 1} for op in ops]
+
+
+def head_row(sheet):
+    """The row of the column titles: the first one with two filled cells, else row 1."""
+    for row in sheet.iter_rows():
+        if sum(cell.value is not None for cell in row) > 1:
+            return row[0].row
+    return 1
+
+
+def with_given_amount(ops, facts, said):
+    """The one new row, planned with its name alone, with the one amount the user gave.
+
+    "300 nghìn" is 300.000, and its unit is the word that the rows above it repeat.
+    """
+    new = [op for op in ops if op.get("op") in ("insert_row", "append_row")]
+    wanted = sorted({float(n) for n in amounts(said)})
+    if len(new) != 1 or len(wanted) != 1 or len(new[0].get("values") or ()) != 1:
+        return ops
+    row = new[0]
+    sheet, start = (
+        row.get("sheet"),
+        row.get("at") or facts.last_rows.get(row.get("sheet")),
+    )
+    if not isinstance(start, int) or str(row["values"][0]).strip()[:1].isdigit():
+        return ops
+    above = [facts.cells.get((sheet, f"B{n}")) for n in (start - 1, start - 2)]
+    if not all(is_number(value) for value in above):
+        return ops
+    figure = int(wanted[0]) if wanted[0].is_integer() else wanted[0]
+    values = [*row["values"], figure]
+    units = [facts.cells.get((sheet, f"C{n}")) for n in (start - 1, start - 2)]
+    if isinstance(units[0], str) and units[0] == units[1] and len(units[0]) <= 12:
+        values.append(units[0])
+    return [{**op, "values": values} if op is row else op for op in ops]
+
+
+def table_row_ops(ops, facts, said):
+    """The plan with a new line of a table as a row of it, not as a paragraph under it.
+
+    "thêm vào cuối bảng một dòng: 9h, dọn dẹp, cô Lan" put a loose line below the table
+    (measured 2026-12-31). Only a text whose parts the marks give, one for each column.
+    """
+    changed = []
+    for op in ops:
+        op = styled_row(row_not_table(op, facts, said), facts, said)
+        op = everywhere(asked_look(op, said), said)
+        block = (
+            (op.get("src") or {}).get("block") if type(op.get("src")) is dict else None
+        )
+        if op.get("op") in ("add_table_row", "set_table_row", "delete_table_row"):
+            op = named_row(on_table(op, facts), facts, said)
+            # Several rows planned for the one the user named are one deletion.
+            if op["op"] != "delete_table_row" or op not in changed:
+                changed.append(op)
+            continue
+        if op.get("op") == "find_replace":
+            changed.append(over_cells(op, facts))
+            continue
+        parts = re.split(r"\s*\|\s*", str(op.get("text") or "").strip(" |"))
+        if (
+            op.get("op") == "add_paragraph_like"
+            and block in facts.table_lines
+            and len(parts) > 1
+        ):
+            op = {"op": "add_table_row", "block": block, "values": parts}
+        changed.append(op)
+    return changed
+
+
+def over_cells(op, facts):
+    """A replacement that spans several cells of a row, as new values of that row.
+
+    The outline shows a row as "Trò chơi | 30 phút | …" and the planner replaced that whole
+    line, which stands in no paragraph of the file (measured 2026-12-31).
+    """
+    old = [part.strip() for part in str(op.get("find") or "").split("|")]
+    new = [part.strip() for part in str(op.get("replace") or "").split("|")]
+    if len(old) < 2 or len(old) != len(new):
+        return op
+    flat = [" ".join(part.replace(" / ", " ").split()) for part in old]
+    found = []
+    for block, rows in facts.table_rows.items():
+        for row in rows:
+            cells = [" ".join(cell.split()) for cell in row]
+            for first in range(len(cells) - len(flat) + 1):
+                part = cells[first : first + len(flat)]
+                if (
+                    part[0].endswith(flat[0])
+                    and part[-1].startswith(flat[-1])
+                    and part[1:-1] == flat[1:-1]
+                ):
+                    found.append((block, row, first))
+    if len(found) != 1:
+        return op
+    block, row, first = found[0]
+    values = list(row)
+    for number, (was, now) in enumerate(zip(old, new), start=first):
+        if was != now:
+            held = " ".join(values[number].split())
+            values[number] = held.replace(flat[number - first], now)
+    named = " | ".join(" ".join(cell.split()) for cell in row)
+    return {"op": "set_table_row", "block": block, "row": named, "values": values}
+
+
+def named_row(op, facts, said):
+    """A deletion in a table on the one row whose name the user's words hold.
+
+    "Xóa dòng trang trí trong bảng" was planned on the row above "Hoạt động trang trí và chuẩn
+    bị" (measured 2026-12-31).
+    """
+    rows = facts.table_rows.get(op.get("block")) or ()
+    if op.get("op") != "delete_table_row" or len(rows) < 3:
+        return op
+    heard = re.search(r"\b(?:dong|hang|muc|phan|khoan|row)\b(.*)", fold(said), re.S)
+    words = re.findall(r"\w+", heard[1] if heard else "")
+
+    def shared(row):
+        """The longest run of words that the message and the name of a row have in common."""
+        name = next((cell for cell in row if re.search(r"[^\W\d_]{2}", cell)), "")
+        held = re.findall(r"\w+", fold(name))
+        runs = [
+            size
+            for size in range(1, len(held) + 1)
+            for start in range(len(held) - size + 1)
+            for at in range(len(words) - size + 1)
+            if held[start : start + size] == words[at : at + size]
+        ]
+        best = max(runs, default=0)
+        return best if best > 1 or best == len(held) else 0
+
+    marks = [shared(row) for row in rows[1:]]
+    best = max(marks, default=0)
+    own = fold(" ".join(re.findall(r"\w+", str(op.get("row")))))
+    for row, mark in zip(rows[1:], marks):
+        # "Xóa dòng A và dòng B": this deletion is already on a row the message names.
+        if mark > 1 and own == fold(" ".join(re.findall(r"\w+", " ".join(row)))):
+            return op
+    if not best or marks.count(best) > 1:
+        return op
+    right = rows[1 + marks.index(best)]
+    return {**op, "row": " | ".join(" ".join(cell.split()) for cell in right)}
+
+
+def on_table(op, facts):
+    """A row operation on the block of a table, with a row only when the table holds it.
+
+    The planner gave the heading over the table as its block, and "bottom" or "true" as the
+    row to follow (measured 2026-12-31).
+    """
+    block, row = op.get("block"), str(op.get("row") or "").strip()
+    if block not in facts.table_lines and isinstance(block, int) and facts.table_lines:
+
+        def fits(table):
+            held = fold(" | ".join(facts.table_lines[table]))
+            named = op["op"] != "add_table_row" and fold(row) in held
+            # A heading stands over its table, so the next one is nearer than the last one.
+            return not named, abs(table - block) + (0.5 if table < block else 0)
+
+        op = {**op, "block": min(facts.table_lines, key=fits)}
+    if op["op"] == "add_table_row" and row and lost_table_rows([op], facts):
+        op = {key: value for key, value in op.items() if key != "row"}
+    return op
+
+
+def empty_deletions(ops, facts, said):
+    """The plan's deletions that take away empty lines alone though the user named a text.
+
+    "xóa dòng dọn dẹp trong bảng" deleted the empty line under the table, and the answer said
+    that the row was gone (measured 2026-12-31).
+    """
+    if not facts.places or re.search(
+        r"\b(?:dong|doan|trang) (?:trong|trang|thua)\b", fold(said)
+    ):
+        return []
+    found = []
+    for op in ops:
+        start = op.get("start")
+        if op.get("op") != "delete_block" or not isinstance(start, int):
+            continue
+        end = op["end"] if isinstance(op.get("end"), int) else start
+        numbers = range(start, end + 1)
+        if not any(n in facts.table_lines for n in numbers) and not any(
+            str(facts.places.get(n, "")).strip() for n in numbers
+        ):
+            found.append(start)
+    return found
+
+
+def loose_rows(ops, facts, said):
+    """Tables under which the plan writes a paragraph though the user asked for a row."""
+    if not re.search(r"\bbang\b", fold(said)):
+        return []
+    return [
+        op["src"]["block"]
+        for op in ops
+        if op.get("op") == "add_paragraph_like"
+        and type(op.get("src")) is dict
+        and op["src"].get("block") in facts.table_lines
+    ]
+
+
+def lost_table_rows(ops, facts):
+    """(block, text) of table rows a plan names by a text that the table does not hold."""
+    lost = []
+    for op in ops:
+        row = str(op.get("row") or "").strip()
+        if (
+            op.get("op") in ("add_table_row", "set_table_row", "delete_table_row")
+            and row
+        ):
+            held = fold(" | ".join(facts.table_lines.get(op.get("block"), ())))
+            if not all(fold(part.strip()) in held for part in row.split("|")):
+                lost.append((op.get("block"), row))
+    return lost
+
+
+WRITTEN_IN = re.compile(r"\b(?:ghi(?! chu)|dien(?! thoai)|nhap|viet)\b")
+
+
+def empty_new_column(ops, said):
+    """Whether the plan only adds the column though the user also gave a text for it."""
+    found = NEW_COLUMN.search(fold(said))
+    return bool(
+        found
+        and WRITTEN_IN.search(fold(said)[found.end() :])
+        and [op.get("op") for op in ops] == ["add_column"]
+        and not ops[0].get("formula")
+    )
 
 
 def whole_rows(ops):
@@ -875,7 +1196,9 @@ def unnamed_rows(ops, facts, said):
         named, holders = set(), {}
         for (title, cell), value in facts.cells.items():
             row = int(re.sub(r"\D", "", cell))
-            if title != sheet or row == 1 or not isinstance(value, str):
+            if title != sheet or row <= facts.heads.get(sheet, 1):
+                continue
+            if not isinstance(value, str):
                 continue
             if value.startswith("=") or row == facts.totals.get(sheet):
                 continue
@@ -941,12 +1264,14 @@ def blank_rows(ops, said):
     Seen for "add a column": the plan put an empty row under the header and moved every
     formula off its row.
     """
-    if re.search(r"\b(?:dong|hang|rows?|lines?)\b", fold(said or "")):
+    plain_said = fold(said or "")
+    column = NEW_COLUMN.search(plain_said)
+    if not column and re.search(r"\b(?:dong|hang|rows?|lines?)\b", plain_said):
         return []
     return [
         op
         for op in ops
-        if op.get("op") in ("insert_row", "append_row")
+        if op.get("op") in ("insert_row", "append_row", "add_table_row")
         and not any(str(value or "").strip() for value in op.get("values") or ())
     ]
 
@@ -1067,7 +1392,7 @@ def data_rows(facts):
     rows = {}
     for (sheet, cell), value in facts.cells.items():
         column, row = re.fullmatch(r"([A-Z]+)(\d+)", cell).groups()
-        if row != "1" and int(row) != facts.totals.get(sheet):
+        if int(row) > facts.heads.get(sheet, 1) and int(row) != facts.totals.get(sheet):
             rows.setdefault((sheet, int(row)), {})[column] = value
     return rows
 
@@ -1257,7 +1582,7 @@ def on_named_column(ops, facts, said):
         return ops
     named = set()
     for (title, place), header in facts.cells.items():
-        if title != sheet or re.sub(r"\D", "", place) != "1":
+        if title != sheet or re.sub(r"\D", "", place) != str(facts.heads.get(sheet, 1)):
             continue
         if not isinstance(header, str):
             continue
@@ -1381,6 +1706,252 @@ def with_numbers(ops, facts, said):
     return [filled if op is row else op for op in ops]
 
 
+def only_replaced(ops):
+    """The plan without replacements that only add the new words of another one.
+
+    "Tên tiệm là Hoa Ban chứ không phải Hoa Mai" also made "Lịch sử hình thành" into "Lịch sử
+    hình thành Hoa Ban" (measured 2026-12-30).
+    """
+    pairs = [
+        (op, str(op.get("find", "")), str(op.get("replace") or ""))
+        for op in ops
+        if op.get("op") == "find_replace"
+    ]
+    swapped = [new for _, old, new in pairs if old and old not in new]
+
+    def only_adds(op):
+        if op.get("op") != "find_replace":
+            return False
+        old, new = str(op.get("find", "")), str(op.get("replace") or "")
+        if not old or old not in new or old == new:
+            return False
+        added = " ".join(new.replace(old, " ", 1).split())
+        return any(added in other for other in swapped)
+
+    return [op for op in ops if not only_adds(op)]
+
+
+def as_the_file_spells(op, facts):
+    """A replacement whose text stands in the file in other capitals, on the file's spelling.
+
+    The planner took "Tiệm Bánh Mì Hoa Mai" from the name of the file; the page has "Tiệm bánh
+    mì Hoa Mai", so nothing matched and the edit failed (measured 2026-12-30).
+    """
+    if op.get("op") != "find_replace" or not str(op.get("find") or "").strip():
+        return op
+    find, texts = str(op["find"]), [str(text) for text in facts.places.values()]
+    if any(find in text for text in texts):
+        return op
+    loose = re.compile(r"\s+".join(map(re.escape, find.split())), re.IGNORECASE)
+    spelled = {match[0] for text in texts for match in loose.finditer(text)}
+    if len(spelled) != 1:
+        return op
+    spelled = spelled.pop()
+    words = dict(zip(find.split(), spelled.split()))
+    new = re.sub(
+        r"\S+", lambda word: words.get(word[0], word[0]), str(op.get("replace") or "")
+    )
+    return {**op, "find": spelled, "replace": new}
+
+
+def lines_of_table(table):
+    """Every line of a Word table, cell by cell; a merged cell counts once."""
+    seen, lines = [], []
+    for row in table.rows:
+        for cell in row.cells:
+            if not any(cell._tc is one for one in seen):
+                seen.append(cell._tc)
+                lines += cell.text.split("\n")
+    return tuple(lines)
+
+
+def table_changes(op, facts):
+    """A text written over a whole Word table, as changes of the lines that differ.
+
+    The outline shows a table as one block, so the planner wrote the block; no such write
+    exists, and the program failed (measured 2026-12-30). ``op`` itself when the lines can not
+    be matched one to one; ``whole_tables`` then tells the planner.
+    """
+    where = op.get("where") if isinstance(op.get("where"), dict) else {}
+    held = facts.table_lines.get(where.get("block"))
+    if op.get("op") != "set_text" or not held:
+        return [op]
+    new = [part.strip() for part in re.split(r"\n| \| ", str(op.get("text") or ""))]
+    if len(new) != len(held):
+        return [op]
+    every = [
+        *facts.places.values(),
+        *(x for y in facts.table_lines.values() for x in y),
+    ]
+    pairs = [(old, text) for old, text in zip(held, new) if old.strip() != text]
+    if any(not old.strip() or sum(old in x for x in every) != 1 for old, _ in pairs):
+        return [op]
+    return [{"op": "find_replace", "find": old, "replace": text} for old, text in pairs]
+
+
+SAME_CELL = re.compile(r"=\s*\$?[A-Za-z]{1,3}\$?\{row\}\s*")
+COPIED = re.compile(r"\b(?:sao chep|chep|giong|bang|copy|same|equal|lay tu)\b|=")
+
+
+def plain_column(op, said):
+    """A new column without a formula that only repeats another column.
+
+    "thêm cột ghi chú" filled the notes with "=D4", "=D5"… (measured 2026-12-31).
+    """
+    formula = op.get("formula")
+    if (
+        op.get("op") == "add_column"
+        and isinstance(formula, str)
+        and SAME_CELL.fullmatch(formula)
+        and not COPIED.search(fold(said))
+    ):
+        return {name: value for name, value in op.items() if name != "formula"}
+    return op
+
+
+APART = re.compile(r"\b(?:khong|dung|chua|khoi) (?:\w+ ){0,2}(?:tinh|cong|gop)\b")
+NEW_COLUMN = re.compile(r"\b(?:them|chen|tao|bo sung) (?:\w+ ){0,2}cot\b")
+
+
+def counts_apart(said):
+    """Whether the user wants the new row left out of the totals."""
+    return bool(APART.search(fold(said)))
+
+
+def column_name(number):
+    """The letters of a column counted from 1."""
+    letters = ""
+    while number:
+        number, rest = divmod(number - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def in_new_column(ops, facts, said):
+    """The plan with a text meant for its new column there, not over the last old column.
+
+    "thêm cột ghi chú rồi ghi … là đã trả tiền" wrote over "Số liệu đã cho" (2026-12-31).
+    """
+    made = [op for op in ops if op.get("op") == "add_column"]
+    if len(made) != 1:
+        return ops
+    sheet = made[0].get("sheet")
+    wide = facts.widths.get(sheet, 0)
+    moved = []
+    for op in ops:
+        place = cell_place(op) if op.get("op") == "set_cell" else None
+        held = facts.cells.get((sheet, str(op.get("cell", "")).upper()))
+        if (
+            place
+            and op.get("sheet") == sheet
+            and place[0] == wide
+            and isinstance(held, str)
+            and not names_text(fold(held), fold(said))
+            and fold(str(op.get("cell"))) not in fold(said)
+        ):
+            op = {**op, "cell": f"{column_name(wide + 1)}{place[1]}"}
+        moved.append(op)
+    return moved
+
+
+def row_label(facts, sheet, row):
+    """The first text of an Excel row."""
+    cells = sorted(
+        (len(place), place, value)
+        for (title, cell), value in facts.cells.items()
+        if title == sheet
+        and isinstance(value, str)
+        and value[:1] != "="
+        and (place := cell.rstrip("0123456789")) + str(row) == cell
+    )
+    return cells[0][2] if cells else ""
+
+
+def unasked_deletions(ops, facts, said):
+    """(row, label) of each Excel row a plan deletes although no word of it was said."""
+    words = set(re.findall(r"\w+", fold(said)))
+    return [
+        (op["at"], label)
+        for op in ops
+        if op.get("op") == "delete_row"
+        and (label := row_label(facts, op.get("sheet"), op.get("at")))
+        and not {str(op["at"]), *re.findall(r"\w+", fold(label))} & words
+    ]
+
+
+def rows_in_use(ops, facts):
+    """(label of the row, label of the user) for each deleted row that a product needs.
+
+    A formula that adds the row up can do without it; any other one would show #REF!.
+    """
+    import aevra_office
+
+    found = []
+    for op in ops:
+        if op.get("op") != "delete_row":
+            continue
+        sheet, at = op.get("sheet"), op.get("at")
+        gone = {
+            (o.get("sheet"), o.get("at")) for o in ops if o.get("op") == "delete_row"
+        }
+        for (title, cell), value in facts.cells.items():
+            row = int(re.sub(r"\D", "", cell) or 0)
+            if (title, row) in gone or str(value)[:1] != "=":
+                continue
+            if aevra_office._without_row(str(value), at, sheet, title) is None:
+                named = row_label(facts, title, row) or cell
+                found.append((row_label(facts, sheet, at) or f"dòng {at}", named))
+                break
+    return found
+
+
+def whole_line(op, facts, said):
+    """``op`` without its limit when that would change half of the only line it is found in.
+
+    "20 phần bánh kem hoặc cắt thành 15 phần" kept the second 15 (measured 2026-12-30).
+    """
+    if op.get("op") != "find_replace" or not op.get("limit") or not op.get("find"):
+        return op
+    if LIMITED.search(" ".join(re.findall(r"\w+", fold(said)))):
+        return op
+    texts = [
+        *facts.places.values(),
+        *(x for y in facts.table_lines.values() for x in y),
+    ]
+    held = [str(text) for text in texts if op["find"] in str(text)]
+    if len(held) != 1 or held[0].count(op["find"]) <= op["limit"]:
+        return op
+    return {name: value for name, value in op.items() if name != "limit"}
+
+
+DATE = re.compile(r"\b\d{1,2}\s?[/-]\s?\d{1,2}(?:\s?[/-]\s?\d{2,4})?\b")
+CLOCK = re.compile(r"\b\d{1,2}\s?(?:h|giờ|:)\s?\d{0,2}", re.IGNORECASE)
+
+
+def lost_dates(changes, said):
+    """The dates that a new hour takes the place of, although the message names no date.
+
+    "đổi giờ thành 7h30" wrote "Thời gian: 7h30" over "Thời gian: 10/1" (measured 2026-12-30).
+    """
+    if DATE.search(said) or not CLOCK.search(said):
+        return []
+    return [
+        DATE.search(old)[0]
+        for old, new in changes
+        if DATE.search(old) and not DATE.search(new) and CLOCK.search(new)
+    ]
+
+
+def whole_tables(ops, facts):
+    """The Word tables that a plan writes over as if they were paragraphs."""
+    blocks = [
+        op["where"].get("block")
+        for op in ops
+        if op.get("op") == "set_text" and isinstance(op.get("where"), dict)
+    ]
+    return [block for block in blocks if block in facts.table_lines]
+
+
 def tidied(raw, facts, said):
     """The plan without what the host can settle alone, or ``raw`` when it is fine.
 
@@ -1388,12 +1959,29 @@ def tidied(raw, facts, said):
     belongs, before any row is added; a new row carries its own values, goes to the end of
     the list unless the message names a place and stays above the totals row; and the part of a request that only adds never writes over a value.
     """
-    ops = slide_order(plan_ops(raw), facts, said)
-    left = [op for op in ops if not writes_same_text(op, ops, facts)]
+    pages = [place[0] for place in facts.places if isinstance(place, tuple)]
+    count = max((page for page in pages if isinstance(page, int)), default=-1) + 1
+    ops = one_move(own_paragraphs(plan_ops(raw), facts), said, count)
+    ops = whole_moves(split_page(merged_pages(ops, facts, said), facts, said), said)
+    ops = new_table_column(moved_section(ops, facts, said), facts)
+    ops = named_column(row_not_whole_table(ops, facts, said), facts, said)
+    ops = sorted_in_place(ops, said)
+    ops = [column_not_row(op, facts, said) for op in ops]
+    ops = after_section(renumbered(ops, facts), facts)
+    ops = new_page(slide_order(ops, facts, said), facts, said)
+    ops = [
+        as_the_file_spells(one, facts) for op in ops for one in table_changes(op, facts)
+    ]
+    ops = [plain_column(whole_line(op, facts, said), said) for op in ops]
+    ops = said_row(in_new_column(ops, facts, said), said)
+    ops = table_row_ops(ops, facts, said)
+    ops = on_counted_slide(ops, facts, said)
+    left = [op for op in only_replaced(ops) if not writes_same_text(op, ops, facts)]
     changes, rest = asked_changes(facts, said)
     if changes:
         left = apart_from(left, changes)
-    left = [above_total(op, facts, said) for op in whole_rows(left)]
+    left = with_given_amount(whole_rows(left), facts, said)
+    left = [above_total(op, facts, said) for op in left]
     left = own_cells_only(left, facts, rest)
     left = rows_in_place(left, facts, said)
     if not changes:
@@ -1479,6 +2067,7 @@ def refused(ops, facts, words, said):
         or missing_numbers(ops, facts, asked_changes(facts, said)[1])
         or missing_quotes(ops, facts, said)
         or blank_rows(ops, said)
+        or repeated_rows(ops, facts, said)
         or lost_totals(ops, facts, said)
         or unnamed_rows(ops, facts, said)
         or any(
@@ -1592,6 +2181,7 @@ def untrue_text(ops, facts, said):
     return quotes[0]
 
 
+MOVES = re.compile(r"\b(?:chuyen|dua|dem|doi|keo|day|dat|move|put|bring)\b")
 SWAPS = re.compile(r"\b(?:hoan doi|doi cho|doi vi tri|trao doi|swap)\b")
 COPIES = re.compile(
     r"\b(?:nhan doi|nhan ban|sao chep|duplicate|ban sao cua slide|copy of (?:the )?slide|"
@@ -1612,6 +2202,727 @@ SLIDE_EDITS = re.compile(
     r"cap nhat|tieu de|noi dung|chu|ten|edit|change|delete|remove|add|insert|write|rename|"
     r"title|text|move|replace)\b"
 )
+
+
+def whole_changes(ops, facts):
+    """(old, new) text of every place of the file that all replacements together change."""
+    # (old words, new words, how many places are left to change; -1 for all of them)
+    swaps = [
+        [str(op["find"]), str(op.get("replace") or ""), int(op.get("limit") or 0) or -1]
+        for op in ops
+        if op.get("op") == "find_replace" and op.get("find")
+    ]
+    changed = []
+    for text in facts.places.values():
+        new = str(text)
+        for swap in swaps:
+            old_words, words, left = swap
+            if left > 0:
+                swap[2] = max(left - new.count(old_words), 0)
+            new = new.replace(old_words, words, left)
+        if new != str(text):
+            changed.append((str(text), new))
+    return changed
+
+
+def own_paragraphs(ops, facts):
+    """The plan with each new line under a paragraph of a Word file as a paragraph of its own.
+
+    "Thêm mục ngân sách" was written into the paragraph above, behind a line break
+    (measured 2026-12-31).
+    """
+    made = []
+    for op in ops:
+        block = (
+            (op.get("where") or {}).get("block") if op.get("op") == "set_text" else None
+        )
+        old = str(facts.places.get(block) or "") if isinstance(block, int) else ""
+        lines = [line for line in str(op.get("text") or "").split("\n") if line.strip()]
+        same = SequenceMatcher(None, old, lines[0]).ratio() if lines else 0
+        if not old or "\n" in old or len(lines) < 2 or same < 0.6:
+            made.append(op)
+            continue
+        if lines[0].strip() != old.strip():
+            made.append({**op, "text": lines[0]})
+        for line in lines[1:]:
+            made.append(
+                {
+                    "op": "add_paragraph_like",
+                    "src": {"block": block},
+                    "text": line.strip(),
+                    "after": block,
+                }
+            )
+    return made
+
+
+ASKS_ROW = re.compile(
+    r"\b(?:xoa|bo|delete|remove|cat|loai)\b(?: \w+){0,2} (?:dong|hang|row)\b"
+)
+
+
+def row_not_table(op, facts, said):
+    """A deletion of a whole table as that of the one row the user named.
+
+    "Xóa dòng trang trí trong bảng" took away the table at the top of the page, with the name
+    of the unit and the date in it (measured 2026-12-31).
+    """
+    start = op.get("start")
+    if op.get("op") != "delete_block" or start not in facts.table_lines:
+        return op
+    if op.get("end", start) != start or not ASKS_ROW.search(fold(said)):
+        return op
+    for block in facts.table_rows:
+        row = {"op": "delete_table_row", "block": block, "row": ""}
+        if (found := named_row(row, facts, said)) is not row:
+            return found
+    # No table holds such a row: the call ends with a question, not with a table less.
+    heard = " ".join(re.findall(r"\w+", said))[-60:]
+    return {"op": "delete_table_row", "block": start, "row": heard or "?"}
+
+
+LOOK_WORDS = {
+    "bold": r"dam|bold",
+    "italic": r"nghieng|italic",
+    "underline": r"gach|underline",
+    "align": r"can|giua|align|center|le",
+}
+
+
+COLOR_NAMED = re.compile(
+    r"\b(?:màu|mau|color|xanh|đỏ|vàng|trắng|đen|tím|cam|hồng|nâu|xám|red|blue|green|"
+    r"yellow|white|black)\b|#[0-9a-f]{6}",
+    re.I,
+)
+
+
+def asked_look(op, said):
+    """A look with only what the message names, when it names any of it.
+
+    "In nghiêng dòng trò chơi" also centred the row, as the message before had asked for
+    another one (measured 2026-12-31).
+    """
+    plain = fold(said)
+    if op.get("op") == "style_shape" and "color" in op and not COLOR_NAMED.search(said):
+        # "Nổi bật hơn" put blue letters on a dark green page: the colors of the design
+        # stay unless the user names one (measured 2026-12-31).
+        left = {key: value for key, value in op.items() if key != "color"}
+        op = left if {"bold", "italic", "underline", "size", "align"} & {*left} else op
+    held = [key for key in LOOK_WORDS if key in op]
+    named = [key for key in held if re.search(rf"\b(?:{LOOK_WORDS[key]})\b", plain)]
+    if not str(op.get("op")).startswith("style_") or not named:
+        return op
+    return {key: value for key, value in op.items() if key not in held or key in named}
+
+
+LOOKS_NAMED = re.compile(
+    r"\b(?:mau|nen|to|nho|co|font|chu|vien|ke|khung|color|size|border|"
+    + "|".join(LOOK_WORDS.values())
+    + r")\b"
+)
+
+
+def look_in_place(ops, said):
+    """Whether a plan gives only looks although the message names none."""
+    return (
+        bool(ops)
+        and all(str(op.get("op")).startswith("style_") for op in ops)
+        and not LOOKS_NAMED.search(fold(said))
+    )
+
+
+def styled_row(op, facts, said):
+    """A look for the row the user named, not for the whole table or the name above it.
+
+    "Tô đậm dòng tiêu đề của bảng" was planned for the whole table, "dòng tiêu đề cột" for the
+    title of the sheet (measured 2026-12-31).
+    """
+    plain = fold(said)
+    if op.get("op") == "style_cells":
+        head = facts.heads.get(op.get("sheet"))
+        rows = set(re.findall(r"\d+", str(op.get("area"))))
+        titles = re.search(r"\b(?:tieu de|ten|dau) (?:\w+ )?cot\b", plain)
+        if titles and head and rows == {"1"} and head != 1:
+            return {**op, "area": re.sub(r"\d+", str(head), op["area"])}
+        return op
+    rows = facts.table_rows.get(op.get("block")) or ()
+    named = str(op.get("row") or op.get("text") or "").strip()
+    if op.get("op") != "style_block" or not rows or named:
+        return op
+    if not re.search(r"\b(?:dong|hang|row)\b", plain):
+        return op
+    row = None
+    if re.search(r"\b(?:tieu de|dau|header|first)\b", plain):
+        row = rows[0]
+    elif re.search(r"\b(?:cuoi|last)\b", plain):
+        row = rows[-1]
+    if row:
+        return {**op, "row": " | ".join(" ".join(cell.split()) for cell in row)}
+    asked = {"op": "delete_table_row", "block": op["block"], "row": ""}
+    found = named_row(asked, facts, said)["row"]
+    return {**op, "row": found} if found else op
+
+
+def everywhere(op, said):
+    """A replacement without its limit when the user's whole message is "đổi A thành B".
+
+    "Đổi mùng 5 thành mùng 6" was planned for the first of two places (measured 2026-12-31).
+    """
+    found = re.fullmatch(
+        r"\W*(?:hay |hãy |giup |giúp |toi |tôi )*(?:doi|sua|thay|change) (.{1,60}?) "
+        r"(?:thanh|bang|sang|to|into) (.{1,60}?)(?: (?:di|nhe|giup toi|nha))?\W*",
+        fold(said).strip(),
+    )
+    if op.get("op") != "find_replace" or not op.get("limit") or not found:
+        return op
+    if found[1] not in fold(str(op.get("find"))) or re.search(
+        r"\b(?:o|cua|trong|dau|cuoi|chi|first|last|in|of)\b", found[1]
+    ):
+        return op
+    return {key: value for key, value in op.items() if key != "limit"}
+
+
+def whole_moves(ops, said):
+    """A part that is copied and then deleted in its old place, copied as a whole.
+
+    "Chuyển mục lưu ý lên trước" copied the heading alone and deleted the section with its
+    four lines (measured 2026-12-31).
+    """
+    copies = [op for op in ops if op.get("op") == "copy_block"]
+    gone = [op for op in ops if op.get("op") == "delete_block"]
+    if len(copies) != 1 or len(gone) != 1 or not MOVES.search(fold(said)):
+        return ops
+    (copy,), (cut,) = copies, gone
+    start, last = cut.get("start"), cut.get("end", cut.get("start"))
+    after = copy.get("after")
+    if copy.get("start") != start or not all(isinstance(n, int) for n in (last, start)):
+        return ops
+    if (
+        copy.get("end", start) == last
+        or isinstance(after, int)
+        and start <= after <= last
+    ):
+        return ops
+    return [{**op, "end": last} if op is copy else op for op in ops]
+
+
+ROMAN = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII")
+NUMBERED = re.compile(
+    r"^\s*(?P<mark>[IVX]+|\d{1,2})(?P<rest>[.)]\s*)(?P<name>.+)$", re.S
+)
+
+
+def _numbered_again(order, facts):
+    """set_text operations that count the headings on in their new order, or none.
+
+    ``order`` is the heading blocks of the numbered sections as they are to stand.
+    """
+    marks = [NUMBERED.match(str(facts.places[block])) for block in order]
+    roman = all(mark and mark["mark"] in ROMAN for mark in marks)
+    wanted = [ROMAN[n] if roman else str(n + 1) for n in range(len(order[:12]))]
+    if len(order) > 12 or not all(marks):
+        return []
+    if sorted(mark["mark"] for mark in marks) != sorted(wanted):
+        return []
+    return [
+        {
+            "op": "set_text",
+            "where": {"block": block},
+            "text": f"{number}{mark['rest']}{mark['name']}",
+        }
+        for block, number, mark in zip(order, wanted, marks)
+        if mark["mark"] != number
+    ]
+
+
+def moved_section(ops, facts, said):
+    """The plan for "chuyển mục A lên trước mục B" from the sections of the file itself.
+
+    The planner moved a heading without its lines, and put it under the heading of the other
+    section (measured 2026-12-31).
+    """
+    spoken = " ".join(re.findall(r"\w+", fold(said)))
+    kinds = {op.get("op") for op in ops}
+    if (
+        not kinds <= {"copy_block", "delete_block", "set_text"}
+        or "copy_block" not in kinds
+    ):
+        return ops
+    found = re.search(
+        r"\b(?:chuyen|dua|dem|doi|keo|move|put)\b(.*?)\b(truoc|sau|before|after)\b(.*)",
+        spoken,
+    )
+    if not found:
+        return ops
+
+    def named(words):
+        """The one section whose heading, without its number, stands in ``words``."""
+        held = []
+        for first, last, heading in facts.sections:
+            mark = NUMBERED.match(str(heading))
+            name = " ".join(re.findall(r"\w+", fold(mark["name"] if mark else heading)))
+            if name and re.search(rf"\b{re.escape(name)}\b", words):
+                held.append((first, max(facts.places) if last is None else last))
+        return held[0] if len(held) == 1 else None
+
+    part, goal = named(found[1]), named(found[3])
+    if (
+        not part
+        or not goal
+        or part[0] <= goal[0] <= part[1]
+        or goal[0] <= part[0] <= goal[1]
+    ):
+        return ops
+    before = found[2] in ("truoc", "before")
+    after = goal[0] - 1 if before else goal[1]
+    if after < 0:
+        return ops
+    order = [
+        s[0] for s in facts.sections if NUMBERED.match(str(s[2])) and s[0] != part[0]
+    ]
+    if goal[0] in order and NUMBERED.match(str(facts.places[part[0]])):
+        order.insert(order.index(goal[0]) + (not before), part[0])
+    return [
+        *(_numbered_again(order, facts) if order else []),
+        {"op": "copy_block", "start": part[0], "end": part[1], "after": after},
+        {"op": "delete_block", "start": part[0], "end": part[1]},
+    ]
+
+
+def new_table_column(ops, facts):
+    """A new column of a Word table with the values that belong into it.
+
+    "Thêm cột người phụ trách" wrote the title of the column into every row, and once more
+    with a rewrite of each row (measured 2026-12-31).
+    """
+    adds = [op for op in ops if op.get("op") == "add_table_column"]
+    if len(adds) != 1 or adds[0].get("block") not in facts.table_rows:
+        return ops
+    (add,) = adds
+    rows, title = facts.table_rows[add["block"]], plain(str(add.get("header")))
+    values = [str(value) for value in add.get("values") or ()]
+    if values and len(values) == len(rows) and plain(values[0]) == title:
+        values.pop(0)
+    values = [
+        "" if plain(value) == title else value for value in values[: len(rows) - 1]
+    ]
+    values += [""] * (len(rows) - 1 - len(values))
+    # The planner filled the new column with the text of the column beside it.
+    values = [
+        "" if plain(value) in {plain(cell) for cell in row} else value
+        for value, row in zip(values, rows[1:])
+    ]
+    left = []
+    for op in ops:
+        if op.get("op") != "set_table_row" or op.get("block") != add["block"]:
+            left.append(op)
+            continue
+        wide, given = len(rows[0]), [str(value) for value in op.get("values") or ()]
+        number = next(
+            (
+                n
+                for n, row in enumerate(rows)
+                if given and plain(row[0]) == plain(given[0])
+            ),
+            None,
+        )
+        if number and len(given) > wide and plain(given[wide]) != title:
+            values[number - 1] = given[wide]
+        same = number is not None and [plain(v) for v in given[:wide]] == [
+            plain(cell) for cell in rows[number]
+        ]
+        if not same and number != 0:
+            left.append({**op, "values": given[:wide]})
+    return [{**op, "values": values} if op is add else op for op in left]
+
+
+MERGES = re.compile(
+    r"\b(?:gop|ghep|nhap|merge|join|combine)\b.*?\b(?:trang|slide|slides|pages?)\b(?: so)? "
+    r"(\d{1,2})\D{1,20}?(\d{1,2})\b"
+)
+
+
+def merged_pages(ops, facts, said):
+    """The plan that puts the list of one page under that of another and drops the page.
+
+    "Gộp trang 2 và 3" deleted two pages and wrote over a third (measured 2026-12-31).
+    """
+    found = MERGES.search(fold(said))
+    if not found or any(op.get("op") == "style_shape" for op in ops):
+        return ops
+    first, second = sorted(int(number) - 1 for number in found.groups())
+    texts = [facts.places.get((page, "ph1")) for page in (first, second)]
+    if first == second or not all(texts):
+        return ops
+    title = str(facts.places.get((second, "ph0")) or "").strip()
+    lines = [texts[0].rstrip(), *([f"{title}:"] if title else []), texts[1].strip()]
+    return [
+        {
+            "op": "set_shape_text",
+            "slide": first,
+            "shape": "ph1",
+            "text": "\n".join(lines),
+        },
+        {"op": "delete_slide", "at": second},
+    ]
+
+
+def sorted_in_place(ops, said):
+    """Rows sorted where they stand, not in a copy of them on a new sheet.
+
+    "Sắp xếp các khoản chi phí" was planned as a new sheet of links that no sort may touch
+    (measured 2026-12-31).
+    """
+    kinds = [op.get("op") for op in ops]
+    if sorted(kinds) != ["add_sheet", "sort_rows"]:
+        return ops
+    if re.search(r"\b(?:sheet|trang tinh|bang moi|ban sao|copy)\b", fold(said)):
+        return ops
+    new, sort = sorted(ops, key=lambda op: op["op"])
+    if sort.get("sheet") != new.get("name"):
+        return ops
+    links = [
+        re.fullmatch(
+            r"=\s*(?:'([^']+)'|(\w+))!\$?([A-Z]{1,3})\$?(\d+)", str(value).strip()
+        )
+        for row in new.get("rows") or ()
+        for value in row
+        if str(value).strip()[:1] == "="
+    ]
+    places = {(link[1] or link[2], link[3]) for link in links if link}
+    rows = sorted(int(link[4]) for link in links if link)
+    if not all(links) or len(places) != 1 or len(rows) < 2:
+        return ops
+    if rows != list(range(rows[0], rows[-1] + 1)):
+        return ops
+    ((sheet, column),) = places
+    return [
+        {**sort, "sheet": sheet, "column": column, "first": rows[0], "last": rows[-1]}
+    ]
+
+
+def row_not_whole_table(ops, facts, said):
+    """The one row the message names, where the plan deletes the table that holds it.
+
+    "Xóa hoạt động trao quà" took the heading and all five rows (measured 2026-12-31).
+    """
+    spoken = " ".join(re.findall(r"\w+", fold(said)))
+    found = re.search(r"\b(?:bo|xoa|cat|go|delete|remove)\b (.+)", spoken)
+    if not found or re.search(r"\b(?:bang|muc|phan|table|section|cot)\b", found[1]):
+        return ops
+    words = set(found[1].split()) - {
+        "di",
+        "dong",
+        "hang",
+        "giup",
+        "toi",
+        "cho",
+        "nhe",
+        "row",
+    }
+    whole = [
+        {"op": "delete_table_row", "block": block, "row": str(row[0])}
+        for block, rows in facts.table_rows.items()
+        for row in rows[1:]
+        if row
+        and len(words) > 1
+        and words <= set(re.findall(r"\w+", fold(str(row[0]))))
+    ]
+    kinds = {op.get("op") for op in ops}
+    if len(whole) == 1 and kinds == {"delete_block"}:
+        # Its name says which row; lines elsewhere that also speak of gifts stay.
+        return whole
+    changed = []
+    for op in ops:
+        first = op.get("start")
+        tables = [
+            block
+            for block in facts.table_rows
+            if op.get("op") == "delete_block"
+            and type(first) is int
+            and first <= block <= op.get("end", first)
+        ]
+        rows = [
+            (block, str(row[0]))
+            for block in tables
+            for row in facts.table_rows[block][1:]
+            if row
+            and len(words) > 1
+            and words <= set(re.findall(r"\w+", fold(str(row[0]))))
+        ]
+        if len(tables) == 1 and len(rows) == 1:
+            block, name = rows[0]
+            op = {"op": "delete_table_row", "block": block, "row": name}
+        changed.append(op)
+    return changed
+
+
+def named_column(ops, facts, said):
+    """The plan that deletes the one column of a Word table which the message names.
+
+    "Bỏ cột Sản phẩm, kết quả" was planned as deleting every row by its cell in that column
+    (measured 2026-12-31).
+    """
+    kinds = {op.get("op") for op in ops}
+    if not kinds or not kinds <= {"delete_table_row", "set_table_row"}:
+        return ops
+    spoken = " ".join(re.findall(r"\w+", fold(said)))
+    if not re.search(
+        r"\b(?:bo|xoa|cat|go|delete|remove)\b.*\b(?:cot|column)\b", spoken
+    ):
+        return ops
+    blocks = {op.get("block") for op in ops}
+    found = [
+        (block, str(title))
+        for block in blocks
+        for title in (facts.table_rows.get(block) or [()])[0]
+        if (name := " ".join(re.findall(r"\w+", fold(str(title)))))
+        and re.search(rf"\b(?:cot|column)\b.*\b{re.escape(name)}\b", spoken)
+    ]
+    if len(found) != 1:
+        return ops
+    return [{"op": "delete_table_column", "block": found[0][0], "header": found[0][1]}]
+
+
+def renumbered(ops, facts):
+    """Headings with one number each: "1. I. MỤC TIÊU" loses the old one (2026-12-31).
+
+    The titles over them, which had no number, get none.
+    """
+    double, plain_ones = {}, []
+    for number, op in enumerate(ops):
+        where = op.get("where") if type(op.get("where")) is dict else {}
+        held = str(facts.places.get(where.get("block")) or "")
+        new = NUMBERED.match(str(op.get("text") or ""))
+        if op.get("op") != "set_text" or not held or not new:
+            continue
+        if new["name"].strip() != held.strip():
+            continue
+        old = NUMBERED.match(held)
+        if old:
+            double[number] = f"{new['mark']}{new['rest']}{old['name']}"
+        else:
+            plain_ones.append(number)
+    if not double:
+        return ops
+    return [
+        {**op, "text": double[number]} if number in double else op
+        for number, op in enumerate(ops)
+        if number not in plain_ones
+    ]
+
+
+def after_section(ops, facts):
+    """A new numbered heading goes behind the lines of the section before it.
+
+    "Thêm mục VI. Kinh phí" put it right under the heading of V, whose own lines then stood
+    under VI (measured 2026-12-31).
+    """
+    ends = {
+        first: max(facts.places) if last is None else last
+        for first, last, heading in facts.sections
+        if NUMBERED.match(str(heading))
+    }
+    ways = {}
+    for op in ops:
+        if op.get("op") != "add_paragraph_like":
+            continue
+        at = op.get("after")
+        if type(at) is not int or at < 0:
+            at = (
+                (op.get("src") or {}).get("block")
+                if type(op.get("src")) is dict
+                else None
+            )
+        if at in ends and NUMBERED.match(str(op.get("text") or "")):
+            mark = NUMBERED.match(str(facts.places[at]))["mark"]
+            same = (mark in ROMAN) == (NUMBERED.match(op["text"])["mark"] in ROMAN)
+            if same:
+                ways[at] = ends[at]
+    return [
+        {**op, "after": ways[op["after"]]}
+        if op.get("op") == "add_paragraph_like" and op.get("after") in ways
+        else op
+        for op in ops
+    ]
+
+
+def one_unit(op, facts):
+    """A chart of the cells from the first one on that share its unit.
+
+    The chart of the costs also held kilograms, a price and a percentage (2026-12-31).
+    """
+    if op.get("op") == "sort_rows":
+        # The costs were sorted among kilograms, a price and a percentage (2026-12-31).
+        area = {key: f"{op['column']}{op[key]}" for key in ("first", "last")}
+        as_chart = {**op, "op": "add_chart", "values": ":".join(area.values())}
+        kept = one_unit({**as_chart, "labels": as_chart["values"]}, facts)["values"]
+        return {**op, "last": int(re.search(r"\d+$", kept)[0])}
+    if op.get("op") != "add_chart":
+        return op
+    cells = {
+        address: value
+        for (sheet, address), value in facts.cells.items()
+        if sheet == op["sheet"]
+    }
+    units = [
+        re.match(r"[A-Z]+", address)[0]
+        for address, value in cells.items()
+        if isinstance(value, str) and fold(value).strip() in ("don vi", "dvt", "unit")
+    ]
+    first, last = op["values"].split(":")
+    column, start = re.match(r"([A-Z]+)(\d+)", first).groups()
+    end = re.search(r"\d+", last)[0]
+    if len(units) != 1 or not last.startswith(column) or start == end:
+        return op
+    unit = cells.get(f"{units[0]}{start}")
+    stop = int(start)
+    while stop < int(end) and cells.get(f"{units[0]}{stop + 1}") == unit:
+        stop += 1
+    if unit is None or stop == int(start):
+        return op
+    return {
+        **op,
+        **{key: re.sub(r"\d+$", str(stop), op[key]) for key in ("labels", "values")},
+    }
+
+
+def column_not_row(op, facts, said):
+    """A column to delete, planned as the row with the title of that column."""
+    if op.get("op") != "delete_table_row" or not re.search(
+        r"\b(?:cot|column)\b", fold(said)
+    ):
+        return op
+    rows = facts.table_rows.get(op.get("block")) or ()
+    titles = [str(cell) for cell in rows[0]] if rows else []
+    named = [title for title in titles if plain(title) == plain(str(op.get("row")))]
+    if len(named) != 1:
+        return op
+    return {"op": "delete_table_column", "block": op["block"], "header": named[0]}
+
+
+SPLITS = re.compile(
+    r"\b(?:tach|chia|split)\b(?: \w+){0,3}? (?:trang|slide|page)(?: so)? (\d{1,2})"
+    r"(?: \w+){0,3}? (?:hai|2|two)\b"
+)
+
+
+def split_page(ops, facts, said):
+    """The plan that shares the list of one page between it and a new page behind it.
+
+    The planner wrote the second half on a new page and left it on the first page as well
+    (measured 2026-12-31).
+    """
+    found = SPLITS.search(fold(said))
+    page = int(found[1]) - 1 if found else None
+    lines = str(facts.places.get((page, "ph1")) or "").split("\n")
+    lines = [line for line in lines if line.strip()]
+    if not found or len(lines) < 2:
+        return ops
+    new = {
+        op.get("shape"): str(op.get("text") or "")
+        for op in ops
+        if op.get("op") == "set_shape_text" and op.get("slide") == page + 1
+    }
+    title = str(facts.places.get((page, "ph0")) or "").strip()
+    named = new.get("ph0", "").strip() or f"{title} (tiếp)"
+    taken = {plain(line) for line in new.get("ph1", "").split("\n") if line.strip()}
+    moved = [line for line in lines if plain(line) in taken]
+    stays = [
+        line
+        for line in lines
+        if line not in moved and plain(line.rstrip(": ")) != plain(named.rstrip(": "))
+    ]
+    if not moved or not stays:
+        half = (len(lines) + 1) // 2
+        stays, moved, named = lines[:half], lines[half:], f"{title} (tiếp)"
+
+    def write(slide, shape, text):
+        """One text of a page."""
+        return {"op": "set_shape_text", "slide": slide, "shape": shape, "text": text}
+
+    return [
+        {"op": "duplicate_slide", "from": page},
+        write(page, "ph1", "\n".join(stays)),
+        *([write(page + 1, "ph0", named)] if title else []),
+        write(page + 1, "ph1", "\n".join(moved)),
+    ]
+
+
+def repeated_rows(ops, facts, said):
+    """New rows that repeat rows the sheet already has, two or more of them.
+
+    "Sắp xếp các khoản chi phí" put every row in a second time (measured 2026-12-31).
+    """
+    if re.search(r"\b(?:sao chep|chep|nhan doi|lap lai|copy|repeat)\b", fold(said)):
+        return []
+    names = {
+        (sheet, plain(value))
+        for (sheet, cell), value in facts.cells.items()
+        if isinstance(value, str) and re.fullmatch(r"[A-B]\d+", cell)
+    }
+    found = []
+    for op in ops:
+        values = [v for v in op.get("values") or () if re.search(r"[^\W\d]", str(v))]
+        if op.get("op") in ("insert_row", "append_row") and values:
+            if (op.get("sheet"), plain(str(values[0]))) in names:
+                found.append(op)
+    return found if len(found) > 1 else []
+
+
+def said_places(op, said, count):
+    """The one move of a page with the places the message itself gives.
+
+    "Lên đầu" was planned as the second page: the planner kept the cover first (2026-12-31).
+    """
+    plain = fold(said)
+    if re.search(r"\b(?:bia|sau|truoc|after|before)\b", plain):
+        return op
+    page = re.search(
+        r"\b(?:trang|slide) (?:so )?(\d{1,2}|cuoi(?: cung)?|dau(?: tien)?)\b", plain
+    )
+    goal = re.search(
+        r"\b(?:len|ve|ra|xuong|toi|to) (?:the |tan )?(dau|tren cung|cuoi|duoi cung|first|last)\b",
+        plain,
+    )
+    if not page or not goal:
+        return op
+    last = count - 1
+    first = goal[1] in ("dau", "tren cung", "first")
+    start = {"c": last, "d": 0}.get(page[1][0])
+    start = int(page[1]) - 1 if start is None else start
+    if not 0 <= start <= last:
+        return op
+    return {**op, "from": start, "to": 0 if first else last}
+
+
+def one_move(ops, said, count=0):
+    """The plan without the moves by which the planner made room for the one the user asked for.
+
+    "Chuyển trang cuối lên đầu" was planned as 5 to 1, then 4 to 5, 3 to 4 and 2 to 3: the
+    other pages move by themselves, and page 4 came first (measured 2026-12-31).
+    """
+    if not ops or any(op.get("op") != "move_slide" for op in ops):
+        return ops
+    if len(ops) == 1:
+        return [said_places(ops[0], said, count)] if count else ops
+    plain = fold(said)
+    if len(MOVES.findall(plain)) > 1 or re.search(
+        r"(?:,|;| va | con )\s*(?:trang|slide)", plain
+    ):
+        return ops
+    places = [(op.get("from"), op.get("to")) for op in ops]
+    if any(not isinstance(number, int) for place in places for number in place):
+        return ops
+    (start, end), rest = places[0], places[1:]
+    low, high = min(start, end), max(start, end)
+    step = 1 if end < start else -1
+    if all(
+        a == b or b - a == step and low <= a <= high and low <= b <= high
+        for a, b in rest
+    ):
+        return one_move(ops[:1], said, count)
+    return ops
 
 
 def slide_order(ops, facts, said):
@@ -1809,11 +3120,136 @@ def misnumbered(ops, facts, said):
         for op in ops
         if op.get("op") in ("set_shape_text", "delete_slide")
     }
+    used |= {
+        place[0]
+        for op in ops
+        if op.get("op") == "find_replace" and op.get("find")
+        for place, text in facts.places.items()
+        if isinstance(place, tuple) and str(op["find"]) in str(text)
+    }
     if len(counted) == 1 and used and slides and isinstance(min(slides, key=str), int):
         number = counted.pop()
         if number - 1 in slides and number - 1 not in used:
             found.append(("slide", number, number - 1, min(used)))
     return found
+
+
+def on_page_that_fits(ops, copy, facts):
+    """A new page copied from the nearest page that has the boxes the plan writes into.
+
+    "Thêm trang câu hỏi thường gặp" copied a page of cards and wrote into a list that this
+    page has not, so the program failed (measured 2026-12-31).
+    """
+    source = copy["from"]
+    labels = {
+        op.get("shape")
+        for op in ops
+        if op.get("op") == "set_shape_text"
+        and op.get("slide") == source + 1
+        and str(op.get("text") or "").strip()
+    }
+    others = {op.get("op") for op in ops} - {"duplicate_slide", "set_shape_text"}
+    if others or all((source, label) in facts.places for label in labels):
+        return ops
+    pages = {place[0] for place in facts.places if isinstance(place, tuple)}
+    fits = [
+        page for page in pages if all((page, label) in facts.places for label in labels)
+    ]
+    if not fits:
+        return ops
+    page = min(fits, key=lambda number: (abs(number - source), -number))
+    made = []
+    for op in ops:
+        if op is copy:
+            op = {**op, "from": page}
+        elif op.get("slide") == source + 1:
+            if (page, op.get("shape")) not in facts.places:
+                # The plan emptied a box that only the page it had copied has.
+                continue
+            op = {**op, "slide": page + 1}
+        elif isinstance(op.get("slide"), int):
+            # Pages after the new one count one more.
+            was = op["slide"] - (op["slide"] > source + 1)
+            op = {**op, "slide": was + (was > page)}
+        made.append(op)
+    return made
+
+
+def new_page(ops, facts, said):
+    """The plan for a page the user asked for, without what it took over from its model page.
+
+    The copy kept the old title, or had the new title once more as its first point, and the
+    old points stood under the new ones (measured 2026-12-31).
+    """
+    copies = [op for op in ops if op.get("op") == "duplicate_slide"]
+    if len(copies) != 1 or COPIES.search(fold(said)):
+        return ops
+    source = copies[0].get("from")
+    if not isinstance(source, int):
+        return ops
+    ops = on_page_that_fits(ops, copies[0], facts)
+    source = next(op for op in ops if op.get("op") == "duplicate_slide")["from"]
+    if (source, "ph1") not in facts.places:
+        return ops
+    page = [op for op in ops if op.get("slide") == source + 1]
+    titles = [op for op in page if op.get("shape") == "ph0"]
+    bodies = [op for op in page if op.get("shape") == "ph1"]
+    lines = [op for op in page if op.get("op") == "set_slide_text"]
+    if len(titles) > 1 or len(bodies) > 1 or len(lines) > 1 or not bodies + lines:
+        return ops
+    body = (bodies or lines)[0]
+    if body in lines:
+        text = [str(line) for line in body.get("lines") or ()]
+    else:
+        text = str(body.get("text") or "").split("\n")
+
+    def bare(line):
+        return fold(str(line)).strip(" -•*:.")
+
+    old = {bare(line) for line in str(facts.places[(source, "ph1")]).split("\n")}
+    old |= {bare(facts.places.get((source, "ph0"), ""))}
+    old |= {bare(op.get("text")) for op in titles}
+    own = [line for line in text if line.strip() and bare(line) not in old]
+    made = []
+    if not titles and len(own) > 1 and len(own[0]) <= 60:
+        title = own.pop(0).strip(" -•*:")
+        made = [
+            {"op": "set_shape_text", "slide": source + 1, "shape": "ph0", "text": title}
+        ]
+    if not own:
+        return ops
+    made.append(
+        {
+            "op": "set_shape_text",
+            "slide": source + 1,
+            "shape": "ph1",
+            "text": "\n".join(own),
+        }
+    )
+    left = []
+    for op in ops:
+        if op is body:
+            left += made
+        elif op not in lines:
+            left.append(op)
+    return left
+
+
+def bare_copies(ops, said):
+    """Slides copied without a word of their own although the user asked for no copy.
+
+    "tạo thêm slide về giá bánh" only copied the page of the menu (measured 2026-12-30).
+    """
+    if COPIES.search(fold(said)):
+        return []
+    written = {op.get("slide") for op in ops}
+    return [
+        op["from"]
+        for op in ops
+        if op.get("op") == "duplicate_slide"
+        and isinstance(op.get("from"), int)
+        and op["from"] + 1 not in written
+    ]
 
 
 def plan_notes(ops, facts, words, said=""):
@@ -1822,6 +3258,44 @@ def plan_notes(ops, facts, words, said=""):
         f"- {place_name(place)} KHÔNG chứa chữ cần đổi; chữ đó nằm ở "
         + ", ".join(place_name(holder) for holder in holders[:3])
         for place, holders in wrong_places(ops, facts, words)
+    ]
+    if NEW_COLUMN.search(fold(said)) and facts.widths:
+        if not any(op.get("op") == "add_column" for op in ops):
+            sheet, wide = next(iter(facts.widths.items()))
+            notes.append(
+                "- người dùng xin THÊM MỘT CỘT mới: kế hoạch phải có add_column; ô của cột mới "
+                f"là cột {column_name(wide + 1)} (sheet “{sheet}”), không ghi đè cột cũ"
+            )
+    if empty_new_column(ops, said):
+        sheet = ops[0].get("sheet")
+        letters = column_name(facts.widths.get(sheet, 0) + 1)
+        notes.append(
+            "- người dùng còn cho chữ để GHI vào cột mới: giữ add_column và thêm set_cell cho "
+            f"đúng dòng được nêu; cột mới là cột {letters}, ví dụ cell “{letters}<row n>”"
+        )
+    notes += [
+        f"- khối [{block}] là BẢNG và người dùng xin thêm một dòng của bảng: dùng "
+        "add_table_row với values theo thứ tự các cột, không dùng add_paragraph_like"
+        for block in loose_rows(ops, facts, said)
+    ]
+    notes += [
+        f"- khối [{start}] là một dòng TRỐNG, xóa nó không bỏ được gì: xóa đúng khối có chữ "
+        "người dùng nêu; nếu đó là một dòng của BẢNG thì dùng delete_table_row"
+        for start in empty_deletions(ops, facts, said)
+    ]
+    notes += [
+        f"- bảng ở khối [{block}] không có dòng nào chứa “{row}”: ghi đúng chữ của dòng đó"
+        for block, row in lost_table_rows(ops, facts)
+    ]
+    notes += [
+        f"- delete_row ở row {row} xóa dòng “{label}”, dòng này người dùng không nhắc tới: "
+        "xem lại đúng dòng cần xóa"
+        for row, label in unasked_deletions(ops, facts, said)
+    ]
+    notes += [
+        f"- khối [{block}] là BẢNG, set_text không ghi được vào bảng: dùng find_replace với "
+        "đúng chữ của một ô"
+        for block in whole_tables(ops, facts)
     ]
     notes += [
         f"- kế hoạch xóa slide [{slide}] nhưng người dùng nêu tên slide [{named}] để xóa"
@@ -1862,10 +3336,21 @@ def plan_notes(ops, facts, words, said=""):
         f"{block - 1 if side == 'trên' else block}, nhưng kế hoạch đặt ở chỗ khác"
         for side, block in misplaced_lines(ops, facts, said)
     ]
+    notes += [
+        f"- kế hoạch chỉ nhân đôi slide [{number}]: người dùng muốn một trang MỚI, nên thêm "
+        f"set_shape_text cho slide [{number + 1}] (bản sao): ph0 là tiêu đề mới, mỗi khung "
+        "thân là nội dung mới; chỗ thiếu thông tin thì ghi “……”"
+        for number in bare_copies(ops, said)
+    ]
     if blank_rows(ops, said):
         notes.append(
             "- kế hoạch chèn dòng trống mà người dùng không yêu cầu: bỏ thao tác đó; thêm "
-            "cột thì dùng add_column với công thức theo {row}"
+            "cột thì dùng add_column với công thức theo {row}, hoặc add_table_column ở bảng Word"
+        )
+    if repeated_rows(ops, facts, said):
+        notes.append(
+            "- kế hoạch chèn lại các dòng đã có sẵn trong sheet: bỏ các thao tác đó; muốn đổi "
+            "thứ tự dòng thì dùng sort_rows"
         )
     if added_beside_delete(ops, said):
         notes.append(

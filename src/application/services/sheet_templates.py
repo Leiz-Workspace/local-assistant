@@ -35,6 +35,11 @@ from src.application.services import (
 )
 from src.application.services.document_templates import supported_date
 from src.application.services.sheet_values import Results
+from src.application.services.stated_details import (
+    coming_months,
+    coming_quarters,
+    looks_back,
+)
 from src.application.services.file_claim_guard import fold
 from src.application.services.office_plan_contract import column_letters
 from src.application.services.vietnamese_money import AMOUNT, amounts
@@ -483,6 +488,57 @@ def spans(source):
     return min(LONGEST_SPAN, max(days, default=0))
 
 
+QUARTERS_ASKED = re.compile(
+    r"(?<!\w)qu[ýy] (?P<first>[1-4]|iv|i{1,3})"
+    r"(?:(?P<to>,| ?-| và| đến| tới) ?(?P<last>[1-4]|iv|i{1,3}))?(?![\w])",
+    re.IGNORECASE,
+)
+HALF_YEAR = re.compile(r"(?<!\w)(?:6|sáu) tháng (đầu|cuối) năm(?!\w)", re.IGNORECASE)
+ONE_MONTH = re.compile(r"Tháng (\d{1,2})")
+
+
+def asked_months(source):
+    """The months of the quarters or the half year a request is for; empty for a whole year."""
+    months = set()
+    for half in HALF_YEAR.findall(source):
+        months |= set(range(1, 7) if half.lower() == "đầu" else range(7, 13))
+    for match in QUARTERS_ASKED.finditer(source):
+        first, last = (
+            int(ARABIC.get(name.lower(), name)) if name else None
+            for name in (match["first"], match["last"])
+        )
+        quarters = {first, last or first}
+        if last and match["to"].strip() in ("-", "đến", "tới"):
+            quarters = set(range(first, last + 1))
+        months |= {month for q in quarters for month in range(3 * q - 2, 3 * q + 1)}
+    named = re.findall(r"\bthang (1[0-2]|0?[1-9])\b", fold(source))
+    return months if {int(month) for month in named} <= months else set()
+
+
+def for_months(template, source):
+    """The template with only the months asked for, where a sheet has a row for each month.
+
+    Live 2026-12-30: a plan "quý I" came with the rows of the twelve months.
+    """
+    months = asked_months(source)
+
+    def shortened(sheet):
+        rows = sheet["rows"].get("fixed") or []
+        found = [
+            ONE_MONTH.fullmatch(str(cell))
+            for row in rows
+            for cell in list(row.get("cells", {}).values())[:1]
+        ]
+        if len(found) != 12 or len(rows) != 12 or not all(found):
+            return sheet
+        kept = [row for row, one in zip(rows, found) if int(one[1]) in months]
+        return {**sheet, "rows": {**sheet["rows"], "fixed": kept}}
+
+    if not months:
+        return template
+    return {**template, "sheets": [shortened(sheet) for sheet in template["sheets"]]}
+
+
 def in_months(source):
     """The months of the years the user speaks of: "5 năm" is a loan of 60 months."""
     # Not "9%/năm", which is a rate.
@@ -548,6 +604,7 @@ UNIT = re.compile(
     re.IGNORECASE,
 )
 ROMAN = {"1": "i", "2": "ii", "3": "iii", "4": "iv"}
+ARABIC = {roman: number for number, roman in ROMAN.items()}
 MONTHLY = re.compile(
     r"(\d+(?:[.,]\d+)?) ?% ?(?:/|(?:mot|moi|hang|theo|cho mot) )? ?thang\b"
 )
@@ -774,7 +831,13 @@ class Cleaner:
 
     def period(self, value):
         """The time a sheet is for; the year may be the current one when only a month is said."""
-        words, year = plain_words(value), str(self.today.year)
+        # "Quý I" is the first quarter, written the way the user may have done.
+        words = re.sub(
+            r"\bquy (iv|i{1,3})\b",
+            lambda match: f"quy {ARABIC[match[1]]}",
+            " ".join(plain_words(value)),
+        ).split()
+        year = str(self.today.year)
         years = [word for word in words if re.fullmatch(r"(?:19|20)\d\d", word)]
         if not set(years) <= self.words | {year, str(self.today.year + 1)}:
             return None
@@ -784,7 +847,13 @@ class Cleaner:
         numbers = [word for word in words if word.isdigit() and word not in years]
         if len(numbers) != len(named) or not all(named):
             return None
-        return value if named or set(years) & self.words else None
+        if not named and not set(years) & self.words:
+            return None
+        if looks_back(self.source):
+            return value
+        # On 30/12/2026 a family budget for "tháng 1" was one of January 2026.
+        value = coming_months(value, self.source, self.today)
+        return coming_quarters(value, self.source, self.today)
 
     def times(self, unit, number):
         """Whether the user speaks of this month, quarter or day, not only of its number."""
@@ -793,7 +862,7 @@ class Cleaner:
         if (
             re.search(said, self.said)
             or unit == "quy"
-            and f"quy {ROMAN.get(number)}" in self.said
+            and re.search(rf"\bquy {ROMAN.get(number)}\b", self.said)
         ):
             return True
         # "12/2026" and "15/1/2027" name the month without the word.
@@ -906,6 +975,45 @@ def places(template):
     return "\n".join(lines)
 
 
+def place_names(template):
+    """The columns, single values, rows and lines of a template, each name once."""
+    names = []
+    for sheet in template["sheets"]:
+        names += [
+            " ".join(filter(None, (column.get("group"), column["title"])))
+            for column in sheet["columns"]
+            if column.get("kind") != "index"
+        ]
+        names += [item["label"] for item in sheet.get("inputs", ())]
+        names += [
+            str(next(iter(row.get("cells", {}).values()), ""))
+            for row in sheet["rows"].get("fixed", ())
+        ]
+        names += [total["label"] for total in sheet.get("totals", ())]
+    return [name for name in dict.fromkeys(names) if name.strip()]
+
+
+# With their accents: "Thứ hai" and "Chỉ số" are neither.
+MONEY_IN = re.compile(r"\b(?:thu|doanh thu|bán hàng|doanh số)\b")
+MONEY_OUT = re.compile(r"\b(?:chi|chi phí|giá vốn)\b(?! tiết| nhánh)")
+
+
+def one_way(template, request):
+    """Whether a template sums only what goes out, or comes in, and the user names both.
+
+    The takings of four weeks stood as costs above the rent, and all were one total (2026-12-30).
+    """
+    said = request.lower()
+    if not (MONEY_IN.search(said) and MONEY_OUT.search(said)):
+        return False
+    # Only a table named for one side: a payroll is about neither.
+    name, places = template["name"].lower(), "\n".join(place_names(template)).lower()
+    return bool(
+        (MONEY_IN.search(name) and not MONEY_OUT.search(f"{name}\n{places}"))
+        or (MONEY_OUT.search(name) and not MONEY_IN.search(f"{name}\n{places}"))
+    )
+
+
 def contents(template, values):
     """Everything the user gave that stands in the sheets, a line for each input and row."""
     lines = []
@@ -995,6 +1103,37 @@ def accented(text):
     return set(re.findall(r"[^\W_]+", text.casefold()))
 
 
+def has_place(template, phrase):
+    """Whether a column or an input of the template already holds what CORE called missing.
+
+    "Cột số người" and "tiền mừng" of a guest list were, and the list was made without the
+    template, with guests nobody named (2026-12-30).
+    """
+    said = plain_words(phrase)
+    if said[:1] == ["cot"]:
+        said = said[1:]
+    names = [
+        " ".join(plain_words(field.get("title") or field.get("label")))
+        for sheet in template["sheets"]
+        for field in (*asked_columns(sheet), *asked_inputs(sheet))
+    ]
+    if len(said) > 1 and any(f" {' '.join(said)} " in f" {one} " for one in names):
+        return True
+    # "Toán và văn hệ số 2" is what the inputs "Hệ số môn Toán" wait for.
+    waited = [
+        word
+        for sheet in template["sheets"]
+        for item in sheet.get("inputs", ())
+        for word in item.get("said", ())
+    ]
+    figures = any(word[0].isdigit() for word in said)
+    if figures and any(f" {word} " in f" {' '.join(said)} " for word in waited):
+        return True
+    # "Trả đều hằng tháng" is what "Lịch trả góp đều hằng tháng" is for.
+    whole = iter(plain_words(f"{template['name']} {template['use']}"))
+    return len(said) > 2 and not figures and all(word in whole for word in said)
+
+
 def has_rate(template, phrase):
     """Whether a rate of the user has its column or input: "hoa hồng 5%" is no missing line."""
     if "%" not in phrase:
@@ -1005,10 +1144,46 @@ def has_rate(template, phrase):
         for sheet in template["sheets"]
         for field in (*asked_columns(sheet), *asked_inputs(sheet))
     ]
-    return bool(said) and any(
-        kind in ("percent", "rate") and said <= set(plain_words(title))
+    if not said:
+        return False
+    # "Chi nguyên liệu bằng 35% doanh thu" has its place under "Hoặc bằng % doanh thu".
+    rates = [
+        set(plain_words(title)) - {"hoac", "bang", "ty", "le"}
         for kind, title in fields
-    )
+        if kind in ("percent", "rate")
+    ]
+    return any(said <= title or title and title <= said for title in rates)
+
+
+def is_listed(phrase, request=""):
+    """Whether a phrase is the user's own list or the file itself, which no column has to name.
+
+    "Doanh thu tuần 1 là 18 triệu, tuần 2 21 triệu" are rows; "excel lịch chạy bộ 8 tuần" is all.
+    """
+    words = plain_words(phrase)
+    # "Theo từng tháng" and "tính ngày kết thúc" are needs, though such words start a file too.
+    orders = {"lap", "lam", "tao", "bang", "quan"}
+    named = bool(words) and (words[0] in orders or bool(set(words) & ABOUT_FILE))
+    # "Được bao nhiêu" asks for the result, which every table that takes the figures has.
+    asks = {
+        "duoc",
+        "bao",
+        "nhieu",
+        "la",
+        "het",
+        "ra",
+        "tat",
+        "ca",
+        "tong",
+        "cong",
+        "tien",
+    }
+    # So does "cái nào rẻ hơn" of a table that sets the choices beside each other.
+    said = " ".join(words)
+    better = re.search(r"\b(?:cai|ben|loai|cach|phuong an) nao\b.*\bhon\b", said)
+    opens = bool(words) and " ".join(plain_words(request)).startswith(said)
+    several = "%" not in phrase and len(amounts(phrase)) > 1
+    return named or opens or bool(better) or set(words) <= asks or several
 
 
 def names_file(template, values, phrase):
@@ -1021,6 +1196,20 @@ def names_file(template, values, phrase):
     return making or bool(set(words) & ABOUT_FILE)
 
 
+SHARE_SAID = re.compile(r"(?<![\d.,])(\d{1,2}(?:[.,]\d{1,3})?) ?%")
+COUNT_SAID = re.compile(r"(\d{1,2}) [^\W\d_]+(?: [^\W\d_]+)?")
+
+
+def own_rates(template):
+    """The rates in percent the inputs of a template hold, and what any of them add up to."""
+    sums = {0.0}
+    for sheet in template["sheets"]:
+        for item in sheet.get("inputs", ()):
+            if item.get("kind") == "rate" and type(item.get("value")) in (int, float):
+                sums |= {round(one + 100 * item["value"], 4) for one in sums}
+    return sums - {0.0}
+
+
 def truly_missing(template, values, phrases, source=""):
     """The phrases whose figures or words are not in the sheets after all.
 
@@ -1029,9 +1218,17 @@ def truly_missing(template, values, phrases, source=""):
     """
     text, held = contents(template, values), held_figures(values)
     paid = [item for item in priced_counts(source) if item[-1] in held]
-    kept = []
+    kept, rates = [], own_rates(template)
+    rows = {len(part["rows"]) for part in values["sheets"].values()}
     for phrase in phrases:
         said = set(plain_words(phrase))
+        if share := SHARE_SAID.search(phrase):
+            # "Trừ bảo hiểm 10,5%" is the 9,5% and the 1% the payroll counts with.
+            if round(float(share[1].replace(",", ".")), 4) in rates:
+                continue
+        if (count := COUNT_SAID.fullmatch(phrase.strip())) and int(count[1]) in rows:
+            # "3 người" are the three rows.
+            continue
         figures = {float(a) for a in amounts(phrase)} | in_months(phrase)
         there = accented(phrase) <= accented(text)
         if fold(phrase) == phrase.casefold():
@@ -1071,6 +1268,31 @@ def added(cleaner, column, amounts_given, values):
     return sum(parts) if parts else None
 
 
+def without_twice(inputs, sheet, request):
+    """Empty the inputs that repeat an amount said once; the label nearest its words keeps it.
+
+    "Mỗi tháng 5 triệu trong 12 tháng" was the first deposit too, 65 million in all for 60.
+    """
+    labels = {item["key"]: item["label"] for item in sheet.get("inputs", ())}
+    money = {
+        item["key"] for item in sheet.get("inputs", ()) if item.get("kind") == "money"
+    }
+    for value in {inputs[key] for key in money if inputs.get(key)}:
+        keys = [key for key in inputs if key in money and inputs[key] == value]
+        said = [m for m in AMOUNT.finditer(request) if value in amounts(m[0])]
+        if len(keys) < 2 or len(said) != 1:
+            continue
+        around = request[max(0, said[0].start() - 25) : said[0].end() + 15]
+        words = set(plain_words(around))
+        shares = {key: len(words & set(plain_words(labels[key]))) for key in keys}
+        best = max(keys, key=shares.get)
+        if list(shares.values()).count(shares[best]) > 1:
+            continue
+        for key in keys:
+            if key != best:
+                inputs[key] = None
+
+
 def clean_values(template, raw, source, given, today, request=None):
     """The answer of CORE without the facts nobody gave: (values, how many were dropped).
 
@@ -1091,6 +1313,7 @@ def clean_values(template, raw, source, given, today, request=None):
             item["key"]: cleaner.held(item, part["inputs"].get(item["key"]))
             for item in (asked_inputs(sheet) if "inputs" in part else ())
         }
+        without_twice(inputs, sheet, request)
         for item in sheet.get("inputs", ()):
             value = inputs.get(item["key"])
             words, unit = other_unit(item, value, request)
@@ -1127,6 +1350,7 @@ def clean_values(template, raw, source, given, today, request=None):
             cleaner.without_repeats(clean, columns)
             cleaner.with_plain_unit(clean, columns)
             without_money_counts(clean, columns, request)
+            without_own_product(clean, request)
             kept = [v for v in clean.values() if v is not None]
             if len(kept) == 1 and is_total(kept[0]):
                 continue
@@ -1152,6 +1376,19 @@ def clean_values(template, raw, source, given, today, request=None):
     values["left"] = without_place(values["left"], told, request)
     values["left"] = not_repeated(template, values)
     return values, cleaner.dropped
+
+
+def without_own_product(row, request):
+    """Empty the cell that repeats a price times a count which both stand in the row.
+
+    "900 km" a month at "120 đồng một km" filled their two cells and once more 108.000 of other
+    costs, so the electric bike cost twice what it does (2026-12-30).
+    """
+    for price, count, _, total in priced_counts(request):
+        if {price, count} <= {v for v in row.values() if type(v) in (int, float)}:
+            for key, value in row.items():
+                if type(value) in (int, float) and value == total:
+                    row[key] = None
 
 
 def names_out_of_inputs(template, values, source):
@@ -1323,6 +1560,38 @@ def lost_names(template, values, source):
         ):
             lost.append(clause_.strip())
     return lost
+
+
+def one_sided(template, values):
+    """Whether a table made to compare got one offer alone, or the same amounts on both sides.
+
+    Three internet plans became three goods of "Nhà cung cấp 1", which was the cheapest every
+    time, and nothing was worked out for the year (2026-12-30).
+    """
+    for sheet in template["sheets"]:
+        money = [
+            column["key"]
+            for column in asked_columns(sheet)
+            if column.get("kind") in ("money", "number")
+        ]
+        rows = [
+            [row[key] for key in money if row.get(key) is not None]
+            for row in values["sheets"][sheet["id"]]["rows"]
+        ]
+        rows = [row for row in rows if row]
+        if len(rows) > 1 and all(len(row) > 1 and len(set(row)) == 1 for row in rows):
+            # The same plans as "Kỳ trước" and "Kỳ này", with no difference in any row.
+            return True
+        sides = {}
+        for column in asked_columns(sheet):
+            if column.get("group") and column.get("kind") == "money":
+                sides.setdefault(column["title"], []).append(column["key"])
+        for keys in sides.values():
+            rows = values["sheets"][sheet["id"]]["rows"]
+            filled = {key for row in rows for key in keys if row.get(key) is not None}
+            if len(keys) > 2 and len(filled) == 1:
+                return True
+    return False
 
 
 def mostly_unplaced(template, values, none, least=3):
@@ -1656,6 +1925,8 @@ def lost_measures(template, values, request):
     empty, held = set(), set()
     for sheet in template["sheets"]:
         rows = values["sheets"][sheet["id"]]["rows"]
+        # "3 người" are the three rows, not the empty "Số người phụ thuộc".
+        held.add(str(len(rows)))
         for row in rows:
             for value in row.values():
                 held.update(re.findall(r"\d+", str(value)))
@@ -1674,6 +1945,63 @@ def lost_measures(template, values, request):
 
 # ---------------------------------------------------------------------------------------------
 # Writing the workbook.
+
+
+COUNTED = re.compile(r"(?<![\d.,/-])(\d{2,6})\s+([^\W\d_]+)")
+NO_COUNT = frozenset(
+    "nghin ngan trieu ty dong d vnd k ngay thang nam tuan gio phut quy den toi".split()
+)
+
+
+def lost_counts(values, request):
+    """The numbers of things the user gave that stand in no cell: "200 cái".
+
+    A count under a title that has not the user's word for it was lost without a word.
+    """
+    held = held_figures(values)
+    text = " ".join(str(item) for item in values["left"])
+    for part in values["sheets"].values():
+        held.add(float(len(part["rows"])))
+        for value in (
+            *part["inputs"].values(),
+            *(v for r in part["rows"] for v in r.values()),
+        ):
+            if isinstance(value, str):
+                text += f" {value}"
+    noted = {float(figure) for figure in re.findall(r"\d+", text)}
+    return list(
+        dict.fromkeys(
+            match[0]
+            for match in COUNTED.finditer(request)
+            if fold(match[2]) not in NO_COUNT and float(match[1]) not in held | noted
+        )
+    )
+
+
+def without_held(values, phrases):
+    """The phrases said to have no cell without those whose figures all stand in the cells."""
+    held, kept = held_figures(values), []
+    # "Báo mặt hàng nào dưới 100" is the limit above the table.
+    inputs = {
+        float(value)
+        for part in values["sheets"].values()
+        for value in part["inputs"].values()
+        if isinstance(value, (int, float)) and value > 1
+    }
+    for part in values["sheets"].values():
+        for row in part["rows"]:
+            for value in row.values():
+                if isinstance(value, str):
+                    held |= {float(figure) for figure in re.findall(r"\d+", value)}
+    for phrase in phrases:
+        if any(round(12 * rate, 6) / 100 in held for rate in monthly_rates(phrase)):
+            # "Lãi 0,5% một tháng" stands as 6% a year.
+            continue
+        said = [float(f) for f in re.findall(r"(?<![\d.,])\d+(?![\d.,%])", phrase)]
+        placed = said and set(said) <= inputs
+        if "%" in phrase or not placed and (len(said) < 2 or not set(said) <= held):
+            kept.append(phrase)
+    return kept
 
 
 def quoted(name):

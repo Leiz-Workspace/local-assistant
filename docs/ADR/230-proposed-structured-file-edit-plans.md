@@ -161,8 +161,8 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
-| `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
+| `apps/harness/edit_plan_tool.py` | `a320cfd59fa7f810b726ec5b478f750e5294e4e4c84311ad8573d94767145e6d` |
+| `src/application/services/edit_plan_contract.py` | `507f2e42d5be3c1da90eca63aff0c4b666e5c7603b429b8d8c30b4bdb06e9750` |
 
 | Chuẩn tắc | SHA-256 |
 |---|---|
@@ -383,8 +383,8 @@ khi đoạn đích nằm trong dàn ý.
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
-| `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
+| `apps/harness/edit_plan_tool.py` | `a320cfd59fa7f810b726ec5b478f750e5294e4e4c84311ad8573d94767145e6d` |
+| `src/application/services/edit_plan_contract.py` | `507f2e42d5be3c1da90eca63aff0c4b666e5c7603b429b8d8c30b4bdb06e9750` |
 
 | Chuẩn tắc | SHA-256 |
 | Corpus | `2c34d30fb8526ab071a0ca270e0a7c831fec43e4bd72dfb1124c3e377ae29af1` |
@@ -502,8 +502,8 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r5 \
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
-| `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
+| `apps/harness/edit_plan_tool.py` | `a320cfd59fa7f810b726ec5b478f750e5294e4e4c84311ad8573d94767145e6d` |
+| `src/application/services/edit_plan_contract.py` | `507f2e42d5be3c1da90eca63aff0c4b666e5c7603b429b8d8c30b4bdb06e9750` |
 
 | Chuẩn tắc | SHA-256 |
 | Corpus | `ea142536f5debea2948978aa565da9cf91cc7071e15e07b2e50da8b4f69298b1` |
@@ -657,8 +657,8 @@ Sáu tệp mới, domain mới so với r1–r6 (lớp vẽ, quán nước mía,
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
-| `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
+| `apps/harness/edit_plan_tool.py` | `a320cfd59fa7f810b726ec5b478f750e5294e4e4c84311ad8573d94767145e6d` |
+| `src/application/services/edit_plan_contract.py` | `507f2e42d5be3c1da90eca63aff0c4b666e5c7603b429b8d8c30b4bdb06e9750` |
 
 ### 13.2 Môi trường
 
@@ -757,8 +757,8 @@ Ngoài bảng: `benchmarks/file_code/scorer.py` giữ nguyên byte r1 (theo ghim
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
-| `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
+| `apps/harness/edit_plan_tool.py` | `a320cfd59fa7f810b726ec5b478f750e5294e4e4c84311ad8573d94767145e6d` |
+| `src/application/services/edit_plan_contract.py` | `507f2e42d5be3c1da90eca63aff0c4b666e5c7603b429b8d8c30b4bdb06e9750` |
 
 ### 14.2 Môi trường
 
@@ -872,10 +872,10 @@ Những bẫy từng làm hỏng các vòng trước được giữ lại: mục
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
-| `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
+| `apps/harness/edit_plan_tool.py` | `a320cfd59fa7f810b726ec5b478f750e5294e4e4c84311ad8573d94767145e6d` |
+| `src/application/services/edit_plan_contract.py` | `507f2e42d5be3c1da90eca63aff0c4b666e5c7603b429b8d8c30b4bdb06e9750` |
 | `src/application/services/file_turn_answer.py` | `15ca94e4d50850557c8d64ccd28cdf50af413894929a5053386c7852e5a82d8b` |
-| `scripts/code_sandbox_lib/aevra_office.py` | `c5ca045d4acb0ee07940092467853b163520dd32fd3a0833fec5fea7298d5cbc` |
+| `scripts/code_sandbox_lib/aevra_office.py` | `7048aa268ffd532772525e5d006d02d5db08f4bf5c0f55052e9baef75576beb2` |
 
 Vòng này ghim thêm `file_turn_answer.py` và `aevra_office.py`, vì cả hai thuộc phần được đo.
 
@@ -1004,11 +1004,11 @@ Bẫy giữ lại: mục cuối đứng ngay trên một dòng rời (FD-03), ha
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
-| `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
+| `apps/harness/edit_plan_tool.py` | `a320cfd59fa7f810b726ec5b478f750e5294e4e4c84311ad8573d94767145e6d` |
+| `src/application/services/edit_plan_contract.py` | `507f2e42d5be3c1da90eca63aff0c4b666e5c7603b429b8d8c30b4bdb06e9750` |
 | `src/application/services/file_turn_answer.py` | `15ca94e4d50850557c8d64ccd28cdf50af413894929a5053386c7852e5a82d8b` |
 | `src/application/services/file_edit_intent.py` | `c18f8c185e668afbf3cd1d48365c9831998bf6d06454128acd18785574b0ce86` |
-| `scripts/code_sandbox_lib/aevra_office.py` | `c5ca045d4acb0ee07940092467853b163520dd32fd3a0833fec5fea7298d5cbc` |
+| `scripts/code_sandbox_lib/aevra_office.py` | `7048aa268ffd532772525e5d006d02d5db08f4bf5c0f55052e9baef75576beb2` |
 
 `agent_loop.py`, `tool_registry.py` và `routes.py` cũng thuộc sóng 5. Chúng dùng chung cho nhiều phần khác của ứng dụng nên được ghim bằng commit đo, không ghim digest ở đây.
 

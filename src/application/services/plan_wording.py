@@ -35,6 +35,25 @@ TO_DO_CELL = re.compile(
 )
 MONEY_UNIT = re.compile(r"\d ?(?:đ|đồng|vnđ|vnd|nghìn|ngàn|triệu)(?!\w)", re.IGNORECASE)
 OPEN = re.compile(r"…|\.{3}|_{3}|\[[^\[\]\n]{2,40}\]")
+
+
+def without_repeated_lines(lines, source):
+    """The lines without those written before in the same list, unless the user wrote it twice.
+
+    Seven lines of the plan of a birthday stood twice in one list (2026-12-30). A dotted line
+    and a line of one or two words may come back.
+    """
+    kept, seen, said = [], set(), fold(source)
+    for line in lines:
+        words = re.findall(r"\w+", fold(line)) if isinstance(line, str) else []
+        key = " ".join(words)
+        if len(words) > 2 and key in seen and said.count(fold(line).strip(" .;")) < 2:
+            continue
+        seen.add(key)
+        kept.append(line)
+    return kept
+
+
 ASIDE = re.compile(r"[ \t]*\((?P<note>[^()\n]{4,160})\)")
 FILL = r"\b(?:dien|bo sung|cap nhat|chinh sua|thay|xac nhan|kiem tra)\b"
 # "(Người dùng cần điền ngày cụ thể)" speaks to the author, never to the reader of the file.
@@ -118,7 +137,7 @@ RELATIVE = re.compile(
 NOTICE = re.compile(r"\b(?:thong bao|giay moi|thu moi|cong van|thu ngo)\b")
 # These files are made of times the planner is asked to propose.
 SCHEDULE = re.compile(
-    r"\b(?:noi quy|quy dinh|quy che|quy trinh|ke hoach|lich|chuong trinh|tien do|lo trinh|"
+    r"\b(?:noi quy|quy dinh|quy che|quy trinh|ke hoach|(?<!du )(?<!thanh )lich(?! su\b)|chuong trinh|tien do|lo trinh|"
     r"thoi gian bieu|thoi khoa bieu)\b"
 )
 
@@ -171,6 +190,11 @@ def without_asides(text, request):
 # "Người dùng cần điền các thông tin này dựa trên chương trình thực tế" ended 3 of 17 files
 # (measured 2026-12-27). A rule may tell users of a room what to do, so it needs a cue.
 TELLS_AUTHOR = re.compile(
+    # "Lưu ý: Tất cả các con số cụ thể ... đều cần được điền chính xác từ sổ sách" ended a
+    # report, and "Lưu ý rằng các chi tiết cụ thể ... cần được điền thêm" opened a plan.
+    r"^luu y\b.{0,160}\bcan (?:duoc |phai )?(?:dien|bo sung|cap nhat|nhap)\b"
+    r"|^(?:tat ca )?(?:cac |nhung )(?:con so|so lieu|chi tiet)\b.{0,160}\bcan (?:duoc |phai )?"
+    r"(?:dien|bo sung|nhap)\b|"
     rf"^(?:luu y:? ?)?(?:rang )?(?:nguoi (?:dung|soan)|vui long|hay|ban)(?: (?:can|vui long|nen|hay))?\b"
     rf".{{0,40}}{FILL}.*\b(?:(?:cac )?thong tin (?:nay|tren|con thieu|con trong)|"
     r"(?:muc|o|cho|dong|phan) (?:con )?trong|bang tren|(?:tep|tai lieu|ke hoach|mau) nay)\b"
@@ -206,6 +230,43 @@ GUIDE = re.compile(
 )
 
 
+# "[Năm Hiện Tại]" stood on the cover of a yearly report, and the harness knows the year.
+THIS_YEAR = re.compile(
+    r"\[\s*(năm )?(?:hiện tại|hiện hành|nay|này)\s*\]", re.IGNORECASE
+)
+
+
+# "Năm [Năm]" does not say which one: the place stays open, without the brackets.
+OPEN_YEAR = re.compile(r"\b(năm)\s*\[\s*năm[^\]\d]{0,20}\]", re.IGNORECASE)
+
+
+def with_this_year(text, today):
+    """``text`` with the current year where the planner left a place for it."""
+
+    def year(match):
+        said = re.search(r"\bnăm\s*$", match.string[: match.start()], re.IGNORECASE)
+        if not match[1] and not said:
+            return match[0]
+        return str(today.year) if said else f"năm {today.year}"
+
+    return OPEN_YEAR.sub(r"\1 ……", THIS_YEAR.sub(year, text))
+
+
+# "Lưu ý: Các thông tin về giá cả, tỷ giá ... cần được cập nhật từ nguồn dữ liệu chính thức"
+# stood in the steps for taking goods into a store, which give no price.
+LIVE_FIGURES = re.compile(
+    r"^luu y\b.*\bcan (?:duoc )?(?:cap nhat|kiem tra|lay) (?:lai )?(?:tu|theo) (?:cac )?"
+    r"nguon (?:du lieu |thong tin )?chinh (?:thuc|thong)\b"
+)
+
+
+# "Vì yêu cầu bảo mật ..., các chi tiết như địa chỉ cụ thể ... không được đưa vào văn bản này."
+LEFT_OUT = re.compile(
+    r"\b(?:chi tiet|thong tin|dia chi|so dien thoai)\b.*\b(?:khong|chua) duoc "
+    r"(?:dua|ghi|neu|the hien) (?:vao |trong |o )(?:van ban|tai lieu|tep|file|ban) nay\b"
+)
+
+
 def without_doubts(text, request):
     """``text`` without the sentences that say a detail of the file must be checked again.
 
@@ -217,7 +278,13 @@ def without_doubts(text, request):
     if UNSURE_CELL.search(fold(text.strip())):
         return "………………"
     parts = re.split(r"(?<=[.!?])([ \t]+|\n+)", text)
-    patterns = [UNSURE_SENTENCE, UNSURE_PLACE, NOT_IN_REQUEST]
+    patterns = [
+        UNSURE_SENTENCE,
+        UNSURE_PLACE,
+        NOT_IN_REQUEST,
+        LIVE_FIGURES,
+        LEFT_OUT,
+    ]
     if not GUIDE.search(fold(request)):
         patterns.append(TELLS_AUTHOR)
     kept = [
@@ -975,8 +1042,21 @@ PERSON_TITLE = re.compile(
 )
 # These requests are about made-up people.
 MADE_UP = re.compile(
-    r"\b(?:vi du|tinh huong|bai tap|cau chuyen|truyen|kich ban|minh hoa|de thi|tieu luan|"
+    r"\b(?:ví dụ|tình huống|bài tập|câu chuyện|truyện|kịch bản|minh h[oọ][aạ]|đề thi|tiểu luận|"
+    r"dữ liệu mẫu|giả lập|giả sử|giả định|tự đặt|tự nghĩ)\b"
+)
+# The same words in a request typed without marks.
+MADE_UP_PLAIN = re.compile(
+    r"\b(?:(?<!don )vi du|tinh huong|bai tap|cau chuyen|(?<!tuyen )(?<!di )(?<!gia )truyen"
+    r"(?! (?:thong|hinh|thanh|dat|mau|nhiem|tai|nghe))|kich ban|minh hoa|de thi|tieu luan|"
     r"du lieu mau|gia lap|gia su|tu dat|tu nghi)\b"
+)
+# "có ảnh minh họa" asks for a picture, not for an example.
+PICTURED = re.compile(
+    r"\b(?:ảnh|hình|hình vẽ|tranh|đồ|sơ đồ|video|clip|anh|hinh|hinh ve|tranh|do|so do)"
+    r"(?: (?:để|de|dùng|dung))? minh h(?:[oọ][aạ])\b|"
+    r"\bminh h[oọ][aạ] (?:bằng|bang) (?:\w+ )?(?:ảnh|hình|tranh|đồ|anh|hinh|tranh|do)\b|"
+    r"\b(?:có|co|kèm|kem|thêm|them) minh h[oọ][aạ]\b"
 )
 OPEN_NAME = "………………"
 
@@ -1005,8 +1085,16 @@ def _people(text, source):
 
 
 def names_made_up_people(request):
-    """True for a request whose people are examples, such as an exercise or a story."""
-    return bool(MADE_UP.search(fold(request))) or "giả định" in request.lower()
+    """True for a request whose people are examples, such as an exercise or a story.
+
+    Read with its marks. Without them "truyền thông" and "tuyên truyền" were a story, "gia sư"
+    was "giả sử", and "có ảnh minh họa" made a deck an example, so no check looked at what was
+    made up in it (2026-12-30).
+    """
+    text = PICTURED.sub(" ", unicodedata.normalize("NFC", request).lower())
+    if text.isascii():
+        return bool(MADE_UP_PLAIN.search(text))
+    return bool(MADE_UP.search(text))
 
 
 # A turn that read sources mostly writes about real people, so fewer words ask for made-up ones
@@ -1029,7 +1117,7 @@ def wants_made_up_people(request):
     plain = fold(request)
     if text.isascii():
         return bool(
-            MADE_UP.search(plain) and not re.search(r"\btruyen\b", plain)
+            names_made_up_people(request) and not re.search(r"\btruyen\b", plain)
         ) or bool(WRITES_TALE.search(plain))
     return bool(EXAMPLES.search(text) or WRITES_TALE.search(plain))
 
@@ -1255,6 +1343,24 @@ def proposed_duties(blocks, source):
                     # "; " parts the items in the note for the answer.
                     found.setdefault(name, said.replace(";", ",")[:PLACE_CHARS])
     return list(found.values())
+
+
+COUNTED_TITLE = re.compile(
+    r"^(?P<count>\d{1,2}) (?!(?:ngày|tháng|năm|giờ|phút|giây|tuần|đêm|triệu|tỷ|nghìn|người|"
+    r"lớp|quý)\b)(?P<rest>[^\W\d_].*)$",
+    re.IGNORECASE,
+)
+
+
+def with_right_count(title, points):
+    """A slide title without a number its points do not come to.
+
+    A slide has room for six points: "8 Tác hại chính cần biết" stood over six of them.
+    """
+    match = COUNTED_TITLE.match(title.strip())
+    if not match or len(points) < 2 or int(match["count"]) == len(points):
+        return title
+    return match["rest"][0].upper() + match["rest"][1:]
 
 
 def rewrite(value, change):

@@ -525,7 +525,7 @@
    "id": "muc-tieu-tiet-kiem",
    "name": "Bảng mục tiêu tiết kiệm",
    "group": "Cá nhân, gia đình",
-   "use": "tiết kiệm cho nhiều mục tiêu: mua xe, du lịch, quỹ dự phòng; mỗi tháng cần để dành bao nhiêu",
+   "use": "tiết kiệm cho một hay nhiều mục tiêu: mua xe, du lịch, quỹ dự phòng; mỗi tháng cần để dành bao nhiêu, để dành đều thì mấy tháng đủ",
    "editions": [
     "ca_nhan"
    ],
@@ -582,6 +582,23 @@
         "thang"
        ],
        "total": true
+      },
+      {
+       "key": "du",
+       "title": "Định để dành mỗi tháng",
+       "kind": "money",
+       "total": true
+      },
+      {
+       "key": "du_thang",
+       "title": "Số tháng để đủ",
+       "kind": "int",
+       "width": 10,
+       "formula": "IF({du}<=0,\"\",ROUNDUP(MAX(0,{can}-{co})/{du},0))",
+       "when": [
+        "can",
+        "du"
+       ]
       },
       {
        "key": "ty",
@@ -1990,6 +2007,379 @@
     }
    ]
   },
-  {"id": "lich-uong-thuoc", "name": "Lịch uống thuốc", "group": "Cá nhân, gia đình", "use": "nhắc uống thuốc theo đơn: tên thuốc, liều sáng trưa chiều tối, số ngày, ngày hết thuốc", "editions": ["ca_nhan"], "sheets": [{"id": "u", "name": "Uống thuốc", "title": "LỊCH UỐNG THUỐC", "inputs": [{"key": "ai", "label": "Người uống", "kind": "text"}], "notes": ["Ghi đúng theo đơn của bác sĩ; không tự đổi liều."], "columns": [{"key": "stt", "title": "STT", "kind": "index"}, {"key": "ten", "title": "Tên thuốc", "width": 28}, {"key": "sang", "title": "Sáng", "kind": "number", "width": 8}, {"key": "trua", "title": "Trưa", "kind": "number", "width": 8}, {"key": "chieu", "title": "Chiều", "kind": "number", "width": 8}, {"key": "toi", "title": "Tối", "kind": "number", "width": 8}, {"key": "ngay", "title": "Mỗi ngày", "kind": "number", "width": 9, "formula": "{sang}+{trua}+{chieu}+{toi}", "when": ["ten"]}, {"key": "an", "title": "Trước hay sau ăn", "kind": "choice", "width": 14, "options": ["Trước ăn", "Sau ăn", "Lúc đói", "Trước khi ngủ"]}, {"key": "tu", "title": "Từ ngày", "kind": "date"}, {"key": "so", "title": "Số ngày uống", "kind": "int", "width": 9}, {"key": "het", "title": "Uống đến ngày", "kind": "date", "formula": "{tu}+{so}-1", "when": ["tu", "so"]}, {"key": "can", "title": "Số viên cần", "kind": "number", "width": 10, "formula": "{ngay}*{so}", "when": ["so"]}, {"key": "ghi_chu", "title": "Ghi chú", "width": 24}], "rows": {"open": 12}}]}
+  {
+   "id": "lich-uong-thuoc",
+   "name": "Lịch uống thuốc",
+   "group": "Cá nhân, gia đình",
+   "use": "nhắc uống thuốc theo đơn: tên thuốc, liều sáng trưa chiều tối, số ngày, ngày hết thuốc",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "u",
+     "name": "Uống thuốc",
+     "title": "LỊCH UỐNG THUỐC",
+     "inputs": [
+      {
+       "key": "ai",
+       "label": "Người uống",
+       "kind": "text"
+      }
+     ],
+     "notes": [
+      "Ghi đúng theo đơn của bác sĩ; không tự đổi liều."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Tên thuốc",
+       "width": 28
+      },
+      {
+       "key": "sang",
+       "title": "Sáng",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "trua",
+       "title": "Trưa",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "chieu",
+       "title": "Chiều",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "toi",
+       "title": "Tối",
+       "kind": "number",
+       "width": 8
+      },
+      {
+       "key": "ngay",
+       "title": "Mỗi ngày",
+       "kind": "number",
+       "width": 9,
+       "formula": "{sang}+{trua}+{chieu}+{toi}",
+       "when": [
+        "ten"
+       ]
+      },
+      {
+       "key": "an",
+       "title": "Trước hay sau ăn",
+       "kind": "choice",
+       "width": 14,
+       "options": [
+        "Trước ăn",
+        "Sau ăn",
+        "Lúc đói",
+        "Trước khi ngủ"
+       ]
+      },
+      {
+       "key": "tu",
+       "title": "Từ ngày",
+       "kind": "date"
+      },
+      {
+       "key": "so",
+       "title": "Số ngày uống",
+       "kind": "int",
+       "width": 9
+      },
+      {
+       "key": "het",
+       "title": "Uống đến ngày",
+       "kind": "date",
+       "formula": "{tu}+{so}-1",
+       "when": [
+        "tu",
+        "so"
+       ]
+      },
+      {
+       "key": "can",
+       "title": "Số viên cần",
+       "kind": "number",
+       "width": 10,
+       "formula": "{ngay}*{so}",
+       "when": [
+        "so"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 24
+      }
+     ],
+     "rows": {
+      "open": 12
+     }
+    }
+   ]
+  },
+  {
+   "id": "ke-hoach-tang-deu",
+   "name": "Kế hoạch tăng đều từng kỳ",
+   "group": "Cá nhân, gia đình",
+   "use": "mỗi tuần, mỗi tháng, mỗi năm tăng hoặc giảm đều mấy phần trăm so với kỳ trước: mục tiêu doanh số, quãng đường chạy bộ, tiền thuê nhà, số trang đọc",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "k",
+     "name": "Kế hoạch",
+     "title": "KẾ HOẠCH TĂNG ĐỀU TỪNG KỲ",
+     "inputs": [
+      {
+       "key": "gi",
+       "label": "Con số theo dõi"
+      },
+      {
+       "key": "dv",
+       "label": "Đơn vị của con số",
+       "kind": "short"
+      },
+      {
+       "key": "loai",
+       "label": "Mỗi kỳ là: ngày, tuần, tháng, năm",
+       "kind": "short"
+      },
+      {
+       "key": "dau",
+       "label": "Con số của kỳ đầu",
+       "kind": "number"
+      },
+      {
+       "key": "r",
+       "label": "Mức tăng mỗi kỳ",
+       "kind": "rate"
+      },
+      {
+       "key": "n",
+       "label": "Số kỳ",
+       "kind": "int"
+      }
+     ],
+     "charts": [
+      {
+       "type": "line",
+       "title": "Con số từng kỳ",
+       "names": "ky",
+       "values": [
+        "so"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "ky",
+       "title": "Kỳ",
+       "kind": "short",
+       "width": 12,
+       "formula": "IF({#}<={$n},IF({$loai}=\"\",\"Kỳ\",{$loai})&\" \"&{#},\"\")"
+      },
+      {
+       "key": "so",
+       "title": "Kế hoạch",
+       "kind": "number",
+       "width": 14,
+       "formula": "ROUND({$dau}*(1+{$r})^({#}-1),2)",
+       "when": [
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "them",
+       "title": "Tăng so với kỳ trước",
+       "kind": "number",
+       "width": 14,
+       "formula": "{so}-{so:prev}",
+       "when": [
+        "ky"
+       ],
+       "first": "0"
+      },
+      {
+       "key": "that",
+       "title": "Thực hiện",
+       "kind": "number",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "ty",
+       "title": "Đạt",
+       "kind": "percent",
+       "width": 10,
+       "formula": "IF({so}=0,\"\",{that}/{so})",
+       "when": [
+        "ky",
+        "that"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 24
+      }
+     ],
+     "rows": {
+      "count": "n",
+      "else": 12,
+      "most": 120
+     }
+    }
+   ]
+  },
+  {
+   "id": "so-sanh-chi-phi-su-dung",
+   "name": "So sánh chi phí mua và sử dụng",
+   "group": "Cá nhân, gia đình",
+   "use": "nên mua cái nào: giá mua cộng chi phí dùng hằng tháng sau nhiều năm của xe điện và xe xăng, máy lạnh, tủ lạnh, máy in",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "s",
+     "name": "So sánh",
+     "title": "SO SÁNH CHI PHÍ MUA VÀ SỬ DỤNG",
+     "unit": true,
+     "inputs": [
+      {
+       "key": "nam",
+       "label": "Số năm sử dụng để so sánh",
+       "kind": "number"
+      },
+      {
+       "key": "dv",
+       "label": "Đơn vị của mức dùng (km, kWh, trang)",
+       "kind": "short"
+      }
+     ],
+     "marks": [
+      {
+       "column": "kl",
+       "if": "{kl}=\"Rẻ nhất\"",
+       "color": "green"
+      }
+     ],
+     "notes": [
+      "Tổng chi phí = giá mua + (mức dùng một tháng × chi phí một đơn vị + chi phí khác một tháng) × 12 × số năm."
+     ],
+     "charts": [
+      {
+       "type": "column",
+       "title": "Tổng chi phí",
+       "names": "ten",
+       "values": [
+        "tong"
+       ]
+      }
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Phương án",
+       "width": 26
+      },
+      {
+       "key": "gia",
+       "title": "Giá mua",
+       "kind": "money"
+      },
+      {
+       "key": "dung",
+       "title": "Mức dùng một tháng",
+       "kind": "number",
+       "width": 12
+      },
+      {
+       "key": "don",
+       "title": "Chi phí một đơn vị dùng",
+       "kind": "money",
+       "width": 13
+      },
+      {
+       "key": "khac",
+       "title": "Chi phí khác một tháng",
+       "kind": "money",
+       "width": 13
+      },
+      {
+       "key": "thang",
+       "title": "Chi phí dùng một tháng",
+       "kind": "money",
+       "formula": "{dung}*{don}+{khac}",
+       "when": [
+        "ten"
+       ]
+      },
+      {
+       "key": "sd",
+       "title": "Chi phí dùng cả thời gian",
+       "kind": "money",
+       "formula": "{thang}*12*{$nam}",
+       "when": [
+        "thang",
+        "$nam"
+       ]
+      },
+      {
+       "key": "tong",
+       "title": "Tổng chi phí",
+       "kind": "money",
+       "formula": "{gia}+{sd}",
+       "when": [
+        "gia",
+        "sd"
+       ]
+      },
+      {
+       "key": "hon",
+       "title": "Đắt hơn phương án rẻ nhất",
+       "kind": "money",
+       "formula": "{tong}-MIN({tong:all})",
+       "when": [
+        "tong"
+       ]
+      },
+      {
+       "key": "kl",
+       "title": "Kết luận",
+       "kind": "short",
+       "width": 12,
+       "formula": "IF({tong}=MIN({tong:all}),\"Rẻ nhất\",\"\")",
+       "when": [
+        "tong"
+       ]
+      }
+     ],
+     "rows": {
+      "open": 6
+     }
+    }
+   ]
+  }
  ]
 }

@@ -114,7 +114,7 @@ UNITS |= {"dòng": "lines"}
 
 # Folded words that name a written work, for a request that also names a form.
 WORKS = re.compile(
-    r"(?<!\w)(?:giao an|bai day|bai van|doan van|dan y|truyen|tieu thuyet|bai tho|tho luc bat|lam tho|"
+    r"(?<!\w)(?:giao an|bai day|bai van|doan van|dan y|(?<!tuyen )(?<!di )(?<!gia )truyen(?! (?:thong|hinh|thanh|dat|mau|nhiem|tai))|tieu thuyet|bai tho|tho luc bat|lam tho|"
     r"kich ban|tieu pham|bai phat bieu|dieu van|nhat ky|hoi ky|tieu luan|de kiem tra|de thi|"
     r"phieu bai tap|de cuong on tap|bai thu hoach)(?!\w)"
 )
@@ -1229,6 +1229,18 @@ def clean_answer(template, raw, source):
     except (KeyError, TypeError, AttributeError):
         raise TemplateError("value_type") from None
     return values, missing
+
+
+# Works read out or sent in the user's own name: what they tell must be true.
+OWN_WORDS = {
+    "bai-gioi-thieu-ban-than",
+    "bai-phat-bieu",
+    "bai-thu-hoach",
+    "dieu-van",
+    "kich-ban-mc",
+    "phat-bieu-dam-cuoi",
+    "thu",
+}
 
 
 def all_text(value):

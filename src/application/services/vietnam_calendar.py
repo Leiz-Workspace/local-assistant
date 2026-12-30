@@ -22,6 +22,7 @@ from src.application.services.stated_details import (
     SPELLED_DATE,
     looks_back,
     dates,
+    meant_day,
     moved_dates,
     weekdays,
 )
@@ -296,7 +297,7 @@ AMOUNT_AFTER = re.compile(
 
 
 def stated_dates(plain, today):
-    """The dates a message gives in figures; without a year, the next one that comes."""
+    """The dates a message gives in figures; without a year, the one it means."""
     found = []
     for match in DATE.finditer(plain):
         if len(set(found)) >= MAX_DATES:
@@ -316,15 +317,140 @@ def stated_dates(plain, today):
                 or (found and SPAN_END.search(before))
             ):
                 continue
-        for guess in (int(year),) if year else (today.year, today.year + 1):
+        if not year:
+            moment = meant_day(day, month, today)
+        else:
             try:
-                moment = date(guess, month, day)
+                moment = date(int(year), month, day)
             except ValueError:
-                continue
-            if year or moment >= today:
-                found.append(moment)
-                break
+                moment = None
+        if moment:
+            found.append(moment)
     return list(dict.fromkeys(found))[:MAX_DATES]
+
+
+LUNAR_NUMBERS = {
+    word: number
+    for number, word in enumerate(
+        "mot hai ba bon nam sau bay tam chin muoi".split(), start=1
+    )
+}
+# "Mùng 5", "28 Tết", "từ 28 đến mùng 5", "23 tháng Chạp"; "28/1" is a day of the other calendar.
+FIRST_DAYS = re.compile(
+    r"\b(?:mung|mong) (\d{1,2}|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)\b"
+    r"(?! ?(?:/|-|thang) ?\d)"
+)
+LAST_DAYS = re.compile(
+    r"(?<![\d/.,])(2\d|30)(?= (?:am )?(?:tet|thang chap|chap)\b| ?(?:-|den|toi)(?: het)? "
+    r"(?:mung|mong)\b)"
+)
+LUNAR_DATE = re.compile(
+    r"(?<![\d/])(\d{1,2})(?:/| thang )(\d{1,2})(?:/\d{4})? ?(?:\()?(?:am lich|am)\b"
+)
+
+
+def lunar_days(plain, today):
+    """The days a message gives in the lunar calendar, as [(words, solar date)].
+
+    "Nghỉ Tết từ 28 đến mùng 5" became 28/2 to 5/3 in a notice (measured 2026-12-31).
+    """
+    found = []
+    if re.search(r"\b(?:tet|chap|thang gieng)\b", plain):
+        start = next_holiday(True, 1, 1, today - timedelta(days=15))
+        for match in LAST_DAYS.finditer(plain):
+            day = from_lunar(int(match[1]), 12, start.year - 1)
+            # A short last month has no thirtieth day.
+            if day < start:
+                found.append((f"{match[1]} tháng Chạp", day))
+        for match in FIRST_DAYS.finditer(plain):
+            number = LUNAR_NUMBERS.get(match[1]) or int(match[1])
+            if 1 <= number <= 10:
+                found.append((f"mùng {number} Tết", start + timedelta(days=number - 1)))
+    for match in LUNAR_DATE.finditer(plain):
+        day, month = int(match[1]), int(match[2])
+        if 1 <= day <= 30 and 1 <= month <= 12:
+            moment = next_holiday(True, day, month, today)
+            found.append((f"{day}/{month} âm lịch", moment))
+    return list(dict.fromkeys(found))[:MAX_DATES]
+
+
+def with_new_days(old, new, today):
+    """``new`` with the date and weekday of a lunar day that alone was changed."""
+    was, now = (
+        [day for _, day in lunar_days(f"{fold(text)} tet", today)]
+        for text in (old, new)
+    )
+    # A line may name more lunar days, "28 tháng Chạp đến mùng 5"; one of them changed.
+    changed = {pair for pair in zip(was, now) if pair[0] != pair[1]}
+    if len(was) != len(now) or len(changed) != 1:
+        return new
+    ((first, last),) = changed
+    shift, held = last - first, new
+    for match, day in reversed(list(written_dates(new))):
+        if day not in (first, first + timedelta(days=1)):
+            continue
+        moved = day + shift
+        if match[0] not in old:
+            continue
+        text = f"{moved.day:0{len(match['day'])}d}{match['one']}"
+        text += f"{moved.month:0{len(match['month'])}d}{match['two']}{moved.year}"
+        held = held[: match.start()] + text + held[match.end() :]
+        # The weekday stands before the date, in the same sentence.
+        begin = max(held.rfind(". ", 0, match.start()), match.start() - 60, 0)
+        before = held[begin : match.start()]
+        names = [*re.finditer(rf"(?i){NAMES[day.weekday()]}", before)]
+        if names:
+            at, right = names[-1], NAMES[moved.weekday()]
+            right = right[0].upper() + right[1:] if at[0][0].isupper() else right
+            before = before[: at.start()] + right + before[at.end() :]
+            held = held[:begin] + before + held[match.start() :]
+    return held
+
+
+DATED = re.compile(
+    r"(?<![\d/.-])(?P<day>\d{1,2})(?:[/-]| tháng )(?P<month>\d{1,2})"
+    r"(?:(?:[/-]| năm )(?P<year>\d{4}))?(?![\d/-])"
+)
+ANY_WEEKDAY = re.compile("|".join(NAMES), re.IGNORECASE)
+
+
+def _named_dates(text):
+    """[(weekday match, date match)] for each date with a weekday before it in its sentence."""
+    found, last = [], 0
+    for match in DATED.finditer(text):
+        begin = max(text.rfind(". ", 0, match.start()), match.start() - 60, last)
+        names = [*ANY_WEEKDAY.finditer(text, begin, match.start())]
+        last = match.end()
+        if names:
+            found.append((names[-1], match))
+    return found
+
+
+def _is_right(name, match, year):
+    day = make_date(match["day"], match["month"], match["year"] or year)
+    return day and NAMES[day.weekday()].lower() == name[0].lower()
+
+
+def with_right_weekdays(old, new, today):
+    """``new`` with the weekday of every date that it changed.
+
+    "Đổi mùng 5 thành mùng 6" gave the new date behind the weekday of the old one (measured
+    2026-12-31). A date without a year is of the year in which the old line was right.
+    """
+    before = _named_dates(old)
+    years = [today.year, today.year + 1, today.year - 1]
+    year = next((y for y in years if any(_is_right(*pair, y) for pair in before)), None)
+    held, dates = new, {match[0] for match in DATED.finditer(old)}
+    for name, match in reversed(_named_dates(new)):
+        if match[0] in dates or not (match["year"] or year):
+            continue
+        day = make_date(match["day"], match["month"], match["year"] or year)
+        if day is None or _is_right(name, match, year):
+            continue
+        right = NAMES[day.weekday()]
+        right = right[0].upper() + right[1:] if name[0][0].isupper() else right
+        held = held[: name.start()] + right + held[name.end() :]
+    return held
 
 
 def calendar_lines(text, today):
@@ -354,6 +480,13 @@ def calendar_lines(text, today):
     solar = len(given) > 1 and min(given) <= new_year <= max(given)
     if solar:
         lines.append(f"{day_text(new_year)}: Tết Dương lịch")
+    moon = [] if solar else lunar_days(plain, today)
+    for words, moment in moon:
+        lines.append(f"{words} = {day_text(moment)} ({away(moment, today)})")
+    if len(moon) == 2 and moon[0][1] < moon[1][1]:
+        # The day a shop opens again, or the pupils come back.
+        after = moon[1][1] + timedelta(days=1)
+        lines.append(f"ngày ngay sau {moon[1][0]} = {day_text(after)}")
     for name, words, lunar, day, month in HOLIDAYS:
         if (
             solar
@@ -374,7 +507,7 @@ def calendar_lines(text, today):
             f"Hôm nay âm lịch: ngày {day} tháng {month}{' nhuận' if leap else ''} "
             f"(năm âm lịch {year})"
         )
-    for moment in stated_dates(plain, today):
+    for moment in stated_dates(LUNAR_DATE.sub(" ", plain), today):
         lines.append(f"{day_text(moment)} ({away(moment, today)})")
     return list(dict.fromkeys(lines))
 

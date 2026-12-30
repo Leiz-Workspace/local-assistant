@@ -34,6 +34,15 @@ GIVEN_TASK = (
     "hold no fact of that part: the topic of the deck, its name or its length is no fact, and "
     "facts of another part do not count.\n"
 )
+WHOSE_TASK = (
+    "Host task: a slide deck will be made for the request below. Reply with one JSON object.\n"
+    "whose: “public” when the deck is about something known to everybody that exists apart "
+    "from the user (a place, a famous person, history, nature, a custom, a subject of study); "
+    "“own_self” when it is about the person who asks; “own_group” when it is about the user's "
+    "own shop, company, school, class, club, project, product, tour, service, event or plan, "
+    "also when the request gives a price, a date or a result of it.\n"
+)
+WHOSE = ("public", "own_self", "own_group")
 SOURCE_CHARS = 9000
 
 
@@ -47,6 +56,8 @@ class Choice:
     # The numbers of the slides the user gave nothing for.
     empty: frozenset = field(default_factory=frozenset)
     note: str = ""
+    # The deck is about something everybody knows, not about the user.
+    public: bool = False
 
 
 def words(text):
@@ -137,6 +148,50 @@ def schema(outlines):
     }
 
 
+def lives_on_user(outline):
+    """Whether more than one slide in five needs facts only the user knows."""
+    return 5 * len(deck_outlines.own_slides(outline)) > len(outline["slides"])
+
+
+async def for_public_subject(inference, outlines, key, request, now):
+    """The outline to use when the picked one asks for the user's own facts, and whether the
+    subject is one everybody knows.
+
+    A deck on the old town of Hội An was built as "Giới thiệu bản thân", with "Quê quán: ……"
+    (2026-12-30), and the dishes of Bến Thành market were emptied as facts of the user in
+    "Giới thiệu sản phẩm". A subject everybody knows is picked again among the outlines that do not
+    live on facts of the user; the first pick stays when CORE does not answer.
+    """
+    if key not in outlines or not lives_on_user(outlines[key]):
+        return key, False
+    shape = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["whose"],
+        "properties": {"whose": {"enum": list(WHOSE)}},
+    }
+    task = f"{WHOSE_TASK}\nThe user's words: “{request[:2500]}”"
+    known = {name: one for name, one in outlines.items() if not lives_on_user(one)}
+    try:
+        async with asyncio.timeout(SECONDS):
+            raw, _ = await inference.plan(
+                [dict(role="user", content=task)], schema=shape, now=now
+            )
+            if not known or json.loads(raw)["whose"] != "public":
+                return key, False
+            raw, _ = await inference.plan(
+                [dict(role="user", content=question(known, request))],
+                schema=schema(known),
+                now=now,
+            )
+        return json.loads(raw)["outline"], True
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        LOGGER.warning("deck_subject_failed error=%s", type(error).__name__)
+        return key, False
+
+
 async def chosen_outline(tools, call, request, source=""):
     """The ``Choice`` for a deck; ``source`` is every text its facts may come from.
 
@@ -154,7 +209,11 @@ async def chosen_outline(tools, call, request, source=""):
                 [message], schema=schema(outlines), now=tools.clock()
             )
         answer = json.loads(raw)
-        own = listed_parts(answer["user_parts"], request) > 1
+        own, public = listed_parts(answer["user_parts"], request) > 1, False
+        if not own and answer["sample_figures"] is not True:
+            answer["outline"], public = await for_public_subject(
+                inference, outlines, answer["outline"], request, tools.clock()
+            )
         outline = None if own else outlines.get(answer["outline"])
         sample, empty = answer["sample_figures"] is True, frozenset()
         if outline and not sample:
@@ -179,6 +238,6 @@ async def chosen_outline(tools, call, request, source=""):
         sorted(empty),
     )
     if outline is None:
-        return Choice(sample=sample)
+        return Choice(sample=sample, public=public)
     note = deck_outlines.note(outline, plan_review.slide_count(request), empty)
-    return Choice(outline, sample, empty, note)
+    return Choice(outline, sample, empty, note, public)

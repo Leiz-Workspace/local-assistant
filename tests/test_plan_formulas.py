@@ -502,3 +502,59 @@ def test_the_answer_names_the_columns_left_to_the_user():
         if "chờ người dùng điền" in line
     ]
     assert len(lines) == 1 and ": Số tiền. " in lines[0]
+
+
+def test_rows_nobody_gave_are_told():
+    """Fourteen made up guests and their gifts were not mentioned (2026-12-30)."""
+    head = ["Họ tên", "Số người", "Tiền mừng"]
+    rows = [["Nguyễn Văn A", 2, 500000], ["Trần Thị B", 1, 300000]]
+    plan = book(head, *rows)
+    ask = "tạo file excel danh sách khách mời đám cưới"
+    names = ["Nguyễn Văn A", "Trần Thị B"]
+    assert plan_formulas.made_up_rows(plan, ask, set()) == names
+    said = "khách: Nguyễn Văn A 2 người, chị B mừng 300 nghìn"
+    assert plan_formulas.made_up_rows(plan, said, {2, 300000}) == []
+
+
+def previous_plan(formula):
+    rows = [["Tháng", "Doanh số"], ["Tháng 7", 120], ["Tháng 8", 135]]
+    rows = [[{"value": cell} for cell in row] for row in rows]
+    for row, cell in zip(
+        rows, ({"value": "Tăng"}, {"value": None}, {"value": formula})
+    ):
+        row.append(cell)
+    return {"title": "Doanh số", "sheets": [{"name": "Doanh số", "rows": rows}]}
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "=[@Doanh số]-PREV([@Doanh số])",
+        "=B3-PREV(B3)",
+        "=[@Doanh số]-LAG([@Doanh số],1)",
+    ],
+)
+def test_the_row_before_has_no_function_of_its_own(formula):
+    """ "=B3-PREV(B3)" stood as text in five cells of the user's file (2026-12-30)."""
+    mended = plan_formulas.mended_formulas(previous_plan(formula))
+    assert mended["sheets"][0]["rows"][2][2]["formula"] == "=B3-B2"
+
+
+def test_a_formula_nobody_can_read_is_not_shown_as_text():
+    plan = plan_formulas.without_unread(previous_plan("=B3-TREND_OF(B3)"))
+    assert plan["sheets"][0]["rows"][2][2] == {"value": plan_formulas.NOT_COUNTED}
+    for kept in ("=B3-B2", "= tổng thu trừ tổng chi", "ghi chú"):
+        assert plan_formulas.without_unread(previous_plan(kept)) == previous_plan(kept)
+
+
+def test_a_month_of_rent_is_not_paid_every_week():
+    rows = [["Tuần", "Thu", "Thuê nhà"]] + [
+        [n, n * 1000, 12000000] for n in (1, 2, 3, 4)
+    ]
+    cells = [[{"value": cell} for cell in row] for row in rows]
+    plan = {"sheets": [{"name": "Thu chi", "rows": cells}]}
+    said = "thu chi tháng 1 theo tuần, thuê nhà 12 triệu"
+    assert plan_formulas.spread_amounts(plan, said) == ["Thu chi: Thuê nhà"]
+    assert not plan_formulas.spread_amounts(plan, said + " mỗi tuần")
+    cells[0][0]["value"] = "Tháng"
+    assert not plan_formulas.spread_amounts(plan, said)

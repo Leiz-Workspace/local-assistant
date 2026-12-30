@@ -50,8 +50,17 @@ def tools_with(backend=READY, choice=None):
     async def plan(messages, *, schema, now=None):
         if choice is None:
             raise ValueError("no choice")
-        pictures = [dict(part=str(p), description=d, style="photo") for p, d in choice]
-        return json.dumps(dict(pictures=pictures)), {}
+        asked, scenes = schema["properties"], dict(choice)
+        answer = {}
+        if "cover" in asked:
+            scene = scenes.pop(1, "a calm lake with lotus")
+            answer["cover"] = dict(description=scene, style="drawing")
+        if "pictures" in asked:
+            answer["pictures"] = [
+                dict(part=str(p), description=d, style="photo")
+                for p, d in scenes.items()
+            ]
+        return json.dumps(answer), {}
 
     inference = SimpleNamespace(plan=plan)
     harness = SimpleNamespace(inference=inference)
@@ -241,7 +250,7 @@ async def test_the_answer_is_told_when_no_slide_can_hold_a_picture(painter):
     "choice, most, pictured",
     [
         ([(1, "a lake at dawn"), (3, "a market")], 3, [0, 2]),
-        # CORE forgot the cover: the last page gives way to it.
+        # The cover is asked for by itself, and the last page gives way to it.
         ([(2, "a lake"), (3, "a market")], 2, [0, 1]),
         ([(2, "a lake")], 3, [0, 1]),
     ],
@@ -265,6 +274,33 @@ async def test_the_cover_of_a_designed_deck_always_gets_a_picture(
     assert beside or picture.left + picture.width <= title.left
 
 
+@pytest.mark.parametrize(
+    "said, left",
+    [
+        ("A coffee shop named 'Mộc' in Hanoi.", "A coffee shop in Hanoi."),
+        ('A gate that says "Chào mừng", at dawn.', "A gate, at dawn."),
+        (
+            "A woman using a laptop in a Hue cafe, with a sign indicating free wifi, soft "
+            "light on the table. No text or signs. Realistic photograph.",
+            "A woman using a laptop in a Hue cafe, soft light on the table. "
+            "Realistic photograph.",
+        ),
+        (
+            "A quiet street in Hue at dusk, with a poster on the wall. Realistic photograph.",
+            "A quiet street in Hue at dusk. Realistic photograph.",
+        ),
+        # Never the whole scene, and nothing that only sounds alike.
+        ("A shop sign above a door.",) * 2,
+        ("A girl holds a letter, its texture in the light of the morning sun.",) * 2,
+        ("A butterfly's wings and a child's hand.",) * 2,
+        ("The farmers' field and the boys' boat.",) * 2,
+    ],
+)
+def test_a_name_in_quotes_leaves_the_description(said, left):
+    """A shop "named 'Mộc'" got a sign that read "MÁC" (2026-12-30)."""
+    assert file_pictures.without_words(said) == left
+
+
 def test_the_classic_look_has_no_room_on_its_cover():
     assert 0 not in file_pictures.places("pptx", validate_plan("pptx", DECK), 4)
 
@@ -277,8 +313,44 @@ async def test_no_words_are_painted_into_a_picture(painter):
     await illustrate("pptx", {**DECK, "design": design}, choice, 3)
     assert len(painter) == 3
     assert not any(quoted_segments(prompt) for prompt in painter)
-    assert any(DECK["title"] in prompt for prompt in painter)
+    # Nor does a prompt hold the title: CORE describes the cover like any other page.
+    assert not any(DECK["title"] in prompt for prompt in painter)
+    assert any("lotus" in prompt for prompt in painter)
     # The look is one of ours; no prompt says what the picture is for.
     looks = tuple(file_pictures.STYLES.values())
     assert all(prompt.endswith(looks) for prompt in painter)
     assert "never says what the picture is for" in file_pictures.TASK
+    # An example of a thing in the task was drawn into the deck of a café.
+    assert not any(word in file_pictures.TASK for word in ("egg", "insect", "banner"))
+    # Nor a rule for one kind of picture: the cars of a car park were drawn as "small dots".
+    assert "dots" not in file_pictures.TASK
+    assert "not only its surroundings" in file_pictures.COVER_TASK
+
+
+@pytest.mark.parametrize(
+    "said, wanted",
+    [
+        ("làm slide về Huế, dùng nhiều ảnh", 4),
+        ("slide giới thiệu quán, sử dụng ảnh minh họa", 4),
+        ("làm slide có bộ ảnh đẹp về biển", 4),
+        ("lam slide dung nhieu anh ve bien", 4),
+        ("làm slide có ảnh trên mỗi trang", 4),
+        ("làm slide giới thiệu bãi đá, có ảnh đá", 4),
+        ("làm slide có hình đồ ăn Huế", 4),
+        ("làm slide cho anh Nam", 4),
+        ("slide không cần ảnh", 0),
+        ("đừng chèn ảnh nhé", 0),
+        ("làm lại slide, bỏ ảnh đi", 0),
+        ("slide khong can hinh", 0),
+        ("lam slide, dung chen anh", 0),
+        ("slide dùng ảnh tôi gửi", 0),
+        ("làm slide với ảnh này", 0),
+        ("làm slide với các ảnh trên", 0),
+    ],
+)
+def test_a_request_for_pictures_is_read_with_its_marks(monkeypatch, said, wanted):
+    """ "Dùng nhiều ảnh" was read as "đừng ... ảnh", and the deck had none (2026-12-30)."""
+    monkeypatch.setattr(file_pictures.image_tool, "backend_ready", lambda _: True)
+    tools = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    asked = file_pictures.ASKED.search(said)
+    assert file_pictures.pictures_wanted(tools, said, "pptx", asked) == wanted
