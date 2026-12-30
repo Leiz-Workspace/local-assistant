@@ -9,6 +9,12 @@ import re
 
 SPOKEN = re.compile(r"\s*[-–—]")
 RUN = 5
+# How a Vietnamese syllable without any mark can be spelt.
+SYLLABLE = re.compile(
+    r"(?:ngh?|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnprstvx])?[aeiouy]{1,3}(?:ch|ng|nh|[cmnpt])?"
+)
+# A text with more words of another language than this is written in that language.
+FOREIGN_TEXT = 0.05
 
 
 def words(line):
@@ -19,6 +25,29 @@ def words(line):
 def telling(lines):
     """The paragraphs of the narrator; people may well say a thing again."""
     return [line for line in lines if not SPOKEN.match(line)]
+
+
+def strays(lines, known=""):
+    """The words of ``lines`` that no Vietnamese spelling allows and ``known`` does not have.
+
+    CORE slips into English inside a Vietnamese sentence: "sharper than any knife", "Bà Six",
+    "tiệm Bakery" (three of three stories, 2026-12-30). ``known`` is the request and the outline,
+    whose foreign names and things ("vali", "logo") belong to the story.
+    """
+    said = [word for line in lines for word in words(line)]
+    held = set(words(known))
+    found = {
+        word
+        for word in said
+        if word.isascii()
+        and word.isalpha()
+        and len(word) > 1
+        and word not in held
+        and not SYLLABLE.fullmatch(word)
+    }
+    if sum(word in found for word in said) > FOREIGN_TEXT * len(said):
+        return []
+    return sorted(found)
 
 
 def runs(line, size):

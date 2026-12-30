@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 from apps.harness import file_pictures, image_tool
+from src.application.services.media_prompt import quoted_segments
 from src.application.services.office_plan_contract import OfficePlanError, validate_plan
 from src.application.services import deck_design
 from src.infrastructure.office_create_worker import build_pptx, create
@@ -49,7 +50,7 @@ def tools_with(backend=READY, choice=None):
     async def plan(messages, *, schema, now=None):
         if choice is None:
             raise ValueError("no choice")
-        pictures = [dict(part=str(p), description=d) for p, d in choice]
+        pictures = [dict(part=str(p), description=d, style="photo") for p, d in choice]
         return json.dumps(dict(pictures=pictures)), {}
 
     inference = SimpleNamespace(plan=plan)
@@ -266,3 +267,18 @@ async def test_the_cover_of_a_designed_deck_always_gets_a_picture(
 
 def test_the_classic_look_has_no_room_on_its_cover():
     assert 0 not in file_pictures.places("pptx", validate_plan("pptx", DECK), 4)
+
+
+@pytest.mark.asyncio
+async def test_no_words_are_painted_into_a_picture(painter):
+    """Quoted words are drawn as letters: a cover read "Vông Đìn Cà Buím" (2026-12-30)."""
+    design = deck_design.library()["hoc-duong"]
+    choice = [(2, "a lake with a “Tây Hồ” sign"), (3, 'a "market"')]
+    await illustrate("pptx", {**DECK, "design": design}, choice, 3)
+    assert len(painter) == 3
+    assert not any(quoted_segments(prompt) for prompt in painter)
+    assert any(DECK["title"] in prompt for prompt in painter)
+    # The look is one of ours; no prompt says what the picture is for.
+    looks = tuple(file_pictures.STYLES.values())
+    assert all(prompt.endswith(looks) for prompt in painter)
+    assert "never says what the picture is for" in file_pictures.TASK

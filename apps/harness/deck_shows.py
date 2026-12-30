@@ -110,6 +110,9 @@ def different(choices):
 def shown(plan, slides, answer):
     """The plan with the answer on its slides; one icon again and again is no help."""
     result = [dict(slide) for slide in plan["slides"]]
+    # One ring in a deck, the one the host found first (deck_rings). In the running app
+    # (2026-12-30) six of eight slides about a butterfly were rings, the farewell as well.
+    ring = any(slide.get("show") == "cycle" for slide in plan["slides"])
     for place, slide in slides.items():
         said = answer[f"slide_{place + 1}"]
         # Measured 2026-12-29: how a bay was formed in 500 million years stood in a ring, and
@@ -117,9 +120,10 @@ def shown(plan, slides, answer):
         # each led to the next.
         loose = said["show"] == "cycle" and said["after_last"] != "first_again"
         loose |= said["show"] in ("cycle", "steps") and said["other_order"] != "wrong"
+        loose |= said["show"] == "cycle" and ring
         if slide.get("show") != "cycle":
-            # A ring the host already found (deck_rings) stays one.
             result[place]["show"] = "plain" if loose else said["show"]
+            ring |= result[place]["show"] == "cycle"
         found = different(said["icons"])
         if len(found) - len(set(found)) <= 1 < len(set(found)):
             result[place]["icons"] = found
