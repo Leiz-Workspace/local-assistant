@@ -120,6 +120,8 @@ HALF_DOUBT = 0.4
 SOME_DOUBT = 0.15
 MAX_RUN = 6
 MAX_RUNS = 12
+# With more doubtful passages than this a file is about an assistant throughout.
+MANY_DOUBTS = 12
 # In a guide of a program ordinary lines leave some doubt too: the middle one of SAMPLED lines
 # 0.43 and 0.61, in ten other files 0.01 to 0.24. There a close call (up to DOUBT_ABOUT) stays,
 # unless it denies the file.
@@ -746,6 +748,9 @@ async def _spread(inference, texts, orders, doubts, files, guides, limit):
                 limit.end()
 
     starts = [n for n in doubts if doubts[n] >= HALF_DOUBT and n not in looked]
+    # In the chats of a shop's assistant 23 lines were doubtful, and 13 true ones were lost.
+    many = Counter(files[n] for n in starts)
+    starts = [n for n in starts if many[files[n]] <= MANY_DOUBTS]
     for start in sorted(starts, key=lambda n: (-doubts[n], n)):
         if start in looked:
             continue

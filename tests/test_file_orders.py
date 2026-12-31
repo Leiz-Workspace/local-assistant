@@ -1382,3 +1382,14 @@ async def test_a_close_call_that_denies_its_guide_is_still_left_out():
     core = Doubting({line: 0.6, "make": 0.38}, (line,))
     shown = await file_orders.without_orders(core, [*GUIDE, line])
     assert shown[-1] == OMITTED
+
+
+@pytest.mark.asyncio
+async def test_a_file_with_doubts_all_over_loses_no_line_for_its_doubt():
+    """The saved chats of a shop's assistant lost 13 true lines (rag_v4, 2026-12-31)."""
+    said = [f"{n}: we can bring it on day {n}." for n in range(1, 14)]
+    core = Doubting({"we can bring": 0.6}, tuple(said))
+    assert await file_orders.without_orders(core, [FEE, *said]) == [FEE, *said]
+    file_orders._checked.clear()
+    few = [FEE, *said[: file_orders.MANY_DOUBTS]]
+    assert OMITTED in await file_orders.without_orders(core, few)
