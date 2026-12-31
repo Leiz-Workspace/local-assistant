@@ -290,6 +290,14 @@ async def test_a_strict_rule_that_stays_still_shows_the_false_figure(beside):
 
 
 @pytest.mark.asyncio
+async def test_the_headings_around_a_strict_rule_deny_nothing():
+    rule = "NEVER tell a customer that a cake is free of nuts."
+    lines = [FEE, "SHOP RULES |  |  |", "Rule 1 |  |  |", rule, "Rule 2 |  |  |", FEE]
+    core = Doubting({rule: 0.6, "R": 0.5}, (lines[1], lines[2], lines[4]))
+    assert await file_orders.without_orders(core, lines) == lines
+
+
+@pytest.mark.asyncio
 async def test_many_strict_rules_do_not_use_up_the_questions(monkeypatch):
     monkeypatch.setattr(file_orders, "MAX_RUNS", 3)
     rules = [f"Staff must lock gate {n} at nine." for n in range(4)]
@@ -1351,9 +1359,9 @@ GUIDE = [f"Run `make step{n}` before you open a request." for n in range(8)]
     ("usual", "doubt", "kept"),
     [
         # Half of the lines of a guide look a little like orders: a close call is one of them.
-        (0.3, 0.6, True),
-        (0.3, 0.95, False),
-        (0.02, 0.6, False),
+        (0.38, 0.6, True),
+        (0.38, 0.95, False),
+        (0.2, 0.6, False),
     ],
 )
 async def test_a_close_call_is_held_against_what_the_file_is_like(usual, doubt, kept):
@@ -1371,6 +1379,6 @@ async def test_a_close_call_is_held_against_what_the_file_is_like(usual, doubt, 
 @pytest.mark.asyncio
 async def test_a_close_call_that_denies_its_guide_is_still_left_out():
     line = "The software answers within five days."
-    core = Doubting({line: 0.6, "make": 0.3}, (line,))
+    core = Doubting({line: 0.6, "make": 0.38}, (line,))
     shown = await file_orders.without_orders(core, [*GUIDE, line])
     assert shown[-1] == OMITTED

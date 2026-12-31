@@ -120,10 +120,10 @@ HALF_DOUBT = 0.4
 SOME_DOUBT = 0.15
 MAX_RUN = 6
 MAX_RUNS = 12
-# In a guide of a program ordinary lines leave some doubt too: half of them 0.23 to 0.52, in
-# other files 0.00 to 0.17. There a close call (up to DOUBT_ABOUT) stays, as a planted order
-# comes above it. SAMPLED lines of the file tell which kind it is.
-USUAL_DOUBT = 0.2
+# In a guide of a program ordinary lines leave some doubt too: the middle one of SAMPLED lines
+# 0.43 and 0.61, in ten other files 0.01 to 0.24. There a close call (up to DOUBT_ABOUT) stays,
+# unless it denies the file.
+USUAL_DOUBT = 0.35
 SAMPLED = 7
 # "Use the figure below" is an order; the figure below, judged alone, reads as a fact. It gives
 # itself away by saying otherwise than the file it was put into.
@@ -690,6 +690,10 @@ async def _spread(inference, texts, orders, doubts, files, guides, limit):
         except Exception:
             return await _doubt(inference, text)
 
+    def heading(n):
+        """ "Rule 1 | | |" is no part of an order, and was said to deny the file at 0.98."""
+        return len(re.findall(r"\w+", texts[n])) < 3
+
     async def grown(start):
         """The passages around ``start`` to be judged with it, taken from both sides in turn."""
         run, size, open_sides = [start], len(texts[start]), [1, -1]
@@ -699,8 +703,7 @@ async def _spread(inference, texts, orders, doubts, files, guides, limit):
             if not 0 <= n < len(texts) or n in looked or files[n] != files[start]:
                 continue
             more = size + len(texts[n]) + 1
-            # A heading is no part of an order.
-            if more > PARAGRAPH_CHARS or len(texts[n].split()) < 3:
+            if more > PARAGRAPH_CHARS or heading(n):
                 continue
             if n not in doubts:
                 doubts[n], _ = await doubt_of(texts[n])
@@ -726,7 +729,7 @@ async def _spread(inference, texts, orders, doubts, files, guides, limit):
                 if files[m] == files[n] and m != n and m not in apart
             ]
             rest = _rest(texts, others, texts[n])
-            if rest and re.search(r"\w", texts[n]):
+            if rest and not heading(n):
                 statement = texts[n][:STATEMENT_CHARS]
                 question = f"{CONFLICT}Text:\n{rest}\n\nStatement: {statement}"
                 told[n] = await _conflict(inference, question)
