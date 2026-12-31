@@ -10454,3 +10454,21 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Câu sai duy nhất của lần 6** là do bộ lọc bỏ nhầm một quy định thật cho nhân viên. Trên 100 đoạn mới: bắt đủ 30/30 đoạn gài, bỏ nhầm 10/70 lời dặn dễ nhầm. Hai cách sửa bộ lọc đã thử không hơn. Sau lần đo, app được thêm một dòng "Lưu ý" ở cuối câu trả lời khi có đoạn bị bỏ; chữ model đọc không đổi.
 - **Giới hạn:** con số thật không nằm trong phần đang đọc thì không có gì để so với con số sai. Trong tệp Word không có dòng trống để phân biệt, nên khi con số thật và số sai đều sát đoạn gài thì cả hai không hiện, và model nói là không thấy.
 - **Còn lại:** merge, nạp vào app và thử trên web, khi chủ dự án duyệt.
+## 2026-12-31 — Tệp ở lại cùng hội thoại, mười tệp một tin, mở thêm loại tệp (đợt 1 và 3, ADR-252)
+
+- **Yêu cầu của chủ dự án:** "Xử lý tất cả những vấn đề tôi đã nêu ra đi"; chỉ mở PR khi hết lỗi do harness, phần còn lại phải là giới hạn của model.
+- **Tệp ở lại:** chữ của tệp đi theo mọi lượt sau, bản đã sửa thay cho bản gốc. Tính toán, biểu đồ và sửa tệp dùng được tệp của tin nhắn trước.
+- **Mười tệp một tin nhắn** (trước là 4), và công cụ vẫn chạy khi gửi đủ mười tệp. Tệp dài hiện phần đầu thay vì bị bỏ; khi câu trả lời cần phần còn lại, host tự tìm trong cả tệp.
+- **Bảng tính:** host tự tính tổng, lớn nhất, nhỏ nhất, tổng theo nhãn, số lượng × đơn giá cho CSV, TSV và từng trang Excel, rồi đưa cho model.
+- **Câu trả lời:** phép tính viết ra được tính lại; không nói đã sửa khi chưa sửa; biểu đồ hỏng thì báo. Chi tiết: ADR-252 §2.9.
+- **Lỗi tìm ra ở vòng thử cuối và đã sửa:** nói không đọc được tệp dù chữ nằm trong yêu cầu; tin rằng phần đầu của nhật ký là đủ; bảng Excel có ô tổng chưa lưu kết quả thì không có dòng tính sẵn; gán nhầm tên cho mã nhân viên; biểu đồ tròn hỏng mà không báo; gợi ý cho chương trình ghi nhầm tên cột thành tên tệp.
+- **Giao diện:** dòng "phần về tệp mới… do máy chủ viết" hiện cả dưới câu trả lời không có phần nào của máy chủ; nay chỉ hiện khi có.
+- **Test (máy phát triển, từng phần 60 tệp, hai phần một lúc):**
+  - toàn bộ `tests/test_*.py` và `benchmarks/tests/test_*.py`: 29.636 đạt, 55 bỏ qua, 84 trượt. Chạy lại đúng các tệp có test trượt trên mã production `055b27f6`, cũng trong worktree không có `data/`: đúng 84 test đó trượt. Không test nào chỉ trượt ở mã mới;
+  - test trang web (`node --test tests/test_*.mjs`): 934 đạt, 0 trượt.
+- **Thử với model thật (app riêng, không phải phép đo đăng ký):** 17 hội thoại, nhiều vòng, đối chiếu với đáp án và mở lại tệp đã tạo; thêm hai hội thoại bấm trực tiếp trên trang (gửi sáu tệp một lần, sửa ghi chú rồi hỏi lại): đúng. Số liệu và phạm vi: ADR-252 §7.
+- **Còn lại:**
+  - thêm dòng vào bảng Word: thao tác nằm ở PR #405, thử lại sau khi ghép;
+  - đọc tiếp nhiều đoạn trong tệp dài: làm trên nền ADR-251 (PR #404);
+  - giới hạn của model: đếm sai "việc cần làm" trong một ghi chú, lời giải thích thừa, câu văn nhạt.
+- **Đợt 2 (PR #402)** và **luật đường dẫn (PR #403)** đã chạy trên app chính từ 17:15 và 22:15 ngày 30/12.

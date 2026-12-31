@@ -17,18 +17,25 @@ from apps.harness import chat_tools, music_tool, search_pages
 from src.application.services import capabilities, switches
 from src.application.services.code_intent import (
     FILE_CODE_NAME_BYTES,
-    MAX_FILE_CODE_BYTES,
     MAX_FILE_CODE_INPUTS,
     CodeInput,
+    file_suffix,
+    fitting_inputs,
+    left_out_text,
     produced_input,
 )
 from src.application.services.creation_intent import creation_intent
 from src.application.services.file_edit_intent import asks_edit
 from src.application.services.file_storage_policy import StoragePolicyError
-from src.application.services.harness_file_tools import (
-    FileToolError,
-    HarnessFileTools,
+from src.application.services.context_files import cut_file_ids, is_cut
+from src.application.services.earlier_files import (
+    for_new_file,
+    is_earlier_files,
+    label_id,
+    label_names,
+    parse,
 )
+from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
 from src.application.services.harness_settings import internet_on
 from src.application.services import tool_retrieval_guard, unread_passages
 from src.application.services.plan_review import (
@@ -251,6 +258,11 @@ MUSIC_TOOL = "music.generate"
 # writes one new validated artifact and never overwrites an input.
 CREATE_TOOLS = capabilities.create_tools()
 REQUEST_CHARS = 4000
+# Kept files read again as a source for the checks of a new file.
+SOURCE_FILES = 4
+# The files of earlier messages for the maker of a new file whose request names some of them:
+# a plan needs more room for its own answer than a reply does.
+MAKER_FILES_BYTES = 24576
 # Files of running text: planned from the user's own line when the model's wording is wrong.
 PROSE_CREATE = ("docx", "md", "pdf")
 PROMPT_CHARS = 1000
@@ -321,9 +333,6 @@ ARGS_SCHEMAS: dict[str, dict[str, Any]] = {
             "file_id": UUID_TEXT,
             # harness_file_tools bounds the pattern to 1024 UTF-8 bytes.
             "pattern": _text(1024),
-            # The host refuses more than 50; a grammar maximum would cut 100 to 10.
-            "max_matches": {"type": "integer", "minimum": 1},
-            "case_sensitive": {"type": "boolean"},
         },
         ("file_id", "pattern"),
     ),
@@ -383,7 +392,7 @@ def code_run_args_schema(input_ids=()):
     """Return the code.run argument schema for this turn's code inputs (ADR-209 §7.1).
 
     Without inputs the schema has no ``files`` property. With inputs, ``files`` admits only
-    their ids (``enum``). The host takes at most four distinct inputs; a fifth item is
+    their ids (``enum``). The host takes at most ten distinct inputs; an eleventh item is
     admitted so a longer list is refused rather than cut.
     """
     ids = list(dict.fromkeys(item for item in input_ids if type(item) is str and item))
@@ -396,11 +405,36 @@ def code_run_args_schema(input_ids=()):
                 "type": "array",
                 "items": {"enum": ids},
                 "minItems": 1,
-                "maxItems": 5,
+                "maxItems": 11,
             },
         },
         ("code",),
     )
+
+
+def data_code_description(inputs):
+    """The data layout's code.run description, with the names of the files it may read.
+
+    An earlier file, or the copy an edit made of it, may not stand in the request at all
+    (ADR-252 §2.1). With only the text of a file of this turn, the program held its 300 rows
+    and was cut at the output limit. Every file is mounted whatever ``files`` lists.
+    """
+    listed = [json.dumps(item.name, ensure_ascii=False) for item in inputs]
+    text = ""
+    while listed:
+        text = (
+            " The user's files are in the working directory; open them by name and never copy "
+            f"their rows into the program: {', '.join(listed)}. For a question, print the "
+            "answer and save no file."
+        )
+        if (
+            len((CODE_DESCRIPTION + text).encode("utf-8"))
+            <= FILE_CODE_DESCRIPTION_BYTES
+        ):
+            break
+        listed.pop()
+        text = ""
+    return CODE_DESCRIPTION + text
 
 
 def file_code_description(inputs):
@@ -408,8 +442,11 @@ def file_code_description(inputs):
 
     The names are the mounted names (file_code_inputs keeps them within
     FILE_CODE_NAME_BYTES); the cut below only bounds a caller that built longer ones.
+    Files too large to mount beside the others are named after them.
     """
     rows = []
+    inputs, left = fitting_inputs(inputs)
+    unmounted = f". {left_out_text(left)}" if left else ""
     for item in inputs:
         name = item.name
         raw = name.encode("utf-8")
@@ -422,18 +459,22 @@ def file_code_description(inputs):
         rows,
         [row.rsplit(" (", 1)[0] for row in rows],
     ):
-        text = FILE_CODE_DESCRIPTION.format(files=", ".join(listed), api=FILE_CODE_API)
+        text = FILE_CODE_DESCRIPTION.format(
+            files=", ".join(listed) + unmounted, api=FILE_CODE_API
+        )
         if len(text.encode("utf-8")) <= FILE_CODE_DESCRIPTION_BYTES:
             return text
     names = [row.rsplit(" (", 1)[0] for row in rows]
+    unmounted = f"; {len(left)} files not mounted" if left else ""
     for kept in range(len(names) - 1, 0, -1):
         files = (
-            ", ".join(names[:kept]) + f" and {len(names) - kept} more (os.listdir('.'))"
+            ", ".join(names[:kept])
+            + f" and {len(names) - kept} more (os.listdir('.')){unmounted}"
         )
         text = FILE_CODE_DESCRIPTION.format(files=files, api=FILE_CODE_API)
         if len(text.encode("utf-8")) <= FILE_CODE_DESCRIPTION_BYTES:
             return text
-    files = f"{len(names)} files (os.listdir('.'))"
+    files = f"{len(names)} files (os.listdir('.')){unmounted}"
     return FILE_CODE_DESCRIPTION.format(files=files, api=FILE_CODE_API)
 
 
@@ -746,6 +787,8 @@ class ToolResult:
     memory_change: dict | None = field(default=None, compare=False)
     # The bounded code.run record for the owner's client (ADR-209 §7.6); never in a prompt.
     display: dict | None = field(default=None, compare=False)
+    # The names of the inputs a code.run program opened; None when that is not known.
+    opened: tuple | None = field(default=None, compare=False)
 
 
 class MemoryToolError(RuntimeError):
@@ -775,8 +818,22 @@ class ToolSpec:
     optional: bool = field(default=False, compare=False)
 
 
+def finished_run(result):
+    """True when a program ran to its end: one that failed says nothing about its files."""
+    display = getattr(result, "display", None) or {}
+    return display.get("status") == "completed" and display.get("exit_code") == 0
+
+
 class ToolRegistry:
     """Immutable-per-turn catalog wrapping existing explicit chat tools."""
+
+    # The ids of the files a tool of this turn showed anything of, and of those whose whole
+    # text it could search or read on in (ADR-252 §2.4).
+    opened_files, searched_files = frozenset(), frozenset()
+    # Every text of the user's files the turn could read, filled for the first new file.
+    sources = None
+    # True once CORE was asked whether an edit is meant and gave no answer.
+    edit_unanswered = False
 
     def __init__(
         self,
@@ -811,6 +868,9 @@ class ToolRegistry:
         file_known=(),
         file_latest=None,
         file_memory_requested=False,
+        edit_check=None,
+        edit_meant=None,
+        files_check=None,
         rag_scope=(),
         workspace_tools=None,
         attachments=(),
@@ -821,6 +881,8 @@ class ToolRegistry:
         # code.run (ADR-209 §7): offered only when the user's own message needs a program
         # run (code_intent) and the sandbox runner reported ready.
         self.code_runner = code_runner
+        # The file tools of one step run one after another: two reads the model asked for
+        # together would find the extraction slot held by each other.
         self.code_requested = code_requested is True
         # The turn's data inputs a program may read (code_intent.code_inputs, built by the
         # host from this turn's attachments); "files" admits only their ids.
@@ -860,6 +922,14 @@ class ToolRegistry:
         # narrow the catalog on a files-layout turn; None (every other caller) keeps it.
         self.file_latest = file_latest if isinstance(file_latest, str) else None
         self.file_memory_requested = file_memory_requested is True
+        # Asks CORE whether the message wants a file changed (request_intent.wants_change),
+        # read only when the model calls the edit tool and the user's words do not settle it.
+        # ``edit_meant`` is its answer; None when it was not asked or nobody could tell.
+        self.edit_check = edit_check
+        self.edit_meant = edit_meant
+        # Asks CORE whether the message needs its data files (request_intent.needs_files), read
+        # only after a program whose figures stand in none of them.
+        self.files_check, self.files_meant = files_check, None
         # Validated owner file ids of this turn's RAG scope (routes.rag_scope) and the
         # owner-scoped workspace run (routes.workspace_tools_for); both inert by default.
         self.rag_scope = tuple(rag_scope or ())
@@ -906,8 +976,12 @@ class ToolRegistry:
         # True once a step of this turn read a source, whose facts the model may pass on.
         self.read = False
         self.run_id = uuid4()
+        # The whole text of the kept files ``file_sources`` read, by id.
+        self.kept_texts = {}
         self.file_tools = HarnessFileTools(store, owner) if store is not None else None
         self.memory = memory
+        # The units of each kept file the reads of this turn gave whole (``note_opened``).
+        self.read_spans = {}
         # Set by the agent loop after a step that read outside content (taint gate, §3.3).
         self.external_read = False
         self.mcp = mcp if isinstance(mcp, McpRegistry) else None
@@ -980,13 +1054,10 @@ class ToolRegistry:
             if str(file_id) in self.shown_names
         }
 
-    def unread_note(self, vietnamese=True):
-        """The passages kept from the model, for the user to read under the answer, or ""."""
+    def unread_passages(self):
+        """(file name, text) of each passage kept from the model, for the user to read."""
         names = self._file_names([{"file_id": file_id} for file_id, _ in self.unread])
-        return unread_passages.note(
-            [(names.get(file_id, "tệp"), text) for file_id, text in self.unread],
-            vietnamese,
-        )
+        return [(names.get(file_id, "tệp"), text) for file_id, text in self.unread]
 
     def _whole(self, hits):
         """The texts of the hits; one to be checked for orders has its first line whole.
@@ -1281,6 +1352,7 @@ class ToolRegistry:
             wait=tool_retrieval_guard.ADMISSION_WAIT_SECONDS,
             context=True,
         )
+        self.opened_files |= {str(hit["file_id"]) for hit in hits if "file_id" in hit}
         file_search = name == "file.search"
         text, stats = tool_retrieval_guard.render_tool_hits(
             hits,
@@ -1306,12 +1378,97 @@ class ToolRegistry:
         )
         return type("ToolResult", (), {"text": text})()
 
-    async def _file_work(self, function, *arguments, **parameters):
-        """Run one file tool of this turn, after the turn's own earlier ones."""
-        async with self._reading:
-            return await self._file_worker(function, *arguments, **parameters)
+    def note_opened(self, result):
+        """Remember the file a completed tool of this turn opened; return its result.
 
-    async def _file_worker(self, function, *arguments, **parameters):
+        It counts as searched only once the reads of the turn gave every unit of it, or a
+        search of all its lines showed every line of a word it found: five lines of a long log
+        say nothing of its end, and neither does a word that stands nowhere or everywhere.
+        """
+        ids = {str(item.file_id) for item in getattr(result, "citations", ())}
+        self.opened_files |= ids
+        covered = getattr(result, "covered", None)
+        if covered is None:
+            return result
+        for identifier in ids:
+            spans = self.read_spans.setdefault(identifier, [])
+            spans.append(covered)
+            reached = 0
+            for first, last in sorted(spans):
+                if first <= reached + 1:
+                    reached = max(reached, last)
+            if reached >= result.units:
+                self.searched_files |= {identifier}
+        return result
+
+    def note_inputs(self, inputs, whole=True):
+        """Remember the user's files a program or edit worked on; ``whole`` when it finished."""
+        ids = {str(item.file_id) for item in inputs if getattr(item, "file_id", None)}
+        self.opened_files |= ids
+        if whole:
+            self.searched_files |= ids
+
+    async def file_sources(self, request=""):
+        """Every text of the user's files this turn could read, for the checks of a new file.
+
+        The evidence, plus the kept text of files it holds only in part, at most
+        as much of each as one attachment holds: a name on page 9 is not made up (ADR-203 §34).
+        The files ``request`` names are read first.
+        """
+        if self.sources is not None:
+            return self.sources
+        texts = [bytes(item).decode("utf-8", "replace") for item in self.evidence]
+        ids = cut_file_ids(self.evidence)
+        ids += [
+            str(identifier)
+            for raw, identifier in zip(self.evidence, self.attachment_ids)
+            if identifier is not None and is_cut(raw)
+        ]
+        read = 0
+        named = self.named_places(request).values()
+        for identifier in dict.fromkeys([*(x for x in named if x in ids), *ids]):
+            if self.file_tools is None or read >= SOURCE_FILES:
+                break
+            try:
+                text = await self._file_work(self.file_tools.whole_text, identifier)
+                texts.append(text)
+                self.kept_texts[identifier] = text
+                read += 1
+            except Exception as error:
+                logger.info("file_source_unread type=%s", type(error).__name__)
+        self.sources = tuple(texts)
+        logger.info("file_sources_read evidence=%d kept=%d", len(self.evidence), read)
+        return self.sources
+
+    def named_places(self, request):
+        """The earlier files ``request`` names: {place in their block: file id or None}."""
+        from src.application.services.created_files import named_files
+
+        if not self.evidence or not is_earlier_files(self.evidence[-1]):
+            return {}
+        return {
+            place: label_id(item.label)
+            for place, item in enumerate(parse(self.evidence[-1]))
+            if named_files(request, label_names(item.label))
+        }
+
+    def maker_evidence(self, request):
+        """The turn's evidence for the maker of a new file, those ``request`` names first."""
+        named = self.named_places(request)
+        if not named:
+            return self.evidence
+        block = for_new_file(
+            self.evidence[-1], named, self.kept_texts, MAKER_FILES_BYTES
+        )
+        logger.info("maker_files_named named=%d bytes=%d", len(named), len(block))
+        return (*self.evidence[:-1], block)
+
+    async def _file_work(self, function, *arguments, **parameters):
+        """Run one blocking file tool after those the same turn already started."""
+        async with self._reading:
+            return await self._slot_work(function, *arguments, **parameters)
+
+    async def _slot_work(self, function, *arguments, **parameters):
         """Run one blocking file tool in a worker thread under the shared extraction slot.
 
         Like /read, the step already holds the turn's admission, so a held slot is refused
@@ -1629,6 +1786,7 @@ class ToolRegistry:
                                         file_ids=file_ids,
                                     ) as (payload, _):
                                         hits = payload["hits"]
+                            self.opened_files |= {str(hit["file_id"]) for hit in hits}
                             return await self._found_passages(hits)
                         reference = args.get("file_id")
                         if (
@@ -1645,14 +1803,20 @@ class ToolRegistry:
                             outline = await self._file_work(
                                 self.file_tools.outline, reference
                             )
-                            return await self._clean_result(outline, reference)
+                            return self.note_opened(
+                                await self._clean_result(outline, reference)
+                            )
                         own = str(reference) in {str(i) for i in self.rag_scope}
                         if own and self.without_orders is not None:
                             # A selected file; its index holds at most 1 MiB of text.
                             if _name == "file.read_range":
-                                return await self._read_part(reference, args)
+                                return self.note_opened(
+                                    await self._read_part(reference, args)
+                                )
                             if _name == "file.grep":
-                                return await self._grep_lines(reference, args)
+                                return self.note_opened(
+                                    await self._grep_lines(reference, args)
+                                )
                         if _name == "file.read_range":
                             result = await self._file_work(
                                 self.file_tools.read_range,
@@ -1661,16 +1825,18 @@ class ToolRegistry:
                                 start=args.get("start", 1),
                                 end=args.get("end"),
                             )
-                            return await self._clean_result(result, reference)
+                            return self.note_opened(
+                                await self._clean_result(result, reference)
+                            )
                         if _name == "file.grep":
                             found = await self._file_work(
                                 self.file_tools.grep,
                                 reference,
                                 args.get("pattern"),
-                                max_matches=args.get("max_matches", 50),
-                                case_sensitive=args.get("case_sensitive", False),
                             )
-                            return await self._clean_result(found, reference)
+                            return self.note_opened(
+                                await self._clean_result(found, reference)
+                            )
                         raise ValueError("invalid_tool_args")
                     except FileToolError as error:
                         failure = RuntimeError(error.code)
@@ -1816,6 +1982,11 @@ class ToolRegistry:
 
     def heard_arguments(self, name, args):
         """The arguments with the user's own line where the file is planned from it."""
+        if name == "file.edit_plan":
+            # The planner follows the user's words (ADR-230 §15.1). With another request in the
+            # call, the answer told of that one: a row nobody had added, ten times of ten.
+            said = [text.strip() for text in self.file_user_texts if text.strip()]
+            return {**args, "request": said[-1][:REQUEST_CHARS]} if said else args
         owner = self._owner_text()
         kind = CREATE_TOOLS.get(name)
         if (
@@ -1873,13 +2044,18 @@ class ToolRegistry:
                         content=music_tool.plain_text("\n\n".join(self.host_texts)),
                     ),
                 )
+            sources, evidence = (), self.evidence
+            if name not in PROMPT_TOOLS:
+                asked = f"{self._owner_text()}\n{argument}"
+                sources = await self.file_sources(asked)
+                evidence = self.maker_evidence(asked)
             # The empty last turn stands for the command line: the request is the argument and
             # the earlier turns stay planning history, as for /docx typed by the owner.
             call = chat_tools.ToolCall(
                 explicit,
                 argument.strip(),
                 messages=conversation + (dict(role="user", content=""),),
-                evidence=self.evidence,
+                evidence=evidence,
                 # The turn's attachment names and kept-upload ids, as on a typed command
                 # (ADR-210 §9.3); no creation tool opens a file by them today.
                 attachments=self.attachments,
@@ -1887,6 +2063,7 @@ class ToolRegistry:
                 owner_text=self._owner_text(),
                 given=self.given,
                 read=self.read,
+                sources=sources,
             )
             outcome = await self.tools.run(self.owner, call, run_id=self.run_id)
             if outcome.failed:
@@ -1935,9 +2112,10 @@ class ToolRegistry:
                     ),
                     outputs=tuple(self.file_output_names),
                 )
+                self.note_inputs(self.file_inputs_now(), finished_run(result))
                 self.note_file_outputs(result)
                 return result
-            return await run_code_tool(
+            result = await run_code_tool(
                 self.code_runner,
                 self.store,
                 self.owner,
@@ -1946,7 +2124,16 @@ class ToolRegistry:
                 office=self._office(),
                 inputs=self.code_inputs,
                 user_texts=self.code_user_texts,
+                must_read=self.files_needed,
+                # What a program may hold besides: earlier answers and this turn's results.
+                seen=(*(item["content"] for item in self.conversation), *self.given),
             )
+            opened = getattr(result, "opened", None)
+            self.note_inputs(
+                (x for x in self.code_inputs if opened is None or x.name in opened),
+                finished_run(result),
+            )
+            return result
 
         if self.file_code:
             return ToolSpec(
@@ -1959,10 +2146,17 @@ class ToolRegistry:
         return ToolSpec(
             "code.run",
             "C",
-            CODE_DESCRIPTION,
+            data_code_description(self.code_inputs),
             execute_code,
             code_run_args_schema(item.id for item in self.code_inputs),
         )
+
+    async def files_needed(self):
+        """Whether the message needs its data files, asked once; False without an answer."""
+        if self.files_meant is None:
+            asked = self.files_check
+            self.files_meant = True if asked is None else await asked() is True
+        return self.files_meant
 
     def _edit_plan_spec(self):
         """Build the file.edit_plan entry for this turn's mounted files (ADR-230 §3)."""
@@ -1970,6 +2164,8 @@ class ToolRegistry:
         async def execute_edit(args):
             from apps.harness import edit_plan_tool
 
+            if await self.edit_is_meant(args) is False:
+                return edit_plan_tool.not_asked_result()
             result = await edit_plan_tool.run_edit_plan(
                 self.tools,
                 self.code_runner,
@@ -1983,6 +2179,12 @@ class ToolRegistry:
                 known=(*self.file_known, *(item.name for item in self.file_outputs)),
                 outputs=tuple(self.file_output_names),
             )
+            display = getattr(result, "display", None) or {}
+            source = display.get("source")
+            self.note_inputs(
+                (x for x in self.file_inputs_now() if x.name == source),
+                "not_done" not in display,
+            )
             self.note_file_outputs(result)
             return result
 
@@ -1993,6 +2195,46 @@ class ToolRegistry:
             execute_edit,
             edit_plan_args_schema(),
         )
+
+    async def edit_is_meant(self, args=None):
+        """Whether the user asked for a change of a file; None when nobody could tell.
+
+        "Tóm tắt giúp mình ghi chú này" holds an edit word, and the loop once pressed the
+        model to call the edit tool for it. Unless the message plainly orders an edit, CORE is
+        asked, once, and only when the model calls the tool or is about to be reminded of it.
+        The same order often means the code itself when the file is code. The host never starts
+        an edit on a request for a new document without a word of an edit; a call of the
+        model's own (``args``) is asked about, since those rules also match "Tạo lời mở đầu
+        trong file Word" (ADR-252 §2.8).
+        An unanswered question lets the model's own call run, but gives the host no edit to run
+        by itself.
+        """
+        from src.application.services.file_turn_route import orders_edit, wants_edit
+
+        if self.edit_check is None:
+            return True
+        source = args.get("source") if isinstance(args, dict) else None
+        code_file = isinstance(source, str) and file_suffix(source) is None
+        if self.edit_meant is None and self.asks_new_document:
+            if args is None and not wants_edit(self._edit_text()):
+                return False
+        elif orders_edit(self.file_latest) and not code_file:
+            return True
+        if self.edit_meant is None and not self.edit_unanswered:
+            self.edit_meant = await self.edit_check()
+            self.edit_unanswered = self.edit_meant is None
+            logger.info("agent_edit_meant meant=%s", self.edit_meant)
+        return self.edit_meant
+
+    @property
+    def asks_new_document(self):
+        """Whether the creation rules saw a request for a new document in the message."""
+        documents = CREATE_TOOLS.keys() - set(PROMPT_TOOLS)
+        return bool((self.creation.requested or frozenset()) & documents)
+
+    def _edit_text(self):
+        """The request itself, or the offer that "Có, làm đi" agrees to."""
+        return self.file_user_texts[-1] if self.file_user_texts else self.file_latest
 
     def _workspace_spec(self, name):
         """Build one workspace.* entry over the turn's WorkspaceToolRun (ADR-209 §11).
@@ -2030,18 +2272,10 @@ class ToolRegistry:
         """The files layout's inputs for the next run: the user's files, then outputs.
 
         Outputs of earlier runs come newest first, while the count stays within
-        MAX_FILE_CODE_INPUTS and the bytes within MAX_FILE_CODE_BYTES.
+        MAX_FILE_CODE_INPUTS. An edit opens one of them; a program run mounts what fits
+        (code_intent.fitting_inputs).
         """
-        inputs = list(self.code_inputs)
-        total = sum(item.size for item in inputs)
-        for item in self.file_outputs:
-            if len(inputs) >= MAX_FILE_CODE_INPUTS:
-                break
-            if total + item.size > MAX_FILE_CODE_BYTES:
-                continue
-            inputs.append(item)
-            total += item.size
-        return tuple(inputs)
+        return (*self.code_inputs, *self.file_outputs)[:MAX_FILE_CODE_INPUTS]
 
     def note_file_outputs(self, result):
         """Remember the files a files-layout run stored, so later runs can open them.
@@ -2085,17 +2319,19 @@ class ToolRegistry:
             self.file_edit
             and "file.edit_plan" in self._specs
             and self.file_latest is not None
-            and asks_edit(self.file_latest)
+            and self.edit_meant is not False
+            and (
+                self.edit_meant is True
+                or (asks_edit(self.file_latest) and not self.asks_new_document)
+            )
         )
 
     def edit_source(self):
-        """The one file an edit request can mean: the only one, or the only one it names."""
-        from src.application.services.created_files import names_file
+        """The one file an edit request can mean (``meant_file``), or None."""
+        from src.application.services.created_files import meant_file
 
         names = [item.name for item in self.file_inputs_now()]
-        if len(names) != 1:
-            names = [name for name in names if names_file(self.file_latest, name)]
-        return names[0] if len(names) == 1 else None
+        return meant_file(self._edit_text(), names, self.file_known)
 
     def creation_seconds(self):
         """Return the longest bound of the creation tools in this catalog, or 0."""

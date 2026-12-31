@@ -35,8 +35,9 @@ def main() -> int:
         from src.infrastructure.file_content_verifier import detect_content
 
         policy = StoragePolicy(**json.loads(sys.argv[2]))
+        reading = sys.argv[3:] == ["reading"]
         with os.fdopen(os.dup(0), "rb") as source:
-            media = detect_content(source, sys.argv[1], policy)
+            media = detect_content(source, sys.argv[1], policy, reading)
         result = {"media_type": media}
     except MemoryError:
         result = {"error": "verification_limits_exceeded"}

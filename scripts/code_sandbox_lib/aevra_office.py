@@ -79,6 +79,9 @@ ACTIVE_MEMBERS = (
     "customui",
     "attachedtoolbars",
 )
+# The workbook behind a chart of Word or PowerPoint: the host lets it pass when the user's
+# file holds the same one.
+CHART_DATA = re.compile(r"(?:word|ppt|xl)/embeddings/[^/]+\.xlsx$", re.IGNORECASE)
 TEXT_CHARS = 60
 FULL_TEXT_CHARS = 4000
 SHEET_TITLE = re.compile(r"^[^\[\]:*?/\\]{1,31}$")
@@ -396,7 +399,15 @@ def load(path):
     if suffix == "xlsx":
         from openpyxl import load_workbook
 
-        return _facade(_remember(load_workbook(path), path))
+        package = _Package(path)
+        rich = any(
+            b"rPr" in part
+            for name, part in package.parts.items()
+            if name == "xl/sharedStrings.xml" or name.startswith("xl/worksheets/")
+        )
+        book = _facade(_remember(load_workbook(path, rich_text=rich), path))
+        _remember_sheets(book, package)
+        return book
     if suffix == "pptx":
         from pptx import Presentation
 
@@ -436,7 +447,7 @@ NOTHING_CHANGED = (
     "aside), so no file was written; edit the object first (ao.save(obj, "
     "allow_unchanged=True) writes it anyway)"
 )
-MAX_SAVE_BYTES = 20 * 1024 * 1024
+MAX_SAVE_BYTES = 50 * 1024 * 1024
 # The unchanged check re-reads the source; above this size it is skipped.
 FINGERPRINT_SOURCE_BYTES = 5 * 1024 * 1024
 
@@ -506,7 +517,11 @@ def check_package(source):
             "duplicate part names in the package: "
             + ", ".join(sorted(set(duplicates))[:5])
         )
-    active = [name for name in names if any(word in name for word in ACTIVE_MEMBERS)]
+    active = [
+        name
+        for name in names
+        if any(word in name for word in ACTIVE_MEMBERS) and not CHART_DATA.match(name)
+    ]
     if active:
         raise ValueError(
             "macro or active parts in the package: " + ", ".join(active[:5])
@@ -535,10 +550,30 @@ def _bare_name(path, kind):
 
 
 def _serialize(obj):
-    """The package bytes of ``obj``, written in memory with the library's own save."""
-    buffer = io.BytesIO()
-    obj.save(buffer)
-    return buffer.getvalue()
+    """The package bytes of ``obj``, written in memory with the library's own save.
+
+    A loaded workbook gets the parts openpyxl drops back from its file (``_restored``).
+    """
+    buffer, kind = io.BytesIO(), _kind(obj)
+    if kind != "xlsx":
+        _drop_unused_links(obj, kind)
+        obj.save(buffer)
+        return buffer.getvalue()
+    for sheet in obj.worksheets:
+        for cell in sheet._cells.values():
+            if cell.hyperlink is not None:
+                # A row added above moved the cell, not the place its link names.
+                cell.hyperlink.ref = cell.coordinate
+    rich = _rich_values(obj)
+    plain = [cell._value for cell, _ in rich]
+    try:
+        for cell, value in rich:
+            cell._value = value
+        obj.save(buffer)
+    finally:
+        for (cell, _), value in zip(rich, plain):
+            cell._value = value
+    return _restored(obj, buffer.getvalue())
 
 
 def _package_parts(data):
@@ -563,7 +598,7 @@ def _baseline(obj, kind):
     if os.path.getsize(source) > FINGERPRINT_SOURCE_BYTES:
         return None
     try:
-        fresh = _open_plain(source, kind)
+        fresh = load(source)
         return _serialize(fresh), fresh
     except Exception:
         return None
@@ -630,7 +665,7 @@ def _write_new(path, data):
 def save(obj, path=None, *, allow_unchanged=False):
     """Write ``obj`` as a NEW file in the working directory; return its name (ADR-222 §12.8 H3).
 
-    The copy is written in memory first (at most 20 MiB), its package checked, re-opened and,
+    The copy is written in memory first (at most 50 MiB), its package checked, re-opened and,
     for a workbook, its formulas checked against the host's allowlist; a copy that is the
     same as the loaded file raises ValueError unless ``allow_unchanged``. Only then the file
     is created exclusively, so an error leaves no file behind. Without ``path`` the copy gets
@@ -655,7 +690,7 @@ def save(obj, path=None, *, allow_unchanged=False):
         )
     data = _serialize(obj)
     if len(data) > MAX_SAVE_BYTES:
-        raise ValueError("the copy is over 20 MiB, so no file was written")
+        raise ValueError("the copy is over 50 MiB, so no file was written")
     check_package(data)
     try:
         reopened = _open_plain(data, kind)
@@ -664,7 +699,7 @@ def save(obj, path=None, *, allow_unchanged=False):
             f"the copy does not open again ({type(error).__name__}), so no file was written"
         ) from None
     if kind == "xlsx":
-        _check_formulas(reopened)
+        _check_formulas(reopened, _source_path(obj))
     baseline = _baseline(obj, kind)
     changed = "not compared"
     if baseline is not None:
@@ -766,7 +801,7 @@ def _docx_outline(doc, full=False):
             visible, segments = _docx_split(item._p, hidden)
             lines.append(
                 f"[{index}] P style={style!r} runs={runs} "
-                f"{_short(visible if segments else item.text, full=full)!r}"
+                f"{_short(visible if segments else _paragraph_text(item), full=full)!r}"
             )
             lines.extend(_hidden_line(*segment) for segment in segments)
         elif kind == "T":
@@ -843,13 +878,32 @@ def _row_style(sheet, row):
     return None
 
 
+# The most merged ranges an outline names for one sheet.
+MERGED_SHOWN = 60
+
+
+def _merged_line(sheet):
+    """The merged ranges of a sheet for a planner: each is one cell, at its first address."""
+    areas = sorted(sheet.merged_cells.ranges, key=lambda a: (a.min_row, a.min_col))
+    rest = len(areas) - MERGED_SHOWN
+    return (
+        f"  merged: {', '.join(str(area) for area in areas[:MERGED_SHOWN])}"
+        + (f" and {rest} more" if rest > 0 else "")
+        + " (each range is one cell, named by its first address)"
+    )
+
+
 def _xlsx_outline(book, every=False, full=False):
+    from openpyxl.utils import get_column_letter
+
     lines = [f"xlsx: sheets {book.sheetnames}"]
     for sheet in book.worksheets:
         lines.append(
             f"sheet {sheet.title!r} {sheet.dimensions} rows={sheet.max_row} "
             f"cols={sheet.max_column} merged={len(sheet.merged_cells.ranges)}"
         )
+        if full and sheet.merged_cells.ranges:
+            lines.append(_merged_line(sheet))
         whole = sheet.sheet_state in ("hidden", "veryHidden")
         if whole:
             lines.append(f"  {HIDDEN_FENCE}hidden (vanish): this sheet is hidden")
@@ -863,14 +917,16 @@ def _xlsx_outline(book, every=False, full=False):
             ]
         for row in rows:
             cells = sheet[row][:10]
+            # A cell inside a merged range has no column_letter of its own.
+            letters = [get_column_letter(cell.column) for cell in cells]
             kinds = [None if whole else _cell_hidden(sheet, cell) for cell in cells]
             values = [
                 _short("" if cell.value is None or kind else cell.value, 16, full)
                 for cell, kind in zip(cells, kinds)
             ]
             formats = {
-                cell.column_letter: cell.number_format
-                for cell in cells
+                letter: cell.number_format
+                for letter, cell in zip(letters, cells)
                 if cell.number_format != "General"
             }
             bold = any(cell.font is not None and cell.font.b for cell in cells)
@@ -879,13 +935,12 @@ def _xlsx_outline(book, every=False, full=False):
             if full:
                 # Cell letters spare a planner from counting columns.
                 values = " | ".join(
-                    f"{cell.column_letter}{row}={value!r}"
-                    for cell, value in zip(cells, values)
+                    f"{letter}{row}={value!r}" for letter, value in zip(letters, values)
                 )
             lines.append(f"  {fence}row {row}: {values}{extra}")
             hidden = {
-                cell.column_letter: _short(cell.value, 16)
-                for cell, kind in zip(cells, kinds)
+                letter: _short(cell.value, 16)
+                for letter, cell, kind in zip(letters, cells, kinds)
                 if kind and cell.value is not None
             }
             if hidden:
@@ -1296,7 +1351,7 @@ def paragraphs(doc):
 def _block_text(item):
     kind = _block_kind(item)
     if kind == "P":
-        return item.text
+        return _paragraph_text(item)
     if kind == "T":
         return "\n".join("".join(node.itertext()) for node in item._tbl.iter(_w("p")))
     return "".join(item.itertext())
@@ -1432,7 +1487,16 @@ def find(target, text, case=False):
 
 def _docx_runs(p):
     """The text runs of one w:p in document order, including runs inside links and insertions."""
-    return p.xpath("./w:r|./w:hyperlink/w:r|./w:ins/w:r|./w:smartTag/w:r")
+    return p.xpath(
+        "./w:r|./w:hyperlink/w:r|./w:ins/w:r|./w:smartTag/w:r|./w:fldSimple/w:r"
+    )
+
+
+def _paragraph_text(item):
+    """The text of a Paragraph; python-docx leaves out what a simple field shows."""
+    if item._p.find(_w("fldSimple")) is None:
+        return item.text
+    return "".join(_DocxRun(run).text for run in _docx_runs(item._p))
 
 
 # Children of a w:r that hold only text (python-docx's Run.text rewrites exactly these).
@@ -1567,6 +1631,55 @@ def _replace_in_runs(runs, old, new, limit=None):
         if before != after:
             run.text = after
     return len(positions)
+
+
+def _changed_parts(old, new):
+    """[(begin, stop, text)] of the places where ``new`` differs, split at the kept words."""
+    before, after = (re.findall(r"\S+|\s+", text) for text in (old, new))
+    starts = [0, *itertools.accumulate(len(token) for token in before)]
+    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    parts, i, j = [], 0, 0
+    for a, b, size in matcher.get_matching_blocks():
+        if size and not any(re.search(r"\w", token) for token in before[a : a + size]):
+            # A shared space or dash is no kept word.
+            continue
+        gone, text = "".join(before[i:a]), "".join(after[j:b])
+        same = len(os.path.commonprefix([gone, text]))
+        tail = len(os.path.commonprefix([gone[same:][::-1], text[same:][::-1]]))
+        if gone != text:
+            begin, stop = starts[i] + same, starts[a] - tail
+            parts.append((begin, stop, text[same : len(text) - tail]))
+        i, j = a + size, b + size
+    return parts
+
+
+def _rewrite_runs(runs, links, new):
+    """Turn the text of ``runs`` into ``new``, changing only the words that differ.
+
+    ``links`` says which run is the text of a link: new words beside it stay out of it.
+    docx_edit_contract.linked_targets follows the same rule for /edit-docx.
+    """
+    texts = [run.text or "" for run in runs]
+    updated = list(texts)
+    for begin, stop, text in reversed(_changed_parts("".join(texts), new)):
+        offset, ranks = 0, []
+        for index, piece in enumerate(texts):
+            low, high = max(begin - offset, 0), min(stop - offset, len(piece))
+            if low < high or offset <= begin <= offset + len(piece):
+                # Where words were taken out comes first, then a run that is no link.
+                ranks.append((not low < high, links[index], not piece, index, low))
+            if low < high:
+                updated[index] = updated[index][:low] + updated[index][high:]
+            offset += len(piece)
+        if text:
+            *_, index, low = min(ranks)
+            updated[index] = updated[index][:low] + text + updated[index][low:]
+    changed = [(run, now) for run, was, now in zip(runs, texts, updated) if was != now]
+    for run, _ in changed:
+        if hasattr(run, "check"):
+            run.check()
+    for run, now in changed:
+        run.text = now
 
 
 def _library_name(obj):
@@ -1806,8 +1919,9 @@ def replace_text(target, old, new, count=None, *, missing_ok=False):
         for p in _docx_paragraph_elements(target):
             if count is not None and done >= count:
                 break
-            runs = [_DocxRun(r) for r in _docx_runs(p)]
+            runs, shown = [_DocxRun(r) for r in _docx_runs(p)], _shown_links(p)
             done += _replace_in_runs(runs, old, new, left())
+            _settle_links(shown)
     elif kind == "xlsx":
         if hasattr(target, "worksheets"):
             cells = (c for s in target.worksheets for row in s.iter_rows() for c in row)
@@ -1824,6 +1938,8 @@ def replace_text(target, old, new, count=None, *, missing_ok=False):
                 break
             hits = value.count(old) if room is None else min(value.count(old), room)
             cell.value = value.replace(old, new, hits)
+            if _is_address(cell.value):
+                cell.hyperlink = None
             done += hits
     elif kind == "pptx":
         if hasattr(target, "slides"):
@@ -1839,7 +1955,10 @@ def replace_text(target, old, new, count=None, *, missing_ok=False):
         for runs in groups:
             if count is not None and done >= count:
                 break
-            done += _replace_in_runs(list(runs), old, new, left())
+            runs = list(runs)
+            shown = _shown_links(runs[0]._r.getparent()) if runs else {}
+            done += _replace_in_runs(runs, old, new, left())
+            _settle_links(shown)
     else:
         raise ValueError("replace_text needs a docx, xlsx or pptx object")
     if done or missing_ok:
@@ -1870,13 +1989,253 @@ def _mark_rpr(p):
     return rpr
 
 
+# --- links and pictures inside a changed text ----------------------------------------------------
+
+_ADDRESS = re.compile(
+    r"(?:https?://|www\.|mailto:)\S+|[^\s@]+@[^\s@]+\.\w+", re.IGNORECASE
+)
+
+
+def _is_address(value):
+    """True when a text reads as a web or mail address."""
+    return isinstance(value, str) and _ADDRESS.fullmatch(value.strip()) is not None
+
+
+def _fields(p):
+    """[(mark runs, shown runs)] of the Word fields that begin and end in one paragraph.
+
+    Word stores a link, a cross-reference or a page number as begin, instruction, separate,
+    shown text and end; fields nest.
+    """
+    waiting, found = [], []
+    for run in _docx_runs(p):
+        for node in run:
+            state = node.get(_w("fldCharType")) if node.tag == _w("fldChar") else None
+            if state == "begin":
+                waiting.append(([run], [], []))
+            elif waiting and state in ("separate", "end"):
+                marks, shown, passed = waiting[-1]
+                marks.append(run)
+                passed.append(state)
+                if state == "end":
+                    waiting.pop()
+                    found.append((tuple(marks), tuple(shown)))
+            elif waiting and node.tag == _w("instrText"):
+                waiting[-1][0].append(run)
+            elif node.tag != _w("rPr"):
+                for _, shown, passed in waiting:
+                    if passed and run not in shown:
+                        shown.append(run)
+    return found
+
+
+def _drop_field(marks, shown):
+    """Take the marks of one field away; the text it showed stays as plain text."""
+    for run in marks:
+        for node in run.findall(_w("fldChar")) + run.findall(_w("instrText")):
+            run.remove(node)
+        if run.getparent() is not None and all(n.tag == _w("rPr") for n in run):
+            run.getparent().remove(run)
+    for run in shown:
+        _plain_link_run(run)
+
+
+def _runs_text(runs):
+    return "".join(text for run in runs for text in run.itertext(_w("t")))
+
+
+def _shown_links(p):
+    """{link element or Word field: its text} of one Word or PowerPoint paragraph."""
+    if p.tag == _w("p"):
+        found = p.findall(_w("hyperlink")) + p.findall(_w("fldSimple"))
+        links = {node: "".join(node.itertext(_w("t"))) for node in found}
+        return {**links, **{field: _runs_text(field[1]) for field in _fields(p)}}
+    path = f"{{{A_NS}}}rPr/{{{A_NS}}}hlinkClick"
+    return {
+        node: run.findtext(f"{{{A_NS}}}t") or ""
+        for run in p.findall(f"{{{A_NS}}}r")
+        for node in run.findall(path)
+    }
+
+
+def _computed(node):
+    """True for a Word field that works its text out again, so new words need it gone."""
+    if isinstance(node, tuple):
+        code = "".join(
+            part.text or "" for run in node[0] for part in run.findall(_w("instrText"))
+        )
+    else:
+        code = node.get(_w("instr")) or "HYPERLINK"
+    return code.split()[:1] != ["HYPERLINK"]
+
+
+def _settle_links(shown, rewritten=False):
+    """Drop a link whose text is gone, or now shows another address than it opens.
+
+    ``rewritten``: the user gave the whole text, so a cross-reference whose words changed
+    goes too; Word would put the old ones back.
+    """
+    for node, before in shown.items():
+        if isinstance(node, tuple):
+            now = _runs_text(node[1])
+            if now != before and (
+                not now.strip() or _is_address(now) or (rewritten and _computed(node))
+            ):
+                _drop_field(*node)
+            continue
+        parent = node.getparent()
+        if parent is None:
+            continue
+        if node.tag in (_w("hyperlink"), _w("fldSimple")):
+            now = "".join(node.itertext(_w("t")))
+        else:
+            now = parent.getparent().findtext(f"{{{A_NS}}}t") or ""
+        if now == before or (
+            now.strip()
+            and not _is_address(now)
+            and not (rewritten and node.tag == _w("fldSimple") and _computed(node))
+        ):
+            continue
+        if node.tag in (_w("hyperlink"), _w("fldSimple")):
+            for run in node.findall(_w("r")):
+                _plain_link_run(run)
+                node.addprevious(run)
+        parent.remove(node)
+
+
+def _plain_link_run(run):
+    """Take the link look (its character style) off a run that is no link any more."""
+    style = run.find(f"{_w('rPr')}/{_w('rStyle')}")
+    if style is not None and style.get(_w("val")) in ("Hyperlink", "FollowedHyperlink"):
+        style.getparent().remove(style)
+
+
+def _drop_unused_links(obj, kind):
+    """Remove the outside link addresses no element of a Word or PowerPoint part uses."""
+    package = obj.part.package
+    for part in package.iter_parts():
+        element = getattr(part, "_element", None)
+        links = [
+            key
+            for key, rel in part.rels.items()
+            if rel.is_external and rel.reltype == f"{R_NS}/hyperlink"
+        ]
+        if element is None or not links:
+            continue
+        used = {
+            value
+            for node in element.iter()
+            for key, value in node.attrib.items()
+            if key.startswith(f"{{{R_NS}}}")
+        }
+        for key in links:
+            if key not in used:
+                part.rels.pop(key)
+
+
+def _open_ends(runs, fields=()):
+    """Add empty plain runs before a first and after a last linked run; return them.
+
+    Words added there would otherwise become part of the link, or of the Word field.
+    """
+    added = []
+    for run, side in ((runs[0], "addprevious"), (runs[-1], "addnext")) if runs else ():
+        new = copy.deepcopy(run)
+        if run.tag == _w("r"):
+            edge = run
+            for marks, shown in fields:
+                # The outer one of nested fields comes last.
+                if run in shown:
+                    edge = marks[0] if side == "addprevious" else marks[-1]
+            holder = edge.getparent()
+            linked = holder.tag in (_w("hyperlink"), _w("fldSimple"))
+            if not linked:
+                holder, linked = edge, edge is not run or edge in _field_runs(fields)
+            _plain_link_run(new)
+            texts = [child for child in new if child.tag != _w("rPr")]
+        else:
+            holder = run
+            marks = [node for node in new.iter() if _local(node).startswith("hlink")]
+            linked = any(_local(node) == "hlinkClick" for node in marks)
+            for node in marks:
+                node.getparent().remove(node)
+            texts = []
+            new.find(f"{{{A_NS}}}t").text = ""
+        if linked:
+            for child in texts:
+                new.remove(child)
+            getattr(holder, side)(new)
+            added.append(new)
+    return added
+
+
+def _field_runs(fields):
+    """The runs whose text a Word field shows."""
+    return {run for _, shown in fields for run in shown}
+
+
+def _holds_more(p):
+    """True when a Word paragraph holds a link, a field or a picture beside its text."""
+    names = ("hyperlink", "fldChar", "fldSimple", "drawing", "pict", "object")
+    return any(next(p.iter(_w(name)), None) is not None for name in names)
+
+
+def _change_docx_text(p, text):
+    """Write ``text`` into a paragraph that keeps its links and pictures; return a run."""
+    runs = [_DocxRun(r) for r in _docx_runs(p)]
+    before = "".join(run.text for run in runs)
+    shown = _shown_links(p)
+    if not before:
+        runs = [_DocxRun(_new_run_like(p, _mark_rpr(p)))]
+        runs[0].text = text
+    elif before != text:
+        fields = _fields(p)
+        texts = [run.run._r for run in runs if run.text or run._mixed() is None]
+        ends = _open_ends(texts, fields)
+        # A picture run has no text to write to.
+        runs = [_DocxRun(r) for r in _docx_runs(p)]
+        runs = [run for run in runs if run.text or run._mixed() is not False]
+        linked = _field_runs(fields)
+        for run in runs:
+            if run.run._r.getparent().tag in (_w("hyperlink"), _w("fldSimple")):
+                linked.add(run.run._r)
+        links = [run.run._r in linked for run in runs]
+        _rewrite_runs(runs, links, text)
+        _settle_links(shown, rewritten=True)
+        for end in ends:
+            if not _DocxRun(end).text:
+                end.getparent().remove(end)
+        runs = [run for run in runs if run.run._r.getparent() is not None]
+    return next((run.run._r for run in runs if run.text), runs[0].run._r)
+
+
 def _set_docx_paragraph(p, text):
-    """Keep the paragraph's first run (its format) with ``text``; drop the other runs."""
+    """Keep the paragraph's first run (its format) with ``text``; drop the other runs.
+
+    Links and pictures of the paragraph stay: there only the words that differ change. An
+    empty ``text`` clears everything.
+    """
+    if text and _holds_more(p):
+        return _change_docx_text(p, text)
+    for field in _fields(p):
+        _drop_field(*field)
+    if next(p.iter(_w("fldChar")), None) is not None:
+        # The other half of the field stands in another paragraph, as in a contents table.
+        return _change_docx_text(p, text)
+    for link in p.findall(_w("hyperlink")) + p.findall(_w("fldSimple")):
+        for run in link.findall(_w("r")):
+            _plain_link_run(run)
+            link.addprevious(run)
+        p.remove(link)
     runs = _docx_runs(p)
     if runs:
         keep = runs[0]
-        for run in runs[1:]:
-            run.getparent().remove(run)
+        if _DocxRun(keep)._mixed() is False:
+            # A picture run has no text to write to.
+            keep = _new_run_like(p, keep.find(_w("rPr")))
+        for run in runs:
+            if run is not keep:
+                run.getparent().remove(run)
     else:
         keep = _new_run_like(p, _mark_rpr(p))
     _DocxRun(keep).text = text
@@ -1899,6 +2258,21 @@ def _set_docx_paragraphs(container, text):
     return first
 
 
+def _change_pptx_text(paragraph, text):
+    """Write ``text`` into a slide paragraph with links: only the words that differ change."""
+    runs, shown = list(paragraph.runs), _shown_links(paragraph._p)
+    before = "".join(run.text for run in runs)
+    if before != text:
+        linked = {node.getparent().getparent() for node in shown}
+        ends = _open_ends([run._r for run in runs])
+        runs = list(paragraph.runs)
+        _rewrite_runs(runs, [run._r in linked for run in runs], text)
+        _settle_links(shown)
+        for end in ends:
+            if not end.findtext(f"{{{A_NS}}}t"):
+                end.getparent().remove(end)
+
+
 def _set_pptx_frame(frame, text):
     lines = str(text).split("\n")
     if len(lines) > 1:
@@ -1912,6 +2286,9 @@ def _set_pptx_frame(frame, text):
     for extra in paragraphs[1:]:
         extra._p.getparent().remove(extra._p)
     runs = list(first.runs)
+    if text and _shown_links(first._p) and "".join(run.text for run in runs):
+        _change_pptx_text(first, text)
+        return next((run._r for run in runs if run.text), runs[0]._r)
     if runs:
         runs[0].text = text
         for run in runs[1:]:
@@ -2014,7 +2391,11 @@ def _set_xlsx_cell(cell, value, like):
             value = int(text)
         elif _FLOAT_TEXT.fullmatch(text):
             value = float(text)
+    before = cell.value
     cell.value = value
+    if before != value and _is_address(value):
+        # The old link would open another address than the cell now shows.
+        cell.hyperlink = None
     return cell
 
 
@@ -2173,6 +2554,8 @@ def _reset_paragraph(p, text):
     runs = _docx_runs(p)
     rpr = None
     if runs:
+        if runs[0].getparent().tag == _w("hyperlink"):
+            _plain_link_run(runs[0])
         found = runs[0].find(_w("rPr"))
         rpr = None if found is None else copy.deepcopy(found)
     else:
@@ -2408,6 +2791,8 @@ def _shift_workbook(ws, at, amount, extend=False):
             merged.shift(row_shift=amount)
         elif merged.max_row >= at:
             merged.expand(down=amount)
+    # The ranges changed in place, so the set that holds them is built again.
+    ws.merged_cells.ranges = set(ws.merged_cells.ranges)
     for table in ws.tables.values():
         table.ref = _shift_area(table.ref, at, amount, extend)
         if table.autoFilter is not None and table.autoFilter.ref:
@@ -2469,6 +2854,7 @@ def _shift_workbook(ws, at, amount, extend=False):
         ws.print_area = ",".join(areas)
     if ws.print_title_rows:
         ws.print_title_rows = _shift_area(ws.print_title_rows, at, amount)
+    _shift_drawings(ws, at, amount, extend)
     names = list(book.defined_names.values()) + list(ws.defined_names.values())
     for name in names:
         text = name.attr_text or ""
@@ -2482,10 +2868,130 @@ def _shift_workbook(ws, at, amount, extend=False):
         del ws.row_dimensions[key]
 
 
+def _area_at(ws, row, column):
+    """The merged range that covers one cell, or None."""
+    return next(
+        (
+            area
+            for area in ws.merged_cells.ranges
+            if area.min_row <= row <= area.max_row
+            and area.min_col <= column <= area.max_col
+        ),
+        None,
+    )
+
+
+def _is_merged(cell):
+    """True for a cell inside a merged range, which holds no value of its own."""
+    return type(cell).__name__ == "MergedCell"
+
+
+def _shown_cell(ws, row, column):
+    """The cell a reader sees at a place: the first one of its merged range, if any."""
+    cell = ws._cells.get((row, column))
+    area = _area_at(ws, row, column) if _is_merged(cell) else None
+    return cell if area is None else ws._cells.get((area.min_row, area.min_col))
+
+
+def _in_range(cell, value):
+    """True when a new row needs no ``value`` there, as a merged range already covers the place.
+
+    A value the range does not show would be hidden behind it, so that one is refused.
+    """
+    if not _is_merged(cell):
+        return False
+    shown = _shown_cell(cell.parent, cell.row, cell.column).value
+    if value in (None, "") or str(value).strip() == str(shown).strip():
+        return True
+    raise ValueError(
+        f"{cell.coordinate} is inside a merged range that shows {shown!r}; {value!r} "
+        "would be hidden there"
+    )
+
+
+def _merge_row_like(ws, src_row, dst_row):
+    """Merge cells of a new row as in the data row ``src_row``, where that hides no value."""
+    filled = [
+        column
+        for (row, column), cell in ws._cells.items()
+        if row == src_row and cell.value is not None
+    ]
+    if len(filled) < 2 or src_row <= _header_rows(ws)[1]:
+        return
+    for area in list(ws.merged_cells.ranges):
+        if not area.min_row == area.max_row == src_row:
+            continue
+        cells = [ws.cell(dst_row, at) for at in range(area.min_col, area.max_col + 1)]
+        if any(cell.value not in (None, "") for cell in cells[1:]):
+            continue
+        if not any(map(_is_merged, cells)):
+            ws.merge_cells(
+                start_row=dst_row,
+                end_row=dst_row,
+                start_column=area.min_col,
+                end_column=area.max_col,
+            )
+
+
+def _alone_over_columns(ws, filled):
+    """True when all a row holds is one text merged over several columns (a title, a group)."""
+    area = _area_at(ws, filled[0].row, filled[0].column) if len(filled) == 1 else None
+    return area is not None and area.max_col > area.min_col
+
+
+def _header_rows(ws):
+    """(first, last) row of the column titles: under a title line, with merged groups."""
+    filled = {}
+    for (row, _), cell in sorted(ws._cells.items()):
+        if cell.value is not None:
+            filled.setdefault(row, []).append(cell)
+
+    def words(row):
+        cells = filled.get(row, ())
+        return bool(cells) and all(
+            isinstance(cell.value, str) and not cell.value.startswith("=")
+            for cell in cells
+        )
+
+    first = min(filled, default=1)
+    wide = next((row for row in filled if len(filled[row]) > 1), first)
+    above = [filled[row] for row in filled if row < wide]
+    if words(wide) or all(_alone_over_columns(ws, cells) for cells in above):
+        first = wide
+    areas = [a for a in ws.merged_cells.ranges if a.min_row <= first <= a.max_row]
+    last = max((area.max_row for area in areas), default=first)
+    groups = {
+        column
+        for area in areas
+        if area.max_col > area.min_col
+        for column in range(area.min_col, area.max_col + 1)
+    }
+    if last > first or not groups or len(filled[first]) < 2 or not words(first + 1):
+        return first, last
+    # "Quý 1" over two columns: their own titles are in the next row, and only there. "Họ và
+    # tên" over two columns has a record below it, which fills other columns too.
+    below, after = filled[first + 1], filled.get(first + 2, ())
+    if any(cell.column not in groups for cell in below):
+        return first, last
+    bold = [all(cell.font.b for cell in cells) for cells in (below, after)]
+    figures = any(
+        cell.column in groups
+        and (not isinstance(cell.value, str) or cell.value.startswith("="))
+        for cell in after
+    )
+    return first, last + int(figures or bold == [True, False])
+
+
 def copy_row_style(ws, src_row, dst_row):
     """Copy cell styles (font, fill, border, number format, alignment) and height of a row."""
     for (row, column), cell in list(ws._cells.items()):
-        if row != src_row or not cell.has_style:
+        if row != src_row:
+            continue
+        area = _area_at(ws, row, column) if _is_merged(cell) else None
+        if area is not None and column == area.min_col:
+            # Only the first cell of a merged group has the format one sees.
+            cell = _shown_cell(ws, row, column)
+        if not cell.has_style:
             continue
         target = ws.cell(row=dst_row, column=column)
         target._style = copy.copy(cell._style)
@@ -2503,6 +3009,8 @@ def _copy_formulas(ws, src_row, dst_row, columns=None):
         value = cell.value
         if isinstance(value, str) and value.startswith("="):
             target = ws.cell(row=dst_row, column=column)
+            if _is_merged(target):
+                continue
             target.value = Translator(value, origin=cell.coordinate).translate_formula(
                 target.coordinate
             )
@@ -2511,7 +3019,8 @@ def _copy_formulas(ws, src_row, dst_row, columns=None):
 def insert_row_like(ws, src_row, at=None, formulas=True, extend=None):
     """Insert an empty row at ``at`` (default: right below ``src_row``) styled like ``src_row``.
 
-    Rows below shift down: every formula of the workbook, merged cells, tables, filters,
+    Rows below shift down: every formula of the workbook, merged cells (one that spans
+    ``at`` takes the new row in), tables, filters,
     validations (cells and list sources), conditional formats (areas and rule formulas),
     defined names, the print area and row heights follow. With
     ``extend`` (default: when the row goes right below ``src_row``), ranges of several rows
@@ -2528,6 +3037,12 @@ def insert_row_like(ws, src_row, at=None, formulas=True, extend=None):
         extend = at == src_row + 1
     ws.insert_rows(at, 1)
     _shift_workbook(ws, at, 1, bool(extend))
+    from openpyxl.cell.cell import MergedCell
+
+    for area in ws.merged_cells.ranges:
+        if area.min_row < at <= area.max_row:
+            for column in range(area.min_col, area.max_col + 1):
+                ws._cells[at, column] = MergedCell(ws, at, column)
     source = src_row + 1 if src_row >= at else src_row
     copy_row_style(ws, source, at)
     if formulas:
@@ -2547,7 +3062,20 @@ def _sheet_arg(ws, function="this helper"):
 
 
 def _last_data_row(ws):
-    """The last row holding a value (0 for an empty sheet); styled empty rows do not count."""
+    """The last row showing a value (0 for an empty sheet); styled empty rows do not count."""
+    last = _last_value_row(ws)
+    # A merged group shows its value down to its own last row.
+    ends = [
+        area.max_row
+        for area in ws.merged_cells.ranges
+        if area.min_row <= last < area.max_row
+        and ws.cell(area.min_row, area.min_col).value is not None
+    ]
+    return max(ends, default=last)
+
+
+def _last_value_row(ws):
+    """The last row with a value of its own (0 for an empty sheet)."""
     return max(
         (row for (row, _), cell in ws._cells.items() if cell.value is not None),
         default=0,
@@ -2587,7 +3115,9 @@ def _fill_values(ws, row, values):
     for offset, value in enumerate(values or (), start=1):
         if value is None:
             continue
-        ws.cell(row=row, column=offset).value = value
+        cell = ws.cell(row=row, column=offset)
+        if not _in_range(cell, value):
+            cell.value = value
         given.add(offset)
     return given
 
@@ -2610,32 +3140,43 @@ def append_row_like(ws, values=None, src_row=None, formulas=True):
     last = _last_data_row(ws)
     if last == 0:
         raise ValueError("the sheet has no row to copy; write the cells directly")
-    if src_row is None and last > 1 and _is_totals_row(ws, last):
-        row = insert_row_like(ws, last - 1, at=last, formulas=formulas)
+    source = _last_value_row(ws)
+    if src_row is None and source > 1 and _is_totals_row(ws, source):
+        row = insert_row_like(ws, source - 1, at=source, formulas=formulas)
         _fill_values(ws, row, values)
+        _merge_row_like(ws, source - 1, row)
         print(
-            f"ao: row {last} looks like a totals row, so the new row went above it (row "
+            f"ao: row {source} looks like a totals row, so the new row went above it (row "
             f"{row}); pass src_row= to add below the last row instead"
         )
         return row
-    source = last if src_row is None else src_row
+    source = source if src_row is None else src_row
     row = last + 1
     copy_row_style(ws, source, row)
     given = _fill_values(ws, row, values)
     if formulas:
         columns = {c for (r, c) in ws._cells if r == source} - given
         _copy_formulas(ws, source, row, columns)
+    _merge_row_like(ws, source, row)
     return row
+
+
+# A column named as a share, and a formula that is one cell or sum over another.
+_SHARE_TITLE = re.compile(r"%|\b(?:phan tram|percent|t[iy] (?:le|trong))\b")
+_SHARE_PART = r"(?:\$?[A-Z]{1,3}\$?\d+|SUM\([^()]*\))"
+_SHARE_FORMULA = re.compile(rf"=\s*{_SHARE_PART}\s*/\s*{_SHARE_PART}\s*", re.IGNORECASE)
 
 
 def add_column_like(ws, header, formula=None, like=-1, total=False):
     """Add a column after the table, styled like column ``like`` (default: the last one).
 
-    The header goes in the first row with data; every data row below it (down to a totals
-    row or an empty row) gets ``formula``: an A1 formula written for the first data row
-    (adjusted for each row, e.g. "=C2*D2"), a formula with ``{row}``, or a plain value.
+    The header goes beside the column titles (below a title line, over both rows of merged
+    titles); every data row below (down to a totals row or an empty row) gets ``formula``:
+    an A1 formula written for the first data row (adjusted for each row, e.g. "=C2*D2"), a
+    formula with ``{row}``, or a plain value.
     With ``total`` the totals row gets a SUM of the new column. ``like``: a column letter,
-    a 1-based number, or a negative number counted from the last column. Returns the letter.
+    a 1-based number, or a negative number counted from the last column. A share such as
+    "=C3/C$8" under a title that says so is shown as a percentage. Returns the letter.
     """
     from openpyxl.formula.translate import Translator
     from openpyxl.utils import column_index_from_string, get_column_letter
@@ -2645,9 +3186,11 @@ def add_column_like(ws, header, formula=None, like=-1, total=False):
     filled = [key for key, cell in cells.items() if cell.value is not None]
     if not filled:
         raise ValueError("the sheet is empty; write the cells directly")
-    header_row = min(row for row, _ in filled)
+    header_row, header_end = _header_rows(ws)
     last_row = max(row for row, _ in filled)
-    last_column = max(column for row, column in filled if row == header_row)
+    titles = [c for row, c in filled if header_row <= row <= header_end]
+    areas = [a for a in ws.merged_cells.ranges if a.min_row <= header_row <= a.max_row]
+    last_column = max(*titles, *(area.max_col for area in areas), 0)
     if isinstance(like, str):
         like_column = column_index_from_string(like.strip().upper())
     elif isinstance(like, int) and not isinstance(like, bool):
@@ -2660,25 +3203,35 @@ def add_column_like(ws, header, formula=None, like=-1, total=False):
     while any(c == column for _, c in filled):
         column += 1
     letter = get_column_letter(column)
-    first = header_row + 1
+    first = header_end + 1
+
+    def shown_value(at, c):
+        cell = _shown_cell(ws, at, c)
+        return cell is not None and cell.value is not None
+
     row, totals_row = first, None
     while row <= last_row:
         if _is_totals_row(ws, row):
             totals_row = row
             break
-        if not any(
-            (row, c) in cells and cells[(row, c)].value is not None
-            for c in range(1, last_column + 1)
-        ):
+        if not any(shown_value(row, c) for c in range(1, last_column + 1)):
             break
         row += 1
     data_end = row - 1
+    # A line merged over the columns names a group; it has no numbers of its own.
+    lines = set()
+    for at in range(first, data_end + 1):
+        own = [cells[at, c] for c in range(1, last_column + 1) if (at, c) in cells]
+        if _alone_over_columns(ws, [c for c in own if c.value is not None]):
+            lines.add(at)
     if total and totals_row is None:
         raise ValueError("no totals row under the data; call it with total=False")
 
     def styled(at, value):
         target = ws.cell(row=at, column=column)
-        source = cells.get((at, like_column))
+        if _is_merged(target):
+            return
+        source = _shown_cell(ws, at, like_column)
         if source is not None and source.has_style:
             target._style = copy.copy(source._style)
         target.value = value
@@ -2692,9 +3245,16 @@ def add_column_like(ws, header, formula=None, like=-1, total=False):
             )
         return formula
 
+    share = _SHARE_TITLE.search(_fold(str(header))) and _SHARE_FORMULA.fullmatch(
+        str(formula).replace("{row}", "1")
+    )
     styled(header_row, header)
     for at in range(first, data_end + 1):
-        styled(at, value_for(at))
+        styled(at, None if at in lines else value_for(at))
+        if share and "%" not in ws.cell(at, column).number_format:
+            ws.cell(at, column).number_format = "0.00%"
+    if header_end > header_row:
+        ws.merge_cells(f"{letter}{header_row}:{letter}{header_end}")
     if total:
         styled(totals_row, f"=SUM({letter}{first}:{letter}{data_end})")
     source = get_column_letter(like_column)
@@ -2717,14 +3277,1056 @@ def add_sheet_like(wb, src_name, new_name, values=True):
     source = wb[src_name]
     sheet = wb.copy_worksheet(source)
     sheet.title = new_name
+    from openpyxl.cell.cell import MergedCell
+
+    # openpyxl copies the cells inside a merged range as plain ones, where a value would hide.
+    for area in sheet.merged_cells.ranges:
+        for place in list(area.cells)[1:]:
+            inside = MergedCell(sheet, *place)
+            if place in sheet._cells:
+                inside._style = sheet._cells[place]._style
+            sheet._cells[place] = inside
     if not values:
         for row in sheet.iter_rows():
             for cell in row:
                 if type(cell).__name__ != "MergedCell":
                     cell.value = None
+    kept = next((i for i in getattr(wb, "_ao_kept", ()) if i.sheet is source), None)
+    if kept is not None:
+        # The copy shows the same charts, over its own cells.
+        renamed = ("rename", {kept.title: new_name})
+        past = [*kept.past, *wb._ao_events[kept.start :], renamed]
+        copied = (sheet, new_name, kept.part, past, len(wb._ao_events), kept.home)
+        wb._ao_kept.append(_Kept(*copied))
     wanted = wb.sheetnames.index(src_name) + 1
     wb.move_sheet(sheet, offset=wanted - wb.sheetnames.index(new_name))
     return sheet
+
+
+# --- Excel: what openpyxl cannot write back (ADR-202 D13) --------------------------------------
+#
+# openpyxl re-writes a chart in its own simple form and drops shapes, text boxes, sparklines,
+# header pictures, form controls, table slicers, comment replies and the bold part of a cell.
+# ``ao.save`` puts those parts of the user's file back, with their references moved the way the
+# helpers moved the rows.
+
+X_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+XDR_NS = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+C_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+TYPE_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+REL_TYPE = f"{R_NS}/"
+REL_THREAD = "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment"
+ANCHORS = ("twoCellAnchor", "oneCellAnchor", "absoluteAnchor")
+# The elements that follow a sheet's drawing, in the order the format wants.
+AFTER_DRAWING = (
+    "drawing",
+    "legacyDrawing",
+    "legacyDrawingHF",
+    "picture",
+    "oleObjects",
+    "controls",
+    "webPublishItems",
+    "tableParts",
+    "extLst",
+)
+KEPT_EXTENSIONS = ("sparklineGroups", "dataValidations", "conditionalFormattings")
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+X14_NS = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+X15_NS = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"
+XR_NS = "http://schemas.microsoft.com/office/spreadsheetml/2014/revision"
+VML_NS = "urn:schemas-microsoft-com:vml"
+VML_X_NS = "urn:schemas-microsoft-com:office:excel"
+VML_O_NS = "urn:schemas-microsoft-com:office:office"
+# The cells a form control fills or reads, in the drawing and in its own part.
+CONTROL_CELLS = ("fmlaGroup", "fmlaLink", "fmlaRange", "fmlaTxbx")
+
+
+class _Kept:
+    """One loaded sheet: its part in the user's file and the drawings openpyxl read from it."""
+
+    def __init__(self, sheet, title, part, past=(), start=0, home=None):
+        self.sheet, self.title, self.part = sheet, title, part
+        # The sheet's name in the file, where ``past`` begins (a copied sheet has another).
+        self.home = home or title
+        self.past, self.start = tuple(past), start
+        self.charts = [(chart, *_chart_print(chart)) for chart in sheet._charts]
+        self.images = [
+            (image, _anchor_key(image)) for image in getattr(sheet, "_images", ())
+        ]
+
+
+def _local(node):
+    return node.tag.rsplit("}", 1)[-1] if isinstance(node.tag, str) else ""
+
+
+def _chart_print(chart):
+    """(the chart without its references, its references, its place): what an edit may change."""
+    from openpyxl.xml.functions import tostring
+
+    text = tostring(chart._write()).decode("utf-8")
+    references = re.findall(r"<f>([^<]*)</f>", text)
+    return re.sub(r"<f>[^<]*</f>", "<f/>", text), references, _anchor_key(chart)
+
+
+def _anchor_key(item):
+    """Where openpyxl holds a chart or picture: ("twoCellAnchor", numbers...)."""
+    anchor = item.anchor
+    if isinstance(anchor, str):
+        return ("cell", anchor)
+    numbers = []
+    for name in ("_from", "to", "pos", "ext"):
+        marker = getattr(anchor, name, None)
+        for field in ("col", "colOff", "row", "rowOff", "x", "y", "width", "height"):
+            value = getattr(marker, field, None)
+            if value is not None:
+                numbers.append(int(value))
+    return (anchor.tagname, *numbers)
+
+
+def _xml_anchor_key(anchor):
+    """The same key read from the drawing part."""
+    numbers = []
+    for name in ("from", "to", "pos", "ext"):
+        node = anchor.find(f"{{{XDR_NS}}}{name}")
+        if node is None:
+            continue
+        numbers += [
+            int(node.get(key)) for key in ("x", "y", "cx", "cy") if node.get(key)
+        ]
+        numbers += [int(child.text or 0) for child in node]
+    return (_local(anchor), *numbers)
+
+
+def _chart_references(node, seen=None):
+    """Every object of an openpyxl chart that holds a cell range in ``f``."""
+    seen = set() if seen is None else seen
+    if id(node) in seen:
+        return
+    seen.add(id(node))
+    if isinstance(node, (list, tuple)):
+        children = node
+    elif type(node).__module__.startswith("openpyxl.") and hasattr(node, "__dict__"):
+        if isinstance(node.__dict__.get("f"), str):
+            yield node
+        children = node.__dict__.values()
+    else:
+        return
+    for child in children:
+        yield from _chart_references(child, seen)
+
+
+def _remember_sheets(book, package):
+    """Record the loaded sheets, their drawings and the cells with partly formatted text.
+
+    Such a cell then holds its plain text, as in a workbook loaded without ``rich_text``.
+    """
+    from openpyxl.cell.rich_text import CellRichText
+
+    parts = package.sheets()
+    book._ao_kept = [
+        _Kept(sheet, sheet.title, parts[sheet.title])
+        for sheet in book._sheets
+        if sheet.title in parts
+    ]
+    book._ao_events = []
+    book._ao_rich = []
+    for sheet in book.worksheets:
+        for cell in sheet._cells.values():
+            if isinstance(cell._value, CellRichText):
+                rich, cell._value = cell._value, str(cell._value)
+                book._ao_rich.append((cell, cell._value, rich))
+
+
+class _RichRun:
+    """The text of one piece of a rich Excel cell, for ``_replace_in_runs``."""
+
+    def __init__(self, pieces, index):
+        self.pieces, self.index = pieces, index
+
+    @property
+    def text(self):
+        piece = self.pieces[self.index]
+        return piece if isinstance(piece, str) else piece.text
+
+    @text.setter
+    def text(self, value):
+        if isinstance(self.pieces[self.index], str):
+            self.pieces[self.index] = value
+        else:
+            self.pieces[self.index].text = value
+
+
+def _rich_values(book):
+    """[(cell, rich value)] of the cells whose text parts keep their own format."""
+    found = []
+    for cell, before, rich in getattr(book, "_ao_rich", None) or ():
+        now = cell.value
+        if not isinstance(now, str) or not now or now.startswith("="):
+            continue
+        rich = copy.deepcopy(rich)
+        if now != before:
+            pieces = [_RichRun(rich, index) for index in range(len(rich))]
+            _rewrite_runs(pieces, [False] * len(pieces), now)
+            for piece in [item for item in rich if not str(item)]:
+                rich.remove(piece)
+        found.append((cell, rich))
+    return found
+
+
+def _title_key(book, ws):
+    """The name references to ``ws`` still carry: the loaded one (a rename comes last)."""
+    kept = getattr(book, "_ao_kept", None) or ()
+    return next((item.title for item in kept if item.sheet is ws), ws.title)
+
+
+def _shift_drawings(ws, at, amount, extend):
+    """Move charts, pictures and links of the workbook with rows added at ``at`` of ``ws``."""
+    book = ws.parent
+    events = getattr(book, "_ao_events", None)
+    if events is not None:
+        events.append(("shift", _title_key(book, ws), at, amount, extend))
+    for sheet in book._sheets:
+        for chart in sheet._charts:
+            for item in _chart_references(chart):
+                item.f = _shift_formula(
+                    "=" + item.f, at, amount, ws.title, sheet.title, extend
+                )[1:]
+    for item in (*ws._charts, *ws._images):
+        if isinstance(item.anchor, str):
+            item.anchor = _shift_area(item.anchor, at, amount)
+        elif getattr(item.anchor, "_from", None) is not None:
+            _shift_markers(
+                item.anchor._from,
+                getattr(item.anchor, "to", None),
+                getattr(item.anchor, "editAs", None),
+                at,
+                amount,
+            )
+
+
+def _shift_markers(start, end, mode, at, amount):
+    """Move an anchor's corners (rows from 0) as Excel does when rows are inserted."""
+    if mode == "absolute":
+        return
+    moved = start.row + 1 >= at
+    if end is not None and (moved or (mode != "oneCell" and end.row + 1 >= at)):
+        end.row += amount
+    if moved:
+        start.row += amount
+
+
+class _XmlMarker:
+    """The ``row`` of an xdr:from or xdr:to element, as openpyxl's marker has it."""
+
+    def __init__(self, node):
+        self.node = node.find(f"{{{XDR_NS}}}row")
+
+    @property
+    def row(self):
+        return int(self.node.text)
+
+    @row.setter
+    def row(self, value):
+        self.node.text = str(value)
+
+
+def _events_of(book, kept):
+    """What happened to the workbook since ``kept`` had its loaded references."""
+    events = [*kept.past, *book._ao_events[kept.start :]]
+    names = {item.title: item.sheet.title for item in book._ao_kept}
+    return [*events, ("rename", {old: new for old, new in names.items() if old != new})]
+
+
+def _renamed(formula, names):
+    """``formula`` with the sheet names of its references replaced."""
+    from openpyxl.formula.tokenizer import Token, Tokenizer
+
+    tokens = Tokenizer(formula)
+    for token in tokens.items:
+        if token.type == Token.OPERAND and token.subtype == Token.RANGE:
+            prefix, mark, area = token.value.rpartition("!")
+            new = names.get(_sheet_of(prefix)) if mark else None
+            if new is not None:
+                token.value = "'" + new.replace("'", "''") + "'!" + area
+    return tokens.render()
+
+
+def _moved(text, events, home):
+    """One reference or rule formula of the user's file after ``events``."""
+    formula = "=" + text.lstrip("=")
+    for event in events:
+        if event[0] == "shift":
+            _, sheet, at, amount, extend = event
+            formula = _shift_formula(formula, at, amount, sheet, home, extend)
+        elif event[1]:
+            home = event[1].get(home, home)
+            try:
+                formula = _renamed(formula, event[1])
+            except Exception:
+                continue
+    return text[: len(text) - len(text.lstrip("="))] + formula[1:]
+
+
+class _Package:
+    """The parts of an OOXML file with their content types and relationships."""
+
+    def __init__(self, source):
+        from lxml import etree
+
+        if isinstance(source, bytes):
+            source = io.BytesIO(source)
+        with zipfile.ZipFile(source) as package:
+            self.parts = {
+                item.filename: package.read(item)
+                for item in package.infolist()
+                if not item.is_dir()
+            }
+        self.taken = {}
+        types = etree.fromstring(self.parts.pop("[Content_Types].xml"))
+        self.defaults = {
+            node.get("Extension").lower(): node.get("ContentType")
+            for node in types.iter(f"{{{TYPE_NS}}}Default")
+        }
+        self.overrides = {
+            node.get("PartName").lstrip("/"): node.get("ContentType")
+            for node in types.iter(f"{{{TYPE_NS}}}Override")
+        }
+
+    def xml(self, name):
+        """One part as an element tree, without entities or network."""
+        from lxml import etree
+
+        parser = etree.XMLParser(resolve_entities=False, no_network=True)
+        return etree.fromstring(self.parts[name], parser)
+
+    @staticmethod
+    def rels_name(name):
+        folder, base = os.path.split(name)
+        return f"{folder}/_rels/{base}.rels".lstrip("/")
+
+    def rels(self, name):
+        """{id: [type, target part or address, outside]} of one part."""
+        rels = self.rels_name(name)
+        if rels not in self.parts:
+            return {}
+        found = {}
+        for node in self.xml(rels):
+            target = node.get("Target", "")
+            kind = node.get("Type", "")
+            # "#Sheet2!A1" is a place, written without a mode.
+            outside = node.get("TargetMode") == "External" or target.startswith("#")
+            if not outside:
+                target = os.path.normpath(
+                    os.path.join("/", os.path.dirname(name), target)
+                ).lstrip("/")
+            found[node.get("Id")] = [kind, target, outside, node.get("TargetMode")]
+        return found
+
+    def set_rels(self, name, rels):
+        """Write the relationships of one part."""
+        from lxml import etree
+
+        root = etree.Element(f"{{{REL_NS}}}Relationships", nsmap={None: REL_NS})
+        for key, (kind, target, outside, mode) in rels.items():
+            node = etree.SubElement(root, f"{{{REL_NS}}}Relationship")
+            node.set("Id", key)
+            node.set("Type", kind)
+            node.set("Target", target if outside else "/" + target)
+            if mode is not None:
+                node.set("TargetMode", mode)
+        if rels:
+            self.set_xml(self.rels_name(name), root)
+        else:
+            self.parts.pop(self.rels_name(name), None)
+
+    def set_xml(self, name, root):
+        """Write one XML part."""
+        from lxml import etree
+
+        self.parts[name] = etree.tostring(
+            root, encoding="UTF-8", xml_declaration=True, standalone=True
+        )
+
+    def sheets(self):
+        """{sheet name: part} of a workbook."""
+        rels = self.rels("xl/workbook.xml")
+        return {
+            node.get("name"): rels[node.get(f"{{{R_NS}}}id")][1]
+            for node in self.xml("xl/workbook.xml").iter(f"{{{X_NS}}}sheet")
+            if node.get(f"{{{R_NS}}}id") in rels
+        }
+
+    def free_name(self, name):
+        """``name``, with another number when the package already has that part."""
+        stem, dot, suffix = name.rpartition(".")
+        stem = stem.rstrip("0123456789")
+        taken = {part.casefold() for part in self.parts}
+        for number in itertools.count(1):
+            if (candidate := f"{stem}{number}{dot}{suffix}").casefold() not in taken:
+                return candidate
+
+    def take(self, other, name, change):
+        """Copy a part of ``other`` with every part it leads to; return the new name.
+
+        ``change(root)`` edits each XML part on the way; a picture is copied once.
+        """
+        is_xml = name.lower().endswith(".xml")
+        if not is_xml and name in self.taken:
+            return self.taken[name]
+        new = self.taken[name] = self.free_name(name)
+        self.parts[new] = other.parts[name]
+        if is_xml:
+            root = other.xml(name)
+            change(root)
+            self.set_xml(new, root)
+        suffix = name.rpartition(".")[2].lower()
+        kind = other.overrides.get(name) or other.defaults.get(suffix)
+        if kind and name not in other.overrides:
+            self.defaults.setdefault(suffix, kind)
+        if kind and self.defaults.get(suffix) != kind:
+            self.overrides[new] = kind
+        rels = other.rels(name)
+        for item in rels.values():
+            if not item[2] and item[1] in other.parts:
+                item[1] = self.take(other, item[1], change)
+        self.set_rels(new, {key: item for key, item in rels.items() if self.has(item)})
+        return new
+
+    def has(self, item):
+        """True when a relationship leaves the file or names a part of it."""
+        return item[2] or item[1] in self.parts
+
+    def bytes(self):
+        """The file, without the parts nothing leads to any more."""
+        from lxml import etree
+
+        reached, waiting = set(), ["_rels/.rels"]
+        found = [item[1] for item in self.root_rels() if not item[2]]
+        while found:
+            name = found.pop()
+            if name in reached or name not in self.parts:
+                continue
+            reached.add(name)
+            waiting.append(self.rels_name(name))
+            found += [item[1] for item in self.rels(name).values() if not item[2]]
+        kept = {name for name in (*reached, *waiting) if name in self.parts}
+        types = etree.Element(f"{{{TYPE_NS}}}Types", nsmap={None: TYPE_NS})
+        for suffix, kind in self.defaults.items():
+            etree.SubElement(
+                types, f"{{{TYPE_NS}}}Default", Extension=suffix, ContentType=kind
+            )
+        for name, kind in self.overrides.items():
+            if name in kept:
+                etree.SubElement(
+                    types,
+                    f"{{{TYPE_NS}}}Override",
+                    PartName="/" + name,
+                    ContentType=kind,
+                )
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as package:
+            package.writestr(
+                "[Content_Types].xml",
+                etree.tostring(types, encoding="UTF-8", xml_declaration=True),
+            )
+            for name in self.parts:
+                if name in kept:
+                    package.writestr(name, self.parts[name])
+        return buffer.getvalue()
+
+    def root_rels(self):
+        """The relationships of the file itself."""
+        return [
+            [
+                node.get("Type"),
+                node.get("Target", "").lstrip("/"),
+                node.get("TargetMode") == "External",
+            ]
+            for node in self.xml("_rels/.rels")
+        ]
+
+
+def _restored(book, data):
+    """``data``, a workbook openpyxl wrote, with the parts of the user's file it lost."""
+    source_path = _source_path(book)
+    records = getattr(book, "_ao_kept", None)
+    if not records or not source_path or not os.path.isfile(source_path):
+        return data
+    source, copied, changed = _Package(source_path), None, False
+    for kept in records:
+        if not any(sheet is kept.sheet for sheet in book._sheets):
+            continue
+        raw = source.parts.get(kept.part, b"")
+        leads = {item[0].rpartition("/")[2] for item in source.rels(kept.part).values()}
+        parts = {"drawing", "vmlDrawing", "image", "threadedComment"}
+        if not leads & parts and b"extLst" not in raw:
+            continue
+        if copied is None:
+            copied = _Package(data)
+            alive = [item for item in records if item.home == item.title]
+            alive = [i for i in alive if any(i.sheet is s for s in book._sheets)]
+            slicers = _restore_slicer_caches(source, copied, alive)
+        changed = _restore_sheet(book, kept, source, copied, slicers) or changed
+    return copied.bytes() if changed else data
+
+
+def _restore_sheet(book, kept, source, copied, slicers=False):
+    """Put one sheet's drawing, header pictures and extensions back; True when any was.
+
+    A copied sheet gets no controls, slicers or comment replies: they are the first sheet's.
+    """
+    from lxml import etree
+
+    events, part = _events_of(book, kept), kept.sheet.path.lstrip("/")
+    before, now = source.xml(kept.part), copied.xml(part)
+    old_rels, rels = source.rels(kept.part), copied.rels(part)
+    change = _part_change(events, kept.home)
+    own = kept.home == kept.title
+    slicers = slicers and own
+    done = own and _restore_threads(kept, source, copied, old_rels, rels, events)
+    stay = {"slicer"} if slicers else set()
+    if own and _restore_controls(
+        kept, source, copied, before, now, old_rels, rels, events, change
+    ):
+        stay.add("control")
+        done = True
+
+    def put(element, name, key):
+        """Point ``element`` of the copy at the copied part ``name``."""
+        for node in now.findall(f"{{{X_NS}}}{element}"):
+            rels.pop(node.get(f"{{{R_NS}}}id"), None)
+            now.remove(node)
+        kind = old_rels[key][0]
+        rels[f"ao{element}"] = [kind, name, False, None]
+        node = etree.Element(f"{{{X_NS}}}{element}", nsmap={"r": R_NS})
+        node.set(f"{{{R_NS}}}id", f"ao{element}")
+        _insert(now, node)
+
+    for element in ("drawing", "legacyDrawingHF", "picture"):
+        node = before.find(f"{{{X_NS}}}{element}")
+        key = None if node is None else node.get(f"{{{R_NS}}}id")
+        if key not in old_rels or old_rels[key][1] not in source.parts:
+            continue
+        name = old_rels[key][1]
+        if element == "drawing":
+            new = _restore_drawing(
+                kept, source, copied, name, rels, events, change, stay
+            )
+        else:
+            new = copied.take(source, name, change)
+        put(element, new, key)
+        done = True
+    extensions = _kept_extensions(before, events, kept.home, slicers)
+    if extensions is not None:
+        for node in extensions.iter(f"{{{X14_NS}}}slicer"):
+            _take_related(node, source, copied, old_rels, rels, change)
+        for node in now.findall(f"{{{X_NS}}}extLst"):
+            now.remove(node)
+        _insert(now, extensions)
+        done = True
+    if done:
+        copied.set_xml(part, now)
+        copied.set_rels(part, rels)
+    return done
+
+
+def _take_related(node, source, copied, old_rels, rels, change):
+    """Copy the parts the r: attributes of ``node`` name and point them at the copies."""
+    for attribute, key in list(node.attrib.items()):
+        if attribute.startswith(f"{{{R_NS}}}") and key in old_rels:
+            kind, name, outside, mode = old_rels[key]
+            new = name if outside else copied.take(source, name, change)
+            rels[f"ao{key}"] = [kind, new, outside, mode]
+            node.set(attribute, f"ao{key}")
+
+
+def _restore_slicer_caches(source, copied, alive):
+    """Put the workbook's half of its table slicers back; False when none can stay.
+
+    A slicer finds its table by number, and openpyxl numbers the tables anew. A slicer of a
+    pivot table finds it by a number openpyxl does not write, so then no slicer stays.
+    """
+    book = "xl/workbook.xml"
+    before, now = source.xml(book), copied.xml(book)
+    old_rels, rels = source.rels(book), copied.rels(book)
+    caches = [
+        n for n in before.iter() if _local(n) in ("slicerCache", "timelineCacheRef")
+    ]
+    shown = {
+        part
+        for part in source.sheets().values()
+        for item in source.rels(part).values()
+        if item[0].endswith(("/slicer", "/timeline"))
+    }
+    if not caches or not shown <= {item.part for item in alive}:
+        return False
+
+    def tables(package):
+        """{table name: (its number, its column numbers)}."""
+        found = {}
+        for name in package.parts:
+            if name.startswith("xl/tables/") and name.endswith(".xml"):
+                root = package.xml(name)
+                columns = {n.get("id") for n in root.iter(f"{{{X_NS}}}tableColumn")}
+                found[root.get("displayName")] = root.get("id"), columns
+        return found
+
+    old = {number: name for name, (number, _) in tables(source).items()}
+    new = tables(copied)
+    for cache in caches:
+        part = old_rels.get(cache.get(f"{{{R_NS}}}id"), ["", ""])[1]
+        if part not in source.parts:
+            return False
+        held = next(source.xml(part).iter(f"{{{X15_NS}}}tableSlicerCache"), None)
+        number, columns = new.get(
+            old.get(None if held is None else held.get("tableId")), (None, ())
+        )
+        if number is None or held.get("column") not in columns:
+            return False
+
+    def change(root):
+        for node in root.iter(f"{{{X15_NS}}}tableSlicerCache"):
+            node.set("tableId", new[old[node.get("tableId")]][0])
+
+    kept = copy.deepcopy(before.find(f"{{{X_NS}}}extLst"))
+    for extension in list(kept):
+        if next(extension.iter(f"{{{X14_NS}}}slicerCache"), None) is None:
+            kept.remove(extension)
+    for node in kept.iter(f"{{{X14_NS}}}slicerCache"):
+        _take_related(node, source, copied, old_rels, rels, change)
+    for node in now.findall(f"{{{X_NS}}}extLst"):
+        now.remove(node)
+    now.append(kept)
+    copied.set_xml(book, now)
+    copied.set_rels(book, rels)
+    return True
+
+
+def _restore_threads(kept, source, copied, old_rels, rels, events):
+    """Put the replies of a sheet's comments back; True when any comment has its own.
+
+    A cell keeps its plain comment, whose author names the thread it stands for.
+    """
+    from lxml import etree
+
+    thread = next(
+        (i[1] for i in old_rels.values() if i[0].endswith("/threadedComment")), ""
+    )
+    notes = next((i[1] for i in rels.values() if i[0] == REL_TYPE + "comments"), "")
+    if thread not in source.parts or notes not in copied.parts:
+        return False
+    tree, root = source.xml(thread), copied.xml(notes)
+    authors = [node.text or "" for node in root.iter(f"{{{X_NS}}}author")]
+    written = {
+        (node.get("ref"), authors[int(node.get("authorId"))]): node
+        for node in root.iter(f"{{{X_NS}}}comment")
+    }
+    stay = set()
+    for node in list(tree):
+        place = _moved_areas(node.get("ref", ""), events, kept.home)
+        first = node.get("parentId") or node.get("id")
+        note = written.get((place, f"tc={first}"))
+        if note is None:
+            tree.remove(node)
+            continue
+        node.set("ref", place)
+        note.set(f"{{{XR_NS}}}uid", first)
+        stay.add(first)
+    if not stay:
+        return False
+    # Excel marks the plain comment with the same number, as an attribute others may skip.
+    marked = etree.Element(root.tag, nsmap={None: X_NS, "mc": MC_NS, "xr": XR_NS})
+    marked.set(f"{{{MC_NS}}}Ignorable", "xr")
+    marked.extend(list(root))
+    copied.set_xml(notes, marked)
+    name = copied.take(source, thread, lambda _: None)
+    copied.set_xml(name, tree)
+    rels["aothread"] = [REL_THREAD, name, False, None]
+    book = "xl/workbook.xml"
+    held = copied.rels(book)
+    for key, item in source.rels(book).items():
+        if item[0].endswith("/person") and f"ao{key}" not in held:
+            part = copied.take(source, item[1], lambda _: None)
+            held[f"ao{key}"] = [item[0], part, False, None]
+    copied.set_rels(book, held)
+    return True
+
+
+def _restore_controls(
+    kept, source, copied, before, now, old_rels, rels, events, change
+):
+    """Put a sheet's form controls (lists, check boxes, buttons) back; True when it has any.
+
+    Excel keeps each one three times: in the sheet, in its drawing and in the old drawing
+    that also places the comments. A macro behind a button does not come along.
+    """
+    from lxml import etree
+
+    held = before.find(f"{{{X_NS}}}legacyDrawing")
+    key = None if held is None else held.get(f"{{{R_NS}}}id")
+    name = old_rels[key][1] if key in old_rels else ""
+    if name not in source.parts or any(
+        item[0].endswith(("/control", "/oleObject")) for item in old_rels.values()
+    ):
+        return False
+    try:
+        tree = source.xml(name)
+    except etree.XMLSyntaxError:
+        return False
+    client, shape = f"{{{VML_X_NS}}}ClientData", f"{{{VML_NS}}}shape"
+    for node in tree.findall(shape):
+        if (data := node.find(client)) is None or data.get("ObjectType") == "Note":
+            tree.remove(node)
+    controls = tree.findall(shape)
+    if not controls:
+        return False
+    title = kept.home
+    for event in events:
+        if event[0] == "rename":
+            title = event[1].get(title, title)
+        elif event[1] == title:
+            for node in controls:
+                _shift_vml(node.find(client), *event[2:4])
+    numbers = [1025]
+    for node in controls:
+        for data in list(node.find(client)):
+            kind = _local(data)
+            if kind == "FmlaMacro":
+                data.getparent().remove(data)
+            elif kind.startswith("Fmla") and data.text:
+                data.text = _moved(data.text, events, kept.home)
+        for value in (node.get("id"), node.get(f"{{{VML_O_NS}}}spid")):
+            if found := re.fullmatch(r"_x0000_s(\d+)", value or ""):
+                numbers.append(int(found[1]))
+    # openpyxl wrote a drawing of its own for the comments: its shapes join these.
+    mine = now.find(f"{{{X_NS}}}legacyDrawing")
+    comments = [] if mine is None else [rels.pop(mine.get(f"{{{R_NS}}}id"))[1]]
+    for part in comments:
+        for node in copied.xml(part):
+            if node.tag == shape:
+                numbers.append(max(numbers) + 1)
+                node.set("id", f"_x0000_s{numbers[-1]}")
+                tree.append(node)
+            elif node.tag == f"{{{VML_NS}}}shapetype" and not any(
+                item.get("id") == node.get("id") for item in tree
+            ):
+                tree.insert(1, node)
+        now.remove(mine)
+    new = copied.take(source, name, change)
+    copied.parts[new] = etree.tostring(tree)
+    rels["aolegacyDrawing"] = [REL_TYPE + "vmlDrawing", new, False, None]
+    node = etree.Element(f"{{{X_NS}}}legacyDrawing", nsmap={"r": R_NS})
+    node.set(f"{{{R_NS}}}id", "aolegacyDrawing")
+    _insert(now, node)
+    listed = next((n for n in before if _holds_controls(n)), None)
+    if listed is None:
+        return True
+    names = {"mc": MC_NS, "x14": X14_NS, "xdr": XDR_NS, "r": R_NS}
+    holder = etree.Element(listed.tag, nsmap={**names, None: X_NS})
+    holder.extend(copy.deepcopy(list(listed)))
+    for node in holder.iter():
+        _take_related(node, source, copied, old_rels, rels, change)
+        if node.get("macro") is not None:
+            del node.attrib["macro"]
+        for key in ("linkedCell", "listFillRange"):
+            if node.get(key):
+                node.set(key, _moved(node.get(key), events, kept.home))
+        if _local(node) == "anchor":
+            sized = node.get("sizeWithCells") in ("1", "true")
+            moves = sized or node.get("moveWithCells") in ("1", "true")
+            _shift_anchor(
+                node.find(f"{{{X_NS}}}from"),
+                node.find(f"{{{X_NS}}}to"),
+                "twoCell" if sized else "oneCell" if moves else "absolute",
+                events,
+                kept.home,
+            )
+    _insert(now, holder, "controls")
+    return True
+
+
+def _holds_controls(node):
+    """True for the part of a sheet that lists its form controls."""
+    return next(node.iter(f"{{{X_NS}}}controls"), None) is not None
+
+
+def _shift_vml(data, at, amount):
+    """Move a shape of the old drawing with the rows added at ``at``."""
+    place = data.find(f"{{{VML_X_NS}}}Anchor")
+    if place is None:
+        return
+    numbers = [int(value) for value in place.text.split(",")]
+    # Here the two marks say what the shape does not do.
+    fixed, one = (
+        (mark := data.find(f"{{{VML_X_NS}}}{name}")) is not None
+        and (mark.text or "").strip().casefold() not in ("false", "f")
+        for name in ("MoveWithCells", "SizeWithCells")
+    )
+    start, end = _Marker(numbers[2]), _Marker(numbers[6])
+    mode = "absolute" if fixed else "oneCell" if one else "twoCell"
+    _shift_markers(start, end, mode, at, amount)
+    numbers[2], numbers[6] = start.row, end.row
+    place.text = ", ".join(map(str, numbers))
+
+
+def _insert(sheet, node, kind=None):
+    """Add ``node`` (a ``kind``) to a worksheet where the format wants it."""
+    later = AFTER_DRAWING[AFTER_DRAWING.index(kind or _local(node)) + 1 :]
+    following = next(
+        (
+            child
+            for child in sheet
+            if _local(child) in later
+            or ("controls" in later and _holds_controls(child))
+        ),
+        None,
+    )
+    if following is None:
+        sheet.append(node)
+    else:
+        following.addprevious(node)
+
+
+def _part_change(events, home):
+    """The edit every copied XML part needs: moved references, no stale chart numbers."""
+
+    def change(root):
+        for node in list(root.iter()):
+            kind = _local(node)
+            if kind == "f" and node.text:
+                node.text = _moved(node.text, events, home)
+            elif kind in ("numCache", "strCache", "multiLvlStrCache"):
+                # Excel reads the cells again; the kept numbers could be the old ones.
+                node.getparent().remove(node)
+            if kind in ("sp", "cxnSp", "pic", "graphicFrame") and node.get("macro"):
+                node.set("macro", "")
+            for key in ("textlink", *CONTROL_CELLS):
+                if node.get(key):
+                    node.set(key, _moved(node.get(key), events, home))
+
+    return change
+
+
+def _restore_drawing(kept, source, copied, name, rels, events, change, stay=()):
+    """Copy the user's drawing part with the charts the program changed or added.
+
+    ``stay``: which of the "control" and "slicer" shapes have their other half in the copy.
+    """
+    # A copied sheet starts from the same part again.
+    untouched = dict(source.parts)
+    tree = source.xml(name)
+    gone, added = _sorted_drawings(kept, events)
+    for key in gone:
+        anchor = next(
+            (
+                node
+                for node in tree
+                if _xml_anchor_key(node) == key[1] and key[0] in _drawn_kinds(node)
+            ),
+            None,
+        )
+        if anchor is not None:
+            tree.remove(anchor)
+    for node in list(tree):
+        if _local(node) == "AlternateContent" and _control_kind(node) not in (
+            None,
+            *stay,
+        ):
+            tree.remove(node)
+    for node in tree.iter(*(f"{{{XDR_NS}}}{kind}" for kind in ANCHORS[:2])):
+        start, end = (node.find(f"{{{XDR_NS}}}{side}") for side in ("from", "to"))
+        _shift_anchor(start, end, node.get("editAs"), events, kept.home)
+    source.set_xml(name, tree)
+    used = {value for node in tree.iter() for value in node.attrib.values()}
+    source.set_rels(name, {k: v for k, v in source.rels(name).items() if k in used})
+    new = copied.take(source, name, change)
+    source.parts = untouched
+    if added:
+        _add_drawings(copied, new, added, rels)
+    return new
+
+
+def _drawn_kinds(anchor):
+    """What one anchor shows: {"chart"}, {"pic"}, both, or neither."""
+    return {
+        kind
+        for kind in ("chart", "pic")
+        if any(_local(n) == kind for n in anchor.iter())
+    }
+
+
+def _shift_anchor(start, end, mode, events, title):
+    """Move the corners of one shape of the sheet ``title`` with every row added there."""
+    for event in events:
+        if event[0] == "rename":
+            title = event[1].get(title, title)
+        elif event[1] == title:
+            _shift_markers(
+                _XmlMarker(start),
+                None if end is None else _XmlMarker(end),
+                mode,
+                event[2],
+                event[3],
+            )
+
+
+def _control_kind(node):
+    """ "control" for a form control, "slicer" for a slicer or timeline, else None."""
+    from lxml import etree
+
+    text = etree.tostring(node)
+    if b"compatExt" in text:
+        return "control"
+    return "slicer" if b"slicer" in text else None
+
+
+def _sorted_drawings(kept, events):
+    """([(kind, place)] gone, [index] added) of one sheet's drawings.
+
+    ``gone``: loaded charts and pictures the program removed or changed. ``added``: positions
+    in what openpyxl wrote of the new and the changed ones.
+    """
+    sheet = kept.sheet
+    written = [*sheet._charts, *getattr(sheet, "_images", ())]
+    same, gone = set(), []
+    for chart, text, references, place in kept.charts:
+        found, now, _ = _chart_print(chart)
+        moved = [_moved(_plain(item), events, kept.home) for item in references]
+        alive = any(chart is item for item in written)
+        held = [_moved(_plain(item), events[-1:], kept.title) for item in now]
+        unmoved = _shifted_place(place, kept, events) == _anchor_key(chart)
+        if alive and found == text and moved == held and unmoved:
+            same.add(id(chart))
+        else:
+            gone.append(("chart", place))
+    for image, place in kept.images:
+        alive = any(image is item for item in written)
+        if alive and _shifted_place(place, kept, events) == _anchor_key(image):
+            same.add(id(image))
+        else:
+            gone.append(("pic", place))
+    added = [index for index, item in enumerate(written) if id(item) not in same]
+    return gone, added
+
+
+def _plain(text):
+    """A reference from serialized XML as plain text."""
+    for mark, character in (
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", '"'),
+        ("&amp;", "&"),
+    ):
+        text = text.replace(mark, character)
+    return text
+
+
+class _Marker:
+    """A bare row for ``_shift_markers``."""
+
+    def __init__(self, row):
+        self.row = row
+
+
+def _shifted_place(place, kept, events):
+    """The anchor key ``place`` after the row changes of its own sheet."""
+    if place[0] not in ANCHORS[:2]:
+        return place
+    place, title = list(place), kept.home
+    mode = next(
+        (
+            getattr(item[0].anchor, "editAs", None)
+            for item in (*kept.charts, *kept.images)
+            if item[-1] == tuple(place)
+        ),
+        None,
+    )
+    for event in events:
+        if event[0] == "rename":
+            title = event[1].get(title, title)
+        elif event[1] == title:
+            start = _Marker(place[3])
+            end = _Marker(place[7]) if place[0] == "twoCellAnchor" else None
+            _shift_markers(start, end, mode, event[2], event[3])
+            place[3] = start.row
+            if end is not None:
+                place[7] = end.row
+    return tuple(place)
+
+
+def _add_drawings(copied, name, added, rels):
+    """Append the anchors openpyxl wrote for the drawings at the positions ``added``."""
+    written = next(
+        (item[1] for item in rels.values() if item[0] == REL_TYPE + "drawing"), None
+    )
+    if written is None:
+        return
+    tree, held = copied.xml(name), copied.rels(name)
+    new_rels = copied.rels(written)
+    anchors = {}
+    for anchor in copied.xml(written):
+        for node in anchor.iter():
+            for key, value in node.attrib.items():
+                if key.startswith(f"{{{R_NS}}}") and value in new_rels:
+                    anchors.setdefault(value, anchor)
+    numbers = [int(node.get("id", 0)) for node in tree.iter(f"{{{XDR_NS}}}cNvPr")]
+    for index in added:
+        key = f"rId{index + 1}"
+        if key not in anchors:
+            continue
+        anchor = anchors[key]
+        for node in anchor.iter():
+            for attribute, value in list(node.attrib.items()):
+                if attribute.startswith(f"{{{R_NS}}}") and value == key:
+                    node.set(attribute, f"ao{index}")
+            if _local(node) == "cNvPr":
+                numbers.append(max(numbers, default=0) + 1)
+                node.set("id", str(numbers[-1]))
+        held[f"ao{index}"] = new_rels[key]
+        tree.append(anchor)
+    copied.set_xml(name, tree)
+    copied.set_rels(name, held)
+
+
+def _kept_extensions(sheet, events, home, slicers=False):
+    """The sheet's sparklines, list checks, colour rules and slicers, or None."""
+    found = sheet.find(f"{{{X_NS}}}extLst")
+    if found is None:
+        return None
+    found = copy.deepcopy(found)
+    for extension in list(found):
+        body = next(iter(extension), None)
+        if slicers and body is not None and _local(body) == "slicerList":
+            continue
+        if body is None or _local(body) not in KEPT_EXTENSIONS:
+            found.remove(extension)
+            continue
+        for rules in list(body):
+            # A data bar is half here and half in the sheet, where openpyxl kept it.
+            if any(node.get("type") == "dataBar" for node in rules.iter()):
+                body.remove(rules)
+        if not len(body):
+            found.remove(extension)
+            continue
+        for node in body.iter():
+            if _local(node) == "f" and node.text:
+                node.text = _moved(node.text, events, home)
+            elif _local(node) == "sqref" and node.text:
+                node.text = _moved_areas(node.text, events, home)
+        if body.get("count"):
+            body.set("count", str(len(body)))
+    return found if len(found) else None
+
+
+def _moved_areas(text, events, home):
+    """A list of cell areas on the sheet itself after ``events``."""
+    for event in events:
+        if event[0] == "rename":
+            home = event[1].get(home, home)
+        elif event[1] == home:
+            text = _shift_ranges(text, *event[2:])
+    return text
 
 
 # --- PowerPoint -------------------------------------------------------------------------------
@@ -2942,14 +4544,57 @@ def _body_shape(slide):
     return min(candidates, key=lambda item: item[:3])[3] if candidates else None
 
 
+# Two lines that share half of their words are one line that was edited.
+SAME_LINE = 0.5
+
+
+def _linked_lines(frame, lines):
+    """{line number: its paragraph element} for the lines that take over a linked paragraph.
+
+    That is the line with the paragraph's text, else the one most like it that still has
+    linked words. Without such a line, a line that stands in its place takes it over when
+    none were added or taken away.
+    """
+    found = {}
+    paragraphs = list(frame.paragraphs)
+    olds = ["".join(run.text for run in item.runs).split() for item in paragraphs]
+    news = [line.split() if isinstance(line, str) else [] for line in lines]
+    for position, (paragraph, old) in enumerate(zip(paragraphs, olds)):
+        shown = _shown_links(paragraph._p)
+        if not shown:
+            continue
+        free = [index for index, new in enumerate(news) if new and index not in found]
+        places = [index for index in free if news[index] == old]
+        if not places:
+            words = [item.strip() for item in shown.values() if item.strip()]
+            changed = [index for index in free if news[index] not in olds]
+            alike = {
+                index: difflib.SequenceMatcher(None, old, news[index], False).ratio()
+                for index in changed
+                if any(item in " ".join(news[index]) for item in words)
+            }
+            best = max(alike.values(), default=0)
+            places = [x for x in alike if alike[x] == best >= SAME_LINE]
+            if not places and len(lines) == len(paragraphs) and position in changed:
+                places = [position]
+        if not places:
+            continue
+        place = min(places, key=lambda index: abs(index - position))
+        _change_pptx_text(paragraph, lines[place])
+        found[place] = paragraph._p
+    return found
+
+
 def _set_pptx_lines(frame, lines):
     """One paragraph per line, each formatted like the frame's first paragraph and run.
 
-    A line may be ``(level, text)`` to set its outline level.
+    A line may be ``(level, text)`` to set its outline level. A paragraph with links keeps
+    them: the line with its text, or else the line in its place, takes it over.
     """
     body = frame._txBody
     tag = f"{{{A_NS}}}"
     paragraphs = body.findall(f"{tag}p")
+    linked = _linked_lines(frame, lines)
     template = (
         copy.deepcopy(paragraphs[0]) if paragraphs else body.makeelement(f"{tag}p", {})
     )
@@ -2962,13 +4607,18 @@ def _set_pptx_lines(frame, lines):
             rpr.tag = f"{tag}rPr"
     else:
         rpr = copy.deepcopy(rpr)
+        for link in rpr.findall(f"{tag}hlinkClick"):
+            rpr.remove(link)
     for child in list(template):
         if child.tag not in (f"{tag}pPr", f"{tag}endParaRPr"):
             template.remove(child)
     for paragraph in paragraphs:
         body.remove(paragraph)
-    for line in lines:
+    for index, line in enumerate(lines):
         level = None
+        if index in linked:
+            body.append(linked[index])
+            continue
         if isinstance(line, tuple) and len(line) == 2:
             level, line = line
         text = "" if line is None else _as_text(line, "a line")
@@ -3553,8 +5203,39 @@ def _formula_problem(text, sheets):
     return None
 
 
-def _check_formulas(book):
-    """Raise ValueError naming the first cell whose formula the host would refuse."""
+def _formula_shape(text):
+    """A formula without its row numbers and spaces: a row added above moves them."""
+    pieces = re.split(r'("(?:[^"]|"")*")', str(text))
+    return "".join(
+        piece
+        if index % 2
+        else re.sub(
+            r"(?<![\w.$:])\$?\d+:\$?\d+(?![\w.:])",
+            "#:#",
+            re.sub(r"(\$?[A-Z]{1,3}\$?)\d+", r"\1#", "".join(piece.split()).upper()),
+        )
+        for index, piece in enumerate(pieces)
+    )
+
+
+def _formula_shapes(path):
+    """The formulas the user's own file has; the host lets a copy keep them."""
+    if not path or not os.path.isfile(path):
+        return frozenset()
+    return {
+        _formula_shape(getattr(cell.value, "text", cell.value))
+        for sheet in _open_plain(path, "xlsx").worksheets
+        for cell in sheet._cells.values()
+        if cell.data_type == "f"
+    }
+
+
+def _check_formulas(book, source=None):
+    """Raise ValueError naming the first cell whose formula the host would refuse.
+
+    A formula the ``source`` file already has passes: the host compares it there.
+    """
+    known = None
     from openpyxl.worksheet.formula import ArrayFormula
 
     sheets = {name.casefold() for name in book.sheetnames}
@@ -3567,7 +5248,9 @@ def _check_formulas(book):
                 if not (isinstance(value, str) and value.startswith("=")):
                     continue
                 problem = _formula_problem(value, sheets)
-                if problem:
+                if problem and known is None:
+                    known = _formula_shapes(source)
+                if problem and _formula_shape(value) not in known:
                     raise ValueError(
                         f"the formula in {sheet.title}!{cell.coordinate} {problem}, so no "
                         "file was written"

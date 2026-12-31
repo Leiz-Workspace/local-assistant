@@ -121,7 +121,8 @@ async def test_old_pairs_go_before_an_attached_file(window):
 
 
 @pytest.mark.asyncio
-async def test_a_file_without_room_is_named_to_the_model_and_the_user(window):
+async def test_files_without_room_show_their_start_and_are_named(window):
+    """Two long files share the room; the model and the user read which ones were cut."""
     files = [attached("a.txt", 65000), attached("b: hai.txt", 65000, "y")]
     result = await run(
         window,
@@ -134,15 +135,19 @@ async def test_a_file_without_room_is_named_to_the_model_and_the_user(window):
         ],
     )
     (body,) = window["bodies"]
-    assert "x" * 65000 in text_of(body) and "yyyy" not in text_of(body)
-    # The id lets the model open the part it needs with a file tool.
-    assert FILE_ID in text_of(body) and "you have not read it" in text_of(body)
-    assert "“b: hai.txt”" in result.answer and "a.txt" not in result.answer
+    text = text_of(body)
+    assert 40000 < text.count("x" * 100) * 100 < 65000
+    # The marker of a kept file is longer than that of one without an id.
+    assert abs(text.count("x" * 100) - text.count("y" * 100)) <= 5
+    # The id lets the model open the part it needs with a file tool; without one it is told.
+    assert FILE_ID in text and text.count("shortened here to fit") == 1
+    assert text.count("only the start of this file is shown") == 1
+    assert "“a.txt”" in result.answer and "“b: hai.txt”" in result.answer
 
 
 @pytest.mark.asyncio
-async def test_a_file_lost_to_a_result_is_named_too(window):
-    """Both files are in the first step; after three results only one is."""
+async def test_files_cut_for_a_result_are_named_too(window):
+    """Both files are whole in the first step; after three results only their starts are."""
     files = [attached("a.txt", 60000), attached("b.txt", 52000, "y")]
     result = await run(
         window,
@@ -152,9 +157,11 @@ async def test_a_file_lost_to_a_result_is_named_too(window):
         evidence=files,
     )
     first, second = window["bodies"]
-    assert "yyyy" in text_of(first) and "yyyy" not in text_of(second)
-    assert "kết quả" in tool_rows(second)[0]["content"]
-    assert "“b.txt”" in result.answer
+    assert "x" * 60000 in text_of(first) and "y" * 52000 in text_of(first)
+    assert "x" * 60000 not in text_of(second) and "y" * 52000 not in text_of(second)
+    assert "x" * 20000 in text_of(second) and "y" * 20000 in text_of(second)
+    assert text_of(second).count("kết quả") == 3
+    assert "“a.txt”" in result.answer and "“b.txt”" in result.answer
 
 
 # --- the message and the results ----------------------------------------------------------------
@@ -253,18 +260,20 @@ async def test_a_result_that_fills_the_window_still_gets_an_answer(
 
 
 @pytest.mark.asyncio
-async def test_an_answer_names_the_file_it_had_no_room_for(window):
-    """The model reads it in the prompt; the page still counts the file as left out."""
+async def test_an_answer_tells_which_file_it_read_the_start_of(window):
+    """The model reads it in the prompt; the page gets the place of the file."""
     registry = Tools(window["executed"], SEARCH, text="b" * 7900)
     hand_over = answer("<tool_call>{}</tool_call>")
     messages = question(16000)
     files = [attached("a.txt", 60000)]
     result = await run(window, registry, *searches(1), hand_over, messages=messages)
     context, _ = await answered(window, messages, "fast", result, files)
-    assert context["included_evidence"] == [0]
-    assert context["omitted_evidence"] == [{"index": 1, "reason": "token_budget"}]
+    assert context["included_evidence"] == [0, 1]
+    assert context["omitted_evidence"] == []
+    assert context["shortened"] == [{"index": 1}]
     sent = text_of(window["bodies"][-1])
-    assert "Attached file: a.txt" in sent and "you have not read it" in sent
+    assert "Attached file: a.txt" in sent and "xxxx" in sent
+    assert "only the start of this file is shown" in sent
 
 
 # --- through the routes --------------------------------------------------------------------------
@@ -481,14 +490,15 @@ async def test_the_guess_of_the_tool_list_takes_nothing_from_the_reply(cutting):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", range(48000, 66000, 2000))
 async def test_a_file_is_made_from_two_attached_files_of_any_size(cutting, size):
-    """No size in between leaves the turn without tools; a file without room is named."""
+    """No size in between leaves the turn without tools; a file cut to fit is named."""
     registry = Maker(cutting["executed"])
     files = [attached("a.txt", size), attached("b.txt", size, "y")]
     result = await run(cutting, registry, messages=MAKE, evidence=files)
     assert [name for name, _ in cutting["executed"]] == ["doc.create_docx"]
     body = cutting["bodies"][-1]
-    assert "x" * size in text_of(body)
-    assert ("yyyy" not in text_of(body)) == ("“b.txt”" in result.answer)
+    for name, letter in (("a.txt", "x"), ("b.txt", "y")):
+        assert letter * 4000 in text_of(body)
+        assert (letter * size not in text_of(body)) == (f"“{name}”" in result.answer)
 
 
 @pytest.mark.asyncio
@@ -506,13 +516,13 @@ async def test_a_cut_call_with_nothing_to_give_up_is_asked_once(cutting):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preset", ["balanced", "deep"])
-async def test_a_level_is_kept_when_a_smaller_one_holds_no_more(window, preset):
-    """A file that fits at no level is no reason to give up the thinking."""
+async def test_a_level_is_kept_when_no_level_holds_the_files_whole(window, preset):
+    """Files that fit whole at no level are cut at the level asked for."""
     registry = Tools(window["executed"], SEARCH, text="b" * 7900)
     hand_over = answer("<tool_call>{}</tool_call>")
     files = [attached("a.txt", 60000), attached("b.txt", 64000, "y")]
     result = await run(window, registry, *searches(1), hand_over, messages=MAKE)
     context, _ = await answered(window, MAKE, preset, result, files)
     assert context["preset_selected"] == preset
-    assert context["included_evidence"] == [0, 1]
-    assert context["omitted_evidence"] == [{"index": 2, "reason": "token_budget"}]
+    assert context["included_evidence"] == [0, 1, 2]
+    assert context["shortened"] == [{"index": 1}, {"index": 2}]

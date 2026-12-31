@@ -1024,7 +1024,7 @@ async def test_read_long_text_is_cut_with_a_continuation(store):
 @needs_bwrap
 @pytest.mark.asyncio
 async def test_read_refuses_foreign_missing_unsupported_and_tampered_files(store):
-    """Another owner's file looks absent; JSON is not readable; tampered bytes are not served."""
+    """Another owner's file looks absent; SVG is not readable; tampered bytes are not served."""
     owner, other = uuid4(), uuid4()
     tools = tools_for(store=store)
     row = keep(store, owner, b"a,b\n", "x.csv")
@@ -1032,7 +1032,7 @@ async def test_read_refuses_foreign_missing_unsupported_and_tampered_files(store
     assert foreign.code == "read_file_not_found" and foreign.status == 404
     assert (await run(tools, "read", "x.csv", other)).code == "read_file_not_found"
     assert (await run(tools, "read", str(uuid4()), owner)).code == "read_file_not_found"
-    data = keep(store, owner, b"{}", "x.json", kind="artifacts")
+    data = keep(store, owner, b"<svg/>", "x.svg", kind="artifacts")
     assert (await run(tools, "read", data["id"], owner)).code == "read_type_unsupported"
     ownerdir = store.owner_dir("files", str(owner))
     try:

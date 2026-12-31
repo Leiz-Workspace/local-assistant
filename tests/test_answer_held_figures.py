@@ -4,6 +4,7 @@ from datetime import date
 from types import SimpleNamespace
 
 from apps.harness.answer_denials import without_unheld_figures
+from apps.harness.document_tools import PREVIEW_CUT, TEXT_CUT
 from apps.harness.routes import answer_with_held_figures
 
 TODAY = date(2026, 12, 27)
@@ -45,9 +46,11 @@ def _result(answer, text):
 def test_only_a_file_read_in_full_is_compared():
     answer = "Xong.\n- Giá: 5.000.000 đồng"
     whole = "Phần chữ trong tệp:\n  - Giá: ……"
-    cut = whole + "\n  (phần chữ sau đó đã được lược; không đoán nội dung của phần này)"
+    cut = whole + "\n" + TEXT_CUT
     asked = [{"role": "user", "content": "Tạo báo giá"}]
     assert answer_with_held_figures(_result(answer, whole), asked, TODAY) == "Xong."
+    assert answer_with_held_figures(_result(answer, cut), asked, TODAY) is None
+    cut = whole + "\n" + PREVIEW_CUT
     assert answer_with_held_figures(_result(answer, cut), asked, TODAY) is None
     asked[0]["content"] += " giá 5 triệu"
     assert answer_with_held_figures(_result(answer, whole), asked, TODAY) is None

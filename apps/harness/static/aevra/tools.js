@@ -1,5 +1,6 @@
 /** Phase 1 chat tools in the web UI: catalog, slash entries, frame normalization, card text and preview data (no DOM, unit-tested in Node). */
 
+import { TEXT_EXTENSIONS } from "./limits.js";
 import { TOOL_CATALOG, TOOL_NAMES } from "./tool_capabilities.js";
 
 // Same names as chat_tools.TOOLS on the server, in menu order; generated from the capability registry.
@@ -153,10 +154,12 @@ export function attachEdited(message, record) {
 }
 
 const PREVIEW_BY_SUFFIX = {
+  // Text and code are shown as plain text, markup included, never rendered.
+  ...Object.fromEntries(TEXT_EXTENSIONS.map((extension) => [extension, "text"])),
   pdf: "pages", docx: "pages", pptx: "pages",
   png: "image", jpg: "image", jpeg: "image", webp: "image",
   xlsx: "table", csv: "table",
-  md: "markdown", txt: "text", json: "text", html: "text",
+  md: "markdown",
   svg: "svg",
 };
 
@@ -330,6 +333,7 @@ export function settleToolRecords(list, { stopped = false, code = null } = {}) {
 /** The waiting notice for an `event: status` frame, or "" when the frame is not a waiting state. */
 export function waitingText(payload) {
   if (payload?.state === "looking") return "Đang xem lại ảnh…";
+  if (payload?.state === "checking") return "Đang kiểm tra tệp đính kèm…";
   if (payload?.state === "thinking") return "Đang suy nghĩ để viết câu trả lời…";
   if (payload?.state === "queued") {
     return payload.ahead > 0 ? `Đang chờ ${payload.ahead} lượt trước…` : "Aevra đang xử lý…";

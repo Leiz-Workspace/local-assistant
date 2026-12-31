@@ -143,7 +143,9 @@ def test_a_slide_table_leaves_an_open_place_instead_of_a_remark():
 
 def test_nothing_read_adds_nothing():
     assert read_data(call((), read=False)) == () == read_data(call(()))
-    assert read_data(call(("x",), evidence=(b"1", b"2", b"3", b"4"))) == ()
+    full = (b"1",) * document_tools.MAX_EVIDENCE
+    assert read_data(call(("x",), evidence=full)) == ()
+    assert read_data(call(("x",), evidence=full[1:])) == (b"x",)
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,6 @@
 /** Chat composer: attachments, skill, system message, slash commands, tool suggestions, reasoning, model, context ring, mic, send/stop. */
 import { api, describe, reportRouteHint, uploadAttachment } from "../api.js";
-import { DOCUMENT_ACCEPT, DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, PASTE_FILE_NAME, attachedBytes, documentAllowed, documentBadges, documentFitText, documentKind, evidenceBytes, imageNoticeText, keptFileId, longDocumentText, pastePlacement, pastedImageName, safeUploadName, serverTextFile, uploadTooLargeText } from "../limits.js";
+import { DOCUMENT_ACCEPT, DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, PASTE_FILE_NAME, TEXT_EXTENSIONS, attachedBytes, documentAllowed, documentBadges, documentFitText, documentKind, evidenceBytes, imageNoticeText, keptFileId, longDocumentText, pastePlacement, pastedImageName, refusedFilesText, safeUploadName, serverTextFile, uploadTooLargeText } from "../limits.js";
 import { PRESETS, labelOf, settings } from "../settings.js";
 import { routeHint, suggestTools } from "../prerouter.js";
 import { moveActive, pickActive, skillSelection, slashItems, slashKey, timeText } from "../slash.js";
@@ -14,7 +14,6 @@ import { videoSlashCommand, videoWish } from "../video_job.js";
 import { joinDictation, voiceOffNote } from "../voice/voice.js";
 import { badgeNode, indexButton, indexErrorText, indexState, startIndex } from "./files_panel.js";
 
-const TEXT_EXTENSIONS = ["txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "yaml", "yml", "toml", "ini", "cfg", "conf", "log", "xml", "html", "htm", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "go", "rs", "java", "kt", "c", "h", "cpp", "hpp", "cc", "cs", "php", "sh", "bash", "zsh", "sql", "swift", "dart", "lua", "r", "scala", "vue", "svelte", "tex", "rst", "adoc", "bib", "proto", "graphql", "gradle", "dockerfile", "makefile"];
 const ACCEPT = TEXT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + ",text/*";
 // Two-sentence upload notices need longer than the default toast to be read.
 const LONG_TOAST_MS = 8000;
@@ -29,6 +28,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HOLD_CHECK_MS = 1000;
 // The server gives up a page after its own wait for CORE; the file is then sent again after this pause.
 const READ_AGAIN_MS = 3000;
+// How long a message may wait for the server to keep a text file whose text the page already has.
+const KEEP_WAIT_MS = 20000;
 const HOLD_READING = "Tin nhắn đang chờ, sẽ tự gửi khi đọc xong tệp đính kèm.";
 const HOLD_EDITED = "Bạn vừa sửa tin nhắn nên nó không chờ gửi nữa; bấm Gửi để chờ lại.";
 const HOLD_UNREAD = "Chưa gửi tin nhắn vì có tệp không đọc được; tin nhắn vẫn nằm trong khung soạn.";
@@ -334,30 +335,33 @@ export function createComposer(handlers) {
 
   function documentRefusal(name, kind) {
     if (!state.documents) return `${name}: chưa đọc được khả năng trích tệp của máy chủ, hãy thử lại sau.`;
-    if (kind === "office" || kind === "text") return `${name}: máy chủ chưa bật trích tệp Word, Excel, PowerPoint, Markdown và CSV.`;
+    if (kind === "office" || kind === "text") return `${name}: máy chủ chưa bật trích tệp Word, Excel, PowerPoint và tệp văn bản dài.`;
     if (!state.documents.pdf) return `${name}: máy chủ chưa bật trích PDF và ảnh.`;
     return `${name}: profile đang chạy chưa bật đọc ảnh; chỉ trích được chữ có sẵn trong PDF.`;
   }
 
-  /** Queue one file for server-side extraction behind a pending chip, `chip` when it has one; false when refused. */
+  /** Why a file was not attached: a short reason for a list, and the full text when it is the only one. */
+  function refusal(file, reason, text = `${file.name}: ${reason}.`) {
+    return { name: file.name, reason, text };
+  }
+
+  function uploadLimit() {
+    return state.documents?.max_upload_bytes || MAX_DOCUMENT_UPLOAD_BYTES;
+  }
+
+  function tooLarge(file) {
+    return refusal(file, `quá ${Math.round(uploadLimit() / (1024 * 1024))} MB`, uploadTooLargeText(file.name, file.size, uploadLimit()));
+  }
+
+  /** Queue one file for server-side extraction behind a pending chip, `chip` when it has one, or return why it is refused. */
   function addDocument(file, kind, chip = null) {
-    if (!documentAllowed(kind, state.documents)) {
-      toast(documentRefusal(file.name, kind), "error");
-      return false;
-    }
-    const limit = state.documents.max_upload_bytes || MAX_DOCUMENT_UPLOAD_BYTES;
-    if (file.size === 0) {
-      toast(`${file.name}: tệp rỗng.`, "error");
-      return false;
-    }
-    if (file.size > limit) {
-      toast(uploadTooLargeText(file.name, file.size, limit), "error", LONG_TOAST_MS);
-      return false;
-    }
+    if (!documentAllowed(kind, state.documents)) return refusal(file, "máy chủ chưa đọc được loại này", documentRefusal(file.name, kind));
+    if (file.size === 0) return refusal(file, "tệp rỗng");
+    if (file.size > uploadLimit()) return tooLarge(file);
     const attachment = Object.assign(chip || { id: crypto.randomUUID() }, { name: safeUploadName(file.name, file.type), size: file.size, content: "", kind, pending: true, phase: "queued", fraction: 0, file, controller: new AbortController() });
     if (!chip) state.attachments.push(attachment);
     uploads = uploads.then(() => runUpload(attachment)).catch(() => {});
-    return true;
+    return null;
   }
 
   /** The file read by the server. A model busy with other turns, or paused, is no reason to lose it: ask again. */
@@ -394,10 +398,10 @@ export function createComposer(handlers) {
       if (!list) return;
       const name = typeof result.name === "string" && result.name && result.name.length <= 256 ? result.name : attachment.name;
       const others = list.filter((item) => item.id !== attachment.id && !item.pending);
-      const refusal = documentFitText(name, result.content, others);
-      if (refusal) {
+      const misfit = documentFitText(name, result.content, others);
+      if (misfit) {
         discard(attachment.id);
-        toast(refusal, "error", LONG_TOAST_MS);
+        toast(misfit, "error", LONG_TOAST_MS);
         return;
       }
       const bytes = evidenceBytes(name, result.content);
@@ -414,8 +418,43 @@ export function createComposer(handlers) {
     } catch (error) {
       if (error?.name === "AbortError") return;
       discard(attachment.id);
-      if (error?.code !== "session_required") toast(`${attachment.name}: ${describe(error)}`, "error");
+      if (error?.code !== "session_required") toast(`${attachment.name}: ${describe(error)}`, "error", LONG_TOAST_MS);
     }
+  }
+
+  /**
+   * Have the server keep a small text file, so later turns can open it by id. Its text is already on the
+   * chip; a message sent meanwhile waits, so it never goes without the id only for being quick. When the
+   * file cannot be kept, or not in time, the message goes with the text alone.
+   */
+  function keepText(file, attachment) {
+    const controller = new AbortController();
+    let timer = 0;
+    const settle = (result) => {
+      if (!attachment.keeping) return;
+      window.clearTimeout(timer);
+      const fileId = keptFileId(result?.file_id);
+      Object.assign(attachment, { keeping: false, controller: null, ...(fileId ? { fileId, indexState: result.index_state ? indexState(result.index_state) : null } : {}) });
+      if (fileId && attachment.indexState) handlers.onIndexState?.(fileId, attachment.indexState);
+      if (state.attachments.includes(attachment)) renderChips();
+      sendHeld();
+    };
+    // A pause of CORE, or a file of this draft that is still being read, holds the message anyway. Both can
+    // hold the queue of uploads too, so this file gets a whole wait of its own after them.
+    let held = false;
+    const giveUp = () => {
+      const holding = Boolean(state.paused || holder(attachment.id)?.some((item) => item.pending));
+      if (holding || held) {
+        held = holding;
+        timer = window.setTimeout(giveUp, KEEP_WAIT_MS);
+      } else {
+        settle(null);
+        controller.abort();
+      }
+    };
+    Object.assign(attachment, { keeping: true, controller });
+    timer = window.setTimeout(giveUp, KEEP_WAIT_MS);
+    uploads = uploads.then(() => uploadAttachment(file, safeUploadName(file.name, file.type), { signal: controller.signal })).then(settle, () => settle(null)).catch(() => {});
   }
 
   /** Attach files to the draft that was open when they were chosen, even if the user switches chats while they load. */
@@ -425,50 +464,60 @@ export function createComposer(handlers) {
       return;
     }
     unhold(HOLD_EDITED);
+    const refused = new Map();
     const reading = [];
     for (const file of files) {
-      if (state.attachments.length >= MAX_ATTACHMENTS) {
-        toast(`Tối đa ${MAX_ATTACHMENTS} tệp mỗi lượt.`, "error");
-        break;
+      if (!isTextFile(file) && !documentKind(file)) {
+        refused.set(file, refusal(file, "loại tệp không hỗ trợ", `${file.name}: chỉ hỗ trợ tệp văn bản/code, PDF, ảnh PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC và tệp Word, Excel, PowerPoint.`));
+      } else if (state.attachments.length >= MAX_ATTACHMENTS) {
+        refused.set(file, refusal(file, `tối đa ${MAX_ATTACHMENTS} tệp mỗi lượt`));
+      } else if (!isTextFile(file)) {
+        refused.set(file, addDocument(file, documentKind(file)));
+      } else if (file.size > uploadLimit()) {
+        // Checked before reading: a huge file is never loaded into the page.
+        refused.set(file, tooLarge(file));
+      } else {
+        // Every chip is there before the first file is read, so a message sent now waits for all of them.
+        const attachment = { id: crypto.randomUUID(), name: file.name.slice(0, 256), size: file.size, content: "", pending: true, phase: "read" };
+        state.attachments.push(attachment);
+        reading.push([file, attachment]);
       }
-      if (!isTextFile(file)) {
-        const kind = documentKind(file);
-        if (kind) addDocument(file, kind);
-        else toast(`${file.name}: chỉ hỗ trợ tệp văn bản/code, PDF, ảnh PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC và tệp Word, Excel, PowerPoint.`, "error");
-        continue;
-      }
-      // Every chip is there before the first file is read, so a message sent now waits for all of them.
-      const attachment = { id: crypto.randomUUID(), name: file.name.slice(0, 256), size: file.size, content: "", pending: true, phase: "read" };
-      state.attachments.push(attachment);
-      reading.push([file, attachment]);
     }
     renderChips();
-    for (const [file, attachment] of reading) await readText(file, attachment);
+    for (const [file, attachment] of reading) refused.set(file, await readText(file, attachment));
+    // One message that names every file left out, in the order chosen and long enough to read.
+    const reasons = [...files].map((file) => refused.get(file)).filter(Boolean);
+    if (reasons.length) toast(refusedFilesText(reasons, files.length - reasons.length), "error", LONG_TOAST_MS);
   }
 
-  /** Fill the chip of a chosen text file with its text, or drop the chip and say why. */
+  /** Fill the chip of a chosen text file with its text, or drop the chip and return why. */
   async function readText(file, attachment) {
-    const refuse = (text) => {
+    const refuse = (reason) => {
       discard(attachment.id);
-      toast(`${file.name}: ${text}`, "error");
+      return reason;
     };
     const text = await file.text().catch(() => null);
     // Removed meanwhile, or its chat was deleted.
     const list = holder(attachment.id);
-    if (!list) return;
-    if (text === null || text.includes("\u0000")) return refuse("không đọc được dưới dạng văn bản.");
-    if (!text.trim()) return refuse("tệp rỗng.");
+    if (!list) return null;
+    if (text === null || text.includes("\u0000")) return refuse(refusal(file, "không đọc được dưới dạng văn bản"));
+    if (!text.trim()) return refuse(refusal(file, "tệp rỗng"));
     const bytes = evidenceBytes(attachment.name, text);
-    if (bytes > MAX_ATTACHMENT_BYTES && serverTextFile(file) && documentAllowed("text", state.documents)) {
-      // Long Markdown/CSV: the server keeps the first lines that fit and says it cut the rest.
-      if (!addDocument(file, "text", attachment)) discard(attachment.id);
-      return renderChips();
+    const kept = serverTextFile(file) && documentAllowed("text", state.documents);
+    if (bytes > MAX_ATTACHMENT_BYTES && kept) {
+      // The server keeps the whole file and sends back the first lines that fit.
+      const reason = addDocument(file, "text", attachment);
+      if (reason) return refuse(reason);
+      if (state.attachments.includes(attachment)) renderChips();
+      return null;
     }
-    if (bytes > MAX_ATTACHMENT_BYTES) return refuse(`vượt ${MAX_ATTACHMENT_BYTES / 1024} KB văn bản cho một tệp.`);
-    if (attachedBytes(list.filter((item) => !item.pending)) + bytes > MAX_ATTACHMENTS_TOTAL) return refuse(`tổng tệp đính kèm vượt ${MAX_ATTACHMENTS_TOTAL / 1024} KB.`);
+    if (bytes > MAX_ATTACHMENT_BYTES) return refuse(refusal(file, `vượt ${MAX_ATTACHMENT_BYTES / 1024} KB văn bản cho một tệp`));
+    if (attachedBytes(list.filter((item) => !item.pending)) + bytes > MAX_ATTACHMENTS_TOTAL) return refuse(refusal(file, `tổng tệp đính kèm vượt ${MAX_ATTACHMENTS_TOTAL / 1024} KB`));
     Object.assign(attachment, { content: text, pending: false, phase: "done" });
+    if (kept) keepText(file, attachment);
     if (state.attachments.includes(attachment)) renderChips();
     sendHeld();
+    return null;
   }
 
   async function chooseSkill() {
@@ -709,7 +758,7 @@ export function createComposer(handlers) {
 
   /** Why the message of a draft cannot go now, as the box says it, or null when it can. */
   function waitNote(key, attachments) {
-    return handlers.waitNote?.(key) || (attachments.some((attachment) => attachment.pending) ? HOLD_READING : null);
+    return handlers.waitNote?.(key) || (attachments.some((attachment) => attachment.pending || attachment.keeping) ? HOLD_READING : null);
   }
 
   function renderHold() {
@@ -757,14 +806,14 @@ export function createComposer(handlers) {
 
   /** Whether a file of this draft is still being read; says so, because it cannot be used yet. */
   function pendingUpload() {
-    if (!state.attachments.some((attachment) => attachment.pending)) return false;
+    if (!state.attachments.some((attachment) => attachment.pending || attachment.keeping)) return false;
     toast("Tệp đính kèm đang được xử lý. Chờ xong hoặc bỏ tệp đó trước khi gửi.", "error");
     return true;
   }
 
   function sentAttachments(attachments = state.attachments) {
     return attachments.map(({ name, content, size, fileId, truncated, kind, badges, indexState: shown }) => {
-      const file = { name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}), ...(truncated && keptFileId(fileId) ? { truncated: true } : {}) };
+      const file = { name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}), ...(truncated ? { truncated: true } : {}) };
       chipLooks.set(file, { kind, badges, indexState: shown });
       return file;
     });
@@ -1078,8 +1127,15 @@ export function createComposer(handlers) {
     return { label: capability.office ? "Ảnh / PDF / Office" : "Ảnh / PDF", description: `Tối đa ${megabytes} MB; Word, Excel, PowerPoint trích chữ; ảnh (PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC; ảnh lớn được thu nhỏ) và trang quét (tối đa ${capability.max_vlm_pages} trang) đọc bằng vision local, cần kiểm tra`, icon: "image", onSelect: () => chooseFiles(DOCUMENT_ACCEPT) };
   }
 
+  /** What a text file may be: a long one is uploaded, and the prompt carries only its first part. */
+  function textLimits() {
+    const shown = `${MAX_ATTACHMENT_BYTES / 1024} KB`;
+    if (!documentAllowed("text", state.documents)) return `Tối đa ${MAX_ATTACHMENTS} tệp, mỗi tệp ${shown}`;
+    return `Tối đa ${MAX_ATTACHMENTS} tệp, mỗi tệp ${Math.round(uploadLimit() / (1024 * 1024))} MB; tệp dài hơn ${shown} thì câu hỏi chỉ kèm phần đầu`;
+  }
+
   plusButton.addEventListener("click", () => menu(plusButton, [
-    { label: "Thêm tệp văn bản/code", description: `Tối đa ${MAX_ATTACHMENTS} tệp, mỗi tệp ${MAX_ATTACHMENT_BYTES / 1024} KB`, icon: "file", onSelect: () => chooseFiles(ACCEPT) },
+    { label: "Thêm tệp văn bản/code", description: textLimits(), icon: "file", onSelect: () => chooseFiles(ACCEPT) },
     documentItem(),
     { label: "Dùng skill", description: "Skill SKILL.md của bạn hoặc của workspace", icon: "skills", onSelect: () => chooseSkill() },
     { label: "System message", description: "Chỉ dẫn hệ thống cho hội thoại này", icon: "system", onSelect: () => editSystemPrompt() },

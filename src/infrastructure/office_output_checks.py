@@ -2,12 +2,15 @@
 
 Office packages: no macros, ActiveX, embeddings, external relationships, external links,
 data connections or ``altChunk``; Word fields only from a fixed list; every workbook formula
-passes the plan contract's allowlist. PDFs: no actions, scripts, forms, attachments or links.
+passes the plan contract's allowlist. A copy of a user's file may also keep the links, chart
+data, fields and formulas that file already had (``office_source_parts``, ADR-202 D13). PDFs:
+no actions, scripts, forms, attachments or links.
 Text: UTF-8 without control characters, and HTML/SVG only from fixed tag and attribute lists.
 """
 
 import bisect
 import csv
+import html
 import io
 import json
 import logging
@@ -22,9 +25,28 @@ from src.application.services.office_plan_contract import (
     OfficePlanError,
     check_formula,
 )
+from src.infrastructure.office_reading import (
+    CHART_DATA,
+    CHART_ROOTS,
+    HYPERLINK_TYPES,
+    PACKAGE_TYPES,
+    link_target,
+)
+from src.infrastructure.office_source_parts import (
+    ADDED_SLIDES,
+    KEPT_ELEMENTS,
+    NOTHING,
+    chart_books,
+    digest,
+    field_kept,
+    field_key,
+    formula_kept,
+    formula_key,
+)
 
 LOGGER = logging.getLogger(__name__)
 MAX_PARTS = 1024
+XML_PARTS = (".xml", ".rels")
 MAX_EXPANDED = 256 * 1024 * 1024
 MAX_XML = 64 * 1024 * 1024
 MAX_TEXT_OUTPUT = 16 * 1024 * 1024
@@ -115,6 +137,7 @@ FIELD_WORDS = {
     "TIME",
 }
 FORMULA_ELEMENTS = {"f", "formula", "formula1", "formula2"}
+CORE_PROPERTIES = "application/vnd.openxmlformats-package.core-properties+xml"
 
 
 class OutputRejected(Exception):
@@ -148,8 +171,11 @@ def safe_part(name):
     )
 
 
-def read_package(data):
-    """Read a bounded ZIP package into {name: bytes}, refusing unsafe or duplicate members."""
+def read_package(data, *, chart_data=False):
+    """Read a bounded ZIP package into {name: bytes}, refusing unsafe or duplicate members.
+
+    ``chart_data`` lets a workbook in the chart data folder through; the caller checks it.
+    """
     if type(data) is not bytes or not data.startswith(b"PK\x03\x04"):
         reject()
     try:
@@ -167,7 +193,12 @@ def read_package(data):
                 key = name.casefold()
                 if not safe_part(name) or key in seen or item.flag_bits & 1:
                     reject()
-                if any(word in key for word in FORBIDDEN_MEMBERS):
+                # Every check below finds a part by its lower-case ending.
+                if key.endswith(XML_PARTS) and not name.endswith(XML_PARTS):
+                    reject()
+                if any(word in key for word in FORBIDDEN_MEMBERS) and not (
+                    chart_data and CHART_DATA.fullmatch(name)
+                ):
                     reject()
                 seen.add(key)
                 parts[name] = package.read(item)
@@ -246,13 +277,27 @@ def serialize(root):
     return StandardTree.tostring(root, encoding="UTF-8", xml_declaration=True)
 
 
-def check_package(parts, main, main_type, *, absolute=False):
+def chart_part(name, parts):
+    """True when a relationships part belongs to a chart of the package."""
+    folder, base = posixpath.split(name)
+    owner = posixpath.join(posixpath.dirname(folder), base.removesuffix(".rels"))
+    return owner in parts and parse_xml(parts[owner]).tag in CHART_ROOTS
+
+
+def check_package(parts, main, main_type, *, absolute=False, source=NOTHING):
     """Check content types, the main part and every relationship of an OOXML package.
 
     ``absolute`` accepts internal targets written from the package root ("/xl/styles.xml",
     as openpyxl writes them) for files the host only verifies and never rewrites; they must
-    still name a part of the package.
+    still name a part of the package. ``source``: what the user's own file holds; its
+    hyperlinks and the unchanged workbooks behind its charts pass, nothing else of that kind.
     """
+    # A copy that gained a link or chart data is told so; a new file was refused before this.
+    gained = "output_rejected" if source is NOTHING else "output_active_content"
+    workbooks = {name for name in parts if CHART_DATA.fullmatch(name)}
+    if any(digest(parts[name]) not in source.workbooks for name in workbooks):
+        reject(gained)
+    reached = set()
     if "[Content_Types].xml" not in parts or "_rels/.rels" not in parts:
         reject()
     if main not in parts:
@@ -269,6 +314,7 @@ def check_package(parts, main, main_type, *, absolute=False):
             declared.append(row.attrib.get("ContentType"))
     if declared != [main_type]:
         reject()
+    check_part_names(parts, types)
     documents = {}
     officedocument = 0
     for name, raw in parts.items():
@@ -281,8 +327,21 @@ def check_package(parts, main, main_type, *, absolute=False):
         for relationship in root:
             kind = relationship.attrib.get("Type", "").lower()
             target = relationship.attrib.get("Target", "")
-            if relationship.attrib.get("TargetMode", "Internal") != "Internal":
-                reject()
+            mode = relationship.attrib.get("TargetMode", "Internal")
+            if (
+                relationship.attrib.get("Type") in HYPERLINK_TYPES
+                and target in source.links
+                and (mode == "External" or (mode == "Internal" and target[:1] == "#"))
+            ):
+                continue
+            if mode != "Internal":
+                reject(gained)
+            if relationship.attrib.get("Type") in PACKAGE_TYPES and chart_part(
+                name, parts
+            ):
+                reached.add(target_part(name, target))
+                if reached <= workbooks:
+                    continue
             if any(kind.endswith(word) for word in FORBIDDEN_RELATIONS):
                 reject()
             rooted = absolute and target.startswith("/") and not target.startswith("//")
@@ -300,72 +359,147 @@ def check_package(parts, main, main_type, *, absolute=False):
                     reject()
                 officedocument += 1
         documents[name] = root
-    if officedocument != 1:
+    if officedocument != 1 or reached != workbooks:
         reject()
     return documents
 
 
-def check_fields(root):
-    """Allow Word fields only from FIELD_WORDS, joining instruction text split across runs.
+def check_part_names(parts, types):
+    """Refuse an XML part whose name hides it from the checks, which read by the ending.
+
+    A picture may be XML too (SVG), and a .NET program names the file properties .psmdcp;
+    no Office program reads content from a part of either type.
+    """
+    declared = {
+        (row.attrib.get("PartName") or "." + row.attrib.get("Extension", ""))
+        .lstrip("/")
+        .casefold(): row.attrib.get("ContentType", "").strip().lower()
+        for row in types
+    }
+    for name in parts:
+        key = name.casefold()
+        kind = declared.get(key) or declared.get("." + key.rsplit(".", 1)[-1], "")
+        kind = kind.partition(";")[0].strip()
+        if (
+            kind.endswith("xml")
+            and not kind.startswith("image/")
+            and kind != CORE_PROPERTIES
+            and not name.endswith(XML_PARTS)
+        ):
+            reject()
+
+
+def target_part(name, target):
+    """The package part an internal target of the relationships part ``name`` names."""
+    if target.startswith("/"):
+        return target[1:]
+    return posixpath.normpath(posixpath.join(relationship_base(name), target))
+
+
+def field_instructions(root):
+    """The instruction of every Word field, joined where runs split it; refuse a broken field.
 
     Complex fields nest, so each open field keeps its own instruction buffer on a stack and is
-    checked at its own separate (or at its end when it has none).
+    read at its own separate (or at its end when it has none).
     """
-    stack = []
+    stack, found = [], []
     for node in root.iter():
         name = local_name(node.tag)
         if name == "fldSimple":
-            words = (node.attrib.get(f"{{{W_NS}}}instr") or "").split()
-            if not words or words[0].upper() not in FIELD_WORDS:
-                reject()
+            found.append(node.attrib.get(f"{{{W_NS}}}instr") or "")
         elif name == "fldChar":
             state = node.attrib.get(f"{{{W_NS}}}fldCharType")
             if state == "begin":
-                stack.append(dict(instruction=[], checked=False))
+                stack.append(dict(instruction=[], read=False))
             elif state in ("separate", "end"):
                 if not stack:
                     reject()
                 field = stack[-1]
-                if not field["checked"]:
-                    words = "".join(field["instruction"]).split()
-                    if not words or words[0].upper() not in FIELD_WORDS:
-                        reject()
-                    field["checked"] = True
+                if not field["read"]:
+                    found.append("".join(field["instruction"]))
+                    field["read"] = True
                 if state == "end":
                     stack.pop()
             else:
                 reject()
         elif name == "instrText":
-            if not stack or stack[-1]["checked"]:
+            if not stack or stack[-1]["read"]:
                 reject()
             stack[-1]["instruction"].append(node.text or "")
     if stack:
         reject()
+    return found
 
 
-def verify_docx_output(data, *, absolute=False):
-    """Verify one DOCX: package rules, no active or external Word content, allowed fields only."""
-    parts = read_package(data)
-    check_package(parts, "word/document.xml", WORD_TYPE, absolute=absolute)
-    paragraphs = 0
-    for name, raw in parts.items():
-        if not (name.startswith("word/") and name.endswith(".xml")):
+def check_fields(root, source=NOTHING):
+    """Allow Word fields only from FIELD_WORDS or as the user's own file has them."""
+    for instruction in field_instructions(root):
+        words = instruction.split()
+        if words and words[0].upper() in FIELD_WORDS:
             continue
-        root = parse_xml(raw)
+        if not field_kept(instruction) or field_key(instruction) not in source.fields:
+            reject()
+
+
+def content_parts(parts, folder, namespace, source=NOTHING):
+    """(name, root) of the parts in the main folder, or anywhere else with its elements.
+
+    A chart that names another workbook is refused, unless the user's own file has it.
+    """
+    for name, raw in parts.items():
+        if name.endswith(".xml"):
+            root = parse_xml(raw)
+            if chart_books(root) - source.chart_books:
+                reject()
+            if name.startswith(folder) or root.tag.startswith(f"{{{namespace}}}"):
+                yield name, root
+
+
+def element_kept(node, source):
+    """True for a link, media or font element the user's own file already uses."""
+    name = local_name(node.tag)
+    return (
+        name in KEPT_ELEMENTS
+        and name in source.elements
+        and node.attrib.get("action", "") in source.actions
+    )
+
+
+def verify_docx_output(data, *, absolute=False, source=NOTHING):
+    """Verify one DOCX: package rules, no active or external Word content, allowed fields only."""
+    parts = read_package(data, chart_data=True)
+    check_package(
+        parts, "word/document.xml", WORD_TYPE, absolute=absolute, source=source
+    )
+    paragraphs = 0
+    for name, root in content_parts(parts, "word/", W_NS, source):
         for node in root.iter():
-            if local_name(node.tag) in WORD_FORBIDDEN:
+            if local_name(node.tag) in WORD_FORBIDDEN and not element_kept(
+                node, source
+            ):
                 reject()
             if name == "word/document.xml" and local_name(node.tag) == "p":
                 paragraphs += 1
-        check_fields(root)
+        check_fields(root, source)
     LOGGER.info("office_output_docx_checked parts=%d", len(parts))
     return dict(parts=len(parts), paragraphs=paragraphs)
 
 
-def verify_xlsx_output(data, *, absolute=False):
+def check_sheet_formula(formula, names, source):
+    """Accept a formula on the allowlist, or one the user's own file has (its rows may move)."""
+    try:
+        check_formula("=" + formula, names)
+    except OfficePlanError:
+        if not formula_kept(formula) or formula_key(formula) not in source.formulas:
+            raise
+
+
+def verify_xlsx_output(data, *, absolute=False, source=NOTHING):
     """Verify one XLSX: package rules, no links or connections, every formula on the allowlist."""
-    parts = read_package(data)
-    documents = check_package(parts, "xl/workbook.xml", SHEET_TYPE, absolute=absolute)
+    parts = read_package(data, chart_data=True)
+    documents = check_package(
+        parts, "xl/workbook.xml", SHEET_TYPE, absolute=absolute, source=source
+    )
     book = parse_xml(parts["xl/workbook.xml"])
     names = [
         sheet.attrib.get("name", "")
@@ -377,22 +511,28 @@ def verify_xlsx_output(data, *, absolute=False):
     formulas = 0
     try:
         for node in book.iter(f"{{{S_NS}}}definedName"):
-            check_formula("=" + (node.text or "").strip(), names)
+            check_sheet_formula((node.text or "").strip(), names, source)
             formulas += 1
-        for name, raw in parts.items():
-            if not name.endswith(".xml") or not name.startswith("xl/"):
-                continue
-            root = parse_xml(raw) if name != "xl/workbook.xml" else book
+        for name, root in content_parts(parts, "xl/", S_NS, source):
             for node in root.iter():
                 element = local_name(node.tag)
-                if element in ("hyperlinks", "hyperlink", "externalData", "oleObjects"):
+                if element == "oleObjects":
                     reject()
-                if element in FORMULA_ELEMENTS and name.startswith(
-                    ("xl/worksheets/", "xl/chartsheets/")
+                if element == "externalData" and not element_kept(node, source):
+                    reject()
+                if element == "hyperlinks" and not (source.links or source.places):
+                    reject()
+                if element == "hyperlink" and (
+                    node.attrib.get("location", "") not in source.places
+                ):
+                    reject()
+                if element in FORMULA_ELEMENTS and local_name(root.tag) in (
+                    "worksheet",
+                    "chartsheet",
                 ):
                     body = (node.text or "").strip()
                     if body:
-                        check_formula("=" + body, names)
+                        check_sheet_formula(body, names, source)
                         formulas += 1
     except OfficePlanError:
         reject("output_formula_refused")
@@ -402,25 +542,31 @@ def verify_xlsx_output(data, *, absolute=False):
     return dict(parts=len(parts), sheets=len(names), formulas=formulas)
 
 
-def verify_pptx_output(data, *, absolute=False):
+def verify_pptx_output(data, *, absolute=False, source=NOTHING):
     """Verify one PPTX: plain presentation type, no macros, OLE, media, actions or external links.
 
-    Returns the slide count; more than MAX_PPTX_SLIDES slides is refused as over the limits.
+    Returns the slide count; more than MAX_PPTX_SLIDES slides is refused as over the limits,
+    or more than an edit adds to a user's longer deck.
     """
-    parts = read_package(data)
-    check_package(parts, "ppt/presentation.xml", PRESENTATION_TYPE, absolute=absolute)
+    parts = read_package(data, chart_data=True)
+    check_package(
+        parts,
+        "ppt/presentation.xml",
+        PRESENTATION_TYPE,
+        absolute=absolute,
+        source=source,
+    )
     presentation = parse_xml(parts["ppt/presentation.xml"])
     if presentation.tag != f"{{{P_NS}}}presentation":
         reject()
     slides = sum(1 for _ in presentation.iter(f"{{{P_NS}}}sldId"))
-    if slides > MAX_PPTX_SLIDES:
+    if slides > max(MAX_PPTX_SLIDES, source.slides + ADDED_SLIDES):
         reject("output_limits_exceeded")
-    for name, raw in parts.items():
-        if not (name.startswith("ppt/") and name.endswith(".xml")):
-            continue
-        root = presentation if name == "ppt/presentation.xml" else parse_xml(raw)
+    for _, root in content_parts(parts, "ppt/", P_NS, source):
         for node in root.iter():
-            if local_name(node.tag) in SLIDE_FORBIDDEN:
+            if local_name(node.tag) in SLIDE_FORBIDDEN and not element_kept(
+                node, source
+            ):
                 reject()
     LOGGER.info("office_output_pptx_checked parts=%d slides=%d", len(parts), slides)
     return dict(parts=len(parts), slides=slides)
@@ -479,8 +625,23 @@ def pdf_name(value):
     return str(value) if isinstance(value, str) else None
 
 
-def check_pdf_actions(value):
+def link_action(value):
+    """True for a PDF action that only names the address a hyperlink may keep."""
+    target = value.get("/URI")
+    if hasattr(target, "get_object"):
+        target = target.get_object()
+    return (
+        pdf_name(value.get("/S")) == "/URI"
+        and isinstance(target, str)
+        and link_target(target)
+        and not (PDF_FORBIDDEN - {"/URI"}).intersection(value)
+    )
+
+
+def check_pdf_actions(value, links=False):
     """Refuse any action under /A, /PA or /Next that is not a GoTo inside the document.
+
+    With ``links`` an action that only names a hyperlink's address passes too.
 
     A structure element also uses /A, for its attributes, so it is skipped here; the generic
     /S walk still refuses a forbidden action type anywhere in the file.
@@ -499,12 +660,17 @@ def check_pdf_actions(value):
         for item in actions:
             if hasattr(item, "get_object"):
                 item = item.get_object()
+            if isinstance(item, dict) and links and link_action(item):
+                continue
             if not isinstance(item, dict) or pdf_name(item.get("/S")) != "/GoTo":
                 reject()
 
 
-def verify_pdf_output(data):
-    """Verify one PDF: unencrypted, bounded pages, no actions, scripts, forms, files or links."""
+def verify_pdf_output(data, links=False):
+    """Verify one PDF: unencrypted, bounded pages, no actions, scripts, forms, files or links.
+
+    ``links`` keeps the hyperlinks of an Office file converted to PDF (ADR-202 D13).
+    """
     from pypdf import PdfReader
 
     if type(data) is not bytes or not data.startswith(b"%PDF-"):
@@ -525,13 +691,14 @@ def verify_pdf_output(data):
                 continue
             seen.add(identity)
             if isinstance(value, dict):
-                if PDF_FORBIDDEN.intersection(value):
-                    reject()
-                if pdf_name(value.get("/S")) in PDF_FORBIDDEN_ACTIONS:
-                    reject()
+                if not (links and link_action(value)):
+                    if PDF_FORBIDDEN.intersection(value):
+                        reject()
+                    if pdf_name(value.get("/S")) in PDF_FORBIDDEN_ACTIONS:
+                        reject()
                 if pdf_name(value.get("/Subtype")) in PDF_FORBIDDEN_SUBTYPES:
                     reject()
-                check_pdf_actions(value)
+                check_pdf_actions(value, links)
                 stack.extend((item, depth + 1) for item in value.values())
             elif isinstance(value, (list, tuple)):
                 stack.extend((item, depth + 1) for item in value)
@@ -544,8 +711,8 @@ def verify_pdf_output(data):
     return dict(pages=pages)
 
 
-def decode_text(data):
-    """Decode bounded UTF-8 text with no control characters but tab and line breaks."""
+def decode_text(data, known=""):
+    """Decode bounded UTF-8 text with no control characters but tab, line breaks and ``known``."""
     if type(data) is not bytes or not 1 <= len(data) <= MAX_TEXT_OUTPUT:
         reject(
             "output_limits_exceeded"
@@ -556,7 +723,8 @@ def decode_text(data):
         value = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         reject()
-    if any(ord(character) < 32 and character not in "\t\n\r" for character in value):
+    control = {character for character in set(value) if ord(character) < 32}
+    if control - set("\t\n\r") - (set(known) - {"\0"}):
         reject()
     return value
 
@@ -775,11 +943,158 @@ def verify_csv_output(data):
         rows = list(csv.reader(io.StringIO(value, newline=""), strict=True))
     except csv.Error:
         reject()
-    for row in rows:
-        for cell in row:
-            if cell.startswith(INJECTION_START) and not numeric(cell):
-                reject()
+    if csv_formulas(value):
+        reject()
     return dict(rows=len(rows))
+
+
+# What a formula needs to leave its sheet or to run something: text, another file or sheet, DDE.
+FORMULA_REACH = re.compile(r"[\"'|!\[\]{}\\]|//|\S@")
+FORMULA_CALL = re.compile(r"([A-Za-z_][\w.]*)\s*\(")
+# "- đã nộp" and "+84 912 345 678" are words; a call, DDE or another sheet makes a formula.
+SIGNED_FORMULA = re.compile(
+    r"(?<!\w)[A-Za-z_][A-Za-z0-9_.]*(?:\(|\s+\([^()]*[\"&])"
+    r"|\|[^|]*!|\S!\$?[A-Za-z]{1,3}\$?[0-9]"
+)
+# Which of these splits a row depends on the region of the spreadsheet that opens the file.
+CSV_DELIMITERS = ",;\t"
+
+
+def formula_text(cell):
+    """The formula a spreadsheet reads from one cell, or ""; text after its end is cut off."""
+    cell = cell.strip()
+    if cell[:1] not in ("=", "+", "-", "@") or numeric(cell) or not cell.strip("=-+"):
+        return ""
+    if cell[0] != "=" and not SIGNED_FORMULA.search(cell):
+        return ""
+    depth, quoted = 0, False
+    for index, character in enumerate(cell):
+        if character == '"':
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif character in "({":
+            depth += 1
+        elif character in ")}":
+            depth -= 1
+        elif depth <= 0 and character in CSV_DELIMITERS:
+            return cell[:index]
+    return cell
+
+
+def csv_formulas(value):
+    """The formulas of a CSV or TSV text, however a spreadsheet may split its rows."""
+    found = set()
+    for delimiter in CSV_DELIMITERS:
+        try:
+            rows = list(csv.reader(io.StringIO(value, newline=""), delimiter=delimiter))
+        except csv.Error:
+            rows = [line.split(delimiter) for line in value.splitlines()]
+        found |= {formula_text(cell) for row in rows for cell in row}
+    return found - {""}
+
+
+def reaches_out(formula):
+    """True for a formula that may read or send outside its sheet, or run something."""
+    from src.application.services.office_plan_contract import FORMULA_FUNCTIONS
+
+    return bool(FORMULA_REACH.search(formula[1:])) or any(
+        name.upper() not in FORMULA_FUNCTIONS for name in FORMULA_CALL.findall(formula)
+    )
+
+
+# These run or load what follows them, so the whole element is the part to compare.
+MARKUP_ELEMENT = re.compile(
+    r"<(script|style|iframe|object|embed|svg|math|form|template|noscript)\b", re.I
+)
+AUTOLINK = re.compile(r"<([a-z][a-z0-9+.-]+:[^\s<>]*)>", re.I)
+LINK_TARGET = re.compile(r"(?:\]\(|(?<!\\)\[[^\[\]]*\]:)\s*<?([^\s<>)]*)")
+LINK_SCHEME = re.compile(r"([a-z][a-z0-9+.-]*):(?=.)", re.I)
+LIST_ITEM = re.compile(r" *(?:[-*+]|[0-9]{1,9}[.)]) {1,4}(?=\S)")
+
+
+def risky_target(target):
+    """True for a link that opens something else than a web page, a mail or a nearby file."""
+    target = re.sub(r"[\\\x00-\x20]", "", html.unescape(target))
+    scheme = LINK_SCHEME.match(target)
+    return bool(scheme) and scheme[1].lower() not in ("http", "https", "mailto")
+
+
+def markdown_prose(value):
+    """The lines of a Markdown text with every line of a code fence left empty.
+
+    A fence inside a list item is indented with the item and ends with it.
+    """
+    prose, fence, inside, indent = [], None, 0, 0
+    for line in MARKDOWN_LINE_END.split(value):
+        lead, before = len(line) - len(line.lstrip(" ")), inside
+        if line.strip() and lead < inside:
+            inside, fence = 0, None if indent else fence
+        if fence is None:
+            item = LIST_ITEM.match(line)
+            if item and lead <= before + 3:
+                inside = lead = item.end()
+        body = line[min(lead, inside) :]
+        if fence is None:
+            match = FENCE.match(body)
+            if match:
+                fence, indent, body = match[1], inside, ""
+        else:
+            close = FENCE_CLOSE.fullmatch(body)
+            if close and close[1][0] == fence[0] and len(close[1]) >= len(fence):
+                fence = None
+            body = ""
+        prose.append(line if body else "")
+    return prose
+
+
+def markdown_risks(value):
+    """The raw HTML of a Markdown text and its links that could run something."""
+    prose = markdown_prose(value)
+    text, found, start, region = "\n".join(prose), set(), 0, []
+
+    def read_region():
+        trusted = markdown_region_trusted([line for _, line in region])
+        for offset, line in region:
+            for place in markdown_unsafe_less_than(line, trusted):
+                part = text[offset + place :]
+                link = AUTOLINK.match(part)
+                if link and not risky_target(link[1]):
+                    continue
+                element = MARKUP_ELEMENT.match(part)
+                closing = f"</{element[1].lower()}" if element else ">"
+                end = part.lower().find(closing)
+                found.add(" ".join((part if end < 0 else part[:end]).split()))
+        region.clear()
+
+    for line in prose:
+        if line.strip(" \t"):
+            region.append((start, line))
+        else:
+            read_region()
+        start += len(line) + 1
+    read_region()
+    return found | set(filter(risky_target, LINK_TARGET.findall(text)))
+
+
+def verify_no_new_risk(data, source, suffix):
+    """Require that a copy adds nothing that could run beyond what the user's file holds.
+
+    One HTML tag or formula of that file must not open the door to a new script or to a cell
+    that sends the sheet to an address; where it has formulas, a plain one ("=SUM(B2:B9)")
+    may be new. Terminal colours and form feeds the file has may stay. Returns the length.
+    """
+    before = source.decode("utf-8-sig", "replace")
+    value = decode_text(data, before)
+    if suffix in ("csv", "tsv"):
+        known = csv_formulas(before)
+        if any(not known or reaches_out(item) for item in csv_formulas(value) - known):
+            reject()
+    elif suffix in ("md", "markdown") and markdown_risks(value) - markdown_risks(
+        before
+    ):
+        reject()
+    return len(value)
 
 
 def verify_json_output(data):

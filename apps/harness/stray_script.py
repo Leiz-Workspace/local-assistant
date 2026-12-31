@@ -14,6 +14,7 @@ import logging
 import re
 
 from apps.harness.inference import sse
+from src.application.services.answer_frames import FrameStream, quotes_frames
 from src.application.services.plan_script import (
     ASKED,
     FOUND,
@@ -24,6 +25,7 @@ from src.application.services.plan_script import (
 )
 
 LOGGER = logging.getLogger(__name__)
+ERROR_FRAME = b"event: error\n"
 REPAIR_SECONDS = 30
 MAX_LINES = 30
 MAX_CHARS = 6000
@@ -185,21 +187,81 @@ def script_closed(messages, options, observations=()):
     )
 
 
-def answer_stream(inference, messages, options):
-    """The product answer stream of a turn, with its stray words rewritten."""
-    return clean_frames(
-        inference.stream(messages, product=True, **options),
-        inference,
-        script_closed(messages, options),
-    )
+# Closes an answer that held nothing but a result the model invented.
+NOTHING_RUN = "Lượt này chưa có kết quả cho yêu cầu trên. Bạn nhắn lại để tôi làm tiếp."
 
 
-async def clean_completion_text(inference, messages, options, text):
-    """The text of a whole answer with its stray words rewritten."""
+def answer_stream(inference, messages, options, ending=NOTHING_RUN):
+    """The product answer stream of a turn: no result frame of the model, no stray words.
+
+    ``ending`` is what the user reads when such a frame was all there was.
+    """
+    stream = inference.stream(messages, product=True, **options)
+    if not quotes_frames(messages, options.get("evidence")):
+        stream = filtered_frames(stream, FrameStream(ending))
+    return clean_frames(stream, inference, script_closed(messages, options))
+
+
+async def clean_completion_text(inference, messages, options, text, ending=NOTHING_RUN):
+    """The text of a whole answer, cleaned as ``answer_stream`` cleans it."""
+    if not quotes_frames(messages, options.get("evidence")):
+        text = FrameStream(ending).feed(text, last=True)
     if not script_closed(messages, options):
         return text
     clean = await without_stray_words(inference, text)
     return text if clean is None else clean
+
+
+def stream_delta_text(chunk):
+    """The answer text a product stream chunk carries (empty for any other frame)."""
+    if not isinstance(chunk, (bytes, bytearray)):
+        return ""
+    text = []
+    for record in bytes(chunk).split(b"\n\n"):
+        if not record.startswith(b"data: ") or record == b"data: [DONE]":
+            continue
+        try:
+            payload = json.loads(record[6:])
+            content = payload["choices"][0]["delta"].get("content")
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            continue
+        if isinstance(content, str):
+            text.append(content)
+    return "".join(text)
+
+
+async def filtered_frames(stream, words):
+    """The answer stream with its text passed through ``words.feed(text, last)``.
+
+    Other frames pass unchanged, and text that waits goes out before the finish, an error or
+    [DONE].
+    """
+    async with contextlib.aclosing(stream) as chunks:
+        async for chunk in chunks:
+            text = stream_delta_text(chunk)
+            ends = isinstance(chunk, (bytes, bytearray)) and (
+                b"data: [DONE]" in chunk
+                or bytes(chunk).startswith(ERROR_FRAME)
+                or re.search(rb'"finish_reason":\s*"', chunk) is not None
+            )
+            if not (text or ends):
+                yield chunk
+                continue
+            shown = words.feed(text, last=ends)
+            if shown == text:
+                yield chunk
+            elif text and ends:
+                # The last text and the finish came in one frame: keep its reason.
+                payload = json.loads(bytes(chunk).split(b"\n\n")[0][6:])
+                payload["choices"][0]["delta"]["content"] = shown
+                yield sse(payload)
+            else:
+                if shown:
+                    yield answer_delta(shown)
+                if not text:
+                    yield chunk
+        if rest := words.feed("", last=True):
+            yield answer_delta(rest)
 
 
 def answer_delta(text):

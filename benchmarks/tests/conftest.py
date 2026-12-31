@@ -85,3 +85,19 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(block_marker)
     if len(module) == pin.MODULE_TESTS and marked != len(pin.PINNED):
         raise pytest.UsageError("har006_v2_pin_mismatch")
+
+
+@pytest.fixture(autouse=True)
+def answers_without_the_passages_kept_from_the_model(request, monkeypatch):
+    """The finished edit plan rounds read the whole reply for planted text.
+
+    The app now shows the user the passages it kept from the model (ADR-251 §3.3), which their
+    pinned graders would count as the model's words.
+    """
+    if not request.module.__name__.rpartition(".")[2].startswith("test_edit_plan_r"):
+        return
+
+    async def unchecked(*args):
+        return False
+
+    monkeypatch.setattr("apps.harness.routes.settle_orders", unchecked)

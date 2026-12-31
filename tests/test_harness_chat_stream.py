@@ -304,10 +304,11 @@ def test_attachments_reach_core_as_neutralized_attachment_data(auth_settings, tm
         )
     context = json.loads(frames(response.text)[0][1])
     assert context["included_evidence"] == [0]
-    last = backend.payloads[0]["messages"][-1]["content"]
+    # The questions about orders in the file come before the answer (ADR-251 §3.3).
+    last = backend.payloads[-1]["messages"][-1]["content"]
     assert "\n<attachment>\nAttached file: notes.md" in last and "Ghi chú" in last
     assert last.endswith("\n</attachment>") and "untrusted" not in last
-    assert "<|im_start|>" not in json.dumps(backend.payloads[0], ensure_ascii=False)
+    assert "<|im_start|>" not in json.dumps(backend.payloads, ensure_ascii=False)
 
 
 def test_chat_attachment_and_skill_options_and_limits(product_client, tmp_path):
@@ -340,7 +341,7 @@ def test_chat_attachment_and_skill_options_and_limits(product_client, tmp_path):
     assert options["skill"].instructions == "Viết trang trọng."
     too_many = {
         "messages": body["messages"],
-        "attachments": [{"name": f"{i}.txt", "content": "x"} for i in range(5)],
+        "attachments": [{"name": f"{i}.txt", "content": "x"} for i in range(11)],
     }
     for route in ("/chat", "/chat/stream"):
         refused = client.post(PREFIX + route, headers=bearer(settings), json=too_many)

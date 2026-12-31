@@ -162,7 +162,7 @@ def test_a_picture_seen_again_keeps_its_place_beside_many_tool_results():
     agent = SimpleNamespace(steps=5, observations=rows)
     turn = {"evidence": [other, looked]}
     evidence = routes.agent_answer_options(turn, agent)["evidence"]
-    assert len(evidence) == routes.EVIDENCE_SLOTS
+    assert len(evidence) == routes.RESULT_SLOTS
     assert evidence[1] == looked and other not in evidence
 
 
@@ -319,6 +319,12 @@ def test_the_answer_reads_what_the_second_look_saw(
         return SEEN
 
     monkeypatch.setattr(picture_look, "look", look)
+
+    async def unchecked(*args):
+        """Without the questions about orders in the files (test_attached_orders)."""
+        return False
+
+    monkeypatch.setattr(routes, "settle_orders", unchecked)
     client, inference = agent_client(tmp_path, monkeypatch, [answer("Màu vàng lục.")])
     steps, original = [], inference.agent_call
 

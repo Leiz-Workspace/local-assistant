@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from apps.cli import main as cli
 from apps.cli import voice as cli_voice
 from apps.cli.client import ApiClient
+from apps.harness import routes
 from src.infrastructure.voice.audio import encode_wave
 from tests import test_harness_voice_composition as voice_tests
 
@@ -153,6 +154,12 @@ def test_cli_chat_attachments_pass_the_real_chat_contract(
     tmp_path, monkeypatch, auth_settings, connected, capsys
 ):
     """A text attachment accepted by the CLI is accepted by ChatInput and reaches the composer."""
+
+    async def unchecked(*args):
+        """Without the questions about orders in the files (test_attached_orders)."""
+        return False
+
+    monkeypatch.setattr(routes, "settle_orders", unchecked)
     app, _, inference = voice_tests.build(tmp_path, monkeypatch, voice=False)
     notes = tmp_path / "ghi-chu.md"
     notes.write_text("Quy tắc: luôn trả lời ngắn.\n" * 100)

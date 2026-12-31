@@ -389,7 +389,7 @@ def test_the_search_words_fit_and_keep_the_message(text, earlier, words):
         # Files of earlier messages: the web page sends them with every later message.
         (
             "Tiền cọc bao nhiêu?",
-            {"turn_code_inputs": (SimpleNamespace(name="hop_dong.docx"),)},
+            {"turn_code_inputs": (SimpleNamespace(name="hop_dong.docx", title=""),)},
             True,
         ),
     ],
@@ -579,10 +579,9 @@ async def test_the_user_can_read_what_the_model_was_not_shown(monkeypatch, remov
     result = await ask(registry, read(file))
     assert (rule in result.observations[0].text) is not removed
     assert rule not in result.answer
-    note = registry.unread_note()
+    state = SimpleNamespace(selected_unread=registry.unread_passages)
+    note = routes.host_addition(request := SimpleNamespace(state=state))
     assert (rule in note and "noi_quy.txt" in note) if removed else note == ""
-    request = SimpleNamespace(state=SimpleNamespace(unread_note=registry.unread_note))
-    assert (rule in routes.host_addition(request)) is removed
     assert rule not in routes.host_addition(request, answered=False)
 
 

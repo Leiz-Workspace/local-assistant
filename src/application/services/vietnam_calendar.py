@@ -16,6 +16,7 @@ import re
 from datetime import date, timedelta
 
 from src.application.services.file_claim_guard import fold
+from src.application.services.source_words import SOURCES
 from src.application.services.stated_details import (
     DATE,
     DATE_CUE,
@@ -533,13 +534,19 @@ def coming_date(day, month, start):
     return None
 
 
+@functools.lru_cache(maxsize=SOURCES)
+def _source_dates(source):
+    """The dates a source names."""
+    return frozenset(dates(source))
+
+
 def open_past_days(text, source, today):
     """``text`` of a notice with dots for a day already past that nobody gave.
 
     A notice of 27/12/2026 took registrations "từ ngày 20 tháng 12 đến ngày 25 tháng 12 năm
     2026". A day in a citation and one a source names stay.
     """
-    known = dates(source)
+    known = _source_dates(source)
 
     def replace(match):
         day = make_date(match["day"], match["month"], match["year"])

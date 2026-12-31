@@ -38,6 +38,7 @@ from src.infrastructure.file_verifier import sandbox_command
 from src.infrastructure.office_create_worker import (
     FRAME_MAGIC,
     MAX_COMPARE_INPUTS,
+    MAX_FRAME_BYTES,
     MAX_OUTPUT_BYTES,
     MAX_SOURCE_BYTES,
     OPEN_SUFFIXES,
@@ -80,9 +81,14 @@ STATUS = {
     "convert_pair_unsupported": 415,
 }
 # ADR-222 §12.9: worker codes of the open mode (a files-layout output that does not open, H7,
-# or equals an input, S5b). They surface as output_rejected with this reason, so no public
-# status code is added.
-OPEN_REFUSALS = {"output_unreadable": "unreadable", "output_no_change": "no_change"}
+# or equals an input, S5b), and of a copy that holds a link or chart data its source does not
+# (ADR-202 D13). They surface as output_rejected with this reason, so no public status code
+# is added.
+OPEN_REFUSALS = {
+    "output_unreadable": "unreadable",
+    "output_no_change": "no_change",
+    "output_active_content": "active_content",
+}
 
 
 class OfficeWorkerError(Exception):
@@ -99,7 +105,7 @@ class OfficeOutputRefused(OfficeWorkerError):
     """An open-mode refusal: code output_rejected with a finite reason (ADR-222 §12.9)."""
 
     def __init__(self, reason):
-        """Keep output_rejected and the reason (unreadable or no_change)."""
+        """Keep output_rejected and the reason."""
         super().__init__("output_rejected")
         self.reason = reason
 
@@ -311,7 +317,7 @@ def open_payload(content, inputs):
     for item in inputs or ():
         if len(bodies) > MAX_COMPARE_INPUTS:
             break
-        if type(item) is not bytes or not item or total + len(item) > MAX_SOURCE_BYTES:
+        if type(item) is not bytes or not item or total + len(item) > MAX_FRAME_BYTES:
             continue
         bodies.append(item)
         total += len(item)
@@ -399,15 +405,19 @@ class OfficeWorker:
 
         ``open_check`` (ADR-222 §12.9, docx/xlsx/pptx only): the worker also opens the file
         with its library (``output_unreadable``) and compares it with ``inputs``, the user's
-        files of that type (``output_no_change``). Without it the argv and stdin are as before.
+        files of that type (``output_no_change``); ``"copy"``: the file is an edited copy, so
+        what of its one input it lost is always counted. ``inputs`` alone only say what the output
+        may keep of them (ADR-202 D13). Without either the argv and stdin are as before.
         """
         if suffix not in VERIFY_SUFFIXES or type(content) is not bytes or not content:
             raise OfficeWorkerError("output_rejected")
-        if len(content) > MAX_OUTPUT_BYTES:
+        if len(content) > MAX_SOURCE_BYTES:
             raise OfficeWorkerError("output_limits_exceeded")
         arguments, payload = ["verify", suffix], content
-        if open_check and suffix in OPEN_SUFFIXES:
-            arguments.append("open")
+        framed = suffix in OPEN_SUFFIXES and (open_check or bool(inputs))
+        if framed:
+            mode = "copy" if open_check == "copy" else "open"
+            arguments.append(mode if open_check else "sources")
             payload = open_payload(content, inputs)
         with tempfile.TemporaryFile() as source:
             source.write(payload)
@@ -420,11 +430,12 @@ class OfficeWorker:
                 "create_timeout",
                 parse=parse_verify_result,
             )
-        if "open" in arguments:
+        if framed:
             LOGGER.info(
-                "office_verify_completed suffix=%s bytes=%d open=1 compared=%d",
+                "office_verify_completed suffix=%s bytes=%d open=%d compared=%d",
                 suffix,
                 len(content),
+                bool(open_check),
                 payload[len(FRAME_MAGIC)] - 1,
             )
         else:

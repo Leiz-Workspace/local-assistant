@@ -23,7 +23,10 @@ from process_probe import marked_processes, reap_survivors
 from apps.harness import attachments, picture_description
 from apps.harness.assets import PIN, VERSION
 from apps.harness.main import compose
-from src.application.services.file_storage_policy import StoragePolicyError
+from src.application.services.file_storage_policy import (
+    PLAIN_TEXT_SUFFIXES,
+    StoragePolicyError,
+)
 from src.infrastructure import pdf_extractor
 
 LOGGER = logging.getLogger(__name__)
@@ -1258,26 +1261,12 @@ def test_status_reports_attachment_capabilities(harness):
         "image": True,
         "office": True,
         "text": True,
-        "extensions": [
-            "avif",
-            "bmp",
-            "csv",
-            "docx",
-            "gif",
-            "heic",
-            "heif",
-            "jpeg",
-            "jpg",
-            "md",
-            "pdf",
-            "png",
-            "pptx",
-            "tif",
-            "tiff",
-            "txt",
-            "webp",
-            "xlsx",
-        ],
+        "extensions": sorted(
+            """
+            avif bmp csv docx gif heic heif jpeg jpg md pdf png pptx tif tiff txt webp xlsx
+            """.split()
+            + list(PLAIN_TEXT_SUFFIXES)
+        ),
         "max_upload_bytes": 50 * 1024 * 1024,
         "max_vlm_pages": 4,
     }
@@ -1291,7 +1280,9 @@ def test_unrestricted_status_reports_image_false(unrestricted):
         "image": False,
         "office": True,
         "text": True,
-        "extensions": ["csv", "docx", "md", "pdf", "pptx", "txt", "xlsx"],
+        "extensions": sorted(
+            {"csv", "docx", "md", "pdf", "pptx", "txt", "xlsx"} | PLAIN_TEXT_SUFFIXES
+        ),
         "max_upload_bytes": 50 * 1024 * 1024,
         "max_vlm_pages": 0,
     }

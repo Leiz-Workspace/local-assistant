@@ -582,17 +582,20 @@ def test_caps_before_parse(monkeypatch):
 
     # Declared sizes over the caps are refused before a body is read.
     with pytest.raises(OutputRejected) as refused:
-        worker.read_frames(frames(worker.MAX_OUTPUT_BYTES + 1))
+        worker.read_frames(frames(worker.MAX_SOURCE_BYTES + 1))
     assert refused.value.code == "output_limits_exceeded"
     with pytest.raises(OutputRejected) as refused:
-        worker.read_frames(frames(10, worker.MAX_SOURCE_BYTES))
+        worker.read_frames(frames(10, worker.MAX_FRAME_BYTES))
     assert refused.value.code == "output_limits_exceeded"
     for stream in (
         frames(3, bodies=b"ab"),
         frames(2, bodies=b"abc"),
         frames(1, 0, bodies=b"a"),
         frames(count=0),
-        frames(*[1] * 10, bodies=b"a" * 10),
+        frames(
+            *[1] * (worker.MAX_COMPARE_INPUTS + 2),
+            bodies=b"a" * (worker.MAX_COMPARE_INPUTS + 2),
+        ),
         io.BytesIO(b"PK\x03\x04"),
     ):
         with pytest.raises(OutputRejected):

@@ -48,6 +48,19 @@ CONVERTIBLE_IMAGE_MEDIA = MappingProxyType(
         "heif": frozenset({"image/heif", "image/heic"}),
     }
 )
+# Text and code files the harness only reads, all as plain UTF-8 (ADR-202 D14). Kept apart from
+# MEDIA_BY_EXTENSION, which the /files API shares. SVG is not here: it is shown as a picture.
+PLAIN_TEXT_SUFFIXES = frozenset(
+    """
+    markdown json jsonl tsv yaml yml toml ini cfg conf log xml html htm css scss js mjs cjs
+    ts tsx jsx py rb go rs java kt c h cpp hpp cc cs php sh bash zsh sql swift dart lua r
+    scala vue svelte tex rst adoc bib proto graphql gradle dockerfile makefile
+    """.split()
+)
+# Why an Office file is not opened; every route that reads a file shows the reason itself.
+OFFICE_REFUSALS = frozenset(
+    {"office_macro", "office_embedded_object", "office_external_link"}
+)
 # The finite reasons a document_too_large refusal may carry, one per enforced bound.
 DOCUMENT_REASONS = frozenset(
     {
@@ -183,10 +196,13 @@ class FileReservationPlan:
     fingerprint: str
 
 
-def normalize_filename(value: str, *, convertible: bool = False) -> str:
+def normalize_filename(
+    value: str, *, convertible: bool = False, plain_text: bool = False
+) -> str:
     """Validate a display label while refusing path syntax and ambiguous portable names.
 
-    convertible also admits the raster suffixes the attachment route converts in the sandbox.
+    convertible also admits the raster suffixes the attachment route converts in the sandbox, and
+    plain_text the PLAIN_TEXT_SUFFIXES of a file that is only read.
     """
     if not isinstance(value, str):
         raise StoragePolicyError("invalid_filename", 422)
@@ -207,6 +223,7 @@ def normalize_filename(value: str, *, convertible: bool = False) -> str:
     if "." not in name or not (
         suffix in MEDIA_BY_EXTENSION
         or (convertible and suffix in CONVERTIBLE_IMAGE_MEDIA)
+        or (plain_text and suffix in PLAIN_TEXT_SUFFIXES)
     ):
         raise StoragePolicyError("unsupported_file_type", 415)
     return name

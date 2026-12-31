@@ -212,6 +212,7 @@ test("every code the extraction route can return has a Vietnamese message", () =
     "verification_unavailable", "extraction_timeout", "extraction_unavailable", "invalid_pdf_content",
     "ocr_processing_timeout", "ocr_processing_unavailable", "ocr_limits_exceeded", "request_timeout",
     "inference_busy", "special_literals_stale", "attachment_spool_full",
+    "office_macro", "office_embedded_object", "office_external_link", "attachment_pictures_only",
     "document_too_large", "image_too_large", "image_format_unsupported", "text_encoding_unsupported",
   ];
   for (const code of codes) assert.ok(ERRORS[code], code);

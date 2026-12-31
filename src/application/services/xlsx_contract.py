@@ -159,6 +159,8 @@ class SheetView(StrictModel):
     merged_ranges: list[str] = Field(max_length=10000)
     # Only on a read with mark_hidden: "vanish" for a hidden or very hidden sheet.
     hidden: HiddenKind | None = None
+    # Only on a sheet that is one chart and has no cells; the key is absent otherwise.
+    chart: Literal[True] | None = None
 
 
 class WorkbookView(StrictModel):
@@ -168,6 +170,8 @@ class WorkbookView(StrictModel):
     formula_cache_status: Literal["preserved_not_recalculated"]
     style_count: int = Field(ge=1, le=10000)
     sheets: list[SheetView] = Field(min_length=1, max_length=100)
+    # Only on a read with mark_hidden: the pictures the file shows, none of them read.
+    pictures: int | None = Field(default=None, ge=0)
 
 
 def validate_view(payload):
@@ -220,11 +224,15 @@ def validate_view(payload):
     except (ValidationError, ValueError, UnicodeError, InvalidOperation, OverflowError):
         raise StoragePolicyError("xlsx_processing_unavailable", 503) from None
     dumped = view.model_dump()
+    if "pictures" not in view.model_fields_set:
+        del dumped["pictures"]
     # The native read view keeps its exact shape: "display" appears only where it was set,
     # a cell's "hidden" only on a hidden cell and a sheet's only on a marked read.
     for model, sheet in zip(view.sheets, dumped["sheets"]):
         if "hidden" not in model.model_fields_set:
             del sheet["hidden"]
+        if sheet["chart"] is None:
+            del sheet["chart"]
         for cell in sheet["cells"]:
             if cell["display"] is None:
                 del cell["display"]

@@ -52,9 +52,9 @@ FRAME_SLACK = 65536
 DATA_LAYOUT = "data"
 FILES_LAYOUT = "files"
 LAYOUTS = frozenset({DATA_LAYOUT, FILES_LAYOUT})
-# The files layout lists the turn's and the conversation's files: at most this many, within
-# the same per-file and total byte caps as the data layout.
-FILES_LAYOUT_INPUTS = 8
+# The files layout lists the turn's and the conversation's files: at most this many, as many
+# as one message may carry and as the data layout reads, within the same byte caps.
+FILES_LAYOUT_INPUTS = 10
 READ_CHUNK = 65536
 # Finite readiness reasons (ADR-209 §5.6); "probe_pending" until the first probe finished
 # and "cleanup_uncertain" after a run whose namespace could not be confirmed gone.
@@ -112,22 +112,23 @@ class CodePolicy:
 
     code_chars: int = 12000
     code_bytes: int = 49152
-    max_input_files: int = 4
-    max_input_file_bytes: int = 20 * 1024 * 1024
-    max_input_total_bytes: int = 50 * 1024 * 1024
+    max_input_files: int = FILES_LAYOUT_INPUTS
+    # The largest file the app keeps can be edited: 50 MiB in, its copy out, plan beside it.
+    max_input_file_bytes: int = 50 * 1024 * 1024
+    max_input_total_bytes: int = 52 * 1024 * 1024
     wall_seconds: float = 30
     cpu_soft_seconds: int = 20
     cpu_hard_seconds: int = 25
     address_space_bytes: int = 2147483648
-    file_size_bytes: int = 20971520
+    file_size_bytes: int = 54525952
     file_descriptors: int = 128
     threads: int = 64
     work_tmpfs_bytes: int = 100663296
     stdout_capture: int = 65536
     stderr_capture: int = 16384
     max_output_files: int = 4
-    max_output_file_bytes: int = 20 * 1024 * 1024
-    max_output_total_bytes: int = 40 * 1024 * 1024
+    max_output_file_bytes: int = 50 * 1024 * 1024
+    max_output_total_bytes: int = 52 * 1024 * 1024
     max_out_entries: int = 64
     slot_wait_seconds: float = 10
     probe_seconds: float = 15
@@ -146,6 +147,8 @@ class CodeRunResult:
     files: tuple = ()
     files_skipped: int = 0
     output_code: str | None = None
+    # The names of the inputs the program opened (data layout); None when that is not known.
+    opened: tuple | None = None
 
 
 def resource_arguments(policy):
@@ -349,23 +352,11 @@ def sandbox_command(
     return command
 
 
-# Data suffixes a program may read that the artifact store does not keep (code_intent
-# CODE_DATA_SUFFIXES): such a name is checked like the same name ending in .txt.
-DATA_INPUT_SUFFIXES = frozenset({"tsv"})
-
-
 def input_name(value):
     """Return a validated input file name (a plain display name) or raise code_input_invalid."""
-    probe = value
-    if (
-        type(value) is str
-        and "." in value
-        and value.rsplit(".", 1)[1].lower() in DATA_INPUT_SUFFIXES
-    ):
-        probe = value.rsplit(".", 1)[0] + ".txt"
+    name = value
     try:
-        display_name(probe)
-        name = value
+        display_name(value)
     except ArtifactStoreError:
         raise CodeRunError("code_input_invalid") from None
     if name in {".", ".."} or "/" in name or "\x00" in name:
@@ -430,8 +421,13 @@ def data_fd(name, content):
 
 
 def parse_results(raw, policy):
-    """Parse the strict frame stream; return (files, skipped) or raise code_output_invalid."""
+    """Parse the strict frame stream; return (files, skipped, opened) or raise.
+
+    ``opened`` are the input names the worker says the program opened, or None. The program
+    runs beside the worker, so the names only word a note and decide about one more run.
+    """
     files, offset, total, ended, skipped = [], 0, 0, False, 0
+    opened = None
     try:
         while offset < len(raw):
             if ended:
@@ -441,12 +437,19 @@ def parse_results(raw, policy):
             offset = end + 1
             if type(header) is not dict:
                 raise ValueError("header")
-            if set(header) == {"end", "skipped"}:
+            if set(header) - {"opened"} == {"end", "skipped"}:
                 if header["end"] is not True or type(header["skipped"]) is not int:
                     raise ValueError("end")
                 if header["skipped"] < 0:
                     raise ValueError("end")
                 ended, skipped = True, header["skipped"]
+                if "opened" in header:
+                    names = header["opened"]
+                    if type(names) is not list or any(
+                        type(x) is not str for x in names
+                    ):
+                        raise ValueError("opened")
+                    opened = tuple(names)
                 continue
             if set(header) != {"name", "size"}:
                 raise ValueError("header")
@@ -469,7 +472,7 @@ def parse_results(raw, policy):
             raise ValueError("no_end")
     except (ValueError, UnicodeError, RecursionError):
         raise CodeRunError("code_output_invalid") from None
-    return tuple(files), skipped
+    return tuple(files), skipped, opened
 
 
 def exit_status(returncode):
@@ -501,18 +504,12 @@ def run_code(
 ):
     """Run one program and return a CodeRunResult only after its namespace is gone.
 
-    Raises CodeRunError for infrastructure failures (unavailable, cleanup uncertain). The
-    files layout admits FILES_LAYOUT_INPUTS inputs; every other limit is the policy's.
+    Raises CodeRunError for infrastructure failures (unavailable, cleanup uncertain).
     """
     if layout not in LAYOUTS:
         raise CodeRunError("code_input_invalid")
     raw_code = check_code(policy, code)
-    inputs = check_inputs(
-        replace(policy, max_input_files=FILES_LAYOUT_INPUTS)
-        if layout == FILES_LAYOUT
-        else policy,
-        inputs,
-    )
+    inputs = check_inputs(policy, inputs)
     started = time.monotonic()
     deadline = started + policy.wall_seconds
     descriptors = []
@@ -663,11 +660,11 @@ def run_code(
     output_code = None
     if status is None:
         status, output_code = exit_status(exit_code)
-    files, skipped = (), 0
+    files, skipped, opened = (), 0, None
     # Only a worker that returned ran its collector; any other stream is incomplete.
     if status in {"completed", "error", "memory_limit"}:
         try:
-            files, skipped = parse_results(bytes(frames), policy)
+            files, skipped, opened = parse_results(bytes(frames), policy)
         except CodeRunError as error:
             output_code = output_code or error.code
     return CodeRunResult(
@@ -680,6 +677,7 @@ def run_code(
         files,
         skipped,
         output_code,
+        opened,
     )
 
 

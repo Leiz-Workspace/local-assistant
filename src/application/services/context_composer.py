@@ -14,9 +14,11 @@ from src.application.services.assistant_prompt import (
     HOST_OUTLINE_HEADER,
     MEASURED_POLICY,
     MEMORY_HEADER,
+    OMITTED_FILES_NOTE,
     SKILL_HEADER,
     THIRD_PARTY_SKILL_HEADER,
     data_block,
+    escape_data_tags,
     evidence_tag,
     system_policy,
 )
@@ -27,6 +29,13 @@ from src.application.services.conversation_context import (
     turn_start,
 )
 from src.application.ports.inference import InferenceFailure
+from src.application.services.context_files import (
+    fill_limit,
+    fit_earlier_files,
+    is_cut,
+    is_file,
+    shorten_files,
+)
 from src.application.services.context_reduction import (
     COMPACTION_POLICY,
     SUMMARY_POLICY,
@@ -50,8 +59,16 @@ from src.application.services.compact_summary import (
     summary_sha256,
 )
 from src.application.services.context_stubs import apply_tool_stubs
+from src.application.services.earlier_files import (
+    is_earlier_files,
+    names_only,
+    shown_parts,
+)
 from src.application.services.source_output_contract import NAME, INSTRUCTIONS
-from src.application.services.special_literals import require_current_binding
+from src.application.services.special_literals import (
+    neutralize,
+    require_current_binding,
+)
 from src.application.services.vietnam_calendar import calendar_note
 from src.application.services.review_output_contract import (
     NAME as REVIEW_NAME,
@@ -61,6 +78,9 @@ from src.application.services.review_output_contract import (
 )
 
 LOGGER = logging.getLogger(__name__)
+# The first line of an attached file's evidence (routes.attachment_evidence).
+ATTACHED_HEADER = re.compile(r"Attached file: (.*?)( \(file_id=[0-9a-f-]{36}\))?")
+OMITTED_NAME_CHARS = 120
 # ADR-222 §12.6 INJ-4: the task note of a files-layout turn, after every evidence
 # block and the host outline; counted from the first fit.
 FILES_NOTE_LINE = "\n" + FILES_TASK_NOTE
@@ -252,6 +272,30 @@ def evidence_block(raw: bytes) -> str:
     return "\n" + data_block(evidence_tag(text), text)
 
 
+def omitted_files_line(evidence, omitted) -> str:
+    """The host line naming the attached files left out of the request, or "".
+
+    ``omitted`` is the report's list. A duplicate is not named: its first copy was either
+    included or is on the list itself. A name is user text, so it stays one short quoted
+    piece without the literals ``evidence_block`` neutralizes.
+    """
+    files = []
+    for entry in omitted:
+        text = evidence[entry["index"]][:2048].decode("utf-8", errors="replace")
+        found = ATTACHED_HEADER.fullmatch(text.split("\n", 1)[0])
+        if entry["reason"] == "duplicate_evidence" or found is None:
+            continue
+        name = "".join(c if c.isprintable() else " " for c in found[1])
+        name = " ".join(name.replace('"', "'").split())
+        if len(name) > OMITTED_NAME_CHARS:
+            name = name[: OMITTED_NAME_CHARS - 1] + "…"
+        name = neutralize(escape_data_tags(name))[0]
+        files.append(f'"{name}"{found[2] or ""}')
+    if not files:
+        return ""
+    return "\n" + OMITTED_FILES_NOTE.replace("{files}", ", ".join(files))
+
+
 def skill_header(skill):
     """The header by trust tier: third-party text states its origin (ADR-210 §6.4)."""
     tier = getattr(getattr(skill, "entry", None), "tier", None)
@@ -276,6 +320,51 @@ def skill_block(skill):
 def skill_digest(skill):
     """The report's skill_sha256: the selected skill's raw SHA-256, or None."""
     return None if skill is None else skill.raw_sha256
+
+
+# Why evidence stayed out for lack of room, not because it is there already or too large.
+ROOM_REASONS = ("token_budget", "history_priority")
+
+
+def digested(index, raw):
+    """How the report names one item of evidence: its place and the digest of what was sent."""
+    return {"index": index, "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def earlier_index(evidence):
+    """Where the block of earlier files stands in the evidence, or None."""
+    return next(
+        (index for index, raw in enumerate(evidence) if is_earlier_files(raw)), None
+    )
+
+
+def note_files(report, evidence, sent, cut, earlier):
+    """Report the files cut to fit; nothing is added when every one went whole.
+
+    ``cut_evidence`` lists the files whose text was already cut when the turn got them.
+    """
+    held = {row["index"] for row in report["included_evidence"]}
+    before = [i for i, raw in enumerate(evidence) if i in held and is_cut(raw)]
+    if before:
+        report["cut_evidence"] = before
+    if cut:
+        report["shortened"] = [
+            {"index": index, "bytes": size} for index, size in sorted(cut.items())
+        ]
+    if earlier is not None:
+        report["earlier_files"] = {
+            "index": earlier,
+            "bytes": len(sent[earlier]),
+            "whole": sent[earlier] == evidence[earlier],
+        }
+    place = earlier_index(evidence)
+    if place is not None:
+        # A block that was left out shows as little as its names alone.
+        report["earlier_shown"] = shown_parts(
+            sent[place] if place in held else names_only(evidence[place])
+        )
+    if cut or (earlier is not None and sent[earlier] != evidence[earlier]):
+        report["sent_evidence"] = tuple(sent)
 
 
 async def compose_context(
@@ -310,6 +399,11 @@ async def compose_context(
     turn_rows=None,
     turn_only=False,
     dropped=False,
+    evidence_limit=4,
+    shorten=False,
+    evidence_names=(),
+    shrink_earlier=True,
+    spare_tokens=0,
 ):
     """Fit mandatory policy/task/skill and recent whole turns, omitting oversized evidence explicitly.
 
@@ -344,6 +438,17 @@ async def compose_context(
     which the host sent a reminder; without it the turn starts at the newest user message.
     ``turn_only`` leaves out every earlier pair and counts them as dropped; a summary stays.
     ``dropped`` reports ``fallback_dropped_pairs`` also without ``compact``.
+
+    ADR-252: ``evidence_limit`` bounds the evidence blocks. The block of earlier files gives
+    way first: it shrinks down to its names before a pair or other evidence is lost
+    (``shrink_earlier`` off sends it as it is). ``shorten`` sends the start of this turn's
+    files when they do not fit together, with the ids ``evidence_names`` give; the host cuts
+    both so that ``spare_tokens`` more stay free. ``report["shortened"]``,
+    ``report["earlier_files"]``, ``report["earlier_shown"]`` and ``report["sent_evidence"]``
+    exist only when they apply.
+
+    ADR-202 D14: when an attached file is left out, one host line after the evidence names it
+    (``omitted_files_line``); a request that holds every file is unchanged.
     """
     require_current_binding()
     outline = outline_block(host_outline) if host_outline is not None else None
@@ -385,7 +490,7 @@ async def compose_context(
     asked_at = turn_start(messages, turn_rows)
     if (len(messages) if asked_at is None else asked_at + 1) > 256:
         raise ValueError("invalid_messages")
-    if len(evidence) > 4:
+    if len(evidence) > evidence_limit:
         raise ValueError("evidence_limit")
     if strategy not in {"evidence-first", "recent-turns", "strict"}:
         raise ValueError("unknown_context_strategy")
@@ -514,6 +619,9 @@ async def compose_context(
             summarizer=summarizer,
             summary_debug=summary_debug,
             query=query,
+            shorten=shorten,
+            evidence_names=evidence_names,
+            shrink_earlier=shrink_earlier,
         )
         if layout:
             # The reduced path rewrites history (extracts, capsules); it is not accounted.
@@ -534,13 +642,17 @@ async def compose_context(
 
     # The files task note (ADR-222 §12.6), present from the first fit.
     files_line = FILES_NOTE_LINE if files_note else ""
+    # The block of earlier files stands right before that note, its names from the first fit.
+    earlier = earlier_index(evidence) if shrink_earlier else None
+    earlier_block = ""
 
     def closed(candidate):
-        """Append the files note to the current message."""
-        if not files_line:
+        """Append the block of earlier files and the files note to the current message."""
+        ending = earlier_block + files_line
+        if not ending:
             return candidate
         result = list(candidate)
-        result[-1] = {**result[-1], "content": result[-1]["content"] + files_line}
+        result[-1] = {**result[-1], "content": result[-1]["content"] + ending}
         return result
 
     async def counter(candidate):
@@ -563,6 +675,29 @@ async def compose_context(
         count_tokens=counter,
         turn_rows=turn_rows,
     )
+    earlier_raw = None
+    if earlier is not None:
+        earlier_raw = names_only(evidence[earlier])
+        earlier_block = guarded(evidence_block(earlier_raw))
+        try:
+            named = await fit_token_budget(
+                fitted,
+                preset=preset,
+                max_tokens=max_tokens,
+                count_tokens=counter,
+                turn_rows=turn_rows,
+            )
+        except InferenceFailure as error:
+            if error.code != "context_overflow":
+                raise
+            named = None
+        if named is None or (strategy != "evidence-first" and len(named) < len(fitted)):
+            reason = "token_budget" if named is None else "history_priority"
+            omitted.append({**digested(earlier, evidence[earlier]), "reason": reason})
+            earlier_raw, earlier_block = None, ""
+        else:
+            fitted = named
+    before_files = fitted
     # Stub spans of the history kept so far; later fits only drop the oldest pairs.
     history_spans = [stubbed.get(id(item)) for item in fitted[1:-1]]
     trimmed = len(original) - len(fitted)
@@ -570,7 +705,9 @@ async def compose_context(
         raise ValueError("strict_context_would_trim")
     seen = set()
     for index, raw in enumerate(evidence):
-        reference = {"index": index, "sha256": hashlib.sha256(raw).hexdigest()}
+        if index == earlier:
+            continue
+        reference = digested(index, raw)
         if reference["sha256"] in seen:
             omitted.append({**reference, "reason": "duplicate_evidence"})
             continue
@@ -602,6 +739,90 @@ async def compose_context(
         included.append(reference)
         text = raw.decode("utf-8", errors="replace")
         blocks.append((index, evidence_tag(text), len(block)))
+    sent, cut = list(evidence), {}
+    if shorten and any(is_file(raw) for raw in evidence):
+        refused = {row["index"] for row in omitted if row["reason"] in ROOM_REASONS}
+        crowded = any(is_file(evidence[index]) for index in refused)
+        limit = fill_limit(preset, spare_tokens)
+        if not crowded and spare_tokens:
+            crowded = await counter(fitted) > limit
+        if crowded:
+            # The turn alone, unless history comes first by the strategy asked for.
+            base = before_files
+            if strategy == "evidence-first":
+                base = select_whole_turns(original, 1, turn_rows=turn_rows)
+            twice = {row["index"] for row in omitted} - refused
+
+            def holding(items):
+                """The base request with these items of evidence."""
+                candidate = [dict(item) for item in base]
+                for raw in items.values():
+                    candidate[-1]["content"] += guarded(evidence_block(raw))
+                return candidate
+
+            async def counted(items):
+                return await counter(holding(items))
+
+            shares = await shorten_files(
+                {
+                    index: raw
+                    for index, raw in enumerate(evidence)
+                    if index != earlier and index not in twice
+                },
+                dict(enumerate(evidence_names)),
+                counted,
+                limit,
+            )
+            if shares is not None:
+                kept, cut = shares
+                fitted = holding(kept)
+                trimmed = len(original) - len(fitted)
+                for index, raw in kept.items():
+                    sent[index] = raw
+                included = [digested(index, raw) for index, raw in kept.items()]
+                omitted = [row for row in omitted if row["index"] not in kept]
+                known = {row["index"] for row in omitted}
+                omitted += [
+                    {**digested(index, raw), "reason": "token_budget"}
+                    for index, raw in enumerate(evidence)
+                    if index not in kept and index not in known and index != earlier
+                ]
+                blocks = [
+                    (
+                        index,
+                        evidence_tag(raw.decode("utf-8", errors="replace")),
+                        len(guarded(evidence_block(raw))),
+                    )
+                    for index, raw in kept.items()
+                ]
+    left_out = guarded(omitted_files_line(evidence, omitted))
+    if left_out:
+        candidate = [dict(item) for item in fitted]
+        candidate[-1]["content"] += left_out
+        try:
+            accepted = await fit_token_budget(
+                candidate,
+                preset=preset,
+                max_tokens=max_tokens,
+                count_tokens=counter,
+                turn_rows=turn_rows,
+            )
+        except InferenceFailure as error:
+            if error.code != "context_overflow":
+                raise
+            accepted = None
+        if accepted is not None and spare_tokens:
+            # The room asked for stays free, also when the files were cut to fill the rest.
+            if await counter(accepted) > fill_limit(preset, spare_tokens):
+                accepted = None
+        if accepted is not None and (
+            strategy == "evidence-first" or len(accepted) == len(candidate)
+        ):
+            trimmed += len(candidate) - len(accepted)
+            fitted = accepted
+        else:
+            left_out = ""
+            LOGGER.info("context_omitted_files_line_left_out reason=token_budget")
     outline_chars = 0
     if outline is not None:
         # The outline goes last and first: it never displaces evidence or history.
@@ -624,6 +845,23 @@ async def compose_context(
             fitted, outline_chars = accepted, len(block)
         else:
             LOGGER.info("context_host_outline_omitted reason=token_budget")
+    if earlier_raw is not None:
+
+        async def with_earlier(raw):
+            """The size of the request with this form of the block."""
+            nonlocal earlier_block
+            earlier_block = guarded(evidence_block(raw))
+            return await counter(fitted)
+
+        earlier_raw = await fit_earlier_files(
+            evidence[earlier], with_earlier, fill_limit(preset, spare_tokens)
+        )
+        earlier_block = guarded(evidence_block(earlier_raw))
+        sent[earlier] = earlier_raw
+        included.append(digested(earlier, earlier_raw))
+    if earlier is not None:
+        included.sort(key=lambda row: row["index"])
+        omitted.sort(key=lambda row: row["index"])
     fitted = attach(closed(fitted))
     report = {
         "schema_version": 1,
@@ -640,6 +878,7 @@ async def compose_context(
     }
     if outline is not None:
         report["host_outline"] = "included" if outline_chars else "omitted"
+    note_files(report, evidence, sent, cut, earlier if earlier_block else None)
     # Tool rows and drafts of the current turn are no history pairs.
     turn = len(original) - turn_start(original, turn_rows)
     dropped_pairs = complete_pairs(original, turn) - (len(fitted) - 1 - turn) // 2
@@ -667,9 +906,24 @@ async def compose_context(
                 ("evidence", position, position + size, {"index": index, "kind": kind})
             )
             position += size
+        if left_out:
+            suffix.append(("system", position, position + len(left_out), None))
+            position += len(left_out)
         if outline_chars:
             suffix.append(("system", position, position + outline_chars, None))
             position += outline_chars
+        if earlier_block:
+            size = len(earlier_block)
+            kind = evidence_tag(earlier_raw.decode("utf-8", errors="replace"))
+            suffix.append(
+                (
+                    "evidence",
+                    position,
+                    position + size,
+                    {"index": earlier, "kind": kind},
+                )
+            )
+            position += size
         if files_line:
             suffix.append(("system", position, position + len(files_line), None))
         untrimmed = None
@@ -724,6 +978,9 @@ async def compose_reduced_context(
     summarizer=None,
     summary_debug=False,
     query=None,
+    shorten=False,
+    evidence_names=(),
+    shrink_earlier=True,
 ):
     """Combine explicit history reduction with source priority without ever trimming pinned pairs."""
     limit = input_limit(preset, max_tokens)
@@ -745,7 +1002,33 @@ async def compose_reduced_context(
             strict=strategy == "strict",
             query=query,
         )
+    before_files = working
+    earlier = earlier_index(evidence) if shrink_earlier else None
+    names = None
+    if earlier is not None:
+        names = evidence_block(names_only(evidence[earlier]))
+
+    def needed(candidate):
+        """What of a request has to fit: under evidence-first the history gives way later."""
+        if strategy == "evidence-first":
+            return mandatory_context(candidate, policy)
+        return candidate
+
+    def holding(base, items, ending=""):
+        """A request with these items of evidence after its current message."""
+        candidate = [dict(row) for row in base]
+        for raw in items:
+            candidate[-1]["content"] += evidence_block(raw)
+        candidate[-1]["content"] += ending
+        return candidate
+
+    if names and await count_tokens(needed(holding(working, (), names))) > limit:
+        reason = "token_budget" if strategy == "evidence-first" else "history_priority"
+        omitted.append({**digested(earlier, evidence[earlier]), "reason": reason})
+        names = None
     for index, raw in enumerate(evidence):
+        if index == earlier:
+            continue
         reference = dict(index=index, sha256=hashlib.sha256(raw).hexdigest())
         reason = None
         if reference["sha256"] in seen:
@@ -754,13 +1037,8 @@ async def compose_reduced_context(
             reason = "source_byte_limit"
         seen.add(reference["sha256"])
         if reason is None:
-            candidate = [dict(row) for row in working]
-            candidate[-1]["content"] += evidence_block(raw)
-            minimum = (
-                mandatory_context(candidate, policy)
-                if strategy == "evidence-first"
-                else candidate
-            )
+            candidate = holding(working, (raw,))
+            minimum = needed(holding(candidate, (), names) if names else candidate)
             if await count_tokens(minimum) <= limit:
                 working = candidate
                 included.append(reference)
@@ -769,6 +1047,46 @@ async def compose_reduced_context(
                 "token_budget" if strategy == "evidence-first" else "history_priority"
             )
         omitted.append({**reference, "reason": reason})
+    sent, cut = list(evidence), {}
+    refused = {row["index"] for row in omitted if row["reason"] in ROOM_REASONS}
+    if shorten and any(is_file(evidence[index]) for index in refused):
+        twice = {row["index"] for row in omitted} - refused
+
+        async def counted(items):
+            """The least such a request takes with these items."""
+            return await count_tokens(
+                needed(holding(before_files, items.values(), names or ""))
+            )
+
+        shares = await shorten_files(
+            {
+                index: raw
+                for index, raw in enumerate(evidence)
+                if index != earlier and index not in twice
+            },
+            dict(enumerate(evidence_names)),
+            counted,
+            limit,
+        )
+        if shares is not None:
+            kept, cut = shares
+            working = holding(before_files, kept.values())
+            for index, raw in kept.items():
+                sent[index] = raw
+            included = [digested(index, raw) for index, raw in kept.items()]
+            omitted = [row for row in omitted if row["index"] not in kept]
+    if names:
+
+        async def with_earlier(raw):
+            """The size of the request, its whole history included, with this form."""
+            return await count_tokens(holding(working, (raw,)))
+
+        sent[earlier] = await fit_earlier_files(evidence[earlier], with_earlier, limit)
+        working = holding(working, (sent[earlier],))
+        included.append(digested(earlier, sent[earlier]))
+    if earlier is not None:
+        included.sort(key=lambda row: row["index"])
+        omitted.sort(key=lambda row: row["index"])
     if strategy == "evidence-first":
         working, receipt = await reduce_history(
             working,
@@ -796,6 +1114,7 @@ async def compose_reduced_context(
         summarization=bool(receipt and receipt.get("llm_summary")),
         history_policy=receipt,
     )
+    note_files(report, evidence, sent, cut, earlier if names else None)
     receipt["soft_target_met"] = report["input_tokens"] <= receipt["soft_input_limit"]
     LOGGER.info(
         "product_context_composed tokens=%d trimmed=%d evidence=%d",

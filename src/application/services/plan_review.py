@@ -17,6 +17,7 @@ from difflib import SequenceMatcher
 
 from src.application.services.creation_intent import creation_intent
 from src.application.services.file_claim_guard import fold
+from src.application.services.source_words import source_fold
 from src.application.services.office_plan_contract import (
     TITLE_EXTENSION,
     OfficePlanError,
@@ -1052,7 +1053,7 @@ def without_invented_number(text, source):
     Live 2026-12-26 a notice was numbered "123". The number must stand as a number in the source, after "số" or before its code: the
     day in "ngày 8/1" is not where "Số: 01/TB" comes from.
     """
-    known = fold(flat(source))
+    known = source_fold(flat(source))
 
     def mend(match):
         number = match["number"].lstrip("0") or "0"

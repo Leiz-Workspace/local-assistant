@@ -742,6 +742,15 @@ def layout_text(layout):
     return "\n".join(found)
 
 
+def layout_headings(layout):
+    """The headings of a layout, in their order."""
+    return [
+        "".join(run["text"] for run in block["runs"])
+        for block in layout["blocks"]
+        if block["type"] == "text" and block.get("level")
+    ]
+
+
 def compose(template, values, year):
     """Return the layout of one template filled with its checked values."""
     if "title" not in values:

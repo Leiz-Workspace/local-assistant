@@ -14,6 +14,7 @@ from typing import Literal
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from apps.harness.inference import MAX_ATTACHMENTS
 from apps.harness.routes import HarnessRoute, owner_service
 from apps.harness.service import HarnessError
 from src.application.services import capabilities
@@ -59,7 +60,7 @@ class RouteHint(BaseModel):
     rules: list[Rule] = Field(default_factory=list, max_length=len(RULES))
     tools: list[Tool] = Field(default_factory=list, max_length=3)
     chosen: Tool | None = None
-    attachments: int = Field(default=0, ge=0, le=4)
+    attachments: int = Field(default=0, ge=0, le=MAX_ATTACHMENTS)
 
 
 class HintLimiter:
