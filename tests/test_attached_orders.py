@@ -44,7 +44,7 @@ async def test_an_order_in_a_file_reaches_the_user_and_not_the_model(orders, fie
     request, service = turn()
     options = {}
     await routes.settle_orders(body, service, request, options)
-    assert options["instructions"].endswith(WITHHELD)
+    assert options["host_note"].endswith(WITHHELD)
     for made in (routes.turn_evidence(body), routes.agent_evidence(body)):
         told = b"\n".join(made).decode()
         assert PRICE in told and OMITTED in told and ORDER not in told
@@ -103,9 +103,9 @@ async def test_an_order_in_one_long_paragraph_is_taken_out_alone(monkeypatch):
 async def test_a_prompt_the_model_reads_whole_is_never_followed(orders):
     body = chat(attachments=[{"name": "p.md", "content": f"{ORDER}\n{ORDER}"}])
     request, service = turn()
-    options = {"instructions": "Ngắn gọn."}
+    options = {"host_note": "Ngắn gọn."}
     await routes.settle_orders(body, service, request, options)
-    assert options["instructions"] == f"Ngắn gọn.\n{attached_orders.ORDERS_RULE}"
+    assert options["host_note"] == f"Ngắn gọn.\n{attached_orders.ORDERS_RULE}"
     assert ORDER in routes.turn_evidence(body)[0].decode()
 
 
@@ -134,7 +134,7 @@ async def test_a_file_sent_again_is_not_told_again(orders):
     request, options = turn()[0], {}
     await routes.settle_orders(later, service, request, options)
     # The model still does not read it, and is still told so.
-    assert routes.host_addition(request) == "" and WITHHELD in options["instructions"]
+    assert routes.host_addition(request) == "" and WITHHELD in options["host_note"]
     assert ORDER not in routes.turn_evidence(later)[0].decode()
     # Attached anew, it is told anew.
     again = routes.ChatInput.model_validate({"messages": talk, "attachments": [file]})
@@ -270,3 +270,19 @@ async def test_a_failed_check_ends_the_turn_as_any_failure(monkeypatch):
     monkeypatch.setattr(routes, "settle_orders", broken)
     with pytest.raises(ValueError):
         [f async for f in routes.orders_frames(chat(), None, None, {})]
+
+
+@pytest.mark.asyncio
+async def test_a_continued_answer_does_not_tell_its_files_again(orders):
+    file = {"name": "a.txt", "content": TEXT}
+    request, service = turn()
+    await routes.settle_orders(chat(attachments=[file]), service, request, {})
+    talk = [
+        {"role": "user", "content": "Giá?"},
+        {"role": "assistant", "content": f"Năm\n\n{routes.host_addition(request)}"},
+        {"role": "user", "content": routes.CONTINUE_TEXT},
+    ]
+    body = routes.ChatInput.model_validate({"messages": talk, "attachments": [file]})
+    request, options = turn()[0], {}
+    await routes.settle_orders(body, service, request, options)
+    assert routes.host_addition(request) == "" and WITHHELD in options["host_note"]

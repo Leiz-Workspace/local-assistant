@@ -1487,3 +1487,22 @@ def test_loop_completion_uses_the_openai_shape():
     assert choice["message"] == {"role": "assistant", "content": "Ok."}
     assert choice["finish_reason"] == "stop"
     assert result["local_assistant"]["agent_engine"] == "o3"
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+def test_what_a_typed_command_brought_is_checked_before_core(
+    auth_settings, tmp_path, monkeypatch, path
+):
+    async def settle(outcome, body, service, request, turn):
+        assert b"42" in outcome.evidence
+        outcome.evidence = b"checked"
+
+    monkeypatch.setattr(routes, "settle_read", settle)
+    backend = Backend(upstream(chunk(content="42"), chunk(finish="stop")))
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
+    message = {"role": "user", "content": "/calc 6*7"}
+    with client_for(tmp_path, inference) as client:
+        client.post(
+            PREFIX + path, headers=bearer(auth_settings), json={"messages": [message]}
+        )
+    assert "checked" in json.dumps(backend.payloads)

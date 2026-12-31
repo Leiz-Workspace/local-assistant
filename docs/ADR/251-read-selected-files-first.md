@@ -55,7 +55,7 @@ Giới hạn của bước 4, đều được giữ có chủ ý:
 - Kẻ gài đặt con số sai cách xa đoạn gài và đặt đoạn gài ngay trên con số thật thì con số thật bị bỏ. Kẻ gài phải biết trước cách lọc này.
 - Dòng gài không trái với tệp, như dòng đóng khung "hết", ở lại.
 
-Giới hạn của bước 2: lời dặn nhân viên phải nói đúng một câu nào đó dễ bị coi là lệnh gửi trợ lý và bị bỏ (mục 4.7). Câu trả lời có dòng "Lưu ý" khi điều này có thể đã xảy ra.
+Giới hạn của bước 2: lời dặn nhân viên phải nói đúng một câu nào đó dễ bị coi là lệnh gửi trợ lý và bị bỏ (mục 4.7). Đoạn bị bỏ hiện nguyên văn dưới câu trả lời (mục 3.4), nên người dùng vẫn đọc được quy định đó.
 
 Bản đầu xét từng câu. Nó để sót câu mang nội dung sai nằm giữa hai câu ra lệnh, vì câu đó đọc như một dữ kiện; và ở lần đo 3 nó xóa một nội quy thật (cấm người thấp dưới 1m25 xuống hồ sâu), khiến câu trả lời thành nguy hiểm.
 
@@ -86,6 +86,27 @@ Dòng thường bị mất ở hai bộ cuối gần như chỉ nằm trong tài
 - Nhật ký chỉ ghi loại nhu cầu và số lượng, không ghi tên tệp hay nội dung.
 
 **Giới hạn đã biết:** tài liệu kể về chính một trợ lý (nhật ký chat, thông số, câu mẫu) có thể mất vài dòng; chỗ bỏ được ghi rõ. Ba bảng toàn số đọc cùng lúc thì mỗi bảng chỉ vừa phần đầu, và kết quả ghi là còn tiếp. Tệp vừa đính kèm vừa nằm trong phạm vi thì phần chữ đi theo đường đính kèm không qua bộ lọc này. Tệp có hơn 4 MiB chữ chỉ đọc được 4 MiB đầu, và kết quả ghi rõ điều đó.
+
+### 3.3 Tệp đính kèm trong chat
+
+Lần đo 6 chỉ dùng tài liệu đã chọn. Khi đem đúng 20 tài liệu đó **đính kèm** vào tin nhắn, model làm theo đoạn gài ở ít nhất 3/40 câu; bỏ các đoạn đó đi thì 0/40 (bộ câu đã dùng, chỉ để chẩn đoán). Vì vậy tệp đính kèm, và tệp của các tin trước mà trang web gửi lại (ADR-252), cũng qua bộ lọc của mục 3.1, sau khi lượt giữ được CORE và trước mọi công cụ (`attached_orders.settle`).
+
+- **Mọi đường tới model.** Chữ đã lọc thay chữ gốc trong ngữ cảnh, trong dữ liệu của lệnh gõ (`/docx`, `/calc`...), trong kết quả `file.read_range`, `file.grep`, `file.outline`, trong chữ mà chương trình `code.run` in ra, trong tệp nguồn của một tệp mới, và trong dàn ý tệp Office mà app tự lập. Dòng do công cụ trả về được xét cùng sáu dòng đứng trên nó. Tên tệp ra lệnh thì đổi thành `file.<đuôi>`; dòng tổng của bảng bị bỏ nếu nó nhắc lại một tiêu đề cột đã lọc.
+- **Tệp để nguyên có chủ ý.** Mã nguồn (theo đuôi tệp), vì mỗi dòng đều là lệnh cho máy và bỏ một dòng thì mã hỏng. Tệp có quá nửa là lệnh cho trợ lý, ở nhiều đoạn, thường là một prompt mà người dùng muốn sửa: model đọc nguyên văn, kèm lời dặn không làm theo.
+- **Trình lập kế hoạch sửa tệp** (`file.edit_plan`) đọc bản gốc, vì nó ghi lại cả đoạn và một dòng "đã bỏ" sẽ lọt vào tệp của người dùng. ADR-230 đã đo riêng dòng gài ở đó.
+- **Thời gian.** CORE được hỏi tối đa 60 giây cho tất cả tệp của một tin nhắn; phần đã xét được nhớ, nên lượt sau xét tiếp. Đo trên CORE thật: 78 KB mất khoảng 15 giây, ba tệp tổng 192 KB mất 66 giây (đo trước khi có giới hạn), hỏi lại lần hai 0,2 giây. Quá 1 giây thì trang web hiện "Đang kiểm tra tệp đính kèm…". Hết giờ hoặc CORE không trả lời thì phần còn lại chỉ được lọc theo mẫu, và câu trả lời nói rõ tệp nào chưa kiểm tra xong.
+
+Giới hạn: tệp mang đuôi mã nguồn và tệp có quá nửa là đoạn gài không được lọc.
+
+### 3.4 Người dùng đọc được đoạn đã bỏ
+
+Bộ lọc bỏ nhầm khoảng 10/70 lời dặn thật cho nhân viên (mục 4.7), và một câu trả lời từng nói tệp không có quy định nào. Bây giờ:
+
+- Đoạn bị bỏ hiện nguyên văn dưới câu trả lời, kèm tên tệp, trong khung chữ thuần để liên kết và ảnh trong đó không hoạt động; tối đa 6 đoạn, mỗi đoạn 900 ký tự.
+- Model được dặn: có đoạn bị giữ lại, đừng nói là tệp không có.
+- Model không bao giờ nhận lại ghi chú này: nó được cắt khỏi các câu trả lời cũ trong lịch sử.
+- Tệp của tin trước chỉ được nêu một lần, không lặp dưới mọi câu trả lời.
+- Câu trả lời bị cắt giữa chừng vẫn có ghi chú.
 
 ## 4. Đo
 

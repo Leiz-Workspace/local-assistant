@@ -123,6 +123,7 @@ from src.application.services.mcp_runtime import (
     turn_bindings,
 )
 from src.application.services import unread_passages
+from src.application.services.passage_guard import OMITTED
 from src.application.services.unread_passages import WITHHELD, split_note
 from src.application.services.context_composer import only_english
 from src.application.services.tool_registry import (
@@ -149,6 +150,7 @@ from src.application.services.code_intent import (
     file_suffix,
     kept_suffix,
     opened_to_edit,
+    unique_work_name,
 )
 from src.application.services.created_files import (
     GONE_FILE_ANSWER,
@@ -670,10 +672,12 @@ class ChatAttachment(Contract):
     cut: StrictBool = False
     # The line the host computed from the whole table file (``sum_table_files``).
     _sums: str = PrivateAttr(default="")
-    # The text and the name without orders to an assistant, and whether the text stays as it
-    # is on purpose, once checked (``settle_orders``).
+    # Once checked (``settle_orders``): the text without orders to an assistant, other names
+    # for those that are one, the sentences lost by a file of one paragraph, and whether the
+    # text stays as it is on purpose.
     _safe: str | None = PrivateAttr(default=None)
-    _called: str | None = PrivateAttr(default=None)
+    _called: dict = PrivateAttr(default_factory=dict)
+    _lost: list = PrivateAttr(default_factory=list)
     _whole: bool = PrivateAttr(default=False)
 
 
@@ -700,7 +704,8 @@ class EarlierFile(Contract):
     _copy: tuple | None = PrivateAttr(default=None)
     _sums: str = PrivateAttr(default="")
     _safe: str | None = PrivateAttr(default=None)
-    _called: str | None = PrivateAttr(default=None)
+    _called: dict = PrivateAttr(default_factory=dict)
+    _lost: list = PrivateAttr(default_factory=list)
     _whole: bool = PrivateAttr(default=False)
 
 
@@ -2245,7 +2250,12 @@ def attachment_evidence(attachment):
 
 def told_name(item):
     """The name of a file for the model: a plain one when its own gives an order."""
-    return getattr(item, "_called", None) or item.name
+    return safe_name(item, item.name)
+
+
+def safe_name(item, name):
+    """``name`` of a file or of its copy, or another one when it gives an order (ADR-251)."""
+    return (getattr(item, "_called", None) or {}).get(name, name)
 
 
 def told_content(attachment):
@@ -2362,6 +2372,8 @@ def earlier_pictures(body):
     return pictures
 
 
+# What "Viết tiếp" under a cut answer sends (static/aevra/app.js).
+CONTINUE_TEXT = "Viết tiếp câu trả lời trên, từ đúng chỗ dừng."
 # An answer of the loop closes with these words; the page shows its own note otherwise.
 UNREAD_EARLIER = "**Lưu ý:** trong các tệp gửi ở tin nhắn trước, lượt này"
 UNREAD_EARLIER_HINT = "Muốn hỏi về tệp nào, hãy đính kèm lại tệp đó."
@@ -2411,11 +2423,14 @@ def told_part(item):
     file = as_read(item)
     told = {"sent_again": item._sent_again}
     if file.copy:
-        told["original"] = (item.name, item.file_id, item._kept)
+        told["original"] = (told_name(item), item.file_id, item._kept)
     else:
-        told |= {"kept": item._kept, "edited": item._edited}
+        edited = item._edited
+        if edited:
+            edited = (safe_name(item, edited[0]), *edited[1:])
+        told |= {"kept": item._kept, "edited": edited}
     return earlier_part(
-        getattr(item, "_called", None) or file.name,
+        safe_name(item, file.name),
         file.text,
         cut=file.cut,
         sums=item._sums,
@@ -2452,48 +2467,111 @@ async def settle_orders(body, service, request, turn, call=None):
     found = await attached_orders.settle(
         service.inference, [(file.name, file.text) for file in read]
     )
+    named = [{item.name, *(getattr(item, "_edited", None) or ())[:1]} for item in items]
     ordering = await attached_orders.names_with_orders(
-        service.inference, [file.name for file in read]
+        service.inference, sorted(set().union(*named))
     )
-    notes = [message._note for message in body.messages if message.role == "assistant"]
+    notes = earlier_notes(body)
+    # "Viết tiếp" brings the files of the question again.
+    new = 0 if latest_text(body).strip() == CONTINUE_TEXT else len(body.attachments)
     gone, told = [], []
     for place, (item, file, checked) in enumerate(zip(items, read, found)):
         item._whole = checked.whole
-        if file.name in ordering:
-            kind = file.name.rpartition(".")[2]
-            item._called = (
+        for name in named[place] & ordering:
+            kind = name.rpartition(".")[2]
+            item._called[name] = (
                 f"file.{kind}" if kind.isalnum() and len(kind) < 6 else "file"
             )
         if not checked.gone:
             continue
         item._safe = checked.text
+        if checked.sentences and not file.cut:
+            item._lost = checked.gone
         gone += checked.gone
         told += [
             (file.name, passage)
             for passage in checked.gone
             # Of a file sent again by the page the user has read them once.
-            if place < len(body.attachments)
-            or not unread_passages.shown_in(passage, notes)
+            if place < new or not unread_passages.shown_in(passage, notes)
         ]
     if gone:
         for item in items:
-            titles = re.findall("“([^”]*)”", getattr(item, "_sums", ""))
-            starts = [" ".join(title.rstrip("…").split()) for title in titles]
-            if any(s and s in " ".join(p.split()) for s in starts for p in gone):
-                # The host's own line would say what was taken out of the table.
-                item._sums = ""
+            if sums := getattr(item, "_sums", ""):
+                item._sums = attached_orders.without_sums(sums, gone)
     state = request.state
     state.attached_gone, state.attached_unread = gone, told
     state.attached_partly = [f.name for f, c in zip(read, found) if c.partly]
     state.in_english = only_english(latest_text(body))
     rules = [WITHHELD] if gone else []
     rules += [attached_orders.ORDERS_RULE] if any(c.orders for c in found) else []
-    if rules:
-        turn["instructions"] = "\n".join([turn.get("instructions") or "", *rules])
+    add_rules(turn, rules)
     if gone or ordering:
         turn.update(evidence_options(body))
         if call is not None:
             call.evidence = tuple(turn_evidence(body))
+
+
+def earlier_notes(body):
+    """The passages shown under the earlier answers of this chat."""
+    return [message._note for message in body.messages if message.role == "assistant"]
+
+
+def add_rules(turn, rules):
+    """Put rules on the files of this turn into its host note, each once."""
+    for rule in rules:
+        if rule not in (turn.get("host_note") or ""):
+            turn["host_note"] = f"{turn.get('host_note') or ''}\n{rule}"
+
+
+async def settle_read(outcome, body, service, request, turn):
+    """Take orders to an assistant out of what /read or /kb brought, as ``settle_orders``."""
+    name = outcome.call.name
+    if name not in {"read", "kb"} or outcome.failed or outcome.result.get("listing"):
+        return
+    state, read = request.state, str(outcome.result.get("file_id"))
+    items = [as_read(item) for item in (*body.attachments, *earlier_files(body))]
+    file = f"{name}.txt" if name == "kb" else outcome.result["name"]
+    same = any(str(item.file_id) == read for item in items)
+    text, checked = await attached_orders.read_without_orders(
+        service.inference,
+        file,
+        outcome.evidence.decode("utf-8", "replace"),
+        (getattr(state, "attached_gone", None) or ()) if same else (),
+    )
+    outcome.evidence = text.encode("utf-8")
+    state.in_english = only_english(latest_text(body))
+    shown = "" if name == "kb" else file
+    if checked.partly:
+        told = getattr(state, "attached_partly", None) or []
+        state.attached_partly = [*told, shown or "/kb"]
+    if checked.gone:
+        told = getattr(state, "attached_unread", None) or []
+        state.attached_unread = [*told, *((shown, text) for text in checked.gone)]
+    # A figure known from the message is gone without a passage of its own.
+    rules = [WITHHELD] if OMITTED in text else []
+    add_rules(turn, rules + [attached_orders.ORDERS_RULE] * checked.orders)
+
+
+def with_safe_names(inputs, body):
+    """The files a program may open; one whose name gives an order is mounted under another."""
+    names, ids = {}, {}
+    for item in (*body.attachments, *earlier_files(body)):
+        called = getattr(item, "_called", None) or {}
+        names |= called
+        ids[item.file_id] = called.get(item.name)
+        if edited := getattr(item, "_edited", None):
+            ids[edited[1]] = called.get(edited[0])
+    if not names:
+        return inputs
+    found, taken = [], {item.name for item in inputs}
+    for item in inputs:
+        safe = names.get(item.title) or (item.file_id and ids.get(item.file_id))
+        if safe:
+            safe = unique_work_name(f"file.{item.name.rpartition('.')[2]}", taken)
+            taken.add(safe)
+            item = replace(item, name=safe, title=item.title or item.name)
+        found.append(item)
+    return tuple(found)
 
 
 async def orders_frames(body, service, request, turn, call=None):
@@ -2524,8 +2602,9 @@ async def outline_without_orders(outline, inputs, body, service, request):
     in one of them would end in the user's file (ADR-230 measures the orders it meets there).
     """
     gone = getattr(getattr(request, "state", None), "attached_gone", None) or ()
-    text = attached_orders.without_listed(outline["text"], gone)
     items = (*body.attachments, *earlier_files(body))
+    kept = [line for item in items for line in as_read(item).text.split("\n")]
+    text = attached_orders.without_listed(outline["text"], gone, kept)
     read = {str(as_read(item).file_id) for item in items if not as_read(item).cut}
     if any(str(getattr(item, "file_id", None)) not in read for item in inputs):
         # A part of a file that the message did not bring is judged as it is listed.
@@ -4000,6 +4079,12 @@ async def run_agent_registry(
             if hasattr(request, "state"):
                 request.state.unplaced_note = None
     inputs = file_inputs or turn_code_inputs(request, owner, body)
+    listed, inputs = inputs, with_safe_names(inputs, body)
+    names_told = tuple(
+        (old.title or old.name) if old.name == new.name else new.name
+        for old, new in zip(listed, inputs)
+    )
+    file_inputs = inputs if file_inputs else file_inputs
     file_naming = {}
     if file_inputs:
         # ADR-222 §12.2: the raw user messages and the names the conversation holds name
@@ -4085,7 +4170,7 @@ async def run_agent_registry(
             request_intent.needs_files,
             service.inference,
             latest_user_text(messages),
-            tuple(item.title or item.name for item in inputs),
+            names_told,
             previous_offer(messages),
         ),
         # ADR-222: the user's files mounted read-only in the sandbox's working directory.
@@ -4239,6 +4324,14 @@ async def run_agent_registry(
     registry.left_whole = frozenset(
         str(as_read(item).file_id) for item in items if getattr(item, "_whole", False)
     )
+    registry.lost_sentences = {
+        str(as_read(item).file_id): item._lost for item in items if item._lost
+    }
+    if not {item.file_id for item in earlier_files(body)} & set(selected):
+        registry.told_files = frozenset(
+            str(as_read(item).file_id) for item in earlier_files(body)
+        )
+        registry.told_notes = earlier_notes(body)
     cut_check = cut_files.CutFileCheck(
         service.inference,
         options["attachments"],
@@ -5274,6 +5367,9 @@ async def answer_chat(
                     outcome = await tools.run(owner, call, run_id=uuid4())
                     if outcome.failed:
                         raise HarnessError(outcome.code, outcome.status)
+                    began = time.monotonic()
+                    await settle_read(outcome, body, service, request, turn)
+                    bound.reschedule(bound.when() + time.monotonic() - began)
                     request.state.tool_artifacts = list(outcome.artifacts)
                     request.state.host_texts = [music_tool.host_text(outcome.result)]
                     turn = with_tool_evidence(turn, outcome)
@@ -5847,6 +5943,7 @@ async def chat_stream(body: ChatInput, request: Request):
                         yield frame
                 yield chat_tools.tool_frame(call, "running")
                 outcome = await tools.run(owner, call, run_id=uuid4())
+                await settle_read(outcome, body, service, request, turn)
                 yield chat_tools.tool_frame(
                     call, outcome.state, outcome, None if outcome.failed else 0
                 )

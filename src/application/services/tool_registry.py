@@ -38,6 +38,7 @@ from src.application.services.earlier_files import (
 from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
 from src.application.services.harness_settings import internet_on
 from src.application.services import tool_retrieval_guard, unread_passages
+from src.application.services.passage_guard import OMITTED
 from src.application.services.plan_review import (
     misread_request,
     own_request,
@@ -744,27 +745,48 @@ CUT_NOTE = (
 )
 
 
-def listed_places(rows, lines):
-    """{index in ``rows``: (its line of the file, where its text begins)} of listed lines.
+_LABEL = re.compile(r"\[(?:[a-z]+:)?(\d{1,9})\] ?")
+# What a search puts at the ends of a part of a long line; a mark of hidden text may stand first.
+_CUT_ENDS = re.compile(r"^((?:[^\w\s]{1,12})?)…|…$")
 
-    A listing puts the number or the heading of a line before it. The rows stand in the order
-    of the file; one that is no whole line of it is left out.
+
+def closed_up(text):
+    """``text`` as a search lists it: composed letters, one space between words."""
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def listed_places(rows, lines):
+    """{index in ``rows``: (first, last place in ``lines``, the text shown)} of listed lines.
+
+    ``lines`` are the (number, text) of the file. A listing puts the number before a line, closes
+    up its spaces and may show a part of it. The rows stand in the order of the file.
     """
-    where, found, last = {}, {}, -1
-    for place, text in enumerate(lines):
-        if text.strip():
-            where.setdefault(text.strip(), []).append(place)
+    texts = [closed_up(text) for _, text in lines]
+    same, numbered, found, last = {}, {}, {}, -1
+    for place, ((number, _), text) in enumerate(zip(lines, texts)):
+        if text:
+            same.setdefault(text, []).append(place)
+            numbered.setdefault(number, []).append(place)
     for n, row in enumerate(rows):
-        for start in (0, *(m.end() for m in re.finditer(r"[\]:|]\s", row[:300]))):
-            later = [
-                place for place in where.get(row[start:].strip(), ()) if place > last
+        if label := _LABEL.match(row):
+            shown = closed_up(_CUT_ENDS.sub("", row[label.end() :]))
+            places = numbered.get(int(label[1]), ())
+            held = [p for p in places if texts[p] == shown] or [
+                p for p in places if shown and shown in texts[p]
             ]
-            if later:
-                number = re.match(r"\[(\d{1,9})\]", row)
-                told = int(number[1]) - 1 if number else -1
-                last = told if told in later else later[0]
-                found[n] = (last, start)
-                break
+            # The part shown may go across two pieces of one long line.
+            pieces = "".join(lines[p][1] for p in places) if not held else ""
+            if shown and shown in closed_up(pieces):
+                held, last = [places[0]], places[-1] - 1
+                found[n] = (places[0], places[-1], shown)
+                continue
+        else:
+            shown = closed_up(row)
+            held = same.get(shown, ())
+        later = [place for place in held if place > last]
+        if later:
+            last = later[0]
+            found[n] = (last, last, shown)
     return found
 
 
@@ -1033,6 +1055,10 @@ class ToolRegistry:
         self.without_orders = None
         # Ids of attached files left as they are on purpose: source code, prompts.
         self.left_whole = frozenset()
+        # {file id: the sentences taken out of its one paragraph}, where the rest was kept.
+        self.lost_sentences = {}
+        # Ids of files whose passages the user has read under an earlier answer, and its notes.
+        self.told_files, self.told_notes = frozenset(), ()
         # Awaited with a text: its main points as short lines; set by the host too.
         self.notes_of = None
         # Names of the selected files by id, as the model may see them.
@@ -1083,7 +1109,13 @@ class ToolRegistry:
     def unread_passages(self):
         """(file name, text) of each passage kept from the model, for the user to read."""
         names = self._file_names([{"file_id": file_id} for file_id, _ in self.unread])
-        return [(names.get(file_id, "tệp"), text) for file_id, text in self.unread]
+        # "None" is a program that opened several files.
+        return [
+            (names.get(file_id, ""), text)
+            for file_id, text in self.unread
+            if file_id not in (*self.told_files, "None")
+            or not unread_passages.shown_in(text, self.told_notes)
+        ]
 
     def _whole(self, hits):
         """The texts of the hits; one to be checked for orders has its first line whole.
@@ -1134,8 +1166,14 @@ class ToolRegistry:
             clean = iter(await self.without_orders(lines, files=owners))
         found = []
         for text in texts:
-            found.append("\n".join(next(clean) for _ in text.split("\n")))
+            kept = [next(clean) for _ in text.split("\n")]
             next(clean)
+            if lost := self.lost_sentences.get(str(of)):
+                kept = [
+                    self._without_sentences(line, lost) if line != left else left
+                    for line, left in zip(text.split("\n"), kept)
+                ]
+            found.append("\n".join(kept))
         for file, text, kept in zip(files or [of] * len(texts), texts, found):
             self.unread += [
                 (str(file), passage)
@@ -1144,6 +1182,15 @@ class ToolRegistry:
                 )
             ]
         return found
+
+    @staticmethod
+    def _without_sentences(line, lost):
+        """A line of a file that is one paragraph, without the sentences the message lacks."""
+        if not all(sentence in line for sentence in lost):
+            return OMITTED
+        for sentence in lost:
+            line = line.replace(sentence, OMITTED)
+        return line
 
     async def _clean_result(self, result, file_id):
         """A listing of a file, under its evidence line, without orders to an assistant."""
@@ -1166,17 +1213,19 @@ class ToolRegistry:
             logger.info("listing_not_placed type=%s", type(error).__name__)
             return await self._clean_result(result, file_id)
         header, *rows = result.text.split("\n")
-        found, prefixes = listed_places(rows, lines), {}
-        runs = []
-        for n, (place, start) in found.items():
-            prefixes[n] = rows[n][:start]
-            if runs and 0 < place - runs[-1][-1][1] <= GREP_ABOVE:
-                runs[-1].append((n, place))
+        found, runs = listed_places(rows, lines), []
+        for n, (first, last, _) in found.items():
+            if runs and first - runs[-1][-1][2] <= GREP_ABOVE:
+                runs[-1].append((n, first, last))
             else:
-                runs.append([(n, place)])
+                runs.append([(n, first, last)])
         around = [
             await self._file_work(
-                self.file_tools.checked, file_id, run[0][1], run[-1][1] + 1, GREP_ABOVE
+                self.file_tools.checked,
+                file_id,
+                run[0][1],
+                max(last for *_, last in run) + 1,
+                GREP_ABOVE,
             )
             for run in runs
         ]
@@ -1190,8 +1239,18 @@ class ToolRegistry:
         )
         for run, (_, places), text in zip(runs, around, texts):
             clean = text.split("\n")
-            for n, place in run:
-                rows[n] = prefixes[n] + clean[places[place - run[0][1]]]
+            for n, first, last in run:
+                old = "".join(text for _, text in lines[first : last + 1])
+                new = "".join(
+                    clean[places[place - run[0][1]]] for place in range(first, last + 1)
+                )
+                if old != new:
+                    shown = found[n][2]
+                    label = _LABEL.match(rows[n])
+                    left = unread_passages.window_without(
+                        shown, closed_up(old), closed_up(new)
+                    )
+                    rows[n] = (label[0] if label else "") + left
         for n, text in zip(others, rest.split("\n")):
             rows[n] = text
         return replace(result, text="\n".join([header, *rows]))

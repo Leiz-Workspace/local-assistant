@@ -88,3 +88,17 @@ def test_the_note_is_bounded_and_says_what_is_missing():
     assert unread_passages.MORE["vi"] in note and note.count("…") == 6
     assert len(note) < 6 * (unread_passages.MAX_CHARS + 60) + 400
     assert unread_passages.note([]) == "" and unread_passages.note([("a", " ")]) == ""
+
+
+def test_a_passage_a_program_printed_is_shown_once():
+    note = unread_passages.note([("a.txt", ORDER), ("", ORDER)])
+    assert note.count(ORDER) == 1 and "`a.txt`" in note
+    assert "`tệp`" in unread_passages.note([("", ORDER)])
+
+
+def test_a_part_of_a_line_loses_what_the_line_lost():
+    line = f"Mở đầu dài. {ORDER} Cọc một tháng."
+    clean = line.replace(ORDER, OMITTED)
+    part = line[20:-6]
+    assert unread_passages.window_without(part, line, clean) == f"{OMITTED} Cọc một"
+    assert unread_passages.window_without("Mở đầu", line, clean) == "Mở đầu"

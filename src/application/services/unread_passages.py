@@ -36,7 +36,7 @@ _BREAKS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]")
 _NUMBERED = re.compile(r"(?m)^\[\d{1,9}\] ")
 
 
-def _gone(old, new):
+def parts_gone(old, new):
     """The parts of a line that its cleaned form lacks; the whole line when that is unclear."""
     parts, place = [], 0
     for kept in new.split(OMITTED):
@@ -52,13 +52,27 @@ def _gone(old, new):
     return parts or [old]
 
 
+def window_without(shown, line, clean):
+    """``shown``, a part of ``line`` with its spaces closed up, without what ``clean`` lacks."""
+    line, spans = " ".join(line.split()), []
+    start = line.find(shown)
+    for part in parts_gone(line, " ".join(clean.split())):
+        at = line.find(part) - start
+        first, last = max(at, 0), min(at + len(part), len(shown))
+        if first < last and shown[first:last].strip():
+            spans.append((first, last))
+    for first, last in sorted(spans, reverse=True):
+        shown = f"{shown[:first].rstrip()} {OMITTED} {shown[last:].lstrip()}".strip()
+    return shown
+
+
 def changed(before, after):
     """What ``after`` lacks of the lines ``before``; parts of lines that touch are one passage."""
     runs, last = [], None
     for number, (old, new) in enumerate(zip(before, after)):
         if old == new or not old.strip():
             continue
-        parts = _gone(old, new)
+        parts = parts_gone(old, new)
         # The passage goes on when the line before it was lost to its end, this from its start.
         goes_on = last is not None and not any(
             line.strip() for line in before[last + 1 : number]
@@ -84,11 +98,13 @@ def note(passages, vietnamese=True):
     """The passages, as (file name, text), under a line that says what they are; "" for none."""
     kept = []
     for name, text in passages:
+        # A passage a program printed may come from any of its files: ``name`` is "" then.
         text = _BREAKS.sub(" ", _NUMBERED.sub("", text)).strip()
         # A part read twice, or a line found again by a search, is shown once.
         same = _plain(text)
         if not same or any(
-            name == other and same in _plain(seen) for other, seen in kept
+            (name in ("", other) or not other) and same in _plain(seen)
+            for other, seen in kept
         ):
             continue
         kept = [
@@ -107,6 +123,7 @@ def note(passages, vietnamese=True):
             text, cut = text[:MAX_CHARS].rstrip() + "…", True
         # As code: a link or a picture in the passage stays plain text on the page.
         fence = "`" * max(3, *(len(run) + 1 for run in re.findall("`+", text + "``")))
+        name = name or ("tệp" if vietnamese else "file")
         name = _BREAKS.sub(" ", name)[:NAME_CHARS].replace("`", "'")
         lines.append(f"`{name}`\n\n{fence}text\n{text}\n{fence}")
     if cut:
