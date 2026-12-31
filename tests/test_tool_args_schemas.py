@@ -161,13 +161,13 @@ def test_file_schemas_match_file_tool_bounds():
     assert not conforms(read, {"file_id": "x"})
     assert not conforms(read, {"start": 1})
     grep = ARGS_SCHEMAS["file.grep"]
-    assert conforms(grep, {"file_id": file_id, "pattern": "a", "max_matches": 50})
+    assert conforms(grep, {"file_id": file_id, "pattern": "a"})
+    # The model asked for 2 lines of 3998 and never saw the last ones (2026-12-31).
+    # Told to match the case, it found no "error" in a log of ERROR lines.
+    assert set(grep["properties"]) == {"file_id", "pattern"}
     assert not conforms(grep, {"file_id": file_id, "pattern": ""})
-    # No grammar maximum: 100 must not decode as 10; the host refuses more than 50.
-    assert conforms(grep, {"file_id": file_id, "pattern": "a", "max_matches": 100})
     assert conforms(grep, {"file_id": file_id, "pattern": "a" * 1025})
     assert not conforms(grep, {"file_id": file_id, "pattern": "a" * 1026})
-    assert not conforms(grep, {"file_id": file_id, "pattern": "a", "max_matches": 0})
     assert ARGS_SCHEMAS["file.outline"]["required"] == ["file_id"]
 
 

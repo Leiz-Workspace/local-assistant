@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import functools
+import itertools
 import json
 import logging
 import math
@@ -26,6 +27,7 @@ from apps.api.services.llama_gateway import GatewayError, LlamaGateway
 from apps.harness.compact import CompactSummarizer
 from apps.harness.summarizer import GatewaySummarizer
 from src.application.services import capabilities, compact_summary
+from src.application.services.context_files import is_file
 from src.application.services.context_composer import compose_context
 from src.application.services.context_usage import (
     account,
@@ -34,6 +36,11 @@ from src.application.services.context_usage import (
     category_tokens,
 )
 from src.application.services.context_inspection import inspect_context
+from src.application.services.earlier_files import (
+    is_earlier_files,
+    names_only,
+    shown_parts,
+)
 from src.application.services.context_reduction import HistoryPolicy
 from src.application.services.context_reduction import (
     input_limit as reduced_input_limit,
@@ -101,6 +108,8 @@ RESULT_LEFT_OUT_ANSWER = (
 )
 # How often one step whose call was cut by the window is sent again with more room.
 CUT_CALL_RESENDS = 2
+# Room taken from this turn's files each time CORE refuses a step that holds them.
+SQUEEZE_TOKENS = 2048
 # The chat template's own words around a tool list (configs/chat_templates), rounded up.
 TOOL_TEXT_BYTES = 1100
 # Thinking within this share of its budget counts as cut: the size is an estimate.
@@ -110,9 +119,15 @@ BUDGET_USED_SHARE = 0.95
 def holds_less(report, before):
     """Whether a request left out messages or evidence that the one ``before`` it held."""
 
+    earlier = (before.get("earlier_files") or {}).get("index")
+
     def texts(rows):
-        """The digests of the evidence that reached a request."""
-        return {row["sha256"] for row in rows["included_evidence"]}
+        """The digests of the evidence that reached a request, earlier files apart."""
+        return {
+            row["sha256"]
+            for row in rows["included_evidence"]
+            if row["index"] != earlier
+        }
 
     return (
         report["retained_messages"] < before["retained_messages"]
@@ -366,8 +381,12 @@ DOCUMENT_CREATE_TOOLS = frozenset(
 )
 
 
-# The context composer accepts at most four evidence blocks per request.
-EVIDENCE_SLOTS = 4
+# The user's files one message may carry; the composer's own default stays four blocks.
+MAX_ATTACHMENTS = 10
+# Tool results and earlier pictures always have these places beside the files.
+RESULT_SLOTS = 4
+# Evidence blocks of one request: the files, those places and the block of earlier files.
+EVIDENCE_SLOTS = MAX_ATTACHMENTS + RESULT_SLOTS + 1
 
 
 def timings_fields(timings):
@@ -383,6 +402,15 @@ def timings_fields(timings):
         int(number("cache_n")),
         float(number("prompt_ms")),
         int(number("predicted_n")),
+    )
+
+
+def shortened_frame(report):
+    """The context frame's files shown only by their start; nothing when all went whole."""
+    places = {row["index"] for row in report.get("shortened") or ()}
+    places.update(report.get("cut_evidence") or ())
+    return (
+        {"shortened": [dict(index=place) for place in sorted(places)]} if places else {}
     )
 
 
@@ -442,6 +470,11 @@ class ProductInference:
         turn_only=False,
         dropped=False,
         reserved_tokens=0,
+        attachments=(),
+        shorten=True,
+        shrink_earlier=True,
+        spare_tokens=0,
+        keep_sent=False,
     ):
         """Verify the loaded model and fit actual templated input to one resolved preset.
 
@@ -461,6 +494,11 @@ class ProductInference:
         ``turn_only`` leaves out every pair before the turn; ``dropped`` reports the pairs
         left out for lack of room also without ``compact``;
         ``reserved_tokens`` is added to every count, for prompt parts outside the messages.
+        ``shorten`` sends the start of this turn's files when they do not fit together, with
+        the file ids ``attachments`` (the same items as ``evidence``) name;
+        ``shrink_earlier`` lets the block of earlier files give way and ``spare_tokens`` is
+        room both leave free (ADR-252). ``keep_sent`` leaves the evidence as it was sent in
+        ``report["sent_evidence"]``, for a second request over the same texts.
         """
         config = get_model_profile(self.profile or active_profile())
         gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
@@ -507,6 +545,16 @@ class ProductInference:
                 extra["turn_rows"] = turn_rows
             if turn_only:
                 extra["turn_only"] = True
+            if len(evidence) > 4:
+                extra["evidence_limit"] = EVIDENCE_SLOTS
+            if shorten and any(is_file(raw) for raw in evidence):
+                extra["shorten"] = True
+                if len(attachments) == len(evidence):
+                    extra["evidence_names"] = attachments
+            if not shrink_earlier:
+                extra["shrink_earlier"] = False
+            if spare_tokens:
+                extra["spare_tokens"] = spare_tokens
             fitted, report = await compose_context(
                 messages,
                 count_tokens=count,
@@ -532,6 +580,9 @@ class ProductInference:
                 **extra,
             )
             layout = report.pop("usage_layout", None)
+            sent = report.pop("sent_evidence", evidence)
+            if keep_sent:
+                report["sent_evidence"] = tuple(sent)
             if usage is not None:
                 report["usage"] = await self.account_usage(
                     fitted,
@@ -553,12 +604,13 @@ class ProductInference:
                     preset=selected,
                     max_tokens=max_tokens,
                     skill=skill,
-                    evidence=evidence,
+                    evidence=sent,
                     output_contract=output_contract,
                     identity=identity,
                     instructions=instructions,
                     memory=memory,
                     host_note=host_note,
+                    **({"evidence_limit": EVIDENCE_SLOTS} if len(sent) > 4 else {}),
                 )
         if lost_evidence(report) & set(required_evidence):
             LOGGER.warning(
@@ -580,6 +632,7 @@ class ProductInference:
         left little room. ``wanted``: evidence for which a smaller level is chosen before any
         of it is lost. ``shorter``: shorter forms of the first item, the latest result, the
         last one saying only that it was left out. ``note``: a host note given up last.
+        Long files are cut to fit only after no level holds them whole (ADR-252).
         """
         if steps_down is None:
             return await self.prepare(messages, **options)
@@ -592,6 +645,7 @@ class ProductInference:
         shorter = steps_down.get("shorter", ())
         forms = [evidence, *([item, *evidence[1:]] for item in shorter)]
         tries = [(level, evidence, steps_down["wanted"], note) for level in levels]
+        whole = len(tries)
         # What fits at no level is no reason for a smaller one: a level is good enough when it
         # holds as much of the evidence as the smallest does.
         tries += [(level, evidence, None, note) for level in levels[:-1]]
@@ -599,7 +653,8 @@ class ProductInference:
         if note != plain_note:
             tries.append((levels[-1], forms[-1], required, plain_note))
         failure = least = None
-        for level, items, needed, told in tries:
+        for number, (level, items, needed, told) in enumerate(tries):
+            shorten = number >= whole
             if needed is None:
                 if least is None:
                     least = await self.lost_at_least(
@@ -618,6 +673,7 @@ class ProductInference:
                     evidence=items,
                     required_evidence=needed,
                     host_note=told,
+                    shorten=shorten,
                     **options,
                 )
             except InferenceFailure as error:
@@ -635,6 +691,7 @@ class ProductInference:
                     evidence=items,
                     required_evidence=needed,
                     host_note=told,
+                    shorten=shorten,
                     **options,
                 )
             left_out = bool(shorter) and items is forms[-1]
@@ -958,6 +1015,8 @@ class ProductInference:
         host_note=None,
         preset="unlimited",
         same_as=None,
+        less_earlier=False,
+        earlier_seen=None,
         turn_rows=None,
         **_,
     ):
@@ -982,6 +1041,14 @@ class ProductInference:
         with its file id when ``attachments``, the same items as ``evidence``, names one.
         A call cut by the end of the window makes room in the same order and is asked again.
         A turn that still does not fit raises context_overflow.
+
+        ADR-252: the block of earlier files gives way before any of that, and files of this
+        turn that do not fit whole are sent by their start, listed in ``unread_evidence`` too.
+        When not even the names have room the block is left out, before a file of this turn
+        is. It is the last item of ``evidence`` and never one of ``unread_evidence``.
+        ``same_as`` sends the very same texts; with ``less_earlier`` the block of earlier
+        files may shrink further there. ``earlier_seen`` is a dict of the caller: a reply
+        leaves in it how much of each earlier file it had to read ("shown").
         """
         require_current_binding()
         extra = {}
@@ -1012,6 +1079,7 @@ class ProductInference:
             host_note=host_note,
             identity=False,
             dropped=True,
+            keep_sent=True,
             **extra,
         )
         reserved = tool_tokens(tools)
@@ -1019,13 +1087,43 @@ class ProductInference:
         unread = (
             set(same_as.get("unread_evidence", ())) if same_as is not None else set()
         )
-        rooms = [{"reserved_tokens": reserved}]
+        names = list(attachments if len(attachments) == len(evidence) else evidence)
+        # Without room for the block its files are known to the user only.
+        unseen = [
+            "none"
+            for raw in evidence[-1:]
+            if is_earlier_files(raw)
+            for _ in shown_parts(raw)
+        ]
+        if same_as is not None and "sent_evidence" in same_as:
+            evidence, unread = same_as["sent_evidence"], set()
+        evidence = list(evidence)
+        earlier = None
+        if evidence and is_earlier_files(evidence[-1]):
+            earlier = len(evidence) - 1
+        files = any(is_file(raw) for raw in evidence)
+        rooms = [{"reserved_tokens": reserved, "shorten": False}]
         if same_as is None:
-            rooms.append({"turn_only": True})
+            # CORE decides without the guess, but a text the host cuts to size leaves it free.
+            alone = {"turn_only": True, "spare_tokens": reserved}
+            rooms.append({**alone, "shorten": False})
+            if files:
+                rooms.append({**alone, "shorten": True, "attachments": names})
+        elif not less_earlier:
+            rooms[0]["shrink_earlier"] = False
+        squeezes = 0
         refused = sent = None
-        names = attachments if len(attachments) == len(evidence) else evidence
+
+        def names_left():
+            """Leave only the names of the earlier files; False when nothing more goes."""
+            if earlier is None or same_as is not None:
+                return False
+            shorter = names_only(evidence[earlier])
+            changed, evidence[earlier] = shorter != evidence[earlier], shorter
+            return changed
+
         while sent is None:
-            lost = set()
+            lost, again = set(), list(evidence)
             shown = [
                 unread_item(names[index]) if index in unread else raw
                 for index, raw in enumerate(evidence)
@@ -1054,16 +1152,42 @@ class ProductInference:
                 )
                 if sent is None:
                     refused = fitted
+                    if names_left():
+                        break
                     continue
                 if same_as is None and sent[2] and resends < CUT_CALL_RESENDS:
                     # A call cut by the window would be cut again: make more room, if any.
                     kept, refused = (sent, report, room), fitted
                     resends, sent = resends + 1, None
-                    if "turn_only" in room:
+                    if names_left():
+                        break
+                    if "turn_only" in room and (room.get("shorten") or not files):
                         rooms = [room]
                     continue
                 break
             if sent is None:
+                if again != evidence:
+                    # The earlier files gave way: the same rooms are tried again.
+                    continue
+                if earlier is not None:
+                    # Not even their names have room: the turn goes on without them.
+                    del evidence[earlier], names[earlier]
+                    earlier = None
+                    LOGGER.info("product_agent_call_earlier_files_left_out")
+                    continue
+                if not lost - unread and overflow and files and squeezes < 2:
+                    # CORE has no room for so much of the files: a shorter start of each.
+                    squeezes += 1
+                    spare = reserved + squeezes * SQUEEZE_TOKENS
+                    rooms = [
+                        {
+                            "turn_only": True,
+                            "spare_tokens": spare,
+                            "shorten": True,
+                            "attachments": names,
+                        }
+                    ]
+                    continue
                 left = set(range(len(evidence))) - unread
                 if not lost - unread and overflow and left:
                     # CORE has no room for the last file beside the others: name it instead.
@@ -1079,13 +1203,21 @@ class ProductInference:
                     )
                 unread |= lost
         result, plan, _ = sent
-        report["unread_evidence"] = sorted(unread)
+        cut_files = {row["index"] for row in report.get("shortened", ())}
+        report["unread_evidence"] = sorted(unread | cut_files)
         if unread or "turn_only" in room:
             LOGGER.info(
                 "product_agent_call_tight reserved_tokens=%d turn_only=%d unread=%d",
                 reserved,
                 "turn_only" in room,
                 len(unread),
+            )
+        if cut_files or report.get("earlier_files"):
+            LOGGER.info(
+                "product_agent_call_files shortened=%d earlier_bytes=%d earlier_whole=%d",
+                len(cut_files),
+                (report.get("earlier_files") or {}).get("bytes", 0),
+                bool((report.get("earlier_files") or {}).get("whole")),
             )
         status = classify_completion(result) if isinstance(result, dict) else "ERROR"
         # A tool-call reply carries its calls outside `content`, so an empty content with
@@ -1155,6 +1287,11 @@ class ProductInference:
             len(calls),
             len(text),
         )
+        if unseen and not report.get("earlier_shown"):
+            # The block was left out: whoever reads the report must not think it was whole.
+            report["earlier_shown"] = unseen
+        if earlier_seen is not None and unseen and (text.strip() or calls):
+            earlier_seen["shown"] = report["earlier_shown"]
         return text, calls, report
 
     async def send_step(self, gateway, fitted, report, tools, max_output_tokens):
@@ -1203,16 +1340,24 @@ class ProductInference:
 
         ``messages`` and ``options`` are those of the step that wrote the first answer and
         ``report`` is its report. No tool is offered (ADR-250). A level that would drop part
-        of that context is passed over for the next smaller one.
+        of that context is passed over for the next smaller one. The block of earlier files
+        costs neither the thinking nor its level (ADR-252): at each level it first shrinks,
+        and is left out when even its names have no room.
         """
-        for level in THINKING_LEVELS.get(preset, ()):
+        forms = [(report, False)]
+        if (report.get("earlier_files") or {}).get("bytes"):
+            without = {**report, "sent_evidence": report["sent_evidence"][:-1]}
+            forms += [(report, True), (without, False)]
+        tries = itertools.product(THINKING_LEVELS.get(preset, ()), forms)
+        for level, (same_as, less_earlier) in tries:
             try:
                 text, _, _ = await self.agent_call(
                     messages,
                     tools=[],
                     thinking=True,
                     preset=level,
-                    same_as=report,
+                    same_as=same_as,
+                    less_earlier=less_earlier,
                     **options,
                 )
                 return text
@@ -1413,6 +1558,9 @@ class ProductInference:
                         dict(index=entry["index"], reason=entry["reason"])
                         for entry in report.get("omitted_evidence", [])
                     ],
+                    **shortened_frame(report),
+                    # For the chat route, which tells the client in its own form.
+                    **{k: report[k] for k in ("earlier_shown",) if k in report},
                     skill_sha256=report.get("skill_sha256"),
                     archive_id=(receipt.get("archive") or {}).get("id"),
                     usage=report.get("usage"),

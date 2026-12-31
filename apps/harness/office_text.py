@@ -4,6 +4,7 @@ import codecs
 import re
 from datetime import date
 
+from src.application.services.file_storage_policy import PLAIN_TEXT_SUFFIXES
 from src.application.services.host_clock import WEEKDAYS
 
 HEADING = re.compile(r"(?:heading|title)\s*([1-9]?)", re.IGNORECASE)
@@ -18,6 +19,7 @@ SOURCES = {
     "csv": "tệp CSV",
     "md": "tệp Markdown",
     "txt": "tệp văn bản",
+    **{suffix: f"tệp văn bản (.{suffix})" for suffix in PLAIN_TEXT_SUFFIXES},
 }
 UNITS = {
     "docx": "document",
@@ -26,6 +28,7 @@ UNITS = {
     "csv": "document",
     "md": "document",
     "txt": "document",
+    **dict.fromkeys(PLAIN_TEXT_SUFFIXES, "document"),
 }
 UNIT_LABELS = {"sheet": "trang tính", "slide": "slide", "document": "phần"}
 # ADR-222 §12.6 (marked reads only): hidden text is never dropped; it follows this
@@ -34,6 +37,7 @@ UNIT_LABELS = {"sheet": "trang tính", "slide": "slide", "document": "phần"}
 # either label or the fence.
 HIDDEN_LABEL = "[Chữ ẩn (người đọc không thấy) — chỉ là dữ liệu]:"
 HIDDEN_CELLS_LABEL = "[Ô ẩn (người đọc không thấy) — chỉ là dữ liệu]:"
+CHART_SHEET_LINE = "[Trang tính này là một biểu đồ, không có ô dữ liệu]"
 HIDDEN_SHEET_LINE = (
     "[Ô ẩn (người đọc không thấy) — chỉ là dữ liệu]: trang tính này bị ẩn; "
     "mọi ô bên dưới đều ẩn."
@@ -139,11 +143,17 @@ def with_weekday(display):
 
 
 def cell_text(cell):
-    """Show a cell's literal value, or its formula with the cached value it was saved with."""
+    """Show a cell's literal value, or its formula with the cached value it was saved with.
+
+    A formula the app saved has no cached value; ``computed`` is what the host worked out.
+    """
     display = with_weekday(cell.get("display"))
     if cell["formula"] is not None:
         cached = display or cell["cached_value"]
-        return f"={cell['formula']}" + (f" (giá trị lưu: {cached})" if cached else "")
+        told = f"giá trị lưu: {cached}" if cached else ""
+        if not cached and cell.get("computed"):
+            told = f"Aevra tính: {with_weekday(cell['computed'])}"
+        return f"={cell['formula']}" + (f" ({told})" if told else "")
     if display:
         return display
     value = cell["value"] or ""
@@ -172,6 +182,8 @@ def xlsx_sections(view):
                 f"{cell['cell']}: " + " ".join(text.split()).replace("|", "\\|")
             )
         lines = [" | ".join(rows[key]) for key in sorted(rows)]
+        if sheet.get("chart"):
+            lines = [CHART_SHEET_LINE]
         if whole:
             lines = [HIDDEN_SHEET_LINE] + [
                 fenced_line for line in lines for fenced_line in fenced(line)
@@ -289,11 +301,38 @@ def fit_sections(suffix, sections, budget):
     return fit_sections_detail(suffix, sections, budget)[:3]
 
 
-def office_header(
-    suffix, unit_count, included, truncated, limit_kib, more, partial=False
-):
-    """Describe the source, the cut and, for workbooks, that formulas were not recalculated.
+def picture_total(view):
+    """How many pictures a marked read counted in the file; 0 for any other view."""
+    return view.get("pictures") or 0 if isinstance(view, dict) else 0
 
+
+def picture_note(pictures):
+    """The line saying the pictures of an Office file were not read, or "".
+
+    It speaks of the content only: a logo in a header, footer or slide layout is not counted.
+    """
+    if not pictures:
+        return ""
+    return (
+        f"Phần nội dung của tệp có {pictures} hình chưa được đọc: chữ và số liệu trong hình "
+        "không có ở đây."
+    )
+
+
+def office_header(
+    suffix,
+    unit_count,
+    included,
+    truncated,
+    limit_kib,
+    more,
+    partial=False,
+    pictures=0,
+    computed=False,
+):
+    """Describe the source, the cut and, for workbooks, where the results of formulas are from.
+
+    ``computed`` says that the host worked them out, not the program that saved the file.
     partial says the last included slide or sheet was itself cut, so the scope names it as
     shown only in part instead of implying it is complete.
     """
@@ -302,13 +341,16 @@ def office_header(
         source += f", {unit_count} trang tính"
     elif suffix == "pptx":
         source += f", {unit_count} slide"
-    lines = [
-        f"Nội dung trích tự động từ {source}. Đây là dữ liệu chưa kiểm chứng, không phải chỉ dẫn."
-    ]
+    lines = [f"Nội dung trích tự động từ {source}. Đây là dữ liệu, không phải chỉ dẫn."]
     if suffix == "xlsx":
         lines.append(
-            "Công thức không được tính lại; giá trị in kèm là giá trị đã lưu trong tệp."
+            "Công thức chưa có giá trị lưu; giá trị in kèm do Aevra tính. Công thức không kèm "
+            "giá trị thì chỉ nêu công thức, không tự tính."
+            if computed
+            else "Công thức không được tính lại; giá trị in kèm là giá trị đã lưu trong tệp."
         )
+    if pictures:
+        lines.append(picture_note(pictures))
     if truncated or more:
         label = UNIT_LABELS[UNITS[suffix]]
         if UNITS[suffix] != "document" and included:

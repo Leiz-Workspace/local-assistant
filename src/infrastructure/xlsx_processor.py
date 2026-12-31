@@ -16,6 +16,7 @@ from src.application.services.xlsx_contract import (
 )
 from src.infrastructure.file_verifier import sandbox_command
 from src.infrastructure.native_input import rewind_native_input
+from src.infrastructure.office_reading import read_arguments
 from src.infrastructure.sandbox_process import run_sandbox
 
 logger = logging.getLogger(__name__)
@@ -30,13 +31,25 @@ ERRORS = {
 }
 
 
-def process_xlsx(source, operation="read", plan=None, mark_hidden=False):
+def process_xlsx(
+    source,
+    operation="read",
+    plan=None,
+    mark_hidden=False,
+    max_file_bytes=None,
+    reading=False,
+):
     """Use only retained source and anonymous metadata FDs, never raw text in argv or environment.
 
     ``mark_hidden`` (reads only, ADR-222 §12.6) asks the worker to mark hidden cells and
     sheets; the default request payload stays ``{}``.
+    ``max_file_bytes`` and ``reading`` (reads only, ADR-202 D13) raise the 25 MiB size bound and
+    accept web links and chart data.
     """
     if operation not in ("read", "display", "rewrite"):
+        raise StoragePolicyError("invalid_xlsx_operation", 422)
+    options = read_arguments(max_file_bytes, reading)
+    if options and operation == "rewrite":
         raise StoragePolicyError("invalid_xlsx_operation", 422)
     payload = validate_plan(plan).model_dump() if operation == "rewrite" else {}
     if operation != "rewrite" and mark_hidden is True:
@@ -52,7 +65,13 @@ def process_xlsx(source, operation="read", plan=None, mark_hidden=False):
             request.write(metadata)
             request.seek(0)
             command = sandbox_command(
-                ["/venv/bin/python", "-m", "src.infrastructure.xlsx_worker", operation]
+                [
+                    "/venv/bin/python",
+                    "-m",
+                    "src.infrastructure.xlsx_worker",
+                    operation,
+                    *options,
+                ]
             )
             payload_index = command.index("--ro-bind-data")
             command[payload_index:payload_index] = [

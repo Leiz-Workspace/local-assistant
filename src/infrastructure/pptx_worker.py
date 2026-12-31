@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import resource
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -25,26 +26,21 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
     os.umask(0o077)
-    from src.application.services.file_storage_policy import (
-        DEFAULT_POLICY,
-        StoragePolicyError,
-    )
+    from src.application.services.file_storage_policy import StoragePolicyError
     from src.application.services.pptx_contract import MAX_READ_BYTES
 
     try:
         import zipfile
 
         from src.infrastructure.file_content_verifier import verify_ooxml
+        from src.infrastructure.office_reading import read_policy
         from src.infrastructure.pptx_content import read_presentation
 
+        policy, reading = read_policy(sys.argv[1:])
         with os.fdopen(os.dup(0), "rb") as source:
-            if (
-                not 0
-                < os.fstat(source.fileno()).st_size
-                <= DEFAULT_POLICY.max_file_bytes
-            ):
+            if not 0 < os.fstat(source.fileno()).st_size <= policy.max_file_bytes:
                 raise StoragePolicyError("pptx_limits_exceeded", 413)
-            verify_ooxml(source, "pptx", DEFAULT_POLICY)
+            verify_ooxml(source, "pptx", policy, reading)
             source.seek(0)
             # ADR-222 §12.6: a marked read binds exactly {"mark_hidden": true} as its
             # request; without a request file the read is unmarked, as before.

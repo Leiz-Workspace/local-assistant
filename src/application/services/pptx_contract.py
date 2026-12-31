@@ -53,6 +53,8 @@ class PresentationView(StrictModel):
 
     processor: str
     slides: list[SlideView] = Field(max_length=MAX_SLIDES)
+    # Only on a read with mark_hidden: the pictures the file shows, none of them read.
+    pictures: int | None = Field(default=None, ge=0)
 
 
 def validate_view(payload):
@@ -72,6 +74,8 @@ def validate_view(payload):
     except (ValidationError, ValueError):
         raise StoragePolicyError("pptx_processing_unavailable", 503) from None
     dumped = view.model_dump()
+    if "pictures" not in view.model_fields_set:
+        del dumped["pictures"]
     for model, slide in zip(view.slides, dumped["slides"]):
         for key in ("hidden", "hidden_paragraphs"):
             if key not in model.model_fields_set:

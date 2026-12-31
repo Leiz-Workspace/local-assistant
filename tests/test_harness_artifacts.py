@@ -122,7 +122,7 @@ def test_owner_lists_reads_downloads_and_deletes_an_artifact(harness):
     body = listed.json()
     assert body["items"] == [row]
     assert body["used_bytes"] == row["size"]
-    assert body["quota_bytes"] == 1024 * 1024 * 1024
+    assert body["quota_bytes"] == 10 * 1024 * 1024 * 1024
     assert listed.headers["cache-control"] == "private, no-store"
     shown = client.get(PREFIX + f"/artifacts/{row['id']}", headers=bearer(settings))
     assert shown.status_code == 200 and shown.json() == row
@@ -164,7 +164,7 @@ def test_a_download_can_ask_for_another_format(harness, monkeypatch):
     monkeypatch.setattr(client.app.state.chat_tools.office, "convert", convert)
     monkeypatch.setattr(
         "apps.harness.document_tools.open_verified_source",
-        lambda store, owner, kind, row, suffix: store.open(
+        lambda store, owner, kind, row, suffix, reading: store.open(
             owner, UUID(row["id"]), kind
         )[1],
     )
@@ -323,7 +323,7 @@ def test_status_reports_the_store_and_its_limits(harness):
     status = client.get(PREFIX + "/status", headers=bearer(settings)).json()
     assert status["artifacts"] == dict(
         enabled=True,
-        quota_bytes=1024 * 1024 * 1024,
+        quota_bytes=10 * 1024 * 1024 * 1024,
         max_item_bytes=50 * 1024 * 1024,
         max_per_run=4,
     )

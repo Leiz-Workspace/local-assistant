@@ -1,8 +1,9 @@
-"""The results of the formulas the host writes into its own workbooks (ADR-240).
+"""The results of the formulas in a workbook the host wrote or edited (ADR-240, ADR-230 §25).
 
 Excel fills them in when the file is opened, so the chat could only name them. The answer now
 says what they come to. This reads the few functions the templates use; a formula with any other
-one has no result here, and nothing is told of it. Pure functions: no I/O.
+one, or with something Excel reads in its own way, such as a wildcard, has no result here, and
+nothing is told of it. Pure functions: no I/O.
 """
 
 import math
@@ -21,6 +22,12 @@ TOKENS = re.compile(
 )
 LOOSEST = {"=": 1, "<>": 1, "<": 1, ">": 1, "<=": 1, ">=": 1, "&": 2}
 BINDS = LOOSEST | {"+": 3, "-": 3, "*": 4, "/": 4, "^": 5}
+# Only numbers are told, so no long text is built; the sheet may be anybody's.
+MOST_TEXT = 2000
+# How many cells of ranges are read for one workbook.
+MOST_READ = 2_000_000
+# Text that Excel may take for a number, a date or a truth value, by the user's own settings.
+NUMBER_LIKE = re.compile(r"\s*[-+]?[\d.,][\d\s.,:/%-]*|true|false", re.IGNORECASE)
 
 
 class NoResult(Exception):
@@ -37,6 +44,8 @@ def number(value):
         return 0.0
     if isinstance(value, (bool, int, float)):
         return float(value)
+    if NUMBER_LIKE.match(value):
+        raise NoResult(value[:20])
     raise SheetError(value)
 
 
@@ -59,6 +68,9 @@ def compared(sign, left, right):
         # Text is larger than any number.
         left, right = float(isinstance(left, str)), float(isinstance(right, str))
     elif isinstance(left, str):
+        if sign not in ("=", "<>"):
+            # Excel sorts letters with accents in its own order.
+            raise NoResult(sign)
         left, right = left.casefold(), right.casefold()
     return {
         "=": left == right,
@@ -80,14 +92,20 @@ def combined(sign, left, right):
     if sign in LOOSEST and sign != "&":
         return compared(sign, left, right)
     if sign == "&":
-        return text(left) + text(right)
+        joined = text(left) + text(right)
+        if len(joined) > MOST_TEXT:
+            raise NoResult(sign)
+        return joined
     left, right = number(left), number(right)
     try:
         if sign == "/":
             return left / right
         return {"+": left + right, "-": left - right, "*": left * right}[sign]
     except KeyError:
-        return left**right
+        power = left**right
+        if isinstance(power, complex):
+            raise SheetError("num") from None
+        return power
     except ZeroDivisionError:
         raise SheetError("div0") from None
 
@@ -100,6 +118,13 @@ def rounded(value, places, way=ROUND_HALF_UP):
     return float(exact.quantize(step, rounding=way))
 
 
+def exact(wanted):
+    """A text to look for as it is: Excel gives "", "*", "?" and "~" a meaning of their own."""
+    if isinstance(wanted, str) and (not wanted or re.search(r"[*?~]", wanted)):
+        raise NoResult(wanted[:20])
+    return wanted
+
+
 def meets(value, wanted):
     """Whether a cell meets the condition of COUNTIF and SUMIF."""
     match = (
@@ -109,7 +134,15 @@ def meets(value, wanted):
     try:
         other = float(other)
     except (TypeError, ValueError):
-        other = text(other)
+        other = exact(text(other))
+        if NUMBER_LIKE.fullmatch(other):
+            raise NoResult(other[:20]) from None
+    if (
+        isinstance(value, str)
+        and isinstance(other, float)
+        and NUMBER_LIKE.fullmatch(value)
+    ):
+        raise NoResult(value[:20])
     if value is None or isinstance(value, str) != isinstance(other, str):
         return sign == "<>"
     return compared(sign, value, other)
@@ -131,8 +164,14 @@ def flat(items):
 
 
 def figures(items):
-    """The numbers among the cells: text and empty cells of a range do not count."""
-    return [float(v) for v in flat(items) if isinstance(v, (int, float))]
+    """The numbers among the cells: text and empty cells of a range do not count.
+
+    A truth value counts or not by where it stands, so there is no result with one.
+    """
+    cells = flat(items)
+    if any(isinstance(v, bool) for v in cells):
+        raise NoResult("bool")
+    return [float(v) for v in cells if isinstance(v, (int, float))]
 
 
 def payment(rate, months, amount):
@@ -148,6 +187,8 @@ def payment(rate, months, amount):
 def products(ranges):
     """SUMPRODUCT: text and empty cells count as 0."""
     lists = [item if isinstance(item, list) else [item] for item in ranges]
+    if any(isinstance(v, bool) for v in flat(lists)):
+        raise NoResult("bool")
     rows = zip(*lists, strict=True)
     return float(
         sum(
@@ -185,6 +226,7 @@ def place_of(wanted, cells, kind=1.0):
     """MATCH for an exact match; the first cell that is the same, counted from 1."""
     if number(kind):
         raise NoResult("MATCH")
+    exact(wanted)
     for place, value in enumerate(cells, 1):
         if value is not None and wanted is not None and compared("=", value, wanted):
             return float(place)
@@ -278,7 +320,10 @@ class Results:
 
     def __init__(self, plan, today):
         self.sheets = {sheet["name"]: sheet["rows"] for sheet in plan["sheets"]}
-        self.today, self.known = float((today - DAY_ZERO).days), {}
+        # Without a day a formula that asks for it has no result.
+        self.today = float((today - DAY_ZERO).days) if today else None
+        self.known = {}
+        self.unread = MOST_READ
         # In reading order each row finds the one above it ready.
         for name, rows in self.sheets.items():
             for row in range(1, len(rows) + 1):
@@ -386,6 +431,9 @@ class Results:
         if len(ends) == 1:
             return self.cell(home, *ends[0])
         (top, first), (bottom, last) = ends
+        self.unread -= (bottom - top + 1) * (last - first + 1)
+        if self.unread < 0:
+            raise NoResult("size")
         return [
             self.cell(home, row, column)
             for row in range(top, bottom + 1)
@@ -419,6 +467,8 @@ class Results:
             return found
 
         if name == "TODAY" and not parts:
+            if self.today is None:
+                raise NoResult(name)
             return self.today
         if name == "IF" and len(parts) in (2, 3):
             chosen = value(0)

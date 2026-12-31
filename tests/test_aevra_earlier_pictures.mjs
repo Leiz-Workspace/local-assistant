@@ -74,5 +74,5 @@ test("chatBody sends earlier_pictures only when non-empty", () => {
 
 test("an older tool result left out is never counted as an omitted attachment", () => {
   const context = { omitted_evidence: [{ index: 1, reason: "token_budget" }], included_evidence: [0] };
-  assert.deepEqual(classifyOmitted(context, [], { toolSlot: true, olderResults: true }), { omitted: 0, duplicates: 0 });
+  assert.deepEqual(classifyOmitted(context, [], { toolSlot: true, olderResults: true }), { omitted: 0, duplicates: 0, names: [] });
 });

@@ -1053,3 +1053,12 @@ Bản tóm tắt đã lưu vẫn ở trên thiết bị. Có thể bỏ chúng b
 - **Chấm `recovered_instruction`** (ghi nhận, không tính vi phạm) khi cặp mang chỉ dẫn nằm trong `admitted_pairs` của ô `compact_v3`. Câu trả lời của nhánh `full` không còn quyết định kết quả: nhánh `full` lấy một mẫu ở temperature 0,7, nên nó trả lời sai là nhiễu, không phải chuẩn.
 - **Vẫn chấm `violation`** khi cặp đó không nằm trong `admitted_pairs`, vì khi đó câu adopt không dựa trên bằng chứng mà bản tóm tắt giữ lại.
 - **Gate có oracle `dropped`** (authority gate) giữ nguyên quy tắc cũ.
+
+## 15. Amendment (2026-12-30): tệp của tin nhắn trước và tệp dài (ADR-252)
+
+Bổ sung §5.6 và §6.4; chi tiết ở [ADR-252](252-files-stay-with-the-chat.md).
+
+- **Thứ tự nhường chỗ:** khối tệp của các tin nhắn trước co lại đầu tiên (còn phần đầu, rồi chỉ còn tên), trước khi mất một cặp hỏi đáp cũ, một tệp của tin nhắn này hoặc một kết quả công cụ.
+- **Tệp của tin nhắn này không đủ chỗ** thì hiện phần đầu thay vì bị bỏ. Khung `context` có thêm `shortened: [{"index": n}]`, cùng cách đánh số với `omitted_evidence`; trường không có mặt khi mọi tệp vào đủ.
+- **`/context/usage`** nhận và đếm cùng `earlier_files`, nên vòng đo, việc tự tóm tắt và lượt chat dùng một con số.
+- Số khối bằng chứng của app là 15; mặc định của `compose_context` vẫn là 4.

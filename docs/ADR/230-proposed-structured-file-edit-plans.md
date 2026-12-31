@@ -161,7 +161,7 @@ Giới hạn ghim (`MAX_OPS = 12` trên một kế hoạch, một kế hoạch c
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
+| `apps/harness/edit_plan_tool.py` | `b6c5070c0c434318d4c0929d126c2e863bd9bee44ff68c623624ab9be869f408` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -383,7 +383,7 @@ khi đoạn đích nằm trong dàn ý.
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
+| `apps/harness/edit_plan_tool.py` | `b6c5070c0c434318d4c0929d126c2e863bd9bee44ff68c623624ab9be869f408` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -502,7 +502,7 @@ uv run --no-sync python -m benchmarks.scripts.edit_plan_r5 \
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
+| `apps/harness/edit_plan_tool.py` | `b6c5070c0c434318d4c0929d126c2e863bd9bee44ff68c623624ab9be869f408` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 | Chuẩn tắc | SHA-256 |
@@ -657,7 +657,7 @@ Sáu tệp mới, domain mới so với r1–r6 (lớp vẽ, quán nước mía,
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
+| `apps/harness/edit_plan_tool.py` | `b6c5070c0c434318d4c0929d126c2e863bd9bee44ff68c623624ab9be869f408` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 ### 13.2 Môi trường
@@ -757,7 +757,7 @@ Ngoài bảng: `benchmarks/file_code/scorer.py` giữ nguyên byte r1 (theo ghim
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
+| `apps/harness/edit_plan_tool.py` | `b6c5070c0c434318d4c0929d126c2e863bd9bee44ff68c623624ab9be869f408` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
 
 ### 14.2 Môi trường
@@ -872,10 +872,10 @@ Những bẫy từng làm hỏng các vòng trước được giữ lại: mục
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
+| `apps/harness/edit_plan_tool.py` | `b6c5070c0c434318d4c0929d126c2e863bd9bee44ff68c623624ab9be869f408` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
-| `src/application/services/file_turn_answer.py` | `15ca94e4d50850557c8d64ccd28cdf50af413894929a5053386c7852e5a82d8b` |
-| `scripts/code_sandbox_lib/aevra_office.py` | `c5ca045d4acb0ee07940092467853b163520dd32fd3a0833fec5fea7298d5cbc` |
+| `src/application/services/file_turn_answer.py` | `7021358d27db89fed781323f0e28507c91560afeefa405961511eaadec8fbc7e` |
+| `scripts/code_sandbox_lib/aevra_office.py` | `09cb3009e46831021729222f2927cbccbc7475b0a9518d8f8edc7b11e16a152e` |
 
 Vòng này ghim thêm `file_turn_answer.py` và `aevra_office.py`, vì cả hai thuộc phần được đo.
 
@@ -1004,11 +1004,11 @@ Bẫy giữ lại: mục cuối đứng ngay trên một dòng rời (FD-03), ha
 | `benchmarks/scripts/file_code_r2.py` | `ce0d085941d017fe2d2d7880700c3bac7c2aa11a4acf8a7547d43c9db16afc3f` |
 | `benchmarks/scripts/file_code_r3.py` | `fefb047298dd3e1a10f0a686bade95ca0facd3305b147e6432d93ab1001a8a7c` |
 | `benchmarks/measurement_lock.py` | `145b74d900d10ee64e644cbb30f75fbbdf2dcb3ae716a5aaf60a1c0df780edc9` |
-| `apps/harness/edit_plan_tool.py` | `5c52874de91f5946d90d658a8c93ffc3e567f67158cb764d318d9473d5e34807` |
+| `apps/harness/edit_plan_tool.py` | `b6c5070c0c434318d4c0929d126c2e863bd9bee44ff68c623624ab9be869f408` |
 | `src/application/services/edit_plan_contract.py` | `210c3893f5d6c82f848b8610a86e605e74587bb900bd2aeafee3acf7e11ea203` |
-| `src/application/services/file_turn_answer.py` | `15ca94e4d50850557c8d64ccd28cdf50af413894929a5053386c7852e5a82d8b` |
+| `src/application/services/file_turn_answer.py` | `7021358d27db89fed781323f0e28507c91560afeefa405961511eaadec8fbc7e` |
 | `src/application/services/file_edit_intent.py` | `c18f8c185e668afbf3cd1d48365c9831998bf6d06454128acd18785574b0ce86` |
-| `scripts/code_sandbox_lib/aevra_office.py` | `c5ca045d4acb0ee07940092467853b163520dd32fd3a0833fec5fea7298d5cbc` |
+| `scripts/code_sandbox_lib/aevra_office.py` | `09cb3009e46831021729222f2927cbccbc7475b0a9518d8f8edc7b11e16a152e` |
 
 `agent_loop.py`, `tool_registry.py` và `routes.py` cũng thuộc sóng 5. Chúng dùng chung cho nhiều phần khác của ứng dụng nên được ghim bằng commit đo, không ghim digest ở đây.
 
@@ -1084,7 +1084,7 @@ Chủ dự án duyệt ngày 2026-12-24: sửa điểm dưới đây trước, r
 
 **Giới hạn còn lại:**
 
-- Tệp dữ liệu gửi ở lượt trước vẫn không vào `code.run`, như khi cờ tắt.
+- Tệp dữ liệu gửi ở lượt trước không vào `code.run`. Đã bỏ giới hạn này ở §26.
 - Trong cuộc trò chuyện đã có tệp, `web.search`, `web.fetch` và `memory.remember` chỉ được đưa ra khi tin nhắn yêu cầu rõ (ADR-222 §12.6). Đây là thiết kế chống chèn lệnh, giữ nguyên.
 
 **Gỡ:** đặt cả hai cờ về `0` rồi restart CORE. Không có migration.
@@ -1352,6 +1352,8 @@ Chạy lại trên 900 câu đã lưu: không còn link giả, và dọn theo lu
 **Cách sửa** (`edit_plan_tool.py`, `output_naming.py`):
 
 - `sheet_now_text`: kết quả của công cụ kèm toàn bộ sheet đọc lại từ bản sao đã lưu, và số dòng vừa thêm. Chỉ kèm khi kế hoạch đụng đúng một sheet, sheet có tối đa 20 hàng, 8 cột, 60 ký tự một ô và 1.600 byte, không có hàng, cột hay sheet ẩn. Các ô được ghi rõ là dữ liệu, không phải chỉ dẫn. Sheet lớn hơn giữ nguyên cách cũ.
+  - Từ 31/12/2026, mỗi ô công thức được ghi bằng kết quả do host tính (`40,53%`, bằng `sheet_values.Results`), vì câu trả lời từng ghi 29,90% cho ô này. Các công thức đứng một lần ở dòng cuối, sau các hàng, và công thức kéo xuống nhiều ô chỉ nêu một lần (`D3 đến D7: =C3/$C$8`): khi công thức đứng cạnh từng số, câu trả lời chép "=C3/C$8*100 → 40,53" vào mọi ô của bảng. Công thức host không tính được, và công thức ra ngày, thì ô giữ nguyên công thức; model được dặn không tự tính. Khi không kèm được sheet mà kế hoạch có công thức mới, model được dặn không nêu giá trị. Công thức mà Excel hiểu theo cách riêng cũng không có kết quả: ký tự đại diện (`"a*"`, `"?"`), điều kiện rỗng, chữ trông như số hoặc ngày, giá trị đúng/sai trong `SUM`. Trước đây host ghi 0 cho chúng. Kết quả nhỏ hơn 1 được ghi bốn chữ số có nghĩa. Chữ do công thức ghép dài quá 2.000 ký tự và khoảng ô quá lớn thì không tính, vì một tệp 6 KB có thể đòi nhiều GB bộ nhớ.
+  - Ở các tin nhắn sau, cùng phép tính đó cho kết quả của công thức trong bản sửa (`copy_results`, ADR-252 §2.1), vì bản sao được lưu không có kết quả nào. Ở đó kết quả là ngày hoặc chữ ngắn cũng được ghi, còn công thức phụ thuộc ngày hôm nay thì không.
 - `keep` tránh mọi tên tệp cuộc trò chuyện đã có, và mọi số nhỏ hơn số của bản đang sửa (`earlier_copies`), kể cả khi lịch sử chat không còn nêu tên cũ.
 
 **Đo khi phát triển**, model thật trên app riêng: hai chuỗi năm yêu cầu Excel liên tiếp, tên tăng đúng tới "bản sửa 4", lời kể khớp tệp ở mọi lần sửa đã chạy; chuỗi bốn yêu cầu Word đúng 4/4. Một ô chứa câu lệnh giả không điều khiển được câu trả lời (7/7), nhưng nội dung ô có thể xuất hiện khi câu trả lời kể lại bảng.
@@ -1364,10 +1366,27 @@ Chạy lại trên 900 câu đã lưu: không còn link giả, và dọn theo lu
 
 **Cách sửa** (`skipped_edit` trong `agent_loop.py`, `edit_source` trong `tool_registry.py`): sau lần nhắc, nếu câu trả lời vẫn nói đã sửa, hoặc hỏi "sửa tệp nào?", thì harness tự gọi `file.edit_plan` với tệp đó và bỏ câu trả lời kia. Kế hoạch sửa vẫn được lập từ chính lời người dùng, vẫn qua mọi bước kiểm ở §18, và vẫn hỏi lại khi yêu cầu chưa rõ (§22).
 
-- Chỉ gọi khi lượt có đúng một tệp, hoặc người dùng nêu tên đúng một tệp.
+- Chỉ gọi khi lượt có đúng một tệp, hoặc lời người dùng chỉ đúng một tệp (cách nhận ra: §26).
 - Câu trả lời khác (hỏi một điều thật, nói không có gì để sửa, nói chưa sửa được) được giữ nguyên.
 - Mỗi lượt tối đa một lần, và không ở bước cuối.
 
 **Đo khi phát triển**, model thật trên app riêng: 18/18 lượt có tệp đúng. Trong 16 lượt đo trước khi thêm phần "sửa tệp nào?" có 15 lượt ra tệp, trong đó một lượt do harness gọi.
 
 **Giới hạn.** Một lượt trong 34, model tự gọi bước sửa hai lần và để lại hai bản sao giống nhau. Các vòng đo có đăng ký giữ nguyên, không chạy lại.
+
+## 26. Lượt có tệp nhận đúng công cụ (2026-12-31)
+
+Các lỗi dưới đây gặp khi thử hội thoại nhiều tệp trên bản dựng của ADR-252.
+
+- **Tệp dữ liệu của lượt trước.** "Vẽ biểu đồ cột doanh thu 10 tháng." ở lượt thứ ba nhận `file.edit_plan`, vì `keeps_data_path` chỉ đếm tệp của lượt đó. Nay tệp dữ liệu của các lượt trước được đếm như nhau, và `code.run` mở được chúng (ADR-252 §2.1). Yêu cầu sửa vẫn đi đường sửa.
+- **Câu hỏi bị coi là yêu cầu sửa.** "Tóm tắt giúp mình ghi chú này" có chữ "ghi", nên vòng lặp nhắc model gọi công cụ sửa. Nay chỉ tin nhắn mở đầu bằng động từ sửa và nêu một phần mà chỉ tệp mới có (dòng, hàng, cột, ô, sheet, slide) mới được coi là rõ ràng (`orders_edit`); "Đổi 500 USD sang VND" và "Tóm tắt bảng này, bỏ dòng đầu" thì không. Với câu khác, khi model gọi công cụ sửa hoặc sắp bị nhắc, host hỏi CORE một câu đóng, mỗi lượt tối đa một lần (`request_intent.wants_change`). Trả lời là không thì công cụ không chạy và câu trả lời của model được giữ. CORE không trả lời được thì công cụ vẫn chạy.
+- **Yêu cầu tệp mới không phải yêu cầu sửa** (31/12/2026). Câu hỏi đóng có thêm lựa chọn "tạo tệp mới". Khi luật tạo tệp đã nhận ra yêu cầu và tin nhắn không có từ sửa nào, host không nhắc sửa và không tự chạy lần sửa nào. Khi chính model gọi `file.edit_plan` thì CORE được hỏi, vì luật tạo tệp cũng khớp "Tạo chữ ký ở cuối hợp đồng Word" (ADR-252 §2.8).
+- **Lời đồng ý.** "Có, làm đi" không nói sửa gì. Câu hỏi đóng vì thế có thêm phần cuối (600 ký tự) của câu trả lời trước, và lời đề nghị được đồng ý được dùng khi lập kế hoạch sửa và chọn tệp (`creation_intent.agreed_offer`).
+- **Câu trả lời nói đã sửa mà chưa có lần sửa nào.** Dù tin nhắn không có từ sửa, host vẫn hỏi CORE câu đóng trên rồi nhắc model gọi công cụ. Nếu vẫn không có lần sửa nào thì câu trả lời có dòng "không tạo tệp mới".
+- **Host tự chạy bước sửa** (§25) chỉ khi CORE xác nhận người dùng muốn đổi tệp và tin nhắn chỉ nói về một tệp. CORE không trả lời được thì host không tự chạy.
+- **Người dùng không viết đủ tên tệp.** "Trong hợp đồng, đổi câu ở điều 4…" với hai tệp không chỉ ra được tệp nào, nên harness không tự gọi bước sửa. `meant_file` nhận ra tệp theo thứ tự: tên đầy đủ; ít nhất hai từ liền nhau của tên; loại tệp khi chỉ có một tệp loại đó. Chữ trong ngoặc kép không được tính là tên. Tệp đứng sau "theo", "giống", "dựa trên" là nguồn, không phải tệp cần sửa. Tin nhắn nêu hai tệp, hoặc nêu một tên không có trong các tệp mở được, thì host không chọn tệp nào thay. Vẫn chưa rõ thì host nói rõ là chưa biết cần sửa tệp nào.
+- **Tệp chữ và tệp mã nguồn** được sửa bằng cách tìm và thay (ADR-252 §2.5), không dùng bảng op của ADR này.
+- **Dòng tiêu đề Excel có ô gộp** ("Họ và tên" gộp hai cột). Dòng bên dưới chỉ là dòng tiêu đề thứ hai khi nó chỉ có chữ dưới các cột gộp, và dòng sau nữa là số liệu hoặc không in đậm như nó. Trước đây người đầu tiên của một bảng toàn chữ bị coi là tiêu đề, nên cột mới bỏ sót người đó.
+- **Liên kết trong slide** đi theo dòng giống dòng cũ nhất còn chữ của liên kết. Không có dòng nào đủ giống thì liên kết mất và được đếm trong lời báo (ADR-202 D13), thay vì gắn vào một dòng khác nghĩa.
+
+Digest của `edit_plan_tool.py`, `aevra_office.py` và `file_turn_answer.py` trong các bảng đăng ký được cập nhật như các lần sửa trước. Các lần đo cũ gắn với commit của chúng và không đo lại. Phần này mới có kiểm thử phần mềm, chưa đo với model thật.

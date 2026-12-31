@@ -26,7 +26,7 @@ from src.application.services import (
 )
 from src.application.services import writing_templates as writing
 from src.application.services.document_templates import TemplateError
-from src.application.services.form_compose import layout_text
+from src.application.services.form_compose import layout_headings, layout_text
 from src.application.services.office_plan_contract import validate_plan
 from src.infrastructure.form_pages import heading_pages
 from src.infrastructure.office_create import OfficeWorkerError
@@ -910,6 +910,7 @@ async def written_file(tools, call, owner=None):
                     title=values["title"],
                     work={key: template[key] for key in ("id", "name", "basis")},
                     page=layout_text(layout),
+                    headings=layout_headings(layout),
                     review=review(template, values, missing, writer),
                 ),
             )

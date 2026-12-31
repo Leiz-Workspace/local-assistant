@@ -8,7 +8,7 @@ let nextBody = "";
 const { find } = await import("./aevra_ui_fake_dom.mjs");
 const AEVRA = "../apps/harness/static/aevra";
 const { ERRORS, streamChat } = await import(`${AEVRA}/api.js`);
-const { HOST_NOTICES, OUTPUT_REASONS } = await import(`${AEVRA}/codes.js`);
+const { HOST_NOTICES, marksHostText, OUTPUT_REASONS } = await import(`${AEVRA}/codes.js`);
 const { normalizeCodeRun } = await import(`${AEVRA}/agent.js`);
 const { codeRunModel } = await import(`${AEVRA}/ui/code_run_view.js`);
 const { createChatView } = await import(`${AEVRA}/ui/chat.js`);
@@ -29,6 +29,15 @@ test("the notice code has its Vietnamese text and every refusal reason has words
   assert.deepEqual(Object.keys(OUTPUT_REASONS).sort(), [
     "active_content", "duplicate_part_name", "file_type_mismatch", "formula_refused", "invalid_name", "invalid_package", "no_change", "program_failed", "unreadable", "verification_failed",
   ]);
+});
+
+test("an answer the host kept as it was is not marked as the host's text", () => {
+  const code = "file_turn_host_answer";
+  assert.equal(marksHostText({ code, policy: "kept" }), false);
+  for (const policy of ["host", "appended", "replaced"]) assert.equal(marksHostText({ code, policy }), true);
+  assert.equal(marksHostText({ code: "file_claim_unverified" }), true);
+  assert.equal(marksHostText({ code: "pwned" }), false);
+  assert.equal(marksHostText(null), false);
 });
 
 test("a refused output of a failed run shows its program_failed reason (ADR-222 §12.9)", () => {

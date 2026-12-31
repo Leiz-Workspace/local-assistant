@@ -55,6 +55,32 @@ _CHART = re.compile(
 )
 
 
+# A message that opens with the verb and names a row, a column, a cell or a slide is an order:
+# "Thêm một dòng…", "Trong bảng, đổi cột …". Without such a unit the same verb may ask for
+# anything ("Chuyển nội dung này thành thơ", "Đổi 500 USD sang VND"), and after another request it
+# only narrows that one ("Tóm tắt tệp này, bỏ dòng đầu").
+_ORDER_WORDS = (
+    "thêm|chèn|sửa|xóa|xoá|bỏ|gỡ|thay|đổi|cập nhật|chỉnh|điều chỉnh|nhân đôi|nhân bản|sao chép|"
+    "hoán đổi|di chuyển|chuyển|dời|định dạng"
+)
+_ORDER_ENGLISH = "add|insert|edit|update|change|replace|delete|remove|rename|duplicate|swap|move|fix|correct"
+_ORDER_UNITS = r"dòng|hàng|cột|ô|sheet|slide|trang tính|rows?|columns?|cells?"
+# Typed without accents "dong" is "đồng" as well as "dòng", so only these units count there.
+_PLAIN_UNITS = r"sheet|slide|rows?|columns?|cells?"
+_CLAUSE_HEAD = (
+    r"^(?:(?:trong|ở|tại|o|tai|in|on|at) [^.,;:!?]{1,80}, ?)?"
+    r"(?:(?:hãy|hay|please|bạn hãy|ban hay) )?"
+)
+_ORDER = re.compile(
+    rf"{_CLAUSE_HEAD}(?:{_ORDER_WORDS}|{_ORDER_ENGLISH})\b(?! qua\b)"
+    rf"[^.,;:!?]*?\b(?:{_ORDER_UNITS})\b"
+)
+_ORDER_PLAIN = re.compile(
+    rf"{_CLAUSE_HEAD}(?:{fold(_ORDER_WORDS)}|{_ORDER_ENGLISH})\b(?! qua\b)"
+    rf"[^.,;:!?]*?\b(?:{_PLAIN_UNITS})\b"
+)
+
+
 def _words(text: str) -> str:
     """The request's own words: quoted text and file names left out, lower case, NFC."""
     text = unicodedata.normalize("NFC", QUOTED_SPAN.sub(" ", text)).lower()
@@ -69,6 +95,17 @@ def wants_edit(text: str) -> bool:
     if asks_edit(rest):
         return True
     return (_EDITS_PLAIN if plain else _EDITS).search(_words(rest)) is not None
+
+
+def orders_edit(text) -> bool:
+    """True when the message plainly orders an edit of a part only a file has.
+
+    Any other message with edit words may mean something else, and CORE is asked about it.
+    """
+    if not isinstance(text, str) or not wants_edit(text):
+        return False
+    typed = _words(text)
+    return (_ORDER_PLAIN if fold(typed) == typed else _ORDER).search(typed) is not None
 
 
 def keeps_data_path(text, *, data_attachments=0, creating=False) -> bool:

@@ -412,3 +412,136 @@ test("app.js stops the waiting when the page closes or the user signs out, and s
   assert.match(app.slice(app.indexOf("async function logout("), app.indexOf("async function switchStack(")), /stopWaiting\(\)/);
   assert.match(app.slice(app.indexOf("function applyGpuState("), app.indexOf("function renderGpu(")), /composer\.sendHeld\(\)/);
 });
+
+/* Small text files: the page reads them itself and the server keeps them for later turns. */
+const KEPT = "0f8fad5b-d9cb-469f-a165-70867728950e";
+const NOTE = { name: "ghi chú.txt", type: "text/plain", size: 9, text: async () => "mua gạo" };
+const KEEPS_TEXT = { pdf: true, image: true, office: true, text: true, max_upload_bytes: 1e6 };
+const files = (view) => view.sent.map((draft) => draft.attachments);
+
+test("a small text file shows its text at once and its message waits for the id", async () => {
+  const view = page();
+  view.composer.setAttachmentCapabilities(KEEPS_TEXT);
+  running = null;
+  await view.composer.addFiles([NOTE]);
+  await settle();
+  assert.ok(running, "sent to the extraction route");
+  const chip = byClass(view.composer.node, "chip-file")[0];
+  assert.ok(!chip.classes().includes("chip-pending") && !/Đang/.test(chip.textContent));
+  view.type("mua gì?");
+  view.press();
+  assert.match(view.note(), /đọc xong tệp/);
+  // The page's own text stays: the server's comes with a header.
+  await finish(200, { name: NOTE.name, content: "Nội dung trích tự động\n\nmua gạo", file_id: KEPT.toUpperCase() });
+  assert.deepEqual(files(view), [[{ name: NOTE.name, content: "mua gạo", size: 9, fileId: KEPT }]]);
+  assert.deepEqual(view.toasts, []);
+});
+
+test("a text file the server refuses or does not keep goes with the text alone, without a word", async () => {
+  const said = () => byClass(document.body, "toast").length;
+  for (const [status, body] of [[415, { detail: { code: "text_encoding_unsupported" } }], [429, { detail: { code: "attachment_busy" } }], [503, { detail: { code: "core_paused" } }], [200, { name: NOTE.name, content: "x", file_id: null }]]) {
+    const view = page();
+    view.composer.setAttachmentCapabilities(KEEPS_TEXT);
+    const before = said();
+    await view.composer.addFiles([NOTE]);
+    view.type("mua gì?");
+    view.press();
+    await finish(status, body);
+    assert.deepEqual([files(view), said()], [[[{ name: NOTE.name, content: "mua gạo", size: 9 }]], before], String(status));
+  }
+});
+
+test("a server that keeps no text files is not asked, and a code file is kept like any text", async () => {
+  for (const [capabilities, file] of [[{ ...KEEPS_TEXT, text: false }, NOTE], [null, NOTE]]) {
+    const view = page();
+    view.composer.setAttachmentCapabilities(capabilities);
+    running = null;
+    await view.composer.addFiles([file]);
+    await settle();
+    view.type("mua gì?");
+    view.press();
+    assert.equal(running, null);
+    assert.deepEqual(files(view).map((list) => list.length), [1]);
+  }
+  const view = page();
+  view.composer.setAttachmentCapabilities(KEEPS_TEXT);
+  running = null;
+  await view.composer.addFiles([{ ...NOTE, name: "a.py" }]);
+  await settle();
+  assert.notEqual(running, null);
+  await finish(415, { detail: { code: "text_encoding_unsupported" } });
+});
+
+test("a server that is slow to keep a text file does not hold the message for ever", async () => {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (run, delay, ...rest) => real(run, delay === 20000 ? 20 : delay, ...rest);
+  try {
+    const view = page();
+    view.composer.setAttachmentCapabilities(KEEPS_TEXT);
+    await view.composer.addFiles([NOTE]);
+    view.type("mua gì?");
+    view.press();
+    assert.deepEqual(view.sent, []);
+    await new Promise((resolve) => real(resolve, 40));
+    assert.deepEqual(files(view), [[{ name: NOTE.name, content: "mua gạo", size: 9 }]]);
+    // The next file is still read: the queue went on.
+    running = null;
+    await view.composer.addFiles([PHOTO]);
+    await finish(200, READ);
+    assert.deepEqual(view.chips(), [READ.name]);
+  } finally {
+    globalThis.setTimeout = real;
+  }
+});
+
+test("a text file keeps its id when a photo of another chat waits for a paused CORE", async () => {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (run, delay, ...rest) => real(run, { 20000: 200, 3000: 10 }[delay] ?? delay, ...rest);
+  const wait = (ms) => new Promise((resolve) => real(resolve, ms));
+  try {
+    const view = page();
+    view.composer.setAttachmentCapabilities(KEEPS_TEXT);
+    view.pause();
+    await view.composer.addFiles([PHOTO]);
+    await finish(503, { detail: { code: "core_paused" } });
+    view.composer.useDraft("b");
+    await view.composer.addFiles([NOTE]);
+    view.type("mua gì?");
+    view.press();
+    // Nearly two waits long: the second one ends right after the pause, before the photo is read.
+    await wait(370);
+    assert.deepEqual(view.sent, []);
+    running = null;
+    view.resume();
+    await wait(20);
+    await finish(200, READ);
+    await finish(200, { name: NOTE.name, content: "x", file_id: KEPT });
+    assert.deepEqual(files(view), [[{ name: NOTE.name, content: "mua gạo", size: 9, fileId: KEPT }]]);
+    // With CORE running, a server that never answers still does not hold a message for ever.
+    await view.composer.addFiles([NOTE]);
+    view.type("còn gì?");
+    view.press();
+    await wait(300);
+    assert.equal(view.sent.length, 2);
+  } finally {
+    globalThis.setTimeout = real;
+  }
+});
+
+test("a text file removed, or dropped with its chat, while it is kept sends nothing", async () => {
+  const view = page();
+  view.composer.setAttachmentCapabilities(KEEPS_TEXT);
+  await view.composer.addFiles([NOTE]);
+  await settle();
+  view.type("mua gì?");
+  view.press();
+  find(view.composer.node, (node) => node.classes().includes("chip-remove"))[0].click();
+  await settle();
+  assert.deepEqual([view.sent, view.chips(), view.composer.heldKeys()], [[], [], []]);
+  await view.composer.addFiles([NOTE]);
+  view.press();
+  view.composer.useDraft("b");
+  view.composer.dropDraft("a");
+  await settle();
+  assert.deepEqual([view.sent, view.parked], [[], []]);
+});

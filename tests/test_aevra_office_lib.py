@@ -1246,9 +1246,9 @@ def test_save_no_partial_file(monkeypatch):
     assert not os.path.lexists("ra.docx")
     monkeypatch.setattr(ao.os, "fsync", real)
     monkeypatch.setattr(ao, "MAX_SAVE_BYTES", 10)
-    with pytest.raises(ValueError, match="over 20 MiB"):
+    with pytest.raises(ValueError, match="over 50 MiB"):
         ao.save(doc, "ra.docx")
-    monkeypatch.setattr(ao, "MAX_SAVE_BYTES", 20 * 1024 * 1024)
+    monkeypatch.setattr(ao, "MAX_SAVE_BYTES", 50 * 1024 * 1024)
     deck = deck_with_picture()
     naive_duplicate(deck, 1)
     with pytest.warns(UserWarning, match="Duplicate name"):
@@ -1400,6 +1400,24 @@ def test_append_above_totals(capsys):
     assert plain.active["B5"].value == "=SUM(B2:B4)"
     with pytest.raises(TypeError, match="one sheet"):
         ao.append_row_like(wb, ["x"])
+
+
+@pytest.mark.parametrize(
+    ("header", "formula", "shown"),
+    [
+        ("Phần trăm", "=E2/E$5", "0.00%"),
+        ("Tỷ trọng", "=E{row}/SUM(E$2:E$4)", "0.00%"),
+        ("Phần trăm", "=E2/E$5*100", "#,##0"),
+        ("Giá mỗi cái", "=E2/D2", "#,##0"),
+        ("Phần trăm", 5, "#,##0"),
+    ],
+)
+def test_a_new_column_of_shares_is_shown_as_percentages(header, formula, shown):
+    """Excel showed 0,405258 under "Phần trăm" (2026-12-31)."""
+    ws = ao.load(saved(stock_book(), "kho.xlsx"))["Kho"]
+    letter = ao.add_column_like(ws, header, formula, like="E")
+    assert [ws[f"{letter}{row}"].number_format for row in (2, 3, 4)] == [shown] * 3
+    assert "%" not in ws[f"{letter}1"].number_format
 
 
 def test_add_column_like():

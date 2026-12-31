@@ -1,5 +1,6 @@
 /** Phase 1 chat tools in the web UI: catalog, slash entries, frame normalization, card text and preview data (no DOM, unit-tested in Node). */
 
+import { TEXT_EXTENSIONS } from "./limits.js";
 import { TOOL_CATALOG, TOOL_NAMES } from "./tool_capabilities.js";
 
 // Same names as chat_tools.TOOLS on the server, in menu order; generated from the capability registry.
@@ -153,10 +154,12 @@ export function attachEdited(message, record) {
 }
 
 const PREVIEW_BY_SUFFIX = {
+  // Text and code are shown as plain text, markup included, never rendered.
+  ...Object.fromEntries(TEXT_EXTENSIONS.map((extension) => [extension, "text"])),
   pdf: "pages", docx: "pages", pptx: "pages",
   png: "image", jpg: "image", jpeg: "image", webp: "image",
   xlsx: "table", csv: "table",
-  md: "markdown", txt: "text", json: "text", html: "text",
+  md: "markdown",
   svg: "svg",
 };
 

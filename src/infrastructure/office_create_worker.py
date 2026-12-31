@@ -28,16 +28,18 @@ from pathlib import Path
 LOGGER = logging.getLogger(__name__)
 MAX_OUTPUT_BYTES = 25 * 1024 * 1024
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
+# A checked output with every file it is compared with (each run mounts at most 50 MiB).
+MAX_FRAME_BYTES = 128 * 1024 * 1024
 LIBREOFFICE_SECONDS = 50
 # Suffixes the verify mode checks for code.run outputs (ADR-209 §8.4).
 VERIFY_SUFFIXES = ("docx", "xlsx", "pptx", "pdf", "svg", "json")
 # ADR-222 §12.9: argv ['verify', suffix, 'open'] (files-layout outputs) also opens the file
 # with its library (H7) and compares it with the user's inputs of that type (S5b). Its stdin
 # is framed: FRAME_MAGIC, a count byte, one little-endian u64 length per body, the bodies
-# (the output first, then at most MAX_COMPARE_INPUTS inputs).
+# (the output first, then at most MAX_COMPARE_INPUTS inputs: every file a run can mount).
 OPEN_SUFFIXES = ("docx", "xlsx", "pptx")
 FRAME_MAGIC = b"AOV1"
-MAX_COMPARE_INPUTS = 8
+MAX_COMPARE_INPUTS = 10
 HEADER_FILL = "D9E1F2"
 # Office theme accent colors, one per scatter series in turn.
 SERIES_COLORS = ("4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47")
@@ -1583,14 +1585,61 @@ def verify_pptx(data, plan):
 # Conversion
 
 
+# The source stands this many folders deep, so "../" steps of a link stay below the root.
+INBOX_DEPTH = 16
+
+
+def neighbour_links(data, source, root):
+    """Give links to a neighbour file their own address back.
+
+    LibreOffice writes "khac.docx" as a path of this sandbox, which exists nowhere else. A
+    link to a place in the file itself opens nothing in the PDF, so it goes.
+    """
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import ArrayObject, NameObject, TextStringObject
+
+    base, itself = root.as_uri() + "/", source.as_uri()
+
+    def links(document):
+        for page in document.pages:
+            for note in page.get("/Annots") or ():
+                action = note.get_object().get("/A")
+                action = action.get_object() if action is not None else {}
+                if str(action.get("/URI", "")).startswith(base):
+                    yield page, note, action
+
+    if next(links(PdfReader(io.BytesIO(data))), None) is None:
+        return data
+    writer = PdfWriter(clone_from=io.BytesIO(data))
+    for page, note, action in list(links(writer)):
+        address, mark, place = action["/URI"].partition("#")
+        if address == itself:
+            kept = [item for item in page["/Annots"] if item != note]
+            page[NameObject("/Annots")] = ArrayObject(kept)
+            del note.get_object()["/A"]
+            continue
+        address = os.path.relpath(
+            address.removeprefix("file://"), source.parent.as_posix()
+        )
+        # Word's own backslashes: a network folder has two, and LibreOffice drops one.
+        if address.startswith("%5C"):
+            address = "file://" + address.replace("%5C", "/").lstrip("/")
+        address = address.replace("%5C", "/")
+        action[NameObject("/URI")] = TextStringObject(address + mark + place)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
 def convert(source_bytes, source, target, root):
     """Convert one verified file with fixed LibreOffice filters and a private profile, then verify."""
     from src.application.services.office_plan_contract import SHEETS, convert_pair
     from src.infrastructure import office_output_checks as checks
 
     infilter, convert_to = convert_pair(source, target)
-    inbox, outbox = root / "in", root / "out"
-    inbox.mkdir()
+    inbox = root.joinpath("in", *["aevra"] * INBOX_DEPTH)
+    outbox = root / "out"
+    inbox.mkdir(parents=True)
     outbox.mkdir()
     path = inbox / f"source.{source}"
     path.write_bytes(source_bytes)
@@ -1633,7 +1682,11 @@ def convert(source_bytes, source, target, root):
         checks.reject("output_limits_exceeded")
     data = expected.read_bytes()
     if target == "pdf":
-        return data, checks.verify_pdf_output(data)
+        # An Office source passed the reading rules; its hyperlinks stay in the PDF.
+        links = source in ("docx", "xlsx", "pptx")
+        if links:
+            data = neighbour_links(data, path, root)
+        return data, checks.verify_pdf_output(data, links)
     if target == "docx":
         data = checks.normalize_targets(data)
         if source in ("md", "txt"):
@@ -1686,16 +1739,26 @@ def sheet_tables(source_bytes, outbox):
 # Verify mode: one file a code.run program wrote (ADR-209 §8.4). Nothing is rewritten.
 
 
-def verify(data, suffix):
-    """Run the output checks of one suffix over untrusted bytes; return the checks record."""
-    from src.infrastructure import office_output_checks as checks
+def verify(data, suffix, sources=(), copy=False):
+    """Run the output checks of one suffix over untrusted bytes; return the checks record.
 
-    if suffix == "docx":
-        return checks.verify_docx_output(data, absolute=True)
-    if suffix == "xlsx":
-        return checks.verify_xlsx_output(data, absolute=True)
-    if suffix == "pptx":
-        return checks.verify_pptx_output(data, absolute=True)
+    ``sources`` are the user's own files of that type: the output may keep the links, chart
+    data, fields and formulas they already have (ADR-202 D13). With one source the record
+    also counts what of it the output lost; ``copy``: the output is known to be its copy.
+    """
+    from src.infrastructure import office_output_checks as checks
+    from src.infrastructure.office_source_parts import lost_parts, source_parts
+
+    check = {
+        "docx": checks.verify_docx_output,
+        "xlsx": checks.verify_xlsx_output,
+        "pptx": checks.verify_pptx_output,
+    }.get(suffix)
+    if check is not None:
+        found = check(data, absolute=True, source=source_parts(sources))
+        if len(sources) == 1:
+            found |= lost_parts(data, sources[0], suffix, copy)
+        return found
     if suffix == "pdf":
         return checks.verify_pdf_output(data)
     if suffix == "svg":
@@ -1724,10 +1787,10 @@ def observations():
 
 
 def read_frames(stream):
-    """Read the open-mode payload: (output bytes, [input bytes]).
+    """Read the framed payload: (output bytes, [input bytes]).
 
     Every declared length is checked against the caps before any body is read: the output
-    within MAX_OUTPUT_BYTES, all bodies within MAX_SOURCE_BYTES, nothing after the last.
+    within MAX_SOURCE_BYTES, all bodies within MAX_FRAME_BYTES, nothing after the last.
     """
     from src.infrastructure.office_output_checks import OutputRejected
 
@@ -1741,9 +1804,9 @@ def read_frames(stream):
     if len(table) != 8 * count:
         raise OutputRejected("output_rejected")
     lengths = struct.unpack(f"<{count}Q", table)
-    if not 1 <= lengths[0] <= MAX_OUTPUT_BYTES:
+    if not 1 <= lengths[0] <= MAX_SOURCE_BYTES:
         raise OutputRejected("output_limits_exceeded")
-    if any(length < 1 for length in lengths) or sum(lengths) > MAX_SOURCE_BYTES:
+    if any(length < 1 for length in lengths) or sum(lengths) > MAX_FRAME_BYTES:
         raise OutputRejected("output_limits_exceeded")
     bodies = []
     for length in lengths:
@@ -1859,16 +1922,19 @@ def verify_main():
         suffix = sys.argv[2] if len(sys.argv) in (3, 4) else ""
         if suffix not in VERIFY_SUFFIXES:
             raise OutputRejected("output_rejected")
-        if mode is not None and (mode != "open" or suffix not in OPEN_SUFFIXES):
+        if mode is not None and (
+            mode not in ("open", "copy", "sources") or suffix not in OPEN_SUFFIXES
+        ):
             raise OutputRejected("output_rejected")
-        if mode == "open":
+        inputs = []
+        if mode is not None:
             raw, inputs = read_frames(sys.stdin.buffer)
         else:
             raw = sys.stdin.buffer.read(MAX_SOURCE_BYTES + 1)
-            if not 1 <= len(raw) <= MAX_OUTPUT_BYTES:
+            if not 1 <= len(raw) <= MAX_SOURCE_BYTES:
                 raise OutputRejected("output_limits_exceeded")
-        checks = verify(raw, suffix)
-        if mode == "open":
+        checks = verify(raw, suffix, inputs, mode == "copy")
+        if mode in ("open", "copy"):
             open_check(raw, suffix)
             if same_content(raw, inputs):
                 raise OutputRejected("output_no_change")

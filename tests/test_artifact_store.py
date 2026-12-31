@@ -123,6 +123,7 @@ def test_unsafe_names_are_refused_before_any_write(state, name, code):
         (dict(source="network"), "invalid_artifact_request"),
         (dict(tool="Bad Tool"), "invalid_artifact_request"),
         (dict(run_id="not-a-uuid"), "invalid_artifact_request"),
+        (dict(edited_from="not-a-uuid"), "invalid_artifact_request"),
         (dict(kind="other"), "invalid_artifact_request"),
     ],
 )
@@ -559,6 +560,28 @@ def test_reuse_returns_the_same_kept_file_and_marks_it_used(state, caplog):
         uuid4(), b"same", name="a.pdf", kind="files", source="upload", reuse=True
     )
     assert stranger["id"] != first["id"]
+    store.close()
+
+
+def test_an_edited_copy_keeps_the_file_it_was_made_from(state):
+    """A copy of a copy names the first file, across a restart; other items name none."""
+    store = open_store(state)
+    owner = uuid4()
+    first = store.put(owner, b"1", name="a.txt", kind="files", source="upload")
+    copy = store.put(owner, b"2", name="b.txt", edited_from=UUID(first["id"]))
+    second = store.put(owner, b"3", name="c.txt", edited_from=UUID(copy["id"]))
+    # What another owner's item says of its own source is never read.
+    foreign = store.put(uuid4(), b"4", name="d.txt", edited_from=UUID(copy["id"]))
+    assert "edited_from" not in first and foreign["edited_from"] == copy["id"]
+    store.close()
+    store = open_store(state)
+    rows = {row["name"]: row.get("edited_from") for row in store.list(owner)}
+    assert rows == {"b.txt": first["id"], "c.txt": first["id"]}
+    path = state / "artifacts" / str(owner) / f"{second['id']}.json"
+    path.write_text(path.read_text().replace(first["id"], "x"))
+    store.close()
+    store = open_store(state)
+    assert [row["name"] for row in store.list(owner)] == ["b.txt"]
     store.close()
 
 

@@ -23,7 +23,8 @@ def main():
     resource.setrlimit(
         resource.RLIMIT_CPU, (VERIFIER_CPU_SECONDS, VERIFIER_CPU_SECONDS + 1)
     )
-    resource.setrlimit(resource.RLIMIT_FSIZE, (25 * 1024 * 1024, 25 * 1024 * 1024))
+    # A rewritten copy may be a little larger than the largest source (50 MiB).
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024, 64 * 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
     os.umask(0o077)
@@ -46,21 +47,21 @@ def main():
             rewrite_document,
         )
         from src.infrastructure.file_content_verifier import verify_ooxml
+        from src.infrastructure.office_reading import read_policy
 
         operation = sys.argv[1]
         if operation not in ("read", "rewrite"):
             raise StoragePolicyError("invalid_docx_content", 415)
+        # With the reading rules a rewrite keeps links and chart data: it changes the text of
+        # word/document.xml only, so the copy can hold no target the source does not.
+        policy, reading = read_policy(sys.argv[2:])
         with open("/request.json", "rb") as request:
             raw = request.read(MAX_PLAN_BYTES + 1)
         if len(raw) > MAX_PLAN_BYTES:
             raise StoragePolicyError("docx_limits_exceeded", 413)
         payload = json.loads(raw)
         with os.fdopen(os.dup(0), "rb") as source:
-            if (
-                not 0
-                < os.fstat(source.fileno()).st_size
-                <= DEFAULT_POLICY.max_file_bytes
-            ):
+            if not 0 < os.fstat(source.fileno()).st_size <= policy.max_file_bytes:
                 raise StoragePolicyError("docx_limits_exceeded", 413)
             if operation == "rewrite":
                 plan = validate_plan(payload)
@@ -70,7 +71,7 @@ def main():
                 if digest.hexdigest() != plan.source_sha256:
                     raise StoragePolicyError("docx_source_changed", 409)
                 source.seek(0)
-            verify_ooxml(source, "docx", DEFAULT_POLICY)
+            verify_ooxml(source, "docx", policy, reading)
             source.seek(0)
             with zipfile.ZipFile(source) as package:
                 root = parse_xml(package.read("word/document.xml"))
@@ -83,7 +84,9 @@ def main():
                     and payload == {"mark_hidden": True},
                 )
                 if operation == "rewrite":
-                    data = rewrite_document(package, root, payload)
+                    data = rewrite_document(
+                        package, root, payload, policy.max_file_bytes
+                    )
                 else:
                     data = json.dumps(
                         view, ensure_ascii=False, separators=(",", ":")
@@ -96,7 +99,7 @@ def main():
             output.flush()
             if operation == "rewrite":
                 output.seek(0)
-                verify_ooxml(output, "docx", DEFAULT_POLICY)
+                verify_ooxml(output, "docx", policy, reading)
         logger.info("docx_worker_completed operation=%s", operation)
         return 0
     except MemoryError:

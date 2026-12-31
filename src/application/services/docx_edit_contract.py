@@ -8,10 +8,13 @@ the others, which keeps the first run's formatting. After the sandboxed rewrite,
 must match the old one everywhere except the edited runs.
 """
 
+import difflib
 import json
 import logging
+import os
 import re
 
+from src.application.services.docx_contract import LINK_STYLES
 from src.application.services.docx_contract import validate_plan as validate_rewrite
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.office_plan_contract import (
@@ -89,7 +92,11 @@ def paragraph_line(paragraph, place):
     runs = paragraph["runs"]
     if len(runs) == 1:
         return f"[{label}] {quoted(runs[0]['text'])}"
-    parts = " ".join(f"R{run['run_index']}={quoted(run['text'])}" for run in runs)
+    parts = " ".join(
+        f"R{run['run_index']}{' (liên kết)' if run.get('link') else ''}="
+        f"{quoted(run['text'])}"
+        for run in runs
+    )
     return f"[{label}] {parts}"
 
 
@@ -144,6 +151,61 @@ def edit_items(decoded):
     return items
 
 
+def changed_parts(before, after):
+    """[(start, end, new text)] of the places that differ, split at the kept words."""
+    old, new = (re.findall(r"\S+|\s+", text) for text in (before, after))
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    parts, i, j, start = [], 0, 0, 0
+    for a, b, size in matcher.get_matching_blocks():
+        kept = "".join(old[a : a + size])
+        if size and not re.search(r"\w", kept):
+            # A shared space or dash is no kept word.
+            continue
+        gone, text = "".join(old[i:a]), "".join(new[j:b])
+        same = len(os.path.commonprefix([gone, text]))
+        tail = len(os.path.commonprefix([gone[same:][::-1], text[same:][::-1]]))
+        if gone != text:
+            end = start + len(gone) - tail
+            parts.append((start + same, end, text[same : len(text) - tail]))
+        start += len(gone) + len(kept)
+        i, j = a + size, b + size
+    return parts
+
+
+def linked_targets(runs, value):
+    """[(run index, new text)] writing ``value`` over runs that hold a link.
+
+    Only the words that differ change, so the words beside a link never move into it. A link
+    that starts or ends the paragraph gets a new plain run beside it (docx_contract.RunEdit).
+    """
+    before, after = (
+        {"run_index": 0, "text": ""},
+        {"run_index": len(runs) + 1, "text": ""},
+    )
+    runs = [
+        *([before] if runs[0].get("link") else []),
+        *runs,
+        *([after] if runs[-1].get("link") else []),
+    ]
+    texts = [run["text"] for run in runs]
+    updated = list(texts)
+    for start, end, new in reversed(changed_parts("".join(texts), value)):
+        offset, ranks = 0, []
+        for index, piece in enumerate(texts):
+            low, high = max(start - offset, 0), min(end - offset, len(piece))
+            if low < high or offset <= start <= offset + len(piece):
+                # Where words were taken out comes first, then a run that is no link.
+                link = bool(runs[index].get("link"))
+                ranks.append((not low < high, link, not piece, index, low))
+            if low < high:
+                updated[index] = updated[index][:low] + updated[index][high:]
+            offset += len(piece)
+        if new:
+            *_, index, low = min(ranks)
+            updated[index] = updated[index][:low] + new + updated[index][low:]
+    return [(run["run_index"], piece) for run, piece in zip(runs, updated)]
+
+
 def expand_edits(decoded, offered, source_sha256):
     """Turn the model's edits into a validated docx_contract plan bound to the source digest.
 
@@ -162,6 +224,8 @@ def expand_edits(decoded, offered, source_sha256):
             if not 1 <= run_index <= count:
                 raise DocxEditError("edit_target_invalid")
             targets = [(run_index, value)]
+        elif any(run.get("link") for run in paragraph["runs"]):
+            targets = linked_targets(paragraph["runs"], value)
         else:
             targets = [(1, value)] + [(index, "") for index in range(2, count + 1)]
         for index, replacement in targets:
@@ -169,10 +233,15 @@ def expand_edits(decoded, offered, source_sha256):
             if key in runs:
                 raise DocxEditError("plan_invalid")
             runs[key] = replacement
+    held = {
+        (paragraph_id, run["run_index"]): run["text"]
+        for paragraph_id in {key[0] for key in runs}
+        for run in offered[paragraph_id]["runs"]
+    }
     edits = [
-        dict(paragraph_id=paragraph_id, run_index=run_index, text=replacement)
-        for (paragraph_id, run_index), replacement in sorted(runs.items())
-        if offered[paragraph_id]["runs"][run_index - 1]["text"] != replacement
+        dict(paragraph_id=key[0], run_index=key[1], text=replacement)
+        for key, replacement in sorted(runs.items())
+        if held.get(key, "") != replacement
     ]
     if not edits:
         raise DocxEditError("edit_no_changes")
@@ -189,14 +258,52 @@ def expand_edits(decoded, offered, source_sha256):
     for paragraph_id in dict.fromkeys(edit["paragraph_id"] for edit in edits):
         before = offered[paragraph_id]
         after = "".join(
-            runs.get((paragraph_id, run["run_index"]), run["text"])
-            for run in before["runs"]
+            runs.get((paragraph_id, index), held.get((paragraph_id, index), ""))
+            for index in range(len(before["runs"]) + 2)
         )
         changes.append((paragraph_id, before["text"], after))
     LOGGER.info(
         "docx_edit_plan_expanded run_edits=%d paragraphs=%d", len(edits), len(changes)
     )
     return payload, changes
+
+
+def link_note(view, payload):
+    """The sentence about changed link words: the address behind them stays the same."""
+    changed = gone = 0
+    for edit in payload["edits"]:
+        runs = view["paragraphs"][edit["paragraph_id"] - 1]["runs"]
+        if 1 <= edit["run_index"] <= len(runs) and runs[edit["run_index"] - 1].get(
+            "link"
+        ):
+            changed += bool(edit["text"].strip())
+            gone += not edit["text"].strip()
+    parts = []
+    if changed:
+        parts.append(f"{changed} liên kết đổi chữ nhưng vẫn mở địa chỉ cũ")
+    if gone:
+        parts.append(f"{gone} liên kết không còn chữ để bấm")
+    return f"Lưu ý cần báo người dùng: {', '.join(parts)}." if parts else ""
+
+
+def expected_runs(runs, planned):
+    """The runs of one paragraph after ``planned`` ({run index: text}), numbered anew.
+
+    Index 0 and one past the last are new plain runs beside a link at the paragraph's end.
+    """
+    found = []
+    for index in range(len(runs) + 2):
+        if 1 <= index <= len(runs):
+            run = runs[index - 1]
+            found.append({**run, "text": planned.get(index, run["text"])})
+        elif index in planned and runs:
+            run = dict(runs[0] if index == 0 else runs[-1])
+            if not run.pop("link", False):
+                raise DocxEditError("edit_verify_failed")
+            if run["style_id"] in LINK_STYLES:
+                run["style_id"] = None
+            found.append({**run, "text": planned[index]})
+    return [{**run, "run_index": number} for number, run in enumerate(found, 1)]
 
 
 def check_rewrite(before, after, payload):
@@ -224,17 +331,16 @@ def check_rewrite(before, after, payload):
                 old["editable"] != new["editable"]
                 and not payload.get("tracked_changes", False)
             )
-            or len(old["runs"]) != len(new["runs"])
         ):
             raise DocxEditError("edit_verify_failed")
-        for old_run, new_run in zip(old["runs"], new["runs"]):
-            key = (old["paragraph_id"], old_run["run_index"])
-            expected = planned.get(key, old_run["text"])
-            matched += key in planned
-            if new_run["text"] != expected or {
-                name: value for name, value in old_run.items() if name != "text"
-            } != {name: value for name, value in new_run.items() if name != "text"}:
-                raise DocxEditError("edit_verify_failed")
+        mine = {
+            index: planned[key, index]
+            for key, index in planned
+            if key == old["paragraph_id"]
+        }
+        if new["runs"] != expected_runs(old["runs"], mine):
+            raise DocxEditError("edit_verify_failed")
+        matched += sum(index <= len(old["runs"]) + 1 for index in mine)
     if matched != len(planned):
         raise DocxEditError("edit_verify_failed")
     LOGGER.info("docx_edit_rewrite_checked run_edits=%d", len(planned))

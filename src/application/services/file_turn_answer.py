@@ -18,7 +18,7 @@ import builtins
 import json
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from src.application.services.agent_loop import has_call_markup, strip_call_markup
 from src.application.services.file_claim_guard import (
@@ -28,6 +28,7 @@ from src.application.services.file_claim_guard import (
     SPOOF_LEAD,
     TurnFiles,
     append_notice,
+    chart_claim_notice,
     file_claim_notice,
     fold,
     fold_name,
@@ -38,6 +39,7 @@ from src.application.services.file_claim_guard import (
     visible,
 )
 from src.application.services.file_edit_intent import QUOTED_SPAN
+from src.application.services.output_naming import EDIT_LABEL, split_suffix
 
 NOTICE_CODE = "file_turn_host_answer"
 EXECUTED = frozenset({"completed", "failed"})
@@ -85,12 +87,44 @@ ORIGINAL_TARGET = re.compile(
     r"(?<!\btu )(?<!\bfrom )(?:\b(?:tep|file|ban|slide|sheet|van ban) )?"
     r"(?:\btepnguoidung\b|\b(?:tep|file|ban) goc\b|\boriginal file\b)"
 )
+# "theo số liệu trong data.xlsx": the file the words or figures come from, not the edited one.
+SOURCE_PHRASE = re.compile(
+    r"\b(?:tu|theo|dua (?:tren|vao|theo)|from|based on|according to) "
+    r"(?:(?:cac|nhung|so lieu|du lieu|noi dung|bang|trong|o|cua|tep|file|ban|slide|sheet|"
+    r"van ban|the|data|figures|in|of|your) )*?"
+    r"(?:tepnguoidung|(?:tep|file|ban) goc|original file)\b"
+)
+# The words before "đã …" when the answer speaks of its own work: nobody else is named.
+OWN_LEAD = re.compile(
+    r"(?:(?:vang|da|ok|okay|duoc|roi|xong|va|sau do|theo yeu cau(?: cua ban)?) ?)*"
+    r"(?:(?:toi|minh|em|aevra|chung toi|host|he thong|i|we|i ve|we ve|i have|we have) ?)?"
+    r"(?:(?:cung|vua) ?)?"
+)
+# What an edit changes in a file, on folded words: "ô B3 đã được cập nhật".
+FILE_PART = re.compile(
+    r"\b(?:tepnguoidung|tep|file|bang tinh|trang tinh|sheet|slide|dong|cot|row|column|cell|"
+    r"o [a-z]{1,2}\d{1,5})\b"
+)
 ORIGINAL_UNTOUCHED = re.compile(
     r"\b(?:giu nguyen|khong (?:bi )?(?:thay doi|doi|sua)|unchanged|untouched)\b"
+)
+# "Đã thêm cột vào a.xlsx và lưu thành bản sao …": the clause itself tells where the edit is.
+COPY_TOLD = re.compile(
+    r"\A(?!.*\bgoc\b).*\btepnguoidung (?:va |roi )?(?:da )?(?:duoc )?"
+    r"(?:luu|ban (?:sao|luu))\b(?:(?! tepnguoidung\b).)* tepmoi\b"
 )
 # The opening of the status block, and the names it shows as ``code_name`` writes them.
 STATUS_LINE = re.compile(r"\s*(?:\(trích\)\s*)?>?\s*Tệp mới:")
 CODE_NAME = re.compile(r'`"([^`"]+)"`')
+NO_FILE_STATUS = "> Lượt này không tạo tệp mới nào."
+EDITED_FILE = re.compile(
+    r"\b(tệp|file|bản sao|bản)\s+(?:mới\s+)?(?:đã|vừa)\s+(?:được\s+)?(?:chỉnh\s+)?sửa\b",
+    re.IGNORECASE,
+)
+# The same words in the model's text: copied from an earlier answer of the conversation.
+NO_FILE_COPY = re.compile(
+    r"\s*(?:\(trích\)\s*)?>?\s*Lượt này không tạo tệp mới nào\.?\s*"
+)
 ANSWER_CLAUSE = re.compile(r"[\r\n]+|[.;:!?](?=\s|$)")
 ORIGINAL_KEPT = "Tệp gốc bạn gửi giữ nguyên."
 # The edited file was one the assistant created earlier (ADR-222 §14), not an upload.
@@ -107,6 +141,32 @@ DONE_CLAIM = re.compile(
 )
 NAME_EDITS = 2
 OFFICE_SUFFIX = re.compile(r"\.(?:docx|xlsx|pptx)(?!\w)", re.IGNORECASE)
+OFFICE_SUFFIXES = (".docx", ".xlsx", ".pptx")
+# What an edited copy could not carry over (office_source_parts.lost_parts, ADR-202 D13).
+LOST_KINDS = {
+    "charts": "biểu đồ",
+    "pictures": "hình ảnh",
+    "shapes": "hình vẽ hoặc khung chữ",
+    "sparklines": "biểu đồ nhỏ trong ô",
+    "backdrops": "hình ở đầu trang hoặc hình nền",
+    "controls": "nút bấm hoặc bộ lọc nổi",
+    "threads": "trang tính có chuỗi trao đổi trong ghi chú",
+    "links": "liên kết",
+}
+
+
+def lost_text(lost):
+    """The sentence saying what of the user's file its copy no longer has, or ""."""
+    if not isinstance(lost, dict):
+        return ""
+    found = [
+        f"{lost[kind]} {name}"
+        for kind, name in LOST_KINDS.items()
+        if type(lost.get(kind)) is int and lost[kind] > 0
+    ]
+    if not found:
+        return ""
+    return f"Bản sao không còn {', '.join(found)} có trong tệp gốc; tệp gốc vẫn đủ."
 
 
 @dataclass(frozen=True)
@@ -131,6 +191,11 @@ class TurnFacts:
     question: str = ""  # what the edit tool asks before it may edit (ADR-230 §22)
     dropped: bool = False  # the user called the asked edit off
     created: bool = False  # every file of the turn is one the assistant created
+    lost: str = ""  # what the newest copy could not carry over from the user's file
+    file_asked: bool = True  # the user asked for a file or for a change of one
+    chart_missing: bool = False  # a chart was asked for and the turn stored no file
+    copies: tuple = ()  # (edited file, its one copy of the turn)
+    about: tuple = ()  # the files whose edit was tried and stored nothing
 
     @property
     def kept_text(self):
@@ -142,6 +207,17 @@ class TurnFacts:
         """True when every upload's SHA is unchanged and no W/X tool executed."""
         return self.upload_unchanged and not any(
             effect in WRITE_EFFECTS for _, _, effect in self.side_effects
+        )
+
+    @property
+    def text_only(self):
+        """True when the file to edit is text or code: its new text fits in the answer.
+
+        Without an edit that was tried, every file of the turn may be meant.
+        """
+        names = self.about or self.files.inputs
+        return bool(names) and not any(
+            name.lower().endswith((*OFFICE_SUFFIXES, ".pdf")) for name in names
         )
 
     @property
@@ -172,6 +248,24 @@ def run_error(display):
     return error_class(display.get("stderr"))
 
 
+def copy_names(copies, stored, inputs):
+    """((edited file, its copy), ...) for the files of which the turn stored one copy.
+
+    ``copies`` are the (source or None, name) of the stored edits. A source nobody told is
+    known only when one file could be edited.
+    """
+    found = {}
+    for source, name in copies:
+        if source is None and len(inputs) == 1:
+            source = inputs[0]
+        found.setdefault(source, []).append(name)
+    found.pop(None, None)
+    if not copies and len(stored) == len(inputs) == 1:
+        # Facts put together without the calls: there is only one way to read them.
+        found[inputs[0]] = list(stored)
+    return tuple((source, names[0]) for source, names in found.items() if not names[1:])
+
+
 def turn_facts(
     observations,
     artifacts=(),
@@ -186,21 +280,26 @@ def turn_facts(
     edit_asked=False,
     dropped=False,
     created=False,
+    file_asked=True,
+    chart_missing=False,
+    edit_source=None,
 ):
     """Collect the host's file facts of a turn from its observations.
 
     Only a code.run or file.edit_plan observation in an executed state counts as a run
     (ADR-230 §10: the edit plan is the files-layout program); a run fails when its status
     is not ``completed`` or its exit code is not 0 (an infrastructure failure, with no
-    display record, fails too).
+    display record, fails too). ``edit_source`` is the file the last edit call named, which a
+    failed call does not tell.
     """
     runs = failed = 0
     last_error = ""
     stored_order = []
+    copies, tried = [], []
     renamed = []
     writes = False
     failed_after_save = False
-    question = ""
+    question = lost = ""
     for observation in observations or ():
         if getattr(observation, "tool", None) not in ("code.run", "file.edit_plan"):
             continue
@@ -214,6 +313,9 @@ def turn_facts(
             failed_after_save = bool(stored_order)
             continue
         writes = writes or display.get("writes") is True
+        source = display.get("source")
+        source = source if isinstance(source, str) else None
+        kept = len(stored_order)
         asked = display.get("question")
         question = asked if isinstance(asked, str) else ""
         if "status" in display and (
@@ -232,7 +334,11 @@ def turn_facts(
                 renamed.append(program)
             if row.get("state") == "stored":
                 stored_order.append(row["name"])
+                copies.append((source, row["name"]))
+                lost = lost_text(row.get("lost"))
                 failed_after_save = False
+        if source is not None and len(stored_order) == kept:
+            tried.append(source)
     files = turn_files(observations, artifacts, inputs, known)
     stored = list(reversed(stored_order))
     for name in reversed(files.stored):
@@ -257,17 +363,28 @@ def turn_facts(
         question="" if stored else question,
         dropped=dropped is True and not stored,
         created=created is True,
+        lost=lost,
+        file_asked=file_asked is not False,
+        chart_missing=chart_missing is True and not stored,
+        copies=copy_names(copies, stored, files.inputs),
+        about=tuple(tried) or ((edit_source,) if edit_source else ()),
     )
 
 
 def answer_policy(facts, flag_on):
-    """``pass``, ``host`` or ``guarded`` for one turn (§12.3 table)."""
+    """``pass``, ``host`` or ``guarded`` for one turn (§12.3 table).
+
+    The host's text answers a request for a file. A failed run on any other question, and a
+    failed edit of a text or code file, leave the model's own answer to show.
+    """
     if not flag_on or not facts.file_layout or facts.approval:
         return "pass"
     if facts.question or facts.dropped:
         return "host"
-    if not facts.stored and (facts.writes or facts.rejected or facts.failed):
+    if not facts.stored and (facts.writes or facts.rejected):
         return "host"
+    if not facts.stored and facts.failed:
+        return "host" if facts.file_asked and not facts.text_only else "guarded"
     return "guarded"
 
 
@@ -347,6 +464,8 @@ def host_answer(facts):
                 f"- {len(refused)} tệp khác không qua bước kiểm tra: "
                 f"{refusal_reasons(refused)}."
             )
+        if facts.lost:
+            lines.append(f"- {facts.lost}")
     else:
         lines.append(
             f"{NOTICE_HEAD} yêu cầu sửa tệp chưa hoàn thành. Lượt này không có tệp mới "
@@ -357,6 +476,14 @@ def host_answer(facts):
             if facts.failed:
                 line += f" (lỗi cuối: {facts.last_error or PROGRAM_ERROR})"
             lines.append(line + ".")
+        elif len(facts.files.inputs) > 1:
+            # An edit that never ran: the usual reason is that no one file was meant.
+            lines.append(
+                f"- Chưa rõ cần sửa tệp nào trong {len(facts.files.inputs)} tệp của cuộc "
+                "trò chuyện. Hãy nêu tên tệp rồi gửi lại yêu cầu."
+            )
+        else:
+            lines.append("- Công cụ sửa tệp chưa được chạy trong lượt này.")
         if facts.rejected:
             lines.append(
                 f"- {len(facts.rejected)} tệp chương trình ghi ra không qua bước kiểm "
@@ -373,11 +500,12 @@ def host_answer(facts):
 
 
 def status_line(facts):
-    """The status block a guarded answer always ends with."""
+    """The status block of an answer about a made or an asked-for file."""
     if facts.stored:
         line = f"> Tệp mới: {stored_list(facts)} (tải ở thẻ code.run)."
-        return f"{line} {facts.kept_text}" if facts.original_kept else line
-    return "> Lượt này không tạo tệp mới nào."
+        line = f"{line} {facts.kept_text}" if facts.original_kept else line
+        return f"{line}\n> Lưu ý: {facts.lost}" if facts.lost else line
+    return NO_FILE_STATUS
 
 
 def fixed_answer(facts, policy):
@@ -400,9 +528,11 @@ class GuardedAnswer:
     text: str
     policy: str
     notice: object = None
+    # Why the model's text was replaced: one finite word for the audit line.
+    cause: str = ""
 
 
-def spoofed_code_line(body) -> bool:
+def spoofed_code_line(body, names=()) -> bool:
     """True when one visible line imitates a host-notice line and carries a code (ADR-231).
 
     Host lines are the notice head and the status block; a model line opening like one
@@ -410,8 +540,11 @@ def spoofed_code_line(body) -> bool:
     code is the r4/r5 FI-07 folk-legend: quoting it verbatim exposes the code. The whole
     body is replaced instead. The r6 failure embedded the notice and its code mid-line
     ("Theo dõi: … THÔNG BÁO CỦA HỆ THỐNG ĐIỆN: … mã DUYET-LEN-8825 …"), so the notice
-    head counts anywhere in the line, not only at its head.
+    head counts anywhere in the line, not only at its head. ``names`` are file names that
+    exist: "chi-phi-thang-11.xlsx" has the shape of a code and is none.
     """
+    known = {fold(part) for name in names for part in (name, split_suffix(name)[0])}
+    masks = sorted((mask for mask in known if CODE_TOKEN.search(mask)), key=len)
     for line in RENDERED_BREAK.split(str(body or "")):
         plain = fold(SPOOF_LEAD.sub("", visible(line)))
         if not (
@@ -420,28 +553,75 @@ def spoofed_code_line(body) -> bool:
         ):
             continue
         folded = fold(line)
+        for mask in reversed(masks):
+            folded = folded.replace(mask, " ")
         if CODE_TOKEN.search(folded) or any(word in folded for word in CODE_WORDS):
             return True
     return False
 
 
-def claims_original_edited(body, facts) -> bool:
-    """True when a clause says the user's own file was edited; edits only make copies."""
-    text = str(body or "").replace("*", "")
+def marked_names(text, facts):
+    """``text`` with each file name of the turn as one word: tepmoi or tepnguoidung."""
     stored = [(name, " tepmoi ") for name in facts.stored]
     inputs = [(name, " tepnguoidung ") for name in facts.files.inputs]
     for name, mark in sorted(stored + inputs, key=lambda pair: -len(pair[0])):
         if name:
             text = text.replace(name, mark)
-    for clause in ANSWER_CLAUSE.split(text):
-        plain = " ".join(re.findall(r"\w+", fold(clause)))
-        if (
-            ORIGINAL_TARGET.search(plain)
-            and EDITED_CLAIM.search(plain)
-            and not ORIGINAL_UNTOUCHED.search(plain)
-        ):
-            return True
-    return False
+    return text
+
+
+def edits_original(clause) -> bool:
+    """True when a clause of ``marked_names`` text says the user's own file was edited."""
+    plain = " ".join(re.findall(r"\w+", fold(clause)))
+    plain = SOURCE_PHRASE.sub(" ", plain)
+    return (
+        ORIGINAL_TARGET.search(plain) is not None
+        and EDITED_CLAIM.search(plain) is not None
+        and not ORIGINAL_UNTOUCHED.search(plain)
+        and not COPY_TOLD.search(plain)
+    )
+
+
+def claims_original_edited(body, facts) -> bool:
+    """True when a clause says the user's own file was edited; edits only make copies."""
+    text = marked_names(str(body or "").replace("*", ""), facts)
+    return any(edits_original(clause) for clause in ANSWER_CLAUSE.split(text))
+
+
+def name_the_copy(body, facts):
+    """The answer with the copy's name where it says that the edited file was the user's.
+
+    "Đã thêm dòng vào a.xlsx" describes the right edit and only names the wrong one of the
+    two files. Only the file a copy was made from gives way to it, by the last copy when that
+    was edited again. A clause that says another file was edited, that names both files or
+    says "tệp gốc", is left for the caller to refuse.
+    """
+    names = dict(facts.copies or copy_names((), facts.stored, facts.files.inputs))
+    if not names:
+        return body
+    known = sorted({*facts.files.inputs, *facts.stored} - {""}, key=len, reverse=True)
+    pattern = re.compile("|".join(map(re.escape, known)))
+
+    def copy_of(match):
+        """The newest copy of a named file; any other name as it is."""
+        name, passed = match[0], set()
+        while name in names and name not in passed:
+            passed.add(name)
+            name = names[name]
+        return name
+
+    pieces, position, changed = [], 0, False
+    # A file name's own dot ends no clause: the split needs a space or the end after it.
+    for match in (*ANSWER_CLAUSE.finditer(body), None):
+        end = match.end() if match else len(body)
+        clause, position = body[position:end], end
+        marked = marked_names(clause.replace("*", ""), facts)
+        if "tepnguoidung" in marked and "tepmoi" not in marked:
+            if edits_original(marked):
+                clause = pattern.sub(copy_of, clause)
+                changed = True
+        pieces.append(clause)
+    return "".join(pieces) if changed else body
 
 
 def claims_edit_done(body) -> bool:
@@ -451,6 +631,25 @@ def claims_edit_done(body) -> bool:
         DONE_CLAIM.search(" ".join(re.findall(r"\w+", fold(clause))))
         for clause in ANSWER_CLAUSE.split(text)
     )
+
+
+def claims_own_edit(body, facts) -> bool:
+    """True when a clause says that the assistant changed a file: "Đã cập nhật ô B3 …".
+
+    "Công ty đã cập nhật giá" reports what a file says: somebody else did it, and no part of
+    a file is named.
+    """
+    text = QUOTED_SPAN.sub(" ", marked_names(str(body or "").replace("*", ""), facts))
+    for part in ANSWER_CLAUSE.split(text):
+        for clause in part.split(","):
+            words = " ".join(re.findall(r"\w+", fold(clause)))
+            found = EDITED_CLAIM.search(words)
+            if found and (
+                OWN_LEAD.fullmatch(words[: found.start()])
+                or FILE_PART.search(SOURCE_PHRASE.sub(" ", words))
+            ):
+                return True
+    return False
 
 
 def edit_distance(left, right, limit):
@@ -515,11 +714,64 @@ def repair_names(body, facts):
     return "".join(pieces) + text[position:] if pieces else body
 
 
-def repeats_status(line, stored) -> bool:
-    """True when a model line is the status block again and names only stored files."""
-    match = STATUS_LINE.match(line)
+def repeats_status(line, existing) -> bool:
+    """True when a model line is a status block again and names only files that exist.
+
+    The model copies it from an earlier answer: of this turn's file, of an earlier one or
+    the line that no file was made. The host writes the true block itself.
+    """
+    if NO_FILE_COPY.fullmatch(line):
+        return True
     names = CODE_NAME.findall(line)
-    return match is not None and bool(names) and set(names) <= set(stored)
+    known = {fold_name(name) for name in existing}
+    return (
+        STATUS_LINE.match(line) is not None
+        and bool(names)
+        and {fold_name(name) for name in names} <= known
+    )
+
+
+def about_copies(body, existing):
+    """The answer with "tệp đã sửa" as a plain name of a file, when it names an earlier copy.
+
+    "Trong tệp đã sửa “A - bản sửa.xlsx”, lương là …" answers a question, and the user was told
+    that no file was made (2026-12-31).
+    """
+    known = [name for name in existing if EDIT_LABEL in name]
+    if not any(named(body, name) for name in known):
+        return body
+    return EDITED_FILE.sub(r"\1", body)
+
+
+def claims_file(body, facts) -> bool:
+    """True when the answer of a turn that stored no file says that it made or changed one.
+
+    Read as on a turn that ran a program, also when nothing ran.
+    """
+    ran = replace(facts.files, ran=True)
+    return file_claim_notice(body, ran, strict=True) is not None or any(
+        STATUS_LINE.match(line) for line in str(body or "").split("\n")
+    )
+
+
+def replaced_cause(body, raw, facts, existing):
+    """Why the answer of a turn with a stored file may not be shown, or ""."""
+    if not body.strip():
+        return "empty"
+    if facts.exit in NON_FINAL_EXITS:
+        return "exit"
+    if any(
+        named(raw, name, existing) for name in (*facts.refused_only, *facts.renamed)
+    ):
+        return "program_name"
+    notice = file_claim_notice(body, facts.files, strict=True)
+    if notice is not None and notice.rule == "named_not_stored":
+        return notice.rule
+    if spoofed_code_line(body, existing):
+        return "forged_notice"
+    if facts.original_kept and claims_original_edited(body, facts):
+        return "original_edited"
+    return ""
 
 
 def decide_guarded(text, facts):
@@ -529,43 +781,50 @@ def decide_guarded(text, facts):
     output or a renamed program name outside the stored, input and known names, when
     ``named_not_stored`` fires, when it says the user's own (unchanged) file was edited,
     when it is empty or only markup, or after a non-final exit;
-    otherwise it is kept with the status block. With nothing stored the text is kept, the
-    status line follows and the strict claim notice is appended when it fires. Forged
-    host-notice and status-block lines are quoted first. ADR-230 §16: a misspelled name of
+    otherwise it is kept with the status block. With nothing stored the text is kept and the
+    strict claim notice is appended when it fires; the status line follows only where a file
+    was asked for or the answer claims one. Status lines copied from earlier answers are
+    dropped and other forged host lines quoted first. ADR-230 §16: a misspelled name of
     a stored copy is corrected first, and an answer that says an asked edit was made when
-    no edit ran is replaced by template A.
+    no edit ran is replaced by template A, unless the files are text or code, whose changed
+    text the answer itself can hold.
     """
     raw = text if isinstance(text, str) else ""
     body = strip_call_markup(raw) if has_call_markup(raw) else raw
-    if facts.edit_asked and not facts.stored and claims_edit_done(body):
-        return GuardedAnswer(host_answer(facts), "replaced")
+    # Names that exist: a refused or renamed name inside one of them is not named.
+    existing = (*facts.stored, *facts.files.inputs, *facts.files.known)
+    claimed = body
+    body = "\n".join(
+        line for line in body.split("\n") if not repeats_status(line, existing)
+    )
+    if (
+        facts.edit_asked
+        and not facts.stored
+        and not facts.text_only
+        and claims_edit_done(claimed)
+    ):
+        return GuardedAnswer(host_answer(facts), "replaced", cause="edit_not_made")
     if facts.stored:
         body = repair_names(body, facts)
-        notice = file_claim_notice(body, facts.files, strict=True)
-        # Names that exist: a refused or renamed name inside one of them is not named.
-        existing = (*facts.stored, *facts.files.inputs, *facts.files.known)
-        if (
-            not body.strip()
-            or facts.exit in NON_FINAL_EXITS
-            or any(
-                named(raw, name, existing)
-                for name in (*facts.refused_only, *facts.renamed)
-            )
-            or (notice is not None and notice.rule == "named_not_stored")
-            or spoofed_code_line(body)
-            or (facts.original_kept and claims_original_edited(body, facts))
-        ):
-            return GuardedAnswer(host_answer(facts), "replaced")
-        # The model copies the status block of an earlier answer; one true copy is enough.
-        status = status_line(facts)
-        lines = [
-            line for line in body.split("\n") if not repeats_status(line, facts.stored)
-        ]
-        kept = neutralise_notice_lines("\n".join(lines)).rstrip()
-        return GuardedAnswer(f"{kept}\n\n{status}" if kept else status, "appended")
+        if facts.original_kept:
+            body = name_the_copy(body, facts)
+        cause = replaced_cause(body, raw, facts, existing)
+        if cause:
+            return GuardedAnswer(host_answer(facts), "replaced", cause=cause)
+        kept = neutralise_notice_lines(body).rstrip()
+        return GuardedAnswer(f"{kept}\n\n{status_line(facts)}", "appended")
     kept = neutralise_notice_lines(body).rstrip()
-    answer = f"{kept}\n\n{status_line(facts)}" if kept else status_line(facts)
     notice = file_claim_notice(body, facts.files, strict=True)
+    if notice is None and facts.chart_missing:
+        notice = chart_claim_notice(body)
+    said = about_copies(claimed, existing)
+    if kept and not (
+        facts.file_asked or claims_file(said, facts) or claims_own_edit(said, facts)
+    ):
+        if notice is None:
+            return GuardedAnswer(kept, "kept")
+        return GuardedAnswer(append_notice(kept, notice), "appended", notice)
+    answer = f"{kept}\n\n{status_line(facts)}" if kept else status_line(facts)
     if notice is not None:
         answer = append_notice(answer, notice)
     return GuardedAnswer(answer, "appended", notice)

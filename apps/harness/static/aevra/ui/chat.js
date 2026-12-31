@@ -5,6 +5,7 @@ import { HISTORY_LEFT_OUT_TEXT } from "../codes.js";
 import { droppedPairs, fallbackText } from "../context.js";
 import { cutAnswer } from "../history.js";
 import { uploadPicture } from "../image_edit.js";
+import { omittedFilesText, shortenedFilesText, unreadEarlierText } from "../limits.js";
 import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
 import { renderMarkdown } from "../markdown.js";
 import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
@@ -584,7 +585,9 @@ export function createChatView(handlers) {
     if (streaming && !message.content && !message.reasoning && !toolRunning) notices.push(h("p", { class: "pending", text: message.waiting || "Aevra đang xử lý…" }));
     if (message.status === "stopped") notices.push(h("div", { class: "message-note" }, h("p", { class: "note", text: "Đã dừng theo yêu cầu." }), retryButton(message, busy)));
     if (message.edited) notices.push(h("p", { class: "note muted", text: "Đã sửa tay." }));
-    if (message.omitted) notices.push(h("p", { class: "note", text: `Model không nhận được ${message.omitted} tệp đính kèm (vượt ngân sách context hoặc kích thước).` }));
+    if (message.omitted) notices.push(h("p", { class: "note", text: omittedFilesText(message.omitted, message.omittedNames) }));
+    if (message.shortened?.length) notices.push(h("p", { class: "note muted", dataset: { shortened: "true" }, text: shortenedFilesText(message.shortened) }));
+    if (message.earlierUnread?.length) notices.push(h("p", { class: "note muted", dataset: { earlierUnread: "true" }, text: unreadEarlierText(message.earlierUnread) }));
     if (message.hostNotice && ERRORS[message.hostNotice]) notices.push(h("p", { class: "note", dataset: { hostNotice: message.hostNotice }, text: ERRORS[message.hostNotice] }));
     if (message.undecided) notices.push(h("p", { class: "note", text: "Bước soạn trước câu trả lời này bị cắt giữa chừng, nên Aevra đã viết câu trả lời lại từ những gì đang có." }));
     if (message.unthought && !streaming) notices.push(h("p", { class: "note muted", dataset: { unthought: "true" }, text: "Lượt này trả lời không qua bước suy nghĩ." }));

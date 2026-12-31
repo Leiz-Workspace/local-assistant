@@ -377,18 +377,19 @@ async def test_e16_inputs_resolve_only_under_the_owner(store):
                 inputs=(kept_input(row),),
             )
         assert error.value.code == "code_input_not_found"
-    # An id outside this turn's inputs is refused before anything is read.
+    # An id outside this turn's inputs opens nothing: the run gets the turn's own files only.
     for ident in (foreign["id"], made["id"], str(uuid4()), "inline-1"):
-        with pytest.raises(ValueError, match="invalid_tool_args"):
-            await run_code_tool(
-                runner,
-                store,
-                owner,
-                uuid4(),
-                {"code": "x", "files": [ident]},
-                inputs=(kept_input(kept),),
-            )
-    assert len(runner.calls) == 1
+        runner.results = [outcome()]
+        await run_code_tool(
+            runner,
+            store,
+            owner,
+            uuid4(),
+            {"code": "x", "files": [ident]},
+            inputs=(kept_input(kept),),
+        )
+        assert runner.calls[-1][1] == (("data.csv", b"a,b\n1,2\n"),)
+    assert len(runner.calls) == 5
 
 
 @pytest.mark.asyncio
@@ -441,18 +442,20 @@ async def test_input_size_limit(store):
             )
         assert error.value.code == "code_input_too_large"
     runner.policy = CodePolicy(max_input_file_bytes=64, max_input_total_bytes=100)
-    both = (kept_input(row), *inline)
-    with pytest.raises(CodeRunError) as error:
-        await run_code_tool(
-            runner,
-            store,
-            owner,
-            uuid4(),
-            {"code": "x", "files": [row["id"], "inline-1"]},
-            inputs=both,
-        )
-    assert error.value.code == "code_input_too_large"
     assert runner.calls == []
+    # Files too large only together: the run opens what fits and says which it left out.
+    other = SimpleNamespace(name="other.csv", file_id=None, content="y" * 64)
+    both = (kept_input(row), *code_inputs([other]))
+    result = await run_code_tool(
+        runner,
+        store,
+        owner,
+        uuid4(),
+        {"code": "x", "files": [row["id"], "inline-1"]},
+        inputs=both,
+    )
+    assert [name for name, _ in runner.calls[0][1]] == ["big.csv"]
+    assert '"other.csv" (64 bytes)' in result.text
 
 
 @pytest.mark.asyncio
@@ -791,6 +794,7 @@ async def test_runtime_built_name_renamed(store, monkeypatch, caplog):
     )
     (row,) = result.artifacts
     assert row["name"] == "hop dong - bản sửa.docx"
+    assert row["edited_from"] == str(inputs[0].file_id)
     assert "leak_marker_77" not in result.text
     assert '"hop dong - bản sửa.docx"' in result.text
     assert "- output names are chosen by the host; use the names listed above" in (

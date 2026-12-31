@@ -11,13 +11,15 @@ from lxml import etree
 
 from src.application.services.docx_contract import (
     DOCX_VERSION,
+    LINK_STYLES,
     MAX_OUTPUT_BYTES,
     validate_plan,
     validate_view,
 )
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.infrastructure import office_hidden
-from src.infrastructure.ooxml_tree import parse_verified_xml
+from src.infrastructure.file_verifier import MAX_XML_BYTES
+from src.infrastructure.ooxml_tree import parse_verified_xml, picture_count
 
 logger = logging.getLogger(__name__)
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -157,14 +159,21 @@ def text_of(node, hidden=None, skip=None):
 
 
 def effective_runs(paragraph):
-    """Return direct runs and inserted runs, excluding deleted revision content."""
+    """Return direct, linked and inserted runs, excluding deleted revision content."""
     runs = []
     for child in paragraph:
         if child.tag == W + "r":
             runs.append(child)
         elif child.tag == W + "ins":
             runs.extend(child.findall(W + "r"))
+        elif child.tag == W + "hyperlink":
+            runs.extend(effective_runs(child))
     return runs
+
+
+def in_link(run):
+    """True for a run whose text is the text of a link."""
+    return any(node.tag == W + "hyperlink" for node in run.iterancestors())
 
 
 def direct_flag(run, name):
@@ -177,8 +186,12 @@ def direct_flag(run, name):
     )
 
 
+# Marks Word leaves in ordinary text; a change of the text beside them is safe.
+PLAIN_MARKS = (W + "proofErr", W + "bookmarkStart", W + "bookmarkEnd")
+
+
 def editable(paragraph, sets=None):
-    """Refuse mutation when a paragraph contains structures beyond plain direct runs.
+    """Refuse mutation when a paragraph contains structures beyond plain and linked runs.
 
     A repeated Fallback copy, or a Choice paragraph whose Fallback repeats it, is never
     edited: the two copies would disagree.
@@ -186,12 +199,22 @@ def editable(paragraph, sets=None):
     hidden, twinned = sets if sets is not None else (None, None)
     if in_hidden_fallback(paragraph, hidden) or has_fallback_twin(paragraph, twinned):
         return False
+    runs = effective_runs(paragraph)
     return (
-        bool(paragraph.findall(W + "r"))
-        and all(child.tag in (W + "pPr", W + "r") for child in paragraph)
+        bool(runs)
         and all(
-            child.tag in (W + "rPr", W + "t", W + "tab", W + "br")
-            for run in paragraph.findall(W + "r")
+            child.tag in (W + "pPr", W + "r", W + "hyperlink", *PLAIN_MARKS)
+            for child in paragraph
+        )
+        and all(
+            child.tag in (W + "r", *PLAIN_MARKS)
+            for link in paragraph.findall(W + "hyperlink")
+            for child in link
+        )
+        and all(
+            child.tag
+            in (W + "rPr", W + "t", W + "tab", W + "br", W + "lastRenderedPageBreak")
+            for run in runs
             for child in run
         )
         and not any(
@@ -400,7 +423,8 @@ def inspect_document(package, root, mark_hidden=False):
 
     With ``mark_hidden`` (ADR-222 §12.6, reads a model sees) a paragraph's ``text`` keeps
     only what a reader sees, its hidden text goes to ``hidden`` segments and every run says
-    whether it is hidden; without it the view has no ``hidden`` key at all.
+    whether it is hidden; without it the view has no ``hidden`` key at all. Such a read also
+    says how many pictures the body shows (``pictures``).
     """
     body = root.find(W + "body")
     if body is None:
@@ -433,6 +457,7 @@ def inspect_document(package, root, mark_hidden=False):
                 "italic": direct_flag(run, "i"),
                 "underline": value(run, W + "rPr/" + W + "u"),
                 **({"hidden": found.get(run)} if mark_hidden else {}),
+                **({"link": True} if in_link(run) else {}),
             }
             for index, run in enumerate(effective_runs(node), 1)
             if not fallback
@@ -499,6 +524,15 @@ def inspect_document(package, root, mark_hidden=False):
             "paragraphs": paragraphs,
             "tables": tables,
             "styles": styles,
+            **(
+                {
+                    "pictures": picture_count(
+                        package, ["word/document.xml"], "docx_limits_exceeded"
+                    )
+                }
+                if mark_hidden
+                else {}
+            ),
         }
     )
     logger.info(
@@ -607,32 +641,61 @@ def diff_document(before, after):
     return {"paragraphs": changes, "count": len(changes)}
 
 
-def rewrite_document(package, root, payload):
+def run_beside(paragraph, runs, after):
+    """Add an empty run before or after the link at one end of a paragraph, or return None.
+
+    It keeps the format of the link's text without the look of a link.
+    """
+    neighbour = runs[-1 if after else 0]
+    if not in_link(neighbour):
+        return None
+    link = neighbour
+    while link.getparent() is not paragraph:
+        link = link.getparent()
+    run = etree.Element(W + "r", nsmap=neighbour.nsmap)
+    properties = neighbour.find(W + "rPr")
+    if properties is not None:
+        run.append(etree.fromstring(etree.tostring(properties)))
+        style = run.find(W + "rPr/" + W + "rStyle")
+        if style is not None and style.get(W + "val") in LINK_STYLES:
+            style.getparent().remove(style)
+    (link.addnext if after else link.addprevious)(run)
+    return run
+
+
+def rewrite_document(package, root, payload, max_bytes=MAX_OUTPUT_BYTES):
     """Change only requested supported runs and preserve every unrelated decompressed ZIP member."""
     plan = validate_plan(payload)
     if any(name.lower().startswith("_xmlsignatures/") for name in package.namelist()):
         raise StoragePolicyError("unsupported_docx_edit", 422)
     paragraphs = list(root.find(W + "body").iter(W + "p"))
     sets = alternates(root.find(W + "body"))
-    validated = set()
+    # The runs before any change: a new or removed run may not move the others' numbers.
+    found = {}
     for edit in plan.edits:
         if edit.paragraph_id > len(paragraphs):
             raise StoragePolicyError("docx_edit_not_found", 422)
         paragraph = paragraphs[edit.paragraph_id - 1]
-        if edit.paragraph_id not in validated:
+        if edit.paragraph_id not in found:
             if not editable(paragraph, sets):
                 raise StoragePolicyError("unsupported_docx_edit", 422)
-            validated.add(edit.paragraph_id)
-        runs = effective_runs(paragraph)
-        if edit.run_index > len(runs):
+            found[edit.paragraph_id] = effective_runs(paragraph)
+        runs = found[edit.paragraph_id]
+        if 1 <= edit.run_index <= len(runs):
+            run = runs[edit.run_index - 1]
+        elif edit.run_index in (0, len(runs) + 1):
+            run = run_beside(paragraph, runs, after=edit.run_index > 0)
+        else:
+            run = None
+        if run is None:
             raise StoragePolicyError("docx_edit_not_found", 422)
         if plan.tracked_changes:
-            rewrite_tracked_run(runs[edit.run_index - 1], edit.text)
+            rewrite_tracked_run(run, edit.text)
         else:
-            replace_run(runs[edit.run_index - 1], edit.text)
+            replace_run(run, edit.text)
     inspect_document(package, root)
     xml = etree.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True)
-    if len(xml) > 2 * 1024 * 1024:
+    if len(xml) > MAX_XML_BYTES:
         raise StoragePolicyError("docx_limits_exceeded", 413)
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", allowZip64=False) as target:
@@ -645,7 +708,7 @@ def rewrite_document(package, root, payload):
                 else package.read(info.filename),
             )
     data = output.getvalue()
-    if len(data) > MAX_OUTPUT_BYTES:
+    if len(data) > max_bytes:
         raise StoragePolicyError("docx_limits_exceeded", 413)
     logger.info(
         "docx_content_rewritten edits=%d output_bytes=%d", len(plan.edits), len(data)

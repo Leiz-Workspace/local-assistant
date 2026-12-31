@@ -12,10 +12,12 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import date, timedelta
+from functools import lru_cache
 
 from src.application.services.file_claim_guard import fold
 from src.application.services.plan_shape import is_place
 from src.application.services.source_check import folded, name_spans
+from src.application.services.source_words import SOURCES, source_fold
 from src.application.services.stated_details import (
     DAYS,
     dates,
@@ -402,13 +404,19 @@ OPEN_TAIL = re.compile(
 SLOT_ASIDE = re.compile(r"(…{2,}|\.{4,})[ \t]*\([^()\n]{2,120}\)")
 
 
+@lru_cache(maxsize=SOURCES)
+def _source_words(source):
+    """Every word a source has."""
+    return frozenset(re.findall(r"\w+", source_fold(source)))
+
+
 def with_open_contacts(text, source):
     """``text`` with dots for a contact detail no source gives, and for a "[slot]".
 
     Live 2026-12-26 a deck about a café the user had only named "sáng tạo" gave an address, a
     telephone number, a web page and opening hours, all made up.
     """
-    words = set(re.findall(r"\w+", fold(source)))
+    words = _source_words(source)
 
     def mend(match):
         said = [
@@ -422,7 +430,7 @@ def with_open_contacts(text, source):
     text = SLOT.sub(
         lambda m: BLANK if m[0] not in source and is_place(m[0]) else m[0], text
     )
-    if not re.search(CHECK, fold(source)):
+    if not re.search(CHECK, source_fold(source)):
         text = OPEN_ASIDE.sub(f": {BLANK}", text)
         text = OPEN_TAIL.sub(rf"\g<head>: {BLANK}", text)
     text = CONTACT_LABEL.sub(mend, SLOT_ASIDE.sub(r"\1", text))
@@ -456,9 +464,15 @@ PHONE = re.compile(
 )
 
 
+@lru_cache(maxsize=SOURCES)
+def _source_phones(source):
+    """The telephone numbers of a source, digits only."""
+    return frozenset(re.sub(r"\D", "", found) for found in PHONE.findall(source))
+
+
 def without_invented_phone(text, source):
     """``text`` with dots for a telephone number that no source gives."""
-    known = [re.sub(r"\D", "", found) for found in PHONE.findall(source)]
+    known = _source_phones(source)
 
     def mend(match):
         number = re.sub(r"\D", "", match[0])
@@ -523,7 +537,7 @@ def without_false_committee(text, request):
     """
     if NO_COMMITTEE.search(request) or re.search(
         r"\b(?:uy ban nhan dan|ubnd) (?:to dan pho|khu pho|to dan cu|thon|ap|buon|chung cu)\b",
-        fold(request),
+        source_fold(request),
     ):
         return text
 
@@ -549,16 +563,23 @@ def tells_when(subject):
     return bool(NOTICE.search(fold(subject)))
 
 
-def _invented(source, today):
-    """Return the two tests for a deadline's time and for its date."""
-    words = fold(source)
-    counted, relative = COUNTED.search(words), RELATIVE.search(words)
+@lru_cache(maxsize=SOURCES)
+def _source_times(source):
+    """(says a count of days, says a day from today, times, dates, weekdays) of a source."""
+    words = source_fold(source)
     # The user's unaccented line stays readable beside accented text: live 2026-12-26 "chu
     # nhat" was lost when read together with it, and the Sunday's date was called invented.
     lines = [source, *source.splitlines()]
     given = [time for line in lines for time in times(line)]
     days = [day for line in lines for day in dates(line)]
-    named = {day for line in lines for day in weekdays(line)}
+    named = frozenset(day for line in lines for day in weekdays(line))
+    counted, relative = COUNTED.search(words), RELATIVE.search(words)
+    return counted is not None, relative is not None, given, days, named
+
+
+def _invented(source, today):
+    """Return the two tests for a deadline's time and for its date."""
+    counted, relative, given, days, named = _source_times(source)
 
     def by_time(match):
         before, after = match.string[: match.start()], match.string[match.end() :]
@@ -681,9 +702,10 @@ def _span_days(first, last):
     return {2 + (start - 2 + step) % 7 for step in range((end - start) % 7 + 1)}
 
 
+@lru_cache(maxsize=SOURCES)
 def _given_days(source, today):
     """The days of the week a source names or says otherwise, None when it can be any."""
-    words = fold(source)
+    words = source_fold(source)
     if MANY_DAYS.search(words):
         return None
     given = set()
@@ -706,7 +728,7 @@ def _given_days(source, today):
                     given.add(date(year, month, day).weekday() + 2)
                 except ValueError:
                     continue
-    return given
+    return frozenset(given)
 
 
 def proposed_weekdays(texts, source, today):
@@ -756,7 +778,7 @@ def without_repeat(text, source, today):
     ngày thứ Tư, thứ Năm và thứ Sáu hàng tuần". Other days, such as office hours from Monday to
     Friday, keep theirs, and so does work the user did not name ("bảo trì định kỳ").
     """
-    words, given = fold(source), _given_days(source, today)
+    words, given = source_fold(source), _given_days(source, today)
     if not given or REPEATED.search(words):
         return text
     return "\n".join(_said_once(line, words, given) for line in text.split("\n"))
@@ -981,13 +1003,19 @@ MADE_UP = re.compile(
 OPEN_NAME = "………………"
 
 
+@lru_cache(maxsize=SOURCES)
+def _source_names(source):
+    """A source as names are looked up in it."""
+    return f" {folded(source)} "
+
+
 def _people(text, source):
     """The (start, end) of names nobody gave that stand where a person is named.
 
     That is a stand-in such as "Nguyễn Văn A" anywhere, and a whole name after a title or
     alone in its cell or line; a name in running text may be a street or a public figure.
     """
-    known = f" {folded(source)} "
+    known = _source_names(source)
     spans = [
         (match.start(), match.end())
         for match in STAND_IN.finditer(text)

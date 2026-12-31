@@ -5,9 +5,9 @@
  * drive every part with fakes.
  */
 import { AUTO_COMPACT_RATIO, DEFAULT_AUTO_COMPACT, validAutoCompact } from "./preferences.js";
-import { SEND_TURN_TOOLS, buildRequest, compactDigests, compactRequest, sendablePairs } from "./history.js";
-import { documentKind, evidenceBytes, requestAttachment } from "./limits.js";
-import { validSummary } from "./store.js";
+import { SEND_TURN_TOOLS, buildRequest, byteSize, compactDigests, compactRequest, sendablePairs } from "./history.js";
+import { TEXT_EXTENSIONS, documentKind, evidenceBytes, requestAttachment } from "./limits.js";
+import { MAX_SUMMARY_BYTES, validSummary } from "./store.js";
 
 // Kill switch (ADR-208 §12): false stops sending compact, turn_tools and auto_compact, and turns
 // auto-compact and manual compaction off.
@@ -103,7 +103,7 @@ export function requestFor(path, { record = null, threshold, system, maxBytes })
  * The /chat/stream (or /context/usage) body for one request. A history policy is sent only on the legacy
  * path; the server refuses it together with a summary (compact_policy_conflict).
  */
-export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [], conversationArtifactIds = [], earlierPictures = [] }) {
+export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [], conversationArtifactIds = [], earlierPictures = [], earlierFiles = [] }) {
   const body = { messages: request.messages, preset, context_strategy: strategy };
   if (request.compact) body.compact = request.compact;
   else if (history) body.history_policy = { mode: history };
@@ -124,37 +124,72 @@ export function chatBody(request, { preset, strategy, history, threshold, attach
   if (conversationArtifactIds?.length) body.conversation_artifact_ids = conversationArtifactIds;
   // What earlier pictures showed, so a follow-up question can still be answered (ADR-201 §2.3).
   if (earlierPictures?.length) body.earlier_pictures = earlierPictures;
+  // The text of files attached on earlier turns, so they stay with the conversation.
+  if (earlierFiles?.length) body.earlier_files = earlierFiles;
   return body;
 }
 
 // Kept uploads of earlier turns a request carries (ADR-222), as the server accepts.
-export const MAX_CONVERSATION_FILES = 8;
+export const MAX_CONVERSATION_FILES = 10;
 // Suffixes code.run's files layout mounts (code_intent.FILE_CODE_SUFFIXES); the server's
 // check stays the authority, this only keeps images from taking the eight places.
 export const CONVERSATION_FILE_SUFFIXES = new Set(["docx", "pptx", "xlsx", "csv", "tsv", "json", "md", "txt", "pdf"]);
 
-function mountable(name) {
+// Code files the server opens only to change them (code_intent.file_suffix, ADR-252 §2.5).
+const CODE_FILE_SUFFIXES = new Set(TEXT_EXTENSIONS.filter((suffix) => !CONVERSATION_FILE_SUFFIXES.has(suffix)));
+
+function suffixIn(name, suffixes) {
   if (typeof name !== "string" || !name.includes(".")) return false;
-  return CONVERSATION_FILE_SUFFIXES.has(name.slice(name.lastIndexOf(".") + 1).toLowerCase());
+  return suffixes.has(name.slice(name.lastIndexOf(".") + 1).toLowerCase());
+}
+
+const folded = (text) => String(text ?? "").normalize("NFD").replace(/\p{M}/gu, "").replace(/[đĐ]/g, "d").toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+// A shorter stem names a file only together with its suffix (created_files.names_file).
+const STEM_CHARS = 4;
+
+/** Whether a message holds a file's full name, or its stem when long enough, as the server reads it. */
+function namesFile(text, name) {
+  const [said, whole] = [folded(text), folded(name)];
+  if (whole && said.includes(whole)) return true;
+  const stem = whole.replace(/\.[^.]*$/, "");
+  return stem.length >= STEM_CHARS && ` ${said} `.split(stem).some((before, index, parts) => index < parts.length - 1 && !/[\p{L}\p{N}_]$/u.test(before) && !/^[\p{L}\p{N}_]/u.test(parts[index + 1]));
+}
+
+/** The `most` files to carry, in their order: those the message names take their places first. */
+function namedFirst(files, text, most) {
+  if (files.length <= most) return files;
+  const named = files.filter((file) => namesFile(text, file.name));
+  const chosen = new Set([...named, ...files.filter((file) => !named.includes(file))].slice(0, most));
+  return files.filter((file) => chosen.has(file));
+}
+
+const latestText = (path) => (path || []).filter((message) => message?.role === "user").at(-1)?.content || "";
+
+/**
+ * The ids of the files in `found` ({name, id}, newest first): the ones the message `text` names, then
+ * the others; code files only fill the places those leave.
+ */
+function openableIds(found, text) {
+  const ids = [];
+  const named = found.filter(({ name }) => namesFile(text, name));
+  for (const [rows, suffixes] of [[named, CONVERSATION_FILE_SUFFIXES], [named, CODE_FILE_SUFFIXES], [found, CONVERSATION_FILE_SUFFIXES], [found, CODE_FILE_SUFFIXES]]) {
+    for (const { name, id } of rows) {
+      const known = typeof id === "string" ? id.toLowerCase() : "";
+      if (suffixIn(name, suffixes) && KEPT_FILE.test(known) && !ids.includes(known) && ids.length < MAX_CONVERSATION_FILES) ids.push(known);
+    }
+  }
+  return ids;
 }
 
 /**
  * The kept file ids of uploads on earlier user turns of the path (the active branch), newest
- * first, at most MAX_CONVERSATION_FILES, only for names code.run can mount. The current turn's
+ * first, at most MAX_CONVERSATION_FILES, only for names the server can open. The current turn's
  * own attachments travel in `attachments`. Empty means the request carries no
  * conversation_file_ids and is unchanged.
  */
 export function conversationFileIds(path) {
-  const ids = [];
   const earlier = (path || []).filter((message) => message?.role === "user").slice(0, -1).reverse();
-  for (const message of earlier) {
-    for (const file of [...(message.attachments || [])].reverse()) {
-      const id = typeof file?.fileId === "string" ? file.fileId.toLowerCase() : "";
-      if (!mountable(file?.name)) continue;
-      if (KEPT_FILE.test(id) && !ids.includes(id) && ids.length < MAX_CONVERSATION_FILES) ids.push(id);
-    }
-  }
-  return ids;
+  return openableIds(earlier.flatMap((message) => [...(message.attachments || [])].reverse().map((file) => ({ name: file?.name, id: file?.fileId }))), latestText(path));
 }
 
 /**
@@ -162,14 +197,8 @@ export function conversationFileIds(path) {
  * suffixes. Empty means the request carries no conversation_artifact_ids and is unchanged.
  */
 export function conversationArtifactIds(path) {
-  const ids = [];
-  for (const message of (path || []).slice(0, -1).filter((item) => item?.role === "assistant").reverse()) {
-    for (const file of [...(message.artifacts || [])].reverse()) {
-      const id = typeof file?.id === "string" ? file.id.toLowerCase() : "";
-      if (mountable(file?.name) && KEPT_FILE.test(id) && !ids.includes(id) && ids.length < MAX_CONVERSATION_FILES) ids.push(id);
-    }
-  }
-  return ids;
+  const answers = (path || []).slice(0, -1).filter((message) => message?.role === "assistant").reverse();
+  return openableIds(answers.flatMap((message) => [...(message.artifacts || [])].reverse().map((file) => ({ name: file?.name, id: file?.id }))), latestText(path));
 }
 
 // Earlier pictures a request carries, and their UTF-8 bytes together, within the server's bounds.
@@ -201,6 +230,117 @@ export function earlierPictures(path) {
     }
   }
   return found;
+}
+
+// Earlier files a request carries, and the UTF-8 bytes of their blocks together, as the server accepts (ADR-252).
+export const MAX_EARLIER_FILES = 10;
+export const MAX_EARLIER_FILES_BYTES = 32768;
+// A file that does not fit whole is sent as its start only when at least this much text is left for it.
+export const MIN_EARLIER_FILE_BYTES = 2048;
+// Request bytes the messages always keep before earlier files take any.
+export const MESSAGES_RESERVE = 40000;
+// The server reads no earlier file or picture for these commands.
+const MEDIA_COMMAND = /^\s*\/(?:image|music)\b/;
+
+/** What one earlier file takes: its bytes as the server counts them or its place in the request, whichever is larger. */
+function earlierFileSize(item) {
+  return Math.max(evidenceBytes(item.name, item.content), byteSize(item));
+}
+
+/** The start of a file that takes at most `room`, cut on a line or else a word in its second half (earlier_files.start_of). */
+function startOfFile(item, room) {
+  const take = (length) => ({ ...item, content: item.content.slice(0, length), cut: true });
+  let low = 0;
+  let high = item.content.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (earlierFileSize(take(middle)) <= room) low = middle;
+    else high = middle - 1;
+  }
+  for (const mark of ["\n", " "]) {
+    const place = item.content.lastIndexOf(mark, low);
+    if (place > 0 && place >= low / 2) return take(place);
+  }
+  // Never half an emoji, nor a letter without the marks that follow it.
+  while (low > 0 && /^(?:\p{M}|[\uDC00-\uDFFF])/u.test(item.content.slice(low, low + 1))) low -= 1;
+  return take(low);
+}
+
+/**
+ * The order in which files get their room: those an equal share of `room` holds whole, then the rest.
+ * One long file sent last would otherwise leave nothing for the short ones before it.
+ */
+function smallFirst(sizes, room) {
+  const ordered = [...sizes.keys()].sort((one, other) => sizes[one] - sizes[other] || one - other);
+  const whole = new Set();
+  let left = room;
+  for (const [done, index] of ordered.entries()) {
+    if (sizes[index] > left / (ordered.length - done)) break;
+    whole.add(index);
+    left -= sizes[index];
+  }
+  return [...sizes.keys()].sort((one, other) => Number(whole.has(other)) - Number(whole.has(one)) || one - other);
+}
+
+/** Whether two attachment records are one file: the same kept file, or the same name and text (kept again, it has a new id). */
+function sameFile(one, other) {
+  if (one.file_id && one.file_id === other.file_id) return true;
+  return Boolean(one.content) && one.name === other.name && one.content === other.content;
+}
+
+/**
+ * The files attached on earlier user turns of the path (the active branch), newest first and once each;
+ * a file attached again on the current turn travels there instead. Pictures have their own field. Of more
+ * than MAX_EARLIER_FILES the ones the message names stay; `told` marks a file a note under an answer named.
+ * `room` is the request bytes left for the messages and these files. Small files go whole before a long
+ * one takes the rest; a file that does not fit is sent as its start, or by name alone, with `cut`, and so
+ * is one whose text the extraction cut. Empty means the request is unchanged.
+ */
+export function earlierFiles(path, room = Infinity) {
+  const users = (path || []).filter((message) => message?.role === "user");
+  const current = users.at(-1);
+  if (!current || MEDIA_COMMAND.test(current.content || "")) return [];
+  const known = (file) => file && typeof file.name === "string" && file.name;
+  const filed = (file) => requestAttachment({ ...file, content: typeof file.content === "string" ? file.content : "" });
+  const own = (current.attachments || []).filter(known).map(filed);
+  const told = new Set((path || []).flatMap((message) => (Array.isArray(message?.earlierUnread) ? message.earlierUnread : []).map((row) => row.name)));
+  const every = [];
+  for (const message of users.slice(0, -1).reverse()) {
+    for (const file of [...(message.attachments || [])].reverse()) {
+      if (!known(file) || documentKind(file) === "image") continue;
+      const item = filed(file);
+      // An old record without its text is still worth its name when the server kept the file.
+      if (!item.content && !item.file_id) continue;
+      if ([...own, ...every].some((other) => sameFile(item, other))) continue;
+      every.push(told.has(item.name) ? { ...item, told: true } : item);
+    }
+  }
+  const found = namedFirst(every, current.content, MAX_EARLIER_FILES);
+  // The question itself, and a summary of the older messages, come before any earlier file.
+  const needed = byteSize({ role: "user", content: current.content || "" }) + MAX_SUMMARY_BYTES + 512;
+  // Every name goes before the older messages, the newest first when not even all names fit; text takes what the messages leave.
+  const names = Math.min(MAX_EARLIER_FILES_BYTES, room - needed);
+  const texts = Math.min(MAX_EARLIER_FILES_BYTES, room - Math.max(MESSAGES_RESERVE, needed));
+  let left = names;
+  const sent = [];
+  for (const item of found) {
+    const name = { ...item, content: "", cut: true };
+    const size = earlierFileSize(name);
+    if (size > left) break;
+    left -= size;
+    sent.push(name);
+  }
+  left -= names - texts;
+  const more = sent.map((name, index) => Math.max(earlierFileSize(found[index]) - earlierFileSize(name), 0));
+  for (const index of smallFirst(more, left)) {
+    const item = found[index];
+    const size = earlierFileSize(sent[index]);
+    if (!item.content) continue;
+    if (more[index] <= left) sent[index] = item;
+    else if (left >= MIN_EARLIER_FILE_BYTES) sent[index] = startOfFile(item, left + size);
+    left -= earlierFileSize(sent[index]) - size;
+  }
+  return sent;
 }
 
 // RAG scope of a turn (ADR-209 §10.3): at most this many kept file ids, as the server accepts.
@@ -303,6 +443,25 @@ async function usageWithRetry(usage, body, { signal, sleep }) {
 // Neither the measurement nor the turn can go on: stopped, signed out, or CORE is paused and the turn waits.
 const ENDS_PREPARING = (error) => error?.name === "AbortError" || ["session_required", "core_paused"].includes(error?.code);
 
+/** Whether a measured request passes the auto-compact trigger or already lost pairs. */
+function overTrigger(usage) {
+  const trigger = usage?.auto_compact?.trigger_tokens;
+  return (Number.isFinite(trigger) && usage.untrimmed_tokens >= trigger) || usage?.trimmed_pairs > 0;
+}
+
+/**
+ * Whether the request is over because of more than the text of earlier files. That text shrinks to the
+ * names before anything else gives way, so a summary is worth its wait only when the rest is over too.
+ * Without the ids of the created files the server does not put the text of an edited copy back.
+ */
+async function needsRoom(measure, body) {
+  if (!overTrigger(await measure(body))) return false;
+  const files = body.earlier_files || [];
+  if (!files.length) return true;
+  const { conversation_artifact_ids: _, ...rest } = body;
+  return overTrigger(await measure({ ...rest, earlier_files: files.map((file) => ({ ...file, content: "", cut: true })) }));
+}
+
 /**
  * Auto-compact before sending (ADR-208 §5.5). Returns {record, request, rounds, failed}: the record and
  * request to send, how many compactions ran and the code of a failed compaction (null when none failed).
@@ -323,17 +482,15 @@ export async function autoCompactBeforeSend(args) {
   if (!sendablePairs(path, { after: record?.boundaryId ?? null }).length) return result();
   for (;;) {
     if (signal?.aborted) throw abortError();
-    let usage;
+    let over;
     try {
-      usage = await usageWithRetry(args.usage, body(request), { signal, sleep: args.sleep });
+      over = await needsRoom((item) => usageWithRetry(args.usage, item, { signal, sleep: args.sleep }), body(request));
     } catch (error) {
       if (ENDS_PREPARING(error)) throw error;
       // Without a measurement the turn goes as built; the server's fallback still applies.
       return result({ usageFailed: error?.code || "request_failed" });
     }
-    const trigger = usage?.auto_compact?.trigger_tokens;
-    const over = (Number.isFinite(trigger) && usage.untrimmed_tokens >= trigger) || usage?.trimmed_pairs > 0 || request.droppedPairs > 0;
-    if (!over || rounds >= MAX_COMPACT_ROUNDS) return result();
+    if (!(over || request.droppedPairs > 0) || rounds >= MAX_COMPACT_ROUNDS) return result();
     const compaction = compactRequest(path, record, { keepRecent: "auto", mode: "auto", preset: args.preset, conversationId: args.conversationId });
     if (!compaction) return result();
     args.onWaiting?.(COMPACT_WAITING);
@@ -529,7 +686,9 @@ export function createContextController() {
     const level = threshold(conversation);
     const system = deps.system(conversation);
     const pictures = earlierPictures([...path, { id: "next", role: "user", content: "" }]);
-    const maxBytes = deps.maxBytes(system, pictures);
+    const next = [...path, { id: "next", role: "user", content: draft?.text || "" }];
+    const files = earlierFiles(next, deps.maxBytes(system, pictures));
+    const maxBytes = deps.maxBytes(system, [...pictures, ...files]);
     let request;
     if (typeof draft?.text === "string" && draft.text.trim()) {
       request = requestFor([...path, { id: "draft", role: "user", content: draft.text }], { record, threshold: level, system, maxBytes });
@@ -541,6 +700,9 @@ export function createContextController() {
     if (!request || !request.messages.some((message) => message.role !== "system")) return null;
     return chatBody(request, {
       earlierPictures: pictures,
+      earlierFiles: files,
+      // The server reads the edited copy of a file in its place, here as in the message.
+      conversationArtifactIds: conversationArtifactIds(next),
       preset: conversation.preset || deps.settings.preset,
       strategy: deps.settings.strategy,
       history: deps.settings.history,
@@ -701,7 +863,7 @@ export function createContextController() {
    * Everything generate() needs before streaming: the applicable record (stale ones deleted with one
    * toast), auto-compact when over the threshold, and the final request. Throws AbortError on stop.
    */
-  async function prepareSend({ conversation, path, system, maxBytes, attachments = [], skill = null, signal, abort, onWaiting, onStatus }) {
+  async function prepareSend({ conversation, path, system, maxBytes, attachments = [], earlierFiles: files = [], skill = null, signal, abort, onWaiting, onStatus }) {
     const level = threshold(conversation);
     // A store or digest failure never blocks the turn: it is then sent without a summary.
     const records = await deps.listCompacts(conversation.id).catch(() => []);
@@ -721,7 +883,7 @@ export function createContextController() {
         record,
         threshold: level,
         build,
-        body: (request) => chatBody(request, { preset: conversation.preset || deps.settings.preset, strategy: deps.settings.strategy, history: deps.settings.history, threshold: level, attachments, earlierPictures: earlierPictures(path), skill, conversationId: conversation.id, workspace: deps.workspace?.() || null, isUuid: deps.isUuid || (() => false) }),
+        body: (request) => chatBody(request, { preset: conversation.preset || deps.settings.preset, strategy: deps.settings.strategy, history: deps.settings.history, threshold: level, attachments, earlierPictures: earlierPictures(path), earlierFiles: files, conversationArtifactIds: conversationArtifactIds(path), skill, conversationId: conversation.id, workspace: deps.workspace?.() || null, isUuid: deps.isUuid || (() => false) }),
         preset: conversation.preset || deps.settings.preset,
         conversationId: conversation.id,
         convId: conversation.id,

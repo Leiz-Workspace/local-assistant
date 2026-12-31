@@ -340,7 +340,7 @@ def test_chat_attachment_and_skill_options_and_limits(product_client, tmp_path):
     assert options["skill"].instructions == "Viết trang trọng."
     too_many = {
         "messages": body["messages"],
-        "attachments": [{"name": f"{i}.txt", "content": "x"} for i in range(5)],
+        "attachments": [{"name": f"{i}.txt", "content": "x"} for i in range(11)],
     }
     for route in ("/chat", "/chat/stream"):
         refused = client.post(PREFIX + route, headers=bearer(settings), json=too_many)

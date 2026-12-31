@@ -120,7 +120,7 @@ def document_text(stream, suffix):
 
     sections = None
     try:
-        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
+        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
         stream.seek(0)
         if suffix == "pdf":
             from src.infrastructure.pdf_extractor import (

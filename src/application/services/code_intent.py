@@ -7,12 +7,14 @@ keeps the measured calc path (ADR-215), so a message that is only an expression 
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
 from uuid import UUID
 
 from src.application.services.arithmetic_intent import arithmetic_expression
+from src.application.services.file_storage_policy import PLAIN_TEXT_SUFFIXES
 
 # Explicit request to run a program: "chạy code", "run this Python", "dùng pandas".
 RUN_VERB = r"chạy|run|execute|thực thi"
@@ -94,6 +96,11 @@ CHART = (
     # The same request typed without diacritics.
     r"|(?:ve|tao|lam|xuat)\s+(?:\S+\s+){0,3}?(?:bieu do|do thi)"
 )
+# A diagram that is written as text or markup, not a chart of figures a program draws.
+TEXT_DIAGRAM = (
+    r"(?:biểu đồ|bieu do) (?:tư duy|tu duy|luồng|use case)|ký tự|ascii|mermaid|plantuml"
+    r"|flow ?chart|mind ?map|chart of accounts"
+)
 # Questions about code or definitions are answered from knowledge.
 CODE_TOPIC = (
     r"python|javascript|typescript|java|c\+\+|golang|rust|code|mã nguồn|đoạn mã|lập trình"
@@ -143,6 +150,7 @@ _EXTREMA = _words(EXTREMA)
 _MEANING = _words(MEANING)
 _ANALYSIS = _words(ANALYSIS)
 _CHART = _words(CHART)
+_TEXT_DIAGRAM = _words(TEXT_DIAGRAM)
 _CODE_TOPIC = _words(CODE_TOPIC)
 _CODE_QUESTION = _words(CODE_QUESTION)
 _DEFINITION = _words(DEFINITION)
@@ -251,7 +259,7 @@ def chart_request(text):
     if not isinstance(text, str):
         return False
     normalized = _normalize(text)
-    if _HOW_TO.search(normalized) or _DEFINITION.search(normalized):
+    if any(x.search(normalized) for x in (_HOW_TO, _DEFINITION, _TEXT_DIAGRAM)):
         return False
     return _CHART.search(normalized) is not None
 
@@ -262,8 +270,9 @@ CODE_DATA_SUFFIXES = frozenset({"csv", "xlsx", "json", "tsv"})
 # An inline attachment is the file's text, so a binary xlsx only ever arrives kept.
 INLINE_DATA_SUFFIXES = frozenset({"csv", "json", "tsv"})
 INLINE_PREFIX = "inline-"
-# The most inputs one turn lists; the chat contract allows four attachments.
-MAX_CODE_INPUTS = 4
+# The most inputs one turn lists and one program reads (code_sandbox.CodePolicy
+# .max_input_files): every file a message may carry.
+MAX_CODE_INPUTS = 10
 STEM_CHARS = 96
 # The sandbox (code_sandbox.input_name -> artifact_store.display_name) takes names of at most
 # 255 UTF-8 bytes.
@@ -293,10 +302,25 @@ class CodeInput:
     # ADR-222 §12.7: True for a file from an earlier message (not this turn's attachment);
     # it only words the host outline's header and never takes part in equality.
     earlier: bool = field(default=False, compare=False)
+    # The user's own name of the file in the data layout, which the model reads above its text.
+    title: str = field(default="", compare=False)
 
     @property
     def inline(self):
         return self.file_id is None
+
+
+def kept_suffix(name):
+    """Return the suffix of a kept upload code.run may open: a data file or a long text file.
+
+    For a log or source file too long for the prompt a program is one of the ways to reach the
+    rest of it (ADR-202 D14); a short one is kept so that a later turn can open it (ADR-252).
+    """
+    if type(name) is str and "." in name:
+        suffix = name.rsplit(".", 1)[1].lower()
+        if suffix in PLAIN_TEXT_SUFFIXES:
+            return suffix
+    return data_suffix(name)
 
 
 def data_suffix(name):
@@ -359,26 +383,33 @@ def unique_work_name(name, taken, limit=NAME_BYTES):
         number += 1
 
 
-def code_inputs(attachments, kept=None):
+def code_inputs(attachments, kept=None, earlier=()):
     """Build this turn's code.run inputs from its attachments, in attachment order.
 
     Each attachment is an object with ``name``, ``content`` and ``file_id``. A kept file
-    (``file_id`` set) whose suffix is in CODE_DATA_SUFFIXES is listed by its UUID; an inline
+    (``file_id`` set) with a ``kept_suffix`` is listed by its UUID; an inline
     text attachment whose suffix is in INLINE_DATA_SUFFIXES gets the id ``inline-N`` (N counts
     inline inputs from 1) and carries its UTF-8 bytes. ``kept``, when given, maps a file id to
     the store's ``(name, size)`` of the owner's kept file, or None when it is not the owner's
     file: such an id is left out. Without ``kept`` the attachment's name and text size are used.
+    ``earlier`` are the ids of kept files of earlier messages, newest first; they follow the
+    attachments and need ``kept``, whose third value is the store kind ("artifacts" for a
+    file the assistant created).
     The same attachments always give the same list, so a request is reproducible.
     """
     inputs, seen, taken, inline = [], set(), set(), 0
-    for item in attachments or ():
+    candidates = [(item, True) for item in attachments or ()]
+    if kept is not None:
+        candidates += [(identifier, False) for identifier in earlier or ()]
+    for item, current in candidates:
         if len(inputs) >= MAX_CODE_INPUTS:
             break
         name = getattr(item, "name", None)
-        file_id = getattr(item, "file_id", None)
+        file_id = getattr(item, "file_id", None) if current else item
         content = getattr(item, "content", None)
-        suffix = data_suffix(name)
-        if suffix is None:
+        kind = "files"
+        suffix = data_suffix(name) if file_id is None else kept_suffix(name)
+        if suffix is None and current:
             continue
         if file_id is not None:
             if not isinstance(file_id, UUID):
@@ -392,9 +423,10 @@ def code_inputs(attachments, kept=None):
                 found = kept(file_id)
                 if found is None:
                     continue
-                stored, size = found
+                stored, size, *kinds = found
+                kind = kinds[0] if kinds else kind
                 # The store's name decides: a kept pdf sent under a ".csv" name is no data.
-                suffix = data_suffix(stored)
+                suffix = kept_suffix(stored)
                 if suffix is None:
                     continue
                 name = stored
@@ -415,7 +447,18 @@ def code_inputs(attachments, kept=None):
             identifier, size = f"{INLINE_PREFIX}{inline}", len(data)
         label = unique_work_name(work_name(name, suffix, len(inputs) + 1), taken)
         taken.add(label)
-        inputs.append(CodeInput(identifier, label, int(size), file_id, data))
+        inputs.append(
+            CodeInput(
+                identifier,
+                label,
+                int(size),
+                file_id,
+                data,
+                kind,
+                earlier=not current,
+                title=name,
+            )
+        )
     return tuple(inputs)
 
 
@@ -427,20 +470,27 @@ FILE_CODE_SUFFIXES = frozenset(
 # Text attachments sent inline (no kept file) that the files layout can still mount.
 FILE_INLINE_SUFFIXES = frozenset({"csv", "json", "tsv", "md", "txt"})
 # code_sandbox.FILES_LAYOUT_INPUTS and the CodePolicy byte caps, read without the sandbox.
-MAX_FILE_CODE_INPUTS = 8
-MAX_FILE_CODE_FILE_BYTES = 20 * 1024 * 1024
+MAX_FILE_CODE_INPUTS = 10
+MAX_FILE_CODE_FILE_BYTES = 50 * 1024 * 1024
+# All files one program run mounts together (fitting_inputs).
 MAX_FILE_CODE_BYTES = 50 * 1024 * 1024
 # A user's file is mounted under a name of at most this many UTF-8 bytes, suffix included,
 # so the code.run description lists exactly the name the program opens and stays within
-# the seal's description bound with eight files (tool_registry.file_code_description).
+# the seal's description bound with ten files (tool_registry.file_code_description).
 FILE_CODE_NAME_BYTES = 120
 
 
-def file_suffix(name):
-    """Return the lower-case suffix of a file the files layout mounts, else None."""
+def file_suffix(name, code_files=False):
+    """Return the lower-case suffix of a file the files layout mounts, else None.
+
+    ``code_files`` admits code and other plain text files too. They are mounted only to be
+    edited (ADR-252 §2.5): on any other turn such a file is read as text.
+    """
     if type(name) is not str or "." not in name:
         return None
     suffix = name.rsplit(".", 1)[1].lower()
+    if code_files and suffix in PLAIN_TEXT_SUFFIXES:
+        return suffix
     return suffix if suffix in FILE_CODE_SUFFIXES else None
 
 
@@ -455,7 +505,19 @@ class FileCodeInputs:
     skipped: int = 0
 
 
-def file_code_inputs(attachments, conversation_ids=(), kept=None):
+def opened_to_edit(name, size, limit):
+    """True for a file of an earlier message that is mounted only to be edited (ADR-252 §2.5).
+
+    A code file, and any text file of at most ``limit`` bytes: the prompt holds such a text,
+    so a question about it needs no files turn, which would take the web tools away.
+    """
+    suffix = file_suffix(name, code_files=True)
+    if suffix is None or file_suffix(name) is None:
+        return suffix is not None
+    return suffix in FILE_INLINE_SUFFIXES and size <= limit
+
+
+def file_code_inputs(attachments, conversation_ids=(), kept=None, code_files=False):
     """Build the files layout's inputs: this turn's attachments, then conversation files.
 
     ``conversation_ids`` are kept file ids from earlier turns, newest first. ``kept`` maps a
@@ -463,12 +525,13 @@ def file_code_inputs(attachments, conversation_ids=(), kept=None):
     the owner's (unknown, foreign or deleted): such an id is refused and counted. A third
     value is the store kind of a file the assistant created ("artifacts"). Without
     ``kept`` no kept file is listed. Duplicates, unsupported suffixes and files over the
-    per-file cap are skipped; a file that would pass the total byte cap is skipped and a
-    smaller later one may still fit. At most MAX_FILE_CODE_INPUTS are listed, under names
-    unique in the list.
+    per-file cap (as much as the app keeps) are skipped. There is no cap on the total: an
+    edit opens one of them, and a program run mounts what fits (``fitting_inputs``). At most
+    MAX_FILE_CODE_INPUTS are listed, under names unique in the list. ``code_files`` as in
+    ``file_suffix``.
     """
     inputs, seen, taken = [], set(), set()
-    inline = turn = conversation = refused = skipped = total = 0
+    inline = turn = conversation = refused = skipped = 0
     candidates = [(item, True) for item in attachments or ()]
     candidates += [(identifier, False) for identifier in conversation_ids or ()]
     for item, current in candidates:
@@ -498,16 +561,16 @@ def file_code_inputs(attachments, conversation_ids=(), kept=None):
                 continue
             name, size, *stored = found
             kind = stored[0] if stored else "files"
-            suffix = file_suffix(name)
+            suffix = file_suffix(name, code_files)
             if suffix is None or type(size) is not int or size <= 0:
                 skipped += 1
                 continue
             identifier = str(file_id)
         else:
-            suffix = file_suffix(name)
+            suffix = file_suffix(name, code_files)
             if (
                 suffix is None
-                or suffix not in FILE_INLINE_SUFFIXES
+                or suffix not in FILE_INLINE_SUFFIXES | PLAIN_TEXT_SUFFIXES
                 or type(content) is not str
             ):
                 skipped += 1
@@ -522,10 +585,9 @@ def file_code_inputs(attachments, conversation_ids=(), kept=None):
                 continue
             inline += 1
             identifier, size = f"{INLINE_PREFIX}{inline}", len(data)
-        if size > MAX_FILE_CODE_FILE_BYTES or total + size > MAX_FILE_CODE_BYTES:
+        if size > MAX_FILE_CODE_FILE_BYTES:
             skipped += 1
             continue
-        total += size
         label = unique_work_name(
             work_name(name, suffix, len(inputs) + 1, FILE_CODE_NAME_BYTES),
             taken,
@@ -544,6 +606,45 @@ def file_code_inputs(attachments, conversation_ids=(), kept=None):
     return FileCodeInputs(tuple(inputs), turn, conversation, refused, skipped)
 
 
+def fitting_inputs(inputs, code="", said="", limit=MAX_FILE_CODE_BYTES):
+    """Split the listed inputs into (those one run mounts together, those left out).
+
+    Room goes first to the files the program (``code``) names, then to this turn's files,
+    those the user's message (``said``) names and the rest; among equals the smaller file
+    first, so one large file does not keep several small ones out. Both keep the listed order.
+    """
+
+    def rank(item):
+        if item.name in code or item.id in code:
+            place = 0
+        elif not getattr(item, "earlier", False):
+            place = 1
+        else:
+            place = 3 - (item.name.casefold() in said.casefold())
+        return place, item.size
+
+    fit, total = set(), 0
+    for item in sorted(inputs, key=rank):
+        if total + item.size <= limit:
+            fit.add(item.id)
+            total += item.size
+    return (
+        tuple(item for item in inputs if item.id in fit),
+        tuple(item for item in inputs if item.id not in fit),
+    )
+
+
+def left_out_text(left):
+    """The files a run could not mount beside the others, with their sizes, or ""."""
+    if not left:
+        return ""
+    files = ", ".join(
+        f"{json.dumps(item.name, ensure_ascii=False)} ({item.size} bytes)"
+        for item in left
+    )
+    return f"Not mounted, too large to open beside the other files: {files}"
+
+
 def produced_input(row, taken):
     """Return a files-layout input for an artifact an earlier code.run stored, or None.
 
@@ -554,7 +655,7 @@ def produced_input(row, taken):
     that name. Only a name already listed gets a numbered plain name instead.
     """
     name = row.get("name") if isinstance(row, dict) else None
-    suffix = file_suffix(name)
+    suffix = file_suffix(name, code_files=True)
     size = row.get("size") if isinstance(row, dict) else None
     if suffix is None or type(size) is not int or size <= 0:
         return None

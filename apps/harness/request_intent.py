@@ -49,6 +49,81 @@ FILE_KINDS = {
     "in_chat": "it asks for the answer in the chat, or says that no file is wanted",
     "chat": "it only tells something, and asks for no file",
 }
+# What a message wants of a file that is in the conversation.
+CHANGE_KINDS = {
+    "change_file": "the file itself is to come back changed: something in it corrected, fixed, "
+    "added, deleted, replaced, renamed, moved, filled in or formatted, also when the message only "
+    "says what is wrong in it",
+    "new_file": "asks to make another file while the files here stay as they are: a Word, Excel, "
+    "PDF or slide file with a summary, a report, a letter, a list or a table drawn from them",
+    "about_file": "wants to know something: a summary, an explanation, a count, a check, a "
+    "comparison, what a part means, how one would change it, or its text rewritten, translated or "
+    "turned into something else as an answer in the chat",
+    "other": "is not about the file: a general question, thanks, small talk, another task",
+}
+# The end of the answer before a message: an offer stands there.
+BEFORE_CHARS = 600
+CHANGE_SCHEMA = {
+    "type": "object",
+    "properties": {"wants": {"type": "string", "enum": list(CHANGE_KINDS)}},
+    "required": ["wants"],
+    "additionalProperties": False,
+}
+CHANGE_QUESTION = (
+    "A user writes to an assistant that holds the user's files and can change them. Choose what "
+    "the message wants. Vietnamese may be typed without accents.\n"
+    + "\n".join(f"{kind}: {meaning}." for kind, meaning in CHANGE_KINDS.items())
+    + "\nassistant_before is the end of the assistant's last answer. Use it only to understand a "
+    "short message: one that agrees to a change offered there, or answers what was asked there "
+    "about a change, wants change_file."
+)
+# Whether a message after an answer waits for another one.
+NOTHING_KINDS = {
+    "nothing": "only thanks, praise, a greeting or a goodbye, or says that all is well or that "
+    "this is enough; the user waits for nothing more",
+    "something": "asks, orders or wants anything, agrees to an offer, answers a question of the "
+    "assistant, gives a fact, or says that something is wrong or missing",
+}
+NOTHING_SCHEMA = {
+    "type": "object",
+    "properties": {"wants": {"type": "string", "enum": list(NOTHING_KINDS)}},
+    "required": ["wants"],
+    "additionalProperties": False,
+}
+NOTHING_QUESTION = (
+    "Choose what a user's message to an assistant wants. Vietnamese may be typed without "
+    "accents. assistant_before is the end of the assistant's last answer; use it only to "
+    "understand a short message.\n"
+    + "\n".join(f"{kind}: {meaning}." for kind, meaning in NOTHING_KINDS.items())
+)
+# How many new files of one kind a message asks for.
+FILE_COUNTS = {
+    "one": "one new file, also when it draws on several files or subjects and has a part for "
+    "each of them: the number of sources says nothing about the number of new files",
+    "several": "separate new files, each to be opened or sent on its own, because the message "
+    "gives their number, names them one by one, or asks for one per person, month or source",
+}
+# What an answer without a file is, after the assistant was reminded to make one.
+UNMADE_KINDS = {
+    "promise": "the message orders a new file, or agrees to an offer of one, and the answer only "
+    "says that the file will be made, is being made or has been made, or writes in the chat what "
+    "belongs in the file, or is empty",
+    "asks": "the answer asks the user for something that the file needs, also without a question "
+    "mark: a name, a figure, a choice, a file to send again",
+    "not_made": "the answer says why there is no file: something is missing, cannot be read or "
+    "is not allowed",
+    "no_order": "the message does not order a file now: it asks how files are made, whether the "
+    "assistant can make one, what it costs, which kind is better or what went wrong with a file, "
+    "or it is about a file that exists already",
+}
+# Where the figures a program works with come from, on a turn with data files.
+FIGURE_SOURCES = {
+    "files": "the message asks for a value, a total, a comparison, a list or a chart of what these "
+    "files hold, by their name, their kind or their subject, or it goes on with such a request",
+    "elsewhere": "the message gives every figure it needs itself, or asks for something that is "
+    "in none of these files: a sum of its own numbers, an interest rate, a formula, a date, a "
+    "random draw",
+}
 # What has to be looked up before it is answered. Measured 2026-12-30: 7 of 10 questions about law
 # and 2 of 5 about studies were answered from memory, with repealed decrees and old amounts.
 LOOKUP_KINDS = {
@@ -367,6 +442,48 @@ async def wished_files(inference, text, names):
     return frozenset(wanted)
 
 
+def both_ends(text, most=MESSAGE_CHARS):
+    """A message as a question reads it: the start and the end of one that is too long.
+
+    People paste a passage and write the order before it or after it, never inside it.
+    """
+    if len(text) <= most:
+        return text
+    half = most // 2
+    return f"{text[:half]}\n[…]\n{text[-half:]}"
+
+
+def after(text, before):
+    """The data of a question about a message and the end of the answer before it."""
+    data = {"user_message": both_ends(text)}
+    if isinstance(before, str) and before.strip():
+        data["assistant_before"] = before.strip()[-BEFORE_CHARS:]
+    return data
+
+
+async def wants_change(inference, text, before=None):
+    """Whether a message wants a file of the conversation changed; None when nobody could tell.
+
+    ``before`` is the assistant's last answer: "Có, làm đi" says nothing without the offer.
+    """
+    answer = await ask(
+        inference, "change", CHANGE_QUESTION, CHANGE_SCHEMA, after(text, before)
+    )
+    wants = answer["wants"] if answer is not None else "-"
+    LOGGER.info("request_intent kind=change wanted=%s", wants)
+    return None if answer is None else wants == "change_file"
+
+
+async def asks_nothing(inference, text, before=None):
+    """Whether a message only thanks or takes leave; None when nobody could tell."""
+    answer = await ask(
+        inference, "nothing", NOTHING_QUESTION, NOTHING_SCHEMA, after(text, before)
+    )
+    nothing = None if answer is None else answer["wants"] == "nothing"
+    LOGGER.info("request_intent kind=nothing nothing=%s", nothing)
+    return nothing
+
+
 async def look_up(inference, text, earlier=""):
     """What a message needs looked up first, a LookUp, or None when it can be answered as it is.
 
@@ -405,6 +522,83 @@ async def wants_song(inference, text):
     wanted = answer is not None and answer["kind"] in ("change_song", "new_song")
     LOGGER.info("request_intent kind=song wanted=%s", wanted)
     return wanted
+
+
+async def needs_files(inference, text, names, before=None):
+    """Whether a message needs its data files for what it asks; None without an answer.
+
+    Asked after a program that opened none of them: "gửi 100 triệu, lãi 7%" needs no file of the
+    chat, a chart of the months does.
+    """
+    question = (
+        "An assistant ran a program for the user's message without opening any of the files of "
+        "the chat. Choose where the figures for the message come from.\n"
+        + "\n".join(f"{name}: {meaning}." for name, meaning in FIGURE_SOURCES.items())
+        + "\nassistant_before is the end of the assistant's last answer. Use it only for a short "
+        "message that goes on with it."
+    )
+    schema = {
+        "type": "object",
+        "properties": {"figures": {"type": "string", "enum": list(FIGURE_SOURCES)}},
+        "required": ["figures"],
+        "additionalProperties": False,
+    }
+    data = {**after(text, before), "files": [name[:120] for name in names]}
+    answer = await ask(inference, "figures", question, schema, data)
+    needed = None if answer is None else answer["figures"] == "files"
+    LOGGER.info("request_intent kind=figures files=%s", needed)
+    return needed
+
+
+async def wants_one_file(inference, text, kind, before=None):
+    """Whether the user asks for one ``kind`` file ("docx"), or None without an answer.
+
+    Asked when the model calls one document tool twice in a step: a Word file on two sources
+    came out as two nearly equal files (measured 2026-12-31). ``before`` is the assistant's
+    last answer: the files that "Có, làm đi" agrees to are counted there.
+    """
+    question = (
+        f"An assistant is about to make several new {kind} files for the user's message. "
+        "Choose how many the user asks for.\n"
+        + "\n".join(f"{name}: {meaning}." for name, meaning in FILE_COUNTS.items())
+        + "\nassistant_before is the end of the assistant's last answer. Use it only for a short "
+        "message that agrees to an offer there: the user then asks for the files of that offer."
+    )
+    schema = {
+        "type": "object",
+        "properties": {"new_files": {"type": "string", "enum": list(FILE_COUNTS)}},
+        "required": ["new_files"],
+        "additionalProperties": False,
+    }
+    answer = await ask(inference, "file_count", question, schema, after(text, before))
+    one = None if answer is None else answer["new_files"] == "one"
+    LOGGER.info("request_intent kind=file_count one=%s", one)
+    return one
+
+
+async def file_promised(inference, text, answer, before=None):
+    """Whether the user ordered a new file and ``answer`` only promises it; None if unknown.
+
+    The host then makes the file and drops the answer. Word lists took advice on how to make a
+    file, and the reason why there is none, for such a promise (review 2026-12-31).
+    """
+    question = (
+        "A user wrote to an assistant that can make files, and the assistant answered without "
+        "making one. Choose what holds for the message and the answer.\n"
+        + "\n".join(f"{name}: {meaning}." for name, meaning in UNMADE_KINDS.items())
+        + "\nassistant_before is the end of the assistant's answer before the message. Use it "
+        "only for a short message that agrees to an offer there."
+    )
+    schema = {
+        "type": "object",
+        "properties": {"kind": {"type": "string", "enum": list(UNMADE_KINDS)}},
+        "required": ["kind"],
+        "additionalProperties": False,
+    }
+    data = {**after(text, before), "answer": both_ends(answer.strip())}
+    said = await ask(inference, "file_unmade", question, schema, data)
+    LOGGER.info("request_intent kind=file_unmade is=%s", (said or {}).get("kind", "-"))
+    return None if said is None else said["kind"] == "promise"
 
 
 async def wished_music(inference, text):

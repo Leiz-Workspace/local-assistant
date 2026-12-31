@@ -110,7 +110,7 @@ def parser():
         type=Path,
         default=[],
         metavar="FILE",
-        help="text/code file, PDF or PNG/JPG/WEBP image; repeat up to 4 times",
+        help="text/code file, PDF or PNG/JPG/WEBP image; repeat up to 10 times",
     )
     chat.add_argument(
         "--history-policy",
@@ -238,7 +238,7 @@ def parser():
     attach.add_argument(
         "file",
         type=Path,
-        help="PDF, PNG/JPG/WEBP image, DOCX/XLSX/PPTX, Markdown or CSV file",
+        help="PDF, PNG/JPG/WEBP image, DOCX/XLSX/PPTX, text or code file",
     )
     attach.add_argument("-o", "--output", type=Path)
     assets = sub.add_parser(
@@ -429,7 +429,7 @@ def voice_command(client, args, *, stdin=None):
 
 
 def attach_command(client, args):
-    """Extract one PDF, image, Office, Markdown or CSV file through the server and print or save the text."""
+    """Extract one PDF, image, Office or text file through the server and print or save the text."""
     from apps.cli.attachments import document_notes, extract_document
     from apps.cli.voice import write_exclusive
 
@@ -854,6 +854,8 @@ def execute(args):
 
             print(terminal_logo())
         messages, carried, offset = [], [], 0
+        # The files of the turns answered so far; they stay with the conversation (ADR-252).
+        sent_files, told_files = [], set()
         while True:
             text = (
                 args.message
@@ -913,6 +915,16 @@ def execute(args):
                     )
                 elif policy.get("evicted_summary"):
                     body["history_policy"]["history_offset"] = offset
+            again = []
+            if sent_files:
+                from apps.cli.attachments import earlier_files, json_bytes
+
+                own = body.get("attachments") or []
+                again = earlier_files(
+                    sent_files, own, text, json_bytes(body), told_files
+                )
+                if again:
+                    body["earlier_files"] = again
             try:
                 # A /tool turn gets the tool's bound on top of the answer's, like `aevra <tool>`;
                 # a plain turn gets the agent loop's bound, which covers its creation tools.
@@ -952,11 +964,16 @@ def execute(args):
                 continue
             if args.message is not None:
                 return result
+            sent_files += body.get("attachments") or []
             answer = result["result"]["choices"][0]["message"]["content"]
             # Model text may quote fetched pages or files, so it must not drive the terminal.
             print(terminal_text(answer))
             # Files an agent step or a /tool command stored this turn, as `aevra <tool>` names them.
             for note in artifact_notes(result.get("artifacts") or []):
+                print(terminal_text(note), file=sys.stderr)
+            from apps.cli.attachments import unread_note
+
+            if note := unread_note(result.get("context"), again, told_files):
                 print(terminal_text(note), file=sys.stderr)
             if policy is not None:
                 receipt = result.get("context", {}).get("history_policy", {})

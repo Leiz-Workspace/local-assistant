@@ -103,7 +103,8 @@ Body:
 | `messages` | có | Toàn bộ hội thoại, cũ trước mới sau, tối đa 256 tin. `role` là `system`, `user` hoặc `assistant` |
 | `preset` | không | `fast` (nhanh, không suy luận), `balanced` (mặc định, suy luận trước câu trả lời cuối), `deep` (suy luận sâu, lâu hơn) |
 | `stream` | không | `false`: trả một JSON có sẵn cả câu (như mục 3.2); `true`: trả stream. Bỏ trống thì `/chat/stream` trả stream, `/chat` trả JSON |
-| `attachments` | không | Tối đa 4 file đã trích theo mục 3.4 |
+| `attachments` | không | Tối đa 10 file đã trích theo mục 3.4, tổng 192 KiB |
+| `earlier_files` | không | File của các lượt trước, để câu hỏi sau vẫn dùng được (mục 3.4) |
 | `conversation_id`, `turn_id` | không | UUID của app để đối chiếu log; không đi vào prompt |
 
 Phản hồi là Server-Sent Events. Mỗi khung gồm một dòng `event:` (có thể không có) và một dòng `data:`; các khung cách nhau bằng một dòng trống.
@@ -157,6 +158,29 @@ Kết quả có `name`, `content` (văn bản đã trích), `file_id`, `page_cou
 ```
 
 `content` của mỗi file tối đa 65 536 ký tự. Văn bản dài hơn chỉ được trích phần đầu, kèm `truncated: true`.
+
+`attachments` chỉ có tác dụng ở lượt đó. Để hỏi tiếp về file ở các lượt sau, gửi lại nó trong `earlier_files`, mới nhất trước, tối đa 10 file và 32 KiB cộng lại. File dài hơn thì chỉ gửi phần đầu và thêm `"cut": true`; để `content` rỗng nếu chỉ cần nhắc tên:
+
+```json
+"earlier_files": [{"name": "hop-dong.pdf", "content": "<phần đầu>", "file_id": "<file_id>", "cut": true}]
+```
+
+Quá 32 KiB thì lỗi `earlier_files_too_large`; sai dạng thì lỗi `earlier_files_invalid`. Khi file quá dài để đọc hết, `event: context` có `shortened` với số thứ tự các file chỉ được đọc phần đầu.
+
+Với file của lượt trước, `event: context` có thể có `earlier_unread`, liệt kê các file nên báo cho người dùng:
+
+```json
+"earlier_unread": [{"index": 0, "shown": "part", "kept": true, "named": true}]
+```
+
+| Trường | Ý nghĩa |
+|---|---|
+| `index` | Vị trí của file trong `earlier_files` đã gửi |
+| `shown` | `none`: câu trả lời không đọc chữ nào của file; `part`: chỉ đọc phần đầu |
+| `kept` | Có và bằng `true` khi máy chủ còn giữ file, không cần gửi lại |
+| `named` | Có và bằng `true` khi tin nhắn nêu tên file, hoặc câu trả lời dựa vào file |
+
+Trường này không có mặt khi không có gì cần báo. File đã báo cho người dùng rồi thì gửi kèm `"told": true` ở lượt sau, để máy chủ không báo lại khi tin nhắn không nhắc đến file đó.
 
 - `GET /files`: danh sách file đã gửi, kèm `used_bytes` và `quota_bytes`.
 - `GET /files/{id}`: thông tin một file.
