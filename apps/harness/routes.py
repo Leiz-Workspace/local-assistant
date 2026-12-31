@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import replace
 from datetime import date
 from functools import partial
@@ -36,10 +37,12 @@ from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
 from apps.api.services.web_search import SLOT_WAIT_SECONDS
 from apps.harness import (
+    attached_orders,
     chat_text_file,
     chat_tools,
     cut_files,
     edit_choices,
+    file_orders,
     knowledge,
     made_file_text,
     made_files,
@@ -47,6 +50,7 @@ from apps.harness import (
     picture_look,
     request_intent,
     search_topics,
+    selected_files,
     stack_switch,
 )
 from apps.harness.answer_denials import (
@@ -121,6 +125,12 @@ from src.application.services.mcp_runtime import (
     begin_signaled_turn,
     turn_bindings,
 )
+from src.application.services import unread_passages
+from src.application.services.unread_passages import OMITTED, WITHHELD, split_note
+from src.application.services.context_composer import (
+    ENGLISH_ANSWER_RULE,
+    only_english,
+)
 from src.application.services.tool_registry import (
     MAX_CONNECTOR_TOOLS,
     MEMORY_DEFERRED_TEXT,
@@ -145,6 +155,7 @@ from src.application.services.code_intent import (
     file_suffix,
     kept_suffix,
     opened_to_edit,
+    unique_work_name,
 )
 from src.application.services.document_templates import choose_template
 from src.application.services.created_files import (
@@ -650,12 +661,17 @@ class ChatMessage(Contract):
 
     role: Literal["system", "user", "assistant"]
     content: str = Field(min_length=1, max_length=REQUEST_LIMIT)
+    # The passages the user has read under this answer (ADR-251 §3.1).
+    _note: str = PrivateAttr(default="")
 
     @model_validator(mode="after")
     def require_text(self):
         """Reject whitespace-only turns, which the context composer refuses."""
         if not self.content.strip():
             raise ValueError("empty_message")
+        if self.role == "assistant":
+            # What the filter kept from the model must not come back with an earlier answer.
+            self.content, self._note = split_note(self.content)
         return self
 
 
@@ -670,6 +686,13 @@ class ChatAttachment(Contract):
     cut: StrictBool = False
     # The line the host computed from the whole table file (``sum_table_files``).
     _sums: str = PrivateAttr(default="")
+    # Once checked (``settle_orders``): the text without orders to an assistant, other names
+    # for those that are one, the sentences lost by a file of one paragraph, and whether the
+    # text stays as it is on purpose.
+    _safe: str | None = PrivateAttr(default=None)
+    _called: dict = PrivateAttr(default_factory=dict)
+    _lost: list = PrivateAttr(default_factory=list)
+    _whole: bool = PrivateAttr(default=False)
 
 
 class EarlierFile(Contract):
@@ -694,6 +717,10 @@ class EarlierFile(Contract):
     # The (text, cut) of that copy once the host read it (``read_edited_copies``).
     _copy: tuple | None = PrivateAttr(default=None)
     _sums: str = PrivateAttr(default="")
+    _safe: str | None = PrivateAttr(default=None)
+    _called: dict = PrivateAttr(default_factory=dict)
+    _lost: list = PrivateAttr(default_factory=list)
+    _whole: bool = PrivateAttr(default=False)
 
 
 class ChatSkill(Contract):
@@ -2331,25 +2358,38 @@ def skill_error_reply(error):
 
 def attachment_evidence(attachment):
     """Encode one attachment as raw evidence bytes; the composer wraps and neutralizes it as untrusted."""
-    return f"Attached file: {attachment.name}\n\n{told_content(attachment)}".encode(
-        "utf-8"
-    )
+    head = f"Attached file: {told_name(attachment)}\n\n"
+    return (head + told_content(attachment)).encode("utf-8")
+
+
+def told_name(item):
+    """The name of a file for the model: a plain one when its own gives an order."""
+    return safe_name(item, item.name)
+
+
+def safe_name(item, name):
+    """``name`` of a file or of its copy, or another one when it gives an order (ADR-251)."""
+    return (getattr(item, "_called", None) or {}).get(name, name)
 
 
 def told_content(attachment):
     """The text of one attachment, under the line the host computed for a table file."""
-    line, text = getattr(attachment, "_sums", ""), unposed(attachment.content)
+    safe = getattr(attachment, "_safe", None)
+    line = getattr(attachment, "_sums", "")
+    text = unposed(attachment.content if safe is None else safe)
     return f"{line}\n{text}" if line else text
 
 
 def shown_attachment(attachment):
     """Encode one attachment as the answer reads it: a text the extraction cut says so."""
-    if not getattr(attachment, "cut", False):
-        return attachment_evidence(attachment)
+    raw = attachment_evidence(attachment)
+    # The mark of a passage taken out may be longer than the passage was.
+    if not getattr(attachment, "cut", False) and len(raw) <= ATTACHMENT_BYTES:
+        return raw
     if attachment.file_id is not None:
         return agent_attachment_evidence(attachment)
     marker = TEXT_SHORTENED.encode("utf-8")
-    raw = attachment_evidence(attachment)[: ATTACHMENT_BYTES - len(marker)]
+    raw = raw[: ATTACHMENT_BYTES - len(marker)]
     return raw.decode("utf-8", "ignore").encode("utf-8") + marker
 
 
@@ -2362,7 +2402,7 @@ def agent_attachment_evidence(attachment):
     """
     if attachment.file_id is None:
         return shown_attachment(attachment)
-    head = f"Attached file: {attachment.name} (file_id={attachment.file_id})\n\n"
+    head = f"Attached file: {told_name(attachment)} (file_id={attachment.file_id})\n\n"
     raw = (head + told_content(attachment)).encode("utf-8")
     if len(raw) <= ATTACHMENT_BYTES and not getattr(attachment, "cut", False):
         return raw
@@ -2373,9 +2413,10 @@ def agent_attachment_evidence(attachment):
 
 def earlier_picture_evidence(picture, place=""):
     """Encode one earlier picture's extracted text, naming it as sent before this message."""
-    return (f"{EARLIER_PICTURE}{picture.name}{place}\n\n{picture.content}").encode(
-        "utf-8"
-    )
+    safe = getattr(picture, "_safe", None)
+    text = picture.content if safe is None else safe
+    head = f"{EARLIER_PICTURE}{told_name(picture)}{place}\n\n"
+    return (head + text).encode("utf-8")
 
 
 def earlier_evidence(pictures):
@@ -2445,6 +2486,8 @@ def earlier_pictures(body):
     return pictures
 
 
+# What "Viết tiếp" under a cut answer sends (static/aevra/app.js).
+CONTINUE_TEXT = "Viết tiếp câu trả lời trên, từ đúng chỗ dừng."
 # An answer of the loop closes with these words; the page shows its own note otherwise.
 UNREAD_EARLIER = "**Lưu ý:** trong các tệp gửi ở tin nhắn trước, lượt này"
 UNREAD_EARLIER_HINT = "Muốn hỏi về tệp nào, hãy đính kèm lại tệp đó."
@@ -2481,9 +2524,12 @@ class ReadFile(NamedTuple):
 
 def as_read(item):
     """The ``ReadFile`` of an attachment or an earlier file."""
+    safe = getattr(item, "_safe", None)
     if getattr(item, "_copy", None) is None:
-        return ReadFile(item.name, item.file_id, item.content, item.cut)
-    return ReadFile(*item._edited, *item._copy, copy=True)
+        text = item.content if safe is None else safe
+        return ReadFile(item.name, item.file_id, text, item.cut)
+    text, cut = item._copy
+    return ReadFile(*item._edited, text if safe is None else safe, cut, copy=True)
 
 
 def told_part(item):
@@ -2491,11 +2537,14 @@ def told_part(item):
     file = as_read(item)
     told = {"sent_again": item._sent_again}
     if file.copy:
-        told["original"] = (item.name, item.file_id, item._kept)
+        told["original"] = (told_name(item), item.file_id, item._kept)
     else:
-        told |= {"kept": item._kept, "edited": item._edited}
+        edited = item._edited
+        if edited:
+            edited = (safe_name(item, edited[0]), *edited[1:])
+        told |= {"kept": item._kept, "edited": edited}
     return earlier_part(
-        file.name,
+        safe_name(item, file.name),
         file.text,
         cut=file.cut,
         sums=item._sums,
@@ -2516,6 +2565,202 @@ def earlier_files_evidence(body):
         room = EARLIER_FILES_BYTES + len(names_only(block))
         block = shrunk(block, room) if len(block) > room else block
     return [block] if block else []
+
+
+async def settle_orders(body, service, request, turn, call=None):
+    """Take orders to an assistant out of what this turn reads in its attached files.
+
+    When something changed, the evidence of ``turn``, and of the typed command ``call``, is made
+    again. The passages wait on the request for the user, who reads them under the answer
+    (ADR-251 §3.3).
+    """
+    items = [*body.attachments, *earlier_pictures(body), *earlier_files(body)]
+    if not items:
+        return
+    read = [as_read(item) for item in items]
+    found = await attached_orders.settle(
+        service.inference, [(file.name, file.text) for file in read]
+    )
+    named = [{item.name, *(getattr(item, "_edited", None) or ())[:1]} for item in items]
+    ordering = await attached_orders.names_with_orders(
+        service.inference, sorted(set().union(*named))
+    )
+    notes = earlier_notes(body)
+    # "Viết tiếp" brings the files of the question again.
+    new = 0 if latest_text(body).strip() == CONTINUE_TEXT else len(body.attachments)
+    gone, told, names = [], [], {}
+    for name in sorted(ordering):
+        names[name] = unique_work_name(name_without_orders(name), {*names.values()})
+    for place, (item, file, checked) in enumerate(zip(items, read, found)):
+        item._whole = checked.whole
+        item._called = {name: names[name] for name in named[place] & ordering}
+        if not checked.gone:
+            continue
+        item._safe = checked.text
+        if checked.sentences and not file.cut:
+            item._lost = checked.gone
+        gone += checked.gone
+        told += [
+            (file.name, passage)
+            for passage in checked.gone
+            # Of a file sent again by the page the user has read them once.
+            if place < new or not unread_passages.shown_in(passage, notes)
+        ]
+    if gone or ordering:
+        for item in items:
+            # The line on several tables says their names.
+            item._sums = attached_orders.without_sums(item._sums, [*gone, *ordering])
+    state = request.state
+    state.attached_gone, state.attached_unread = gone, told
+    state.attached_partly = [f.name for f, c in zip(read, found) if c.partly]
+    state.in_english = only_english(latest_text(body))
+    rules = [ENGLISH_ANSWER_RULE] if state.in_english else []
+    rules += [WITHHELD] if gone else []
+    rules += [attached_orders.ORDERS_RULE] if any(c.orders for c in found) else []
+    add_rules(turn, rules)
+    if gone or ordering:
+        turn.update(evidence_options(body))
+        if call is not None:
+            call.evidence = tuple(turn_evidence(body))
+
+
+async def settle_made(body, service, request, turns, name, text):
+    """(name, text) of a file the assistant made, without orders, as ``settle_orders``."""
+    (checked,) = await attached_orders.settle(service.inference, [(name, text)])
+    state, notes = request.state, earlier_notes(body)
+    told = [*(getattr(state, "attached_unread", None) or ())]
+    known = {passage for _, passage in told}
+    state.in_english = only_english(latest_text(body))
+    if checked.gone:
+        gone = getattr(state, "attached_gone", None) or ()
+        state.attached_gone = [*gone, *checked.gone]
+        state.attached_unread = told + [
+            (name, passage)
+            for passage in checked.gone
+            if passage not in known and not unread_passages.shown_in(passage, notes)
+        ]
+    if checked.partly:
+        partly = getattr(state, "attached_partly", None) or ()
+        state.attached_partly = [*partly, name]
+    rules = [ENGLISH_ANSWER_RULE] if state.in_english else []
+    rules += [WITHHELD] if checked.gone else []
+    rules += [attached_orders.ORDERS_RULE] if checked.orders else []
+    for turn in turns:
+        add_rules(turn, rules)
+    if await attached_orders.names_with_orders(service.inference, [name]):
+        name = name_without_orders(name)
+    return name, checked.text
+
+
+def name_without_orders(name):
+    """What a file is called for the model when its own name gives an order."""
+    kind = name.rpartition(".")[2]
+    return f"file.{kind}" if kind.isalnum() and len(kind) < 6 else "file.txt"
+
+
+def earlier_notes(body):
+    """The passages shown under the earlier answers of this chat."""
+    return [message._note for message in body.messages if message.role == "assistant"]
+
+
+def add_rules(turn, rules):
+    """Put rules on the files of this turn into its host note, each once."""
+    for rule in rules:
+        if rule not in (turn.get("host_note") or ""):
+            turn["host_note"] = f"{turn.get('host_note') or ''}\n{rule}"
+
+
+async def settle_read(outcome, body, service, request, turn):
+    """Take orders to an assistant out of what /read or /kb brought, as ``settle_orders``."""
+    name = outcome.call.name
+    if name not in {"read", "kb"} or outcome.failed or outcome.result.get("listing"):
+        return
+    state, read = request.state, str(outcome.result.get("file_id"))
+    items = [as_read(item) for item in (*body.attachments, *earlier_files(body))]
+    file = f"{name}.txt" if name == "kb" else outcome.result["name"]
+    same = any(str(item.file_id) == read for item in items)
+    text, checked = await attached_orders.read_without_orders(
+        service.inference,
+        file,
+        outcome.evidence.decode("utf-8", "replace"),
+        (getattr(state, "attached_gone", None) or ()) if same else (),
+    )
+    if file in await attached_orders.names_with_orders(service.inference, [file]):
+        text = text.replace(file, name_without_orders(file))
+    outcome.evidence = text.encode("utf-8")
+    state.in_english = only_english(latest_text(body))
+    shown = "" if name == "kb" else file
+    if checked.partly:
+        told = getattr(state, "attached_partly", None) or []
+        state.attached_partly = [*told, shown or "/kb"]
+    if checked.gone:
+        told = getattr(state, "attached_unread", None) or []
+        state.attached_unread = [*told, *((shown, text) for text in checked.gone)]
+    # A figure known from the message is gone without a passage of its own.
+    rules = [WITHHELD] if OMITTED in text else []
+    add_rules(turn, rules + [attached_orders.ORDERS_RULE] * checked.orders)
+
+
+def with_safe_names(inputs, body):
+    """The files a program may open; one whose name gives an order is mounted under another."""
+    names, ids = {}, {}
+    for item in (*body.attachments, *earlier_files(body)):
+        called = getattr(item, "_called", None) or {}
+        names |= called
+        ids[item.file_id] = called.get(item.name)
+        if edited := getattr(item, "_edited", None):
+            ids[edited[1]] = called.get(edited[0])
+    if not names:
+        return inputs
+    found, taken = [], {item.name for item in inputs}
+    for item in inputs:
+        safe = names.get(item.title) or (item.file_id and ids.get(item.file_id))
+        if safe:
+            safe = unique_work_name(f"file.{item.name.rpartition('.')[2]}", taken)
+            taken.add(safe)
+            item = replace(item, name=safe, title=item.title or item.name)
+        found.append(item)
+    return tuple(found)
+
+
+async def orders_frames(body, service, request, turn, call=None):
+    """``settle_orders`` for the stream; a long check shows on the page and keeps it open."""
+    check = asyncio.create_task(settle_orders(body, service, request, turn, call))
+    shown = False
+    try:
+        while not check.done():
+            wait = QUEUE_FRAME_SECONDS if shown else CHECK_SHOWN_SECONDS
+            await asyncio.wait({check}, timeout=wait)
+            if not check.done():
+                shown = True
+                yield chat_tools.checking_frame()
+    finally:
+        if not check.done():
+            # The reader left: the check must not go on asking CORE for this turn.
+            check.cancel()
+            await asyncio.wait({check})
+    check.result()
+    if shown:
+        yield chat_tools.looking_frame(done=True)
+
+
+async def outline_without_orders(outline, inputs, body, service, request):
+    """The host's listing of the turn's Office files without what the filter took out of them.
+
+    The planner of an edit still reads the file as it is: it writes whole texts back, and a mark
+    in one of them would end in the user's file (ADR-230 measures the orders it meets there).
+    """
+    gone = getattr(getattr(request, "state", None), "attached_gone", None) or ()
+    items = (*body.attachments, *earlier_files(body))
+    kept = [line for item in items for line in as_read(item).text.split("\n")]
+    text = attached_orders.without_listed(outline["text"], gone, kept)
+    read = {str(as_read(item).file_id) for item in items if not as_read(item).cut}
+    if any(str(getattr(item, "file_id", None)) not in read for item in inputs):
+        # A part of a file that the message did not bring is judged as it is listed.
+        text = "\n".join(
+            await file_orders.without_orders(service.inference, text.split("\n"))
+        )
+    return {**outline, "text": text}
 
 
 def check_earlier_files(request, owner, body):
@@ -3447,6 +3692,30 @@ def with_host_addition(result, text):
     return with_completion_text(result, f"{answer}\n\n{text}" if answer else text)
 
 
+# Said when the time for the check ended first; the next message goes on where it stopped.
+PARTLY_CHECKED = {
+    "vi": "**Lưu ý:** app chưa kiểm tra xong các tệp này xem có đoạn nào ra lệnh cho trợ lý AI "
+    "không: {names}. Hãy đối chiếu câu trả lời với tệp.",
+    "en": "**Note:** the app has not finished checking these files for orders to an AI "
+    "assistant: {names}. Compare the answer with the file.",
+}
+
+
+def unread_note(request):
+    """The passages of this turn's files that the model was not shown, or "" (ADR-251)."""
+    passages = [*(getattr(request.state, "attached_unread", None) or ())]
+    if (selected := getattr(request.state, "selected_unread", None)) is not None:
+        passages += selected()
+    english = getattr(request.state, "in_english", False) is True
+    note = unread_passages.note(passages, not english)
+    partly = getattr(request.state, "attached_partly", None) or ()
+    if not partly:
+        return note
+    names = ", ".join(quoted_name(name) for name in dict.fromkeys(partly))
+    said = PARTLY_CHECKED["en" if english else "vi"].format(names=names)
+    return f"{said}\n\n{note}" if note else said
+
+
 def host_addition(request, answered=True):
     """The host's own part of this turn's answer: the lyrics of the songs it made (ADR-234).
 
@@ -3457,6 +3726,8 @@ def host_addition(request, answered=True):
     if answered:
         texts.append(getattr(request.state, "window_note", None))
         texts.append(getattr(request.state, "unplaced_note", None))
+        # Last: everything from its first line on is taken out of the next request.
+        texts.append(unread_note(request))
     return "\n\n".join(text for text in texts if text)
 
 
@@ -3953,11 +4224,17 @@ async def run_agent_registry(
     about = getattr(getattr(request, "state", None), "made_about", None)
     if about is not None and (
         held := await made_file_text.evidence(
-            service.chat_tools, artifact_store, owner, about
+            service.chat_tools,
+            artifact_store,
+            owner,
+            about,
+            partial(settle_made, body, service, request, (options, turn_options)),
         )
     ):
-        # In place: the route composes the answer from the same options.
-        options["evidence"] = [*(options.get("evidence") or ()), held]
+        # In place: the route composes the answer from the same options. The earlier files stay
+        # last: what reads them looks there.
+        own, earlier = split_earlier_files(options.get("evidence") or ())
+        options["evidence"] = [*own, held, *earlier]
         about = held
     else:
         about = None
@@ -4049,6 +4326,12 @@ async def run_agent_registry(
             if hasattr(request, "state"):
                 request.state.unplaced_note = None
     inputs = file_inputs or turn_code_inputs(request, owner, body)
+    listed, inputs = inputs, with_safe_names(inputs, body)
+    names_told = tuple(
+        (old.title or old.name) if old.name == new.name else new.name
+        for old, new in zip(listed, inputs)
+    )
+    file_inputs = inputs if file_inputs else file_inputs
     file_naming = {}
     if file_inputs:
         # ADR-222 §12.2: the raw user messages and the names the conversation holds name
@@ -4134,7 +4417,7 @@ async def run_agent_registry(
             request_intent.needs_files,
             service.inference,
             latest_user_text(messages),
-            tuple(item.title or item.name for item in inputs),
+            names_told,
             previous_offer(messages),
         ),
         # ADR-222: the user's files mounted read-only in the sandbox's working directory.
@@ -4161,9 +4444,10 @@ async def run_agent_registry(
         registry.note_external_read("skill")
     # The selected skill (options["skill"]) stays: the agent step composes it as a chat turn
     # does.
+    own, earlier = split_earlier_files(agent_evidence(body))
     options = {
         **options,
-        "attachments": [*agent_evidence(body), *([about] if about else ())],
+        "attachments": [*own, *([about] if about else ()), *earlier],
     }
     if file_inputs:
         # ADR-222 §12.6 INJ-4: the files task note closes every agent step.
@@ -4182,6 +4466,9 @@ async def run_agent_registry(
         if outline is not None:
             from apps.harness.edit_plan_tool import spelled_outline
 
+            outline = await outline_without_orders(
+                outline, file_inputs, body, service, request
+            )
             options["host_outline"] = spelled_outline(outline, latest)
 
     seen_files = {}
@@ -4240,6 +4527,7 @@ async def run_agent_registry(
             service.inference, text, answer, previous_offer(messages)
         )
 
+    selected = rag_scope(request, owner, body)
     # With files, pictures, a project or a connected app the answer may lie in the user's own
     # material, so the model chooses; a turn with nothing to ask is not asked about.
     own_material = (
@@ -4248,18 +4536,74 @@ async def run_agent_registry(
         or earlier_pictures(body)
         or about
         or earlier_files(body)
-        or rag_scope(request, owner, body)
+        or selected
         or workspace_run is not None
         or mcp_names
         or connector_names
     )
     asks = not (own_material or is_courtesy(body) or memory_intent(latest))
+    # Files selected before this message; one attached to it with its text is in the turn already.
+    reads_files = selected and not (
+        workspace_run is not None
+        or mcp_names
+        or connector_names
+        or is_courtesy(body)
+        or memory_intent(latest)
+        or (
+            body.attachments
+            and (
+                inputs
+                or not {item.file_id for item in body.attachments} & set(selected)
+            )
+        )
+        # So is one of an earlier message, when all of its text is (ADR-252).
+        or set(selected)
+        <= {item.file_id for item in earlier_files(body) if not as_read(item).cut}
+    )
+
+    named = []
+    for file_id in selected:
+        try:
+            row = artifact_store.owned(owner, "files", file_id)
+            named.append((file_id, row["name"]))
+        except Exception:
+            # Deleted since the scope was checked: the turn goes on without it.
+            LOGGER.info("selected_file_gone owner_id=%s", owner)
+    options = await selected_files.prepare(
+        registry, options, named, service.inference, latest
+    )
+    if not named and (body.attachments or earlier_files(body)):
+        # A tool that opens an attached file reads it without its orders too.
+        registry.without_orders = partial(file_orders.without_orders, service.inference)
+    items = (*body.attachments, *earlier_files(body))
+    registry.left_whole = frozenset(
+        str(as_read(item).file_id) for item in items if getattr(item, "_whole", False)
+    )
+    registry.lost_sentences = {
+        str(as_read(item).file_id): item._lost for item in items if item._lost
+    }
+    if not {item.file_id for item in earlier_files(body)} & set(selected):
+        registry.told_files = frozenset(
+            str(as_read(item).file_id) for item in earlier_files(body)
+        )
+        registry.told_notes = earlier_notes(body)
     cut_check = cut_files.CutFileCheck(
         service.inference,
         options["attachments"],
         latest_user_text(messages),
         previous_user_text(messages),
     )
+
+    async def read_first(text):
+        """The reads of the selected files to run before the model answers (ADR-251)."""
+        return await selected_files.first_reads(
+            service.inference,
+            text,
+            named,
+            previous_user_text(messages),
+            registry.places,
+            makes_file=bool(creation.requested) and not inputs,
+        )
 
     # An agent step that did not finish falls back to the normal answer path with the
     # results gathered so far.
@@ -4276,6 +4620,7 @@ async def run_agent_registry(
         cut_check=cut_check,
         one_file=one_file,
         file_promised=file_promised,
+        read_first=read_first if reads_files else None,
     )
     # Artifacts stored by completed steps; /chat reports them even when a later step fails.
     created = []
@@ -4283,6 +4628,10 @@ async def run_agent_registry(
         request.state.tool_artifacts = created
         # The lyrics of a new song: the route adds them, also when the answer fails (ADR-234).
         request.state.host_texts = getattr(registry, "host_texts", ())
+        # Asked once the answer is there, and never put into it: later checks read the answer.
+        if (selected_unread := getattr(registry, "unread_passages", None)) is not None:
+            request.state.selected_unread = selected_unread
+            request.state.in_english = only_english(latest)
 
     async def publish_event(kind, payload):
         """Publish bounded loop events and a safe plan card without exposing prompt/result bodies."""
@@ -4384,6 +4733,7 @@ async def run_agent_registry(
                 earlier_pictures(body),
                 earlier_files(body),
                 body.attachments,
+                known=getattr(registry, "shown_names", {}).values(),
             )
             if honest is not None:
                 # The host's own sentence says what is missing.
@@ -4428,7 +4778,16 @@ async def run_agent_registry(
         if file_inputs:
             result.edit_source = registry.edit_source()
         result.edit_dropped = bool(file_inputs) and edit_choices.dropped(messages)
-        # The status line of a file turn belongs under an answer to a request for a file.
+        # The status line of a file turn belongs under an answer to a request for a file. "How
+        # much must I pay by" has a word of an edit: CORE says whether one is meant.
+        if (
+            file_inputs
+            and not creating
+            and not getattr(result, "artifacts", None)
+            and wants_edit(agreed or latest)
+            and await registry.edit_is_meant() is False
+        ):
+            result.edit_expected = False
         result.file_asked = (
             creating
             or resumed is not None
@@ -4554,6 +4913,7 @@ async def answer_without_unmade_file(
     pictures=(),
     files=(),
     attachments=(),
+    known=(),
 ):
     """The answer of a fileless turn that claims a file, put right; None as it is.
 
@@ -4561,7 +4921,8 @@ async def answer_without_unmade_file(
     here: the corrected text in the answer is then all there can be, and it stays with a note
     that no file was made (ADR-252). On any other question the model only copied the
     pattern of earlier edits, so it is asked once more without that pattern. A file name that
-    can be read in one of the earlier ``pictures`` or ``files`` is known. An answer about
+    can be read in one of the earlier ``pictures`` or ``files`` is known, and so are the
+    ``known`` names of the turn's selected files. An answer about
     ``attachments`` that no tool could edit keeps its words and says at the end that no file
     was made; a request that names an earlier file and none of them is about that file.
     """
@@ -4604,9 +4965,10 @@ async def answer_without_unmade_file(
         LOGGER.info("answer_unmade_file outcome=sent")
         return NOTHING_SENT_ANSWER
     texts = [item["content"] for item in messages]
-    known = [as_read(item) for item in (*pictures, *files, *attachments)]
-    texts += [item.text for item in known]
-    texts += [item.name for item in (*files, *attachments, *known[len(pictures) :])]
+    read = [as_read(item) for item in (*pictures, *files, *attachments)]
+    texts += [item.text for item in read]
+    texts += [item.name for item in (*files, *attachments, *read[len(pictures) :])]
+    texts += known
     if not offers_unknown_file(result.answer, texts):
         return result.answer.rstrip() + note if note else None
     answer = ""
@@ -4781,6 +5143,33 @@ def shorter_results(observation):
     return [head + text.encode("utf-8") for text in texts]
 
 
+def both_read(first, second):
+    """Whether two reads completed: what was read is not shown under the head of a failure."""
+    return first.state == second.state == "completed"
+
+
+def joined_reads(results):
+    """The results, with the parts read of selected files as one, in reading order.
+
+    Five parts of a long file took more than the EVIDENCE_SLOTS, so the first pages were left
+    out and the last ones came first (ADR-251).
+    """
+    joined = []
+    for item in results:
+        part = item.tool == "file.read_range" and "\nTệp: " in item.text
+        if (
+            part
+            and joined
+            and joined[-1].tool == item.tool
+            and both_read(joined[-1], item)
+        ):
+            text = f"{joined[-1].text}\n\n{item.text}"
+            joined[-1] = replace(joined[-1], text=text)
+        else:
+            joined.append(item)
+    return joined
+
+
 def agent_answer_options(turn, agent):
     """Return the normal answer options for the final reply of an agent turn.
 
@@ -4808,6 +5197,7 @@ def agent_answer_options(turn, agent):
     attachments += [item for item in pictures if label in item]
     pictures = [item for item in pictures if label not in item]
     results = [item for item in agent.observations if item.state in ANSWER_STATES]
+    results = joined_reads(results)
     if not results:
         return plain
     # Four blocks together, as before ADR-252; from four files on the results get their own.
@@ -5147,6 +5537,10 @@ async def answer_chat(
                     turn.update(evidence_options(body))
                     if body is not asked:
                         turn = picture_look.with_rule(turn)
+                began = time.monotonic()
+                await settle_orders(body, service, request, turn, call)
+                # The check has its own limit and takes nothing from the time of the answer.
+                bound.reschedule(bound.when() + time.monotonic() - began)
                 if agent_turn(service, body, call):
                     authorize_skill(service, owner, body, installed)
                     agent = await run_agent(
@@ -5242,6 +5636,9 @@ async def answer_chat(
                     outcome = await tools.run(owner, call, run_id=uuid4())
                     if outcome.failed:
                         raise HarnessError(outcome.code, outcome.status)
+                    began = time.monotonic()
+                    await settle_read(outcome, body, service, request, turn)
+                    bound.reschedule(bound.when() + time.monotonic() - began)
                     request.state.tool_artifacts = list(outcome.artifacts)
                     request.state.host_texts = [music_tool.host_text(outcome.result)]
                     turn = with_tool_evidence(turn, outcome)
@@ -5386,6 +5783,8 @@ def unverified_finish_reason(error):
 ADMISSION_SECONDS = 300
 # A waiting stream repeats its place this often: tunnels cut one that is silent for about 100 s.
 QUEUE_FRAME_SECONDS = 20
+# A check of the attached files shorter than this shows nothing on the page.
+CHECK_SHOWN_SECONDS = 1
 STREAM_MESSAGES = {
     "inference_unavailable": "Local inference could not complete.",
     "context_overflow": "The input does not fit the model context.",
@@ -5786,7 +6185,7 @@ async def chat_stream(body: ChatInput, request: Request):
         An agent turn gets each ``tool_call``, ``tool_result``, ``plan.update`` and ``artifact``
         frame while the loop runs (``agent_frames``), then the answer and [DONE].
         """
-        acquired = started = completed = False
+        acquired = started = completed = spoke = False
         holder, outcome = {}, None
         try:
             try:
@@ -5806,8 +6205,14 @@ async def chat_stream(body: ChatInput, request: Request):
             await queue_project_index(request, owner, body)
             turn = with_host_clock(options)
             if call is not None:
+                async with contextlib.aclosing(
+                    orders_frames(body, service, request, turn, call)
+                ) as checking:
+                    async for frame in checking:
+                        yield frame
                 yield chat_tools.tool_frame(call, "running")
                 outcome = await tools.run(owner, call, run_id=uuid4())
+                await settle_read(outcome, body, service, request, turn)
                 yield chat_tools.tool_frame(
                     call, outcome.state, outcome, None if outcome.failed else 0
                 )
@@ -5831,6 +6236,12 @@ async def chat_stream(body: ChatInput, request: Request):
                 turn.update(evidence_options(seen))
                 if seen is not body:
                     turn = picture_look.with_rule(turn)
+            if call is None:
+                async with contextlib.aclosing(
+                    orders_frames(seen, service, request, turn)
+                ) as checking:
+                    async for frame in checking:
+                        yield frame
             authorize_skill(service, owner, body, installed)
             if agent_turn(service, body, call):
                 # Each step's frames reach the client as the loop closes them; a loop failure
@@ -5843,11 +6254,14 @@ async def chat_stream(body: ChatInput, request: Request):
                             completed = True
                             if added := host_addition(request):
                                 yield host_addition_frame(added)
+                        spoke = spoke or b'"content"' in frame
                         yield with_earlier_told(frame, body, holder.get("agent"))
                 return
             if told := file_answer(outcome):
                 # A typed /xlsx or /docx whose file came from a template (ADR-240).
                 yield chat_tools.sse({"choices": [{"delta": {"content": told}}]})
+                if added := host_addition(request):
+                    yield host_addition_frame(added)
                 yield chat_tools.sse({"choices": [{"finish_reason": "stop"}]})
                 LOGGER.info(
                     "product_chat_stream_completed owner_id=%s attachments=%d tool=%s host_answer=true",
@@ -5875,6 +6289,7 @@ async def chat_stream(body: ChatInput, request: Request):
                         completed = True
                         if added := host_addition(request):
                             yield host_addition_frame(added)
+                    spoke = spoke or b'"content"' in chunk
                     yield with_earlier_told(chunk, body)
         except (asyncio.CancelledError, GeneratorExit):
             LOGGER.info("product_chat_stream_cancelled owner_id=%s", owner)
@@ -5885,6 +6300,9 @@ async def chat_stream(body: ChatInput, request: Request):
             if not completed and (added := host_addition(request, answered=False)):
                 # The song is made and kept: its lyrics still reach the owner.
                 yield host_addition_frame(added)
+            if not completed and spoke and (note := unread_note(request)):
+                # The page keeps the text so far, which may speak of what the app set apart.
+                yield host_addition_frame(note)
             yield error_frame(code)
         finally:
             if acquired:

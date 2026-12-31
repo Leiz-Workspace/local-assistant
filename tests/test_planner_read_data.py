@@ -9,7 +9,16 @@ import pytest
 
 from apps.harness import document_tools
 from apps.harness.chat_tools import ToolCall
-from apps.harness.document_tools import READ_DATA_CHARS, READ_NOTE, read_data
+from apps.harness.document_tools import (
+    CUT_FILE_LINE,
+    CUT_FILE_NOTE,
+    READ_DATA_CHARS,
+    READ_FILE_CHARS,
+    READ_NOTE,
+    read_data,
+    with_cut_note,
+)
+from src.application.services.tool_registry import BRIEF_HEAD
 from src.application.services.office_plan_contract import validate_plan
 from src.application.services.plan_shape import tidy_blocks
 from src.application.services.plan_wording import with_open_contacts
@@ -27,6 +36,50 @@ def test_read_data_is_one_bounded_item():
     assert "20.150" in item.decode() and "lời người dùng" in item.decode()
     (cut,) = read_data(call(("a" * 20000, "b" * 20)))
     assert len(cut) <= READ_DATA_CHARS + 2 and b"b" * 20 in cut
+
+
+def test_a_new_file_gets_more_of_a_selected_file_and_is_told_of_the_rest():
+    """A deck of a 29,000-character file was planned from 9,000 of them."""
+    text = "Bằng chứng\nTệp: hop_dong.docx\n" + "Khoản phí của căn hộ. " * 1500
+    (item,) = read_data(call((text,)))
+    item = item.decode()
+    assert READ_DATA_CHARS < len(item) <= READ_FILE_CHARS + len(CUT_FILE_LINE)
+    assert item.endswith(CUT_FILE_LINE)
+    (short,) = read_data(call((text[:5000],)))
+    assert CUT_FILE_LINE not in short.decode()
+    # Figures take many tokens each.
+    (table,) = read_data(call((text[:40] + "12.345.678 | " * 3000,)))
+    assert len(table.decode()) < READ_FILE_CHARS
+
+
+def test_the_parts_of_one_selected_file_are_one_source():
+    """An equal share for each part cut the end of every part."""
+    first, second, other = (
+        f"Bằng chứng\nTệp: {name}\n{text * 7000}"
+        for name, text in (("a.docx", "a"), ("a.docx", "b"), ("c.docx", "c"))
+    )
+    (item,) = read_data(call((first, second, other)))
+    text = item.decode()
+    assert text.count("a" * 7000) == 1 and text.count("c" * 5000) == 1
+    assert text.count(CUT_FILE_LINE) == 1 and text.index("bbb") < text.index("ccc")
+
+
+def test_the_file_read_first_gets_the_room_before_the_others():
+    """A third of the named contract was translated when two more were selected."""
+    texts = [
+        f"Bằng chứng\nTệp: {name}\n{name[0] * 30000}" for name in ("a.docx", "b.docx")
+    ]
+    (item,) = read_data(call(texts))
+    text = item.decode()
+    assert text.count("a" * 1000) > 2 * text.count("b" * 1000) > 0
+
+
+@pytest.mark.parametrize("ending", [CUT_FILE_LINE, "\n" + BRIEF_HEAD])
+def test_the_answer_is_told_that_a_new_file_is_not_whole(ending):
+    text = "Bằng chứng\nTệp: a.docx\nĐiều 1."
+    assert with_cut_note(call((text,)), {"title": "x"}) == {"title": "x"}
+    noted = with_cut_note(call((text + ending,)), {"review": ["y"]})
+    assert noted["review"] == [CUT_FILE_NOTE, "y"]
 
 
 def test_the_loop_hands_read_results_over_as_given():

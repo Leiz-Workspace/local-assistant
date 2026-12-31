@@ -210,6 +210,7 @@ def route_dir(tmp_path, path):
     return folder
 
 
+@pytest.mark.usefixtures("files_without_orders")
 def test_chat_agent_turn_sees_attachment_file_id_and_memory(
     auth_settings, tmp_path, monkeypatch
 ):

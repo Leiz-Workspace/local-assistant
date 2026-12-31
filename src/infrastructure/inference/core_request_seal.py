@@ -109,6 +109,9 @@ SCALAR_FIELDS = {
     "stream_options": _stream_options,
     "cache_prompt": _boolean,
     "seed": _integer,
+    # What comes back with the answer; neither reaches the prompt.
+    "logprobs": _boolean,
+    "top_logprobs": _integer,
     "thinking_budget_tokens": _integer,
     "reasoning_format": _string,
     "reasoning_budget_tokens": _integer,

@@ -97,6 +97,7 @@ def turn(content, **extra):
 
 
 @needs_sandbox
+@pytest.mark.usefixtures("files_without_orders")
 def test_docx_turn_streams_tool_and_artifact_frames_then_answers(
     auth_settings, tmp_path
 ):

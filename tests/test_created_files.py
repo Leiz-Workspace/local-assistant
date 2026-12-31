@@ -349,6 +349,27 @@ async def test_an_unmade_file_in_a_plain_answer(again, expected):
 
 
 @pytest.mark.asyncio
+async def test_the_name_of_a_selected_file_is_no_unmade_file():
+    """A right answer was replaced because it named the file it was read in."""
+    service = SimpleNamespace(inference=Again("x"))
+    answer = turn_result(answer="Theo tài liệu **noi-quy.docx**, cổng đóng lúc 22:30.")
+    history = [{"role": "user", "content": "mấy giờ đóng cổng?"}]
+    call = routes.answer_without_unmade_file
+    arguments = service, history, "mấy giờ đóng cổng?", {}, answer
+    assert await call(*arguments) is not None
+    assert await call(*arguments, known={1: "noi-quy.docx"}.values()) is None
+    for shown in ("tệp Nội quy.docx", "Nội\\_quy.docx"):
+        answer.answer = f"Theo quy định tại **{shown}**, cổng đóng lúc 22:30."
+        names = ["Nội quy.docx", "Nội_quy.docx"]
+        assert await call(*arguments, known=names) is None
+        assert await call(*arguments, known=["khác.docx"]) is not None
+    # A new file named after the selected one was still never made.
+    for shown in ("Tom_tat_Nội quy.docx", "Bản dịch Nội quy.docx"):
+        answer.answer = f"Bạn tải tệp **{shown}** ở bên dưới."
+        assert await call(*arguments, known=names) is not None
+
+
+@pytest.mark.asyncio
 async def test_an_asked_edit_without_a_file_gets_the_host_text():
     inference = Again("x")
     service = SimpleNamespace(inference=inference)

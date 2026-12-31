@@ -333,6 +333,7 @@ export function settleToolRecords(list, { stopped = false, code = null } = {}) {
 /** The waiting notice for an `event: status` frame, or "" when the frame is not a waiting state. */
 export function waitingText(payload) {
   if (payload?.state === "looking") return "Đang xem lại ảnh…";
+  if (payload?.state === "checking") return "Đang kiểm tra tệp đính kèm…";
   if (payload?.state === "thinking") return "Đang suy nghĩ để viết câu trả lời…";
   if (payload?.state === "queued") {
     return payload.ahead > 0 ? `Đang chờ ${payload.ahead} lượt trước…` : "Aevra đang xử lý…";

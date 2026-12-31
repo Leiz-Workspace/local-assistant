@@ -137,6 +137,7 @@
    "file.grep",
    "file.outline",
    "file.read_range",
+   "file.search",
    "knowledge.search",
    "time.now",
    "web.fetch",
@@ -157,6 +158,7 @@
   "agent_loop.CALC_AFTER": [
    "file.grep",
    "file.read_range",
+   "file.search",
    "knowledge.search",
    "web.fetch"
   ],

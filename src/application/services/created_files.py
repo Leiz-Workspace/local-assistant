@@ -81,6 +81,11 @@ FILE_ITSELF = re.compile(r"\b(?:tep|file)\b|\.(?:docx|xlsx|pptx)\b", re.IGNORECA
 SHOWN_NAME = re.compile(
     r"[\"“`*]([^\"“”`*\r\n]{1,180}\.(?:docx|xlsx|pptx))(?=[\"”`*])", re.IGNORECASE
 )
+POINTS_AT_FILE = re.compile(
+    r"^(?:(?:(?:trong|cua|theo)\s+)?(?:tep|file|tai lieu|van ban|(?:dieu|muc|phan)\s+\d+)"
+    r"[\s,:]+)+"
+)
+FILE_NAME = re.compile(r"[^\r\n]{1,180}\.(?:docx|xlsx|pptx)", re.IGNORECASE)
 OFFERS_FILE = re.compile(r"\b(?:tai|the ben duoi|download)\b")
 # The host's own status line of an earlier turn, which a model may copy.
 STATUS_COPY = re.compile(r"^\W*(?:trich\W+)?tep moi: *[`\"]")
@@ -466,6 +471,15 @@ def is_status_copy(line) -> bool:
     return STATUS_COPY.search(folded(line)) is not None
 
 
+def names_known_file(shown, texts) -> bool:
+    """Whether shown words are the name of a file, as in "**tệp Hop dong.docx**"."""
+    shown = POINTS_AT_FILE.sub("", shown)
+    return any(
+        isinstance(text, str) and FILE_NAME.fullmatch(text) and shown == folded(text)
+        for text in texts
+    )
+
+
 def offers_unknown_file(answer, texts) -> bool:
     """True when the answer offers a file that no message of the conversation names.
 
@@ -473,6 +487,7 @@ def offers_unknown_file(answer, texts) -> bool:
     clause that says it was made or can be downloaded, is then never true.
     """
     known = folded(" ".join(text for text in texts if isinstance(text, str)))
+    known = f"{known} {known.replace(chr(92), '')}"
     for line in str(answer or "").splitlines():
         if is_status_copy(line):
             return True
@@ -480,7 +495,10 @@ def offers_unknown_file(answer, texts) -> bool:
             words = " ".join(re.findall(r"\w+", folded(clause)))
             if not (DONE_CLAIM.search(words) or OFFERS_FILE.search(words)):
                 continue
-            if any(folded(name) not in known for name in SHOWN_NAME.findall(clause)):
+            if any(
+                name not in known and not names_known_file(name, texts)
+                for name in map(folded, SHOWN_NAME.findall(clause.replace("\\", "")))
+            ):
                 return True
     return False
 

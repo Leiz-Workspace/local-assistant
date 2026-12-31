@@ -120,6 +120,11 @@ ANSWER_LANGUAGE_RULE = (
     "The user wrote in English; write the whole answer in English, even if the evidence "
     "is Vietnamese."
 )
+# With files, whose text and whose notes from the host may be Vietnamese (ADR-251).
+ENGLISH_ANSWER_RULE = (
+    "The user wrote in English: answer in English, also when a file or another note here is "
+    "Vietnamese, unless the user asks for another language."
+)
 # Vietnamese letters with diacritics; unaccented Vietnamese ("can", "the", "to", "do") is
 # never counted as English because only words without a Vietnamese reading are.
 _VIETNAMESE_LETTER = re.compile(
@@ -162,6 +167,13 @@ def answer_notes(query, *, memory=None, instructions=None):
     return notes
 
 
+# No Vietnamese word is written like these either; the measured rule above does not count them.
+_MORE_ENGLISH = frozenset(
+    "after before work week use our whats thats much many money month year today tomorrow"
+    " got get need want still old new".split()
+)
+
+
 def writes_english(text):
     """Whether a message is English: listed English words clearly outnumber Vietnamese ones."""
     # Vietnamese words are counted outside quotes; a single one ("What is phở ...?") does
@@ -177,6 +189,26 @@ def writes_english(text):
     if vietnamese == 0 and english:
         english = sum(word in _ENGLISH_WORDS for word in _words(text))
     return english >= 2 and english > 3 * vietnamese
+
+
+# More of them, for one short message: "list khach hang con no tien" borrows one English word.
+_MORE_VIETNAMESE = frozenset(
+    "bao biet chi chieu chung cong doanh gia hoac hom khach la lai luong ngay ngan"
+    " nghi nguoi nhan nhieu nhu nhung nuoc phai phong quy sau tat tep thang thi thu thue tien"
+    " tinh tong trong tren truoc tuan vien viec viet".split()
+)
+
+
+def only_english(text):
+    """Whether a short message has an English word and none that is Vietnamese."""
+    words = _words(text)
+    # "noi that" is furniture.
+    english = (_ENGLISH_WORDS | _MORE_ENGLISH) - {"that"}
+    return any(word in english for word in words) and not any(
+        _VIETNAMESE_LETTER.search(word)
+        or word in _UNACCENTED_VIETNAMESE | _MORE_VIETNAMESE
+        for word in words
+    )
 
 
 def with_time_line(messages, now, turn_rows=None):
@@ -551,7 +583,14 @@ async def compose_context(
         # ADR-233: the dates the message is about, worked out by the host. A caller that
         # decides ``clock_time`` itself (a measured decision request) gets none unless it asks.
         wanted = clock_time is None if calendar is None else calendar
-        note = calendar_note(query, local_time(now).date()) if wanted else ""
+        # Attached files are evidence; what the host read stands right after the message. Only
+        # that first step counts, so a later tool leaves the message as it was.
+        files = bool(evidence) or any(
+            call["function"]["name"].startswith("file")
+            for item in messages[asked_at + 1 : asked_at + 2]
+            for call in item.get("tool_calls") or ()
+        )
+        note = calendar_note(query, local_time(now).date(), files) if wanted else ""
         if note:
             messages = with_host_line(messages, note, turn_rows)
             time_chars += len(note) + 2

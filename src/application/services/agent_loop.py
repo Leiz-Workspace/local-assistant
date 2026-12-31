@@ -56,6 +56,16 @@ MAX_STEPS_O3 = 20
 DEFAULT_STEPS_O3 = 12
 # At most this many calls in one O3 step; the A/W/X rule then keeps only one (§5.1).
 MAX_CALLS_PER_STEP = 3
+# The host reads whole files on, part by part, up to about this many tokens (read_tokens), half
+# the context: a table of numbers filled it, and the turn ended in context_overflow (ADR-251).
+HOST_READ_TOKENS = 16000
+MAX_HOST_READS = 8
+# About the most that notes of the rest of a file take (tool_registry.BRIEF_BYTES), and how
+# many parts of a file one read may note down: fewer parts leave more points of each.
+NOTES_TOKENS = 3000
+NOTED_PARTS = (2, 6)
+# Reading on stops when less time is left: one more step of notes and the answer need it.
+READ_ON_SECONDS = 120
 # The call id of the host's own memory.remember before the first O3 step (ADR-212
 # Amendment 2). It has the "<step>.<n>" form the seal (TOOL_CALL_ID) and the web client
 # (agent.js CALL_ID) accept, and n = 9 is above any position a step can use
@@ -1408,6 +1418,12 @@ def next_catalog_o3(
     greps = [item for item in action_history if item.get("tool") == GREP_TOOL]
     if last.get("tool") == GREP_TOOL and no_help(last) and len(greps) < MAX_GREPS:
         allowed.add(GREP_TOOL)
+    if last.get("tool") == "file.read_range" and any(
+        item.get("after") is not None or (item.get("args") or {}).get("at")
+        for item in action_history
+    ):
+        # There is more of the files than was read: the model may look for it.
+        allowed |= {"file.search", "file.grep"}
     return tuple(item for item in remaining if item["name"] in allowed)
 
 
@@ -1579,6 +1595,17 @@ UNSEARCHED_ANSWER = (
 )
 
 
+NO_HITS_NOTE = (
+    "[Host] The web search found nothing. Say so in the answer, and give no price, range or "
+    "figure of other places: there is no source for one."
+)
+VIETNAMESE_MARKS = frozenset("ăâđêôơưạảấầậếềệọộớợụứự")
+NOTHING_FOUND_ANSWER = {
+    "vi": "\n\n**Lưu ý:** tìm trên web không ra kết quả nào, nên mọi so sánh với bên ngoài ở "
+    "trên không có nguồn.",
+    "en": "\n\n**Note:** the web search found nothing, so any comparison with other places above "
+    "has no source.",
+}
 UNREAD_ANSWER = (
     "\n\n**Lưu ý:** lượt này không đủ chỗ cho toàn bộ phần chữ của {names}, nên câu trả lời trên "
     "có thể thiếu nội dung ở đó. {hint}"
@@ -1628,6 +1655,20 @@ def with_not_found(text, missed):
         words = ", ".join(f"“{word}”" for word in pattern.split("|"))
         text = text.rstrip() + NOT_FOUND_ANSWER.format(words=words, name=name[:120])
     return text
+
+
+def with_nothing_found(text, action_history):
+    """``text`` with a closing line when a turn on the user's files found nothing on the web.
+
+    Told that the search was empty, the model still wrote a range of market prices (ADR-251).
+    """
+    searches = [item for item in action_history if item.get("tool") == "web.search"]
+    if not text.strip() or not searches:
+        return text
+    if not all(item.get("no_hits") for item in searches):
+        return text
+    vietnamese = any(char in VIETNAMESE_MARKS for char in text.casefold())
+    return text.rstrip() + NOTHING_FOUND_ANSWER["vi" if vietnamese else "en"]
 
 
 def with_unsearched(text, action_history):
@@ -1761,6 +1802,90 @@ def note_unread(observations, action_history, owner_urls):
             return
 
 
+def read_tokens(text):
+    """A high guess of the tokens of a text: a digit or a mark is one, else three bytes are."""
+    marks = sum(not (char.isalpha() or char.isspace()) for char in text)
+    return marks + (len(text.encode("utf-8")) - marks) // 3
+
+
+def room_to_read(action_history):
+    """Whether the next part, no longer than the last one, fits what the host may read."""
+    sizes = [read_tokens(item.get("observation") or "") for item in action_history]
+    part = next_part(action_history)
+    most = (
+        NOTES_TOKENS
+        if part is not None and part["arguments"].get("brief")
+        else sizes[-1]
+    )
+    return (
+        part is not None
+        and len(sizes) < MAX_HOST_READS
+        and sum(sizes) + min(part["rest"], most) <= HOST_READ_TOKENS
+    )
+
+
+def next_part(action_history):
+    """The file.read_range call that continues the first cut read, with a guess of the tokens
+    left of its file (``rest``), or None.
+
+    What does not fit the turn is read as notes of each part (``brief``), so that a summary of a
+    long file covers its end too.
+    """
+    asked = {
+        (args.get("file_id"), args.get("at") or 0)
+        for args in (item.get("args") or {} for item in action_history)
+    }
+    sizes = [read_tokens(item.get("observation") or "") for item in action_history]
+    cut = []
+    for item, size in zip(action_history, sizes):
+        if item.get("after") is None:
+            continue
+        if (item["args"]["file_id"], item["after"]) not in asked:
+            seen = len((item.get("observation") or "").encode("utf-8")) or 1
+            cut.append((item, item.get("left", 0) * size // seen))
+    if not cut:
+        return None
+    item, rest = cut[0]
+    args = {"file_id": item["args"]["file_id"], "at": item["after"]}
+    # The rest of the other files needs room too.
+    if (
+        item["args"].get("brief")
+        or sum(sizes) + sum(left for _, left in cut) > HOST_READ_TOKENS
+    ):
+        # What is left to read is spread over the reads that are left.
+        room = (HOST_READ_TOKENS - sum(sizes)) // NOTES_TOKENS
+        reads = max(1, min(room, MAX_HOST_READS - len(sizes)))
+        bytes_left = sum(item.get("left", 0) for item, _ in cut)
+        parts = -(-bytes_left // COMPACT_EVIDENCE_BYTES) + len(cut)
+        fewest, most = NOTED_PARTS
+        args["brief"] = max(fewest, min(most, -(-parts // reads)))
+    return {"name": item["tool"], "arguments": args, "rest": rest}
+
+
+def that_fit(calls, action_history):
+    """The calls of a planned step that still fit what the host may read, each as long as the
+    longest file read so far; before any file was read, all of them."""
+    sizes = [
+        (item.get("tool"), read_tokens(item.get("observation") or ""))
+        for item in action_history
+    ]
+    longest = max(
+        (size for tool, size in sizes if tool == "file.read_range"), default=0
+    )
+    if not longest:
+        return calls
+    room = HOST_READ_TOKENS - sum(size for _, size in sizes)
+    return calls[: max(0, room // longest)]
+
+
+def read_own_files(action_history):
+    """Whether a step read the owner's files: what they say may then not choose any tool."""
+    return any(
+        item.get("state") == "completed" and str(item.get("tool")).startswith("file.")
+        for item in action_history
+    )
+
+
 def searches_only(catalog):
     """Whether the web can be searched and nothing is to be made, a changed song included."""
     names = {item["name"] for item in catalog}
@@ -1790,6 +1915,7 @@ class AgentLoop:
         cut_check=None,
         one_file=None,
         file_promised=None,
+        read_first=None,
     ):
         """An exception listed in ``incomplete`` (the agent step did not finish) ends the loop.
 
@@ -1821,6 +1947,9 @@ class AgentLoop:
         ``file_promised`` is an optional host callback ``file_promised(text, answer)`` awaited
         at most once a run, when the model was reminded to make a file and answered in words
         again: whether the user asked for the file and this answer only promises it.
+        ``read_first`` is an optional host callback ``read_first(text)`` awaited at most once a
+        run, before the first step: (steps of calls that read the user's selected files, whether
+        to read those files on to their end), or no steps (ADR-251).
         """
         if approval is not None and not callable(approval):
             raise ValueError("invalid_approval_callback")
@@ -1840,6 +1969,7 @@ class AgentLoop:
         self.file_promised = file_promised
         # The answer a host search set aside, as the result the user gets if none comes after.
         self.set_aside = None
+        self.read_first = read_first
 
     async def wants_song(self, asked, deadline):
         """Ask the host callback within the run's time; no answer in time keeps the model's text."""
@@ -1863,11 +1993,11 @@ class AgentLoop:
             logger.info("agent_file_check_late engine=o3")
             return False
 
-    async def words_to_look_up(self, asked, deadline):
-        """Ask the host callback within the run's time; without an answer the model decides."""
+    async def ask_host(self, callback, asked, deadline):
+        """Ask one host callback within the run's time; without an answer the model decides."""
         try:
             async with asyncio.timeout_at(deadline):
-                return await self.look_up(asked)
+                return await callback(asked)
         except TimeoutError:
             logger.info("agent_look_up_late engine=o3")
             return None
@@ -1964,6 +2094,30 @@ class AgentLoop:
             joined += items[1:]
             logger.info("agent_file_calls_joined tool=%s calls=%d", tool, len(items))
         return now, joined
+
+    async def host_calls(self, asked, deadline):
+        """The host's steps before the model's first one, whether to read on, and the tools."""
+        catalog = self.registry.catalog()
+        offered = {item["name"] for item in catalog}
+        if self.read_first is not None:
+            found, read_on = await self.ask_host(self.read_first, asked, deadline) or (
+                (),
+                False,
+            )
+            wanted = [[call for call in s if call["name"] in offered] for s in found]
+            wanted = [calls for calls in wanted if calls]
+            if wanted:
+                logger.info("agent_host_read engine=o3 calls=%d", sum(map(len, wanted)))
+                return wanted, read_on, offered
+        if self.look_up is not None and searches_only(catalog):
+            words = await self.ask_host(self.look_up, asked, deadline)
+            if words:
+                # A question about the law or about studies is looked up before the model
+                # writes: it answered from memory, with repealed decrees (ADR-246 §9).
+                logger.info("agent_host_search engine=o3")
+                search = {"name": SEARCH_TOOL, "arguments": {"query": words}}
+                return [[search]], False, offered
+        return [], False, offered
 
     async def request_approval(self, tool, args):
         """Ask the host callback once for a stopped step; return (code, status, host fields)."""
@@ -2400,6 +2554,7 @@ class AgentLoop:
             text = SANDBOX_FOLDER.sub("", text)
             text = with_unmade(text, action_history, requested, alternatives)
             text = with_unsearched(text, action_history)
+            text = with_nothing_found(text, action_history)
             text = with_unchecked(text, action_history)
             text = with_own_figures(text, action_history, (conversation, options))
             if sums := sums_put_right(text, (*conversation, options)):
@@ -2409,39 +2564,55 @@ class AgentLoop:
             text = with_unread(text, report, names, searched, unused)
             return with_not_found(text, missed)
 
-        first = 0
-        if (
-            self.look_up is not None
-            and not (presaved or forced or owner_urls)
-            and (cancel is None or not cancel.is_set())
-            and searches_only(catalog := self.registry.catalog())
-            and (words := await self.words_to_look_up(asked, deadline))
+        first, waiting, read_on, offered = 0, [], False, set()
+        if not (presaved or forced or owner_urls) and (
+            cancel is None or not cancel.is_set()
         ):
-            # A question about the law or about studies is looked up before the model writes:
-            # it answered from memory, with repealed decrees (ADR-246 §9). The search is step 0,
-            # under the same checks as the model's own call.
-            logger.info("agent_host_search engine=o3")
-            first = int(
-                await self._run_o3_calls(
-                    [{"name": SEARCH_TOOL, "arguments": {"query": words}}],
-                    0,
-                    deadline,
-                    observations,
-                    steps,
-                    artifacts,
-                    action_history,
-                    seen,
-                    {item["name"] for item in catalog},
-                    set(),
-                    forced,
-                    on_event,
-                    trusted_urls,
-                    options,
-                    conversation,
-                    asked=asked,
-                )
+            waiting, read_on, offered = await self.host_calls(asked, deadline)
+        reading_on = False
+        while waiting:
+            # The first steps, under the same checks as the model's own calls.
+            if not reading_on:
+                # A part that is read on was found to fit already (room_to_read).
+                waiting[0] = that_fit(waiting[0], action_history)
+            if not waiting[0]:
+                waiting.pop(0)
+                continue
+            ran = await self._run_o3_calls(
+                waiting.pop(0),
+                first,
+                deadline,
+                observations,
+                steps,
+                artifacts,
+                action_history,
+                seen,
+                offered,
+                set(),
+                forced,
+                on_event,
+                trusted_urls,
+                options,
+                conversation,
+                asked=asked,
             )
-        for index in range(first, self.max_steps):
+            first += int(ran)
+            # A long file is read on: its first part alone gave a summary of the first pages.
+            part = (
+                next_part(action_history) if ran and read_on and not waiting else None
+            )
+            left = deadline - asyncio.get_running_loop().time()
+            if (
+                part
+                and room_to_read(action_history)
+                and left > READ_ON_SECONDS
+                and (cancel is None or not cancel.is_set())
+            ):
+                waiting.append([{"name": part["name"], "arguments": part["arguments"]}])
+                reading_on = True
+        # Reading on takes none of the model's own steps.
+        limit = self.max_steps + max(0, first - 1)
+        for index in range(first, limit):
             if cancel is not None and cancel.is_set():
                 raise AgentError("agent_cancelled", 499)
             remaining = self.step_seconds(deadline, action_history)
@@ -2459,7 +2630,7 @@ class AgentLoop:
                     and item["name"] in CREATION_KINDS
                     and not item.get("optional")
                 ]
-            else:
+            if index > first or read_own_files(action_history):
                 private = bool(getattr(self.registry, "evidence", None))
                 repeatable = getattr(self.registry, "repeatable_tools", frozenset())
                 narrowed = keep_repeatable(
@@ -2618,7 +2789,7 @@ class AgentLoop:
                 and song_offered(catalog)
                 and not action_history
                 and not nudged
-                and index < self.max_steps - 1
+                and index < limit - 1
                 and await self.wants_song(asked, deadline)
             ):
                 # ADR-234 §4: a change of the song just made, answered in words only. The tool
@@ -2631,7 +2802,7 @@ class AgentLoop:
                 )
                 had_calls = True
             wished = None
-            if not calls and index < self.max_steps - 1:
+            if not calls and index < limit - 1:
                 wished = self.wished_edit(offered, previous)
             if wished is not None:
                 # The host already asked what the message wants: a change in this file
@@ -2642,7 +2813,7 @@ class AgentLoop:
                     [{"name": EDIT_TOOL, "arguments": {"source": wished}}],
                 )
                 had_calls = True
-            elif not calls and not nudged and index < self.max_steps - 1:
+            elif not calls and not nudged and index < limit - 1:
                 reminder = None
                 expected = getattr(self.registry, "edit_expected", False) is True
                 if (
@@ -2792,7 +2963,7 @@ class AgentLoop:
                         continue
                     # Nothing found: the draft is the answer as it is, with what was looked for.
                     # Thought over again, it became one about the empty search (2026-12-31).
-            elif not calls and nudged and index < self.max_steps - 1:
+            elif not calls and nudged and index < limit - 1:
                 source = self.skipped_edit(text, offered, previous)
                 if source is not None and await self.edit_is_meant() is True:
                     # Reminded once, the model still did not call the tool. The tool plans
@@ -2829,7 +3000,7 @@ class AgentLoop:
             if (
                 not calls
                 and not sums_told
-                and index < self.max_steps - 1
+                and index < limit - 1
                 and (sums := sums_put_right(text, (*conversation, options)))
             ):
                 sums_told = True
@@ -2869,7 +3040,7 @@ class AgentLoop:
                     owed,
                     asked,
                 )
-                last = index == self.max_steps - 1
+                last = index == limit - 1
                 late = deadline - asyncio.get_running_loop().time() <= 0
                 answerable = not last or any(
                     item.get("state") == "completed" for item in action_history
@@ -3022,7 +3193,7 @@ class AgentLoop:
         if window_full or any_completed(action_history):
             late = self.step_seconds(deadline, action_history) <= 0
             await self._o3_memory_exit(
-                self.max_steps,
+                limit,
                 deadline,
                 observations,
                 steps,
@@ -3456,6 +3627,14 @@ class AgentLoop:
                 if spec.name == "web.search" and opened
                 else COMPACT_EVIDENCE_BYTES,
             )
+        no_hits = (
+            spec.name == "web.search"
+            and state == "completed"
+            and self.read_first is not None
+            and not getattr(result, "urls", None)
+        )
+        if no_hits:
+            text += "\n" + NO_HITS_NOTE
         observation = ToolObservation(
             call_id,
             spec.name,
@@ -3478,6 +3657,12 @@ class AgentLoop:
         if spec.name == GREP_TOOL and state == "completed":
             step["found"] = getattr(result, "total_matches", None)
             step["cut"] = getattr(result, "truncated", False) is True
+        if no_hits:
+            step["no_hits"] = True
+        if spec.name == "file.read_range" and state == "completed":
+            # The line a cut read of a selected file goes on from (next_part).
+            step["after"] = getattr(result, "after", None)
+            step["left"] = getattr(result, "left", 0)
         if (
             spec.name == "code.run"
             and state == "completed"

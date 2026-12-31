@@ -129,15 +129,15 @@ async def test_knowledge_search_result_bytes_and_call_are_unchanged(guard_off):
 
 
 @pytest.mark.asyncio
-async def test_a_scope_over_sixteen_ids_still_fails_with_the_validation_code(guard_off):
+async def test_a_scope_over_sixteen_ids_is_searched_in_two_parts(guard_off):
+    """Refused until ADR-251: every search of a project with more than 16 files failed."""
     scope = tuple(uuid4() for _ in range(20))
     retrieval = StrictRetrieval(HITS)
-    with pytest.raises(StoragePolicyError) as error:
-        await registry(retrieval, rag_scope=scope).execute(
-            "file.search", {"query": "hạn"}
-        )
-    assert error.value.code == "retrieval_input_invalid"
-    assert retrieval.calls == [(OWNER, "hạn", {"top_k": 5, "file_ids": list(scope)})]
+    await registry(retrieval, rag_scope=scope).execute("file.search", {"query": "hạn"})
+    assert retrieval.calls == [
+        (OWNER, "hạn", {"top_k": 5, "file_ids": list(part)})
+        for part in (scope[:16], scope[16:])
+    ]
 
 
 @pytest.mark.asyncio

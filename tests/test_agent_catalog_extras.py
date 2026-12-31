@@ -393,6 +393,7 @@ def test_calc_after_set_is_exactly_the_content_reads():
     assert CALC_AFTER == {
         "web.fetch",
         "knowledge.search",
+        "file.search",
         "file.read_range",
         "file.grep",
     }

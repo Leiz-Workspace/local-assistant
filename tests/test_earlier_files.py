@@ -1013,6 +1013,7 @@ def loop_answer(window, tmp_path, monkeypatch, settings, latest, files, **fields
     return routes.stream_delta_text(reply.content)
 
 
+@pytest.mark.usefixtures("files_without_orders")
 def test_the_answer_of_the_loop_closes_with_the_same_words(
     window,  # noqa: F811
     auth_settings,
@@ -1028,6 +1029,7 @@ def test_the_answer_of_the_loop_closes_with_the_same_words(
     assert "moi.txt" not in line
 
 
+@pytest.mark.usefixtures("files_without_orders")
 def test_the_answer_of_the_loop_is_silent_when_nothing_needs_telling(
     window,  # noqa: F811
     auth_settings,

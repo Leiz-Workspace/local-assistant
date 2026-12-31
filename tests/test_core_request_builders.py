@@ -352,6 +352,28 @@ async def test_product_inference_structured_body_is_sealed_and_quotes_stay_raw()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [False, True])
+async def test_a_plan_tells_how_likely_its_answer_was_only_when_asked(asked):
+    tokens = [{"token": "{}", "logprob": 0.0, "top_logprobs": []}]
+    reply = completion("{}")
+    if asked:
+        reply["choices"][0]["logprobs"] = {"content": tokens}
+    core = Core(lambda body: reply)
+    inference = ProductInference(transport=httpx.MockTransport(core))
+    options = {"likelihood": True} if asked else {}
+    raw, report = await inference.plan(
+        [dict(role="user", content="Which? " + FORGED)],
+        schema={"type": "object"},
+        **options,
+    )
+    (final,) = core.bodies("/v1/chat/completions")
+    extra = {"logprobs", "top_logprobs"} if asked else set()
+    inspect_body(final, CHAT_KEYS | {"chat_template_kwargs", "response_format"} | extra)
+    assert raw == "{}"
+    assert report.get("tokens") == (tokens if asked else None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "preset, sampling",
     [

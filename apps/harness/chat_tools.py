@@ -501,6 +501,11 @@ def looking_frame(done=False):
     return sse(dict(state="looked" if done else "looking"), event="status")
 
 
+def checking_frame():
+    """Encode the ``event: status`` frame shown while the attached files are checked for orders."""
+    return sse(dict(state="checking"), event="status")
+
+
 # ---------------------------------------------------------------------------------------------
 # /calc: a bounded arithmetic evaluator over a closed AST subset.
 

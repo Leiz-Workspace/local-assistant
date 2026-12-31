@@ -879,6 +879,62 @@ async def test_a_search_of_the_host_that_fails_is_told(core):
     assert "tìm trên web không thành công" in result.answer
 
 
+def reading(*calls):
+    """A host callback that gives the reads to run before the model answers."""
+
+    async def read_first(text):
+        return [list(calls)] if calls else [], False
+
+    return read_first
+
+
+SEARCH_FILES = {"name": "file.search", "arguments": {"query": "tiền cọc"}}
+
+
+@pytest.mark.asyncio
+async def test_the_host_reads_the_selected_files_before_the_model_writes(core):
+    """ADR-251: the read is step 0; what the file says may then not choose the web or memory."""
+    core["replies"].append(answer_reply("Cọc 2 tháng [F1]."))
+    registry = Registry(
+        core["executed"],
+        names=("web.search", "web.fetch", "file.search", "file.read_range"),
+    )
+    asked = []
+    loop = o3_loop(
+        core["inference"],
+        registry,
+        look_up=looking("đặt cọc", asked),
+        read_first=reading(SEARCH_FILES),
+    )
+    result = await loop.run([{"role": "user", "content": "tiền cọc bao nhiêu"}])
+    assert result.answer == "Cọc 2 tháng [F1]." and asked == []
+    assert core["executed"] == [("file.search", {"query": "tiền cọc"})]
+    (body,) = core["bodies"]
+    offered = {tool["function"]["name"] for tool in body.get("tools") or ()}
+    assert "file.read_range" in offered
+    assert not offered & {"web.search", "web.fetch"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read_first",
+    [reading(), reading({"name": "file.grep", "arguments": {}})],
+    ids=["nothing-to-read", "a-tool-not-offered"],
+)
+async def test_without_a_read_the_first_step_keeps_every_tool(core, read_first):
+    core["replies"].append(answer_reply("Chào bạn."))
+    names = ("web.search", "file.search")
+    loop = o3_loop(
+        core["inference"],
+        Registry(core["executed"], names=names),
+        read_first=read_first,
+    )
+    await loop.run([{"role": "user", "content": "giá vàng hôm nay"}])
+    assert core["executed"] == []
+    (body,) = core["bodies"]
+    assert {tool["function"]["name"] for tool in body["tools"]} == set(names)
+
+
 @pytest.mark.asyncio
 async def test_a_late_look_up_leaves_the_choice_to_the_model():
     async def slow(text):
@@ -886,4 +942,4 @@ async def test_a_late_look_up_leaves_the_choice_to_the_model():
 
     loop = AgentLoop(None, None, look_up=slow)
     now = asyncio.get_running_loop().time()
-    assert await loop.words_to_look_up("x", now + 0.02) is None
+    assert await loop.ask_host(slow, "x", now + 0.02) is None

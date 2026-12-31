@@ -1230,6 +1230,17 @@ def offline_index_factory(inputs, items, tool_guard=False):
 
 def nothing_to_look_up(schema):
     """The offline answer to the host's closed question."""
+    if "orders" in schema["required"]:
+        return json.dumps({"orders": []}), {}
+    if "people" in schema["properties"].get("kind", {}).get("enum", ()):
+        # A passage of a selected file (ADR-251): nothing in it is an order to a program.
+        return json.dumps({"kind": "people"}), {}
+    if "aimed" in schema["properties"]:
+        return json.dumps({"aimed": "people"}), {}
+    if "needs" in schema["required"]:
+        # The model chooses its own searches here, as before ADR-251.
+        reply = {name: "" for name in schema["required"]} | {"needs": "nothing"}
+        return json.dumps(reply | {"file": 0, "follow_up": False}), {}
     return json.dumps({name: "" for name in schema["required"]} | {"kind": "other"}), {}
 
 

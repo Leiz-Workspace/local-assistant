@@ -958,6 +958,7 @@ def log_turn(
     return "".join(content_frames(response.text)), asked, sent
 
 
+@pytest.mark.usefixtures("files_without_orders")
 def test_http_the_answer_rests_on_the_lines_the_host_found(
     auth_settings, tmp_path, monkeypatch
 ):
@@ -979,6 +980,7 @@ def test_http_the_answer_rests_on_the_lines_the_host_found(
     assert "24 tháng".encode() in after[-1]
 
 
+@pytest.mark.usefixtures("files_without_orders")
 def test_http_a_question_about_the_contract_gets_its_answer(
     auth_settings, tmp_path, monkeypatch
 ):
@@ -1038,6 +1040,7 @@ def test_http_a_useless_search_of_the_model_does_not_vouch_for_the_answer(
     assert ("đã tìm “zzz”" in text) is bool(words)
 
 
+@pytest.mark.usefixtures("files_without_orders")
 def test_http_an_attachment_the_message_is_not_about_is_not_told(
     auth_settings, tmp_path, monkeypatch
 ):

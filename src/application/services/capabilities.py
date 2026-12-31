@@ -247,7 +247,7 @@ CAPABILITIES: tuple[Capability, ...] = (
             "Semantic search over indexed attachments."
         ),
         follow_ups=("file.outline", "file.read_range"),
-        after=("code",),
+        after=("create", "code", "calc"),
     ),
     _tool(
         "file.outline",

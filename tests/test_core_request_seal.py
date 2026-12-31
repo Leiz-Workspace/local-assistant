@@ -57,6 +57,8 @@ EXPECTED_ALLOWED = {
     "stream_options",
     "cache_prompt",
     "seed",
+    "logprobs",
+    "top_logprobs",
     "chat_template_kwargs",
     "thinking_budget_tokens",
     "reasoning_format",

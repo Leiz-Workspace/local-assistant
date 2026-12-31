@@ -53,6 +53,7 @@ def turn(content, **extra):
 
 
 @needs_sandbox
+@pytest.mark.usefixtures("files_without_orders")
 def test_edit_turn_on_an_uploaded_docx_streams_frames_and_a_new_download(
     auth_settings, tmp_path
 ):
@@ -147,6 +148,7 @@ def test_refused_plan_closes_the_stream_without_an_answer(auth_settings, tmp_pat
 
 
 @needs_sandbox
+@pytest.mark.usefixtures("files_without_orders")
 def test_cli_chat_returns_the_card_and_the_artifact(auth_settings, tmp_path):
     """/chat runs /edit-docx by file id and returns the card and the new artifact."""
     core = Core({"edits": [{"paragraph_id": 1, "text": "Hợp đồng dịch vụ"}]})
