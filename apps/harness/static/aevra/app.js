@@ -580,7 +580,7 @@ async function showProject(id) {
   const open = (conversation) => {
     const button = h("button", { type: "button", class: "conversation-open", title: conversation.title, on: { click: () => navigate(`#/chat/${conversation.id}`) } },
       h("span", { class: "conversation-title", text: conversation.title }));
-    return h("li", { class: "conversation", dataset: { id: conversation.id } }, open);
+    return h("li", { class: "conversation", dataset: { id: conversation.id } }, button);
   };
   const rows = members.length
     ? h("ul", { class: "project-conversations" }, members.map(open))

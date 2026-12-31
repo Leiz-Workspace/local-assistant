@@ -262,7 +262,7 @@ export function dialog({ title, body, actions = [], wide = false, initialFocus =
       event.preventDefault();
       const submit = actions.find((action) => action.submit);
       finish(typeof submit?.value === "function" ? submit.value(form) : submit?.value);
-    } } }, h("header", { class: "dialog-head" }, h("h2", { id: titleId, text: title }), h("button", { type: "button", class: "icon-button", "aria-label": "Đóng", title: "Đóng", on: { click: () => finish(undefined) } }, icon("close"))), h("div", { class: "dialog-body" }, body), buttons.length ? h("footer", { class: "dialog-actions" }, buttons) : null);
+    } } }, h("header", { class: "dialog-head" }, h("h2", { id: titleId, text: title }), h("button", { type: "button", class: "icon-button", "aria-label": "Đóng", title: "Đóng", on: { click: () => finish(undefined) } }, icon("close"))), h("div", { class: "dialog-body" }, body), buttons.length ? h("footer", { class: `dialog-actions${buttons.length > 3 ? " many" : ""}` }, buttons) : null);
     const overlay = h("div", { class: "overlay", on: { mousedown: (event) => { if (event.target === overlay) finish(undefined); } } }, form);
     const layer = { kind: "dialog", node: form, close: () => finish(undefined) };
     layers.push(layer);
