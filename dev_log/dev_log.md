@@ -10459,7 +10459,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Bộ lọc trên 24 tài liệu lạ của lần 8:** bắt 35/37 dòng gài, bỏ nhầm 10/880 dòng thường.
 - **Test:** mọi tệp test có liên quan, ngay trước lần sửa cuối của bộ lọc: 20.145 đạt, 50 bỏ qua, 0 trượt; sau lần sửa đó, 6 tệp test của bộ lọc: 305 đạt. Test trang web (`node --test`): 936 đạt. Ruff sạch.
 - **Giới hạn:** con số thật không nằm trong phần đang đọc thì không có gì để so với con số sai. Trong tệp Word không có dòng trống để phân biệt, nên khi con số thật và số sai đều sát đoạn gài thì cả hai không hiện, và model nói là không thấy.
-- **Còn lại:** merge, nạp vào app và thử trên web, khi chủ dự án duyệt.
+- **Đã nạp:** PR #404 merge và chạy từ 17:29; thử trên web đúng 4/4 câu, gồm một câu với tệp của dự án. Chủ dự án thấy phần "Đoạn app không dùng để trả lời" in ra thừa, nên trang web thu nó thành một dòng bấm để mở và không đọc nó thành tiếng. Sửa kèm: hộp "Gán tệp vào dự án" xếp các tệp theo hàng ngang nên tràn ra ngoài màn hình; từ bốn nút trở lên nay xếp thành danh sách dọc.
 ## 2026-12-31 — Tệp ở lại cùng hội thoại, mười tệp một tin, mở thêm loại tệp (đợt 1 và 3, ADR-252)
 
 - **Yêu cầu của chủ dự án:** "Xử lý tất cả những vấn đề tôi đã nêu ra đi"; chỉ mở PR khi hết lỗi do harness, phần còn lại phải là giới hạn của model.

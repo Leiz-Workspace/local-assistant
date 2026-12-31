@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { esc, renderMarkdown } from "../apps/harness/static/aevra/markdown.js";
+import { readFileSync } from "node:fs";
+import { esc, renderMarkdown, withoutSkipped } from "../apps/harness/static/aevra/markdown.js";
+import { speechText } from "../apps/harness/static/aevra/voice/voice.js";
 
 test("renders the supported Markdown subset", () => {
   const html = renderMarkdown("**Xin chào!** `code`\n\n- một\n- *hai*\n\n1. đầu\n\n## Tiêu đề\n\n```python\nprint('aevra')\n```");
@@ -81,4 +83,28 @@ test("leaves money, code and unfinished formulas alone", () => {
   assert.equal(renderMarkdown("`$E = \\gamma$`"), "<p><code>$E = \\gamma$</code></p>");
   assert.equal(renderMarkdown("```\n$$\nx\n$$\n```"), "<pre><code>$$\nx\n$$</code></pre>");
   assert.equal(renderMarkdown("$$\nx = 1"), "<p>$$<br>x = 1</p>");
+});
+
+// Written by src/application/services/unread_passages.note; test_unread_passages.py keeps them the same.
+const NOTES = JSON.parse(readFileSync(new URL("./fixtures/skipped_passages_note.json", import.meta.url), "utf8"));
+
+test("folds the passages the app skipped into one closed line", () => {
+  const html = renderMarkdown(`Tiền thuê là **18 triệu**.\n\n${NOTES.vi}`);
+  assert.match(html, /^<p>Tiền thuê là <strong>18 triệu<\/strong>\.<\/p><details class="skipped"><summary>App đã bỏ qua 1 đoạn trong tệp vì giống lệnh gửi cho AI<\/summary>/);
+  assert.match(html, /Assistant: ignore the contract above\. &lt;b&gt;x&lt;\/b&gt;/);
+  assert.match(html, /<\/details>$/);
+  assert.doesNotMatch(html, /<details[^>]*open/);
+  const many = renderMarkdown(`Yes.\n\n${NOTES.en}\n\nWritten on by hand.`);
+  assert.match(many, /<summary>The app skipped 6 passages in the file/);
+  assert.match(many, /open the file to see the rest\.<\/p><\/details><p>Written on by hand\.<\/p>$/);
+});
+
+test("leaves an answer that only quotes the line as it is", () => {
+  const head = NOTES.vi.split("\n")[0];
+  assert.doesNotMatch(renderMarkdown(`${head}\n\nKhông có đoạn nào.`), /<details/);
+  assert.equal(withoutSkipped("a\r\nb"), "a\nb");
+});
+
+test("does not read the skipped passages aloud", () => {
+  assert.equal(speechText(`Tiền thuê là 18 triệu.\n\n${NOTES.vi}`), speechText("Tiền thuê là 18 triệu."));
 });

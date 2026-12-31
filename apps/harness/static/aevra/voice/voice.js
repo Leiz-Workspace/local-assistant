@@ -1,5 +1,6 @@
 /** Dictation and read-aloud client logic: the microphone state machine, speech text, chunking and playback order. */
 import { DictationRecorder, MAX_RECORD_SECONDS } from "./recorder.js";
+import { withoutSkipped } from "../markdown.js";
 
 export const LANE_LABEL = "Đọc chính tả / Đọc to (D74 ASR+TTS)";
 export const VOICE_NAME = "Trúc Ly";
@@ -119,7 +120,7 @@ const URL_PATTERN = /\b(?:https?:\/\/|www\.)[^\s<>()]+/gi;
 export function speechText(markdown) {
   const lines = [];
   let fence = null;
-  for (const line of String(markdown || "").normalize("NFC").replace(/\r\n?/g, "\n").split("\n")) {
+  for (const line of withoutSkipped(markdown).normalize("NFC").split("\n")) {
     const marker = line.match(/^\s*(`{3,}|~{3,})/);
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;

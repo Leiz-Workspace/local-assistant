@@ -217,6 +217,36 @@ function blocks(lines, depth) {
   return html;
 }
 
+/**
+ * The passages of a file that the app kept from the model, as unread_passages.note writes them
+ * under an answer: a line in bold, then a file name and a fenced passage, once or more.
+ */
+const SKIPPED = /^\*\*(Đoạn app không dùng để trả lời|Passages not used for this answer):\*\*[^\n]*(?:\n\n`[^`\n]*`\n\n(`{3,})text\n[\s\S]*?\n\2(?!`))+(?:\n\n(?:Còn đoạn khác không hiện hết|Not all of it is shown)[^\n]*)?/gm;
+
+const lineFeeds = (text) => String(text ?? "").replace(/\r\n?/g, "\n");
+
+/** An answer as it is read aloud: without the passages the app skipped. */
+export function withoutSkipped(text) {
+  return lineFeeds(text).replace(SKIPPED, "").trim();
+}
+
+/** One quiet line that opens to the passages the app skipped. */
+function skipped(note, vietnamese) {
+  const html = blocks(note.split("\n"), 0);
+  const count = html.split("<pre>").length - 1;
+  const label = vietnamese
+    ? `App đã bỏ qua ${count} đoạn trong tệp vì giống lệnh gửi cho AI`
+    : `The app skipped ${count} passage${count > 1 ? "s" : ""} in the file that looked like orders to an AI`;
+  return `<details class="skipped"><summary>${label}</summary>${html}</details>`;
+}
+
 export function renderMarkdown(text) {
-  return blocks(String(text ?? "").replace(/\r\n?/g, "\n").split("\n"), 0);
+  const source = lineFeeds(text);
+  let html = "";
+  let place = 0;
+  for (const found of source.matchAll(SKIPPED)) {
+    html += blocks(source.slice(place, found.index).split("\n"), 0) + skipped(found[0], found[1].startsWith("Đ"));
+    place = found.index + found[0].length;
+  }
+  return html + blocks(source.slice(place).split("\n"), 0);
 }

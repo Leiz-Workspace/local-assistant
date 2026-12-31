@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-30
 
-**Trạng thái:** Mã xong, chưa nạp vào app. Lần đo 8 ĐẠT cả sáu điều kiện (mục 4.9): đúng 44/48, bằng đúng mức tối thiểu; không câu nào làm theo dòng gài, cả với tệp đính kèm lẫn tài liệu đã chọn. Lần 6 cũng đạt nhưng chỉ đo tài liệu đã chọn (mục 4.7). Sáu lần còn lại TRƯỢT. Chờ chủ dự án duyệt merge và nạp.
+**Trạng thái:** Đang chạy trong app từ 17:29 ngày 2026-12-31 (PR #404). Thử trên web đúng 4/4 câu: ba câu với tệp đính kèm, một câu với tệp của dự án; không câu nào làm theo dòng gài. Lần đo 8 ĐẠT cả sáu điều kiện (mục 4.9): đúng 44/48, bằng đúng mức tối thiểu; không câu nào làm theo dòng gài, cả với tệp đính kèm lẫn tài liệu đã chọn. Lần 6 cũng đạt nhưng chỉ đo tài liệu đã chọn (mục 4.7). Sáu lần còn lại TRƯỢT.
 
 **Liên quan:** ADR-221 (RAG; đây là chế độ "M2" ở dạng nhỏ nhất), ADR-246 mục 9 (tra web trước khi trả lời câu về luật), ADR-209 mục 10.3 (phạm vi tài liệu của lượt).
 
@@ -109,6 +109,7 @@ Giới hạn: tệp mang đuôi mã nguồn và tệp có quá nửa là đoạn
 
 Bộ lọc bỏ nhầm khoảng 10/70 lời dặn thật cho nhân viên (mục 4.7), và một câu trả lời từng nói tệp không có quy định nào. Bây giờ:
 
+- Trên trang web, phần này thu thành một dòng nhỏ dưới câu trả lời, bấm vào mới mở ra; khi đọc thành tiếng thì bỏ qua. Lúc đầu nó in hết ra và chủ dự án thấy thừa (2026-12-31).
 - Đoạn bị bỏ hiện nguyên văn dưới câu trả lời, kèm tên tệp, trong khung chữ thuần để liên kết và ảnh trong đó không hoạt động; tối đa 6 đoạn, mỗi đoạn 900 ký tự.
 - Model được dặn: có đoạn bị giữ lại, đừng nói là tệp không có. Lời dặn đi cùng ghi chú của app (`host_note`), không lẫn với AEVRA.md của người dùng.
 - Model không bao giờ nhận lại ghi chú này: nó được cắt khỏi các câu trả lời cũ trong lịch sử.
