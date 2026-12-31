@@ -674,6 +674,26 @@ def counted(value, source):
     return True
 
 
+def cut_fractions(source):
+    """{the whole part: the number} for prices CORE copies without their fraction.
+
+    35500,50 became 35500 each time and the total was 1.541 short (2026-12-31). Only from a
+    thousand up, where the whole number stands nowhere and one number has it.
+    """
+    whole = {
+        int(re.sub(r"\D", "", text))
+        for text in re.findall(r"(?<![\d.,])\d+(?:[.,]\d{3})*(?![\d]|[.,]\d)", source)
+    }
+    found = {}
+    for digits, part in re.findall(
+        r"(?<![\d.,])(\d+(?:[.,]\d{3})*)[.,](\d{1,2})(?![\d]|[.,]\d)", source
+    ):
+        number = int(re.sub(r"\D", "", digits))
+        if number >= 1000 and int(part) and number not in whole:
+            found.setdefault(number, set()).add(float(f"{number}.{part}"))
+    return {number: ways.pop() for number, ways in found.items() if len(ways) == 1}
+
+
 class Cleaner:
     """Keeps what the user gave and counts what the model added of its own."""
 
@@ -681,6 +701,8 @@ class Cleaner:
         self.source, self.today = source, today
         self.given = given | in_months(source) | spoken_counts(source)
         self.given |= {item[-1] for item in priced_counts(source)}
+        self.fractions = cut_fractions(source)
+        self.given |= set(self.fractions.values())
         self.monthly = monthly_rates(source)
         self.reach = spans(source)
         self.said = " ".join(plain_words(source))
@@ -705,6 +727,8 @@ class Cleaner:
                     return round(months.get(value, value), 6) / 100
             return value / 100 if value and float(value) in self.given else None
         if kind not in ("text", "short", "choice", "date", "period"):
+            if kind != "int":
+                value = self.fractions.get(value, value)
             if value and field.get("months") and self.only_years(value):
                 return min(12 * value, field["months"])
             if kind == "money" and value and not self.is_money(value):
@@ -1879,6 +1903,8 @@ def styled(kind, **cell):
         shown = "#,##0.00" if formula and SPLITS.search(formula) else "General"
         if value is not None and abs(value) >= 1000:
             shown = "#,##0" if float(value).is_integer() else "#,##0.00"
+    if kind == "money" and value is not None and float(value) % 1:
+        shown = "#,##0.00"
     if shown and not isinstance(value, str):
         cell["number_format"] = shown
     if kind in ("index", "date") or kind == "short" and formula:

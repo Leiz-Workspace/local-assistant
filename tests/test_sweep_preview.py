@@ -48,7 +48,7 @@ def test_xlsx_preview_asks_for_the_display_view(monkeypatch):
         display="2026-12-01",
     )
 
-    def fake(stream, operation="read", plan=None):
+    def fake(stream, operation="read", plan=None, **_):
         modes.append(operation)
         return dict(sheets=[dict(name="Sheet", cells=[cell])])
 

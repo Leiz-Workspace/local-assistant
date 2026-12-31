@@ -22,6 +22,7 @@ from src.application.services.assistant_prompt import (
 from src.application.services.context_composer import (
     ANSWER_LANGUAGE_RULE,
     evidence_block,
+    omitted_files_line,
     skill_block as composed_skill_block,
     skill_digest,
 )
@@ -29,6 +30,7 @@ from src.application.services.conversation_context import (
     fit_token_budget,
     select_whole_turns,
 )
+from src.application.services.earlier_files import is_earlier_files
 from src.application.services.review_output_contract import (
     INSTRUCTIONS as REVIEW_INSTRUCTIONS,
     NAME as REVIEW_NAME,
@@ -143,10 +145,10 @@ def _evidence_facts(raw):
     }
 
 
-def _evidence_decisions(evidence, report, strategy):
+def _evidence_decisions(evidence, report, strategy, evidence_limit=4):
     """Check C1: indices partition into included and omitted with the composer's admissible reasons."""
     included, omitted = report.get("included_evidence"), report.get("omitted_evidence")
-    if len(evidence) > 4 or not isinstance(included, list):
+    if len(evidence) > evidence_limit or not isinstance(included, list):
         raise _Mismatch("evidence_partition")
     if not isinstance(omitted, list):
         raise _Mismatch("evidence_partition")
@@ -252,6 +254,7 @@ async def _inspect(
     instructions=None,
     memory=None,
     host_note=None,
+    evidence_limit=4,
 ):
     """Reconstruct the packing with checks C1-C6, then count prefix-marginal layers and omissions."""
     evidence = list(evidence)
@@ -345,15 +348,20 @@ async def _inspect(
     if strategy == "strict" and trimmed:
         raise _Mismatch("strict_trimmed")
 
-    hashes, decisions = _evidence_decisions(evidence, report, strategy)
+    hashes, decisions = _evidence_decisions(evidence, report, strategy, evidence_limit)
     included = [index for index in sorted(decisions) if decisions[index] == "included"]
     omitted = [index for index in sorted(decisions) if decisions[index] != "included"]
     blocks = {index: _block(evidence[index]) for index in included}
-    last = {
-        "role": "user",
-        "content": task["content"] + "".join(blocks[index] for index in included),
-    }
-    if fitted[-1] != last:
+    # The composer names the attached files left out after the evidence, when that line fits,
+    # and puts the block of earlier files after it.
+    ending = [index for index in included if is_earlier_files(evidence[index])]
+    own = [index for index in included if index not in ending]
+    note = omitted_files_line(evidence, report["omitted_evidence"])
+    before = task["content"] + "".join(blocks[index] for index in own)
+    after = "".join(blocks[index] for index in ending)
+    if fitted[-1] == {"role": "user", "content": before + after}:
+        note = ""
+    elif fitted[-1] != {"role": "user", "content": before + note + after}:
         raise _Mismatch("task_evidence")
     included_hashes = {hashes[index] for index in included}
     for index in omitted:
@@ -388,7 +396,7 @@ async def _inspect(
         raise _Mismatch("retained_pairs")
     if strategy != "evidence-first" and retained != fitted_pairs:
         raise _Mismatch("retained_pairs")
-    if fitted_pairs > retained and not included:
+    if fitted_pairs > retained and not included and not note:
         raise _Mismatch("evidence_priority_without_evidence")
     trim = {
         "unpaired": len(unpaired),
@@ -448,7 +456,16 @@ async def _inspect(
             base + kept + [task_row], {"layer": "history_pair", "pair": number + 1}
         )
     content = task["content"]
-    for index in included:
+    for index in (*own, None, *ending):
+        if index is None:
+            if note:
+                # Present only when sent, like the personal layers above.
+                content += note
+                await add_layer(
+                    base + kept + [{"role": "user", "content": content}],
+                    {"layer": "omitted_files"},
+                )
+            continue
         content += blocks[index]
         await add_layer(
             base + kept + [{"role": "user", "content": content}],
@@ -512,6 +529,7 @@ async def _inspect(
         + len(clients)
         + retained
         + len(included)
+        + bool(note)
         + counted_pairs
         + counted_evidence
     )
@@ -547,6 +565,7 @@ async def inspect_context(
     instructions=None,
     memory=None,
     host_note=None,
+    evidence_limit=4,
 ):
     """Inspect a schema-1 packing; return COMPLETE, MISMATCH or UNSUPPORTED and let counter errors propagate.
 
@@ -574,6 +593,7 @@ async def inspect_context(
                 instructions=instructions,
                 memory=memory,
                 host_note=host_note,
+                evidence_limit=evidence_limit,
             )
         except _Mismatch as mismatch:
             result = {"status": "MISMATCH", "reason": mismatch.reason}

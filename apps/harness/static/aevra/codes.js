@@ -12,6 +12,7 @@ export const AGENT_STEP_ERRORS = Object.freeze({
   file_reference_invalid: "Không xác định được tệp cần mở (tên hoặc mã tệp không hợp lệ).",
   file_range_invalid: "Đoạn cần đọc trong tệp không hợp lệ.",
   file_range_unit_invalid: "Tệp này không đọc được theo đơn vị đó (dòng, trang, slide hoặc trang tính).",
+  file_is_picture: "Tệp này là ảnh; công cụ này chỉ đọc và tìm được trong tệp có chữ.",
   file_read_failed: "Không đọc được tệp.",
   file_outline_failed: "Không xem được cấu trúc tệp.",
   file_search_not_wired: "Máy chủ chưa bật tìm kiếm trong tệp.",
@@ -195,7 +196,7 @@ const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 /** Vietnamese text of the finite reason of a refused code.run output (generated_output.REASONS, ADR-222 §10). */
 export const OUTPUT_REASONS = Object.freeze({
   duplicate_part_name: "gói tệp có tên phần (part) bị trùng",
-  active_content: "tệp có macro, đối tượng nhúng hoặc liên kết ngoài",
+  active_content: "tệp có macro, đối tượng nhúng, dữ liệu biểu đồ hoặc liên kết mà tệp gốc không có",
   invalid_package: "tệp không phải gói Office hợp lệ",
   formula_refused: "tệp có công thức không được phép",
   file_type_mismatch: "nội dung tệp không khớp với đuôi tệp",
@@ -212,6 +213,11 @@ export const OUTPUT_REASONS = Object.freeze({
  * marked as host text by this code only, never by a prefix in the answer text (ADR-222 §12.3).
  */
 export const HOST_NOTICES = Object.freeze(["file_claim_unverified", "file_turn_host_answer"]);
+
+/** Whether a notice says that the host wrote a part of the answer; one it "kept" has none. */
+export function marksHostText(payload) {
+  return HOST_NOTICES.includes(payload?.code) && payload.policy !== "kept";
+}
 
 /**
  * The notice of an agent turn with no room for the oldest pairs, mostly because of its tool results. It is marked apart from

@@ -45,7 +45,11 @@ from src.application.services import capabilities, host_clock
 from src.application.services.assistant_prompt import quote_host_markers
 from src.application.services.harness_index import HarnessIndexError
 from src.application.services.harness_settings import internet_on
-from src.application.services.file_storage_policy import StoragePolicyError
+from src.application.services.file_storage_policy import (
+    PLAIN_TEXT_SUFFIXES,
+    OFFICE_REFUSALS,
+    StoragePolicyError,
+)
 from src.application.services.web_fetch_policy import WebFetchError
 from src.application.services.web_search_policy import WebSearchError
 from src.infrastructure import office_create
@@ -96,7 +100,6 @@ STATUS = {
     "tool_arguments_invalid": 422,
     "tool_timeout": 504,
     "tool_internal_error": 502,
-    "tool_evidence_full": 409,
     "chat_tools_unavailable": 503,
     "tools_not_authorized_for_profile": 403,
     "search_unavailable": 503,
@@ -143,6 +146,7 @@ STATUS = {
     "edit_file_not_found": 404,
     "edit_type_unsupported": 415,
     "edit_source_invalid": 415,
+    **dict.fromkeys(OFFICE_REFUSALS, 415),
     "edit_too_large": 413,
     "edit_range_invalid": 422,
     "edit_nothing_editable": 422,
@@ -267,6 +271,9 @@ class ToolCall:
     # True once a step of the turn read a source (see ToolRegistry.read); the person names of
     # a new file are then compared with ``given`` (document_tools.unsourced_people).
     read: bool = False
+    # Every text of the user's files the turn could read, for the checks on made-up details
+    # only: a file the planner did not get still gives what it says (ADR-203 §34).
+    sources: tuple = ()
     # The web pages the host looked up for this file (knowledge.gathered), as evidence.
     pages: tuple = ()
     # When the bound of the running tool ends, on the clock of the event loop (tool_time).
@@ -1251,6 +1258,7 @@ READ_UNITS = {
     "csv": "line",
     "md": "line",
     "txt": "line",
+    **dict.fromkeys(PLAIN_TEXT_SUFFIXES, "line"),
 }
 UNIT_NAMES = {"page": "trang", "line": "dòng", "sheet": "trang tính", "slide": "slide"}
 SOURCE_NAMES = {
@@ -1261,6 +1269,7 @@ SOURCE_NAMES = {
     "csv": "tệp CSV",
     "md": "tệp Markdown",
     "txt": "tệp văn bản",
+    **{suffix: f"tệp văn bản (.{suffix})" for suffix in PLAIN_TEXT_SUFFIXES},
 }
 # A trailing range: "3", "3-5", "3 – 5", "trang 3-5", "từ trang 3 đến trang 5", "p. 2". The
 # copy of the tool's own "Phạm vi: trang 3–5" line (en dash) reads back the same way.
@@ -1437,11 +1446,17 @@ def read_text(stream, first, last, budget):
         total=total,
         truncated=truncated,
         partial=partial,
+        # ``text_lines`` keeps only the start of such a line.
+        long_line=any(len(line) >= LINE_CHARS for _, line in selected),
     )
 
 
 def read_pdf(stream, first, last, budget, policy):
-    """Read a page range of a PDF through the sandboxed range extractor."""
+    """Read a page range of a PDF through the sandboxed range extractor.
+
+    "unread" lists the shown pages whose native text is missing or unusable.
+    """
+    from apps.harness.attachments import is_scanned
     from src.infrastructure.pdf_extractor import extract_pdf_range
 
     pages, count = extract_pdf_range(
@@ -1477,6 +1492,11 @@ def read_pdf(stream, first, last, budget, policy):
         total=count,
         truncated=truncated,
         partial=partial,
+        unread=[
+            page["page_number"]
+            for page in pages[: len(included)]
+            if is_scanned(page["text"])
+        ],
     )
 
 
@@ -1487,7 +1507,8 @@ def read_office(stream, suffix, first, last, budget):
 
     # ADR-222 §12.6: hidden text is fenced as in attachments.
     reader, render = office_reader(suffix)
-    sections = render(reader(stream))
+    view = reader(stream)
+    sections, pictures = render(view), office_text.picture_total(view)
     if suffix == "docx":
         lines = [line for line in sections[0][2] if line.strip()]
         body, included, truncated, partial = numbered_lines(
@@ -1499,6 +1520,7 @@ def read_office(stream, suffix, first, last, budget):
             total=len(lines),
             truncated=truncated,
             partial=partial,
+            pictures=pictures,
         )
     selected = [
         section
@@ -1515,6 +1537,7 @@ def read_office(stream, suffix, first, last, budget):
         last_content=office_text.last_content(selected),
         truncated=truncated,
         partial=partial,
+        pictures=pictures,
     )
 
 
@@ -1526,7 +1549,7 @@ def read_stored(store, owner, kind, row, first, last, budget):
     suffix = row["name"].rsplit(".", 1)[1].lower()
     _, stream = store.open(owner, UUID(row["id"]), kind)
     with stream:
-        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
+        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
         stream.seek(0)
         if suffix == "pdf":
             return read_pdf(stream, first, last, budget, SOURCE_POLICY)
@@ -1936,6 +1959,7 @@ class ChatTools:
 
     async def tool_read(self, owner, call, run_id):
         """Read a page, line, sheet or slide range of one kept upload or artifact."""
+        from apps.harness import office_text
         from apps.harness.attachments import sandbox_ready, upload_slot
 
         store = getattr(self.app.state, "artifact_store", None)
@@ -1980,6 +2004,8 @@ class ChatTools:
                 code = "tool_timeout"
             elif error.code.endswith("_unavailable"):
                 code = "read_unavailable"
+            elif error.code in OFFICE_REFUSALS:
+                code = error.code
             raise ToolFailure(code) from None
         finally:
             slot.release()
@@ -2004,6 +2030,8 @@ class ChatTools:
             lines.append(
                 "Công thức không được tính lại; giá trị in kèm là giá trị đã lưu trong tệp."
             )
+        if document.get("pictures"):
+            lines.append(office_text.picture_note(document["pictures"]))
         # The last shown unit may be cut partway: after earlier units it can be read again
         # from its start, while a single unit larger than one read cannot be shown further.
         resume = shown[-1] + 1

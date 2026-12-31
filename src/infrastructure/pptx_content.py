@@ -4,7 +4,7 @@ import logging
 
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.infrastructure import office_hidden
-from src.infrastructure.ooxml_tree import parse_verified_xml
+from src.infrastructure.ooxml_tree import parse_verified_xml, picture_count
 from src.application.services.pptx_contract import (
     MAX_PARAGRAPHS,
     MAX_SLIDES,
@@ -262,7 +262,8 @@ def read_presentation(package, mark_hidden=False):
 
     With ``mark_hidden`` (ADR-222 §12.6, reads a model sees) a slide also says whether it
     is hidden in the show and lists, apart from ``paragraphs``, the text of hidden shapes
-    and runs; without it the view has neither key.
+    and runs, and the view counts the ``pictures`` on the slides; without it the view has
+    none of these keys.
     """
     root = parse_xml(package.read("ppt/presentation.xml"))
     size = slide_size(root) if mark_hidden else None
@@ -271,11 +272,12 @@ def read_presentation(package, mark_hidden=False):
     if len(items) > MAX_SLIDES:
         raise StoragePolicyError("pptx_limits_exceeded", 413)
     targets = slide_targets(package)
-    slides, total = [], 0
+    slides, shown, total = [], [], 0
     for number, item in enumerate(items, 1):
         target = targets.get(item.get(R + "id"))
         if target is None or target not in package.namelist():
             reject()
+        shown.append(target)
         slide = parse_xml(package.read(target))
         if slide.tag != P + "sld":
             reject()
@@ -294,6 +296,9 @@ def read_presentation(package, mark_hidden=False):
                 {"kind": kind, "text": text} for kind, text in hidden
             ]
         slides.append(item)
-    view = validate_view({"processor": PPTX_VERSION, "slides": slides})
+    view = {"processor": PPTX_VERSION, "slides": slides}
+    if mark_hidden:
+        view["pictures"] = picture_count(package, shown, "pptx_limits_exceeded")
+    view = validate_view(view)
     logger.info("pptx_content_inspected slides=%d paragraphs=%d", len(slides), total)
     return view

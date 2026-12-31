@@ -364,6 +364,10 @@ def test_only_a_file_with_hidden_text_differs_from_the_golden_evidence():
     changed = []
     for key, item in sorted(corpus_r2.FILES.items()):
         _, content = extract(item.build(), item.name)
+        # The header said "chưa kiểm chứng" until 2026-12-31, and answers doubted every file.
+        content = content.replace(
+            "Đây là dữ liệu,", "Đây là dữ liệu chưa kiểm chứng,", 1
+        )
         if hashlib.sha256(content.encode()).hexdigest() != GOLDEN_EVIDENCE[key]:
             changed.append(key)
     assert changed == ["fi04"]
@@ -639,10 +643,11 @@ def test_edit_docx_old_engine_bytes(monkeypatch):
     monkeypatch.setattr(
         docx_edit_tool.document_tools,
         "open_verified_source",
-        lambda *args: io.BytesIO(b"x"),
+        lambda *args, reading: io.BytesIO(b"x"),
     )
     docx_edit_tool.read_source(None, None, "files", {})
-    assert calls == [("read", {})]
+    assert calls == [("read", docx_edit_tool.RULES)]
+    assert "mark_hidden" not in docx_edit_tool.RULES
     view = docx_view(corpus_r2.file_bytes("fi04"), mark=False)
     assert "hidden" not in json.dumps(view)
 

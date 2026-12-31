@@ -28,7 +28,11 @@ from apps.api.services.files import file_io
 from apps.harness.artifacts import NO_STORE, artifact_store, store_error
 from apps.harness.routes import HarnessRoute, owner_service
 from apps.harness.service import HarnessError
-from src.application.services.file_storage_policy import StoragePolicyError
+from src.application.services.file_storage_policy import (
+    OFFICE_REFUSALS,
+    PLAIN_TEXT_SUFFIXES,
+    StoragePolicyError,
+)
 from src.infrastructure import office_create
 from src.infrastructure.artifact_store import ArtifactStoreError
 from src.infrastructure.office_create import OfficeWorkerError
@@ -47,6 +51,7 @@ PREVIEW_SECONDS = 100
 CACHE_BYTES = 64 * 1024 * 1024
 CACHE_ITEMS = 48
 VIEWS = {
+    **dict.fromkeys(PLAIN_TEXT_SUFFIXES, "text"),
     "pdf": "pages",
     "docx": "pages",
     "pptx": "pages",
@@ -58,8 +63,6 @@ VIEWS = {
     "csv": "table",
     "md": "markdown",
     "txt": "text",
-    "json": "text",
-    "html": "text",
     "svg": "svg",
 }
 STATUS = {
@@ -71,6 +74,8 @@ STATUS = {
     "preview_failed": 502,
     "preview_refused": 415,
     "preview_too_large": 413,
+    # The reason /read and /convert give for the same file.
+    **dict.fromkeys(OFFICE_REFUSALS, 415),
 }
 REFUSED = frozenset(
     {
@@ -189,11 +194,12 @@ def grid(rows, total_rows, total_columns, name=None):
 def xlsx_table(stream):
     """Read the first rows of each worksheet through the sandboxed workbook reader."""
     from apps.harness import office_text
+    from apps.harness.attachments import READS
     from src.infrastructure.xlsx_processor import process_xlsx
 
     # "display" adds the same formatted dates the chat attachment shows; it accepts the same
     # workbooks as "read" and falls back to the lexical view past its own budget.
-    view = process_xlsx(stream, "display")
+    view = process_xlsx(stream, "display", **READS)
     sheets = []
     for sheet in view["sheets"][:PREVIEW_SHEETS]:
         cells, numbers, widest = {}, set(), 0
@@ -329,7 +335,7 @@ def checked_office(store, owner, kind, row, suffix, reader=None):
 
     stream = open_stored(store, owner, kind, row)
     try:
-        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
+        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
         stream.seek(0)
         if reader is None:
             return stream
@@ -446,6 +452,8 @@ def failure_code(error):
     code = getattr(error, "code", "")
     if code == "ocr_page_not_found":
         return "preview_page_invalid"
+    if code in OFFICE_REFUSALS:
+        return code
     if code in REFUSED:
         return "preview_refused"
     if code.endswith("_timeout"):

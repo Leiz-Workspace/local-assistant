@@ -186,7 +186,7 @@ def test_trusted_output_opens_in_libreoffice(tmp_path):
         "nul",
         "surrogate",
         "carriage",
-        "zero_index",
+        "negative_index",
         "unknown",
         "hash",
         "missing",
@@ -204,8 +204,8 @@ def test_edit_plan_rejects_ambiguous_or_invalid_input(change):
             "surrogate": "\ud800",
             "carriage": "\r",
         }[change]
-    elif change == "zero_index":
-        plan["edits"][0]["run_index"] = 0
+    elif change == "negative_index":
+        plan["edits"][0]["run_index"] = -1
     elif change == "boolean":
         plan["edits"][0]["paragraph_id"] = True
     elif change == "unknown":
@@ -392,7 +392,7 @@ def inspect_limits(*args):
     """Verify limits, private mounts and cleared environment before actual parsing."""
     assert resource.getrlimit(resource.RLIMIT_AS) == (VERIFIER_MEMORY_BYTES, VERIFIER_MEMORY_BYTES)
     assert resource.getrlimit(resource.RLIMIT_CPU) == (VERIFIER_CPU_SECONDS, VERIFIER_CPU_SECONDS+1)
-    assert resource.getrlimit(resource.RLIMIT_FSIZE) == (25*1024*1024,25*1024*1024)
+    assert resource.getrlimit(resource.RLIMIT_FSIZE) == (64*1024*1024,64*1024*1024)
     assert resource.getrlimit(resource.RLIMIT_NOFILE) == (32,32)
     assert resource.getrlimit(resource.RLIMIT_CORE) == (0,0)
     assert not any('VAULT' in key or 'DATABASE' in key for key in os.environ)

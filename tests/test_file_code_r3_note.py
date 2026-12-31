@@ -102,9 +102,9 @@ def step_options(auth_settings, tmp_path, monkeypatch, *, with_file):
         owner = auth_settings["principals"][0]
         fields = {}
         if with_file:
-            kept = upload(
-                client.app.state.artifact_store, owner, "ghi chu.csv", b"a,b\n"
-            )
+            # A short text file would need CORE's yes first (ADR-252 §2.5).
+            store, content = client.app.state.artifact_store, b"a,b\n" * 20000
+            kept = upload(store, owner, "ghi chu.csv", content)
             fields["conversation_file_ids"] = [kept["id"]]
         response = turn(client, auth_settings, messages, **fields)
         assert response.status_code == 200

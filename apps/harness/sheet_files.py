@@ -349,7 +349,8 @@ def lost_figures(request, values):
 async def filled(inference, call, template, now):
     """The checked values of the template, asked for once more when a fact was left out."""
     request = with_units(document_tools.owner_request(call))
-    source = with_units(document_tools.template_source(call))
+    # Without the files CORE said are not needed: their figures are none of this sheet's.
+    source = with_units(document_tools.template_source(call, files=False))
     given = document_tools.given_numbers(source) | cost_sheet.numbers(source)
     schema = document_tools.plan_schema(call, sheet_templates.schema(template))
     evidence = (*call.evidence, *document_tools.read_data(call))

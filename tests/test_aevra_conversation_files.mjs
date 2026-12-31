@@ -65,3 +65,12 @@ test("files earlier answers created are sent newest first, only when there are a
   assert.equal("conversation_artifact_ids" in plain, false);
   assert.deepEqual(chatBody(request, { preset: "balanced", strategy: "evidence-first", conversationArtifactIds: [A] }).conversation_artifact_ids, [A]);
 });
+
+test("text and code files only take the places the other files leave", () => {
+  const files = Array.from({ length: MAX_CONVERSATION_FILES - 1 }, (_, i) => ({ name: `f${i}.docx`, fileId: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}` }));
+  const code = [{ name: "a.py", fileId: A }, { name: "b.py", fileId: B }];
+  const ids = conversationFileIds([user(files), assistant, user(code), assistant, user([])]);
+  assert.equal(ids.length, MAX_CONVERSATION_FILES);
+  assert.equal(ids.at(-1), B);
+  assert.equal(ids.includes(A), false);
+});

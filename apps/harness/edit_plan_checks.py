@@ -174,6 +174,10 @@ def _counted(noun):
 
 ORDINAL_ITEM = _counted(r"(?:bullet(?: point)?|gach dau dong|dau dong|list item)")
 ORDINAL_SLIDE = _counted("slide")
+# "tiêu đề slide 4", "the title of slide 4": the title itself, not a slide to compare with.
+SLIDE_TITLE = re.compile(
+    r"(?<!giong )(?<!nhu )(?<!theo )(?<!as )\b(?:tieu de|title)(?: cua| of| cho| o| trang)* $"
+)
 # "cả hai dòng nội dung", "both lines under it": how many lines the named section holds.
 CONTENT_LINES = re.compile(
     rf"\b({_any({**_DIGITS, **_CARDINALS})}) (?:(?:dong|doan|cau) (?:noi dung|ben duoi"
@@ -214,6 +218,8 @@ class FileFacts:
     cells: dict = field(default_factory=dict)
     # Excel: how many columns the header row of each sheet fills.
     widths: dict = field(default_factory=dict)
+    # Excel: the merged ranges of each sheet, as openpyxl reads them.
+    merged: dict = field(default_factory=dict)
     # Word: the list items in order, when the file has exactly one unbroken list.
     items: tuple = ()
 
@@ -323,18 +329,59 @@ def read_facts(suffix, content):
                     places[(sheet.title, cell.coordinate)] = cell.value
                 if texts and TOTAL_ROW.match(fold(texts[0].value)):
                     totals[sheet.title] = texts[0].row
-        widths = {
-            sheet.title: sum(cell.value is not None for cell in sheet[1])
-            for sheet in book.worksheets
-        }
+        widths = {sheet.title: table_width(sheet) for sheet in book.worksheets}
         return FileFacts(
             places,
             totals=totals,
             last_rows=last_rows,
             cells=cells,
             widths=widths,
+            merged={
+                sheet.title: tuple(sheet.merged_cells.ranges)
+                for sheet in book.worksheets
+                if sheet.merged_cells.ranges
+            },
         )
     return FileFacts()
+
+
+def table_width(sheet):
+    """How many columns the first row fills, a merged title line above the table left out."""
+    for row in sheet.iter_rows():
+        filled = {cell.column for cell in row if cell.value is not None}
+        wide = [
+            area
+            for area in sheet.merged_cells.ranges
+            if area.min_row == row[0].row and area.min_col in filled
+        ]
+        covered = {c for a in wide for c in range(a.min_col, a.max_col + 1)}
+        if len(filled) != 1 or len(covered) < 2:
+            return len(filled | covered)
+    return 1
+
+
+def merged_places(ops, facts):
+    """Cell writes inside a merged range, moved to the range's first cell.
+
+    The range is one cell to the user, and only its first address holds the text. Beside a
+    new row a number may mean the row after the insertion, so nothing is moved there.
+    """
+    grown = {
+        op.get("sheet") for op in ops if op.get("op") in ("insert_row", "append_row")
+    }
+    moved = []
+    for op in ops:
+        place = cell_place(op) if op.get("op") == "set_cell" else None
+        if place is not None and op.get("sheet") not in grown:
+            column, row = place
+            for area in facts.merged.get(op.get("sheet"), ()):
+                if (
+                    area.min_row <= row <= area.max_row
+                    and area.min_col <= column <= area.max_col
+                ):
+                    op = {**op, "cell": area.coord.split(":")[0]}
+        moved.append(op)
+    return moved
 
 
 def section_lines(facts):
@@ -1388,7 +1435,8 @@ def tidied(raw, facts, said):
     belongs, before any row is added; a new row carries its own values, goes to the end of
     the list unless the message names a place and stays above the totals row; and the part of a request that only adds never writes over a value.
     """
-    ops = slide_order(plan_ops(raw), facts, said)
+    ops = slide_order(merged_places(plan_ops(raw), facts), facts, said)
+    ops = title_in_place(ops, facts, said)
     left = [op for op in ops if not writes_same_text(op, ops, facts)]
     changes, rest = asked_changes(facts, said)
     if changes:
@@ -1399,6 +1447,35 @@ def tidied(raw, facts, said):
     if not changes:
         left = with_stated_value(left, facts, said)
     return with_ops(raw, changes + with_numbers(left, facts, rest))
+
+
+def title_in_place(ops, facts, said):
+    """The plan with its one new title on the slide the user counted out.
+
+    Told that slide 4 is [3], the planner still wrote the new title on [4], and the answer said
+    that slide 4 was changed (2026-12-31).
+    """
+    spoken = fold(said)
+    counted = counted_out(ORDINAL_SLIDE, spoken)
+    titles = [
+        op
+        for op in ops
+        if op.get("op") == "set_shape_text" and op.get("shape") == "ph0"
+    ]
+    if len(counted) != 1 or len(titles) != 1:
+        return ops
+    right = min(counted) - 1
+    named = any(
+        SLIDE_TITLE.search(spoken[: match.start()])
+        for match in ORDINAL_SLIDE.finditer(spoken)
+    )
+    if (
+        not named
+        or titles[0].get("slide") == right
+        or (right, "ph0") not in facts.places
+    ):
+        return ops
+    return tuple({**op, "slide": right} if op is titles[0] else op for op in ops)
 
 
 def settled(raw, facts, words, said):

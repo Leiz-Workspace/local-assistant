@@ -80,10 +80,10 @@ function frames(name, next, payloads, constants) {
 test("only used: false marks a turn without thinking; the two notices do not replace each other", async () => {
   assert.equal(frames("onStatus", "on", [{ state: "thought", used: false }], {}).unthought, true);
   for (const payload of [{ state: "thought" }, { state: "thought", used: true }, { state: "looked", used: false }]) assert.equal(frames("onStatus", "on", [payload], {}).unthought, undefined);
-  const { HISTORY_LEFT_OUT, HOST_NOTICES } = await import(`${AEVRA}/codes.js`);
+  const { HISTORY_LEFT_OUT, marksHostText } = await import(`${AEVRA}/codes.js`);
   const marks = [{ code: "file_claim_unverified" }, { code: "history_left_out" }, { code: "unknown" }];
   for (const payloads of [marks, [...marks].reverse()]) {
-    const { hostNotice, historyLeftOut } = frames("onNotice", "on", payloads, { HISTORY_LEFT_OUT, HOST_NOTICES });
+    const { hostNotice, historyLeftOut } = frames("onNotice", "on", payloads, { HISTORY_LEFT_OUT, marksHostText });
     assert.deepEqual([hostNotice, historyLeftOut], ["file_claim_unverified", true]);
   }
 });

@@ -18,6 +18,14 @@ from functools import partial
 
 from src.application.services.assistant_prompt import QUOTED_LINE
 from apps.harness.chart_units import states_no_money, without_invented_units
+from apps.harness.program_files import (
+    header_notes,
+    strange_figures,
+    with_usual_imports,
+)
+from src.application.services.code_intent import fitting_inputs, left_out_text
+from src.application.services.created_files import version_key
+from src.application.services.file_turn_answer import lost_text
 from src.application.services.output_naming import host_output_name
 from src.application.services.tool_registry import CODE_CHARS, ToolResult
 from src.infrastructure.artifact_store import (
@@ -35,6 +43,7 @@ from src.infrastructure.generated_output import (
     GeneratedOutputError,
     open_checked,
     verify_generated_output,
+    verify_text_copy,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -49,10 +58,13 @@ DISPLAY_STDOUT_TAIL = 2048
 DISPLAY_STDERR = 4096
 DISPLAY_FILES = 8
 DISPLAY_NAME_CHARS = 128
+# Before attachments grew to ten a message had at most this many files.
+FEW_INPUTS = 4
 END_OF_OUTPUT = "end of program output"
 # Line starts of the host-written observation labels; program output never begins a line with one.
 PROGRAM_LABEL = re.compile(
-    r"^(?=[ \t]*(?:code\.run:|Input files:|Files:|stdout:|stderr \(last lines\):"
+    r"^(?=[ \t]*(?:code\.run:|Input files:|Header row:|Files:"
+    r"|Figures not checked:|stdout:|stderr \(last lines\):"
     r"|- \"|- \d+ other entries|- output stream refused|- no file kept"
     r"|end of program output))",
     re.MULTILINE | re.IGNORECASE,
@@ -60,7 +72,8 @@ PROGRAM_LABEL = re.compile(
 # ADR-222 §12.2: the files layout adds the host-names line; the data layout keeps its
 # measured labels (§12.1), since it never writes that line.
 FILE_PROGRAM_LABEL = re.compile(
-    r"^(?=[ \t]*(?:code\.run:|Input files:|Files:|stdout:|stderr \(last lines\):"
+    r"^(?=[ \t]*(?:code\.run:|Input files:|Header row:|Files:"
+    r"|Figures not checked:|stdout:|stderr \(last lines\):"
     r"|- \"|- \d+ other entries|- output stream refused|- no file kept"
     r"|- output names are chosen by the host|end of program output))",
     re.MULTILINE | re.IGNORECASE,
@@ -84,6 +97,21 @@ NO_FILE_KEPT_NOTE = (
 # ADR-222 §12.2: in the files layout the host names every output; the model reads this
 # after the Files: list, so it answers with those names.
 HOST_NAMES_NOTE = "- output names are chosen by the host; use the names listed above"
+# ADR-252 §2.7: a program that opened none of the turn's data files and holds figures that stand
+# nowhere in them: made up, or worked out by the model from what it read. Nobody can tell which,
+# so the result is kept, and the model and the user are told.
+UNCHECKED_NOTE = (
+    "Figures not checked: this program opened none of the user's files, and these figures in "
+    "it stand in none of them: {figures}. If you worked them out from figures you read there, "
+    "keep the result. If not, they are made up: write a program that opens the files by the "
+    "names above and computes from what it reads, and run it now. Nếu tự nhớ các số này thì "
+    "chúng sai; hãy mở tệp và tính lại."
+)
+UNCHECKED_FIGURES = 6
+UNCHECKED_CARD = (
+    "[Aevra] Chương trình không mở tệp nào của bạn. Các số này không có sẵn trong tệp: "
+    "{figures}\n"
+)
 # Statuses after which the program ran but did not finish cleanly (agent_loop code_failed).
 FAILED_STATUSES = frozenset(
     {"error", "timeout", "cpu_limit", "memory_limit", "output_limit", "cancelled"}
@@ -304,26 +332,44 @@ def code_args(args, allowed=()):
     return code, tuple(identifiers)
 
 
-def named_inputs(code, identifiers, inputs):
-    """Resolve the inputs a program names in its own text (ADR-230 §18).
+def program_and_files(args):
+    """(code, the entries of ``files``) of a data-layout call, else raise invalid_tool_args.
 
-    A program that opens a kept file by its id would only fail, so the id becomes the path
-    of its mount; an input the program names without listing it is mounted too. Only this
-    turn's own inputs are known here, so no other file is ever reached.
+    Every input is mounted on every run, so the list opens nothing: an entry with a slip, a
+    name in place of an id or one named twice is no reason to refuse the program (ADR-252
+    §2.7). It only says which files go first when they do not all fit.
     """
-    chosen = list(identifiers)
+    if not isinstance(args, dict):
+        raise ValueError("invalid_tool_args")
+    code, _ = code_args({key: value for key, value in args.items() if key != "files"})
+    files = args.get("files")
+    listed = files if isinstance(files, list) else ()
+    return code, [item for item in listed if type(item) is str]
+
+
+def with_mounted_names(code, inputs):
+    """The program with the id or the user's name of an input written as its mount (ADR-230 §18).
+
+    A program that opens a kept file by its id would only fail, and so would one that opens
+    "Quý 1 & 2.csv", which is mounted without the sign.
+    """
     for item in inputs:
-        found = item.name in code
         if item.file_id is not None and item.id in code:
-            found = True
             code = re.sub(
                 rf"(?:/work/in/)?{re.escape(item.id)}(?:\.(?:csv|tsv|json|xlsx))?",
                 lambda _, name=item.name: f"/work/in/{name}",
                 code,
             )
-        if found and item.id not in chosen and len(chosen) < MAX_FILES:
-            chosen.append(item.id)
-    return code, tuple(chosen)
+    mounted = {"", *(item.name for item in inputs)}
+    # Of two files with one name the first keeps it, as in the mounts.
+    others = {
+        item.title: item.name for item in inputs[::-1] if item.title not in mounted
+    }
+    if others:
+        # The longest first: one name may end another.
+        names = map(re.escape, sorted(others, key=len, reverse=True))
+        code = re.sub("|".join(names), lambda found: others[found[0]], code)
+    return code
 
 
 async def in_thread(function, *arguments, **parameters):
@@ -430,11 +476,41 @@ def quote_program_labels(text, file_mode=False):
     return (FILE_PROGRAM_LABEL if file_mode else PROGRAM_LABEL).sub(QUOTED_LINE, text)
 
 
-def observation_text(result, listed, outcomes, file_mode=False):
+def unread_lines(left, unread, file_mode=False):
+    """What the model reads about the files of the turn this program did not get or open."""
+    lines = []
+    if left:
+        named = " A program that names one of them opens it first." if file_mode else ""
+        lines.append(
+            f"{left_out_text(left)}. The result does not include them: tell the user which "
+            f"files those are.{named}"
+        )
+    if unread:
+        names = ", ".join(quoted(item.name) for item in unread)
+        lines.append(
+            f"Not opened by this program: {names}. If the request is about them too, the "
+            "result is not complete: run one program over all the files."
+        )
+    return lines
+
+
+def unread_note(left):
+    """The same for the user, on the owner's card: the files too large to open together."""
+    if not left:
+        return ""
+    names = ", ".join(quoted(item.name) for item in left)
+    return f"[Aevra] Chưa đọc vì các tệp cộng lại quá lớn: {names}\n"
+
+
+def observation_text(
+    result, listed, outcomes, file_mode=False, left=(), unread=(), notes=()
+):
     """Compose the host observation (ADR-209 §7.2), at most OBSERVATION_BYTES bytes.
 
     ``listed`` holds (name, id) for kept files or (name, id, inline) for any input; an
-    inline input is shown as ``id=inline-N``, a kept file as ``file_id=<uuid>``.
+    inline input is shown as ``id=inline-N``, a kept file as ``file_id=<uuid>``. ``left``
+    are the files the run could not mount beside the others and ``unread`` those the program
+    did not open. ``notes`` are the host's lines about the files or the program's figures.
 
     Every host-written line comes before the program's stdout and stderr, and program lines
     shaped like a host label are quoted, so a program cannot forge a Files list.
@@ -460,6 +536,7 @@ def observation_text(result, listed, outcomes, file_mode=False):
                 for item in map(tuple, listed)
             )
         )
+    lines += [*unread_lines(left, unread, file_mode), *notes]
     if outcomes or result.files_skipped or result.output_code:
         lines.append("Files:")
         for outcome in outcomes:
@@ -468,6 +545,8 @@ def observation_text(result, listed, outcomes, file_mode=False):
                     f"- {quoted(outcome['name'])} {outcome['media_type']}, "
                     f"{outcome['size']} bytes, artifact {outcome['artifact_id']}"
                 )
+                if outcome.get("lost"):
+                    lines.append("  " + lost_text(outcome["lost"]))
             elif outcome.get("reason"):
                 lines.append(
                     f"- {quoted(outcome['name'])} not kept: {outcome['code']} "
@@ -517,20 +596,27 @@ def observation_text(result, listed, outcomes, file_mode=False):
     return utf8_head(text, OBSERVATION_BYTES)
 
 
-def display_record(code, result, outcomes):
-    """Return the bounded owner-only display record (ADR-209 §7.6)."""
+def display_record(code, result, outcomes, left=(), figures=""):
+    """Return the bounded owner-only display record (ADR-209 §7.6).
+
+    The files in ``left`` stand above the program's output: the user must see what a total
+    leaves out even when the answer does not say it. So do the ``figures`` nobody checked.
+    """
     stdout = result.stdout.decode("utf-8", "replace")
-    if len(stdout) > DISPLAY_STDOUT_HEAD + DISPLAY_STDOUT_TAIL:
-        omitted = len(stdout) - DISPLAY_STDOUT_HEAD - DISPLAY_STDOUT_TAIL
+    note = unread_note(left)
+    note += UNCHECKED_CARD.format(figures=figures) if figures else ""
+    head = DISPLAY_STDOUT_HEAD - len(note)
+    if len(stdout) > head + DISPLAY_STDOUT_TAIL:
+        omitted = len(stdout) - head - DISPLAY_STDOUT_TAIL
         stdout = (
-            stdout[:DISPLAY_STDOUT_HEAD]
+            stdout[:head]
             + f"\n… ({omitted} characters omitted) …\n"
             + stdout[-DISPLAY_STDOUT_TAIL:]
         )
     return {
         "language": "python",
         "code": code[:CODE_CHARS],
-        "stdout": stdout,
+        "stdout": note + stdout,
         "stdout_truncated": bool(result.stdout_truncated),
         "stderr": result.stderr.decode("utf-8", "replace")[-DISPLAY_STDERR:],
         "status": result.status,
@@ -552,6 +638,9 @@ def display_file(outcome):
     }
     if outcome.get("reason"):
         row["reason"] = outcome["reason"]
+    if outcome.get("lost"):
+        # ADR-202 D13: what of the user's file the copy no longer shows, for the answer.
+        row["lost"] = outcome["lost"]
     if isinstance(outcome.get("program_name"), str):
         # ADR-222 §12.2: the owner's card keeps the name the program wrote beside the host's.
         row["program_name"] = outcome["program_name"][:DISPLAY_NAME_CHARS]
@@ -559,12 +648,28 @@ def display_file(outcome):
 
 
 async def keep_output(
-    store, owner, run_id, name, content, office, *, open_check=False, inputs=()
+    store,
+    owner,
+    run_id,
+    name,
+    content,
+    office,
+    *,
+    open_check=False,
+    inputs=(),
+    text_source=None,
+    edited_from=None,
 ):
     """Verify and store one output file; return its outcome record.
 
     ``open_check`` (files layout, ADR-222 §12.9): an office output must also open and differ
     from each mounted input of its type (``inputs``: the (name, bytes) the run mounted).
+    ``"copy"`` says besides that the output is an edited copy of its one input.
+    In either layout it may keep the links and chart data of an input of its type (ADR-202
+    D13); an edited copy that lost a part of its one source says which (``lost``).
+    ``text_source`` is the user's own text or code file the output is an edited copy of: only
+    such a copy may be a code file (ADR-252 §2.5). ``edited_from`` is the id of the stored
+    file the output is an edited copy of, where the host knows it.
     """
     try:
         name, suffix = display_name(name)
@@ -581,15 +686,20 @@ async def keep_output(
             "code": "output_rejected",
             "reason": "invalid_name",
         }
-    if open_check:
-        same_type = [
-            data
-            for mounted, data in inputs
-            if mounted.rsplit(".", 1)[-1].lower() == suffix
-        ]
-        office = open_checked(office, same_type)
+    same_type = [
+        data for mounted, data in inputs if mounted.rsplit(".", 1)[-1].lower() == suffix
+    ]
+    if open_check or (same_type and suffix in OUTLINE_SUFFIXES):
+        office = open_checked(office, same_type, opens=open_check)
     try:
-        media_type, _ = await verify_generated_output(content, suffix, office=office)
+        if text_source is not None:
+            media_type, checks = await verify_text_copy(
+                content, suffix, text_source, office=office
+            )
+        else:
+            media_type, checks = await verify_generated_output(
+                content, suffix, office=office
+            )
     except GeneratedOutputError as error:
         refused = {"name": name, "state": "rejected", "code": error.code}
         if getattr(error, "reason", None):
@@ -605,9 +715,15 @@ async def keep_output(
             source="tool",
             tool="code.run",
             run_id=run_id,
+            edited_from=edited_from,
         )
     except ArtifactStoreError as error:
         return {"name": name, "state": "rejected", "code": error.code}
+    lost = {
+        key.removeprefix("lost_"): count
+        for key, count in checks.items()
+        if open_check and key.startswith("lost_")
+    }
     return {
         "name": name,
         "state": "stored",
@@ -615,7 +731,21 @@ async def keep_output(
         "media_type": media_type,
         "size": row["size"],
         "row": row,
+        **({"lost": lost} if lost else {}),
     }
+
+
+def edited_input(program, inputs):
+    """The id of the stored input a program's output is a copy of, or None when it is open.
+
+    It is the one input of the output's type, or the one whose name the program kept:
+    ``ao.save`` calls the copy of "b.docx" "b - bản sửa.docx".
+    """
+    stem, suffix = version_key(program)
+    same = [item for item in inputs if version_key(item.name)[1] == suffix]
+    if len(same) > 1:
+        same = [item for item in same if version_key(item.name)[0] == stem]
+    return same[0].file_id if len(same) == 1 else None
 
 
 def host_names(files, chosen, user_texts, known, outputs=()):
@@ -722,15 +852,16 @@ def outline_inputs(inputs):
     ]
 
 
-async def host_outline(runner, store, owner, inputs):
+async def host_outline(runner, store, owner, inputs, said=""):
     """Run ``ao.inspect`` over every Office input in the files layout; the text or None.
 
     Returns ``{"text", "earlier"}`` (``earlier``: every input came from an earlier message)
     for compose_context, or None when there is no Office input, no ready runner, or the run
     fails (audited as host_outline_failed, counts and codes only). Output files are never
-    kept, and stdout is cut to OUTLINE_BYTES.
+    kept, and stdout is cut to OUTLINE_BYTES. Files too large to open beside the others are
+    named first with their size; a file the user's message (``said``) names goes before them.
     """
-    chosen = outline_inputs(inputs)
+    chosen, left = fitting_inputs(outline_inputs(inputs), said=said)
     if not chosen or runner is None or store is None:
         return None
     if getattr(runner, "ready", False) is not True:
@@ -740,7 +871,7 @@ async def host_outline(runner, store, owner, inputs):
     )
     try:
         policy = getattr(runner, "policy", CodePolicy())
-        mounted, _ = await resolve_inputs(store, owner, inputs, policy)
+        mounted, _ = await resolve_inputs(store, owner, chosen, policy)
         result = await runner.run(code, mounted, layout=FILES_LAYOUT)
     except asyncio.CancelledError:
         raise
@@ -758,6 +889,8 @@ async def host_outline(runner, store, owner, inputs):
     text = result.stdout.decode("utf-8", "replace")
     if len(text.encode("utf-8")) > OUTLINE_BYTES:
         text = utf8_head(text, OUTLINE_BYTES - 48) + "\n… (outline cut) …"
+    if left and text.strip():
+        text = left_out_text(left) + "\n\n" + text
     if not text.strip():
         LOGGER.warning("host_outline_failed n=%d code=empty", len(chosen))
         return None
@@ -778,20 +911,6 @@ def run_failed(result):
     return result.status != "completed" or result.exit_code != 0
 
 
-async def unit_sources(store, owner, offered, chosen, resolved, policy):
-    """Every data file of the turn as (name, bytes): where a unit may be stated.
-
-    A program often holds the numbers itself and lists no file, so the listed ones are not
-    enough. Empty when a file cannot be read; then no unit is judged.
-    """
-    if len(chosen) == len(offered):
-        return resolved
-    try:
-        return (await resolve_inputs(store, owner, offered, policy))[0]
-    except CodeRunError:
-        return []
-
-
 async def run_code_tool(
     runner,
     store,
@@ -805,50 +924,90 @@ async def run_code_tool(
     user_texts=(),
     known=(),
     outputs=(),
+    must_read=None,
+    seen=(),
 ):
     """Run one code.run call; infrastructure failures raise CodeRunError with a finite code.
 
-    ``inputs`` are this turn's code inputs (code_intent.CodeInput); ``files`` may name only
-    their ids, so a program reads exactly the files the host listed for this request. With
-    ``file_mode`` (ADR-222) every input is mounted read-only in the working directory under
-    its listed name, and an output that carries an input's name is never kept. In that
-    layout the host also names every output (``user_texts``: the raw user messages,
-    ``known``: names the conversation holds, ``outputs``: the turn's earlier output names,
-    stored or refused) and a failed run keeps no file (§12.9 H6).
+    ``inputs`` are this turn's code inputs (code_intent.CodeInput). Every one that fits is
+    mounted at /work/in and opens by its plain name too, whatever ``files`` lists, so a
+    program that builds the names itself finds them; no other file is ever reached.
+    ``must_read`` is a callback awaited after a program that opened none of them and holds
+    figures that stand neither there nor in ``user_texts`` and ``seen``: whether the request
+    needs the files, so that the model and the user are told of these figures. With
+    ``file_mode`` (ADR-222) every input that fits beside the ones before it is mounted
+    read-only in the working directory under its listed name, and an output that carries an
+    input's name is never kept. In that layout the host also names every output
+    (``user_texts``: the raw user messages, ``known``: names the conversation holds,
+    ``outputs``: the turn's earlier output names, stored or refused) and a failed run keeps
+    no file (§12.9 H6).
     """
-    by_id = {item.id: item for item in inputs}
+    policy = getattr(runner, "policy", CodePolicy())
     if file_mode:
         code = file_code_args(args, inputs)
-        chosen = list(inputs)
+        chosen, left = fitting_inputs(inputs, code, (user_texts or ("",))[-1])
     else:
-        code, identifiers = code_args(args, by_id)
-        code, identifiers = named_inputs(code, identifiers, inputs)
-        chosen = [by_id[ident] for ident in identifiers]
+        code, files = program_and_files(args)
+        code = with_mounted_names(code, inputs)
+        chosen, left = fitting_inputs(
+            [item for item in inputs if item.size <= policy.max_input_file_bytes],
+            "\n".join((code, *files)),
+            limit=policy.max_input_total_bytes,
+        )
+        left = tuple(item for item in inputs if item not in chosen)
+        if left and not chosen:
+            raise CodeRunError("code_input_too_large")
     if runner is None or store is None:
         raise CodeRunError("code_run_unavailable")
-    policy = getattr(runner, "policy", CodePolicy())
     offered = list(inputs)
     inputs, listed = await resolve_inputs(store, owner, chosen, policy)
-    stated = await unit_sources(store, owner, offered, chosen, inputs, policy)
+    # A program often holds the numbers itself, so a unit may stand in any file of the turn;
+    # when one was too large to read here, no unit is judged.
+    stated = [] if left else inputs
     tidied = await in_thread(without_invented_units, code, stated, user_texts)
     if tidied != code:
         LOGGER.info("chart_unit_removed run_id=%s", run_id)
         code = tidied
+    imported = with_usual_imports(code)
+    if imported != code:
+        LOGGER.info("code_import_added run_id=%s", run_id)
+        code = imported
     if file_mode:
         result = await runner.run(code, inputs, layout=FILES_LAYOUT)
     else:
         result = await runner.run(code, inputs)
-    names = {name for name, _ in inputs} if file_mode else set()
+    opened = getattr(result, "opened", None)
+    failed = run_failed(result)
+    figures, told = "", ()
+    if must_read is not None and stated and opened == () and not failed:
+        texts = (*user_texts, *seen)
+        strange = await in_thread(strange_figures, code, stated, texts)
+        if strange and await must_read():
+            LOGGER.info(
+                "code_tool_figures_unchecked run_id=%s inputs=%d figures=%d",
+                run_id,
+                len(inputs),
+                len(strange),
+            )
+            figures = ", ".join(f"{x:.15g}" for x in strange[:UNCHECKED_FIGURES])
+            told = (UNCHECKED_NOTE.format(figures=figures),)
+    unread = ()
+    if opened is not None and len(offered) > FEW_INPUTS and not failed:
+        unread = tuple(item for item in chosen if item.name not in opened)
+    names = {item.name for item in offered} if file_mode else set()
     files = [item for item in result.files if item[0] not in names]
     outcomes = []
     if file_mode:
         named = host_names(
-            files[:MAX_RUN_ARTIFACTS], chosen, user_texts, known, outputs
+            files[:MAX_RUN_ARTIFACTS],
+            chosen,
+            user_texts,
+            (*(known or ()), *(item.name for item in left)),
+            outputs,
         )
         result = scrubbed(
             result, named, [item.name for item in chosen] + list(known or ())
         )
-        failed = run_failed(result)
         for program, name, content in named:
             if failed:
                 outcome = {
@@ -867,6 +1026,7 @@ async def run_code_tool(
                     office,
                     open_check=True,
                     inputs=inputs,
+                    edited_from=edited_input(program, chosen),
                 )
             outcome["program_name"] = program
             outcomes.append(outcome)
@@ -880,7 +1040,9 @@ async def run_code_tool(
     else:
         for name, content in files[:MAX_RUN_ARTIFACTS]:
             outcomes.append(
-                await keep_output(store, owner, run_id, name, content, office)
+                await keep_output(
+                    store, owner, run_id, name, content, office, inputs=inputs
+                )
             )
     stored = tuple(outcome["row"] for outcome in outcomes if "row" in outcome)
     LOGGER.info(
@@ -896,15 +1058,21 @@ async def run_code_tool(
         ),
         ",".join(sorted({o["reason"] for o in outcomes if o.get("reason")}) or ["-"]),
     )
-    display = display_record(code, result, outcomes)
+    display = display_record(code, result, outcomes, left, figures)
+    if figures:
+        display["unchecked"] = figures
     if file_mode:
         # ADR-222 §12.3: the write signal of the answer policy (files layout only).
         display["writes"] = program_writes(code)
     elif await in_thread(states_no_money, code, stated, user_texts):
         # ADR-230 §22: amounts in the answer may not carry a unit of money.
         display["money_unit"] = False
+    # A program that takes the title of a sheet for its header fails without saying why.
+    read = [item for item in inputs if opened is None or item[0] in opened]
+    notes = await in_thread(header_notes, read) if failed else told
     return ToolResult(
-        observation_text(result, listed, outcomes, file_mode),
+        observation_text(result, listed, outcomes, file_mode, left, unread, notes),
         stored,
         display=display,
+        opened=opened,
     )

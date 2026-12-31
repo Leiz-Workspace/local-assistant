@@ -1,12 +1,12 @@
 import { agentStepView, approveConnectorAction, artifactContentUrl, connectorApprovalView, failedApproval, failedConnectorApproval, memoryApprovalView, mergeAgentStep, mergePlanUpdate, normalizeAgentEvent, normalizePlanUpdate, planCardView, saveMemoryApproval, settleAgentSteps, rejectConnectorAction, skipMemoryApproval } from "./agent.js";
 import { isConnectorAction } from "./connector_tools.js";
 import { ApiError, ERRORS, api, bootstrapSession, compactStream, contextUsage, describe, downloadItem, fileIndexStatus, indexFiles, patch, pausePlan, planRunStatus, post, startPlan, put, remove, request, session, sessionMessage, streamChat, voiceApi, previewItem } from "./api.js";
-import { HISTORY_LEFT_OUT, HOST_NOTICES, memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
+import { HISTORY_LEFT_OUT, marksHostText, memoryApprovalErrorText, PLAN_ERRORS } from "./codes.js";
 import { planCommand as parsePlanCommand, planRunView } from "./plan_command.js";
-import { chatBody, contextController, conversationArtifactIds, conversationFileIds, droppedPairs, earlierPictures, fallbackText, ragFileIds } from "./context.js";
+import { chatBody, contextController, conversationArtifactIds, conversationFileIds, droppedPairs, earlierFiles, earlierPictures, fallbackText, ragFileIds } from "./context.js";
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
 import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, utf8Bytes, workspaceGate } from "./memory.js";
-import { classifyOmitted, composeSystemPrompt, evidenceLayout, MAX_PROJECT_INSTRUCTIONS_BYTES, requestAttachment } from "./limits.js";
+import { classifyOmitted, composeSystemPrompt, evidenceLayout, MAX_PROJECT_INSTRUCTIONS_BYTES, requestAttachment, shortenedFiles, unreadEarlierFiles } from "./limits.js";
 import { MAX_PROJECT_FILES } from "./store.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
@@ -895,6 +895,8 @@ async function generate(active, assistantId) {
   // Pictures of earlier turns, only when this turn attaches nothing (ADR-201 §2.3).
   const pictures = earlierPictures(pathTo(nodes, user.id));
   const system = composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) });
+  // Files of earlier turns, in the room these leave.
+  const files = earlierFiles(pathTo(nodes, user.id), MAX_BYTES - envelopeBytes(system, [...attachments, ...pictures]));
   const controller = new AbortController();
   state.streams.set(conversation.id, { controller, messageId: assistant.id, active });
   state.pending.delete(conversation.id);
@@ -909,8 +911,9 @@ async function generate(active, assistantId) {
       conversation,
       path: pathTo(nodes, user.id),
       system,
-      maxBytes: MAX_BYTES - envelopeBytes(system, [...attachments, ...pictures]),
+      maxBytes: MAX_BYTES - envelopeBytes(system, [...attachments, ...pictures, ...files]),
       attachments,
+      earlierFiles: files,
       skill: user.skill,
       signal: controller.signal,
       abort: controller,
@@ -953,6 +956,7 @@ async function generate(active, assistantId) {
       // Files earlier answers created on this branch, for a follow-up edit (ADR-222 §14).
       conversationArtifactIds: conversationArtifactIds(pathTo(nodes, user.id)),
       earlierPictures: pictures,
+      earlierFiles: files,
     });
     // Learn the feed cursor before the turn runs, so its extraction event is never behind it.
     if (shouldFollowFeed(state.memoryStatus, user.content)) feed.prime();
@@ -1006,7 +1010,7 @@ async function generate(active, assistantId) {
           return;
         }
         // ADR-222 §10: the notice text itself arrives as answer text; this marks the message.
-        if (!HOST_NOTICES.includes(payload?.code)) return;
+        if (!marksHostText(payload)) return;
         assistant.hostNotice = payload.code;
         redraw();
       },
@@ -1057,9 +1061,14 @@ async function generate(active, assistantId) {
       // Duplicates whose first copy was included reached the model once; the rest were left out.
       // A tool or agent turn's latest result is evidence slot 0; the server fails the turn rather
       // than drop it, and an agent turn's older results follow the attachments.
-      const { omitted, duplicates } = classifyOmitted(assistant.context, attachments, evidenceLayout(assistant));
+      const { omitted, duplicates, names } = classifyOmitted(assistant.context, attachments, { ...evidenceLayout(assistant), earlierFiles: files.length > 0 });
       if (omitted) assistant.omitted = omitted;
+      if (names.length) assistant.omittedNames = names;
       if (duplicates) assistant.duplicates = duplicates;
+      const shortened = shortenedFiles(assistant.context, attachments, evidenceLayout(assistant));
+      if (shortened.length) assistant.shortened = shortened;
+      const unread = unreadEarlierFiles(assistant.context, files);
+      if (unread.length) assistant.earlierUnread = unread;
       // ADR-203 §15: the step before this answer was cut while it wrote text, so the answer was
       // written anew from the steps shown, if any.
       if (assistant.context?.agent_decision === "incomplete") assistant.undecided = true;

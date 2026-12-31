@@ -15,6 +15,7 @@ from apps.cli import attachments as cli_attachments
 from apps.cli import main as cli
 from apps.cli import voice as cli_voice
 from apps.cli.client import ApiClient, ClientError
+from apps.harness import routes
 
 TOKEN = "t" * 48
 STATUS = dict(
@@ -971,27 +972,135 @@ def test_chat_attach_sends_the_kept_file_id_so_tools_open_that_file(
     ]
 
 
-def test_interactive_chat_attaches_files_to_the_first_turn_only(
+def test_interactive_chat_keeps_the_files_of_the_first_turn(
     harness, monkeypatch, tmp_path, capsys
 ):
-    """Like the web composer, attachments belong to the turn they were added to."""
+    """Attachments belong to their turn; later turns carry them as earlier files (ADR-252)."""
     notes = tmp_path / "notes.txt"
     notes.write_text("dữ liệu")
-    replies = iter(["một", "hai", "/exit"])
+    replies = iter(["một", "hai", "ba", "/image một con mèo", "/exit"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
     harness.queue("POST", "/api/v1/harness/chat", (200, chat_reply))
     assert cli.main(["chat", "--attach", str(notes)]) == 0
     bodies = [
         json.loads(r.content) for r in harness.requests if r.url.path.endswith("/chat")
     ]
-    assert bodies[0]["attachments"] == [dict(name="notes.txt", content="dữ liệu")]
-    assert "attachments" not in bodies[1]
+    file = dict(name="notes.txt", content="dữ liệu")
+    assert bodies[0]["attachments"] == [file] and "earlier_files" not in bodies[0]
+    for body in bodies[1:3]:
+        assert "attachments" not in body and body["earlier_files"] == [file]
+    assert "earlier_files" not in bodies[3]
+
+
+def test_interactive_chat_says_once_which_earlier_file_was_not_read(
+    harness, monkeypatch, tmp_path, capsys
+):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("dữ liệu")
+    replies = iter(["một", "hai", "ba", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+    unread = {"earlier_unread": [{"index": 0, "shown": "none"}]}
+
+    def reply(request):
+        """As the server: a file already told is not listed again."""
+        told = json.loads(request.content)["earlier_files"][0].get("told")
+        return chat_reply(request) | {"context": {} if told else unread}
+
+    harness.queue(
+        "POST", "/api/v1/harness/chat", (200, chat_reply), (200, reply), (200, reply)
+    )
+    assert cli.main(["chat", "--attach", str(notes)]) == 0
+    assert capsys.readouterr().err.count("lượt này chưa đọc notes.txt.") == 1
+    files, named = [{"name": "a.txt"}], {"index": 0, "shown": "part", "named": True}
+    note = cli_attachments.unread_note({"earlier_unread": [named]}, files, {"a.txt"})
+    assert "chỉ đọc phần đầu của a.txt." in note and "đính kèm lại tệp đó" in note
+    kept = cli_attachments.unread_note(
+        {"earlier_unread": [{**named, "kept": True}]}, files, set()
+    )
+    assert "tìm trong cả tệp" in kept and "đính kèm" not in kept
+    for context in (None, {}, {"earlier_unread": [{"index": 4, "shown": "none"}]}):
+        assert cli_attachments.unread_note(context, files, set()) is None
+
+
+def test_earlier_files_are_bounded_as_the_server_takes_them():
+    """Newest first and once each; a long one by its start, the rest by name; no pictures."""
+    sent = [dict(name=f"{n}.txt", content=f"tệp {n}") for n in range(12)]
+    rows = cli_attachments.earlier_files([*sent, sent[0]], [], "Tóm tắt")
+    assert [row["name"] for row in rows] == [
+        "0.txt",
+        *(f"{n}.txt" for n in range(11, 2, -1)),
+    ]
+    assert not any("cut" in row for row in rows)
+    old = dict(name="cu.txt", content="cũ " * 13000)
+    long = dict(name="dai.txt", content="dòng chữ dài\n" * 4000)
+    picture = dict(name="anh.PNG", content="chữ trong ảnh")
+    rows = cli_attachments.earlier_files([old, picture, long], [], "x")
+    assert [row["name"] for row in rows] == ["dai.txt", "cu.txt"]
+    assert rows[0]["cut"] and long["content"].startswith(rows[0]["content"])
+    assert rows[1] == {**old, "content": "", "cut": True}
+    # Small files go whole before a long one takes the rest, in the order of the list.
+    small = [dict(name=f"nho {n}.txt", content=f"{n} " * 900) for n in range(6)]
+    rows = cli_attachments.earlier_files([*small, long], [], "x")
+    assert [row["name"] for row in rows][:2] == ["dai.txt", "nho 5.txt"]
+    assert rows[0]["cut"] and len(rows[0]["content"]) > 5000
+    assert rows[1:] == small[::-1]
+    body = dict(messages=[dict(role="user", content="x")], earlier_files=rows)
+    assert routes.ChatInput.model_validate(body).earlier_files[0].cut
+    # A file the message names takes its place before newer ones.
+    many = [dict(name="Báo giá.txt", content="giá"), *sent]
+    rows = cli_attachments.earlier_files(many, [], "So với bao gia.txt", 0, {"3.txt"})
+    assert [row["name"] for row in rows][-2:] == ["3.txt", "Báo giá.txt"]
+    assert len(rows) == 10 and rows[-2]["told"] and "told" not in rows[-1]
+    # Without room for text the names still go.
+    tight = cli_attachments.MAX_REQUEST_BYTES - 1200
+    rows = cli_attachments.earlier_files([old], [], "x", tight)
+    assert rows == [{**old, "content": "", "cut": True}]
+    full = [dict(name="moi.txt", content="x" * 230000)]
+    assert cli_attachments.earlier_files([old], full, "x") == rows
+    # A file attached again travels with its own turn only.
+    assert cli_attachments.earlier_files([old], [old], "x") == []
+
+
+def test_earlier_files_leave_a_long_conversation_its_room():
+    """The whole body stays under the server's limit, line breaks and quotes included."""
+    for letters in (30000, 58000, 62000, 65300, 66000):
+        rows = [dict(role="user", content="a" * letters) for _ in range(4)]
+        for text in ("b" * 60000, 'dòng "x"\n' * 6000, "\x01" * 60000):
+            body = dict(messages=rows, preset="fast", context_strategy="evidence-first")
+            used = cli_attachments.json_bytes(body)
+            sent = [
+                dict(name="cu.txt", content="cũ"),
+                dict(name="dai.txt", content=text),
+            ]
+            again = cli_attachments.earlier_files(sent, [], "x", used)
+            if again:
+                body["earlier_files"] = again
+                routes.ChatInput.model_validate(body)
+            size = cli_attachments.json_bytes(body)
+            assert size <= routes.REQUEST_LIMIT or used > routes.REQUEST_LIMIT - 512
+            if letters == 58000 and "\x01" not in text:
+                assert [row["name"] for row in again] == ["dai.txt", "cu.txt"]
+                assert len(again[0]["content"]) > 15000 and again[1]["content"] == "cũ"
+            if letters == 66000:
+                assert again == []
+
+
+def test_the_chat_loop_counts_the_messages_it_sends(harness, tmp_path, monkeypatch):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("c" * 60000)
+    replies = iter([*("a" * 58000 for _ in range(4)), "tiếp", "/exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(replies))
+    harness.queue("POST", "/api/v1/harness/chat", (200, chat_reply))
+    assert cli.main(["chat", "--attach", str(notes)]) == 0
+    sent = [r.content for r in harness.requests if r.url.path.endswith("/chat")]
+    assert len(sent) == 5 and max(map(len, sent)) <= routes.REQUEST_LIMIT
+    assert json.loads(sent[-1])["earlier_files"][0]["cut"]
 
 
 def test_chat_attach_limits_match_the_web_composer(harness, tmp_path, capsys):
-    """Five files, a binary file, an empty file and per-file or total overflow stay local."""
+    """Eleven files, a binary file, an empty file and per-file or total overflow stay local."""
     files = []
-    for index in range(5):
+    for index in range(11):
         path = tmp_path / f"f{index}.txt"
         path.write_text("x")
         files.append(path)
@@ -1004,8 +1113,9 @@ def test_chat_attach_limits_match_the_web_composer(harness, tmp_path, capsys):
     for path, code in ((binary, "attachment_not_text"), (empty, "attachment_empty")):
         assert cli.main(argv + ["--attach", str(path)]) == 2
         assert error_of(capsys)["error"] == code
-    header = len("Attached file: big.txt\n\n")
-    big = tmp_path / "big.txt"
+    # A long text file of a type the server cannot name stays local (ADR-202 D14).
+    header = len("Attached file: Makefile\n\n")
+    big = tmp_path / "Makefile"
     big.write_text("y" * (65536 - header + 1))
     assert cli.main(argv + ["--attach", str(big)]) == 2
     assert error_of(capsys)["error"] == "attachment_too_large"
@@ -1034,7 +1144,7 @@ def test_chat_attach_text_overflow_is_found_before_any_extraction(
     harness, tmp_path, capsys
 ):
     """A too-large text file fails before a slow PDF upload is spent."""
-    paper, big = tmp_path / "p.pdf", tmp_path / "big.txt"
+    paper, big = tmp_path / "p.pdf", tmp_path / "Makefile"
     paper.write_bytes(b"%PDF")
     big.write_bytes(b"y" * 70000)
     argv = ["--json", "chat", "--message", "hi", "--attach", str(paper)]
@@ -1145,7 +1255,7 @@ def test_long_markdown_or_csv_is_cut_by_the_server_like_the_web(
     assert upload.headers["x-aevra-filename"] == name
     chat = json.loads(harness.requests[-1].content)
     assert chat["attachments"] == [
-        dict(name=name, content="ngày,doanh thu\n2026-01-01,1000\n")
+        dict(name=name, content="ngày,doanh thu\n2026-01-01,1000\n", cut=True)
     ]
     assert "đã cắt bớt" in capsys.readouterr().err
 
@@ -1162,10 +1272,35 @@ def test_long_markdown_without_server_text_extraction_stays_refused(
     assert "/attachments/extract" not in harness.paths()
 
 
-def test_long_plain_text_is_still_refused_locally(harness, tmp_path, capsys):
-    """Only Markdown and CSV go to the server, as in limits.js SERVER_TEXT_EXTENSIONS."""
+@pytest.mark.parametrize("name", ["log.txt", "app.log", "data.json", "main.py"])
+def test_long_text_and_code_files_go_to_the_server(harness, tmp_path, capsys, name):
+    """The same types as limits.js TEXT_EXTENSIONS, sent whole as plain text."""
     text_capable(harness)
-    path = tmp_path / "log.txt"
+    path = tmp_path / name
+    path.write_bytes(b"y" * 70000)
+    harness.queue(
+        "POST",
+        "/api/v1/harness/attachments/extract",
+        (200, extracted(name, "y" * 100, truncated=True)),
+    )
+    harness.queue("POST", "/api/v1/harness/chat", (200, chat_reply))
+    argv = ["--json", "chat", "--message", "hi", "--attach", str(path)]
+    assert cli.main(argv) == 0
+    upload = next(
+        r for r in harness.requests if r.url.path.endswith("/attachments/extract")
+    )
+    assert upload.headers["content-type"] == "text/plain"
+    assert upload.headers["x-aevra-filename"] == name
+    assert len(upload.content) == 70000
+
+
+@pytest.mark.parametrize("name", ["Dockerfile", "du-lieu.bin"])
+def test_a_long_file_the_server_does_not_know_is_refused_locally(
+    harness, tmp_path, capsys, name
+):
+    """The server names a type by its suffix, so a bare name or an unknown one stays local."""
+    text_capable(harness)
+    path = tmp_path / name
     path.write_bytes(b"y" * 70000)
     argv = ["--json", "chat", "--message", "hi", "--attach", str(path)]
     assert cli.main(argv) == 2

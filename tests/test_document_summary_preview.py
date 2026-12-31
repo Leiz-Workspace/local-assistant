@@ -219,7 +219,7 @@ def test_dense_multibyte_previews_stay_within_the_byte_budget():
     lines, _ = describe_plan("xlsx", workbook(sheets))
     preview = [line for line in lines if line.startswith("  ")]
     assert sum(len(line.encode()) + 1 for line in preview) <= PREVIEW_BYTES + 200
-    assert any("được lược" in line for line in preview)
+    assert document_tools.PREVIEW_CUT in preview
     assert all(f"- Bai_{i}:" in "\n".join(lines) for i in range(6))
     assert len("\n".join(lines).encode()) < 8192 - 1024
 
@@ -426,7 +426,7 @@ def test_only_the_first_tables_are_previewed_within_one_byte_budget():
     assert lines[-1] == f"- … (+{extra} bảng nữa, không xem trước)"
     preview = [line for line in lines if line.startswith("  ")]
     assert sum(len(line.encode()) + 1 for line in preview) <= PREVIEW_BYTES + 200
-    assert sum("được lược" in line for line in preview) == 1
+    assert preview.count(document_tools.PREVIEW_CUT) == 1
     assert len("\n".join(lines).encode()) < 8192 - 1024
     small = describe_plan("md", document("md", [phone_table()] * PREVIEW_SHEETS))[0]
     assert not any("bảng nữa" in line for line in small)
@@ -602,7 +602,9 @@ def test_a_maximal_document_summary_is_never_compacted():
         text, _, _ = document_tools.creation_text(kind, plan=plan, row=row)
         framed, compacted = compact_tool_result(text)
         assert not compacted and "Hãy báo ngắn gọn" in framed
-        assert document_tools.HEADING_CUT in text and "- Bảng 4:" in text
+        # Each of the 40 headings is named, clipped to share the room.
+        assert text.count("标题") >= 40 and "- Bảng 4:" in text
+        assert document_tools.WHOLE_FILE in text
 
 
 def test_a_small_plan_keeps_its_whole_preview_budget():

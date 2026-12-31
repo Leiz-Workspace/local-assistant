@@ -21,7 +21,7 @@ import httpx
 
 from apps.api.services.files import file_io
 from apps.api.services.llama_gateway import GatewayError
-from apps.harness.inference import IncompleteCompletion
+from apps.harness.inference import EVIDENCE_SLOTS, IncompleteCompletion
 from apps.harness.tool_time import seconds_left
 from src.application.ports.inference import InferenceFailure
 from src.application.services.agent_loop import (
@@ -65,8 +65,11 @@ from src.application.services.plan_days import (
 )
 from src.application.services.file_claim_guard import fold
 from apps.harness.earlier_picture_need import keep_needed_pictures
-from src.application.services.file_storage_policy import StoragePolicyError
-from src.application.services.form_compose import compose, layout_text
+from src.application.services.file_storage_policy import (
+    OFFICE_REFUSALS,
+    StoragePolicyError,
+)
+from src.application.services.form_compose import compose, layout_headings, layout_text
 from src.application.services.office_plan_contract import (
     FORMULA_FUNCTIONS,
     OfficePlanError,
@@ -86,6 +89,7 @@ from src.application.services.plan_script import (
     without_east_asian,
     split_earlier_pictures,
 )
+from src.application.services.earlier_files import split_earlier_files
 from src.application.services.source_check import (
     owner_words,
     reply_names_text,
@@ -228,7 +232,6 @@ INSTRUCTIONS = {
         "column. Write numbers as JSON numbers. " + NUMBER_NOTE
     ),
 }
-SUMMARY_HEADINGS = 24
 # The answer is asked to name a table's main content, so it sees the first rows of the first
 # sheets as rows (titles, then data), each cell on one line and cut with an ellipsis.
 PREVIEW_SHEETS = 4
@@ -319,7 +322,8 @@ def drafted_request(call, kind, now):
         task += f"\n\nThe deck has exactly {count} slides, the title slide included."
     if own_facts_only(call, kind):
         task += OWN_FACTS
-    if not reworded_wrongly(call):
+    # A call of the host itself repeats the user's message: that is no outline.
+    if request_text(call) != owner.strip() and not reworded_wrongly(call):
         outline = plan_wording.with_open_contacts(
             request_text(call), people_source(call)
         )
@@ -696,7 +700,7 @@ def with_slide_count(schema, count):
 
 
 READ_DATA_CHARS = 9000
-MAX_EVIDENCE = 4
+MAX_EVIDENCE = EVIDENCE_SLOTS
 READ_NOTE = (
     "\n\nHost note: the evidence holds what was read on the web or in files for this request. "
     "Take the figures, dates, names and prices from it and say which day they are of. Where "
@@ -714,7 +718,7 @@ def read_data(call):
     """
     texts = getattr(call, "given", ()) if getattr(call, "read", False) else ()
     texts = [str(text) for text in dict.fromkeys(texts) if str(text).strip()]
-    # The composer takes four items, and the attachments of the turn come first.
+    # The app composes EVIDENCE_SLOTS items at most; the attachments of the turn come first.
     if not texts and len(call.evidence) < MAX_EVIDENCE:
         return tuple(getattr(call, "pages", ()))
     if not texts or len(call.evidence) >= MAX_EVIDENCE:
@@ -738,6 +742,7 @@ def known_texts(call):
     """The texts a figure of the file may come from: what was read and the conversation."""
     return [
         *getattr(call, "given", ()),
+        *getattr(call, "sources", ()),
         getattr(call, "owner_text", ""),
         *(message["content"] for message in call.messages),
         *looked_up(call),
@@ -1058,8 +1063,10 @@ async def write_plan(tools, owner, call, kind, images, chosen=None):
         len(raw.encode("utf-8")),
     )
     now = tools.clock()
-    decoded, plan = mend_plan(call, kind, decoded, plan, images, now)
-    note, count = plan_faults(call, kind, decoded, plan, now)
+    # In a thread: the checks read every source, and the app must go on answering others.
+    in_thread = asyncio.to_thread
+    decoded, plan = await in_thread(mend_plan, call, kind, decoded, plan, images, now)
+    note, count = await in_thread(plan_faults, call, kind, decoded, plan, now)
     left = PLAN_SECONDS - (clock() - started)
     if not note or retried or left <= 0:
         return decoded, plan
@@ -1069,9 +1076,9 @@ async def write_plan(tools, owner, call, kind, images, chosen=None):
     with contextlib.suppress(CreationFailure), plan_failures(call, kind):
         async with asyncio.timeout(left):
             second = check(await ask(noted_messages(messages, note)))
-        second = mend_plan(call, kind, *second, images, now)
+        second = await in_thread(mend_plan, call, kind, *second, images, now)
         outcome = "kept_first"
-        if plan_faults(call, kind, *second, now)[1] < count:
+        if (await in_thread(plan_faults, call, kind, *second, now))[1] < count:
             decoded, plan = second
             outcome = "replaced"
     LOGGER.info(
@@ -1131,7 +1138,9 @@ async def cost_plan(tools, call):
     )
     if outcome != "built":
         return None
-    source = template_source(call)
+    # Only what the planner was given: a rate of a file CORE said is not needed is none of
+    # this list's.
+    source = template_source(call, files=False)
     bill = cost_sheet.with_given_numbers(
         cost_sheet.without_own_notes(bill, request, source),
         given_numbers(source) | cost_sheet.numbers(source),
@@ -1623,7 +1632,7 @@ def read_image(store, owner, identifier, allowed):
         return stream.read(MAX_IMAGE_BYTES + 1)
 
 
-def verify_stored_output(content, suffix):
+def verify_stored_output(content, suffix, reading=False):
     """Run the shared sandboxed verifier over the new bytes, as an upload of that type would be."""
     from apps.harness.attachments import SOURCE_POLICY
     from src.infrastructure.file_verifier import verify_file
@@ -1632,16 +1641,21 @@ def verify_stored_output(content, suffix):
         stream.write(content)
         stream.flush()
         stream.seek(0)
-        verify_file(stream, f"output.{suffix}", policy=SOURCE_POLICY)
+        verify_file(stream, f"output.{suffix}", policy=SOURCE_POLICY, reading=reading)
 
 
-async def finish_output(tools, owner, call, run_id, content, name, suffix):
-    """Verify the output on the host, then store it as a new artifact (never an overwrite)."""
+async def finish_output(
+    tools, owner, call, run_id, content, name, suffix, *, reading=False
+):
+    """Verify the output on the host, then store it as a new artifact (never an overwrite).
+
+    ``reading``: the copy may hold the links and chart data its source has (/edit-docx).
+    """
     store = tools.app.state.artifact_store
     if suffix in SHARED_VERIFIED:
         try:
             async with asyncio.timeout(VERIFY_SECONDS):
-                await file_io(verify_stored_output, content, suffix)
+                await file_io(verify_stored_output, content, suffix, reading)
         except TimeoutError:
             raise CreationFailure("create_timeout") from None
         except StoragePolicyError as error:
@@ -1818,7 +1832,9 @@ def table_shape(rows):
     return text + ", chưa kể dòng tiêu đề cột"
 
 
-PREVIEW_CUT = "  (phần xem trước còn lại được lược để kết quả ngắn gọn)"
+# A note that called the rest "lược" or "không hiển thị" was told as a fault of the file, so
+# the notes say only where the excerpt ends and WHOLE_FILE says the file is complete.
+PREVIEW_CUT = "  (trích đoạn các dòng dừng ở đây)"
 
 
 def budgeted(lines, spent, limit=PREVIEW_BYTES, note=PREVIEW_CUT):
@@ -1879,7 +1895,7 @@ SUMMARY_CHARTS = 4
 # compaction limit (review of 15e6235).
 CHART_BYTES = 1536
 CHART_TITLE_CHARS = 60
-CHART_CUT = "  (các biểu đồ còn lại được lược để kết quả ngắn gọn)"
+CHART_CUT = "  (trích đoạn các biểu đồ dừng ở đây)"
 
 
 def chart_lines(sheet, spent, limit=CHART_BYTES):
@@ -1916,8 +1932,39 @@ HEADING_BYTES = 2048
 SHORT_TEXT_BYTES = 800
 # The text of a longer file shares this budget: about two pages of Vietnamese.
 TEXT_BYTES = 3072
-TEXT_CUT = "  (phần chữ sau đó đã được lược; không đoán nội dung của phần này)"
-HEADING_CUT = "  (các đề mục còn lại được lược để kết quả ngắn gọn)"
+TEXT_CUT = "  (trích đoạn phần chữ dừng ở đây)"
+HEADING_CUT = "  (trích đoạn các đề mục dừng ở đây)"
+WHOLE_FILE = (
+    "Tệp đã ghi đủ mọi phần; chỉ bản mô tả ở trên là trích đoạn cho gọn. Không nói với người "
+    "dùng rằng tệp thiếu, bị cắt hay có phần không hiển thị; điều không có ở trên thì không "
+    "nêu và không đoán."
+)
+# How a preview says that rows, columns, tables or charts go on past it.
+MORE_ENDS = (" dòng nữa)", " bảng nữa, không xem trước)", " biểu đồ khác", " | …")
+
+
+def whole_file_note(lines):
+    """WHOLE_FILE when the description of a file is only an excerpt, else nothing."""
+    cuts = (PREVIEW_CUT, CHART_CUT, TEXT_CUT, HEADING_CUT)
+    return (
+        [WHOLE_FILE]
+        if any(line.endswith((*cuts, *MORE_ENDS)) for line in lines)
+        else []
+    )
+
+
+def heading_lines(lines):
+    """Every heading of the file: whole when they fit HEADING_BYTES, else each one clipped."""
+    lines = list(lines)
+    if sum(len(line.encode()) + 1 for line in lines) <= HEADING_BYTES:
+        return lines
+    for chars in (60, 40, 24, 12):
+        text = "- " + " | ".join(
+            preview_cell(line.strip(" -"), chars) for line in lines
+        )
+        if len(text.encode()) < HEADING_BYTES:
+            return [text]
+    return budgeted(lines, [0, False], HEADING_BYTES, HEADING_CUT)
 
 
 def short_text_lines(blocks):
@@ -1956,8 +2003,10 @@ def section_lines(sections, limit=TEXT_BYTES):
             count = f" ({items})" if items else ""
             lines.append(f"  [{' '.join(title.split()) or 'Mở đầu'}]{count}")
             lines.extend(f"  - {text}" for text in texts)
-    if not lines or not limit:
+    if not lines:
         return []
+    if not limit:
+        return [TEXT_CUT]
     return [
         "Phần chữ trong tệp, theo từng mục (khi tóm tắt chỉ nêu điều có ở đây hoặc trong "
         "bảng, không thêm việc, yêu cầu hay lý do khác):",
@@ -2055,14 +2104,8 @@ def describe_plan(
         )
         lines.append("Tiêu đề các slide:")
         lines.extend(
-            budgeted(
-                (
-                    f"- {index}. {slide['title']}"
-                    for index, slide in enumerate(slides[:SUMMARY_HEADINGS], 1)
-                ),
-                [0, False],
-                HEADING_BYTES,
-                HEADING_CUT,
+            heading_lines(
+                f"- {index}. {slide['title']}" for index, slide in enumerate(slides, 1)
             )
         )
         lines.extend(section_lines(slide_sections(slides), text_bytes))
@@ -2098,14 +2141,9 @@ def describe_plan(
         if headings:
             lines.append("Đề mục:")
             lines.extend(
-                budgeted(
-                    (
-                        "  " * (block["level"] - 1) + "- " + block["text"]
-                        for block in headings[:SUMMARY_HEADINGS]
-                    ),
-                    [0, False],
-                    HEADING_BYTES,
-                    HEADING_CUT,
+                heading_lines(
+                    "  " * (block["level"] - 1) + "- " + block["text"]
+                    for block in headings
                 )
             )
         lines.extend(table_lines(kind, blocks, preview_bytes))
@@ -2191,8 +2229,11 @@ def owner_request(call):
     return getattr(call, "owner_text", "") or request_text(call)
 
 
-def template_source(call):
-    """Every text a template fact may come from: the owner's words, files and read results."""
+def template_source(call, files=True):
+    """Every text a template fact may come from: the owner's words, files and read results.
+
+    ``files=False`` leaves out the files the planner was not given, for a text of a prompt.
+    """
     evidence = [
         item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
         for item in getattr(call, "evidence", ()) or ()
@@ -2203,14 +2244,15 @@ def template_source(call):
             user_text(call.messages),
             *(getattr(call, "given", None) or ()),
             *evidence,
+            *(getattr(call, "sources", ()) if files else ()),
         ]
     )
 
 
-def people_source(call):
+def people_source(call, files=True):
     """Every text a person's name may come from: also the earlier replies."""
     replies = [m["content"] for m in call.messages if m["role"] == "assistant"]
-    return "\n".join([template_source(call), *replies])
+    return "\n".join([template_source(call, files), *replies])
 
 
 async def templated_file(tools, owner, call, template):
@@ -2339,6 +2381,7 @@ async def templated_file(tools, owner, call, template):
             ),
             expired=now.date().isoformat() > template.get("valid_until", "9999"),
             page=layout_text(layout),
+            headings=layout_headings(layout),
         ),
         review=[
             *subject_note(values),
@@ -2352,7 +2395,14 @@ async def templated_file(tools, owner, call, template):
 
 async def planned_file(tools, owner, call, kind):
     """Plan, check and render one file of ``kind``; return (content, plan)."""
-    if split_earlier_pictures(call.evidence or ())[1]:
+    if (
+        split_earlier_pictures(call.evidence or ())[1]
+        or split_earlier_files(call.evidence or ())[1]
+    ):
+        # A file this one does not need is still the user's: what it says is not made up.
+        call.sources = call.sources or tuple(
+            bytes(item).decode("utf-8", "replace") for item in call.evidence
+        )
         await keep_needed_pictures(planner(tools), call, owner_request(call))
     from apps.harness import (
         deck_designs,
@@ -2402,8 +2452,10 @@ async def planned_file(tools, owner, call, kind):
     chosen, source = None, ""
     if kind == "pptx":
         source = "\n".join([people_source(call), *known_texts(call)])
+        # This text goes into a prompt, so a file the deck does not need stays out of it.
+        told = "\n".join([people_source(call, files=False), *(call.given or ())])
         chosen = await deck_outlines.chosen_outline(
-            tools, call, owner_request(call), source
+            tools, call, owner_request(call), told
         )
     found = None
     if kind == "pptx":
@@ -2689,6 +2741,9 @@ def work_text(kind, row, plan):
     return "\n".join([text, *form_lines(plan, room)]), result, [row]
 
 
+FORM_WORDS = "Phần chữ trong tệp (khi mô tả tệp chỉ nêu điều có ở đây; dòng chấm là chỗ chưa điền):"
+
+
 def form_lines(form, limit):
     """The words of a filled form for the answer, cut to ``limit`` bytes.
 
@@ -2697,12 +2752,21 @@ def form_lines(form, limit):
     """
     lines = [" ".join(line.split()) for line in form.get("page", "").splitlines()]
     lines = [f"  - {line}" for line in lines if line.strip(" ….")]
-    if not lines or limit < 300:
+    if not lines or limit < 0:
         return []
-    return [
-        "Phần chữ trong tệp (khi mô tả tệp chỉ nêu điều có ở đây; dòng chấm là chỗ chưa điền):",
-        *budgeted(lines, [0, False], limit, TEXT_CUT),
-    ]
+    if limit < 300:
+        return [WHOLE_FILE]
+    shown = budgeted(lines, [0, False], limit, TEXT_CUT)
+    if TEXT_CUT not in shown:
+        return [FORM_WORDS, *shown]
+    # The note and the headings take their room from the text.
+    heads = [" ".join(line.split()) for line in form.get("headings", ())]
+    rest = ["Đề mục:", *heading_lines(f"- {line}" for line in heads)] if heads else []
+    rest.append(WHOLE_FILE)
+    room = limit - sum(len(line.encode()) + 1 for line in rest)
+    if room < 300:
+        return [WHOLE_FILE]
+    return [FORM_WORDS, *budgeted(lines, [0, False], room, TEXT_CUT), *rest]
 
 
 def creation_text(kind, row, plan):
@@ -2786,6 +2850,7 @@ def summary_text(
         kind, plan, preview_bytes, chart_bytes, facts, text_bytes
     )
     lines.extend(summary)
+    lines.extend(whole_file_note(summary))
     lines.extend(plan.get("review", ()))
     lines.append(
         "Hãy báo ngắn gọn rằng tệp đã được tạo và nêu nội dung chính đúng như mô tả ở trên. "
@@ -2805,14 +2870,18 @@ def convert_argument(argument):
     return head.strip(), target
 
 
-def open_verified_source(store, owner, kind, row, suffix):
-    """Open stored bytes after the store's digest check and the shared sandboxed verifier."""
+def open_verified_source(store, owner, kind, row, suffix, reading=False):
+    """Open stored bytes after the store's digest check and the shared sandboxed verifier.
+
+    ``reading`` accepts links and chart data (ADR-202 D13): for a caller that only reads the
+    file, or whose copy can hold no more of them than the file.
+    """
     from apps.harness.attachments import SOURCE_POLICY
     from src.infrastructure.file_verifier import verify_file
 
     _, stream = store.open(owner, UUID(row["id"]), kind)
     try:
-        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
+        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=reading)
         stream.seek(0)
     except BaseException:
         stream.close()
@@ -2841,7 +2910,14 @@ async def convert_document(tools, owner, call, run_id):
         raise CreationFailure(error.code) from None
     try:
         stream = await file_io(
-            open_verified_source, store, owner, kind, row, suffix, close_result=True
+            open_verified_source,
+            store,
+            owner,
+            kind,
+            row,
+            suffix,
+            reading=True,
+            close_result=True,
         )
     except ArtifactStoreError as error:
         raise CreationFailure(
@@ -2853,6 +2929,8 @@ async def convert_document(tools, owner, call, run_id):
             if error.code.endswith("_unavailable")
             else "convert_timeout"
             if error.code.endswith("_timeout")
+            else error.code
+            if error.code in OFFICE_REFUSALS
             else "convert_failed"
         ) from None
     try:

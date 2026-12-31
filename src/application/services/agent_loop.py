@@ -17,13 +17,16 @@ from typing import Any
 
 from src.application.ports.inference import InferenceFailure
 from src.application.services import capabilities
+from src.application.services.answer_frames import quotes_frames, without_frames
 from src.application.services.code_intent import chart_request
+from src.application.services.context_files import after_search
 from src.application.services.song_answers import (
     SONG_NUDGE,
     SONG_TOOL,
     tells_new_song,
 )
 from src.application.services.source_check import owner_words
+from src.application.services.written_sums import wrong_sums
 from src.application.services.memory_policy import UNTAINTED_AGENT_TOOLS
 from src.application.services.assistant_prompt import (
     QUOTED_LINE,
@@ -800,6 +803,16 @@ def strip_call_markup(text: str) -> str:
     return strip_markup_count(text)[0]
 
 
+def own_words(text, conversation, options, observations):
+    """(``text`` without tool results the model wrote itself, whether nothing else was said)."""
+    if quotes_frames(conversation, options.get("evidence"), observations):
+        return text, False
+    kept, invented = without_frames(text)
+    if kept != text:
+        logger.info("agent_invented_result nothing_else=%d", invented)
+    return kept, invented
+
+
 def effective_effect(spec) -> str:
     """The host effect of a tool (ADR-207 §7.3): ``host_effect`` when set, else its catalog effect.
 
@@ -877,17 +890,25 @@ def next_catalog(
     effects = {item["name"]: item.get("effect") for item in catalog}
     # A search that found nothing brought no data either, so like a failed read it keeps
     # one retry with a different query (review 2026-12-05).
+    # A program whose figures nobody could check may be followed by one that opens the files.
+    unchecked = [item for item in action_history if item.get("unchecked")][:1]
     completed = {
         item["tool"]
         for item in action_history
         if item.get("state") == "completed"
         and not empty_search(item)
         and not code_failed(item)
+        and item not in unchecked
     }
     failures: dict[str, int] = {}
+    # A program cut at the output limit never ran. Counted, it left the next one, which failed,
+    # without a second try, and the answer made its figures up (2026-12-31).
+    cut = {item.get("tool"): id(item) for item in action_history if not_read(item)}
     for item in action_history:
         if item.get("state") == "rejected" and effects.get(item.get("tool")) == "A":
             # It never ran, so it cannot have acted: the model may make the call again.
+            continue
+        if cut.get(item.get("tool")) == id(item):
             continue
         if item.get("state") != "completed" or empty_search(item) or code_failed(item):
             failures[item.get("tool")] = failures.get(item.get("tool"), 0) + 1
@@ -939,7 +960,12 @@ def next_catalog(
     if tool not in FOLLOW_UPS:
         return remaining
     allowed = set(FOLLOW_UPS[tool])
-    if last.get("state") != "completed" or empty_search(last) or code_failed(last):
+    if (
+        last.get("state") != "completed"
+        or empty_search(last)
+        or code_failed(last)
+        or last.get("unchecked")
+    ):
         allowed.add(tool)
     elif calc_after_reads and tool in CALC_AFTER:
         allowed.add("calc")
@@ -1045,6 +1071,7 @@ EDIT_NUDGE = (
     "và cột Excel. Chỉ trả lời bằng chữ "
     "khi thật sự không có gì để sửa, và không nói là đã sửa hay đã lưu."
 )
+UNTRUE_DRAFT = "(Bản nháp đã bỏ.)"
 # ADR-203 §29: the same single reminder when the user asked for a new document and the model
 # wrote its content in the chat. An image or a song is left out: nobody wants one made by a
 # reminder.
@@ -1068,10 +1095,13 @@ CHART_NUDGE = (
     "matplotlib từ tệp người dùng gửi. Hãy gọi code.run ngay bây giờ và lưu ảnh PNG vào "
     "/work/out. Chỉ trả lời bằng chữ khi tệp thật sự không có số liệu để vẽ."
 )
-CHART_RETRY = (
-    "[Host] Chưa có biểu đồ nào: chương trình vừa chạy bị lỗi nên không có ảnh. Hãy sửa đúng "
-    "lỗi đó và gọi code.run thêm một lần; chỉ dùng numpy, pandas và matplotlib. Không nói là "
-    "đã có biểu đồ khi chưa có ảnh."
+# After a program that failed, on a turn with data files: the answer then held
+# figures from memory (live 2026-12-31, a total of ten files).
+CODE_RETRY = (
+    "[Host] Chương trình vừa chạy chưa cho kết quả dùng được, nên chưa có số liệu hay biểu đồ "
+    "nào. Hãy sửa đúng chỗ đã báo ở kết quả đó và gọi code.run thêm một lần: mở tệp bằng đúng "
+    "tên, tính từ dữ liệu đọc được, chỉ dùng numpy, pandas và matplotlib. Không đưa ra con số "
+    "tự nhớ và không nói là đã có biểu đồ khi chưa có ảnh."
 )
 # ADR-067: the same single reminder when the user typed a link and the model answered without
 # opening it. Live 2026-12-27: for a link to a PDF it said it cannot read links, then gave
@@ -1082,17 +1112,43 @@ LINK_NUDGE = (
     "không cần hoặc bảo không mở, hãy viết lại câu trả lời, và không nói là đã đọc hay không "
     "đọc được liên kết."
 )
+# ADR-252 §2.6: the answer rests on the start of a kept file whose rest may change it.
+GREP_TOOL = "file.grep"
+# Beside the lines of a search the draft on the other files was gone: asked for one line on each
+# of ten files, the user got a line on the one searched (2026-12-31).
+WHOLE_ANSWER_NOTE = (
+    "[Host] Dưới đây là bản nháp bạn vừa viết, người dùng chưa thấy. Lúc đó bạn mới đọc phần "
+    "đầu của {names}; kết quả tìm ở trên lấy từ cả tệp. Hãy viết câu trả lời đầy đủ cho cả tin "
+    "nhắn của người dùng: sửa phần về {names} nếu kết quả tìm cho thấy khác, và giữ phần về mọi "
+    "tệp khác trong bản nháp. Không nhắc tới bản nháp hay lời nhắn này.\n\nBản nháp:\n{draft}"
+)
+# How often one turn may search its files: other words after a search that did not help.
+MAX_GREPS = 3
 REPEAT_STATUS_CHARS = 120
 REPEAT_ERROR_CHARS = 200
+# After a program that failed the same one sent again says what to change: "Repeated action
+# rejected" told the model nothing, and it wrote a run that never was (2026-12-31).
+REPEAT_FAILED_NOTE = (
+    "[Host] NOT RUN: this is exactly the program that already failed, and it would fail the "
+    "same way. Its error:\n{error}\nChange the program where this error arises, then call "
+    "{tool} with the changed program. If you cannot, tell the user that the program failed and "
+    "that there is no result. Chương trình này vừa lỗi; hãy sửa đúng chỗ báo lỗi rồi mới chạy lại."
+)
+REPEAT_TRACE_LINES = 6
 
 
 SONG_PROMPT_UNITS = 1000
 
 
-def song_prompt(asked):
-    """The user's message, cut to the tool's limit, which counts UTF-16 units."""
-    units = asked.encode("utf-16-le", "surrogatepass")[: SONG_PROMPT_UNITS * 2]
+def cut_units(asked, limit):
+    """The user's message, cut to a tool's limit, which counts UTF-16 units."""
+    units = asked.encode("utf-16-le", "surrogatepass")[: limit * 2]
     return units.decode("utf-16-le", "ignore")
+
+
+def song_prompt(asked):
+    """The user's message as the prompt of a song."""
+    return cut_units(asked, SONG_PROMPT_UNITS)
 
 
 def song_offered(catalog):
@@ -1108,6 +1164,12 @@ NOT_RUN_NOTE = (
     "[Host] NOT RUN YET: only the earlier call of this step ran. Nothing was created by this "
     "call. Make this call again now if it is still needed."
 )
+# What a creation tool takes as its request.
+JOINED_REQUEST_CHARS = 4000
+JOINED_NOTE = (
+    "[Host] NOT RUN: the user asked for one file, so the content of this call went into the "
+    "earlier call of the same tool. Do not make this call again."
+)
 UNREADABLE_NOTE = (
     "[Host] NOT RUN: the arguments of this call were not one valid JSON object. Nothing was "
     "done. Make the call again with valid arguments if it is still needed."
@@ -1115,6 +1177,11 @@ UNREADABLE_NOTE = (
 CUT_CALL_NOTE = (
     "[Host] NOT RUN: your reply reached its output limit, so the arguments of this call are "
     "incomplete. Nothing was done. Make this call again, alone and with shorter arguments."
+)
+# After the note above, for a program: it had copied the 300 rows of a file (2026-12-31).
+CUT_PROGRAM_NOTE = (
+    " The user's files are in the working directory: open them by name in the program and never "
+    "write their rows into it."
 )
 CUT_STEP_NOTE = (
     "[Host] NOT RUN: your reply reached its output limit and was cut, so nothing that makes, "
@@ -1247,7 +1314,7 @@ def earlier_run(action_history, tool, args):
 
 
 def repeat_note(action_history, tool, args):
-    """The host observation of a rejected identical repeat of a repeatable tool."""
+    """The host observation of a rejected identical repeat of a program or a repeatable tool."""
     earlier = earlier_run(action_history, tool, args) or {}
     text = str(earlier.get("observation") or "")
     lines = [
@@ -1265,6 +1332,11 @@ def repeat_note(action_history, tool, args):
         tail = [line for line in tail if line.strip()]
         if tail and tail[-1].startswith("end of program output"):
             tail = tail[:-1]
+        if tail and code_failed(earlier):
+            # The end of the trace names the line, the note of the host its cause.
+            trace = [line[:REPEAT_ERROR_CHARS] for line in tail[-REPEAT_TRACE_LINES:]]
+            trace += [line for line in lines if line.startswith("Header row:")]
+            return REPEAT_FAILED_NOTE.format(error="\n".join(trace), tool=tool)
         if tail:
             error = "; last error line: " + json.dumps(
                 tail[-1].strip()[:REPEAT_ERROR_CHARS], ensure_ascii=False
@@ -1333,6 +1405,9 @@ def next_catalog_o3(
         )
     }
     allowed |= together(action_history, private)
+    greps = [item for item in action_history if item.get("tool") == GREP_TOOL]
+    if last.get("tool") == GREP_TOOL and no_help(last) and len(greps) < MAX_GREPS:
+        allowed.add(GREP_TOOL)
     return tuple(item for item in remaining if item["name"] in allowed)
 
 
@@ -1372,6 +1447,24 @@ def together(action_history, private=False):
         for tool, most in TOGETHER.items()
         if counts[tool] < most and not (private and tool in WEB_READS)
     }
+
+
+def no_help(step):
+    """Whether a search of a file found nothing, or more lines than it could show."""
+    return step.get("found") == 0 or bool(step.get("found") and step.get("cut"))
+
+
+def file_searches(action_history):
+    """The words the turn's searches looked for by file id; True for one that stands nowhere."""
+    searches = {}
+    for item in action_history:
+        if item.get("tool") == GREP_TOOL and item.get("state") == "completed":
+            identifier = str(item["args"].get("file_id")).lower()
+            words = searches.setdefault(identifier, {})
+            nowhere = item.get("found") == 0 and not item.get("cut")
+            for word in str(item["args"].get("pattern")).casefold().split("|"):
+                words[word.strip()] = nowhere or words.get(word.strip(), False)
+    return searches
 
 
 def unmade(action_history, requested, alternatives=False):
@@ -1432,6 +1525,52 @@ def with_unmade(text, action_history, requested, alternatives=False):
     return text.rstrip() + UNMADE_ANSWER.format(kinds=kinds)
 
 
+# Closes an answer after a program that opened no file and holds figures of none (ADR-252 §2.7).
+UNCHECKED_ANSWER = (
+    "\n\n**Lưu ý:** chương trình của lượt này không mở tệp nào của bạn, và các số sau không có "
+    "sẵn trong tệp: {figures}. Hãy đối chiếu lại trước khi dùng."
+)
+# Closes an answer whose program failed: it gave totals nobody had worked out (2026-12-31).
+OWN_FIGURES_ANSWER = (
+    "\n\n**Lưu ý:** chương trình tính của lượt này bị lỗi, nên các số sau do mô hình tự nhẩm và "
+    "có thể sai: {figures}. Đừng dùng khi chưa tính lại từ tệp."
+)
+OWN_FIGURES = 6
+
+# ADR-252 §2.9: a sum the answer writes out is worked out again. In its head the model made
+# 3.750.000 of 5 × 50.000 × 1,5 and built the answer on it.
+SUMS_NUDGE = (
+    "[Host] Aevra tính lại và thấy phép tính sai trong câu trả lời vừa rồi: {sums}. Hãy viết "
+    "lại toàn bộ câu trả lời cho người dùng với số đúng, sửa cả những số và kết luận được tính "
+    "tiếp từ đó. Không nhắc tới lời nhắc này."
+)
+SUMS_ANSWER = "\n\n> Aevra tính lại: {sums}."
+MOST_SUMS_TOLD = 6
+
+
+def sums_put_right(text, sources):
+    """The wrong sums of an answer with their right results, or "".
+
+    A wrong sum that a source holds may be what the user asks about: it is left alone.
+    """
+    wrong = wrong_sums(text)
+    if wrong:
+        # The draft that is written again stands in the conversation too.
+        read = [
+            part
+            for part in sources
+            if not (isinstance(part, dict) and part.get("role") == "assistant")
+        ]
+        quoted = {item[:2] for source in texts_in(read) for item in wrong_sums(source)}
+        wrong = [item for item in wrong if item[:2] not in quoted]
+    return "; ".join(
+        f"{written} = {right}, không phải {result}"
+        for written, result, right in wrong[:MOST_SUMS_TOLD]
+    )
+
+
+SANDBOX_FOLDER = re.compile(r"/work/(?:out|in)/(?=[\w“\"'])")
+FIGURE = re.compile(r"\d(?:[\d.,]*\d)?")
 # Closes an answer after a turn whose every web search failed: such an answer called what the
 # model remembered "current public information" (ADR-233).
 UNSEARCHED_ANSWER = (
@@ -1442,22 +1581,53 @@ UNSEARCHED_ANSWER = (
 
 UNREAD_ANSWER = (
     "\n\n**Lưu ý:** lượt này không đủ chỗ cho toàn bộ phần chữ của {names}, nên câu trả lời trên "
-    "có thể thiếu nội dung ở đó. Bạn hỏi riêng về từng tệp để tôi đọc."
+    "có thể thiếu nội dung ở đó. {hint}"
 )
-FILE_ID_LABEL = re.compile(r" \(file_id=[0-9a-fA-F-]{36}\)$")
+UNREAD_KEPT_HINT = "Bạn hỏi rõ điều cần tìm trong tệp này để tôi tìm trong cả tệp."
+UNREAD_HINT = "Bạn gửi riêng phần cần hỏi để tôi đọc."
+UNREAD_MANY_HINT = "Bạn hỏi riêng về từng tệp để tôi đọc."
+FILE_ID_LABEL = re.compile(r" \(file_id=([0-9a-fA-F-]{36})\)$")
 
 
-def with_unread(text, report, evidence):
-    """``text`` with a closing line that names what its step had no room to read."""
-    unread = report.get("unread_evidence") if isinstance(report, dict) else None
-    if not unread or not text.strip():
-        return text
-    names = []
-    for index in unread:
+def with_unread(text, report, evidence, searched=(), unused=()):
+    """``text`` with a closing line that names what its step had no room to read.
+
+    ``evidence`` names the kept files with their ids; one in ``searched`` was read by a tool.
+    ``unused`` are the places of those the message is not about.
+    """
+    unread = set()
+    if isinstance(report, dict):
+        for key in ("unread_evidence", "cut_evidence"):
+            unread.update(report.get(key) or ())
+    names, kept = [], False
+    for index in sorted(unread.difference(unused)):
         head = evidence[index].split(b"\n", 1)[0].decode("utf-8", "replace").strip()
+        found = FILE_ID_LABEL.search(head)
+        if found and found[1] in searched:
+            continue
+        kept = found is not None
         name = FILE_ID_LABEL.sub("", head.partition(": ")[2] or head)
         names.append(f"“{name[:120]}”")
-    return text.rstrip() + UNREAD_ANSWER.format(names=", ".join(names))
+    if not names or not text.strip():
+        return text
+    hint = UNREAD_KEPT_HINT if kept else UNREAD_HINT
+    if len(names) > 1:
+        hint = UNREAD_MANY_HINT
+    return text.rstrip() + UNREAD_ANSWER.format(names=", ".join(names), hint=hint)
+
+
+NOT_FOUND_ANSWER = (
+    "\n\n**Lưu ý:** tôi đã tìm {words} trong toàn bộ phần chữ của “{name}” và không thấy "
+    "dòng nào."
+)
+
+
+def with_not_found(text, missed):
+    """``text`` with what was looked for in a file and not found, (name, file id, pattern) each."""
+    for name, _, pattern in missed:
+        words = ", ".join(f"“{word}”" for word in pattern.split("|"))
+        text = text.rstrip() + NOT_FOUND_ANSWER.format(words=words, name=name[:120])
+    return text
 
 
 def with_unsearched(text, action_history):
@@ -1470,6 +1640,68 @@ def with_unsearched(text, action_history):
     if not text.strip() or "failed" not in states or "completed" in states:
         return text
     return text.rstrip() + UNSEARCHED_ANSWER
+
+
+def with_unchecked(text, action_history):
+    """``text`` with the figures of the last program that no file of the turn holds."""
+    ran = [
+        item
+        for item in action_history
+        if item.get("tool") == CHART_TOOL
+        and item.get("state") == "completed"
+        and not code_failed(item)
+    ]
+    figures = ran[-1].get("unchecked") if ran else None
+    if not figures or not text.strip():
+        return text
+    return text.rstrip() + UNCHECKED_ANSWER.format(figures=figures)
+
+
+def texts_in(value):
+    """Every text in a nested value, bytes included."""
+    if isinstance(value, (bytes, bytearray)):
+        yield bytes(value).decode("utf-8", "replace")
+    elif isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from texts_in(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from texts_in(item)
+
+
+def with_own_figures(text, action_history, sources):
+    """``text`` with the figures the model worked out itself after its program failed.
+
+    Only when no program of the turn ran to its end. Figures of the files, the conversation and
+    the tool results are known; numbers below four digits are counts and dates.
+    """
+    ran = [item for item in action_history if item.get("tool") == CHART_TOOL]
+    if not any(map(code_failed, ran)) or any(
+        item.get("state") == "completed" and not code_failed(item) for item in ran
+    ):
+        return text
+
+    def digits(figure):
+        return re.sub(r"\D", "", figure)
+
+    known = {
+        digits(figure)
+        for source in texts_in(sources)
+        for figure in FIGURE.findall(source)
+    }
+    own = [
+        figure
+        for figure in dict.fromkeys(FIGURE.findall(text))
+        if len(digits(figure)) > 3 and digits(figure) not in known
+    ]
+    if not own:
+        return text
+    logger.info("agent_own_figures count=%d", len(own))
+    more = f" và {len(own) - OWN_FIGURES} số khác" if own[OWN_FIGURES:] else ""
+    figures = ", ".join(own[:OWN_FIGURES]) + more
+    return text.rstrip() + OWN_FIGURES_ANSWER.format(figures=figures)
 
 
 def note_unmade(observations, action_history, requested, alternatives=False):
@@ -1535,6 +1767,12 @@ def searches_only(catalog):
     return SEARCH_TOOL in names and not names & CREATION_KINDS.keys()
 
 
+# How a run ends without an answer although nothing refused it.
+UNFINISHED = frozenset(
+    {"agent_timeout", "agent_invalid_action", "agent_budget_exhausted"}
+)
+
+
 class AgentLoop:
     """Execute at most one validated host action per step."""
 
@@ -1549,6 +1787,9 @@ class AgentLoop:
         approval=None,
         song_check=None,
         look_up=None,
+        cut_check=None,
+        one_file=None,
+        file_promised=None,
     ):
         """An exception listed in ``incomplete`` (the agent step did not finish) ends the loop.
 
@@ -1566,6 +1807,20 @@ class AgentLoop:
 
         ``look_up`` is an optional host callback ``look_up(text)`` awaited at most once a run,
         before the first step: the words to search the web for, or None (ADR-246 §9).
+
+        ``cut_check`` is an optional host object asked at most once a run on a draft without
+        calls (ADR-252 §2.6): ``to_search(draft, report, searched)`` gives the (name, file id,
+        pattern) to look for in the kept files of which only the start was read and whose rest
+        the answer needs, ``keeps_draft(draft, answer)`` tells whether the answer after that
+        search is no better than the draft, and ``unused()`` gives the places of the evidence
+        the message is not about.
+
+        ``one_file`` is an optional host callback ``one_file(text, tool)`` awaited when one step
+        calls a document tool more than once: whether the user asked for one such file.
+
+        ``file_promised`` is an optional host callback ``file_promised(text, answer)`` awaited
+        at most once a run, when the model was reminded to make a file and answered in words
+        again: whether the user asked for the file and this answer only promises it.
         """
         if approval is not None and not callable(approval):
             raise ValueError("invalid_approval_callback")
@@ -1581,6 +1836,10 @@ class AgentLoop:
         self.max_steps, self.timeout = max_steps, timeout
         self.incomplete, self.approval = incomplete, approval
         self.song_check, self.look_up = song_check, look_up
+        self.cut_check, self.one_file = cut_check, one_file
+        self.file_promised = file_promised
+        # The answer a host search set aside, as the result the user gets if none comes after.
+        self.set_aside = None
 
     async def wants_song(self, asked, deadline):
         """Ask the host callback within the run's time; no answer in time keeps the model's text."""
@@ -1593,6 +1852,17 @@ class AgentLoop:
             logger.info("agent_song_check_late engine=o3")
             return False
 
+    async def only_promised(self, asked, answer, deadline):
+        """Whether the host makes the file itself; without a yes in time the answer stands."""
+        if self.file_promised is None:
+            return False
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await self.file_promised(asked, answer) is True
+        except TimeoutError:
+            logger.info("agent_file_check_late engine=o3")
+            return False
+
     async def words_to_look_up(self, asked, deadline):
         """Ask the host callback within the run's time; without an answer the model decides."""
         try:
@@ -1601,6 +1871,99 @@ class AgentLoop:
         except TimeoutError:
             logger.info("agent_look_up_late engine=o3")
             return None
+
+    @staticmethod
+    def named_evidence(options):
+        """The turn's evidence, with the file ids of kept files where they are known."""
+        evidence, names = options.get("evidence") or (), options.get("attachments")
+        return names if names and len(names) == len(evidence) else evidence
+
+    async def files_to_search(self, draft, report, action_history, deadline):
+        """(what the host looks for before this draft may be the answer, what is not there).
+
+        Both are (name, file id, pattern); the second holds words a search of the model found
+        nowhere. Nothing after a step that made or changed something, or without the tool.
+        """
+        ran = {item["tool"] for item in action_history if not not_read(item)}
+        if (
+            self.cut_check is None
+            or all(item["name"] != GREP_TOOL for item in self.registry.catalog())
+            or any(
+                (spec := self.registry.get(name)) is None
+                or effective_effect(spec) != "R"
+                for name in ran
+            )
+        ):
+            return [], []
+        searched = getattr(self.registry, "searched_files", ())
+        try:
+            async with asyncio.timeout_at(deadline):
+                found = await self.cut_check.to_search(draft, report, searched)
+        except TimeoutError:
+            logger.info("agent_cut_check_late engine=o3")
+            return [], []
+        searches, wanted, absent = file_searches(action_history), [], []
+        for name, identifier, pattern in found:
+            tried = searches.get(identifier, {})
+            words = pattern.split("|")
+            new = [word for word in words if word.casefold() not in tried]
+            if new:
+                wanted.append((name, identifier, "|".join(new)))
+            elif all(tried[word.casefold()] for word in words):
+                absent.append((name, identifier, pattern))
+        return wanted, absent
+
+    def note_absent(self, found):
+        """Count the files of ``found`` as searched: the answer tells what is not in them."""
+        if found:
+            searched = frozenset(getattr(self.registry, "searched_files", ()))
+            self.registry.searched_files = searched | {item[1] for item in found}
+        return found
+
+    async def draft_stays(self, draft, answer, deadline):
+        """Whether the draft answers better than what was written after the host's search."""
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await self.cut_check.keeps_draft(draft, answer)
+        except TimeoutError:
+            return False
+
+    async def without_doubles(self, now, asked, deadline):
+        """(calls to run, calls joined into them): one file is made once.
+
+        Measured 2026-12-31: one Word file on two sources was made as two nearly equal files
+        in one step. A question without an answer keeps the model's own calls.
+        """
+        groups = {}
+        for item in now:
+            if item[1].name in DOCUMENT_KINDS and type(item[2].get("request")) is str:
+                groups.setdefault(item[1].name, []).append(item)
+        joined = []
+        for tool, items in groups.items():
+            if self.one_file is None or len(items) < 2:
+                continue
+            try:
+                async with asyncio.timeout_at(deadline):
+                    one = await self.one_file(asked, tool)
+            except TimeoutError:
+                one = None
+            if one is not True:
+                continue
+            first = items[0]
+            request = "\n".join(
+                dict.fromkeys(item[2]["request"].strip() for item in items)
+            )
+            if len(request) > JOINED_REQUEST_CHARS:
+                continue
+            whole = (first[0], first[1], {**first[2], "request": request})
+            now = [
+                whole if item is first else item
+                for item in now
+                if item is first or item not in items
+            ]
+            joined += items[1:]
+            logger.info("agent_file_calls_joined tool=%s calls=%d", tool, len(items))
+        return now, joined
 
     async def request_approval(self, tool, args):
         """Ask the host callback once for a stopped step; return (code, status, host fields)."""
@@ -1706,6 +2069,11 @@ class AgentLoop:
         note = getattr(self.registry, "note_external_read", None)
         if callable(note):
             note(tool)
+
+    async def edit_is_meant(self):
+        """What the registry says about the edit words of the message: True, False or None."""
+        ask = getattr(self.registry, "edit_is_meant", None)
+        return True if ask is None else await ask()
 
     def skipped_edit(self, text, offered, previous):
         """The file to edit when a reminded model still does not call the tool, else None.
@@ -1854,7 +2222,15 @@ class AgentLoop:
         )
 
     async def _o3_thought(
-        self, text, conversation, report, deadline, action_history, on_event, options
+        self,
+        text,
+        conversation,
+        report,
+        deadline,
+        action_history,
+        on_event,
+        options,
+        observations,
     ):
         """The final answer after thinking (ADR-250), or ``text`` as it is.
 
@@ -1899,7 +2275,8 @@ class AgentLoop:
             thought = await asyncio.wait_for(
                 think(conversation, report=report, **options), seconds
             )
-            if has_call_markup(thought):
+            thought, invented = own_words(thought, conversation, options, observations)
+            if invented or has_call_markup(thought):
                 thought, outcome = "", "markup"
         except Exception as error:
             outcome = type(error).__name__
@@ -1925,7 +2302,26 @@ class AgentLoop:
             remaining -= min(ANSWER_SECONDS_KEPT, self.timeout / 5)
         return remaining
 
-    async def run(
+    async def run(self, messages, **parameters):
+        """Run the loop; a draft the host set aside for a search is never lost with it."""
+        self.set_aside = None
+        try:
+            result = await self._run_steps(messages, **parameters)
+        except Exception as error:
+            if self.set_aside is None or (
+                isinstance(error, AgentError) and error.code not in UNFINISHED
+            ):
+                raise
+            result = None
+        if self.set_aside is None or (
+            result is not None and (result.final_text or result.artifacts)
+        ):
+            return result
+        kept, self.registry.searched_files = self.set_aside
+        logger.info("agent_draft_kept engine=o3 reason=unfinished")
+        return kept
+
+    async def _run_steps(
         self, messages, *, forced=None, on_event=None, cancel=None, **options
     ):
         """The ADR-212 §5 loop: native tool calls, parallel read execution, a written answer.
@@ -1970,7 +2366,11 @@ class AgentLoop:
             conversation,
             forced=forced,
         )
-        nudged = False
+        # That module reads this one.
+        from src.application.services.file_turn_answer import claims_edit_done
+
+        nudged, host_searched, draft, missed, report = False, False, None, [], None
+        create_told = sums_told = False
         left_out_told = window_full = False
         refused_steps = 0
         # Tools of the last step whose calls did not run and are to be made again.
@@ -1982,6 +2382,22 @@ class AgentLoop:
         chart_due = bool(getattr(self.registry, "code_inputs", ())) and chart_request(
             latest_user_text(conversation)
         )
+
+        def with_notes(text, report, searched):
+            """An answer with what the host has to add: files not made, sources not read."""
+            # The folders of the sandbox say nothing to the user, who gets the file itself.
+            text = SANDBOX_FOLDER.sub("", text)
+            text = with_unmade(text, action_history, requested, alternatives)
+            text = with_unsearched(text, action_history)
+            text = with_unchecked(text, action_history)
+            text = with_own_figures(text, action_history, (conversation, options))
+            if sums := sums_put_right(text, (*conversation, options)):
+                text = text.rstrip() + SUMS_ANSWER.format(sums=sums)
+            unused = () if self.cut_check is None else self.cut_check.unused()
+            names = self.named_evidence(options)
+            text = with_unread(text, report, names, searched, unused)
+            return with_not_found(text, missed)
+
         first = 0
         if (
             self.look_up is not None
@@ -2011,6 +2427,7 @@ class AgentLoop:
                     trusted_urls,
                     options,
                     conversation,
+                    asked=asked,
                 )
             )
         for index in range(first, self.max_steps):
@@ -2103,6 +2520,15 @@ class AgentLoop:
                     if not any(turn is hidden for hidden in unseen)
                 ]
                 unseen = []
+            found = {
+                str(item["args"].get("file_id")).lower()
+                for item in action_history
+                if item.get("found")
+            }
+            if found and isinstance(report, dict) and options.get("evidence"):
+                names = options.get("attachments") or ()
+                evidence = after_search(options["evidence"], names, found, report)
+                options = {**options, "evidence": evidence}
             rows = reminded_rows(messages, conversation)
             try:
                 raw = await asyncio.wait_for(
@@ -2141,7 +2567,12 @@ class AgentLoop:
                 )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
-                partial = getattr(error, "partial", None) or ""
+                partial, _ = own_words(
+                    getattr(error, "partial", None) or "",
+                    conversation,
+                    options,
+                    observations,
+                )
                 return AgentResult(
                     partial,
                     steps,
@@ -2156,6 +2587,10 @@ class AgentLoop:
                 )
             text, calls, report = raw
             had_calls = bool(calls)
+            # A result the model invented is no answer (ADR-203 §54).
+            text, invented = own_words(text, conversation, options, observations)
+            if invented and not calls:
+                text = ""
             if (
                 on_event is not None
                 and not left_out_told
@@ -2186,21 +2621,29 @@ class AgentLoop:
                 had_calls = True
             if not calls and not nudged and index < self.max_steps - 1:
                 reminder = None
+                expected = getattr(self.registry, "edit_expected", False) is True
                 if (
                     EDIT_TOOL in offered
                     and EDIT_TOOL not in previous
-                    and getattr(self.registry, "edit_expected", False) is True
+                    # "Có, làm đi" has no edit word, yet the answer says it is done.
+                    and (expected or claims_edit_done(text))
+                    # Without an answer the edit words of the message still count; a letter
+                    # that says "đã cập nhật" does not.
+                    and (
+                        (meant := await self.edit_is_meant()) is True
+                        or (expected and meant is None)
+                    )
                 ):
                     reminder = ("edit", EDIT_NUDGE)
                 elif chart_due and CHART_TOOL in offered and CHART_TOOL not in previous:
                     reminder = ("chart", CHART_NUDGE)
                 elif (
-                    chart_due
+                    getattr(self.registry, "code_inputs", ())
                     and CHART_TOOL in offered
                     and action_history
                     and code_failed(action_history[-1])
                 ):
-                    reminder = ("chart_retry", CHART_RETRY)
+                    reminder = ("code_retry", CODE_RETRY)
                 elif not has_call_markup(text) and (
                     due := documents_due(
                         requested,
@@ -2233,7 +2676,7 @@ class AgentLoop:
                 ):
                     reminder = ("song", SONG_NUDGE)
                 if reminder is not None:
-                    nudged = True
+                    nudged, create_told = True, reminder[0] == "create"
                     logger.info(
                         "agent_%s_nudge engine=o3 step=%d chars=%d",
                         reminder[0],
@@ -2242,19 +2685,93 @@ class AgentLoop:
                     )
                     said = [{"role": "user", "content": reminder[1]}]
                     if text.strip():
+                        if reminder[0] == "edit" and claims_edit_done(text):
+                            # Kept, its made-up wording came back in the answer.
+                            text = UNTRUE_DRAFT
                         said.insert(0, {"role": "assistant", "content": text})
                     conversation.extend(said)
-                    if reminder[0] in ("create", "link", "song"):
+                    if reminder[0] in ("create", "link", "song", "code_retry"):
                         unseen, unseen_from = said, len(action_history)
-                        served = (
-                            frozenset(CREATION_KINDS)
-                            if reminder[0] != "link"
-                            else frozenset({"web.fetch"})
-                        )
+                        served = {
+                            "code_retry": frozenset({CHART_TOOL}),
+                            "link": frozenset({"web.fetch"}),
+                        }.get(reminder[0], frozenset(CREATION_KINDS))
                     continue
+                wanted = []
+                if text.strip() and not has_call_markup(text):
+                    wanted, absent = await self.files_to_search(
+                        text, report, action_history, deadline
+                    )
+                    missed += self.note_absent(absent)
+                if wanted:
+                    # The answer needs more of a file than its start. A reminder made the model
+                    # claim a search it never ran, or answer about the file instead of the
+                    # question (2026-12-31), so the host searches and the model reads the lines.
+                    logger.info(
+                        "agent_file_host_search engine=o3 step=%d files=%d",
+                        index,
+                        len(wanted),
+                    )
+                    nudged = True
+                    ran_from = len(action_history)
+                    before = getattr(self.registry, "searched_files", ())
+                    stands = with_notes(text, report, before)
+                    await self._run_o3_calls(
+                        [
+                            {
+                                "name": GREP_TOOL,
+                                "arguments": {"file_id": identifier, "pattern": words},
+                            }
+                            for _, identifier, words in wanted
+                        ],
+                        index,
+                        deadline,
+                        observations,
+                        steps,
+                        artifacts,
+                        action_history,
+                        seen,
+                        {GREP_TOOL},
+                        previous,
+                        forced,
+                        on_event,
+                        trusted_urls,
+                        options,
+                        conversation,
+                        asked=asked,
+                    )
+                    ran = {
+                        item["args"]["file_id"]: item
+                        for item in action_history[ran_from:]
+                        if item["state"] == "completed"
+                    }
+                    nowhere = [
+                        key
+                        for key, item in ran.items()
+                        if item.get("found") == 0 and not item.get("cut")
+                    ]
+                    missed += self.note_absent([x for x in wanted if x[1] in nowhere])
+                    if any(item.get("found") != 0 for item in ran.values()):
+                        draft, host_searched = text, True
+                        kept = AgentResult(
+                            stands,
+                            steps,
+                            observations,
+                            artifacts,
+                            final_text=True,
+                            exit="final_text",
+                        )
+                        self.set_aside = (kept, before)
+                        if self.cut_check.beside(text):
+                            names = ", ".join(f"“{item[0][:120]}”" for item in wanted)
+                            note = WHOLE_ANSWER_NOTE.format(names=names, draft=text)
+                            conversation.append({"role": "user", "content": note})
+                        continue
+                    # Nothing found: the draft is the answer as it is, with what was looked for.
+                    # Thought over again, it became one about the empty search (2026-12-31).
             elif not calls and nudged and index < self.max_steps - 1:
                 source = self.skipped_edit(text, offered, previous)
-                if source is not None:
+                if source is not None and await self.edit_is_meant() is True:
                     # Reminded once, the model still did not call the tool. The tool plans
                     # from the user's own message and asks back itself when that is unclear,
                     # so the host runs it and drops the model's text (ADR-230 §25).
@@ -2264,6 +2781,41 @@ class AgentLoop:
                         [{"name": EDIT_TOOL, "arguments": {"source": source}}],
                     )
                     had_calls = True
+                elif create_told:
+                    # "Tôi sẽ tạo tệp Word…", twice and without a call: as for a song, the
+                    # tool plans from the user's own message (ADR-203 §54). An answer that
+                    # helps, asks or says why there is no file is not thrown away.
+                    several = len(requested) > 1 and not alternatives
+                    due = documents_due(requested, offered, previous, several)
+                    if due and await self.only_promised(asked, text, deadline):
+                        due = due if several else due[:1]
+                        logger.info(
+                            "agent_create_host_call engine=o3 step=%d calls=%d",
+                            index,
+                            len(due),
+                        )
+                        request = cut_units(asked, JOINED_REQUEST_CHARS)
+                        text, calls = (
+                            "",
+                            [
+                                {"name": name, "arguments": {"request": request}}
+                                for name in due
+                            ],
+                        )
+                        had_calls = True
+            if (
+                not calls
+                and not sums_told
+                and index < self.max_steps - 1
+                and (sums := sums_put_right(text, (*conversation, options)))
+            ):
+                sums_told = True
+                logger.info("agent_sums_nudge engine=o3 step=%d", index)
+                conversation += [
+                    {"role": "assistant", "content": text},
+                    {"role": "user", "content": SUMS_NUDGE.format(sums=sums)},
+                ]
+                continue
             if misread(calls):
                 # The words beside such a call announce it ("Tôi sẽ chạy chương trình…"): they
                 # are no answer, and the model first reads why the call did not run.
@@ -2292,6 +2844,7 @@ class AgentLoop:
                     options,
                     conversation,
                     owed,
+                    asked,
                 )
                 last = index == self.max_steps - 1
                 late = deadline - asyncio.get_running_loop().time() <= 0
@@ -2313,7 +2866,7 @@ class AgentLoop:
                     refused_steps = 1
                     logger.info("agent_preamble_refused engine=o3 step=%d", index)
                     continue
-            if text.strip():
+            if text.strip() or (invented and not calls):
                 # A stop step: the answer is written, and its calls already ran above.
                 if has_call_markup(text):
                     # Raw call markup the server did not parse (ADR-222 §12.5) is never
@@ -2348,7 +2901,8 @@ class AgentLoop:
                     return AgentResult(
                         "", steps, observations, artifacts, exit="markup"
                     )
-                if not (had_calls or nudged or presaved):
+                # After the host's own search the turn is still one that only read files.
+                if not (had_calls or presaved or (nudged and not host_searched)):
                     text = await self._o3_thought(
                         text,
                         conversation,
@@ -2357,16 +2911,16 @@ class AgentLoop:
                         action_history,
                         on_event,
                         options,
+                        observations,
                     )
+                if draft is not None and await self.draft_stays(draft, text, deadline):
+                    # It rests on the start of the file alone, and is told as before the search.
+                    logger.info("agent_draft_kept engine=o3 reason=better")
+                    kept, self.registry.searched_files = self.set_aside
+                    return kept
+                searched = getattr(self.registry, "searched_files", ())
                 return AgentResult(
-                    with_unread(
-                        with_unsearched(
-                            with_unmade(text, action_history, requested, alternatives),
-                            action_history,
-                        ),
-                        report,
-                        options.get("evidence") or (),
-                    ),
+                    with_notes(text, report, searched),
                     steps,
                     observations,
                     artifacts,
@@ -2393,6 +2947,7 @@ class AgentLoop:
                 options,
                 conversation,
                 owed,
+                asked,
             )
             refused_steps = 0 if ran else refused_steps + 1
             if not ran:
@@ -2403,7 +2958,7 @@ class AgentLoop:
                 if refused_steps >= 2 and due and not nudged:
                     # The file the user asked for is still to be made (ADR-233): a deck was
                     # lost because the model asked for two wrong page addresses in a row.
-                    nudged, refused_steps = True, 0
+                    nudged, create_told, refused_steps = True, True, 0
                     said = [
                         {
                             "role": "user",
@@ -2487,6 +3042,7 @@ class AgentLoop:
         options,
         conversation=None,
         owed=None,
+        asked="",
     ):
         """Validate and run one step's calls; return True when at least one executed.
 
@@ -2494,7 +3050,8 @@ class AgentLoop:
         an A/W/X call runs ``split_calls`` of it, one after another. Rejections append their
         observation and continue with the next call. Of a step cut by its output limit only
         the complete reads run. ``owed`` (a set) receives the offered tools whose calls the
-        model is told to make again.
+        model is told to make again. ``asked`` is the user's own message: the last user
+        turn of ``conversation`` may be a reminder of the host.
         """
         cut, more = any(call.get("cut") for call in calls), 0
         owed = set() if owed is None else owed
@@ -2516,7 +3073,11 @@ class AgentLoop:
                     str(name)[:64],
                     "rejected",
                     "invalid_tool_args",
-                    CUT_CALL_NOTE if cut else UNREADABLE_NOTE,
+                    (
+                        CUT_CALL_NOTE + CUT_PROGRAM_NOTE * (name == CHART_TOOL)
+                        if cut
+                        else UNREADABLE_NOTE
+                    ),
                 )
                 rejected.append(observation)
                 if isinstance(name, str) and name in offered:
@@ -2562,7 +3123,9 @@ class AgentLoop:
             )
             repeats = seen.get(canonical, 0)
             if repeats >= 1 or (spec.name not in offered and spec.name in previous):
-                if spec.name in self.repeatable():
+                if spec.name in self.repeatable() or code_failed(
+                    earlier_run(action_history, spec.name, args)
+                ):
                     # ADR-222 §10: the model sees why, in its own history (shown below).
                     observation = ToolObservation(
                         f"{index}.{position}",
@@ -2695,13 +3258,26 @@ class AgentLoop:
         non_read = any(
             effective_effect(spec) in {"A", "W", "X"} for _p, spec, _a in specs
         )
+        if hasattr(self.registry, "given") and any(
+            effective_effect(spec) != "R" for _p, spec, _a in specs
+        ):
+            # What a new file may name, and a program hold: the turn's read results and the
+            # owner's words.
+            owner = owner_given(conversation or (), options)
+            read = turn_sources(action_history, owner)
+            self.registry.given, self.registry.read = read or (owner,), bool(read)
         if non_read:
-            if hasattr(self.registry, "given"):
-                # What a new file may name: the turn's read results and the owner's words.
-                owner = owner_given(conversation or (), options)
-                read = turn_sources(action_history, owner)
-                self.registry.given, self.registry.read = read or (owner,), bool(read)
             now, later = split_calls(specs)
+            now, joined = await self.without_doubles(now, asked, deadline)
+            for position, _spec, _args in joined:
+                if conversation is not None:
+                    conversation.append(
+                        {
+                            "role": "tool",
+                            "content": tool_message(JOINED_NOTE),
+                            "tool_call_id": f"{index}.{position}",
+                        }
+                    )
             for position, spec, args in later:
                 # Told, or the model takes a call it made for a finished one: asked for a Word
                 # file and slides, it got the Word file and reported both (ADR-233).
@@ -2876,14 +3452,19 @@ class AgentLoop:
             "code": code,
             "observation": text,
         }
+        if spec.name == GREP_TOOL and state == "completed":
+            step["found"] = getattr(result, "total_matches", None)
+            step["cut"] = getattr(result, "truncated", False) is True
         if (
             spec.name == "code.run"
             and state == "completed"
             and isinstance(display, dict)
-            and display.get("status") != "completed"
         ):
             # The program ran but failed; the model may retry once (code_failed).
-            step["code_failed"] = True
+            if display.get("status") != "completed":
+                step["code_failed"] = True
+            if display.get("unchecked"):
+                step["unchecked"] = display["unchecked"]
         action_history.append(step)
         steps.append({"index": call_id, "tool": spec.name, "state": state})
         artifacts.extend(stored)

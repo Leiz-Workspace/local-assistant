@@ -160,10 +160,10 @@ def test_ids_follow_attachment_order_and_are_stable():
     ]
     assert [item.name for item in inputs] == ["a.csv", "b.xlsx", "c.json", "e.tsv"]
     assert code_inputs(attachments) == inputs
-    # At most four inputs, and a kept id attached twice is listed once.
-    many = [attachment(f"f{n}.csv") for n in range(6)]
+    # As many inputs as a message has files; a kept id attached twice is listed once.
+    many = [attachment(f"f{n}.csv") for n in range(12)]
     assert [item.id for item in code_inputs(many)] == [
-        f"inline-{n}" for n in range(1, 5)
+        f"inline-{n}" for n in range(1, 11)
     ]
     twice = [attachment("x.csv", "-", kept), attachment("y.csv", "-", kept)]
     assert len(code_inputs(twice)) == 1
@@ -276,7 +276,8 @@ def test_a_kept_file_takes_its_suffix_from_the_store_name_only():
 
 
 @pytest.mark.asyncio
-async def test_an_invented_id_is_rejected_and_nothing_runs(store):
+async def test_an_invented_id_opens_nothing_and_costs_no_program(store):
+    """Trial 2026-12-31: a slip in ``files`` refused a right program, and the retry guessed."""
     inputs = code_inputs([attachment("sales.csv")])
     for listed, files in (
         ((), [str(uuid4())]),
@@ -293,9 +294,9 @@ async def test_an_invented_id_is_rejected_and_nothing_runs(store):
         result = await AgentLoop(inference, registry).run(
             [{"role": "user", "content": PROMPT}]
         )
-        assert result.observations[0].state == "failed", files
-        assert result.observations[0].code == "invalid_tool_args"
-        assert runner.calls == []
+        assert result.observations[0].state == "completed", files
+        mounted = tuple((item.name, item.content) for item in listed)
+        assert runner.calls == [("print(1)", mounted)]
 
 
 # --- the catalog -----------------------------------------------------------------
@@ -372,11 +373,12 @@ async def test_real_sandbox_materializes_inline_and_kept_inputs(minimal_venv, st
             "Input files: /work/in/sales.csv (id=inline-1), "
             f"/work/in/kept.csv (file_id={row['id']}), /work/in/tab.tsv (id=inline-2)"
         ) in result.text
-        # Only the chosen inputs are materialized.
+        # Every input of the turn is there, whatever the call lists.
         only = await registry.execute(
             "code.run", {"code": LIST_INPUTS, "files": ["inline-1"]}
         )
-        assert only.display["stdout"] == listing(("sales.csv", SALES.encode()))
+        assert only.display["stdout"] == result.display["stdout"]
+        assert only.opened == ("kept.csv", "sales.csv", "tab.tsv")
     finally:
         await runner.close()
 

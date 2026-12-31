@@ -21,6 +21,7 @@ from pypdf.errors import LimitReachedError
 
 from src.application.services.file_storage_policy import (
     MEDIA_BY_EXTENSION,
+    PLAIN_TEXT_SUFFIXES,
     StoragePolicy,
     StoragePolicyError,
     document_too_large,
@@ -35,6 +36,13 @@ from src.infrastructure.file_verifier import (
     MAX_XML_BYTES,
     MAX_XML_RATIO,
     MAX_XML_TREE_BYTES,
+)
+from src.infrastructure.office_reading import (
+    CHART_DATA,
+    CHART_ROOTS,
+    HYPERLINK_TYPES,
+    PACKAGE_TYPES,
+    link_target,
 )
 
 logger = logging.getLogger(__name__)
@@ -74,6 +82,11 @@ def reject() -> None:
     raise StoragePolicyError("invalid_file_content", 415)
 
 
+def refuse_office(kind: str) -> None:
+    """Refuse an Office file and name what was found: macro, embedded_object or external_link."""
+    raise StoragePolicyError(f"office_{kind}", 415)
+
+
 def unsupported_encoding() -> None:
     """Refuse well-formed text in a legacy or UTF-16/32 encoding with its own finite code.
 
@@ -83,8 +96,22 @@ def unsupported_encoding() -> None:
     raise StoragePolicyError("text_encoding_unsupported", 415)
 
 
-def verify_text(source: BinaryIO, policy: StoragePolicy) -> str:
-    """Validate incremental UTF-8 text and reject binary/control/active-markup disguises."""
+TEXT_REFUSED = re.compile(
+    r"(?:#!|%pdf-|<\?xml|<!doctype\s+html|<html\b|<svg\b|<script\b)"
+)
+PLAIN_REFUSED = re.compile(r"%pdf-")
+TEXT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+PLAIN_CONTROL = re.compile(r"\x00")
+
+
+def verify_text(source: BinaryIO, policy: StoragePolicy, plain: bool = False) -> str:
+    """Validate incremental UTF-8 text and reject binary/control/active-markup disguises.
+
+    ``plain`` is for a code, markup or log suffix, where a shebang, a tag or a terminal colour
+    code is the normal content: only a PDF signature and NUL are refused then.
+    """
+    refused = PLAIN_REFUSED if plain else TEXT_REFUSED
+    control = PLAIN_CONTROL if plain else TEXT_CONTROL
     decoder = codecs.getincrementaldecoder("utf-8-sig")("strict")
     prefix = ""
     first = True
@@ -102,11 +129,9 @@ def verify_text(source: BinaryIO, policy: StoragePolicy) -> str:
             unsupported_encoding()
         if len(prefix) < 256:
             prefix = (prefix + decoded).lstrip().lower()[:256]
-            if re.match(
-                r"(?:#!|%pdf-|<\?xml|<!doctype\s+html|<html\b|<svg\b|<script\b)", prefix
-            ):
+            if refused.match(prefix):
                 reject()
-        if any(ord(char) < 32 and char not in "\n\r\t" for char in decoded):
+        if control.search(decoded):
             reject()
     try:
         decoder.decode(b"", final=True)
@@ -440,13 +465,30 @@ def expansion_bounds(entries: int, expanded: int, allowance: int, policy) -> Non
         raise document_too_large("ratio")
 
 
-def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
-    """Validate bounded actual ZIP expansion, XML, package types and local relationships."""
+def chart_source(rels: str, shapes: dict) -> bool:
+    """True when a relationships part belongs to a chart part of the package."""
+    path = PurePosixPath(rels)
+    shape = shapes.get(str(path.parent.parent / path.stem))
+    return (
+        path.parent.name == "_rels" and shape is not None and shape.tag in CHART_ROOTS
+    )
+
+
+def verify_ooxml(
+    source: BinaryIO, suffix: str, policy: StoragePolicy, reading: bool = False
+) -> str:
+    """Validate bounded actual ZIP expansion, XML, package types and local relationships.
+
+    With ``reading`` (a file the user gave, ADR-202 D13) a hyperlink may point anywhere but to
+    a script, and a chart may carry its .xlsx data: bounded like any other member, never
+    opened. Without it both are refused like every other external or embedded part.
+    """
     archive_preflight(source, policy)
     documents = {}
     shapes = {}
     members = set()
     actual_members = set()
+    chart_data = set()
     if suffix not in OOXML_MAIN:
         reject()
     main, expected_type, expected_root = OOXML_MAIN[suffix]
@@ -464,12 +506,14 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
                 or item.flag_bits & 1
                 or mode not in {0, stat.S_IFREG, stat.S_IFDIR}
                 or item.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
-                or any(
-                    word in key
-                    for word in ("vbaproject", "macrosheet", "activex", "embeddings/")
-                )
             ):
                 reject()
+            if "vbaproject" in key or "macrosheet" in key:
+                refuse_office("macro")
+            if "activex" in key or "embeddings/" in key:
+                if not (reading and CHART_DATA.fullmatch(name)):
+                    refuse_office("embedded_object")
+                chart_data.add(name)
             members.add(key)
             actual_members.add(name)
             is_xml = name.lower().endswith((".xml", ".rels"))
@@ -508,12 +552,16 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
                         raise document_too_large("ratio")
                     expansion_bounds(len(entries), expanded, allowance, policy)
                     prefix = (prefix + chunk)[:8]
-                    if prefix.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0")):
+                    if name not in chart_data and prefix.startswith(
+                        (b"PK\x03\x04", b"\xd0\xcf\x11\xe0")
+                    ):
                         reject()
                     if parser is not None:
                         parser.feed(chunk)
             if observed != item.file_size:
                 reject()
+            if name in chart_data and not prefix.startswith(b"PK\x03\x04"):
+                refuse_office("embedded_object")
             if parser is not None:
                 tree = parser.close()
                 if shape.tag is None:
@@ -540,12 +588,12 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
         reject()
     for part in types:
         content_type = part.attrib.get("ContentType", "").lower()
-        if any(
-            word in content_type
-            for word in ("macroenabled", "vba", "oleobject", "activex")
-        ):
-            reject()
+        if "macroenabled" in content_type or "vba" in content_type:
+            refuse_office("macro")
+        if "oleobject" in content_type or "activex" in content_type:
+            refuse_office("embedded_object")
     main_rel = 0
+    reached = set()
     for name, root in documents.items():
         if not name.lower().endswith(".rels"):
             continue
@@ -555,25 +603,33 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
         for relationship in root:
             target = relationship.attrib.get("Target", "")
             identifier = relationship.attrib.get("Id", "")
-            if (
-                not identifier
-                or identifier in ids
-                or relationship.attrib.get("TargetMode", "Internal") != "Internal"
-            ):
+            kind = relationship.attrib.get("Type", "")
+            mode = relationship.attrib.get("TargetMode", "Internal")
+            if not identifier or identifier in ids:
                 reject()
             ids.add(identifier)
+            if reading and kind in HYPERLINK_TYPES and link_target(target):
+                # Excel writes a place in the same workbook ("#Sheet2!A1") without a mode.
+                if mode == "External" or (mode == "Internal" and target[:1] == "#"):
+                    continue
+            if mode != "Internal":
+                refuse_office("external_link")
             base = (
                 "" if name == "_rels/.rels" else str(PurePosixPath(name).parent.parent)
             )
             resolved = resolve_target(base, target)
             if resolved is None or resolved not in actual_members:
                 reject()
-            if name == "_rels/.rels" and relationship.attrib.get("Type", "").endswith(
-                "/officeDocument"
-            ):
+            if resolved in chart_data:
+                if kind not in PACKAGE_TYPES or not chart_source(name, shapes):
+                    refuse_office("embedded_object")
+                reached.add(resolved)
+            if name == "_rels/.rels" and kind.endswith("/officeDocument"):
                 if resolved != main:
                     reject()
                 main_rel += 1
+    if reached != chart_data:
+        refuse_office("embedded_object")
     if main_rel != 1 or shapes[main].tag != expected_root:
         reject()
     if suffix == "xlsx":
@@ -590,22 +646,29 @@ def verify_ooxml(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
                 rel
                 for rel in book_rels
                 if rel.attrib.get("Id") == sheet.attrib.get(f"{{{relationships_ns}}}id")
-                and rel.attrib.get("Type", "").endswith("/worksheet")
+                and rel.attrib.get("Type", "").endswith(("/worksheet", "/chartsheet"))
             ]
             if len(matches) != 1:
                 reject()
             target = resolve_target("xl", matches[0].attrib["Target"])
-            worksheet = shapes.get(target) if target is not None else None
+            found = shapes.get(target) if target is not None else None
+            # A chart moved to a sheet of its own has no cells.
+            kind = matches[0].attrib["Type"].rpartition("/")[2]
             if (
-                worksheet is None
-                or worksheet.tag != f"{{{namespace}}}worksheet"
-                or f"{{{namespace}}}sheetData" not in worksheet.children
+                found is None
+                or found.tag != f"{{{namespace}}}{kind}"
+                or (
+                    kind == "worksheet"
+                    and f"{{{namespace}}}sheetData" not in found.children
+                )
             ):
                 reject()
     return next(iter(MEDIA_BY_EXTENSION[suffix]))
 
 
-def detect_content(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
+def detect_content(
+    source: BinaryIO, suffix: str, policy: StoragePolicy, reading: bool = False
+) -> str:
     """Dispatch only policy-approved formats after verifying actual FD size bounds."""
     info = os.fstat(source.fileno())
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= policy.max_file_bytes:
@@ -613,12 +676,14 @@ def detect_content(source: BinaryIO, suffix: str, policy: StoragePolicy) -> str:
     source.seek(0)
     if suffix in {"txt", "md", "csv"}:
         media = verify_text(source, policy)
+    elif reading and suffix in PLAIN_TEXT_SUFFIXES:
+        media = verify_text(source, policy, plain=True)
     elif suffix in {"png", "jpg", "jpeg", "webp"}:
         media = verify_image(source, suffix)
     elif suffix == "pdf":
         media = verify_pdf(source, policy)
     elif suffix in OOXML_MAIN:
-        media = verify_ooxml(source, suffix, policy)
+        media = verify_ooxml(source, suffix, policy, reading)
     else:
         reject()
     logger.info("file_structure_checked media_type=%s", media)

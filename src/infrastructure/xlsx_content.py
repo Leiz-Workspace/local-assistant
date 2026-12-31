@@ -12,7 +12,7 @@ from lxml import etree
 
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.infrastructure import office_hidden
-from src.infrastructure.ooxml_tree import parse_verified_xml
+from src.infrastructure.ooxml_tree import parse_verified_xml, picture_count
 from src.infrastructure.file_content_verifier import resolve_target
 from src.application.services.xlsx_contract import (
     CACHE_STATUS,
@@ -55,7 +55,7 @@ def native_text(node):
 
 
 def workbook_parts(package):
-    """Resolve unique sheet relationships and retain package-native worksheet roots."""
+    """Resolve unique sheet relationships and retain the package-native sheet roots."""
     book = parse_xml(package.read("xl/workbook.xml"))
     relationships = parse_xml(package.read("xl/_rels/workbook.xml.rels"))
     parts = []
@@ -68,7 +68,7 @@ def workbook_parts(package):
             rel
             for rel in relationships
             if rel.get("Id") == sheet.get(R + "id")
-            and rel.get("Type", "").endswith("/worksheet")
+            and rel.get("Type", "").endswith(("/worksheet", "/chartsheet"))
         ]
         if len(matches) != 1:
             reject()
@@ -77,7 +77,7 @@ def workbook_parts(package):
             reject()
         targets.add(path)
         root = parse_xml(package.read(path))
-        if root.tag != S + "worksheet":
+        if root.tag != S + matches[0].get("Type").rpartition("/")[2]:
             reject()
         parts.append(
             (int(sheet.get("sheetId", "0")), sheet.get("name", ""), path, root)
@@ -408,11 +408,22 @@ def sheet_states(package):
     return states
 
 
+def picture_parts(package):
+    """The parts that place pictures on sheets: drawings, and pictures held in cells."""
+    return [
+        name
+        for name in package.namelist()
+        if re.fullmatch(r"xl/drawings/[^/]+\.xml", name)
+        or name == "xl/richData/richValueRel.xml"
+    ]
+
+
 def inspect_workbook(package, parts, mark_hidden=False):
     """Build bounded native sheets/cells/formulas/styles with explicit uncomputed cache semantics.
 
     With ``mark_hidden`` (ADR-222 §12.6, reads a model sees) every sheet says whether it is
-    hidden and a cell no reader sees carries its ``hidden`` kind.
+    hidden and a cell no reader sees carries its ``hidden`` kind, and the view counts the
+    ``pictures`` on the sheets.
     """
     styled = style_hidden(package) if mark_hidden else {}
     states = sheet_states(package) if mark_hidden else {}
@@ -447,6 +458,7 @@ def inspect_workbook(package, parts, mark_hidden=False):
                 reject()
             seen_rows.add(row_id)
             row_kind = row_hidden(row) if mark_hidden else None
+            across = [r for r in ranges if r[0][1] <= row_id <= r[1][1]]
             for node in row.findall(S + "c"):
                 address = node.get("r", "")
                 column, row_number = coordinate(address)
@@ -474,10 +486,7 @@ def inspect_workbook(package, parts, mark_hidden=False):
                     )
                 else:
                     value = raw
-                is_merged = any(
-                    start[0] <= column <= end[0] and start[1] <= row_number <= end[1]
-                    for start, end in ranges
-                )
+                is_merged = any(start[0] <= column <= end[0] for start, end in across)
                 cell = {
                     "cell": address,
                     "kind": kind,
@@ -519,6 +528,8 @@ def inspect_workbook(package, parts, mark_hidden=False):
             "cells": cells,
             "merged_ranges": merged,
         }
+        if root.tag == S + "chartsheet":
+            sheet["chart"] = True
         if mark_hidden:
             sheet["hidden"] = states.get(sheet_id)
         sheets.append(sheet)
@@ -528,6 +539,15 @@ def inspect_workbook(package, parts, mark_hidden=False):
             "formula_cache_status": CACHE_STATUS,
             "style_count": style_count,
             "sheets": sheets,
+            **(
+                {
+                    "pictures": picture_count(
+                        package, picture_parts(package), "xlsx_limits_exceeded"
+                    )
+                }
+                if mark_hidden
+                else {}
+            ),
         }
     )
     logger.info("xlsx_content_inspected sheets=%d cells=%d", len(sheets), count)

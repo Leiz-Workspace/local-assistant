@@ -375,7 +375,7 @@ async def test_worker_verify_refuses_unknown_suffixes_and_oversize_without_a_san
         (b"x", "html", "output_rejected"),
         (b"", "pptx", "output_rejected"),
         (
-            b"x" * (office_create.MAX_OUTPUT_BYTES + 1),
+            b"x" * (office_create.MAX_SOURCE_BYTES + 1),
             "pptx",
             "output_limits_exceeded",
         ),

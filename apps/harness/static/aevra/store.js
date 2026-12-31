@@ -1,7 +1,7 @@
 /** Device-local conversation store in IndexedDB, with an in-memory fallback. */
 import { DEFAULT_PRESET, validAutoCompact } from "./preferences.js";
 import { compactDigests, searchKey } from "./history.js";
-import { keptFileId } from "./limits.js";
+import { MAX_ATTACHMENTS, keptFileId } from "./limits.js";
 import { MAX_AGENT_STEPS, normalizeStoredStep, storableMessage } from "./agent.js";
 import { HOST_NOTICES } from "./codes.js";
 
@@ -471,7 +471,7 @@ function validMessage(message, convId) {
     && (message.parent === null || isText(message.parent, 128)) && message.parent !== message.id
     && Array.isArray(message.children) && message.children.every((child) => isText(child, 128))
     && isTime(message.createdAt) && STATUSES.has(message.status)
-    && (message.attachments === undefined || (Array.isArray(message.attachments) && message.attachments.length <= 4 && message.attachments.every(validAttachment)))
+    && (message.attachments === undefined || (Array.isArray(message.attachments) && message.attachments.length <= MAX_ATTACHMENTS && message.attachments.every(validAttachment)))
     && validSkill(message.skill)
     && (message.tools === undefined || (Array.isArray(message.tools) && message.tools.length <= MAX_TOOLS_PER_MESSAGE))
     && (message.artifacts === undefined || (Array.isArray(message.artifacts) && message.artifacts.length <= MAX_ARTIFACTS_PER_MESSAGE))
@@ -479,8 +479,11 @@ function validMessage(message, convId) {
     && (message.plan === undefined || validPlan(message.plan))
     && (message.error === undefined || message.error === null || (typeof message.error === "string" && ERROR_CODE.test(message.error)))
     && (message.edited === undefined || typeof message.edited === "boolean")
-    && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= 4))
-    && (message.duplicates === undefined || (Number.isInteger(message.duplicates) && message.duplicates >= 0 && message.duplicates <= 4))
+    && (message.omitted === undefined || (Number.isInteger(message.omitted) && message.omitted >= 0 && message.omitted <= MAX_ATTACHMENTS))
+    && (message.omittedNames === undefined || (Array.isArray(message.omittedNames) && message.omittedNames.length <= MAX_ATTACHMENTS && message.omittedNames.every((name) => isText(name, 256))))
+    && (message.duplicates === undefined || (Number.isInteger(message.duplicates) && message.duplicates >= 0 && message.duplicates <= MAX_ATTACHMENTS))
+    && (message.shortened === undefined || (Array.isArray(message.shortened) && message.shortened.length <= MAX_ATTACHMENTS && message.shortened.every((name) => isText(name, 256))))
+    && (message.earlierUnread === undefined || (Array.isArray(message.earlierUnread) && message.earlierUnread.length <= MAX_ATTACHMENTS && message.earlierUnread.every((row) => isText(row?.name, 256) && ["none", "part"].includes(row.shown))))
     && (message.undecided === undefined || typeof message.undecided === "boolean")
     && (message.unthought === undefined || typeof message.unthought === "boolean")
     && (message.historyLeftOut === undefined || typeof message.historyLeftOut === "boolean")
@@ -720,12 +723,15 @@ export async function importConversations(data) {
       content: message.content,
       reasoning: message.reasoning || "",
       status: message.status === "streaming" ? "stopped" : message.status,
-      attachments: message.attachments?.map((file) => ({ name: file.name, content: file.content, size: file.size ?? file.content.length, ...(keptFileId(file.fileId) ? { fileId: keptFileId(file.fileId) } : {}) })),
+      attachments: message.attachments?.map((file) => ({ name: file.name, content: file.content, size: file.size ?? file.content.length, ...(keptFileId(file.fileId) ? { fileId: keptFileId(file.fileId) } : {}), ...(file.truncated === true ? { truncated: true } : {}) })),
       skill: importedSkill(message.skill),
       ...(message.error ? { error: message.error } : {}),
       ...(message.edited ? { edited: true } : {}),
       ...(message.omitted ? { omitted: message.omitted } : {}),
+      ...(message.omittedNames?.length ? { omittedNames: message.omittedNames } : {}),
       ...(message.duplicates ? { duplicates: message.duplicates } : {}),
+      ...(message.shortened?.length ? { shortened: message.shortened } : {}),
+      ...(message.earlierUnread?.length ? { earlierUnread: message.earlierUnread.map(({ name, shown, kept }) => ({ name, shown, ...(kept === true ? { kept: true } : {}) })) } : {}),
       ...(message.undecided ? { undecided: true } : {}),
       ...(message.unthought ? { unthought: true } : {}),
       ...(message.historyLeftOut ? { historyLeftOut: true } : {}),

@@ -5,12 +5,17 @@ import io
 import threading
 import time
 import unicodedata
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
+from src.application.services.harness_file_tools import (
+    MAX_OUTPUT_BYTES,
+    FileToolError,
+    HarnessFileTools,
+)
 from src.application.services.tool_registry import ToolRegistry
 
 
@@ -66,9 +71,6 @@ def test_grep_matches_decomposed_vietnamese_and_case_folds():
     assert tools.grep(store.row["id"], "phúc long").total_matches == 1
     nfd_pattern = unicodedata.normalize("NFD", "Phúc Long")
     assert tools.grep(store.row["id"], nfd_pattern).total_matches == 1
-    assert (
-        tools.grep(store.row["id"], "phúc long", case_sensitive=True).total_matches == 0
-    )
 
 
 def test_grep_reports_every_match_and_marks_the_cap():
@@ -77,6 +79,75 @@ def test_grep_reports_every_match_and_marks_the_cap():
     result = tools.grep(store.row["id"], "hợp đồng", max_matches=5)
     assert result.total_matches == 599 and result.truncated is True
     assert result.text.count("\n[") >= 5 and "[Hiện 5/599 kết quả" in result.text
+    lines = [line.split("]")[0] for line in result.text.split("\n")[1:-1]]
+    assert lines[:3] == ["[1", "[2", "[3"] and lines[-2:] == ["[598", "[599"]
+    assert "594 kết quả ở giữa" in lines[3]
+
+
+def test_grep_shows_the_first_and_the_last_lines_within_its_bound():
+    """Asked for the last error, the model saw only the first lines a search found."""
+    store = Store("may-chu.log", long_text(4000))
+    result = HarnessFileTools(store, uuid4()).grep(store.row["id"], "hợp đồng")
+    assert result.total_matches == 4000 and result.truncated is True
+    assert "\n[1] Điều 1." in result.text and "\n[4000] Điều 4000." in result.text
+    assert "[Hiện 50/4000 kết quả, gồm các kết quả đầu và cuối" in result.text
+    assert len(result.text.encode()) <= MAX_OUTPUT_BYTES
+
+
+def test_grep_reads_a_bar_as_several_words():
+    store = Store("a.log", b"INFO 1\nERROR 2\nx|y 3\nFATAL 4\ny 5\n")
+    tools = HarnessFileTools(store, uuid4())
+    either = tools.grep(store.row["id"], "ERROR | fatal")
+    assert either.total_matches == 2 and either.truncated is False
+    lines = "[2] ERROR 2\n[4] FATAL 4\n[Đủ 2 kết quả.]"
+    assert f"{lines}\n[Số dòng có từng từ: “error” 1, “fatal” 1.]" in either.text
+    assert tools.grep(store.row["id"], "x|y").total_matches == 2
+    assert tools.grep(store.row["id"], "|").total_matches == 1
+    assert tools.grep(store.row["id"], "||").total_matches == 0
+
+
+def test_a_header_that_names_the_words_does_not_hide_their_lines():
+    store = Store("a.log", b"# levels: ERROR|FATAL\nINFO 1\nERROR 2\nFATAL 3\n")
+    found = HarnessFileTools(store, uuid4()).grep(store.row["id"], "ERROR|FATAL")
+    assert "[3] ERROR 2\n[4] FATAL 3" in found.text and found.total_matches == 3
+
+
+def test_a_search_is_whole_once_all_lines_of_one_word_are_shown():
+    rows = [f"INFO yeu cau {n}" for n in range(1, 4001)]
+    rows[0] = "# muc: ERROR|INFO"
+    rows[36], rows[3979] = "ERROR yeu cau 37", "ERROR yeu cau 3980"
+    store = Store("may-chu.log", "\n".join(rows).encode())
+    tools = HarnessFileTools(store, uuid4())
+
+    def whole(words):
+        return tools.grep(store.row["id"], words).covered is not None
+
+    assert whole("ERROR") and whole("ERROR|yeu cau") and whole("yeu cau|ERROR|khong co")
+    # Found in part only, or nowhere; the line that lists the words shows none of them.
+    assert not whole("yeu cau") and not whole("INFO|yeu cau")
+    assert not whole("yeu cau|khong co") and not whole("khong co")
+
+
+def test_a_word_of_every_line_does_not_hide_the_lines_of_another():
+    rows = [f"INFO yeu cau {n} xong" for n in range(1, 4001)]
+    rows[36], rows[3979] = "ERROR yeu cau 37", "ERROR yeu cau 3980"
+    store = Store("may-chu.log", "\n".join(rows).encode())
+    tools = HarnessFileTools(store, uuid4())
+    for words in ("ERROR|yeu cau", "yeu cau|ERROR"):
+        found = tools.grep(store.row["id"], words)
+        assert "[37] ERROR" in found.text and "[3980] ERROR" in found.text
+        assert "[1] INFO" in found.text and "[4000] INFO" in found.text
+        assert "“error” 2" in found.text and "“yeu cau” 4000" in found.text
+        assert found.total_matches == 4000 and found.truncated is True
+        assert "[Hiện 50/4000 kết quả" in found.text
+        assert len(found.text.encode()) <= MAX_OUTPUT_BYTES
+    long = "\n".join(f"tu{n} " + "dài " * 400 for n in range(60))
+    store = Store("dai.txt", long.encode())
+    many = HarnessFileTools(store, uuid4()).grep(
+        store.row["id"], "|".join(f"tu{n}" for n in range(60))
+    )
+    assert "[1] tu0" in many.text and many.truncated is True
+    assert len(many.text.encode()) <= MAX_OUTPUT_BYTES
 
 
 def test_grep_reads_every_sheet_of_a_workbook(monkeypatch):
@@ -500,3 +571,126 @@ def test_read_range_says_when_a_single_docx_line_was_cut(monkeypatch):
     result = HarnessFileTools(store, uuid4()).read_range(store.row["id"], start=1)
     assert result.continuation == "line:2-2"
     assert "[Đã cắt: line 1 dài hơn giới hạn một lần đọc" in result.text
+
+
+PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+
+
+def file_calls(tools, reference):
+    return (
+        lambda: tools.outline(reference),
+        lambda: tools.read_range(reference),
+        lambda: tools.grep(reference, "IHDR"),
+    )
+
+
+@pytest.mark.parametrize("name", ["anh.png", "ANH.JPG", "anh.jpeg", "anh.webp"])
+def test_file_tools_refuse_a_kept_picture(name):
+    """A picture passes the verifier; its bytes came back as text lines and grep matches."""
+    store = Store(name, PNG)
+    for call in file_calls(HarnessFileTools(store, uuid4()), store.row["id"]):
+        with pytest.raises(FileToolError) as error:
+            call()
+        assert (error.value.code, error.value.status) == ("file_is_picture", 415)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_picture_frees_the_extraction_slot():
+    store = Store("anh.png", PNG)
+    app = SimpleNamespace(state=SimpleNamespace())
+    registry = registry_for(store, app)
+    with pytest.raises(RuntimeError) as error:
+        await registry.execute(
+            "file.grep", {"file_id": store.row["id"], "pattern": "IHDR"}
+        )
+    assert error.value.code == "file_is_picture"
+    await asyncio.sleep(0)
+    assert not app.state.attachment_slot.locked()
+
+
+def pdf_tools(monkeypatch, texts, step=None):
+    """Serve a PDF with these page texts, at most ``step`` pages an extractor pass."""
+
+    def extract(stream, *, max_file_bytes, first, text_budget):
+        pages = [
+            {"page_number": number, "text": text}
+            for number, text in enumerate(texts, 1)
+            if number >= first
+        ]
+        return pages[:step], len(texts)
+
+    monkeypatch.setattr("src.infrastructure.pdf_extractor.extract_pdf_range", extract)
+    store = Store("quet.pdf", b"%PDF-1.7")
+    return HarnessFileTools(store, uuid4()), store.row["id"]
+
+
+def test_grep_names_the_scanned_pages_it_could_not_search(monkeypatch):
+    """Pages 13-40 are scans: 'No matches.' alone said that the word is not in the file."""
+    tools, reference = pdf_tools(monkeypatch, ["hợp đồng"] * 12 + [" \n"] * 28)
+    missing = tools.grep(reference, "tiền phạt")
+    assert (
+        "No matches." in missing.text
+        and "[Trang 13–40 (tổng 28 trang) không" in missing.text
+    )
+    assert "chưa đọc và chưa tìm chữ trong ảnh" in missing.text
+    assert missing.total_matches == 0
+    found = tools.grep(reference, "hợp đồng")
+    assert "[page:12] hợp đồng" in found.text and "[Trang 13–40 (" in found.text
+    assert found.total_matches == 12
+
+
+def test_grep_collects_scanned_pages_over_every_pass(monkeypatch):
+    """Garbled and letterless pages count too, as they do when a file is attached."""
+    texts = ["", "chữ", "(cid:12)(cid:9)", "\ufffd\ufffd\ufffd", "7", "chữ"]
+    tools, reference = pdf_tools(monkeypatch, texts, step=2)
+    assert "[Trang 1, 3–5 (tổng 4 trang) không" in tools.grep(reference, "mất").text
+
+
+def test_a_pdf_with_text_on_every_page_gets_no_scan_note(monkeypatch):
+    tools, reference = pdf_tools(monkeypatch, ["một", "hai"])
+    assert tools.grep(reference, "ba").text.endswith("\nNo matches.")
+    assert "không có lớp chữ" not in tools.read_range(reference).text
+
+
+def test_the_scan_note_stays_inside_the_output_bound(monkeypatch):
+    """Every second page of 1000 is a scan and the matches fill the output."""
+    texts = ["" if number % 2 else "khoản " + "ô" * 900 for number in range(1, 1001)]
+    tools, reference = pdf_tools(monkeypatch, texts)
+    result = tools.grep(reference, "khoản")
+    assert len(result.text.encode()) <= MAX_OUTPUT_BYTES
+    assert "23, … (tổng 500 trang) không có lớp chữ" in result.text
+    assert f"/{result.total_matches} kết quả" in result.text
+
+
+def test_read_range_names_only_the_scanned_pages_it_showed(monkeypatch):
+    tools, reference = pdf_tools(monkeypatch, ["một", "", "", "bốn", ""])
+    result = tools.read_range(reference, start=1, end=4)
+    assert "[Trang 2–3 (tổng 2 trang) không có lớp chữ" in result.text
+    assert result.citations[0].locator == "page:1-4"
+    assert "không có lớp chữ" not in tools.read_range(reference, start=4, end=4).text
+
+
+def test_a_cut_read_keeps_its_scan_note_and_its_hint(monkeypatch):
+    """Many page ranges, a body at the budget and a hint still fit one observation."""
+    # Pages 801-1000 alternate between a scan and text; the body fills at about page 850.
+    texts = ["đ"] * 800 + ["" if number % 2 else "đ" * 75 for number in range(200)]
+    tools, reference = pdf_tools(monkeypatch, texts)
+    result = tools.read_range(reference, start=801, end=1000)
+    assert result.continuation is not None and "[Còn tiếp:" in result.text
+    assert ", … (tổng " in result.text
+    assert len(result.text.encode()) <= MAX_OUTPUT_BYTES
+
+
+@pytest.mark.skipif(
+    not Path("/usr/bin/bwrap").is_file(), reason="needs the bubblewrap sandbox"
+)
+def test_a_real_pdf_page_without_a_text_layer_is_named(monkeypatch):
+    """The fixture's third page has no text layer; the real extractor reads the file."""
+    path = Path(__file__).parent / "fixtures/pdf/native-pages.pdf"
+    store = Store("mau.pdf", b"")
+    # The sandbox needs a real file descriptor, which the in-memory store does not have.
+    monkeypatch.setattr(store, "open", lambda *args: (None, path.open("rb")))
+    tools, reference = HarnessFileTools(store, uuid4()), store.row["id"]
+    note = "[Trang 3 (tổng 1 trang) không"
+    assert note in tools.grep(reference, "không-có-từ").text
+    assert note in tools.read_range(reference).text

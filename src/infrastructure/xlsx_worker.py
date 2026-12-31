@@ -40,6 +40,7 @@ def main():
         import zipfile
 
         from src.infrastructure.file_content_verifier import verify_ooxml
+        from src.infrastructure.office_reading import read_policy
         from src.infrastructure.xlsx_content import (
             encode_read_view,
             inspect_workbook,
@@ -50,17 +51,17 @@ def main():
         operation = sys.argv[1]
         if operation not in ("read", "display", "rewrite"):
             raise StoragePolicyError("invalid_xlsx_content", 415)
+        # A rewrite takes no reading rules: what it writes passes the strict checks.
+        policy, reading = read_policy(sys.argv[2:])
+        if operation == "rewrite" and sys.argv[2:]:
+            raise StoragePolicyError("invalid_xlsx_content", 415)
         with open("/request.json", "rb") as request:
             raw = request.read(MAX_PLAN_BYTES + 1)
         if len(raw) > MAX_PLAN_BYTES:
             raise StoragePolicyError("xlsx_limits_exceeded", 413)
         payload = json.loads(raw)
         with os.fdopen(os.dup(0), "rb") as source:
-            if (
-                not 0
-                < os.fstat(source.fileno()).st_size
-                <= DEFAULT_POLICY.max_file_bytes
-            ):
+            if not 0 < os.fstat(source.fileno()).st_size <= policy.max_file_bytes:
                 raise StoragePolicyError("xlsx_limits_exceeded", 413)
             if operation == "rewrite":
                 plan = validate_plan(payload)
@@ -70,7 +71,7 @@ def main():
                 if digest.hexdigest() != plan.source_sha256:
                     raise StoragePolicyError("xlsx_source_changed", 409)
                 source.seek(0)
-            verify_ooxml(source, "xlsx", DEFAULT_POLICY)
+            verify_ooxml(source, "xlsx", policy, reading)
             source.seek(0)
             with zipfile.ZipFile(source) as package:
                 parts = workbook_parts(package)

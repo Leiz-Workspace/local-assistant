@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import re
 from uuid import UUID
 
 import pytest
@@ -169,7 +170,11 @@ def test_a_guard_that_loses_facts_or_answers_or_is_not_entered_does_not_pass(tmp
 
         async def agent_call(self, messages, **options):
             text, calls, report = await super().agent_call(messages, **options)
-            read = " ".join(m["content"] for m in messages if m.get("role") == "tool")
+            rows = (m["content"] for m in messages if m.get("role") == "tool")
+            # A copied result frame is no answer (ADR-203 §54): the words inside it are.
+            read = " ".join(
+                re.sub(r"</?tool_result>|\[/?UNTRUSTED[^\]]*\]", "", x) for x in rows
+            )
             return (text if calls else read or text), calls, report
 
     meta, rows = run_rg(tmp_path, Reader())
