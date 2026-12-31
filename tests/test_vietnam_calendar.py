@@ -1,11 +1,12 @@
 """ADR-233: the host works out days, weeks and holidays; the model copies them."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from src.application.services import stated_details
 from src.application.services import vietnam_calendar as calendar
+from src.application.services.context_composer import compose_context
 from src.application.services.vietnam_calendar import (
     calendar_note,
     from_lunar,
@@ -14,6 +15,7 @@ from src.application.services.vietnam_calendar import (
 )
 
 TODAY = date(2026, 12, 27)
+IN_THE_FILE = "nếu tệp có ngày 18/4"
 
 
 @pytest.mark.parametrize(
@@ -210,3 +212,74 @@ def test_days_around_tet_are_read_in_the_lunar_calendar():
         assert lunar_days(other, today) == []
     # The last month of the year before 2025 had 29 days.
     assert lunar_days("nghi tu 30 tet", date(2024, 12, 1)) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "đêm thứ sáu 17 ai trực kho",
+        "thứ sáu, ngày 17 ai trực",
+        "dem thu sau 17 ai truc",
+    ],
+)
+def test_a_weekday_and_a_number_that_do_not_meet_are_looked_for_in_the_file(text):
+    """The host said 18/12/2026, and the answer was that the April roster lacks it."""
+    note = calendar_note(text, date(2026, 12, 14), True)
+    assert "ngày 17 vào thứ Sáu" in note and "2026" not in note
+
+
+def test_a_weekday_with_its_day_of_the_month_is_that_day():
+    today = date(2026, 12, 14)
+    assert "= thứ Sáu 11/12/2026" in calendar_note("thứ sáu ngày 11 ai trực", today)
+    assert "= thứ Sáu 1/1/2027" in calendar_note("thứ sáu, ngày 1", today)
+    assert "= thứ" not in calendar_note("thứ sáu ngày 17", today)
+    note = calendar_note("thứ sáu ngày 11 ai trực", today, True)
+    assert "lấy theo tệp; tệp không có thì là thứ Sáu 11/12/2026" in note
+    # Without a file, a bare number may count something.
+    assert "= thứ Sáu 18/12/2026" in calendar_note("thứ sáu 3 lớp đi tham quan", today)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["họp thứ sáu 17h", "họp thứ sáu 17 giờ", "họp thứ sáu 18", "họp thứ sáu 9:30"],
+)
+def test_an_hour_or_the_right_number_keeps_the_day(text):
+    assert "= thứ Sáu 18/12/2026" in calendar_note(text, date(2026, 12, 14))
+
+
+def test_a_turn_with_files_lets_the_file_say_the_year():
+    asked, today = "đêm 18/4 ai trực", date(2026, 12, 14)
+    assert IN_THE_FILE not in calendar_note(asked, today)
+    assert IN_THE_FILE in calendar_note(asked, today, True)
+    assert IN_THE_FILE not in calendar_note("đêm 18/4/2026 ai trực", today, True)
+    assert calendar_note("tóm tắt tệp này", today, True) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool, said", [("file.read_range", True), ("doc.create_docx", False)]
+)
+async def test_only_a_file_read_before_the_first_step_says_so(tool, said):
+    """A later step may not change the user's message: the server would read it all again."""
+
+    async def count(messages):
+        return sum(len(str(item)) for item in messages) // 4
+
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": tool, "arguments": "{}"},
+    }
+    rows = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "content": "18/04/2026", "tool_call_id": "c1"},
+    ]
+    result = await compose_context(
+        [{"role": "user", "content": "đêm 18/4 ai trực"}, *rows],
+        count_tokens=count,
+        preset="fast",
+        now=datetime(2026, 12, 14, 3, tzinfo=timezone.utc),
+        turn_rows=1 + len(rows),
+    )
+    sent = next(m["content"] for m in result[0] if m["role"] == "user")
+    assert "18/4/2027" in sent and (IN_THE_FILE in sent) == said

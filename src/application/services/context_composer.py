@@ -583,7 +583,14 @@ async def compose_context(
         # ADR-233: the dates the message is about, worked out by the host. A caller that
         # decides ``clock_time`` itself (a measured decision request) gets none unless it asks.
         wanted = clock_time is None if calendar is None else calendar
-        note = calendar_note(query, local_time(now).date()) if wanted else ""
+        # Attached files are evidence; what the host read stands right after the message. Only
+        # that first step counts, so a later tool leaves the message as it was.
+        files = bool(evidence) or any(
+            call["function"]["name"].startswith("file")
+            for item in messages[asked_at + 1 : asked_at + 2]
+            for call in item.get("tool_calls") or ()
+        )
+        note = calendar_note(query, local_time(now).date(), files) if wanted else ""
         if note:
             messages = with_host_line(messages, note, turn_rows)
             time_chars += len(note) + 2

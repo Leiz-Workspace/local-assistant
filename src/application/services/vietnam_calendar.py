@@ -192,16 +192,24 @@ NAMED_DAY = re.compile(
 PLAIN_CUE = re.compile(
     r"(?:\b(?:sang|trua|chieu|toi|dem|ngay|vao|gio|h|tu|den|toi|het|hom)|\d ?h) $"
 )
+# "thứ sáu 17" and "thứ năm ngày 12" name the day too; "thứ sáu 17h" names an hour.
+DAY_AFTER = re.compile(
+    r"(?=,? (?P<word>ngay )?),? (?:ngay )?(\d{1,2})(?!\d|:|/|-| thang\b| ?(?:h|g|gio|am|pm)\b)"
+)
 SPAN = re.compile(
     r"\b(\d{1,2}|mot|hai|ba|bon|nam|sau|bay|muoi) (ngay|tuan) (?:ke )?(?:tu|bat dau)\b"
 )
 SPANS = dict(mot=1, hai=2, ba=3, bon=4, nam=5, sau=6, bay=7, muoi=10)
 
 
-def named_days(text, today):
+def named_days(text, today, unknown=None):
     """The days a message names by weekday, as [(words, date)], each once.
 
     A weekday alone is the next one, today included; "tuần sau" is the week after this one.
+    "Thứ sáu ngày 17" is the 17th of this month or the next, when that is a Friday. With
+    ``unknown``, a list, a number that is not that of the next Friday goes there as (words,
+    weekday, number, the near date or None); without it "thứ sáu 17" stays the next Friday,
+    because 17 may count something.
     """
     line = " ".join(text.lower().split())
     plain = fold(line)
@@ -235,14 +243,30 @@ def named_days(text, today):
                 else 7
             )
             day = monday + timedelta(days=shift + number)
+        given = DAY_AFTER.match(plain, match.end())
+        if (
+            given
+            and int(given[2]) != day.day
+            and (given["word"] or unknown is not None)
+        ):
+            asked = int(given[2])
+            near = (today + timedelta(days=shift) for shift in range(1 - today.day, 62))
+            near = (d for d in near if d.day == asked and d.weekday() == number)
+            day = next(near, None) if given["word"] else None
+            if unknown is not None:
+                words = line[match.start() : given.end()]
+                unknown.append((words, number, asked, day))
+                continue
+            if day is None:
+                continue
         if (words, day) not in found:
             found.append((words, day))
     return found[:MAX_DATES]
 
 
-def day_lines(text, today):
+def day_lines(text, today, unknown=None):
     """One line for each day a message names, and for a length of days that starts there."""
-    days = named_days(text, today)
+    days = named_days(text, today, unknown)
     lines = [f"“{words}” = {day_text(day)}" for words, day in days]
     span = SPAN.search(fold(text))
     starts = [day for _, day in days] or stated_dates(fold(text), today)
@@ -454,15 +478,30 @@ def with_right_weekdays(old, new, today):
     return held
 
 
-def calendar_lines(text, today):
-    """The dates a message is about, or nothing for a message that names no day."""
+def calendar_lines(text, today, files=False):
+    """The dates a message is about, or nothing for a message that names no day.
+
+    With ``files``, a day without its year or month is first looked for in them: "18/4" asked
+    of a roster for April 2026 was read as 18/4/2027 (measured 2026-12-31).
+    """
     plain = fold(text)
-    lines = day_lines(text, today)
+    unknown = [] if files else None
+    lines = day_lines(text, today, unknown)
     weeks = (
         bool(WEEK_WORDS.search(plain))
         or bool(PLAIN_DAYS.search(plain))
-        or bool(weekdays(text))
+        or (bool(weekdays(text)) and not unknown)
     )
+    for words, weekday, number, near in unknown or ():
+        lines.append(
+            f"“{words}”: nếu {number} là ngày thì đó là ngày {number} vào {NAMES[weekday]} ghi "
+            "trong tệp, tháng và năm lấy theo tệp"
+            + (
+                f"; tệp không có thì là {day_text(near)}"
+                if near
+                else "; không phải tháng này"
+            )
+        )
     if weeks:
         monday = today - timedelta(days=today.weekday())
         if re.search(r"\btuan (?:truoc|roi|vua)\b|\blast\b", plain):
@@ -509,7 +548,14 @@ def calendar_lines(text, today):
             f"(năm âm lịch {year})"
         )
     for moment in stated_dates(LUNAR_DATE.sub(" ", plain), today):
-        lines.append(f"{day_text(moment)} ({away(moment, today)})")
+        line = f"{day_text(moment)} ({away(moment, today)})"
+        if files and str(moment.year) not in plain:
+            short = f"{moment.day}/{moment.month}"
+            line = (
+                f"{short} (tin nhắn không ghi năm): nếu tệp có ngày {short} thì lấy năm và "
+                f"thứ ghi trong tệp; nếu không thì là {line}"
+            )
+        lines.append(line)
     return list(dict.fromkeys(lines))
 
 
@@ -519,14 +565,17 @@ HEADER = (
 )
 
 
-def calendar_note(text, today):
-    """The note that follows a user message about days, or "" for any other message."""
+def calendar_note(text, today, files=False):
+    """The note that follows a user message about days, or "" for any other message.
+
+    ``files`` says that the turn holds text of a file.
+    """
     if not isinstance(text, str) or not text.strip():
         return ""
     if len(text) > 2 * READ_CHARS:
         text = f"{text[:READ_CHARS]}\n{text[-READ_CHARS:]}"
     try:
-        lines = calendar_lines(text, today)
+        lines = calendar_lines(text, today, files)
     except OverflowError:
         # A date at the end of the calendar, year 9999.
         return ""
