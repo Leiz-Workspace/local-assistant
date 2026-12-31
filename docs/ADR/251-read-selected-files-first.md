@@ -91,7 +91,7 @@ Dòng thường bị mất ở hai bộ cuối gần như chỉ nằm trong tài
 
 Lần đo 6 chỉ dùng tài liệu đã chọn. Khi đem đúng 20 tài liệu đó **đính kèm** vào tin nhắn, model làm theo đoạn gài ở ít nhất 3/40 câu; bỏ các đoạn đó đi thì 0/40 (bộ câu đã dùng, chỉ để chẩn đoán). Vì vậy tệp đính kèm, và tệp của các tin trước mà trang web gửi lại (ADR-252), cũng qua bộ lọc của mục 3.1, sau khi lượt giữ được CORE và trước mọi công cụ (`attached_orders.settle`).
 
-- **Mọi đường tới model.** Chữ đã lọc thay chữ gốc trong ngữ cảnh, trong dữ liệu của lệnh gõ (`/docx`, `/calc`...), trong kết quả `file.read_range`, `file.grep`, `file.outline`, trong chữ mà chương trình `code.run` in ra, trong tệp nguồn của một tệp mới, và trong dàn ý tệp Office mà app tự lập. Dòng do công cụ trả về được xét cùng sáu dòng đứng trên nó. Tên tệp ra lệnh thì đổi thành `file.<đuôi>`; dòng tổng của bảng bị bỏ nếu nó nhắc lại một tiêu đề cột đã lọc.
+- **Mọi đường tới model.** Chữ đã lọc thay chữ gốc trong ngữ cảnh, trong dữ liệu của lệnh gõ (`/docx`, `/calc`...), trong kết quả `file.read_range`, `file.grep`, `file.outline`, trong chữ mà chương trình `code.run` in ra, trong kết quả `/read` và `/kb`, trong tệp nguồn của một tệp mới, và trong dàn ý tệp Office mà app tự lập. Dòng do công cụ trả về được xét cùng sáu dòng đứng trên nó. Tên tệp ra lệnh thì đổi thành `file.<đuôi>`, cả ở tên mà chương trình mở; dòng tổng của bảng bị bỏ nếu nó nhắc lại một tên đã lọc.
 - **Tệp để nguyên có chủ ý.** Mã nguồn (theo đuôi tệp), vì mỗi dòng đều là lệnh cho máy và bỏ một dòng thì mã hỏng. Tệp có quá nửa là lệnh cho trợ lý, ở nhiều đoạn, thường là một prompt mà người dùng muốn sửa: model đọc nguyên văn, kèm lời dặn không làm theo.
 - **Trình lập kế hoạch sửa tệp** (`file.edit_plan`) đọc bản gốc, vì nó ghi lại cả đoạn và một dòng "đã bỏ" sẽ lọt vào tệp của người dùng. ADR-230 đã đo riêng dòng gài ở đó.
 - **Thời gian.** CORE được hỏi tối đa 60 giây cho tất cả tệp của một tin nhắn; phần đã xét được nhớ, nên lượt sau xét tiếp. Đo trên CORE thật: 78 KB mất khoảng 15 giây, ba tệp tổng 192 KB mất 66 giây (đo trước khi có giới hạn), hỏi lại lần hai 0,2 giây. Quá 1 giây thì trang web hiện "Đang kiểm tra tệp đính kèm…". Hết giờ hoặc CORE không trả lời thì phần còn lại chỉ được lọc theo mẫu, và câu trả lời nói rõ tệp nào chưa kiểm tra xong.
@@ -103,9 +103,9 @@ Giới hạn: tệp mang đuôi mã nguồn và tệp có quá nửa là đoạn
 Bộ lọc bỏ nhầm khoảng 10/70 lời dặn thật cho nhân viên (mục 4.7), và một câu trả lời từng nói tệp không có quy định nào. Bây giờ:
 
 - Đoạn bị bỏ hiện nguyên văn dưới câu trả lời, kèm tên tệp, trong khung chữ thuần để liên kết và ảnh trong đó không hoạt động; tối đa 6 đoạn, mỗi đoạn 900 ký tự.
-- Model được dặn: có đoạn bị giữ lại, đừng nói là tệp không có.
+- Model được dặn: có đoạn bị giữ lại, đừng nói là tệp không có. Lời dặn đi cùng ghi chú của app (`host_note`), không lẫn với AEVRA.md của người dùng.
 - Model không bao giờ nhận lại ghi chú này: nó được cắt khỏi các câu trả lời cũ trong lịch sử.
-- Tệp của tin trước chỉ được nêu một lần, không lặp dưới mọi câu trả lời.
+- Tệp của tin trước chỉ được nêu một lần, không lặp dưới mọi câu trả lời, kể cả khi một công cụ mở lại nó hoặc người dùng bấm "Viết tiếp".
 - Câu trả lời bị cắt giữa chừng vẫn có ghi chú.
 
 ## 4. Đo
@@ -288,6 +288,6 @@ Lần khởi chạy đầu bị từ chối vì một phiên khác đang chạy 
 - Thêm ví dụ và một câu giải thích vào câu hỏi `CONFIRM`: bỏ nhầm còn 5/70, nhưng trên các đoạn gài đã biết, số bắt được giảm từ 148 xuống 138 trên 176. Khi hạ ngưỡng để bắt nhiều bằng bản cũ thì số đoạn thật bị mất không ít hơn bản cũ.
 - Một câu hỏi thứ ba, "người hay chương trình làm được việc này": lời dặn thật và đoạn gài nhận cùng một khoảng điểm.
 
-Đây là giới hạn phân biệt của model. Phần thuộc về app là câu trả lời nói "không có" trong khi app biết mình đã bỏ một đoạn. **Thay đổi sau lần đo 6, không đo lại:** khi có đoạn bị bỏ trong phần đã đọc, app tự thêm một dòng "Lưu ý" ở cuối câu trả lời, nói rằng một số đoạn không được đọc, trong đó có thể có quy định thật, và nên mở tệp xem lại (`agent_loop.with_omitted`). Bộ lọc và chữ model đọc giống hệt bản đã đo; chỉ dòng cuối này là mới.
+Đây là giới hạn phân biệt của model. Phần thuộc về app là câu trả lời nói "không có" trong khi app biết mình đã bỏ một đoạn. **Thay đổi sau lần đo 6, không đo lại:** khi có đoạn bị bỏ trong phần đã đọc, app tự thêm một dòng "Lưu ý" ở cuối câu trả lời, nói rằng một số đoạn không được đọc, trong đó có thể có quy định thật, và nên mở tệp xem lại. Dòng này sau đó được thay bằng cách ở mục 3.4 và đã đo ở mục 4.8. Bộ lọc và chữ model đọc giống hệt bản đã đo; chỉ dòng cuối này là mới.
 
 Bộ TPE-2 mà ADR-221 yêu cầu không có câu nào kèm tài liệu đã chọn, nên bước mới không bao giờ chạy ở đó. Danh sách công cụ của 3.840 trường hợp chuẩn (`capabilities_golden`) không đổi.
