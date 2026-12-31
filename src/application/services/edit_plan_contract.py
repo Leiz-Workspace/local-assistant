@@ -40,17 +40,34 @@ OPS = (
     "add_paragraph_like",
     "copy_block",
     "delete_block",
+    "add_table_row",
+    "set_table_row",
+    "delete_table_row",
     "append_row",
     "add_column",
     "number_format",
+    "rename_sheet",
+    "add_table_column",
+    "delete_table_column",
+    "add_table",
+    "delete_column",
+    "add_sheet",
+    "add_chart",
+    "sort_rows",
+    "style_cells",
+    "style_block",
+    "style_shape",
+    "page_color",
     "set_cell",
     "insert_row",
+    "delete_row",
     "duplicate_slide",
     "delete_slide",
     "swap_slides",
     "move_slide",
     "set_slide_text",
     "set_shape_text",
+    "unsupported",
 )
 
 # Excel column letters only (A..XFD, at most 3 letters, no digits); a bare "A1:..D14" area.
@@ -90,9 +107,17 @@ def _marker(value):
     return text(value, MAX_VALUE_CHARS, empty=False)
 
 
+# A place left to fill in ("Địa chỉ: ……", "Ngày ......"), which files the app makes have.
+_FILL_IN = re.compile(r"…{2,}|\.{4,}")
+
+
 def _no_ellipsis(value):
-    """A plan text field is whole text: no truncation mark (the r6 FD-02/FL-04 lesson)."""
-    if "…" in value or "..." in value:
+    """A plan text field is whole text: no truncation mark (the r6 FD-02/FL-04 lesson).
+
+    A blank to fill in is no such mark: the text around it is copied with it.
+    """
+    rest = _FILL_IN.sub(" ", value)
+    if "…" in rest or "..." in rest:
         refuse("plan_ellipsis_invalid")
 
 
@@ -151,8 +176,7 @@ def _find_replace(op):
     # ("cập nh…", "Kéo…"), the op matched nothing and the plan silently no-oped. Both
     # fields must carry whole text, never a truncation mark.
     for value in (find_value, _replace):
-        if "…" in value or "..." in value:
-            refuse("plan_ellipsis_invalid")
+        _no_ellipsis(value)
     limit = op.get("limit", 0)
     if type(limit) is not int or limit < 0 or limit > 1000:
         refuse("plan_limit_invalid")
@@ -196,6 +220,27 @@ def _delete_block(op):
         refuse("plan_block_invalid")
 
 
+def _table_row(op):
+    """A row of a Word table: the block of the table, and a text of the row it is about."""
+    block, row = op.get("block"), op.get("row")
+    if type(block) is not int or not 0 <= block <= 100000:
+        refuse("plan_block_invalid")
+    if row is not None and (type(row) is not str or len(row) > MAX_VALUE_CHARS):
+        refuse()
+    if op["op"] != "add_table_row" and not (row or "").strip():
+        refuse()
+    if op["op"] == "delete_table_row":
+        return
+    values = op.get("values")
+    if type(values) is not list or not 1 <= len(values) <= MAX_VALUES:
+        refuse("plan_too_large")
+    for value in values:
+        if type(value) not in (str, int, float):
+            refuse()
+        text(str(value), MAX_VALUE_CHARS)
+        _no_ellipsis(str(value))
+
+
 def _sheet(op):
     name = op.get("sheet")
     if type(name) is not str or not 1 <= len(name) <= SHEET_NAME_CHARS:
@@ -227,6 +272,10 @@ def _add_column(op):
         refuse("plan_header_invalid")
     text(header, 120)
     formula = op.get("formula")
+    if type(formula) is str and not formula.strip():
+        # An empty formula means a column to fill in by hand.
+        del op["formula"]
+        formula = None
     if formula is not None:
         if type(formula) is not str or not formula.startswith("="):
             refuse("plan_formula_invalid")
@@ -234,6 +283,184 @@ def _add_column(op):
     like = op.get("like", -1)
     if type(like) is not int or like < -1 or like > 100000:
         refuse("plan_like_invalid")
+
+
+def _rename_sheet(op):
+    _sheet(op)
+    name = op.get("name")
+    if type(name) is not str or not 1 <= len(name.strip()) <= SHEET_NAME_CHARS:
+        refuse("plan_sheet_invalid")
+    if re.search(r"[\[\]:*?/\\]", name):
+        refuse("plan_sheet_invalid")
+    op["name"] = name.strip()
+
+
+STYLE_FLAGS = ("bold", "italic", "underline")
+STYLE_KEYS = (*STYLE_FLAGS, "size", "color", "fill", "align", "border")
+BORDERS = ("thin", "medium", "thick", "none")
+ALIGNS = ("left", "center", "right", "justify")
+
+
+def _style(op):
+    """The look of a text: at least one of the closed properties, each within its bounds."""
+    held = {key: op[key] for key in STYLE_KEYS if key in op}
+    if not held:
+        refuse("plan_style_invalid")
+    for key, value in held.items():
+        if key in STYLE_FLAGS:
+            good = type(value) is bool
+        elif key == "size":
+            good = type(value) in (int, float) and 6 <= value <= 96
+        elif key == "align":
+            good = value in ALIGNS
+        elif key == "border":
+            good = value in BORDERS
+        else:
+            good = type(value) is str and re.fullmatch(r"#[0-9A-Fa-f]{6}", value)
+        if not good:
+            refuse("plan_style_invalid")
+    for key in ("row", "text"):
+        if key in op and (type(op[key]) is not str or len(op[key]) > MAX_VALUE_CHARS):
+            refuse("plan_style_invalid")
+
+
+def _style_block(op):
+    if type(op.get("block")) is not int or not 0 <= op["block"] <= 100000:
+        refuse("plan_block_invalid")
+    _style(op)
+
+
+def _style_cells(op):
+    _sheet(op)
+    area = str(op.get("area") or "").upper()
+    if re.fullmatch(r"[A-Z]{1,3}[0-9]{1,6}", area):
+        area = f"{area}:{area}"
+    op["area"] = area
+    _area(area, "area")
+    _style(op)
+
+
+def _style_shape(op):
+    if type(op.get("slide")) is not int or not 0 <= op["slide"] <= 1000:
+        refuse("plan_slide_invalid")
+    if type(op.get("shape")) is not str or not re.fullmatch(
+        r"(?:ph|s)\d{1,6}", op["shape"]
+    ):
+        refuse("plan_shape_invalid")
+    _style(op)
+
+
+def _page_color(op):
+    slide = op.get("slide", 0)
+    if type(slide) is not int or not 0 <= slide <= 1000:
+        refuse("plan_slide_invalid")
+    _style({"color": op.get("color")})
+
+
+def _add_table_column(op):
+    if type(op.get("block")) is not int or not 0 <= op["block"] <= 100000:
+        refuse("plan_block_invalid")
+    text(str(op.get("header") or ""), MAX_VALUE_CHARS)
+    if not str(op.get("header") or "").strip():
+        refuse()
+    values = op.get("values", [])
+    if type(values) is not list or len(values) > MAX_VALUES:
+        refuse("plan_too_large")
+    for value in values:
+        if type(value) not in (str, int, float):
+            refuse()
+        text(str(value), MAX_VALUE_CHARS)
+        _no_ellipsis(str(value))
+
+
+def _header(op):
+    header = op.get("header")
+    if type(header) is not str or not header.strip():
+        refuse("plan_header_invalid")
+    text(header, MAX_VALUE_CHARS)
+
+
+def _delete_column(op):
+    _sheet(op)
+    _header(op)
+
+
+def _delete_table_column(op):
+    if type(op.get("block")) is not int or not 0 <= op["block"] <= 100000:
+        refuse("plan_block_invalid")
+    _header(op)
+
+
+MAX_TABLE_ROWS = 40
+MAX_TABLE_COLUMNS = 12
+
+
+def _new_rows(op):
+    rows = op.get("rows")
+    if type(rows) is not list or not 1 <= len(rows) <= MAX_TABLE_ROWS:
+        refuse("plan_too_large")
+    for row in rows:
+        if type(row) is not list or not 1 <= len(row) <= MAX_TABLE_COLUMNS:
+            refuse("plan_too_large")
+        for value in row:
+            if type(value) not in (str, int, float):
+                refuse()
+            text(str(value), MAX_VALUE_CHARS)
+            _no_ellipsis(str(value))
+
+
+def _add_table(op):
+    after = op.get("after")
+    if type(after) is not int or not 0 <= after <= 100000:
+        refuse("plan_block_invalid")
+    _new_rows(op)
+
+
+def _add_sheet(op):
+    name = op.get("name")
+    if type(name) is not str or not 1 <= len(name.strip()) <= SHEET_NAME_CHARS:
+        refuse("plan_sheet_invalid")
+    if re.search(r"[\[\]:*?/\\]", name):
+        refuse("plan_sheet_invalid")
+    op["name"] = name.strip()
+    _new_rows(op)
+
+
+CHART_KINDS = ("column", "bar", "line", "pie")
+
+
+def _add_chart(op):
+    _sheet(op)
+    if op.get("kind") not in CHART_KINDS:
+        refuse("plan_chart_invalid")
+    for key in ("labels", "values"):
+        area = str(op.get(key) or "").upper()
+        found = re.fullmatch(r"([A-Z]{1,3})(\d{1,6}):([A-Z]{1,3})(\d{1,6})", area)
+        # One column or one row of cells: a chart of one series.
+        if not found or (found[1] != found[3] and found[2] != found[4]):
+            refuse("plan_chart_invalid")
+        op[key] = area
+    if type(op.get("title")) is not str or not op["title"].strip():
+        refuse("plan_chart_invalid")
+    text(op["title"], 120)
+
+
+def _unsupported(op):
+    if type(op.get("what")) is not str or not op["what"].strip():
+        refuse()
+    text(op["what"], MAX_VALUE_CHARS)
+
+
+def _sort_rows(op):
+    _sheet(op)
+    if not re.fullmatch(r"[A-Z]{1,3}", str(op.get("column") or "").upper()):
+        refuse("plan_column_invalid")
+    op["column"] = op["column"].upper()
+    first, last = op.get("first"), op.get("last")
+    if type(first) is not int or type(last) is not int or not 1 <= first < last:
+        refuse("plan_row_invalid")
+    if last > 100000 or type(op.get("descending", False)) is not bool:
+        refuse("plan_row_invalid")
 
 
 def _number_format(op):
@@ -310,6 +537,14 @@ def _insert_row(op):
             refuse()
 
 
+def _delete_row(op):
+    """One xlsx row of the outline to take out, 1-based."""
+    _sheet(op)
+    at = op.get("at")
+    if type(at) is not int or not 1 <= at <= 100000:
+        refuse("plan_row_invalid")
+
+
 def _slide_index(value, what="slide"):
     if type(value) is not int or value < 0 or value > 10000:
         refuse(f"plan_{what}_invalid" if what != "slide" else None)
@@ -348,17 +583,17 @@ def _set_slide_text(op):
     return slide
 
 
-_PLACEHOLDER = re.compile(r"^ph[0-9]{1,2}$")
+_SHAPE = re.compile(r"^(?:ph[0-9]{1,2}|s[0-9]{1,7})$")
 
 
 def _set_shape_text(op):
-    """One pptx placeholder shape (``ph0`` is the title, ``ph1`` the first body).
+    """One pptx shape: ``ph0`` is the title, ``ph1`` the first body, ``s12`` a text box.
 
     A missing ``text`` has its own refusal code so the retry can ask for it by name.
     """
     slide = _slide_index(op.get("slide"))
     shape = op.get("shape")
-    if type(shape) is not str or not _PLACEHOLDER.fullmatch(shape):
+    if type(shape) is not str or not _SHAPE.fullmatch(shape):
         refuse("plan_shape_invalid")
     text_value = op.get("text")
     if type(text_value) is not str:
@@ -375,9 +610,25 @@ _CHECKS = {
     "add_paragraph_like": _like_block,
     "copy_block": _copy_block,
     "delete_block": _delete_block,
+    "add_table_row": _table_row,
+    "set_table_row": _table_row,
+    "delete_table_row": _table_row,
     "append_row": _append_row,
     "add_column": _add_column,
     "number_format": _number_format,
+    "rename_sheet": _rename_sheet,
+    "add_table_column": _add_table_column,
+    "delete_table_column": _delete_table_column,
+    "add_table": _add_table,
+    "delete_column": _delete_column,
+    "add_sheet": _add_sheet,
+    "add_chart": _add_chart,
+    "unsupported": _unsupported,
+    "sort_rows": _sort_rows,
+    "style_cells": _style_cells,
+    "style_block": _style_block,
+    "style_shape": _style_shape,
+    "page_color": _page_color,
     "duplicate_slide": _duplicate_slide,
     "delete_slide": _delete_slide,
     "swap_slides": _swap_slides,
@@ -385,6 +636,7 @@ _CHECKS = {
     "set_slide_text": _set_slide_text,
     "set_cell": _set_cell,
     "insert_row": _insert_row,
+    "delete_row": _delete_row,
     "set_shape_text": _set_shape_text,
 }
 
@@ -437,20 +689,40 @@ def decode_edit_plan(raw):
     ops = validate_edit_plan({"ops": formula_cells(value["ops"])})
     if value["schema"] != PLAN_SCHEMA_V2:
         return ops
-    return outline_rows(sequential_blocks(ops))
+    return outline_rows(sequential_blocks(under_old_names(ops)))
+
+
+def under_old_names(ops):
+    """The operations with the names the sheets have in the file; renaming comes last."""
+    names, kept, last = {}, [], []
+    for op in ops:
+        if op["op"] == "rename_sheet":
+            last.append(op)
+            names[op["name"]] = op["sheet"]
+        elif op.get("sheet") in names:
+            kept.append({**op, "sheet": names[op["sheet"]]})
+        else:
+            kept.append(op)
+    return [*kept, *last] if last else ops
 
 
 ROW_ADDING = frozenset({"insert_row", "append_row"})
-ROW_REFERRING = frozenset({"insert_row", "set_cell", "number_format"})
+ROW_REFERRING = frozenset(
+    {"insert_row", "set_cell", "number_format", "delete_row", "style_cells"}
+)
 
 
 def outline_rows(ops):
     """Mark the xlsx operations whose rows are outline rows after the plan added a row.
 
     Only the executor sees the cells, so it resolves the marked rows (``outline``: True).
-    Plans that never refer to a row after adding one are unchanged.
+    Plans that never refer to a row after adding one are unchanged. Deletions run last, from
+    the end up, so every other operation still finds its row.
     """
     added, result = set(), []
+    gone = {(op["sheet"], op["at"]): op for op in ops if op["op"] == "delete_row"}
+    ops = [op for op in ops if op["op"] != "delete_row"]
+    ops += [gone[place] for place in sorted(gone, key=lambda at: at[1], reverse=True)]
     for op in ops:
         if op["op"] in ROW_REFERRING and op["sheet"] in added:
             op = {**op, "outline": True}
@@ -460,7 +732,17 @@ def outline_rows(ops):
     return result
 
 
-BLOCK_OPS = frozenset({"set_text", "add_paragraph_like", "copy_block", "delete_block"})
+TABLE_OPS = frozenset(
+    {
+        "add_table_row",
+        "set_table_row",
+        "delete_table_row",
+        "add_table_column",
+        "delete_table_column",
+        "style_block",
+    }
+)
+BLOCK_OPS = TABLE_OPS | {"set_text", "add_paragraph_like", "copy_block", "delete_block"}
 
 
 def sequential_blocks(ops):
@@ -476,6 +758,8 @@ def sequential_blocks(ops):
         name = op["op"]
         if name == "set_text":
             top = max(top, op["where"]["block"])
+        elif name in TABLE_OPS:
+            top = max(top, op["block"])
         elif name == "add_paragraph_like":
             top = max(top, op["src"]["block"], op.get("after") or 0)
         elif name in ("copy_block", "delete_block"):
@@ -496,6 +780,8 @@ def sequential_blocks(ops):
         name = op["op"]
         if name == "set_text":
             op = {**op, "where": {"block": now.index(op["where"]["block"])}}
+        elif name in TABLE_OPS:
+            op = {**op, "block": now.index(op["block"])}
         elif name == "add_paragraph_like":
             source, after = op["src"]["block"], op.get("after")
             anchor = source if after is None or after < 0 else after
@@ -536,6 +822,16 @@ _BLOCK = {
 _STR = {"type": "string"}
 _INT = {"type": "integer"}
 
+_ROWS = {"type": "array", "items": {"type": "array", "items": _STR}}
+_LINES = {"border": {"type": "string", "enum": list(BORDERS)}}
+_LOOK = {
+    "bold": {"type": "boolean"},
+    "italic": {"type": "boolean"},
+    "underline": {"type": "boolean"},
+    "size": {"type": "number"},
+    "color": _STR,
+    "align": {"type": "string", "enum": list(ALIGNS)},
+}
 _OP_SCHEMAS = {
     "set_text": {
         "where": _BLOCK,
@@ -553,12 +849,52 @@ _OP_SCHEMAS = {
     },
     "copy_block": {"start": _INT, "end": _INT, "after": _INT},
     "delete_block": {"start": _INT, "end": _INT},
+    "add_table_row": {
+        "block": _INT,
+        "values": {"type": "array", "items": _STR},
+        "row": _STR,
+    },
+    "set_table_row": {
+        "block": _INT,
+        "row": _STR,
+        "values": {"type": "array", "items": _STR},
+    },
+    "delete_table_row": {"block": _INT, "row": _STR},
     "append_row": {
         "sheet": _STR,
         "values": {"type": "array", "items": {"type": ["string", "number"]}},
     },
     "add_column": {"sheet": _STR, "header": _STR, "formula": _STR, "like": _INT},
     "number_format": {"sheet": _STR, "area": _STR, "format": _STR},
+    "rename_sheet": {"sheet": _STR, "name": _STR},
+    "add_table_column": {
+        "block": _INT,
+        "header": _STR,
+        "values": {"type": "array", "items": _STR},
+    },
+    "delete_table_column": {"block": _INT, "header": _STR},
+    "add_table": {"after": _INT, "rows": _ROWS},
+    "delete_column": {"sheet": _STR, "header": _STR},
+    "add_sheet": {"name": _STR, "rows": _ROWS},
+    "add_chart": {
+        "sheet": _STR,
+        "kind": {"type": "string", "enum": list(CHART_KINDS)},
+        "labels": _STR,
+        "values": _STR,
+        "title": _STR,
+    },
+    "unsupported": {"what": _STR},
+    "sort_rows": {
+        "sheet": _STR,
+        "column": _STR,
+        "first": _INT,
+        "last": _INT,
+        "descending": {"type": "boolean"},
+    },
+    "style_cells": {"sheet": _STR, "area": _STR, **_LOOK, "fill": _STR, **_LINES},
+    "style_block": {"block": _INT, "row": _STR, "text": _STR, **_LOOK, **_LINES},
+    "style_shape": {"slide": _INT, "shape": _STR, "text": _STR, **_LOOK},
+    "page_color": {"color": _STR, "slide": _INT},
     "set_cell": {
         "sheet": _STR,
         "cell": _STR,
@@ -570,6 +906,7 @@ _OP_SCHEMAS = {
         "at": _INT,
         "values": {"type": "array", "items": {"type": ["string", "number"]}},
     },
+    "delete_row": {"sheet": _STR, "at": _INT},
     "duplicate_slide": {"from": _INT},
     "delete_slide": {"at": _INT},
     "swap_slides": {"first": _INT, "second": _INT},
@@ -584,11 +921,28 @@ _REQUIRED = {
     "add_paragraph_like": ("op", "src", "text"),
     "copy_block": ("op", "start", "after"),
     "delete_block": ("op", "start"),
+    "add_table_row": ("op", "block", "values"),
+    "set_table_row": ("op", "block", "row", "values"),
+    "delete_table_row": ("op", "block", "row"),
     "append_row": ("op", "sheet", "values"),
     "add_column": ("op", "sheet", "header"),
     "number_format": ("op", "sheet", "area", "format"),
+    "rename_sheet": ("op", "sheet", "name"),
+    "add_table_column": ("op", "block", "header"),
+    "delete_table_column": ("op", "block", "header"),
+    "add_table": ("op", "after", "rows"),
+    "delete_column": ("op", "sheet", "header"),
+    "add_sheet": ("op", "name", "rows"),
+    "add_chart": ("op", "sheet", "kind", "labels", "values", "title"),
+    "unsupported": ("op", "what"),
+    "sort_rows": ("op", "sheet", "column", "first", "last", "descending"),
+    "style_cells": ("op", "sheet", "area"),
+    "style_block": ("op", "block"),
+    "style_shape": ("op", "slide", "shape"),
+    "page_color": ("op", "color"),
     "set_cell": ("op", "sheet", "cell"),
     "insert_row": ("op", "sheet", "at", "values"),
+    "delete_row": ("op", "sheet", "at"),
     "duplicate_slide": ("op", "from"),
     "delete_slide": ("op", "at"),
     "swap_slides": ("op", "first", "second"),
@@ -606,14 +960,30 @@ SUFFIX_OPS = {
         "add_paragraph_like",
         "copy_block",
         "delete_block",
+        "add_table_row",
+        "set_table_row",
+        "delete_table_row",
+        "add_table_column",
+        "delete_table_column",
+        "add_table",
+        "style_block",
+        "unsupported",
     ),
     "xlsx": (
         "find_replace",
         "append_row",
         "add_column",
         "number_format",
+        "rename_sheet",
+        "delete_column",
+        "add_sheet",
+        "add_chart",
+        "sort_rows",
+        "style_cells",
         "set_cell",
         "insert_row",
+        "delete_row",
+        "unsupported",
     ),
     "pptx": (
         "find_replace",
@@ -623,6 +993,9 @@ SUFFIX_OPS = {
         "move_slide",
         "set_slide_text",
         "set_shape_text",
+        "style_shape",
+        "page_color",
+        "unsupported",
     ),
 }
 

@@ -20,9 +20,12 @@ from src.application.services.file_turn_answer import ANSWER_CLAUSE, DONE_CLAIM
 from src.application.services.file_turn_route import wants_edit
 from src.application.services.output_naming import (
     HOST_LABEL,
+    OLD_BASE_BYTES,
+    clean_base,
     RESULT_LABEL,
     name_tokens,
     split_suffix,
+    utf8_cut,
 )
 
 # A shorter stem ("a.docx") names a file only together with its suffix.
@@ -44,6 +47,8 @@ PART = re.compile(
 PART_PLAIN = re.compile(
     rf"\b(?:{fold(PART_WORDS)}|row|column|cell|title|heading|paragraph|section)\b"
 )
+PICTURE_WORD = re.compile(r"\b(?:anh|hinh|picture|image|photo|ban trinh chieu)\b")
+PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 # "chuyển file word đó sang pdf" asks for another format, which no edit can give.
 CONVERTS = re.compile(
     r"\b(?:chuyen|doi|convert|xuat|export)\b[^.\n]*\b(?:sang|thanh|ra|to|as|into)\s+"
@@ -53,7 +58,22 @@ CONVERTS = re.compile(
 # The user means the first version, not the newest one.
 FIRST_VERSION = re.compile(r"\b(?:goc|ban dau|ban cu|original)\b")
 ANSWER_FILE = re.compile(
-    r"\b(?:tep|file|van ban|tai lieu)\b|\.(?:docx|xlsx|pptx)\b", re.IGNORECASE
+    r"\b(?:tep|file|van ban|tai lieu|slide|ban trinh chieu|bai trinh chieu|bang tinh|word|"
+    r"excel|powerpoint)\b|\.(?:docx|xlsx|pptx)\b",
+    re.IGNORECASE,
+)
+# "Gửi lại slide cho tôi đi", and an answer that says it was done.
+ASKS_FILE_AGAIN = re.compile(
+    r"\b(?:gui|dua|cho (?:toi|minh|em|anh|chi) (?:xin )?|send|resend)\b(?: \S+){0,4}? ?"
+    r"\b(?:lai|again|tep|file|slide|word|excel|powerpoint)\b"
+)
+SAYS_SENT = re.compile(
+    r"\b(?:da|vua) (?:(?:duoc|kip) )?(?:gui|dinh kem|xuat)\b|\bco the tai (?:xuong|ve)\b|"
+    r"\b(?:sent|attached|resent)\b"
+)
+# "Tệp bạn đã gửi" speaks of the user's own file.
+USER_SENT = re.compile(
+    r"\b(?:ban|anh|chi) (?:da |vua |moi )?(?:gui|dinh kem|tai len)\b"
 )
 # The same without the words for a text itself.
 FILE_ITSELF = re.compile(r"\b(?:tep|file)\b|\.(?:docx|xlsx|pptx)\b", re.IGNORECASE)
@@ -81,6 +101,12 @@ NO_FILE_ANSWER = (
     "Lượt này tôi chưa sửa được tệp nào và không có tệp mới, vì không mở được tệp bạn muốn "
     "sửa trong cuộc trò chuyện này. Hãy đính kèm tệp đó rồi gửi lại yêu cầu."
 )
+NOTHING_SENT_ANSWER = (
+    "Câu trả lời này chưa kèm tệp nào. Tôi không tìm thấy tệp bạn muốn nhận lại trong cuộc trò "
+    "chuyện này; bạn mở câu trả lời đã tạo tệp để tải, hoặc nói rõ nội dung để tôi tạo lại."
+)
+
+
 # The same when the file was sent earlier and the store holds it no more (ADR-252).
 GONE_FILE_ANSWER = (
     "Lượt này tôi chưa sửa được tệp nào và không có tệp mới, vì {names} không còn được lưu "
@@ -254,6 +280,36 @@ def names_part(text):
     return (PART_PLAIN if fold(typed) == typed else PART).search(typed) is not None
 
 
+def may_mean_file(text):
+    """True when the message has a word for a file, a part of one or a picture in it."""
+    spoken = folded(QUOTED_SPAN.sub(" ", str(text or "")))
+    return bool(
+        FILE_WORDS.search(spoken) or PICTURE_WORD.search(spoken) or names_part(text)
+    )
+
+
+DOWNLOADS = re.compile(r"\b(?:tai (?:ve|xuong)|download)\b")
+
+
+def asks_for_file(text):
+    """True when the message has a word for a file, or for sending or loading one."""
+    spoken = folded(text)
+    return any(
+        pattern.search(spoken) for pattern in (FILE_WORDS, ASKS_FILE_AGAIN, DOWNLOADS)
+    )
+
+
+def other_file_attached(attachments):
+    """True when a file other than a picture is attached: that file is then the one meant.
+
+    A picture is not: it was the screenshot of the deck to put right (2026-12-30).
+    """
+    return any(
+        not str(getattr(item, "name", "")).lower().endswith(PICTURE_SUFFIXES)
+        for item in attachments or ()
+    )
+
+
 def asks_created_edit(text, names, previous="", creating=False) -> bool:
     """True when ``text`` asks to edit one of the created files ``names``.
 
@@ -355,6 +411,16 @@ def newest_versions(rows, text, same_name=False):
             older = versions & replaced or (
                 is_edited_copy(name) and ("files", key) in replaced
             )
+            # The host cuts a long name before its label. "… Chi hội Phụ - bản sửa" was not
+            # known as a version of "… Chi hội Phụ nữ", and the next edit lost the first one
+            # (2026-12-31).
+            base = clean_base(split_suffix(name)[0])
+            cuts = {base, utf8_cut(base, OLD_BASE_BYTES)}
+            short = {("cut", folded(cut), key[1]) for cut in cuts}
+            if source is None and is_edited_copy(name):
+                versions.add(("cut", folded(base), key[1]))
+            elif source is None:
+                older = older or short & replaced
         replaced |= versions
         whole = kind == "files" or source is not None
         shown = (whole and same_name, " ".join(name.casefold().split()))
@@ -370,14 +436,29 @@ def claims_file_edit(request, answer, picture=False) -> bool:
 
     Beside a ``picture`` "văn bản" is the text that stands in it, and the answer gives it.
     """
-    pattern = FILE_ITSELF if picture else ANSWER_FILE
-    if not asks_edit(request) or not pattern.search(folded(request)):
+    pattern, asked = FILE_ITSELF if picture else ANSWER_FILE, str(request or "")
+    about = pattern.search(folded(request)) or (not picture and names_part(asked))
+    if not about or not (asks_edit(request) or wants_edit(asked)):
         return False
     return any(
         DONE_CLAIM.search(" ".join(re.findall(r"\w+", folded(clause))))
         and pattern.search(folded(clause))
         for clause in ANSWER_CLAUSE.split(str(answer or "").replace("*", ""))
     )
+
+
+def claims_file_sent(request, answer) -> bool:
+    """True when a file was asked for again and the answer says that it was given.
+
+    Read only on a turn that stored and sent no file.
+    """
+    if not ASKS_FILE_AGAIN.search(folded(request)):
+        return False
+    for clause in ANSWER_CLAUSE.split(str(answer or "").replace("*", "")):
+        words = " ".join(re.findall(r"\w+", folded(clause)))
+        if SAYS_SENT.search(words) and not USER_SENT.search(words):
+            return True
+    return False
 
 
 def is_status_copy(line) -> bool:

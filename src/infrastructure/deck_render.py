@@ -24,11 +24,17 @@ COVER, PAGE, SPLIT, COLUMNS, STRONG, TITLE_ONLY, PHOTO = 0, 1, 2, 3, 4, 5, 8
 COVER_SIZES = (54, 48, 44, 40, 36, 32, 28, 24, 20)
 SPLIT_SIZES = (36, 32, 28, 24, 20, 18, 16)
 TITLE_SIZES = (34, 30, 28, 24, 20, 18, 16)
+# How round the corners of a card are, in hundred thousandths of its shorter side, and how far
+# such a corner pushes the text in: (1 - cos 45°) of the radius.
+ROUND = 7000
+ROUND_INSET = ROUND / 100000 * 0.29289
 CARD_SIZES = (26, 24, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9)
 TABLE_SIZES = (22, 20, *style.TABLE_SIZES)
 NUMBER_SIZES = (72, 66, 60, 54, 48, 40, 34, 28, 24, 20)
 QUOTE_SIZES = (36, 32, 28, 26, 24, 22, 20, 18, 16)
 GAP, PAD = 230000, 150000
+# A low band keeps less room above and below its text, which then stays readable.
+THIN = PAD // 2
 ACCENTS = ("accent1", "accent3", "accent2", "accent4", "accent5", "accent6")
 
 
@@ -366,19 +372,33 @@ class Page:
         return self.slide.shapes[-1] if not behind else None
 
     def write(
-        self, box, parts, *, fill=None, anchor="t", align="l", pad=PAD, kind=None
+        self,
+        box,
+        parts,
+        *,
+        fill=None,
+        anchor="t",
+        align="l",
+        pad=PAD,
+        kind=None,
+        thin=False,
     ):
         """Draw a text box; ``parts`` are (text, size, bold, color) paragraphs."""
         from pptx.util import Pt
 
         look = kind or ("rect" if fill is None else self.design["card"]["shape"])
-        extras = {"adjust": [7000]} if look == "roundRect" else {}
+        extras = {"adjust": [ROUND]} if look == "roundRect" else {}
         line = self.design["card"]["line"] if fill and not kind else None
         frame = self.shape(look, box, fill, line=line, text=True, **extras).text_frame
         properties = frame._txBody.bodyPr
         properties.set("anchor", anchor)
+        # A rounded box keeps its text off its corners by itself, on top of the insets: a
+        # line that was measured to fit went over the edge of its card (2026-12-30).
+        corner = int(min(box[2:]) * ROUND_INSET) if look == "roundRect" else 0
         for side in ("lIns", "rIns", "tIns", "bIns"):
-            properties.set(side, str(pad if side in ("lIns", "rIns") else pad // 2))
+            edge = THIN // 2 if thin else pad // 2
+            edge = pad if side in ("lIns", "rIns") else edge
+            properties.set(side, str(max(0, edge - corner)))
         for place, (text, size, bold, color) in enumerate(parts):
             paragraph = frame.paragraphs[0] if place == 0 else frame.add_paragraph()
             run = paragraph.add_run()
@@ -400,6 +420,12 @@ class Page:
         self.write(box, parts + [(text, size, False, color)], **options)
 
 
+def push(frame, side, more):
+    """Move the text of a box further from one of its sides."""
+    properties = frame._txBody.bodyPr
+    properties.set(side, str(int(properties.get(side)) + more))
+
+
 def pair_height(pair, size, width, pad=PAD):
     """Points of height that a heading and its text need in a box of this width."""
     head, text = pair
@@ -411,10 +437,27 @@ def pair_height(pair, size, width, pad=PAD):
     return tall + pad / POINT - style.TOP_INSET / 2
 
 
+def heading_width(heads, size, most):
+    """The width that the longest of these short headings needs on one line, up to ``most``."""
+    longest = max(style.text_width(head) for head in heads) * style.BOLD_WIDTH * size
+    return min(most, int((longest + style.SIDE_INSET + 2) * POINT) + 2 * PAD)
+
+
 def pair_size(pairs, width, height, pad=PAD, sizes=CARD_SIZES):
     """The largest size at which every heading with its text fits one box."""
     for size in sizes:
         if all(pair_height(pair, size, width, pad) <= height / POINT for pair in pairs):
+            break
+    return size
+
+
+def band_size(pairs, width, height):
+    """``pair_size`` for a low band, whose text stands in its middle."""
+    for size in CARD_SIZES:
+        if all(
+            pair_height(pair, size, width) - (PAD - THIN) / POINT <= height / POINT
+            for pair in pairs
+        ):
             break
     return size
 
@@ -462,9 +505,9 @@ def draw_cards(page, pairs):
             (left, top, width, height), [*parts, (text, size, False, color)], fill=fill
         )
         if above:
-            frame._txBody.bodyPr.set("tIns", str(above + PAD // 2))
+            push(frame, "tIns", above)
         if aside:
-            frame._txBody.bodyPr.set("lIns", str(aside + PAD))
+            push(frame, "lIns", aside)
         if mark == "bar":
             page.shape("rect", (left, top, width, 80000), accent)
         elif mark == "side":
@@ -496,7 +539,7 @@ def draw_rows(page, pairs):
             anchor="ctr",
         )
         if aside:
-            frame._txBody.bodyPr.set("lIns", str(PAD + aside))
+            push(frame, "lIns", aside)
             spot = (left + PAD * 2 // 3, y + (tall - disc) // 2, disc, disc)
             page.icon(place, spot, light)
         page.write(
@@ -543,8 +586,9 @@ def draw_steps(page, pairs):
     tall = min((height - GAP // 3 * (count - 1)) // count, 1000000)
     x, room = left + dot + PAD, width - dot - PAD
     # The headings stand beside their texts, which leaves both a readable size.
-    first = room * 22 // 100 if any(head for head, _ in pairs) else 0
-    size = pair_size([("", text) for _, text in pairs], room - first, tall)
+    first = heading_width([head for head, _ in pairs], 20, room * 22 // 100)
+    first = first if any(head for head, _ in pairs) else 0
+    size = band_size([("", text) for _, text in pairs], room - first, tall)
     heads = pair_size([("", head) for head, _ in pairs], first or room, tall)
     fill = page.card
     color = ink(page.colors, fill)
@@ -569,6 +613,7 @@ def draw_steps(page, pairs):
             (x + first, y, room - first, tall),
             [(text, size, False, color)],
             anchor="ctr",
+            thin=True,
         )
 
 
@@ -655,7 +700,7 @@ def draw_checks(page, pairs):
             anchor="ctr",
         )
         page.shape("rect", (x, y, 80000, tall), ACCENTS[place // 2 % 4])
-        frame._txBody.bodyPr.set("lIns", str(PAD + 80000 + aside))
+        push(frame, "lIns", 80000 + aside)
         if aside:
             spot = (x + 80000 + PAD * 2 // 3, y + (tall - disc) // 2, disc, disc)
             page.badge(place, spot, ACCENTS[place // 2 % 4])
@@ -743,7 +788,7 @@ def draw_branches(page, pairs):
     start = top + (height - count * tall - (count - 1) * GAP // 2) // 2
     disc = min(520000, tall * 72 // 100)
     room = left + width - x - disc // 2
-    size = pair_size(pairs, room - disc // 2 - PAD, tall)
+    size = band_size(pairs, room - disc // 2 - PAD, tall)
     line, thick = page.strong_line(), 28000
     first, last = start + tall // 2, start + (count - 1) * (tall + GAP // 2) + tall // 2
     page.shape(
@@ -766,8 +811,9 @@ def draw_branches(page, pairs):
             pair_parts(page, pair, size),
             fill=page.card,
             anchor="ctr",
+            thin=True,
         )
-        frame._txBody.bodyPr.set("lIns", str(disc // 2 + PAD))
+        push(frame, "lIns", disc // 2)
         page.badge(
             place, (x, y + (tall - disc) // 2, disc, disc), ACCENTS[(place + 1) % 4]
         )

@@ -654,6 +654,7 @@ def compose(
                 # runs in the background and never blocks startup.
                 code_runner, code_probe = start_code_runner()
                 app.state.code_runner = code_runner
+                app.state.code_probe = code_probe
                 if voice is not None:
                     voice_started = True
                     await voice.start()

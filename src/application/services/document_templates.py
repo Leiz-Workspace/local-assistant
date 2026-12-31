@@ -14,7 +14,7 @@ import json
 import logging
 import re
 import unicodedata
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from src.application.services import author_words, editions, plan_wording
@@ -34,11 +34,14 @@ from src.application.services.stated_details import (
     move_dates,
     only_moment,
     stated_moment,
+    times,
     weekdays,
 )
+from src.application.services.file_claim_guard import fold as folded_line
 from src.application.services.vietnam_calendar import (
     named_days,
     planned_moves,
+    stated_dates,
     with_named_date,
 )
 from src.application.services.vietnamese_money import amounts, in_words, money_text
@@ -771,6 +774,15 @@ def spoken(text):
     return " ".join(word for word in words if word != "le")
 
 
+def spells(text, amount):
+    """Whether a text is this amount in words, with what it is for: "… nghìn đồng mỗi tháng"."""
+    rest = spoken(text)
+    if not rest.startswith(spoken(amount)):
+        return False
+    rest = rest.removeprefix(spoken(amount))
+    return bool(re.match(r"$| (?:dong|chan|moi|mot|tren|cho|hang)\b", rest))
+
+
 PAPER = (
     r"(?:(?:thẻ )?căn cước(?: công dân)?|cccd|cmnd|chứng minh(?: thư)?(?: nhân dân)?|"
     r"hộ chiếu|số định danh(?: cá nhân)?)[^\w]*(?:số[^\w]*)?"
@@ -849,6 +861,29 @@ def file_title(template, value, source):
     return title if title and heard else name
 
 
+# When a meeting is or starts: a wrong hour or year must not take the day of the user along.
+MOMENT_KEYS = ("thoi_gian", "bat_dau")
+
+
+DAYS_LONG = re.compile(r"\s*(\d{1,2})\s*(?:\([^()]*\)\s*)?ngày\b", re.IGNORECASE)
+
+
+def last_day(values):
+    """The last day of a leave from its first day and its length, or "".
+
+    "Nghỉ 3 ngày từ 6/1" left the last day dotted (2026-12-30). A leave that touches a weekend
+    may count working days only, so its last day stays for the user.
+    """
+    length = DAYS_LONG.match(values.get("so_ngay") or "")
+    start = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", values.get("tu_ngay") or "")
+    if not length or not start or int(length[1]) < 1:
+        return ""
+    first = date(int(start[3]), int(start[2]), int(start[1]))
+    if first.weekday() + int(length[1]) > 5:
+        return ""
+    return f"{first + timedelta(days=int(length[1]) - 1):%d/%m/%Y}"
+
+
 def clean_values(template, raw, source, today):
     """Check the planner's values; return them with the labels left empty and those dropped.
 
@@ -905,8 +940,19 @@ def clean_values(template, raw, source, today):
                     ] or value
         elif kind in PART_KEYS:
             value = clean_parts(value, PART_KEYS[kind])
+            if kind != "sections":
+                value = split_articles(value)
             if kind == "articles":
                 value = without_printed(template, value)
+            value = [
+                {
+                    **part,
+                    "paragraphs": plan_wording.without_repeated_lines(
+                        part["paragraphs"], source
+                    ),
+                }
+                for part in value
+            ]
             if kind != "sections":
                 value = [
                     {**part, "paragraphs": grouped_clauses(part["paragraphs"])}
@@ -924,10 +970,9 @@ def clean_values(template, raw, source, today):
             known = stated if total else stated & amounts(source)
             if not stated:
                 # "Năm mươi triệu đồng" is the "50 triệu" of the user, spelled out.
-                spelled = spoken(
-                    re.sub(r" dong(?: chan)?$", "", fold(clean_text(value)))
-                )
-                known = {n for n in amounts(source) if spoken(in_words(n)) == spelled}
+                known = {
+                    n for n in amounts(source) if spells(clean_text(value), in_words(n))
+                }
             if stated and not known:
                 dropped.append(field["label"])
             text = clean_text(value)
@@ -939,6 +984,8 @@ def clean_values(template, raw, source, today):
                 # Money said without a figure ("2 tháng tiền thuê") stays as the user said it.
                 wordy = not stated and re.search(r"\w", text)
                 value = text if wordy and supported(text, source) else ""
+                if wordy and not value:
+                    dropped.append(field["label"])
         else:
             value = clean_text(value)
             if kind == "line":
@@ -978,7 +1025,7 @@ def clean_values(template, raw, source, today):
                     # The same moment in another form: "19 giờ 30, thứ Sáu ngày 08/01/2027".
                     rest = stated_moment(value, source, today)
                     known = rest is not None and supported(rest, source)
-                if key == "thoi_gian" and known:
+                if key in MOMENT_KEYS and known:
                     # Most words match, but the day is not the one the user named, or
                     # "tối" is gone from the time.
                     days, moment = weekdays(source), only_moment(source)
@@ -987,7 +1034,7 @@ def clean_values(template, raw, source, today):
                 if not known:
                     given = value
                     value = own_paper(value, source) if key.endswith("giay_to") else ""
-                    if key == "thoi_gian":
+                    if key in MOMENT_KEYS:
                         value = only_moment(source) or spoken_day(source, today)
                     if not value:
                         # "Tiền mặt hoặc chuyển khoản, trả làm 2 đợt": only the second is said.
@@ -1000,10 +1047,12 @@ def clean_values(template, raw, source, today):
             if field.get("write"):
                 value = value.rstrip(" .;")
         if field.get("write") and kind == "text":
-            value = clean_prose(value, template)
+            value = plan_wording.without_repeated_lines(
+                clean_prose(value, template), source
+            )
         if field["key"] == "can_cu" and kind == "text":
             value = [blank_references(item, source) for item in value]
-        if key == "thoi_gian" and value:
+        if key in MOMENT_KEYS and value:
             # "Chủ nhật, ngày 10 tháng 01" for "tối chủ nhật 10/1".
             for part in lost_parts(source, value)[:1]:
                 value = f"{part.removeprefix('buổi ').capitalize()} {value}"
@@ -1018,6 +1067,10 @@ def clean_values(template, raw, source, today):
         value = open_values(value, source)
         if not value and "default" in field:
             value = field["default"]
+        if not value and key == "den_ngay":
+            value = last_day(values)
+            if value and field["label"] in dropped:
+                dropped.remove(field["label"])
         if not value and field.get("required"):
             missing.append(field["label"])
         values[key] = value
@@ -1065,7 +1118,8 @@ NOT_GIVEN = re.compile(
 )
 # The planner sometimes copies the label in front of the value.
 LABEL_PREFIX = re.compile(
-    r"^(?:(?:thẩm quyền|quyền hạn)(?: của)?:?|kính gửi:?|tôi (?:tên )?là:?)\s+(?=\S)",
+    r"^(?:(?:thẩm quyền|quyền hạn)(?: của)?:?|kính gửi:?|tôi (?:tên )?là:?|quyết định của"
+    r"(?=\s+(?:tổng|phó|giám đốc|chủ tịch|hội đồng|ban |ủy ban|trưởng|hiệu trưởng)))\s+(?=\S)",
     re.IGNORECASE,
 )
 REFERENCE = re.compile(
@@ -1101,6 +1155,15 @@ PAIRED_MONEY = re.compile(
 UNITS = {"h": "gio", "g": "gio", "tr": "trieu", "k": "nghin", "ngan": "nghin"}
 
 
+def in_letters(match, page):
+    """Whether a page writes a small count in words: "cọc một tháng" for "cọc 1 tháng"."""
+    unit = re.match(r"\s*([^\W\d_]+)", match.string[match.end(1) :])
+    if not unit or not re.fullmatch(r"0?\d{1,2}", match[1]):
+        return False
+    said = f"{in_words(int(match[1]))} {unit[1]}"
+    return bool(re.search(rf"(?<!\w){re.escape(said)}(?!\w)", page, re.IGNORECASE))
+
+
 def unused_figures(request, page):
     """Figures of the user's request that the finished page does not show.
 
@@ -1130,14 +1193,16 @@ def unused_figures(request, page):
         groups = {group.lstrip("0") for group in re.findall(r"\d+", match[1])}
         long = len(groups) > 1 or any(len(group) > 2 for group in groups)
         # "tháng 1 tập trung …": the word before the number names it, not the one after.
-        before = fold(request[: match.start()]).split()[-1:]
-        label = f"{before[0]} {match[1].lstrip('0')}" if before else ""
+        # A comma parts them: "lớp 5, 2 buổi" is no "5 2", which "... lớp 5.\n2. Nội dung" has.
+        before = re.search(r"([^\W\d_]+) $", request[: match.start()])
+        label = f"{fold(before[1])} {match[1].lstrip('0')}" if before else ""
         named = label and re.search(rf"\b{re.escape(label)}\b", plain)
         if (
             match[1].lstrip("0") in alone
             or named
             or stated & shown
             or figure_key(match) in pairs
+            or in_letters(match, page)
         ):
             continue
         if long and groups <= shown:
@@ -1231,7 +1296,7 @@ def written_numbers(template, values, source):
                     item = re.sub(r"(?m)^\s*(?:Điều\s+)?\d+[.)]\s", "", item)
                     joined = re.sub(r"(?<=\d)[.,](?=\d{3}(?!\d))", "", item)
                     found += re.findall(
-                        r"\d+ tháng \d+ năm \d+|năm \d{4}|\d+(?:/\d+)*\S*(?:\s+\S+)?",
+                        r"\d+ tháng \d+ năm \d+|tháng \d+(?: năm \d+)?|năm \d{4}|\d+(?:/\d+)*\S*(?:\s+\S+)?",
                         joined,
                     )
     unknown = [
@@ -1263,6 +1328,33 @@ HEADED = re.compile(
     r"^\s*(?:điều\s+\d+\s*[.:]?|chương\s+[\divx]+\s*[.:]?|mục\s+[\divx]+\s*[.:]|[ivx]+\s*[.)]|\d+\s*[.)]|[a-zđ]\))\s*",
     re.IGNORECASE,
 )
+
+
+ARTICLE_MARK = re.compile(r"^\s*điều\s+\d+\s*[.:]\s*(?=\S)", re.IGNORECASE)
+
+
+def split_articles(parts):
+    """The parts with each "Điều 3. …" among the paragraphs of another article as its own.
+
+    Measured 2026-12-30: a decision had three headings with "Điều 1." to "Điều 5." below them,
+    and the page read "Điều 1. … Điều 1. …", "1. Điều 2. …" and "2. . Quyết định này".
+    """
+    split = []
+    for part in parts:
+        marked = [bool(ARTICLE_MARK.match(text)) for text in part["paragraphs"]]
+        whole = [ARTICLE_MARK.sub("", text) for text in part["paragraphs"]]
+        if sum(marked) < 2:
+            split.append({**part, "paragraphs": whole})
+            continue
+        first = marked.index(True)
+        if first:
+            split.append({**part, "paragraphs": whole[:first]})
+        for text, starts in zip(whole[first:], marked[first:]):
+            if starts:
+                split.append({**part, "heading": "", "paragraphs": [text]})
+            else:
+                split[-1]["paragraphs"].append(text)
+    return split
 
 
 def clean_parts(value, names):
@@ -1351,6 +1443,13 @@ def lost_details(request, text, today, template=None):
 def spoken_day(request, today):
     """The one day a user names without an hour: "tối thứ sáu, ngày 1/1/2027"."""
     days = named_days(request, today)
+    if not days and not times(request):
+        stated = stated_dates(folded_line(request), today)
+        # "ngày 28/12" went with the hour and the year the planner made up for it.
+        if len(stated) != 1:
+            return ""
+        day = stated[0]
+        return f"ngày {day.day:02} tháng {day.month:02} năm {day.year}"
     if len(days) != 1:
         return ""
     ((words, day),) = days

@@ -182,3 +182,25 @@ def test_a_cut_stream_still_shows_the_held_text():
 def test_a_turn_without_files_streams_unchanged():
     chunks = [frame("[a.xlsx](sandbox:/a.xlsx)"), frame(finish="stop"), DONE]
     assert frames_of("web.search", chunks) == chunks
+
+
+CARD = '```json\n{"file_url": "https://file.example.com/a.xlsx", "file_name": "a.xlsx"}\n```'
+
+
+def test_a_made_up_card_of_a_file_goes():
+    from apps.harness.answer_links import LinkStream, without_made_up_links
+
+    assert without_made_up_links(f"Tổng là 5.\n\n{CARD}").strip() == "Tổng là 5."
+    assert CARD in without_made_up_links(CARD, known="https://file.example.com/x")
+    data = '```json\n{"name": "An", "age": 5}\n```'
+    assert without_made_up_links(data) == data
+    for answer in (
+        f"Tổng là 5.\n\n{CARD}",
+        f"Ví dụ:\n{data}\nHết.",
+        f"{data}\n{CARD}\nHết.",
+    ):
+        stream = LinkStream()
+        shown = "".join(stream.feed(letter) for letter in answer) + stream.feed(
+            "", True
+        )
+        assert shown == without_made_up_links(answer)

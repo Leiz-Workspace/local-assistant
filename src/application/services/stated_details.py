@@ -191,6 +191,10 @@ def right_weekdays(text, request):
             name = name.title()
         elif match["name"][0].isupper():
             name = name.capitalize()
+        elif match["name"] != match["name"].lower():
+            # "thứ Hai" becomes "thứ Ba".
+            head, _, day = name.rpartition(" ")
+            name = f"{head} {day.capitalize()}"
         start = match.start("name") - match.start()
         end = match.end("name") - match.start()
         return match[0][:start] + name + match[0][end:]
@@ -348,6 +352,34 @@ MONTH_OF_YEAR = re.compile(
 )
 
 
+QUARTER_ALONE = re.compile(r"\bquy ([1-4]|iv|i{1,3})\b(?! ?(?:nam|/|-) ?\d)")
+QUARTER_OF_YEAR = re.compile(
+    r"\bquý (?P<quarter>[1-4]|IV|I{1,3})(?: năm |/)(?P<year>20\d\d)\b", re.IGNORECASE
+)
+QUARTERS = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
+
+
+def coming_quarters(text, request, today):
+    """``coming_months`` for a quarter: in December "quý 1" is the one of the next year."""
+    plain = fold(request)
+    if re.search(r"(?<!\d)(?:19|20)\d\d(?!\d)", plain):
+        return text
+
+    def number(name):
+        return QUARTERS.get(name.lower()) or int(name)
+
+    asked = {number(name) for name in QUARTER_ALONE.findall(plain)}
+
+    def right(match):
+        quarter, year = number(match["quarter"]), int(match["year"])
+        behind = (today.year - year) * 4 + (today.month + 2) // 3 - quarter
+        if quarter not in asked or not 1 < behind < 4:
+            return match[0]
+        return match[0][: match.start("year") - match.start()] + str(year + 1)
+
+    return QUARTER_OF_YEAR.sub(right, text)
+
+
 def coming_months(text, request, today):
     """``text`` of a notice with the coming year for a month the user gave without one.
 
@@ -441,6 +473,24 @@ def only_moment(request):
     return ", ".join([*hours.values(), *days.values(), *named.values()])
 
 
+JUST_GONE = timedelta(days=45)
+
+
+def meant_day(day, month, today):
+    """The date a day without a year means, or None: the next one, unless it is just gone.
+
+    On 30/12/2026 the minutes of a meeting on "28/12" were dated 2027.
+    """
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            moment = date(year, month, day)
+        except ValueError:
+            continue
+        if moment >= today - JUST_GONE:
+            return moment
+    return None
+
+
 def stated_moment(value, request, today):
     """The value without its times, days and dates when the user gave each of them, else None.
 
@@ -462,7 +512,7 @@ def stated_moment(value, request, today):
             moment = date(year, month, day)
         except ValueError:
             return None
-        if not typed and not 0 <= (moment - today).days <= 366:
+        if not typed and moment != meant_day(day, month, today):
             return None
         # Python counts Monday as 0; "thứ hai" is 2 and "chủ nhật" 8.
         days.add(moment.weekday() + 2)

@@ -168,3 +168,45 @@ def test_a_span_of_dates_is_worked_out(text, lines):
     note = calendar.calendar_note(text, date(2026, 12, 27))
     assert all(line in note for line in lines)
     assert bool(note) is bool(lines)
+
+
+@pytest.mark.parametrize(
+    "text, right",
+    [
+        ("họp phụ huynh ngày 28/12", date(2026, 12, 28)),
+        ("biên bản họp ngày 16/11", date(2026, 11, 16)),
+        ("họp ngày 5/1", date(2027, 1, 5)),
+        ("khai giảng ngày 5/9", date(2027, 9, 5)),
+        ("họp ngày 28/12/2027", date(2027, 12, 28)),
+    ],
+)
+def test_a_day_just_gone_is_not_next_year(text, right):
+    assert calendar.stated_dates(calendar.fold(text), date(2026, 12, 30)) == [right]
+    january = calendar.stated_dates(calendar.fold("họp ngày 28/12"), date(2027, 1, 3))
+    assert january == [date(2026, 12, 28)]
+
+
+def test_a_mended_weekday_keeps_its_capital():
+    from src.application.services.stated_details import right_weekdays
+
+    wrong = "thứ Hai, ngày 09 tháng 02 năm 2027"
+    assert right_weekdays(wrong, "thông báo nghỉ Tết").startswith("thứ Ba, ngày 09")
+
+
+def test_days_around_tet_are_read_in_the_lunar_calendar():
+    """ "Nghỉ Tết từ 28 đến mùng 5" became 28/2 to 5/3 in a notice (measured 2026-12-31)."""
+    from src.application.services.vietnam_calendar import lunar_days
+
+    today = date(2026, 12, 31)
+    wanted = [date(2027, 2, 4), date(2027, 2, 10)]
+    for said in ("tiem nghi tet tu 28 den mung 5", "nghi tu 28 tet den mung 5 tet"):
+        assert [day for _, day in lunar_days(said, today)] == wanted
+    text = calendar_note("nghỉ Tết từ 28 đến mùng 5", today)
+    assert "4/2/2027" in text and "ngày ngay sau mùng 5 Tết = thứ Năm 11/2/2027" in text
+    # During the holiday "mùng 5" is still that of this year.
+    assert lunar_days("nghi tet den mung 5", date(2027, 2, 8))[0][1] == wanted[1]
+    assert lunar_days("gio ong 15/3 am lich", today)[0][1] == date(2027, 4, 21)
+    for other in ("mong 2 thang 9", "tong 28 cai banh truoc tet", "hop ngay 28 den 30"):
+        assert lunar_days(other, today) == []
+    # The last month of the year before 2025 had 29 days.
+    assert lunar_days("nghi tu 30 tet", date(2024, 12, 1)) == []

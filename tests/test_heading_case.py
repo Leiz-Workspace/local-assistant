@@ -116,3 +116,10 @@ def test_the_planner_is_told_to_write_small_letters(kind):
 def test_a_last_word_nobody_said_takes_the_one_of_the_title(text, shown):
     title = "Thông báo cúp điện tòa B ngày 5-1"
     assert headings([(1, text)], title=title) == [shown]
+
+
+def test_a_right_word_between_other_words_stays():
+    """Three of three files said "Giới thiệu công về công ty" (2026-12-30)."""
+    title = "Giới thiệu công ty vận tải Hoàng Long"
+    text = "Giới thiệu chung về công ty vận tải Hoàng Long"
+    assert headings([(1, text)], title=title) == [text.upper()]

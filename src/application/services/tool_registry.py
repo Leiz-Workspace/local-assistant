@@ -855,6 +855,8 @@ class ToolRegistry:
         code_inputs=(),
         file_code=False,
         file_edit=False,
+        edit_wished=False,
+        shown_texts=(),
         file_user_texts=(),
         code_user_texts=(),
         file_known=(),
@@ -887,6 +889,10 @@ class ToolRegistry:
         self.file_code = file_code is True and bool(self.code_inputs)
         # ADR-230: the files layout offers file.edit_plan instead of code.run.
         self.file_edit = file_edit is True and self.file_code
+        # ADR-253: CORE read the message as a change to a file the assistant made, and what
+        # the pictures of this message show, mostly a page of that file.
+        self.edit_wished = edit_wished is True and self.file_edit
+        self.shown_texts = tuple(shown_texts or ())
         if self.file_code:
             self.code_requested = True
         # What the host itself adds after the turn's answer: the lyrics of a new song (ADR-234).
@@ -896,6 +902,8 @@ class ToolRegistry:
         # Files earlier code.run steps of this turn stored, newest first; later runs find
         # them in the working directory too, read-only (ADR-222).
         self.file_outputs = []
+        # The edits of this turn that ended with a question to the user, by source name.
+        self.edit_questions = {}
         # Every output name of this turn's runs, stored or refused (ADR-222 §12.2): a later
         # host name never contains one of them or sits inside one.
         self.file_output_names = []
@@ -1812,6 +1820,13 @@ class ToolRegistry:
 
             if await self.edit_is_meant(args) is False:
                 return edit_plan_tool.not_asked_result()
+            # The copy that this turn has made already is edited once more.
+            asked = args.get("source") if isinstance(args, dict) else None
+            if asked in self.edit_questions:
+                # Told "do not call again in this turn", the model called again, got a file
+                # with nothing new and said that the page effect was there (2026-12-31).
+                return self.edit_questions[asked]
+            again = asked in [item.name for item in self.file_outputs]
             result = await edit_plan_tool.run_edit_plan(
                 self.tools,
                 self.code_runner,
@@ -1824,8 +1839,12 @@ class ToolRegistry:
                 user_texts=self.file_user_texts,
                 known=(*self.file_known, *(item.name for item in self.file_outputs)),
                 outputs=tuple(self.file_output_names),
+                shown=self.shown_texts,
+                again=again,
             )
             display = getattr(result, "display", None) or {}
+            if display.get("question"):
+                self.edit_questions[asked] = result
             source = display.get("source")
             self.note_inputs(
                 (x for x in self.file_inputs_now() if x.name == source),
@@ -1968,6 +1987,7 @@ class ToolRegistry:
             and self.edit_meant is not False
             and (
                 self.edit_meant is True
+                or self.edit_wished
                 or (asks_edit(self.file_latest) and not self.asks_new_document)
             )
         )
@@ -1977,6 +1997,9 @@ class ToolRegistry:
         from src.application.services.created_files import meant_file
 
         names = [item.name for item in self.file_inputs_now()]
+        if self.edit_wished and names:
+            # The host asked which file is meant and listed that one first (ADR-253).
+            return names[0]
         return meant_file(self._edit_text(), names, self.file_known)
 
     def creation_seconds(self):

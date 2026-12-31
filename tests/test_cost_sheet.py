@@ -402,7 +402,10 @@ def test_only_other_sheets_are_planned_cell_by_cell(monkeypatch, built):
     content, plan = asyncio.run(
         document_tools.planned_file(tools, uuid4(), call, "xlsx")
     )
-    assert content == b"file" and made == [sheet]
+    # The table keeps its rows below the name the host puts on top.
+    (drawn,) = [entry["sheets"][0] for entry in made]
+    assert content == b"file" and drawn["layout"]["plain"]
+    assert len(drawn["rows"]) == len(sheet["sheets"][0]["rows"]) + 2
     assert asked == ([] if built else ["xlsx"])
 
 
@@ -455,3 +458,19 @@ def test_a_price_is_no_quantity():
     assert (first["quantity"], first["price"]) == (None, 30000)
     assert second["quantity"] == 35
     assert cost_sheet.counts("3 cái ghế 250k, giảm 10%, bàn 2tr5") == {3}
+
+
+def test_a_word_for_money_is_no_unit():
+    """ "Công thợ 6 triệu" was one "triệu" at 6.000.000 (2026-12-30)."""
+    items = [item("Sơn", "m2", 80, 45000), item("Công thợ", "triệu", 1, 6000000)]
+    rows = cells(cost_sheet.workbook(bill(items, [], priced=True)))
+    assert "m2" in str(rows) and "triệu" not in str(rows)
+
+
+def test_a_percentage_of_one_item_is_taken_of_that_item():
+    waste = dict(row("extra_cost", "Hao hụt", rate=8), of="Gạch lát sàn")
+    made = bill([item("Gạch lát sàn"), item("Công thợ")], [waste, row("total", "Tổng")])
+    rows = cost_sheet.workbook(made)["sheets"][0]["rows"]
+    line = next(r for r in rows if r[1] == "Hao hụt (8%)")
+    formulas = [cell["formula"] for cell in line if type(cell) is dict]
+    assert len(formulas) == 1 and re.fullmatch(r"=[A-Z]2\*8%", formulas[0])

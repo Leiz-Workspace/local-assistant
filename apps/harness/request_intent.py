@@ -484,6 +484,39 @@ async def asks_nothing(inference, text, before=None):
     return nothing
 
 
+GOES_ON = (
+    "A user asked for a change of a file (first_request). Nothing was changed: the assistant "
+    "asked back (assistant_asked). Decide what the user's new message is. Vietnamese may be "
+    "typed without accents.\n"
+    "reply: it completes the first request: it gives the place, value, file or choice that was "
+    "asked for, agrees, or says the first request again in other words.\n"
+    "own: a request or question of its own about something else, which makes sense without the "
+    "first request."
+)
+
+
+async def own_request(inference, first, asked, text):
+    """Whether a message after the host's question is a request of its own.
+
+    "Tô vàng phòng 3" after a refused "Thêm cột đã đóng tiền chưa" was run as both, and failed
+    for the first one again (2026-12-31).
+    """
+    schema = {
+        "type": "object",
+        "properties": {"message": {"type": "string", "enum": ["reply", "own"]}},
+        "required": ["message"],
+        "additionalProperties": False,
+    }
+    data = {
+        "first_request": first[:MESSAGE_CHARS],
+        "assistant_asked": asked[:MESSAGE_CHARS],
+        "user_message": text[:MESSAGE_CHARS],
+    }
+    answer = await ask(inference, "goes_on", GOES_ON, schema, data)
+    LOGGER.info("request_intent kind=goes_on message=%s", answer and answer["message"])
+    return bool(answer) and answer["message"] == "own"
+
+
 async def look_up(inference, text, earlier=""):
     """What a message needs looked up first, a LookUp, or None when it can be answered as it is.
 

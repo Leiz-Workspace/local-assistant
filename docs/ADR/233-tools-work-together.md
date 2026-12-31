@@ -195,6 +195,68 @@ Thử web PR #376 với câu tờ trình kèm dự toán: công thức đúng, c
 
 Hỏi riêng bước lập danh sách, model thật, 10 câu, tự chấm: 10/10 bảng đúng công thức. 8 câu không xin ghi chú không có cột này; 2 câu có xin thì ghi chú đọc hiểu được. Trong 8 câu đó model tự để trống ghi chú, nên phần harness bỏ ghi chú chỉ được kiểm bằng test.
 
+### 2.7. Điều tự đặt về nơi của người dùng, 2026-12-30
+
+Người dùng chỉ cho tên quán cà phê và thành phố. Slide ghi như thật "Có chỗ đỗ xe", "Có menu riêng cho trẻ em", và câu trả lời không nói gì. Có hai nguyên nhân, đều ở harness:
+
+- Bước dò (`detail_check`) chỉ giữ chi tiết có con số hoặc tên riêng.
+- `names_made_up_people` bỏ dấu rồi mới so từ. "Ảnh minh họa" thành ví dụ minh họa, "truyền thông" và "tuyên truyền" thành truyện, "gia sư" thành "giả sử". Khi đó mọi bước soát điều tự đặt đều bị bỏ qua.
+
+Quyết định:
+
+- `own_claims`: CORE trả lời một câu hỏi đóng cho từng dòng của tệp: người dùng đã nói, chung cho bất kỳ ai, tự đặt, hay chỉ là lời khen. Mỗi lần hỏi 10 dòng, vì trong một loạt dài CORE trả lời giống nhau cho mọi dòng.
+- Trước đó CORE cho biết tệp có nói về chuyện thật của người dùng không. Bài hướng dẫn, quy định, kế hoạch, bài học dừng ở nhóm dòng đầu. Báo cáo và bài giới thiệu không cần hỏi, vì chính yêu cầu đã cho biết.
+- Các dòng tự đặt chỉ được nêu trong câu trả lời (tối đa 10 dòng, kèm số dòng còn lại), không bị xóa khỏi tệp.
+- Yêu cầu được đọc bằng chữ có dấu. Yêu cầu gõ không dấu có quy tắc riêng. Ảnh, hình, tranh, biểu đồ minh họa không phải ví dụ.
+
+Đo trên các tệp cũ của bộ 50 yêu cầu: thêm 1,4–4,2 giây mỗi tệp. Báo cáo rò nước có 15 dòng tự đặt được báo; thư cảm ơn có "giảm giá 20%", "miễn phí vận chuyển" được báo. Bài học, quy trình, kế hoạch: không báo dòng nào. Lỗi báo nhầm nhãn chưa điền ("Tổng doanh thu tháng 12") được sửa ở phần dưới.
+
+Soát thêm 10 yêu cầu khác nhau (7 Word, 3 slide) trên CORE thật, các lỗi harness tìm được và cách sửa:
+
+- Tiêu đề, đầu bảng và hàng còn trống không còn bị báo là điều tự đặt. CORE vẫn đọc chúng: thử bỏ hẳn khỏi câu hỏi thì tệp giới thiệu công ty mất cả ba câu tự đặt đã báo đúng.
+- Tên người dùng đã cho ("Đội ngũ nhân viên của Hoa Mai") không bị báo.
+- Hợp đồng gia sư thiếu "2 buổi một tuần" mà app không biết: "lớp 5, 2 buổi" bị đọc thành "5 2", và "lớp 5." đứng trước khoản "2." khớp với nó. Dấu phẩy giờ tách hai số.
+- Lời dặn người soạn ("Lưu ý: Tất cả các con số … cần được điền") được gỡ khỏi tệp.
+- "[Năm Hiện Tại]" được thay bằng năm của máy chủ.
+- Tiêu đề "Giới thiệu chung về công ty" bị app sửa thành "Giới thiệu công về công ty" ở cả bốn lần làm. Một từ trong tiêu đề giờ chỉ bị thay khi cả hai từ bên cạnh đều khớp với câu của người dùng.
+- Ngày không ghi năm và mới qua trong 45 ngày là ngày của lần vừa rồi. Trước đó, ngày 30/12/2026, "28/12" bị đọc thành 28/12/2027.
+- Biên bản không còn mất ngày người dùng nêu khi model tự thêm giờ. Nếu người dùng nêu nhiều giờ thì ô vẫn để trống và được báo.
+- Trang slide chỉ người dùng mới biết nội dung không còn trơ một nhãn ("Đồ ăn nhẹ: ……"); các nhãn khác của trang được thêm vào.
+- Ngày người dùng đã nêu ("Thứ Ba, ngày 5 tháng 1 năm 2027" cho "5/1") không bị báo là tự đặt.
+- "Tháng 1" và "quý I" trong yêu cầu ngày 30/12/2026 là của năm 2027. Bảng Excel từng ghi "Tháng 1 năm 2026". Báo cáo về tháng đã qua giữ nguyên năm; tháng vừa qua (tháng 11) cũng vậy.
+- "Quý I" viết số La Mã mà không kèm năm từng bị bỏ khỏi đầu bảng, còn "quý 1" từng được coi là có trong "quý II". Cả hai đã sửa.
+- Bảng "quý I" từng có đủ 12 tháng. Năm bảng của bốn mẫu có một dòng cho mỗi tháng giờ chỉ giữ các tháng của quý hoặc nửa năm người dùng nêu; nêu thêm tháng ở ngoài thì giữ cả năm.
+- Tiền viết bằng chữ ("hai triệu rưỡi") không còn bị bỏ khỏi hợp đồng thuê; số tiền nào không tìm được chỗ thì luôn được báo.
+- Thư, bài phát biểu, điếu văn, kịch bản dẫn chương trình ghi ngày cụ thể ("tuần tới" thành ngày) và có báo chi tiết tự đặt, như các tệp khác.
+- Báo cáo có dòng tự đặt luôn kèm câu nhắc về phần việc đã làm và kết quả mà người dùng không nêu.
+- "Năm [Năm]" thành "Năm ……". Tiêu đề slide đếm sai số ý được đếm lại. Thứ trong tuần ở mẫu văn bản được sửa theo lịch, giữ kiểu viết hoa.
+- Bảng lương không còn báo thiếu "10,5%" và "3 người" khi bảng đã có cột tỷ lệ và đủ ba dòng.
+- Slide tour Đà Lạt từng chép tên công ty, giá và lịch trình của nơi khác từ trang web. Lời dặn cấm việc đó, giá người dùng cho không bị đối chiếu với web, và dòng mượn từ web được báo riêng.
+- Slide về nơi ai cũng biết (phố cổ Hội An, chợ Bến Thành) từng dùng khung "Giới thiệu bản thân" hay "Giới thiệu sản phẩm", nên có dòng "Quê quán: ……". Khi khung được chọn có hơn một phần năm số trang cần thông tin riêng, app hỏi thêm một câu đóng: chủ đề là của chung hay của người dùng. Của chung thì chọn lại trong các khung còn lại.
+- Bảng tiết kiệm "mỗi tháng 5 triệu" từng cộng 5 triệu hai lần (gửi ban đầu và gửi thêm). Số tiền chỉ nêu một lần giờ chỉ vào ô có tên gần lời người dùng nhất.
+- Danh sách khách mời từng bị làm ngoài mẫu, với 14 khách tự đặt mà câu trả lời không nhắc. Cột mẫu đã có không còn bị coi là thiếu; bảng ngoài mẫu có từ hai dòng tự đặt trở lên thì được báo là dữ liệu mẫu.
+- "Triệu", "nghìn" không còn là đơn vị tính của một khoản chi.
+- Đo cách chọn khung trên 26 yêu cầu (12 của chung, 14 của người dùng): câu hỏi thêm không xếp nhầm yêu cầu nào; mỗi yêu cầu mất chưa tới 2 giây cho cả hai câu hỏi. Với chủ đề của chung, dữ kiện lấy từ trang web chỉ được nêu nguồn, không bị báo là "của nơi khác".
+- Bảng so sánh ba nhà cung cấp từng xếp giá của cả ba gói cước internet vào một nhà cung cấp. Khi chỉ một bên có giá, app bỏ mẫu này.
+- Góc bo của ô trên slide lấn vào chỗ của chữ nên một dòng vừa khít bị tràn khỏi ô. Lề của ô giờ trừ phần góc bo.
+- Tài liệu Word dài nhiều chương (giáo trình, sổ tay, cẩm nang) từng được lập trong một lần, chạm giới hạn 4.096 token cả hai lần và không ra tệp sau hơn bốn phút. Giờ có mẫu `tai-lieu-dai` viết từng chương; tệp Word nào khác bị cắt hai lần cũng chuyển sang cách viết này (`long_file`). Đo: giáo trình 12 chương ra đủ 12 chương, 10.564 chữ, 372 giây; sổ tay 4 chương 3.107 chữ, 176 giây. Trên 20 yêu cầu, mẫu mới nhận đúng cả 5 yêu cầu của nó và không giành yêu cầu nào của mẫu khác.
+- Phân số "1/2" trong giáo án không bị coi là ngày; tiêu đề Viết Hoa Từng Chữ không bị coi là tên riêng thiếu nguồn.
+- Ba gói cước internet từng được xếp vào mẫu so sánh hai kỳ, giá hai kỳ giống nhau, tăng giảm 0% ở mọi dòng. Khi mọi dòng của bảng so sánh có hai bên bằng nhau, app bỏ mẫu này và CORE tự lập bảng, có cột cả năm.
+- Bảng đó từng có thêm cột "Tổng 14 người": số 14 đến từ ví dụ trong lời dặn của harness. Ví dụ trong lời dặn không còn chứa số.
+- Bảng chia tiền nhóm có ô cho tổng số tiền. Trước đó, "tổng 1,2 triệu" cho năm người mà chưa ai trả thì mọi ô là 0.
+
+### 2.8. Bảng tính từ vài con số, khung cho bảng ngoài mẫu, 2026-12-30
+
+Soát từng tệp của 24 yêu cầu Excel mới cho thấy phần sai còn lại nằm ở bảng do model tự dựng cả ô lẫn công thức. Sửa theo hướng giao thêm việc này cho harness:
+
+- **Bảng tính ra kết quả từ vài con số** (`figure_sheet.py`, `figure_files.py`): lãi nuôi gà, tiền xăng chia đầu người, lãi trồng rau. CORE chỉ kể các con số (g1, g2…) và các bước tính trên mã đó; harness kiểm mọi số đã nêu đều có mặt, mọi bước đọc được, phần trăm được chia cho 100, rồi viết công thức và cột "Cách tính" bằng chữ. Câu trả lời nhận sẵn kết quả đã tính. Đường này chạy sau mẫu Excel và bảng dự toán; bảng dự toán bỏ sót từ hai con số trở lên thì cũng chuyển sang đây.
+- **Mẫu mới:** thu chi và lãi lỗ, kế hoạch tăng đều từng kỳ, so sánh chi phí mua và sử dụng, khấu hao một tài sản theo năm, lương có hoa hồng doanh số, điểm danh theo buổi và học phí. Mẫu chia tiền nhóm nhận tỷ lệ riêng của từng người và người đã trả toàn bộ.
+- **Chọn mẫu hai lượt:** lượt hai biết mẫu đầu thiếu gì. Danh sách số tiền, tên của tệp, câu hỏi kết quả ("được bao nhiêu", "cái nào rẻ hơn") không còn bị coi là phần mẫu thiếu.
+- **Khung chung cho bảng ngoài mẫu** (`sheet_frame.py`): tên bảng ở trên, lưới, số tiền tách hàng nghìn; công thức và biểu đồ được dời theo. Tên sheet và tên cột kiểu `LichChayBo`, `Khoảng_cách_km` được viết lại thành chữ có dấu (`sheet_names.py`).
+- **Lỗi được chặn:** khoản của cả tháng ghi vào từng tuần; số tiền người dùng nêu mà bảng không có; số gõ thành chữ ("0,1") trong ô được công thức đọc; hai biểu đồ đặt cùng một ô; tích đã có công thức lại bị ghi thêm vào cột chi phí khác; "hao hụt 8%" của riêng một khoản bị tính trên cả tổng.
+
+Đo với CORE thật, một lần mỗi câu; các câu này đã dùng để sửa nên không phải phép thử độc lập. Nuôi gà, trồng rau, tiền xăng: 3/3 đúng, 17 đến 19 giây mỗi tệp; trước đó 49 và 83 giây với hai câu đầu, và kết quả lúc đúng lúc sai.
+
 ### Số đo
 
 Model thật, một lần chạy mỗi câu, người soạn PR tự chấm nên không thay cho đánh giá độc lập. "Lỗi nặng" là tệp không dùng được nếu không sửa nội dung, hoặc không có tệp.

@@ -108,6 +108,103 @@
    ]
   },
   {
+   "id": "lai-lo-cua-hang",
+   "name": "Thu chi và lãi lỗ một kỳ của cửa hàng",
+   "group": "Tài chính, đầu tư",
+   "use": "thu chi một tháng của quán, cửa hàng: các khoản thu, các khoản chi, khoản chi tính theo phần trăm doanh thu, còn lãi hay lỗ bao nhiêu",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "t",
+     "name": "Thu chi",
+     "title": "THU CHI VÀ LÃI LỖ",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "thu",
+       "label": "Tổng thu",
+       "kind": "money",
+       "formula": "SUMIF({loai:all},\"Thu\",{so:all})"
+      },
+      {
+       "key": "chi",
+       "label": "Tổng chi",
+       "kind": "money",
+       "formula": "SUMIF({loai:all},\"Chi\",{tien:all})"
+      },
+      {
+       "key": "lai",
+       "label": "Lãi (số âm là lỗ)",
+       "kind": "money",
+       "formula": "{$thu}-{$chi}"
+      },
+      {
+       "key": "ty",
+       "label": "Tỷ lệ lãi trên doanh thu",
+       "kind": "rate",
+       "formula": "IF({$thu}=0,\"\",{$lai}/{$thu})"
+      }
+     ],
+     "notes": [
+      "Khoản chi nào tính theo doanh thu thì chỉ ghi tỷ lệ, để trống số tiền; app tự nhân với tổng thu."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "nd",
+       "title": "Khoản",
+       "width": 34
+      },
+      {
+       "key": "loai",
+       "title": "Thu hay chi",
+       "kind": "choice",
+       "width": 10,
+       "options": [
+        "Thu",
+        "Chi"
+       ]
+      },
+      {
+       "key": "so",
+       "title": "Số tiền",
+       "kind": "money"
+      },
+      {
+       "key": "pt",
+       "title": "Hoặc bằng % doanh thu",
+       "kind": "rate",
+       "width": 12
+      },
+      {
+       "key": "tien",
+       "title": "Thành tiền",
+       "kind": "money",
+       "formula": "IF({so}<>\"\",{so},IF({pt}<>\"\",ROUND({pt}*{$thu},0),\"\"))",
+       "when": [
+        "nd"
+       ]
+      },
+      {
+       "key": "ghi_chu",
+       "title": "Ghi chú",
+       "width": 24
+      }
+     ],
+     "rows": {
+      "open": 15
+     }
+    }
+   ]
+  },
+  {
    "id": "dong-tien",
    "name": "Kế hoạch dòng tiền 12 tháng",
    "group": "Tài chính, đầu tư",

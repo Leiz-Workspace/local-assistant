@@ -227,3 +227,31 @@ def named_once(parts):
         named.append({**part, "chapter": ""} if chapter and same else part)
         current = chapter or current
     return named
+
+
+ROMAN = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII")
+MARKED = re.compile(r"^\s*([^\W\d_]{1,4})([.)]\s*)(?=\S)")
+
+
+def with_right_numerals(blocks):
+    """The blocks of a Word plan with a word in the place of a Roman numeral put right.
+
+    Measured 2026-12-31: the headings of a plan went "IV.", "Và.", "VI.". Only a mark that is no
+    numeral and stands between its two neighbours of the same level is changed.
+    """
+    heads = [
+        (place, found)
+        for place, block in enumerate(blocks)
+        if block.get("type") == "heading"
+        and (found := MARKED.match(str(block.get("text") or "")))
+    ]
+    fixed = list(blocks)
+    for (_, before), (place, found), (_, after) in zip(heads, heads[1:], heads[2:]):
+        if found[1] in ROMAN or before[1] not in ROMAN or after[1] not in ROMAN:
+            continue
+        number = ROMAN.index(before[1]) + 1
+        if ROMAN.index(after[1]) != number + 1:
+            continue
+        rest = fixed[place]["text"][found.end() :]
+        fixed[place] = {**fixed[place], "text": f"{ROMAN[number]}{found[2]}{rest}"}
+    return fixed

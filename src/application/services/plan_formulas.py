@@ -14,6 +14,7 @@ import re
 import unicodedata
 
 from src.application.services.file_claim_guard import fold
+from src.application.services.vietnamese_money import amounts
 from src.application.services.office_plan_contract import (
     OfficePlanError,
     check_formula,
@@ -38,6 +39,14 @@ ROW_ABOVE = re.compile(
     # "=^[[Số dư]]": no number stands before the "^", so it is no power.
     r"|(?<=[=(+*/,;-])\^\[{1,3}@?([^\[\]'@#|\\!^]+)\]{1,3}"
 )
+# "PREV([@Doanh số])" is no function of a workbook: the text stood in five cells (2026-12-30).
+PREVIOUS = re.compile(
+    r"\b(?:PREV|PREVIOUS|LAG|ABOVE|PRIOR|PREVROW)\(\s*(?:\[@\[?(?P<name>[^\[\]'@#|\\!^]+)\]{1,2}"
+    r"|\$?(?P<column>[A-Z]{1,2})\$?(?P<row>\d{1,5}))\s*(?:[,;]\s*-?1\s*)?\)",
+    re.IGNORECASE,
+)
+# A value that is meant as a formula, whatever is wrong with it.
+UNREAD = re.compile(r"\s*=[^=]*(?:[A-Za-z_]+\d*\s*\(|\$?[A-Z]{1,2}\$?\d|\[)")
 SELF_NAME = re.compile(r"(?<![\w.$'\]:])\[@\[?([^\[\]'@#|\\!^]+)\]{1,2}(?!\s*:|\])")
 # Rows that add something up or take a percentage of it.
 # Without accents "công nợ" starts like "cộng", "thuê" is "thuế" and "vật tư" holds "VAT".
@@ -306,6 +315,14 @@ def with_row_above(rows, row, column, formula):
             return row_labelled(rows, row, column, name, any_text=True)
         return f"{column_letters(place + 1)}{row}" if row - 1 > header else "0"
 
+    formula = PREVIOUS.sub(
+        lambda m: (
+            f"[^{m['name']}]"
+            if m["name"]
+            else f"{m['column'].upper()}{max(1, int(m['row']) - 1)}"
+        ),
+        formula,
+    )
     formula = ROW_ABOVE.sub(lambda m: above(m[1] or m[2] or m[3]) or m[0], formula)
     if row - 1 == header and re.search(r"/\s*0(?![\d.])", formula):
         # The growth of the first month has nothing to compare with.
@@ -807,17 +824,41 @@ def without_broken_formulas(decoded):
     return kept
 
 
+def unread(formula, names):
+    """Whether a text meant as a formula stays text: the writer takes every one it can read."""
+    if type(formula) is not str or not UNREAD.match(formula):
+        return False
+    try:
+        check_formula(formula.strip(), names)
+    except OfficePlanError:
+        return True
+    return False
+
+
 def unknown_names(plan):
-    """The cells of a checked plan kept as text because they name a column nobody can find."""
+    """The cells of a checked plan kept as text because the formula in them can not be read."""
+    names = [str(sheet["name"]) for sheet in plan["sheets"]]
     return [
         f"{sheet['name']}!{column_letters(column + 1)}{row + 1}"
         for sheet in plan["sheets"]
         for row, cells in enumerate(sheet["rows"])
         for column, cell in enumerate(cells)
-        if type(cell["value"]) is str
-        and cell["value"].startswith("=")
-        and any(not match["string"] for match in COLUMN_NAME.finditer(cell["value"]))
+        if unread(cell["value"], names)
     ]
+
+
+def without_unread(decoded):
+    """The decoded plan with "Chưa tính được" for each formula that is only shown as text."""
+    names = [str(sheet.get("name")) for sheet in decoded["sheets"]]
+    kept = copy.deepcopy(decoded)
+    for sheet in kept["sheets"]:
+        for cells in sheet["rows"]:
+            for column, cell in enumerate(cells):
+                if unread(formula_of(cell), names):
+                    style = dict(cell) if type(cell) is dict else {}
+                    style.pop("formula", None)
+                    cells[column] = {**style, "value": NOT_COUNTED}
+    return kept
 
 
 ROW_NUMBER = re.compile(r"^(?:stt|so thu tu|no|thang|nam|ngay|quy|tuan)\b")
@@ -912,6 +953,33 @@ RATE = re.compile(r"(?<![\w.,])(\d{1,3}(?:[.,]\d{1,3})?)\s*%")
 FIGURE = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)?(?![\w])")
 
 
+def made_up_rows(plan, source, given):
+    """The names of table rows of which the user's words give neither the name nor a figure.
+
+    ``given`` holds the figures of the user. A list made without a template came with fourteen
+    guests and their gifts, and the answer said nothing of it (2026-12-30).
+    """
+    known = f" {' '.join(re.findall(r'[^\W_]+', fold(source)))} "
+    found = []
+    for sheet in plan["sheets"]:
+        for row in sheet["rows"][1:]:
+            cells = [value_of(cell) for cell in row]
+            places = [
+                n for n, one in enumerate(cells) if type(one) is str and one.strip()
+            ]
+            if not places or formula_of(row[places[0]]):
+                continue
+            typed = [
+                one
+                for one in cells[places[0] + 1 :]
+                if type(one) in (int, float) and one
+            ]
+            name = " ".join(re.findall(r"[^\W_]+", fold(cells[places[0]])))
+            if name and typed and f" {name} " not in known and not given & set(typed):
+                found.append(cells[places[0]].strip())
+    return list(dict.fromkeys(found))
+
+
 def unused_rates(plan, request):
     """The rates the user gave ("0,4%") that no cell or formula of the workbook holds.
 
@@ -943,6 +1011,99 @@ def unused_rates(plan, request):
         if not any(abs(way - number) < 1e-9 for way in ways for number in held):
             missing.append(f"{text}%")
     return missing
+
+
+TYPED_NUMBER = re.compile(r"-?(?:0|[1-9]\d{0,14})(?:[.,]\d{1,6})?")
+
+
+def with_typed_numbers(decoded):
+    """The decoded plan with figures typed as text ("0,1", "12") as numbers.
+
+    Only in a column where a formula reads the row: a house number or a code stays text. "0,1"
+    times 90 was an error in Excel (2026-12-30).
+    """
+    fixed = copy.deepcopy(decoded)
+    changed = 0
+    for sheet in fixed["sheets"]:
+        formulas = [
+            formula
+            for row in sheet["rows"]
+            for cell in row
+            if (formula := formula_of(cell))
+        ]
+        if not formulas:
+            continue
+        read = " ".join(formulas)
+        titles = [str(value_of(cell) or "") for cell in sheet["rows"][0]]
+        for number, row in enumerate(sheet["rows"], 1):
+            for place, cell in enumerate(row):
+                value = value_of(cell)
+                if type(value) is not str or not TYPED_NUMBER.fullmatch(value.strip()):
+                    continue
+                name = f"{column_letters(place + 1)}{number}"
+                title = titles[place] if place < len(titles) else ""
+                used = re.search(rf"(?<![A-Z$]){name}(?!\d)", read.replace("$", ""))
+                if not used and not (title and number > 1 and f"[@{title}]" in read):
+                    continue
+                figure = float(value.strip().replace(",", "."))
+                figure = int(figure) if figure.is_integer() else figure
+                row[place] = {**cell, "value": figure} if type(cell) is dict else figure
+                changed += 1
+    return fixed if changed else decoded
+
+
+def unused_amounts(plan, request):
+    """The amounts of money the user gave that no cell or formula of the workbook holds.
+
+    "Mỗi buổi nghỉ trừ 50 nghìn" was nowhere in a sheet that took the whole fee off for every
+    lesson (2026-12-30). An amount may stand in thousands or millions.
+    """
+    held = set()
+    for sheet in plan["sheets"]:
+        for cell in (cell for cells in sheet["rows"] for cell in cells):
+            for part in (value_of(cell), formula_of(cell)):
+                if type(part) in (int, float):
+                    held.add(float(part))
+                elif type(part) is str:
+                    held |= {float(one) for one in re.findall(r"\d+(?:\.\d+)?", part)}
+                    held |= {float(one) for one in amounts(part)}
+    return [
+        amount
+        for amount in sorted(amounts(request))
+        if amount >= 1000
+        and not {amount / unit for unit in (1, 1000, 10**6, 10**9)} & held
+    ]
+
+
+SHORT_PERIOD = re.compile(r"^(?:tuan|ngay|ca|buoi)\b")
+EACH_TIME = re.compile(r"\b(?:moi|mot|hang|tung) (?:tuan|ngay|ca|buoi)\b")
+
+
+def spread_amounts(plan, request):
+    """Amounts the user gave once for a month that stand in every week or day of a table.
+
+    "Thuê nhà 12 triệu" of one month was paid in each of its four weeks, and a shop that earned
+    26 million lost 54 (2026-12-30).
+    """
+    said = fold(request)
+    if not re.search(r"\bthang\b", said) or EACH_TIME.search(said):
+        return []
+    stated = {float(amount) for amount in amounts(request)}
+    found = []
+    for sheet in plan["sheets"]:
+        rows = sheet["rows"]
+        if len(rows) < 4 or not rows[0] or not SHORT_PERIOD.match(name_of(rows[0][0])):
+            continue
+        for column in range(1, len(rows[0])):
+            typed = [
+                row[column]["value"]
+                for row in rows[1:]
+                if column < len(row) and type(row[column]["value"]) in (int, float)
+            ]
+            same = {float(value) for value in typed}
+            if len(typed) > 2 and len(same) == 1 and same <= stated:
+                found.append(f"{sheet['name']}: {rows[0][column]['value']}")
+    return found
 
 
 def not_counted(plan):

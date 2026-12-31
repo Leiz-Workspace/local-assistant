@@ -37,8 +37,11 @@ from src.application.services import (
     document_templates,
     file_answers,
     deck_outlines as outlines,
+    own_claims,
     plan_formulas,
     plan_totals,
+    sheet_frame,
+    sheet_names,
     plan_review,
     plan_shape,
     plan_wording,
@@ -83,6 +86,7 @@ from src.application.services.office_plan_contract import (
     response_schema,
     validate_plan,
 )
+from src.application.services.plain_math import with_plain_math
 from src.application.services.plan_script import (
     stray_scripts,
     wants_east_asian,
@@ -97,6 +101,7 @@ from src.application.services.source_check import (
 )
 from src.application.services.stated_details import (
     coming_months,
+    coming_quarters,
     day_note,
     move_dates,
     moved_dates,
@@ -829,6 +834,19 @@ def typed_result_lines(call, kind, plan):
     ]
 
 
+def with_page(decoded, request):
+    """(The workbook plan with its name and a grid around each table, the rows it moved)."""
+    language = "en" if cost_sheet.is_english(request) else "vi"
+    page, offsets = sheet_frame.framed(decoded, request, language)
+    try:
+        validate_plan("xlsx", page)
+    except OfficePlanError:
+        LOGGER.info("chat_tool_sheet_frame status=skipped")
+        return decoded, {}
+    # A line of the answer names no sheet when there is only one.
+    return page, {None: next(iter(offsets.values()), 0), **offsets}
+
+
 def workbook_lines(call, plan):
     """What the answer must say about results that are typed or could not be calculated."""
     lines = typed_result_lines(call, "xlsx", plan)
@@ -859,6 +877,28 @@ def workbook_lines(call, plan):
             + ", ".join(rates)
             + " nhưng không ô hay công thức nào trong tệp dùng tỷ lệ này. Hãy nói rõ phần tính "
             "theo tỷ lệ đó có thể sai hoặc còn thiếu, cần kiểm tra."
+        )
+    source = people_source(call)
+    given = given_numbers(source)
+    rows = [] if read_data(call) else plan_formulas.made_up_rows(plan, source, given)
+    if len(rows) > 1:
+        lines.append(
+            f"CẢNH BÁO: {len(rows)} dòng trong bảng là ví dụ do bạn tự đặt, người dùng chưa "
+            "cho: "
+            + "; ".join(rows[:6])
+            + ". Hãy nói rõ đây là dữ liệu mẫu, người dùng cần thay bằng dữ liệu thật."
+        )
+    if unused := plan_formulas.unused_amounts(plan, owner_request(call)):
+        lines.append(
+            "CẢNH BÁO: các số tiền người dùng nêu chưa có trong bảng: "
+            + "; ".join(f"{amount:,.0f}".replace(",", ".") for amount in unused[:8])
+            + ". Hãy nói rõ các khoản này chưa được tính."
+        )
+    if spread := plan_formulas.spread_amounts(plan, owner_request(call)):
+        lines.append(
+            "CẢNH BÁO: các cột sau ghi khoản của cả tháng vào từng dòng nên tổng bị tính lặp: "
+            + "; ".join(spread[:6])
+            + ". Hãy nói rõ kết quả này sai và cần chia lại."
         )
     broken = plan_formulas.not_counted(plan)
     if broken:
@@ -920,7 +960,7 @@ WORKING_NOTE = (
     "sees: for each calculated column or total, say in plain words what it stands for in the "
     "request and try it on one example. Correct yourself there when a result does not fit the "
     "request, then write formulas that do exactly that. The sheet itself holds every row the "
-    "user asked for (12 months are 12 rows, 14 people are 14 rows), not only the example."
+    "user asked for (one for every month of a year, one for every person named), not only the example."
 )
 
 
@@ -1183,6 +1223,26 @@ def mend_plan(call, kind, decoded, plan, images, now):
     if not read_figures.CITATION.search(request):
         mended = map_content(kind, mended, read_figures.without_citations)
     mended["title"] = plan_review.right_accents(decoded["title"], request)
+    if kind in ("pptx", "xlsx") and looks_ahead(request):
+
+        def coming(text):
+            text = coming_months(text, request, now.date())
+            return coming_quarters(text, request, now.date())
+
+        mended = map_content(kind, mended, coming)
+        mended["title"] = coming(mended["title"])
+        for slide in mended.get("slides") or ():
+            slide["title"] = coming(slide["title"])
+    if "latex" not in fold(request):
+        # The formulas of a lesson were printed as "$\\rightarrow$".
+        mended = map_content(kind, mended, with_plain_math)
+        mended["title"] = with_plain_math(mended["title"])
+        for slide in mended.get("slides") or ():
+            slide["title"] = with_plain_math(slide["title"])
+    for slide in mended.get("slides") or ():
+        slide["title"] = plan_wording.with_right_count(
+            slide["title"], slide.get("bullets") or ()
+        )
     if kind == "xlsx":
         mended = (
             plan_review.mend_products(mended, plan, plan_review.formula_faults(plan))
@@ -1200,7 +1260,9 @@ def mend_plan(call, kind, decoded, plan, images, now):
     elif kind == "pptx":
         source = people_source(call)
         for slide in mended["slides"]:
-            slide["title"] = plan_review.right_accents(slide["title"], request)
+            slide["title"] = plan_review.right_accents(
+                plan_wording.with_this_year(slide["title"], now.date()), request
+            )
             if slide.get("table"):
                 header, *rows = slide["table"]
                 table = dict(type="table", header=header, rows=rows)
@@ -1225,7 +1287,11 @@ def mend_plan(call, kind, decoded, plan, images, now):
             kind,
             mended,
             lambda text: plan_wording.with_open_contacts(
-                author_words.without_author_words(text, request, cells) or text, source
+                author_words.without_author_words(
+                    plan_wording.with_this_year(text, now.date()), request, cells
+                )
+                or text,
+                source,
             ),
         )
     elif kind in ("docx", "md"):
@@ -1241,6 +1307,7 @@ def mend_plan(call, kind, decoded, plan, images, now):
         days = days_asked(request, today)
 
         def own_facts(text):
+            text = plan_wording.with_this_year(text, today)
             text = author_words.without_author_words(text, asked, cells)
             text = without_wrong_totals(text, days, request) or text
             text = without_countdown(text, request)
@@ -1274,6 +1341,13 @@ def mend_plan(call, kind, decoded, plan, images, now):
         asked = getattr(call, "owner_text", "") or request
         if kind == "docx":
             mended["blocks"] = plan_shape.tidy_blocks(mended["blocks"], asked)
+        mended["blocks"] = [
+            block
+            | {"items": plan_wording.without_repeated_lines(block["items"], request)}
+            if block.get("type") == "list"
+            else block
+            for block in mended["blocks"]
+        ]
         mended["blocks"] = author_words.without_author_cells(mended["blocks"], asked)
         mended["blocks"] = with_right_day_cells(
             mended["blocks"], today, ahead and not looks_back(request), request
@@ -1371,12 +1445,33 @@ def plan_faults(call, kind, decoded, plan, now=None):
         unknown = plan_formulas.unknown_names(plan)
         if unknown:
             note += (
-                "\n\nHost note: these formulas of the previous plan name a column that is not "
-                "in the first row of their table, or a row above them has fewer cells than its "
-                "titles: "
+                "\n\nHost note: these formulas of the previous plan can not be read. They use a "
+                "function that a workbook does not have, or name a column that is not in the "
+                "first row of their table, or a row above them has fewer cells than its titles: "
                 + ", ".join(unknown[:12])
                 + ". Write the whole plan again as one table with one row of titles, and give "
                 "every row as many cells as there are titles."
+            )
+        unused = plan_formulas.unused_amounts(plan, owner_request(call))
+        if unused:
+            note += (
+                "\n\nHost note: the user gave these amounts and no cell or formula of the "
+                "previous plan holds them: "
+                + "; ".join(
+                    f"{amount:g}" if amount < 1 else f"{amount:.0f}"
+                    for amount in unused[:8]
+                )
+                + ". Write the whole plan again with each of them in a cell of its own and the "
+                "formulas that read it. Leave the cells the user has to fill in empty."
+            )
+        spread = plan_formulas.spread_amounts(plan, owner_request(call))
+        if spread:
+            note += (
+                "\n\nHost note: these columns of the previous plan hold one amount of a whole "
+                "month in every week or day: "
+                + "; ".join(spread[:6])
+                + ". Write the whole plan again with each such amount once, on a line of its "
+                "own for the month, and take it off the month's total only."
             )
         short = plan_formulas.short_rows(plan)
         if short:
@@ -1405,7 +1500,13 @@ def plan_faults(call, kind, decoded, plan, now=None):
                 'example "=[^Số dư]*0.4%" for the interest on the balance of the row above.'
             )
         return note, sum(
-            map(len, (faults, empty, unread, typed, bare, unknown, short, blank, rates))
+            map(
+                len,
+                (
+                    *(faults, empty, unread, typed, bare, unknown),
+                    *(unused, spread, short, blank, rates),
+                ),
+            )
         )
     if kind in DICTATED_KINDS:
         content = dictated_content.dictated(owner_request(call))
@@ -1520,12 +1621,34 @@ def reviewed(call, kind, decoded, plan, today):
 DETAIL_SECONDS = 40
 
 
-async def detail_notes(tools, call, texts, review=()):
-    """Lines on the details of a finished file that nobody gave, found by one CORE reading.
+async def detail_notes(tools, call, texts, review=(), labels=(), public=False):
+    """What the answer is told about the details of a file that nobody gave.
 
-    Only told, never deleted (ADR-233). A turn that read a source is skipped: its names are
-    compared with what was read (unsourced_people). A story may invent, and a check that fails
-    costs nothing but its line.
+    With ``public`` the subject is one everybody knows: what a page says of it is its source,
+    not a fact taken from somebody else.
+    """
+    details = await own_details(tools, call, texts, review, labels)
+    pages = fold("\n".join(looked_up(call)))
+    words = set(re.findall(r"\w+", pages))
+    borrowed = [
+        one
+        for one in details
+        if words and set(re.findall(r"\w+", fold(one.rstrip("…")))) <= words
+    ]
+    return [
+        *plan_review.borrowed_lines(() if public else borrowed),
+        *plan_review.detail_lines([one for one in details if one not in borrowed]),
+    ]
+
+
+async def own_details(tools, call, texts, review=(), labels=(), about=False):
+    """What a finished file says and nobody gave, found by two CORE readings.
+
+    The first points at details with a number or a name, the second answers for every line
+    whether it states something about the user's own affairs (own_claims). Only told, never
+    deleted (ADR-233). A turn that read a source is skipped: its names are compared with what
+    was read (unsourced_people). A story may invent, and a check that fails costs nothing but
+    its line.
     """
     ask = getattr(call, "owner_text", "")
     if (
@@ -1535,10 +1658,86 @@ async def detail_notes(tools, call, texts, review=()):
     ):
         return []
     lines = detail_check.file_lines(texts)
-    now = tools.clock()
-    today = now.date()
     if not lines:
         return []
+    details = await made_up_details(tools, call, ask, lines, review, labels)
+    claims = await made_up_claims(
+        tools, call, ask, lines, [*review, *details], labels, about
+    )
+    if claims and detail_check.tells_events(ask) and detail_check.STORY not in details:
+        # CORE told the plans of a weekly report and passed over the work "đã hoàn thành".
+        details = [detail_check.STORY, *details]
+    elif claims and not detail_check.tells_events(ask):
+        # The lines themselves say more than the words for the whole of a report.
+        details = [one for one in details if one != detail_check.STORY]
+    return [one for one in (*details, *claims) if not detail_check.is_given(one, ask)]
+
+
+async def made_up_claims(tools, call, ask, lines, told, labels=(), about=False):
+    """The lines about the user's own affairs that the user did not say, a few of them."""
+    lines = [
+        line
+        for line in own_claims.claim_lines(lines)
+        if not any(one in line for one in told)
+    ]
+    if not lines:
+        return []
+    about = about or plan_wording.states_facts(ask) or detail_check.tells_events(ask)
+    found, ends = [], asyncio.get_running_loop().time() + DETAIL_SECONDS
+    try:
+        for start in range(0, len(lines), own_claims.PIECE):
+            piece = lines[start : start + own_claims.PIECE]
+            left = min(ends - asyncio.get_running_loop().time(), DETAIL_SECONDS)
+            async with asyncio.timeout(seconds_left(call, left)):
+                raw, _ = await planner(tools).plan(
+                    [
+                        dict(
+                            role="user",
+                            content=own_claims.claims_task(
+                                plan_review.read_words(ask), piece, about
+                            ),
+                        )
+                    ],
+                    schema=own_claims.claims_schema(len(piece), about),
+                    now=tools.clock(),
+                )
+            answer = decode_plan(raw)
+            if not own_claims.is_about(answer):
+                return []
+            # The kind of file is asked once, with the first lines.
+            about = True
+            # The pages of another company are no word of the user: a deck on the user's
+            # tour named that company as the one that runs it (measured 2026-12-30).
+            found += own_claims.made_up_claims(
+                answer,
+                piece,
+                template_source(call),
+                told,
+                labels,
+                tools.clock().date(),
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        LOGGER.warning(
+            "chat_tool_claim_check_failed tool_call_id=%s error=%s",
+            call.identifier,
+            type(error).__name__,
+        )
+        return []
+    LOGGER.info(
+        "chat_tool_claim_check tool_call_id=%s lines=%d kept=%d",
+        call.identifier,
+        len(lines),
+        len(found),
+    )
+    return own_claims.shown(found)
+
+
+async def made_up_details(tools, call, ask, lines, review, labels=()):
+    """The details with a number or a name that stand in the file and in no source."""
+    now = tools.clock()
+    today = now.date()
     task = detail_check.check_task(plan_review.read_words(ask), lines, today)
     try:
         async with asyncio.timeout(seconds_left(call, DETAIL_SECONDS)):
@@ -1554,6 +1753,7 @@ async def detail_notes(tools, call, texts, review=()):
             today,
             review,
             plan_wording.states_facts(ask) or detail_check.tells_events(ask),
+            labels,
         )
     except asyncio.CancelledError:
         raise
@@ -1570,7 +1770,7 @@ async def detail_notes(tools, call, texts, review=()):
         len(items),
         len(found),
     )
-    return plan_review.detail_lines(found[: detail_check.SHOWN])
+    return found[: detail_check.SHOWN]
 
 
 def keep_dictated(call, kind, decoded, plan, images):
@@ -2292,6 +2492,9 @@ async def templated_file(tools, owner, call, template):
             values, missing, dropped = document_templates.clean_values(
                 template, decode_plan(raw), template_source(call), today
             )
+            values = plan_wording.rewrite(
+                values, lambda text: right_weekdays(text, request)
+            )
             layout = compose(template, values, now.year)
         except document_templates.TemplateError as error:
             LOGGER.warning(
@@ -2387,7 +2590,12 @@ async def templated_file(tools, owner, call, template):
             *subject_note(values),
             *own_line_note(call),
             # What CORE filled in, without the words printed on the form.
-            *await detail_notes(tools, call, plan_wording.all_texts(values)),
+            *await detail_notes(
+                tools,
+                call,
+                plan_wording.all_texts(values),
+                labels=own_claims.labels_of_values(values),
+            ),
         ],
     )
     return content, with_named_people(call, plan, plan_wording.all_texts(values))
@@ -2413,6 +2621,7 @@ async def planned_file(tools, owner, call, kind):
         knowledge,
         picture_ask,
         sheet_files,
+        title_case,
         writing_files,
     )
 
@@ -2449,6 +2658,13 @@ async def planned_file(tools, owner, call, kind):
     images = image_listing(store, owner) if asked and not drawing else []
     invented = drop_invented_figures(call)
     built = await cost_plan(tools, call) if kind == "xlsx" else None
+    worked = None
+    if kind == "xlsx":
+        from apps.harness import figure_files
+
+        if built is None or figure_files.leaves_out(built[1], owner_request(call)):
+            worked = await figure_files.figure_plan(tools, call)
+            built = worked[:2] if worked else built
     chosen, source = None, ""
     if kind == "pptx":
         source = "\n".join([people_source(call), *known_texts(call)])
@@ -2458,10 +2674,30 @@ async def planned_file(tools, owner, call, kind):
             tools, call, owner_request(call), told
         )
     found = None
-    if kind == "pptx":
+    if kind in ("docx", "pptx"):
+        # A plain Word file is looked up as a deck is (the owner, 2026-12-30).
         now = tools.clock()
         found = await knowledge.gathered(tools, owner, call, planner(tools), now)
-    decoded, plan = built or await write_plan(tools, owner, call, kind, images, chosen)
+    try:
+        decoded, plan = built or await write_plan(
+            tools, owner, call, kind, images, chosen
+        )
+    except CreationFailure as failure:
+        if kind != "docx" or images or drawing or failure.code != "plan_truncated":
+            raise
+        # Too long for one plan: written chapter by chapter instead.
+        if whole := await writing_files.long_file(tools, call, owner):
+            return whole
+        raise
+    if kind == "xlsx" and built is None:
+        named = plan_formulas.with_typed_numbers(decoded)
+        named = sheet_names.with_readable_names(named, owner_request(call))
+        if plan_formulas.unknown_names(plan):
+            named = plan_formulas.without_unread(named)
+        if named is not decoded:
+            with contextlib.suppress(OfficePlanError):
+                plan = validate_plan(kind, named, allow_images=bool(images))
+                decoded = named
     if kind == "pptx":
         # Only from the user: a deck on dengue fever for one quarter gave the hot line of a
         # hospital in another province, read on the web (measured 2026-12-29).
@@ -2488,6 +2724,17 @@ async def planned_file(tools, owner, call, kind):
         with contextlib.suppress(OfficePlanError):
             plan = validate_plan(kind, fixed, allow_images=bool(images))
             decoded = fixed
+    if kind in ("docx", "pptx"):
+        titled = await title_case.with_right_titles(
+            planner(tools), kind, decoded, owner_request(call)
+        )
+        if kind == "docx":
+            blocks = plan_shape.with_right_numerals(titled["blocks"])
+            if blocks != titled["blocks"]:
+                titled = {**titled, "blocks": blocks}
+        if titled is not decoded:
+            plan = validate_plan(kind, titled, allow_images=bool(images))
+            decoded = titled
     charted = []
     if kind == "pptx":
         decoded, charted = deck_figures.with_given_figures(
@@ -2505,15 +2752,32 @@ async def planned_file(tools, owner, call, kind):
     plan = reviewed(call, kind, decoded, plan, tools.clock().date())
     lines = [*charted, *unread_figures(call, kind, decoded, plan)]
     lines += knowledge.notes(found)
+    page, offsets = decoded, {}
     if kind == "xlsx":
-        lines += workbook_lines(call, plan)
+        cells = workbook_lines(call, plan)
+        page, offsets = with_page(decoded, owner_request(call))
+        # The answer names a cell where the user finds it.
+        lines += [sheet_frame.moved(line, None, offsets) for line in cells]
+        if worked:
+            lines.append(
+                "Kết quả app đã tính trong tệp: "
+                + "; ".join(worked[2][-6:])
+                + ". Nêu đúng các số này, không tự tính lại."
+            )
     if invented:
         lines.append(INVENTED_NOTE)
     if lines:
         plan = {**plan, "review": [*lines, *plan.get("review", ())]}
     if kind in ("docx", "md", "pptx") and not plan.get("dictated"):
         told = list(plan.get("review", ()))
-        told += await detail_notes(tools, call, content_texts(kind, decoded), told)
+        told += await detail_notes(
+            tools,
+            call,
+            content_texts(kind, decoded),
+            told,
+            own_claims.labels(decoded),
+            bool(chosen and chosen.public),
+        )
         if told:
             plan = {**plan, "review": told}
     blobs = []
@@ -2540,11 +2804,16 @@ async def planned_file(tools, owner, call, kind):
     decoded, plan, drawn, lines = await file_pictures.with_pictures(
         tools, call, kind, decoded, plan, drawing
     )
+    if asked and not drawing and not blobs:
+        # Asked for and none can be drawn now: the model said that decks can hold no picture.
+        lines = file_pictures.picture_lines(kind, plan, [], 1)
     if lines:
         plan = {**plan, "review": [*lines, *review]}
     if look:
         decoded = await deck_shows.with_shows(tools, call, decoded)
         plan = {**plan, "review": [*plan.get("review", ()), look]}
+    if kind == "xlsx":
+        decoded = page
     try:
         content, _ = await tools.office.create(kind, decoded, [*blobs, *drawn])
     except OfficeWorkerError as error:
@@ -2563,6 +2832,12 @@ async def create_document(tools, owner, call, run_id):
             "pptx_unavailable" if kind == "pptx" else "create_unavailable"
         )
     content, plan = await planned_file(tools, owner, call, kind)
+    if kind == "docx":
+        from apps.harness import law_check
+
+        template = (plan.get("form") or {}).get("template")
+        content, told = await law_check.checked(tools, owner, call, content, template)
+        plan = with_lines(plan, told)
     row = await finish_output(
         tools, owner, call, run_id, content, file_name(plan["title"], kind), kind
     )
@@ -2625,7 +2900,11 @@ def unsourced_people(call, texts):
 
 def with_named_people(call, plan, texts):
     """A template's plan, and its host-written answer, with the names no source gives."""
-    lines = plan_review.unsourced_lines(unsourced_people(call, texts))
+    return with_lines(plan, plan_review.unsourced_lines(unsourced_people(call, texts)))
+
+
+def with_lines(plan, lines):
+    """The plan with more lines for the answer, also where the host writes it itself."""
     if not lines:
         return plan
     plan = {**plan, "review": [*plan.get("review", ()), *lines]}

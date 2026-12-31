@@ -67,3 +67,18 @@ test("an image that names a local file shows only its description", () => {
   assert.ok(renderMarkdown("![<b>x</b>](a.png)").includes("&lt;b&gt;"));
   assert.ok(renderMarkdown("![a](https://example.com/a.png)").includes("https://example.com/a.png"));
 });
+
+test("writes formulas in plain characters", () => {
+  assert.equal(renderMarkdown("Tạo $\\rightarrow$ sửa"), "<p>Tạo → sửa</p>");
+  assert.equal(renderMarkdown("**Công thức** $E = \\gamma mc^2$, $x_1 * y_2$"), "<p><strong>Công thức</strong> E = γmc², x₁ * y₂</p>");
+  assert.equal(renderMarkdown("$$\n\\gamma = \\frac{1}{\\sqrt{1 - \\frac{v^2}{c^2}}}\n$$"), "<p>γ = 1/√(1 - v²/c²)</p>");
+  assert.equal(renderMarkdown("\\(\\Delta t = \\gamma \\Delta t_0\\) với $3 \\times 10^8$ m/s"), "<p>Δt = γΔt₀ với 3 × 10⁸ m/s</p>");
+  assert.equal(renderMarkdown("$a < b$ và $\\text{<img src=x>}$"), "<p>a &lt; b và &lt;img src=x&gt;</p>");
+});
+
+test("leaves money, code and unfinished formulas alone", () => {
+  assert.equal(renderMarkdown("giá $5 và $10, $20=$30"), "<p>giá $5 và $10, $20=$30</p>");
+  assert.equal(renderMarkdown("`$E = \\gamma$`"), "<p><code>$E = \\gamma$</code></p>");
+  assert.equal(renderMarkdown("```\n$$\nx\n$$\n```"), "<pre><code>$$\nx\n$$</code></pre>");
+  assert.equal(renderMarkdown("$$\nx = 1"), "<p>$$<br>x = 1</p>");
+});

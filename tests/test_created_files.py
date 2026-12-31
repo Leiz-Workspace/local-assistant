@@ -362,6 +362,18 @@ async def test_an_asked_edit_without_a_file_gets_the_host_text():
     assert inference.calls == []
 
 
+def test_a_long_name_cut_before_its_label_is_still_the_same_file():
+    base = "Kế hoạch tổ chức hội thi nấu ăn-Chi hội Phụ"
+    first, second = (1, "a", f"{base} nữ.docx"), (2, "a", f"{base} - bản sửa.docx")
+    other = (3, "a", f"{base} nữ và thanh niên.xlsx")
+    asked = "Chuyển phần kinh phí lên trước"
+    assert newest_versions([second, first, other], asked) == [second, other]
+    # The user names the first one in full, or two files of their own only begin alike.
+    assert newest_versions([second, first], f"sửa {first[2]}") == [second, first]
+    twin = (4, "a", f"{base} huynh.docx")
+    assert newest_versions([first, twin], asked) == [first, twin]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("name", "reason"),

@@ -515,3 +515,86 @@ def test_no_white_block_shows_on_a_tinted_ground():
     hides = [n for n in LIBRARY if deck_render.hides_with_ground(LIBRARY[n]["page"])]
     assert hides == ["thieu-nhi"]
     assert not tinted("thieu-nhi") and tinted("hoc-duong")
+
+
+@pytest.mark.parametrize(
+    "second, show",
+    [
+        (json.dumps(dict(slide_1="still_right")), "plain"),
+        (json.dumps(dict(slide_1="wrong")), "steps"),
+        ("no json", "steps"),
+        (TimeoutError(), "steps"),
+    ],
+)
+def test_a_line_of_time_is_asked_about_by_itself(second, show):
+    """The causes of an accident stood on a line of time (2026-12-30)."""
+    said = dict(after_last="ends", other_order="wrong", show="steps")
+    said["icons"] = [[name, "star"] for name in NAMES]
+    asked = []
+
+    class Twice:
+        async def plan(self, messages, **options):
+            asked.append(messages[0]["content"])
+            if len(asked) == 1:
+                return json.dumps(dict(slide_1=said)), None
+            if isinstance(second, Exception):
+                raise second
+            return second, None
+
+    state = SimpleNamespace(product_harness=SimpleNamespace(inference=Twice()))
+    tools = SimpleNamespace(app=SimpleNamespace(state=state), clock=datetime.now)
+    call = SimpleNamespace(identifier="a", owner_text="")
+    plan = dict(title="Nước", slides=[bullets("Nước", STAGES)])
+    slide = asyncio.run(deck_shows.with_shows(tools, call, plan))["slides"][0]
+    assert slide["show"] == show and slide["icons"] == NAMES
+    assert len(asked) == 2 and "Icons:" not in asked[1]
+
+
+@pytest.mark.parametrize("name", LIBRARY)
+def test_low_bands_use_their_room_for_readable_text(name):
+    """Six steps were written in 15 points beside a heading field that was half empty."""
+    points = [
+        f"Bước {n}: Dùng giẻ ướt thấm nước xà phòng thoa lên dây dẫn và chỗ nối để kiểm "
+        "tra vị trí xì gas (có bong bóng)."
+        for n in range(1, 7)
+    ]
+    data = deck(LIBRARY[name], [bullets("Các bước xử lý", points, show="steps")])
+    sizes = {
+        run.font.size.pt
+        for shape in data.slides[0].shapes
+        if shape.has_text_frame and "giẻ ướt" in shape.text_frame.text
+        for paragraph in shape.text_frame.paragraphs
+        for run in paragraph.runs
+    }
+    assert min(sizes) >= 16
+
+
+def test_a_text_measured_for_a_rounded_card_stays_in_it():
+    """The corners take room too: "các vùng phụ cận." ran under its card (2026-12-30)."""
+    for name, design in LIBRARY.items():
+        if design["card"]["shape"] != "roundRect":
+            continue
+        points = [
+            "Gần 6.000 tiểu thương và khoảng 1.500 sạp hàng.",
+            "Bán đa dạng: quần áo, vải sợi, giày dép, thời trang.",
+            "Hàng thủ công mỹ nghệ và quà lưu niệm đặc sắc.",
+            "Thực phẩm tươi sống, trái cây và hoa tươi.",
+            "Nơi tập trung hàng hóa của người dân Sài Gòn và các vùng phụ cận.",
+        ]
+        icons = [*NAMES, "leaf", "star"][:5]
+        page = bullets("Mua sắm", points, show="plain", icons=icons)
+        slide = deck(design, [RICH[0], page]).slides[1]
+        cards = [
+            shape
+            for shape in slide.shapes
+            if shape.has_text_frame and shape.text_frame.text in points
+        ]
+        assert cards, name
+        for shape in cards:
+            sides = shape.text_frame._txBody.bodyPr
+            corner = min(shape.width, shape.height) * deck_render.ROUND_INSET
+            if 'prst="roundRect"' not in shape._element.xml:
+                corner = 0
+            assert int(sides.get("rIns")) + corner == pytest.approx(
+                deck_render.PAD, abs=2
+            ), name

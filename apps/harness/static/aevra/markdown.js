@@ -1,3 +1,5 @@
+import { withPlainMath } from "./plain_math.js";
+
 /** Render an escaped Markdown subset (GFM-like) for assistant replies; no raw HTML ever passes through. */
 export function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[char]));
@@ -42,14 +44,15 @@ function inline(text) {
   // Backslash escapes outside code spans become placeholders too and come back as the bare, escaped character.
   const spans = [];
   const literals = [];
-  const masked = esc(text).replace(/[\uE001\uE002]/g, "").replace(/`([^`\n]+)`/g, (_, code) => {
-    spans.push(code);
+  const keep = (kept) => `\uE002${literals.push(kept) - 1}\uE002`;
+  const masked = String(text).replace(/[\uE001-\uE004]/g, "").replace(/`([^`\n]+)`/g, (_, code) => {
+    spans.push(esc(code));
     return `\uE001${spans.length - 1}\uE001`;
-  }).replace(BACKSLASH_ESCAPE, (_, char) => {
-    literals.push(char);
-    return `\uE002${literals.length - 1}\uE002`;
   });
-  return emphasis(masked.replace(FILE_IMAGE, (_, label) => (label.trim() ? `*${label.trim()}*` : "")))
+  // A formula is written in plain characters, and emphasis never applies inside it.
+  const plain = esc(withPlainMath(masked, (formula) => keep(esc(formula))))
+    .replace(BACKSLASH_ESCAPE, (_, char) => keep(char));
+  return emphasis(plain.replace(FILE_IMAGE, (_, label) => (label.trim() ? `*${label.trim()}*` : "")))
     .replace(/\uE001(\d+)\uE001/g, (_, index) => `<code>${spans[index]}</code>`)
     .replace(/\uE002(\d+)\uE002/g, (_, index) => literals[index]);
 }
@@ -132,6 +135,16 @@ function blocks(lines, depth) {
       index += 1;
       current.blocks = (current.blocks || "") + `<pre>${language ? `<span class="code-lang">${esc(language)}</span>` : ""}<code>${esc(code.join("\n"))}</code></pre>`;
       continue;
+    }
+    const shown = line.trim().match(/^(\$\$|\\\[)(.*)$/);
+    if (shown && !line.trim().slice(2).includes(shown[1] === "$$" ? "$$" : "\\]")) {
+      // A formula on lines of its own, between two lines of "$$".
+      const end = shown[1] === "$$" ? "$$" : "\\]";
+      const last = lines.findIndex((next, at) => at > index && next.includes(end));
+      if (last > index && last - index < 30) {
+        lines.splice(index, last - index + 1, lines.slice(index, last + 1).map((part) => part.trim()).join(" "));
+        continue;
+      }
     }
     const fence = line.match(FENCE_OPEN);
     if (fence) {

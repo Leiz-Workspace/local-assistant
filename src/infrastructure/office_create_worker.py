@@ -783,7 +783,9 @@ def build_xlsx(plan):
         widths = {}
         layout = sheet.get("layout")
         titled = not layout and has_titles(sheet)
-        money = money_columns(sheet["rows"], titled)
+        plain = bool(layout and layout.get("plain"))
+        top = layout["header"][0] - 1 if plain else 0
+        money = money_columns(sheet["rows"][top:], titled or plain)
         for row_index, row in enumerate(sheet["rows"], 1):
             header = titled and row_index == 1
             if layout:
@@ -807,9 +809,10 @@ def build_xlsx(plan):
                     if isinstance(cell["value"], str):
                         # Text that is not an allowed formula stays text, even with "=".
                         target.data_type = "s"
-                widths[column_index] = max(
-                    widths.get(column_index, 0), shown_width(cell, formula, header)
-                )
+                if not plain or in_table:
+                    widths[column_index] = max(
+                        widths.get(column_index, 0), shown_width(cell, formula, header)
+                    )
                 if in_table if layout else titled and filled:
                     target.border = grid
                 bold = cell["bold"] or header
@@ -831,6 +834,10 @@ def build_xlsx(plan):
                     figure = type(value) in (int, float) and abs(value) >= 1000
                     if formula is not None or figure:
                         shown = money.get(column_index - 1, shown)
+                if formula is not None and shown in (None, "General", "0"):
+                    # The result is not known here: only a large one is grouped.
+                    shown = shown if shown == "0" else "General"
+                    shown = f"[>=10000]#,##0;[<=-10000]-#,##0;{shown}"
                 if shown:
                     target.number_format = shown
                 elif type(cell["value"]) is int and abs(cell["value"]) >= 10000:
@@ -862,7 +869,8 @@ def build_xlsx(plan):
                     for row in sheet["rows"]
                     if column_index <= len(row)
                 )
-                width = wanted if wraps or layout else max(wanted, width)
+                fixed = wraps or layout and not plain
+                width = wanted if fixed else max(wanted, width)
             worksheet.column_dimensions[get_column_letter(column_index)].width = width
         freeze = sheet["freeze"] or ("A2" if titled else None)
         if freeze:
