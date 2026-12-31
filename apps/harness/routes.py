@@ -8,6 +8,7 @@ import logging
 import os
 import re
 from dataclasses import replace
+from functools import partial
 from datetime import date
 import unicodedata
 from typing import Annotated, Literal
@@ -110,6 +111,8 @@ from src.application.services.mcp_runtime import (
     begin_signaled_turn,
     turn_bindings,
 )
+from src.application.services.unread_passages import without_note
+from src.application.services.context_composer import only_english
 from src.application.services.tool_registry import (
     MAX_CONNECTOR_TOOLS,
     MEMORY_DEFERRED_TEXT,
@@ -577,6 +580,9 @@ class ChatMessage(Contract):
         """Reject whitespace-only turns, which the context composer refuses."""
         if not self.content.strip():
             raise ValueError("empty_message")
+        if self.role == "assistant":
+            # What the filter kept from the model must not come back with an earlier answer.
+            self.content = without_note(self.content)
         return self
 
 
@@ -2610,6 +2616,9 @@ def host_addition(request, answered=True):
     texts = [*(getattr(request.state, "host_texts", None) or ())]
     if answered:
         texts.append(getattr(request.state, "window_note", None))
+        # Last: everything from its first line on is taken out of the next request.
+        if (unread_note := getattr(request.state, "unread_note", None)) is not None:
+            texts.append(unread_note())
     return "\n\n".join(text for text in texts if text)
 
 
@@ -3341,6 +3350,9 @@ async def run_agent_registry(
         request.state.tool_artifacts = created
         # The lyrics of a new song: the route adds them, also when the answer fails (ADR-234).
         request.state.host_texts = getattr(registry, "host_texts", ())
+        # Asked once the answer is there, and never put into it: later checks read the answer.
+        if (unread_note := getattr(registry, "unread_note", None)) is not None:
+            request.state.unread_note = partial(unread_note, not only_english(latest))
 
     async def publish_event(kind, payload):
         """Publish bounded loop events and a safe plan card without exposing prompt/result bodies."""

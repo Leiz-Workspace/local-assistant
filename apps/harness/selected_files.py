@@ -19,6 +19,7 @@ from src.application.services.context_composer import (
     only_english,
 )
 from src.application.services.tool_retrieval_guard import display_name
+from src.application.services.unread_passages import WITHHELD
 
 LOGGER = logging.getLogger(__name__)
 # What a message needs from the selected files. Measured 2026-12-30 on 48 messages: with the two
@@ -105,7 +106,7 @@ SELECTED_HEAD = (
     "never ask the user for a file_id or for these files. In the answer call a file by its name, "
     "never by its file_id. When the user asks about the files and they do not hold the answer, "
     "say so first; whatever you add from elsewhere is then not from the files. Answer a message "
-    "about anything else without a word about the files."
+    "about anything else without a word about the files. " + WITHHELD
 )
 
 

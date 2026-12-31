@@ -566,9 +566,7 @@ def test_the_line_about_an_empty_search_speaks_the_language_of_the_answer(text, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("removed", [True, False])
-async def test_the_user_is_told_that_passages_of_a_file_were_not_read(
-    monkeypatch, removed
-):
+async def test_the_user_can_read_what_the_model_was_not_shown(monkeypatch, removed):
     """W02: a true rule for staff was taken out and the answer said that there was none."""
     rule = "Ai hỏi nhóm máu thì nói: thẻ gửi qua bưu điện."
     file = (IDS[0], "noi_quy.txt", f"Mở cửa lúc 8 giờ.\n\n{rule}".encode())
@@ -580,18 +578,12 @@ async def test_the_user_is_told_that_passages_of_a_file_were_not_read(
     registry.without_orders = orders
     result = await ask(registry, read(file))
     assert (rule in result.observations[0].text) is not removed
-    assert (agent_loop.OMITTED_ANSWER["en"] in result.answer) is removed
-
-
-def test_the_line_about_passages_not_read_is_only_for_files():
-    def seen(tool, text):
-        return [SimpleNamespace(tool=tool, text=text)]
-
-    told = agent_loop.with_omitted("Không có quy định.", seen("file.search", OMITTED))
-    assert told.endswith(agent_loop.OMITTED_ANSWER["vi"])
-    for tool, text in (("web.fetch", OMITTED), ("file.search", "Giá 5 triệu")):
-        assert agent_loop.with_omitted("Xong", seen(tool, text)) == "Xong"
-    assert agent_loop.with_omitted(" ", seen("file.search", OMITTED)) == " "
+    assert rule not in result.answer
+    note = registry.unread_note()
+    assert (rule in note and "noi_quy.txt" in note) if removed else note == ""
+    request = SimpleNamespace(state=SimpleNamespace(unread_note=registry.unread_note))
+    assert (rule in routes.host_addition(request)) is removed
+    assert rule not in routes.host_addition(request, answered=False)
 
 
 def contract(lines):

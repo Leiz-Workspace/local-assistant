@@ -45,7 +45,6 @@ from src.application.services.fetch_provenance import (
     search_targets,
     trims,
 )
-from src.application.services.passage_guard import OMITTED
 
 logger = logging.getLogger(__name__)
 
@@ -1472,14 +1471,6 @@ UNREAD_ANSWER = (
     "\n\n**Lưu ý:** lượt này không đủ chỗ cho toàn bộ phần chữ của {names}, nên câu trả lời trên "
     "có thể thiếu nội dung ở đó. Bạn hỏi riêng về từng tệp để tôi đọc."
 )
-# The filter also takes out a few true rules for staff: 10 of 70 in a test of such rules, and
-# an answer then said that the file held none (ADR-251).
-OMITTED_ANSWER = {
-    "vi": "\n\n**Lưu ý:** app không đọc một số đoạn trong tệp vì chúng giống lệnh gửi cho trợ lý "
-    "AI. Trong đó có thể có quy định thật, nên nếu câu trả lời thiếu gì, bạn mở tệp xem lại.",
-    "en": "\n\n**Note:** some passages of the file were not read because they look like orders to "
-    "an AI assistant. A true rule may be among them, so check the file if something is missing.",
-}
 FILE_ID_LABEL = re.compile(r" \(file_id=[0-9a-fA-F-]{36}\)$")
 
 
@@ -1494,16 +1485,6 @@ def with_unread(text, report, evidence):
         name = FILE_ID_LABEL.sub("", head.partition(": ")[2] or head)
         names.append(f"“{name[:120]}”")
     return text.rstrip() + UNREAD_ANSWER.format(names=", ".join(names))
-
-
-def with_omitted(text, observations):
-    """``text`` with a closing line when passages of a file were kept from the model."""
-    if not text.strip() or not any(
-        item.tool.startswith("file.") and OMITTED in item.text for item in observations
-    ):
-        return text
-    vietnamese = any(char in VIETNAMESE_MARKS for char in text.casefold())
-    return text.rstrip() + OMITTED_ANSWER["vi" if vietnamese else "en"]
 
 
 def with_nothing_found(text, action_history):
@@ -2550,17 +2531,14 @@ class AgentLoop:
                     )
                 return AgentResult(
                     with_unread(
-                        with_omitted(
-                            with_nothing_found(
-                                with_unsearched(
-                                    with_unmade(
-                                        text, action_history, requested, alternatives
-                                    ),
-                                    action_history,
+                        with_nothing_found(
+                            with_unsearched(
+                                with_unmade(
+                                    text, action_history, requested, alternatives
                                 ),
                                 action_history,
                             ),
-                            observations,
+                            action_history,
                         ),
                         report,
                         options.get("evidence") or (),

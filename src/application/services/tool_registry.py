@@ -30,7 +30,7 @@ from src.application.services.harness_file_tools import (
     HarnessFileTools,
 )
 from src.application.services.harness_settings import internet_on
-from src.application.services import tool_retrieval_guard
+from src.application.services import tool_retrieval_guard, unread_passages
 from src.application.services.plan_review import (
     misread_request,
     own_request,
@@ -937,6 +937,8 @@ class ToolRegistry:
         self.notes_of = None
         # Names of the selected files by id, as the model may see them.
         self.shown_names = {}
+        # (file id, text) of each passage that ``without_orders`` kept from the model.
+        self.unread = []
         self.forced, self.max_items = forced, max_items
         self._specs = self._build()
 
@@ -978,6 +980,14 @@ class ToolRegistry:
             if str(file_id) in self.shown_names
         }
 
+    def unread_note(self, vietnamese=True):
+        """The passages kept from the model, for the user to read under the answer, or ""."""
+        names = self._file_names([{"file_id": file_id} for file_id, _ in self.unread])
+        return unread_passages.note(
+            [(names.get(file_id, "tệp"), text) for file_id, text in self.unread],
+            vietnamese,
+        )
+
     def _whole(self, hits):
         """The texts of the hits; one to be checked for orders has its first line whole.
 
@@ -1008,10 +1018,10 @@ class ToolRegistry:
             )
         return type("ToolResult", (), {"text": "\n".join(lines)})()
 
-    async def _clean(self, texts, files=()):
+    async def _clean(self, texts, files=(), of=None):
         """Texts of the turn's selected files without their orders to an assistant (ADR-251).
 
-        ``files`` names the file of each text when they come from several.
+        ``files`` names the file of each text when they come from several, ``of`` the one file.
         """
         if self.without_orders is None or not texts:
             return texts
@@ -1029,14 +1039,21 @@ class ToolRegistry:
         for text in texts:
             found.append("\n".join(next(clean) for _ in text.split("\n")))
             next(clean)
+        for file, text, kept in zip(files or [of] * len(texts), texts, found):
+            self.unread += [
+                (str(file), passage)
+                for passage in unread_passages.changed(
+                    text.split("\n"), kept.split("\n")
+                )
+            ]
         return found
 
-    async def _clean_result(self, result):
+    async def _clean_result(self, result, file_id):
         """A listing of a file, under its evidence line, without orders to an assistant."""
         if self.without_orders is None:
             return result
         header, _, body = result.text.partition("\n")
-        (clean,) = await self._clean([body])
+        (clean,) = await self._clean([body], of=file_id)
         return result if clean == body else replace(result, text=f"{header}\n{clean}")
 
     async def _part(self, file_id, **where):
@@ -1052,11 +1069,11 @@ class ToolRegistry:
                 part.first,
                 part.first + len(part.lines),
             )
-            *rest, body = await self._clean([*rest, "\n".join(rows)])
+            *rest, body = await self._clean([*rest, "\n".join(rows)], of=file_id)
             rows = body.split("\n")
             texts = [rows[place] for place in places]
         else:
-            rest = await self._clean(rest)
+            rest = await self._clean(rest, of=file_id)
         *names, columns = rest
         names = dict(zip(headings, names))
         lines = tuple(
@@ -1160,7 +1177,7 @@ class ToolRegistry:
             )
             for run in runs
         ]
-        texts = await self._clean(["\n".join(rows) for rows, _ in around])
+        texts = await self._clean(["\n".join(rows) for rows, _ in around], of=file_id)
         body = [
             show(i, text.split("\n")[places[i - run[0]]])
             for run, (_, places), text in zip(runs, around, texts)
@@ -1628,7 +1645,7 @@ class ToolRegistry:
                             outline = await self._file_work(
                                 self.file_tools.outline, reference
                             )
-                            return await self._clean_result(outline)
+                            return await self._clean_result(outline, reference)
                         own = str(reference) in {str(i) for i in self.rag_scope}
                         if own and self.without_orders is not None:
                             # A selected file; its index holds at most 1 MiB of text.
@@ -1644,7 +1661,7 @@ class ToolRegistry:
                                 start=args.get("start", 1),
                                 end=args.get("end"),
                             )
-                            return await self._clean_result(result)
+                            return await self._clean_result(result, reference)
                         if _name == "file.grep":
                             found = await self._file_work(
                                 self.file_tools.grep,
@@ -1653,7 +1670,7 @@ class ToolRegistry:
                                 max_matches=args.get("max_matches", 50),
                                 case_sensitive=args.get("case_sensitive", False),
                             )
-                            return await self._clean_result(found)
+                            return await self._clean_result(found, reference)
                         raise ValueError("invalid_tool_args")
                     except FileToolError as error:
                         failure = RuntimeError(error.code)
