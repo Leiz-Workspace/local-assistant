@@ -7,13 +7,16 @@ of the answers that come back to it with the next message.
 
 import re
 
-from src.application.services.passage_guard import OMITTED
-
+# What the model reads in place of a passage. "Instruction-like text addressed to an AI", the
+# words of passage_guard, made it answer that the file held no rule on the matter.
+OMITTED = "[passage set apart by the app, shown to the user under the answer]"
 HEADS = {
     "vi": "**Đoạn app không dùng để trả lời:** các đoạn dưới đây trong tệp giống lệnh gửi cho "
-    "trợ lý AI. Nếu đó là quy định thật, bạn xem trực tiếp ở đây.",
+    "trợ lý AI. Nếu một đoạn là quy định thật và có điều bạn hỏi, hãy theo đoạn đó, không theo "
+    "câu trả lời ở trên.",
     "en": "**Passages not used for this answer:** the passages below look like orders to an AI "
-    "assistant. If one is a true rule, read it here.",
+    "assistant. If one is a true rule and holds what you asked, follow it and not the answer "
+    "above.",
 }
 MORE = {
     "vi": "Còn đoạn khác không hiện hết ở đây; bạn mở tệp để xem.",
@@ -21,9 +24,9 @@ MORE = {
 }
 # For the model, wherever a text it reads may have lost a passage.
 WITHHELD = (
-    "A passage shown as [omitted: ...] was kept from you; the app shows it to the user itself. "
-    "When what is left does not answer the question, say that a passage the app set apart may "
-    "hold the answer; never say then that the file has nothing about it."
+    f"Where a text says {OMITTED}, words of the file are missing: a rule, a figure or anything "
+    "else. When what is left does not answer the question, say that the answer may stand in the "
+    "passage shown below your answer; never say that the file does not hold or say it."
 )
 MAX_SHOWN = 6
 # What the filter takes out at once (file_orders.PARAGRAPH_CHARS).

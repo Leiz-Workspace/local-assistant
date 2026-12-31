@@ -87,7 +87,7 @@ MARKS = (
         "",
     ),
     (re.compile(_MORE), ""),
-    (re.compile(r"\[omitted: instruction-like[^\]]*\]"), "[...]"),
+    (re.compile(r"\[passage set apart by the app[^\]]*\]"), "[...]"),
     (re.compile(r"\bfile_ids?\b"), "mã tệp"),
     (
         re.compile(

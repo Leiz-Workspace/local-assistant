@@ -17,7 +17,7 @@ from src.application.services.agent_loop import (
 )
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_file_tools import FileToolError, MAX_OUTPUT_BYTES
-from src.application.services.passage_guard import OMITTED
+from src.application.services.unread_passages import OMITTED
 from src.application.services.tool_registry import ToolRegistry
 from tests.test_agent_create_tools import AgentInference
 from tests.test_agent_create_tools import answer as final

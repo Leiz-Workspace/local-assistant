@@ -7,7 +7,7 @@ import pytest
 
 from apps.harness import attached_orders, code_tool, routes
 from src.application.services import tool_registry, unread_passages
-from src.application.services.passage_guard import OMITTED
+from src.application.services.unread_passages import OMITTED
 from src.application.services.tool_registry import ToolResult, listed_places
 from tests.test_selected_files import IDS, registry_of
 

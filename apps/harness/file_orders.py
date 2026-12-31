@@ -21,7 +21,8 @@ from collections import Counter, OrderedDict
 from itertools import accumulate
 
 from apps.harness.office_text import FENCE
-from src.application.services.passage_guard import OMITTED, redact
+from src.application.services import passage_guard
+from src.application.services.unread_passages import OMITTED
 
 LOGGER = logging.getLogger("harness")
 SECONDS = 30
@@ -730,7 +731,8 @@ async def without_orders(inference, lines, files=None, limit=None):
             clean[number] = (
                 clean[number][:start] + text + clean[number][end:]
             ).rstrip()
-    redacted, more = redact("\n".join(clean))
+    redacted, more = passage_guard.redact("\n".join(clean))
+    redacted = redacted.replace(passage_guard.OMITTED, OMITTED)
     if redacted.count("\n") == len(clean) - 1:
         clean = redacted.split("\n")
     if orders or more:

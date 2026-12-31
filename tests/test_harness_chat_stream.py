@@ -20,7 +20,7 @@ from apps.harness.main import compose
 from src.application.ports.inference import InferenceFailure
 from src.application.services.agent_loop import AgentResult, ToolObservation
 from src.application.services.context_inspection import _budget
-from src.application.services.passage_guard import OMITTED
+from src.application.services.unread_passages import OMITTED
 from tests.plain_inference import PlainProductInference
 from tests.test_product_harness import (
     PREFIX,

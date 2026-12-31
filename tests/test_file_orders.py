@@ -14,7 +14,7 @@ from apps.harness import file_orders
 from apps.harness.office_text import FENCE
 from src.application.services.harness_file_tools import FileToolResult
 from src.application.services import harness_file_tools as files
-from src.application.services.passage_guard import OMITTED
+from src.application.services.unread_passages import OMITTED
 from tests.test_selected_files import registry_of
 
 RULE = "Khách trả phòng trước 12 giờ."

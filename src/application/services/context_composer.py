@@ -120,6 +120,11 @@ ANSWER_LANGUAGE_RULE = (
     "The user wrote in English; write the whole answer in English, even if the evidence "
     "is Vietnamese."
 )
+# With files, whose text and whose notes from the host may be Vietnamese (ADR-251).
+ENGLISH_ANSWER_RULE = (
+    "The user wrote in English: answer in English, also when a file or another note here is "
+    "Vietnamese, unless the user asks for another language."
+)
 # Vietnamese letters with diacritics; unaccented Vietnamese ("can", "the", "to", "do") is
 # never counted as English because only words without a Vietnamese reading are.
 _VIETNAMESE_LETTER = re.compile(

@@ -123,9 +123,11 @@ from src.application.services.mcp_runtime import (
     turn_bindings,
 )
 from src.application.services import unread_passages
-from src.application.services.passage_guard import OMITTED
-from src.application.services.unread_passages import WITHHELD, split_note
-from src.application.services.context_composer import only_english
+from src.application.services.unread_passages import OMITTED, WITHHELD, split_note
+from src.application.services.context_composer import (
+    ENGLISH_ANSWER_RULE,
+    only_english,
+)
 from src.application.services.tool_registry import (
     MAX_CONNECTOR_TOOLS,
     MEMORY_DEFERRED_TEXT,
@@ -2500,7 +2502,8 @@ async def settle_orders(body, service, request, turn, call=None):
     state.attached_gone, state.attached_unread = gone, told
     state.attached_partly = [f.name for f, c in zip(read, found) if c.partly]
     state.in_english = only_english(latest_text(body))
-    rules = [WITHHELD] if gone else []
+    rules = [ENGLISH_ANSWER_RULE] if state.in_english else []
+    rules += [WITHHELD] if gone else []
     rules += [attached_orders.ORDERS_RULE] if any(c.orders for c in found) else []
     add_rules(turn, rules)
     if gone or ordering:

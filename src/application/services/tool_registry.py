@@ -38,7 +38,7 @@ from src.application.services.earlier_files import (
 from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
 from src.application.services.harness_settings import internet_on
 from src.application.services import tool_retrieval_guard, unread_passages
-from src.application.services.passage_guard import OMITTED
+from src.application.services.unread_passages import OMITTED
 from src.application.services.plan_review import (
     misread_request,
     own_request,

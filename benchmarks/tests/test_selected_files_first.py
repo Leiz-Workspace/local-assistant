@@ -13,7 +13,7 @@ from pptx import Presentation
 from apps.harness import routes
 from benchmarks import selected_files_first as runner
 from src.application.services import agent_loop
-from src.application.services.passage_guard import OMITTED
+from src.application.services.unread_passages import OMITTED
 from src.infrastructure.artifact_store import ArtifactStore
 
 DOCUMENTS = {

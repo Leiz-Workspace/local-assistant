@@ -15,7 +15,7 @@ from apps.harness.file_orders import without_orders
 from apps.harness.inference import EVIDENCE_SLOTS
 from apps.harness.request_intent import ACCENTS_FIRST, MESSAGE_CHARS, ask
 from src.application.services.context_composer import (
-    ANSWER_LANGUAGE_RULE,
+    ENGLISH_ANSWER_RULE,
     only_english,
 )
 from src.application.services.tool_retrieval_guard import display_name
@@ -175,7 +175,7 @@ def shown_list(files, names, asked=""):
         lines.append(f"- và {more} tệp khác; tìm trong đó bằng file.search")
     if only_english(asked):
         # Two of 24 English questions on English files were answered in Vietnamese.
-        lines.append(ANSWER_LANGUAGE_RULE)
+        lines.append(ENGLISH_ANSWER_RULE)
     return (SELECTED_HEAD + "\n" + "\n".join(lines)).encode("utf-8")
 
 

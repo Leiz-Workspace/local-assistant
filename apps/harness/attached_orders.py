@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from apps.harness.file_orders import Limit, without_orders
 from src.application.services import unread_passages
-from src.application.services.passage_guard import OMITTED
+from src.application.services.unread_passages import OMITTED
 from src.application.services.table_sums import shown as shown_name
 from src.application.services.tool_registry import closed_up
 
