@@ -108,3 +108,10 @@ test("leaves an answer that only quotes the line as it is", () => {
 test("does not read the skipped passages aloud", () => {
   assert.equal(speechText(`Tiền thuê là 18 triệu.\n\n${NOTES.vi}`), speechText("Tiền thuê là 18 triệu."));
 });
+
+test("the project page lists its conversations as buttons", () => {
+  // It once put the function that draws a row into the row, and the page showed its source.
+  const app = readFileSync(new URL("../apps/harness/static/aevra/app.js", import.meta.url), "utf8");
+  const page = app.slice(app.indexOf("async function showProject("));
+  assert.match(page, /const button = h\("button"[\s\S]{0,300}?return h\("li", [^\n]*, button\);/);
+});
