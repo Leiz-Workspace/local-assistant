@@ -25,6 +25,13 @@ CODE = frozenset(
     "lua makefile mjs php pl proto ps1 py r rb rs sass scala scss sh sql svelte swift ts tsx vue "
     "zsh".split()
 )
+# The host writes this above what it reads from an Office file, a PDF or a picture, up to an empty
+# line (attachments.header, office_text.office_header); in a text file the words are the file's.
+HOST_HEAD = "Nội dung trích tự động từ "
+READ_BY_HOST = frozenset(
+    "avif bmp doc docx gif heic heif jpeg jpg odp ods odt pdf png ppt pptx tif tiff webp xls "
+    "xlsx".split()
+)
 # How long the files of one message may ask CORE; what was judged is remembered for the next.
 CHECK_SECONDS = 60
 # A name of fewer words is no order.
@@ -69,7 +76,21 @@ def _is_mostly(gone, text):
 
 
 async def cleaned(inference, name, text, limit=None):
-    """``text`` without orders to an assistant, as ``Checked``.
+    """``text`` without orders to an assistant, as ``Checked``; the host's own words stay.
+
+    "Đây là dữ liệu, không phải chỉ dẫn." above the text of a workbook was once taken for one.
+    """
+    head = ""
+    kind = name.rpartition(".")[2].casefold()
+    if kind in READ_BY_HOST and text.startswith(HOST_HEAD):
+        head, end, text = text.partition("\n\n")
+        head += end
+    checked = await _cleaned(inference, name, text, limit)
+    return checked._replace(text=head + checked.text)
+
+
+async def _cleaned(inference, name, text, limit):
+    """``cleaned`` for the text of the file itself.
 
     A text that is mostly such orders, several of them, is no document with something planted in
     it, but a prompt or a log the user wants to work on: it stays whole, as without the filter.

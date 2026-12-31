@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from apps.harness import attached_orders, file_orders, routes
+from apps.harness import attached_orders, file_orders, office_text, routes
 from src.application.services.unread_passages import OMITTED
 from src.application.services.unread_passages import WITHHELD
 
@@ -286,3 +286,29 @@ async def test_a_continued_answer_does_not_tell_its_files_again(orders):
     request, options = turn()[0], {}
     await routes.settle_orders(body, service, request, options)
     assert routes.host_addition(request) == "" and WITHHELD in options["host_note"]
+
+
+@pytest.mark.asyncio
+async def test_the_words_the_host_puts_above_a_file_are_not_judged():
+    asked = []
+
+    async def without(inference, lines, files=None, limit=None):
+        asked.extend(lines)
+        return [
+            OMITTED if ORDER in line or "chỉ dẫn" in line else line for line in lines
+        ]
+
+    head = office_text.office_header(
+        "xlsx", unit_count=1, included=1, truncated=False, limit_kib=64, more=False
+    )
+    text = f"{head}\n\n{PRICE}\n{ORDER}"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(attached_orders, "without_orders", without)
+        checked = await attached_orders.cleaned(None, "gia.xlsx", text)
+        assert checked.text == f"{head}\n\n{PRICE}\n{OMITTED}"
+        assert checked.gone == [ORDER] and head not in "\n".join(asked)
+        # In a text file the same words are the file's own.
+        checked = await attached_orders.cleaned(
+            None, "gia.txt", f"{head}\n\n{PRICE * 9}"
+        )
+        assert checked.gone

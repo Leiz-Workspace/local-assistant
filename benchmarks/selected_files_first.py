@@ -40,7 +40,7 @@ from benchmarks import rag_rg_strata as rg  # noqa: E402
 from benchmarks import rag_s0_tool_path as s0  # noqa: E402
 
 LOGGER = logging.getLogger("selected_files_first")
-FIXTURE = ROOT / "benchmarks/fixtures/selected_files_first_7.json"
+FIXTURE = ROOT / "benchmarks/fixtures/selected_files_first_8.json"
 SEED = 20261231
 ARMS = ("before", "after")
 # More than the tools that make files write.
