@@ -71,7 +71,9 @@ PICK_TASK = (
     "Host task: the user asks for a Word file. Choose the template made for exactly this kind "
     "of written work. Reply with one JSON object.\n"
     "words: “given” when the text itself is already in the request or in an earlier reply and "
-    "only has to be put into a file, else “new”.\n"
+    "only has to be put into a file, or when the file is made from something the user has: a "
+    "file, scan, picture or letter (“tệp này”, “bản quét này”, “ảnh này”) to sum up, report on "
+    "or convert; else “new”.\n"
     "template: one id of the list. Answer “"
     + OTHER
     + "” for anything else: a report, plan, contract, application, minutes, official letter, "

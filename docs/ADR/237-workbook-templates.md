@@ -134,4 +134,6 @@ Một yêu cầu sổ S2c-HKD (năm khoản chi) cho thấy bốn lỗi; đã s�
 
 Đo trên hai yêu cầu, 10 khoản chi: đúng nhóm 1/10 trước khi sửa, 10/10 sau khi sửa và ghi rõ "thuê mặt bằng" vào tên nhóm. Hai yêu cầu này cũng là câu dùng để sửa, không phải phép thử độc lập.
 
+Cùng đợt này, phần chọn mẫu bài viết Word cũng được sửa: câu "Tóm tắt bản quét này thành báo cáo ngắn" ra mẫu báo cáo thí nghiệm. Câu hỏi chọn mẫu nay nói rõ tệp làm từ tệp, ảnh, bản quét của người dùng thì không dùng mẫu bài viết; mã mẫu tự giới thiệu đổi thành `tu-gioi-thieu` vì mã cũ kéo cả câu "bài giới thiệu sách" về nó. Đo 16 câu trước khi sửa: đúng 12; 23 câu sau khi sửa (16 câu đó và 7 câu mới): đúng 23.
+
 Mã 411 vẫn là ô nhập: Thông tư chỉ yêu cầu 411 = 411a + 411b với công ty cổ phần. Tệp Excel tạo mới dùng Times New Roman như Word và slide (yêu cầu của chủ dự án); tệp người dùng gửi lên giữ font của nó.
