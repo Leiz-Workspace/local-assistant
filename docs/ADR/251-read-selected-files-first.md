@@ -85,7 +85,7 @@ Dòng thường bị mất ở hai bộ cuối gần như chỉ nằm trong tài
 - Đọc tệp xong thì lượt đó không còn tìm web, mở trang web, ghi nhớ hay dùng ứng dụng kết nối. Chữ tìm web lấy từ tin nhắn, trước khi đọc tệp.
 - Nhật ký chỉ ghi loại nhu cầu và số lượng, không ghi tên tệp hay nội dung.
 
-**Giới hạn đã biết:** tài liệu kể về chính một trợ lý (nhật ký chat, thông số, câu mẫu) có thể mất vài dòng; chỗ bỏ được ghi rõ. Ba bảng toàn số đọc cùng lúc thì mỗi bảng chỉ vừa phần đầu, và kết quả ghi là còn tiếp. Tệp vừa đính kèm vừa nằm trong phạm vi thì phần chữ đi theo đường đính kèm không qua bộ lọc này. Tệp có hơn 4 MiB chữ chỉ đọc được 4 MiB đầu, và kết quả ghi rõ điều đó.
+**Giới hạn đã biết:** tài liệu kể về chính một trợ lý (nhật ký chat, thông số, câu mẫu) có thể mất vài dòng; chỗ bỏ được ghi rõ. Ba bảng toàn số đọc cùng lúc thì mỗi bảng chỉ vừa phần đầu, và kết quả ghi là còn tiếp. Tệp có hơn 4 MiB chữ chỉ đọc được 4 MiB đầu, và kết quả ghi rõ điều đó.
 
 ### 3.3 Tệp đính kèm trong chat
 
