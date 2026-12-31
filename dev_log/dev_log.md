@@ -10483,3 +10483,12 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - số người dùng nêu mà chưa ghi được thì nói rõ;
   - xin soạn biên bản, đơn, giấy mời có mẫu riêng thì ra tệp Word;
   - câu trả lời gọi đúng tên màu và giữ kiểu viết hoa của tiêu đề.
+
+## 2026-12-31 — Mẫu kế toán, giáo án so với bản gốc; Excel dùng Times New Roman
+
+- **Tải bản gốc** (chủ dự án yêu cầu): Thông tư 99/2025/TT-BTC và 152/2025/TT-BTC từ Công báo, Công văn 2345/BGDĐT-GDTH từ trang một trường học. Lưu ngoài kho mã, tại `~/Backups/van-ban-goc-2026-12-31`.
+- **Kết quả:** mã chỉ tiêu, tên cột đều khớp; sửa người ký, sổ S2c-HKD và S2d-HKD (ADR-237 mục 8). Khung giáo án tiểu học khớp Phụ lục 3.
+- **Hộ tịch và thể thức:** chưa có mẫu mới (ADR-232 mục 6).
+- **Font Excel:** Times New Roman cho ô, kiểu mặc định và biểu đồ.
+- **Lỗi harness tìm được khi thử:** model không được xem lựa chọn của các cột thả xuống nên chọn mò; tiền bị đọc thành tỷ lệ; tháng bị đọc thành ngày; diễn giải nằm nhầm ở cột số hiệu. Đã sửa cho mọi mẫu Excel (ADR-237 mục 8).
+- **Test:** 67 tệp test liên quan, 4.956 đạt, 22 bỏ qua.

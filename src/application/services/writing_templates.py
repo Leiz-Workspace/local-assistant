@@ -1260,7 +1260,7 @@ def clean_answer(template, raw, source):
 
 # Works read out or sent in the user's own name: what they tell must be true.
 OWN_WORDS = {
-    "bai-gioi-thieu-ban-than",
+    "tu-gioi-thieu",
     "bai-phat-bieu",
     "bai-thu-hoach",
     "dieu-van",

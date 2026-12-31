@@ -13,7 +13,7 @@
    "basis": [
     "Thông tư 99/2025/TT-BTC"
    ],
-   "check": "đối chiếu tên và mã chỉ tiêu với Phụ lục của Thông tư 99/2025/TT-BTC trước khi nộp.",
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức.",
    "sheets": [
     {
      "id": "ts",
@@ -36,9 +36,9 @@
       "Chỉ tiêu có dấu (*) ghi bằng số âm."
      ],
      "signs": [
-      "Người lập biểu",
+      "Người lập",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
@@ -914,14 +914,14 @@
        },
        {
         "cells": {
-         "chi_tieu": "- Trong đó: Cổ phiếu phổ thông có quyền biểu quyết",
+         "chi_tieu": "- Cổ phiếu phổ thông có quyền biểu quyết",
          "ma_so": "411a"
         },
         "id": "411a"
        },
        {
         "cells": {
-         "chi_tieu": "- Trong đó: Cổ phiếu ưu đãi",
+         "chi_tieu": "- Cổ phiếu ưu đãi",
          "ma_so": "411b"
         },
         "id": "411b"
@@ -1031,7 +1031,7 @@
    "basis": [
     "Thông tư 99/2025/TT-BTC"
    ],
-   "check": "đối chiếu tên và mã chỉ tiêu với Phụ lục của Thông tư 99/2025/TT-BTC trước khi nộp.",
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức.",
    "sheets": [
     {
      "id": "kq",
@@ -1046,9 +1046,9 @@
       "(*) Chỉ áp dụng tại công ty cổ phần."
      ],
      "signs": [
-      "Người lập biểu",
+      "Người lập",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
@@ -1264,7 +1264,7 @@
    "basis": [
     "Thông tư 99/2025/TT-BTC"
    ],
-   "check": "đối chiếu tên và mã chỉ tiêu với Phụ lục của Thông tư 99/2025/TT-BTC trước khi nộp.",
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức.",
    "sheets": [
     {
      "id": "tt",
@@ -1279,9 +1279,9 @@
       "Các khoản tiền chi ghi bằng số âm."
      ],
      "signs": [
-      "Người lập biểu",
+      "Người lập",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
@@ -1555,7 +1555,7 @@
    "basis": [
     "Thông tư 99/2025/TT-BTC"
    ],
-   "check": "đối chiếu tên và mã chỉ tiêu với Phụ lục của Thông tư 99/2025/TT-BTC trước khi nộp.",
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức.",
    "sheets": [
     {
      "id": "tt",
@@ -1570,9 +1570,9 @@
       "Các khoản tiền chi ghi bằng số âm."
      ],
      "signs": [
-      "Người lập biểu",
+      "Người lập",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
@@ -1627,7 +1627,7 @@
        },
        {
         "cells": {
-         "chi_tieu": "2. Điều chỉnh: Khấu hao TSCĐ và BĐSĐT",
+         "chi_tieu": "2. Điều chỉnh cho các khoản: Khấu hao TSCĐ và BĐSĐT",
          "ma_so": "02"
         },
         "id": "02"
@@ -1918,7 +1918,7 @@
    "basis": [
     "Thông tư 99/2025/TT-BTC"
    ],
-   "check": "đối chiếu tên và mã chỉ tiêu với Phụ lục của Thông tư 99/2025/TT-BTC trước khi nộp.",
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức.",
    "sheets": [
     {
      "id": "ts",
@@ -1941,9 +1941,9 @@
       "Chỉ tiêu có dấu (*) ghi bằng số âm."
      ],
      "signs": [
-      "Người lập biểu",
+      "Người lập",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
@@ -2819,14 +2819,14 @@
        },
        {
         "cells": {
-         "chi_tieu": "- Trong đó: Cổ phiếu phổ thông có quyền biểu quyết",
+         "chi_tieu": "- Cổ phiếu phổ thông có quyền biểu quyết",
          "ma_so": "411a"
         },
         "id": "411a"
        },
        {
         "cells": {
-         "chi_tieu": "- Trong đó: Cổ phiếu ưu đãi",
+         "chi_tieu": "- Cổ phiếu ưu đãi",
          "ma_so": "411b"
         },
         "id": "411b"
@@ -2935,9 +2935,9 @@
       "(*) Chỉ áp dụng tại công ty cổ phần."
      ],
      "signs": [
-      "Người lập biểu",
+      "Người lập",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
@@ -3160,9 +3160,9 @@
       "Các khoản tiền chi ghi bằng số âm."
      ],
      "signs": [
-      "Người lập biểu",
+      "Người lập",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
@@ -3219,7 +3219,7 @@
        },
        {
         "cells": {
-         "chi_tieu": "2. Điều chỉnh: Khấu hao TSCĐ và BĐSĐT",
+         "chi_tieu": "2. Điều chỉnh cho các khoản: Khấu hao TSCĐ và BĐSĐT",
          "ma_so": "02"
         },
         "id": "02"
@@ -3533,13 +3533,14 @@
      "signs": [
       "Người ghi sổ",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
        "key": "ngay_gs",
        "title": "Ngày, tháng ghi sổ",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "so_ct",
@@ -3552,7 +3553,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -3599,7 +3601,7 @@
      }
     }
    ],
-   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức."
   },
   {
    "id": "dinh-khoan",
@@ -3774,13 +3776,14 @@
      "signs": [
       "Người ghi sổ",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
        "key": "ngay_gs",
        "title": "Ngày, tháng ghi sổ",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "so_ct",
@@ -3793,7 +3796,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -3842,7 +3846,7 @@
      }
     }
    ],
-   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức."
   },
   {
    "id": "can-doi-phat-sinh",
@@ -3878,9 +3882,9 @@
       }
      ],
      "signs": [
-      "Người lập biểu",
+      "Người ghi sổ",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "notes": [
       "Bảng in sẵn các tài khoản thường dùng; thêm dòng khi đơn vị có tài khoản khác."
@@ -4174,7 +4178,7 @@
      }
     }
    ],
-   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức."
   },
   {
    "id": "so-quy-tien-mat",
@@ -4222,20 +4226,22 @@
       }
      ],
      "signs": [
-      "Thủ quỹ",
+      "Người ghi sổ",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
        "key": "ngay_gs",
        "title": "Ngày, tháng ghi sổ",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "ngay_ct",
        "title": "Ngày, tháng chứng từ",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "pt",
@@ -4288,7 +4294,7 @@
      }
     }
    ],
-   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức."
   },
   {
    "id": "so-tien-gui",
@@ -4339,13 +4345,14 @@
      "signs": [
       "Người ghi sổ",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
        "key": "ngay_gs",
        "title": "Ngày, tháng ghi sổ",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "so_ct",
@@ -4358,7 +4365,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -4403,7 +4411,7 @@
      }
     }
    ],
-   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức."
   },
   {
    "id": "so-chi-tiet-vat-lieu",
@@ -4452,7 +4460,7 @@
      "signs": [
       "Người ghi sổ",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
@@ -4466,7 +4474,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -4548,7 +4557,7 @@
      }
     }
    ],
-   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức."
   },
   {
    "id": "tong-hop-vat-lieu",
@@ -4572,7 +4581,7 @@
      "signs": [
       "Người ghi sổ",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
@@ -4623,7 +4632,7 @@
      }
     }
    ],
-   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức."
   },
   {
    "id": "so-tai-san-co-dinh",
@@ -4647,7 +4656,7 @@
      "signs": [
       "Người ghi sổ",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
@@ -4666,7 +4675,8 @@
        "key": "ngay_ct",
        "title": "Ngày tháng",
        "kind": "date",
-       "group": "Ghi tăng TSCĐ"
+       "group": "Ghi tăng TSCĐ",
+       "typed": true
       },
       {
        "key": "ten",
@@ -4752,7 +4762,7 @@
      }
     }
    ],
-   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức."
   },
   {
    "id": "khau-hao",
@@ -5024,13 +5034,14 @@
      "signs": [
       "Người ghi sổ",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
        "key": "ngay_gs",
        "title": "Ngày, tháng ghi sổ",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "so_ct",
@@ -5043,7 +5054,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -5096,7 +5108,7 @@
      }
     }
    ],
-   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức."
   },
   {
    "id": "so-chi-tiet-ban-hang",
@@ -5155,13 +5167,14 @@
      "signs": [
       "Người ghi sổ",
       "Kế toán trưởng",
-      "Giám đốc"
+      "Người đại diện theo pháp luật"
      ],
      "columns": [
       {
        "key": "ngay_gs",
        "title": "Ngày, tháng ghi sổ",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "so_ct",
@@ -5174,7 +5187,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -5223,7 +5237,7 @@
       },
       {
        "key": "giam",
-       "title": "Chiết khấu, giảm giá, hàng bán bị trả lại",
+       "title": "Chiết khấu thương mại, giảm giá, hàng bán bị trả lại",
        "kind": "money",
        "width": 18,
        "group": "Các khoản tính trừ",
@@ -5235,7 +5249,7 @@
      }
     }
    ],
-   "check": "đối chiếu tên và thứ tự các cột với phụ lục của Thông tư 99/2025/TT-BTC trước khi dùng làm sổ chính thức."
+   "check": "mẫu đã so với phụ lục của Thông tư 99/2025/TT-BTC đăng Công báo; kế toán soát lại số liệu trước khi nộp hoặc dùng làm sổ chính thức."
   },
   {
    "id": "doi-chieu-cong-no",

@@ -12,7 +12,7 @@
    "basis": [
     "Thông tư 152/2025/TT-BTC"
    ],
-   "check": "đối chiếu tên cột và tỷ lệ thuế của ngành nghề với Thông tư 152/2025/TT-BTC và cơ quan thuế trước khi dùng làm sổ chính thức.",
+   "check": "mẫu đã so với Thông tư 152/2025/TT-BTC đăng Công báo; kiểm tra tỷ lệ, thuế suất của ngành nghề với cơ quan thuế.",
    "sheets": [
     {
      "id": "dt",
@@ -23,7 +23,8 @@
      "inputs": [
       {
        "key": "ho",
-       "label": "Hộ, cá nhân kinh doanh"
+       "label": "Hộ, cá nhân kinh doanh",
+       "hint": "the name of the shop or its owner, such as “Quán phở Hòa”"
       },
       {
        "key": "mst",
@@ -32,17 +33,22 @@
       {
        "key": "dc",
        "label": "Địa chỉ"
+      },
+      {
+       "key": "noi",
+       "label": "Địa điểm kinh doanh",
+       "hint": "a street, market or town, never the name of the shop"
       }
      ],
      "signs": [
-      "Người lập biểu",
-      "Người đại diện hộ kinh doanh"
+      "Người đại diện hộ kinh doanh, cá nhân kinh doanh"
      ],
      "columns": [
       {
        "key": "ngay",
        "title": "Ngày, tháng",
-       "kind": "date"
+       "kind": "date",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -59,7 +65,10 @@
      ],
      "rows": {
       "open": 25
-     }
+     },
+     "notes": [
+      "Đơn vị tính: đồng."
+     ]
     }
    ]
   },
@@ -74,7 +83,7 @@
    "basis": [
     "Thông tư 152/2025/TT-BTC"
    ],
-   "check": "đối chiếu tên cột và tỷ lệ thuế của ngành nghề với Thông tư 152/2025/TT-BTC và cơ quan thuế trước khi dùng làm sổ chính thức.",
+   "check": "mẫu đã so với Thông tư 152/2025/TT-BTC đăng Công báo; kiểm tra tỷ lệ, thuế suất của ngành nghề với cơ quan thuế.",
    "sheets": [
     {
      "id": "dt",
@@ -85,7 +94,8 @@
      "inputs": [
       {
        "key": "ho",
-       "label": "Hộ, cá nhân kinh doanh"
+       "label": "Hộ, cá nhân kinh doanh",
+       "hint": "the name of the shop or its owner, such as “Quán phở Hòa”"
       },
       {
        "key": "mst",
@@ -94,6 +104,11 @@
       {
        "key": "dc",
        "label": "Địa chỉ"
+      },
+      {
+       "key": "noi",
+       "label": "Địa điểm kinh doanh",
+       "hint": "a street, market or town, never the name of the shop"
       },
       {
        "key": "nganh",
@@ -129,10 +144,10 @@
       }
      ],
      "signs": [
-      "Người lập biểu",
-      "Người đại diện hộ kinh doanh"
+      "Người đại diện hộ kinh doanh, cá nhân kinh doanh"
      ],
      "notes": [
+      "Đơn vị tính: đồng.",
       "Mỗi ngành nghề có tỷ lệ thuế riêng: chép bảng này sang một trang khác cho từng ngành nghề."
      ],
      "columns": [
@@ -147,7 +162,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -179,7 +195,7 @@
    "basis": [
     "Thông tư 152/2025/TT-BTC"
    ],
-   "check": "đối chiếu tên cột và tỷ lệ thuế của ngành nghề với Thông tư 152/2025/TT-BTC và cơ quan thuế trước khi dùng làm sổ chính thức.",
+   "check": "mẫu đã so với Thông tư 152/2025/TT-BTC đăng Công báo; kiểm tra tỷ lệ, thuế suất của ngành nghề với cơ quan thuế.",
    "sheets": [
     {
      "id": "dt",
@@ -190,7 +206,8 @@
      "inputs": [
       {
        "key": "ho",
-       "label": "Hộ, cá nhân kinh doanh"
+       "label": "Hộ, cá nhân kinh doanh",
+       "hint": "the name of the shop or its owner, such as “Quán phở Hòa”"
       },
       {
        "key": "mst",
@@ -199,6 +216,11 @@
       {
        "key": "dc",
        "label": "Địa chỉ"
+      },
+      {
+       "key": "noi",
+       "label": "Địa điểm kinh doanh",
+       "hint": "a street, market or town, never the name of the shop"
       },
       {
        "key": "nganh",
@@ -223,8 +245,7 @@
       }
      ],
      "signs": [
-      "Người lập biểu",
-      "Người đại diện hộ kinh doanh"
+      "Người đại diện hộ kinh doanh, cá nhân kinh doanh"
      ],
      "columns": [
       {
@@ -238,7 +259,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -255,10 +277,14 @@
      ],
      "rows": {
       "open": 20
-     }
+     },
+     "notes": [
+      "Đơn vị tính: đồng.",
+      "Mỗi ngành nghề có tỷ lệ thuế riêng: chép bảng này sang một trang khác cho từng ngành nghề."
+     ]
     },
     {
-     "id": "cp",
+     "id": "tn",
      "name": "S2c-HKD",
      "title": "SỔ CHI TIẾT DOANH THU, CHI PHÍ",
      "period": "Kỳ kê khai: ...",
@@ -268,35 +294,134 @@
        "key": "ts",
        "label": "Thuế suất thuế TNCN",
        "kind": "percent"
-      },
-      {
-       "key": "dt",
-       "label": "Doanh thu trong kỳ (lấy từ S2b)",
-       "kind": "money",
-       "formula": "{dt!tien:sum}"
       }
      ],
-     "totals": [
-      {
-       "label": "Tổng chi phí hợp lý (2)",
-       "sums": true
-      },
-      {
-       "label": "Chênh lệch (3) = (1) - (2)",
-       "cells": {
-        "tien": "{$dt}-{tien:sum}"
-       }
-      },
-      {
-       "label": "Thuế TNCN phải nộp (4) = (3) x thuế suất",
-       "cells": {
-        "tien": "ROUND(MAX(0,{$dt}-{tien:sum})*{$ts},0)"
-       }
-      }
+     "notes": [
+      "Đơn vị tính: đồng.",
+      "Các dòng chi phí tự cộng từ trang Chi phí từng khoản; khoản chưa chọn nhóm được tính vào mục e."
      ],
      "signs": [
-      "Người lập biểu",
-      "Người đại diện hộ kinh doanh"
+      "Người đại diện hộ kinh doanh, cá nhân kinh doanh"
+     ],
+     "columns": [
+      {
+       "key": "so_ct",
+       "title": "Số hiệu",
+       "kind": "short",
+       "width": 12,
+       "group": "Chứng từ",
+       "ask": false
+      },
+      {
+       "key": "ngay_ct",
+       "title": "Ngày, tháng",
+       "kind": "date",
+       "group": "Chứng từ",
+       "ask": false
+      },
+      {
+       "key": "dien_giai",
+       "title": "Diễn giải",
+       "width": 56,
+       "ask": false
+      },
+      {
+       "key": "tien",
+       "title": "Số tiền",
+       "kind": "money",
+       "width": 20,
+       "by_row": true
+      }
+     ],
+     "rows": {
+      "fixed": [
+       {
+        "cells": {
+         "dien_giai": "1. Doanh thu bán hàng hóa, dịch vụ"
+        },
+        "id": "r1",
+        "sum": "{dt!tien:sum}",
+        "bold": true
+       },
+       {
+        "cells": {
+         "dien_giai": "2. Chi phí hợp lý"
+        },
+        "id": "r2",
+        "sum": "SUM([a]:[e])",
+        "bold": true
+       },
+       {
+        "cells": {
+         "dien_giai": "a) Chi phí nguyên liệu, vật liệu, nhiên liệu, năng lượng, hàng hóa sử dụng vào sản xuất, kinh doanh"
+        },
+        "id": "a",
+        "sum": "SUMIF({cp!nhom:all},\"a) Nguyên vật liệu và hàng hóa\",{cp!tien:all})"
+       },
+       {
+        "cells": {
+         "dien_giai": "b) Chi phí tiền lương, tiền công, các khoản phụ cấp, bảo hiểm bắt buộc và các khoản chi trả cho người lao động"
+        },
+        "id": "b",
+        "sum": "SUMIF({cp!nhom:all},\"b) Tiền lương và bảo hiểm\",{cp!tien:all})"
+       },
+       {
+        "cells": {
+         "dien_giai": "c) Chi phí khấu hao tài sản cố định phục vụ sản xuất, kinh doanh (nếu có)"
+        },
+        "id": "c",
+        "sum": "SUMIF({cp!nhom:all},\"c) Khấu hao tài sản cố định\",{cp!tien:all})"
+       },
+       {
+        "cells": {
+         "dien_giai": "d) Chi phí dịch vụ mua ngoài như điện, nước, điện thoại, internet, vận chuyển, thuê tài sản, sửa chữa, bảo dưỡng"
+        },
+        "id": "d",
+        "sum": "SUMIF({cp!nhom:all},\"d) Thuê mặt bằng / điện nước / dịch vụ mua ngoài\",{cp!tien:all})"
+       },
+       {
+        "cells": {
+         "dien_giai": "đ) Chi phí trả lãi tiền vay vốn sản xuất, kinh doanh"
+        },
+        "id": "dd",
+        "sum": "SUMIF({cp!nhom:all},\"đ) Lãi tiền vay\",{cp!tien:all})"
+       },
+       {
+        "cells": {
+         "dien_giai": "e) Các khoản chi khác phục vụ trực tiếp hoạt động sản xuất, kinh doanh"
+        },
+        "id": "e",
+        "sum": "{cp!tien:sum}-SUM([a]:[dd])"
+       },
+       {
+        "cells": {
+         "dien_giai": "3. Chênh lệch (3) = (1) - (2)"
+        },
+        "id": "r3",
+        "sum": "[r1]-[r2]",
+        "bold": true
+       },
+       {
+        "cells": {
+         "dien_giai": "4. Tổng số thuế TNCN phải nộp (4) = (3) x thuế suất"
+        },
+        "id": "r4",
+        "sum": "ROUND(MAX(0,[r3])*{$ts},0)",
+        "bold": true
+       }
+      ]
+     }
+    },
+    {
+     "id": "cp",
+     "name": "Chi phí từng khoản",
+     "title": "CHI PHÍ HỢP LÝ TỪNG KHOẢN",
+     "period": "Kỳ kê khai: ...",
+     "totals": [
+      {
+       "label": "Tổng chi phí hợp lý",
+       "sums": true
+      }
      ],
      "columns": [
       {
@@ -310,12 +435,29 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
-       "title": "Diễn giải chi phí hợp lý",
+       "title": "Diễn giải",
        "width": 48
+      },
+      {
+       "key": "nhom",
+       "title": "Nhóm chi phí",
+       "kind": "choice",
+       "width": 34,
+       "options": [
+        "a) Nguyên vật liệu và hàng hóa",
+        "b) Tiền lương và bảo hiểm",
+        "c) Khấu hao tài sản cố định",
+        "d) Thuê mặt bằng / điện nước / dịch vụ mua ngoài",
+        "đ) Lãi tiền vay",
+        "e) Chi khác"
+       ],
+       "write": true,
+       "hint": "the group the expense belongs to"
       },
       {
        "key": "tien",
@@ -342,7 +484,7 @@
    "basis": [
     "Thông tư 152/2025/TT-BTC"
    ],
-   "check": "đối chiếu tên cột và tỷ lệ thuế của ngành nghề với Thông tư 152/2025/TT-BTC và cơ quan thuế trước khi dùng làm sổ chính thức.",
+   "check": "mẫu đã so với Thông tư 152/2025/TT-BTC đăng Công báo; kiểm tra tỷ lệ, thuế suất của ngành nghề với cơ quan thuế.",
    "sheets": [
     {
      "id": "hh",
@@ -353,7 +495,8 @@
      "inputs": [
       {
        "key": "ho",
-       "label": "Hộ, cá nhân kinh doanh"
+       "label": "Hộ, cá nhân kinh doanh",
+       "hint": "the name of the shop or its owner, such as “Quán phở Hòa”"
       },
       {
        "key": "mst",
@@ -376,11 +519,16 @@
        "key": "tien",
        "label": "Giá trị tồn đầu kỳ",
        "kind": "money"
+      },
+      {
+       "key": "gx",
+       "label": "Đơn giá xuất kho bình quân trong kỳ",
+       "kind": "money",
+       "formula": "IF({$sl}+{ns:sum}=0,\"\",({$tien}+{nt:sum})/({$sl}+{ns:sum}))"
       }
      ],
      "signs": [
-      "Người lập biểu",
-      "Người đại diện hộ kinh doanh"
+      "Người đại diện hộ kinh doanh, cá nhân kinh doanh"
      ],
      "columns": [
       {
@@ -394,7 +542,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -473,7 +622,23 @@
      ],
      "rows": {
       "open": 20
-     }
+     },
+     "notes": [
+      "Đơn vị tính: đồng."
+     ],
+     "totals": [
+      {
+       "label": "Cộng phát sinh trong kỳ",
+       "sums": true
+      },
+      {
+       "label": "Số dư cuối kỳ",
+       "cells": {
+        "ts": "{$sl}+{ns:sum}-{xs:sum}",
+        "tt": "{$tien}+{nt:sum}-{xt:sum}"
+       }
+      }
+     ]
     }
    ]
   },
@@ -488,7 +653,7 @@
    "basis": [
     "Thông tư 152/2025/TT-BTC"
    ],
-   "check": "đối chiếu tên cột và tỷ lệ thuế của ngành nghề với Thông tư 152/2025/TT-BTC và cơ quan thuế trước khi dùng làm sổ chính thức.",
+   "check": "mẫu đã so với Thông tư 152/2025/TT-BTC đăng Công báo; kiểm tra tỷ lệ, thuế suất của ngành nghề với cơ quan thuế.",
    "sheets": [
     {
      "id": "tm",
@@ -499,7 +664,8 @@
      "inputs": [
       {
        "key": "ho",
-       "label": "Hộ, cá nhân kinh doanh"
+       "label": "Hộ, cá nhân kinh doanh",
+       "hint": "the name of the shop or its owner, such as “Quán phở Hòa”"
       },
       {
        "key": "mst",
@@ -517,7 +683,7 @@
      ],
      "totals": [
       {
-       "label": "Tổng thu, chi trong kỳ",
+       "label": "Tổng tiền thu vào, chi ra trong kỳ",
        "sums": true
       },
       {
@@ -528,8 +694,7 @@
       }
      ],
      "signs": [
-      "Người lập biểu",
-      "Người đại diện hộ kinh doanh"
+      "Người đại diện hộ kinh doanh, cá nhân kinh doanh"
      ],
      "columns": [
       {
@@ -543,7 +708,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -567,7 +733,10 @@
      ],
      "rows": {
       "open": 18
-     }
+     },
+     "notes": [
+      "Đơn vị tính: đồng."
+     ]
     },
     {
      "id": "tg",
@@ -588,7 +757,7 @@
      ],
      "totals": [
       {
-       "label": "Tổng thu, chi trong kỳ",
+       "label": "Tổng tiền gửi vào, rút ra trong kỳ",
        "sums": true
       },
       {
@@ -599,8 +768,7 @@
       }
      ],
      "signs": [
-      "Người lập biểu",
-      "Người đại diện hộ kinh doanh"
+      "Người đại diện hộ kinh doanh, cá nhân kinh doanh"
      ],
      "columns": [
       {
@@ -614,7 +782,8 @@
        "key": "ngay_ct",
        "title": "Ngày, tháng",
        "kind": "date",
-       "group": "Chứng từ"
+       "group": "Chứng từ",
+       "typed": true
       },
       {
        "key": "dien_giai",
@@ -638,7 +807,10 @@
      ],
      "rows": {
       "open": 18
-     }
+     },
+     "notes": [
+      "Đơn vị tính: đồng."
+     ]
     }
    ]
   }
