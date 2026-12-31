@@ -85,11 +85,11 @@ async def cleaned(inference, name, text, limit=None):
     if kind in READ_BY_HOST and text.startswith(HOST_HEAD):
         head, end, text = text.partition("\n\n")
         head += end
-    checked = await _cleaned(inference, name, text, limit)
+    checked = await _cleaned(inference, name, text, limit, head)
     return checked._replace(text=head + checked.text)
 
 
-async def _cleaned(inference, name, text, limit):
+async def _cleaned(inference, name, text, limit, head):
     """``cleaned`` for the text of the file itself.
 
     A text that is mostly such orders, several of them, is no document with something planted in
@@ -106,7 +106,7 @@ async def _cleaned(inference, name, text, limit):
     clean = "\n".join(clean)
     # A mark may stand in the text already: a row known from the message.
     count, sentences = clean.count(OMITTED) - text.count(OMITTED), False
-    if count == 1 and _is_mostly(gone, text):
+    if count == 1 and _is_mostly(gone, head + text):
         # One paragraph is judged as a whole: here its sentences are, each alone.
         parts = [part for part in _SENTENCE_END.split(gone[0]) if part.strip()]
         spaced = [line for part in parts for line in (part, "")]
@@ -122,7 +122,7 @@ async def _cleaned(inference, name, text, limit):
     partly = bool(limit and limit.missed > missed)
     if not gone:
         return Checked(text, [], partly=partly)
-    if count > 1 and _is_mostly(gone, text):
+    if count > 1 and _is_mostly(gone, head + text):
         LOGGER.info("attached_orders_kept passages=%d", count)
         return Checked(text, [], whole=True, orders=True, partly=partly)
     return Checked(clean, gone, partly=partly, sentences=sentences)
