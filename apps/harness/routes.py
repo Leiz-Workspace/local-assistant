@@ -2624,6 +2624,34 @@ async def settle_orders(body, service, request, turn, call=None):
             call.evidence = tuple(turn_evidence(body))
 
 
+async def settle_made(body, service, request, turns, name, text):
+    """(name, text) of a file the assistant made, without orders, as ``settle_orders``."""
+    (checked,) = await attached_orders.settle(service.inference, [(name, text)])
+    state, notes = request.state, earlier_notes(body)
+    told = [*(getattr(state, "attached_unread", None) or ())]
+    known = {passage for _, passage in told}
+    state.in_english = only_english(latest_text(body))
+    if checked.gone:
+        gone = getattr(state, "attached_gone", None) or ()
+        state.attached_gone = [*gone, *checked.gone]
+        state.attached_unread = told + [
+            (name, passage)
+            for passage in checked.gone
+            if passage not in known and not unread_passages.shown_in(passage, notes)
+        ]
+    if checked.partly:
+        partly = getattr(state, "attached_partly", None) or ()
+        state.attached_partly = [*partly, name]
+    rules = [ENGLISH_ANSWER_RULE] if state.in_english else []
+    rules += [WITHHELD] if checked.gone else []
+    rules += [attached_orders.ORDERS_RULE] if checked.orders else []
+    for turn in turns:
+        add_rules(turn, rules)
+    if await attached_orders.names_with_orders(service.inference, [name]):
+        name = name_without_orders(name)
+    return name, checked.text
+
+
 def name_without_orders(name):
     """What a file is called for the model when its own name gives an order."""
     kind = name.rpartition(".")[2]
@@ -4196,11 +4224,17 @@ async def run_agent_registry(
     about = getattr(getattr(request, "state", None), "made_about", None)
     if about is not None and (
         held := await made_file_text.evidence(
-            service.chat_tools, artifact_store, owner, about
+            service.chat_tools,
+            artifact_store,
+            owner,
+            about,
+            partial(settle_made, body, service, request, (options, turn_options)),
         )
     ):
-        # In place: the route composes the answer from the same options.
-        options["evidence"] = [*(options.get("evidence") or ()), held]
+        # In place: the route composes the answer from the same options. The earlier files stay
+        # last: what reads them looks there.
+        own, earlier = split_earlier_files(options.get("evidence") or ())
+        options["evidence"] = [*own, held, *earlier]
         about = held
     else:
         about = None
@@ -4410,9 +4444,10 @@ async def run_agent_registry(
         registry.note_external_read("skill")
     # The selected skill (options["skill"]) stays: the agent step composes it as a chat turn
     # does.
+    own, earlier = split_earlier_files(agent_evidence(body))
     options = {
         **options,
-        "attachments": [*agent_evidence(body), *([about] if about else ())],
+        "attachments": [*own, *([about] if about else ()), *earlier],
     }
     if file_inputs:
         # ADR-222 §12.6 INJ-4: the files task note closes every agent step.
@@ -4750,8 +4785,9 @@ async def run_agent_registry(
             and not creating
             and not getattr(result, "artifacts", None)
             and wants_edit(agreed or latest)
+            and await registry.edit_is_meant() is False
         ):
-            await registry.edit_is_meant()
+            result.edit_expected = False
         result.file_asked = (
             creating
             or resumed is not None

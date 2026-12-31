@@ -191,11 +191,22 @@ def writes_english(text):
     return english >= 2 and english > 3 * vietnamese
 
 
+# More of them, for one short message: "list khach hang con no tien" borrows one English word.
+_MORE_VIETNAMESE = frozenset(
+    "bao biet chi chieu chung cong doanh gia hoac hom khach la lai luong ngay ngan"
+    " nghi nguoi nhan nhieu nhu nhung nuoc phai phong quy sau tat tep thang thi thu thue tien"
+    " tinh tong trong tren truoc tuan vien viec viet".split()
+)
+
+
 def only_english(text):
     """Whether a short message has an English word and none that is Vietnamese."""
     words = _words(text)
-    return any(word in _ENGLISH_WORDS | _MORE_ENGLISH for word in words) and not any(
-        _VIETNAMESE_LETTER.search(word) or word in _UNACCENTED_VIETNAMESE
+    # "noi that" is furniture.
+    english = (_ENGLISH_WORDS | _MORE_ENGLISH) - {"that"}
+    return any(word in english for word in words) and not any(
+        _VIETNAMESE_LETTER.search(word)
+        or word in _UNACCENTED_VIETNAMESE | _MORE_VIETNAMESE
         for word in words
     )
 

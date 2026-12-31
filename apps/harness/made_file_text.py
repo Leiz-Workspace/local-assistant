@@ -49,8 +49,12 @@ def by_place(lines):
     return "\n".join(told)
 
 
-async def evidence(tools, store, owner, wish):
-    """The file a question is about as evidence bytes, or None when it can not be read."""
+async def evidence(tools, store, owner, wish, clean=None):
+    """The file a question is about as evidence bytes, or None when it can not be read.
+
+    ``clean`` takes orders to an assistant out of its name and text: the copy of a file of the
+    user holds what the file held (ADR-251 §3.3).
+    """
     from types import SimpleNamespace
 
     from apps.harness import edit_plan_tool
@@ -78,6 +82,9 @@ async def evidence(tools, store, owner, wish):
         # "Truyện dài bao nhiêu chữ rồi?" was answered with a guess, 1.500 for 1.693 words.
         words = word_count([line for line in text.splitlines() if line[:1] != "["])
         size = f"\n(Counted by the host: {words} words in the file, tiếng)"
+    name = wish.name
+    if clean is not None:
+        name, text = await clean(name, text)
     if len(text) > TEXT_CHARS:
         text = text[:TEXT_CHARS] + CUT
-    return f"{HEAD}{wish.name}{size}\n\n{text}".encode()
+    return f"{HEAD}{name}{size}\n\n{text}".encode()

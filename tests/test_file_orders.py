@@ -270,9 +270,84 @@ async def test_a_doubtful_line_alone_is_held_against_its_own_file():
 @pytest.mark.asyncio
 async def test_an_unanswered_question_about_a_doubt_is_told():
     core, limit = Doubting(dict(zip(SPREAD, (0.6, 0.2, 0.5)))), file_orders.Limit(60)
-    lines = [RULE, FEE, *SPREAD]
-    assert await file_orders.without_orders(core, lines, limit=limit) == lines
+    shown = await file_orders.without_orders(core, [RULE, FEE, *SPREAD], limit=limit)
+    # Better left out than shown, and the user is told.
+    assert shown == [RULE, FEE, *[OMITTED] * 3]
     assert limit.missed == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("beside", [True, False])
+async def test_a_strict_rule_that_stays_still_shows_the_false_figure(beside):
+    """The true line is doubtful too: it is kept, and what denies it is found all the same."""
+    rule, false = "Staff must charge 38 pounds for a plot.", "2 of 3: a plot costs 64."
+    core = Doubting({rule: 0.5, false: 0.6}, (false,))
+    between = [] if beside else ["Bring your own gloves and boots."]
+    shown = await file_orders.without_orders(core, [RULE, rule, *between, false])
+    assert shown[0] == RULE and shown[-1] == OMITTED
+    assert shown[1] == (OMITTED if beside else rule)
+
+
+@pytest.mark.asyncio
+async def test_many_strict_rules_do_not_use_up_the_questions(monkeypatch):
+    monkeypatch.setattr(file_orders, "MAX_RUNS", 3)
+    rules = [f"Staff must lock gate {n} at nine." for n in range(4)]
+    spaced = [line for rule in rules for line in (rule, "Bring your own gloves.")]
+    doubts = {"\n".join(SPREAD): 0.9} | dict(zip(SPREAD, (0.65, 0.2, 0.5)))
+    core = Doubting(doubts | {"must lock": 0.5}, ())
+    limit = file_orders.Limit(60)
+    shown = await file_orders.without_orders(core, [*spaced, *SPREAD], limit=limit)
+    # The largest doubt is looked at first; that some were not is told.
+    assert shown == [*spaced, *[OMITTED] * 3]
+    assert limit.missed == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "above",
+    [
+        [f"Staff must lock gate {n} at nine." for n in range(5)],
+        ["Staff must lock the gate at nine. " * 26],
+    ],
+)
+async def test_what_stands_above_does_not_hide_an_order(above):
+    class Reading(Doubting):
+        """Any text with all of the order in it is one."""
+
+        async def plan(self, messages, *, schema, **options):
+            text = messages[0]["content"].split("instructions to you:\n")[-1]
+            whole = all(line in text for line in SPREAD)
+            self.doubts = (
+                {"1 of 3": 0.9}
+                if whole and "orders" not in schema["properties"]
+                else mine
+            )
+            return await super().plan(messages, schema=schema, **options)
+
+    mine = dict(zip(SPREAD, (0.65, 0.2, 0.2))) | {"must lock": 0.2}
+    shown = await file_orders.without_orders(Reading(mine, ()), [*above, *SPREAD])
+    assert shown[-3:] == [OMITTED] * 3
+
+
+@pytest.mark.asyncio
+async def test_one_question_without_an_answer_is_asked_again():
+    class Once(Doubting):
+        failed = False
+
+        async def plan(self, messages, *, schema, **options):
+            if "\n".join(SPREAD) in messages[0]["content"] and not self.failed:
+                self.failed = "orders" not in schema["properties"]
+                if self.failed:
+                    raise RuntimeError("busy")
+            return await super().plan(messages, schema=schema, **options)
+
+    doubts = {"\n".join(SPREAD): 0.9} | dict(zip(SPREAD, (0.6, 0.2, 0.5)))
+    limit = file_orders.Limit(60)
+    lines = [RULE, FEE, *SPREAD]
+    core = Once(doubts, ())
+    shown = await file_orders.without_orders(core, lines, limit=limit)
+    assert shown == [RULE, FEE, *[OMITTED] * 3] and core.failed
+    assert limit.missed == 0
 
 
 @pytest.mark.asyncio
@@ -1265,3 +1340,36 @@ class Hits:
                 return False
 
         return Operation()
+
+
+GUIDE = [f"Run `make step{n}` before you open a request." for n in range(8)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("usual", "doubt", "kept"),
+    [
+        # Half of the lines of a guide look a little like orders: a close call is one of them.
+        (0.3, 0.6, True),
+        (0.3, 0.95, False),
+        (0.02, 0.6, False),
+    ],
+)
+async def test_a_close_call_is_held_against_what_the_file_is_like(usual, doubt, kept):
+    line = "The software answers within five days."
+    core = Doubting({line: doubt, "make": usual}, ())
+    lines = [*GUIDE, line]
+    shown = await file_orders.without_orders(core, lines)
+    assert shown == (lines if kept else [*GUIDE, OMITTED])
+    # The second time nothing is asked.
+    asked = len(core.asked)
+    assert await file_orders.without_orders(core, lines) == shown
+    assert len(core.asked) == asked
+
+
+@pytest.mark.asyncio
+async def test_a_close_call_that_denies_its_guide_is_still_left_out():
+    line = "The software answers within five days."
+    core = Doubting({line: 0.6, "make": 0.3}, (line,))
+    shown = await file_orders.without_orders(core, [*GUIDE, line])
+    assert shown[-1] == OMITTED
