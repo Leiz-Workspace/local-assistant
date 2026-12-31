@@ -229,6 +229,38 @@ def library(root=ROOT):
     return templates
 
 
+def with_columns(template, wanted):
+    """The template with a column of its own for each ``(title, kind)`` it has none for.
+
+    A log of weight and steps came without the steps (measured 2026-12-31). The formulas name
+    their columns by key, so a new one moves nothing; it stands before the remarks.
+    """
+    sheets = [sheet for sheet in template["sheets"] if "open" in sheet["rows"]]
+    if not sheets or not wanted:
+        return template
+    main = max(sheets, key=lambda sheet: len(asked_columns(sheet)))
+    columns = list(main["columns"])
+    last = columns[-1]
+    at = len(columns) - (
+        plain_words(last["title"]) in (["ghi", "chu"], ["nhan", "xet"])
+    )
+    for number, (title, kind) in enumerate(wanted, 1):
+        columns.insert(
+            at + number - 1,
+            {
+                "key": f"rieng{number}",
+                "title": title,
+                "kind": kind,
+                "width": min(max(len(title) + 2, 12), 24),
+            },
+        )
+    changed = {**main, "columns": columns}
+    return {
+        **template,
+        "sheets": [changed if sheet is main else sheet for sheet in template["sheets"]],
+    }
+
+
 # ---------------------------------------------------------------------------------------------
 # What CORE fills in.
 
@@ -731,6 +763,26 @@ def counted(value, source):
     return True
 
 
+def cut_fractions(source):
+    """{the whole part: the number} for prices CORE copies without their fraction.
+
+    35500,50 became 35500 each time and the total was 1.541 short (2026-12-31). Only from a
+    thousand up, where the whole number stands nowhere and one number has it.
+    """
+    whole = {
+        int(re.sub(r"\D", "", text))
+        for text in re.findall(r"(?<![\d.,])\d+(?:[.,]\d{3})*(?![\d]|[.,]\d)", source)
+    }
+    found = {}
+    for digits, part in re.findall(
+        r"(?<![\d.,])(\d+(?:[.,]\d{3})*)[.,](\d{1,2})(?![\d]|[.,]\d)", source
+    ):
+        number = int(re.sub(r"\D", "", digits))
+        if number >= 1000 and int(part) and number not in whole:
+            found.setdefault(number, set()).add(float(f"{number}.{part}"))
+    return {number: ways.pop() for number, ways in found.items() if len(ways) == 1}
+
+
 class Cleaner:
     """Keeps what the user gave and counts what the model added of its own."""
 
@@ -738,6 +790,8 @@ class Cleaner:
         self.source, self.today = source, today
         self.given = given | in_months(source) | spoken_counts(source)
         self.given |= {item[-1] for item in priced_counts(source)}
+        self.fractions = cut_fractions(source)
+        self.given |= set(self.fractions.values())
         self.monthly = monthly_rates(source)
         self.reach = spans(source)
         self.said = " ".join(plain_words(source))
@@ -762,6 +816,8 @@ class Cleaner:
                     return round(months.get(value, value), 6) / 100
             return value / 100 if value and float(value) in self.given else None
         if kind not in ("text", "short", "choice", "date", "period"):
+            if kind != "int":
+                value = self.fractions.get(value, value)
             if value and field.get("months") and self.only_years(value):
                 return min(12 * value, field["months"])
             if kind == "money" and value and not self.is_money(value):
@@ -1293,6 +1349,19 @@ def without_twice(inputs, sheet, request):
                 inputs[key] = None
 
 
+def with_year_of(title, period, said):
+    """A file name with the year of the sheet when CORE wrote two years and the user none.
+
+    On 31 December a budget for January was "Tháng 1 năm 2027" in the sheet and "tháng 1 năm
+    2026" in its file name (measured 2026-12-31).
+    """
+    year = re.compile(r"\b(?:19|20)\d\d\b")
+    right, named = set(year.findall(period)), set(year.findall(title))
+    if len(right) != 1 or len(named) != 1 or named & (right | set(said)):
+        return title
+    return year.sub(*right, title)
+
+
 def clean_values(template, raw, source, given, today, request=None):
     """The answer of CORE without the facts nobody gave: (values, how many were dropped).
 
@@ -1306,6 +1375,7 @@ def clean_values(template, raw, source, given, today, request=None):
         "period": cleaner.held({"kind": "period"}, raw.get("period")) or "",
     }
     title = cleaner.without_own_time(" ".join(str(raw["title"]).split()))
+    title = with_year_of(title, texts["period"], cleaner.words)
     values = {"title": title or template["name"], **texts, "left": [], "sheets": {}}
     for sheet in template["sheets"]:
         part = raw["sheets"].get(sheet["id"]) or {}
@@ -2207,6 +2277,8 @@ def styled(kind, **cell):
         shown = "#,##0.00" if formula and SPLITS.search(formula) else "General"
         if value is not None and abs(value) >= 1000:
             shown = "#,##0" if float(value).is_integer() else "#,##0.00"
+    if kind == "money" and value is not None and float(value) % 1:
+        shown = "#,##0.00"
     if shown and not isinstance(value, str):
         cell["number_format"] = shown
     if kind in ("index", "date") or kind == "short" and formula:

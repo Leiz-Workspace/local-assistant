@@ -141,11 +141,13 @@ async def test_a_failed_question_leaves_the_turn_as_it_was(store):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_a_far_message_without_a_word_for_a_file_is_not_asked_about(store):  # noqa: F811
+async def test_a_far_message_without_a_word_for_a_file_is_asked_about_too(store):  # noqa: F811
+    """ "Xóa phòng 5 đi, phòng đó trống" three messages later was "done" without a file."""
     owner = uuid4()
-    row, core = created(store, owner, DECK), Core()
-    text = "thời tiết hôm nay thế nào"
-    wish, _ = await wished(store, owner, text, [row], core, before="Hà Nội mưa.")
+    row, text = created(store, owner, DECK), "xóa phần 5 đi, phần đó trống"
+    wish, _ = await wished(store, owner, text, [row], Core(), before="Hà Nội mưa.")
+    assert wish.kind == made_files.CHANGE
+    wish, _ = await wished(store, owner, "cảm ơn bạn", [row], core := Core())
     assert wish is None and core.asked == []
 
 
@@ -185,8 +187,8 @@ async def test_asking_again_puts_the_stored_file_into_the_answer(store):  # noqa
     ("text", "wants", "kind", "asked"),
     [
         ("Gửi lại slide cho tôi đi", "send", "send", 1),
-        ("slide phần cuối", "change", None, 1),
-        ("khu B", "change", None, 0),
+        ("slide phần cuối", "change", "change", 1),
+        ("khu B", "change", "change", 0),
     ],
 )
 async def test_after_a_turn_that_saved_nothing(store, text, wants, kind, asked):  # noqa: F811
@@ -248,15 +250,24 @@ async def test_the_host_answers_when_nothing_was_sent():
     assert answer == NOTHING_SENT_ANSWER
 
 
-def test_a_turn_with_only_a_picture_is_checked_for_claims():
-    registry = SimpleNamespace(get=lambda name: None)
+def test_a_picture_is_not_a_file_of_its_own():
     shot, sheet = SimpleNamespace(name="a.PNG"), SimpleNamespace(name="a.xlsx")
     assert not other_file_attached([shot]) and other_file_attached([shot, sheet])
-    for item, checked in ((shot, True), (sheet, False)):
-        body = SimpleNamespace(attachments=(item,))
-        assert routes.fileless_turn(body, (), registry, turn_result()) is checked
 
 
 def test_words_for_a_file():
     assert may_mean_file("cái ảnh bìa kia sai") and may_mean_file("slide 3 trống")
     assert not may_mean_file("hôm nay thứ mấy")
+
+
+def test_a_file_of_another_kind_is_made_from_the_one_there():
+    rows = [(1, "artifacts", "Kế hoạch.docx")]
+    change = made_files.Wish(made_files.CHANGE, 1, "Kế hoạch.docx")
+    made = made_files.other_kind(change, rows, {"deck.create_pptx"})
+    assert made == made_files.Wish(made_files.FROM, 1, "Kế hoạch.docx")
+    for asked in ({"doc.create_docx"}, {"image.generate"}, set()):
+        assert made_files.other_kind(change, rows, asked) is change
+    # A deck is there too, so "thêm slide" is about that one.
+    rows.append((2, "artifacts", "Giới thiệu.pptx"))
+    assert made_files.other_kind(change, rows, {"deck.create_pptx"}) is change
+    assert made_files.other_kind(None, rows, {"deck.create_pptx"}) is None

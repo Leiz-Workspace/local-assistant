@@ -27,7 +27,7 @@ from src.application.services import (
 )
 from src.application.services import writing_templates as writing
 from src.application.services.document_templates import TemplateError
-from src.application.services.form_compose import layout_text
+from src.application.services.form_compose import layout_headings, layout_text
 from src.application.services.office_plan_contract import validate_plan
 from src.application.services.vietnam_calendar import with_named_date
 from src.infrastructure.form_pages import heading_pages
@@ -265,13 +265,23 @@ class Writer:
                     item[key] = story_speech.told_names(text, plan[writing.PEOPLE])
         title = writing.clean_title(plan["title"])
         facts, missing = writing.clean_facts(self.template, plan, self.source)
-        lines, seen, ends = [], [], False
+        lines, seen, ends, stretches = [], [], False, 0
         again, odd = ECHO_TRIES, STRAY_TRIES
         known = f"{self.request} {json.dumps(plan, ensure_ascii=False)}"
         for index in range(count):
             last = index + 1 == count
+            least, most = low // count, high // count
+            if writing.sized(self.size):
+                least, most = writing.scene_length(
+                    low, high, writing.word_count(lines), count - index
+                )
             schema = writing.scene(
-                low // count, high // count, last, plan[writing.SPEECH_PAIRS]
+                least,
+                most,
+                last,
+                plan[writing.SPEECH_PAIRS],
+                writing.sized(self.size),
+                writing.word_count(lines) // stretches if stretches else 0,
             )
             before = " ".join(" ".join(lines).split()[-SCENE_TAIL:])
             best = None
@@ -283,7 +293,7 @@ class Writer:
                     plan,
                     index,
                     before,
-                    (low + high) // 2 // count,
+                    (least + most) // 2,
                     " ".join(lines),
                 )
                 answer, _ = await self.ask(
@@ -291,7 +301,7 @@ class Writer:
                     schema,
                     heat,
                 )
-                marks = list(seen)
+                marks, parts = list(seen), len(answer["doan"])
                 answer = {
                     key: story_speech.unvoiced(answer[key], plan[writing.SPEECH_PAIRS])
                     for key in answer
@@ -306,7 +316,7 @@ class Writer:
                     ]
                 told = writing.story_lines(writing.plain_list(body), marks)
                 closed = not last or writing.told_end(told, answer[writing.ENDING])
-                whole = closed and writing.word_count(told) >= low / count * 0.5
+                whole = closed and writing.word_count(told) >= least * 0.5
                 share = story_echo.echo(told, lines)
                 strays = story_echo.strays(told, known)
                 # A whole scene before a short one, then the one that repeats less and has
@@ -314,7 +324,7 @@ class Writer:
                 cost = share + STRAY_WEIGHT * len(strays)
                 rank = (whole, closed, -cost if whole else writing.word_count(told))
                 if best is None or rank > best[2]:
-                    best = told, marks, rank
+                    best = told, marks, rank, parts
                     ends = last and closed
                 mixed = bool(strays and odd)
                 if whole and not mixed and (share <= ECHO_MOST or not (again or last)):
@@ -322,6 +332,7 @@ class Writer:
                 if whole and heat is None and not last:
                     odd, again = (odd - 1, again) if mixed else (odd, again - 1)
             lines, seen = [*lines, *best[0]], best[1]
+            stretches += best[3]
         if not ends:
             self.notes.append(
                 "Truyện dừng khi chưa có cái kết rõ ràng, bạn có thể nhờ viết tiếp."
@@ -913,6 +924,7 @@ async def built_work(tools, call, owner, inference, template, question):
             title=values["title"],
             work={key: template[key] for key in ("id", "name", "basis")},
             page=layout_text(layout),
+            headings=layout_headings(layout),
             review=review(template, values, missing, writer)
             + plan_review.detail_lines(details),
         ),

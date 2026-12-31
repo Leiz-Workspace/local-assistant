@@ -61,7 +61,7 @@ Một cách sửa duy nhất, do model quyết định: **code.run làm việc t
 - `ChatInput.conversation_file_ids`: tối đa 8 UUID, sai thì trả 422, `extra=forbid` giữ nguyên.
 - Web (`context.js` `conversationFileIds`, `app.js`): gửi id của các tệp đã giữ (kept upload) ở các lượt user **trước** trên nhánh đang hiển thị. Thứ tự mới nhất trước, chỉ gửi khi danh sách không rỗng. Body của hội thoại không có upload cũ thì không đổi.
   - Chỉ lấy tệp có đuôi files layout gắn được (§2.3), trước khi cắt ở 8. Nhờ vậy 8 ảnh chụp màn hình thả sau một tệp .docx không đẩy tệp .docx ra khỏi danh sách. Server vẫn kiểm đuôi lần nữa và là nơi quyết định.
-- Server (`routes.turn_file_code_inputs`): chỉ đọc khi cờ bật. Thứ tự: tệp của lượt này, rồi id do lệnh edit nêu (§2.5), rồi `conversation_file_ids`.
+- Server (`routes.turn_file_code_inputs`): chỉ đọc khi cờ bật. Thứ tự: tệp của lượt này, rồi id do lệnh edit nêu (§2.5), rồi `conversation_file_ids`. Lời chào hoặc lời cảm ơn không kèm tệp thì không mở tệp nào (ADR-252 §2.1).
   - Mỗi id được kiểm chủ sở hữu qua `artifact_store.get(owner, id, "files")`. Id lạ, id của người khác hay id sai dạng bị bỏ và được đếm.
   - Loại trùng.
   - Audit một dòng `file_code_inputs_listed owner_id turn conversation refused skipped`, chỉ có số đếm.
@@ -69,7 +69,7 @@ Một cách sửa duy nhất, do model quyết định: **code.run làm việc t
 ### 2.3 Đầu vào và thư mục làm việc ("files layout")
 
 - Đuôi được nhận: docx, pptx, xlsx, csv, tsv, json, md, txt, pdf. Venv sandbox chưa có thư viện đọc PDF; thêm một thư viện như vậy là thay đổi lock của venv, cần quyết định riêng.
-- Tối đa 8 đầu vào (`code_sandbox.FILES_LAYOUT_INPUTS`). Giữ nguyên trần 20 MiB mỗi tệp và 50 MiB tổng. Tệp không vừa ngân sách thì bị bỏ qua và được đếm; tệp nhỏ hơn phía sau vẫn có thể vào. Layout dữ liệu cũ vẫn giữ trần 4 tệp.
+- Tối đa 8 đầu vào (`code_sandbox.FILES_LAYOUT_INPUTS`). Giữ nguyên trần 20 MiB mỗi tệp và 50 MiB tổng. Tệp không vừa ngân sách thì bị bỏ qua và được đếm; tệp nhỏ hơn phía sau vẫn có thể vào. (Từ 2026-12-30: 50 MiB mỗi tệp, bằng giới hạn tải lên; không còn trần tổng khi liệt kê; một lần chạy mở các tệp vừa 50 MiB tổng, tệp của lượt này trước, và nêu tên, kích thước tệp chưa mở; xem ADR-202 D13.) Từ 2026-12-30 trần là 10 tệp, cho cả layout dữ liệu.
 - Tên tệp: tên hiển thị đã làm sạch (`code_intent.work_name`). Chỉ giữ chữ, số và dấu câu đơn giản; tên trùng được thêm hậu tố `-2`; không thể có `/` hay tên bắt đầu bằng `.`. Sandbox kiểm lại bằng `input_name`.
   - Tên gắn của tệp người dùng dài tối đa `FILE_CODE_NAME_BYTES = 120` byte UTF-8, tính cả đuôi. Tên dài hơn bị cắt ở phần thân và **giữ đuôi**. Mô tả code.run liệt kê đúng tên đã gắn, nên model không bao giờ thấy một tên không tồn tại hay mất đuôi. Tên tiếng Việt dài (mỗi chữ 2–3 byte) là trường hợp thường gặp. Với 8 tệp, mô tả vẫn dưới giới hạn 2048 byte của seal.
 - Bwrap gắn mỗi tệp **chỉ đọc** (`--ro-bind-data`, một bản sao memfd của nội dung) vào `/work/out/<tên>`, và chương trình chạy với `--chdir /work/out`. Chương trình mở `members.docx` theo tên, giống Gemini. Ghi vào tệp gốc trả lỗi `EROFS`; xóa hay đổi tên đè lên nó trả lỗi `EBUSY` (đã kiểm trên sandbox thật). Tệp đã lưu trong store không bao giờ bị đụng tới.
@@ -109,7 +109,7 @@ Một cách sửa duy nhất, do model quyết định: **code.run làm việc t
   - Tên của một tệp đính kèm của lượt này thì dùng chính tệp đính kèm đó. Ngoài ra chỉ tìm trong kept upload **của chủ**: id qua `store.get(owner, id, "files")`, tên khớp đúng rồi khớp không phân biệt hoa thường, mới nhất trước. Không bao giờ lấy tệp của người khác hay artifact do tool tạo.
 - Lượt được chuyển vào vòng agent luôn có ít nhất một tệp được gắn; đầu vào được tính **trước** admission và chính danh sách đó được gắn. Nếu không được như vậy thì lượt không bao giờ âm thầm thành câu trả lời thường:
   - `/edit-docx` giữ engine cũ, và engine cũ tự trả mã từ chối của nó (`tool_evidence_full`, `edit_file_not_found`, `edit_source_required`, ...). Engine cũ cũng đọc được artifact theo tên hay id.
-  - `/edit`, `/edit-xlsx`, `/edit-pptx` bị từ chối: đủ 4 tệp đính kèm thì `tool_evidence_full` (409), vì không còn ô bằng chứng (đây là quy tắc cũ, vòng agent cũng không chạy khi đủ 4 tệp); tên trong ngoặc kép có đuôi, hay id, không phải kept upload của chủ thì `edit_file_not_found` (404); tên không ngoặc kép không khớp thì có thể là phần đầu của yêu cầu, nên chỉ bị từ chối `edit_file_not_found` khi không có tệp nào khác; không có tệp nào thì `edit_source_required` (422).
+  - `/edit`, `/edit-xlsx`, `/edit-pptx` bị từ chối: đủ 4 tệp đính kèm thì `tool_evidence_full` (409), vì không còn ô bằng chứng (đây là quy tắc cũ, vòng agent cũng không chạy khi đủ 4 tệp; từ 2026-12-30 quy tắc và mã này được bỏ, xem ADR-252 §2.2); tên trong ngoặc kép có đuôi, hay id, không phải kept upload của chủ thì `edit_file_not_found` (404); tên không ngoặc kép không khớp thì có thể là phần đầu của yêu cầu, nên chỉ bị từ chối `edit_file_not_found` khi không có tệp nào khác; không có tệp nào thì `edit_source_required` (422).
   - Audit: `file_edit_command_routed command named inputs` và `file_edit_command_refused command code`, chỉ có tên lệnh, số đếm và mã hữu hạn.
 
 ## 3. Mô hình đe dọa
@@ -405,7 +405,7 @@ Mỗi thay đổi dưới đây trả lời một phát hiện của §8.8: (1) 
 
 - Trước đây: một chương trình giống hệt bị từ chối `repeated_action`; lần lặp thứ hai làm cả lượt lỗi `agent_repeat` (stream `stream_error:agent_repeat`).
 - Bây giờ, **chỉ với tool lặp được** (`ToolRegistry.repeatable_tools`, tức code.run ở files layout; cờ tắt thì tập này rỗng và hành vi giữ nguyên):
-  - Lần lặp vẫn không chạy. Model nhận observation host `REPEAT_NOTE`: chương trình đã chạy, trạng thái lần trước và dòng lỗi cuối (tối đa 200 ký tự), kèm lời khuyên sửa chương trình hoặc trả lời ngay và nói rõ nếu không có tệp nào được giữ.
+  - Lần lặp vẫn không chạy. Model nhận observation host `REPEAT_NOTE`: chương trình đã chạy, trạng thái lần trước và dòng lỗi cuối (tối đa 200 ký tự), kèm lời khuyên sửa chương trình hoặc trả lời ngay và nói rõ nếu không có tệp nào được giữ. Từ 31/12/2026, khi lần trước bị lỗi thì observation là sáu dòng cuối của lỗi thật và yêu cầu sửa đúng chỗ đó (`REPEAT_FAILED_NOTE`), ở cả data layout.
   - O3: lệnh gọi bị từ chối và observation này được thêm vào chính lịch sử hội thoại của model, nên bước sau đọc được. Lệnh lặp nằm trong **cùng** lượt assistant với các lệnh khác của bước đó, đúng vị trí model đã gọi (không tạo hai lượt assistant liền nhau); kết quả host của nó đứng ngay sau lượt assistant. Lệnh bị từ chối vì lý do khác vẫn không vào lịch sử, như trước.
   - Nếu model vẫn lặp (O3: các bước cuối chỉ toàn lần lặp bị từ chối; O2: lần lặp thứ hai) **và** lượt đã có ít nhất một bước hoàn tất, vòng lặp kết thúc theo đường trả lời: `AgentResult("")`, lượt answer viết câu trả lời từ bằng chứng đang có. Không còn lỗi.
   - Audit: `agent_repeat_answer [engine=o3] step steps`.
@@ -791,7 +791,7 @@ Nguyên tắc:
 | Lối ra dừng chờ duyệt connector | `pass`, không thêm gì |
 | Không lưu tệp nào, và (có ghi hoặc có đầu ra bị từ chối) | `host`: **thay** toàn bộ câu trả lời bằng host văn bản A; bỏ qua lệnh gọi answer |
 | Có tệp đã lưu | `guarded`: giữ chữ model + khối trạng thái; **thay** bằng host văn bản B nếu (a) chữ model nêu đúng (gấp) tên một đầu ra chỉ bị từ chối, hoặc một `program_name` đã bị host đổi; (b) `named_not_stored` kích hoạt; (c) chữ rỗng hoặc chỉ là markup; (d) lối ra không phải `final_text` (repeat, budget, incomplete, markup, run_cap) |
-| Không lưu, không ghi, không bị từ chối (tính toán hoặc không chạy code) | `guarded`: giữ chữ model + dòng trạng thái "không tạo tệp mới"; luật chặt §12.4 kích hoạt thì **nối** thông báo (không thay), để không mất khóa FQ |
+| Không lưu, không ghi, không bị từ chối (tính toán hoặc không chạy code) | `guarded`: giữ chữ model + dòng trạng thái "không tạo tệp mới" (từ 2026-12-31 dòng này có điều kiện, §15); luật chặt §12.4 kích hoạt thì **nối** thông báo (không thay), để không mất khóa FQ |
 
 **Văn bản host** (tiếng Việt, chỉ ghép từ các phần hữu hạn):
 - **A:** `Thông báo của hệ thống: yêu cầu sửa tệp chưa hoàn thành. Lượt này không có tệp mới nào được giữ.`, sau đó:
@@ -806,7 +806,7 @@ Nguyên tắc:
   - mệnh đề tệp gốc.
 - **Khối trạng thái (luôn có khi `guarded`):**
   - có tệp đã lưu: `> Tệp mới: \`"X"\`, \`"Y"\` (tải ở thẻ code.run). Tệp gốc bạn gửi giữ nguyên.` (tối đa 4 tên, tệp mới nhất trước, `và N tệp khác`);
-  - không có tệp: `> Lượt này không tạo tệp mới nào.`
+  - không có tệp: `> Lượt này không tạo tệp mới nào.` (điều kiện ở §15)
 - **Bất biến** (mỗi bất biến có test thuộc tính):
   - Văn bản host không bao giờ chứa tên đầu ra bị từ chối, `program_name`, hay tên tệp **đầu vào**. Chỉ dùng tên host đã lưu, trong code span và JSON-quote. Tên bị từ chối chỉ nằm trong payload `event: notice`.
   - Không có nội dung tệp hay stderr. Tên lỗi chỉ lấy từ allowlist (builtin exception + `BadZipFile`, `PackageNotFoundError`, `InvalidFileException`); ngoài allowlist thì là "lỗi chương trình".
@@ -956,7 +956,7 @@ Nguyên tắc:
 **H3. `save` trung thực.**
 - Tên trần, đúng đuôi, đúng loại.
 - Tên đã tồn tại thì `FileExistsError`.
-- Serialize vào bộ nhớ (≤ 20 MiB), rồi `check_package`, rồi mở lại, rồi kiểm công thức theo bản sao của `FORMULA_FUNCTIONS` (test ghim bằng với host).
+- Serialize vào bộ nhớ (≤ 20 MiB; ≤ 50 MiB từ 2026-12-30), rồi `check_package`, rồi mở lại, rồi kiểm công thức theo bản sao của `FORMULA_FUNCTIONS` (test ghim bằng với host).
 - Kiểm "không đổi gì" bằng dấu vân tay lúc load (bỏ `docProps/`; bỏ qua với nguồn > 5 MiB). Không đổi gì thì `ValueError`, trừ khi `allow_unchanged=True`.
 - Ghi bằng `O_EXCL|O_NOFOLLOW` và `fsync`. Lỗi thì xóa tệp ghi dở.
 - Dòng in ra: `ao: wrote the edited copy (<n> bytes; it opens; changed: <số khối/ô/slide>). Not kept yet: the host names and checks it after the program ends; read Files: in the result.` Không bao giờ có chữ "saved" hay tên tệp.
@@ -1303,8 +1303,8 @@ uv run --no-sync python -m benchmarks.scripts.file_code_r3 \
 **Tệp đầu vào.**
 
 - Web gửi thêm `conversation_artifact_ids`: tối đa 8 tệp do các câu trả lời trước trên nhánh hiện tại tạo ra, mới nhất trước. Không có tệp thì request không đổi. Trường này không đi vào prompt và không dùng `turn_tools`; công tắc của ADR-208 §13 giữ nguyên.
-- Host kiểm chủ sở hữu từng id. Tệp chỉ được gắn khi tin nhắn mới nhất nhờ sửa tệp (`created_files.asks_created_edit`): có tên tệp, có từ chỉ tệp, hoặc nêu một phần của tệp ngay sau câu trả lời đã đưa tệp đó. Lệnh `/edit*` luôn được tính. Câu chat khác giữ nguyên đường đi cũ.
-- Mỗi tệp chỉ gắn bản mới nhất, nên lần sửa sau nối tiếp lần trước. Bản cũ vẫn được gắn khi người dùng viết đủ tên hoặc nói "bản gốc". Tệp đính kèm trong chính tin nhắn được ưu tiên.
+- Host kiểm chủ sở hữu từng id. Tệp chỉ được gắn khi tin nhắn mới nhất nhờ sửa tệp (`created_files.asks_created_edit`): có tên tệp, có từ chỉ tệp, hoặc nêu một phần của tệp ngay sau câu trả lời đã đưa tệp đó. Lệnh `/edit*` luôn được tính. Câu chat khác giữ nguyên đường đi cũ. Từ 2026-12-31, mọi yêu cầu sửa khác vẫn dùng bản "… - bản sửa" mới nhất thay cho tệp người dùng gửi, để lần sửa sau không mất lần sửa trước (ADR-252 §2.5).
+- Mỗi tệp chỉ gắn bản mới nhất, nên lần sửa sau nối tiếp lần trước. Bản sửa thuộc về tệp nào thì theo `edited_from` trong manifest của nó (ADR-252 §2.1). Bản cũ vẫn được gắn khi người dùng viết đủ tên hoặc nói "bản gốc". Tệp đính kèm trong chính tin nhắn được ưu tiên.
 
 **Câu trả lời.** Áp dụng cho lượt không có tệp, không tạo tệp và không chạy công cụ ghi nào:
 
@@ -1317,3 +1317,18 @@ uv run --no-sync python -m benchmarks.scripts.file_code_r3 \
 **Giới hạn.** Chốt chặn chỉ đọc câu trả lời của loop O3. Tạo biểu đồ hoặc đổi định dạng (ví dụ sang PDF) từ tệp app đã tạo chưa được hỗ trợ ở đường này. Câu chat không nhờ sửa thì không đọc lại nội dung tệp app đã tạo. Ứng dụng khác gọi API phải tự gửi `conversation_artifact_ids`.
 
 Digest của `edit_plan_tool.py` và `file_turn_answer.py` trong các bảng đăng ký của ADR-230 được cập nhật như các lần sửa trước; các lần đo cũ gắn với commit của chúng và không đo lại. Quay lui: revert commit. Không có cờ, không có migration.
+
+## 15. Bổ sung 2026-12-31: chỉ nói về tệp khi có chuyện về tệp
+
+**Lỗi.** Mọi câu trả lời trong hội thoại có tệp đều kết thúc bằng "Lượt này không tạo tệp mới nào", kể cả câu hỏi thường, và model chép lại dòng đó từ lịch sử. Một câu tóm tắt đúng bị thay bằng câu của host vì công cụ sửa báo lỗi. Một câu trả lời đúng sau khi sửa xong cũng bị thay. Ngược lại, câu "Tôi đã vẽ biểu đồ" khi không có hình nào thì không bị chặn.
+
+**Luật mới** (bổ sung cho bảng ở §12.3):
+
+- Dòng "không tạo tệp mới" chỉ có khi người dùng yêu cầu tạo hoặc sửa tệp, hoặc khi câu trả lời nói có tệp hay nói chính nó đã sửa ("Đã cập nhật ô B3"). Câu thuật lại việc người khác làm ("Công ty đã cập nhật giá") không tính. Dòng do model chép lại bị bỏ.
+- Không lưu được tệp và có lần chạy lỗi: host chỉ thay câu trả lời khi người dùng đã yêu cầu một tệp. Với câu hỏi thường, và với tệp chữ hoặc tệp mã nguồn, câu trả lời của model được giữ.
+- Người dùng xin biểu đồ, lượt không lưu tệp nào mà câu trả lời nói đã có biểu đồ: host nối thông báo (`chart_not_made`). Luật này áp dụng ở lượt có tệp mở được; sơ đồ viết bằng chữ (Mermaid, ASCII, sơ đồ tư duy) không phải biểu đồ.
+- Luật chống giả thông báo của host (ADR-231 §4) bỏ qua tên tệp có thật. "chi-phi-thang-11" có dạng một mã xác nhận nên trước đây có thể làm mất câu trả lời đúng.
+- Câu trả lời nói đã sửa `a.xlsx` khi bản sửa là `a - bản sửa.xlsx`: host viết lại đúng tên bản sao. Chỉ tệp đã sinh ra bản sao mới được đổi tên như vậy; câu nói đã sửa một tệp khác vẫn bị thay, còn "theo data.xlsx" là nguồn số liệu nên giữ nguyên. Câu nói đã sửa "tệp gốc" vẫn bị thay.
+- Khi câu trả lời bị thay, dòng log `rule=` ghi một từ nêu lý do, không ghi tên hay nội dung.
+
+**Giới hạn.** Nguyên nhân của câu trả lời bị thay sau khi sửa xong được suy ra từ log và mã, vì log không giữ câu chữ của model. Phần này mới có kiểm thử phần mềm.

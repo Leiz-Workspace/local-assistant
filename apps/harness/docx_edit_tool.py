@@ -31,11 +31,13 @@ from src.application.services.docx_edit_contract import (
     edit_listing,
     edited_name,
     expand_edits,
+    link_note,
     response_schema,
     short,
 )
+from src.application.services.earlier_files import split_earlier_files
 from src.application.services.file_storage_policy import (
-    DEFAULT_POLICY,
+    OFFICE_REFUSALS,
     StoragePolicyError,
 )
 from src.application.services.office_plan_contract import OfficePlanError, decode_plan
@@ -44,13 +46,19 @@ from src.application.services.plan_script import (
     without_east_asian,
 )
 from src.application.services.special_literals import SpecialLiteralsStale
-from src.infrastructure.artifact_store import ArtifactStoreError, canonical_uuid
+from src.infrastructure.artifact_store import (
+    MAX_ITEM_BYTES as MAX_KEPT_BYTES,
+    ArtifactStoreError,
+    canonical_uuid,
+)
 from src.infrastructure.docx_processor import process_docx
 
 LOGGER = logging.getLogger(__name__)
 TOOL = "doc.edit_docx"
 PLAN_SECONDS = 150
 SANDBOX_SECONDS = 45
+# As large as the app keeps, with the links and chart data of the user's file (ADR-202 D13).
+RULES = {"max_file_bytes": MAX_KEPT_BYTES, "reading": True}
 RECEIPT_CHANGES = 40
 RECEIPT_BYTES = 12 * 1024
 QUOTED = re.compile(r'"([^"]{1,255})"(?:\s+(.*))?', re.DOTALL)
@@ -189,6 +197,8 @@ def source_failure(error):
     code = error.code
     if code.endswith("_timeout"):
         return "edit_timeout"
+    if code in OFFICE_REFUSALS:
+        return code
     if code == "docx_source_changed":
         return "edit_source_changed"
     if code in ("unsupported_docx_edit", "docx_edit_not_found"):
@@ -206,23 +216,27 @@ def source_failure(error):
 
 def read_source(store, owner, kind, row):
     """Read the structured view of the verified stored source in the DOCX sandbox."""
-    stream = document_tools.open_verified_source(store, owner, kind, row, "docx")
+    stream = document_tools.open_verified_source(
+        store, owner, kind, row, "docx", reading=True
+    )
     with stream:
-        return process_docx(stream, "read")
+        return process_docx(stream, "read", **RULES)
 
 
 def rewrite_source(store, owner, kind, row, payload):
     """Rewrite a copy of the verified source in the sandbox and read the copy back."""
-    stream = document_tools.open_verified_source(store, owner, kind, row, "docx")
+    stream = document_tools.open_verified_source(
+        store, owner, kind, row, "docx", reading=True
+    )
     with stream:
-        content = process_docx(stream, "rewrite", payload)
+        content = process_docx(stream, "rewrite", payload, **RULES)
     if not content.startswith(b"PK\x03\x04"):
         raise StoragePolicyError("docx_processing_unavailable", 503)
     with tempfile.TemporaryFile() as copy:
         copy.write(content)
         copy.flush()
         copy.seek(0)
-        after = process_docx(copy, "read")
+        after = process_docx(copy, "read", **RULES)
     return content, after
 
 
@@ -265,7 +279,12 @@ def listing_evidence(row, view, listing, shown, truncated):
         f'Tài liệu Word cần sửa: "{row["name"]}" (mã {row["id"]}), {total} đoạn. '
         + UNTRUSTED,
         f"Các đoạn được liệt kê: P{shown[0]}–P{shown[-1]}."
-        + (" Danh sách dừng sớm vì giới hạn kích thước." if truncated else ""),
+        + (" Danh sách dừng sớm vì giới hạn kích thước." if truncated else "")
+        + (
+            " Phần chữ có nhãn (liên kết) mở một địa chỉ: giữ nguyên nếu không được yêu cầu sửa."
+            if "(liên kết)=" in listing
+            else ""
+        ),
         "Đoạn rỗng không được liệt kê; đoạn có nhãn khóa không sửa được.",
         "",
     ]
@@ -359,6 +378,8 @@ def receipt(source, row, changes, payload, shown, truncated, view, first):
             f"Sửa phần sau: /edit-docx {row['id']} {shown[-1] + 1}-{total} <yêu cầu> "
             "(trên tệp vừa tạo)."
         )
+    if note := link_note(view, payload):
+        lines.append(note)
     lines.append(
         "Hãy báo ngắn gọn những gì đã sửa. Chỉ nói phần nào của yêu cầu chưa làm được khi "
         "thật sự có."
@@ -381,8 +402,9 @@ async def plan_and_rewrite(
         for name, raw in zip(call.attachments, call.evidence)
         if name != source["name"]
     )
-    # What has no attachment name is an earlier picture (ADR-201 §2.3).
-    others += tuple(call.evidence[len(call.attachments) :])
+    # What has no attachment name is an earlier picture (ADR-201 §2.3). The block of earlier
+    # files stays out: it may hold the very document the listing shows (ADR-252).
+    others += tuple(split_earlier_files(call.evidence[len(call.attachments) :])[0])
     evidence = (listing_evidence(source, view, listing, shown, truncated), *others)
     decoded = await write_plan(tools, owner, call, request, evidence)
     try:
@@ -426,14 +448,21 @@ async def edit_document(tools, owner, call, run_id):
         raise CreationFailure("tool_arguments_invalid")
     if source["name"].rsplit(".", 1)[-1].lower() != "docx":
         raise CreationFailure("edit_type_unsupported")
-    if source["size"] > DEFAULT_POLICY.max_file_bytes:
+    if source["size"] > MAX_KEPT_BYTES:
         raise CreationFailure("edit_too_large")
     async with extraction_slot(tools):
         content, view, payload, changes, shown, truncated = await plan_and_rewrite(
             tools, owner, call, store, kind, source, request, first, last
         )
     row = await document_tools.finish_output(
-        tools, owner, call, run_id, content, edited_name(source["name"]), "docx"
+        tools,
+        owner,
+        call,
+        run_id,
+        content,
+        edited_name(source["name"]),
+        "docx",
+        reading=True,
     )
     LOGGER.info(
         "chat_tool_edit_completed tool_call_id=%s owner_id=%s source_id=%s artifact_id=%s "

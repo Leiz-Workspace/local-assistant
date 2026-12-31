@@ -162,7 +162,7 @@ def test_a_picture_seen_again_keeps_its_place_beside_many_tool_results():
     agent = SimpleNamespace(steps=5, observations=rows)
     turn = {"evidence": [other, looked]}
     evidence = routes.agent_answer_options(turn, agent)["evidence"]
-    assert len(evidence) == routes.EVIDENCE_SLOTS
+    assert len(evidence) == routes.RESULT_SLOTS
     assert evidence[1] == looked and other not in evidence
 
 

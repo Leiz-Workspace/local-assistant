@@ -110,6 +110,8 @@ def test_fu_turn_has_outline_with_old_value(store, venv):
     current = fitted[-1]["content"]
     assert report["host_outline"] == "included"
     assert HOST_OUTLINE_EARLIER in current and HOST_OUTLINE_HEADER in current
+    # A clipped text in it made the model say it could not read the slides (2026-12-31).
+    assert "attached text above" in HOST_OUTLINE_HEADER
     assert current.index(HOST_OUTLINE_EARLIER) < current.index("<attachment>")
     assert OLD_PHONE in current[current.index("<attachment>") :]
     assert current.index("</attachment>") < current.index(FILES_TASK_NOTE)

@@ -8,7 +8,6 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -22,7 +21,7 @@ from apps.harness.chat_tools import parse_command, stream_code
 from apps.harness.docx_edit_tool import edit_argument
 from apps.harness.inference import IncompleteCompletion
 from src.application.ports.inference import InferenceFailure
-from src.application.services import docx_edit_contract
+from src.application.services import docx_edit_contract, earlier_files
 from src.application.services.docx_edit_contract import response_schema
 from src.application.services.plan_script import without_east_asian
 from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
@@ -49,15 +48,14 @@ def store(tmp_path):
 
 
 def source_docx(paragraphs=("Xin chào thế giới", "Đoạn hai"), locked=None):
-    """Return a DOCX with a heading and paragraphs; ``locked`` gets a bookmark so it cannot be edited."""
+    """Return a DOCX with a heading and paragraphs; ``locked`` gets a comment mark so it cannot be edited."""
     document = Document()
     document.add_heading("Báo cáo", level=1)
     for number, text in enumerate(paragraphs, 2):
         item = document.add_paragraph(text)
         if number == locked:
-            mark = OxmlElement("w:bookmarkStart")
+            mark = OxmlElement("w:commentRangeStart")
             mark.set(qn("w:id"), "0")
-            mark.set(qn("w:name"), "dau")
             item._p.insert(0, mark)
     output = io.BytesIO()
     document.save(output)
@@ -303,6 +301,40 @@ async def test_the_attached_docx_is_the_source_and_other_attachments_stay_eviden
     )
 
 
+@pytest.mark.asyncio
+async def test_the_block_of_earlier_files_stays_out_of_the_plan(store, monkeypatch):
+    """It may hold the edited document itself, which the listing already shows (ADR-252)."""
+
+    class Stop(Exception):
+        pass
+
+    seen = []
+
+    async def sandboxed(*args):
+        return {"paragraphs": []}
+
+    async def write_plan(tools, owner, call, request, evidence):
+        seen.extend(evidence)
+        raise Stop
+
+    monkeypatch.setattr(docx_edit_tool, "sandboxed", sandboxed)
+    monkeypatch.setattr(docx_edit_tool, "write_plan", write_plan)
+    monkeypatch.setattr(
+        docx_edit_tool, "edit_listing", lambda *args: ("L", [1], [1], 0)
+    )
+    monkeypatch.setattr(docx_edit_tool, "listing_evidence", lambda *args: b"listing")
+    call = parse_command([{"role": "user", "content": "/edit-docx sửa"}])
+    call.attachments = ("so lieu.csv",)
+    block = earlier_files.render([earlier_files.part("hop-dong.docx", "Bên A")])
+    call.evidence = (b"Attached file: so lieu.csv\n\na,b", b"picture", block)
+    source = {"name": "hop-dong.docx", "id": str(uuid4()), "sha256": "0"}
+    with pytest.raises(Stop):
+        await docx_edit_tool.plan_and_rewrite(
+            None, uuid4(), call, store, "files", source, "sửa", 1, None
+        )
+    assert seen == [b"listing", call.evidence[0], b"picture"]
+
+
 @needs_sandbox
 @pytest.mark.asyncio
 async def test_an_artifact_can_be_edited_again_by_id_and_a_range(store):
@@ -435,9 +467,7 @@ async def test_needs_the_store_the_sandbox_and_a_size_the_reader_accepts(
     assert outcome.code == "edit_unavailable"
     assert tools_for(None, planner).capabilities(True)["tools"]["edit-docx"] is False
     keep(store, owner, source_docx())
-    monkeypatch.setattr(
-        docx_edit_tool, "DEFAULT_POLICY", SimpleNamespace(max_file_bytes=1024)
-    )
+    monkeypatch.setattr(docx_edit_tool, "MAX_KEPT_BYTES", 1024)
     if attachments.sandbox_ready():
         outcome = await run_turn(
             tools_for(store, planner), "/edit-docx bao cao.docx x", owner=owner

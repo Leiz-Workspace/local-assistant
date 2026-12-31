@@ -4,6 +4,7 @@
 
 **Date:** 2026-10-18 (Asia/Ho_Chi_Minh)
 **Status:** Accepted for verifier scope: 62 verifier cases; full 389 passed in 17.53s, zero skipped. HTTP/paired restore remain unaccepted.
+**Amended 2026-12-30:** a file the user gave may hold hyperlinks and chart data (`reading=True`), an edited copy may keep the ones its source has, and a workbook may have a chart on its own sheet; see [ADR-202 D13](202-chat-tools-and-artifact-store.md).
 **Dependencies:** D16 policy, D17-T01 sealed FD, D17-T02 journal; no extraction/model invocation.
 
 ## Decision and dependency review
@@ -16,7 +17,7 @@ P0 priority: hostile format parsing is already a D17 requirement, dependent on s
 
 ## Verification version 1
 
-- UTF-8 TXT/MD/CSV: incremental decoding, no NUL/invalid controls, reject leading active markup/shebang/PDF disguises including split prefixes and long leading whitespace. Text/plain is valid for MD/CSV. Content remains untrusted data.
+- UTF-8 TXT/MD/CSV: incremental decoding, no NUL/invalid controls, reject leading active markup/shebang/PDF disguises including split prefixes and long leading whitespace. Text/plain is valid for MD/CSV. Content remains untrusted data. For a file that is only read, the other text and code types are also accepted as text/plain; there only NUL and a PDF signature are refused, because a shebang, markup or colour code is their normal content (ADR-202 D14).
 - PNG/JPEG/WebP: Pillow container verify plus decode, exact format family, one frame, at most 20 million pixels. Animated/multiframe containers are deferred; they are not silently parsed as one image.
 - PDF: strict parser, no encryption, 1–1000 pages, bounded indirect traversal (depth 64, 100,000 visited values), decoded streams total at most policy archive bytes, and rejection of JavaScript/automatic actions/embedded rich content. All work additionally has process CPU/RAM/wall bounds; parsing can reject a file before a declared expansion total is fully measured.
 - DOCX/XLSX: ordinary single-disk non-ZIP64 EOCD preflight; policy entry/ratio/expanded-byte limits checked against headers and actual bounded decompression/CRC. Reject traversal, ambiguous duplicate/case-fold names, symlinks, encryption, unsupported compression, nested ZIP/OLE containers and macro/ActiveX/embedded-object parts. XML parts are capped at 2 MiB each and parsed with DTD/entity/external access disabled. Required content types, root office relationship and main namespace must match; every relationship remains local and resolves to an existing member. XLSX requires sheet relationships and worksheet/sheetData parts. No archive extraction to disk occurs.

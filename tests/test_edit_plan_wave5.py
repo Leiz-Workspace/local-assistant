@@ -16,6 +16,7 @@ from openpyxl import Workbook, load_workbook
 from apps.harness import edit_plan_tool
 from src.application.services.agent_loop import (
     EDIT_NUDGE,
+    UNTRUE_DRAFT,
     EDIT_TOOL,
     AgentLoop,
     documents_due,
@@ -226,6 +227,10 @@ async def test_an_answer_without_the_call_is_asked_once_more(store, monkeypatch,
     result = await loop.run(messages)
     assert len(ran) == 1 and result.answer == "Đã lưu bản sao."
     assert model.seen[1][-1] == {"role": "user", "content": EDIT_NUDGE}
+    # A draft that says the edit is done is not read again: the answer would repeat it.
+    draft = {"Mình đã sửa xong.": UNTRUE_DRAFT}.get(first, first)
+    before = model.seen[1][-2]
+    assert before["content"] == draft if first else before["role"] == "user"
     assert messages == [{"role": "user", "content": ASK}]
 
 

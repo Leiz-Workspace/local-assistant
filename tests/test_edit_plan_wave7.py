@@ -15,7 +15,7 @@ import pytest
 
 from apps.harness import edit_plan_checks as checks
 from apps.harness import edit_plan_tool
-from src.application.services.agent_loop import CHART_NUDGE, CHART_RETRY, AgentLoop
+from src.application.services.agent_loop import CHART_NUDGE, CODE_RETRY, AgentLoop
 from src.application.services.code_intent import (
     CodeInput,
     chart_request,
@@ -338,7 +338,8 @@ def test_a_repeated_extra_cell_is_dropped_and_the_answer_is_told(monkeypatch):
     assert corrected and [op["cell"] for op in done] == ["D3"]
     told = edit_plan_tool.done_text(done, corrected)
     assert "D3" in told and "E3" not in told and "theo lời người dùng" in told
-    assert edit_plan_tool.done_text([{"op": "delete_slide", "at": 1}], False) == ""
+    told = edit_plan_tool.done_text([{"op": "delete_slide", "at": 1}], False)
+    assert told == " Việc đã làm, ngoài ra không có việc nào khác: xóa slide (1 chỗ)."
 
 
 def test_only_the_headings_were_deleted_and_the_rest_goes_too(monkeypatch):
@@ -643,6 +644,8 @@ def broken():
 
 
 RERUN = [{"name": "code.run", "arguments": {"code": "print(2)", "files": ["inline-1"]}}]
+# A program whose figures stand in no file and in no message.
+MADE_UP = [{"name": "code.run", "arguments": {"code": "x = [517, 233, 991]"}}]
 
 
 @pytest.mark.asyncio
@@ -662,8 +665,89 @@ async def test_a_chart_claimed_after_a_failed_program_is_sent_back(store):
     loop, model, runner, messages = chart_loop(store, steps, max_steps=6)
     runner.results = [broken()]
     result = await loop.run(messages)
-    assert model.seen[2][-1] == {"role": "user", "content": CHART_RETRY}
+    assert model.seen[2][-1] == {"role": "user", "content": CODE_RETRY}
     assert len(runner.calls) == 2 and result.answer == "Đã vẽ."
+
+
+@pytest.mark.asyncio
+async def test_figures_from_memory_after_a_failed_program_are_sent_back(store):
+    """Trial 2026-12-31: the total was typed from memory once the program had failed."""
+    steps = [("", RUN), ("Tổng là 135.630.000.", []), ("", RERUN), ("Tổng là 5.", [])]
+    ask = "Tính tổng cột so"
+    loop, model, runner, messages = chart_loop(store, steps, ask, max_steps=6)
+    runner.results = [broken()]
+    result = await loop.run(messages)
+    assert model.seen[2][-1] == {"role": "user", "content": CODE_RETRY}
+    assert len(runner.calls) == 2 and result.answer == "Tổng là 5."
+    # Once a program ran, the draft with the wrong total no longer stands in the request.
+    assert "135.630.000" not in str(model.seen[3])
+
+
+@pytest.mark.asyncio
+async def test_a_program_with_made_up_figures_may_be_followed_by_one_that_reads(store):
+    """Trial 2026-12-31: figures the model typed were drawn as the user's data."""
+    again = [{"name": "code.run", "arguments": {"code": "print(3)"}}]
+    steps = [("", MADE_UP), ("", RERUN), ("", again), ("Xong.", [])]
+    loop, model, runner, messages = chart_loop(store, steps, max_steps=6)
+    unread = dataclasses.replace(done(b"998877\n"), opened=())
+    failed = dataclasses.replace(broken(), opened=("kho.csv",))
+    runner.results = [unread, failed]
+    result = await loop.run(messages)
+    assert "Figures not checked" in str(model.seen[1]) and "998877" in str(
+        model.seen[1]
+    )
+    # A program that then fails still has the retry every failed program has.
+    assert len(runner.calls) == 3 and result.answer == "Xong."
+    # Without a program that reads, the answer stands and says which figures nobody checked.
+    loop, model, runner, messages = chart_loop(store, [("", MADE_UP), ("Đã vẽ.", [])])
+    runner.results = [unread]
+    result = await loop.run(messages)
+    assert result.answer.startswith("Đã vẽ.\n\n**Lưu ý:**")
+    assert "517, 233, 991" in result.answer
+    # The offer is made once: a second such program ends it.
+    second = [{"name": "code.run", "arguments": {"code": "y = [612, 344, 875]"}}]
+    steps = [("", MADE_UP), ("", second), ("", RERUN), ("Xong.", [])]
+    loop, model, runner, messages = chart_loop(store, steps)
+    runner.results = [unread, unread]
+    result = await loop.run(messages)
+    assert len(runner.calls) == 2 and "612, 344, 875" in result.answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("needed", [True, False, None])
+async def test_a_calculation_that_needs_no_file_keeps_its_result(store, needed):
+    """ "100 triệu, lãi 7%" was thrown away because the chat held a CSV of an earlier message."""
+    asked = []
+
+    async def files_check():
+        asked.append(True)
+        return needed
+
+    steps = [("", MADE_UP), ("140255173", [])]
+    loop, model, runner, messages = chart_loop(store, steps, "Tính lãi 7%")
+    loop.registry.files_check = files_check
+    runner.results = [dataclasses.replace(done(b"140255173\n"), opened=())] * 2
+    result = await loop.run(messages)
+    assert len(runner.calls) == len(asked) == 1
+    assert "140255173" in str(model.seen[1])
+    assert ("Figures not checked" in str(model.seen[1])) is bool(needed)
+    assert result.answer.startswith("140255173")
+    assert ("**Lưu ý:**" in result.answer) is bool(needed)
+
+
+@pytest.mark.asyncio
+async def test_the_same_failed_program_sent_again_reads_why_it_failed(store):
+    """The model sent the program without its import three times, told only "already ran"."""
+    steps = [("", RUN), ("", RUN), ("", RERUN), ("Xong.", [])]
+    loop, model, runner, messages = chart_loop(store, steps, max_steps=6)
+    failed = dataclasses.replace(
+        broken(), stderr=b"Traceback:\n  line 4\nNameError: name 'sns' is not defined\n"
+    )
+    runner.results = [failed]
+    result = await loop.run(messages)
+    assert result.answer == "Xong."
+    note = str(model.seen[2][-1])
+    assert "NOT RUN" in note and "NameError: name 'sns'" in note and "line 4" in note
 
 
 # --- labels in the sandbox ----------------------------------------------------------------

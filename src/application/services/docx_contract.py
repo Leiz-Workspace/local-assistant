@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from src.application.services.file_storage_policy import StoragePolicyError
 
 logger = logging.getLogger(__name__)
+# Character styles that only give text the look of a link.
+LINK_STYLES = ("Hyperlink", "FollowedHyperlink")
 DOCX_VERSION = "docx-runs-v1:lxml-" + version("lxml")
 DOCX_MEDIA = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 MAX_PLAN_BYTES = 64 * 1024
@@ -25,10 +27,14 @@ class StrictModel(BaseModel):
 
 
 class RunEdit(StrictModel):
-    """Target one existing direct run without allowing XML or formatting mutation."""
+    """Target one existing direct run without allowing XML or formatting mutation.
+
+    Index 0, or one past the last run, is a new plain run beside a link that starts or ends
+    the paragraph; without such a link no run has that index.
+    """
 
     paragraph_id: int = Field(ge=1, le=10000)
-    run_index: int = Field(ge=1, le=20000)
+    run_index: int = Field(ge=0, le=20001)
     text: str = Field(max_length=MAX_RUN_BYTES)
 
 
@@ -88,6 +94,8 @@ class RunView(StrictModel):
     underline: str | None
     # Only on a read with mark_hidden; the key is absent otherwise.
     hidden: HiddenKind | None = None
+    # Only on the text of a link; the key is absent otherwise.
+    link: bool | None = None
 
 
 class HiddenSegment(StrictModel):
@@ -145,6 +153,8 @@ class DocxView(StrictModel):
     paragraphs: list[ParagraphView] = Field(max_length=10000)
     tables: list[TableView] = Field(max_length=10000)
     styles: list[StyleView] = Field(max_length=1000)
+    # Only on a read with mark_hidden: the pictures the file shows, none of them read.
+    pictures: int | None = Field(default=None, ge=0)
 
 
 def validate_view(payload) -> dict:
@@ -185,12 +195,15 @@ def validate_view(payload) -> dict:
 
 
 def without_unset_hidden(view):
-    """Dump a view; ``hidden`` keys appear only where the worker set them (marked reads)."""
+    """Dump a view; the keys of a marked read appear only where the worker set them."""
     dumped = view.model_dump()
+    if "pictures" not in view.model_fields_set:
+        dumped.pop("pictures")
     for model, paragraph in zip(view.paragraphs, dumped["paragraphs"]):
         if "hidden" not in model.model_fields_set:
             paragraph.pop("hidden")
         for run_model, run in zip(model.runs, paragraph["runs"]):
-            if "hidden" not in run_model.model_fields_set:
-                run.pop("hidden")
+            for key in ("hidden", "link"):
+                if key not in run_model.model_fields_set:
+                    run.pop(key)
     return dumped

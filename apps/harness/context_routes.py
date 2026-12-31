@@ -32,6 +32,7 @@ from apps.harness.routes import (
     chat_options,
     error_frame,
     owner_service,
+    ready_files,
     slot_frames,
     stub_rows,
     with_host_clock,
@@ -146,6 +147,7 @@ def dry_archive(raw):
 
 async def account(body, owner, service, request):
     """Compose the draft exactly as the stream would and return (usage, count calls)."""
+    await ready_files(request, owner, body)
     options, _ = chat_options(body, owner, service, request)
     messages = [message.model_dump() for message in body.messages]
     probe = messages[-1]["role"] == "assistant"

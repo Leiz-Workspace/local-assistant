@@ -10,6 +10,7 @@ lifted when the owner asks for such a language or gives text written in one.
 import re
 import unicodedata
 
+from src.application.services.earlier_files import EARLIER_FILES
 from src.application.services.source_check import owner_words
 
 # Radicals to CJK punctuation, kana, ideographs, Hangul, compatibility and full-width forms,
@@ -141,7 +142,7 @@ def chat_wants_east_asian(messages, evidence=(), rules=()):
         item.decode("utf-8", "replace") if isinstance(item, bytes) else str(item)
         for item in evidence or ()
     ]
-    own = (ATTACHED, EARLIER_PICTURE)
+    own = (ATTACHED, EARLIER_PICTURE, EARLIER_FILES)
     attached = [text for text in texts if text.startswith(own)]
     asked = owner_words(messages)
     if TOPIC.search(normal(REFUSED.sub(" ", normal(asked)))):

@@ -608,6 +608,18 @@ def _offered(previous):
     return found
 
 
+def agreed_offer(text, previous):
+    """What a short agreement ("Có, làm đi") says yes to: the offers of the answer before it, or ""."""
+    if not (isinstance(text, str) and isinstance(previous, str)):
+        return ""
+    if not (_agrees(_normalize(text)) or says_yes(text)):
+        return ""
+    tail = _normalize(previous)[-OFFER_CHARS:]
+    # A name keeps its dot, and an offer is no question any more.
+    offers = re.findall(r"(?:[^.!?\n]|\.(?=\S))+[.!?]*", tail)
+    return " ".join(part.strip(" .!?") for part in offers if _OFFER.search(part))
+
+
 def named_documents(text):
     """The creation tools whose kind of file a message names in any way, asked for or not."""
     if not isinstance(text, str):

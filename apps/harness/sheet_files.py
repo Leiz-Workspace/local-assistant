@@ -302,6 +302,28 @@ async def picked(inference, templates, request, now, lacked=()):
     return answer["template"]
 
 
+LINKS = frozenset(
+    "cho cua va la trong theo moi hang tung cac nhung mot voi tai o den tu".split()
+)
+
+
+def only_a_link(template, words):
+    """Whether words name no thing of their own: "12 cho", or "mỗi ngày" beside a column Ngày."""
+    held = sheet_templates.plain_words(words)
+    rest = [word for word in held if word not in LINKS and not word.isdigit()]
+    if not rest or any(word.isdigit() for word in held):
+        return not rest
+    titles = {
+        tuple(sheet_templates.plain_words(field.get("title") or field.get("label")))
+        for sheet in template["sheets"]
+        for field in (
+            *sheet_templates.asked_columns(sheet),
+            *sheet_templates.asked_inputs(sheet),
+        )
+    }
+    return len(rest) < len(held) and tuple(rest) in titles
+
+
 async def unplaced(inference, template, request, now):
     """What the user asks for that the template has no place for, and whether they also ask
     something in the chat.
@@ -322,12 +344,80 @@ async def unplaced(inference, template, request, now):
         and item["kind"] != EXTRA
         and not sheet_templates.is_listed(item["words"], request)
         and not sheet_templates.has_place(template, item["title"])
+        and not only_a_link(template, item["words"])
         and (words := " ".join(sheet_templates.plain_words(item["words"])))
         and f" {words} " in said
     ]
     if answer["money"] == "both" and sheet_templates.one_way(template, request):
         missing.append(ONE_WAY)
     return missing, answer["question"]
+
+
+COLUMN_KINDS = ("text", "number", "money", "date")
+MOST_COLUMNS = 5
+COLUMN_TASK = (
+    "Host task: a user wants an Excel table. Say what they want to have in every row of it. "
+    "Reply with one JSON object.\n"
+    "columns: one item for each kind of thing the user names to be written down, followed or "
+    "listed row by row: every part of “theo dõi A và B”, “gồm A, B”, “có cột A”, “ghi A, B "
+    "mỗi ngày”. No item is: the table as a whole, a price or amount given once for all rows, a "
+    "name, value or month of one single row, a total, a chart, a question.\n"
+    "words: the thing, copied from the user letter for letter, without “cột”.\n"
+    "title: the title of its column, two to five Vietnamese words, with the unit when there is "
+    "one.\n"
+    "kind: money, number, date or text.\n"
+    "place: the name in the list that holds the same thing, also under another name; "
+    f"“{NOWHERE}” when none does. Something near it is not the same: steps are no heart rate.\n"
+)
+
+
+async def own_columns(inference, template, request, now):
+    """[(title, kind)] of the columns the user names that the template does not have.
+
+    Asked by itself: beside the other questions on a template "có cột biển số xe" was no need
+    at all (measured 2026-12-31).
+    """
+    names = [*sheet_templates.place_names(template), NOWHERE]
+    item = {
+        "words": {"type": "string", "maxLength": 80},
+        "title": {"type": "string", "maxLength": 40},
+        "kind": {"enum": list(COLUMN_KINDS)},
+        "place": {"enum": names},
+    }
+    schema = sheet_templates.strict(
+        {
+            "columns": {
+                "type": "array",
+                "maxItems": 10,
+                "items": sheet_templates.strict(item),
+            }
+        }
+    )
+    question = (
+        f"{COLUMN_TASK}\nThe template “{template['name']}” has these places: "
+        f"{'; '.join(names[:-1])}.\n\nThe user's words: “{request[:3000]}”"
+    )
+    try:
+        answer = await asked(inference, question, schema, now)
+        said = f" {' '.join(sheet_templates.plain_words(request))} "
+        found = {}
+        for one in answer["columns"]:
+            words = " ".join(sheet_templates.plain_words(one["words"]))
+            title = " ".join(one["title"].split())
+            if (
+                one["place"] == NOWHERE
+                and words
+                and title
+                and f" {words} " in said
+                # "Kỳ quản lý tháng 1/2027" is what the file is for, no column.
+                and not re.search(r"\d", title)
+                and not sheet_templates.has_place(template, title)
+                and not sheet_templates.has_place(template, one["words"])
+            ):
+                found.setdefault(words, (title[:1].upper() + title[1:], one["kind"]))
+        return found if len(found) <= MOST_COLUMNS else {}
+    except (TimeoutError, IncompleteCompletion, ValueError, KeyError, TypeError):
+        return {}
 
 
 def answer_messages(call, template, now):
@@ -391,7 +481,8 @@ def lost_figures(request, values):
 async def filled(inference, call, template, now):
     """The checked values of the template, asked for once more when a fact was left out."""
     request = with_units(document_tools.owner_request(call))
-    source = with_units(document_tools.template_source(call))
+    # Without the files CORE said are not needed: their figures are none of this sheet's.
+    source = with_units(document_tools.template_source(call, files=False))
     given = document_tools.given_numbers(source) | cost_sheet.numbers(source)
     schema = document_tools.plan_schema(call, sheet_templates.schema(template))
     evidence = (*call.evidence, *document_tools.read_data(call))
@@ -499,6 +590,15 @@ async def templated_sheet(tools, call):
                 break
             template = chosen
             missing, question = await unplaced(inference, template, words, now)
+            added = await own_columns(inference, template, words, now)
+            if added:
+                template = sheet_templates.with_columns(template, added.values())
+                missing = [
+                    phrase
+                    for phrase in missing
+                    if not sheet_templates.has_place(template, phrase)
+                    and " ".join(sheet_templates.plain_words(phrase)) not in added
+                ]
             # The host can draw a chart on any table with figures.
             undrawn = [phrase for phrase in missing if sheet_charts.about_chart(phrase)]
             missing = [

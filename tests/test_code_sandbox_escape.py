@@ -172,7 +172,7 @@ for path in ("/usr/x", "/opt/venv/x", "/etc/x", "/x", "/dev/x", "/dev/shm/x", "/
 open("/work/tmp/ok", "w").write("fine")
 print("tmp ok")
 try:
-    open("/work/tmp/big", "wb").write(b"x" * (25 * 1024 * 1024))
+    open("/work/tmp/big", "wb").write(b"x" * (60 * 1024 * 1024))
 except OSError as error:
     print("fsize", errno.errorcode[error.errno])
 os.remove("/work/tmp/big")

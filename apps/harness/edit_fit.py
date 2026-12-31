@@ -524,6 +524,18 @@ def as_asked(ops, suffix, content, said):
     if up == down or not any("size" in op for op in ops):
         return ops
     held, made = sizes_of(suffix, content), []
+    if len(ops) == 1 and "end" in ops[0]:
+        # The whole text: its lines grow by the same step, seen from the size most of them have.
+        counts = [size for size in held.values()]
+        body = max(set(counts), key=counts.count)
+        size, asked = ops[0]["size"], re.findall(r"\d+", plain)
+        if f"{size:g}" not in asked:
+            size = min(size, body + 3) if size > body else body + 2
+            if down:
+                size = max(8, body - 2 if ops[0]["size"] >= body else ops[0]["size"])
+            if re.search(r"\b(?:chut|it|hoi|slightly|little)\b", plain):
+                size = min(max(size, body - 2), body + 2)
+        return [{**ops[0], "size": size, "step": size - body}]
     for op in ops:
         place = (op.get("slide"), op.get("shape"))
         if op.get("op") == "style_block":

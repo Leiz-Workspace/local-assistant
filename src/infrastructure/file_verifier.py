@@ -12,6 +12,7 @@ from typing import BinaryIO
 from src.application.services.file_storage_policy import (
     DEFAULT_POLICY,
     DOCUMENT_REASONS,
+    PLAIN_TEXT_SUFFIXES,
     StoragePolicy,
     StoragePolicyError,
     normalize_filename,
@@ -46,6 +47,9 @@ VERDICT_ERRORS = {
     "invalid_file_content": 415,
     "file_type_mismatch": 415,
     "image_format_unsupported": 415,
+    "office_macro": 415,
+    "office_embedded_object": 415,
+    "office_external_link": 415,
     "text_encoding_unsupported": 415,
     "image_too_large": 413,
     "document_too_large": 413,
@@ -159,9 +163,16 @@ def verify_file(
     *,
     policy: StoragePolicy = DEFAULT_POLICY,
     declared_media: str | None = None,
+    reading: bool = False,
 ) -> str:
-    """Verify a sealed FD through one bounded readonly namespace copy without passing secrets or host paths."""
-    name = normalize_filename(filename)
+    """Verify a sealed FD through one bounded readonly namespace copy without passing secrets or host paths.
+
+    ``reading`` is for a file the user gave: links and chart data in an Office file are then
+    accepted (ADR-202 D13), and so are the PLAIN_TEXT_SUFFIXES, as plain text (D14). A caller
+    that writes a new file keeps it off; one that writes a copy also compares it with the
+    source (office_source_parts).
+    """
+    name = normalize_filename(filename, plain_text=reading)
     suffix = name.rsplit(".", 1)[1].lower()
     rewind_native_input(source)
     command = sandbox_command(
@@ -171,6 +182,7 @@ def verify_file(
             "src.infrastructure.file_verifier_worker",
             suffix,
             json.dumps(asdict(policy), separators=(",", ":")),
+            *(["reading"] if reading else []),
         ]
     )
     try:
@@ -205,7 +217,11 @@ def verify_file(
         raise verdict_error(payload)
     if set(payload) != {"media_type"} or not isinstance(payload["media_type"], str):
         raise StoragePolicyError("verification_unavailable", 503)
-    validate_detected_media(name, payload["media_type"], declared_media=declared_media)
+    validate_detected_media(
+        "source.txt" if suffix in PLAIN_TEXT_SUFFIXES else name,
+        payload["media_type"],
+        declared_media=declared_media,
+    )
     logger.info(
         "file_content_verified media_type=%s verification_version=1",
         payload["media_type"],

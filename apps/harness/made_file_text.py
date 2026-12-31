@@ -12,6 +12,7 @@ import zipfile
 
 from apps.harness.code_tool import in_thread
 from src.application.services.office_plan_contract import SHEETS
+from src.application.services.writing_templates import word_count
 
 LOGGER = logging.getLogger(__name__)
 TEXT_CHARS = 9000
@@ -72,6 +73,11 @@ async def evidence(tools, store, owner, wish):
         LOGGER.warning("made_file_text_failed type=%s", type(error).__name__)
         return None
     LOGGER.info("made_file_text_read suffix=%s chars=%d", source["suffix"], len(text))
+    size = ""
+    if source["suffix"] == "docx":
+        # "Truyện dài bao nhiêu chữ rồi?" was answered with a guess, 1.500 for 1.693 words.
+        words = word_count([line for line in text.splitlines() if line[:1] != "["])
+        size = f"\n(Counted by the host: {words} words in the file, tiếng)"
     if len(text) > TEXT_CHARS:
         text = text[:TEXT_CHARS] + CUT
-    return f"{HEAD}{wish.name}\n\n{text}".encode()
+    return f"{HEAD}{wish.name}{size}\n\n{text}".encode()

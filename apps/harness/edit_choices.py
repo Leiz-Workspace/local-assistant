@@ -7,12 +7,14 @@ new number comes from nowhere, nothing runs and the user is asked. Anything the 
 that the host does not understand counts as a hint, so in doubt the edit runs as before.
 """
 
+import difflib
 import re
 import unicodedata
 
 from apps.harness.edit_plan_checks import (
     cell_place,
     data_rows,
+    deleted_blocks,
     is_number,
     rewritten_place,
 )
@@ -353,6 +355,255 @@ def blank_question(ops, facts, said):
     return None
 
 
+# Words a story calls a person by; "tôi" is who tells it.
+CALLED = frozenset(
+    "tôi tớ mình ta em anh chị ông bà cô cậu chú bác nó hắn con cháu".split()
+)
+
+
+def named_over(ops, facts, said):
+    """(word, name) when a plan writes a name over the "tôi" of a story, or None.
+
+    "Đổi tên cậu bé thành Tí" of a boy who tells the story himself and has no name: 14 lines
+    read "làm lạnh run da Tí … Tôi chui xuống" (measured 2026-12-31).
+    """
+    lines = {k: str(v) for k, v in facts.places.items() if isinstance(k, int)}
+    for op in ops:
+        for place, new in edited_lines(op, lines):
+            old, now = (re.findall(r"\w+", text) for text in (lines[place], new))
+            gone, come = [], set()
+            matcher = difflib.SequenceMatcher(None, old, now, autojunk=False)
+            for kind, a, b, c, d in matcher.get_opcodes():
+                if kind != "equal":
+                    gone += [word.lower() for word in old[a:b]]
+                    come.add(" ".join(now[c:d]))
+            if len(come) != 1 or not gone or not set(gone) <= CALLED:
+                continue
+            ((name,), word) = come, gone[0]
+            asked = rf"\b(?:chu|tu|doi|thay|sua)\s+\W*{fold(word)}\b"
+            if name.istitle() and not re.search(asked, fold(said)):
+                return word, name
+    return None
+
+
+def name_note(found):
+    """What the planner should do with a person who has no name yet."""
+    word, name = found
+    return (
+        f"- “{word}” là lời người kể hoặc cách xưng hô, không phải tên: KHÔNG thay “{word}” "
+        f"bằng “{name}”. Nhân vật chưa có tên, nên chỉ thêm tên “{name}” vào một hai câu thoại "
+        f"gọi nhân vật đó, ví dụ “Cháu muốn gì thế?” thành “{name}, cháu muốn gì thế?”"
+    )
+
+
+def name_question(found):
+    """The question when the name has no place in the file."""
+    word, name = found
+    return (
+        f"Nhân vật này chưa có tên trong tệp, chỉ được gọi là “{word}”. Thay hết “{word}” bằng "
+        f"“{name}” sẽ làm sai lời kể, nên tệp giữ nguyên. Bạn muốn tôi thêm tên “{name}” vào "
+        "câu nào?"
+    )
+
+
+ADDS = re.compile(r"^\W*(?:(?:hay|ban|giup|toi|cho|minh) )*(?:them|bo sung|add)\b")
+SWAPS = re.compile(
+    r"\b(?:thay|doi (?!cho|lop|viec|truong)|sua|xoa|bo(?! sung| me| con| cuc| tri)|viet lai|replace|change|remove)\b"
+)
+KEPT_WORDS = 0.8
+OPEN_PLACE = re.compile(r"…{2,}|\.{4,}|_{3,}")
+
+
+def lost_by_adding(ops, facts, said):
+    """(block, old text) of lines that a plan writes over although the user only adds.
+
+    "Thêm lý do là bố mẹ đổi chỗ làm" took "Gia đình em chuyển nhà" out of a request
+    (measured 2026-12-31). A line with an open place is filled, not written over.
+    """
+    spoken = fold(said)
+    if not ADDS.search(spoken) or SWAPS.search(spoken):
+        return []
+    lines = {k: str(v) for k, v in facts.places.items() if isinstance(k, int)}
+    lost = []
+    for place, new in (pair for op in ops for pair in edited_lines(op, lines)):
+        old = re.findall(r"\w+", fold(lines[place]))
+        if len(old) < 3 or OPEN_PLACE.search(lines[place]):
+            continue
+        now = re.findall(r"\w+", fold(new))
+        same = difflib.SequenceMatcher(None, old, now, autojunk=False)
+        kept = sum(block.size for block in same.get_matching_blocks())
+        if kept / len(old) < KEPT_WORDS:
+            lost.append((place, lines[place]))
+    return lost
+
+
+def kept_beside(ops, facts, said):
+    """The plan with the old words kept before the new ones where the user only adds.
+
+    A line "Lý do: Gia đình em chuyển nhà" was written over a second time after the host had
+    said to keep it (measured 2026-12-31).
+    """
+    lost = dict(lost_by_adding(ops, facts, said))
+    lines = {k: str(v) for k, v in facts.places.items() if isinstance(k, int)}
+    heard, made = unicodedata.normalize("NFC", said), []
+    for op in ops:
+        edits = [pair for pair in edited_lines(op, lines) if pair[0] in lost]
+        place, new = edits[0] if len(edits) == 1 else (None, "")
+        name, colon, value = new.partition(":")
+        old = lines.get(place, "").rstrip(" .;,")
+        value = unicodedata.normalize("NFC", value.strip())
+        if (
+            colon
+            and value
+            and "\n" not in old + new
+            and fold(old).startswith(f"{fold(name)}:")
+        ):
+            at = heard.casefold().find(value.rstrip(" .").casefold())
+            if at >= 0:
+                value = heard[at : at + len(value.rstrip(" ."))]
+            op = {
+                "op": "set_text",
+                "where": {"block": place},
+                "text": f"{old}; {value}",
+            }
+        made.append(op)
+    return made
+
+
+# One wish and nothing else: "Đổi tên cậu bé thành Tí".
+RENAMES = re.compile(
+    r"^\W*(?:(?:hay|ban|giup|toi|cho|minh) )*(?:doi|sua|thay|dat)(?: lai)? ten\b[^,.;:\n]{1,60}"
+    r"\b(?:thanh|la|sang)\b[^,.;:\n]{1,40}\W*$"
+)
+RENAME_TASK = (
+    "A user wants somebody or something in a document called by another name. Vietnamese may be "
+    "typed without accents.\n"
+    "what: person when it is a person, an animal or a character of a story; other for a file, a "
+    "sheet, a heading, a column, an organisation or anything else.\n"
+    "now: the proper name that this person has in document_text, copied exactly as it is written "
+    "there; an empty text when the document gives this person no proper name (only words such as "
+    "tôi, cậu bé, cháu, ông).\n"
+    "new: the new name as the user writes it."
+)
+RENAME_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "what": {"type": "string", "enum": ["person", "other"]},
+        "now": {"type": "string", "maxLength": 60},
+        "new": {"type": "string", "maxLength": 60},
+    },
+    "required": ["what", "now", "new"],
+    "additionalProperties": False,
+}
+
+
+def renaming(answer, facts, said):
+    """The operations of a new name for a person, a question for the user, or None.
+
+    A story whose teller has no name was planned as a rewrite of every paragraph, which ran
+    past the time limit (2026-12-31). None leaves the wish to the planner.
+    """
+    if not answer or answer["what"] != "person":
+        return None
+    now, new = answer["now"].strip(), " ".join(answer["new"].split())
+    text = "\n".join(str(value) for value in facts.places.values())
+    words = [word.lower() for word in re.findall(r"\w+", text)]
+    if not new or fold(new) not in fold(said):
+        return None
+    if now.lower() in CALLED or not now:
+        # Someone named by a role that the text has is found by the planner.
+        role = re.search(r"\bten\s+(.+?)\s+(?:thanh|la|sang)\b", fold(said))
+        if "tôi" not in words or (role and fold(role[1]) in fold(text)):
+            return None
+        return name_question(("tôi", new))
+    kin, _, rest = now.partition(" ")
+    if kin.lower() in CALLED and rest[:1].isupper():
+        now = rest
+    kin, _, rest = new.partition(" ")
+    if kin.lower() in CALLED and rest[:1].isupper():
+        new = rest
+    if not now[:1].isupper():
+        return None
+    held = re.findall(rf"(\w+) {re.escape(now)}(?!\w)", text, re.IGNORECASE)
+    kins = [word.lower() for word in held if word.lower() in CALLED]
+    if len(set(kins)) > 1:
+        # "Chú Rùa" and his grandmother "bà Rùa": only the one the story is about.
+        spoken = [
+            word for word in set(kins) if f"{fold(word)} {fold(now)}" in fold(said)
+        ]
+        kin = spoken[0] if len(spoken) == 1 else max(kins, key=kins.count)
+        return [
+            {"op": "find_replace", "find": f"{word} {old}", "replace": f"{word} {name}"}
+            for word, old, name in (
+                (kin, now, new),
+                (kin.capitalize(), now, new),
+                (kin.upper(), now.upper(), new.upper()),
+            )
+            if f"{word} {old}" in text
+        ]
+    whole = len(re.findall(rf"(?<!\w){re.escape(now)}(?!\w)", text))
+    if not whole or whole != text.count(now):
+        return None
+    pairs = [(now, new)]
+    if now.upper() != now and now.upper() in text:
+        pairs.append((now.upper(), new.upper()))
+    return [{"op": "find_replace", "find": a, "replace": b} for a, b in pairs]
+
+
+OUTLINE_LINES, OUTLINE_CHARS = 120, 90
+SMALL_WORDS = frozenset(
+    "bo xoa di phan muc dong doan khoi cau chu trong cua va cac mot nay do cho toi giup nhe "
+    "tep file van ban the of a in and remove delete".split()
+)
+
+
+def gone_unnamed(ops, facts, said):
+    """The Word lines a plan deletes that share no word with the message, by block.
+
+    "Bỏ phần quốc hiệu đi" took the title of a notice that had no such part (2026-12-31).
+    """
+    lines = {k: str(v) for k, v in facts.places.items() if isinstance(k, int)}
+    gone = sorted(
+        block for block in deleted_blocks(ops) if lines.get(block, "").strip()
+    )
+    named = set(re.findall(r"\w+", fold(said))) - SMALL_WORDS
+    held = set(re.findall(r"\w+", fold(" ".join(lines[block] for block in gone))))
+    return [] if not gone or named & held else gone
+
+
+def shown_lines(facts, gone):
+    """The outline of a Word file for CORE, with a mark on the lines that would go."""
+    lines = {k: str(v) for k, v in facts.places.items() if isinstance(k, int)}
+    kept = [block for block in sorted(lines) if lines[block].strip()]
+    near = [block for block in kept if abs(block - gone[0]) <= OUTLINE_LINES // 2]
+    return [
+        f"{'REMOVED ' if block in gone else ''}{kept.index(block) + 1} of {len(kept)}: "
+        f"{lines[block][:OUTLINE_CHARS]}"
+        for block in near
+    ]
+
+
+REWRITES = re.compile(r"\b(?:viet|soan|ke|dien dat) lai\b|\brewrite\b")
+
+
+def only_added(ops, facts, said):
+    """The blocks a plan only adds words to although the user wants them written anew.
+
+    "Viết lại đoạn kết cho vui hơn" left the sad end and put two sentences behind it
+    (measured 2026-12-31).
+    """
+    if not REWRITES.search(fold(said)):
+        return []
+    lines = {k: str(v) for k, v in facts.places.items() if isinstance(k, int)}
+    found = [pair for op in ops for pair in edited_lines(op, lines)]
+    kept = [
+        place
+        for place, new in found
+        if len(lines[place].split()) > 5 and lines[place].strip(" .") in new
+    ]
+    return kept if len(kept) == len(found) else []
+
+
 def too_full_question(page, line):
     """The question when a text does not fit its box even in small print."""
     return (
@@ -371,6 +622,63 @@ def left_open(ops):
     if not texts or not all(OPEN_BLANK.search(text) for text in texts):
         return None
     return new_text_question(texts[0] if len(texts) == 1 else "……")
+
+
+SPELLED_CHANGE = re.compile(
+    r"^\W*(?:(?:hãy|giúp|bạn|cho|tôi|mình|em|chữ|cụm|từ|câu) )*(?:đổi|thay|sửa) (?:(?:chữ|cụm|từ|câu) )*"
+    r"[\"'“‘«]?(?P<old>[^\"'”’»]{2,80}?)[\"'”’»]? (?:thành|bằng|sang) [\"'“‘«]?(?P<new>[^\"'”’»]{2,120}?)"
+    r"[\"'”’»]?(?: (?:đi|nhé|nha|giúp tôi|với))?\W*$",
+    re.IGNORECASE,
+)
+
+
+def already_so(facts, said):
+    """The new words of a change that the file has everywhere already, or None.
+
+    "đổi 'kính mời' thành 'trân trọng kính mời'" about a letter that says so took the open
+    place before it away and asked what to fill in (measured 2026-12-31).
+    """
+    found = SPELLED_CHANGE.match(unicodedata.normalize("NFC", said))
+    if not found:
+        return None
+    old, new = (found[name].strip().casefold() for name in ("old", "new"))
+    texts = [
+        unicodedata.normalize("NFC", str(text)).casefold()
+        for text in facts.places.values()
+    ]
+    if old not in new or old == new or not any(new in text for text in texts):
+        return None
+    left = any(old in text.replace(new, " ") for text in texts)
+    return None if left else found["new"].strip()
+
+
+def column_there(ops, facts):
+    """(sheet, title, cell) of the column a plan adds although the table has it, or None.
+
+    "Thêm cột ghi chú" gave a sheet its second "Ghi chú" (measured 2026-12-31).
+    """
+    if len(ops) != 1 or ops[0].get("op") != "add_column":
+        return None
+    sheet, name = ops[0].get("sheet"), fold(str(ops[0].get("header") or "")).strip()
+    head = facts.heads.get(sheet)
+    for (title, cell), value in facts.cells.items():
+        row = cell.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        if title == sheet and head and row == str(head):
+            if name and fold(str(value)).strip() == name:
+                return sheet, str(value).strip(), cell
+    return None
+
+
+def only_shorter(said):
+    """Whether a message asks for less text, which says nothing to fill in."""
+    spoken = fold(said)
+    return bool(
+        re.search(
+            r"\b(?:ngan (?:lai|hon|gon|bot)|rut gon|rut ngan|gon lai|tom tat|co dong|shorten|shorter)\b",
+            spoken,
+        )
+        and not re.search(r"\b(?:dien|them|ghi|bo sung|add|fill)\b", spoken)
+    )
 
 
 def new_text_question(old):
@@ -710,6 +1018,9 @@ def exchange(messages):
     if Said(reply).has(OTHER_TASK):
         return None
     if wants_change(reply) and not calls_off(reply) and not same_edit(first, reply):
+        return None
+    if RENAMES.match(fold(reply)):
+        # It names both sides: "Đổi tên ông Ba thành ông Tư" did the renaming before it as well.
         return None
     if NO_SUCH_EDIT in asked:
         # Nothing was open: the next message is a request of its own (2026-12-31).

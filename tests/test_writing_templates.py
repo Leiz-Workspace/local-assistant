@@ -362,6 +362,27 @@ def test_a_longer_story_has_more_scenes_not_longer_ones():
     assert 2 <= short < long <= 8
 
 
+def test_a_story_of_a_given_length_has_no_room_for_twice_as_much():
+    """Five scenes of three stretches made 2261 words of "khoảng 1000 chữ" (2026-12-31)."""
+    template, size = LIBRARY["truyen-ngan"], {"words": 1000}
+    count, (low, high) = (
+        writing.scene_count(template, size),
+        writing.length(template, size),
+    )
+    pair = dict(ai="Ông", voi="Bé", tu_xung="ông", goi_nguoi_kia="cháu")
+    told = writing.scene(
+        low // count, high // count, False, [pair], writing.sized(size)
+    )
+    most = told["properties"]["doan"]["maxItems"]
+    whole = count * most * writing.STRETCH_WORDS + writing.ENDING_WORDS
+    assert low <= whole <= high * 1.2
+    # A story whose stretches turned out longer has room for fewer of them.
+    long = writing.scene(500, 700, False, [pair], True, 340)
+    assert long["properties"]["doan"]["maxItems"] == 2
+    free = writing.scene(low // count, high // count, False, [pair])
+    assert free["properties"]["doan"]["maxItems"] > most and not writing.sized({})
+
+
 def test_a_scene_told_again_in_other_words_is_left_out():
     """CORE went round one scene changing a word each time; short answers may come twice."""
     first = (
@@ -1064,3 +1085,17 @@ def test_only_a_word_plan_cut_off_twice_is_written_in_chapters(
             asyncio.run(run)
         assert failure.value.code == code
     assert len(asked) == calls
+
+
+def test_a_scene_told_too_long_leaves_less_for_the_next_ones():
+    """Four equal shares of 1000 words gave 1693 (measured 2026-12-31)."""
+    low, high = 900, 1150
+    first = writing.scene_length(low, high, 0, 4)
+    assert first == (225, 267)
+    later = writing.scene_length(low, high, 450, 3)
+    assert later[1] < first[1] and later[0] < first[0]
+    # A scene is still told when the words are spent.
+    assert writing.scene_length(low, high, 1200, 1) == (0, 80)
+    pair = {"ai": "Cô", "voi": "Lên", "tu_xung": "cô", "goi_nguoi_kia": "em"}
+    short = writing.scene(0, 80, False, [pair], exact=True)["properties"]["doan"]
+    assert short["minItems"] == short["maxItems"] == 1

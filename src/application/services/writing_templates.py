@@ -390,6 +390,21 @@ def scene_count(template, size):
     return min(8, max(2, round((low + high) / 2 / SCENE_WORDS)))
 
 
+def sized(size):
+    """Whether the user said how long the text is to be."""
+    return "words" in size or "pages" in size
+
+
+def scene_length(low, high, told, left):
+    """The words that one of the ``left`` scenes should have after ``told`` words.
+
+    Four equal shares of "khoảng 1000 chữ" were each written too long, and the story had 1693
+    words (measured 2026-12-31): what one scene takes too much, the next ones have less.
+    """
+    high = max(high - ENDING_WORDS - told, left * TOLD_WORDS)
+    return max(0, min(low - told, high)) // left, high // left
+
+
 def story_plan(template, count):
     """The schema of what is settled before a story is written; the page never shows it."""
     line = {"type": "string", "pattern": NO_QUOTES}
@@ -516,10 +531,19 @@ def ending():
     return texts(1, 2) | {"items": items}
 
 
-def scene(low, high, last, pairs=()):
-    """The schema of one scene, with a slot of its own for the end of the story."""
+def scene(low, high, last, pairs=(), exact=False, held=0):
+    """The schema of one scene, with a slot of its own for the end of the story.
+
+    ``exact``: the user gave the length. CORE fills every place, so a story of "khoảng 1000
+    chữ" had five scenes of three stretches and 2261 words (measured 2026-12-31). ``held``:
+    the words a stretch of this story had so far.
+    """
     least = max(3, low // 90)
     shape = {"doan": told_texts(least, max(least + 4, high // 22), pairs)}
+    if exact:
+        whole = held or (STRETCH_WORDS if pairs else TOLD_WORDS)
+        most = max(1, round(high / whole))
+        shape["doan"] |= dict(minItems=1, maxItems=most)
     if last:
         shape[ENDING] = ending()
     return strict(shape)
@@ -892,6 +916,9 @@ ENDING = "ket"
 # How the answer of a multiple choice question is found; checked against, never printed.
 WORKING = "cach_tinh"
 SCENE_WORDS = 280
+# What CORE writes for one stretch with its speech, and for one paragraph.
+STRETCH_WORDS, TOLD_WORDS = 220, 80
+ENDING_WORDS = 80
 # The column of a table the host numbers itself, and the length of a scene of a video.
 NUMBER = "canh"
 SECONDS = {"type": "string", "pattern": r"^\d{1,3}$"}

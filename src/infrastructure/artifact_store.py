@@ -12,12 +12,14 @@ import unicodedata
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from src.application.services.file_storage_policy import PLAIN_TEXT_SUFFIXES
+
 LOGGER = logging.getLogger(__name__)
 MIB = 1024 * 1024
-QUOTA_BYTES = 1024 * MIB
+QUOTA_BYTES = 10 * 1024 * MIB
 MAX_ITEM_BYTES = 50 * MIB
 MAX_RUN_ARTIFACTS = 4
-MAX_OWNER_ITEMS = 1000
+MAX_OWNER_ITEMS = 5000
 MAX_MANIFEST_BYTES = 8192
 FREE_RESERVE_BYTES = 2048 * MIB
 CHUNK_BYTES = 1024 * 1024
@@ -25,6 +27,8 @@ CHUNK_BYTES = 1024 * 1024
 KINDS = {"artifacts": "artifact", "files": "file"}
 SOURCES = frozenset({"tool", "upload"})
 MEDIA_BY_SUFFIX = {
+    # Uploads that are only read (ADR-202 D14), served as text and never as their own type.
+    **dict.fromkeys(PLAIN_TEXT_SUFFIXES, "text/plain"),
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -62,6 +66,8 @@ FIELDS = {
     "created_at",
     "last_used_at",
 }
+# Only in the manifest of an edited copy: the id of the first file it was made from (ADR-252).
+EDITED_FROM = "edited_from"
 
 
 class ArtifactStoreError(Exception):
@@ -115,7 +121,11 @@ def display_name(value):
 
 def validate_manifest(row, owner, kind, identifier):
     """Require the exact manifest schema bound to its directory owner, kind and identifier."""
-    if type(row) is not dict or set(row) != FIELDS or row["schema_version"] != 1:
+    if (
+        type(row) is not dict
+        or set(row) - {EDITED_FROM} != FIELDS
+        or row["schema_version"] != 1
+    ):
         raise ValueError("manifest_fields")
     if (
         row["id"] != identifier
@@ -141,6 +151,8 @@ def validate_manifest(row, owner, kind, identifier):
         raise ValueError("manifest_tool")
     if row["run_id"] is not None and canonical_uuid(row["run_id"]) is None:
         raise ValueError("manifest_run")
+    if EDITED_FROM in row and canonical_uuid(row[EDITED_FROM]) is None:
+        raise ValueError("manifest_edited_from")
     for key in ("created_at", "last_used_at"):
         if type(row[key]) is not str:
             raise ValueError("manifest_time")
@@ -412,11 +424,15 @@ class ArtifactStore:
         tool=None,
         run_id=None,
         reuse=False,
+        unless=(),
+        edited_from=None,
     ):
         """Publish one new item atomically: content first, then the manifest that makes it visible.
 
         With ``reuse`` an existing item of the same owner, kind, name and digest is marked as used
-        and returned instead, so re-attaching one file does not fill the quota with copies.
+        and returned instead, so re-attaching one file does not fill the quota with copies;
+        the ids in ``unless`` are not taken for it. ``edited_from`` is the id of the file an
+        edited copy was made from; a copy of a copy keeps the first one.
         """
         if type(owner) is not UUID or kind not in KINDS:
             raise ArtifactStoreError("invalid_artifact_request", 422)
@@ -430,7 +446,10 @@ class ArtifactStore:
             and (type(tool) is not str or TOOL_NAME.fullmatch(tool) is None)
         ):
             raise ArtifactStoreError("invalid_artifact_request", 422)
-        if run_id is not None and type(run_id) is not UUID:
+        if any(
+            value is not None and type(value) is not UUID
+            for value in (run_id, edited_from)
+        ):
             raise ArtifactStoreError("invalid_artifact_request", 422)
         with self.lock:
             self.admit(owner, kind, run_id, len(content), False, source)
@@ -447,6 +466,7 @@ class ArtifactStore:
                     and row["kind"] == KINDS[kind]
                     and row["name"] == name
                     and row["sha256"] == digest
+                    and row["id"] not in unless
                 ]
                 if same:
                     try:
@@ -489,6 +509,12 @@ class ArtifactStore:
                     created_at=stamp,
                     last_used_at=stamp,
                 )
+                if edited_from is not None:
+                    before = self.items.get(edited_from) or {}
+                    own = before.get("owner_id") == str(owner)
+                    row[EDITED_FROM] = (own and before.get(EDITED_FROM)) or str(
+                        edited_from
+                    )
                 try:
                     os.replace(
                         temporary,

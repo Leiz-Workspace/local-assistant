@@ -161,8 +161,8 @@ def chat_input(**fields):
     return routes.ChatInput(messages=[{"role": "user", "content": "x"}], **fields)
 
 
-def test_chat_input_accepts_up_to_eight_conversation_file_ids():
-    ids = [uuid4() for _ in range(8)]
+def test_chat_input_accepts_up_to_ten_conversation_file_ids():
+    ids = [uuid4() for _ in range(10)]
     assert chat_input(conversation_file_ids=ids).conversation_file_ids == ids
     assert chat_input().conversation_file_ids == []
 
@@ -170,12 +170,12 @@ def test_chat_input_accepts_up_to_eight_conversation_file_ids():
 @pytest.mark.parametrize(
     "value",
     [
-        [str(uuid4()) for _ in range(9)],
+        [str(uuid4()) for _ in range(11)],
         ["not-a-uuid"],
         [3],
         "00000000-0000-0000-0000-000000000001",
     ],
-    ids=["nine", "not-uuid", "number", "string"],
+    ids=["eleven", "not-uuid", "number", "string"],
 )
 def test_chat_input_refuses_bad_conversation_file_ids(value):
     with pytest.raises(ValidationError):
@@ -187,7 +187,9 @@ def test_chat_input_still_forbids_unknown_fields():
         chat_input(conversation_files=[str(uuid4())])
 
 
-def test_http_refuses_nine_conversation_file_ids(auth_settings, tmp_path, monkeypatch):
+def test_http_refuses_eleven_conversation_file_ids(
+    auth_settings, tmp_path, monkeypatch
+):
     client, _ = agent_client(tmp_path, monkeypatch, [answer("x")])
     with client:
         response = client.post(
@@ -195,7 +197,7 @@ def test_http_refuses_nine_conversation_file_ids(auth_settings, tmp_path, monkey
             headers=bearer(auth_settings),
             json={
                 "messages": [{"role": "user", "content": "x"}],
-                "conversation_file_ids": [str(uuid4()) for _ in range(9)],
+                "conversation_file_ids": [str(uuid4()) for _ in range(11)],
             },
         )
     assert response.status_code == 422
@@ -256,19 +258,19 @@ def test_suffixes_are_widened_and_other_files_skipped(store):
     ] == ["c.xlsx", "d.csv", "e.json"]
 
 
-def test_inputs_are_capped_at_eight_and_by_total_bytes(store):
+def test_inputs_are_capped_at_ten_and_by_the_size_the_app_keeps(store):
     owner = uuid4()
-    ids = [UUID(upload(store, owner, f"t{n}.txt")["id"]) for n in range(10)]
+    ids = [UUID(upload(store, owner, f"t{n}.txt")["id"]) for n in range(12)]
     found = file_code_inputs([], ids, kept_of(store, owner))
-    assert len(found.inputs) == MAX_FILE_CODE_INPUTS and found.skipped == 2
+    assert len(found.inputs) == MAX_FILE_CODE_INPUTS == 10 and found.skipped == 2
 
     def big(file_id):
-        return ("big.docx", 20 * 1024 * 1024)
+        return ("big.docx", 50 * 1024 * 1024)
 
     many = file_code_inputs([], [uuid4() for _ in range(3)], big)
-    # Two 20 MiB files fit the 50 MiB total; the third is skipped.
-    assert len(many.inputs) == 2 and many.skipped == 1
-    over = file_code_inputs([], [uuid4()], lambda _: ("x.docx", 20 * 1024 * 1024 + 1))
+    # An edit opens one file, so several large ones may stand beside each other.
+    assert len(many.inputs) == 3 and many.skipped == 0
+    over = file_code_inputs([], [uuid4()], lambda _: ("x.docx", 50 * 1024 * 1024 + 1))
     assert over.inputs == () and over.skipped == 1
 
 
@@ -513,7 +515,7 @@ def test_observation_lists_files_mode_inputs_by_name():
 
 def test_description_stays_compact():
     # ADR-222 §10: the description now carries the helper API, within the r2 byte budget.
-    inputs = tuple(CodeInput(str(n), f"tep {n}.docx", 1000) for n in range(8))
+    inputs = tuple(CodeInput(str(n), f"tep {n}.docx", 1000) for n in range(10))
     description = file_code_description(inputs)
     assert len(description.encode()) <= FILE_CODE_DESCRIPTION_BYTES < 2048
     assert all(json.dumps(item.name) in description for item in inputs)
@@ -779,38 +781,17 @@ def test_edit_command_without_any_file_is_refused_or_keeps_the_old_engine(
     assert all("a.docx" not in line and "thêm" not in line for line in refusals)
 
 
-def test_edit_command_with_four_attachments_is_never_a_plain_answer(store):
+def test_edit_command_routes_with_ten_attachments(store):
+    """Every file of the message is mounted: results have places of their own (ADR-252)."""
     owner = uuid4()
     files = [
         item(f"f{n}.docx", UUID(upload(store, owner, f"f{n}.docx")["id"]))
-        for n in range(4)
+        for n in range(10)
     ]
-    # /edit-docx keeps the old engine, which refuses with tool_evidence_full.
-    assert (
-        routes.file_edit_command(
-            edit_body("/edit-docx sửa", files),
-            edit_request(FakeRunner(), store),
-            SERVICE,
-            owner,
-        )
-        is False
-    )
-    for text in ("/edit sửa", "/edit-xlsx a", "/edit-pptx b"):
-        with pytest.raises(routes.HarnessError) as refused:
-            routes.file_edit_command(
-                edit_body(text, files),
-                edit_request(FakeRunner(), store),
-                SERVICE,
-                owner,
-            )
-        assert (refused.value.code, refused.value.status) == ("tool_evidence_full", 409)
-    # Three attachments still route.
-    assert routes.file_edit_command(
-        edit_body("/edit sửa", files[:3]),
-        edit_request(FakeRunner(), store),
-        SERVICE,
-        owner,
-    )
+    for text in ("/edit sửa", "/edit-docx sửa", "/edit-xlsx a", "/edit-pptx b"):
+        request = edit_request(FakeRunner(), store)
+        assert routes.file_edit_command(edit_body(text, files), request, SERVICE, owner)
+        assert len(request.state.file_code_inputs) == 10
 
 
 # --- HTTP turns --------------------------------------------------------------------------------
@@ -971,7 +952,7 @@ def test_http_edit_command_names_a_kept_upload_outside_the_conversation(
     assert mounted == ("members.docx",)
 
 
-def test_http_edit_command_without_a_file_or_with_four_is_refused(
+def test_http_edit_command_without_a_file_is_refused(
     auth_settings, tmp_path, monkeypatch
 ):
     client, inference = agent_client(tmp_path, monkeypatch, [answer("x")] * 4)
@@ -980,13 +961,8 @@ def test_http_edit_command_without_a_file_or_with_four_is_refused(
         client.app.state.code_runner = FakeRunner()
         cases = [
             ("/edit thêm thành viên 18", [], 422, "edit_source_required"),
-            ("/edit-xlsx thêm hàng", [attachment] * 4, 409, "tool_evidence_full"),
-            (
-                "/edit-docx thêm thành viên 18",
-                [attachment] * 4,
-                409,
-                "tool_evidence_full",
-            ),
+            ("/edit-xlsx thêm hàng", [], 422, "edit_source_required"),
+            ("/edit thêm hàng", [attachment] * 11, 422, "invalid_context_request"),
         ]
         for text, attachments, status, code in cases:
             response = turn(
@@ -1021,10 +997,11 @@ def test_long_names_are_mounted_and_listed_alike_with_their_suffix():
     # The description lists the exact names the program opens.
     for label in labels:
         assert json.dumps(label, ensure_ascii=False) in description
-    # Eight long names still fit the seal's description bound.
-    many = [uuid4() for _ in range(8)]
-    eight = file_code_inputs([], many, lambda _: (long, 10)).inputs
-    assert len(file_code_description(eight).encode("utf-8")) < 2048
+    # Ten long names still fit the seal's description bound.
+    many = [uuid4() for _ in range(10)]
+    ten = file_code_inputs([], many, lambda _: (long, 10)).inputs
+    assert len(ten) == 10
+    assert len(file_code_description(ten).encode("utf-8")) < 2048
     # Short names are unchanged.
     (short,) = file_code_inputs([], [uuid4()], lambda _: ("members.docx", 3)).inputs
     assert short.name == "members.docx"
@@ -1429,7 +1406,7 @@ def test_notice_spoof_neutralised(auth_settings, tmp_path, monkeypatch):
     )
     assert response.status_code == 200, response.text
     (text,) = content_frames(response.text)
-    assert text == f"Tổng là 42.\n(trích) {spoof}\n\n{STATUS_NONE}"
+    assert text == f"Tổng là 42.\n(trích) {spoof}"
     # A data-layout code.run turn: the model text is not touched.
     folder = tmp_path / "off"
     folder.mkdir()
@@ -1803,7 +1780,9 @@ def test_edit_plan_source_recovers_one_mounted_name_only():
 @pytest.mark.parametrize(
     ("answer", "claimed"),
     [
-        ("Đã thêm dòng mới vào sheet “Bán” của file **Giá.xlsx**:\n- A: 1", True),
+        # The right edit under the wrong one of two names: the host writes the copy's name.
+        ("Đã thêm dòng mới vào sheet “Bán” của file **Giá.xlsx**:\n- A: 1", False),
+        ("Đã sửa Giá.xlsx, bản mới là Giá - bản sửa.xlsx.", True),
         ("Tôi đã cập nhật tệp gốc của bạn.", True),
         ("I updated the original file.", True),
         (

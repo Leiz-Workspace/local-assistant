@@ -57,6 +57,7 @@ OPS = (
     "style_cells",
     "style_block",
     "style_shape",
+    "page_color",
     "set_cell",
     "insert_row",
     "delete_row",
@@ -349,6 +350,13 @@ def _style_shape(op):
     _style(op)
 
 
+def _page_color(op):
+    slide = op.get("slide", 0)
+    if type(slide) is not int or not 0 <= slide <= 1000:
+        refuse("plan_slide_invalid")
+    _style({"color": op.get("color")})
+
+
 def _add_table_column(op):
     if type(op.get("block")) is not int or not 0 <= op["block"] <= 100000:
         refuse("plan_block_invalid")
@@ -620,6 +628,7 @@ _CHECKS = {
     "style_cells": _style_cells,
     "style_block": _style_block,
     "style_shape": _style_shape,
+    "page_color": _page_color,
     "duplicate_slide": _duplicate_slide,
     "delete_slide": _delete_slide,
     "swap_slides": _swap_slides,
@@ -885,6 +894,7 @@ _OP_SCHEMAS = {
     "style_cells": {"sheet": _STR, "area": _STR, **_LOOK, "fill": _STR, **_LINES},
     "style_block": {"block": _INT, "row": _STR, "text": _STR, **_LOOK, **_LINES},
     "style_shape": {"slide": _INT, "shape": _STR, "text": _STR, **_LOOK},
+    "page_color": {"color": _STR, "slide": _INT},
     "set_cell": {
         "sheet": _STR,
         "cell": _STR,
@@ -929,6 +939,7 @@ _REQUIRED = {
     "style_cells": ("op", "sheet", "area"),
     "style_block": ("op", "block"),
     "style_shape": ("op", "slide", "shape"),
+    "page_color": ("op", "color"),
     "set_cell": ("op", "sheet", "cell"),
     "insert_row": ("op", "sheet", "at", "values"),
     "delete_row": ("op", "sheet", "at"),
@@ -983,6 +994,7 @@ SUFFIX_OPS = {
         "set_slide_text",
         "set_shape_text",
         "style_shape",
+        "page_color",
         "unsupported",
     ),
 }

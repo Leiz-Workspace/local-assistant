@@ -9,7 +9,8 @@ from __future__ import annotations
 import bisect
 import io
 import unicodedata
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from apps.harness import chat_tools
@@ -24,7 +25,10 @@ MAX_OUTPUT_BYTES = COMPACT_EVIDENCE_BYTES - FRAME_RESERVE
 # An outline scans this much of a text or PDF file for its line or page numbers.
 OUTLINE_SCAN_BYTES = 16 * 1024
 MAX_OUTLINE_ITEMS = 200
+# A search shows at most this many lines, from the first and the last ones it found.
 MAX_MATCHES = 50
+# A search of several words tells how many lines hold each of the first ones.
+MAX_COUNTED_WORDS = 8
 MAX_PATTERN_BYTES = 1024
 # One grep match line is cut to this many characters so many matches fit in the output.
 MAX_MATCH_CHARS = 1024
@@ -38,6 +42,8 @@ NOTE_RESERVE = 256
 BODY_BYTES = MAX_OUTPUT_BYTES - 2 * NOTE_RESERVE
 # A PDF is scanned in at most this many extractor passes (each bounded by its own wall time).
 MAX_PDF_PASSES = 4
+# A kept file read as a source for the checks of a new file, as much as one attachment holds.
+SOURCE_BYTES = 65536
 # The unit a range of each file type is counted in; any other suffix is read by line.
 NATURAL_UNITS = {"pdf": "page", "docx": "line", "xlsx": "sheet", "pptx": "slide"}
 
@@ -66,6 +72,11 @@ class FileToolResult:
     total_matches: int | None = None
     truncated: bool = False
     continuation: str | None = None
+    # The units a read gave whole, (first, last), and the last unit of the file. A search of
+    # every line gives (1, 1) of 1 when all lines of a word it found are shown; None is a read
+    # that shows no unit whole.
+    covered: tuple[int, int] | None = None
+    units: int = 0
 
 
 def _evidence(text: str) -> str:
@@ -83,6 +94,22 @@ def _bounded(text: str, limit: int = MAX_OUTPUT_BYTES) -> tuple[str, bool]:
     marker = "\n[… output truncated by host]"
     room = max(0, limit - len(marker.encode()))
     return raw[:room].decode("utf-8", "ignore") + marker, True
+
+
+def _unread_note(pages, done="chưa đọc"):
+    """Name the PDF pages without a usable text layer; "" when there are none.
+
+    The extractor returns text only, so a blank page cannot be told from a scan.
+    """
+    from apps.harness.attachments import page_list
+
+    if not pages:
+        return ""
+    return (
+        f"\n[Trang {page_list(pages)} (tổng {len(pages)} trang) không có lớp chữ dùng được, "
+        "có thể là bản quét, ảnh hoặc trang trắng: "
+        f"công cụ này {done} chữ trong ảnh ở các trang đó.]"
+    )
 
 
 def _snippet(text, haystack, found, fold, head, tail, fence=""):
@@ -143,6 +170,65 @@ def _scan_text_lines(stream, match, needle_chars):
         wrapper.detach()
 
 
+@dataclass
+class WordLines:
+    """The lines that hold one searched word: how many, and the first and last ``most``.
+
+    Each line comes with its place among all lines the search matched.
+    """
+
+    word: str
+    most: int
+    count: int = 0
+    first: list = field(default_factory=list)
+    last: deque = field(default_factory=deque)
+
+    def add(self, place, line):
+        """Note one more line; only the last ones are kept once ``first`` is full."""
+        self.count += 1
+        if len(self.first) < self.most:
+            self.first.append((place, line))
+            return
+        self.last.append((place, line))
+        if len(self.last) > self.most:
+            self.last.popleft()
+
+    def all_in(self, shown):
+        """Whether the word was found and every one of its lines is at a place in ``shown``."""
+        places = [place for place, _ in (*self.first, *self.last)]
+        return 0 < self.count == len(places) and all(place in shown for place in places)
+
+    def by_turns(self):
+        """The kept lines, by turns from the start and from the end."""
+        lines = [*self.first, *self.last]
+        for turn in range(len(lines)):
+            yield lines[-(turn // 2) - 1 if turn % 2 else turn // 2]
+
+
+def fitting_lines(found, room, most):
+    """The lines a search shows, by place: at most ``most`` of them in ``room`` bytes.
+
+    Each word gets an equal share, the rarest first, so that a word of nearly every line does
+    not hide the two lines of another. What a word leaves goes to the next ones.
+    """
+    shown = {}
+    # A mark may stand between any two lines that hold different words.
+    mark = 48 if len(found) > 1 else 0
+    found = sorted((item for item in found if item.count), key=lambda x: x.count)
+    for left, item in zip(range(len(found), 0, -1), found):
+        lines, share, used = -(-(most - len(shown)) // left), room // left, 0
+        for place, line in item.by_turns():
+            if place in shown:
+                continue
+            cost = len(line.encode("utf-8", "replace")) + 1 + mark
+            # The first line of a word may take more than its share.
+            if lines <= 0 or cost > room or (used and used + cost > share):
+                break
+            shown[place] = line
+            lines, used, room = lines - 1, used + cost, room - cost
+    return dict(sorted(shown.items()))
+
+
 class HarnessFileTools:
     """Read and inspect one authenticated owner's kept files."""
 
@@ -158,6 +244,11 @@ class HarnessFileTools:
             )
         except chat_tools.ToolFailure as error:
             raise FileToolError(error.code, error.status) from None
+        from apps.harness.attachments import KINDS
+
+        # A picture passes the verifier, so its bytes would otherwise be read as text lines.
+        if KINDS.get(row["name"].rsplit(".", 1)[-1].lower()) == "image":
+            raise FileToolError("file_is_picture", 415)
         return kind, row
 
     def _read(self, kind, row, start: int, end: int | None):
@@ -184,11 +275,12 @@ class HarnessFileTools:
 
         _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
         with stream:
-            verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
+            verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
             stream.seek(0)
             # ADR-222 §12.6: hidden text is fenced as in attachments.
             reader, render = office_reader(suffix)
-            sections = render(reader(stream))
+            view = reader(stream)
+            sections = render(view)
         selected = [
             section
             for section in sections
@@ -204,6 +296,7 @@ class HarnessFileTools:
             last_content=office_text.last_content(selected),
             truncated=truncated,
             partial=partial,
+            pictures=office_text.picture_total(view),
         )
 
     def read_range(
@@ -274,6 +367,11 @@ class HarnessFileTools:
         elif not included and not body.strip():
             # A range of picture-only slides or empty sheets: say so instead of an empty body.
             body = f"[Không có chữ trong {unit} {start}-{end or total or start}.]"
+        body += _unread_note(result.get("unread"))
+        if result.get("pictures"):
+            from apps.harness.office_text import picture_note
+
+            body += f"\n[{picture_note(result['pictures'])}]"
         locator = (
             f"{unit}:{included[0]}-{included[-1]}"
             if included
@@ -289,12 +387,34 @@ class HarnessFileTools:
                 + ".]"
             )
         citation = FileCitation(UUID(row["id"]), row["name"], locator, row["sha256"])
+        if type(total) is not int:
+            covered, units = None, 0
+            if start == 1 and end is None and not truncated:
+                covered, units = (1, 1), 1
+        else:
+            units = max(total, 1)
+            last = units if end is None else min(end, units)
+            if truncated:
+                # ``note`` stands for a last unit that was cut partway.
+                last = included[-1] - (note is not None) if included else 0
+            whole = last >= start and not result.get("long_line")
+            covered = (start, last) if whole else None
         return FileToolResult(
             _evidence(body),
             (citation,),
             truncated=truncated,
             continuation=continuation,
+            covered=covered,
+            units=units,
         )
+
+    def whole_text(self, reference: str | UUID) -> str:
+        """The text of one file up to ``SOURCE_BYTES``, for host checks only."""
+        kind, row = self._resolve(reference)
+        result = chat_tools.read_stored(
+            self.store, self.owner, kind, row, 1, None, SOURCE_BYTES
+        )
+        return result["body"]
 
     def outline(self, reference: str | UUID) -> FileToolResult:
         kind, row = self._resolve(reference)
@@ -309,7 +429,9 @@ class HarnessFileTools:
                     office_reader,
                 )
 
-                verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
+                verify_file(
+                    stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True
+                )
                 stream.seek(0)
                 # entries: (unit number, listing line); the listing stops early when the
                 # scan or the item cap stopped before the end of the file.
@@ -368,11 +490,13 @@ class HarnessFileTools:
         citation = FileCitation(UUID(row["id"]), row["name"], "outline", row["sha256"])
         return FileToolResult(_evidence(text), (citation,), truncated=truncated)
 
-    def _scan(self, kind, row, matches, needle, case_sensitive, max_matches):
+    def _scan(self, kind, row, found):
         """Verify the stored bytes, then match every line of the whole extracted text.
 
-        Returns the total match count and whether the scan stopped before the end. A line
-        counts once however often the pattern occurs in it.
+        A line matches when it holds the word of one of ``found`` (``WordLines``), and each of
+        them receives its lines. Returns the total match count, whether the scan stopped before
+        the end and the PDF pages without a usable text layer. A line counts once however often
+        it matches.
         """
         from apps.harness.attachments import (
             OFFICE_READERS,
@@ -388,22 +512,20 @@ class HarnessFileTools:
         # ADR-222 §12.6: a marked Office read fences hidden lines; a cut line keeps it.
         fence = ""
 
-        def fold(text):
-            return text if case_sensitive else text.casefold()
-
         def match(unit, number, before, piece, head, tail):
             """Count one line (or one piece of a long line, after carried context) that matches."""
             nonlocal total
             text = unicodedata.normalize("NFC", before + piece)
-            haystack = fold(text)
-            found = haystack.find(needle)
-            if found < 0:
+            haystack = text.casefold()
+            hits = [(at, x) for x in found if (at := haystack.find(x.word)) >= 0]
+            if not hits:
                 return False
+            label = f"[{number}]" if unit == "line" else f"[{unit}:{number}]"
+            start = min(at for at, _ in hits)
+            snippet = _snippet(text, haystack, start, str.casefold, head, tail, fence)
+            for _, item in hits:
+                item.add(total, f"{label} {snippet}")
             total += 1
-            if len(matches) < max_matches:
-                label = f"[{number}]" if unit == "line" else f"[{unit}:{number}]"
-                snippet = _snippet(text, haystack, found, fold, head, tail, fence)
-                matches.append(f"{label} {snippet}")
             return True
 
         def visit(unit, number, line):
@@ -411,10 +533,11 @@ class HarnessFileTools:
 
         _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
         with stream:
-            verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY)
+            verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
             stream.seek(0)
             if suffix == "pdf":
-                return total, self._scan_pdf(stream, visit, SOURCE_POLICY)
+                partial, unread = self._scan_pdf(stream, visit, SOURCE_POLICY)
+                return total, partial, unread
             if suffix in OFFICE_READERS:
                 reader, render = office_reader(suffix)
                 fence = FENCE
@@ -428,19 +551,23 @@ class HarnessFileTools:
                     for number, _, lines in sections:
                         for line in lines:
                             visit(unit, number, line)
-                return total, False
-            _scan_text_lines(stream, match, len(needle))
-        return total, False
+                return total, False, []
+            _scan_text_lines(stream, match, max(len(item.word) for item in found))
+        return total, False, []
 
     @staticmethod
     def _scan_pdf(stream, visit, policy):
-        """Feed every page line to visit in bounded passes; report whether pages were left."""
+        """Feed every page line to visit in bounded passes.
+
+        Returns whether pages were left and which pages have no usable text layer.
+        """
+        from apps.harness.attachments import is_scanned
         from src.infrastructure.pdf_extractor import (
             MAX_PREFIX_TEXT_BYTES,
             extract_pdf_range,
         )
 
-        first, count = 1, None
+        first, count, unread = 1, None, []
         for _ in range(MAX_PDF_PASSES):
             stream.seek(0)
             pages, count = extract_pdf_range(
@@ -450,12 +577,14 @@ class HarnessFileTools:
                 text_budget=MAX_PREFIX_TEXT_BYTES,
             )
             for page in pages:
+                if is_scanned(page["text"]):
+                    unread.append(page["page_number"])
                 for line in page["text"].splitlines():
                     visit("page", page["page_number"], line)
             if not pages or pages[-1]["page_number"] >= count:
-                return False
+                return False, unread
             first = pages[-1]["page_number"] + 1
-        return count is not None and first <= count
+        return count is not None and first <= count, unread
 
     def grep(
         self,
@@ -463,9 +592,13 @@ class HarnessFileTools:
         pattern: str,
         *,
         max_matches: int = MAX_MATCHES,
-        case_sensitive: bool = False,
     ) -> FileToolResult:
-        """Find a literal pattern in the whole file text (NFC; case-folded unless asked)."""
+        """Find a literal pattern in the whole file text (NFC, case-folded).
+
+        A pattern that holds "|" is read as several words, and a line with one of them matches:
+        a header that names the levels "ERROR|FATAL" is not all there is. Of more lines than
+        fit, the first and the last of each word are shown.
+        """
         if (
             not isinstance(pattern, str)
             or not pattern
@@ -474,15 +607,14 @@ class HarnessFileTools:
             raise FileToolError("grep_pattern_invalid")
         if type(max_matches) is not int or not 1 <= max_matches <= MAX_MATCHES:
             raise FileToolError("grep_limit_invalid")
-        needle = unicodedata.normalize("NFC", pattern)
-        if not case_sensitive:
-            needle = needle.casefold()
+        needle = unicodedata.normalize("NFC", pattern).casefold()
+        words = [word.strip() for word in needle.split("|") if word.strip()]
+        # The line that holds the whole pattern as it is comes first among the rare ones.
+        words = dict.fromkeys([needle, *words] if "|" in needle else [needle])
+        found = [WordLines(word, max_matches) for word in words]
         kind, row = self._resolve(reference)
-        matches: list[str] = []
         try:
-            total, partial = self._scan(
-                kind, row, matches, needle, case_sensitive, max_matches
-            )
+            total, partial, unread = self._scan(kind, row, found)
         except FileToolError:
             raise
         except chat_tools.ToolFailure as error:
@@ -491,30 +623,44 @@ class HarnessFileTools:
             raise FileToolError(error.code, error.status_code) from None
         except Exception:
             raise FileToolError("file_read_failed", 502) from None
-        # Keep whole match lines while they fit, so the note can name what is really shown.
-        shown_lines, used = [], 0
-        for line in matches:
-            cost = len(line.encode("utf-8", "replace")) + 1
-            if used + cost > MAX_OUTPUT_BYTES - NOTE_RESERVE:
-                break
-            shown_lines.append(line)
-            used += cost
-        shown = len(shown_lines)
+        unread_note = _unread_note(unread, "chưa đọc và chưa tìm")
+        counts = [item for item in found if item.count or item.word != needle]
+        if total and len(counts) > 1:
+            told = [
+                f"“{' '.join(item.word.split())[:60]}” {item.count}"
+                for item in counts[:MAX_COUNTED_WORDS]
+            ]
+            unread_note = f"\n[Số dòng có từng từ: {', '.join(told)}.]{unread_note}"
+        room = MAX_OUTPUT_BYTES - NOTE_RESERVE - len(unread_note.encode("utf-8"))
+        chosen, lines = fitting_lines(found, room, max_matches), []
+        for before, place in zip([None, *chosen], chosen):
+            if before is not None and place > before + 1:
+                lines.append(f"… {place - before - 1} kết quả ở giữa không hiện …")
+            lines.append(chosen[place])
+        shown = len(chosen)
         truncated = partial or total > shown
-        text = "\n".join(shown_lines)
+        text = "\n".join(lines)
+        if shown and not truncated:
+            text += f"\n[Đủ {total} kết quả.]"
         if truncated:
             text += (
                 f"\n[Hiện {shown}/{total} kết quả"
+                + (", gồm các kết quả đầu và cuối" if total > shown > 1 else "")
                 + ("; tệp chưa được quét hết" if partial else "")
                 + ". Thu hẹp mẫu tìm hoặc đọc bằng file.read_range.]"
             )
+        text += unread_note
+        # A line that holds the pattern as it stands, "ERROR|FATAL", only names the words.
+        whole = any(item.all_in(chosen) for item in found[len(found) > 1 :])
         citation = FileCitation(UUID(row["id"]), row["name"], "line", row["sha256"])
         return FileToolResult(
-            _evidence(text if shown_lines else "No matches." + text),
+            _evidence(text if shown else "No matches." + text),
             (citation,),
             total,
             truncated,
             None,
+            covered=(1, 1) if whole and not partial else None,
+            units=1,
         )
 
     def search(self, query: str, *, file_ids: tuple[UUID, ...] = (), top_k: int = 5):

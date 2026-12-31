@@ -30,22 +30,22 @@ def test_policy_values_are_pinned():
     assert asdict(CodePolicy()) == {
         "code_chars": 12000,
         "code_bytes": 49152,
-        "max_input_files": 4,
-        "max_input_file_bytes": 20 * MIB,
-        "max_input_total_bytes": 50 * MIB,
+        "max_input_files": 10,
+        "max_input_file_bytes": 50 * MIB,
+        "max_input_total_bytes": 52 * MIB,
         "wall_seconds": 30,
         "cpu_soft_seconds": 20,
         "cpu_hard_seconds": 25,
         "address_space_bytes": 2147483648,
-        "file_size_bytes": 20971520,
+        "file_size_bytes": 52 * MIB,
         "file_descriptors": 128,
         "threads": 64,
         "work_tmpfs_bytes": 100663296,
         "stdout_capture": 65536,
         "stderr_capture": 16384,
         "max_output_files": 4,
-        "max_output_file_bytes": 20 * MIB,
-        "max_output_total_bytes": 40 * MIB,
+        "max_output_file_bytes": 50 * MIB,
+        "max_output_total_bytes": 52 * MIB,
         "max_out_entries": 64,
         "slot_wait_seconds": 10,
         "probe_seconds": 15,
@@ -111,7 +111,7 @@ def test_command_is_pinned(tmp_path):
         "--setenv", "MALLOC_ARENA_MAX", "2",
         "--seccomp", "12",
         "--",
-        "/usr/bin/prlimit", "--as=2147483648", "--cpu=20:25", "--fsize=20971520",
+        "/usr/bin/prlimit", "--as=2147483648", "--cpu=20:25", "--fsize=54525952",
         "--nofile=128", "--nproc=64", "--core=0",
         "--",
         "/opt/venv/bin/python", "-I", "-B", "-X", "utf8", "/opt/aevra/worker.py",
@@ -140,12 +140,14 @@ END = b'{"end": true, "skipped": 0}\n'
 
 
 def test_parse_results_accepts_strict_frames():
-    files, skipped = parse_results(
+    files, skipped, opened = parse_results(
         frame("a.png", b"\x89PNG") + frame("b.csv", b"x\n") + END, CodePolicy()
     )
     assert files == (("a.png", b"\x89PNG"), ("b.csv", b"x\n"))
-    assert skipped == 0
-    assert parse_results(b'{"end": true, "skipped": 3}\n', CodePolicy()) == ((), 3)
+    assert skipped == 0 and opened is None
+    assert parse_results(b'{"end": true, "skipped": 3}\n', CodePolicy())[:2] == ((), 3)
+    told = b'{"end": true, "skipped": 0, "opened": ["a.csv"]}\n'
+    assert parse_results(told, CodePolicy()) == ((), 0, ("a.csv",))
 
 
 @pytest.mark.parametrize(
@@ -166,6 +168,8 @@ def test_parse_results_accepts_strict_frames():
         b'{"end": false, "skipped": 0}\n',
         b'{"end": true, "skipped": -1}\n',
         b'{"end": true}\n',
+        b'{"end": true, "skipped": 0, "opened": "a"}\n',
+        b'{"end": true, "skipped": 0, "opened": [1]}\n',
         b"[1]\n" + END,
         b"\xff\n" + END,
         b'{"name": "a", "size": 20971521}\n' + END,
@@ -216,7 +220,7 @@ def test_check_inputs_bounds_and_names():
         ([("CON.txt", b"1")], "code_input_invalid"),
         ([("noext", b"1")], "code_input_invalid"),
         ([("a.csv", "text")], "code_input_invalid"),
-        ([("a.csv", b"1")] * 5, "code_input_invalid"),
+        ([(f"{n}.csv", b"1") for n in range(11)], "code_input_invalid"),
     ]:
         with pytest.raises(CodeRunError) as error:
             check_inputs(policy, inputs)

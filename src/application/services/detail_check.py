@@ -171,6 +171,29 @@ def _numbers(text, years):
 COMPARED = re.compile(r"\b(?:so voi|tang|giam|hon|chiem|bang)\b")
 
 
+# "Câu hỏi 1" numbers a part of the file; it says nothing that could be wrong.
+NUMBERED_LABEL = re.compile(
+    r"^\W*(?:cau hoi|cau|bai tap|y|phan|slide|trang|buoc|hoat dong|muc|chuong) \d{1,2}\W*$"
+)
+
+
+def is_given(quote, ask):
+    """Whether the user said a time in words and the file only adds its date.
+
+    "sáng chủ nhật tuần này, ngày 3/1/2027" was told as made up after "họp sáng chủ nhật tuần
+    này" (measured 2026-12-31).
+    """
+    if NUMBERED_LABEL.match(fold(quote)):
+        return True
+    dated = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?\b", " ", fold(quote))
+    if dated == fold(quote):
+        return False
+    words = [w for w in re.findall(r"\w+", dated) if w not in ("ngay", "thang", "nam")]
+    return len(words) >= 2 and f" {' '.join(words)} " in " ".join(
+        ["", *re.findall(r"\w+", fold(ask)), ""]
+    )
+
+
 def _is_today(quote, today):
     """True for the day or the month the file is written on, which nobody has to give."""
     said = re.sub(

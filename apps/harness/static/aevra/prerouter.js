@@ -3,6 +3,7 @@
  * /tool command as a chip. Nothing here runs a tool or sends text; the owner picks a chip or not.
  * No DOM, unit-tested in Node.
  */
+import { MAX_ATTACHMENTS } from "./limits.js";
 import { TOOL_NAMES, commandTool } from "./tools.js";
 
 // Rule identifiers in evaluation order; route_hints.py accepts exactly these.
@@ -188,6 +189,6 @@ export function routeHint(event, route, { text = "", attachments = 0 } = {}) {
   const rules = (route?.rules || []).filter((rule) => ROUTE_RULES.includes(rule));
   const tools = [...new Set((route?.suggestions || []).map((item) => item.tool).filter((tool) => TOOL_NAMES.includes(tool)))].slice(0, MAX_SUGGESTIONS);
   const chosen = event === "dismissed" ? null : commandTool(text);
-  const count = Number.isInteger(attachments) ? Math.min(4, Math.max(0, attachments)) : 0;
+  const count = Number.isInteger(attachments) ? Math.min(MAX_ATTACHMENTS, Math.max(0, attachments)) : 0;
   return { event, rules, tools, chosen, attachments: count };
 }

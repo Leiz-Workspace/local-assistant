@@ -15,6 +15,7 @@ from src.application.services.docx_contract import (
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.infrastructure.file_verifier import sandbox_command
 from src.infrastructure.native_input import rewind_native_input
+from src.infrastructure.office_reading import read_arguments
 from src.infrastructure.sandbox_process import run_sandbox
 
 logger = logging.getLogger(__name__)
@@ -29,14 +30,25 @@ ERRORS = {
 }
 
 
-def process_docx(source, operation="read", plan=None, mark_hidden=False):
+def process_docx(
+    source,
+    operation="read",
+    plan=None,
+    mark_hidden=False,
+    max_file_bytes=None,
+    reading=False,
+):
     """Use only retained source and anonymous metadata FDs, never raw text in argv or environment.
 
     ``mark_hidden`` (reads only, ADR-222 §12.6) asks the worker to keep hidden text out of
     paragraph text and report it separately; the default request payload stays ``{}``.
+    ``max_file_bytes`` and ``reading`` (ADR-202 D13) raise the 25 MiB size bound and accept
+    links and chart data; a rewrite copies those parts byte for byte.
     """
     if operation not in ("read", "rewrite"):
         raise StoragePolicyError("invalid_docx_operation", 422)
+    options = read_arguments(max_file_bytes, reading)
+    most = MAX_OUTPUT_BYTES if max_file_bytes is None else max_file_bytes
     payload = validate_plan(plan).model_dump() if operation == "rewrite" else {}
     if operation == "read" and mark_hidden is True:
         payload = {"mark_hidden": True}
@@ -51,7 +63,13 @@ def process_docx(source, operation="read", plan=None, mark_hidden=False):
             request.write(metadata)
             request.seek(0)
             command = sandbox_command(
-                ["/venv/bin/python", "-m", "src.infrastructure.docx_worker", operation]
+                [
+                    "/venv/bin/python",
+                    "-m",
+                    "src.infrastructure.docx_worker",
+                    operation,
+                    *options,
+                ]
             )
             payload_index = command.index("--ro-bind-data")
             command[payload_index:payload_index] = [
@@ -71,14 +89,14 @@ def process_docx(source, operation="read", plan=None, mark_hidden=False):
                 start_new_session=True,
             )
             output.seek(0)
-            data = output.read(MAX_OUTPUT_BYTES + 1)
+            data = output.read(most + 1)
     except subprocess.TimeoutExpired:
         raise StoragePolicyError("docx_processing_timeout", 413) from None
     except OSError:
         raise StoragePolicyError("docx_processing_unavailable", 503) from None
     finally:
         rewind_native_input(source)
-    if result.returncode or len(data) > MAX_OUTPUT_BYTES:
+    if result.returncode or len(data) > most:
         raise StoragePolicyError("docx_processing_unavailable", 503)
     if operation == "rewrite" and data.startswith(b"PK\x03\x04"):
         logger.info("docx_rewrite_completed output_bytes=%d", len(data))

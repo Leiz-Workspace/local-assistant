@@ -48,6 +48,7 @@ def test_the_op_table_is_the_recorded_core_thirteen():
         "style_cells",
         "style_block",
         "style_shape",
+        "page_color",
         "set_cell",
         "insert_row",
         # ADR-253: "xóa dòng thuê loa" had no operation of its own.

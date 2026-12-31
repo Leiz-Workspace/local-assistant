@@ -430,8 +430,11 @@ class Answers:
 
     def __init__(self, *answers):
         self.answers, self.calls, self.checks = list(answers), [], []
+        self.columns = []
 
     async def plan(self, messages, schema=None, **_):
+        if "columns" in (schema or {}).get("properties", ()):
+            return json.dumps({"columns": self.columns}), None
         self.calls.append((messages, schema))
         if "same" in (schema or {}).get("properties", ()):
             return json.dumps(
@@ -1749,3 +1752,25 @@ def test_the_wish_for_the_file_is_not_answered_as_a_question(monkeypatch):
     assert built is not None and "không thể" not in built[1]["told"]["text"]
     told = built[1]["told"]["text"]
     assert told.startswith(("- ", "Đã"))
+
+
+def test_the_file_name_has_the_year_of_the_sheet():
+    """On 31 December a budget for January was named after the year that ends."""
+    from src.application.services.sheet_templates import with_year_of
+
+    title, period = "Ngân sách tháng 1 năm 2026", "Tháng 1 năm 2027"
+    assert with_year_of(title, period, {"thang", "1"}) == "Ngân sách tháng 1 năm 2027"
+    assert with_year_of(title, period, {"thang", "2026"}) == title
+    assert with_year_of(title, "", set()) == title
+    assert with_year_of("Ngân sách tháng 1", period, set()) == "Ngân sách tháng 1"
+
+
+def test_words_that_name_nothing_are_no_missing_part():
+    """ "12 cho" and "mỗi ngày" were told as parts the file has no place for (2026-12-31)."""
+    from apps.harness.sheet_files import only_a_link
+
+    fields = {"columns": [{"key": "ngay", "title": "Ngày", "kind": "date"}]}
+    template = {"sheets": [fields]}
+    assert only_a_link(template, "12 cho") and only_a_link(template, "mỗi ngày")
+    for words in ("trong 5 năm", "phí hồ sơ", "mỗi tuần", "ngày"):
+        assert not only_a_link(template, words)

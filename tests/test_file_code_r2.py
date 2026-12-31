@@ -170,7 +170,7 @@ def test_package_reason_never_parses_a_large_or_zip64_directory(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_refused_output_carries_its_finite_reason(monkeypatch):
-    monkeypatch.setattr(generated_output, "sniff", lambda content, suffix: {})
+    monkeypatch.setattr(generated_output, "sniff", lambda *_: {})
     duplicate = zip_with(["ppt/a.xml", "ppt/a.xml"])
     with pytest.raises(GeneratedOutputError) as refused:
         await verify_generated_output(duplicate, "pptx", office=RefusingOffice())
@@ -208,6 +208,9 @@ async def test_a_refused_output_carries_its_finite_reason(monkeypatch):
         ("file_type_mismatch", "output_rejected", "file_type_mismatch"),
         ("image_format_unsupported", "output_rejected", "file_type_mismatch"),
         ("invalid_file_content", "output_rejected", "verification_failed"),
+        ("office_external_link", "output_rejected", "active_content"),
+        ("office_embedded_object", "output_rejected", "active_content"),
+        ("office_macro", "output_rejected", "active_content"),
         ("text_encoding_unsupported", "output_rejected", "verification_failed"),
         ("image_too_large", "output_too_large", None),
         ("verification_limits_exceeded", "output_too_large", None),
@@ -221,7 +224,7 @@ async def test_a_sniff_refusal_names_its_own_reason(
     """Only a real type mismatch reads as file_type_mismatch (an external link does not)."""
     from src.application.services.file_storage_policy import StoragePolicyError
 
-    def refuse(content, suffix):
+    def refuse(content, suffix, reading=False):
         raise StoragePolicyError(sniff_code, 415)
 
     monkeypatch.setattr(generated_output, "sniff", refuse)
@@ -1134,8 +1137,7 @@ async def test_o3_identical_repeat_is_shown_to_the_model_and_ends_on_the_answer_
     last = model.conversations[-1]
     note = last[-1]
     assert note["role"] == "tool" and note["tool_call_id"] == "2.0"
-    assert "This exact program already ran" in note["content"]
-    assert "status=error exit_code=1" in note["content"]
+    assert "exactly the program that already failed" in note["content"]
     assert "TypeError: unhashable type: 'StyleProxy'" in note["content"]
     assert last[-2]["tool_calls"][0]["function"]["name"] == "code.run"
     assert any(
@@ -1188,7 +1190,7 @@ async def test_o3_a_repeat_beside_a_new_program_shares_one_assistant_turn(store)
     assert [call["id"] for call in turns[-1]["tool_calls"]] == ["1.0", "1.1"]
     results = [item for item in history if item["role"] == "tool"]
     assert [item["tool_call_id"] for item in results[-2:]] == ["1.0", "1.1"]
-    assert "This exact program already ran" in results[-2]["content"]
+    assert "exactly the program that already failed" in results[-2]["content"]
 
 
 class Echo:

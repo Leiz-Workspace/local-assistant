@@ -9,7 +9,7 @@ import pytest
 from test_harness_chat_stream import frames
 
 from apps.harness import routes
-from apps.harness.inference import IncompleteCompletion
+from apps.harness.inference import EVIDENCE_SLOTS, IncompleteCompletion
 from src.application.services import context_composer
 from src.application.services.agent_loop import (
     AgentLoop,
@@ -185,14 +185,15 @@ async def test_final_answer_keeps_the_latest_result_when_attachments_fill_the_bu
     assert final["evidence"][2] == attachments[1]
 
 
-def test_four_attachments_leave_no_room_for_a_tool_result():
-    """The result must reach the answer; with four attachments the turn is refused, not cut."""
-    turn = {"evidence": [b"A1", b"A2", b"A3", b"A4"]}
-    agent = AgentResult("x", [{"index": 0}], [observation()], [])
-    with pytest.raises(routes.HarnessError) as raised:
-        routes.agent_answer_options(turn, agent)
-    assert (raised.value.code, raised.value.status) == ("tool_evidence_full", 409)
-    assert routes.stream_error_code(raised.value, False, True) == "tool_evidence_full"
+@pytest.mark.parametrize("files, results", [(3, 1), (4, 4), (10, 4)])
+def test_tool_results_have_places_beside_ten_attachments(files, results):
+    """The latest result comes first, every file stays, and nothing is refused (ADR-252)."""
+    attached = [f"A{number}".encode() for number in range(files)]
+    observed = [observation(text=str(number)) for number in range(6)]
+    agent = AgentResult("x", [{"index": 0}], observed, [])
+    evidence = routes.agent_answer_options({"evidence": attached}, agent)["evidence"]
+    assert evidence[0].endswith(b"5") and evidence[1 : 1 + files] == attached
+    assert len(evidence) == files + results < EVIDENCE_SLOTS
 
 
 # --- through the authenticated routes ----------------------------------------------------------
@@ -240,8 +241,8 @@ def test_chat_agent_turn_sees_attachment_file_id_and_memory(
     # A step without an answer then answers on the normal path with the user's preset.
     reply = response.json()
     assert reply["result"]["choices"][0]["message"]["content"] == (
-        # The host states the file facts of a turn that holds a kept file (ADR-222 §12.3).
-        "fixture answer\n\n> Lượt này không tạo tệp mới nào."
+        # Nobody asked for a file, so the host adds no status line (ADR-222 §15).
+        "fixture answer"
     )
     assert reply["agent_steps"] == [] and reply["context"]["agent_steps"] == []
     ((messages, final),) = inference.calls
@@ -410,32 +411,32 @@ def test_stream_tool_turn_streams_the_answer_with_results_as_evidence(
     assert options["required_evidence"] == (0,)
 
 
-def test_four_attachments_answer_on_the_normal_path_without_the_loop(
-    auth_settings, tmp_path, monkeypatch
+@pytest.mark.parametrize("files", [4, 10])
+def test_a_tool_runs_beside_every_file_a_message_may_carry(
+    auth_settings, tmp_path, monkeypatch, files
 ):
-    """No evidence slot would be left for a tool result, so the loop does not run at all."""
+    """Results have places of their own, so the loop runs with four and with ten files."""
     body = chat_body(
         "Tính 2+3",
         preset="deep",
-        attachments=[{"name": f"{index}.txt", "content": "x"} for index in range(4)],
+        attachments=[
+            {"name": f"{index}.txt", "content": "x"} for index in range(files)
+        ],
     )
     for path in ("/chat", "/chat/stream"):
-        client, inference = agent_client(
-            route_dir(tmp_path, path),
-            monkeypatch,
-            [call("calc", {"expression": "2+3"}), answer("5")],
-        )
-        seen = record_actions(inference, [])
+        client, inference = agent_client(route_dir(tmp_path, path), monkeypatch, [])
+        actions = [call("calc", {"expression": "2+3"}), answer("5")]
+        seen = record_actions(inference, actions)
         with client:
             response = client.post(
                 PREFIX + path, headers=bearer(auth_settings), json=body
             )
         assert response.status_code == 200, response.text
-        assert seen == []
-        ((_, options),) = inference.calls
-        assert options["preset"] == "deep" and len(options["evidence"]) == 4
+        assert len(seen) == 2
+        assert all(len(options["evidence"]) == files for options in seen)
         if path == "/chat":
-            assert "agent_steps" not in response.json()
+            (step,) = response.json()["agent_steps"]
+            assert step["tool"] == "calc"
         else:
             assert frames(response.text)[-1] == ("message", "[DONE]")
 

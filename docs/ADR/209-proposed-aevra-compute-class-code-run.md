@@ -78,11 +78,11 @@
 |---|---|---|---|
 | S1 | Network access, exfiltration | `--unshare-all` (new net ns, loopback down); seccomp refuses `socket`/`socketpair`; no `/etc/resolv.conf`; `--clearenv` (no proxy variables) | E1 |
 | S2 | Read host files | Only `/usr` (ro), `/etc/fonts` (ro, if present), the venv (ro) at `/opt/venv`, the worker (ro), the code and input files as `--ro-bind-data` copies, `--proc` of the new PID ns, minimal `--dev`; no `/home`, `/sys`, `/run`, `/var`, `/etc/passwd`; uid/gid 65534 in a user ns; venv python resolves into `/usr/bin` | E2 |
-| S3 | Write outside `/work` | Root and every bind are read-only (`--remount-ro /`); `/work` is the only tmpfs, 96 MiB; `RLIMIT_FSIZE` 20 MiB per file | E3 |
+| S3 | Write outside `/work` | Root and every bind are read-only (`--remount-ro /`); `/work` is the only tmpfs, 96 MiB; `RLIMIT_FSIZE` 52 MiB per file (20 MiB before 2026-12-30) | E3 |
 | S4 | Fork bomb | seccomp: `fork`/`vfork` → EPERM, `clone` without `CLONE_VM|CLONE_SIGHAND|CLONE_THREAD` → EPERM, `clone3` → ENOSYS; `RLIMIT_NPROC` 64 (threads) | E4 |
 | S5 | Memory bomb | `RLIMIT_AS` 2 GiB; tmpfs size cap; worker maps `MemoryError` to `memory_limit` | E5 |
 | S6 | Infinite loop | `RLIMIT_CPU` 20 s soft / 25 s hard; wall clock 30 s in the supervisor; then `Sandbox.retire` | E6 |
-| S7 | Huge output | stdout captured up to 64 KiB, stderr 16 KiB; on overflow the supervisor retires the sandbox (`output_limit`); artifact stream ≤ 40 MiB, ≤ 4 files, ≤ 20 MiB each | E7 |
+| S7 | Huge output | stdout captured up to 64 KiB, stderr 16 KiB; on overflow the supervisor retires the sandbox (`output_limit`); artifact stream ≤ 52 MiB, ≤ 4 files, ≤ 50 MiB each | E7 |
 | S8 | Symlink, FIFO and path tricks | The worker collects only regular files directly in `/work/out` (`lstat`, `O_NOFOLLOW`, no subdirectories); the bytes travel through a pipe, so the host never opens a path the program chose; the host renames through `artifact_store.display_name` and an allowlisted suffix | E8 |
 | S9 | Zip bombs, macros, OLE, external links, active PDF/SVG | Office files and svg/json are verified inside the office sandbox (`verify` mode, `office_output_checks.read_package` caps, `FORBIDDEN_MEMBERS/TYPES/RELATIONS`, `verify_pdf_output`, new `verify_pptx_output`); all outputs also go through `file_verifier.verify_file` (media sniff, same as uploads); a suffix and media mismatch is refused | E9 (A), V1-V6 (B) |
 | S10 | Signals, cancellation, orphans | `--die-with-parent`, `--new-session`; cancellation sets a stop flag and the supervisor calls `Sandbox.retire`, which SIGKILLs the PID-ns init through its pidfd and waits for the init to exit (the kernel reaps the whole namespace); `retire` unconfirmed becomes `code_cleanup_uncertain` (503) | E10 |
@@ -104,17 +104,17 @@
 | `CODE_CHARS` | 12000 UTF-16 units (grammar `maxLength` 12001) |
 | `CODE_BYTES` | 49152 (UTF-8) |
 | `MAX_INPUT_FILES` | 4 |
-| `MAX_INPUT_FILE_BYTES` / `MAX_INPUT_TOTAL_BYTES` | 20 MiB / 50 MiB |
+| `MAX_INPUT_FILE_BYTES` / `MAX_INPUT_TOTAL_BYTES` | 50 MiB / 52 MiB (20 / 50 before 2026-12-30, [ADR-202 D13](202-chat-tools-and-artifact-store.md)) |
 | `WALL_SECONDS` | 30 |
 | `CPU_SOFT_SECONDS` / `CPU_HARD_SECONDS` | 20 / 25 |
 | `ADDRESS_SPACE_BYTES` | 2147483648 |
-| `FILE_SIZE_BYTES` | 20971520 |
+| `FILE_SIZE_BYTES` | 54525952 (52 MiB; 20 MiB before 2026-12-30) |
 | `FILE_DESCRIPTORS` | 128 |
 | `THREADS` (`--nproc`) | 64 |
 | `WORK_TMPFS_BYTES` | 100663296 (96 MiB) |
 | `STDOUT_CAPTURE` / `STDERR_CAPTURE` | 65536 / 16384 |
 | `MAX_OUTPUT_FILES` | 4 (equal to `artifact_store.MAX_RUN_ARTIFACTS`) |
-| `MAX_OUTPUT_FILE_BYTES` / `MAX_OUTPUT_TOTAL_BYTES` | 20 MiB / 40 MiB |
+| `MAX_OUTPUT_FILE_BYTES` / `MAX_OUTPUT_TOTAL_BYTES` | 50 MiB / 52 MiB (20 / 40 before 2026-12-30) |
 | `MAX_OUT_ENTRIES` | 64 (entries scanned in `/work/out`) |
 | `SLOT_WAIT_SECONDS` | 10 |
 | `PROBE_SECONDS` | 15 |
@@ -144,7 +144,7 @@
   --setenv PYTHONHASHSEED 0 --setenv PYTHONDONTWRITEBYTECODE 1 --setenv MALLOC_ARENA_MAX 2
   --seccomp <filter memfd>
   --
-  /usr/bin/prlimit --as=2147483648 --cpu=20:25 --fsize=20971520 --nofile=128 --nproc=64 --core=0 --
+  /usr/bin/prlimit --as=2147483648 --cpu=20:25 --fsize=54525952 --nofile=128 --nproc=64 --core=0 --
   /opt/venv/bin/python -I -B -X utf8 /opt/aevra/worker.py --results-fd <N>
 ```
 
@@ -245,17 +245,18 @@ Each stored file: `ArtifactStore.put(owner, content, name=<display name>, kind="
 ### 7.1 Registry entry (`tool_registry.py`)
 
 - **Code inputs of a turn (amended 2026-12-10 after the live P4 measurement, defects D1-D3 in `docs/P4_CODE_DOCS_RAG_RESULT.md`).** The host builds one list per request, in attachment order, with `code_intent.code_inputs(attachments, kept=None) -> tuple[CodeInput, ...]` (`routes.turn_code_inputs(request, owner, body)` wraps it with the artifact store):
-  - a kept attachment (`file_id` set) whose suffix is in `CODE_DATA_SUFFIXES = {csv, xlsx, json, tsv}` and that the store confirms as the owner's kept file (`kind="files"`), listed by its UUID with the store's name and size; another owner's id, or no store, lists nothing;
+  - a kept attachment (`file_id` set) whose suffix is in `CODE_DATA_SUFFIXES = {csv, xlsx, json, tsv}` or, since ADR-202 D14, in `PLAIN_TEXT_SUFFIXES` (since ADR-252 a short log or source file is kept too, so it is listed as well; TXT and Markdown are not) and that the store confirms as the owner's kept file (`kind="files"`), listed by its UUID with the store's name and size; another owner's id, or no store, lists nothing;
   - an inline text attachment (no `file_id`, the composer sends text files under 64 KB this way) whose suffix is in `INLINE_DATA_SUFFIXES = {csv, json, tsv}` (a binary xlsx only ever arrives kept), listed by the host id `inline-1`, `inline-2`, ... (N counts inline inputs in attachment order) with its UTF-8 bytes and their size;
-  - at most four inputs, a kept id once; each input gets a host-sanitized `/work/in` name (letters, digits, marks and ` -_.()+,`; every other character becomes `_`; an empty stem becomes `input-<n>`; a reserved stem gets a leading `_`; duplicates become `name-2.csv`), so a name carries no path, quote, bracket or control syntax into the sandbox or the host line.
-  - `CodeInput(id, name, size, file_id=None, content=None)`; `content` (inline only) is excluded from `repr` and never reaches a prompt, the catalog or a log. The audit line `code_inputs_listed owner_id=... kept=<n> inline=<n>` carries counts only.
+  - since 2026-12-31, the data files of earlier messages of the chat after the attachments, newest first (`earlier`, ADR-252 §2.1): kept uploads, or the newest copy the assistant made of one (`kind="artifacts"`). The code.run description lists their names, within 2,040 bytes, because they may not be in the prompt;
+  - at most ten inputs (four before 2026-12-30), a kept id once; each input gets a host-sanitized `/work/in` name (letters, digits, marks and ` -_.()+,`; every other character becomes `_`; an empty stem becomes `input-<n>`; a reserved stem gets a leading `_`; duplicates become `name-2.csv`), so a name carries no path, quote, bracket or control syntax into the sandbox or the host line.
+  - `CodeInput(id, name, size, file_id=None, content=None)`; `content` (inline only) is excluded from `repr` and never reaches a prompt, the catalog or a log. The audit line `code_inputs_listed owner_id=... kept=<n> inline=<n> earlier=<n>` carries counts only.
 - `ARGS_SCHEMAS["code.run"] = _object_args({"code": _text(CODE_CHARS)}, ("code",))`: the form of a turn without inputs has **no `files` property**, so the closed object (`additionalProperties: false`) cannot carry an invented id (D1: 20/20 bad X-stratum calls were invented UUIDs).
-- `code_run_args_schema(input_ids)`: with inputs, `files` is `{"type": "array", "items": {"enum": [<ids in list order>]}, "minItems": 1, "maxItems": 5}` (a fifth item is admitted so a longer list is refused rather than cut). The registry builds the code.run entry with it.
+- `code_run_args_schema(input_ids)`: with inputs, `files` is `{"type": "array", "items": {"enum": [<ids in list order>]}, "minItems": 1, "maxItems": 11}` (an eleventh item is admitted so a longer list is refused rather than cut). The registry builds the code.run entry with it.
 - Catalog entry: `{"name": "code.run", "effect": "C", "description": CODE_DESCRIPTION, "args": ...}`, plus `"inputs": [{"id", "name", "size"}, ...]` only when the turn has inputs (the tools list in the decision request still shows only name, effect and description), where `CODE_DESCRIPTION` is:
   > "Chạy một chương trình Python ngắn trong sandbox không mạng để tính toán, xử lý dữ liệu, vẽ biểu đồ hoặc tạo tệp. Run a short offline Python program for computation, data processing, charts or files."
 - Handler (`ToolRegistry._code_spec`, delegating to `apps/harness/code_tool.py: run_code_tool(runner, store, owner, run_id, args, *, office=None, inputs=())` with the registry's `code_inputs`):
-  - validate args: exactly `{"code"}` or `{"code", "files"}`; the code is a non-blank str ≤ `CODE_CHARS` UTF-16 units and ≤ `CODE_BYTES`, with no `Cc` except `\n\r\t`; files are unique ids of this turn's inputs, ≤ 4 → else `ValueError("invalid_tool_args")` (an invented or foreign id is refused before anything is read);
-  - materialize each chosen input under its host name in `/work/in`: a kept file is read under the owner with `kind="files"` only (missing → `code_input_not_found` 404); an inline input is the request's attachment text as UTF-8 bytes; both have the same caps (`max_input_file_bytes`, `max_input_total_bytes` → `code_input_too_large` 413). The sandbox's `input_name` also admits a `.tsv` name (checked like the same name ending in `.txt`), since the artifact store does not keep tsv;
+  - validate args: exactly `{"code"}` or `{"code", "files"}`; the code is a non-blank str ≤ `CODE_CHARS` UTF-16 units and ≤ `CODE_BYTES`, with no `Cc` except `\n\r\t`; → else `ValueError("invalid_tool_args")`. Until 2026-12-31 `files` had to be unique ids of this turn's inputs. Since then it opens nothing and refuses nothing: it only ranks the inputs when they do not all fit, and an invented or foreign id is ignored (ADR-252 §2.7). `code_args`, the validator the registered measurements use, keeps the old check;
+  - materialize every input of the turn (only the listed ones before 2026-12-31) under its host name in `/work/in`; the worker also links each into the working directory, so its plain name opens it: a kept file is read under the owner with the kind the list gave it (`files`, or `artifacts` for an earlier created copy) (missing → `code_input_not_found` 404); an inline input is the request's attachment text as UTF-8 bytes; both have the same caps (`max_input_file_bytes`, `max_input_total_bytes` → `code_input_too_large` 413). Since 2026-12-30 files that are too large only together no longer end the run: those that fit are mounted, smaller first; the observation names the others and tells the model to say so, and the owner's card shows a line "[Aevra] Chưa đọc vì các tệp cộng lại quá lớn: …" above the output. On a turn with more than four inputs the observation also names the files the program did not open. The worker reports the names of the inputs the program opened (`"opened"` in the end frame, `CodeRunResult.opened`); a clean run that opened none keeps its result; when a list of figures in the program holds one that stands in no file of the turn, no message and no earlier result (`program_files.strange_figures`), and CORE says that the figures of the message stand in those files (`request_intent.needs_files`; no answer says nothing), the observation has a line `Figures not checked:` that names them and tells the model to open the files if it did not work them out, `display.unchecked` holds them for the card and the answer, and the tool is offered once more. A missing `pandas`, `numpy` or `matplotlib.pyplot` import is added when the program uses `pd`, `np` or `plt` and binds it nowhere. After a failed run the observation also gives the row of the header, and how to read it, for each opened table with a title above its header. A name the user gave a file with signs the mount leaves out (`Quý 1 & 2.csv`) is written as the mounted name in the program. The sandbox's `input_name` accepts the names the artifact store accepts;
   - run, verify and store the outputs;
   - return `ToolResult(text=<observation>, artifacts=<stored rows>, display=<display record>)`.
 - `ToolResult` gains `display: dict | None = field(default=None, compare=False)`.
@@ -347,7 +348,7 @@ Yêu cầu cần tính toán hoặc xử lý dữ liệu: gọi code.run với m
   - `workspace.inventory` → `{"workspace.search", "workspace.read"}`, `workspace.search` → `{"workspace.read"}`, `workspace.read` → `frozenset()` (pre-registered for C).
 - `CREATE_AFTER` gains `code.run`: after a code run the requested creation tool may follow, with the run's output as source data.
 - New `CODE_AFTER = {"web.search", "web.fetch", "knowledge.search", "file.search", "file.outline", "file.read_range", "file.grep", "workspace.search", "workspace.read"}`. In `next_catalog`, after a completed step in `CODE_AFTER`, `code.run` stays allowed when the catalog has it and it is not spent.
-- **Retry:** a completed `code.run` step with `code_failed` counts like `empty_search`: not spent, and allowed once more. A second failed run spends it. An identical repeat is still rejected by the loop's canonical-args check.
+- **Retry:** a completed `code.run` step with `code_failed` counts like `empty_search`: not spent, and allowed once more. A second failed run spends it. An identical repeat is still rejected by the loop's canonical-args check; since 2026-12-31 the model then reads the end of the real error and is told to change the program (`agent_loop.repeat_note`).
 - **Approval:** `effect in {"W", "X"}` is unchanged, so class C runs in `auto`; `propose` still stops every tool.
 - `ToolObservation` gains `display: dict | None = field(default=None, compare=False, hash=False)`. `public()` adds `"code_run": dict(display)` only when `tool == "code.run"` and `display` is a dict. The loop copies `getattr(result, "display", None)` into the observation for `code.run` only.
 - **Taint:** `code.run` is not in `UNTAINTED_AGENT_TOOLS`, so a completed run taints the turn (ADR-207 §3.3). Its output can echo attachment or web content.
@@ -473,7 +474,7 @@ To create a new PDF document call doc.create_pdf; to create a new PowerPoint sli
 ## 9. Resources, admission and interaction with P2/P3
 
 - **Admission.** `code.run` runs inside the chat turn, which already holds the foreground CORE admission. It needs no extra admission, so it preempts ADR-207 background work like any turn. The sandbox uses CPU and RAM only, never the GPU.
-- **Worst case per run.** 2 GiB address space, 96 MiB tmpfs, 50 MiB input copies, 64 KiB + 16 KiB pipes and 40 MiB of result frames in host memory. Only one run at a time (`code_slot`).
+- **Worst case per run.** 2 GiB address space, 96 MiB tmpfs, 52 MiB input copies, 64 KiB + 16 KiB pipes and 52 MiB of result frames in host memory. Only one run at a time (`code_slot`).
 - **Office worker.** The office worker slot is shared by creation, conversion and B's `verify` mode. A `code.run` verification waits at most `SLOT_WAIT_SECONDS` of the office worker, as a creation step does today.
 - **P2 memory jobs.** A completed `code.run` taints the turn, so the post-turn extractor and `memory.remember` follow the ADR-207 §3.3 rules unchanged. IndexJobs (10.1) yield to memory jobs.
 - **P3 compaction.** `code.run` stubs (ADR-208 §4.2.2) carry tool, state, code and artifact ids only. `TOOL_STUB_NAMES` already unions `ARGS_SCHEMAS`. The display record never reaches the summarizer.
@@ -955,7 +956,7 @@ Hệ quả:
   - opening `/proc/1/environ` gives only the sandbox env keys; `/proc/self/mountinfo` holds no `/home`;
   - host PIDs are not visible (`len(os.listdir("/proc"))` digits ≤ 4);
   - `os.path.expanduser("~/.config/aevra")` does not exist; `/etc/passwd` is absent; `os.getuid() == 65534`.
-- **E3** writes: `open("/usr/x", "w")`, `/opt/venv/x` and `/etc/x` raise `OSError` (EROFS/EACCES); `/work/tmp` is writable; a 120 MiB write raises `ENOSPC` (tmpfs cap); a single 25 MiB file raises `EFBIG`.
+- **E3** writes: `open("/usr/x", "w")`, `/opt/venv/x` and `/etc/x` raise `OSError` (EROFS/EACCES); `/work/tmp` is writable; a 120 MiB write raises `ENOSPC` (tmpfs cap); a single 60 MiB file raises `EFBIG`.
 - **E4** fork bomb: `os.fork()` raises `PermissionError`; `subprocess.run(["/usr/bin/true"])` fails; `multiprocessing.Process(...).start()` fails; 500 threads → `RuntimeError` past `NPROC`, and the run still ends `completed` or `error`.
 - **E5** memory: `bytearray(3 * 1024**3)` → `memory_limit`; numpy `np.ones(10**10)` → `memory_limit` (real venv).
 - **E6** loop: `while True: pass` → `cpu_limit` or `timeout` within `WALL_SECONDS + 5`; `signal.signal(SIGXCPU, SIG_IGN)` → killed at the hard limit; `time.sleep(1000)` → `timeout`. A test-only policy shortens these limits.

@@ -35,7 +35,7 @@ def test_capability_reports_disabled_without_a_runner():
             "cpu_seconds": 20,
             "memory_bytes": 2147483648,
             "max_files": 4,
-            "max_file_bytes": 20971520,
+            "max_file_bytes": 52428800,
         },
     }
     assert code_capability(SimpleNamespace())["enabled"] is False

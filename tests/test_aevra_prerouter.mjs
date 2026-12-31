@@ -199,7 +199,7 @@ test("route hints carry the closed vocabulary only, never the draft", () => {
   assert.ok(!JSON.stringify(sent).includes("example"));
   assert.deepEqual(routeHint("dismissed", result, { text: "/search x" }).chosen, null);
   assert.deepEqual(routeHint("accepted", result, { text: "/search giá vàng" }).chosen, "search");
-  assert.deepEqual(routeHint("sent", null, { text: "xin chào", attachments: 9 }), { event: "sent", rules: [], tools: [], chosen: null, attachments: 4 });
+  assert.deepEqual(routeHint("sent", null, { text: "xin chào", attachments: 12 }), { event: "sent", rules: [], tools: [], chosen: null, attachments: 10 });
   assert.equal(routeHint("shown", result), null);
   assert.deepEqual(routeHint("sent", { rules: ["url", "evil"], suggestions: [{ tool: "shell" }, { tool: "time" }] }).tools, ["time"]);
 });

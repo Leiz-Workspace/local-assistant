@@ -78,11 +78,32 @@ Chủ dự án cũng hỏi văn bản hành chính đã được kiểm chứng 
 35. **Giữ màu của bộ slide** khi người dùng không nêu màu nào.
 36. Chương trình sửa tệp phải ngắn hơn ba phần tư giới hạn của sandbox; có test giữ điều này.
 
+37. **Chữ vừa soạn trong chat ra tệp Word** (`chat_text_file.py`). Harness chép nguyên văn; CORE chỉ trả lời có muốn tệp không và văn bản bắt đầu, kết thúc ở dòng nào.
+38. **Tệp mới làm từ tệp cũ** ("từ kế hoạch này làm slide"): nội dung tệp cũ là nguồn cho tệp mới, tệp cũ giữ nguyên.
+39. **Câu hỏi lại không dính sang yêu cầu khác.** Sau khi harness hỏi lại, một câu hỏi đóng quyết định tin nhắn kế tiếp là câu trả lời hay là yêu cầu riêng. Trước đó "Tô vàng phòng 3" bị ghép với yêu cầu thêm cột đã hỏng, và "viết lại đoạn mở đầu" bị ghép với việc đổi tên.
+40. **Mọi tin nhắn trong cuộc trò chuyện có tệp đều được hỏi ý định**, không chỉ tin nhắn nằm gần câu trả lời có tệp. "Xóa phòng 5 đi" cách tệp ba tin nhắn từng được trả lời "đã xóa" mà không có tệp.
+41. **Màu nền trang slide** là thao tác mới `page_color`. Chữ nằm ngay trên nền đổi đậm nhạt theo nền; chữ trên thẻ giữ màu cũ.
+42. **Một cột Excel là một cột.** "Thêm cột internet 220k mỗi tháng" ghi số tiền vào từng dòng, cộng vào cột cộng của dòng và ô tổng. Bảng có dòng giá ở phía trên hoặc tiêu đề hai tầng được nhận đúng dòng tiêu đề.
+43. **Xin thêm thì giữ chữ đang có**; xin rút gọn mà chỗ đó còn trống thì harness hỏi nội dung, không tự điền.
+44. **Cỡ chữ của cả tệp Word** đổi cùng một mức cho mọi dòng, nên tiêu đề vẫn lớn hơn thân bài.
+45. **Trang cảm ơn** làm theo trang bìa. Trang mới không giữ lại cột của trang làm mẫu.
+46. **Độ dài truyện**: cảnh nào viết dài thì các cảnh sau được ít chữ hơn. Câu hỏi về độ dài nhận số chữ do harness đếm.
+47. **Trang slide mới** (`edit_new_page.py`): CORE chỉ viết tiêu đề và các ý; harness chọn trang làm mẫu, chép và đặt đúng chỗ. Bộ slide toàn trang thẻ thì trang mới lấy bố cục "tiêu đề và danh sách" của chính tệp. Trang cuối là các thẻ thì lời cảm ơn thành một trang riêng.
+48. **Màu đúng lời người dùng** (`edit_colors.py`): "đậm", "nhạt" là sắc độ thật; "tiêu đề" nghĩa là tiêu đề mọi trang, kể cả bìa; trang nền tối nhận tông sáng của màu đó để còn đọc được. Câu trả lời gọi tên màu theo sắc, không theo khoảng cách RGB.
+49. **Viết lại một đoạn văn** (`edit_rewrite.py`): với tệp là văn xuôi, một câu hỏi đóng xác định đoạn cần viết lại, rồi CORE viết riêng đoạn đó. Kế hoạch sửa thường chỉ chép lại chữ cũ hoặc xóa mất cả đoạn.
+50. **Ghi số liệu vào bảng có sẵn dòng trống**: dùng dòng trống đầu tiên, không chèn dòng mới. "Ngày 1" thành ngày đầy đủ khi tệp chỉ nói về một tháng; "62.5" và "Đi 8000 bước" được ghi là số.
+51. **Số người dùng nêu mà chưa có ô nào nhận** được trả lại cho bước lập kế hoạch một lần; nếu vẫn thiếu thì câu trả lời nói rõ số nào chưa ghi.
+52. **Cột người dùng nêu mà mẫu Excel không có** được thêm vào lúc tạo tệp. Cột đã có thì harness báo, không thêm lần hai.
+53. **Chỗ ký mới** trong văn bản có bảng chữ ký là một cột của bảng đó.
+54. **Văn bản có mẫu riêng ra tệp Word** dù người dùng không nói chữ "Word"; CORE trả lời câu hỏi đóng xem đó là xin tệp, xin chữ trong chat hay chỉ hỏi.
+55. **Tên mới của tiêu đề giữ kiểu viết hoa** của tiêu đề cũ. Tên tệp không bị cắt giữa một từ hay một số.
+
 Không thêm cờ cấu hình nào.
 
 ## 3. Đo với CORE thật (2026-12-30)
 
-- Ý định: 53/53 câu, trung bình 0,5 giây mỗi câu.
+- Ý định: 53/53 câu, trung bình 0,5 giây mỗi câu. Bộ câu mở rộng ngày 31/12: 63/63 câu, 0,6 giây mỗi câu.
+- Yêu cầu soạn văn bản không nói chữ "Word" (31/12): 15/16 câu đúng; câu trượt là "thông báo cúp nước tổ 5 ngày 3/1", vì không khớp mẫu nào nên trả lời trong chat.
 - Cuộc trò chuyện 8 lượt trên slide có ảnh, máy vẽ thật: cả 8 lượt ra đúng việc và đúng tệp. Lượt vẽ lại ảnh mất khoảng 40–50 giây, lượt sửa chữ 5–16 giây, lượt gửi lại 1 giây.
 - Các lỗi tìm thấy trong lúc đo và đã sửa: sửa nhầm trang vì đếm từ 0; tự đặt địa chỉ và giá; xóa cả chỗ trống khi chỉ được bảo “sửa lại đúng chữ”; đổi giờ làm mất ngày; tên tệp trong câu trả lời khác tên tệp đã lưu.
 

@@ -407,6 +407,9 @@ def test_cache_bounds_items_and_bytes():
         ("ocr_page_not_found", "preview_page_invalid"),
         ("invalid_pdf_content", "preview_refused"),
         ("file_type_mismatch", "preview_refused"),
+        ("office_macro", "office_macro"),
+        ("office_embedded_object", "office_embedded_object"),
+        ("office_external_link", "office_external_link"),
         ("ocr_processing_timeout", "preview_timeout"),
         ("verification_timeout", "preview_timeout"),
         ("ocr_limits_exceeded", "preview_too_large"),
@@ -463,6 +466,9 @@ def test_hint_logs_the_closed_vocabulary_only(harness, caplog):
     )
     for event in ("accepted", "dismissed"):
         assert hint(client, settings, {"event": event}).status_code == 204
+    full = {"event": "sent", "attachments": 10}
+    assert hint(client, settings, full).status_code == 204
+    assert "attachments=10" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -473,7 +479,7 @@ def test_hint_logs_the_closed_vocabulary_only(harness, caplog):
         {"event": "sent", "rules": ["llm_guess"]},
         {"event": "sent", "tools": ["shell"]},
         {"event": "sent", "chosen": "rm"},
-        {"event": "sent", "attachments": 5},
+        {"event": "sent", "attachments": 11},
         {"event": "sent", "tools": ["search", "fetch", "time", "calc"]},
         {"event": "sent", "query": INJECTION},
     ],

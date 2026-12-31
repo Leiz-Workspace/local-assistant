@@ -12,7 +12,10 @@ from fastapi.responses import JSONResponse, Response
 from apps.api.services.files import file_io
 from apps.harness.routes import ClosingStreamingResponse, HarnessRoute, owner_service
 from apps.harness.service import HarnessError
-from src.application.services.file_storage_policy import StoragePolicyError
+from src.application.services.file_storage_policy import (
+    OFFICE_REFUSALS,
+    StoragePolicyError,
+)
 from src.application.services.office_plan_contract import (
     CONVERT_PAIRS,
     DOWNLOAD_PAIRS,
@@ -119,11 +122,14 @@ async def converted(request, owner, identifier, target):
             "artifacts",
             row,
             suffix,
+            reading=True,
             close_result=True,
         )
     except ArtifactStoreError as error:
         raise store_error(error) from None
-    except StoragePolicyError:
+    except StoragePolicyError as error:
+        if error.code in OFFICE_REFUSALS:
+            raise HarnessError(error.code, 415) from None
         raise HarnessError("convert_failed", 502) from None
     try:
         content, checks = await tools.office.convert(stream, suffix, wanted)

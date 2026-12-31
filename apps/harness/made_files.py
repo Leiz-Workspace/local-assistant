@@ -10,24 +10,23 @@ import logging
 from dataclasses import dataclass
 
 from apps.harness import request_intent
-from apps.harness.edit_choices import NOTHING_SAVED
 from src.application.services.agent_loop import AgentResult
 from src.application.services.courtesy import only_courtesy
 from src.application.services.created_files import (
     CONVERTS,
     folded,
-    may_mean_file,
-    names_file,
     newest_versions,
 )
 
 LOGGER = logging.getLogger(__name__)
 MESSAGE_CHARS, SAID_CHARS, PICTURE_CHARS = 1500, 700, 500
 CHANGE, SEND, ADD, ABOUT = "change", "send", "add", "question"
+FROM = "from_file"
 KINDS = {
     CHANGE: "the user wants a file listed in files_made changed or put right: its text, numbers, "
     "order, look or a picture in it; its open places filled or text written for one of its "
-    "pages; its cover or another picture of it drawn again; also "
+    "pages; its cover or another picture of it drawn again; a chart drawn from its numbers (vẽ "
+    "biểu đồ ...); also "
     "when they only say or show what is wrong in it, give the right time, number or name for "
     "something in it, or ask something besides",
     ADD: "the user wants one more slide, page, row, column or passage inside such a file (tạo "
@@ -35,9 +34,14 @@ KINDS = {
     SEND: "the user wants such a file itself once more, asks where it is, or says that they did "
     "not get it or can not see it",
     ABOUT: "the user asks something about it and wants an answer in words: what is in it, "
-    "what it means, who has to sign it, where its facts come from; or praises it",
-    "new_file": "the user wants another whole file (làm file ..., tạo file ...), its content as another kind of file, or a picture "
-    "or song of its own that is no part of the file",
+    "what it means, who has to sign it, where its facts come from, what is still missing in it or "
+    "what they should look at or put right themselves before they use it (tôi cần sửa gì nữa không?); "
+    "or praises it",
+    FROM: "the user wants a new file made out of what such a file says: slides from the plan "
+    "(từ kế hoạch này làm slide), a report from the table, or the same content as another kind of "
+    "file (chuyển thành file word)",
+    "new_file": "the user wants another whole file (làm file ..., tạo file ...) that is not made "
+    "out of one listed, or a picture or song of its own that is no part of the file",
     "other": "anything else, such as a request to write or explain something that has no "
     "place in the file",
 }
@@ -94,8 +98,9 @@ def office_rows(store, owner, identifiers, readable):
 async def read_wish(inference, rows, messages, attached=()):
     """The Wish of the last message about the created files ``rows``, or None.
 
-    ``attached`` is what the pictures of this message show. Only a message near the answer that
-    gave a file, or one with a word for a file or a part of one, is asked about.
+    ``attached`` is what the pictures of this message show. Every message is asked about: "Xóa
+    phòng 5 đi, phòng đó trống" three messages behind the file had no word for one, and was
+    answered "Tôi đã xóa" without a file (2026-12-31).
     """
     text = messages[-1]["content"] if messages else ""
     if not rows or not text.strip() or only_courtesy(text):
@@ -103,11 +108,6 @@ async def read_wish(inference, rows, messages, attached=()):
     said = [m["content"] for m in messages[:-1] if m["role"] == "assistant"]
     rows = newest_versions(rows, text)
     names = [row[2] for row in rows]
-    near = any(names_file(answer, name) for answer in said[-2:] for name in names)
-    # The host's own question about the file does not name it, and the reply is about it too.
-    near = near or bool(said) and NOTHING_SAVED in said[-1]
-    if not (near or attached or may_mean_file(text)):
-        return None
     task, schema = question(names, bool(attached))
     data = {
         "files_made": names,
@@ -120,11 +120,11 @@ async def read_wish(inference, rows, messages, attached=()):
     LOGGER.info("request_intent kind=made_file wanted=%s", kind or "-")
     # Adding to a file is a change; asked as a kind of its own it is not taken for a new file.
     kind = CHANGE if kind == ADD else kind
-    if kind not in (CHANGE, SEND, ABOUT):
+    if kind not in (CHANGE, SEND, ABOUT, FROM):
         return None
     if kind == CHANGE and CONVERTS.search(folded(text)):
         # "chuyển thành file word" asks for another kind of file, which no edit gives.
-        return None
+        kind = FROM
     for identifier, _, name in rows:
         if name == answer["file"]:
             return Wish(kind, identifier, name)
@@ -142,3 +142,20 @@ def sent_again(row):
         "nói rõ chỗ đó để tôi sửa trong tệp."
     )
     return AgentResult(answer, artifacts=[row], final_text=True, exit="final_text")
+
+
+def other_kind(wish, rows, requested):
+    """The wish as a new file when the kind asked for is not the kind of any file made.
+
+    "Từ kế hoạch này làm cho tôi bộ slide 6 trang" was taken for an addition to the Word plan and
+    made nothing (2026-12-31). ``requested`` is the creation tools the message names.
+    """
+    kinds = {
+        tool.rsplit("_", 1)[-1]
+        for tool in requested
+        if tool.rsplit("_", 1)[-1] in ("docx", "xlsx", "pptx")
+    }
+    held = {name.rsplit(".", 1)[-1].lower() for _, _, name in rows}
+    if wish is None or wish.kind != CHANGE or not kinds or kinds & held:
+        return wish
+    return Wish(FROM, wish.identifier, wish.name)

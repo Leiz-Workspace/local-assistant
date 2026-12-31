@@ -49,8 +49,8 @@ FILE_CODE_RUN_SECONDS = 240
 FILE_EDIT_COMMANDS = frozenset({"edit", "edit-docx", "edit-xlsx", "edit-pptx"})
 ARGUMENT_CHARS = 2048
 QUESTION_BYTES = 65536
-# The tool result takes one of the composer's four evidence slots.
-MAX_TOOL_ATTACHMENTS = 3
+# The tool result has a place of its own beside every file a message may carry (ADR-252).
+MAX_TOOL_ATTACHMENTS = 10
 STATE_TEXT = {"done": "xong", "failed": "lỗi", "running": "đang chạy"}
 
 

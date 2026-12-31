@@ -81,6 +81,42 @@ def test_what_is_not_known_has_no_result(formula, error):
         result(formula)
 
 
+@pytest.mark.parametrize(
+    "formula",
+    [
+        '=SUMIF(A1:A3,"a*",B1:B3)',
+        '=COUNTIF(A1:A3,"?")',
+        '=COUNTIF(A1:A3,"")',
+        '=COUNTIF(A1:A3,"<>")',
+        '=COUNTIF(A1:A3,">an")',
+        '=COUNTIF(B1:B3,"1/1/2026")',
+        "=COUNTIF(A1:A3,5)",
+        '=IFERROR(MATCH("a*",A1:A3,0),0)',
+        "=IFERROR(A3*2,0)",
+        "=SUMPRODUCT(B1:B3>1)",
+        "=IF(A1<A2,1,0)",
+        "=SUM(A1:XFD1048576)",
+    ],
+)
+def test_what_excel_reads_in_its_own_way_has_no_result(formula):
+    """The host said 0 where Excel counts 3, and told the model to state that number."""
+    with pytest.raises(NoResult):
+        result(formula, ["an", 1.0], ["bình", 2.0], ["5", 3.0])
+
+
+def test_a_root_of_a_negative_number_is_an_error():
+    with pytest.raises(SheetError):
+        result("=(-8)^(1/3)")
+
+
+def test_a_text_that_doubles_in_every_row_stays_small():
+    """A 6 KB workbook could have asked for gigabytes."""
+    rows = [[{"value": "x" * 8}], *([{"formula": f"=A{n}&A{n}"}] for n in range(1, 60))]
+    results = Results({"sheets": [{"name": "X", "rows": rows}]}, TODAY)
+    kept = [value for value in results.known.values() if isinstance(value, str)]
+    assert max(map(len, kept)) <= 2000 and results.shown("X", 60, 1) is None
+
+
 def test_a_long_chain_of_rows_is_read():
     """A loan over thirty years: every row takes its start from the row above."""
     rows = [[{"value": 1}], *([{"formula": f"=A{n}+1"}] for n in range(1, 2000))]

@@ -208,7 +208,7 @@ async def test_the_edit_tool_reads_a_created_file(store):  # noqa: F811
     assert not routes.uploads_unchanged(store, owner, [found])
 
 
-@pytest.mark.parametrize("value", [[str(uuid4()) for _ in range(9)], ["x"], [3]])
+@pytest.mark.parametrize("value", [[str(uuid4()) for _ in range(11)], ["x"], [3]])
 def test_the_request_bounds_the_created_ids(value):
     with pytest.raises(ValueError):
         routes.ChatInput.model_validate_json(
@@ -296,18 +296,17 @@ def turn_result(**changes):
 
 def test_which_turns_had_no_file():
     registry = SimpleNamespace(get=lambda name: None)
-    bare = SimpleNamespace(attachments=())
-    assert routes.fileless_turn(bare, (), registry, turn_result())
+    assert routes.fileless_turn((), registry, turn_result())
     ran = SimpleNamespace(tool="connector.write", state="completed")
-    attached = SimpleNamespace(attachments=(object(),))
-    assert not routes.fileless_turn(attached, (), registry, turn_result())
-    assert not routes.fileless_turn(bare, (object(),), registry, turn_result())
+    assert not routes.fileless_turn(
+        (SimpleNamespace(name="a.docx"),), registry, turn_result()
+    )
     for changes in (
         {"artifacts": ({"id": 1},)},
         {"observations": (ran,)},
         {"final_text": False},
     ):
-        assert not routes.fileless_turn(bare, (), registry, turn_result(**changes))
+        assert not routes.fileless_turn((), registry, turn_result(**changes))
 
 
 class Again:
@@ -361,3 +360,34 @@ async def test_an_asked_edit_without_a_file_gets_the_host_text():
     honest = turn_result(answer="Bạn hãy gửi lại tệp.")
     assert await call(service, history, ask, {}, honest) is None
     assert inference.calls == []
+
+
+def test_a_long_name_cut_before_its_label_is_still_the_same_file():
+    base = "Kế hoạch tổ chức hội thi nấu ăn-Chi hội Phụ"
+    first, second = (1, "a", f"{base} nữ.docx"), (2, "a", f"{base} - bản sửa.docx")
+    other = (3, "a", f"{base} nữ và thanh niên.xlsx")
+    asked = "Chuyển phần kinh phí lên trước"
+    assert newest_versions([second, first, other], asked) == [second, other]
+    # The user names the first one in full, or two files of their own only begin alike.
+    assert newest_versions([second, first], f"sửa {first[2]}") == [second, first]
+    twin = (4, "a", f"{base} huynh.docx")
+    assert newest_versions([first, twin], asked) == [first, twin]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [("bao-cao.docx", "không còn giữ"), ("anh.png", "Aevra sửa được tệp Word")],
+)
+async def test_an_attachment_no_tool_could_edit_is_not_shown_as_edited(name, reason):
+    """The words stay (they may hold the text asked for); the end says no file was made."""
+    call = routes.answer_without_unmade_file
+    attached = (SimpleNamespace(name=name, content="Nội dung cũ", file_id=None),)
+    ask = "Sửa lỗi chính tả trong tệp này"
+    history = [{"role": "user", "content": ask}]
+    done = turn_result(answer="Tôi đã sửa tệp của bạn.")
+    answer = await call(None, history, ask, {}, done, attachments=attached)
+    assert answer.startswith("Tôi đã sửa tệp của bạn.\n\n> Lưu ý: ")
+    assert reason in answer
+    honest = turn_result(answer=f"Tệp {name} có hai lỗi chính tả.")
+    assert await call(None, history, ask, {}, honest, attachments=attached) is None

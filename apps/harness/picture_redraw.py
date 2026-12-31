@@ -26,6 +26,11 @@ PICTURES, TEXT, BOTH, NEW = "pictures", "text", "both", "new"
 MEANS_PICTURE = re.compile(
     r"\b(?:anh|hinh|bia|ve lai|minh hoa|logo|picture|image|photo|cover|draw|redraw)\b"
 )
+# A page is no picture: the cover alone does not ask for a new one.
+PICTURE_SAID = re.compile(
+    r"\b(?:anh|hinh|ve|minh hoa|logo|bieu tuong|icon|con dau|dau|stamp|picture|image|photo|"
+    r"draw|qr)\b"
+)
 NO_PLACE = (
     "Tôi chưa thêm được ảnh mới vào chỗ chưa có ảnh của một tệp đã tạo; tôi chỉ vẽ lại hoặc bỏ "
     "ảnh đang có. Tệp vẫn như cũ. Nếu muốn có ảnh ở đó, bạn nhắn “làm lại tệp này, có ảnh minh "
@@ -163,6 +168,9 @@ async def asked(inference, request, places, shown=""):
         "user_request": request[:REQUEST_CHARS],
     }
     answer = await request_intent.ask(inference, "file_picture", task, schema, data)
+    if answer and answer["about"] == NEW and not PICTURE_SAID.search(folded(request)):
+        # "Trang bìa thêm tên cô giáo" was answered with "no new picture" (2026-12-31).
+        answer = {**answer, "about": TEXT, "adds": False, "pictures": []}
     LOGGER.info(
         "request_intent kind=file_picture about=%s pictures=%d",
         answer["about"] if answer else "-",

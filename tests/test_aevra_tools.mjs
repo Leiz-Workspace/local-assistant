@@ -134,8 +134,8 @@ test("an artifact frame keeps only the public manifest fields it can trust", () 
 });
 
 test("previewKind names what the server can preview", () => {
-  const kinds = Object.fromEntries(["a.pdf", "a.DOCX", "a.pptx", "a.png", "a.jpeg", "a.xlsx", "a.csv", "a.md", "a.txt", "a.svg", "a.json", "a.html", "a.zip", "docx", ".md", "", undefined].map((name) => [String(name), previewKind({ name })]));
-  assert.deepEqual(kinds, { "a.pdf": "pages", "a.DOCX": "pages", "a.pptx": "pages", "a.png": "image", "a.jpeg": "image", "a.xlsx": "table", "a.csv": "table", "a.md": "markdown", "a.txt": "text", "a.svg": "svg", "a.json": "text", "a.html": "text", "a.zip": null, docx: null, ".md": null, "": null, undefined: null });
+  const kinds = Object.fromEntries(["a.pdf", "a.DOCX", "a.pptx", "a.png", "a.jpeg", "a.xlsx", "a.csv", "a.md", "a.txt", "a.svg", "a.json", "a.html", "a.log", "a.py", "a.zip", "docx", ".md", "", undefined].map((name) => [String(name), previewKind({ name })]));
+  assert.deepEqual(kinds, { "a.pdf": "pages", "a.DOCX": "pages", "a.pptx": "pages", "a.png": "image", "a.jpeg": "image", "a.xlsx": "table", "a.csv": "table", "a.md": "markdown", "a.txt": "text", "a.svg": "svg", "a.json": "text", "a.html": "text", "a.log": "text", "a.py": "text", "a.zip": null, docx: null, ".md": null, "": null, undefined: null });
 });
 
 test("a stored file offers the formats the server can turn it into", () => {

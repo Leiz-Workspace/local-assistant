@@ -1,5 +1,5 @@
 /** Attachment and paste limits shared by the composer and settings; no DOM access, so Node tests can import it. */
-export const MAX_ATTACHMENTS = 4;
+export const MAX_ATTACHMENTS = 10;
 // Byte limits mirror the server: each file's evidence ("Attached file: name" header plus text) and the total.
 export const MAX_ATTACHMENT_BYTES = 65536;
 export const MAX_ATTACHMENTS_TOTAL = 196608;
@@ -24,10 +24,10 @@ export function keptFileId(value) {
   return typeof value === "string" && KEPT_ID.test(value) ? value.toLowerCase() : null;
 }
 
-/** One attachment as the chat request sends it: name, text and, when kept, the stored file's id. */
-export function requestAttachment({ name, content, fileId }) {
+/** One attachment as the chat request sends it: name, text, the stored file's id when kept, and `cut` when the text is only its start. */
+export function requestAttachment({ name, content, fileId, truncated }) {
   const id = keptFileId(fileId);
-  return id ? { name, content, file_id: id } : { name, content };
+  return { name, content, ...(id ? { file_id: id } : {}), ...(truncated === true ? { cut: true } : {}) };
 }
 
 export function attachedBytes(attachments) {
@@ -101,23 +101,88 @@ export function evidenceLayout(message) {
  * earlier copy was included. Evidence indices follow the request's evidence order: on a /tool or agent
  * turn the latest tool result takes slot 0 (`toolSlot`), so attachment i is evidence i + 1 and slot 0 is
  * not an attachment. On an agent turn older results follow the attachments (`olderResults`), so indices
- * past the attachments are tool results and never counted as attachments.
+ * past the attachments are tool results and never counted as attachments; nor are the files of earlier
+ * messages (`earlierFiles`), which come after the attachments too. `names` are the files the model never
+ * saw, each once.
  */
-export function classifyOmitted(context, attachments, { toolSlot = false, olderResults = false } = {}) {
+export function classifyOmitted(context, attachments, { toolSlot = false, olderResults = false, earlierFiles = false } = {}) {
   const offset = toolSlot ? 1 : 0;
-  const end = olderResults ? offset + attachments.length : Infinity;
+  const end = olderResults || earlierFiles ? offset + attachments.length : Infinity;
   const omittedEvidence = (Array.isArray(context?.omitted_evidence) ? context.omitted_evidence : [])
     .filter((entry) => !(Number.isInteger(entry?.index) && (entry.index < offset || entry.index >= end)));
   const included = new Set(Array.isArray(context?.included_evidence) ? context.included_evidence : []);
   let duplicates = 0;
+  const names = new Set();
   for (const entry of omittedEvidence) {
     const current = attachments[entry?.index - offset];
     const first = entry?.reason === "duplicate_evidence" && current
       ? attachments.findIndex((item) => item.name === current.name && item.content === current.content)
       : -1;
     if (first !== -1 && first + offset < entry.index && included.has(first + offset)) duplicates += 1;
+    else if (current) names.add(current.name);
   }
-  return { omitted: omittedEvidence.length - duplicates, duplicates };
+  return { omitted: omittedEvidence.length - duplicates, duplicates, names: [...names] };
+}
+
+/** The note under an answer whose request had no room for some files; older messages hold only the count. */
+export function omittedFilesText(count, names) {
+  const list = Array.isArray(names) && names.length ? `: ${names.join(", ")}` : "";
+  return `Model không nhận được ${count} tệp đính kèm (vượt ngân sách context hoặc kích thước)${list}.`;
+}
+
+// A dropped folder can hold hundreds of files; the message names this many.
+const MAX_REFUSED_NAMES = 12;
+
+/**
+ * One message for the files of one choice that were not attached. `refused` holds {name, reason, text}:
+ * a single file shows its own `text`; several are named in order, grouped by their short `reason`.
+ */
+export function refusedFilesText(refused, received = 0) {
+  if (!refused.length) return "";
+  if (refused.length === 1) return refused[0].text;
+  const groups = new Map();
+  for (const { name, reason } of refused.slice(0, MAX_REFUSED_NAMES)) groups.set(reason, [...(groups.get(reason) || []), name]);
+  const more = refused.length - MAX_REFUSED_NAMES;
+  const list = [...groups].map(([reason, names]) => `${names.join(", ")} (${reason})`).join("; ");
+  return `${received ? `Đã nhận ${received} tệp. ` : ""}Không nhận ${refused.length} tệp: ${list}${more > 0 ? ` và ${more} tệp khác` : ""}.`;
+}
+
+/**
+ * The names of this turn's attachments the model read only the start of, each once: the server lists
+ * them in `shortened`, with the indices of the omitted list. A server without that field reports none.
+ */
+export function shortenedFiles(context, attachments, { toolSlot = false } = {}) {
+  const rows = Array.isArray(context?.shortened) ? context.shortened : [];
+  return [...new Set(rows.map((entry) => attachments[entry?.index - (toolSlot ? 1 : 0)]?.name).filter(Boolean))];
+}
+
+/** The note under an answer whose request had room for only the start of some files. */
+export function shortenedFilesText(names) {
+  if (names.length === 1) return `Tệp dài nên model chỉ đọc phần đầu của ${names[0]}.`;
+  return `Tệp dài nên model chỉ đọc phần đầu của ${names.length} tệp: ${names.join(", ")}.`;
+}
+
+/**
+ * The files of earlier messages to name under an answer, as {name, shown: "none" | "part", kept?} (ADR-252). The
+ * server lists in `earlier_unread` the ones worth telling, by their place in the request's `files`.
+ */
+export function unreadEarlierFiles(context, files) {
+  const rows = Array.isArray(context?.earlier_unread) ? context.earlier_unread : [];
+  return rows
+    .filter((row) => files[row?.index]?.name && ["none", "part"].includes(row.shown))
+    .map((row) => ({ name: files[row.index].name, shown: row.shown, ...(row.kept === true ? { kept: true } : {}) }));
+}
+
+/** The note under an answer that did not read these files of earlier messages, or only their start; a kept file need not be sent again. */
+export function unreadEarlierText(rows) {
+  const part = (shown, words) => {
+    const names = rows.filter((row) => row.shown === shown).map((row) => row.name);
+    return names.length ? [`${words} ${names.join(", ")}`] : [];
+  };
+  const gone = rows.filter((row) => row.kept !== true).map((row) => row.name);
+  let hint = "Muốn hỏi về tệp nào, hãy đính kèm lại tệp đó.";
+  if (gone.length < rows.length) hint = `Nếu cần phần chưa đọc, bạn hỏi rõ điều muốn tìm để Aevra tìm trong cả tệp.${gone.length ? ` Riêng ${gone.join(", ")} thì cần đính kèm lại.` : ""}`;
+  return `Trong các tệp gửi ở tin nhắn trước, lượt này ${[...part("none", "chưa đọc"), ...part("part", "chỉ đọc phần đầu của")].join("; ")}. ${hint}`;
 }
 
 /* Documents (ADR-201 S2, ADR-202): PDFs, images and Office files go to the server's extraction route and come back as text. */
@@ -126,9 +191,11 @@ export function classifyOmitted(context, attachments, { toolSlot = false, olderR
 export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif"];
 export const DOCUMENT_EXTENSIONS = ["pdf", ...IMAGE_EXTENSIONS, "docx", "xlsx", "pptx"];
 export const OFFICE_EXTENSIONS = ["docx", "xlsx", "pptx"];
-// Markdown and CSV are read in the browser; only files over the per-file text limit go to the server, which cuts them.
-export const SERVER_TEXT_EXTENSIONS = ["md", "csv"];
-const UPLOAD_EXTENSIONS = [...DOCUMENT_EXTENSIONS, ...SERVER_TEXT_EXTENSIONS];
+// Text and code files are read in the browser, then kept by the server so later turns can open them by id;
+// one over the per-file text limit is cut by the server, which sends back its first part. The server's list
+// is PLAIN_TEXT_SUFFIXES plus txt, md, csv.
+export const TEXT_EXTENSIONS = ["txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "yaml", "yml", "toml", "ini", "cfg", "conf", "log", "xml", "html", "htm", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "go", "rs", "java", "kt", "c", "h", "cpp", "hpp", "cc", "cs", "php", "sh", "bash", "zsh", "sql", "swift", "dart", "lua", "r", "scala", "vue", "svelte", "tex", "rst", "adoc", "bib", "proto", "graphql", "gradle", "dockerfile", "makefile"];
+const UPLOAD_EXTENSIONS = [...DOCUMENT_EXTENSIONS, ...TEXT_EXTENSIONS];
 export const DOCUMENT_TYPES = {
   "application/pdf": "pdf",
   "image/png": "png",
@@ -167,9 +234,9 @@ export function documentKind(file) {
   return IMAGE_EXTENSIONS.includes(extension) ? "image" : null;
 }
 
-/** Whether a text file too long for the browser path may still be cut by the server. */
+/** Whether the server keeps this kind of text file, and cuts it when it is too long for the browser path. */
 export function serverTextFile(file) {
-  return SERVER_TEXT_EXTENSIONS.includes(fileExtension(file?.name));
+  return TEXT_EXTENSIONS.includes(fileExtension(file?.name));
 }
 
 export function isDocumentFile(file) {
@@ -275,7 +342,7 @@ export function longDocumentText(name, result) {
   if (!result?.truncated) return "";
   const unit = UNIT_TEXT[result.unit || "page"];
   const limit = `(tối đa ${MAX_ATTACHMENT_BYTES / KIB} KB chữ mỗi tệp)`;
-  if (!unit) return `${name}: tệp dài nên lượt này chỉ gồm phần đầu ${limit}. Muốn hỏi phần sau, hãy chép riêng phần đó.`;
+  if (!unit) return `${name}: tệp dài nên lượt này chỉ gồm phần đầu ${limit}. ${keptFileId(result.file_id) ? "Tệp vẫn được lưu nguyên: muốn hỏi phần sau, hãy nói rõ cần tìm gì hoặc dòng nào." : "Muốn hỏi phần sau, hãy chép riêng phần đó."}`;
   const last = lastPage(result.included_pages);
   const count = Number.isInteger(result.page_count) && result.page_count >= last ? result.page_count : 0;
   const scope = last ? `lượt này gồm đến ${unit.label} ${last}${count ? `/${count}` : ""}` : "lượt này chỉ gồm phần đầu";

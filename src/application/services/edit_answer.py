@@ -6,6 +6,7 @@ saved had another name, so the user would look for one that does not exist.
 """
 
 import io
+import colorsys
 import re
 from datetime import date, datetime, time
 from difflib import SequenceMatcher
@@ -145,6 +146,48 @@ def moved_lines(found):
     return [f"- chuyển “{_shown(both[0])}”{more} sang chỗ mới"], left
 
 
+def moved_section(ops, places):
+    """The account of a plan that moves one part of a Word file, or "" for any other plan.
+
+    A section with a table was told as 74 cells that came and went (2026-12-31).
+    """
+    copies = [op for op in ops if op.get("op") == "copy_block"]
+    gone = [op for op in ops if op.get("op") == "delete_block"]
+    texts = [op for op in ops if op.get("op") == "set_text"]
+    if len(copies) != 1 or len(gone) != 1 or len(texts) + 2 != len(ops):
+        return ""
+    start, end, after = (copies[0].get(key) for key in ("start", "end", "after"))
+    if any(type(number) is not int for number in (start, end, after)):
+        return ""
+    # A copy put above the part has pushed it down by its own length.
+    down = end - start + 1 if after < start else 0
+    if (gone[0].get("start"), gone[0].get("end")) != (start + down, end + down):
+        return ""
+    head = str(places.get(start) or "").strip()
+    if not head or start <= after <= end:
+        return ""
+    goal = next(
+        (
+            str(places[block])
+            for block in sorted(key for key in places if isinstance(key, int))
+            if block > after
+            and not start <= block <= end
+            and str(places[block]).strip()
+        ),
+        "",
+    )
+    where = f"tới ngay trước “{_shown(goal)}”" if goal else "xuống cuối tệp"
+    more = " cùng toàn bộ nội dung của phần đó" if end > start else ""
+    lines = [f"- chuyển “{_shown(head)}”{more} {where}"]
+    for op in texts:
+        old = places.get((op.get("where") or {}).get("block"))
+        if not old:
+            return ""
+        lines.append(f"- {_change(old, op.get('text'))}")
+    told = f"Tôi đã sửa {len(lines)} chỗ trong tệp:\n" + "\n".join(lines)
+    return f"{told}\n\nCác phần khác giữ nguyên."
+
+
 def parted_page(old, new):
     """One line for a page whose text was shared with a new page behind it, or none."""
     if len(new) != len(old) + 1:
@@ -237,30 +280,35 @@ LINES = {
     "thick": "kẻ viền rất đậm",
     "none": "bỏ viền",
 }
+# (up to this angle, its name): the first one that fits.
 HUES = (
-    ("đen", (0, 0, 0)),
-    ("trắng", (255, 255, 255)),
-    ("xám", (128, 128, 128)),
-    ("đỏ", (208, 0, 0)),
-    ("cam", (255, 140, 0)),
-    ("vàng", (255, 230, 0)),
-    ("vàng nhạt", (255, 242, 204)),
-    ("xanh lá", (0, 150, 60)),
-    ("xanh lá nhạt", (210, 240, 210)),
-    ("xanh dương", (0, 80, 200)),
-    ("xanh dương nhạt", (210, 228, 245)),
-    ("tím", (120, 40, 160)),
-    ("hồng", (255, 150, 190)),
-    ("nâu", (130, 70, 20)),
+    (15, "đỏ"),
+    (42, "cam"),
+    (70, "vàng"),
+    (168, "xanh lá"),
+    (190, "xanh ngọc"),
+    (255, "xanh dương"),
+    (312, "tím"),
+    (345, "hồng"),
+    (361, "đỏ"),
 )
 
 
 def _hue(code):
-    """The nearest plain name of a "#RRGGBB" colour."""
+    """The plain name of a "#RRGGBB" colour: its hue, then whether it is dark or light.
+
+    By distance alone the light green E8F5E9 was told as light blue (measured 2026-12-31).
+    """
     parts = [int(code.lstrip("#")[at : at + 2], 16) for at in (0, 2, 4)]
-    return min(HUES, key=lambda hue: sum((a - b) ** 2 for a, b in zip(parts, hue[1])))[
-        0
-    ]
+    angle, light, _ = colorsys.rgb_to_hls(*(part / 255 for part in parts))
+    if max(parts) - min(parts) < 9:
+        return "đen" if light < 0.2 else "trắng" if light > 0.93 else "xám"
+    name = next(name for up_to, name in HUES if angle * 360 < up_to)
+    if name in ("đỏ", "cam") and light > 0.72:
+        return "hồng nhạt" if light > 0.85 else "hồng"
+    if name in ("đỏ", "cam") and light < 0.36 and angle * 360 > 8 and angle < 0.5:
+        return "nâu"
+    return name + (" đậm" if light <= 0.3 else " nhạt" if light > 0.85 else "")
 
 
 def styled_lines(ops, places):
@@ -295,10 +343,16 @@ def styled_lines(ops, places):
                 f"{op['values']}"
             )
             continue
+        if kind == "page_color":
+            where = f"Slide {op['slide'] + 1}" if "slide" in op else "Mọi trang"
+            told.append(f"- {where}: nền trang màu {_hue(op['color'])}")
+            continue
         if kind == "style_cells":
             area = op["area"]
             first, _, last = area.partition(":")
             where = f"Sheet “{op['sheet']}”, ô {first if first == last else area}"
+        elif kind == "style_block" and "end" in op:
+            where = "Toàn bộ chữ trong tệp"
         elif kind == "style_block":
             text = op.get("text") or op.get("row") or places.get(op["block"]) or ""
             where = f"“{_shown(text)}”" if text else "Cả bảng"
@@ -311,6 +365,11 @@ def styled_lines(ops, places):
         looks = [names[not op[key]] for key, names in LOOKS.items() if key in op]
         if "size" in op:
             looks.append(f"cỡ chữ {op['size']:g}")
+            if op.get("step"):
+                looks[-1] += (
+                    f" (trước là {op['size'] - op['step']:g}); tiêu đề và các phần khác cũng "
+                    f"{'tăng' if op['step'] > 0 else 'giảm'} {abs(op['step']):g}"
+                )
             if "wanted" in op:
                 looks[-1] += " (lớn nhất còn vừa khung)"
         if "color" in op:
@@ -364,6 +423,9 @@ def account(before, after, heard=(), pictures="", left_out=()):
         lines.append(f"- và {len(found) - MOST_TOLD} chỗ khác.")
     text = f"Tôi đã sửa {count} chỗ trong tệp:\n" + "\n".join(lines) if count else ""
     known = set(re.findall(r"\w+", folded(" ".join(heard))))
+    # A line that only changed places is not new.
+    held = {line for _, line in before}
+    differs = [item for item in differs if item[2] not in held]
     own = [
         word
         for _, old, new in differs
@@ -514,6 +576,38 @@ def _renamed(rows, names):
     return [(number, [now(value) for value in values]) for number, values in rows]
 
 
+def _reads_beyond(now, was, wide):
+    """Whether a formula that was there now also reads a column right of the old table."""
+    if str(now)[:1] != "=" or str(was)[:1] != "=" or now == was:
+        return False
+
+    def last(text):
+        found = re.findall(r"\$?\b([A-Z]{1,3})\$?\d+\b", str(text))
+        return max((column_number(letters) for letters in found), default=0)
+
+    return last(now) > wide >= last(was)
+
+
+def column_number(letters):
+    """The number of a column, counted from 1."""
+    number = 0
+    for letter in letters:
+        number = number * 26 + ord(letter) - 64
+    return number
+
+
+def held_name(rows, column):
+    """The title of a column: the last text above its first number or formula."""
+    name = f"cột {column + 1}"
+    for _, values in rows:
+        value = values[column] if column < len(values) else None
+        if isinstance(value, str) and value[:1] != "=":
+            name = value
+        elif value is not None:
+            break
+    return name
+
+
 def sheet_account(before, after):
     """What an edit that added rows changed in a workbook, row by row; "" when unknown.
 
@@ -543,7 +637,10 @@ def sheet_account(before, after):
                 if not cells:
                     continue
                 told.append(f"- Sheet “{title}”: thêm cột “{_shown(cells[0][1])}”")
-                if len(cells) <= 4:
+                same = {v for _, v in cells[1:] if str(v)[:1] != "="}
+                if len(same) == 1 and len(cells) > 2:
+                    told[-1] += f", mỗi dòng {cell_text(same.pop())}"
+                elif len(cells) <= 4:
                     told += [
                         f"- Sheet “{title}”, dòng {n}, cột đó: “{_shown(cell_text(v))}”"
                         for n, v in cells[1:]
@@ -553,7 +650,7 @@ def sheet_account(before, after):
         formulas = any(
             str(value)[:1] == "=" for _, values in rows for value in values if value
         )
-        held = {number: values for number, values in left}
+        held, grown = {number: values for number, values in left}, {}
         origin = {new: old for old, new in pairs.items()}
         for number, values in rows:
             head = f"- Sheet “{title}”, dòng {number}"
@@ -574,6 +671,9 @@ def sheet_account(before, after):
                 continue
             old = held[origin[number]]
             for was, now in zip([*old, *[None] * len(values)], values):
+                if _reads_beyond(now, was, wide):
+                    grown[held_name(rows, values.index(now))] = None
+                    continue
                 moved = _moved(was, pairs, gone)
                 plain = _same(now) if ":" in str(now) or str(now)[:1] != "=" else now
                 if moved is not None and moved.replace(" ", "") == str(
@@ -589,9 +689,16 @@ def sheet_account(before, after):
                         *("" if v is None else cell_text(v) for v in (shown, now))
                     )
                 )
+        told += [
+            f"- Sheet “{title}”: cột “{_shown(name)}” cộng thêm cột mới"
+            for name in grown
+        ]
         for number, values in gone:
-            shown = " | ".join(cell_text(v) for v in values if v is not None)
-            told.append(f"- Sheet “{title}”: bỏ dòng {number}, “{_shown(shown)}”")
+            shown = " | ".join(
+                cell_text(v) for v in values if v is not None and str(v)[:1] != "="
+            )
+            if shown.strip():
+                told.append(f"- Sheet “{title}”: bỏ dòng {number}, “{_shown(shown)}”")
     if not told:
         return ""
     more = [f"- và {len(told) - MOST_TOLD} chỗ khác."] if len(told) > MOST_TOLD else []

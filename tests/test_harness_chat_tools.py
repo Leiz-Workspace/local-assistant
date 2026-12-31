@@ -180,8 +180,8 @@ def test_fetch_line_with_anchor_or_unicode_reaches_the_fetcher(
     assert done["state"] == "done" and fetcher.urls == [asked]
 
 
-def test_tool_evidence_comes_first_and_slots_are_bounded(product_client):
-    """The tool result takes evidence slot 0 ahead of attachments; four attachments leave no slot."""
+def test_tool_evidence_comes_first_beside_ten_attachments(product_client):
+    """The tool result takes evidence slot 0 ahead of attachments, however many there are."""
     client, inference, settings, _ = product_client
     attachment = {"name": "a.md", "content": "Ghi chú"}
     response = client.post(
@@ -193,15 +193,18 @@ def test_tool_evidence_comes_first_and_slots_are_bounded(product_client):
     evidence = inference.calls[-1][1]["evidence"]
     assert evidence[0].startswith(b"Tool result: /calc") and b"6*7 = 42" in evidence[0]
     assert evidence[1].startswith(b"Attached file: a.md")
-    calls = len(inference.calls)
+    many = [{"name": f"{n}.md", "content": f"Ghi chú {n}"} for n in range(11)]
     for path in (STREAM, CHAT):
         full = client.post(
-            path,
-            headers=bearer(settings),
-            json=turn("/time", attachments=[attachment] * 4),
+            path, headers=bearer(settings), json=turn("/time", attachments=many[:10])
         )
-        assert full.status_code == 409 and detail(full) == "tool_evidence_full"
-    assert len(inference.calls) == calls
+        assert full.status_code == 200
+        evidence = inference.calls[-1][1]["evidence"]
+        assert len(evidence) == 11 and evidence[0].startswith(b"Tool result: /time")
+        over = client.post(
+            path, headers=bearer(settings), json=turn("/time", attachments=many)
+        )
+        assert over.status_code == 422
 
 
 @pytest.mark.parametrize("content", ["/search", "/fetch  ", "/calc", "/search a\x1bb"])
@@ -723,7 +726,6 @@ def test_every_status_map_and_new_finite_code_has_a_vietnamese_message():
         | set(re.findall(r'AgentError\(\s*"([a-z0-9_]+)"', agent))
         | {
             "agent_answer_invalid",
-            "tool_evidence_full",
             "invalid_tool_args",
             "text_encoding_unsupported",
             "calc_ambiguous_number",

@@ -1,5 +1,6 @@
 """Edits of the decks and documents the app itself made (ADR-253, measured 2026-12-30)."""
 
+import asyncio
 import io
 import json
 import zipfile
@@ -15,6 +16,7 @@ from apps.harness import (
     routes,
 )
 from src.application.services import edit_answer
+from src.application.services.file_claim_guard import fold
 from src.application.services.file_turn_answer import GuardedAnswer
 from src.application.services.edit_plan_contract import (
     OfficePlanError,
@@ -1527,7 +1529,60 @@ def test_a_new_page_is_copied_from_one_that_has_its_boxes():
     ]
     made = edit_plan_checks.new_page(ops, held, "thêm trang câu hỏi")
     assert made[0]["from"] == 3
-    assert {(op["slide"], op["shape"]) for op in made[1:]} == {(4, "ph0"), (4, "ph1")}
+    assert {(op["slide"], op["shape"]) for op in made[1:-1]} == {(4, "ph0"), (4, "ph1")}
+    # It stays behind the page that the plan had copied.
+    assert made[-1] == {"op": "move_slide", "from": 4, "to": 5}
+    pictured = edit_plan_checks.FileFacts(places, pictured=frozenset({3}))
+    assert edit_plan_checks.new_page(ops, pictured, "thêm trang")[0]["from"] == 1
+    last = [*ops, {"op": "move_slide", "from": 5, "to": 2}]
+    moved = edit_plan_checks.new_page(last, held, "thêm trang câu hỏi")
+    assert moved[-1] == {"op": "move_slide", "from": 4, "to": 2}
+
+
+def deck_of_cards():
+    """A list, then a page of four contact cards."""
+    from pptx import Presentation
+    from pptx.util import Pt
+
+    made = Presentation()
+    page = made.slides.add_slide(made.slide_layouts[1])
+    page.shapes.title.text, page.placeholders[1].text = "Đối tượng", "Học sinh"
+    page = made.slides.add_slide(made.slide_layouts[5])
+    page.shapes.title.text = "Liên hệ"
+    for number, line in enumerate(("Địa điểm: P1", "Hotline: ……", "Email: ……", "QR")):
+        box = page.shapes.add_textbox(Pt(40), Pt(130 + 60 * number), Pt(300), Pt(40))
+        box.text_frame.text = line
+    out = io.BytesIO()
+    made.save(out)
+    return out.getvalue()
+
+
+def test_a_new_page_that_fills_no_cards_is_a_list():
+    from pptx import Presentation
+
+    content = deck_of_cards()
+    held = edit_plan_checks.read_facts("pptx", content)
+    cards = [label for page, label in held.places if page == 1 and label != "ph0"]
+
+    def write(shape, text):
+        return {"op": "set_shape_text", "slide": 2, "shape": shape, "text": text}
+
+    copy = {"op": "duplicate_slide", "from": 1}
+    letter = "Kính gửi Quý phụ huynh\nXin cảm ơn\nTrân trọng!"
+    ops = [copy, write("ph0", "Lời cảm ơn"), write(cards[0], letter)]
+    made = edit_plan_checks.new_page(ops, held, "thêm trang cuối cảm ơn")
+    edit_plan_tool.use_library()
+    slides = Presentation(io.BytesIO(run(made, content, "t.pptx"))).slides
+    assert [page.shapes.title.text for page in slides] == [
+        "Đối tượng",
+        "Liên hệ",
+        "Lời cảm ơn",
+    ]
+    assert slides[2].placeholders[1].text == letter
+    assert len(slides[2].shapes) == 2 and len(slides[1].shapes) == 5
+    # Every card has its own new text: the page keeps the look of the cards.
+    full = [copy, *(write(label, f"Ý {label}") for label in cards)]
+    assert edit_plan_checks.new_page(full, held, "thêm trang") == full
 
 
 def test_a_limit_the_user_did_not_give_is_dropped():
@@ -2318,3 +2373,519 @@ def test_the_colors_of_a_deck_stay_unless_one_is_named():
         "bold": True,
     }
     assert edit_plan_checks.asked_look(look, "tiêu đề màu xanh") == look
+
+
+def test_a_name_never_takes_the_place_of_the_one_who_tells():
+    held = edit_plan_checks.FileFacts(
+        {
+            1: "Sương làm lạnh run da tôi. Tôi chui xuống thuyền.",
+            2: "– Cháu muốn gì thế?",
+        }
+    )
+    said = "Đổi tên cậu bé thành Tí"
+    over = edit_choices.named_over([swap("tôi", "Tí")], held, said)
+    assert over == ("tôi", "Tí")
+    assert "KHÔNG thay “tôi”" in edit_choices.name_note(over)
+    assert edit_choices.name_question(over).endswith("câu nào?")
+    called = swap("Cháu muốn gì thế?", "Tí, cháu muốn gì thế?")
+    assert edit_choices.named_over([called], held, said) is None
+    # The user's own words name the word that goes.
+    asked = edit_choices.named_over([swap("tôi", "Tí")], held, "đổi chữ “tôi” thành Tí")
+    assert asked is None
+
+
+def test_a_passage_to_write_anew_is_not_only_made_longer():
+    end = "Ánh hoàng hôn tắt dần, chiếc phao trở nên gần gũi hơn bao giờ hết."
+    held = edit_plan_checks.FileFacts({7: end})
+    longer = [swap("bao giờ hết.", "bao giờ hết. Tí cười vang.")]
+    assert edit_choices.only_added(longer, held, "Viết lại đoạn kết cho vui hơn") == [7]
+    assert edit_choices.only_added(longer, held, "Viết thêm vào đoạn kết") == []
+    new = {"op": "set_text", "where": {"block": 7}, "text": "Tí cười vang cả bến sông."}
+    assert edit_choices.only_added([new], held, "Viết lại đoạn kết cho vui hơn") == []
+
+
+def test_lines_without_a_word_of_the_message_are_looked_at_before_they_go():
+    held = edit_plan_checks.FileFacts(
+        {
+            0: "THÔNG BÁO TIÊM PHÒNG DẠI",
+            1: "",
+            2: "Kính gửi: Người dân",
+            3: "Lưu ý chung",
+        }
+    )
+    gone = [{"op": "delete_block", "start": 0, "end": 0}]
+    assert edit_choices.gone_unnamed(gone, held, "Bỏ phần quốc hiệu đi") == [0]
+    assert edit_choices.gone_unnamed(gone, held, "Bỏ dòng thông báo đi") == []
+    shown = edit_choices.shown_lines(held, [0])
+    assert shown[0].startswith("REMOVED 1 of 3") and shown[1].startswith("2 of 3")
+
+
+def test_a_section_is_known_by_a_part_of_its_heading():
+    held = edit_plan_checks.FileFacts(
+        {
+            0: "I. MỤC ĐÍCH",
+            1: "Vui tươi",
+            2: "II. BẢNG PHÂN CÔNG",
+            3: "Cô Lan",
+            4: "III. DỰ TRÙ KINH PHÍ",
+            5: "Quà",
+        },
+        sections=(
+            (0, 1, "I. MỤC ĐÍCH"),
+            (2, 3, "II. BẢNG PHÂN CÔNG"),
+            (4, None, "III. DỰ TRÙ KINH PHÍ"),
+        ),
+    )
+    ops = [{"op": "copy_block", "start": 4, "end": 4, "after": 1}]
+    said = "Chuyển phần kinh phí lên trước phần phân công"
+    moved = edit_plan_checks.moved_section(ops, held, said)
+    assert moved[-2:] == [
+        {"op": "copy_block", "start": 4, "end": 5, "after": 1},
+        {"op": "delete_block", "start": 4, "end": 5},
+    ]
+    assert [op["text"] for op in moved[:-2]] == [
+        "II. DỰ TRÙ KINH PHÍ",
+        "III. BẢNG PHÂN CÔNG",
+    ]
+
+
+def test_cells_left_empty_in_a_changed_row_stay():
+    held = edit_plan_checks.FileFacts(
+        {}, table_rows={3: [["STT", "Mục", "Giá"], ["3", "Giải nhất", "500.000"]]}
+    )
+    op = {"op": "set_table_row", "block": 3, "row": "Giải nhất"}
+    op["values"] = ["", "Giải nhất", "3.000.000"]
+    kept = edit_plan_checks.kept_cells(op, held, "Giải nhất tăng lên 3 triệu")
+    assert kept["values"] == ["3", "Giải nhất", "3.000.000"]
+    bare = edit_plan_checks.kept_cells(op, held, "bỏ số thứ tự, giá 3 triệu")
+    assert bare["values"] == op["values"]
+
+
+def test_a_row_without_its_first_cell_is_put_into_its_columns():
+    rows = [
+        ["STT", "MỤC", "TỔNG CỘNG"],
+        ["3", "Giải nhất", "500.000"],
+        ["", "TỔNG CỘNG", "Cần tính"],
+    ]
+    held = edit_plan_checks.FileFacts({}, table_rows={3: rows})
+
+    def row(name, *values):
+        return {"op": "set_table_row", "block": 3, "row": name, "values": [*values]}
+
+    plan = [
+        row("Giải nhất", "Giải nhất", "3.000.000"),
+        row("TỔNG CỘNG", "TỔNG CỘNG", "Cần tính"),
+    ]
+    said = "Giải nhất tăng lên 3 triệu"
+    assert edit_plan_checks.table_row_ops(plan, held, said) == [
+        row("3 | Giải nhất | 500.000", "3", "Giải nhất", "3.000.000")
+    ]
+
+
+def test_a_moved_section_is_told_as_one_move():
+    places = {0: "I. A", 1: "a", 2: "II. BẢNG PHÂN CÔNG", 4: "III. KINH PHÍ", 5: "b"}
+    move = {"op": "copy_block", "start": 4, "end": 5, "after": 1}
+    # The copy stands above it, so the part is two blocks further down when it goes.
+    gone = {"op": "delete_block", "start": 6, "end": 7}
+    text = {"op": "set_text", "where": {"block": 4}, "text": "II. KINH PHÍ"}
+    told = edit_answer.moved_section([text, move, gone], places)
+    assert "Tôi đã sửa 2 chỗ" in told
+    assert "chuyển “III. KINH PHÍ” cùng toàn bộ nội dung" in told
+    assert "ngay trước “II. BẢNG PHÂN CÔNG”" in told and "“II. KINH PHÍ”" in told
+    down = [{**move, "start": 0, "end": 1, "after": 5}, {**gone, "start": 0, "end": 1}]
+    assert "xuống cuối tệp" in edit_answer.moved_section(down, places)
+    assert edit_answer.moved_section([move], places) == ""
+    assert edit_answer.moved_section([move, {**gone, "end": 6}], places) == ""
+
+
+def test_a_person_gets_another_name_without_a_plan():
+    held = edit_plan_checks.FileFacts(
+        {0: "CHUYỆN CỦA TÈO", 1: "Tèo chạy ra sông.", 2: "– Tèo ơi! – ông gọi."}
+    )
+    said = "Đổi tên Tèo thành Tí đi"
+
+    def ops(now, new="Tí", what="person", facts=held, text=said):
+        answer = {"what": what, "now": now, "new": new}
+        return edit_choices.renaming(answer, facts, text)
+
+    assert edit_choices.RENAMES.match(fold(said))
+    for other in ("Đổi tên Tèo thành Tí, thêm đoạn cuối", "đổi giá thành 5 triệu"):
+        assert not edit_choices.RENAMES.match(fold(other))
+    assert ops("Tèo") == [
+        {"op": "find_replace", "find": "Tèo", "replace": "Tí"},
+        {"op": "find_replace", "find": "TÈO", "replace": "TÍ"},
+    ]
+    assert ops("Tèo", what="other") is None and ops("Tèo", new="Tủn") is None
+    # "An" also stands in "Anh": the planner has to look at every place.
+    near = edit_plan_checks.FileFacts({0: "An gọi Anh Ba."})
+    assert ops("An", facts=near) is None
+    teller = edit_plan_checks.FileFacts({0: "Tôi chạy ra sông.", 1: "– Cháu muốn gì?"})
+    asked = ops("", facts=teller, text="Đổi tên cậu bé thành Tí")
+    assert "chưa có tên" in asked and asked.endswith("câu nào?")
+    role = edit_plan_checks.FileFacts({0: "Tôi thấy cậu bé chạy."})
+    assert ops("", facts=role, text="Đổi tên cậu bé thành Tí") is None
+
+
+def test_a_whole_new_name_is_no_reply_to_the_question_before():
+    asked = (
+        edit_choices.name_question(("tôi", "Tí")) + "\n\n" + edit_choices.NOTHING_SAVED
+    )
+
+    def turns(reply):
+        said = ("Đổi tên cậu bé thành Tí", asked, reply)
+        roles = ("user", "assistant", "user")
+        return [dict(role=role, content=text) for role, text in zip(roles, said)]
+
+    assert edit_choices.answered(turns("câu đầu tiên")) is not None
+    assert edit_choices.answered(turns("Đổi tên ông Ba thành ông Tư")) is None
+
+
+def test_a_request_to_add_keeps_the_words_that_are_there():
+    held = edit_plan_checks.FileFacts(
+        {4: "Lý do: Gia đình em chuyển nhà", 5: "Nơi ở mới: ………………"}
+    )
+
+    def written(block, text):
+        return [{"op": "set_text", "where": {"block": block}, "text": text}]
+
+    said = "Thêm lý do là bố mẹ đổi chỗ làm"
+    over = written(4, "Lý do: Bố mẹ em đổi chỗ làm")
+    assert edit_choices.lost_by_adding(over, held, said) == [(4, held.places[4])]
+    both = written(4, "Lý do: Gia đình em chuyển nhà vì bố mẹ đổi chỗ làm")
+    assert edit_choices.lost_by_adding(both, held, said) == []
+    assert edit_choices.lost_by_adding(over, held, "Sửa lý do: bố mẹ đổi chỗ làm") == []
+    filled = written(5, "Nơi ở mới: Huế")
+    assert edit_choices.lost_by_adding(filled, held, "Thêm nơi ở mới: Huế") == []
+
+
+def test_a_column_goes_to_the_table_under_the_prices():
+    """The workbook of rented rooms has lines of a price each over its table."""
+    import openpyxl
+
+    edit_plan_tool.use_library()
+    import aevra_office
+
+    book = openpyxl.Workbook()
+    sheet = book.active
+    for row in (
+        ["TIỀN PHÒNG"],
+        [],
+        ["Giá điện một kWh", None, 3500],
+        ["Giá nước", None, 100000],
+        [],
+        ["Phòng", "Số người", "Phải trả"],
+        ["Phòng 1", 2, 2000000],
+        ["Phòng 2", 1, 1900000],
+    ):
+        sheet.append(row)
+    assert aevra_office._header_rows(sheet) == (6, 6)
+    assert edit_plan_checks.head_row(sheet) == 6
+    assert aevra_office.add_column_like(sheet, "Đã đóng tiền") == "D"
+    assert sheet["D6"].value == "Đã đóng tiền"
+
+
+def test_the_background_of_the_pages_is_not_the_color_of_the_titles():
+    pink = [
+        {"op": "style_shape", "slide": n, "shape": "ph0", "color": "#F8BBD0"}
+        for n in (0, 1)
+    ]
+    whole = [{"op": "page_color", "color": "#F8BBD0"}]
+    assert edit_plan_checks.page_colored(pink, "đổi màu nền sang hồng nhạt") == whole
+    one = edit_plan_checks.page_colored(pink[:1], "nền trang bìa màu hồng")
+    assert one == [{**whole[0], "slide": 0}]
+    for said in ("tiêu đề màu hồng", "đổi chữ trên nền xanh sang hồng"):
+        assert edit_plan_checks.page_colored(pink, said) == pink
+
+
+def test_a_page_with_another_background_stays_readable():
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.util import Inches
+
+    edit_plan_tool.use_library()
+    import aevra_office
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[5])
+    slide.background.fill.solid()
+    slide.background.fill.fore_color.rgb = RGBColor(0x7B, 0x2B, 0x1A)
+    slide.shapes.title.text = "Lộ trình"
+    card = slide.shapes.add_shape(1, Inches(1), Inches(3), Inches(3), Inches(1))
+    card.fill.solid()
+    card.text_frame.text = "Trên thẻ"
+    aevra_office.page_color(slide, "#FCE4EC")
+    assert str(slide.background.fill.fore_color.rgb) == "FCE4EC"
+    run = slide.shapes.title.text_frame.paragraphs[0].runs[0]
+    assert str(run.font.color.rgb) == "262626"
+    assert card.text_frame.paragraphs[0].runs[0].font.color.type is None
+    # From light to light the colors of the design stay.
+    aevra_office.page_color(slide, "#FFFFFF")
+    assert str(run.font.color.rgb) == "262626"
+    aevra_office.page_color(slide, "#102040")
+    assert str(run.font.color.rgb) == "FFFFFF"
+    told = edit_answer.styled_lines([{"op": "page_color", "color": "#102040"}], {})
+    assert told[0].startswith("- Mọi trang: nền trang màu")
+
+
+def bills():
+    """A table of bills with two rows of titles and a column that adds two others up."""
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Điện nước"
+    for row in (
+        ["Tháng", "Điện", None, "Nước", "Cộng tiền"],
+        [None, "Số kWh", "Tiền điện", "Tiền nước", None],
+        ["Tháng 1", None, 450000, 120000, '=IF(AND(C3="",D3=""),"",C3+D3)'],
+        ["Tháng 2", None, None, None, '=IF(AND(C4="",D4=""),"",C4+D4)'],
+        ["Tổng cộng", None, "=SUM(C3:C4)", "=SUM(D3:D4)", "=SUM(E3:E4)"],
+    ):
+        sheet.append(row)
+    for area in ("A1:A2", "B1:C1", "E1:E2"):
+        sheet.merge_cells(area)
+    return book
+
+
+def test_one_new_column_with_an_amount_joins_the_totals():
+    edit_plan_tool.use_library()
+    import aevra_office
+
+    said = "Thêm cột internet 220k mỗi tháng"
+    names = ("Internet", "Chỉ số cũ", "Số GB", "Tiền internet", "Cộng tiền")
+    plan = [dict(op="add_column", sheet="Điện nước", header=name) for name in names]
+    plan[0]["formula"] = "=220000"
+    (op,) = edit_plan_checks.one_column(plan, said)
+    assert op["header"] == "Internet" and op["amount"] == 220000 and op["counted"]
+    several = edit_plan_checks.one_column(plan, "thêm hai cột internet và số GB")
+    assert len(several) == 5
+    apart = edit_plan_checks.one_column(plan[:1], said + ", đừng cộng vào tổng")
+    assert not apart[0]["counted"]
+
+    book = bills()
+    before = edit_answer.sheet_rows(saved(book))
+    sheet = book.active
+    aevra_office.add_column_like(sheet, "Internet", op["amount"], counted=True)
+    assert sheet["F3"].value == sheet["F4"].value == 220000
+    assert sheet["E3"].value == '=IF(AND(C3="",D3=""),"",C3+D3+F3)'
+    assert sheet["F5"].value == "=SUM(F3:F4)"
+    assert sheet["C5"].value == "=SUM(C3:C4)" and sheet["E5"].value == "=SUM(E3:E4)"
+    told = edit_answer.sheet_account(before, edit_answer.sheet_rows(saved(book)))
+    assert "thêm cột “Internet”, mỗi dòng 220.000" in told
+    assert told.count("cột “Cộng tiền” cộng thêm cột mới") == 1 and "=IF" not in told
+
+
+def saved(book):
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_a_row_that_went_is_told_without_its_formulas():
+    edit_plan_tool.use_library()
+    import aevra_office
+
+    book = bills()
+    before = edit_answer.sheet_rows(saved(book))
+    aevra_office.delete_row(book.active, 3)
+    told = edit_answer.sheet_account(before, edit_answer.sheet_rows(saved(book)))
+    assert "bỏ dòng 3, “Tháng 1 | 450.000 | 120.000”" in told
+
+
+def test_a_larger_text_is_the_whole_text():
+    from docx import Document
+    from docx.shared import Pt
+
+    from apps.harness import edit_fit
+
+    edit_plan_tool.use_library()
+    import aevra_office
+
+    said = "chữ trong bài to hơn chút"
+    held = edit_plan_checks.FileFacts({n: f"dòng {n}" for n in range(30)})
+    plan = [dict(op="style_block", block=n, size=16) for n in range(12)]
+    (op,) = edit_plan_checks.whole_text_look(plan, held, said)
+    assert (op["block"], op["end"]) == (0, 29)
+    for other in ("dòng đầu to hơn", "tiêu đề chữ to hơn chút"):
+        assert edit_plan_checks.whole_text_look(plan, held, other) == plan
+    document = Document()
+    for text, size in (("TIÊU ĐỀ", 16), ("một", 13), ("hai", 13), ("ba", 13)):
+        document.add_paragraph().add_run(text).font.size = Pt(size)
+    out = io.BytesIO()
+    document.save(out)
+    (op,) = edit_fit.as_asked([{**op, "end": 3}], "docx", out.getvalue(), said)
+    assert (op["size"], op["step"]) == (15, 2)
+    less = {**op, "size": 9, "end": 3}
+    (small,) = edit_fit.as_asked(
+        [less], "docx", out.getvalue(), "cho chữ cả bài nhỏ lại một chút"
+    )
+    assert small["step"] == -2
+    aevra_office.style_blocks(document, 0, 3, op, op["step"])
+    sizes = [line.runs[0].font.size.pt for line in document.paragraphs]
+    assert sizes == [18, 15, 15, 15]
+    (told,) = edit_answer.styled_lines([op], {})
+    assert told == (
+        "- Toàn bộ chữ trong tệp: cỡ chữ 15 (trước là 13); tiêu đề và các phần khác cũng "
+        "tăng 2"
+    )
+
+
+def test_a_time_the_user_said_is_not_told_as_made_up():
+    from src.application.services.detail_check import is_given
+
+    ask = "biên bản họp phụ huynh lớp 3A, họp sáng chủ nhật tuần này, có 28 phụ huynh"
+    assert is_given("sáng chủ nhật tuần này, ngày 3/1/2027", ask)
+    assert not is_given("Phòng họp lớp 3A", ask) and not is_given("ngày 3/1/2027", ask)
+    assert not is_given("chiều thứ Hai, ngày 4/1/2027", ask)
+
+
+def cafe():
+    """The places of a deck: a cover, a page with a list, and one with two columns."""
+    return edit_plan_checks.FileFacts(
+        {
+            (0, "ph0"): "Chào mừng",
+            (0, "ph1"): "Nơi gặp gỡ",
+            (1, "ph0"): "Không gian",
+            (1, "ph1"): "Sạch\nĐẹp",
+            (2, "ph0"): "Liên hệ",
+            (2, "ph1"): "Địa chỉ: ……",
+            (2, "ph2"): "Số điện thoại: ……",
+        }
+    )
+
+
+def added(title, text):
+    return [
+        {"op": "duplicate_slide", "from": 2},
+        {"op": "set_shape_text", "slide": 3, "shape": "ph0", "text": title},
+        {"op": "set_shape_text", "slide": 3, "shape": "ph1", "text": text},
+    ]
+
+
+def test_a_page_of_thanks_is_made_like_the_cover():
+    plan = added("Cảm ơn", "Rất mong được gặp bạn.\nSố điện thoại: ……")
+    made = edit_plan_checks.new_page(plan, cafe(), "Thêm trang cuối cảm ơn")
+    assert made[0] == {"op": "duplicate_slide", "from": 0}
+    assert [op["text"] for op in made[1:3]] == ["Cảm ơn", "Rất mong được gặp bạn."]
+    assert made[-1] == {"op": "move_slide", "from": 1, "to": 3}
+
+
+def test_a_new_page_leaves_no_column_of_its_model():
+    plan = added("Giải thưởng", "Giải nhất\nGiải nhì")
+    made = edit_plan_checks.new_page(plan, cafe(), "Thêm trang giải thưởng")
+    assert made[0]["from"] == 1 and made[-1] == {
+        "op": "move_slide",
+        "from": 2,
+        "to": 3,
+    }
+    left = {key: text for key, text in cafe().places.items() if key[0] != 1}
+    held = edit_plan_checks.FileFacts(left)
+    made = edit_plan_checks.without_left_boxes(plan, 2, held)
+    assert made[-1]["shape"] == "ph2" and made[-1]["text"] == ""
+
+
+def test_a_shorter_text_fills_nothing_in():
+    assert edit_choices.only_shorter("trang 3 viết ngắn lại")
+    assert edit_choices.only_shorter("rút gọn trang 2 giúp tôi")
+    assert not edit_choices.only_shorter("điền thực đơn vào trang 3, viết ngắn gọn")
+    assert not edit_choices.only_shorter("thêm trang cảm ơn")
+
+
+def test_a_change_the_file_has_already_is_not_made_twice():
+    held = edit_plan_checks.FileFacts(
+        {5: "……………… trân trọng kính mời: Các đồng hương", 6: "Tới dự: Họp mặt"}
+    )
+    said = "đổi 'kính mời' thành 'trân trọng kính mời'"
+    assert edit_choices.already_so(held, said) == "trân trọng kính mời"
+    more = edit_plan_checks.FileFacts({**held.places, 7: "Kính mời ông bà"})
+    assert edit_choices.already_so(more, said) is None
+    assert edit_choices.already_so(held, "đổi Họp mặt thành Gặp mặt") is None
+
+
+def pupils():
+    """A list of pupils with sixteen lessons between the names and the money."""
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Điểm danh"
+    sheet.append(["ĐIỂM DANH VÀ HỌC PHÍ"])
+    sheet.append([])
+    sheet.append(["STT", "Họ và tên", *range(1, 13), "Phải thu", "Đã thu"])
+    for number in range(1, 7):
+        sheet.append([number, "Bảo An" if number == 1 else None])
+    return book
+
+
+def test_every_column_of_a_wide_sheet_is_shown_to_the_planner():
+    held = {"suffix": "xlsx", "bytes": saved(pupils()), "name": "a.xlsx"}
+    outline = asyncio.run(edit_plan_tool.outline_of(held))
+    assert "P3='Đã thu'" in outline and "A9='6'" in outline
+    assert "C4=''" not in outline
+
+
+def test_the_sixth_pupil_is_the_row_with_number_six():
+    held = {"suffix": "xlsx", "bytes": saved(pupils()), "name": "a.xlsx"}
+    facts = asyncio.run(edit_plan_tool.facts_of(held))
+    gone = [{"op": "delete_row", "sheet": "Điểm danh", "at": 4}]
+    (op,) = edit_plan_checks.on_numbered_row(gone, facts, "Em thứ 6 nghỉ rồi, xóa đi")
+    assert op["at"] == 9
+    paid = [
+        {"op": "set_cell", "sheet": "Điểm danh", "cell": "B4", "value": "Hà"},
+        {"op": "set_cell", "sheet": "Điểm danh", "cell": "P4", "value": 600000},
+    ]
+    said = "em thứ 2 tên Hà đã đóng 600 nghìn"
+    moved = edit_plan_checks.on_numbered_row(paid, facts, said)
+    assert [op["cell"] for op in moved] == ["B5", "P5"]
+    # A weekday, and a number that the list does not have, move nothing.
+    for other in ("thứ 6 nghỉ rồi, xóa đi", "em thứ 9 nghỉ rồi, xóa đi"):
+        assert edit_plan_checks.on_numbered_row(gone, facts, other) == gone
+
+
+def test_the_color_of_a_row_is_for_the_whole_row():
+    held = {"suffix": "xlsx", "bytes": saved(pupils()), "name": "a.xlsx"}
+    facts = asyncio.run(edit_plan_tool.facts_of(held))
+    op = {"op": "style_cells", "sheet": "Điểm danh", "area": "B4", "fill": "#FFFF00"}
+    whole = edit_plan_checks.styled_row(op, facts, "Tô nền vàng dòng Bảo An")
+    assert whole["area"] == "A4:P4"
+    assert edit_plan_checks.styled_row(op, facts, "tô vàng ô Bảo An") == op
+
+
+def test_a_new_page_before_the_last_one_keeps_the_last_one():
+    body = {"op": "set_shape_text", "slide": 2, "shape": "ph1", "text": "Câu 1\nCâu 2"}
+    title = {**body, "shape": "ph0", "text": "Câu hỏi ôn tập"}
+    plan = [
+        {"op": "duplicate_slide", "from": 2},
+        {"op": "delete_slide", "at": 2},
+        title,
+        body,
+    ]
+    said = "thêm 1 trang câu hỏi ôn tập trước trang cuối"
+    ops = edit_plan_checks.beside_its_model(plan, said)
+    assert [op["op"] for op in ops].count("delete_slide") == 0
+    assert ops[1]["slide"] == ops[2]["slide"] == 3
+    placed = edit_plan_checks.in_said_place(ops, cafe(), said)
+    assert placed[-1] == {"op": "move_slide", "from": 3, "to": 2}
+    after = edit_plan_checks.in_said_place(ops, cafe(), "thêm trang ôn tập sau trang 1")
+    assert after[-1]["to"] == 1
+    other = "thay trang cuối bằng trang câu hỏi"
+    assert edit_plan_checks.beside_its_model(plan, other) == plan
+
+
+def test_thanks_are_said_not_named():
+    op = {"op": "set_shape_text", "slide": 1, "shape": "ph1", "text": "Hết\nLời cảm ơn"}
+    (made,) = edit_plan_checks.real_thanks([op])
+    assert made["text"] == "Hết\nCảm ơn mọi người đã lắng nghe!"
+
+
+def test_one_background_for_every_page_is_told_once():
+    plan = [{"op": "page_color", "slide": n, "color": "#E3F2FD"} for n in range(3)]
+    whole = edit_plan_checks.page_colored(plan, "nền màu xanh nhạt nhé", 3)
+    assert whole == [{"op": "page_color", "color": "#E3F2FD"}]
+    assert edit_plan_checks.page_colored(plan[:2], "nền xanh", 3) == plan[:2]
+
+
+def test_the_number_of_a_question_is_no_made_up_detail():
+    from src.application.services.detail_check import is_given
+
+    assert is_given("Câu hỏi 1", "slide ôn tập") and not is_given("Bài 19", "slide")

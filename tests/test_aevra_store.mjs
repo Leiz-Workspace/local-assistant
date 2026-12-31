@@ -59,7 +59,36 @@ test("rejects parent cycles and duplicate message ids", async () => {
 
 test("rejects an error field that is not an error code", () => rejects([user(), assistant({ error: "<img src=x>" })]));
 
-test("rejects a duplicate count outside 0..4", () => rejects([user(), assistant({ duplicates: 9 })]));
+test("rejects a duplicate count outside 0..10", () => rejects([user(), assistant({ duplicates: 11 })]));
+
+test("rejects names of shortened files that are not a short list of names", async () => {
+  for (const shortened of ["a.pdf", [5], Array(11).fill("a.pdf"), ["x".repeat(257)]]) await rejects([user(), assistant({ shortened })]);
+});
+
+test("a chat with ten files in a message is imported whole", async () => {
+  const attachments = Array.from({ length: 10 }, (_, index) => ({ name: `${index}.txt`, content: "x" }));
+  await rejects([user({ attachments: [...attachments, attachments[0]] })]);
+  assert.equal(await store.importConversations(wrap([user({ attachments }), assistant({ omitted: 10, shortened: ["0.txt", "1.txt"] })])), 1);
+  const { id } = (await store.listConversations()).find((item) => item.title === "t");
+  const { messages } = await store.loadConversation(id);
+  assert.equal(messages.find((message) => message.role === "user").attachments.length, 10);
+  assert.deepEqual(messages.find((message) => message.role === "assistant").shortened, ["0.txt", "1.txt"]);
+  await store.deleteConversation(id);
+});
+
+test("the earlier files an answer did not read are imported, and nothing else is taken for them", async () => {
+  const row = { name: "a.pdf", shown: "none" };
+  for (const earlierUnread of ["a.pdf", ["a.pdf"], [null], [{ name: "a.pdf", shown: "all" }], [{ name: "x".repeat(257), shown: "none" }], Array(11).fill(row)]) await rejects([user(), assistant({ earlierUnread })]);
+  assert.equal(await store.importConversations(wrap([user(), assistant({ earlierUnread: [{ ...row, extra: "x" }, { name: "b.txt", shown: "part" }] })])), 1);
+  const { id } = (await store.listConversations()).find((item) => item.title === "t");
+  const { messages } = await store.loadConversation(id);
+  assert.deepEqual(messages.find((message) => message.role === "assistant").earlierUnread, [row, { name: "b.txt", shown: "part" }]);
+  await store.deleteConversation(id);
+});
+
+test("rejects names of left-out files that are not at most ten short texts", async () => {
+  for (const omittedNames of ["a.txt", [1], Array(11).fill("a.txt"), ["x".repeat(257)]]) await rejects([user(), assistant({ omitted: 1, omittedNames })]);
+});
 
 test("rejects an undecided marker that is not a boolean", () => rejects([user(), assistant({ undecided: "yes" })]));
 
@@ -72,7 +101,7 @@ test("carries known metadata and drops unknown fields", async () => {
   const before = (await store.listConversations()).length;
   const count = await store.importConversations(wrap([
     user({ skill: { installation_id: UUID, workspace_id: UUID, label: "Review" }, extra: "dropped" }),
-    assistant({ usage: { prompt_tokens: 3, completion_tokens: 2 }, timing: { totalMs: 12.5, firstTokenMs: null }, context: { input_tokens: 10, preset_selected: "fast" }, omitted: 1, duplicates: 2, undecided: true, unthought: true, historyLeftOut: true, hostNotice: "file_claim_unverified", edited: true, error: "stream_timeout" }),
+    assistant({ usage: { prompt_tokens: 3, completion_tokens: 2 }, timing: { totalMs: 12.5, firstTokenMs: null }, context: { input_tokens: 10, preset_selected: "fast" }, omitted: 1, omittedNames: ["a.pdf"], duplicates: 2, undecided: true, unthought: true, historyLeftOut: true, hostNotice: "file_claim_unverified", edited: true, error: "stream_timeout" }),
   ]));
   assert.equal(count, 1);
   const list = await store.listConversations();
@@ -84,6 +113,7 @@ test("carries known metadata and drops unknown fields", async () => {
   assert.deepEqual(answer.timing, { totalMs: 12.5 });
   assert.deepEqual(answer.context, { input_tokens: 10 });
   assert.equal(answer.omitted, 1);
+  assert.deepEqual(answer.omittedNames, ["a.pdf"]);
   assert.equal(answer.duplicates, 2);
   assert.equal(answer.undecided, true);
   assert.deepEqual([answer.unthought, answer.historyLeftOut, answer.hostNotice], [true, true, "file_claim_unverified"]);

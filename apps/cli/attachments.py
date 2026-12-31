@@ -1,9 +1,10 @@
 """Give the CLI the web composer's file attachments: text files inline, PDFs, images and Office files via extraction.
 
-Like the web composer, a Markdown or CSV file over the per-file text limit goes to the extraction
-route, which keeps the first lines that fit and marks the file truncated.
+Like the web composer, a text or code file over the per-file text limit goes to the extraction
+route, which keeps it whole, sends back the first lines that fit and marks the file truncated.
 """
 
+import json
 import logging
 import re
 import unicodedata
@@ -13,13 +14,25 @@ from uuid import UUID
 
 from apps.cli.client import ClientError
 from apps.cli.voice import read_bounded
+from src.application.services.created_files import names_file
+from src.application.services.earlier_files import small_first, start_of
+from src.application.services.file_storage_policy import PLAIN_TEXT_SUFFIXES
 
 LOGGER = logging.getLogger(__name__)
 PREFIX = "/api/v1/harness"
 # Limits mirror apps/harness/static/aevra/limits.js and the server's ChatInput.
-MAX_ATTACHMENTS = 4
+MAX_ATTACHMENTS = 10
 MAX_ATTACHMENT_BYTES = 65536
 MAX_ATTACHMENTS_TOTAL = 196608
+# Files of earlier turns sent again (ADR-252): as many, their blocks together, the least text a
+# cut file keeps, what the messages keep of the server's request limit, and a margin under it.
+MAX_EARLIER_FILES = 10
+MAX_EARLIER_FILES_BYTES = 32768
+MIN_EARLIER_FILE_BYTES = 2048
+MAX_REQUEST_BYTES = 262144
+MESSAGES_RESERVE = 40000
+REQUEST_MARGIN = 512
+MEDIA_COMMAND = re.compile(r"\s*/(?:image|music)\b")
 MAX_DOCUMENT_UPLOAD_BYTES = 50 * 1024 * 1024  # QW5: matches the harness spool limit
 DOCUMENT_MEDIA = {
     "pdf": "application/pdf",
@@ -39,8 +52,13 @@ DOCUMENT_MEDIA = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
-# Markdown and CSV are read locally; only files over the per-file text limit go to the server.
-SERVER_TEXT_MEDIA = {"md": "text/markdown", "csv": "text/csv"}
+# Text files are read locally; only files over the per-file text limit go to the server.
+SERVER_TEXT_MEDIA = {
+    "txt": "text/plain",
+    "md": "text/markdown",
+    "csv": "text/csv",
+    **dict.fromkeys(PLAIN_TEXT_SUFFIXES, "text/plain"),
+}
 UPLOAD_MEDIA = {**DOCUMENT_MEDIA, **SERVER_TEXT_MEDIA}
 IMAGE_EXTENSIONS = frozenset(
     {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif"}
@@ -77,7 +95,7 @@ def document_kind(path):
 
 
 def server_text_file(path):
-    """Whether a text file too long to send inline may still be cut by the server (md, csv)."""
+    """Whether a text file too long to send inline goes to the server (SERVER_TEXT_MEDIA)."""
     return file_extension(Path(path).name) in SERVER_TEXT_MEDIA
 
 
@@ -127,7 +145,7 @@ def require_kind(kind, capabilities):
 
 
 def extract_document(client, path, capabilities=None):
-    """Upload one PDF, image, Office, Markdown or CSV file as a raw body; return the extracted text attachment."""
+    """Upload one PDF, image, Office or text file as a raw body; return the extracted text attachment."""
     kind = upload_kind(path)
     if kind is None:
         raise ClientError("attachment_type_unsupported", 2)
@@ -210,11 +228,11 @@ def kept_file_id(value):
 
 
 def collect(client, paths, notify=None):
-    """Turn up to four files into chat attachments, enforcing the web composer's count and byte limits.
+    """Turn up to ten files into chat attachments, enforcing the web composer's count and byte limits.
 
     Text files are read first, so a local refusal never follows a slow document extraction. A
-    Markdown or CSV file over the per-file limit is cut by the server when /status allows text
-    extraction, as in the web composer; otherwise it is refused as too large.
+    text file over the per-file limit goes to the server when /status allows text extraction,
+    as in the web composer; otherwise it is refused as too large.
     """
     if len(paths) > MAX_ATTACHMENTS:
         raise ClientError("too_many_attachments", 2)
@@ -246,6 +264,8 @@ def collect(client, paths, notify=None):
         if kept is not None:
             # Tools open exactly this kept upload, never an older one with the same name.
             item["file_id"] = kept
+        if result.get("truncated") is True:
+            item["cut"] = True
         size = evidence_bytes(item["name"], item["content"])
         if size > MAX_ATTACHMENT_BYTES or total + size > MAX_ATTACHMENTS_TOTAL:
             raise ClientError("attachment_too_large", 2)
@@ -256,3 +276,116 @@ def collect(client, paths, notify=None):
             notify(f"{item['name']}: " + ", ".join(notes))
     LOGGER.info("cli_attachments_collected count=%d bytes=%d", len(items), total)
     return items
+
+
+def json_bytes(value):
+    """The bytes a value takes in a request body, as httpx writes it."""
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return len(text.encode("utf-8"))
+
+
+def earlier_file_bytes(item):
+    """What an earlier file takes: as the server counts it or in the body, the larger one."""
+    return max(evidence_bytes(item["name"], item["content"]), json_bytes(item) + 1)
+
+
+def earlier_files(sent, attachments, text, used=0, told=()):
+    """The files of earlier turns that go with a turn again, newest first and each once.
+
+    ``sent`` holds the attachments of the turns before, oldest first; pictures are left out. A
+    file that does not fit is sent by its start, or by its name alone, with ``cut`` (ADR-252),
+    and small files go whole before a long one takes the rest, as the web page does. Of more
+    than MAX_EARLIER_FILES the ones the message names stay. ``used`` is the size of the request
+    without them; ``told`` the names a note under an answer already gave.
+    """
+    if MEDIA_COMMAND.match(text):
+        return []
+
+    def key(item):
+        """What makes two attachments the same file."""
+        return item.get("file_id") or (item["name"], item["content"])
+
+    seen, found = {key(item) for item in attachments}, []
+    for item in reversed(sent):
+        if file_extension(item["name"]) in IMAGE_EXTENSIONS:
+            continue
+        if key(item) not in seen:
+            seen.add(key(item))
+            found.append({**item, "told": True} if item["name"] in told else item)
+    if len(found) > MAX_EARLIER_FILES:
+        first = sorted(found, key=lambda item: not names_file(text, item["name"]))
+        chosen = first[:MAX_EARLIER_FILES]
+        found = [item for item in found if item in chosen]
+    size = sum(evidence_bytes(item["name"], item["content"]) for item in attachments)
+    free = MAX_REQUEST_BYTES - REQUEST_MARGIN
+    # Every name goes, the newest first when not even all names fit; text takes what the
+    # messages leave.
+    left = names = min(MAX_EARLIER_FILES_BYTES, free - max(size, used))
+    texts = min(MAX_EARLIER_FILES_BYTES, free - max(size + MESSAGES_RESERVE, used))
+    rows = []
+    for item in found:
+        row = {**item, "content": "", "cut": True}
+        if earlier_file_bytes(row) > left:
+            break
+        left -= earlier_file_bytes(row)
+        rows.append(row)
+    left -= names - texts
+    more = [
+        max(earlier_file_bytes(item) - earlier_file_bytes(row), 0)
+        for item, row in zip(found, rows)
+    ]
+    for index in small_first(dict(enumerate(more)), left):
+        item, name = found[index], rows[index]
+        named = earlier_file_bytes(name)
+        if more[index] <= left:
+            rows[index] = item
+        elif left >= MIN_EARLIER_FILE_BYTES:
+            free = room = left
+            row = {**name, "content": start_of(item["content"], room)}
+            while (length := earlier_file_bytes(row) - named) > free and row["content"]:
+                # Line breaks and quotes take more in the body than in the file.
+                room = room * free // length
+                row = {**row, "content": start_of(item["content"], room)}
+            rows[index] = row
+        left -= earlier_file_bytes(rows[index]) - named
+    if rows:
+        LOGGER.info(
+            "cli_earlier_files_sent count=%d cut=%d",
+            len(rows),
+            sum("cut" in row for row in rows),
+        )
+    return rows
+
+
+def unread_note(context, files, told):
+    """The line about the earlier ``files`` an answer did not read, or None (ADR-252).
+
+    The server lists the ones worth telling; ``told`` gets their names, so the next turns say
+    that they were told.
+    """
+    rows = context.get("earlier_unread") if isinstance(context, dict) else None
+    parts = {"none": [], "part": []}
+    kept, gone = [], []
+    for row in rows if isinstance(rows, list) else []:
+        index, shown = row.get("index"), row.get("shown")
+        if shown not in parts or type(index) is not int or not 0 <= index < len(files):
+            continue
+        name = files[index]["name"]
+        parts[shown].append(name)
+        (kept if row.get("kept") is True else gone).append(name)
+        told.add(name)
+    words = {"none": "chưa đọc", "part": "chỉ đọc phần đầu của"}
+    said = [f"{words[key]} {', '.join(names)}" for key, names in parts.items() if names]
+    if not said:
+        return None
+    hint = "Muốn hỏi về tệp nào, hãy đính kèm lại tệp đó."
+    if kept:
+        # The tools can open a kept file, so it need not be sent again.
+        hint = (
+            "Nếu cần phần chưa đọc, bạn hỏi rõ điều muốn tìm để Aevra tìm trong cả tệp."
+        )
+        if gone:
+            hint += f" Riêng {', '.join(gone)} thì cần đính kèm lại."
+    return (
+        f"Lưu ý: trong các tệp gửi ở tin nhắn trước, lượt này {'; '.join(said)}. {hint}"
+    )

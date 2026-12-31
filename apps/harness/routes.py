@@ -9,8 +9,9 @@ import os
 import re
 from dataclasses import replace
 from datetime import date
+from functools import partial
 import unicodedata
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 from uuid import UUID, uuid4
 
 import anyio
@@ -21,6 +22,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictBool,
     StringConstraints,
     model_validator,
@@ -34,7 +36,9 @@ from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
 from apps.api.services.web_search import SLOT_WAIT_SECONDS
 from apps.harness import (
+    chat_text_file,
     chat_tools,
+    cut_files,
     edit_choices,
     knowledge,
     made_file_text,
@@ -56,16 +60,21 @@ from apps.harness.answer_links import LinkStream, without_made_up_links
 from apps.harness.chart_units import without_answer_units
 from apps.harness.inference import (
     DOCUMENT_CREATE_TOOLS,
-    EVIDENCE_SLOTS,
+    MAX_ATTACHMENTS,
+    RESULT_SLOTS,
     IncompleteCompletion,
 )
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
 from apps.harness.service import CorePausedError, HarnessError
 from apps.harness.stray_script import (
+    ERROR_FRAME,
+    NOTHING_RUN,
     answer_stream,
     clean_completion_text,
+    filtered_frames,
     script_closed,
+    stream_delta_text,
     without_stray_words,
 )
 from src.application.services.agent_loop import (
@@ -74,6 +83,7 @@ from src.application.services.agent_loop import (
     AgentLoop,
     ToolObservation,
     effective_effect,
+    own_words,
     shorter_result,
 )
 from src.application.services.phase5_planning import (
@@ -122,25 +132,43 @@ from src.application.services.tool_registry import (
     creation_seconds,
 )
 from src.application.services.creation_intent import (
+    agreed_offer,
     compute_intent,
     memory_fact,
     memory_intent,
     named_documents,
 )
-from src.application.services.code_intent import code_inputs, code_intent, file_suffix
+from src.application.services.code_intent import (
+    chart_request,
+    code_inputs,
+    code_intent,
+    file_suffix,
+    kept_suffix,
+    opened_to_edit,
+)
+from src.application.services.document_templates import choose_template
 from src.application.services.created_files import (
+    GONE_FILE_ANSWER,
+    GONE_FILE_NOTE,
     NO_FILE_ANSWER,
     NOTHING_SENT_ANSWER,
     NO_NEW_FILE_ANSWER,
+    TEXT_EDIT_NOTE,
+    UNPLACED_FILE_NOTE,
     asks_created_edit,
     may_mean_file,
+    is_edited_copy,
     claims_file_edit,
     claims_file_sent,
     names_file,
+    copy_sources,
     newest_versions,
     offers_unknown_file,
     other_file_attached,
     plain_messages,
+    same_file,
+    skipped_file_note,
+    version_key,
 )
 from src.application.services.plan_script import (
     EARLIER_PICTURE,
@@ -149,7 +177,10 @@ from src.application.services.plan_script import (
 )
 from src.application.services.file_claim_guard import (
     append_notice,
+    chart_claim_notice,
+    chart_failed_notice,
     file_claim_notice,
+    fold_name,
     known_names,
     turn_files,
 )
@@ -162,6 +193,11 @@ from src.application.services.file_turn_answer import (
     notice_event,
     turn_facts,
     status_line,
+)
+from src.application.services.file_turn_route import (
+    keeps_data_path,
+    orders_edit,
+    wants_edit,
 )
 from src.application.services.harness_index import INDEX_TYPES, HarnessIndexError
 from src.application.services.harness_instructions import (
@@ -182,9 +218,28 @@ from src.application.services.memory_extractor import kind_hint
 from src.application.services.memory_prompt import render_memory
 from src.application.services import host_clock
 from src.application.services.skill_contract import SkillError
+from apps.harness.workbook_sums import workbook_line
+from src.application.services.table_sums import (
+    across_line,
+    decoded,
+    is_table_file,
+    table_facts,
+    unposed,
+)
 from src.application.ports.skill_source import SkillLibraryError, tier_of
 from src.application.services.approvals import ApprovalError
+from src.application.services.context_files import (
+    KEPT_TEXT_SHORTENED,
+    TEXT_SHORTENED,
+)
 from src.application.services.context_reduction import ContextError, HistoryPolicy
+from src.application.services.earlier_files import (
+    names_only,
+    part as earlier_part,
+    render as render_earlier,
+    shrunk,
+    split_earlier_files,
+)
 from src.application.services.song_answers import without_copied_lyrics
 from src.application.services.special_literals import (
     SpecialLiteralsStale,
@@ -210,7 +265,7 @@ from src.application.services.review_output_contract import (
     QUOTE_FIRST_NAME,
 )
 from src.application.ports.media_generation import GenerationRequest
-from src.application.services.courtesy import only_courtesy
+from src.application.services.courtesy import may_be_courtesy, only_courtesy
 from src.application.services.web_search_policy import WebSearchError
 from src.application.services.workspace_intent import workspace_intent
 from apps.api.services.workspace_tools import WorkspaceToolRun
@@ -225,6 +280,18 @@ REQUEST_LIMIT = 262144
 # 64 KiB per-source cap, so nothing the API accepts is later dropped as source_byte_limit.
 ATTACHMENT_BYTES = 65536
 ATTACHMENTS_TOTAL_BYTES = 196608
+# The largest table file the host reads whole to sum it, and the lines it keeps of such files.
+TABLE_BYTES = 8 * 1024 * 1024
+TABLE_LINES_KEPT = 128
+TABLE_LINES: dict = {}
+# Room beside a whole text for its head, the computed line's break and the marks of the block.
+SUMS_MARGIN = 1024
+OFFICE_SUFFIXES = (".docx", ".xlsx", ".pptx")
+# A message that speaks of a file, as fold_name writes it.
+FILE_WORD = re.compile(r"\b(?:file|tệp|tep|tập tin|tap tin)\b")
+# ADR-252: files of earlier user turns a request may carry, and their blocks together.
+MAX_EARLIER_FILES = 10
+EARLIER_FILES_BYTES = 32768
 # Routes whose bodies carry conversation text, and the stack switch request, answer validation
 # failures with a finite code instead of FastAPI's default detail, which echoes the input.
 PRIVATE_VALIDATION = {
@@ -255,6 +322,7 @@ PRIVATE_VALIDATION = {
 # Validator codes a body may fail with; the first one named in an error message wins.
 VALIDATION_CODES = (
     "attachment_too_large",
+    "earlier_files_too_large",
     "turn_tools_invalid",
     "compact_policy_conflict",
     "compact_invalid",
@@ -272,6 +340,8 @@ def validation_code(errors, default):
         for code in VALIDATION_CODES:
             if code in message:
                 return code
+    if any("earlier_files" in (item.get("loc") or ()) for item in errors):
+        return "earlier_files_invalid"
     for item in errors:
         if SUMMARY_FIELDS & {
             part for part in item.get("loc") or () if isinstance(part, str)
@@ -596,6 +666,34 @@ class ChatAttachment(Contract):
     content: str = Field(min_length=1, max_length=65536)
     # The kept upload the extraction route returned, so tools open exactly this file.
     file_id: UUID | None = None
+    # The extraction gave only the start of the file's text (ADR-252 §2.6).
+    cut: StrictBool = False
+    # The line the host computed from the whole table file (``sum_table_files``).
+    _sums: str = PrivateAttr(default="")
+
+
+class EarlierFile(Contract):
+    """One file of an earlier user turn as the browser kept it (ADR-252).
+
+    ``cut`` says that ``content`` is only the start of the text the file gave; with no
+    content the file is known by name alone.
+    """
+
+    name: str = Field(min_length=1, max_length=256)
+    content: str = Field(default="", max_length=EARLIER_FILES_BYTES)
+    file_id: UUID | None = None
+    cut: StrictBool = False
+    # A note under an earlier answer already said that this file was not read.
+    told: StrictBool = False
+    # What the host finds in the store (``check_earlier_files``): whether it still holds the
+    # file, the (name, id) of the newest edited copy made from it, and whether the user sent
+    # another file of the same name after it.
+    _kept: bool = PrivateAttr(default=True)
+    _edited: tuple | None = PrivateAttr(default=None)
+    _sent_again: bool = PrivateAttr(default=False)
+    # The (text, cut) of that copy once the host read it (``read_edited_copies``).
+    _copy: tuple | None = PrivateAttr(default=None)
+    _sums: str = PrivateAttr(default="")
 
 
 class ChatSkill(Contract):
@@ -713,7 +811,9 @@ class ChatInput(Contract):
         "evidence-first"
     )
     history_policy: HistoryPolicy | None = None
-    attachments: list[ChatAttachment] = Field(default_factory=list, max_length=4)
+    attachments: list[ChatAttachment] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENTS
+    )
     skill: ChatSkill | None = None
     # Correlation only (ADR-207 §6.4): the web's conversation id and assistant message id.
     # They never reach the prompt and grant no authority.
@@ -734,13 +834,24 @@ class ChatInput(Contract):
     project_file_ids: list[UUID] = Field(default_factory=list, max_length=32)
     # ADR-222: kept uploads of earlier user turns on the active branch, newest first
     # (owner-checked, deduplicated); an empty list changes nothing.
-    conversation_file_ids: list[UUID] = Field(default_factory=list, max_length=8)
+    conversation_file_ids: list[UUID] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENTS
+    )
     # ADR-222 §14: files the assistant created on the active branch, newest first. Mounted
     # only when the message asks to edit one; an empty list changes nothing.
-    conversation_artifact_ids: list[UUID] = Field(default_factory=list, max_length=8)
+    conversation_artifact_ids: list[UUID] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENTS
+    )
     # ADR-201 §2.3: the extracted text of pictures attached on earlier user turns of the
     # active branch, newest first, for a follow-up question; an empty list changes nothing.
     earlier_pictures: list[ChatAttachment] = Field(default_factory=list, max_length=2)
+    # ADR-252: files attached on earlier user turns of the active branch, newest first, also
+    # beside the turn's own attachments; an empty list changes nothing.
+    earlier_files: list[EarlierFile] = Field(
+        default_factory=list, max_length=MAX_EARLIER_FILES
+    )
+    # True once CORE said that the message only thanks (``settle_courtesy``).
+    _thanks: bool = PrivateAttr(default=False)
 
     @model_validator(mode="after")
     def bound_attachments(self):
@@ -755,6 +866,11 @@ class ChatInput(Contract):
             > ATTACHMENT_BYTES
         ):
             raise ValueError("attachment_too_large")
+        if (
+            sum(len(attachment_evidence(item)) for item in self.earlier_files)
+            > EARLIER_FILES_BYTES
+        ):
+            raise ValueError("earlier_files_too_large")
         if self.compact is not None and self.history_policy is not None:
             raise ValueError("compact_policy_conflict")
         check_turn_tools(self.messages, self.turn_tools)
@@ -1193,37 +1309,93 @@ def data_attachments(body):
     return len(code_inputs(getattr(body, "attachments", ())))
 
 
+def latest_text(body):
+    """The text of the request's last message, or ""."""
+    messages = getattr(body, "messages", None) or ()
+    text = getattr(messages[-1], "content", "") if messages else ""
+    return text if isinstance(text, str) else ""
+
+
+def stored_file(identifier, kind, row):
+    """A stored file as ``copy_sources`` reads it, and when it was stored."""
+    return identifier, kind, row["name"], row.get("edited_from"), row["created_at"]
+
+
+def earlier_data_files(store, owner, body):
+    """[(id, store kind)] of the data files earlier messages left in the chat, newest first.
+
+    An upload counts as it did on its own turn (ADR-252 §2.1). A copy the assistant made of it
+    since then replaces it, so a total after an edit is not computed from the old numbers; a
+    created file counts only beside an upload. The version the user names stays.
+    """
+    attached = [
+        item.name
+        for item in getattr(body, "attachments", ()) or ()
+        if kept_suffix(getattr(item, "name", None)) is not None
+    ]
+    rows = []
+    for kind, identifiers in (
+        ("files", getattr(body, "conversation_file_ids", ()) or ()),
+        ("artifacts", getattr(body, "conversation_artifact_ids", ()) or ()),
+    ):
+        if kind == "artifacts" and not rows and not attached:
+            break
+        for identifier in identifiers:
+            try:
+                row = store.get(owner, identifier, kind)
+            except Exception:
+                continue
+            if kept_suffix(row["name"]) is not None:
+                rows.append(stored_file(identifier, kind, row))
+    rows.sort(key=lambda row: row[4], reverse=True)
+    # A file a program made stands after the uploads: "ban-hang.csv" keeps meaning the upload.
+    rows.sort(key=lambda row: row[1] == "artifacts" and not is_edited_copy(row[2]))
+    replaced = {version_key(name) for name in attached}
+    return [
+        (identifier, kind)
+        for identifier, kind, name, *_ in newest_versions(
+            [row[:4] for row in rows], latest_text(body), same_name=True
+        )
+        if version_key(name) not in replaced
+    ]
+
+
 def turn_code_inputs(request, owner, body):
     """Return this turn's code.run inputs (code_intent.CodeInput), in attachment order.
 
-    A kept file is listed with the store's name and size only when it is the owner's kept
-    file; without an artifact store no kept file is listed. Inline CSV, TSV and JSON text
+    The data files of earlier messages follow this turn's attachments, newest first.
+
+    A kept data or long text file is listed with the store's name and size only when it is the
+    owner's; without an artifact store no kept file is listed. Inline CSV, TSV and JSON text
     attachments get the host ids inline-1, inline-2, ... (ADR-209 §7.1).
     """
     attachments = getattr(body, "attachments", ())
-    if not attachments:
-        return ()
     state = getattr(getattr(request, "app", None), "state", None)
     store = getattr(state, "artifact_store", None) if state is not None else None
+    earlier = dict(earlier_data_files(store, owner, body)) if store is not None else {}
+    if not attachments and not earlier:
+        return ()
 
     def kept(file_id):
         if store is None:
             return None
+        kind = earlier.get(file_id, "files")
         try:
-            row = store.get(owner, file_id, "files")
+            row = store.get(owner, file_id, kind)
         except Exception:
             return None
-        return row["name"], row["size"]
+        return row["name"], row["size"], kind
 
-    inputs = code_inputs(attachments, kept)
+    inputs = code_inputs(attachments, kept, earlier)
     if inputs:
         # Audit: counts only, never names or content.
         inline = sum(1 for item in inputs if item.inline)
         LOGGER.info(
-            "code_inputs_listed owner_id=%s kept=%d inline=%d",
+            "code_inputs_listed owner_id=%s kept=%d inline=%d earlier=%d",
             owner,
             len(inputs) - inline,
             inline,
+            sum(1 for item in inputs if item.earlier),
         )
     return inputs
 
@@ -1233,8 +1405,6 @@ def data_turn(request, owner, body, latest, creating):
 
     A routed edit command is always an edit. The audit line carries a count only.
     """
-    from src.application.services.file_turn_route import keeps_data_path
-
     if getattr(getattr(request, "state", None), "file_code_inputs", None) is not None:
         return False
     data = len(turn_code_inputs(request, owner, body))
@@ -1244,15 +1414,41 @@ def data_turn(request, owner, body, latest, creating):
     return True
 
 
+def asked_change(body):
+    """The words that ask for a change: the user's, or the offer a short reply agrees to."""
+    messages = [
+        {"role": getattr(item, "role", None), "content": getattr(item, "content", "")}
+        for item in getattr(body, "messages", None) or ()
+    ]
+    latest = latest_text(body)
+    return agreed_offer(latest, previous_offer(messages)) or latest
+
+
+def named_first(conversation, inputs_left, asked, kept):
+    """The ids with the files the request names first, when not all of them get a place."""
+    if len(conversation) <= inputs_left:
+        return conversation
+    names = {item: (kept(item) or ("",))[0] for item in conversation}
+    wanted = {
+        version_key(name) for name in names.values() if name and names_file(asked, name)
+    }
+    return sorted(conversation, key=lambda item: version_key(names[item]) not in wanted)
+
+
 def turn_file_code_inputs(request, owner, body):
     """Return the user's files this turn works on (ADR-222), or ().
 
     This turn's attachments first, then the ids a routed edit command named, then
     ``conversation_file_ids`` (newest first). Each kept file must be the owner's kept upload
-    in the artifact store; unknown and foreign ids are dropped and counted. The audit line
-    carries counts only, never names or ids.
+    in the artifact store; unknown and foreign ids are dropped and counted. Code files, and
+    short text files of earlier messages, join only when the message has the words of an edit
+    or is an edit command (ADR-252 §2.5). The audit line carries counts only, never names or
+    ids.
     """
-    from src.application.services.code_intent import file_code_inputs
+    from src.application.services.code_intent import (
+        MAX_FILE_CODE_INPUTS,
+        file_code_inputs,
+    )
 
     routed = getattr(getattr(request, "state", None), "file_code_inputs", None)
     if routed is not None:
@@ -1260,9 +1456,24 @@ def turn_file_code_inputs(request, owner, body):
         return routed
     state = getattr(getattr(request, "app", None), "state", None)
     store = getattr(state, "artifact_store", None) if state is not None else None
-    named = getattr(getattr(request, "state", None), "file_edit_ids", ()) or ()
+    command = getattr(getattr(request, "state", None), "file_edit_ids", None)
+    named = command or ()
     conversation = [*named, *(getattr(body, "conversation_file_ids", ()) or ())]
     attachments = getattr(body, "attachments", ()) or ()
+    if not (attachments or named) and is_courtesy(body):
+        # The files task note closes such a turn, and "Cảm ơn nhé" got the last answer again.
+        return ()
+    asked = asked_change(body)
+    code_files = command is not None or wants_edit(asked)
+    if code_files:
+        # The page sends ten ids, newest first; an older file is known by its text alone.
+        conversation += [
+            item.file_id
+            for item in earlier_files(body)
+            if item.file_id is not None
+            and item.file_id not in conversation
+            and names_file(asked, item.name)
+        ]
     created = {}
     if store is not None and getattr(body, "conversation_artifact_ids", None):
         conversation, created = with_created_files(
@@ -1281,7 +1492,25 @@ def turn_file_code_inputs(request, owner, body):
             return None
         return row["name"], row["size"], kind
 
-    found = file_code_inputs(attachments, conversation, kept)
+    if not code_files:
+        rows = [(identifier, kept(identifier)) for identifier in conversation]
+        texts = [
+            identifier
+            for identifier, row in rows
+            if row is not None and opened_to_edit(row[0], row[1], ATTACHMENT_BYTES)
+        ]
+        conversation = [item for item, _ in rows if item not in texts]
+        # "Bật sao lưu trong file này" orders an edit without a word of one. The message names
+        # a file, or an Office file gives the turn the edit tool anyway: CORE says what is meant.
+        code_files = bool(texts) and (
+            any(row and row[0].endswith(OFFICE_SUFFIXES) for _, row in rows)
+            or FILE_WORD.search(fold_name(asked)) is not None
+        )
+        conversation += texts if code_files else []
+    if code_files and not named:
+        places = MAX_FILE_CODE_INPUTS - len(attachments)
+        conversation = named_first(conversation, places, asked, kept)
+    found = file_code_inputs(attachments, conversation, kept, code_files)
     if found.inputs or found.refused or found.skipped:
         LOGGER.info(
             "file_code_inputs_listed owner_id=%s turn=%d conversation=%d refused=%d "
@@ -1292,7 +1521,59 @@ def turn_file_code_inputs(request, owner, body):
             found.refused,
             found.skipped,
         )
+    if hasattr(request, "state"):
+        note = None
+        if len(found.inputs) >= MAX_FILE_CODE_INPUTS:
+            note = unplaced_note(body, conversation, named, found.inputs, kept)
+        request.state.unplaced_note = note or gone_note(body, found.inputs)
     return found.inputs
+
+
+def gone_note(body, inputs):
+    """That an earlier file the message asks to edit is no longer kept, or None.
+
+    Only beside other files: without any, the answer itself says it (``GONE_FILE_ANSWER``).
+    """
+    asked = asked_change(body)
+    if not inputs or not wants_edit(asked):
+        return None
+    names = [
+        quoted_name(item.name)
+        for item in earlier_files(body)
+        if not item._kept
+        and names_file(asked, item.name)
+        and not any(same_file(item.name, other.name) for other in inputs)
+    ]
+    return GONE_FILE_NOTE.format(names=", ".join(names)) if names else None
+
+
+def unplaced_note(body, conversation, commanded, inputs, kept):
+    """Why an earlier file the message asks to edit was not opened, or None (ADR-252).
+
+    Every place was taken by newer files. ``commanded`` are the ids an edit command named.
+    A newer file of the same name is the one meant.
+    """
+    latest = asked_change(body)
+    opened = {item.file_id for item in inputs}
+    taken = {fold_name(item.name) for item in getattr(body, "attachments", None) or ()}
+    names = []
+    for identifier in conversation:
+        name = (kept(identifier) or ("",))[0]
+        if identifier in opened:
+            taken.add(fold_name(name))
+        elif file_suffix(name, code_files=True) is not None and (
+            identifier in commanded
+            or (
+                fold_name(name) not in taken
+                and wants_edit(latest)
+                and names_file(latest, name)
+            )
+        ):
+            taken.add(fold_name(name))
+            names.append(f"“{name}”")
+    if not names:
+        return None
+    return UNPLACED_FILE_NOTE.format(names=", ".join(names), limit=len(inputs))
 
 
 def with_created_files(request, store, owner, body, uploads):
@@ -1301,6 +1582,8 @@ def with_created_files(request, store, owner, body, uploads):
     The ids stay ``uploads`` and the kinds empty unless the user asks to edit a file the
     assistant created earlier (ADR-222 §14). Then the created files join them, newest first,
     and only the newest version of each file stays, so a second edit builds on the first.
+    Any other edit still takes the edited copy of an upload in its place: "Thêm hàm in báo
+    cáo" names no file, and would start from the text before the first edit.
     """
     created, wish = [], None
     for identifier in body.conversation_artifact_ids:
@@ -1308,12 +1591,12 @@ def with_created_files(request, store, owner, body, uploads):
             row = store.get(owner, identifier, "artifacts")
         except Exception:
             continue
-        if file_suffix(row["name"]) is not None:
-            created.append((identifier, "artifacts", row["name"], row["created_at"]))
+        if file_suffix(row["name"], code_files=True) is not None:
+            created.append(stored_file(identifier, "artifacts", row))
     messages = [item.model_dump() for item in body.messages]
     command = getattr(getattr(request, "state", None), "file_edit_ids", None)
     # "khu B" after the host's question completes the request before it (ADR-230 §22).
-    settled = edit_choices.answered(messages)
+    settled = settled_edit(request, messages)
     if settled is not None:
         messages = messages[:-2]
     text = messages[-1]["content"] if messages else ""
@@ -1329,14 +1612,17 @@ def with_created_files(request, store, owner, body, uploads):
         )
         creating = creation_flags().for_request(text, previous_offer(messages))
         wish = getattr(getattr(request, "state", None), "made_wish", None)
-        if getattr(wish, "kind", None) != made_files.CHANGE:
-            if not asks_created_edit(text, names, previous, bool(creating.requested)):
-                return uploads, {}
-            # A file attached to this message is the one meant, unless a created one is
-            # named. A picture may show a page of the created file: CORE says so (ADR-253).
-            if getattr(body, "attachments", None) and not any(
-                names_file(text, name) for name in names
-            ):
+        wished = getattr(wish, "kind", None) == made_files.CHANGE
+        text = agreed_offer(text, previous_offer(messages)) or text
+        meant = wished or asks_created_edit(
+            text, names, previous, bool(creating.requested)
+        )
+        # A file attached to this message is the one meant, unless a created one is named. A
+        # picture may show a page of the created file: CORE says so (ADR-253).
+        if getattr(body, "attachments", None) and not wished:
+            meant = meant and any(names_file(text, name) for name in names)
+        if not meant:
+            if not wants_edit(text):
                 return uploads, {}
     elif command or not created:
         return uploads, {}
@@ -1346,9 +1632,15 @@ def with_created_files(request, store, owner, body, uploads):
             row = store.get(owner, identifier, "files")
         except Exception:
             continue
-        kept.append((identifier, "files", row["name"], row["created_at"]))
-    rows = sorted([*created, *kept], key=lambda row: row[3], reverse=True)
-    rows = newest_versions([row[:3] for row in rows], text)
+        kept.append(stored_file(identifier, "files", row))
+    rows = sorted([*created, *kept], key=lambda row: row[4], reverse=True)
+    rows = [row[:4] for row in rows]
+    if command is None and not meant:
+        own = copy_sources(rows)
+        if not own:
+            return uploads, {}
+        rows = [row for row in rows if row[1] == "files" or row[0] in own]
+    rows = newest_versions(rows, text)
     if wish is not None:
         # The file CORE says is meant comes first: the first one is edited by default.
         rows.sort(key=lambda row: row[0] != wish.identifier)
@@ -1361,6 +1653,34 @@ def with_created_files(request, store, owner, body, uploads):
         len(rows) - len(kinds),
     )
     return [row[0] for row in rows], kinds
+
+
+def settled_edit(request, messages):
+    """The edit that a reply to the host's question completes (ADR-230 §22), or None."""
+    if getattr(getattr(request, "state", None), "own_request", False) is True:
+        return None
+    return edit_choices.answered(messages)
+
+
+async def note_own_request(request, service, messages):
+    """Note on the turn when the message behind the host's question is about something else."""
+    found = edit_choices.exchange(messages)
+    if found is None or not hasattr(request, "state") or len(found[1].split()) < 3:
+        return
+    request.state.own_request = await request_intent.own_request(
+        service.inference, found[0], messages[-2]["content"], found[1]
+    )
+
+
+def same_file_again(body, rows):
+    """The newest made file as the one to change after a turn that saved nothing, or None.
+
+    The words of that turn may not say that they mean a file: it was lost, and the user was
+    told how to do the change in Word (2026-12-31).
+    """
+    if not rows or getattr(body, "conversation_file_ids", None):
+        return None
+    return made_files.Wish(made_files.CHANGE, rows[0][0], rows[0][2])
 
 
 async def made_file_wish(request, owner, body, service, store, messages):
@@ -1381,10 +1701,11 @@ async def made_file_wish(request, owner, body, service, store, messages):
     text = messages[-1]["content"] if messages else ""
     # After a turn that saved nothing, "khu B" goes on with its edit, but "Gửi lại slide cho
     # tôi đi" asks for the file (2026-12-30: it was run as the edit once more).
-    resuming = edit_choices.answered(messages) is not None
-    if resuming and not may_mean_file(text):
-        return None
+    resuming = settled_edit(request, messages) is not None
     rows = made_files.office_rows(store, owner, identifiers, file_suffix)
+    if resuming and not may_mean_file(text):
+        state.made_wish = same_file_again(body, rows)
+        return state.made_wish
     names = [row[2] for row in rows]
     creating = creation_flags().for_request(text, previous_offer(messages)).requested
     # "Vẽ lại ảnh bìa", "tạo thêm slide về giá": new, or a change of the file just made?
@@ -1401,11 +1722,17 @@ async def made_file_wish(request, owner, body, service, store, messages):
     state.made_wish = await made_files.read_wish(
         service.inference, rows, messages, [item.content for item in body.attachments]
     )
+    state.made_wish = made_files.other_kind(state.made_wish, rows, creating)
     kind = getattr(state.made_wish, "kind", None)
+    if kind == made_files.FROM:
+        # The new file is written from what the old one says.
+        state.made_about, state.made_wish = state.made_wish, None
     if kind == made_files.ABOUT:
         # The answer needs what the file says; nothing is changed or sent.
         state.made_about, state.made_wish = None if creating else state.made_wish, None
-    if (resuming and kind != made_files.SEND) or (creating and kind == made_files.SEND):
+    if resuming and kind not in (made_files.SEND, made_files.CHANGE):
+        state.made_wish = same_file_again(body, rows)
+    if creating and kind == made_files.SEND:
         state.made_wish = None
     return state.made_wish
 
@@ -2004,13 +2331,26 @@ def skill_error_reply(error):
 
 def attachment_evidence(attachment):
     """Encode one attachment as raw evidence bytes; the composer wraps and neutralizes it as untrusted."""
-    return f"Attached file: {attachment.name}\n\n{attachment.content}".encode("utf-8")
+    return f"Attached file: {attachment.name}\n\n{told_content(attachment)}".encode(
+        "utf-8"
+    )
 
 
-KEPT_TEXT_SHORTENED = (
-    "\n[attachment text shortened here to fit with its file_id; read the rest with "
-    "file.read_range or file.grep on this file_id]"
-)
+def told_content(attachment):
+    """The text of one attachment, under the line the host computed for a table file."""
+    line, text = getattr(attachment, "_sums", ""), unposed(attachment.content)
+    return f"{line}\n{text}" if line else text
+
+
+def shown_attachment(attachment):
+    """Encode one attachment as the answer reads it: a text the extraction cut says so."""
+    if not getattr(attachment, "cut", False):
+        return attachment_evidence(attachment)
+    if attachment.file_id is not None:
+        return agent_attachment_evidence(attachment)
+    marker = TEXT_SHORTENED.encode("utf-8")
+    raw = attachment_evidence(attachment)[: ATTACHMENT_BYTES - len(marker)]
+    return raw.decode("utf-8", "ignore").encode("utf-8") + marker
 
 
 def agent_attachment_evidence(attachment):
@@ -2021,10 +2361,10 @@ def agent_attachment_evidence(attachment):
     an explicit marker (the id reaches the rest), never dropped silently by the composer.
     """
     if attachment.file_id is None:
-        return attachment_evidence(attachment)
+        return shown_attachment(attachment)
     head = f"Attached file: {attachment.name} (file_id={attachment.file_id})\n\n"
-    raw = (head + attachment.content).encode("utf-8")
-    if len(raw) <= ATTACHMENT_BYTES:
+    raw = (head + told_content(attachment)).encode("utf-8")
+    if len(raw) <= ATTACHMENT_BYTES and not getattr(attachment, "cut", False):
         return raw
     marker = KEPT_TEXT_SHORTENED.encode("utf-8")
     room = ATTACHMENT_BYTES - len(marker)
@@ -2054,6 +2394,40 @@ def earlier_evidence(pictures):
     ]
 
 
+def is_courtesy(body):
+    """True for a message that only greets or thanks, by its words or by CORE's answer."""
+    return getattr(body, "_thanks", False) is True or only_courtesy(latest_text(body))
+
+
+async def settle_courtesy(body, service, turn):
+    """Ask CORE about a message that may only thank, before the chat's files are read for it.
+
+    "Cảm ơn bạn, vậy là đủ rồi" says more than the known words, and with the files on the turn
+    it got the last answer again. An unanswered question leaves the turn as it was.
+    """
+    latest = latest_text(body)
+    kept = (
+        body.earlier_files,
+        body.earlier_pictures,
+        body.conversation_file_ids,
+        body.conversation_artifact_ids,
+    )
+    before = previous_offer([item.model_dump() for item in body.messages])
+    if (
+        body.attachments
+        or before is None
+        or not any(kept)
+        or only_courtesy(latest)
+        or not may_be_courtesy(latest)
+        or wants_edit(latest)
+        or agreed_offer(latest, before)
+    ):
+        return
+    if await request_intent.asks_nothing(service.inference, latest, before):
+        body._thanks = True
+        turn.update(evidence_options(body))
+
+
 def earlier_pictures(body):
     """Return the earlier pictures this turn may read as untrusted evidence, or ().
 
@@ -2066,29 +2440,368 @@ def earlier_pictures(body):
     if not pictures or body.attachments:
         return ()
     latest = latest_user_text([item.model_dump() for item in body.messages])
-    if only_courtesy(latest) or re.match(r"\s*/(?:image|music)\b", latest):
+    if is_courtesy(body) or re.match(r"\s*/(?:image|music)\b", latest):
         return ()
     return pictures
 
 
+# An answer of the loop closes with these words; the page shows its own note otherwise.
+UNREAD_EARLIER = "**Lưu ý:** trong các tệp gửi ở tin nhắn trước, lượt này"
+UNREAD_EARLIER_HINT = "Muốn hỏi về tệp nào, hãy đính kèm lại tệp đó."
+# A kept file can be opened by a tool, so it need not be sent again.
+UNREAD_KEPT_HINT = (
+    "Nếu cần phần chưa đọc, bạn hỏi rõ điều muốn tìm để tôi tìm trong cả tệp."
+)
+
+
+def earlier_files(body):
+    """Return the files of earlier turns this turn may read as untrusted evidence, or ().
+
+    They stay beside the turn's own attachments ("so sánh với tệp trước"). The same turns as
+    for earlier pictures do not read them.
+    """
+    files = tuple(getattr(body, "earlier_files", None) or ())
+    if not files:
+        return ()
+    latest = latest_user_text([item.model_dump() for item in body.messages])
+    if is_courtesy(body) or re.match(r"\s*/(?:image|music)\b", latest):
+        return ()
+    return files
+
+
+class ReadFile(NamedTuple):
+    """One file of the request as the model reads it: its edited copy where that was read."""
+
+    name: str
+    file_id: UUID | None
+    text: str
+    cut: bool
+    copy: bool = False
+
+
+def as_read(item):
+    """The ``ReadFile`` of an attachment or an earlier file."""
+    if getattr(item, "_copy", None) is None:
+        return ReadFile(item.name, item.file_id, item.content, item.cut)
+    return ReadFile(*item._edited, *item._copy, copy=True)
+
+
+def told_part(item):
+    """One earlier file as its block tells it."""
+    file = as_read(item)
+    told = {"sent_again": item._sent_again}
+    if file.copy:
+        told["original"] = (item.name, item.file_id, item._kept)
+    else:
+        told |= {"kept": item._kept, "edited": item._edited}
+    return earlier_part(
+        file.name,
+        file.text,
+        cut=file.cut,
+        sums=item._sums,
+        file_id=file.file_id,
+        **told,
+    )
+
+
+def earlier_files_evidence(body):
+    """Encode the earlier files as one block, or nothing; it stands after all attachments.
+
+    The browser fits the texts it sends into their bound; the text of an edited copy may be
+    longer, so a block with one is fitted again.
+    """
+    files = earlier_files(body)
+    block = render_earlier([told_part(item) for item in files])
+    if any(item._copy for item in files):
+        room = EARLIER_FILES_BYTES + len(names_only(block))
+        block = shrunk(block, room) if len(block) > room else block
+    return [block] if block else []
+
+
+def check_earlier_files(request, owner, body):
+    """Mark the earlier files the store no longer holds, and those with an edited copy.
+
+    A tool would only answer that a lost id is unknown; the block says that the file is gone.
+    The browser keeps the text from before an edit (``read_edited_copies``). A file whose
+    name was sent again later, here or with this message, is marked too: neither its text nor
+    that of its copy is what the file says now.
+    """
+    state = getattr(getattr(request, "app", None), "state", None)
+    store = getattr(state, "artifact_store", None) if state is not None else None
+    files = getattr(body, "earlier_files", None) or ()
+    names = {version_key(item.name) for item in getattr(body, "attachments", ())}
+    for item in files:
+        # Newest first.
+        key = version_key(item.name)
+        item._sent_again = key in names
+        names.add(key)
+    if store is None or not files:
+        return
+    rows = []
+    for identifier in body.conversation_artifact_ids:
+        try:
+            row = store.get(owner, identifier, "artifacts")
+        except Exception:
+            continue
+        rows.append(stored_file(identifier, "artifacts", row))
+    for place, item in enumerate(files):
+        # A file the store does not hold was sent before any copy of it was made.
+        row = {"name": item.name, "created_at": ""}
+        if item.file_id is not None:
+            try:
+                row = store.get(owner, item.file_id, "files")
+            except Exception as error:
+                # Only an absent id is said to be gone, never a store that could not answer.
+                item._kept = getattr(error, "status", None) != 404
+        rows.append(stored_file(item.file_id or place, "files", row))
+    rows.sort(key=lambda row: row[4], reverse=True)
+    sources, copies = copy_sources([row[:4] for row in rows]), {}
+    for identifier, _, name, *_ in rows:
+        if identifier in sources:
+            copies.setdefault(sources[identifier], (name, identifier))
+    for place, item in enumerate(files):
+        item._edited = copies.get(item.file_id or place)
+
+
+async def read_edited_copies(request, owner, body):
+    """Read the newest edited copy of each earlier file, whose text then stands for the file.
+
+    Beside the text from before the edit and a note on the copy, the model mixed the figures
+    of both (2026-12-31). The note stays only for a copy that can not be read.
+    """
+    files = [item for item in earlier_files(body) if item._edited]
+    if not files:
+        return
+    from apps.harness.attachments import stored_texts
+
+    store = request.app.state.artifact_store
+    copies = {item._edited for item in files}
+    texts = await stored_texts(request.app, store, owner, copies)
+    for item in files:
+        item._copy = texts.get(item._edited)
+    LOGGER.info(
+        "edited_copies_read owner_id=%s copies=%d read=%d",
+        owner,
+        len(copies),
+        len(texts),
+    )
+
+
+async def ready_files(request, owner, body):
+    """Complete the files of a request with what the host knows of them, before it is composed."""
+    check_earlier_files(request, owner, body)
+    await read_edited_copies(request, owner, body)
+    await sum_table_files(request, owner, body)
+
+
+def kept_table_facts(store, owner, identifier, kind):
+    """The ``table_facts`` of one stored file, read whole; those of no table when it cannot be."""
+    key = (str(owner), str(identifier))
+    try:
+        if store.get(owner, identifier, kind)["size"] > TABLE_BYTES:
+            return table_facts("")
+        if key not in TABLE_LINES:
+            _, stream = store.open(owner, identifier, kind)
+            with stream:
+                content = stream.read(TABLE_BYTES + 1)
+            while len(TABLE_LINES) >= TABLE_LINES_KEPT:
+                TABLE_LINES.pop(next(iter(TABLE_LINES)), None)
+            TABLE_LINES[key] = (
+                (workbook_line(content), None, [])
+                if content.startswith(b"PK")
+                else table_facts(decoded(content) or "")
+            )
+        return TABLE_LINES[key]
+    except Exception as error:
+        LOGGER.warning("table_sums_failed error=%s", type(error).__name__)
+        return table_facts("")
+
+
+async def sum_table_files(request, owner, body):
+    """Compute the line of every table file the model is about to read (ADR-252 §2.7).
+
+    A cut text is never summed: its file is read from the store, as an edited copy is, or the
+    line is left out. The line is also left out where it would push the last lines of a whole
+    text out. The first file with a line and room also carries the one over all files with the
+    same header; there is none when a newer edited copy of one could not be read.
+    """
+    state = getattr(getattr(request, "app", None), "state", None)
+    store = getattr(state, "artifact_store", None) if state is not None else None
+    files = [
+        item
+        for item in (*body.attachments, *earlier_files(body))
+        if as_read(item).text
+        and (is_table_file(item.name) or item.name.lower().endswith(".xlsx"))
+    ]
+
+    def fits(item, line):
+        """Whether a line leaves the whole text of its file in its place."""
+        file = as_read(item)
+        room = ATTACHMENT_BYTES - len(file.text.encode("utf-8"))
+        return file.cut or len(line.encode("utf-8")) + SUMS_MARGIN <= room
+
+    tables, outdated = {}, False
+    for item in files:
+        file = as_read(item)
+        if not (file.cut or file.copy) and is_table_file(item.name):
+            facts = await asyncio.to_thread(table_facts, file.text)
+        elif file.file_id is not None and store is not None:
+            kind = "artifacts" if file.copy else "files"
+            facts = await asyncio.to_thread(
+                kept_table_facts, store, owner, file.file_id, kind
+            )
+        else:
+            facts = table_facts("")
+        item._sums = facts[0] if fits(item, facts[0]) else ""
+        # Newest first: of the versions of one file only the first counts.
+        if (key := version_key(item.name)) not in tables:
+            tables[key] = (file.name, *facts[1:])
+            outdated |= not file.copy and bool(getattr(item, "_edited", None))
+    if not outdated and (across := across_line(list(tables.values()))):
+        for item in files:
+            line = f"{item._sums} {across}"
+            if item._sums and fits(item, line):
+                item._sums = line
+                break
+    if files:
+        LOGGER.info(
+            "table_files_summed files=%d lines=%d",
+            len(files),
+            sum(bool(item._sums) for item in files),
+        )
+
+
+def quoted_name(name):
+    """A file name as a host line shows it."""
+    return f"“{' '.join(name.split())[:120]}”"
+
+
+def unread_earlier(body, shown, agent=None):
+    """The earlier files to tell the user of, as [{"index", "shown", "named"?}] (ADR-252).
+
+    ``shown`` says for each file how much of its text the answer had: "all", "part" or "none".
+    A file the message names, or the answer rests on (``cut_used``), is told whenever that was
+    not all; another one only when it was nothing, no tool opened any file, and once in a chat,
+    whether the page (``told``) or the answer itself said it.
+    A file whose whole text a tool of the turn could search is never told, nor is one a tool
+    opened told as unread. ``kept`` marks a file the user need not send again.
+    """
+    opened = getattr(agent, "opened_files", None) or ()
+    searched = getattr(agent, "searched_files", None) or ()
+    used = getattr(agent, "cut_used", None) or ()
+    latest = body.messages[-1].content
+    told = [
+        line
+        for item in body.messages
+        if item.role == "assistant"
+        for line in item.content.splitlines()
+        if line.startswith(UNREAD_EARLIER)
+    ]
+    rows = []
+    for index, (item, part) in enumerate(zip(earlier_files(body), shown)):
+        file = as_read(item)
+        identifier = None if file.file_id is None else str(file.file_id)
+        if part == "all" or identifier in searched:
+            continue
+        if part == "none" and identifier in opened:
+            part = "part"
+        row = {"index": index, "shown": part}
+        if identifier is not None and (item._kept or file.copy):
+            row["kept"] = True
+        if ("earlier", index) in used or names_file(latest, item.name):
+            rows.append({**row, "named": True})
+        elif (
+            part == "none"
+            and not opened
+            and not item.told
+            and not any(quoted_name(item.name) in x for x in told)
+        ):
+            rows.append(row)
+    return rows
+
+
+def unread_earlier_note(body, rows):
+    """The closing line of an answer for ``unread_earlier``, or "" without any."""
+    files, parts = earlier_files(body), []
+    for part, words in (("none", "chưa đọc"), ("part", "chỉ đọc phần đầu của")):
+        names = [
+            quoted_name(files[x["index"]].name) for x in rows if x["shown"] == part
+        ]
+        if names:
+            parts.append(f"{words} {', '.join(names)}")
+    if not parts:
+        return ""
+    gone = [quoted_name(files[x["index"]].name) for x in rows if not x.get("kept")]
+    hints = [UNREAD_KEPT_HINT] if len(gone) < len(rows) else [UNREAD_EARLIER_HINT]
+    if gone and len(gone) < len(rows):
+        hints.append(f"Riêng {', '.join(gone)} thì cần đính kèm lại.")
+    return f"\n\n{UNREAD_EARLIER} {'; '.join(parts)}. {' '.join(hints)}"
+
+
+def without_searched(context, body, agent):
+    """The context without the cut attachments a tool of the turn searched as a whole."""
+    searched = getattr(agent, "searched_files", None) or ()
+    rows = context.get("shortened") or ()
+    if not (rows and searched):
+        return context
+    # The latest result of an agent turn stands before the attachments.
+    states = [item.state for item in getattr(agent, "observations", None) or ()]
+    first = int(any(state in ANSWER_STATES for state in states))
+    ids = {
+        first + place: str(item.file_id) for place, item in enumerate(body.attachments)
+    }
+    left = [row for row in rows if ids.get(row["index"]) not in searched]
+    rest = {key: value for key, value in context.items() if key != "shortened"}
+    return {**rest, "shortened": left} if left else rest
+
+
+def with_earlier_unread(context, body, agent=None):
+    """The context told to the client: which earlier files were not read, if it matters."""
+    if not isinstance(context, dict):
+        return context
+    context = without_searched(context, body, agent)
+    if "earlier_shown" not in context:
+        return context
+    context = dict(context)
+    rows = unread_earlier(body, context.pop("earlier_shown"), agent)
+    return {**context, "earlier_unread": rows} if rows else context
+
+
 def outside_texts(body):
     """Count the turn's texts that are not the user's own words, for the memory taint gate."""
-    return len(body.attachments) + len(earlier_pictures(body))
+    return (
+        len(body.attachments) + len(earlier_pictures(body)) + len(earlier_files(body))
+    )
 
 
 def turn_evidence(body):
-    """Return the answer's evidence: the turn's attachments, else its earlier pictures."""
-    return [attachment_evidence(item) for item in body.attachments] or (
-        earlier_evidence(earlier_pictures(body))
+    """Return the answer's evidence: the turn's attachments, else its earlier pictures, and
+    the block of earlier files after either."""
+    own = [shown_attachment(item) for item in body.attachments]
+    return (own or earlier_evidence(earlier_pictures(body))) + earlier_files_evidence(
+        body
     )
 
 
 def agent_evidence(body):
-    """Return the attachments, or the earlier pictures, as an agent step reads them."""
+    """Return the same items as ``turn_evidence`` as an agent step reads them."""
     return [
         *(agent_attachment_evidence(item) for item in body.attachments),
         *earlier_evidence(earlier_pictures(body)),
+        *earlier_files_evidence(body),
     ]
+
+
+def evidence_options(body):
+    """The evidence options of a turn; the names with file ids only when a file has one.
+
+    The composer reads the names when it has to cut a file: its marker then tells how to
+    read on (ADR-252).
+    """
+    options = {"evidence": turn_evidence(body)}
+    if any(item.file_id is not None for item in body.attachments):
+        options["attachments"] = agent_evidence(body)
+    return options
 
 
 def chat_options(body, owner, service, request=None):
@@ -2118,9 +2831,18 @@ def chat_options(body, owner, service, request=None):
             options.update(
                 summary_cache=BoundSummaryCache(service.summary_cache, owner),
             )
-    evidence = turn_evidence(body)
-    if evidence:
-        options["evidence"] = evidence
+    found = evidence_options(body)
+    if found["evidence"]:
+        options.update(found)
+    files = earlier_files(body)
+    if files:
+        LOGGER.info(
+            "product_earlier_files_read owner_id=%s count=%d cut=%d gone=%d",
+            owner,
+            len(files),
+            sum(item.cut for item in files),
+            sum(not item._kept for item in files),
+        )
     pictures = earlier_pictures(body)
     if pictures:
         LOGGER.info(
@@ -2316,6 +3038,27 @@ def with_host_clock(options):
     return {**options, "now": host_clock.host_now()}
 
 
+RUN_FAILED_ANSWER = "Chương trình của lượt này chạy lỗi nên chưa có kết quả."
+CHART_FAILED_ANSWER = "Chương trình của lượt này chạy lỗi nên chưa vẽ được biểu đồ."
+
+
+def nothing_run(agent):
+    """What the user reads when the answer held nothing but an invented result."""
+    runs = [
+        item
+        for item in getattr(agent, "observations", ())
+        if item.tool == "code.run" and item.state in ANSWER_STATES
+    ]
+    if not runs or (
+        runs[-1].state == "completed"
+        and (runs[-1].display or {}).get("status") == "completed"
+    ):
+        return NOTHING_RUN
+    if getattr(agent, "chart_missing", False) is True:
+        return CHART_FAILED_ANSWER
+    return RUN_FAILED_ANSWER
+
+
 def loop_wrote_answer(agent):
     """True when the loop wrote the final text itself, so the route makes no second call.
 
@@ -2324,33 +3067,39 @@ def loop_wrote_answer(agent):
     return bool(agent.final_text and agent.answer.strip())
 
 
-FILE_KNOWN_IDS = 8
+FILE_KNOWN_IDS = MAX_ATTACHMENTS
 
 
 def turn_known_files(request, owner, body):
     """File names the conversation already holds, for the file-claim guard (ADR-222 §10).
 
-    Every attachment name of this turn (any suffix), the owner's kept uploads named by
-    ``conversation_file_ids`` and the file names written in earlier messages (not the
-    current request). Naming one of them is never a claim of a new file.
+    Every attachment name of this turn (any suffix), the owner's kept uploads and the files
+    the assistant created earlier (``conversation_file_ids``, ``conversation_artifact_ids``)
+    and the file names written in earlier messages (not the current request). Naming one of
+    them is never a claim of a new file.
     """
     names = [
         item.name
-        for item in (getattr(body, "attachments", ()) or ())
+        for item in (
+            *(getattr(body, "attachments", ()) or ()),
+            *(getattr(body, "earlier_files", ()) or ()),
+        )
         if isinstance(getattr(item, "name", None), str)
     ]
     state = getattr(getattr(request, "app", None), "state", None)
     store = getattr(state, "artifact_store", None) if state is not None else None
     if store is not None:
-        for file_id in list(getattr(body, "conversation_file_ids", ()) or ())[
-            :FILE_KNOWN_IDS
-        ]:
-            try:
-                row = store.get(owner, file_id, "files")
-            except Exception:
-                continue
-            if isinstance(row, dict) and isinstance(row.get("name"), str):
-                names.append(row["name"])
+        for field, kind in (
+            ("conversation_file_ids", "files"),
+            ("conversation_artifact_ids", "artifacts"),
+        ):
+            for file_id in list(getattr(body, field, ()) or ())[:FILE_KNOWN_IDS]:
+                try:
+                    row = store.get(owner, file_id, kind)
+                except Exception:
+                    continue
+                if isinstance(row, dict) and isinstance(row.get("name"), str):
+                    names.append(row["name"])
     messages = list(getattr(body, "messages", ()) or ())
     last_user = max(
         (
@@ -2371,7 +3120,8 @@ def turn_known_files(request, owner, body):
 def file_notice(agent, answer):
     """The host notice for an answer that claims a file this turn never stored (ADR-222 §10).
 
-    None on every turn that did not run code.run, so other turns never change. Audit: the
+    None on every turn that did not run code.run, so other turns never change, except one
+    that was asked for a chart, stored nothing and says that the chart is there. Audit: the
     rule and counts only, never the answer or a file name.
     """
     files = turn_files(
@@ -2380,15 +3130,17 @@ def file_notice(agent, answer):
         getattr(agent, "file_inputs", ()),
         getattr(agent, "file_known", ()),
     )
-    if not files.ran:
-        return None
     # ADR-222 §12.4 with §12.3: the strict reading only on a turn that works on files.
     strict = bool(getattr(agent, "file_layout", False))
-    if not files.rejected and not strict:
+    notice = None
+    if files.ran and (files.rejected or strict):
         # A data turn, a computation or a chart (ADR-230 §17): only a turn whose output the
         # host refused can carry a notice, so a correct answer is never changed.
-        return None
-    notice = file_claim_notice(answer, files, strict=strict)
+        notice = file_claim_notice(answer, files, strict=strict)
+    if notice is None and getattr(agent, "chart_missing", False) is True:
+        notice = chart_claim_notice(answer)
+        if notice is None and nothing_run(agent) == CHART_FAILED_ANSWER:
+            notice = chart_failed_notice(answer)
     if notice is not None:
         LOGGER.warning(
             "file_claim_guard_fired rule=%s rejected=%d stored=%d",
@@ -2527,7 +3279,7 @@ def answer_with_held_figures(result, messages, today=None):
         if observation.state == "completed"
     )
     if not re.search(r"Phần chữ trong tệp|Toàn văn phần thân", told) or re.search(
-        r"\(phần (?:chữ sau đó|xem trước còn lại) (?:đã )?được lược", told
+        r"\(trích đoạn (?:phần chữ|các dòng) dừng ở đây\)", told
     ):
         return None
     said = "\n".join(str(message.get("content") or "") for message in messages)
@@ -2611,8 +3363,11 @@ def file_turn_plan(agent):
         inputs=getattr(agent, "file_inputs", ()),
         known=getattr(agent, "file_known", ()),
         edit_asked=getattr(agent, "edit_expected", False),
+        edit_source=getattr(agent, "edit_source", None),
         dropped=getattr(agent, "edit_dropped", False),
         created=getattr(agent, "file_created", False),
+        file_asked=getattr(agent, "file_asked", True),
+        chart_missing=getattr(agent, "chart_missing", False),
     )
     # The second argument stays: ADR-230 r9 and r10 register the digest of that module.
     policy = answer_policy(facts, True)
@@ -2649,8 +3404,11 @@ def edit_account(agent, facts, refused=False):
     return f"{accounts[0]}\n\n{status_line(facts)}"
 
 
-def host_answer_event(policy, facts, notice=None):
-    """The ``file_turn_host_answer`` notice payload; the audit line carries counts only."""
+def host_answer_event(policy, facts, notice=None, cause=""):
+    """The ``file_turn_host_answer`` notice payload; the audit line carries counts only.
+
+    ``cause`` is the finite word for why the model's text was replaced.
+    """
     LOGGER.info(
         "file_turn_host_answer policy=%s exit=%s runs=%d failed=%d stored=%d "
         "rejected=%d rule=%s",
@@ -2660,7 +3418,7 @@ def host_answer_event(policy, facts, notice=None):
         facts.failed,
         len(facts.stored),
         len(facts.rejected),
-        getattr(notice, "rule", None) or "-",
+        getattr(notice, "rule", None) or cause or "-",
     )
     return notice_event(policy, facts, notice)
 
@@ -2681,24 +3439,6 @@ def notice_frames(notice):
     ]
 
 
-def stream_delta_text(chunk):
-    """The answer text a product stream chunk carries (empty for any other frame)."""
-    if not isinstance(chunk, (bytes, bytearray)):
-        return ""
-    text = []
-    for record in bytes(chunk).split(b"\n\n"):
-        if not record.startswith(b"data: ") or record == b"data: [DONE]":
-            continue
-        try:
-            payload = json.loads(record[6:])
-            content = payload["choices"][0]["delta"].get("content")
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-            continue
-        if isinstance(content, str):
-            text.append(content)
-    return "".join(text)
-
-
 def with_host_addition(result, text):
     """The /chat completion with the host's own text (a new song's lyrics) after the answer."""
     if not text:
@@ -2710,11 +3450,13 @@ def with_host_addition(result, text):
 def host_addition(request, answered=True):
     """The host's own part of this turn's answer: the lyrics of the songs it made (ADR-234).
 
-    An ``answered`` turn that filled the model's window also says what that cost it.
+    An ``answered`` turn that filled the model's window also says what that cost it, and one
+    that had no place to open the file to edit says that.
     """
     texts = [*(getattr(request.state, "host_texts", None) or ())]
     if answered:
         texts.append(getattr(request.state, "window_note", None))
+        texts.append(getattr(request.state, "unplaced_note", None))
     return "\n\n".join(text for text in texts if text)
 
 
@@ -2758,11 +3500,10 @@ def agent_on(service):
 def agent_turn(service, body, call):
     """Return whether this turn runs the agent loop.
 
-    An explicit /tool turn never does. Nor does a turn whose attachments fill all four
-    evidence slots: no tool result could reach the decision or the answer, so it answers on
-    the normal path, as an explicit /tool turn with four attachments is refused.
+    An explicit /tool turn never does. Tool results have places of their own beside the ten
+    files a message may carry (``inference.EVIDENCE_SLOTS``).
     """
-    return call is None and agent_on(service) and len(body.attachments) < EVIDENCE_SLOTS
+    return call is None and agent_on(service)
 
 
 # The loop's own budget for model steps and read tools; a catalog with creation tools adds
@@ -3198,6 +3939,7 @@ async def run_agent_registry(
     # conversation, file.edit_plan works on those files; otherwise code.run gets the turn's
     # data files.
     turn_options = dict(options)
+    await note_own_request(request, service, messages)
     wish = await made_file_wish(request, owner, body, service, artifact_store, messages)
     if wish is not None or getattr(request and request.state, "made_edit_asked", False):
         await probed_runner(request.app)
@@ -3221,7 +3963,7 @@ async def run_agent_registry(
         about = None
     file_inputs = turn_file_code_inputs(request, owner, body)
     # ADR-230 §22: "khu B" after the host's question means the edit asked for before it.
-    resumed = edit_choices.answered(messages) if file_inputs else None
+    resumed = settled_edit(request, messages) if file_inputs else None
     # Creation tools are offered only for the kinds the user's own message asks for, or,
     # for a short agreeing reply, the kinds the assistant turn right before it offered.
     creation = creation_flags().for_request(
@@ -3241,7 +3983,12 @@ async def run_agent_registry(
     )
     if creation.documents and not creation.requested and not editing:
         # "excel chia tiền …" names its file and no verb: CORE says what is meant.
-        named = named_documents(latest_user_text(messages))
+        # A letter or a form with a template of its own is a Word file without the word "Word".
+        named = named_documents(latest_user_text(messages)) or (
+            frozenset({"doc.create_docx"})
+            if choose_template(latest_user_text(messages))
+            else frozenset()
+        )
         if named:
             creation = replace(
                 creation,
@@ -3249,7 +3996,29 @@ async def run_agent_registry(
                     service.inference, latest_user_text(messages), named
                 ),
             )
+    if (
+        creation.documents
+        and creation.requested <= {"doc.create_docx"}
+        and not (editing or file_inputs or wish or about or body.attachments)
+        and request is not None
+    ):
+        sent = await chat_text_file.made(
+            service.chat_tools,
+            owner,
+            service.inference,
+            latest_user_text(messages),
+            previous_offer(messages),
+        )
+        if sent is not None:
+            request.state.tool_artifacts = list(sent.artifacts)
+            if on_event is not None:
+                await on_event(
+                    "artifact",
+                    chat_tools.agent_artifact("host-file", sent.artifacts[0]),
+                )
+            return sent
     creating = bool(creation.requested)
+    agreed = agreed_offer(latest, previous_offer(messages))
     if (
         file_inputs
         and resumed is None
@@ -3257,21 +4026,53 @@ async def run_agent_registry(
     ):
         # ADR-230 §17: file.edit_plan would replace code.run, which this turn needs.
         file_inputs = ()
+    command = getattr(getattr(request, "state", None), "file_edit_ids", None)
+    # What CORE said about a file the app made is not asked once more (ADR-253).
+    ask_change = file_inputs and resumed is None and command is None and wish is None
+    change = None
+    if ask_change and all(
+        file_suffix(item.name) is None
+        or (item.earlier and opened_to_edit(item.name, item.size, ATTACHMENT_BYTES))
+        for item in file_inputs
+    ):
+        # Only files mounted for the words of an edit: "thêm log thế nào" and "đổi 100 USD"
+        # have them too. Unless CORE says that a file is to be changed, the turn stays the
+        # one such a chat always had.
+        texts = any(file_suffix(item.name) for item in file_inputs)
+        plain = texts and not creating and orders_edit(latest)
+        change = plain or await request_intent.wants_change(
+            service.inference, latest, previous_offer(messages)
+        )
+        ask_change = False
+        if change is not True:
+            file_inputs = ()
+            if hasattr(request, "state"):
+                request.state.unplaced_note = None
     inputs = file_inputs or turn_code_inputs(request, owner, body)
     file_naming = {}
     if file_inputs:
         # ADR-222 §12.2: the raw user messages and the names the conversation holds name
         # the outputs; read only on a files-layout turn, so other turns never change.
         file_naming = {
+            # "Có, làm đi" says what to do only with the offer it agrees to.
             "file_user_texts": (
                 *raw_user_texts(messages),
-                *((resumed,) if resumed else ()),
+                *((said,) if (said := resumed or agreed) else ()),
             ),
             "file_known": known_files_or_none(request, owner, body),
             # §12.6 INJ-1: web and memory tools only on the user's own latest request.
             "file_latest": resumed or latest,
             "file_memory_requested": memory_intent(latest),
         }
+        if change is True or wish is not None:
+            file_naming["edit_meant"] = True
+        if ask_change:
+            file_naming["edit_check"] = partial(
+                request_intent.wants_change,
+                service.inference,
+                latest,
+                previous_offer(messages),
+            )
     registry = ToolRegistry(
         service.chat_tools,
         owner,
@@ -3325,7 +4126,17 @@ async def run_agent_registry(
         # user's messages and the text of every attachment, a Word or PDF file included.
         code_user_texts=()
         if file_inputs
-        else (*raw_user_texts(messages), *(item.content for item in body.attachments)),
+        else (
+            *raw_user_texts(messages),
+            *(as_read(x).text for x in (*body.attachments, *earlier_files(body))),
+        ),
+        files_check=partial(
+            request_intent.needs_files,
+            service.inference,
+            latest_user_text(messages),
+            tuple(item.title or item.name for item in inputs),
+            previous_offer(messages),
+        ),
         # ADR-222: the user's files mounted read-only in the sandbox's working directory.
         # ADR-230: file.edit_plan works on them in place of code.run.
         file_code=bool(file_inputs),
@@ -3366,11 +4177,17 @@ async def run_agent_registry(
             artifact_store,
             owner,
             file_inputs,
+            resumed or latest,
         )
         if outline is not None:
             from apps.harness.edit_plan_tool import spelled_outline
 
             options["host_outline"] = spelled_outline(outline, latest)
+
+    seen_files = {}
+    if earlier_files(body):
+        # Filled by each step with how much of the earlier files it had to read (ADR-252).
+        options["earlier_seen"] = seen_files
 
     async def request_approval(tool, args):
         """Create the pending record of a stopped memory.remember or connector A/W/X call.
@@ -3411,6 +4228,18 @@ async def run_agent_registry(
         search_topics.NEEDED.set([(found.kind, found.query)])
         return found.query
 
+    async def one_file(text, tool):
+        """Whether two calls of one document tool are for one file of the user (ADR-203 §53)."""
+        return await request_intent.wants_one_file(
+            service.inference, text, tool.rpartition("_")[2], previous_offer(messages)
+        )
+
+    async def file_promised(text, answer):
+        """Whether the user ordered a file and the answer only promises it (ADR-203 §54)."""
+        return await request_intent.file_promised(
+            service.inference, text, answer, previous_offer(messages)
+        )
+
     # With files, pictures, a project or a connected app the answer may lie in the user's own
     # material, so the model chooses; a turn with nothing to ask is not asked about.
     own_material = (
@@ -3418,12 +4247,20 @@ async def run_agent_registry(
         or inputs
         or earlier_pictures(body)
         or about
+        or earlier_files(body)
         or rag_scope(request, owner, body)
         or workspace_run is not None
         or mcp_names
         or connector_names
     )
-    asks = not (own_material or only_courtesy(latest) or memory_intent(latest))
+    asks = not (own_material or is_courtesy(body) or memory_intent(latest))
+    cut_check = cut_files.CutFileCheck(
+        service.inference,
+        options["attachments"],
+        latest_user_text(messages),
+        previous_user_text(messages),
+    )
+
     # An agent step that did not finish falls back to the normal answer path with the
     # results gathered so far.
     loop = AgentLoop(
@@ -3436,6 +4273,9 @@ async def run_agent_registry(
         approval=request_approval,
         song_check=song_check,
         look_up=look_up if asks else None,
+        cut_check=cut_check,
+        one_file=one_file,
+        file_promised=file_promised,
     )
     # Artifacts stored by completed steps; /chat reports them even when a later step fails.
     created = []
@@ -3496,6 +4336,14 @@ async def run_agent_registry(
             on_event=publish_event,
             **options,
         )
+        result.opened_files = frozenset(getattr(registry, "opened_files", ()))
+        result.searched_files = frozenset(getattr(registry, "searched_files", ()))
+        if set(seen_files.get("shown") or ()) - {"all"}:
+            # The state is the one of the answer the user gets.
+            await cut_check.judge(
+                result.answer, {"earlier_shown": tuple(seen_files["shown"])}
+            )
+            result.cut_used = cut_check.told_for(result.searched_files)
         plain_answer = answer_without_units(result)
         if plain_answer is not None:
             result.answer = plain_answer
@@ -3526,7 +4374,7 @@ async def run_agent_registry(
             if own_words is not None:
                 LOGGER.info("answer_copied_lyrics_removed")
                 result.answer = own_words
-        if fileless_turn(body, inputs, registry, result):
+        if fileless_turn(inputs, registry, result):
             honest = await answer_without_unmade_file(
                 service,
                 messages,
@@ -3534,8 +4382,13 @@ async def run_agent_registry(
                 turn_options,
                 result,
                 earlier_pictures(body),
+                earlier_files(body),
+                body.attachments,
             )
             if honest is not None:
+                # The host's own sentence says what is missing.
+                if not honest.startswith(result.answer.rstrip()):
+                    seen_files.clear()
                 result.answer = honest
         if getattr(result, "final_text", False) and script_closed(
             messages, options, getattr(result, "observations", ())
@@ -3543,6 +4396,11 @@ async def run_agent_registry(
             clean = await without_stray_words(service.inference, result.answer)
             if clean is not None:
                 result.answer = clean
+        if getattr(result, "final_text", False) and seen_files:
+            rows = unread_earlier(body, seen_files["shown"], result)
+            if rows:
+                note = unread_earlier_note(body, rows)
+                result.answer = result.answer.rstrip() + note
         if request is not None and getattr(result, "window_full", False):
             ran = any(item.state in ANSWER_STATES for item in result.observations)
             request.state.window_note = (
@@ -3567,7 +4425,27 @@ async def run_agent_registry(
         )
         # ADR-230 §16: an asked edit that never ran is never shown as done.
         result.edit_expected = getattr(registry, "edit_expected", False) is True
+        if file_inputs:
+            result.edit_source = registry.edit_source()
         result.edit_dropped = bool(file_inputs) and edit_choices.dropped(messages)
+        # The status line of a file turn belongs under an answer to a request for a file.
+        result.file_asked = (
+            creating
+            or resumed is not None
+            or command is not None
+            or result.edit_expected
+            or (
+                getattr(registry, "edit_meant", None) is not False
+                and wants_edit(agreed or latest)
+            )
+        )
+        # Without a file of the chat the answer itself may hold what was asked for: a mind map,
+        # a diagram as text.
+        result.chart_missing = (
+            bool(inputs)
+            and chart_request(latest)
+            and not getattr(result, "artifacts", None)
+        )
         if file_inputs:
             result.side_effects = turn_side_effects(registry, result.observations)
             result.upload_unchanged = await asyncio.to_thread(
@@ -3620,15 +4498,20 @@ def turn_side_effects(registry, observations):
     return tuple(effects)
 
 
-def fileless_turn(body, inputs, registry, result):
+def fileless_turn(inputs, registry, result):
     """True when the loop's own answer closes a turn that had, made and changed no file.
 
-    A connector write or an attachment may be what the answer speaks of (ADR-222 §14).
+    A connector write may be what the answer speaks of (ADR-222 §14). An attachment counts
+    only when it is one of the ``inputs``: one that was skipped can not have been edited, nor
+    a code file that only a program could read when no program ran.
     """
+    opened = inputs
+    ran = turn_files(getattr(result, "observations", ())).ran
+    if not ran and getattr(registry, "file_code", False) is not True:
+        opened = [item for item in inputs if file_suffix(item.name) is not None]
     if (
         not getattr(result, "final_text", False)
-        or inputs
-        or other_file_attached(getattr(body, "attachments", None))
+        or opened
         or getattr(result, "artifacts", None)
     ):
         return False
@@ -3636,30 +4519,104 @@ def fileless_turn(body, inputs, registry, result):
     return not any(effect != "R" for _, _, effect in effects)
 
 
+def edits_text_only(request, files, before=()):
+    """True when an edit request means earlier files the turn has as text and cannot open.
+
+    A code file or a pasted text has no kept upload to change, so its corrected text belongs in
+    the answer. An Office file, a file that could be mounted, one no longer kept and a name
+    that is none of these files are not such a request; nor is one that names no file after
+    messages (``before``) that speak of another Office file.
+    """
+    names = [fold_name(item.name) for item in files]
+    spoken = [
+        *known_names([request]),
+        *(name for name in known_names(before) if name.endswith(OFFICE_SUFFIXES)),
+    ]
+    return (
+        bool(files)
+        and all(
+            item.content
+            and item._kept
+            and not item.name.lower().endswith(OFFICE_SUFFIXES)
+            and (item.file_id is None or file_suffix(item.name) is None)
+            for item in files
+        )
+        and all(any(token in name for name in names) for token in spoken)
+    )
+
+
 async def answer_without_unmade_file(
-    service, messages, latest, options, result, pictures=()
+    service,
+    messages,
+    latest,
+    options,
+    result,
+    pictures=(),
+    files=(),
+    attachments=(),
 ):
     """The answer of a fileless turn that claims a file, put right; None as it is.
 
-    An asked edit gets the host's text. On any other question the model only copied the
+    An asked edit gets the host's text, unless it is about an earlier file that is only text
+    here: the corrected text in the answer is then all there can be, and it stays with a note
+    that no file was made (ADR-252). On any other question the model only copied the
     pattern of earlier edits, so it is asked once more without that pattern. A file name that
-    can be read in one of the earlier ``pictures`` is known.
+    can be read in one of the earlier ``pictures`` or ``files`` is known. An answer about
+    ``attachments`` that no tool could edit keeps its words and says at the end that no file
+    was made; a request that names an earlier file and none of them is about that file.
     """
+    named = [item for item in files if names_file(latest, item.name)]
+    if attachments and (
+        not named or any(names_file(latest, item.name) for item in attachments)
+    ):
+        texts = [item["content"] for item in messages]
+        texts += [
+            f"{item.name} {item.content}" for item in (*attachments, *pictures, *files)
+        ]
+        from apps.harness.attachments import KINDS
+
+        picture = all(
+            KINDS.get(item.name.rpartition(".")[2].lower()) == "image"
+            for item in attachments
+        )
+        if not claims_file_edit(
+            latest, result.answer, picture
+        ) and not offers_unknown_file(result.answer, texts):
+            return None
+        LOGGER.info("answer_unmade_file outcome=attachment")
+        note = skipped_file_note([item.name for item in attachments])
+        return f"{result.answer.rstrip()}\n\n> {note}"
+    note = ""
     if claims_file_edit(latest, result.answer):
-        LOGGER.info("answer_unmade_file outcome=edit")
-        return NO_FILE_ANSWER
-    if claims_file_sent(latest, result.answer):
+        before = () if named else [item["content"] for item in messages[:-1]]
+        if not edits_text_only(latest, named or files, before):
+            # Only a file the request means is told to be gone.
+            alone = len(files) == 1 and not known_names([latest])
+            meant = named or (files if alone else ())
+            gone = [f"“{item.name}”" for item in meant if not item._kept]
+            LOGGER.info("answer_unmade_file outcome=edit gone=%d", len(gone))
+            if not gone:
+                return NO_FILE_ANSWER
+            return GONE_FILE_ANSWER.format(names=", ".join(gone))
+        LOGGER.info("answer_unmade_file outcome=text")
+        note = TEXT_EDIT_NOTE
+    elif claims_file_sent(latest, result.answer):
         LOGGER.info("answer_unmade_file outcome=sent")
         return NOTHING_SENT_ANSWER
-    texts = [item["content"] for item in messages] + [item.content for item in pictures]
+    texts = [item["content"] for item in messages]
+    known = [as_read(item) for item in (*pictures, *files, *attachments)]
+    texts += [item.text for item in known]
+    texts += [item.name for item in (*files, *attachments, *known[len(pictures) :])]
     if not offers_unknown_file(result.answer, texts):
-        return None
+        return result.answer.rstrip() + note if note else None
     answer = ""
     try:
         completion, _ = await service.inference.complete(
             plain_messages(messages), **agent_answer_options(options, result)
         )
-        answer = completion_text(completion)
+        answer, _ = own_words(
+            completion_text(completion), messages, options, result.observations
+        )
     except Exception as error:
         LOGGER.warning("answer_unmade_file_retry_failed type=%s", type(error).__name__)
     clean = bool(answer.strip()) and not offers_unknown_file(answer, texts)
@@ -3834,11 +4791,12 @@ def agent_answer_options(turn, agent):
     slot as required evidence, then the attachments,
     then older results in the slots left. The composer fits blocks in list order, so large
     attachments can never push out the latest result; when it does not fit, the answer takes a
-    smaller level and then a shorter result. With no slot left the turn is refused
-    (tool_evidence_full).
+    smaller level and then a shorter result. The block of earlier files comes last: it is the
+    first to give way and is never ``wanted`` (ADR-252).
     """
     note = {"note": WINDOW_FULL_NOTE} if getattr(agent, "window_full", False) else {}
-    attachments, pictures = split_earlier_pictures(turn.get("evidence") or ())
+    others, files = split_earlier_files(turn.get("evidence") or ())
+    attachments, pictures = split_earlier_pictures(others)
     plain = turn
     if getattr(agent, "exit", "answer") != "answer":
         wanted = tuple(range(len(attachments)))
@@ -3852,9 +4810,9 @@ def agent_answer_options(turn, agent):
     results = [item for item in agent.observations if item.state in ANSWER_STATES]
     if not results:
         return plain
-    room = EVIDENCE_SLOTS - len(attachments)
-    if room < 1:
-        raise HarnessError("tool_evidence_full", 409)
+    # Four blocks together, as before ADR-252; from four files on the results get their own.
+    room = RESULT_SLOTS - len(attachments)
+    room = room if room > 0 else RESULT_SLOTS
     kept = results[-room:]
     evidence = [
         observation_evidence(kept[-1]),
@@ -3862,7 +4820,11 @@ def agent_answer_options(turn, agent):
         *(observation_evidence(item) for item in kept[:-1]),
     ]
     # Earlier pictures come last: they may not matter to this question, the results do.
-    evidence.extend(pictures[: EVIDENCE_SLOTS - len(evidence)])
+    evidence.extend(pictures[: max(room - len(kept), 0)])
+    evidence.extend(files)
+    named = dict(zip(turn.get("evidence") or (), turn.get("attachments") or ()))
+    if named:
+        turn = {**turn, "attachments": [named.get(raw, raw) for raw in evidence]}
     return {
         **turn,
         "evidence": evidence,
@@ -3966,10 +4928,10 @@ def file_edit_command(body, request, service, owner=None):
 
     A routed turn always reaches the loop with at least one mounted file. When it cannot,
     /edit-docx keeps the old engine (which gives its own finite refusal) and the other
-    commands are refused: four attachments leave no evidence slot (tool_evidence_full),
-    a named file that is not the owner's kept upload is edit_file_not_found (an unquoted
-    name only when no other file is mounted, as it may start the request), and no file at
-    all is edit_source_required. None of them silently becomes a plain answer.
+    commands are refused: a named file that is not the owner's kept upload is
+    edit_file_not_found (an unquoted name only when no other file is mounted, as it may start
+    the request), and no file at all is edit_source_required. None of them silently becomes a
+    plain answer.
     """
     messages = getattr(body, "messages", None) or ()
     if not messages or messages[-1].role != "user":
@@ -3992,8 +4954,6 @@ def file_edit_command(body, request, service, owner=None):
             return False
         raise HarnessError(code, status)
 
-    if len(getattr(body, "attachments", ()) or ()) >= EVIDENCE_SLOTS:
-        return refuse("tool_evidence_full", 409)
     reference, kind = file_edit_reference(match[2])
     named, missing = (), False
     if reference is not None:
@@ -4026,8 +4986,8 @@ def file_edit_command(body, request, service, owner=None):
 def tool_turn(body, request, service, owner=None):
     """Parse an explicit /tool turn and check before admission that it may run (ADR-202 D8).
 
-    Returns (None, None) for an ordinary turn. The tool takes one of the composer's four
-    evidence slots, so a turn that already carries four attachments is refused.
+    Returns (None, None) for an ordinary turn. The tool's result has a place of its own beside
+    the ten files a message may carry.
     """
     if file_edit_command(body, request, service, owner):
         return None, None
@@ -4047,13 +5007,9 @@ def tool_turn(body, request, service, owner=None):
             service.profile,
         )
         raise HarnessError("tools_not_authorized_for_profile", 403)
-    if len(body.attachments) >= 4:
-        raise HarnessError("tool_evidence_full", 409)
     # The creation tools write their plan from the same attachments the answer will see.
-    # An earlier picture is text only: it names no file to edit.
-    call.evidence = tuple(
-        attachment_evidence(item) for item in body.attachments
-    ) or tuple(earlier_evidence(earlier_pictures(body)))
+    # An earlier picture or file is text only: it names no file to edit.
+    call.evidence = tuple(turn_evidence(body))
     call.attachments = tuple(item.name for item in body.attachments)
     call.attachment_ids = tuple(item.file_id for item in body.attachments)
     return call, tools
@@ -4064,10 +5020,12 @@ def with_tool_evidence(options, outcome):
 
     The answer must see it, so composition fails with tool_evidence_omitted rather than drop it.
     """
+    named = options.get("attachments")
     return {
         **options,
         "evidence": [outcome.evidence, *options.get("evidence", [])],
         "required_evidence": (0,),
+        **({"attachments": [outcome.evidence, *named]} if named else {}),
     }
 
 
@@ -4112,6 +5070,7 @@ async def chat(body: ChatInput, request: Request):
         return await chat_stream(body, request)
     owner, service = await owner_service(request)
     require_current_binding()
+    await ready_files(request, owner, body)
     options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service, owner)
     await queue_project_index(request, owner, body)
@@ -4179,11 +5138,13 @@ async def answer_chat(
         async with asyncio.timeout(seconds) as bound:
             try:
                 turn = with_host_clock(options)
+                if call is None:
+                    await settle_courtesy(body, service, turn)
                 wanted = await pictures_to_look_at(body, service, request, call)
                 if wanted:
                     asked = body
                     body = await with_looked_at(body, owner, service, request, wanted)
-                    turn["evidence"] = turn_evidence(body)
+                    turn.update(evidence_options(body))
                     if body is not asked:
                         turn = picture_look.with_rule(turn)
                 if agent_turn(service, body, call):
@@ -4216,7 +5177,9 @@ async def answer_chat(
                             [message.model_dump() for message in body.messages],
                             **final,
                         )
-                        result = await clean_completion(service, body, final, result)
+                        result = await clean_completion(
+                            service, body, final, result, nothing_run(agent)
+                        )
                         sources = link_sources(
                             agent, [message.model_dump() for message in body.messages]
                         )
@@ -4238,7 +5201,7 @@ async def answer_chat(
                         )
                         result = with_completion_text(result, decision.text)
                         host_event = host_answer_event(
-                            decision.policy, plan[0], decision.notice
+                            decision.policy, plan[0], decision.notice, decision.cause
                         )
                     else:
                         notice = file_notice(agent, completion_text(result))
@@ -4254,7 +5217,8 @@ async def answer_chat(
                         len(agent.steps),
                         agent.decision,
                     )
-                    context = {**(context or {}), "agent_steps": agent.steps}
+                    context = with_earlier_unread(context or {}, body, agent)
+                    context = {**context, "agent_steps": agent.steps}
                     if agent.decision != "answer":
                         # Visible, not silent: the loop stopped without a finished decision.
                         context["agent_decision"] = agent.decision
@@ -4292,6 +5256,7 @@ async def answer_chat(
                         **turn,
                     )
                     result = await clean_completion(service, body, turn, result)
+                    context = with_earlier_unread(context, body)
                 result = with_host_addition(result, host_addition(request))
                 authorize_skill(service, owner, body, installed)
             finally:
@@ -4373,14 +5338,15 @@ def with_completion_text(result, text):
     return {**result, "choices": [choice, *result["choices"][1:]]}
 
 
-async def clean_completion(service, body, options, result):
-    """The /chat completion with its stray East Asian words rewritten."""
+async def clean_completion(service, body, options, result, ending=NOTHING_RUN):
+    """The /chat completion without result frames of the model and stray words."""
     text = completion_text(result)
     clean = await clean_completion_text(
         service.inference,
         [message.model_dump() for message in body.messages],
         options,
         text,
+        ending,
     )
     return result if clean == text else with_completion_text(result, clean)
 
@@ -4435,7 +5401,6 @@ STREAM_MESSAGES = {
     "tool_unavailable": "The tool is not available in this process.",
     "tool_failed": "The tool could not complete.",
     "tool_evidence_omitted": "The tool result does not fit the model context.",
-    "tool_evidence_full": "Four attachments leave no room for the tool result.",
     "agent_answer_invalid": "The model returned an empty answer.",
     "compact_policy_conflict": "A summary cannot be combined with a history policy.",
     "compact_invalid": "The stored conversation summary is invalid.",
@@ -4477,7 +5442,6 @@ AGENT_STREAM_CODES = frozenset(
         "approval_required",
         "agent_unavailable",
         "tools_not_authorized_for_profile",
-        "tool_evidence_full",
         # A memory.remember call or proposal the host could not save or create.
         "approval_unavailable",
         "approval_capacity",
@@ -4549,8 +5513,8 @@ AGENT_EVENTS_END = object()
 CONTEXT_FRAME = b"event: context\ndata: "
 
 
-def with_agent_decision(chunk, decision):
-    """Add ``agent_decision`` to the product stream's context frame; other frames pass unchanged."""
+def with_context(chunk, change):
+    """The product stream's context frame after ``change``; other frames pass unchanged."""
     if not isinstance(chunk, bytes) or not chunk.startswith(CONTEXT_FRAME):
         return chunk
     try:
@@ -4559,7 +5523,19 @@ def with_agent_decision(chunk, decision):
         return chunk
     if not isinstance(payload, dict):
         return chunk
-    return chat_tools.sse({**payload, "agent_decision": decision}, event="context")
+    return chat_tools.sse(change(payload), event="context")
+
+
+def with_agent_decision(chunk, decision):
+    """Add ``agent_decision`` to the product stream's context frame."""
+    return with_context(chunk, lambda context: {**context, "agent_decision": decision})
+
+
+def with_earlier_told(chunk, body, agent=None):
+    """The context frame with the earlier files to tell the user of (ADR-252)."""
+    if not (earlier_files(body) or getattr(agent, "searched_files", None)):
+        return chunk
+    return with_context(chunk, lambda item: with_earlier_unread(item, body, agent))
 
 
 async def cut_answer(text):
@@ -4577,7 +5553,7 @@ def answer_source(body, service, final, agent):
     if body.preset == "fast" and getattr(agent, "cut_text", False):
         return cut_answer(agent.answer)
     messages = [message.model_dump() for message in body.messages]
-    return answer_stream(service.inference, messages, final)
+    return answer_stream(service.inference, messages, final, nothing_run(agent))
 
 
 async def agent_frames(body, owner, service, turn, request, installed, holder=None):
@@ -4632,7 +5608,9 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
                 decision = guarded_answer(agent, agent.answer, plan[0])
                 frames = host_text_frames(
                     decision.text,
-                    host_answer_event(decision.policy, plan[0], decision.notice),
+                    host_answer_event(
+                        decision.policy, plan[0], decision.notice, decision.cause
+                    ),
                 )
             else:
                 frames = [
@@ -4684,9 +5662,12 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
                         )
                     yield chunk
             return
-        # ADR-222 §10: on a turn that ran code.run the streamed answer is kept, so the
-        # file-claim guard can append its notice before [DONE].
-        guarded = turn_files(getattr(agent, "observations", ())).ran
+        # ADR-222 §10: on a turn that ran code.run or owes a chart the streamed answer is
+        # kept, so the file-claim guard can append its notice before [DONE].
+        guarded = (
+            turn_files(getattr(agent, "observations", ())).ran
+            or getattr(agent, "chart_missing", False) is True
+        )
         written = []
         async with contextlib.aclosing(
             linkless_frames(
@@ -4728,52 +5709,14 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             task.exception()
 
 
-ERROR_FRAME = b"event: error\n"
-
-
-async def linkless_frames(stream, agent, messages):
+def linkless_frames(stream, agent, messages):
     """The answer stream without the links the model invented for the turn's file.
 
     The loop's own answer is cleaned in ``run_agent_registry``; this is the second call that
-    writes the answer, for example after a program failed. Other frames pass unchanged, and
-    held text goes out before the finish, an error or [DONE].
+    writes the answer, for example after a program failed.
     """
     sources = link_sources(agent, messages)
-    links = LinkStream(*sources) if sources is not None else None
-
-    def delta(text):
-        return chat_tools.sse({"choices": [{"delta": {"content": text}}]})
-
-    async with contextlib.aclosing(stream) as chunks:
-        async for chunk in chunks:
-            if links is None:
-                yield chunk
-                continue
-            text = stream_delta_text(chunk)
-            ends = isinstance(chunk, (bytes, bytearray)) and (
-                b"data: [DONE]" in chunk
-                or bytes(chunk).startswith(ERROR_FRAME)
-                or re.search(rb'"finish_reason":\s*"', chunk) is not None
-            )
-            if text or ends:
-                shown = links.feed(text, last=ends)
-                if shown == text:
-                    yield chunk
-                    continue
-                if text and ends:
-                    # The last text and the finish came in one frame: keep its reason.
-                    payload = json.loads(bytes(chunk).split(b"\n\n")[0][6:])
-                    payload["choices"][0]["delta"]["content"] = shown
-                    yield chat_tools.sse(payload)
-                    continue
-                if shown:
-                    yield delta(shown)
-                if not text:
-                    yield chunk
-                continue
-            yield chunk
-        if links is not None and (rest := links.feed("", last=True)):
-            yield delta(rest)
+    return stream if sources is None else filtered_frames(stream, LinkStream(*sources))
 
 
 async def buffered_answer_frames(stream, agent, facts):
@@ -4800,7 +5743,9 @@ async def buffered_answer_frames(stream, agent, facts):
                 for frame in held:
                     yield frame
                 yield chat_tools.sse(
-                    host_answer_event(decision.policy, facts, decision.notice),
+                    host_answer_event(
+                        decision.policy, facts, decision.notice, decision.cause
+                    ),
                     event="notice",
                 )
                 yield chunk
@@ -4824,6 +5769,7 @@ async def chat_stream(body: ChatInput, request: Request):
         return await chat(body, request)
     owner, service = await owner_service(request)
     require_current_binding()
+    await ready_files(request, owner, body)
     options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service, owner)
     messages = [message.model_dump() for message in body.messages]
@@ -4874,13 +5820,15 @@ async def chat_stream(body: ChatInput, request: Request):
                     return
                 request.state.host_texts = [music_tool.host_text(outcome.result)]
                 turn = with_tool_evidence(turn, outcome)
+            else:
+                await settle_courtesy(body, service, turn)
             seen = body
             wanted = await pictures_to_look_at(body, service, request, call)
             if wanted:
                 yield chat_tools.looking_frame()
                 seen = await with_looked_at(body, owner, service, request, wanted)
                 yield chat_tools.looking_frame(done=True)
-                turn["evidence"] = turn_evidence(seen)
+                turn.update(evidence_options(seen))
                 if seen is not body:
                     turn = picture_look.with_rule(turn)
             authorize_skill(service, owner, body, installed)
@@ -4895,7 +5843,7 @@ async def chat_stream(body: ChatInput, request: Request):
                             completed = True
                             if added := host_addition(request):
                                 yield host_addition_frame(added)
-                        yield frame
+                        yield with_earlier_told(frame, body, holder.get("agent"))
                 return
             if told := file_answer(outcome):
                 # A typed /xlsx or /docx whose file came from a template (ADR-240).
@@ -4927,7 +5875,7 @@ async def chat_stream(body: ChatInput, request: Request):
                         completed = True
                         if added := host_addition(request):
                             yield host_addition_frame(added)
-                    yield chunk
+                    yield with_earlier_told(chunk, body)
         except (asyncio.CancelledError, GeneratorExit):
             LOGGER.info("product_chat_stream_cancelled owner_id=%s", owner)
             raise

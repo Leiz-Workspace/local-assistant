@@ -3,9 +3,10 @@
 Images and text go through the same sandboxed media sniff as an upload (``verify_file``) plus
 the text checks of office creation. DOCX, XLSX, PPTX and PDF outputs get the media sniff and
 then the office worker's sandboxed verify mode (no macros, OLE, embeddings, actions or external
-links; workbook formulas on the allowlist; zip caps). SVG and JSON have no upload media type,
-so they get the verify mode only. Without an office worker those six types are refused as
-unsupported. The host never parses an office package to accept it; after a refusal it only
+links; workbook formulas on the allowlist; zip caps). An edited copy may keep the links and
+chart data the user's own file has: the worker compares both (ADR-202 D13). SVG and JSON have
+no upload media type, so they get the verify mode only. Without an office worker those six
+types are refused as unsupported. The host never parses an office package to accept it; after a refusal it only
 lists the ZIP member names (``refusal_reason``) to name a finite reason for the model.
 """
 
@@ -16,24 +17,29 @@ import io
 import struct
 import tempfile
 import zipfile
+from dataclasses import replace
 
 from src.application.services.file_storage_policy import (
     DEFAULT_POLICY,
+    PLAIN_TEXT_SUFFIXES,
     StoragePolicyError,
 )
 from src.application.services.web_fetch_tasks import finish_owned, spawn_owned
 from src.infrastructure.artifact_store import MEDIA_BY_SUFFIX
 from src.infrastructure.office_create import OfficeWorkerError
+from src.infrastructure.office_reading import CHART_DATA
 from src.infrastructure.office_output_checks import (
     FORBIDDEN_MEMBERS,
     MAX_PARTS,
     OutputRejected,
+    verify_no_new_risk,
     decode_text,
     verify_csv_output,
     verify_markdown_output,
 )
 
-MAX_OUTPUT_FILE_BYTES = 20 * 1024 * 1024
+# As much as an upload: a copy of the largest file the app reads can be kept.
+MAX_OUTPUT_FILE_BYTES = 50 * 1024 * 1024
 VERIFY_SECONDS = 30
 # Suffixes verified here; anything else is refused.
 SNIFFED = frozenset({"png", "jpg", "jpeg", "csv", "txt", "md"})
@@ -51,8 +57,7 @@ WORKER_CODES = {
     "create_unavailable": "output_verify_unavailable",
     "create_cleanup_uncertain": "output_verify_unavailable",
 }
-# The same limits as an upload (25 MiB per file, above the 20 MiB output cap).
-OUTPUT_POLICY = DEFAULT_POLICY
+OUTPUT_POLICY = replace(DEFAULT_POLICY, max_file_bytes=MAX_OUTPUT_FILE_BYTES)
 CODES = {
     "output_type_unsupported": 415,
     "output_rejected": 422,
@@ -80,10 +85,14 @@ REASONS = frozenset(
 )
 ZIP_SUFFIXES = frozenset({"docx", "xlsx", "pptx"})
 # The media sniff's own refusal codes: only a real type mismatch is file_type_mismatch; a
-# refused content (invalid_file_content, e.g. an external hyperlink) is verification_failed.
+# refused content (invalid_file_content) is verification_failed. A link or chart data the
+# user's own file does not have is still refused here (ADR-202 D13).
 SNIFF_REASONS = {
     "file_type_mismatch": "file_type_mismatch",
     "image_format_unsupported": "file_type_mismatch",
+    "office_macro": "active_content",
+    "office_embedded_object": "active_content",
+    "office_external_link": "active_content",
 }
 SNIFF_TOO_LARGE = frozenset(
     {"image_too_large", "document_too_large", "verification_limits_exceeded"}
@@ -172,6 +181,7 @@ def package_reason(content):
     names = [item.filename.casefold() for item in entries if not item.is_dir()]
     if len(set(names)) != len(names):
         return "duplicate_part_name"
+    names = [name for name in names if not CHART_DATA.fullmatch(name)]
     if any(word in name for name in names for word in FORBIDDEN_MEMBERS):
         return "active_content"
     return None
@@ -189,15 +199,20 @@ def refusal_reason(content, suffix, fallback="verification_failed"):
     return fallback
 
 
-def sniff(content, suffix):
-    """Run the shared sandboxed verifier over the bytes, as an upload of that type would be."""
+def sniff(content, suffix, reading=False):
+    """Run the shared sandboxed verifier over the bytes, as an upload of that type would be.
+
+    ``reading``: links and chart data pass here; the worker compares them with the source.
+    """
     from src.infrastructure.file_verifier import verify_file
 
     with tempfile.TemporaryFile() as stream:
         stream.write(content)
         stream.flush()
         stream.seek(0)
-        return verify_file(stream, f"output.{suffix}", policy=OUTPUT_POLICY)
+        return verify_file(
+            stream, f"output.{suffix}", policy=OUTPUT_POLICY, reading=reading
+        )
 
 
 def text_checks(content, suffix):
@@ -232,7 +247,8 @@ async def office_checks(content, suffix, office):
     """
     if suffix in OFFICE_SNIFFED:
         async with asyncio.timeout(VERIFY_SECONDS):
-            await owned(sniff, content, suffix)
+            sources = bool(getattr(office, "inputs", ()))
+            await owned(sniff, content, suffix, sources and suffix != "pdf")
     try:
         return await office.verify(content, suffix)
     except OfficeWorkerError as error:
@@ -252,27 +268,29 @@ async def office_checks(content, suffix, office):
 
 
 class OpenCheckedOffice:
-    """An office worker whose verify also opens the file and compares it with ``inputs``.
+    """An office worker whose verify compares the file with ``inputs``, the user's own files.
 
     ADR-222 §12.9 (files layout): ``verify(content, suffix)`` keeps the call shape every
     caller and stub uses, and runs the worker's open mode (H7 unreadable, S5b no_change).
+    Without ``opens`` the inputs only say which links and chart data the file may keep.
     """
 
-    def __init__(self, office, inputs=()):
+    def __init__(self, office, inputs=(), opens=True):
         self.office = office
         self.inputs = tuple(inputs)
+        self.opens = opens
 
     async def verify(self, content, suffix):
         return await self.office.verify(
-            content, suffix, open_check=True, inputs=self.inputs
+            content, suffix, open_check=self.opens, inputs=self.inputs
         )
 
 
-def open_checked(office, inputs=()):
-    """``office`` wrapped for the open mode; None or an office without verify stays as it is."""
+def open_checked(office, inputs=(), opens=True):
+    """``office`` wrapped for the comparison; None or an office without verify stays as it is."""
     if office is None or not callable(getattr(office, "verify", None)):
         return office
-    return OpenCheckedOffice(office, inputs)
+    return OpenCheckedOffice(office, inputs, opens)
 
 
 async def verify_generated_output(
@@ -319,3 +337,44 @@ async def verify_generated_output(
             raise GeneratedOutputError("output_too_large") from None
         raise GeneratedOutputError("output_rejected", "verification_failed") from None
     return MEDIA_BY_SUFFIX[suffix], dict(checks) if isinstance(checks, dict) else {}
+
+
+async def verify_text_copy(content, suffix, source, *, office=None):
+    """Return (media_type, checks) of an edited copy of the user's own text or code file.
+
+    The copy must be sound plain text, which is all it is ever served as, and may add nothing
+    that could run beyond what the file already had (``verify_no_new_risk``). A JSON file
+    that was sound stays sound.
+    """
+    suffix = suffix.lower() if isinstance(suffix, str) else ""
+    if suffix not in PLAIN_TEXT_SUFFIXES | {"csv", "md", "txt"}:
+        raise GeneratedOutputError("output_type_unsupported")
+    if suffix in OFFICE_ONLY and office is not None:
+        try:
+            return await verify_generated_output(content, suffix, office=office)
+        except GeneratedOutputError as error:
+            if error.code != "output_rejected":
+                raise
+            try:
+                await verify_generated_output(source, suffix, office=office)
+            except GeneratedOutputError:
+                pass
+            else:
+                raise error from None
+    if type(content) is not bytes or not content:
+        raise GeneratedOutputError("output_rejected")
+    if len(content) > MAX_OUTPUT_FILE_BYTES:
+        raise GeneratedOutputError("output_too_large")
+    try:
+        async with asyncio.timeout(VERIFY_SECONDS):
+            await owned(sniff, content, suffix, True)
+            characters = await owned(verify_no_new_risk, content, source, suffix)
+    except TimeoutError:
+        raise GeneratedOutputError("output_verify_timeout") from None
+    except StoragePolicyError as error:
+        if error.code.endswith("_unavailable"):
+            raise GeneratedOutputError("output_verify_unavailable") from None
+        raise GeneratedOutputError("output_rejected", "verification_failed") from None
+    except OutputRejected:
+        raise GeneratedOutputError("output_rejected", "verification_failed") from None
+    return MEDIA_BY_SUFFIX[suffix], {"characters": characters}

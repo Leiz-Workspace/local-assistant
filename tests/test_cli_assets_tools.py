@@ -589,8 +589,8 @@ def test_a_reply_without_tool_records_is_invalid(run):
     assert code == 6 and '"invalid_server_response"' in err
 
 
-def test_attachments_are_collected_and_limited_to_three(run, tmp_path):
-    """Up to three files ride with the tool turn; a fourth is refused before any request."""
+def test_attachments_are_collected_and_limited_to_ten(run, tmp_path):
+    """Up to ten files ride with the tool turn; one more is refused before any request."""
     notes = tmp_path / "ghi-chu.md"
     notes.write_text("Ghi chú. " + INJECTION)
     server = chat_server(chat_reply([tool_record("docx", effect="A")]))
@@ -601,7 +601,9 @@ def test_attachments_are_collected_and_limited_to_three(run, tmp_path):
         {"name": "ghi-chu.md", "content": "Ghi chú. " + INJECTION}
     ]
     server = chat_server(chat_reply())
-    argv = ["docx", "x"] + [item for _ in range(4) for item in ("--attach", str(notes))]
+    argv = ["docx", "x"] + [
+        item for _ in range(11) for item in ("--attach", str(notes))
+    ]
     code, _, err = run(server, *argv)
     assert code == 2 and '"too_many_attachments"' in err and server.requests == []
 

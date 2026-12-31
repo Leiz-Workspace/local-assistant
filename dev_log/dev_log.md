@@ -10436,6 +10436,25 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Test:** 26 test mới, chạy cả khi bật và tắt tailnet; trên mã cũ 24 test trượt. Các tệp test có liên quan: 1.401 đạt, 4 bỏ qua.
 - **Hệ quả:** người dùng link tunnel không dùng giọng nói và không duyệt được việc phải dừng CORE, giống tailnet.
 
+## 2026-12-31 — Tệp ở lại cùng hội thoại, mười tệp một tin, mở thêm loại tệp (đợt 1 và 3, ADR-252)
+
+- **Yêu cầu của chủ dự án:** "Xử lý tất cả những vấn đề tôi đã nêu ra đi"; chỉ mở PR khi hết lỗi do harness, phần còn lại phải là giới hạn của model.
+- **Tệp ở lại:** chữ của tệp đi theo mọi lượt sau, bản đã sửa thay cho bản gốc. Tính toán, biểu đồ và sửa tệp dùng được tệp của tin nhắn trước.
+- **Mười tệp một tin nhắn** (trước là 4), và công cụ vẫn chạy khi gửi đủ mười tệp. Tệp dài hiện phần đầu thay vì bị bỏ; khi câu trả lời cần phần còn lại, host tự tìm trong cả tệp.
+- **Bảng tính:** host tự tính tổng, lớn nhất, nhỏ nhất, tổng theo nhãn, số lượng × đơn giá cho CSV, TSV và từng trang Excel, rồi đưa cho model.
+- **Câu trả lời:** phép tính viết ra được tính lại; không nói đã sửa khi chưa sửa; biểu đồ hỏng thì báo. Chi tiết: ADR-252 §2.9.
+- **Lỗi tìm ra ở vòng thử cuối và đã sửa:** nói không đọc được tệp dù chữ nằm trong yêu cầu; tin rằng phần đầu của nhật ký là đủ; bảng Excel có ô tổng chưa lưu kết quả thì không có dòng tính sẵn; gán nhầm tên cho mã nhân viên; biểu đồ tròn hỏng mà không báo; gợi ý cho chương trình ghi nhầm tên cột thành tên tệp.
+- **Giao diện:** dòng "phần về tệp mới… do máy chủ viết" hiện cả dưới câu trả lời không có phần nào của máy chủ; nay chỉ hiện khi có.
+- **Test (máy phát triển, từng phần 60 tệp, hai phần một lúc):**
+  - toàn bộ `tests/test_*.py` và `benchmarks/tests/test_*.py`: 29.636 đạt, 55 bỏ qua, 84 trượt. Chạy lại đúng các tệp có test trượt trên mã production `055b27f6`, cũng trong worktree không có `data/`: đúng 84 test đó trượt. Không test nào chỉ trượt ở mã mới;
+  - test trang web (`node --test tests/test_*.mjs`): 934 đạt, 0 trượt.
+- **Thử với model thật (app riêng, không phải phép đo đăng ký):** 17 hội thoại, nhiều vòng, đối chiếu với đáp án và mở lại tệp đã tạo; thêm hai hội thoại bấm trực tiếp trên trang (gửi sáu tệp một lần, sửa ghi chú rồi hỏi lại): đúng. Số liệu và phạm vi: ADR-252 §7.
+- **Còn lại:**
+  - thêm dòng vào bảng Word: thao tác nằm ở PR #405, thử lại sau khi ghép;
+  - đọc tiếp nhiều đoạn trong tệp dài: làm trên nền ADR-251 (PR #404);
+  - giới hạn của model: đếm sai "việc cần làm" trong một ghi chú, lời giải thích thừa, câu văn nhạt.
+- **Đợt 2 (PR #402)** và **luật đường dẫn (PR #403)** đã chạy trên app chính từ 17:15 và 22:15 ngày 30/12.
+
 ## 2026-12-30 — Văn phòng: báo điều tự đặt, đọc đúng ngày và số, Word dài viết từng chương
 
 - **Yêu cầu của chủ dự án:** sửa tới khi không còn lỗi do harness rồi mới mở PR.
@@ -10459,3 +10478,8 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - xóa cột, thêm bảng, thêm sheet, vẽ biểu đồ, tách trang slide đều có thao tác riêng.
   - việc chưa làm được (hiệu ứng, khóa ô, chèn logo) thì nói thẳng, không làm việc khác thay rồi báo đã xong.
   - thêm cột bảng Word, sắp xếp dòng Excel, chuyển cả mục Word, gộp trang slide, kẻ viền; trước đó hai việc chuyển mục và gộp trang làm mất nội dung.
+- **Thử bằng cuộc hội thoại nhiều lượt, trưa và chiều 31/12 (ADR-253 mục 36–55):**
+  - trang slide mới, màu theo đúng lời, viết lại một đoạn văn, ghi số liệu vào dòng trống của bảng;
+  - số người dùng nêu mà chưa ghi được thì nói rõ;
+  - xin soạn biên bản, đơn, giấy mời có mẫu riêng thì ra tệp Word;
+  - câu trả lời gọi đúng tên màu và giữ kiểu viết hoa của tiêu đề.

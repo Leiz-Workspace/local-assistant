@@ -15,7 +15,7 @@ import pytest
 
 from apps.harness import edit_plan_checks as checks
 from apps.harness import edit_plan_tool
-from apps.harness.code_tool import named_inputs
+from apps.harness.code_tool import with_mounted_names
 from apps.harness.edit_plan_tool import EditPlanError
 from src.application.services.code_intent import CodeInput
 from src.application.services.edit_plan_contract import OfficePlanError
@@ -327,16 +327,15 @@ def sandboxed(tmp_path, code, inputs=()):
     return run_code(CodePolicy(), venv, code, inputs, threading.Event())
 
 
-def test_a_program_that_names_an_input_by_id_or_without_listing_it_gets_it():
+def test_a_program_that_names_an_input_by_id_opens_its_mount():
     first = CodeInput(str(uuid4()), "Doanh thu.csv", 5, uuid4())
     other = CodeInput(str(uuid4()), "khac.csv", 5, uuid4())
     inputs = (first, other)
     for text in (first.id, f"/work/in/{first.id}", f"/work/in/{first.id}.csv"):
-        code, chosen = named_inputs(f"open('{text}')", (), inputs)
-        assert code == "open('/work/in/Doanh thu.csv')" and chosen == (first.id,)
+        code = with_mounted_names(f"open('{text}')", inputs)
+        assert code == "open('/work/in/Doanh thu.csv')"
     code = "open('Doanh thu.csv')"
-    assert named_inputs(code, (), inputs) == (code, (first.id,))
-    assert named_inputs("print(1)", (other.id,), inputs) == ("print(1)", (other.id,))
+    assert with_mounted_names(code, inputs) == code
 
 
 @requires_sandbox

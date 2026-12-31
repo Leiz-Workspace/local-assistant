@@ -26,7 +26,8 @@ NAME_CHARS = 120
 # Vietnamese text of the finite refusal reasons (generated_output.REASONS) and codes.
 REASON_TEXT = {
     "duplicate_part_name": "gói tệp có tên phần (part) bị trùng",
-    "active_content": "tệp có macro, đối tượng nhúng hoặc liên kết ngoài",
+    "active_content": "tệp có macro, đối tượng nhúng, dữ liệu biểu đồ hoặc liên kết mà tệp "
+    "gốc không có",
     "invalid_package": "tệp không phải gói Office hợp lệ",
     "formula_refused": "tệp có công thức không được phép",
     "file_type_mismatch": "nội dung tệp không khớp với đuôi tệp",
@@ -852,6 +853,96 @@ def file_claim_notice(answer, files, strict=False):
     if rule is None:
         return None
     return FileClaimNotice(rule, notice_text(rule, files), files.rejected, files.stored)
+
+
+# A chart the answer says was drawn: the making verb and the chart in one clause, either way
+# round, or the chart shown "below".
+CHART_CLAIM = re.compile(
+    r"\b(?:da|vua) (?:duoc )?(?:ve|tao|lap|dung|xuat(?! hien)|hoan thanh|hoan tat)"
+    r"(?: \S+){0,4}? (?:bieu do|do thi|chart|graph)\b"
+    r"|\b(?:bieu do|do thi)\b(?: \S+){0,6}? (?:(?:da|vua) (?:duoc )?(?:ve|tao|lap|dung|"
+    r"xuat(?! hien)|hoan thanh|san sang)|(?:o |ngay )?(?:ben |phia )?duoi(?: day)?)\b"
+    r"|\bday la (?:\S+ ){0,2}?(?:bieu do|do thi)\b"
+    r"|\b(?:drew|drawn|plotted|created|generated|made)(?: \S+){0,4}? (?:chart|graph|plot)\b"
+    r"|\b(?:chart|graph|plot)\b(?: \S+){0,4}? (?:has been|was|is) (?:drawn|created|"
+    r"generated|ready|below)\b"
+    r"|\bhere(?: is|'s) (?:the |your |a )?(?:\S+ )?(?:chart|graph|plot)\b"
+)
+# A longer sentence says the same with the chart, "đã" or "xong" and the making verb further
+# apart: "Biểu đồ … đã được vẽ xong", "Mình vẽ xong biểu đồ rồi", "đã phân tích … và vẽ biểu đồ".
+CHART_NOUN = re.compile(r"\b(?:bieu do|do thi|chart|graph|plot)\b")
+CHART_MADE = re.compile(
+    r"\b(?:ve|tao|lap|dung|xuat(?! hien)|chen|them|luu(?! y)|hoan thanh|hoan tat|hoan thien|"
+    r"trinh bay|gui)\b"
+)
+CHART_DONE = re.compile(r"\b(?:da|vua)\b(?! (?:co the|muon|yeu cau|nho|hoi|noi)\b)")
+CHART_DONE_AFTER = re.compile(r"^ ?(?:\S+ ){0,2}?(?:xong|thanh cong|hoan tat)\b")
+# "bạn có thể vẽ biểu đồ", "đủ để vẽ biểu đồ": an offer or a purpose, nothing done.
+CHART_OPEN = re.compile(
+    r"\b(?:co the|hay|muon|se|nen|can|de|neu|cach|bang cach|yeu cau)(?: \S+)?$"
+)
+CHART_TEXT = (
+    f"{NOTICE_HEAD} lượt này không có hình biểu đồ nào được tạo. Bạn có thể yêu cầu Aevra "
+    "vẽ lại."
+)
+
+
+CHART_FAILED_TEXT = (
+    f"{NOTICE_HEAD} chương trình vẽ của lượt này bị lỗi nên chưa có hình biểu đồ nào. Bạn có "
+    "thể yêu cầu Aevra vẽ lại."
+)
+FAILURE_SAID = re.compile(
+    r"\b(?:chưa|không)(?: thể)?(?: \w+){0,2} (?:vẽ|tạo|lưu|hiển thị|có (?:hình|ảnh|biểu đồ))"
+    r"|\blỗi\b|thất bại|could not|couldn['’]t|can(?:no|['’])t|unable|failed|\berror\b",
+    re.IGNORECASE,
+)
+
+
+def chart_failed_notice(answer):
+    """The host notice for an answer that keeps silent about a chart whose program failed.
+
+    "Tôi sẽ vẽ biểu đồ với dữ liệu này" was the whole answer, and no picture came (live
+    2026-12-31).
+    """
+    text = unicodedata.normalize("NFC", answer)
+    if FAILURE_SAID.search(text):
+        return None
+    return FileClaimNotice("chart_failed", CHART_FAILED_TEXT)
+
+
+def says_chart_made(sentence):
+    """True when a sentence tells that a chart is made, wherever its words stand."""
+    if sentence.endswith("?") or CHART_NOUN.search(sentence) is None:
+        return False
+    for match in CHART_MADE.finditer(sentence):
+        before = sentence[: match.start()].rstrip()
+        if negated(sentence, match.start()) or CHART_OPEN.search(before):
+            continue
+        if CHART_DONE.search(before) or CHART_DONE_AFTER.match(sentence[match.end() :]):
+            return True
+    return False
+
+
+def chart_claim_notice(answer):
+    """The host notice when the answer says that a chart was drawn, else None.
+
+    Only for a turn whose request was a chart and which stored no file at all.
+    """
+    for part in sentences(strict_text(answer)):
+        text = unquoted(part)
+        if EARLIER.search(text):
+            continue
+        for clause in clauses(text):
+            match = CHART_CLAIM.search(clause)
+            if (
+                match is not None
+                and not clause_failure(clause)
+                and not negated(clause, match.start())
+            ):
+                return FileClaimNotice("chart_not_made", CHART_TEXT)
+        if says_chart_made(affirmed(part)):
+            return FileClaimNotice("chart_not_made", CHART_TEXT)
+    return None
 
 
 def claims_name(sentence, name):

@@ -27,6 +27,12 @@ import {
   uploadTooLargeText,
 } from "../apps/harness/static/aevra/limits.js";
 
+/** The counts of classifyOmitted; the names have their own test. */
+function counts(...args) {
+  const { omitted, duplicates } = classifyOmitted(...args);
+  return { omitted, duplicates };
+}
+
 function file(name, length) {
   return { name, content: "x".repeat(length) };
 }
@@ -40,8 +46,9 @@ test("attaches a long paste that fits every limit", () => {
   assert.equal(pastePlacement({ attachments: [], text: "a".repeat(5000) }), "attach");
 });
 
-test("pastes inline when four files are already attached", () => {
-  const attachments = [1, 2, 3, 4].map((index) => file(`f${index}.txt`, 10));
+test("pastes inline when ten files are already attached", () => {
+  const attachments = Array.from({ length: 10 }, (_, index) => file(`f${index}.txt`, 10));
+  assert.equal(pastePlacement({ attachments: attachments.slice(1), text: "a".repeat(5000) }), "attach");
   assert.equal(pastePlacement({ attachments, text: "a".repeat(5000) }), "inline");
 });
 
@@ -88,11 +95,23 @@ test("pastes text with a NUL character inline because a file with it would be re
 test("counts a duplicate only when its first copy reached the model", () => {
   const attachments = [{ name: "a.txt", content: "same" }, { name: "a.txt", content: "same" }, { name: "b.txt", content: "big" }];
   const sentOnce = { included_evidence: [0], omitted_evidence: [{ index: 1, reason: "duplicate_evidence" }, { index: 2, reason: "token_budget" }] };
-  assert.deepEqual(classifyOmitted(sentOnce, attachments), { omitted: 1, duplicates: 1 });
+  assert.deepEqual(counts(sentOnce, attachments), { omitted: 1, duplicates: 1 });
   const neverSent = { included_evidence: [2], omitted_evidence: [{ index: 0, reason: "token_budget" }, { index: 1, reason: "duplicate_evidence" }] };
-  assert.deepEqual(classifyOmitted(neverSent, attachments), { omitted: 2, duplicates: 0 });
-  assert.deepEqual(classifyOmitted(null, attachments), { omitted: 0, duplicates: 0 });
-  assert.deepEqual(classifyOmitted({ omitted_evidence: [{ index: 9, reason: "duplicate_evidence" }] }, attachments), { omitted: 1, duplicates: 0 });
+  assert.deepEqual(counts(neverSent, attachments), { omitted: 2, duplicates: 0 });
+  assert.deepEqual(counts(null, attachments), { omitted: 0, duplicates: 0 });
+  assert.deepEqual(counts({ omitted_evidence: [{ index: 9, reason: "duplicate_evidence" }] }, attachments), { omitted: 1, duplicates: 0 });
+});
+
+test("names each attachment the model did not receive once", () => {
+  const attachments = [{ name: "a.pdf", content: "1" }, { name: "b.txt", content: "2" }, { name: "b.txt", content: "2" }];
+  const omitted = (index, reason = "token_budget") => ({ index, reason });
+  assert.deepEqual(classifyOmitted({ included_evidence: [1], omitted_evidence: [omitted(0), omitted(2, "duplicate_evidence")] }, attachments).names, ["a.pdf"]);
+  assert.deepEqual(classifyOmitted({ omitted_evidence: [omitted(0), omitted(1), omitted(2, "duplicate_evidence")] }, attachments).names, ["a.pdf", "b.txt"]);
+  // Tool and agent turns shift the indices; a tool result or an unknown index has no file name.
+  const layout = { toolSlot: true, olderResults: true };
+  assert.deepEqual(classifyOmitted({ omitted_evidence: [omitted(0), omitted(1), omitted(4)] }, attachments, layout).names, ["a.pdf"]);
+  assert.deepEqual(classifyOmitted({ omitted_evidence: [omitted(9), null, {}] }, attachments).names, []);
+  assert.deepEqual(classifyOmitted(null, attachments).names, []);
 });
 
 test("keeps the saved threshold for blank or invalid input", () => {
@@ -175,16 +194,18 @@ test("allows a document kind only when /status says so", () => {
   assert.equal(documentAllowed("text", null), false);
 });
 
-test("sends only long Markdown and CSV to the server", () => {
+test("every text and code file may go to the server, to be kept or cut", () => {
   assert.equal(serverTextFile({ name: "notes.MD" }), true);
   assert.equal(serverTextFile({ name: "data.csv" }), true);
-  assert.equal(serverTextFile({ name: "app.py" }), false);
+  for (const name of ["app.py", "a.txt", "a.LOG", "a.json", "a.tsv", "a.html"]) assert.equal(serverTextFile({ name }), true, name);
+  for (const name of ["Dockerfile", "a.svg", "a.docx", "a.zip"]) assert.equal(serverTextFile({ name }), false, name);
   assert.equal(serverTextFile(null), false);
 });
 
 test("keeps Office and text suffixes in upload names", () => {
   assert.equal(safeUploadName("Báo cáo:quý.docx"), "Báo cáo_quý.docx".normalize("NFC"));
   assert.equal(safeUploadName("data.csv"), "data.csv");
+  assert.equal(safeUploadName("nhật ký: 01.LOG", "text/plain"), "nhật ký_ 01.log".normalize("NFC"));
   assert.equal(safeUploadName("deck", "application/vnd.openxmlformats-officedocument.presentationml.presentation"), "deck.pptx");
 });
 
@@ -197,6 +218,10 @@ test("explains a cut deck, workbook or text by its own unit", () => {
   assert.equal(
     longDocumentText("a.md", { truncated: true, unit: "document", included_pages: [1], page_count: 1 }),
     "a.md: tệp dài nên lượt này chỉ gồm phần đầu (tối đa 64 KB chữ mỗi tệp). Muốn hỏi phần sau, hãy chép riêng phần đó.",
+  );
+  assert.equal(
+    longDocumentText("a.log", { truncated: true, unit: "document", file_id: "0b0f7a52-3c3e-4c1f-9a43-6f7c1d2e9a10" }),
+    "a.log: tệp dài nên lượt này chỉ gồm phần đầu (tối đa 64 KB chữ mỗi tệp). Tệp vẫn được lưu nguyên: muốn hỏi phần sau, hãy nói rõ cần tìm gì hoặc dòng nào.",
   );
 });
 
@@ -305,11 +330,11 @@ test("refuses empty, malformed or per-file oversized extractions", () => {
 test("on a tool turn evidence slot 0 is the tool result, so attachment indices shift by one", () => {
   const attachments = [{ name: "a.txt", content: "same" }, { name: "a.txt", content: "same" }, { name: "b.txt", content: "big" }];
   const context = { included_evidence: [0, 1], omitted_evidence: [{ index: 2, reason: "duplicate_evidence" }, { index: 3, reason: "token_budget" }] };
-  assert.deepEqual(classifyOmitted(context, attachments, { toolSlot: true }), { omitted: 1, duplicates: 1 });
+  assert.deepEqual(counts(context, attachments, { toolSlot: true }), { omitted: 1, duplicates: 1 });
   // Without the shift the same report would blame the wrong files.
-  assert.deepEqual(classifyOmitted(context, attachments), { omitted: 2, duplicates: 0 });
+  assert.deepEqual(counts(context, attachments), { omitted: 2, duplicates: 0 });
   // Slot 0 is never counted as a left-out attachment (the server fails such a turn instead).
-  assert.deepEqual(classifyOmitted({ omitted_evidence: [{ index: 0, reason: "token_budget" }] }, attachments, { toolSlot: true }), { omitted: 0, duplicates: 0 });
+  assert.deepEqual(counts({ omitted_evidence: [{ index: 0, reason: "token_budget" }] }, attachments, { toolSlot: true }), { omitted: 0, duplicates: 0 });
 });
 
 test("the evidence layout follows the turn: tool slot, agent results or attachments only", () => {
@@ -331,27 +356,27 @@ test("on an agent turn dropped older results are not counted as attachments", ()
   const one = [{ name: "a.txt", content: "alpha" }];
   const dropped = { included_evidence: [0, 1], omitted_evidence: [{ index: 2, reason: "token_budget" }, { index: 3, reason: "token_budget" }] };
   const layout = evidenceLayout({ agentSteps: [{ state: "completed" }, { state: "failed" }, { state: "completed" }] });
-  assert.deepEqual(classifyOmitted(dropped, one, layout), { omitted: 0, duplicates: 0 });
+  assert.deepEqual(counts(dropped, one, layout), { omitted: 0, duplicates: 0 });
   // The old call (no slot, no end) blamed the attachment for both results.
-  assert.deepEqual(classifyOmitted(dropped, one), { omitted: 2, duplicates: 0 });
+  assert.deepEqual(counts(dropped, one), { omitted: 2, duplicates: 0 });
   // A real attachment omission inside the attachment range is still counted.
   const lost = { included_evidence: [0, 2], omitted_evidence: [{ index: 1, reason: "token_budget" }, { index: 3, reason: "token_budget" }] };
-  assert.deepEqual(classifyOmitted(lost, [{ name: "a.txt", content: "alpha" }, { name: "b.txt", content: "beta" }], layout), { omitted: 1, duplicates: 0 });
+  assert.deepEqual(counts(lost, [{ name: "a.txt", content: "alpha" }, { name: "b.txt", content: "beta" }], layout), { omitted: 1, duplicates: 0 });
   // Without attachments every omitted index past the latest result is an older result.
-  assert.deepEqual(classifyOmitted({ omitted_evidence: [{ index: 1, reason: "token_budget" }] }, [], layout), { omitted: 0, duplicates: 0 });
+  assert.deepEqual(counts({ omitted_evidence: [{ index: 1, reason: "token_budget" }] }, [], layout), { omitted: 0, duplicates: 0 });
 });
 
 test("on an agent turn a duplicate attachment at index 2 is a duplicate", () => {
   const same = [{ name: "a.txt", content: "same" }, { name: "a.txt", content: "same" }];
   const context = { included_evidence: [0, 1, 3], omitted_evidence: [{ index: 2, reason: "duplicate_evidence" }] };
   const layout = { toolSlot: true, olderResults: true };
-  assert.deepEqual(classifyOmitted(context, same, layout), { omitted: 0, duplicates: 1 });
-  assert.deepEqual(classifyOmitted(context, same), { omitted: 1, duplicates: 0 });
+  assert.deepEqual(counts(context, same, layout), { omitted: 0, duplicates: 1 });
+  assert.deepEqual(counts(context, same), { omitted: 1, duplicates: 0 });
   // A duplicate whose first copy did not reach the model is still a left-out attachment.
   const firstLost = { included_evidence: [0], omitted_evidence: [{ index: 1, reason: "token_budget" }, { index: 2, reason: "duplicate_evidence" }] };
-  assert.deepEqual(classifyOmitted(firstLost, same, layout), { omitted: 2, duplicates: 0 });
+  assert.deepEqual(counts(firstLost, same, layout), { omitted: 2, duplicates: 0 });
   // Slot 0 (the required latest result) is never an attachment.
-  assert.deepEqual(classifyOmitted({ omitted_evidence: [{ index: 0, reason: "token_budget" }] }, same, layout), { omitted: 0, duplicates: 0 });
+  assert.deepEqual(counts({ omitted_evidence: [{ index: 0, reason: "token_budget" }] }, same, layout), { omitted: 0, duplicates: 0 });
 });
 
 test("a kept upload id rides with its attachment only when it is a UUID", () => {

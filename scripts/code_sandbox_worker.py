@@ -23,7 +23,7 @@ IN = "/work/in"
 CHART = "bieu-do"
 MAX_OUT_ENTRIES = 64
 MAX_OUTPUT_FILES = 4
-MAX_OUTPUT_FILE_BYTES = 20 * 1024 * 1024
+MAX_OUTPUT_FILE_BYTES = 50 * 1024 * 1024
 CHUNK = 1 << 16
 
 
@@ -81,10 +81,11 @@ def host_input(name, device):
         return False
 
 
-def collect(results):
+def collect(results, opened=None):
     """Frame at most MAX_OUTPUT_FILES regular files of OUT onto the results descriptor.
 
     Host inputs bound read-only into OUT (the files layout) are not outputs and not counted.
+    ``opened`` (data layout) are the names of the inputs the program opened.
     """
     skipped = 0
     try:
@@ -113,7 +114,10 @@ def collect(results):
         write_all(results, header.encode("ascii") + b"\n")
         write_all(results, data)
         kept += 1
-    write_all(results, json.dumps({"end": True, "skipped": skipped}).encode() + b"\n")
+    end = {"end": True, "skipped": skipped}
+    if opened is not None:
+        end["opened"] = sorted(tuple(opened))
+    write_all(results, json.dumps(end).encode() + b"\n")
 
 
 def link_inputs():
@@ -123,6 +127,27 @@ def link_inputs():
             os.symlink(os.path.join(IN, name), os.path.join(WORK, name))
         except OSError:
             continue
+
+
+def watched_inputs():
+    """A set that gets the name of every input the program opens, by any path or library."""
+    opened, names = set(), frozenset(os.listdir(IN))
+
+    def heard(event, args):
+        """Note one ``open`` audit event; it must never stop the program."""
+        if event != "open":
+            return
+        try:
+            path = os.fsdecode(args[0])
+            if os.path.basename(path) in names:
+                folder, name = os.path.split(os.path.realpath(path))
+                if folder == IN:
+                    opened.add(name)
+        except Exception:
+            return
+
+    sys.addaudithook(heard)
+    return opened
 
 
 def keep_work_files():
@@ -346,8 +371,13 @@ def main(argv):
         sys.path.append(LIB)
     # The files layout starts in OUT and already has its inputs and outputs there.
     data_layout = os.getcwd() == WORK
+    opened = None
     if data_layout:
         quietly(link_inputs)
+        try:
+            opened = watched_inputs()
+        except OSError:
+            pass
         sys.meta_path.insert(0, ChartHook())
     status = 0
     try:
@@ -379,7 +409,7 @@ def main(argv):
             if status == 0:
                 quietly(keep_figures)
         try:
-            collect(results)
+            collect(results, opened)
         except BaseException:
             pass
     return status
