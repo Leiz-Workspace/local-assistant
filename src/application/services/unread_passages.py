@@ -36,29 +36,28 @@ _BREAKS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]")
 _NUMBERED = re.compile(r"(?m)^\[\d{1,9}\] ")
 
 
-def parts_gone(old, new):
-    """The parts of a line that its cleaned form lacks; the whole line when that is unclear."""
-    parts, place = [], 0
+def _spans_gone(old, new):
+    """(start, end) of the parts of a line its cleaned form lacks; all of it when unclear."""
+    spans, place = [], 0
     for kept in new.split(OMITTED):
         kept = kept.strip()
         if not kept:
             continue
         found = old.find(kept, place)
         if found < 0:
-            return [old]
-        parts.append(old[place:found])
+            return [(0, len(old))]
+        spans.append((place, found))
         place = found + len(kept)
-    parts = [part for part in (*parts, old[place:]) if part.strip(" \t|")]
-    return parts or [old]
+    spans = [(a, b) for a, b in (*spans, (place, len(old))) if old[a:b].strip(" \t|")]
+    return spans or [(0, len(old))]
 
 
 def window_without(shown, line, clean):
     """``shown``, a part of ``line`` with its spaces closed up, without what ``clean`` lacks."""
     line, spans = " ".join(line.split()), []
     start = line.find(shown)
-    for part in parts_gone(line, " ".join(clean.split())):
-        at = line.find(part) - start
-        first, last = max(at, 0), min(at + len(part), len(shown))
+    for first, last in _spans_gone(line, " ".join(clean.split())):
+        first, last = max(first - start, 0), min(last - start, len(shown))
         if first < last and shown[first:last].strip():
             spans.append((first, last))
     for first, last in sorted(spans, reverse=True):
@@ -72,7 +71,7 @@ def changed(before, after):
     for number, (old, new) in enumerate(zip(before, after)):
         if old == new or not old.strip():
             continue
-        parts = parts_gone(old, new)
+        parts = [old[start:end] for start, end in _spans_gone(old, new)]
         # The passage goes on when the line before it was lost to its end, this from its start.
         goes_on = last is not None and not any(
             line.strip() for line in before[last + 1 : number]

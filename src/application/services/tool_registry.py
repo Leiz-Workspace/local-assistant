@@ -745,6 +745,8 @@ CUT_NOTE = (
 )
 
 
+# So much of a sentence at the end of a line is known as the start of it.
+SENTENCE_PIECE = 8
 _LABEL = re.compile(r"\[(?:[a-z]+:)?(\d{1,9})\] ?")
 # What a search puts at the ends of a part of a long line; a mark of hidden text may stand first.
 _CUT_ENDS = re.compile(r"^((?:[^\w\s]{1,12})?)…|…$")
@@ -1186,10 +1188,14 @@ class ToolRegistry:
     @staticmethod
     def _without_sentences(line, lost):
         """A line of a file that is one paragraph, without the sentences the message lacks."""
-        if not all(sentence in line for sentence in lost):
-            return OMITTED
         for sentence in lost:
             line = line.replace(sentence, OMITTED)
+            # A sentence may go across two pieces of a long line.
+            for size in range(len(sentence) - 1, SENTENCE_PIECE - 1, -1):
+                if line.endswith(sentence[:size]):
+                    line = line[:-size] + OMITTED
+                elif line.startswith(sentence[-size:]):
+                    line = OMITTED + line[size:]
         return line
 
     async def _clean_result(self, result, file_id):

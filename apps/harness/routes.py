@@ -2474,14 +2474,12 @@ async def settle_orders(body, service, request, turn, call=None):
     notes = earlier_notes(body)
     # "Viết tiếp" brings the files of the question again.
     new = 0 if latest_text(body).strip() == CONTINUE_TEXT else len(body.attachments)
-    gone, told = [], []
+    gone, told, names = [], [], {}
+    for name in sorted(ordering):
+        names[name] = unique_work_name(name_without_orders(name), {*names.values()})
     for place, (item, file, checked) in enumerate(zip(items, read, found)):
         item._whole = checked.whole
-        for name in named[place] & ordering:
-            kind = name.rpartition(".")[2]
-            item._called[name] = (
-                f"file.{kind}" if kind.isalnum() and len(kind) < 6 else "file"
-            )
+        item._called = {name: names[name] for name in named[place] & ordering}
         if not checked.gone:
             continue
         item._safe = checked.text
@@ -2494,10 +2492,10 @@ async def settle_orders(body, service, request, turn, call=None):
             # Of a file sent again by the page the user has read them once.
             if place < new or not unread_passages.shown_in(passage, notes)
         ]
-    if gone:
+    if gone or ordering:
         for item in items:
-            if sums := getattr(item, "_sums", ""):
-                item._sums = attached_orders.without_sums(sums, gone)
+            # The line on several tables says their names.
+            item._sums = attached_orders.without_sums(item._sums, [*gone, *ordering])
     state = request.state
     state.attached_gone, state.attached_unread = gone, told
     state.attached_partly = [f.name for f, c in zip(read, found) if c.partly]
@@ -2509,6 +2507,12 @@ async def settle_orders(body, service, request, turn, call=None):
         turn.update(evidence_options(body))
         if call is not None:
             call.evidence = tuple(turn_evidence(body))
+
+
+def name_without_orders(name):
+    """What a file is called for the model when its own name gives an order."""
+    kind = name.rpartition(".")[2]
+    return f"file.{kind}" if kind.isalnum() and len(kind) < 6 else "file.txt"
 
 
 def earlier_notes(body):
@@ -2538,6 +2542,8 @@ async def settle_read(outcome, body, service, request, turn):
         outcome.evidence.decode("utf-8", "replace"),
         (getattr(state, "attached_gone", None) or ()) if same else (),
     )
+    if file in await attached_orders.names_with_orders(service.inference, [file]):
+        text = text.replace(file, name_without_orders(file))
     outcome.evidence = text.encode("utf-8")
     state.in_english = only_english(latest_text(body))
     shown = "" if name == "kb" else file

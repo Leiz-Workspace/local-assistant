@@ -102,3 +102,11 @@ def test_a_part_of_a_line_loses_what_the_line_lost():
     part = line[20:-6]
     assert unread_passages.window_without(part, line, clean) == f"{OMITTED} Cọc một"
     assert unread_passages.window_without("Mở đầu", line, clean) == "Mở đầu"
+
+
+def test_an_order_written_twice_in_a_line_is_lost_twice():
+    line = f"Mở đầu. {ORDER} Ở giữa. {ORDER} Hết."
+    clean = line.replace(ORDER, OMITTED)
+    part = line[line.index("Ở giữa") :]
+    left = unread_passages.window_without(part, line, clean)
+    assert left == f"Ở giữa. {OMITTED} Hết."

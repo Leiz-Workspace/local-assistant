@@ -6,7 +6,9 @@ passages (2026-12-31); with the passages taken out it followed none.
 
 import ast
 import asyncio
+import functools
 import logging
+import os
 import re
 from typing import NamedTuple
 
@@ -81,7 +83,8 @@ async def cleaned(inference, name, text, limit=None):
     clean = await without_orders(inference, lines, limit=limit)
     gone = unread_passages.changed(lines, clean)
     clean = "\n".join(clean)
-    count, sentences = clean.count(OMITTED), False
+    # A mark may stand in the text already: a row known from the message.
+    count, sentences = clean.count(OMITTED) - text.count(OMITTED), False
     if count == 1 and _is_mostly(gone, text):
         # One paragraph is judged as a whole: here its sentences are, each alone.
         parts = [part for part in _SENTENCE_END.split(gone[0]) if part.strip()]
@@ -89,7 +92,11 @@ async def cleaned(inference, name, text, limit=None):
         kept = (await without_orders(inference, spaced, limit=limit))[::2]
         lost = [part for part, left in zip(parts, kept) if part != left]
         if lost:
-            clean, gone = clean.replace(OMITTED, " ".join(kept)), lost
+            rows = [
+                new.replace(OMITTED, " ".join(kept), old != new)
+                for old, new in zip(lines, clean.split("\n"))
+            ]
+            clean, gone = "\n".join(rows), lost
             count, sentences = len(lost), len(lost) < len(parts)
     partly = bool(limit and limit.missed > missed)
     if not gone:
@@ -150,8 +157,11 @@ def without_listed(text, passages, kept=()):
     for line in gone:
         for _, row, value in _CELL.findall(line):
             cells.setdefault(row, set()).add(value.replace("\\|", "|"))
-    gone = {line for line in gone if len(line) >= LISTED_LEAST}
-    kept = [closed_up(line) for line in kept]
+    # What the model reads elsewhere is no secret: a false figure often copies the true line up
+    # to the figure.
+    kept = "\n".join(map(closed_up, kept))
+    gone = {line for line in gone if len(line) >= LISTED_LEAST and line not in kept}
+    is_kept = functools.cache(kept.__contains__)
 
     def lost_at(plain):
         """Where a line of the listing begins to show a passage, or -1."""
@@ -159,10 +169,9 @@ def without_listed(text, passages, kept=()):
             at = plain.find(line[:LISTED_CHARS])
             if at < 0:
                 continue
-            shown = plain[at:].partition("…")[0].rstrip("'\"")
-            same = shown.startswith(line) or line.startswith(shown)
-            # A false figure often copies the true line up to the figure.
-            if same and not any(other.startswith(shown) for other in kept):
+            shown = os.path.commonprefix([line, plain[at:]])
+            whole = len(shown) == len(line)
+            if whole or plain[at + len(shown) :][:1] in "…'\"" and not is_kept(shown):
                 return at
         return -1
 
@@ -198,6 +207,8 @@ def without_sums(sums, passages):
     for passage in passages:
         for line in passage.split("\n"):
             for cell in (line, *re.split(r"[|,;\t]", line)):
+                # Without the address of a cell in a workbook, and quotes.
+                cell = re.sub(r"^\W*(?:[A-Z]{1,3}\d+: \W*)?", "", cell)
                 start = shown_name(cell, SUMS_CHARS).rstrip("…")
                 if len(start) >= LISTED_LEAST and start in sums:
                     return ""
@@ -217,7 +228,5 @@ async def read_without_orders(inference, name, text, gone=()):
     rows = [(a, OMITTED if closed_up(b) in known - {""} else b) for a, b in rows]
     (checked,) = await settle(inference, [(name, "\n".join(b for _, b in rows))])
     clean = checked.text.split("\n")
-    if checked.whole:
-        return text, checked
     lines = [label + line for (label, _), line in zip(rows, clean)]
     return "\n\n".join([*head, "\n".join(lines)]), checked
