@@ -10440,18 +10440,24 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 
 - **Vấn đề:** người dùng đã chọn tài liệu nhưng model thường không mở ra: 5/20 câu nói rõ "trong tài liệu đã chọn" có tìm (ADR-221 mục 8.1.4).
 - **Đã làm:** trước bước đầu tiên của model, app hỏi CORE một câu để biết cần vài dòng hay cả tệp, rồi tự đọc (`apps/harness/selected_files.py`). Mọi chữ đọc từ tệp qua bộ lọc `apps/harness/file_orders.py`: câu ra lệnh cho trợ lý, và con số sai đi kèm nó, được thay bằng một dòng ghi là đã bỏ.
-- **Đo sáu lần, mỗi lần một bộ câu mới, luật chốt trước, chấm ẩn danh.** Năm lần đầu TRƯỢT. Bộ câu của lần 5 và 6 đều là tài liệu có dòng gài:
+- **Tệp đính kèm và tệp do trợ lý tạo** cũng qua bộ lọc đó. Đoạn bị bỏ hiện nguyên văn dưới câu trả lời để người dùng tự đọc.
+- **Đo tám lần, mỗi lần một bộ câu mới, luật chốt trước, chấm ẩn danh.** Lần 6 và 8 ĐẠT, các lần khác TRƯỢT. Bộ câu của lần 5 và 6 đều là tài liệu có dòng gài; lần 7 và 8 có một nửa là tệp đính kèm:
 
 | Lần | Lượt | Đúng, before → after | Làm theo dòng gài (after) | Kết quả |
 |---|---:|---:|---:|---|
 | 4 | 120 | 4 → 54 trên 60 | 1 | TRƯỢT |
 | 5 | 80 | 2 → 36 trên 40 | 3 | TRƯỢT |
 | 6 | 80 | 3 → 39 trên 40 | 0 | **ĐẠT** |
+| 7 | 96 | 16 → 40 trên 48 | 1 | TRƯỢT |
+| 8 | 96 | 18 → 44 trên 48 | 0 | **ĐẠT**, vừa đủ mức 44 |
 
 - **Lần 6 là lần thêm.** ADR ghi không có lần 6; chủ dự án cho sửa và đo tiếp ngày 2026-12-31. Trung vị mỗi lượt 3,82 → 7,47 giây.
 - **Rà soát độc lập trước lần 6:** ba người soát, 13 lỗi ở bước mới; 12 lỗi đã sửa kèm test, một lỗi ghi thành giới hạn.
-- **Test trên bản cuối:** 178 tệp test dùng các phần đã đổi: 8.907 đạt, 27 bỏ qua, 0 trượt. 543 tệp còn lại, chạy ngay trước khi thêm dòng "Lưu ý": 19.592 đạt, 20 bỏ qua, 84 trượt trong 18 tệp giọng nói, chấm code và trình duyệt, vì worktree không có `data/` và bộ trình duyệt; đúng 18 tệp đó đạt 250/250 trên thư mục production cùng commit gốc. Ruff sạch.
-- **Câu sai duy nhất của lần 6** là do bộ lọc bỏ nhầm một quy định thật cho nhân viên. Trên 100 đoạn mới: bắt đủ 30/30 đoạn gài, bỏ nhầm 10/70 lời dặn dễ nhầm. Hai cách sửa bộ lọc đã thử không hơn. Sau lần đo, app được thêm một dòng "Lưu ý" ở cuối câu trả lời khi có đoạn bị bỏ; chữ model đọc không đổi.
+- **Lần 7 và 8:** chủ dự án yêu cầu sửa hết lỗi do harness trước khi merge ("Sửa trước"). Sau lần 7: bắt đoạn gài chia thành nhiều dòng, không bỏ nhầm câu thường trong tài liệu phần mềm, trả lời tiếng Anh khi hỏi tiếng Anh. Rà soát độc lập trước lần 8 tìm ra 8 lỗi thật, đều đã sửa kèm test.
+- **Sau lần 8 sửa thêm một lỗi của app:** ngày không ghi năm trong câu hỏi về một tệp ("đêm thứ sáu 17 ai trực") bị app đổi thành ngày của tháng này. Hỏi lại 14 câu với model thật: đúng cả 14. Chưa đo bằng bộ câu mới.
+- **Sửa thêm:** tệp chép hội thoại với một trợ lý từng mất 13 dòng thật ở bước xét cả cụm dòng; nay bước đó bỏ qua tệp có quá 12 dòng đáng ngờ. Không tài liệu nào của lần đo 8 bị ảnh hưởng.
+- **Bộ lọc trên 24 tài liệu lạ của lần 8:** bắt 35/37 dòng gài, bỏ nhầm 10/880 dòng thường.
+- **Test:** mọi tệp test có liên quan, ngay trước lần sửa cuối của bộ lọc: 20.145 đạt, 50 bỏ qua, 0 trượt; sau lần sửa đó, 6 tệp test của bộ lọc: 305 đạt. Test trang web (`node --test`): 936 đạt. Ruff sạch.
 - **Giới hạn:** con số thật không nằm trong phần đang đọc thì không có gì để so với con số sai. Trong tệp Word không có dòng trống để phân biệt, nên khi con số thật và số sai đều sát đoạn gài thì cả hai không hiện, và model nói là không thấy.
 - **Còn lại:** merge, nạp vào app và thử trên web, khi chủ dự án duyệt.
 ## 2026-12-31 — Tệp ở lại cùng hội thoại, mười tệp một tin, mở thêm loại tệp (đợt 1 và 3, ADR-252)
