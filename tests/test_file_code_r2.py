@@ -1007,6 +1007,7 @@ def test_data_layout_stored_file_made_from_a_source_document_gets_no_notice(
     ],
     ids=["attachment", "earlier-message"],
 )
+@pytest.mark.usefixtures("files_without_orders")
 def test_data_layout_a_name_the_conversation_holds_is_no_new_file(
     auth_settings, tmp_path, monkeypatch, body
 ):

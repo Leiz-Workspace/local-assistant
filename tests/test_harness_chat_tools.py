@@ -582,7 +582,7 @@ def test_dropped_tool_evidence_fails_the_turn_instead_of_answering_blind(
 
     async def unchecked(*args):
         """Without the questions about orders in the files (test_attached_orders)."""
-        return False
+        return None
 
     monkeypatch.setattr(routes, "settle_orders", unchecked)
     backend = Backend(upstream(chunk(content="x"), chunk(finish="stop")))

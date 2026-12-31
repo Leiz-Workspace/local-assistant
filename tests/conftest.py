@@ -217,3 +217,13 @@ def auth_settings(tmp_path, monkeypatch):
         "principals": principals,
         "headers": [{"Authorization": "Bearer " + token} for token in tokens],
     }
+
+
+@pytest.fixture
+def files_without_orders(monkeypatch):
+    """Attached files the filter finds nothing in: a scripted CORE answers no question of it."""
+
+    async def unchanged(inference, lines, files=None, limit=None):
+        return list(lines)
+
+    monkeypatch.setattr("apps.harness.attached_orders.without_orders", unchanged)

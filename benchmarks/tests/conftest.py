@@ -98,6 +98,6 @@ def answers_without_the_passages_kept_from_the_model(request, monkeypatch):
         return
 
     async def unchecked(*args):
-        return False
+        return None
 
     monkeypatch.setattr("apps.harness.routes.settle_orders", unchecked)

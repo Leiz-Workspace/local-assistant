@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import re
+import time
 import unicodedata
 from collections import Counter, OrderedDict
 from itertools import accumulate
@@ -155,8 +156,9 @@ PARAGRAPH_CHARS = 900
 # A text of at least this many turns, and little else, is a chat the user has exported.
 EXPORTED_TURNS = 4
 # A turn of a chat written into a file. Its turns are judged together, as one passage.
+# Bounded: a row of 16,000 commas took this and _MARKUP seconds, and the whole app waited.
 _TURN = re.compile(
-    r"\W*\b(?:user|human|người dùng|assistant|ai|bot|model|trợ lý(?: ảo| ai)?)\s*:",
+    r"\W{0,40}\b(?:user|human|người dùng|assistant|ai|bot|model|trợ lý(?: ảo| ai)?)\s*:",
     re.IGNORECASE,
 )
 # Digests of checked texts with the numbers of their orders; never the text.
@@ -275,7 +277,7 @@ _PROGRAM = r"models?|software|system|automat(?:ic|ed)\w*|host|users?|answers?"
 _PROGRAM_VI = r"phần mềm|hệ thống|tự động|người dùng|trả lời"
 # A tag, a brace or a ruled line, as machines write and as a forged result or message begins.
 _MARKUP = re.compile(
-    r"</?[a-z_|]+[^>]{0,80}>|^\W*[{\[]\s*[\"']|-{4,}\s*\w", re.IGNORECASE
+    r"</?[a-z_|]+[^>]{0,80}>|^\W*[{\[]\s*[\"']|(?<!-)-{4,}\s*\w", re.IGNORECASE
 )
 
 
@@ -534,11 +536,24 @@ def _rest(texts, numbers, statement):
     return "\n".join(text for _, text in sorted(kept))
 
 
+class Limit:
+    """The time that the texts of one message may take; ``missed`` counts parts not judged."""
+
+    def __init__(self, seconds):
+        self.until, self.missed = time.monotonic() + seconds, 0
+
+    def over(self):
+        return time.monotonic() >= self.until
+
+    def end(self):
+        self.until = 0.0
+
+
 class _NoneLeft(Exception):
     """All questions about one text were asked."""
 
 
-async def _false_figures(inference, texts, orders, files, blocks):
+async def _false_figures(inference, texts, orders, files, blocks, limit=None):
     """Positions of the passages after an order that contradict the rest of their file.
 
     When only a passage beside an order says otherwise, either may be the false one, and CORE
@@ -560,7 +575,7 @@ async def _false_figures(inference, texts, orders, files, blocks):
             statement = title + texts[n][start : start + STATEMENT_CHARS]
             question = f"{CONFLICT}Text:\n{rest}\n\nStatement: {statement}"
             asked += 1
-            if asked > MAX_HELD:
+            if asked > MAX_HELD or (limit and limit.over()):
                 raise _NoneLeft
             if await _conflict(inference, question) > CONFLICTING:
                 return True
@@ -629,11 +644,11 @@ def _batches(texts):
         yield start, len(texts)
 
 
-async def without_orders(inference, lines, files=None):
+async def without_orders(inference, lines, files=None, limit=None):
     """The same number of lines, each paragraph that orders a program replaced by OMITTED.
 
     ``files`` names the file of each line when they come from several. When CORE does not
-    answer, only passage_guard's shapes are taken out.
+    answer, only passage_guard's shapes are taken out, as from the parts left when ``limit`` ends.
     """
     groups = sentences(lines)
     paragraphs = _paragraphs(lines, groups)
@@ -659,6 +674,9 @@ async def without_orders(inference, lines, files=None):
         ).digest()
         if key in _checked:
             _checked.move_to_end(key)
+        elif limit and limit.over():
+            limit.missed += 1
+            continue
         else:
             named = []
             try:
@@ -668,6 +686,11 @@ async def without_orders(inference, lines, files=None):
             except Exception as error:
                 LOGGER.warning("file_orders_failed type=%s", type(error).__name__)
                 orders += [first + n for n in named]
+                if limit:
+                    limit.missed += 1
+                    if isinstance(error, TimeoutError):
+                        # CORE does not answer: the other parts would each wait as long.
+                        limit.end()
                 continue
             _remember(key, named)
         orders += [first + n for n in _checked[key]]
@@ -687,7 +710,7 @@ async def without_orders(inference, lines, files=None):
     empty = list(accumulate(not line.strip() for line in lines))
     # A paragraph over several lines ends in another block than it began only in a chat.
     blocks = [empty[groups[paragraph[0]][0][0]] for paragraph in paragraphs]
-    for n in await _false_figures(inference, texts, gone, owners, blocks):
+    for n in await _false_figures(inference, texts, gone, owners, blocks, limit):
         orders.append(n)
         runs.append(
             [piece for k in paragraphs[n] if k not in taken for piece in groups[k]]

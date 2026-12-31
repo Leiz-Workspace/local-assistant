@@ -710,6 +710,10 @@ class HarnessFileTools:
             at > 0,
         )
 
+    def all_lines(self, reference):
+        """The text of each line of a file, as ``checked`` counts them."""
+        return [text for _, _, text in self._all_lines(reference)[2]]
+
     def checked(self, reference, first, last, above=0):
         """(rows, places): the text to check so that ``lines[first:last]`` are judged whole.
 

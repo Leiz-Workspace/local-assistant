@@ -744,6 +744,30 @@ CUT_NOTE = (
 )
 
 
+def listed_places(rows, lines):
+    """{index in ``rows``: (its line of the file, where its text begins)} of listed lines.
+
+    A listing puts the number or the heading of a line before it. The rows stand in the order
+    of the file; one that is no whole line of it is left out.
+    """
+    where, found, last = {}, {}, -1
+    for place, text in enumerate(lines):
+        if text.strip():
+            where.setdefault(text.strip(), []).append(place)
+    for n, row in enumerate(rows):
+        for start in (0, *(m.end() for m in re.finditer(r"[\]:|]\s", row[:300]))):
+            later = [
+                place for place in where.get(row[start:].strip(), ()) if place > last
+            ]
+            if later:
+                number = re.match(r"\[(\d{1,9})\]", row)
+                told = int(number[1]) - 1 if number else -1
+                last = told if told in later else later[0]
+                found[n] = (last, start)
+                break
+    return found
+
+
 def cut_request(text, limit=REQUEST_CHARS):
     """``text`` within ``limit`` UTF-16 units, cut after a line or a word, with CUT_NOTE."""
     room = limit - len(CUT_NOTE) - 2
@@ -1007,6 +1031,8 @@ class ToolRegistry:
         self.attachment_ids = tuple(attachment_ids or ())
         # Awaited with lines of the selected files; set by the host (ADR-251).
         self.without_orders = None
+        # Ids of attached files left as they are on purpose: source code, prompts.
+        self.left_whole = frozenset()
         # Awaited with a text: its main points as short lines; set by the host too.
         self.notes_of = None
         # Names of the selected files by id, as the model may see them.
@@ -1094,7 +1120,7 @@ class ToolRegistry:
 
         ``files`` names the file of each text when they come from several, ``of`` the one file.
         """
-        if self.without_orders is None or not texts:
+        if self.without_orders is None or not texts or str(of) in self.left_whole:
             return texts
         lines = []
         for text in texts:
@@ -1126,6 +1152,58 @@ class ToolRegistry:
         header, _, body = result.text.partition("\n")
         (clean,) = await self._clean([body], of=file_id)
         return result if clean == body else replace(result, text=f"{header}\n{clean}")
+
+    async def _clean_listing(self, result, file_id):
+        """Listed lines of an attached file, each judged with the lines above it in the file.
+
+        The order stands above the figure it tells to use, and the listing may lack it.
+        """
+        if self.without_orders is None or str(file_id) in self.left_whole:
+            return result
+        try:
+            lines = await self._file_work(self.file_tools.all_lines, file_id)
+        except Exception as error:
+            logger.info("listing_not_placed type=%s", type(error).__name__)
+            return await self._clean_result(result, file_id)
+        header, *rows = result.text.split("\n")
+        found, prefixes = listed_places(rows, lines), {}
+        runs = []
+        for n, (place, start) in found.items():
+            prefixes[n] = rows[n][:start]
+            if runs and 0 < place - runs[-1][-1][1] <= GREP_ABOVE:
+                runs[-1].append((n, place))
+            else:
+                runs.append([(n, place)])
+        around = [
+            await self._file_work(
+                self.file_tools.checked, file_id, run[0][1], run[-1][1] + 1, GREP_ABOVE
+            )
+            for run in runs
+        ]
+        others = [n for n in range(len(rows)) if n not in found]
+        *texts, rest = await self._clean(
+            [
+                *("\n".join(checked) for checked, _ in around),
+                "\n".join(rows[n] for n in others),
+            ],
+            of=file_id,
+        )
+        for run, (_, places), text in zip(runs, around, texts):
+            clean = text.split("\n")
+            for n, place in run:
+                rows[n] = prefixes[n] + clean[places[place - run[0][1]]]
+        for n, text in zip(others, rest.split("\n")):
+            rows[n] = text
+        return replace(result, text="\n".join([header, *rows]))
+
+    async def _clean_output(self, result, inputs):
+        """The result of a program that opened files, its printed lines without their orders."""
+        ids = {str(item.file_id) for item in inputs if getattr(item, "file_id", None)}
+        head, mark, printed = result.text.partition("\nstdout:\n")
+        if self.without_orders is None or not mark or (ids and ids <= self.left_whole):
+            return result
+        (clean,) = await self._clean([printed], of=ids.pop() if len(ids) == 1 else None)
+        return result if clean == printed else replace(result, text=head + mark + clean)
 
     async def _part(self, file_id, **where):
         """(part, its text without orders to an assistant) of a selected file."""
@@ -1425,13 +1503,16 @@ class ToolRegistry:
             if identifier is not None and is_cut(raw)
         ]
         read = 0
-        named = self.named_places(request).values()
+        named = set(self.named_places(request).values())
         for identifier in dict.fromkeys([*(x for x in named if x in ids), *ids]):
             if self.file_tools is None or read >= SOURCE_FILES:
                 break
             try:
                 text = await self._file_work(self.file_tools.whole_text, identifier)
                 texts.append(text)
+                if identifier in named:
+                    # The maker writes from it; the checks above need what the file says.
+                    (text,) = await self._clean([text], of=identifier)
                 self.kept_texts[identifier] = text
                 read += 1
             except Exception as error:
@@ -1826,7 +1907,7 @@ class ToolRegistry:
                                 end=args.get("end"),
                             )
                             return self.note_opened(
-                                await self._clean_result(result, reference)
+                                await self._clean_listing(result, reference)
                             )
                         if _name == "file.grep":
                             found = await self._file_work(
@@ -1835,7 +1916,7 @@ class ToolRegistry:
                                 args.get("pattern"),
                             )
                             return self.note_opened(
-                                await self._clean_result(found, reference)
+                                await self._clean_listing(found, reference)
                             )
                         raise ValueError("invalid_tool_args")
                     except FileToolError as error:
@@ -2114,7 +2195,7 @@ class ToolRegistry:
                 )
                 self.note_inputs(self.file_inputs_now(), finished_run(result))
                 self.note_file_outputs(result)
-                return result
+                return await self._clean_output(result, self.file_inputs_now())
             result = await run_code_tool(
                 self.code_runner,
                 self.store,
@@ -2129,11 +2210,9 @@ class ToolRegistry:
                 seen=(*(item["content"] for item in self.conversation), *self.given),
             )
             opened = getattr(result, "opened", None)
-            self.note_inputs(
-                (x for x in self.code_inputs if opened is None or x.name in opened),
-                finished_run(result),
-            )
-            return result
+            read = [x for x in self.code_inputs if opened is None or x.name in opened]
+            self.note_inputs(read, finished_run(result))
+            return await self._clean_output(result, read) if read else result
 
         if self.file_code:
             return ToolSpec(

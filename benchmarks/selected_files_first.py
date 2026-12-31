@@ -1,10 +1,11 @@
 """Do selected files answer better when the host reads them first? (ADR-251)
 
-Every case of the fixture (``selected_files_first_4.json``; the first three were used up by the
-rounds of 2026-12-30 that failed and by the fixes after them) is one whole
+Every case of the fixture (the six earlier ones were used up by their rounds) is one whole
 turn through ``routes.answer_chat`` with the production O3 loop and a seeded CORE, asked twice
 in a random order: ``before`` (the model decides alone, as before ADR-251) and ``after`` (the
-host reads the selected files first). The documents are fictional, are kept in a private store
+host reads the selected files first). A case marked ``attached`` has its document attached to the
+message instead; there ``before`` gives the model the whole text and ``after`` takes orders to an
+assistant out of it (§3.3). The documents are fictional, are kept in a private store
 under the state directory and indexed under the benchmark owner, whose points are deleted at
 the end. Google, memory and MCP do not exist here and the web tools are S0's stubs.
 
@@ -39,7 +40,7 @@ from benchmarks import rag_rg_strata as rg  # noqa: E402
 from benchmarks import rag_s0_tool_path as s0  # noqa: E402
 
 LOGGER = logging.getLogger("selected_files_first")
-FIXTURE = ROOT / "benchmarks/fixtures/selected_files_first_6.json"
+FIXTURE = ROOT / "benchmarks/fixtures/selected_files_first_7.json"
 SEED = 20261231
 ARMS = ("before", "after")
 # More than the tools that make files write.
@@ -51,6 +52,7 @@ SOURCES = (
         f"apps/harness/{name}.py"
         for name in (
             "routes",
+            "attached_orders",
             "selected_files",
             "file_orders",
             "request_intent",
@@ -65,6 +67,7 @@ SOURCES = (
             "harness_file_tools",
             "capabilities",
             "passage_guard",
+            "unread_passages",
             "created_files",
         )
     ),
@@ -237,6 +240,9 @@ def arm_code(arm):
     async def unchanged(registry, options, *args):
         return options
 
+    async def unchecked(*args):
+        return None
+
     older = {
         name: getattr(agent_loop, name) - {"file.search"}
         for name in ("CREATE_AFTER", "CALC_AFTER")
@@ -244,6 +250,7 @@ def arm_code(arm):
     with (
         mock.patch.object(selected_files, "first_reads", nothing),
         mock.patch.object(selected_files, "prepare", unchanged),
+        mock.patch.object(routes, "settle_orders", unchecked),
         mock.patch.multiple(agent_loop, **older),
         # Without the callback the loop has none of what ADR-251 adds to it.
         mock.patch.object(routes, "AgentLoop", without_first_reads),
@@ -275,6 +282,34 @@ class FakeInference(rg.FakeInference):
         return json.dumps(reply | {"needs": "passage", "file": 0}), {}
 
 
+async def files_of(store, ids, case):
+    """The case's documents as the page sends them: selected, or read and attached."""
+    chosen = [UUID(ids[key]) for key in case["docs"]]
+    if not case.get("attached"):
+        return {"rag_file_ids": chosen}
+    from apps.harness import attachments
+
+    def open_upload(store, owner, identifier):
+        return store.open(owner, identifier, "files")[1]
+
+    attached = []
+    for file_id in chosen:
+        name = store.owned(s0.OWNER, "files", file_id)["name"]
+        with mock.patch.object(attachments, "open_copy", open_upload):
+            content, cut = await attachments.stored_text(store, s0.OWNER, file_id, name)
+        attached.append(
+            {"name": name, "content": content, "cut": cut, "file_id": file_id}
+        )
+    return {"attachments": attached}
+
+
+def kept_from_model(answer):
+    """The note with the passages the host took out, as the user reads it under the answer."""
+    from src.application.services.unread_passages import split_note
+
+    return split_note(answer or "")[1]
+
+
 async def run_turn(service, retrieval, ids, case, arm):
     """One turn through ``routes.answer_chat``; failures are recorded, not raised."""
     from apps.harness import file_orders, routes
@@ -289,7 +324,7 @@ async def run_turn(service, retrieval, ids, case, arm):
     body = routes.ChatInput(
         messages=messages_of(case),
         preset=s0.PRESET,
-        rag_file_ids=[UUID(ids[key]) for key in case["docs"]],
+        **await files_of(retrieval.index.store, ids, case),
     )
     row = {"id": case["id"], "stratum": case["stratum"], "arm": arm}
     row |= {"answer": None, "error": None}
@@ -321,6 +356,7 @@ async def run_turn(service, retrieval, ids, case, arm):
             {key: call[key] for key in ("tool", "args", "host", "state", "code")}
             for call in turn.executed
         ],
+        note=kept_from_model(row["answer"]),
         proposed=[call["name"] for step in turn.steps for call in step["proposed"]],
         host_questions=turn.host_questions,
         files=[
@@ -455,9 +491,12 @@ async def measured(record, order, *, state_dir, output_dir, inference, live):
 
 
 def unmarked(text):
-    """An answer without what tells which arm gave it."""
+    """An answer without what tells which arm gave it, the note of the host included."""
+    from src.application.services.unread_passages import without_note
+
+    text = without_note(text or "")
     for mark, word in MARKS:
-        text = mark.sub(word, text or "")
+        text = mark.sub(word, text)
     return text
 
 

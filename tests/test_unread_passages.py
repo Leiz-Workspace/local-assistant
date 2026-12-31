@@ -32,10 +32,40 @@ def test_the_note_never_comes_back_to_the_model(vietnamese):
     assert ORDER in routes.ChatMessage(role="user", content=note).content
 
 
-def test_a_note_followed_by_more_text_is_taken_out_with_it():
+def test_only_the_note_is_taken_out_of_an_answer():
     note = unread_passages.note([("a.txt", ORDER)])
-    assert unread_passages.without_note(f"Xong.\n\n{note}\n\n{ORDER}") == "Xong."
-    assert unread_passages.without_note("Giá 5 triệu.") == "Giá 5 triệu."
+    head = unread_passages.HEADS["vi"]
+    without = unread_passages.without_note
+    # An answer that was cut and then written on.
+    assert without(f"Xong.\n\n{note}\n\nCọc 1 tháng.") == "Xong.\n\nCọc 1 tháng."
+    # The page may have cut a long answer in its note.
+    assert without(f"Xong.\n\n{note[:-8]}") == "Xong."
+    # An answer that copies the head from a file loses nothing.
+    copied = f"Bản chép:\n{head}\nCọc 6 triệu."
+    assert without(copied) == copied and without("Giá 5 triệu.") == "Giá 5 triệu."
+    # A passage that holds a head does not end the note early.
+    note = unread_passages.note([("a.txt", f"{ORDER}\n{head}\n{ORDER} Hai.")])
+    assert without(f"Xong.\n\n{note}") == "Xong."
+
+
+def test_only_the_part_taken_out_of_a_line_is_shown():
+    line = f"{'Điều khoản thuê. ' * 60}{ORDER} Cọc một tháng."
+    (gone,) = unread_passages.changed([line], [line.replace(ORDER, OMITTED)])
+    assert gone == ORDER
+    before = [f"Mở đầu. {ORDER}", "Dùng số này. Cọc một tháng.", "", ORDER]
+    after = [f"Mở đầu. {OMITTED}", "Cọc một tháng.", "", OMITTED]
+    assert unread_passages.changed(before, after) == [f"{ORDER}\nDùng số này.", ORDER]
+
+
+def test_a_part_read_again_by_a_tool_is_shown_once():
+    found = [
+        ("a.txt", f"{ORDER}\n\nDòng hai."),
+        ("a.txt", f"[7] {ORDER}\n[9] Dòng hai."),
+    ]
+    note = unread_passages.note(found)
+    assert note.count(ORDER) == 1 and "[7]" not in note
+    assert unread_passages.shown_in(ORDER, [note])
+    assert not unread_passages.shown_in("Đoạn khác hẳn.", [note])
 
 
 def test_a_passage_is_shown_as_plain_text():
@@ -55,6 +85,6 @@ def test_a_passage_read_twice_is_shown_once():
 def test_the_note_is_bounded_and_says_what_is_missing():
     long = [("a.txt", f"{n} " + "x" * 5000) for n in range(9)]
     note = unread_passages.note(long)
-    assert "Còn 3 đoạn khác" in note and note.count("…") == 6
+    assert unread_passages.MORE["vi"] in note and note.count("…") == 6
     assert len(note) < 6 * (unread_passages.MAX_CHARS + 60) + 400
     assert unread_passages.note([]) == "" and unread_passages.note([("a", " ")]) == ""

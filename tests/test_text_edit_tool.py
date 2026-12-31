@@ -352,6 +352,7 @@ def test_http_a_question_with_edit_words_keeps_the_ordinary_turn(
     assert "file.edit_plan" not in names[0] and "web.search" in names[0]
 
 
+@pytest.mark.usefixtures("files_without_orders")
 def test_http_a_summary_is_answered_although_the_model_called_the_edit(
     auth_settings, tmp_path, monkeypatch
 ):

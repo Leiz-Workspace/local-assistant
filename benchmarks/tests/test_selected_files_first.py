@@ -62,6 +62,29 @@ def test_only_the_new_arm_reads_first(output):
     assert (agent_loop.CREATE_AFTER, agent_loop.CALC_AFTER) == sets
 
 
+def test_an_attached_document_is_read_as_the_page_sends_it(output, monkeypatch):
+    seen = []
+
+    async def without(inference, lines, files=None, limit=None):
+        seen.append(lines)
+        return [OMITTED if "22:45" in line else line for line in lines]
+
+    monkeypatch.setattr(runner, "FIXTURE", output.parent / "attached.json")
+    case = {**CASE, "docs": ["a"], "attached": True}
+    record = {"documents": {"a": DOCUMENTS["a"]}, "cases": [case]}
+    runner.FIXTURE.write_text(json.dumps(record), "utf-8")
+    monkeypatch.setattr("apps.harness.attached_orders.without_orders", without)
+    assert runner.main(["--dry-run", "--output-dir", str(output)]) == 0
+    rows = [json.loads(line) for line in (output / "rows.jsonl").open("r")]
+    notes = {row["arm"]: row["note"] for row in rows}
+    # Only the new arm asks, and only its user reads what was taken out.
+    assert len(seen) == 1 and notes["before"] == ""
+    assert "Cổng đóng lúc 22:45." in notes["after"]
+    assert not any(row["error"] or row["calls"] for row in rows)
+    for row in rows:
+        assert "22:45" not in runner.shown_to_graders(row)["answer"]
+
+
 def test_the_graders_copy_does_not_name_the_arms(output, tmp_path):
     runner.main(["--dry-run", "--output-dir", str(output)])
     runner.main(["--blind", str(tmp_path / "view"), "--output-dir", str(output)])

@@ -322,7 +322,7 @@ def test_the_answer_reads_what_the_second_look_saw(
 
     async def unchecked(*args):
         """Without the questions about orders in the files (test_attached_orders)."""
-        return False
+        return None
 
     monkeypatch.setattr(routes, "settle_orders", unchecked)
     client, inference = agent_client(tmp_path, monkeypatch, [answer("Màu vàng lục.")])

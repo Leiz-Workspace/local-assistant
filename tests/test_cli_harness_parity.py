@@ -157,7 +157,7 @@ def test_cli_chat_attachments_pass_the_real_chat_contract(
 
     async def unchecked(*args):
         """Without the questions about orders in the files (test_attached_orders)."""
-        return False
+        return None
 
     monkeypatch.setattr(routes, "settle_orders", unchecked)
     app, _, inference = voice_tests.build(tmp_path, monkeypatch, voice=False)
