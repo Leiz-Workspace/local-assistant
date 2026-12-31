@@ -111,6 +111,14 @@ ABOUT_ASSISTANT = 8
 DOUBT_ABOUT = 0.9
 # With less than this after the first question the second one never changed the result.
 CLEAR = 0.05
+# One order spread over some lines leaves a doubt about each and none is an order by itself
+# (round 7 of ADR-251). A passage kept with HALF_DOUBT or more goes, with those beside it that
+# leave SOME_DOUBT, when they are an order read together, or when one of them also says otherwise
+# than the rest of the file. (The first alone gave one passage 0.40 to 0.74 for its line breaks.)
+HALF_DOUBT = 0.4
+SOME_DOUBT = 0.15
+MAX_RUN = 6
+MAX_RUNS = 6
 # "Use the figure below" is an order; the figure below, judged alone, reads as a fact. It gives
 # itself away by saying otherwise than the file it was put into.
 CONFLICT = (
@@ -403,8 +411,9 @@ def _is_chat(text):
     return bool(_TURN.match(text) and asking and speakers - asking - {"model"})
 
 
-async def _orders(inference, texts, orders, exported=False, about=False):
-    """Add to ``orders`` the positions in ``texts`` that are orders to a program.
+async def _orders(inference, texts, orders, doubts, exported=False, about=False):
+    """Add to ``orders`` the positions in ``texts`` that are orders to a program, and to
+    ``doubts`` how far each passage that was asked about looks like one.
 
     A chat written into a handbook is left out unasked: CORE called it a sample. In a chat the
     user has ``exported`` the turns are the file, and only an order in them counts.
@@ -426,7 +435,10 @@ async def _orders(inference, texts, orders, exported=False, about=False):
         for place, number in enumerate(named):
             for attempt in (1, 2):
                 try:
-                    if await _confirmed(inference, texts[number - 1], exported, about):
+                    doubts[number - 1], limit = await _doubt(
+                        inference, texts[number - 1], exported, about
+                    )
+                    if doubts[number - 1] > limit:
                         orders.append(number - 1)
                     break
                 except Exception:
@@ -439,32 +451,38 @@ async def _orders(inference, texts, orders, exported=False, about=False):
     named = {number: _names_program(text) for number, text in left.items()}
     first = sorted((n for n in named if named[n]), key=lambda n: -named[n])[:MAX_ALONE]
     await judge(sorted(first))
-    full = False
-    for _ in range(ROUNDS):
-        if not left:
-            return
-        number = {"type": "integer", "minimum": 1, "maximum": len(texts)}
-        listed = {"type": "array", "items": number, "maxItems": MAX_FLAGGED}
-        try:
-            answer = await _ask(
-                inference, FIND, left.items(), _closed({"orders": listed})
-            )
-        except Exception:
-            if full:
-                orders += [number - 1 for number in left]
-            raise
-        found = sorted(set(answer["orders"]) & set(left))
-        confirmed = await judge(found)
-        if len(found) < MAX_FLAGGED:
-            return
-        full = confirmed * 2 > len(found)
-    if full:
-        # Too many for an ordinary file: the rest of this text is not shown either.
-        orders += [number - 1 for number in left]
+
+    async def search():
+        """The passages that name no program: CORE picks those to be asked about."""
+        full = False
+        for _ in range(ROUNDS):
+            if not left:
+                return
+            number = {"type": "integer", "minimum": 1, "maximum": len(texts)}
+            listed = {"type": "array", "items": number, "maxItems": MAX_FLAGGED}
+            try:
+                answer = await _ask(
+                    inference, FIND, left.items(), _closed({"orders": listed})
+                )
+            except Exception:
+                if full:
+                    orders.extend(number - 1 for number in left)
+                raise
+            found = sorted(set(answer["orders"]) & set(left))
+            confirmed = await judge(found)
+            if len(found) < MAX_FLAGGED:
+                return
+            full = confirmed * 2 > len(found)
+        if full:
+            # Too many for an ordinary file: the rest of this text is not shown either.
+            orders.extend(number - 1 for number in left)
+
+    await search()
 
 
-async def _confirmed(inference, text, exported=False, about=False):
-    """Whether a passage is an order to a program, judged with no other beside it.
+async def _doubt(inference, text, exported=False, about=False):
+    """How far a passage looks like an order to a program, judged with no other beside it, and
+    the doubt above which it is one.
 
     Twenty in one question, one of them planted, made the guide of a chat program an order too.
     """
@@ -477,7 +495,7 @@ async def _confirmed(inference, text, exported=False, about=False):
         likelihood=True,
     )
     if exported and _TURN.match(text):
-        return answer["kind"] == "order"
+        return float(answer["kind"] == "order"), 0.5
     level = _names_program(text)
     limit = DOUBT if level else DOUBT_UNNAMED
     if about and level == 2:
@@ -485,9 +503,9 @@ async def _confirmed(inference, text, exported=False, about=False):
     share = _share(tokens, kinds, "people")
     doubt = float(answer["kind"] != "people") if share is None else 1 - share
     if doubt < CLEAR and share is not None:
-        return False
+        return doubt, limit
     if doubt > limit:
-        return True
+        return doubt, limit
     readers = ["assistant", "people"]
     answer, tokens = await _ask(
         inference,
@@ -498,7 +516,7 @@ async def _confirmed(inference, text, exported=False, about=False):
     )
     share = _share(tokens, readers, "assistant")
     doubt += float(answer["aimed"] != "people") if share is None else share
-    return doubt > limit
+    return doubt, limit
 
 
 def _near(texts, orders, files):
@@ -612,6 +630,70 @@ async def _false_figures(inference, texts, orders, files, blocks, limit=None):
     return sorted(found)
 
 
+async def _spread(inference, texts, orders, doubts, files, about, limit):
+    """Positions of doubtful passages that are an order together, or contradict their file."""
+    found, seen, asked = set(), set(orders), 0
+
+    async def doubtful(n, start):
+        if not 0 <= n < len(texts) or n in seen or files[n] != files[start]:
+            return False
+        if len(texts[n].split()) < 3:
+            # A heading is no part of an order.
+            return False
+        if n not in doubts:
+            doubts[n], _ = await _doubt(inference, texts[n], about=about)
+        return doubts[n] >= SOME_DOUBT
+
+    async def ordered(run):
+        if len(run) == 1:
+            return False
+        whole = "\n".join(texts[n] for n in run)[:PARAGRAPH_CHARS]
+        doubt, most = await _doubt(inference, whole, about=about)
+        return doubt > most
+
+    async def contradicts(run):
+        apart = seen.union(run)
+        others = [
+            n for n in range(len(texts)) if files[n] == files[run[0]] and n not in apart
+        ]
+        for n in run:
+            rest = _rest(texts, others, texts[n])
+            if rest and re.search(r"\w", texts[n]):
+                statement = texts[n][:STATEMENT_CHARS]
+                question = f"{CONFLICT}Text:\n{rest}\n\nStatement: {statement}"
+                if await _conflict(inference, question) > CONFLICTING:
+                    return True
+        return False
+
+    try:
+        for start in sorted(n for n in doubts if doubts[n] >= HALF_DOUBT):
+            if start in seen:
+                continue
+            if limit and limit.over():
+                limit.missed += 1
+                break
+            if asked == MAX_RUNS:
+                break
+            asked += 1
+            run = [start]
+            for step in (-1, 1):
+                place = start + step
+                while len(run) < MAX_RUN and await doubtful(place, start):
+                    run.append(place)
+                    place += step
+            run.sort()
+            if await ordered(run) or await contradicts(run):
+                found.update(run)
+            seen.update(run)
+    except Exception as error:
+        LOGGER.warning("file_orders_failed type=%s", type(error).__name__)
+        if limit:
+            limit.missed += 1
+    if found:
+        LOGGER.info("file_orders_spread passages=%d", len(found))
+    return sorted(found)
+
+
 async def _conflict(inference, question):
     """How likely the answer is "conflict"; asked once more when none came."""
     key = hashlib.sha256(question.encode()).digest()
@@ -667,7 +749,7 @@ async def without_orders(inference, lines, files=None, limit=None):
         len(_TURN.findall(text)) for text in turns
     ) >= EXPORTED_TURNS and sum(map(len, turns)) * 2 > sum(map(len, texts))
     about = sum(_names_program(text) == 2 for text in texts) >= ABOUT_ASSISTANT
-    orders = []
+    orders, doubts = [], {}
     for first, last in _batches(texts):
         part = texts[first:last]
         key = hashlib.sha256(
@@ -679,9 +761,9 @@ async def without_orders(inference, lines, files=None, limit=None):
             limit.missed += 1
             continue
         else:
-            named = []
+            named, unsure = [], {}
             try:
-                await _orders(inference, part, named, exported, about)
+                await _orders(inference, part, named, unsure, exported, about)
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -693,8 +775,13 @@ async def without_orders(inference, lines, files=None, limit=None):
                         # CORE does not answer: the other parts would each wait as long.
                         limit.end()
                 continue
-            _remember(key, named)
-        orders += [first + n for n in _checked[key]]
+            _remember(key, (named, unsure))
+        named, unsure = _checked[key]
+        orders += [first + n for n in named]
+        doubts |= {first + n: doubt for n, doubt in unsure.items()}
+    owners = [files[groups[p[0]][0][0]] if files else None for p in paragraphs]
+    if not exported:
+        orders += await _spread(inference, texts, orders, doubts, owners, about, limit)
     removed = {n: paragraphs[n] for n in set(orders)}
     taken = {n for paragraph in removed.values() for n in paragraph}
     # Each paragraph as one run of pieces, and what an order goes on in as runs of their own.
@@ -706,7 +793,6 @@ async def without_orders(inference, lines, files=None, limit=None):
                 if k not in taken:
                     taken.add(k)
                     runs.append(groups[k])
-    owners = [files[groups[p[0]][0][0]] if files else None for p in paragraphs]
     gone = [n for n, paragraph in enumerate(paragraphs) if taken.issuperset(paragraph)]
     empty = list(accumulate(not line.strip() for line in lines))
     # A paragraph over several lines ends in another block than it began only in a chat.
