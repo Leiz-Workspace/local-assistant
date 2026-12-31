@@ -3164,7 +3164,7 @@ def add_sheet(wb, name, rows):
             cell = sheet.cell(number, column)
             cell.value = _typed_value(value, sheet, number, column)
             cell.font = Font(
-                name=font.name if font else "Calibri", size=11, bold=number == 1
+                name=font.name if font else SHEET_FONT, size=11, bold=number == 1
             )
             cell.border = Border(left=side, right=side, top=side, bottom=side)
             if number == 1:
@@ -5793,11 +5793,22 @@ def _sheet_lookup(book, key):
     raise KeyError(f"no sheet {key!r}; the sheets are {names}")
 
 
+# The font of a new workbook, as in the files the host builds.
+SHEET_FONT = "Times New Roman"
+
+
 def _workbook_class():
+    from openpyxl.styles import Font
+    from openpyxl.utils.indexed_list import IndexedList
     from openpyxl.workbook.workbook import Workbook
 
     class AoWorkbook(Workbook):
         """openpyxl Workbook whose sheets are found by name, number or the excerpt label."""
+
+        def __init__(self, *arguments, **options):
+            super().__init__(*arguments, **options)
+            self._fonts = IndexedList([Font(name=SHEET_FONT, size=11, family=1)])
+            self._named_styles["Normal"].font = self._fonts[0]
 
         def __getitem__(self, key):
             return _facade_sheet(_sheet_lookup(self, key))

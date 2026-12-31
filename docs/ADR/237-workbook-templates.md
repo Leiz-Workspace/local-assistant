@@ -99,7 +99,7 @@ Tức 6 trong 25 tệp có lỗi ở lần đầu; các lỗi này đã sửa �
 
 ## 6. Giới hạn
 
-- Bảng theo Thông tư 99/2025/TT-BTC và sổ hộ kinh doanh theo Thông tư 152/2025/TT-BTC lập từ các trang kế toán trên web, **chưa đối chiếu với phụ lục gốc**. Câu trả lời của app nhắc người dùng đối chiếu.
+- Bảng theo Thông tư 99/2025/TT-BTC và Thông tư 152/2025/TT-BTC đã so với bản gốc ngày 2026-12-31 (mục 8). Mẫu không in hàng ký hiệu cột (A, B, 1, 2) và phần hướng dẫn ghi sổ.
 - Mức thuế, bảo hiểm, giảm trừ là của năm 2026, đặt ở ô thông số để người dùng đổi; một số mức thay đổi từ 01/01/2027.
 - Trả góp đều theo lãi năm; hợp đồng trả góp tính lãi phẳng thì khác.
 - Gợi ý của model (thực đơn, lịch ôn, lịch trình) có thể không chuẩn.
@@ -108,3 +108,30 @@ Tức 6 trong 25 tệp có lỗi ở lần đầu; các lỗi này đã sửa �
 ## 7. Quay lui
 
 Bỏ hai dòng gọi `sheet_files.templated_sheet` trong `document_tools.planned_file`: mọi tệp Excel về cách cũ. Tệp đã tạo không bị ảnh hưởng.
+
+## 8. So với bản gốc (2026-12-31)
+
+Nguồn: Công báo số 1563 + 1564 đến 1581 + 1582 ngày 16/11/2025 (Thông tư 99/2025/TT-BTC, 883 trang) và số 51 ngày 23/01/2026 (Thông tư 152/2025/TT-BTC).
+
+| Phần | Kết quả so | Đã sửa |
+|---|---|---|
+| B01-DN, B02-DN, B03-DN trực tiếp và gián tiếp | 126, 21, 27 và 37 mã chỉ tiêu: đủ, không thừa, tên khớp; công thức cộng khớp phần hướng dẫn lập | người ký; chữ của mã 411a, 411b và mã 02 của B03 gián tiếp |
+| Sổ S03a, S03b, S06, S07, S08, S10, S11, S12, S21, S31, S35 | tên và thứ tự cột khớp; S21 gộp ít tầng tiêu đề hơn bản gốc | người ký "Người ghi sổ", "Kế toán trưởng", "Người đại diện theo pháp luật"; dòng ngày tháng trên chữ ký |
+| S1a, S2a, S2b, S2e-HKD | cột khớp | chỉ người đại diện ký; thêm địa điểm kinh doanh ở S1a, S2a, S2b; tên dòng cộng |
+| S2c-HKD | thiếu sáu nhóm chi phí a đến e | trang S2c in đủ các dòng của mẫu; khoản chi ghi ở trang "Chi phí từng khoản" rồi tự cộng vào nhóm; khoản chưa có nhóm vào mục e |
+| S2d-HKD | thiếu dòng số dư cuối kỳ | thêm dòng đó và đơn giá xuất kho bình quân theo công thức của Thông tư |
+
+### Lỗi harness tìm được khi thử với model thật
+
+Một yêu cầu sổ S2c-HKD (năm khoản chi) cho thấy bốn lỗi; đã sửa ở gốc nên áp cho mọi mẫu Excel:
+
+| Lỗi | Nguyên nhân | Cách sửa |
+|---|---|---|
+| Cả năm khoản chi vào nhóm "Lãi tiền vay" | hướng dẫn gửi model không ghi các lựa chọn của cột thả xuống (53 cột) | ghi đủ lựa chọn |
+| Diễn giải nằm ở cột "Số hiệu" | cột chữ đầu tiên bị coi là tên của dòng | bỏ qua cột mã số, số chứng từ |
+| Thuế GTGT 10% không ai nêu | số 10 của "10 triệu" được nhận là 10% | số chỉ đi với tiền thì không là tỷ lệ |
+| Mọi chứng từ ghi ngày 01/01/2027 | "tháng 1/2027" được đọc thành ngày 1 | ngày chứng từ phải có trong lời người dùng |
+
+Đo trên hai yêu cầu, 10 khoản chi: đúng nhóm 1/10 trước khi sửa, 10/10 sau khi sửa và ghi rõ "thuê mặt bằng" vào tên nhóm. Hai yêu cầu này cũng là câu dùng để sửa, không phải phép thử độc lập.
+
+Mã 411 vẫn là ô nhập: Thông tư chỉ yêu cầu 411 = 411a + 411b với công ty cổ phần. Tệp Excel tạo mới dùng Times New Roman như Word và slide (yêu cầu của chủ dự án); tệp người dùng gửi lên giữ font của nó.

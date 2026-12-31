@@ -63,6 +63,11 @@ Danh mục đầy đủ có đường dẫn: `docs/DOCUMENT_TEMPLATES.md`. Mọi
 | 01/3/2027 | 10 mẫu quy phạm pháp luật (Luật 32/2026/QH16), hộ tịch, lao động |
 | 01/7/2027 | Đất đai, nhà ở |
 
+**Rà ngày 2026-12-31:**
+
+- **Hộ tịch:** Luật Hộ tịch số 03/2026/QH16 có hiệu lực từ 01/3/2027. Chưa tìm thấy nghị định, thông tư hay tờ khai mới theo luật này, nên năm mẫu theo Phụ lục 5 Thông tư 04/2024/TT-BTP được giữ nguyên. App tự cảnh báo khi dùng chúng sau 28/02/2027.
+- **Thể thức văn bản hành chính:** chưa tìm thấy nghị định thay Nghị định 30/2020/NĐ-CP. Theo một trang tin pháp luật, Bộ Nội vụ dự kiến sửa nghị định này.
+
 ## 7. Bật và quay lui
 
 - **Bật:** `ASSISTANT_DOC_TEMPLATES=1` trong `common.env`, rồi stop/start CORE.

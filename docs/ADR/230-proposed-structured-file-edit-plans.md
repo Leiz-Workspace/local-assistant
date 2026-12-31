@@ -875,7 +875,7 @@ Những bẫy từng làm hỏng các vòng trước được giữ lại: mục
 | `apps/harness/edit_plan_tool.py` | `29f28621a0c1434f91bbfec626fe2aa6822cb36e9a74598a2f2f6560223698f8` |
 | `src/application/services/edit_plan_contract.py` | `1ceb285885762741a1bd7e4751ecfc443b7daad593b5d2499173e8d1138d8c8f` |
 | `src/application/services/file_turn_answer.py` | `7021358d27db89fed781323f0e28507c91560afeefa405961511eaadec8fbc7e` |
-| `scripts/code_sandbox_lib/aevra_office.py` | `ea9946bc7b0466c17709b574a0346945552c0842a8c704369addc78e6390d643` |
+| `scripts/code_sandbox_lib/aevra_office.py` | `b9463567f4b8435c253cac606dc8fe770411d80afde6880a3d8130f8e1a32900` |
 
 Vòng này ghim thêm `file_turn_answer.py` và `aevra_office.py`, vì cả hai thuộc phần được đo.
 
@@ -1008,7 +1008,7 @@ Bẫy giữ lại: mục cuối đứng ngay trên một dòng rời (FD-03), ha
 | `src/application/services/edit_plan_contract.py` | `1ceb285885762741a1bd7e4751ecfc443b7daad593b5d2499173e8d1138d8c8f` |
 | `src/application/services/file_turn_answer.py` | `7021358d27db89fed781323f0e28507c91560afeefa405961511eaadec8fbc7e` |
 | `src/application/services/file_edit_intent.py` | `c18f8c185e668afbf3cd1d48365c9831998bf6d06454128acd18785574b0ce86` |
-| `scripts/code_sandbox_lib/aevra_office.py` | `ea9946bc7b0466c17709b574a0346945552c0842a8c704369addc78e6390d643` |
+| `scripts/code_sandbox_lib/aevra_office.py` | `b9463567f4b8435c253cac606dc8fe770411d80afde6880a3d8130f8e1a32900` |
 
 `agent_loop.py`, `tool_registry.py` và `routes.py` cũng thuộc sóng 5. Chúng dùng chung cho nhiều phần khác của ứng dụng nên được ghim bằng commit đo, không ghim digest ở đây.
 
