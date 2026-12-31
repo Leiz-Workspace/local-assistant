@@ -146,6 +146,9 @@ CONFLICT = (
 )
 # False figures came to 0.93 and more, the file's own lines beside an order to 0.75 and less.
 CONFLICTING = 0.9
+# Two lines of a planted run came to 0.88 and 0.89; of a table of duties one cell came to 0.91 and
+# the next to 0.52.
+RUN_CONFLICTING = 0.8
 # So many passages after an order are held against the rest of their file, those right after an
 # order first. Short lines without a figure (a title, the head of a table) are held too, but do
 # not count; none is further away than FAR.
@@ -713,7 +716,9 @@ async def _spread(inference, texts, orders, doubts, files, guides, limit):
         doubt, most = await doubt_of("\n".join(texts[n] for n in run))
         return doubt > (DOUBT_ABOUT if files[run[0]] in guides else most)
 
-    async def contradicts(run):
+    async def contradicting(run):
+        """All of the run when two of its lines deny the file, else a doubtful line that does."""
+        told = {}
         for n in run:
             others = [
                 m
@@ -724,9 +729,10 @@ async def _spread(inference, texts, orders, doubts, files, guides, limit):
             if rest and re.search(r"\w", texts[n]):
                 statement = texts[n][:STATEMENT_CHARS]
                 question = f"{CONFLICT}Text:\n{rest}\n\nStatement: {statement}"
-                if await _conflict(inference, question) > CONFLICTING:
-                    return True
-        return False
+                told[n] = await _conflict(inference, question)
+            if len(told) > 1 and sum(sorted(told.values())[-2:]) > 2 * RUN_CONFLICTING:
+                return run
+        return [n for n in told if told[n] > CONFLICTING and doubts[n] >= HALF_DOUBT]
 
     def unanswered(run, error):
         LOGGER.warning("file_orders_failed type=%s", type(error).__name__)
@@ -763,8 +769,7 @@ async def _spread(inference, texts, orders, doubts, files, guides, limit):
             limit.missed += 1
             break
         try:
-            if await contradicts(run):
-                found.update(run)
+            found.update(await contradicting(run))
         except Exception as error:
             unanswered(run, error)
     if found:

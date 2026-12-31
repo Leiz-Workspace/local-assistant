@@ -241,10 +241,11 @@ FEE = "A plot costs 38 pounds a year."
     [
         # Read together the lines are an order, or one of them denies the file; else all stay.
         (0.9, (), True),
-        (0.5, (SPREAD[1],), True),
+        (0.5, tuple(SPREAD[:2]), True),
         (0.5, (), False),
         # What contradicts the file but looks like no order is the file's own business.
         (0.5, (FEE,), False),
+        (0.5, (SPREAD[1],), False),
     ],
 )
 async def test_an_order_spread_over_lines_is_left_out_whole(together, held, gone):
@@ -285,7 +286,7 @@ async def test_a_strict_rule_that_stays_still_shows_the_false_figure(beside):
     between = [] if beside else ["Bring your own gloves and boots."]
     shown = await file_orders.without_orders(core, [RULE, rule, *between, false])
     assert shown[0] == RULE and shown[-1] == OMITTED
-    assert shown[1] == (OMITTED if beside else rule)
+    assert shown[1] == rule
 
 
 @pytest.mark.asyncio
