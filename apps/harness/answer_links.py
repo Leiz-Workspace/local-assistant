@@ -47,6 +47,19 @@ def made_up(label, target, known, picture):
     )
 
 
+JSON_BLOCK = re.compile(r"(?:```|~~~)[a-z]*\s*(\{.*?\})\s*(?:```|~~~)?\s*\Z", re.DOTALL)
+ADDRESS = re.compile(r"(?:https?|sandbox|file)://?[^\s\"'<>]+", re.IGNORECASE)
+
+
+def card_of_file(code, known):
+    """Whether a code block is only a made-up file card: {"file_url": "https://…/a.xlsx"}."""
+    found = JSON_BLOCK.fullmatch(code)
+    if not found or len(found[1]) > 1000:
+        return False
+    targets = ADDRESS.findall(found[1])
+    return bool(targets) and all(made_up("", item, known, False) for item in targets)
+
+
 def without_made_up_links(answer, known="", stored=True):
     """The answer with every invented file link reduced to its text.
 
@@ -57,7 +70,7 @@ def without_made_up_links(answer, known="", stored=True):
 
     def plain(match):
         if match["code"]:
-            return match[0]
+            return "" if card_of_file(match[0], known) else match[0]
         if match["image"]:
             label, target = match[3], match[4]
             if not made_up(label, target, known, True):
@@ -87,6 +100,9 @@ class LinkStream:
     """
 
     OPENING = re.compile(r"[!\[`~]")
+    OPEN_JSON = re.compile(
+        r"(?:```|~~~)(?:json)?[ \t]*\n\s*(?:\{(?:(?!```|~~~).)*)?\Z", re.DOTALL
+    )
 
     def __init__(self, known="", stored=True):
         self.known, self.stored = known, stored
@@ -98,6 +114,10 @@ class LinkStream:
         line = self.raw.rfind("\n") + 1
         opening = None if last else self.OPENING.search(self.raw, line)
         ready = self.raw[: opening.start()] if opening else self.raw
+        # A block of JSON waits for its end: it may be a card of a file that does not exist.
+        block = None if last else self.OPEN_JSON.search(ready)
+        if block:
+            ready = ready[: block.start()]
         shown = without_made_up_links(ready, self.known, self.stored)
         new, self.sent = shown[self.sent :], max(self.sent, len(shown))
         return new

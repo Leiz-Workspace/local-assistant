@@ -123,7 +123,7 @@
        "title": "Tình trạng",
        "kind": "short",
        "width": 13,
-       "formula": "IF({cuoi}<=0,\"Hết hàng\",IF({cuoi}<={min},\"Sắp hết\",\"Đủ hàng\"))",
+       "formula": "IF({cuoi}<=0,\"Hết hàng\",IF({cuoi}<=IF({min}=\"\",{$min},{min}),\"Sắp hết\",\"Đủ hàng\"))",
        "when": [
         "cuoi"
        ]
@@ -131,7 +131,14 @@
      ],
      "rows": {
       "open": 20
-     }
+     },
+     "inputs": [
+      {
+       "key": "min",
+       "label": "Mức tối thiểu chung, báo khi còn dưới mức này",
+       "kind": "number"
+      }
+     ]
     },
     {
      "id": "nhap",

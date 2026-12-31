@@ -4758,7 +4758,7 @@
    "id": "khau-hao",
    "name": "Bảng tính khấu hao tài sản cố định",
    "group": "Kế toán, báo cáo tài chính",
-   "use": "khấu hao đường thẳng từng tài sản: mức tháng, lũy kế, giá trị còn lại",
+   "use": "khấu hao đường thẳng của nhiều tài sản, mỗi tài sản một dòng: mức tháng, lũy kế, giá trị còn lại",
    "editions": [
     "ca_nhan"
    ],
@@ -5321,6 +5321,129 @@
      ],
      "rows": {
       "open": 15
+     }
+    }
+   ]
+  },
+  {
+   "id": "khau-hao-theo-nam",
+   "name": "Bảng khấu hao một tài sản theo từng năm",
+   "group": "Kế toán, báo cáo tài chính",
+   "use": "khấu hao đường thẳng của một tài sản, chia ra từng năm: mức năm, lũy kế, giá trị còn lại cuối năm",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "k",
+     "name": "Theo năm",
+     "title": "BẢNG KHẤU HAO TÀI SẢN THEO TỪNG NĂM",
+     "unit": true,
+     "inputs": [
+      {
+       "key": "ten",
+       "label": "Tên tài sản"
+      },
+      {
+       "key": "gia",
+       "label": "Nguyên giá",
+       "kind": "money"
+      },
+      {
+       "key": "thu",
+       "label": "Giá trị thu hồi khi hết dùng",
+       "kind": "money",
+       "optional": true,
+       "said": [
+        "thu hoi",
+        "thanh ly",
+        "con ban duoc"
+       ]
+      },
+      {
+       "key": "nam",
+       "label": "Số năm khấu hao",
+       "kind": "int"
+      },
+      {
+       "key": "thang",
+       "label": "Khấu hao một tháng",
+       "kind": "money",
+       "formula": "ROUND(({$gia}-{$thu})/{$nam}/12,0)",
+       "when": [
+        "$gia",
+        "$nam"
+       ]
+      }
+     ],
+     "charts": [
+      {
+       "type": "line",
+       "title": "Giá trị còn lại cuối năm",
+       "names": "ky",
+       "values": [
+        "con"
+       ]
+      }
+     ],
+     "notes": [
+      "Phương pháp đường thẳng, mỗi năm tính đủ 12 tháng; năm cuối lấy phần còn lại."
+     ],
+     "columns": [
+      {
+       "key": "ky",
+       "title": "Năm thứ",
+       "kind": "int",
+       "width": 9,
+       "formula": "IF({#}<={$nam},{#},\"\")"
+      },
+      {
+       "key": "dau",
+       "title": "Giá trị đầu năm",
+       "kind": "money",
+       "width": 17,
+       "formula": "{con:prev}",
+       "when": [
+        "ky"
+       ],
+       "first": "{$gia}"
+      },
+      {
+       "key": "kh",
+       "title": "Khấu hao trong năm",
+       "kind": "money",
+       "width": 17,
+       "formula": "IF({#}={$nam},{dau}-{$thu},ROUND(({$gia}-{$thu})/{$nam},0))",
+       "when": [
+        "ky"
+       ],
+       "total": true
+      },
+      {
+       "key": "luy",
+       "title": "Khấu hao lũy kế",
+       "kind": "money",
+       "width": 17,
+       "formula": "{$gia}-{con}",
+       "when": [
+        "ky"
+       ]
+      },
+      {
+       "key": "con",
+       "title": "Giá trị còn lại cuối năm",
+       "kind": "money",
+       "width": 17,
+       "formula": "{dau}-{kh}",
+       "when": [
+        "ky"
+       ]
+      }
+     ],
+     "rows": {
+      "count": "nam",
+      "else": 5,
+      "most": 60
      }
     }
    ]

@@ -156,7 +156,7 @@ async def test_the_outline_the_model_picks_reaches_the_planner():
     assert "Bảo vệ luận văn, đồ án" in choice.note
     assert "exactly 9 slides" in choice.note
     assert choice.sample is False and choice.outline["id"] == "khung-bao-ve-luan-van"
-    (messages, options), _ = inference.asked
+    messages, options = inference.asked[0]
     assert "Làm slide bảo vệ luận văn" in messages[0]["content"]
     listed = options["schema"]["properties"]["outline"]["enum"]
     assert listed == ["khong", *LIBRARY]
@@ -220,16 +220,20 @@ async def test_a_part_is_given_only_with_words_the_user_wrote():
     own = deck_outlines.own_slides(SURVEY)
     first, second, *rest = own
     answers = {f"p{first}": "200 người trả lời", f"p{second}": "phần lớn là nữ"}
-    choice, inference = await chosen([reply(SURVEY["id"]), answers], asked)
+    choice, inference = await chosen(
+        [reply(SURVEY["id"]), dict(whose="own_group"), answers], asked
+    )
     assert choice.empty == {second, *rest}
     assert choice.note.count("(trống)") == len(choice.empty) + 1
-    asked_parts = inference.asked[1][1]["schema"]["required"]
+    asked_parts = inference.asked[2][1]["schema"]["required"]
     assert asked_parts == [f"p{number}" for number in own] and "p1" not in asked_parts
 
 
 @pytest.mark.asyncio
 async def test_the_outline_stays_when_the_second_question_fails():
-    choice, _ = await chosen([reply(SURVEY["id"]), TimeoutError()])
+    choice, _ = await chosen(
+        [reply(SURVEY["id"]), dict(whose="own_group"), TimeoutError()]
+    )
     assert choice.outline is not None and choice.empty == frozenset()
 
 
@@ -786,3 +790,42 @@ def test_a_slide_has_few_enough_points_to_be_read():
     assert most("slide về vòng tuần hoàn của nước cho lớp 5") == lean
     assert most("làm slide nội quy gồm 8 điểm") == room
     assert most("Đưa văn bản này lên slide. " + "Nội dung. " * 80) == room
+
+
+def test_one_open_point_gets_the_others_of_its_slide():
+    """Four made up products went and "Đồ ăn nhẹ: ……" stood alone (2026-12-30)."""
+    points = ["Cà phê phin và cà phê sữa đá.", "Đồ ăn nhẹ: bánh ngọt, bánh mì"]
+    say = "mô tả ngắn, dành cho ai"
+    opened = deck_outlines.opened_points(points, say, lambda text: False)
+    assert opened == ["Đồ ăn nhẹ: ……", "Mô tả ngắn: ……", "Dành cho ai: ……"]
+    known = deck_outlines.opened_points(["Có bán bánh mì"], say, lambda text: True)
+    assert known == ["Có bán bánh mì"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "whose, outline, questions",
+    [
+        ("public", "khung-quoc-gia-dia-danh", 3),
+        ("own_group", "khung-gioi-thieu-ban-than", 3),
+    ],
+)
+async def test_a_public_subject_does_not_ask_for_facts_of_the_user(
+    whose, outline, questions
+):
+    """The old town of Hội An had "Quê quán: ……" on a slide (2026-12-30)."""
+    again = reply("khung-quoc-gia-dia-danh") if whose == "public" else {}
+    replies = [reply("khung-gioi-thieu-ban-than"), dict(whose=whose), again]
+    choice, inference = await chosen(replies, "làm slide giới thiệu Phố cổ Hội An")
+    assert choice.outline["id"] == outline
+    assert len(inference.asked) == questions
+    if whose == "public":
+        offered = inference.asked[2][1]["schema"]["properties"]["outline"]["enum"]
+        assert "khung-gioi-thieu-ban-than" not in offered
+
+
+@pytest.mark.asyncio
+async def test_the_first_outline_stays_when_the_subject_is_not_answered():
+    replies = [reply("khung-gioi-thieu-ban-than"), RuntimeError("busy"), {}]
+    choice, _ = await chosen(replies, "làm slide giới thiệu Phố cổ Hội An")
+    assert choice.outline["id"] == "khung-gioi-thieu-ban-than"

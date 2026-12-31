@@ -1151,7 +1151,8 @@ def _right_heading(text, sources, known, pairs_said=()):
 
     A measurement of 2026-12-27 had "BIÊN BẢN HOẰP TỔ DÂN PHỐ" over the minutes of a "họp". A
     word is mistyped when the document has it nowhere else, and a source has a close word with
-    the same first letter next to the same neighbour.
+    the same first letter between the same neighbours. One neighbour is not enough: "Giới thiệu
+    chung về công ty" became "Giới thiệu công về công ty" in three of three files (2026-12-30).
     """
     words = list(WORD.finditer(text))
     plain = [word[0].lower() for word in words]
@@ -1193,9 +1194,11 @@ def _right_heading(text, sources, known, pairs_said=()):
             if source[place] != said
             and fold(source[place])[0] == fold(said)[0]
             and SequenceMatcher(None, fold(source[place]), fold(said)).ratio() > 0.6
+            and len(plain) > 1
+            and (not at or (place and source[place - 1] == plain[at - 1]))
             and (
-                (at and place and source[place - 1] == plain[at - 1])
-                or source[place + 1 : place + 2] == plain[at + 1 : at + 2] != []
+                at + 1 == len(plain)
+                or source[place + 1 : place + 2] == plain[at + 1 : at + 2]
             )
         }
         if len(near) == 1:
@@ -1425,6 +1428,17 @@ def figure_lines(figures):
     if not figures:
         return []
     return [PROPOSED_FIGURES + "; ".join(figures[:SHOWN]) + PROPOSED_END]
+
+
+BORROWED = "Lấy từ trang web của nơi khác, người dùng chưa cho: "
+
+
+def borrowed_lines(lines):
+    """What the answer is told about the user's own affairs that a web page gave."""
+    if not lines:
+        return []
+    shown = [line.replace("; ", ", ") for line in lines[: SHOWN * 2]]
+    return [BORROWED + "; ".join(shown) + PROPOSED_END]
 
 
 def detail_lines(details):

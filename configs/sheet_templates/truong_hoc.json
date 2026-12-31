@@ -174,6 +174,33 @@
       {
        "key": "gv",
        "label": "Giáo viên chủ nhiệm"
+      },
+      {
+       "key": "h1",
+       "label": "Hệ số môn Toán",
+       "kind": "number",
+       "optional": true,
+       "said": [
+        "he so"
+       ]
+      },
+      {
+       "key": "h2",
+       "label": "Hệ số môn Ngữ văn",
+       "kind": "number",
+       "optional": true,
+       "said": [
+        "he so"
+       ]
+      },
+      {
+       "key": "h3",
+       "label": "Hệ số môn Ngoại ngữ",
+       "kind": "number",
+       "optional": true,
+       "said": [
+        "he so"
+       ]
       }
      ],
      "marks": [
@@ -247,11 +274,11 @@
        "title": "Trung bình",
        "kind": "number",
        "width": 9,
-       "formula": "IF(COUNT({toan}:{m8})=0,\"\",ROUND(AVERAGE({toan}:{m8}),1))"
+       "formula": "IF(COUNT({toan}:{m8})=0,\"\",ROUND(({toan}*MAX(1,{$h1})+{van}*MAX(1,{$h2})+{anh}*MAX(1,{$h3})+SUM({m4}:{m8}))/(COUNT({toan})*MAX(1,{$h1})+COUNT({van})*MAX(1,{$h2})+COUNT({anh})*MAX(1,{$h3})+COUNT({m4}:{m8})),1))"
       },
       {
        "key": "xl",
-       "title": "Mức điểm",
+       "title": "Xếp loại theo điểm",
        "kind": "short",
        "width": 11,
        "formula": "IF({tb}>=8,\"Giỏi\",IF({tb}>=6.5,\"Khá\",IF({tb}>=5,\"Trung bình\",IF({tb}>=3.5,\"Yếu\",\"Kém\"))))",
@@ -750,6 +777,241 @@
      ],
      "rows": {
       "open": 30
+     }
+    }
+   ]
+  },
+  {
+   "id": "diem-danh-hoc-phi",
+   "name": "Bảng điểm danh theo buổi và học phí",
+   "group": "Trường học",
+   "use": "lớp học thêm, lớp nhạc, lớp võ, trung tâm: điểm danh từng buổi, tính học phí theo số buổi học hoặc trừ tiền buổi nghỉ",
+   "editions": [
+    "ca_nhan"
+   ],
+   "sheets": [
+    {
+     "id": "dd",
+     "name": "Điểm danh",
+     "title": "ĐIỂM DANH VÀ HỌC PHÍ",
+     "unit": true,
+     "period": "Tháng ... năm ...",
+     "inputs": [
+      {
+       "key": "lop",
+       "label": "Lớp"
+      },
+      {
+       "key": "gv",
+       "label": "Người phụ trách"
+      },
+      {
+       "key": "phi",
+       "label": "Học phí cả khóa của một người",
+       "kind": "money",
+       "hint": "the fee for the whole course or month"
+      },
+      {
+       "key": "tru",
+       "label": "Trừ học phí mỗi buổi nghỉ",
+       "kind": "money",
+       "optional": true,
+       "hint": "what is taken off for one lesson missed"
+      },
+      {
+       "key": "buoi",
+       "label": "Học phí mỗi buổi có mặt, nếu tính theo buổi",
+       "kind": "money",
+       "optional": true,
+       "hint": "the price of one lesson, when the user pays by the lesson"
+      }
+     ],
+     "marks": [
+      {
+       "column": "con",
+       "if": "AND({con}<>\"\",{con}>0)",
+       "color": "red"
+      }
+     ],
+     "notes": [
+      "Ký hiệu: x là có mặt, v là vắng. Để trống nếu buổi đó chưa học.",
+      "Học phí phải thu = học phí cả khóa trừ tiền các buổi vắng, cộng tiền các buổi có mặt nếu tính theo buổi."
+     ],
+     "columns": [
+      {
+       "key": "stt",
+       "title": "STT",
+       "kind": "index"
+      },
+      {
+       "key": "ten",
+       "title": "Họ và tên",
+       "width": 26
+      },
+      {
+       "key": "d1",
+       "title": "1",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d2",
+       "title": "2",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d3",
+       "title": "3",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d4",
+       "title": "4",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d5",
+       "title": "5",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d6",
+       "title": "6",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d7",
+       "title": "7",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d8",
+       "title": "8",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d9",
+       "title": "9",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d10",
+       "title": "10",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d11",
+       "title": "11",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d12",
+       "title": "12",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d13",
+       "title": "13",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d14",
+       "title": "14",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d15",
+       "title": "15",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "d16",
+       "title": "16",
+       "kind": "short",
+       "width": 4.3,
+       "ask": false
+      },
+      {
+       "key": "co",
+       "title": "Có mặt",
+       "kind": "int",
+       "width": 8,
+       "formula": "COUNTIF({d1}:{d16},\"x\")",
+       "when": [
+        "ten"
+       ]
+      },
+      {
+       "key": "v",
+       "title": "Vắng",
+       "kind": "int",
+       "width": 8,
+       "formula": "COUNTIF({d1}:{d16},\"v\")",
+       "when": [
+        "ten"
+       ]
+      },
+      {
+       "key": "phai",
+       "title": "Học phí phải thu",
+       "kind": "money",
+       "width": 15,
+       "formula": "MAX(0,{$phi}-{v}*{$tru}+{co}*{$buoi})",
+       "when": [
+        "ten"
+       ],
+       "total": true
+      },
+      {
+       "key": "da",
+       "title": "Đã thu",
+       "kind": "money",
+       "width": 14,
+       "total": true
+      },
+      {
+       "key": "con",
+       "title": "Còn thiếu",
+       "kind": "money",
+       "width": 14,
+       "formula": "{phai}-{da}",
+       "when": [
+        "phai"
+       ],
+       "total": true
+      }
+     ],
+     "rows": {
+      "open": 15
      }
     }
    ]

@@ -216,3 +216,20 @@ async def test_a_form_that_was_cut_off_is_asked_for_once_more():
     with pytest.raises(document_tools.CreationFailure) as failure:
         await fill(None, [cut, cut])
     assert failure.value.code == "plan_truncated"
+
+
+def test_a_word_in_the_place_of_a_roman_numeral_is_put_right():
+    def heads(*texts):
+        return [{"type": "heading", "level": 2, "text": text} for text in texts]
+
+    fixed = plan_shape.with_right_numerals(
+        heads("IV. PHÂN CÔNG", "Và. KINH PHÍ", "VI. LỘ TRÌNH")
+    )
+    assert [block["text"] for block in fixed][1] == "V. KINH PHÍ"
+    for kept in (
+        heads("IV. A", "Và. KINH PHÍ", "VII. B"),
+        heads("a. A", "b. B", "c. C"),
+        heads("I. A", "II. B", "III. C"),
+        heads("Và. KINH PHÍ"),
+    ):
+        assert plan_shape.with_right_numerals(kept) == kept

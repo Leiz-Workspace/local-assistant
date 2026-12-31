@@ -177,6 +177,7 @@ def test_the_administrative_edition_sees_only_its_templates(monkeypatch):
         "bao-cao-thi-nghiem",
         "bai-phat-bieu",
         "kich-ban-mc",
+        "tai-lieu-dai",
     }
     assert template_catalog.usable("deck") == {}
     monkeypatch.setenv("ASSISTANT_EDITION", "la")

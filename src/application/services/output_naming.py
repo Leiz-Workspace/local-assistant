@@ -20,7 +20,10 @@ from src.application.services.file_claim_guard import fold
 EDIT_LABEL = " - bản sửa"
 RESULT_LABEL = " - kết quả"
 DEFAULT_BASE = "Aevra"
-BASE_BYTES = 60
+# With " - bản sửa 12.xlsx" it stays within the 120 bytes a mounted file may have.
+BASE_BYTES = 90
+# What older files were cut to.
+OLD_BASE_BYTES = 60
 NAME_BYTES = 255
 KEEP_TOKENS = 2
 KEEP_CHARS = 6
@@ -82,11 +85,15 @@ def utf8_cut(text, limit):
 
 
 def clean_base(stem):
-    """An input stem as a name base: no host label, hidden or unsafe characters, ≤60 bytes."""
+    """An input stem as a name base: no host label, hidden or unsafe characters, ≤90 bytes."""
     text = unicodedata.normalize("NFC", HIDDEN.sub("", str(stem)))
     text = " ".join(UNSAFE.sub(" ", text).split())
     text = HOST_LABEL.sub("", text).strip()
-    text = utf8_cut(text, BASE_BYTES).rstrip(" .-")
+    whole, text = text, utf8_cut(text, BASE_BYTES)
+    if len(text) < len(whole) and whole[len(text)].isalnum() and " " in text:
+        # "tháng 1-2027" was cut to "tháng 1-2", another month (measured 2026-12-31).
+        text = text.rsplit(" ", 1)[0]
+    text = text.rstrip(" .-")
     return text.lstrip(".") or DEFAULT_BASE
 
 

@@ -2224,6 +2224,17 @@ class AgentLoop:
         if callable(note):
             note(tool)
 
+    def wished_edit(self, offered, previous):
+        """The file to edit at once when the host knows the user wants it changed, else None."""
+        if (
+            EDIT_TOOL not in offered
+            or EDIT_TOOL in previous
+            or getattr(self.registry, "edit_wished", False) is not True
+            or getattr(self.registry, "edit_expected", False) is not True
+        ):
+            return None
+        return self.registry.edit_source()
+
     async def edit_is_meant(self):
         """What the registry says about the edit words of the message: True, False or None."""
         ask = getattr(self.registry, "edit_is_meant", None)
@@ -2790,7 +2801,19 @@ class AgentLoop:
                     [{"name": SONG_TOOL, "arguments": {"prompt": song_prompt(asked)}}],
                 )
                 had_calls = True
-            if not calls and not nudged and index < limit - 1:
+            wished = None
+            if not calls and index < limit - 1:
+                wished = self.wished_edit(offered, previous)
+            if wished is not None:
+                # The host already asked what the message wants: a change in this file
+                # (ADR-253). The tool asks back itself when it can not tell what to change.
+                logger.info("agent_edit_host_call engine=o3 step=%d wished=1", index)
+                text, calls = (
+                    "",
+                    [{"name": EDIT_TOOL, "arguments": {"source": wished}}],
+                )
+                had_calls = True
+            elif not calls and not nudged and index < limit - 1:
                 reminder = None
                 expected = getattr(self.registry, "edit_expected", False) is True
                 if (

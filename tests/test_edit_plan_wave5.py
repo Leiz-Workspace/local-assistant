@@ -270,6 +270,20 @@ async def test_the_host_runs_an_edit_the_model_skips(store, monkeypatch, second)
 
 
 @pytest.mark.asyncio
+async def test_a_wished_edit_runs_without_a_reminder(store, monkeypatch):  # noqa: F811
+    """CORE said the message wants the file changed; the model asked for details (ADR-253)."""
+    loop, model, ran, messages = edit_loop(
+        store,
+        monkeypatch,
+        [("Tôi cần bạn cung cấp thêm thông tin.", []), ("Đã lưu bản sao.", [])],
+    )
+    loop.registry.edit_wished = True
+    result = await loop.run(messages)
+    assert ran == [{"source": "kho.xlsx"}]
+    assert (model.calls, result.answer) == (2, "Đã lưu bản sao.")
+
+
+@pytest.mark.asyncio
 async def test_the_host_runs_no_edit_on_the_last_step(store, monkeypatch):  # noqa: F811
     loop, model, ran, messages = edit_loop(
         store, monkeypatch, [("Đã sửa.", []), ("Đã sửa xong.", [])], max_steps=2
@@ -541,3 +555,19 @@ def test_the_total_row_and_kept_line_rules_reach_the_planner():
     assert "NGAY TRÊN dòng tổng" in sheet and "KHÔNG sửa ô tổng" in sheet
     assert "KHÔNG tìm riêng một con số" in edit_plan_tool.planner_prompt("a", "", "x")
     assert "bảo giữ" in edit_plan_tool.planner_prompt("a.docx", "[0] a", "xóa mục")
+
+
+@pytest.mark.asyncio
+async def test_a_question_to_the_user_ends_the_edits_of_the_turn(store, monkeypatch):  # noqa: F811
+    loop, model, ran, messages = edit_loop(
+        store, monkeypatch, [("", CALL), ("", CALL), ("Bạn chọn giúp tôi.", [])]
+    )
+    from src.application.services.tool_registry import ToolResult
+
+    async def asks(*args, **options):
+        ran.append(args[5])
+        return ToolResult("CHƯA sửa gì", (), display={"question": "Dòng nào?"})
+
+    monkeypatch.setattr(edit_plan_tool, "run_edit_plan", asks)
+    await loop.run(messages)
+    assert len(ran) == 1

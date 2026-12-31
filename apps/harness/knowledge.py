@@ -26,6 +26,7 @@ from src.application.services.fetch_provenance import page_excerpt, request_term
 from src.application.services.file_claim_guard import CAPITALS, fold
 from src.application.services.harness_settings import internet_on
 from src.application.services.source_check import warns
+from src.application.services.vietnamese_money import amounts
 
 LOGGER = logging.getLogger(__name__)
 NEED_SECONDS, SEARCH_SECONDS, CHECK_SECONDS = 30, 45, 240
@@ -110,7 +111,9 @@ GUIDE = (
     "đầu cột đó. Khi hai chỗ ghi khác nhau hoặc câu trong trang hiểu được hai cách thì bỏ chi tiết ấy. "
     "Viết bằng lời của mình, không chép nguyên câu, không ghi mã "
     "nguồn vào tệp. Không đưa vào tệp tên, địa chỉ, cách liên hệ của bệnh viện, công ty, trường "
-    "học đăng trang đó."
+    "học đăng trang đó. Khi tệp giới thiệu hàng, dịch vụ hay nơi của chính người dùng thì giá, "
+    "lịch trình, chính sách, năm thành lập, tên công ty trên trang là của nơi khác: chỉ lấy kiến "
+    "thức chung về địa danh, sản phẩm; điều người dùng chưa cho về mình thì để “……”."
 )
 CHECK_TASK = (
     "Host task: compare the numbered statements of a file with the web pages in the evidence. "
@@ -285,6 +288,17 @@ async def title_for(tools, call, words):
     return ""
 
 
+def on_subject(page, subject):
+    """False for an article that never names what the file is about.
+
+    A deck on Hà Giang gave "Đường Hồ Chí Minh trên biển" as a source (2026-12-30). Only a
+    subject with a proper name is looked for: other words come in every form.
+    """
+    named = [plain(name) for name in NAME.findall(subject)]
+    text = f" {plain(page.title or '')} {plain(page.text)} "
+    return not named or any(f" {name} " in text for name in named)
+
+
 async def articles(tools, call, names, subject, request, found):
     """The articles of the encyclopedia: the one on the subject, then those CORE named."""
     if getattr(tools, "fetcher", None) is None:
@@ -302,6 +316,9 @@ async def articles(tools, call, names, subject, request, found):
             seen.add(plain(title))
             address = ARTICLE + quote(title.replace(" ", "_"), safe="")
             if page := await opened(tools, call, address):
+                if not on_subject(page, subject):
+                    LOGGER.info("file_knowledge_article_off_subject")
+                    break
                 add_article(found, page, title, terms)
                 break
     LOGGER.info(
@@ -551,12 +568,18 @@ def strangers(said, known):
     somewhere on the page while the days do not (measured 2026-12-29).
     """
     folded, found = f" {plain(known)} ", []
-    for match in NAME.finditer(said):
+    words = re.findall(r"[^\W\d_]+", said)
+    # "Giá Rẻ - Trải Nghiệm Đầy Đủ": where every word has a capital, none marks a name.
+    titled = len(words) > 5 and all(word[0].isupper() for word in words)
+    for match in () if titled else NAME.finditer(said):
         name = plain(match[0])
         # The first word of a sentence has its capital from its place.
         short = name.partition(" ")[2] if not match.start() else name
         if f" {name} " not in folded and f" {short} " not in folded:
             found.append(match[0])
+    if "phân số" in f"{said} {known}".lower():
+        # In a lesson on fractions "1/2" is no day.
+        return found
     days = sorted(dates(said) - dates(known))
     found += [f"{day}/{month}" for day, month in days]
     if not days:
@@ -851,6 +874,15 @@ def _tell(found, rows):
             found.says[said] = page.strip()
 
 
+def own_price(said, request):
+    """Whether every amount of a statement is one the user gave.
+
+    The price of the user's own tour was held against that of another company (2026-12-30).
+    """
+    held = {one for one in amounts(said) if one >= 1000}
+    return bool(held) and held <= set(amounts(request))
+
+
 def _asked(call):
     """The words of the user, from which a fact of the file may come too."""
     return document_tools.owner_request(call)
@@ -874,7 +906,7 @@ async def checked(call, inference, found, text, now, tables=None, under=None):
     rows = [
         said
         for said in dict.fromkeys([*tables, *statements(text)])
-        if marks.get(said) != ""
+        if marks.get(said) != "" and not own_price(said, _asked(call))
     ]
     pieces = pieces_of(rows)
     found.pieces, counts = len(pieces), dict.fromkeys(VERDICTS, 0)

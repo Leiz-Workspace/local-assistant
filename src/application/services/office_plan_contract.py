@@ -997,8 +997,14 @@ def place_default_charts(charts, column):
     """Anchor each chart without one in the default column, on the first free rows.
 
     Every chart is taken to span CHART_ROWS rows from its anchor row, whatever its column,
-    so a default chart covers neither an explicit chart nor an earlier default one.
+    so a default chart covers neither an explicit chart nor an earlier default one. Of two
+    charts at one cell the second counts as one without an anchor: it hid the first.
     """
+    anchors = set()
+    for chart in charts:
+        if chart["anchor"] in anchors:
+            chart["anchor"] = None
+        anchors.add(chart["anchor"])
     taken = [
         plain_cell(chart["anchor"])[0]
         for chart in charts
@@ -1140,7 +1146,7 @@ def sheet_layout(value, rows, sheets):
     the same allowlist as the cells.
     """
     lists = ("banners", "merges", "heights", "choices", "marks")
-    keys(value, ("header", "table"), lists)
+    keys(value, ("header", "table"), (*lists, "plain"))
     last_row, last_column = len(rows), max([len(row) for row in rows] + [1])
 
     def inside(name):
@@ -1169,6 +1175,8 @@ def sheet_layout(value, rows, sheets):
     if any(type(pair) is not list or len(pair) != 2 for pair in pairs):
         refuse()
     clean = dict(header=rows_of(value["header"]), table=rows_of(value["table"]))
+    # A table the model planned: its columns fit what they hold and its amounts are grouped.
+    clean["plain"] = boolean(value.get("plain"))
     clean["banners"] = [
         [row_number(row), choice(kind, BANNERS)] for row, kind in given["banners"]
     ]

@@ -8,6 +8,7 @@ misunderstood the user, then offered a file about something else.
 import re
 
 from src.application.services.file_claim_guard import fold
+from src.application.services.own_claims import quoted
 from src.application.services.stated_details import flat
 from src.application.services.unaccented_request import is_unaccented
 from src.application.services.vietnamese_money import amounts
@@ -201,7 +202,13 @@ def without_unheld_figures(answer, known, today):
     return shown.strip() or None
 
 
-def with_proposal_note(answer, proposed, places=(), figures=(), duties=(), details=()):
+# More invented details than this are easier to go through one below the other.
+IN_A_LINE = 3
+
+
+def with_proposal_note(
+    answer, proposed, places=(), figures=(), duties=(), details=(), borrowed=()
+):
     """The answer with a line on the times, places, duties and figures nobody gave, or None.
 
     The model is told to say it and does so in most answers, not in all: live 2026-12-26 one
@@ -249,11 +256,25 @@ def with_proposal_note(answer, proposed, places=(), figures=(), duties=(), detai
             f"Lưu ý: số liệu {shown} trong tệp là do tôi tự đặt, chưa có nguồn. Hãy thay bằng "
             "số thật hoặc bỏ đi trước khi dùng."
         )
+    borrowed = [item for item in borrowed if fold(item) not in fold(answer)]
+    if borrowed:
+        notes.append(
+            "Lưu ý: những điều dưới đây trong tệp lấy từ trang web của nơi khác, không phải "
+            "bạn cho. Hãy sửa cho đúng với nơi của bạn hoặc bỏ đi trước khi dùng:\n"
+            + "\n".join(f"- {quoted(item)}" for item in borrowed)
+        )
     # An answer that already owned up to most of them has told the user what to check.
     if details and 2 * len(details) >= told:
-        shown = ", ".join(f"“{item}”" for item in details)
-        notes.append(
-            f"Lưu ý: tôi tự đặt các chi tiết {shown} trong tệp vì bạn chưa cho. Hãy sửa lại "
-            "cho đúng hoặc bỏ đi trước khi dùng."
-        )
+        if len(details) > IN_A_LINE:
+            notes.append(
+                "Lưu ý: tôi tự đặt những điều dưới đây trong tệp vì bạn chưa cho. Hãy sửa lại "
+                "cho đúng hoặc bỏ đi trước khi dùng:\n"
+                + "\n".join(f"- {quoted(item)}" for item in details)
+            )
+        else:
+            shown = ", ".join(quoted(item) for item in details)
+            notes.append(
+                f"Lưu ý: tôi tự đặt các chi tiết {shown} trong tệp vì bạn chưa cho. Hãy sửa "
+                "lại cho đúng hoặc bỏ đi trước khi dùng."
+            )
     return "\n\n".join([answer.rstrip(), *notes]) if notes else None

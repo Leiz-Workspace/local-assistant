@@ -76,7 +76,8 @@ def test_a_union_with_text_is_closed_too():
 @pytest.mark.parametrize("suffix", ["docx", "xlsx", "pptx"])
 def test_every_free_string_of_a_file_edit_is_closed(suffix):
     text = json.dumps(without_east_asian(edit_schema(suffix)))
-    assert text.count('"type": "string"') == text.count('"pattern"') > 0
+    listed = text.count('"type": "string", "enum"')
+    assert text.count('"type": "string"') - listed == text.count('"pattern"') > 0
     assert '["string"' not in text
 
 

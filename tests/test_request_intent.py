@@ -380,3 +380,34 @@ async def test_a_long_message_is_left_to_the_model():
         'earlier_message": ' not in reader.asked[0][0]
         and "Bên A" not in reader.asked[0][0]
     )
+
+
+@pytest.mark.asyncio
+async def test_a_message_behind_a_question_may_be_a_request_of_its_own():
+    from types import SimpleNamespace
+
+    from apps.harness import edit_choices, routes
+
+    class Reader:
+        def __init__(self, message):
+            self.message, self.asked = message, 0
+
+        async def plan(self, messages, schema, **_):
+            self.asked += 1
+            return json.dumps({"message": self.message}), None
+
+    def turns(reply):
+        asked = f"Bạn nói rõ giúp tôi nhé?\n\n{edit_choices.NOTHING_SAVED}"
+        said = ("Thêm cột đã đóng tiền chưa vào bảng", asked, reply)
+        roles = ("user", "assistant", "user")
+        return [dict(role=role, content=text) for role, text in zip(roles, said)]
+
+    for word, joined in (("own", False), ("reply", True)):
+        request, reader = SimpleNamespace(state=SimpleNamespace()), Reader(word)
+        service, messages = SimpleNamespace(inference=reader), turns("Tô vàng phòng 3")
+        await routes.note_own_request(request, service, messages)
+        assert reader.asked == 1
+        assert (routes.settled_edit(request, messages) is not None) is joined
+    # A word or two is always the reply.
+    await routes.note_own_request(request, service, turns("cột cuối"))
+    assert reader.asked == 1

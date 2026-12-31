@@ -245,7 +245,7 @@ class Office:
         raise writing_files.OfficeWorkerError("convert_failed")
 
 
-def written(monkeypatch, request_text, *answers):
+def written(monkeypatch, request_text, *answers, way=None):
     """Run one request against the scripted CORE; return the result, CORE and the office."""
     core, office = Core(*answers), Office()
     monkeypatch.setattr(document_tools, "planner", lambda tools: core)
@@ -263,7 +263,8 @@ def written(monkeypatch, request_text, *answers):
     tools = SimpleNamespace(
         clock=lambda: datetime(2026, 12, 28).astimezone(), app=None, office=office
     )
-    return asyncio.run(writing_files.written_file(tools, call)), core, office
+    way = way or writing_files.written_file
+    return asyncio.run(way(tools, call)), core, office
 
 
 def pick(key, words="new"):
@@ -359,6 +360,27 @@ def test_a_longer_story_has_more_scenes_not_longer_ones():
     template = LIBRARY["truyen-ma"]
     short, long = (writing.scene_count(template, {"words": n}) for n in (500, 2200))
     assert 2 <= short < long <= 8
+
+
+def test_a_story_of_a_given_length_has_no_room_for_twice_as_much():
+    """Five scenes of three stretches made 2261 words of "khoảng 1000 chữ" (2026-12-31)."""
+    template, size = LIBRARY["truyen-ngan"], {"words": 1000}
+    count, (low, high) = (
+        writing.scene_count(template, size),
+        writing.length(template, size),
+    )
+    pair = dict(ai="Ông", voi="Bé", tu_xung="ông", goi_nguoi_kia="cháu")
+    told = writing.scene(
+        low // count, high // count, False, [pair], writing.sized(size)
+    )
+    most = told["properties"]["doan"]["maxItems"]
+    whole = count * most * writing.STRETCH_WORDS + writing.ENDING_WORDS
+    assert low <= whole <= high * 1.2
+    # A story whose stretches turned out longer has room for fewer of them.
+    long = writing.scene(500, 700, False, [pair], True, 340)
+    assert long["properties"]["doan"]["maxItems"] == 2
+    free = writing.scene(low // count, high // count, False, [pair])
+    assert free["properties"]["doan"]["maxItems"] > most and not writing.sized({})
 
 
 def test_a_scene_told_again_in_other_words_is_left_out():
@@ -953,3 +975,127 @@ def test_a_section_that_was_cut_off_is_written_shorter(monkeypatch):
     assert not any("trên 3 chương" in line for line in built[1]["review"])
     lists = [a["schema"]["properties"]["paragraphs"] for a in core.asked[2:]]
     assert [shape["minItems"] for shape in lists[:5]] == [2, 2, 2, 1, 2]
+
+
+def test_a_letter_gets_its_date_and_tells_what_nobody_gave(monkeypatch):
+    """An interview letter said only "thứ Hai tuần sau"; a speech told an event of its own."""
+    asked = []
+
+    async def own_details(tools, call, texts, about):
+        """What the shared check would point at."""
+        asked.append(texts)
+        return ["ấn tượng tốt về kinh nghiệm"]
+
+    monkeypatch.setattr(document_tools, "own_details", own_details)
+    letter = dict(
+        title="Thư mời phỏng vấn",
+        noi_ngay="",
+        nguoi_viet="",
+        nguoi_nhan="",
+        loi_mo=["Chị Bích kính mến!"],
+        noi_dung=["Mời chị đến lúc 9 giờ sáng thứ Hai tuần sau."] * 3,
+        loi_ket=["Trân trọng."],
+    )
+    built, *_ = written(
+        monkeypatch,
+        "viết thư mời phỏng vấn chị Bích lúc 9h sáng thứ Hai tuần sau",
+        pick("thu"),
+        *[letter] * 3,
+    )
+    # The request was made on Monday 28/12/2026.
+    assert "thứ Hai, ngày 04/01/2027" in built[1]["page"]
+    assert len(asked) == 1
+    assert "ấn tượng tốt về kinh nghiệm" in built[1]["review"][-1]
+    assert "ấn tượng tốt về kinh nghiệm" in built[1]["told"]["text"]
+
+
+COURSE = "tạo file Word giáo trình 3 chương về quản lý kho, viết đầy đủ mọi chương"
+
+
+def test_a_course_book_is_written_chapter_by_chapter(monkeypatch):
+    """Twelve chapters in one plan ran into the output cap twice: no file (2026-12-30)."""
+    told = [dict(paragraphs=[f"{PROSE}{n}"]) for n in range(6)]
+    book_ = {**paper_outline(3), "tac_gia": ""}
+    built, *_ = written(monkeypatch, COURSE, pick("tai-lieu-dai"), book_, *told)
+    assert built[1]["work"]["id"] == "tai-lieu-dai"
+    assert "3 chương" in built[1]["review"][0]
+    long, core, _ = written(
+        monkeypatch, COURSE, book_, *told, way=writing_files.long_file
+    )
+    assert long[1]["work"] == built[1]["work"] and len(core.asked) == 7
+
+
+def test_a_long_file_that_fails_leaves_the_first_reason(monkeypatch):
+    built, *_ = written(
+        monkeypatch, COURSE, TimeoutError(), way=writing_files.long_file
+    )
+    assert built is None
+
+
+@pytest.mark.parametrize(
+    "kind, code, whole, calls",
+    [
+        ("docx", "plan_truncated", (b"word", {}), 1),
+        ("docx", "plan_truncated", None, 1),
+        ("docx", "plan_timeout", (b"word", {}), 0),
+        ("md", "plan_truncated", (b"word", {}), 0),
+    ],
+)
+def test_only_a_word_plan_cut_off_twice_is_written_in_chapters(
+    monkeypatch, kind, code, whole, calls
+):
+    asked = []
+
+    async def cut(*args, **options):
+        raise document_tools.CreationFailure(code)
+
+    async def long_file(tools, call, owner):
+        asked.append(call)
+        return whole
+
+    async def nothing(*args, **options):
+        return None
+
+    monkeypatch.setattr(document_tools, "write_plan", cut)
+    monkeypatch.setattr(writing_files, "written_file", nothing)
+    monkeypatch.setattr(writing_files, "long_file", long_file)
+    monkeypatch.setattr("apps.harness.picture_ask.settle", nothing)
+    monkeypatch.setattr("apps.harness.knowledge.gathered", nothing)
+    monkeypatch.setattr(document_tools, "planner", lambda tools: None)
+    call = SimpleNamespace(
+        identifier="1",
+        argument="tóm tắt danh sách 640 mục",
+        owner_text="tóm tắt danh sách 640 mục",
+        messages=[dict(role="user", content="tóm tắt danh sách 640 mục")],
+        evidence=(),
+        given=(),
+        read=False,
+        attachments=(),
+    )
+    tools = SimpleNamespace(
+        clock=lambda: datetime(2026, 12, 28).astimezone(),
+        app=SimpleNamespace(state=SimpleNamespace()),
+        office=Office(),
+    )
+    run = document_tools.planned_file(tools, None, call, kind)
+    if calls and whole:
+        assert asyncio.run(run) == whole
+    else:
+        with pytest.raises(document_tools.CreationFailure) as failure:
+            asyncio.run(run)
+        assert failure.value.code == code
+    assert len(asked) == calls
+
+
+def test_a_scene_told_too_long_leaves_less_for_the_next_ones():
+    """Four equal shares of 1000 words gave 1693 (measured 2026-12-31)."""
+    low, high = 900, 1150
+    first = writing.scene_length(low, high, 0, 4)
+    assert first == (225, 267)
+    later = writing.scene_length(low, high, 450, 3)
+    assert later[1] < first[1] and later[0] < first[0]
+    # A scene is still told when the words are spent.
+    assert writing.scene_length(low, high, 1200, 1) == (0, 80)
+    pair = {"ai": "Cô", "voi": "Lên", "tu_xung": "cô", "goi_nguoi_kia": "em"}
+    short = writing.scene(0, 80, False, [pair], exact=True)["properties"]["doan"]
+    assert short["minItems"] == short["maxItems"] == 1

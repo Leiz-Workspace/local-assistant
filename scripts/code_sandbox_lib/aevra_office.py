@@ -65,6 +65,7 @@ W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
 WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 # Member names the host verifier refuses in an output (generated_output, office checks).
 ACTIVE_MEMBERS = (
@@ -768,9 +769,32 @@ INSPECT_HINTS = {
 }
 
 
-def _table_text(table, rows=1, hidden=None, full=False):
+# A table in a plain document: every row; one with more rows shows its first and last ones.
+TABLE_ROWS = 40
+
+
+def _table_row_lines(table, hidden=None):
+    """One line for each row under the header, for an outline a plan is written from.
+
+    With the header alone "trò chơi thì đổi thành 45 phút" changed the date of the party, and
+    no row could be deleted: the planner never saw them (measured 2026-12-31).
+    """
+    count = len(table.rows)
+    numbers = list(range(1, count))
+    if count > TABLE_ROWS:
+        numbers = [*range(1, TABLE_ROWS - 5), *range(count - 5, count)]
+    return [
+        "    dòng bảng: "
+        + _table_text(table, hidden=hidden, full=True, first=number).replace(
+            "\n", " / "
+        )
+        for number in numbers
+    ]
+
+
+def _table_text(table, rows=1, hidden=None, full=False, first=0):
     cells = []
-    for row in table.rows[:rows]:
+    for row in table.rows[first : first + rows]:
         seen = set()
         for cell in row.cells:
             if id(cell._tc) in seen:
@@ -814,6 +838,8 @@ def _docx_outline(doc, full=False):
                 f"[{index}] T {len(item.rows)}x{len(item.columns)} "
                 f"{_short(_table_text(item, hidden=hidden if segments else None, full=full), full=full)!r}"
             )
+            if full:
+                lines.extend(_table_row_lines(item, hidden if segments else None))
             lines.extend(_hidden_line(*segment) for segment in segments)
         else:
             text = "".join(item.itertext()) if hasattr(item, "itertext") else ""
@@ -915,8 +941,12 @@ def _xlsx_outline(book, every=False, full=False):
             rows += [
                 row for row in range(max(last - 2, 7), last + 1) if row not in rows
             ]
+        # A planner that saw ten columns wrote what a pupil had paid into the fifth lesson.
+        wide = full and sheet.max_column > 10
         for row in rows:
-            cells = sheet[row][:10]
+            cells = sheet[row][: 60 if full else 10]
+            if wide:
+                cells = [cell for cell in cells if cell.value is not None]
             # A cell inside a merged range has no column_letter of its own.
             letters = [get_column_letter(cell.column) for cell in cells]
             kinds = [None if whole else _cell_hidden(sheet, cell) for cell in cells]
@@ -954,7 +984,7 @@ def _xlsx_outline(book, every=False, full=False):
 
 
 def _shape_label(shape):
-    """A short kind label of one shape: ph<idx>, table, picture, group or text."""
+    """A short label of one shape: ph<idx>, table, picture, group, or s<id> of a text box."""
     if shape.is_placeholder:
         return f"ph{shape.placeholder_format.idx}"
     if getattr(shape, "has_table", False) and shape.has_table:
@@ -963,7 +993,7 @@ def _shape_label(shape):
         return "group"
     if shape.__class__.__name__ == "Picture":
         return "picture"
-    return "shape"
+    return f"s{shape.shape_id}" if shape.has_text_frame else "shape"
 
 
 def _solid(node):
@@ -1039,6 +1069,31 @@ def _pptx_frame_split(shape, background):
     return "\n".join(visible), [(kind, text) for kind, text in segments if text.strip()]
 
 
+def _is_ornament(shape):
+    """True for a drawn shape without text: a circle behind an icon is no place to write.
+
+    The outline named them, and an introduction went into a circle of 44 points.
+    """
+    if shape.is_placeholder or not shape.has_text_frame:
+        return False
+    is_box = shape._element.xpath("./p:nvSpPr/p:cNvSpPr/@txBox") in (["1"], ["true"])
+    return not is_box and not shape.text_frame.text.strip()
+
+
+def add_text_band(slide, text, box, size):
+    """A plain text box at ``box`` (left, top, width, height in EMU) in the font of the deck."""
+    from pptx.util import Pt
+
+    shape = slide.shapes.add_textbox(*box)
+    frame = shape.text_frame
+    frame.word_wrap = True
+    for number, line in enumerate(str(text).split("\n")):
+        paragraph = frame.add_paragraph() if number else frame.paragraphs[0]
+        run = paragraph.add_run()
+        run.text, run.font.size = line, Pt(size)
+    return shape
+
+
 def _pptx_outline(deck, full=False):
     lines = [f"pptx: {len(deck.slides)} slides"]
     for index, slide in enumerate(deck.slides):
@@ -1051,6 +1106,8 @@ def _pptx_outline(deck, full=False):
             )
         )
         for shape in slide.shapes:
+            if _is_ornament(shape):
+                continue
             label = _shape_label(shape)
             text = ""
             kind = _pptx_shape_hidden(shape, deck)
@@ -2679,6 +2736,230 @@ def append_table_row(table, values, like=-1):
     return row
 
 
+def table_cells(table, row):
+    """The cells of one row of a Word table, a merged cell once."""
+    cells = []
+    for cell in table.rows[row].cells:
+        if not any(cell._tc is held._tc for held in cells):
+            cells.append(cell)
+    return cells
+
+
+def table_row_with(table, text):
+    """The number of the one row of a Word table that holds ``text``; a whole cell comes first."""
+    table = _table_arg(table, "table_row_with")
+    wanted = " ".join(str(text).split()).casefold()
+    rows = [
+        [" ".join(cell.text.split()).casefold() for cell in table_cells(table, number)]
+        for number in range(len(table.rows))
+    ]
+    found = [number for number, cells in enumerate(rows) if wanted in cells]
+    if len(found) != 1:
+        found = [n for n, cells in enumerate(rows) if wanted in " | ".join(cells)]
+    if len(found) != 1:
+        raise LookupError(f"{len(found)} rows of the table hold {text!r}")
+    return found[0]
+
+
+def add_table_row(table, values, after=None):
+    """Add a row with ``values`` below row ``after`` (default: at the end, above a total).
+
+    A list that numbers its rows goes on counting when the first value is left empty.
+    """
+    table = _table_arg(table, "add_table_row")
+    last = len(table.rows) - 1
+    if after is None:
+        first = " ".join(cell.text for cell in table_cells(table, last)[:2]).casefold()
+        is_total = re.match(r"\W*(?:tổng|cộng)\b", first.strip()) and last > 1
+        after = last - 1 if is_total else last
+    if after == 0 and last:
+        # The first row is the header: the new row looks like the row under it.
+        row = insert_table_row_like(table, 1, at=1, clear=True)
+    else:
+        row = insert_table_row_like(table, after, clear=True)
+    number = after + 1
+    held = table_cells(table, number)
+    values = list(values)
+    above = table_cells(table, after)[0].text.strip() if after else ""
+    if re.fullmatch(r"\d+", above) and values and not str(values[0]).strip():
+        values[0] = str(int(above) + 1)
+    for cell, value in zip(held, values):
+        if str(value).strip():
+            set_text(cell, value)
+    return row
+
+
+def set_table_row(table, row, values):
+    """Write ``values`` into the cells of one row; a cell that stays the same is not touched."""
+    for cell, value in zip(
+        table_cells(_table_arg(table, "set_table_row"), row), values
+    ):
+        old, new = cell.text, str(value)
+        if " ".join(old.split()) in (" ".join(new.replace(" / ", " ").split()), new):
+            continue
+        # Only the words that differ, so the format of the others stays.
+        if old.strip() and "\n" not in old + new:
+            replace_text(cell, old, new)
+        else:
+            set_text(cell, new)
+
+
+def add_table_column(table, header, values=()):
+    """Add a column at the right of a Word table; it stays as wide as it was.
+
+    ``header`` goes into the first row, ``values`` into the rows under it in order. A row
+    merged over all columns grows by one instead of getting a cell.
+    """
+    table = _table_arg(table, "add_table_column")
+    rows, grid = table._tbl.tr_lst, table._tbl.tblGrid
+    columns = grid.findall(_w("gridCol")) if grid is not None else []
+    count = max(len(columns), 1)
+    if columns:
+        columns[-1].addnext(copy.deepcopy(columns[-1]))
+        for column in grid.findall(_w("gridCol")):
+            wide = column.get(_w("w"))
+            if wide:
+                column.set(_w("w"), str(int(int(wide) * count / (count + 1))))
+    texts = [header, *values]
+    for number, row in enumerate(rows):
+        cells = row.findall(_w("tc"))
+        if not cells:
+            continue
+        for wide in (cell.find(f"{_w('tcPr')}/{_w('tcW')}") for cell in cells):
+            if wide is not None and wide.get(_w("w"), "").isdigit():
+                wide.set(
+                    _w("w"), str(int(int(wide.get(_w("w"))) * count / (count + 1)))
+                )
+        span = cells[-1].find(f"{_w('tcPr')}/{_w('gridSpan')}")
+        if span is not None and len(cells) == 1:
+            span.set(_w("val"), str(int(span.get(_w("val"))) + 1))
+            continue
+        made = copy.deepcopy(cells[-1])
+        for mark in (_w("gridSpan"), _w("vMerge")):
+            for node in made.findall(f"{_w('tcPr')}/{mark}"):
+                node.getparent().remove(node)
+        for extra in made.findall(_w("p"))[1:]:
+            made.remove(extra)
+        cells[-1].addnext(made)
+        text = str(texts[number]) if number < len(texts) else ""
+        set_text(table_cells(table, number)[-1], text)
+
+
+def add_signer(table, title):
+    """Add a place to sign for ``title`` to the table of signatures, before the last one."""
+    table = _table_arg(table, "add_signer")
+    grid = table._tbl.tblGrid
+    columns = grid.findall(_w("gridCol")) if grid is not None else []
+    count = max(len(columns), 1)
+    if columns:
+        columns[0].addnext(copy.deepcopy(columns[0]))
+    for row in table._tbl.tr_lst:
+        cells = row.findall(_w("tc"))
+        if len(cells) == 1 and count > 1:
+            span = cells[0].find(f"{_w('tcPr')}/{_w('gridSpan')}")
+            if span is not None:
+                span.set(_w("val"), str(int(span.get(_w("val"))) + 1))
+        elif cells:
+            made = copy.deepcopy(cells[0])
+            cells[max(len(cells) - 2, 0)].addnext(made)
+    for wide in [
+        *(grid.findall(_w("gridCol")) if columns else ()),
+        *table._tbl.iter(_w("tcW")),
+    ]:
+        if wide.get(_w("w"), "").isdigit():
+            wide.set(_w("w"), str(int(int(wide.get(_w("w"))) * count / (count + 1))))
+    first = table_cells(table, 0)
+    named = [
+        paragraph
+        for paragraph in first[max(len(first) - 2, 0)].paragraphs
+        if paragraph.text.strip() and not paragraph.text.strip().startswith("(")
+    ]
+    if not named:
+        raise ValueError("add_signer found no name of a signer to copy")
+    set_text(named[0], title)
+    for more in named[1:]:
+        set_text(more, "")
+
+
+def delete_table_column(table, header):
+    """Delete the one column of a Word table whose title is ``header``; the others grow."""
+    table = _table_arg(table, "delete_table_column")
+    if table._tbl.xpath(".//w:gridSpan | .//w:vMerge"):
+        raise ValueError("the table has merged cells; its columns can not be deleted")
+    wanted = " ".join(str(header).split()).casefold()
+    titles = [" ".join(cell.text.split()).casefold() for cell in table.rows[0].cells]
+    if titles.count(wanted) != 1 or len(titles) < 2:
+        raise LookupError(f"no single column {header!r}; the titles are {titles}")
+    number, count = titles.index(wanted), len(titles)
+    columns = table._tbl.tblGrid.findall(_w("gridCol"))
+    lists = [columns, *(row.findall(_w("tc")) for row in table._tbl.tr_lst)]
+    for cells in lists:
+        if len(cells) != count:
+            raise ValueError("the rows of the table have different numbers of cells")
+    whole = sum(int(column.get(_w("w")) or 0) for column in columns)
+    left = whole - int(columns[number].get(_w("w")) or 0)
+    grow = whole / left if left > 0 else 1
+    for cells in lists:
+        cells[number].getparent().remove(cells[number])
+        for cell in cells[:number] + cells[number + 1 :]:
+            node = cell if cells is columns else cell.find(f"{_w('tcPr')}/{_w('tcW')}")
+            if node is not None and (node.get(_w("w")) or "").isdigit():
+                node.set(_w("w"), str(int(int(node.get(_w("w"))) * grow)))
+
+
+def add_table(doc, rows, after=None):
+    """Put a new Word table with lines below block ``after``; its first row is bold.
+
+    The text takes the size of the paragraph above it.
+    """
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    wide = max(len(row) for row in rows)
+    anchor = _block_elements(doc)[
+        -1 if after is None else _resolve(doc, after, "after")
+    ]
+    if anchor.tag == _w("sectPr"):
+        anchor = anchor.getprevious()
+    near = next(
+        (n for n in (anchor, *anchor.itersiblings(preceding=True)) if n.tag == _w("p")),
+        None,
+    )
+    size = (
+        None if near is None else next(iter(near.xpath("w:r/w:rPr/w:sz/@w:val")), None)
+    )
+    table = doc.add_table(rows=len(rows), cols=wide)
+    _table_borders(table, "thin")
+    for number, row in enumerate(rows):
+        for cell, value in zip(
+            table.rows[number].cells, [*row, *[""] * (wide - len(row))]
+        ):
+            paragraph = cell.paragraphs[0]
+            run = paragraph.add_run(str(value))
+            run.bold = True if not number else None
+            if size:
+                run.font.size = int(size) * 6350
+            if not number:
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            paragraph.paragraph_format.first_line_indent = 0
+    anchor.addnext(table._tbl)
+    if table._tbl.getnext() is None or table._tbl.getnext().tag != _w("p"):
+        # Two tables in a row become one, and a page can not end with a table.
+        table._tbl.addnext(table._tbl.makeelement(_w("p"), {}))
+    return table
+
+
+def delete_table_row(table, row):
+    """Delete row ``row`` of a Word table; the header and the last data row stay."""
+    table = _table_arg(table, "delete_table_row")
+    rows = table._tbl.tr_lst
+    row = _index(row, len(rows), "row")
+    if len(rows) < 3 or row == 0:
+        raise ValueError("this would leave the table without a header or without data")
+    if any(node.get(_w("val")) == "restart" for node in rows[row].iter(_w("vMerge"))):
+        raise ValueError("cells of this row reach into the next one")
+    rows[row].getparent().remove(rows[row])
+
+
 # --- Excel ------------------------------------------------------------------------------------
 
 _END = re.compile(r"^(\$?[A-Za-z]{1,3})?(\$?)(\d+)$")
@@ -2707,6 +2988,11 @@ def _shift_area(area, at, amount, extend=False, row=None):
     unless the formula sits in ``row`` inside that area (a running total stays as it is).
     """
     parts = area.split(":")
+    if amount < 0 and len(parts) == 2 and _row_of(parts[1]) == at - 1:
+        # The deleted row was the last one of the area, which now ends one row above.
+        first = _row_of(parts[0])
+        if first is not None and first < at - 1:
+            return f"{parts[0]}:{_shift_endpoint(parts[1], at - 1, amount)}"
     grow = False
     if extend and len(parts) == 2:
         first, last = _row_of(parts[0]), _row_of(parts[1])
@@ -2762,6 +3048,357 @@ def _shift_formula(formula, at, amount, sheet, home, extend=False, row=None):
     return tokens.render() if changed else formula
 
 
+def _over_columns(text, home, title, change):
+    """A formula with ``change(first, last)`` for the column letters of each area on ``title``."""
+    from openpyxl.formula.tokenizer import Token, Tokenizer
+
+    tokens = Tokenizer(text if text.startswith("=") else f"={text}")
+    pattern = re.compile(r"^(\$?)([A-Z]{1,3})(\$?\d*)(?::(\$?)([A-Z]{1,3})(\$?\d*))?$")
+    for token in tokens.items:
+        if token.type != Token.OPERAND or token.subtype != Token.RANGE:
+            continue
+        prefix, mark, cells = token.value.rpartition("!")
+        found = pattern.match(cells)
+        if found and (_sheet_of(prefix) if mark else home) == title:
+            first, last = change(found[2], found[5])
+            cells = f"{found[1]}{first}{found[3]}"
+            if last:
+                cells += f":{found[4]}{last}{found[6]}"
+            token.value = prefix + mark + cells
+    made = tokens.render()
+    return made if text.startswith("=") else made[1:]
+
+
+def delete_column(ws, header):
+    """Delete the one column with the title ``header``; formulas follow the columns after it.
+
+    A column that a formula of another column reads is not deleted.
+    """
+    from openpyxl.utils import column_index_from_string, get_column_letter
+
+    ws = _sheet_arg(ws, "delete_column")
+    top, end = _header_rows(ws)
+    wanted = " ".join(str(header).split()).casefold()
+    found = {
+        cell.column
+        for row in ws.iter_rows(min_row=top, max_row=end)
+        for cell in row
+        if cell.value is not None
+        and " ".join(str(cell.value).split()).casefold() == wanted
+    }
+    if len(found) != 1:
+        raise LookupError(f"no single column with the title {header!r}")
+    (gone,) = found
+
+    def change(first, last):
+        numbers = [column_index_from_string(c) for c in (first, last) if c]
+        if gone in numbers and len(set(numbers)) == 1:
+            raise ValueError(f"a formula reads the column {header!r}")
+        # The end of a wider area moves in when it stood on the column.
+        ends = [
+            n - 1 if n > gone or (k and n == gone) else n for k, n in enumerate(numbers)
+        ]
+        letters = [get_column_letter(n) for n in ends]
+        return letters[0], letters[1] if last else None
+
+    def moved(text, home):
+        return _over_columns(text, home, ws.title, change)
+
+    for sheet in ws.parent.worksheets:
+        for row in sheet.iter_rows():
+            for cell in row:
+                own = sheet is ws and cell.column == gone
+                if (
+                    not own
+                    and isinstance(cell.value, str)
+                    and cell.value.startswith("=")
+                ):
+                    cell.value = moved(cell.value, sheet.title)
+    _move_chart_cells(ws.parent, moved)
+    merged = [area.coord for area in ws.merged_cells.ranges]
+    for area in merged:
+        ws.unmerge_cells(area)
+    widths = {
+        number: ws.column_dimensions[get_column_letter(number)].width
+        for number in range(1, ws.max_column + 1)
+        if get_column_letter(number) in ws.column_dimensions
+    }
+    title = {row: ws.cell(row, gone)._style for row in range(1, top)}
+    kept = {row: ws.cell(row, gone).value for row in range(1, top)}
+    ws.delete_cols(gone)
+    if gone == 1:
+        # The name over the table stands in the first column.
+        for row, value in kept.items():
+            if value is not None and ws.cell(row, 1).value is None:
+                ws.cell(row, 1).value, ws.cell(row, 1)._style = value, title[row]
+    for area in merged:
+        first, last = area.split(":")
+        ends = [re.match(r"([A-Z]+)(\d+)", part).groups() for part in (first, last)]
+        numbers = [column_index_from_string(letters) for letters, _ in ends]
+        left = numbers[0] - (numbers[0] > gone)
+        right = numbers[1] - (numbers[1] >= gone)
+        rows = [int(row) for _, row in ends]
+        if right >= left and (right, rows[1]) != (left, rows[0]):
+            ws.merge_cells(
+                start_row=rows[0], end_row=rows[1], start_column=left, end_column=right
+            )
+    for number, width in widths.items():
+        if number > gone and width:
+            ws.column_dimensions[get_column_letter(number - 1)].width = width
+
+
+def add_sheet(wb, name, rows):
+    """Add a sheet with ``rows``; the first row has bold titles, "=" starts a formula."""
+    from openpyxl.styles import Alignment, Border, Font, Side
+    from openpyxl.utils import get_column_letter
+
+    if name.casefold() in (held.casefold() for held in wb.sheetnames):
+        raise ValueError(f"sheet {name!r} already exists")
+    source = wb.worksheets[0]
+    font = next(
+        (c.font for r in source.iter_rows() for c in r if c.value is not None), None
+    )
+    sheet, side = wb.create_sheet(name), Side("thin", color="FFBFBFBF")
+    for number, row in enumerate(rows, 1):
+        for column, value in enumerate(row, 1):
+            cell = sheet.cell(number, column)
+            cell.value = _typed_value(value, sheet, number, column)
+            cell.font = Font(
+                name=font.name if font else "Calibri", size=11, bold=number == 1
+            )
+            cell.border = Border(left=side, right=side, top=side, bottom=side)
+            if number == 1:
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif isinstance(cell.value, (int, float)) or str(
+                cell.value or ""
+            ).startswith("="):
+                cell.number_format = (
+                    "#,##0.##" if isinstance(cell.value, float) else "#,##0"
+                )
+    for column in range(1, max(len(row) for row in rows) + 1):
+        texts = [str(row[column - 1]) for row in rows if len(row) >= column]
+        longest = max([len(text) for text in texts if text[:1] != "="], default=8)
+        sheet.column_dimensions[get_column_letter(column)].width = min(
+            max(longest + 3, 14), 60
+        )
+    _one_page_wide(sheet, len(rows))
+    return sheet
+
+
+def _one_page_wide(ws, rows):
+    """Print the sheet one page wide, and on one page when it has few rows."""
+    from openpyxl.worksheet.properties import PageSetupProperties
+
+    ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, int(rows <= 60)
+
+
+CHARTS = {
+    "column": "BarChart",
+    "bar": "BarChart",
+    "line": "LineChart",
+    "pie": "PieChart",
+}
+
+
+def add_chart(ws, kind, labels, values, title):
+    """Draw a chart of the cells ``values`` named by the cells ``labels`` right of the table."""
+    import openpyxl.chart as charts
+    from openpyxl.chart.label import DataLabelList
+    from openpyxl.utils import get_column_letter
+
+    ws = _sheet_arg(ws, "add_chart")
+    chart = getattr(charts, CHARTS[kind])()
+    quoted = "'" + ws.title.replace("'", "''") + "'!"
+
+    def area(cells):
+        return quoted + re.sub(r"([A-Z]+)(\d+)", r"$\1$\2", cells)
+
+    for cells in (labels, values):
+        if not any(cell.value is not None for row in ws[cells] for cell in row):
+            raise ValueError(f"the cells {cells} are empty")
+    chart.series.append(
+        charts.Series(charts.Reference(range_string=area(values)), title=title)
+    )
+    chart.set_categories(charts.Reference(range_string=area(labels)))
+    chart.title, chart.height, chart.width = title, 8.5, 16
+    if kind == "pie":
+        chart.dataLabels = DataLabelList(
+            showPercent=True, showVal=False, showSerName=False
+        )
+        chart.dataLabels.showCatName = chart.dataLabels.showLegendKey = False
+    else:
+        # One series needs no legend; openpyxl hides the axes unless told otherwise.
+        chart.legend = None
+        chart.x_axis.delete = chart.y_axis.delete = False
+        if kind != "line":
+            chart.type = "col" if kind == "column" else "bar"
+    # Under the table, so that the sheet still prints on one page.
+    row = ws.max_row + 2 + 18 * len(ws._charts)
+    ws.add_chart(chart, f"{get_column_letter(1)}{row}")
+    _one_page_wide(ws, row + 18)
+
+
+def _sort_key(value):
+    """Numbers before words, and words without their case."""
+    if value is None or value == "":
+        return 2, ""
+    if hasattr(value, "toordinal"):
+        return 0, value.toordinal()
+    if isinstance(value, (int, float)):
+        return 0, value
+    return 1, str(value).casefold()
+
+
+def sort_rows(ws, column, first, last, descending=False):
+    """Sort rows ``first`` to ``last`` by one column; formulas everywhere follow their row.
+
+    A column that only counts the rows keeps its numbers where they are.
+    """
+    ws = _sheet_arg(ws, "sort_rows")
+    width, column = ws.max_column, ws[f"{column}1"].column
+    held = [ws.cell(row=row, column=column).value for row in range(first, last + 1)]
+    if any(isinstance(value, str) and value.startswith("=") for value in held):
+        raise ValueError("sort_rows can not order rows by a formula")
+    if any(
+        merged.min_row <= last and merged.max_row >= first
+        for merged in ws.merged_cells.ranges
+    ):
+        raise ValueError("sort_rows can not move merged cells")
+    filled = [i for i, value in enumerate(held) if value not in (None, "")]
+    order = sorted(filled, key=lambda i: _sort_key(held[i]), reverse=bool(descending))
+    order += [i for i in range(len(held)) if i not in filled]
+    place = {first + old: first + new for new, old in enumerate(order)}
+
+    def area(match):
+        """One reference with its row where that row is now; a range over all rows stays."""
+        a, b = int(match[2]), int(match[4]) if match[4] else None
+        if b is None:
+            return f"{match[1]}{place.get(a, a)}"
+        inside = [row for row in range(min(a, b), max(a, b) + 1) if row in place]
+        if inside and len(inside) != len(place):
+            if a != b:
+                raise ValueError("a formula reads only a part of the rows to sort")
+            return f"{match[1]}{place[a]}:{match[3]}{place[b]}"
+        return match[0]
+
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9_.])(\$?[A-Z]{1,3}\$?)(\d+)(?::(\$?[A-Z]{1,3}\$?)(\d+))?(?![\w(])"
+    )
+
+    def moved(text, home):
+        from openpyxl.formula.tokenizer import Token, Tokenizer
+
+        tokens = Tokenizer(text if text.startswith("=") else f"={text}")
+        for token in tokens.items:
+            if token.type != Token.OPERAND or token.subtype != Token.RANGE:
+                continue
+            prefix, mark, cells = token.value.rpartition("!")
+            if (_sheet_of(prefix) if mark else home) == ws.title:
+                token.value = prefix + mark + pattern.sub(area, cells)
+        made = tokens.render()
+        return made if text.startswith("=") else made[1:]
+
+    for sheet in ws.parent.worksheets:
+        for row in sheet.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.value = moved(cell.value, sheet.title)
+    _move_chart_cells(ws.parent, moved)
+    counted = {
+        c
+        for c in range(1, width + 1)
+        if c != column
+        and [ws.cell(row=row, column=c).value for row in range(first, last + 1)]
+        == list(range(1, last - first + 2))
+    }
+    rows = [
+        [
+            (
+                ws.cell(row=row, column=c).value,
+                copy.copy(ws.cell(row=row, column=c)._style),
+            )
+            for c in range(1, width + 1)
+        ]
+        for row in range(first, last + 1)
+    ]
+    for new, old in enumerate(order):
+        for c in range(1, width + 1):
+            if c not in counted:
+                cell = ws.cell(row=first + new, column=c)
+                cell.value, cell._style = rows[old][c - 1]
+
+
+def _move_chart_cells(book, moved):
+    """Give every cell reference of the charts of ``book`` the text ``moved(text, sheet)``."""
+    for sheet in book.worksheets:
+        for chart in getattr(sheet, "_charts", ()):
+            parts = getattr(chart, "_charts", None) or [chart]
+            for series in (item for part in parts for item in part.series):
+                for name in ("tx", "cat", "val", "xVal", "yVal", "bubbleSize"):
+                    node = getattr(series, name, None)
+                    for kind in ("numRef", "strRef"):
+                        held = getattr(node, kind, None)
+                        if held is None or not held.f:
+                            continue
+                        now = moved(held.f, sheet.title)
+                        if now != held.f:
+                            held.f = now
+                            # The values kept beside the reference are those of the old cells.
+                            setattr(held, kind.replace("Ref", "Cache"), None)
+
+
+def rename_sheet(wb, old, new):
+    """Rename a sheet and every formula, name, rule and chart of the workbook that reads it."""
+    from openpyxl.worksheet.formula import ArrayFormula
+
+    if old not in wb.sheetnames:
+        raise KeyError(f"no sheet {old!r}; sheets: {wb.sheetnames}")
+    if not isinstance(new, str) or not SHEET_TITLE.match(new):
+        raise ValueError("sheet names have 1-31 characters and none of []:*?/\\")
+    others = (name.casefold() for name in wb.sheetnames if name != old)
+    if new.casefold() in others:
+        raise ValueError(f"sheet {new!r} already exists")
+    named = "'" + new.replace("'", "''") + "'!"
+    quoted = "'" + old.replace("'", "''") + "'!"
+    forms = re.escape(quoted) + r"|(?<![\w.'!\]])" + re.escape(old) + "!"
+    pattern = re.compile(forms, re.IGNORECASE)
+
+    def moved(text, _sheet=None):
+        return pattern.sub(lambda _: named, text)
+
+    # Setting the title makes openpyxl pick another name only when it is taken.
+    wb[old].title = new
+    for sheet in wb.worksheets:
+        for row in sheet.iter_rows():
+            for cell in row:
+                value = cell.value
+                if isinstance(value, str) and value.startswith("="):
+                    cell.value = moved(value)
+                elif isinstance(value, ArrayFormula):
+                    value.text = moved(value.text)
+                link = getattr(cell, "hyperlink", None)
+                if link is not None and link.location:
+                    link.location = moved(link.location)
+        for rule in sheet.data_validations.dataValidation:
+            for attribute in ("formula1", "formula2"):
+                text = getattr(rule, attribute, None)
+                if isinstance(text, str):
+                    setattr(rule, attribute, moved(text))
+        for formatting in sheet.conditional_formatting:
+            for rule in formatting.rules:
+                rule.formula = [
+                    moved(text) if isinstance(text, str) else text
+                    for text in (rule.formula or [])
+                ]
+        for name in sheet.defined_names.values():
+            name.attr_text = moved(name.attr_text or "")
+    for name in wb.defined_names.values():
+        name.attr_text = moved(name.attr_text or "")
+    _move_chart_cells(wb, moved)
+    return wb[new]
+
+
 def _shift_workbook(ws, at, amount, extend=False):
     """Rebase every formula, merge, table, filter, validation, format, name and print area.
 
@@ -2789,7 +3426,7 @@ def _shift_workbook(ws, at, amount, extend=False):
     for merged in list(ws.merged_cells.ranges):
         if merged.min_row >= at:
             merged.shift(row_shift=amount)
-        elif merged.max_row >= at:
+        elif merged.max_row >= (at if amount > 0 else at - 1):
             merged.expand(down=amount)
     # The ranges changed in place, so the set that holds them is built again.
     ws.merged_cells.ranges = set(ws.merged_cells.ranges)
@@ -2861,7 +3498,7 @@ def _shift_workbook(ws, at, amount, extend=False):
         if "!" in text:
             shifted = _shift_formula("=" + text, at, amount, title, None, extend)
             name.attr_text = shifted[1:]
-    for key in sorted((k for k in ws.row_dimensions if k >= at), reverse=True):
+    for key in sorted((k for k in ws.row_dimensions if k >= at), reverse=amount > 0):
         dimension = copy.copy(ws.row_dimensions[key])
         dimension.index = key + amount
         ws.row_dimensions[key + amount] = dimension
@@ -2958,6 +3595,19 @@ def _header_rows(ws):
     above = [filled[row] for row in filled if row < wide]
     if words(wide) or all(_alone_over_columns(ws, cells) for cells in above):
         first = wide
+    if len(filled.get(wide, ())) == 2:
+        # "Giá điện một kWh | 3500": lines of name and value over the table, set apart from it.
+        first = next(
+            (
+                row
+                for row in filled
+                if row > wide
+                and row - 1 not in filled
+                and len(filled[row]) > 2
+                and words(row)
+            ),
+            first,
+        )
     areas = [a for a in ws.merged_cells.ranges if a.min_row <= first <= a.max_row]
     last = max((area.max_row for area in areas), default=first)
     groups = {
@@ -3048,6 +3698,85 @@ def insert_row_like(ws, src_row, at=None, formulas=True, extend=None):
     if formulas:
         _copy_formulas(ws, source, at)
     return at
+
+
+def _without_row(formula, row, sheet, home):
+    """``formula`` without the cells of ``row`` it adds up, or None when it can not do without.
+
+    "=B4 + B5" is "=B5" once row 4 goes. In a product or a division nothing can take the
+    place of the cell, so the caller refuses.
+    """
+    from openpyxl.formula.tokenizer import Token, Tokenizer
+
+    def uses(token):
+        if token.type != Token.OPERAND or token.subtype != Token.RANGE:
+            return False
+        prefix, _, area = token.value.rpartition("!")
+        if (_sheet_of(prefix) if prefix else home) != sheet:
+            return False
+        rows = [_row_of(part) for part in area.split(":")]
+        return rows == [row] or rows == [row, row]
+
+    tokens = [t for t in Tokenizer(formula).items if t.type != Token.WSPACE]
+    if not any(uses(token) for token in tokens):
+        return formula
+    plain = all(
+        token.type == Token.OPERAND
+        or (token.type in (Token.OP_IN, Token.OP_PRE) and token.value in "+-")
+        for token in tokens
+    )
+    if not plain:
+        return None
+    kept, sign = [], ""
+    for token in tokens:
+        if token.type != Token.OPERAND:
+            sign = token.value
+            continue
+        if not uses(token):
+            kept.append((sign, token.value))
+        sign = ""
+    text = "".join(
+        (f" {sign} " if number else ("-" if sign == "-" else "")) + value
+        for number, (sign, value) in enumerate(kept)
+    )
+    return f"={text or 0}"
+
+
+def delete_row(ws, row):
+    """Delete one row; everything below moves up and formulas, merges, tables and names follow.
+
+    A formula that only adds the row's cells up loses that term; any other use of the row
+    raises ValueError with the cell, because the result would be #REF!.
+    """
+    _sheet_arg(ws, "delete_row")
+    if not isinstance(row, int) or not 1 <= row <= ws.max_row:
+        raise ValueError("row is the 1-based number of a row of this sheet")
+    changed = {}
+    for sheet in ws.parent.worksheets:
+        for cells in sheet.iter_rows():
+            for cell in cells:
+                value = cell.value
+                if not isinstance(value, str) or not value.startswith("="):
+                    continue
+                if sheet is ws and cell.row == row:
+                    continue
+                left = _without_row(value, row, ws.title, sheet.title)
+                if left is None:
+                    raise ValueError(
+                        f"row {row} is used by the formula in {sheet.title!r} {cell.coordinate}"
+                    )
+                if left != value:
+                    changed[cell] = left
+    for cell, left in changed.items():
+        cell.value = left
+    for merged in list(ws.merged_cells.ranges):
+        if merged.min_row == merged.max_row == row:
+            ws.unmerge_cells(str(merged))
+    if row in ws.row_dimensions:
+        del ws.row_dimensions[row]
+    ws.delete_rows(row, 1)
+    _shift_workbook(ws, row + 1, -1)
+    return row
 
 
 def _sheet_arg(ws, function="this helper"):
@@ -3167,14 +3896,51 @@ _SHARE_PART = r"(?:\$?[A-Z]{1,3}\$?\d+|SUM\([^()]*\))"
 _SHARE_FORMULA = re.compile(rf"=\s*{_SHARE_PART}\s*/\s*{_SHARE_PART}\s*", re.IGNORECASE)
 
 
-def add_column_like(ws, header, formula=None, like=-1, total=False):
+def _counted_in(ws, letter, first, last, width):
+    """Add the new column ``letter`` to the row totals of the table; the columns changed.
+
+    "Cộng tiền" with "=E6+I6" reads "=E6+I6+K6". Only a column whose every formula adds two
+    or more cells of its own row up is such a total.
+    """
+    from openpyxl.utils import get_column_letter
+
+    changed = []
+    for column in range(1, width + 1):
+        found = {}
+        for row in range(first, last + 1):
+            cell = ws._cells.get((row, column))
+            value = None if cell is None or _is_merged(cell) else cell.value
+            if value is None:
+                continue
+            one = rf"\$?[A-Z]{{1,3}}\$?{row}(?!\d)"
+            sums = list(
+                re.finditer(
+                    rf"(?<![\w$:*/^-]){one}(?:\+{one})+(?![\w:*/^])"
+                    rf"|\bSUM\({one}:{one}\)",
+                    value if isinstance(value, str) and value[:1] == "=" else "",
+                )
+            )
+            if len(sums) != 1:
+                found = {}
+                break
+            end = sums[0].end()
+            found[cell] = f"{value[:end]}+{letter}{row}{value[end:]}"
+        for cell, value in found.items():
+            cell.value = value
+        if found:
+            changed.append(get_column_letter(column))
+    return changed
+
+
+def add_column_like(ws, header, formula=None, like=-1, total=False, counted=False):
     """Add a column after the table, styled like column ``like`` (default: the last one).
 
     The header goes beside the column titles (below a title line, over both rows of merged
     titles); every data row below (down to a totals row or an empty row) gets ``formula``:
     an A1 formula written for the first data row (adjusted for each row, e.g. "=C2*D2"), a
     formula with ``{row}``, or a plain value.
-    With ``total`` the totals row gets a SUM of the new column. ``like``: a column letter,
+    With ``total`` the totals row gets a SUM of the new column; with ``counted`` also every
+    column that adds up the row takes the new one in. ``like``: a column letter,
     a 1-based number, or a negative number counted from the last column. A share such as
     "=C3/C$8" under a title that says so is shown as a percentage. Returns the letter.
     """
@@ -3253,10 +4019,19 @@ def add_column_like(ws, header, formula=None, like=-1, total=False):
         styled(at, None if at in lines else value_for(at))
         if share and "%" not in ws.cell(at, column).number_format:
             ws.cell(at, column).number_format = "0.00%"
+    for at in range(data_end + 1, last_row + 1):
+        # The totals under the data get the look of the column, not a value.
+        if not any(shown_value(at, c) for c in range(1, last_column + 1)):
+            break
+        styled(at, None)
     if header_end > header_row:
         ws.merge_cells(f"{letter}{header_row}:{letter}{header_end}")
     if total:
         styled(totals_row, f"=SUM({letter}{first}:{letter}{data_end})")
+    if counted:
+        if totals_row is not None and not total:
+            styled(totals_row, f"=SUM({letter}{first}:{letter}{data_end})")
+        _counted_in(ws, letter, first, data_end, last_column)
     source = get_column_letter(like_column)
     if source in ws.column_dimensions and ws.column_dimensions[source].width:
         ws.column_dimensions[letter].width = ws.column_dimensions[source].width
@@ -4428,6 +5203,33 @@ def duplicate_slide(prs, index, at=None):
     return slide
 
 
+def list_layout(prs):
+    """The layout of a page with a title and one list, or None."""
+    found = []
+    for layout in prs.slide_layouts:
+        held = {
+            place.placeholder_format.idx: place.placeholder_format.type
+            for place in layout.placeholders
+            if place.placeholder_format.idx < 10
+        }
+        if set(held) == {0, 1} and held[0] == 1 and held[1] in (2, 7):
+            across = "vertical" in layout.name.casefold()
+            found.append(((across, held[1] != 7), len(found), layout))
+    return min(found, key=lambda one: one[:2])[2] if found else None
+
+
+def list_slide(prs, index):
+    """A new page with a title and one list, right after slide ``index``."""
+    layout = list_layout(prs)
+    if layout is None:
+        raise ValueError("the deck has no layout with a title and one list")
+    index = _index(index, len(prs.slides), "index")
+    slide = prs.slides.add_slide(layout)
+    _unique_slide_name(slide.part)
+    move_slide(prs, len(prs.slides) - 1, index + 1)
+    return slide
+
+
 def move_slide(prs, old, new):
     """Move slide ``old`` so it becomes slide ``new`` (both 0-based; negatives allowed)."""
     order = prs.slides._sldIdLst
@@ -4542,6 +5344,278 @@ def _body_shape(slide):
         rank = 0 if kind in ("BODY", "OBJECT", "SUBTITLE") else 1
         candidates.append((rank, -len(shape.text_frame.text), order, shape))
     return min(candidates, key=lambda item: item[:3])[3] if candidates else None
+
+
+def _write_line(paragraph, text):
+    """Put ``text`` into one a:p; its first run and paragraph properties keep their format."""
+    tag = f"{{{A_NS}}}"
+    runs = paragraph.findall(f"{tag}r")
+    if not runs:
+        run, end = (
+            paragraph.makeelement(f"{tag}r", {}),
+            paragraph.find(f"{tag}endParaRPr"),
+        )
+        if end is not None:
+            properties = copy.deepcopy(end)
+            properties.tag = f"{tag}rPr"
+            run.append(properties)
+        run.append(run.makeelement(f"{tag}t", {}))
+        paragraph.append(run) if end is None else end.addprevious(run)
+        runs = [run]
+    for child in list(paragraph):
+        if child.tag in (f"{tag}r", f"{tag}br", f"{tag}fld") and child is not runs[0]:
+            paragraph.remove(child)
+    runs[0].find(f"{tag}t").text = text
+    return paragraph
+
+
+def _typed_value(value, ws, row, column):
+    # The plan values are strings; under a numeric column a spelled number becomes a
+    # number (the r6 FX-01/FX-07 lesson: text under a SUM column broke the totals).
+    if not isinstance(value, str) or value.startswith("=") or not value.strip():
+        return value
+    probe = value.strip()
+    if not re.fullmatch(r"[-+]?\d+", probe) and not re.fullmatch(
+        r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?", probe
+    ):
+        return value
+    above = ws.cell(row=row - 1, column=column).value
+    # Under a code or another text it stays text; "40" bottles under a total are a number.
+    if (
+        isinstance(above, str)
+        and not above.startswith("=")
+        or re.match(r"[-+]?0\d", probe)
+    ):
+        return value
+    return int(probe) if re.fullmatch(r"[-+]?\d+", probe) else float(probe)
+
+
+def _formula_shape(value):
+    # A formula without its row numbers: the same shape is the same formula, moved.
+    if not isinstance(value, str) or not value.startswith("="):
+        return None
+    return re.sub(r"(\$?[A-Z]{1,3}\$?)\d+", r"\1#", value.upper().replace(" ", ""))
+
+
+def _value_parts(value):
+    # The cells of a formula or the words of a text, to see which row a new value goes on with.
+    text = str(value if value is not None else "")
+    pattern = r"\$?[A-Z]{1,3}\$?\d+" if text.startswith("=") else r"\w+"
+    return set(re.findall(pattern, text.upper()))
+
+
+def _goes_on(value, held):
+    # How much of a cell a new value keeps: "=B4 + B5 + B10" goes on with "=B4 + B5".
+    same_kind = (
+        str(value)[:1] == "=" and str(held)[:1] == "=" or "=" not in f"{value}{held}"
+    )
+    return (
+        len(_value_parts(held))
+        if same_kind and _value_parts(held) < _value_parts(value)
+        else 0
+    )
+
+
+def _longer_sum(value, held, rows):
+    # The planner adds a new row to a total, but its row numbers mix those before and after
+    # the insertion: "=B4 + B5 + B9" took in a loss rate (measured 2026-12-31). The host
+    # writes the total itself: the formula as it moved, plus the cells of the new rows.
+    new, old = _formula_shape(value), _formula_shape(held)
+    if new is None or old is None:
+        return None
+    if re.fullmatch(r"=SUM\([^():]+\)", old):
+        tail, sign, new, old = ")", ",", new[:-1], old[:-1]
+        sound = re.fullmatch(r"[,;](?:\$?[A-Z]{1,3}\$?#[,;]?)+", new[len(old) :])
+    else:
+        tail, sign = "", " + "
+        sound = re.fullmatch(r"=[^()*/:,;]+", old)
+        sound = sound and re.fullmatch(r"(?:\+\$?[A-Z]{1,3}\$?#)+", new[len(old) :])
+    if not sound or not new.startswith(old):
+        return None
+    column = re.findall(r"([A-Z]{1,3})\$?\d", held.upper())[-1]
+    cells = [f"{column}{row}" for row in sorted(rows)]
+    counted = {name.replace("$", "") for name in _value_parts(held)}
+    more = [cell for cell in cells if cell not in counted]
+    return held[: len(held) - len(tail)] + "".join(sign + cell for cell in more) + tail
+
+
+def _like_kind(ws, row, other, column):
+    # The units of two rows agree: "đồng" beside "đồng", not "kg". A unit is a short word that
+    # its column repeats, so a note such as "đã trả tiền" on one of them says nothing.
+    for place in range(2, ws.max_column + 1):
+        a, b = ws.cell(row, place).value, ws.cell(other, place).value
+        if place == column or not isinstance(a, str) or not isinstance(b, str):
+            continue
+        a, b = a.strip().lower(), b.strip().lower()
+        if not a or not b or a == b or max(len(a), len(b)) > 12:
+            continue
+        held = [
+            str(cell.value).strip().lower()
+            for line in ws.iter_rows()
+            for cell in line
+            if cell.column == place
+        ]
+        if held.count(b) > 1:
+            return False
+    return True
+
+
+class OutlineRows:
+    """The rows of a workbook under the numbers of the outline, while a plan adds rows.
+
+    Rows a v2 plan names are rows of the outline (ADR-230 §16). ``added`` holds, per sheet,
+    the outline row each new row took and its number now.
+    """
+
+    def __init__(self):
+        self.added = {}
+
+    def row_now(self, sheet, row):
+        return row + sum(1 for old, _ in self.added.get(sheet, ()) if old <= row)
+
+    def new_rows(self, sheet):
+        return {now for _, now in self.added.get(sheet, ())}
+
+    def note_row(self, sheet, old, now):
+        rows = [(o, n + 1 if n >= now else n) for o, n in self.added.get(sheet, ())]
+        self.added[sheet] = rows + [(old, now)]
+
+    def set_cell(self, ws, op):
+        # The planner names the row by the outline or, for a row it just self.added or moved, by the
+        # number after the insertion. The cells decide; a rewrite of what the insertion already
+        # did (the new row's own value, a total the host moved and extended) is left alone.
+        sheet, value = op["sheet"], op.get("value", op.get("formula"))
+        column, row = re.fullmatch(r"([A-Z]+)(\d+)", op["cell"].upper()).groups()
+        row = int(row)
+        moved = self.row_now(sheet, row)
+        last = _last_data_row(ws)
+        here, there = ws[f"{column}{row}"], ws[f"{column}{moved}"]
+        if _formula_shape(value) is not None:
+            # With a row self.added, a formula that differs in its row numbers alone was moved already.
+            if _formula_shape(value) in (
+                _formula_shape(there.value),
+                _formula_shape(here.value),
+            ) and (
+                moved != row or ":" in value or str(row) in re.findall(r"\d+", value)
+            ):
+                return
+            if self.added.get(sheet):
+                sums = [
+                    (_goes_on(value, cell.value), number, cell, longer)
+                    for number, cell in enumerate((here, there))
+                    if cell.row not in self.new_rows(sheet)
+                    and (longer := _longer_sum(value, cell.value, self.new_rows(sheet)))
+                ]
+                if sums:
+                    *_, cell, longer = max(sums, key=lambda item: item[:2])
+                    set_text(cell, longer)
+                    return
+            use_here = (
+                _formula_shape(here.value) is not None
+                and _formula_shape(there.value) is None
+            )
+        else:
+            typed = _typed_value(value, ws, row, here.column)
+            if row in self.new_rows(sheet) and str(here.value) == str(typed):
+                return
+            use_here = False
+        if row in self.new_rows(sheet) and here.value is None:
+            use_here = True
+        if moved != row and _goes_on(value, here.value) != _goes_on(value, there.value):
+            use_here = _goes_on(value, here.value) > _goes_on(value, there.value)
+        # Past the data there is no outline row to move: the number is the one after the insertion.
+        if moved > last:
+            use_here = True
+        set_text(here if use_here else there, value)
+
+    def take_in(self, d):
+        # A cost put among the costs belongs to their total, as a range of SUM would take it in.
+        # Only beside a cell that the total adds up, and only with the same unit.
+        for sheet in self.added:
+            ws = d[sheet]
+            for row in sorted(self.new_rows(sheet)):
+                for cell in ws[row]:
+                    if isinstance(cell.value, bool) or not isinstance(
+                        cell.value, (int, float)
+                    ):
+                        continue
+                    name = f"{cell.column_letter}{row}"
+                    for total in [c for line in ws.iter_rows() for c in line]:
+                        held = str(total.value if total.value is not None else "")
+                        plain = held.replace("$", "").replace(" ", "").upper()
+                        column = cell.column_letter
+                        if not re.fullmatch(rf"={column}\d+(\+{column}\d+)+", plain):
+                            continue
+                        rows = {int(n) for n in re.findall(r"\d+", plain)}
+                        beside = [n for n in (row - 1, row + 1) if n in rows]
+                        if row in rows or not beside or total.row == row:
+                            continue
+                        if all(_like_kind(ws, row, n, cell.column) for n in beside[:1]):
+                            total.value = held + " + " + name
+
+    def area(self, ws, op):
+        # A new row keeps its own number; any other row moves with the rows added above it.
+        def place(match):
+            row = int(match.group(2))
+            moved = self.row_now(op["sheet"], row)
+            if row not in self.new_rows(op["sheet"]) and not moved > last >= row:
+                row = moved
+            return f"{match.group(1)}{row}"
+
+        last = _last_data_row(ws)
+        return re.sub(r"(\$?[A-Za-z]{1,3}\$?)(\d+)", place, op["area"])
+
+
+def _write_lines(old, texts, lines):
+    """Put ``lines`` in the place of the a:p elements ``old``, each with the format it replaces."""
+    made = []
+    matcher = difflib.SequenceMatcher(None, texts, lines, autojunk=False)
+    for kind, a, b, c, d in matcher.get_opcodes():
+        for index in range(c, d):
+            source = a + index - c if kind != "insert" and a + index - c < b else -1
+            paragraph = copy.deepcopy(old[source])
+            if kind != "equal":
+                _write_line(paragraph, lines[index])
+            made.append(paragraph)
+    for paragraph in made:
+        old[0].addprevious(paragraph)
+    for paragraph in old:
+        paragraph.getparent().remove(paragraph)
+
+
+def set_shape_lines(shape, text, scale=1.0, base=None, gap=None, wide=None):
+    """Rewrite a slide box line by line; every line keeps the format of the line it replaces.
+
+    A card has a bold title and a plain line under it: with one format for all, "6h đến 21h"
+    came out as bold as "Giờ mở cửa". ``scale`` makes all of its text smaller; ``base`` is the
+    size in points of a line that states none. ``gap`` is the most space in points above a
+    line, ``wide`` a smaller width of the box.
+    """
+    from pptx.util import Pt
+
+    if wide:
+        # A placeholder takes its place from the layout until all four are its own.
+        place = shape.left, shape.top, wide, shape.height
+        shape.left, shape.top, shape.width, shape.height = place
+    frame, lines = shape.text_frame, str(text).split("\n")
+    old = [paragraph._p for paragraph in frame.paragraphs]
+    texts = [paragraph.text for paragraph in frame.paragraphs]
+    if any(_shown_links(paragraph) for paragraph in old):
+        # Only the words that differ change, so a link stays on its own words.
+        set_text(shape, text)
+    else:
+        _write_lines(old, texts, lines)
+    if scale < 1:
+        for paragraph in frame.paragraphs:
+            for run in paragraph.runs:
+                size = run.font.size.pt if run.font.size else base
+                if size:
+                    run.font.size = Pt(round(size * scale, 1))
+    for paragraph in frame.paragraphs if gap is not None else ():
+        space = paragraph.space_before
+        if hasattr(space, "pt") and space.pt > gap:
+            paragraph.space_before = Pt(gap)
+    return shape
 
 
 # Two lines that share half of their words are one line that was edited.
@@ -5015,6 +6089,296 @@ _MODULE_HINTS = {
 _A1_AREA_CELL = re.compile(
     r"[A-Za-z]{1,3}[1-9][0-9]{0,6}(?::[A-Za-z]{1,3}[1-9][0-9]{0,6})?$"
 )
+
+
+def _split_runs(paragraph, runs, text_of, wanted):
+    """The run elements that hold just ``wanted``, cut out of the runs of one paragraph."""
+    texts = [text_of(run).text or "" for run in runs]
+    at = "".join(texts).find(wanted)
+    if at < 0:
+        return []
+    end, start, held = at + len(wanted), 0, []
+    for run, text in zip(runs, texts):
+        first, last = max(at, start), min(end, start + len(text))
+        if first < last:
+            parts = (
+                text[: first - start],
+                text[first - start : last - start],
+                text[last - start :],
+            )
+            for number, part in enumerate(parts):
+                if not part:
+                    continue
+                piece = copy.deepcopy(run)
+                text_of(piece).text = part
+                text_of(piece).set(
+                    "{http://www.w3.org/XML/1998/namespace}space", "preserve"
+                )
+                run.addprevious(piece)
+                if number == 1:
+                    held.append(piece)
+            run.getparent().remove(run)
+        start += len(text)
+    return held
+
+
+def _style_paragraphs(paragraphs, look, text=None):
+    """Give Word or PowerPoint paragraphs, or only the words ``text`` in them, a look."""
+    found = 0
+    for paragraph in paragraphs:
+        runs = list(paragraph.runs)
+        if text:
+            tag = "a" if _library_name(paragraph) == "_Paragraph" else "w"
+            names = {"a": f"{{{A_NS}}}t", "w": _w("t")}
+            plain = [run._r for run in runs if run._r.find(names[tag]) is not None]
+            cut = _split_runs(
+                paragraph, plain, lambda run, name=names[tag]: run.find(name), text
+            )
+            runs = [run for run in paragraph.runs if run._r in cut]
+            if not runs:
+                continue
+        found += 1
+        for run in runs:
+            for name in ("bold", "italic", "underline"):
+                if name in look:
+                    setattr(run.font, name, look[name])
+            if "size" in look:
+                points = int(round(look["size"] * 2)) * 6350
+                run.font.size = points
+            if "color" in look:
+                _color_run(run, look["color"].lstrip("#").upper())
+        if "align" in look:
+            _align_paragraph(paragraph, look["align"])
+    if not found:
+        raise LookupError(f"no text to give another look: {text!r}")
+    return found
+
+
+def _color_run(run, value):
+    if _library_name(run) == "_Run":
+        from pptx.dml.color import RGBColor
+
+        run.font.color.rgb = RGBColor.from_string(value)
+        return
+    from docx.shared import RGBColor
+
+    run.font.color.rgb = RGBColor.from_string(value)
+
+
+def _align_paragraph(paragraph, side):
+    if _library_name(paragraph) == "_Paragraph":
+        from pptx.enum.text import PP_ALIGN as sides
+    else:
+        from docx.enum.text import WD_ALIGN_PARAGRAPH as sides
+    paragraph.alignment = getattr(sides, side.upper())
+
+
+def style_block(block, look, row=None, text=None):
+    """Give a paragraph, a table or one row of a table another look (ADR-230 executor)."""
+    block = _target(block, "style_block")
+    if getattr(block, "_tbl", None) is None:
+        return _style_paragraphs([block], look, text)
+    if "border" in look:
+        _table_borders(block, look["border"])
+        if not {"bold", "italic", "underline", "size", "color", "align"} & {*look}:
+            return 1
+    numbers = [table_row_with(block, row)] if row else range(len(block.rows))
+    cells = [cell for number in numbers for cell in table_cells(block, number)]
+    return _style_paragraphs(
+        [paragraph for cell in cells for paragraph in cell.paragraphs], look, text
+    )
+
+
+def _font_points(run, paragraph):
+    """The font size of a Word run: its own, or that of its styles or of the document."""
+    if run.font.size is not None:
+        return run.font.size.pt
+    style = paragraph.style
+    while style is not None:
+        if style.font.size is not None:
+            return style.font.size.pt
+        style = style.base_style
+    root = paragraph.part.document.styles.element
+    half = root.xpath("w:docDefaults/w:rPrDefault/w:rPr/w:sz/@w:val")
+    return int(half[0]) / 2 if half else 10.0
+
+
+def style_blocks(doc, first, last, look, step=None):
+    """Give the blocks ``first`` to ``last`` of a Word file another look.
+
+    With ``step`` every text grows or shrinks by so many points, so a title stays larger than
+    the lines under it.
+    """
+    look = {key: value for key, value in look.items() if key != "size" or not step}
+    for block in list(blocks(doc))[first : last + 1]:
+        lines = [block]
+        if getattr(block, "_tbl", None) is not None:
+            rows = range(len(block.rows))
+            cells = [cell for number in rows for cell in table_cells(block, number)]
+            lines = [line for cell in cells for line in cell.paragraphs]
+        for line in lines if step else ():
+            for run in line.runs:
+                points = max(6, _font_points(run, line) + step)
+                run.font.size = int(round(points * 2)) * 6350
+        if lines:
+            _style_paragraphs(lines, look)
+
+
+def _scheme_hex(master, name):
+    """The color ``name`` ("bg1", "accent2") of the theme of a slide master, or None."""
+    from lxml import etree
+    from pptx.opc.constants import RELATIONSHIP_TYPE
+
+    mapped = master._element.find(f"{{{P_NS}}}clrMap")
+    name = name if mapped is None else mapped.get(name, name)
+    theme = etree.fromstring(master.part.part_related_by(RELATIONSHIP_TYPE.THEME).blob)
+    for node in theme.iterfind(f".//{{{A_NS}}}clrScheme/{{{A_NS}}}{name}/*"):
+        return _hex(node.get("lastClr") or node.get("val"))
+    return None
+
+
+def _page_hex(slide):
+    """The color behind the text of a page: its own, or that of its layout or master."""
+    layout = slide.slide_layout
+    for owner in (slide, layout, layout.slide_master):
+        back = owner._element.find(f"{{{P_NS}}}cSld/{{{P_NS}}}bg")
+        for node in () if back is None else back.iter():
+            if node.tag == f"{{{A_NS}}}srgbClr":
+                return _hex(node.get("val"))
+            if node.tag == f"{{{A_NS}}}schemeClr":
+                return _scheme_hex(layout.slide_master, node.get("val"))
+        if back is not None:
+            return None
+    return None
+
+
+def _is_filled(shape):
+    """Whether something is drawn behind the text of a shape."""
+    if getattr(shape, "has_table", False) or not hasattr(shape, "fill"):
+        return True
+    if shape.fill.type is not None:
+        return shape.fill.type != 5
+    styled = shape._element.xpath("./p:style/a:fillRef/@idx")
+    return bool(styled) and styled[0] != "0"
+
+
+def page_color(slide, color):
+    """Give a page another background; text right on it turns dark or white to stay readable."""
+    from pptx.dml.color import RGBColor
+
+    new = _hex(str(color).lstrip("#"))
+    if new is None:
+        raise ValueError("color is a hex color such as '#FCE4EC'")
+    was_dark = _luminance(_page_hex(slide) or "FFFFFF") < 0.3
+    is_dark = _luminance(new) < 0.3
+    fill = slide.background.fill
+    fill.solid()
+    fill.fore_color.rgb = RGBColor.from_string(new)
+    if was_dark == is_dark:
+        return slide
+    shapes = list(slide.shapes)
+    panels = [shape for shape in shapes if _is_filled(shape)]
+
+    def on_panel(shape):
+        x, y = shape.left + shape.width // 2, shape.top + shape.height // 2
+        return any(
+            panel.left <= x <= panel.left + panel.width
+            and panel.top <= y <= panel.top + panel.height
+            for panel in panels
+        )
+
+    for shape in shapes:
+        if not shape.has_text_frame or on_panel(shape):
+            continue
+        for paragraph in shape.text_frame.paragraphs:
+            for run in paragraph.runs:
+                shade = "FFFFFF" if is_dark else "262626"
+                run.font.color.rgb = RGBColor.from_string(shade)
+    return slide
+
+
+def style_shape(shape, look, text=None, wide=None):
+    """Give the text of one box of a slide, or some words of it, another look.
+
+    ``wide`` is a smaller width of the box, which keeps its text off a mark beside it.
+    """
+    if wide:
+        place = shape.left, shape.top, wide, shape.height
+        shape.left, shape.top, shape.width, shape.height = place
+    return _style_paragraphs(shape.text_frame.paragraphs, look, text)
+
+
+def _box(kind):
+    from openpyxl.styles import Border, Side
+
+    side = Side(None if kind == "none" else kind)
+    return Border(left=side, right=side, top=side, bottom=side)
+
+
+def _table_borders(table, kind):
+    """Lines of one kind around and between all cells of a Word table."""
+    size = {"thin": "4", "medium": "12", "thick": "24"}.get(kind, "0")
+    for node in list(table._tbl.iter(_w("tcBorders"))):
+        node.getparent().remove(node)
+    made = table._tbl.makeelement(_w("tblBorders"), {})
+    for name in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        look = {_w("val"): "nil" if kind == "none" else "single", _w("sz"): size}
+        made.append(
+            made.makeelement(_w(name), {**look, _w("space"): "0", _w("color"): "auto"})
+        )
+    held = table._tbl.tblPr
+    for node in held.findall(_w("tblBorders")):
+        held.remove(node)
+    # The schema wants the lines after the width and before the layout of the table.
+    later = (
+        "shd",
+        "tblLayout",
+        "tblCellMar",
+        "tblLook",
+        "tblCaption",
+        "tblDescription",
+    )
+    after = next((n for n in held if n.tag in {_w(name) for name in later}), None)
+    held.append(made) if after is None else after.addprevious(made)
+
+
+def style_cells(ws, area, look):
+    """Give the cells of an A1 area another look; what is not named stays as it was."""
+    from openpyxl.styles import PatternFill
+    from openpyxl.utils import range_boundaries
+
+    ws = _sheet_arg(ws, "style_cells")
+    if not isinstance(area, str) or not _A1_AREA_CELL.fullmatch(area):
+        raise ValueError(f"style_cells needs an A1 area like 'A2:D2', got {area!r}")
+    first, last = area.split(":", 1) if ":" in area else (area, area)
+    left, top, right, bottom = range_boundaries(f"{first}:{last}")
+    # A whole column named down to row 1000 gets its look only where the sheet has cells.
+    bottom, right = min(bottom, ws.max_row), min(right, ws.max_column)
+    for row in range(top, bottom + 1):
+        for column in range(left, right + 1):
+            cell = ws.cell(row=row, column=column)
+            font = copy.copy(cell.font)
+            for name in ("bold", "italic"):
+                if name in look:
+                    setattr(font, name, look[name])
+            if "underline" in look:
+                font.underline = "single" if look["underline"] else None
+            if "size" in look:
+                font.size = look["size"]
+            if "color" in look:
+                font.color = "FF" + look["color"].lstrip("#").upper()
+            cell.font = font
+            if "fill" in look:
+                cell.fill = PatternFill(
+                    "solid", fgColor="FF" + look["fill"].lstrip("#").upper()
+                )
+            if "border" in look:
+                cell.border = _box(look["border"])
+            if "align" in look:
+                alignment = copy.copy(cell.alignment)
+                alignment.horizontal = look["align"]
+                cell.alignment = alignment
+    return area
 
 
 def set_number_format(ws, area, fmt):

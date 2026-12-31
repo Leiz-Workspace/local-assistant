@@ -216,6 +216,9 @@ def opened_points(points, say, known):
         elif point.rstrip().endswith(":") and len(point) <= LONGEST_LABEL:
             kept.append(f"{point.rstrip()} {OPEN}")
     kept = [point for point in dict.fromkeys(kept) if point.strip(" .…")]
+    if len(kept) == 1 < len(points) and kept[0].endswith(OPEN):
+        # Five made up products left one lonely "Đồ ăn nhẹ: ……" on a slide (2026-12-30).
+        kept += [name for name in labels(say) if name != OPEN and name not in kept]
     return kept or labels(say)
 
 
