@@ -366,17 +366,178 @@ def test_formulas_read_the_cells_of_their_row():
 
 
 def test_a_long_signature_title_wraps_in_a_narrow_place():
-    decoded = sheet_templates.workbook(LIBRARY["hkd-doanh-thu-s1a"], {})
-    (sheet,) = decoded["sheets"]
+    template = json.loads(json.dumps(LIBRARY["hkd-doanh-thu-s1a"]))
+    long = "Người đại diện hộ kinh doanh"
+    template["sheets"][0]["signs"] = ["Người lập biểu", long]
+    (sheet,) = sheet_templates.workbook(template, {})["sheets"]
     signs = {
         cell["value"]: (number, bool(cell.get("wrap")))
         for number, row in enumerate(sheet["rows"], 1)
         for cell in row
-        if cell.get("value") in ("Người lập biểu", "Người đại diện hộ kinh doanh")
+        if cell.get("value") in ("Người lập biểu", long)
     }
-    number, wrapped = signs["Người đại diện hộ kinh doanh"]
+    number, wrapped = signs[long]
     assert wrapped and not signs["Người lập biểu"][1]
     assert dict(sheet["layout"]["heights"])[number] > 30
+
+
+OFFICIAL = [
+    (key, sheet)
+    for key, template in LIBRARY.items()
+    for sheet in template["sheets"]
+    if re.search(r"Thông tư (99|152)/2025", sheet.get("form") or "")
+]
+
+
+@pytest.mark.parametrize("key,sheet", OFFICIAL)
+def test_the_forms_of_the_law_are_signed_as_the_law_prints_them(key, sheet):
+    """Read from the Official Gazette on 2026-12-31."""
+    if "152/2025" in sheet["form"]:
+        assert sheet["signs"] == ["Người đại diện hộ kinh doanh, cá nhân kinh doanh"]
+    else:
+        first = "Người lập" if "B 0" in sheet["form"] else "Người ghi sổ"
+        law = "Người đại diện theo pháp luật"
+        assert sheet["signs"] == [first, "Kế toán trưởng", law]
+    drawn = next(
+        s
+        for s in sheet_templates.workbook(LIBRARY[key], {})["sheets"]
+        if s["name"] == sheet["name"]
+    )
+    dated, signed = (
+        next(
+            (number, place)
+            for number, row in enumerate(drawn["rows"])
+            for place, cell in enumerate(row)
+            if cell.get("value") == text
+        )
+        for text in (sheet_templates.DATED, sheet["signs"][-1])
+    )
+    assert signed == (dated[0] + 1, dated[1]) and dated[1] > 0
+
+
+def test_the_costs_of_a_household_are_added_up_in_the_groups_of_the_law():
+    key, names = "hkd-doanh-thu-chi-phi", LIBRARY["hkd-doanh-thu-chi-phi"]["sheets"]
+    groups = next(c["options"] for c in names[2]["columns"] if c["key"] == "nhom")
+    costs = [(groups[0], 30_000_000), (groups[3], 2_000_000), (None, 500_000)]
+    values = {
+        "sheets": {
+            "dt": {"rows": [{"dien_giai": "Bán hàng", "tien": 50_000_000}]},
+            "tn": {"inputs": {"ts": 0.15}},
+            "cp": {
+                "rows": [
+                    {"dien_giai": "Khoản", "nhom": group, "tien": amount}
+                    for group, amount in costs
+                ]
+            },
+        }
+    }
+    totals, _ = sheet_templates.results(LIBRARY[key], values, TODAY)
+    found = {
+        name[:2]: value.removesuffix(" đồng")
+        for name, value in totals
+        if name[1:2] in ").."
+    }
+    assert found["1."] == "50.000.000" and found["2."] == "32.500.000"
+    # A cost without a group is counted with the other ones, never lost.
+    assert (found["a)"], found["d)"], found["e)"]) == (
+        "30.000.000",
+        "2.000.000",
+        "500.000",
+    )
+    assert found["3."] == "17.500.000" and found["4."] == "2.625.000"
+
+
+def test_core_reads_every_choice_it_has_to_make():
+    """Measured 2026-12-31: unseen choices put each cost of a shop under the loan interest."""
+    for template in LIBRARY.values():
+        task = sheet_templates.instructions(template)
+        for sheet in template["sheets"]:
+            if "count" in sheet["rows"]:
+                continue
+            for column in sheet_templates.asked_columns(sheet):
+                for option in column.get("options", ()):
+                    assert f"“{option}”" in task, (template["id"], option)
+
+
+@pytest.mark.parametrize(
+    "key,sheet,name",
+    [
+        ("hkd-doanh-thu-chi-phi", "cp", "dien_giai"),
+        ("nhap-xuat-ton", "nhap", "ten"),
+        ("ban-hang-tra-gia", "bh", "ma"),
+    ],
+)
+def test_the_number_of_a_voucher_names_no_row(key, sheet, name):
+    part = next(s for s in LIBRARY[key]["sheets"] if s["id"] == sheet)
+    assert sheet_templates.name_column(part)["key"] == name
+
+
+@pytest.mark.parametrize(
+    "source,value,kept",
+    [
+        ("thuê mặt bằng 10 triệu, thuế suất 15%", 10, None),
+        ("tiền nhà 10tr", 10, None),
+        ("vay 10 triệu, lãi 10%", 10, 0.1),
+        ("giảm 10 phần trăm", 10, 0.1),
+        ("thuế suất 10", 10, 0.1),
+        ("lãi suất 8,5", 8.5, 0.085),
+        ("lãi suất 8,5%", 8.5, 0.085),
+        ("lãi suất 7,0%", 7, 0.07),
+    ],
+)
+def test_an_amount_of_money_is_no_rate(source, value, kept):
+    given = document_tools.given_numbers(source) | {value}
+    cleaner = sheet_templates.Cleaner(source, {float(n) for n in given}, TODAY)
+    assert cleaner.held({"kind": "rate"}, value) == kept
+
+
+@pytest.mark.parametrize(
+    "source,value,kept",
+    [
+        ("sổ tháng 1/2027: doanh thu 95 triệu", "01/01/2027", False),
+        ("sổ tháng 1/2027: ngày 5 bán 3 triệu", "05/01/2027", True),
+        ("bán 3 triệu ngày 1/1/2027", "01/01/2027", True),
+    ],
+)
+def test_a_month_gives_no_voucher_its_day(source, value, kept):
+    given = {float(n) for n in document_tools.given_numbers(source)}
+    cleaner = sheet_templates.Cleaner(source, given, TODAY)
+    column = next(
+        c
+        for c in LIBRARY["hkd-doanh-thu-chi-phi"]["sheets"][2]["columns"]
+        if c["key"] == "ngay_ct"
+    )
+    assert (cleaner.held(column, value) is not None) is kept
+
+
+def test_a_group_without_a_cost_is_no_row():
+    source = "quán cơm Bảy Lành: tiền thực phẩm 48 triệu"
+    empty = {"so_ct": None, "ngay_ct": None, "dien_giai": "", "tien": None}
+    row = {**empty, "dien_giai": "Tiền thực phẩm", "tien": 48_000_000}
+    groups = LIBRARY["hkd-doanh-thu-chi-phi"]["sheets"][2]["columns"][3]["options"]
+    raw = {
+        "sheets": {
+            "cp": {
+                "size": None,
+                "rows": [{**row, "nhom": groups[0]}, {**empty, "nhom": groups[5]}],
+            }
+        }
+    }
+    kept = cleaned("hkd-doanh-thu-chi-phi", raw, source)["sheets"]["cp"]["rows"]
+    assert [one["dien_giai"] for one in kept] == ["Tiền thực phẩm"]
+
+
+def test_a_workbook_is_in_times_new_roman_everywhere():
+    template = LIBRARY["bao-cao-tinh-hinh-tai-chinh"]
+    content, *_ = build_xlsx(
+        validate_plan("xlsx", sheet_templates.workbook(template, {}))
+    )
+    with zipfile.ZipFile(io.BytesIO(content)) as package:
+        styles = package.read("xl/styles.xml").decode()
+        theme = package.read("xl/theme/theme1.xml").decode()
+    assert set(re.findall(r'<name val="([^"]+)"', styles)) == {"Times New Roman"}
+    assert 'latin typeface="Times New Roman"' in theme
+    assert 'latin typeface="Calibri"' not in theme
 
 
 def test_an_edited_choice_and_a_mark_reach_the_file():

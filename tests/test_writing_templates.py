@@ -1099,3 +1099,12 @@ def test_a_scene_told_too_long_leaves_less_for_the_next_ones():
     pair = {"ai": "Cô", "voi": "Lên", "tu_xung": "cô", "goi_nguoi_kia": "em"}
     short = writing.scene(0, 80, False, [pair], exact=True)["properties"]["doan"]
     assert short["minItems"] == short["maxItems"] == 1
+
+
+def test_a_file_made_from_a_scan_is_no_new_work():
+    """Measured 2026-12-31: a summary of a scan came out as a report of a science experiment."""
+    asked = writing_files.pick_question(LIBRARY, "Tóm tắt bản quét này thành báo cáo")
+    assert "“bản quét này”" in asked
+    assert "mọi báo cáo khác không phải mẫu này" in LIBRARY["bao-cao-thi-nghiem"]["use"]
+    # An id that starts like another request drew "bài giới thiệu sách" to itself.
+    assert not any(key.startswith("bai-gioi-thieu") for key in LIBRARY)

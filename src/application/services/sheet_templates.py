@@ -312,14 +312,19 @@ def answer_columns(sheet):
     return columns
 
 
+CODE_TITLE = re.compile(r"(?:Số|Mã)\b(?!.*\btên\b)")
+
+
 def name_column(sheet):
     """The text column that says what a row is about, or None for printed rows."""
     if "open" not in sheet["rows"]:
         return None
-    texts = (
+    texts = [
         c for c in asked_columns(sheet) if c.get("kind", "text") in ("text", "short")
-    )
-    return next(texts, None)
+    ]
+    # A code or the number of a voucher says nothing about its row: "Tiền điện" stood under "Số hiệu".
+    told = [c for c in texts if not CODE_TITLE.match(c["title"])]
+    return next(iter(told or texts), None)
 
 
 def value_schema(field, named=False):
@@ -405,6 +410,9 @@ def described(field, title, names_row=False):
         notes.append("whole dong")
     if field.get("adds"):
         notes.append("a list: every amount the user gives for this row, not added up")
+    if kind == "choice":
+        # Unseen choices were guessed: every cost of a shop went under the loan interest.
+        notes.append("one of: " + ", ".join(f"“{o}”" for o in field["options"]))
     if field.get("write"):
         notes.append("you may suggest it")
     if field.get("hint"):
@@ -814,7 +822,7 @@ class Cleaner:
                 months = {rate: 12 * rate for rate in self.monthly}
                 if value in months or value in months.values():
                     return round(months.get(value, value), 6) / 100
-            return value / 100 if value and float(value) in self.given else None
+            return value / 100 if value and self.is_rate(value) else None
         if kind not in ("text", "short", "choice", "date", "period"):
             if kind != "int":
                 value = self.fractions.get(value, value)
@@ -846,6 +854,16 @@ class Cleaner:
             return self.without_departure(value) or None
         return value if set(plain_words(value)) <= self.words else None
 
+    def is_rate(self, value):
+        """Whether the user gives this number as a rate: "thuê 10 triệu" is no tax of 10%."""
+        if float(value) not in self.given:
+            return False
+        shown = r"(?<![\d.,])0*" + f"{value:g}".replace(".", "[.,]")
+        if re.search(rf"{shown}(?:[.,]0+)?\s*(?:%|phan tram)", fold(self.source)):
+            return True
+        units = re.findall(rf"{shown}(?![\d.,]\d)\s*([a-z]*)", fold(self.source))
+        return not units or any(unit not in MONEY_WORDS for unit in units)
+
     def is_money(self, value):
         """Whether a small number is a sum at all: "đã trả tiền" for "1 hộp" is no 1 đồng."""
         if value >= 1000 or not float(value).is_integer():
@@ -863,7 +881,10 @@ class Cleaner:
         date_ = FIRST_DAY + timedelta(days=day)
         plain = fold(self.source)
         shown = rf"(?<!\d)0?{date_.day}(?:[/.-]| thang )0?{date_.month}\b"
-        return bool(re.search(shown, plain) or NEAR_DAY.search(plain))
+        named = rf"\b(?:ngay|mung) 0?{date_.day}\b(?![/.-]\d)"
+        return bool(
+            re.search(shown, plain) or re.search(named, plain) or NEAR_DAY.search(plain)
+        )
 
     def only_years(self, value):
         """Whether the user gives this number as years: "làm 3 năm" is no 3 months."""
@@ -1423,6 +1444,12 @@ def clean_values(template, raw, source, given, today, request=None):
             without_own_product(clean, request)
             kept = [v for v in clean.values() if v is not None]
             if len(kept) == 1 and is_total(kept[0]):
+                continue
+            chosen = {c["key"] for c in columns if c.get("kind") == "choice"}
+            if "row" not in row and not any(
+                value is not None and key not in chosen for key, value in clean.items()
+            ):
+                # A group without a cost is no row.
                 continue
             if kept:
                 rows.append({"row": row["row"], **clean} if "row" in row else clean)
@@ -2484,11 +2511,15 @@ def write_header(page, rows, merges, heights):
     heights.append([last, max(21.0, below)])
 
 
+DATED = "Ngày ... tháng ... năm ..."
+
+
 def write_signs(page, rows, merges, heights, row):
     """Places to sign under the table, spread over its width."""
     signs = page.sheet.get("signs") or ()
     if not signs or page.wide < len(signs):
         return row
+    official = bool(page.sheet.get("form"))
     row += 2
     names = [{"value": None} for _ in range(page.wide)]
     hints = [{"value": None} for _ in range(page.wide)]
@@ -2500,6 +2531,21 @@ def write_signs(page, rows, merges, heights, row):
         ):
             starts.append(at)
         reach += width
+    if len(signs) == 1:
+        # One person signs on the right, as on the forms of the law, with room for the title.
+        at = page.wide - 1
+        while at and sum(page.widths[at:]) < len(signs[0]) + 4:
+            at -= 1
+        starts = [at]
+    if official:
+        # The forms are dated over the last signature.
+        dated = [{"value": None} for _ in range(page.wide)]
+        dated[starts[-1]] = {"value": DATED, "italic": True, "align": "center"}
+        rows[row] = dated
+        if page.wide - starts[-1] > 1:
+            last = column_letters(page.wide)
+            merges.append(f"{column_letters(starts[-1] + 1)}{row}:{last}{row}")
+        row += 1
     for start, end, sign in zip(starts, [*starts[1:], page.wide], signs, strict=True):
         names[start] = {"value": sign, "bold": True, "align": "center"}
         hints[start] = {"value": "(Ký, họ tên)", "italic": True, "align": "center"}

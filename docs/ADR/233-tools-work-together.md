@@ -84,7 +84,7 @@ Hai tệp bỏ sót là câu 24 và 28, cả hai dùng biểu mẫu. Vài mục 
 - Tỷ lệ người dùng nêu ("lãi 0,4%", "trả trước 30%") mà không ô hay công thức nào dùng: lập lại một lần, còn thì câu trả lời cảnh báo.
 - Công thức không đọc được ở lần thứ hai chỉ làm ô đó ghi "Chưa tính được". Liên kết tệp khác và hàm bị cấm vẫn bị từ chối.
 
-**Hình thức Excel.** Hàng đầu là tên cột thì in đậm, có nền và được giữ khi cuộn, kể cả khi kế hoạch không ghi. Bảng có viền, cột đủ rộng cho số và công thức, cả bảng một font (Calibri). Số từ 10.000 và các cột tiền đồng có dấu phân cách.
+**Hình thức Excel.** Hàng đầu là tên cột thì in đậm, có nền và được giữ khi cuộn, kể cả khi kế hoạch không ghi. Bảng có viền, cột đủ rộng cho số và công thức, cả bảng một font (Times New Roman, từ 2026-12-31). Số từ 10.000 và các cột tiền đồng có dấu phân cách.
 
 **Công thức Excel đọc đúng cột mà nhãn nêu.** Khi các cột cùng họ, ví dụ "Kỳ hạn 12 tháng" và "Kỳ hạn 24 tháng", và nhãn của hàng nêu đúng một cột, công thức đọc nhầm cột khác được đổi. Tổng nhiều cột, hiệu hai cột và nhãn nêu nhiều kỳ hạn được giữ nguyên (`mend_named_columns`).
 

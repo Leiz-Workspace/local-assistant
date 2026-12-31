@@ -448,10 +448,10 @@
    ]
   },
   {
-   "id": "bai-gioi-thieu-ban-than",
+   "id": "tu-gioi-thieu",
    "name": "Bài giới thiệu bản thân",
    "group": "Phát biểu, thư, kịch bản",
-   "use": "Bài tự giới thiệu, bài luận cá nhân xin học bổng, giới thiệu trong buổi phỏng vấn, câu lạc bộ",
+   "use": "Bài người viết tự giới thiệu về mình, bài luận cá nhân xin học bổng, giới thiệu trong buổi phỏng vấn, câu lạc bộ",
    "editions": [
     "ca_nhan"
    ],

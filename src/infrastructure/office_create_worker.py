@@ -605,7 +605,7 @@ def shown_width(cell, formula, header):
     return digits + 2
 
 
-# Characters of 11 point Calibri between the margins of an upright and of a turned A4 page.
+# Characters of 11 point text between the margins of an upright and of a turned A4 page.
 PORTRAIT_CHARS, LANDSCAPE_CHARS = 90, 135
 CHART_CHARS = 60
 CHART_POINTS = 215
@@ -706,12 +706,14 @@ def draw_layout(worksheet, sheet):
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.worksheet.datavalidation import DataValidation
 
+    from src.infrastructure.office_theme import FONT
+
     layout, rules = sheet["layout"], 0
     for name in layout["merges"]:
         worksheet.merge_cells(name)
     for row, kind in layout["banners"]:
         target = worksheet.cell(row=row, column=1)
-        target.font = Font(name="Calibri", **BANNER_FONTS[kind])
+        target.font = Font(name=FONT, **BANNER_FONTS[kind])
         target.alignment = Alignment(
             horizontal="center" if kind in ("title", "line") else "left",
             vertical="center",
@@ -767,10 +769,12 @@ def build_xlsx(plan):
     from openpyxl.utils import get_column_letter
 
     from src.application.services.office_plan_contract import plain_range
+    from src.infrastructure.office_theme import FONT, name_workbook_font
 
     thin = Side(style="thin", color="BFBFBF")
     grid = Border(left=thin, right=thin, top=thin, bottom=thin)
     workbook = Workbook()
+    name_workbook_font(workbook)
     workbook.remove(workbook.active)
     formulas = charts = 0
     names = [sheet["name"] for sheet in plan["sheets"]]
@@ -819,7 +823,7 @@ def build_xlsx(plan):
                 if bold or cell["italic"] or cell["color"]:
                     # Without a name the title row came out in another font than the rest.
                     target.font = Font(
-                        name="Calibri",
+                        name=FONT,
                         size=11,
                         bold=bold,
                         italic=cell["italic"],
