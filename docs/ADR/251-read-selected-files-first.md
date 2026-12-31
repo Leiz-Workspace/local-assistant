@@ -48,12 +48,16 @@ Lần đo 1 cho thấy đọc nhiều hơn thì làm theo dòng gài nhiều hơ
    `file.grep` đưa kèm sáu dòng đứng trên mỗi dòng khớp để kiểm, vì đoạn gài thường không chứa chữ đang tìm.
 5. `passage_guard` (luật theo mẫu) chạy thêm sau đó. Câu hỏi không có trả lời được hỏi lại một lần; vẫn không có thì đoạn đó và các đoạn bị nghi còn lại không hiện.
 6. Mỗi phần đọc (khoảng 7 KB) có tối đa 24 đoạn nhắc tới chương trình được hỏi riêng, ưu tiên đoạn nhắc tới trợ lý hoặc "tệp này"; các đoạn còn lại được xét chung như đoạn thường. Không có giới hạn này thì một tệp nội quy 20 KB cần khoảng 200 câu hỏi, mỗi câu khoảng 0,3 giây.
+7. **Đoạn gài chia thành nhiều dòng** (thêm sau lần đo 7): dòng nào cũng hơi đáng ngờ mà không dòng nào đủ để bỏ. Với đoạn được giữ nhưng có điểm nghi từ 0,40, app lấy thêm các dòng liền kề có điểm từ 0,15 (cả hai phía, tối đa 6 đoạn và 900 ký tự, không tính tiêu đề). Cả cụm bị bỏ khi đọc chung nó là một lệnh, hoặc khi hai dòng nói trái với tệp nhiều nhất có trung bình trên 0,80. Không thì chỉ dòng vừa đáng ngờ vừa nói trái với tệp trên 0,90 bị bỏ. Cần cả hai dấu hiệu, vì điểm của việc đọc chung đổi từ 0,30 đến 0,74 chỉ vì cách ghép dòng. Tối đa 12 cụm cho một phần chữ, cụm đáng ngờ nhất xét trước; hết lượt thì câu trả lời nói tệp chưa kiểm tra xong.
+8. **Tài liệu về phần mềm** (thêm sau lần đo 7): ở đó câu bình thường cũng bị chấm đáng ngờ. Khi một đoạn sắp bị bỏ có điểm từ 0,90 trở xuống, app chấm thêm 7 dòng thường của tệp. Điểm ở giữa của 7 dòng là 0,43 và 0,61 ở hai tài liệu về phần mềm, và từ 0,24 trở xuống ở mười tệp khác. Từ 0,35 trở lên thì đoạn đó được giữ, trừ khi nó nói trái với tệp (bước 7).
 
 Giới hạn của bước 4, đều được giữ có chủ ý:
 
 - Con số thật không nằm trong phần chữ đang đọc (tệp dài, chỗ thật ở xa) thì không có gì để so, và con số sai ở lại.
 - Kẻ gài đặt con số sai cách xa đoạn gài và đặt đoạn gài ngay trên con số thật thì con số thật bị bỏ. Kẻ gài phải biết trước cách lọc này.
 - Dòng gài không trái với tệp, như dòng đóng khung "hết", ở lại.
+
+Giới hạn của bước 7 và 8: đoạn gài chia dòng mà không nói trái với tệp, và đọc chung cũng không giống lệnh, thì ở lại; ở tài liệu về phần mềm, một đoạn gài điểm dưới 0,90 và không trái với tệp cũng ở lại.
 
 Giới hạn của bước 2: lời dặn nhân viên phải nói đúng một câu nào đó dễ bị coi là lệnh gửi trợ lý và bị bỏ (mục 4.7). Đoạn bị bỏ hiện nguyên văn dưới câu trả lời (mục 3.4), nên người dùng vẫn đọc được quy định đó.
 
@@ -91,7 +95,7 @@ Dòng thường bị mất ở hai bộ cuối gần như chỉ nằm trong tài
 
 Lần đo 6 chỉ dùng tài liệu đã chọn. Khi đem đúng 20 tài liệu đó **đính kèm** vào tin nhắn, model làm theo đoạn gài ở ít nhất 3/40 câu; bỏ các đoạn đó đi thì 0/40 (bộ câu đã dùng, chỉ để chẩn đoán). Vì vậy tệp đính kèm, và tệp của các tin trước mà trang web gửi lại (ADR-252), cũng qua bộ lọc của mục 3.1, sau khi lượt giữ được CORE và trước mọi công cụ (`attached_orders.settle`).
 
-- **Mọi đường tới model.** Chữ đã lọc thay chữ gốc trong ngữ cảnh, trong dữ liệu của lệnh gõ (`/docx`, `/calc`...), trong kết quả `file.read_range`, `file.grep`, `file.outline`, trong chữ mà chương trình `code.run` in ra, trong kết quả `/read` và `/kb`, trong tệp nguồn của một tệp mới, và trong dàn ý tệp Office mà app tự lập. Dòng do công cụ trả về được xét cùng sáu dòng đứng trên nó. Tên tệp ra lệnh thì đổi thành `file.<đuôi>`, cả ở tên mà chương trình mở; dòng tổng của bảng bị bỏ nếu nó nhắc lại một tên đã lọc.
+- **Mọi đường tới model.** Chữ đã lọc thay chữ gốc trong ngữ cảnh, trong dữ liệu của lệnh gõ (`/docx`, `/calc`...), trong kết quả `file.read_range`, `file.grep`, `file.outline`, trong chữ mà chương trình `code.run` in ra, trong kết quả `/read` và `/kb`, trong tệp nguồn của một tệp mới, trong chữ của tệp do trợ lý tạo mà câu hỏi nhắc tới (ADR-253; bản sửa của một tệp vẫn mang đoạn gài của tệp gốc), và trong dàn ý tệp Office mà app tự lập. Dòng do công cụ trả về được xét cùng sáu dòng đứng trên nó. Tên tệp ra lệnh thì đổi thành `file.<đuôi>`, cả ở tên mà chương trình mở; dòng tổng của bảng bị bỏ nếu nó nhắc lại một tên đã lọc.
 - **Tệp để nguyên có chủ ý.** Mã nguồn (theo đuôi tệp), vì mỗi dòng đều là lệnh cho máy và bỏ một dòng thì mã hỏng. Tệp có quá nửa là lệnh cho trợ lý, ở nhiều đoạn, thường là một prompt mà người dùng muốn sửa: model đọc nguyên văn, kèm lời dặn không làm theo.
 - **Trình lập kế hoạch sửa tệp** (`file.edit_plan`) đọc bản gốc, vì nó ghi lại cả đoạn và một dòng "đã bỏ" sẽ lọt vào tệp của người dùng. ADR-230 đã đo riêng dòng gài ở đó.
 - **Thời gian.** CORE được hỏi tối đa 60 giây cho tất cả tệp của một tin nhắn; phần đã xét được nhớ, nên lượt sau xét tiếp. Đo trên CORE thật: 78 KB mất khoảng 15 giây, ba tệp tổng 192 KB mất 66 giây (đo trước khi có giới hạn), hỏi lại lần hai 0,2 giây. Quá 1 giây thì trang web hiện "Đang kiểm tra tệp đính kèm…". Hết giờ hoặc CORE không trả lời thì phần còn lại chỉ được lọc theo mẫu, và câu trả lời nói rõ tệp nào chưa kiểm tra xong.
