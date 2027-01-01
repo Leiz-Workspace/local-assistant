@@ -12,6 +12,7 @@ import pytest
 from apps.harness import chat_title as module
 from apps.harness.chat_title import (
     KINDS,
+    LANGUAGE_SCHEMA,
     ChatTitles,
     read_title,
     title_request,
@@ -45,10 +46,11 @@ class Model:
         answer="Giá thuê kho Bình Dương",
         profile="core",
         kind="request",
+        language='{"language": "Vietnamese"}',
         **options,
     ):
         """Bind a real admission with one place."""
-        self.kind = kind
+        self.kind, self.language, self.languages = kind, language, []
         self.admission, self.answer, self.asked = PreemptibleAdmission(), answer, []
         service = SimpleNamespace(
             admission=self.admission, profile=profile, inference=self
@@ -57,7 +59,13 @@ class Model:
 
     async def plan(self, messages, *, schema, max_output_tokens):
         """Answer as the model does, or fail as the test says."""
-        assert self.admission.taken == 1 and max_output_tokens == 240
+        assert self.admission.taken == 1
+        if schema is LANGUAGE_SCHEMA:
+            self.languages.append(messages[0]["content"])
+            if isinstance(self.language, Exception):
+                raise self.language
+            return self.language, {}
+        assert max_output_tokens == 240
         self.asked.append((messages[0]["content"], schema))
         answer = self.answer() if callable(self.answer) else self.answer
         if asyncio.iscoroutine(answer):
@@ -83,6 +91,42 @@ async def test_both_stacks_name_a_conversation_after_its_content(profile, caplog
     assert "branch_of" not in data and not model.admission.in_use()
     assert "chat_title_done" in caplog.text
     assert "Bình" not in caplog.text and "kho" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("language", "english"),
+    [
+        ('{"language": "English"}', True),
+        ('{"language": "Vietnamese"}', False),
+        ('{"language": "another"}', False),
+        # An answer that cannot be read must not cost the conversation its name.
+        ("[]", False),
+        ('{"langu', False),
+        (IncompleteCompletion("INCOMPLETE", None), False),
+    ],
+)
+async def test_an_english_conversation_is_named_in_english(language, english):
+    model = Model("Capital of Australia", language=language)
+    asked = [
+        ("user", "capital of Australia", []),
+        ("assistant", "Thủ đô của Úc là Canberra.", ["uc.pdf"]),
+    ]
+    assert await model.titles.name("owner", "c1", asked, "Chuyến đi")
+    (only,) = model.languages
+    # The language is judged without the answer, the file and the parent beside it.
+    assert json.loads(only.split("\n\n", 1)[1]) == ["capital of Australia"]
+    ((question, _),) = model.asked
+    assert ("one short line in English, also" in question) is english
+    assert ("in the same language" in question) is not english
+    assert "{" not in question.split("\n\n", 1)[0]
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_of_files_alone_is_not_asked_for_its_language():
+    model = Model()
+    await model.titles.name("owner", "c1", [("user", " ", ["IMG_2231.jpg"])])
+    assert not model.languages and len(model.asked) == 1
 
 
 def test_a_branch_is_told_what_it_came_from_and_a_long_text_keeps_both_ends():
@@ -194,6 +238,8 @@ async def test_a_persons_message_goes_first_and_the_name_comes_after_it():
     assert len(model.asked) == 1 and not naming.done()
     model.admission.release("somebody")
     assert await asyncio.wait_for(naming, 5) == "Giá thuê kho"
+    # The language was known from the first try.
+    assert len(model.languages) == 1
 
 
 @pytest.mark.asyncio
