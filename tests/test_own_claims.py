@@ -1,5 +1,6 @@
 """What a file says about the user's own affairs and nobody gave is told to the user (ADR-233)."""
 
+import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -181,7 +182,8 @@ def test_a_long_list_says_how_much_it_leaves_out():
     assert note.endswith("\n- “Câu thứ 9”\n- 3 dòng khác cùng loại")
     assert note.count("\n- ") == 11
     long = "Quán phục vụ " + "cà phê " * 40
-    (short,) = own_claims.made_up_claims({**OWN, "1": MADE_UP}, [long], ASK)
+    (found,) = own_claims.made_up_claims({**OWN, "1": MADE_UP}, [long], ASK)
+    (short,) = own_claims.shown([found])
     assert len(short) <= own_claims.QUOTE_CHARS + 1 and short.endswith("…")
 
 
@@ -344,6 +346,204 @@ def test_the_day_the_user_gave_is_not_made_up():
     said = dict(source="họp lúc 19h30 ngày 5/1", today=today)
     assert own_claims.made_up_claims({"1": MADE_UP}, [line], **said) == []
     said["source"] = "họp tổ dân phố"
+    assert own_claims.made_up_claims({"1": MADE_UP}, [line], **said) == [line]
+
+
+HOLIDAY = "Viết thông báo nghỉ Tết, nghỉ ngày 01/01/2027, đi làm lại ngày 04/01/2027"
+BACK = "Nhân viên sẽ quay trở lại làm việc vào ngày thứ Hai, ngày 04 tháng 01 năm 2027."
+FEE = "Viết thông báo tăng học phí từ 600 lên 700 nghìn một tháng"
+NAMED_DAYS = "nghỉ thứ sáu 1/1/2027, đi làm lại thứ hai 4/1/2027"
+QUOTA = "Viết thông báo lớp 12 tổ 5 đóng quỹ 2 triệu ngày 5/1"
+BANK = "Viết thông báo ngân hàng Nam Phong chuyển từ 12 Trần Phú sang 88 Lê Lợi"
+MOVE = "Viết thông báo chuyển văn phòng công ty Nam Phong từ 12 Trần Phú sang 88 Lê Lợi"
+
+
+@pytest.mark.parametrize(
+    "ask, line, asked",
+    [
+        (HOLIDAY, BACK, True),
+        ("viet thong bao nghi tet, di lam lai ngay 4/1", BACK, True),
+        (
+            MOVE,
+            "Công ty Nam Phong chuyển địa điểm từ 12 Trần Phú sang 88 Lê Lợi.",
+            True,
+        ),
+        # "600 nghìn" is the same sum as "600.000 đồng"; 900.000 is not.
+        (FEE, "Mức học phí cũ: 600.000 đồng/tháng", True),
+        (FEE, "Mức học phí cũ: 900.000 đồng/tháng", False),
+        ("Tăng học phí từ 600 lên 700 lượt", "Mức học phí: 600.000 đồng/tháng", False),
+        (
+            "Mở lớp đàn tại 15 Hùng Vương",
+            "Lớp sẽ diễn ra tại địa chỉ: 15 Hùng Vương",
+            True,
+        ),
+        # Another day, another weekday, another number: CORE has no say.
+        (HOLIDAY, BACK.replace("04", "05"), False),
+        (HOLIDAY, BACK.replace("thứ Hai", "thứ Ba"), False),
+        (MOVE, "Công ty Nam Phong chuyển từ 12 Trần Phú sang 90 Lê Lợi.", False),
+        # The weekdays of two days changed places.
+        (
+            HOLIDAY,
+            "Nghỉ từ thứ Hai, ngày 01/01/2027 đến hết thứ Sáu, ngày 04/01/2027.",
+            False,
+        ),
+        # The user's figure for another thing, or in another unit.
+        (FEE, "Học phí tăng từ 600 triệu lên 700 triệu đồng một tháng", False),
+        (FEE, "Mức học phí tăng thêm 700%", False),
+        (QUOTA, "Lớp 12 đóng quỹ 2.000.000 đồng", True),
+        (QUOTA, "Lớp 12 đóng quỹ 12.000.000 đồng", False),
+        (QUOTA, "Lớp 12 đóng quỹ 5.000.000 đồng", False),
+        (BANK, "Ngân hàng Nam Phong thông báo phí chuyển 88.000 đồng", False),
+        (MOVE, "Công ty Nam Phong có 88 nhân viên văn phòng", False),
+        (MOVE, "Công ty Nam Phong chuyển văn phòng trong tháng 12", False),
+        (MOVE, "Công ty Nam Phong chuyển văn phòng từ năm 2026", False),
+        (HOLIDAY, "Nhân viên được nghỉ ba ngày, đi làm lại ngày 04/01/2027.", False),
+        (MOVE, "Công ty chuyển văn phòng từ 12 nhân viên sang 88 nhân viên", False),
+        (MOVE, "Công ty chuyển văn phòng từ 35/12 Trần Phú sang 88 Lê Lợi", False),
+        (QUOTA, "Lớp 12 có 12 tổ đóng quỹ", False),
+        (QUOTA, "Lớp 12 tổ 5 đóng quỹ một triệu", False),
+        (HOLIDAY, "Nhân viên được nghỉ năm ngày, đi làm lại ngày 04/01/2027.", False),
+        ("đóng quỹ 2 triệu 5", "Đóng quỹ: 2.500.000 đồng", True),
+        ("đóng quỹ 2 triệu 5", "Đóng quỹ: 2.000.000 đồng", False),
+        ("quỹ lớp tháng 5 còn 3 triệu", "Quỹ lớp còn 5.000.000 đồng", False),
+        ("trường có 10.000 học sinh", "Trường có 10.000 đồng", False),
+        ("tang hoc phi tu 600 len 700 nghin", "Mức học phí: 600.000 đồng", True),
+        ("tăng học phí từ 600 lên 700k", "Mức học phí: 600.000 đồng", True),
+        # Weekdays the user named, on each other's dates, with and without a year.
+        (NAMED_DAYS, "Nghỉ thứ Sáu, ngày 01/01/2027, đi làm lại thứ Hai 04/01.", True),
+        (NAMED_DAYS, "Nghỉ thứ Hai, ngày 01/01/2027, đi làm lại thứ Sáu 04/01.", False),
+        (HOLIDAY, "Nghỉ thứ Hai, ngày 01/01, đi làm lại ngày 04/01/2027.", False),
+        (HOLIDAY, "\U0001f5d3\ufe0f Đi làm lại thứ Hai, ngày 04/01/2027", True),
+        (HOLIDAY, "Người phụ trách ngày 04/01/2027: Hùng", False),
+        (HOLIDAY, "Hùng, đi làm lại, 04/01/2027", False),
+        # A name, a place or a reason beside what the user said.
+        (
+            MOVE,
+            "Công ty Nam Phong chuyển từ 12 Trần Phú sang 88 Lê Lợi, Hải Phòng",
+            False,
+        ),
+        (MOVE, "Giám đốc công ty Nam Phong: Trần Văn Phong", False),
+        (
+            HOLIDAY,
+            "Ngày 04/01/2027, Giám đốc Nguyễn Văn Hùng tặng quà nhân viên.",
+            False,
+        ),
+        (HOLIDAY, "04/01/2027, Đi làm lại, Trần Văn Hùng, Phòng Hành chính", False),
+        (HOLIDAY, "Từ ngày 04/01/2027 nhân viên đi làm lại do sự cố cháy kho", False),
+        # Few words of the user, in the whole line or in one sentence of it.
+        (MOVE, "Mọi thắc mắc xin liên hệ bộ phận Hành chính.", False),
+        (HOLIDAY, f"{BACK} Ban giám đốc tặng mỗi người một phần quà.", False),
+    ],
+)
+def test_only_a_line_that_may_repeat_the_user_is_asked_about(ask, line, asked):
+    today = datetime(2027, 1, 1).date()
+    assert own_claims.may_say_again(line, ask, today) is asked
+
+
+GIFT = "Ban giám đốc tặng mỗi nhân viên một phần quà."
+
+
+def tools_judging(among, alone=own_claims.SAID_AGAIN):
+    """CORE that calls every line made up, then answers about them ``among`` and ``alone``."""
+    asked = []
+
+    async def plan(messages, *, schema, **_):
+        names = schema["required"]
+        if "items" in names:
+            return json.dumps({"items": []}), None
+        if own_claims.SAID_AGAIN not in str(schema):
+            answer = {name: MADE_UP for name in names}
+            return json.dumps({**answer, own_claims.KIND: own_claims.ABOUT}), None
+        asked.append(messages[0]["content"])
+        again = among if len(asked) == 1 else alone
+        if isinstance(again, BaseException):
+            raise again
+        return json.dumps({name: again for name in names}), None
+
+    tools, _ = tools_answering({})
+    tools.app.state.product_harness.inference.plan = plan
+    tools.clock = lambda: datetime(2027, 1, 1, 20)
+    return tools, asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "among, alone, told, questions",
+    [
+        (own_claims.SAID_AGAIN, own_claims.SAID_AGAIN, False, 2),
+        (own_claims.SAID_AGAIN, own_claims.ADDED, True, 2),
+        (own_claims.SAID_AGAIN, RuntimeError("down"), True, 2),
+        (own_claims.ADDED, own_claims.SAID_AGAIN, True, 1),
+        (RuntimeError("down"), own_claims.SAID_AGAIN, True, 1),
+        ("khac", own_claims.SAID_AGAIN, True, 1),
+    ],
+)
+async def test_the_users_day_in_other_words_is_not_told(among, alone, told, questions):
+    """Live 2027-01-01 the day the user gave for the return to work was told as made up."""
+    tools, asked = tools_judging(among, alone)
+    (line,) = await document_tools.detail_notes(tools, call(HOLIDAY), [BACK, GIFT])
+    claims = proposed_in(line, PROPOSED_DETAILS)
+    assert claims == [one.strip(".") for one in ([BACK, GIFT] if told else [GIFT])]
+    assert len(asked) == questions
+    # First among the lines of the file, then alone; CORE knows which weekday a date is.
+    assert all(HOLIDAY in task and BACK.strip(".") in task for task in asked)
+    assert all("4/1/2027" in task for task in asked)
+    assert [GIFT.strip(".") in task for task in asked] == [True, False][:questions]
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_accents_gets_the_second_question_too():
+    ask = "viet thong bao chuyen van phong cong ty nam phong tu 12 tran phu sang 88 le loi"
+    line = "Công ty Nam Phong chuyển địa điểm từ 12 Trần Phú sang 88 Lê Lợi"
+    tools, asked = tools_judging(own_claims.SAID_AGAIN)
+    (note,) = await document_tools.detail_notes(tools, call(ask), [line, GIFT])
+    assert proposed_in(note, PROPOSED_DETAILS) == [GIFT.strip(".")]
+    assert len(asked) == 2
+
+
+def test_a_bare_number_after_a_label_is_not_the_users_value():
+    assert own_claims.value_given("Mức cũ: 600.000 đồng/tháng", FEE)
+    assert not own_claims.value_given("Sĩ số lớp: 12", QUOTA)
+
+
+@pytest.mark.asyncio
+async def test_a_label_before_the_users_own_value_is_asked_about_once():
+    tools, asked = tools_judging(own_claims.SAID_AGAIN, own_claims.ADDED)
+    old = "Mức học phí cũ: 600.000 đồng/tháng"
+    (line,) = await document_tools.detail_notes(tools, call(FEE), [old, GIFT])
+    assert proposed_in(line, PROPOSED_DETAILS) == [GIFT.strip(".")]
+    assert len(asked) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ask, line",
+    [(HOLIDAY, GIFT), (f"{HOLIDAY}, quỹ {'9' * 5000} nghìn", BACK)],
+    ids=["no such line", "a number too long for Python"],
+)
+async def test_the_line_stays_told_without_a_second_question(ask, line):
+    tools, asked = tools_judging(own_claims.SAID_AGAIN)
+    (note,) = await document_tools.detail_notes(tools, call(ask), [line])
+    assert proposed_in(note, PROPOSED_DETAILS) == [line.strip(".")]
+    assert asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_second_question_ends_the_turn():
+    tools, _ = tools_judging(asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await document_tools.detail_notes(tools, call(HOLIDAY), [BACK])
+
+
+@pytest.mark.parametrize(
+    "ask, line",
+    [
+        ("nộp tiền trước thứ sáu ngày 8/1", "Sau ngày 08/01/2027 (thứ Sáu)"),
+        ("quán không nghỉ ngày 5/1", "Nghỉ thứ Ba, ngày 05/01/2027"),
+    ],
+)
+def test_a_word_beside_a_given_day_is_never_cleared_without_core(ask, line):
+    said = dict(source=ask, today=datetime(2027, 1, 1).date())
     assert own_claims.made_up_claims({"1": MADE_UP}, [line], **said) == [line]
 
 

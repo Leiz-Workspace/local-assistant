@@ -10605,3 +10605,10 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Thử trên app chính, 2/2 đúng:** tải lại trang khi đang tạo Word, tệp và câu trả lời ra đủ; bản quét thật 2 trang, đúng số, ngày, người ký.
 - **Lỗi thấy khi thử, có từ trước, chưa sửa:** dòng "Lưu ý" dưới tệp Word báo ngày đi làm lại là tự đặt, dù câu hỏi đã cho ngày đó. CORE xét nhầm một dòng; nội dung tệp đúng.
 - **Tự bật:** theo quyết định của chủ dự án, dịch vụ người dùng `aevra-boot.service` bật core sau khi máy khởi động (runbook mục 2). Nó chờ Docker, kho dữ liệu, SearXNG, Vault đã mở khóa và driver GPU. Chưa thử bằng một lần khởi động lại máy thật.
+
+## 2027-01-01 — Dòng "Lưu ý" không còn báo nhầm điều người dùng đã cho
+
+- **Lỗi:** dưới tệp Word, app báo ngày đi làm lại là tự đặt dù yêu cầu đã có ngày đó.
+- **Sửa (ADR-233 mục 2.9):** dòng bị báo được máy chủ đối chiếu số, ngày, tên, lý do với yêu cầu, rồi CORE trả lời hai lần là nói lại hay thêm mới. Chỉ khi cả hai lần là nói lại thì dòng mới được gỡ.
+- **Đo, 104 yêu cầu trên CORE thật:** báo nhầm 27 → 14 dòng; không mất dòng báo đúng nào trong 59. Câu gây lỗi trên app chính đã hết.
+- **Còn lại:** câu viết lại dài vẫn có thể bị báo nhầm. Mã này chưa nạp vào app chính.

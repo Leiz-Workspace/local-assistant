@@ -325,6 +325,34 @@ Các sửa đổi cuối cùng (dấu `=` thừa, tên tệp mất dấu, địn
 - Excel có nhiều phép tính ngoài dạng dự toán, báo giá là phần yếu nhất. Harness sửa được chỗ trỏ nhầm ô, không sửa được công thức sai về ý. Ví dụ: câu chia tiền thuê sân bóng ghi mỗi người trả cả 3.200.000 đồng, và bảng khấu hao trừ tiếp thành số âm sau khi máy đã hết thời hạn.
 - Slide về một chủ đề phổ thông mà không tìm web có thể có dữ kiện sai, ví dụ slide Hạ Long ghi UNESCO công nhận lần ba năm 2004.
 
+### 2.9. Dòng nói lại lời người dùng bị báo là tự đặt, 2027-01-01
+
+Trên app chính, dưới một thông báo nghỉ Tết có dòng "Lưu ý: tôi tự đặt các chi tiết … nhân viên sẽ quay trở lại làm việc vào ngày thứ Hai, ngày 04 tháng 01 năm 2027", dù người dùng đã viết "đi làm lại ngày 04/01/2027". Tệp đúng, chỉ lời báo sai. Ở câu hỏi của mục 2.7, CORE xếp dòng viết lại dài hơn vào nhóm tự đặt; máy chủ chỉ gỡ được dòng không có gì ngoài ngày, hoặc dòng mà mọi từ đều có trong yêu cầu.
+
+Quyết định: dòng bị báo được xét thêm một lần, theo hai bước.
+
+1. **Máy chủ** (`own_claims.may_say_again`) chỉ cho xét lại khi mọi số tiền, con số, ngày, giờ, tên riêng và lý do trong dòng đều là của người dùng, cho cùng một thứ: "88 Lê Lợi" không thành "88 nhân viên", "600 nghìn" không thành "600 triệu". Câu không có ngày giờ còn phải có ít nhất 60% số từ nằm trong yêu cầu.
+2. **CORE** trả lời một câu hỏi đóng, nói lại hay thêm mới, hai lần: dòng đó nằm giữa các dòng khác của tệp, rồi đứng một mình. Dòng chỉ được gỡ khi cả hai lần đều là nói lại. "Nhãn: giá trị" mà giá trị là của người dùng thì hỏi một lần. Mỗi tệp xét lại tối đa 10 dòng.
+
+Câu hỏi lỗi hoặc hết giờ thì dòng vẫn được báo như trước. Tệp không bị sửa.
+
+Vì sao hỏi hai lần: trên 19 câu bẫy (đúng ngày, đúng tên nhưng thêm việc mới), hỏi chung cả tệp bỏ sót 6 câu, hỏi riêng bỏ sót 5 câu, chỉ 2 câu trùng nhau. Hỏi cả hai, thêm bước xét lý do và số viết bằng chữ, thì không sót câu nào khi các câu nằm chung một tệp.
+
+Đo trên CORE thật, 104 yêu cầu Word và slide, nhãn do người soát gán tay:
+
+| Bộ câu | Dòng bị báo | Báo nhầm, trước → sau | Báo đúng bị mất |
+|---|---|---|---|
+| 1 (40 câu, dùng để chỉnh) | 40 | 11 → 7 | 0 / 16 |
+| 2 (40 câu, dùng để chỉnh) | 47 | 11 → 4 | 0 / 25 |
+| 3 (24 câu mới) | 33 | 5 → 3 | 0 / 18 |
+
+Các dòng còn lại không rõ thuộc bên nào. Bộ 3 là bộ duy nhất không dùng để chỉnh trước khi đo; lần đo đầu trên bộ này là 5 → 4, dòng thứ hai được gỡ sau khi sửa cách xét "nhãn: giá trị". Thêm tối đa khoảng 5 giây cho tệp có dòng cần xét lại khi máy đang chạy nhiều việc; tệp không có dòng nào như vậy không mất thêm thời gian.
+
+Còn lại:
+
+- 14 trong 27 dòng báo nhầm vẫn còn, chủ yếu là câu viết lại dài, ít từ của người dùng. Nới thêm thì điều tự đặt bắt đầu lọt qua, nên giữ mức này.
+- Nhãn sai đặt trước một giá trị đúng ("Doanh thu tháng trước: 120 triệu" khi 120 triệu là của tháng này) có thể không được báo. Khi tệp chỉ có một dòng, hai lần hỏi là một, nên chặn kém hơn.
+
 ## 3. Cách quay lại
 
 Hoàn tác commit. Không có cờ mới, không có migration, không đổi dịch vụ.

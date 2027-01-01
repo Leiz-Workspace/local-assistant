@@ -1782,13 +1782,57 @@ async def made_up_claims(tools, call, ask, lines, told, labels=(), about=False):
             type(error).__name__,
         )
         return []
+    kept = await without_said_again(tools, call, ask, found, lines)
     LOGGER.info(
-        "chat_tool_claim_check tool_call_id=%s lines=%d kept=%d",
+        "chat_tool_claim_check tool_call_id=%s lines=%d found=%d kept=%d",
         call.identifier,
         len(lines),
         len(found),
+        len(kept),
     )
-    return own_claims.shown(found)
+    return own_claims.shown(kept)
+
+
+async def without_said_again(tools, call, ask, found, lines):
+    """Ask CORE once more about the lines that may only say the user's words in other words.
+
+    A line goes when CORE says so twice: among the lines of its file, and then alone. Each
+    way let other made-up lines through (ADR-233 §2.9). Once is enough for a label before the
+    user's own value. A question that fails leaves its lines told, as without it.
+    """
+    now, again, words = tools.clock(), set(), plan_review.read_words(ask)
+
+    async def said_again(asked, read):
+        task = own_claims.again_task(words, read, calendar_note(words, now.date()))
+        raw, _ = await planner(tools).plan(
+            [dict(role="user", content=task)],
+            schema=own_claims.again_schema(len(read)),
+            now=now,
+        )
+        return own_claims.said_again(asked, read, decode_plan(raw))
+
+    try:
+        asked = [one for one in found if own_claims.may_say_again(one, ask, now.date())]
+        # More would take long; the lines past the first ones stay told.
+        asked = asked[: own_claims.PIECE]
+        async with working(seconds_left(call, DETAIL_SECONDS)):
+            likely = asked and await said_again(
+                asked, own_claims.with_neighbours(asked, lines)
+            )
+            for line in likely:
+                if own_claims.value_given(line, ask):
+                    again.add(line)
+                else:
+                    again |= await said_again([line], [line])
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        LOGGER.warning(
+            "chat_tool_claim_again_failed tool_call_id=%s error=%s",
+            call.identifier,
+            type(error).__name__,
+        )
+    return [one for one in found if one not in again]
 
 
 async def made_up_details(tools, call, ask, lines, review, labels=()):
