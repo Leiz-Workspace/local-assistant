@@ -723,6 +723,38 @@ async def test_nothing_is_taken_up_beside_a_gpu_job_or_the_probe_of_the_sandbox(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["gpu", "probe"])
+async def test_nothing_is_taken_up_beside_what_began_while_core_was_asked(kit, what):
+    await kit.open()
+    kit.script, kit.well = whole, False
+    turn, page = kit.send()
+    await until(lambda: turn.state == "waiting" and turn.task.done())
+    busy, probe = [False], asyncio.get_running_loop().create_future()
+    kit.state.gpu_jobs = SimpleNamespace(busy=lambda: busy[0])
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def healthy(_url):
+        asked.set()
+        await answer.wait()
+        return True
+
+    kit.pool.healthy = healthy
+    await asked.wait()
+    if what == "gpu":
+        busy[0] = True
+    else:
+        kit.state.code_probe = probe
+    kit.well = True
+    answer.set()
+    await asyncio.sleep(0.03)
+    assert len(kit.attempts) == 1
+    busy[0] = False
+    probe.set_result(None)
+    await page.task
+    assert page.last == "[DONE]" and len(kit.attempts) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_busy_queue_or_a_pause_is_no_fault_of_a_turn_that_goes_on(kit):
     async def script(kit, body):
         yield text("Một")

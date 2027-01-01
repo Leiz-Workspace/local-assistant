@@ -350,20 +350,26 @@ class Turns:
         """Whether the account may still sign in; None when that cannot be read."""
         return await asyncio.to_thread(self.app.state.account_active, owner)
 
-    async def core_ready(self):
-        """Whether CORE answers and neither a GPU job nor a registered measurement needs it."""
+    def _held_up(self):
+        """Whether a GPU job, or the probe of the sandbox, keeps turns waiting now."""
         probe = getattr(self.app.state, "code_probe", None)
         if probe is not None and not probe.done() and self.clock() < self.probe_until:
             # Until it has ended the tools that run programs are not offered, and a turn that
             # used one would go another way.
-            return False
-        pool, jobs = self.pool, getattr(self.app.state, "gpu_jobs", None)
-        if pool is None or (jobs is not None and jobs.busy()):
+            return True
+        jobs = getattr(self.app.state, "gpu_jobs", None)
+        return jobs is not None and jobs.busy()
+
+    async def core_ready(self):
+        """Whether CORE answers and neither a GPU job nor a registered measurement needs it."""
+        if self.pool is None or self._held_up():
             return False
         held = partial(blocked, self.service.admission, self.measurement_root)
         if await asyncio.to_thread(held):
             return False
-        return await pool.healthy(get_model_profile(active_profile())["base_url"])
+        profile = get_model_profile(active_profile())
+        # A GPU job may have begun while CORE was asked.
+        return await self.pool.healthy(profile["base_url"]) and not self._held_up()
 
     # Start and stop of the app -----------------------------------------------------------------
 

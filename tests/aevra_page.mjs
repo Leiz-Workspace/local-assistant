@@ -35,6 +35,11 @@ FakeEl.prototype.remove = function remove() {
 globalThis.BroadcastChannel = undefined;
 globalThis.confirm = () => false;
 
+/** Close the page: its timers do nothing any more, as when the next one opens. */
+export function closePage() {
+  current = null;
+}
+
 /** What one browser keeps: its stores, and `fail`, asked before each write or read of a store. */
 export function newDevice() {
   const stores = { conversations: new Map(), messages: new Map(), compact: new Map(), projects: new Map() };
