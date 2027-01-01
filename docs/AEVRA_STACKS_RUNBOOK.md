@@ -87,7 +87,20 @@ It names the key, never the value. The guard reads `common.env` again right befo
 loginctl enable-linger <user>        # run by the owner; check with: loginctl show-user <user> --property=Linger
 ```
 
-Nothing restarts by itself after a reboot either: llama has `restart: "no"` and the app unit is transient (`Restart=no`), so after a reboot the operator runs `stacks/bin/aevra-stack up <stack>` again.
+**After a reboot.** The stack itself does not come back: llama has `restart: "no"` and the app unit is transient (`Restart=no`). On the owner's machine the user service `aevra-boot.service` starts it (since 2027-01-01; needs lingering). On a machine without that service the operator runs `stacks/bin/aevra-stack up <stack>` again.
+
+The unit and its script `~/.local/bin/aevra-boot` belong to that machine and are not in this repository. What they do:
+
+- **Wait, at most 10 minutes,** until Docker answers, `vault`, `postgres`, `qdrant` and `local-assistant-searxng` are healthy, `https://127.0.0.1:8200/v1/sys/health` answers 200 and `nvidia-smi` works. Ask that address and not the container's health: the `vault` container reports healthy while it is still sealed. On 2027-01-01 Vault was opened about 85 seconds after the computer started.
+- **Leave a running stack alone,** whichever it is. Otherwise run `aevra-shell start core --no-open`.
+- **Try again** 60 seconds after a failure, four times in all. The unit is `Type=exec`, so the login screen does not wait for it.
+
+An answer that was cut off goes on by itself when the app is back within 24 hours (section 8.6). Not tried yet with a real reboot.
+
+```bash
+journalctl --user -u aevra-boot.service -b          # what happened at the last start
+systemctl --user disable aevra-boot.service         # do not start by itself any more
+```
 
 The stack never runs Alembic.
 

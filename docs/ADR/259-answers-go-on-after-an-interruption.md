@@ -1,6 +1,6 @@
 # ADR-259: Câu trả lời tự làm tiếp sau khi bị ngắt
 
-- Trạng thái: đã viết xong trên nhánh `feat/resume-and-real-files`; đã thử với CORE thật, trình duyệt thật và app bị tắt ngang; chưa nạp vào app chính
+- Trạng thái: đang chạy trong app chính từ 19:53 ngày 2027-01-01 (PR #415, bản `3220c284`). Trước đó đã thử trong app riêng với CORE thật, trình duyệt thật và app bị tắt ngang (mục 5.1). Thử trên app chính: tải lại trang khi đang tạo Word, trang nối lại và tệp ra đủ
 - Ngày: 2027-01-01
 - Liên quan: ADR-201, ADR-213, ADR-250, ADR-255, ADR-258; sổ tay `docs/AEVRA_STACKS_RUNBOOK.md` mục 8.6
 

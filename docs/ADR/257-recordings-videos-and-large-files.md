@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-31
 
-**Trạng thái:** Đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`). Đã đo và thử trong app riêng trước đó. Thử trên app chính cùng ngày: bản ghi 62 giây nghe xong trong khoảng 25 giây; bản tóm tắt đúng việc và người, nghe nhầm một tên công ty và một hạn "thứ sáu". Đã đo trên bảy bản ghi thật, tới 46 phút (mục 5.1); hai lỗi tìm ra khi đo đã sửa trên nhánh `feat/resume-and-real-files`, chưa nạp.
+**Trạng thái:** Đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`). Đã đo và thử trong app riêng trước đó. Thử trên app chính cùng ngày: bản ghi 62 giây nghe xong trong khoảng 25 giây; bản tóm tắt đúng việc và người, nghe nhầm một tên công ty và một hạn "thứ sáu". Đã đo trên bảy bản ghi thật, tới 46 phút (mục 5.1); hai lỗi tìm ra khi đo đã sửa và chạy trong app chính từ 19:53 cùng ngày (PR #415, bản `3220c284`); phần ghi âm chưa thử lại trên app chính sau lần nạp này.
 
 **Liên quan:** dùng cách đọc ở nền của [ADR-254](254-scans-read-in-full-in-the-background.md) và model giọng nói đang phục vụ nút micro, bổ sung [ADR-228](228-proposed-exclusive-gpu-jobs.md) (tác vụ dừng CORE).
 
