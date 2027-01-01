@@ -4,7 +4,9 @@
 
 **Ngày:** 2026-12-17
 
-**Trạng thái:** Đề xuất. Telemetry GPU nằm sau cờ `ASSISTANT_GPU_TELEMETRY` (tắt mặc định). `scripts/fetch_model.py` là công cụ cho người vận hành, app không dùng. Mỗi lần tải thật vẫn cần chủ dự án duyệt riêng từng mục (D1-D8 của kế hoạch model 2026-12-17).
+**Trạng thái (2027-01-01):** Phần đo GPU trên `/status` đã xóa cùng công tắc (ADR-248 mục 5). Công cụ `scripts/fetch_model.py` vẫn được giữ.
+
+**Trạng thái lúc đề xuất:** Đề xuất. Telemetry GPU nằm sau cờ `ASSISTANT_GPU_TELEMETRY` (tắt mặc định). `scripts/fetch_model.py` là công cụ cho người vận hành, app không dùng. Mỗi lần tải thật vẫn cần chủ dự án duyệt riêng từng mục (D1-D8 của kế hoạch model 2026-12-17).
 
 **Gốc:** `production` `d193eb0`, nhánh `feat/gpu-telemetry-and-fetch`.
 

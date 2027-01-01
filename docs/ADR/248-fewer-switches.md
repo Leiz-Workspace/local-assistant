@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-29
 
-**Trạng thái:** Chủ dự án duyệt danh sách ngày 2026-12-29. Đã viết mã trên nhánh `refactor/fewer-switches`, chưa merge, chưa chạy trên máy thật.
+**Trạng thái:** Chủ dự án duyệt danh sách ngày 2026-12-29. Đang chạy trong app từ 00:49 ngày 2026-12-30 (PR #396, `cb97a15a`).
 
 **Liên quan:** thay phần nói về cờ trong ADR-177, 201–204, 207, 209–213, 216–218, 221–224, 226–232, 235, 241, 244, 245. Cách dùng hằng ngày: [runbook](../AEVRA_STACKS_RUNBOOK.md) mục 2.1.
 
@@ -118,7 +118,7 @@ Không giá trị nào được ghi ra log.
 
 **Quay lui.**
 
-Bản mã trước cần các dòng cũ, vì ở đó thiếu dòng nghĩa là tắt. **Giữ các dòng cũ trong `common.env` tới khi chắc không quay lui nữa.**
+Bản mã trước cần các dòng cũ, vì ở đó thiếu dòng nghĩa là tắt. Trên máy đang chạy, các dòng này đã xóa ngày 2026-12-30: **chép chúng lại từ `common.env.bak-before-cleanup-20261230` trước khi `up`** (mục 7).
 
 1. `aevra-stack down core`.
 2. Mã cũ không đọc `<AEVRA_STATE_DIR>/settings.json`. Nếu đã tắt mạng hoặc tắt giữ tệp trong Cài đặt thì ghi lại bằng dòng cũ trong `common.env` (`WEB_SEARCH_ENABLED=0`, `WEB_FETCH_ENABLED=0`, `KEEP_UPLOADS=0`); khi tắt mạng thì ghi thêm `SEARCH_OPEN_SOURCES=0`, nếu không bộ kiểm tra cũ từ chối khởi động.

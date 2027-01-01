@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-29
 
-**Trạng thái:** Chủ dự án duyệt merge và khởi động lại CORE 2026-12-29 (PR #389).
+**Trạng thái:** Đang chạy trong app từ 19:51 ngày 2026-12-29 (PR #389); phần sửa thêm từ 00:49 ngày 2026-12-30 (PR #395).
 
 **Liên quan:** ADR-203 (tạo tệp), ADR-233 (phối hợp công cụ), ADR-237 (mẫu Excel), ADR-238 (bài viết, truyện), ADR-242 (khung slide)
 
@@ -109,4 +109,4 @@ Chủ dự án hỏi bốn việc sau khi có kho mẫu:
 
 ## 5. Quay lui
 
-Tắt tra web chung (`ASSISTANT_WEB_SEARCH_ENABLED=0`) thì bước tra và đối chiếu tự tắt. Các phần còn lại: hoàn lại commit rồi khởi động lại app.
+Tắt "Cho Aevra ra mạng" trong Cài đặt › Internet và tệp (ADR-248 mục 6) thì bước tra và đối chiếu tự tắt. Các phần còn lại: hoàn lại commit rồi khởi động lại app.

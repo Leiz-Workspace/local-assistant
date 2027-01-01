@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-29
 
-**Trạng thái:** Đang chạy trong app từ 2026-12-29 (PR #393, #394), công tắc dùng thử `ASSISTANT_SEARCH_OPEN_SOURCES` bật. Bộ 32 câu: thắng 17, thua 9, hòa 6 so với cách cũ (mục 4.3). Mục 9 (tra trước câu về luật và nghiên cứu) đã đo, chờ nạp vào app.
+**Trạng thái:** Đang chạy trong app từ 19:51 ngày 2026-12-29 (PR #393); việc chỉ hỏi Mwmbl khi Yandex hỏng chạy từ 00:49 ngày 2026-12-30 (PR #394). Công tắc dùng thử `ASSISTANT_SEARCH_OPEN_SOURCES` bật. Bộ 32 câu: thắng 17, thua 9, hòa 6 so với cách cũ (mục 4.3). Mục 9 (tra trước câu về luật và nghiên cứu) đã đo và chạy trong app từ 12:46 ngày 2026-12-30 (PR #399).
 
 **Liên quan:** ADR-203 (vòng agent, công cụ `web.search`), ADR-229 (khóa API và `/web/search`), PR #360 (Yandex chính, Mwmbl dự phòng).
 

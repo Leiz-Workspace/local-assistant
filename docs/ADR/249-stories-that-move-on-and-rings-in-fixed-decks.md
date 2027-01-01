@@ -1,6 +1,6 @@
 # ADR-249 — Truyện bớt lặp, vòng tròn khi đã định số trang, lời tả ảnh rõ hơn
 
-- **Trạng thái:** đã merge và chạy trong app: PR #397 từ 01:28, PR #400 từ 13:25 ngày 2026-12-30; mục 11–13 ở phần 7 chưa merge
+- **Trạng thái:** đã merge và chạy trong app: PR #397 từ 01:28, PR #400 từ 13:25 ngày 2026-12-30; các mục từ 11 ở phần 7 chạy từ 13:53 ngày 2026-12-31 (PR #405)
 - **Ngày:** 2026-12-29
 - **Liên quan:** ADR-243 (truyện, đối chiếu), ADR-247 (vòng tròn, ảnh), ADR-233 (ảnh minh họa)
 

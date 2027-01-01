@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-29
 
-**Trạng thái:** Chủ dự án duyệt nối ngày 2026-12-29. Mã nằm sau cờ `ASSISTANT_EXPRESSIVE_VOICES_ENABLED`, mặc định tắt; đã bật trên máy chủ ngày 2026-12-29 (PR #390). Chủ dự án nghe hai bản cùng lời thoại rồi chọn bản mới.
+**Trạng thái:** Chủ dự án duyệt nối ngày 2026-12-29. Đã bật trên máy chủ ngày 2026-12-29 (PR #390). Công tắc riêng đã bỏ (ADR-248): giọng này đi theo `ASSISTANT_VIDEO_GENERATION_ENABLED` và cần đủ tệp model. Chủ dự án nghe hai bản cùng lời thoại rồi chọn bản mới.
 
 **Liên quan:** ADR-235 (clip có lời thoại), ADR-245 (khẩu hình), ADR-226 §16 (kho model).
 
@@ -14,7 +14,7 @@ Chủ dự án nghe clip hội thoại ngày 2026-12-29 và nhận xét lời n�
 
 - **Model:** VoxCPM2, bản GGUF q8 của audio.cpp (2,96 GB, Apache-2.0), ghim trong `configs/voice-model-voxcpm2.json`. Chạy bằng audio.cpp đã ghim, chỉ dùng CPU. Mỗi lần chạy kiểm chương trình bằng SHA-256 và tệp GGUF bằng kích thước; SHA-256 của GGUF ghi trong cấu hình.
 - **Hai bước.** Model đọc cũ đọc mọi câu bằng giọng có sẵn. VoxCPM2 nghe bản đọc ấy làm mẫu giọng rồi nói lại từng câu theo ghi chú cách nói.
-- **Ghi chú cách nói do CORE viết** cùng lúc với kịch bản: cảm xúc, cao độ, nhịp, mỗi câu một khác. Khi cờ tắt, CORE không bị hỏi ghi chú này và lời gọi soạn kịch bản giữ như trước.
+- **Ghi chú cách nói do CORE viết** cùng lúc với kịch bản: cảm xúc, cao độ, nhịp, mỗi câu một khác. Khi không có giọng này, CORE không bị hỏi ghi chú này và lời gọi soạn kịch bản giữ như trước.
 - **Mẫu giọng chỉ là giọng tổng hợp của Aevra:** một câu cố định và các câu của chính nhân vật, tối đa 12 giây. Mã không có đường nào đưa tệp ghi âm của người dùng vào, nên không bắt chước giọng người thật.
 - **Hỏng thì dùng bản đọc cũ.** Câu nào dài hoặc ngắn bất thường (ngoài 0,55 đến 1,9 lần bản đọc cũ) giữ bản cũ. Thiếu tệp, thiếu RAM, quá giờ thì cả clip giữ bản cũ.
 - **Chỉ dùng cho clip hội thoại.** Đọc văn bản và trò chuyện bằng giọng nói không đổi.
@@ -44,4 +44,4 @@ Khi không có mẫu giọng, VoxCPM2 đổi giọng giữa các câu, nên luô
 
 ## 5. Gỡ bỏ
 
-Đặt cờ về `0` rồi khởi động lại stack. Không có dữ liệu nào phải chuyển đổi.
+Không còn công tắc riêng (ADR-248); quay lui bằng cách hoàn lại commit rồi khởi động lại stack. Không có dữ liệu nào phải chuyển đổi.

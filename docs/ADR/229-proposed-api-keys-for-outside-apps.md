@@ -2,7 +2,9 @@
 
 **Ngày:** 2026-12-18
 
-**Trạng thái:** Đề xuất, mã đã hiện thực sau cờ `ASSISTANT_API_KEYS` (tắt mặc định). Chủ dự án yêu cầu làm ngay ("Cứ làm key và hướng dẫn sử dụng đi, tách ra thì sửa sau"). Chưa bật trên máy chủ, chưa có đường vào từ Internet.
+**Trạng thái (2027-01-01):** Đang chạy trên máy chủ từ 2026-12-18 (PR #263, #264). App ngoài vào qua Quick Tunnel (phụ lục 1).
+
+**Trạng thái lúc đề xuất:** Đề xuất, mã đã hiện thực sau cờ `ASSISTANT_API_KEYS` (tắt mặc định). Chủ dự án yêu cầu làm ngay ("Cứ làm key và hướng dẫn sử dụng đi, tách ra thì sửa sau"). Chưa bật trên máy chủ, chưa có đường vào từ Internet.
 
 **Gốc:** `production` `388b717`.
 

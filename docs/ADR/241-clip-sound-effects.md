@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-28
 
-**Trạng thái:** Chủ dự án nghe thử ba model rồi chọn HunyuanVideo-Foley và bỏ Stable Audio (2026-12-28). Mã nằm sau cờ `ASSISTANT_SOUND_EFFECTS_ENABLED`, mặc định tắt; đã bật trên máy chủ từ 2026-12-29 02:33 (PR #388) nhưng chỉ thật sự chạy được từ 12:18 (mục 4.2). Clip phong cảnh dùng một lớp tiếng liền từ 14:18 cùng ngày (PR #391).
+**Trạng thái:** Chủ dự án nghe thử ba model rồi chọn HunyuanVideo-Foley và bỏ Stable Audio (2026-12-28). Đã bật trên máy chủ từ 2026-12-29 02:33 (PR #388) nhưng chỉ thật sự chạy được từ 12:18 (mục 4.2). Clip phong cảnh dùng một lớp tiếng liền từ 14:18 cùng ngày (PR #391). Công tắc riêng đã bỏ (ADR-248): tiếng động đi theo `ASSISTANT_VIDEO_GENERATION_ENABLED` và cần đủ tệp model.
 
 **Liên quan:** ADR-227 §17 (tạo video), ADR-235 (clip có lời thoại, nhạc nền), ADR-228 (GPU).
 
@@ -122,4 +122,4 @@ Clip hoàng hôn 30 giây quay lúc 12:36 có tiếng. Chủ dự án nghe hai b
 
 ## 7. Tắt
 
-Đặt `ASSISTANT_SOUND_EFFECTS_ENABLED=0` rồi khởi động lại app. Mục "Có tiếng động" biến mất và clip trở lại như trước.
+Không còn công tắc riêng (ADR-248). Muốn một clip không có tiếng thì bỏ chọn "Có tiếng động" khi tạo; muốn bỏ hẳn thì hoàn lại commit.

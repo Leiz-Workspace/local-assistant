@@ -2,7 +2,9 @@
 
 **Ngày:** 2026-12-17
 
-**Trạng thái:** Đề xuất. Mã nằm sau `ASSISTANT_IMAGE_MODEL` (mặc định `sd15`, tức backend ADR-204 dựng y như trước). Chọn `flux2-klein-4b` vẫn **chưa chạy được**: envelope tài nguyên `configs/image-envelope-flux2-klein-4b.json` được giao ở trạng thái `unmeasured`, nên readiness trả `image_envelope_unmeasured`. Bật live cần ba việc: lần đo MODEL-EVAL-IMG-001 (§10) điền envelope, chủ dự án xem ảnh và duyệt, rồi chuyển snapshot FLUX và bộ lọc tham chiếu BFL vào `models/image/`.
+**Trạng thái (2027-01-01):** Đang chạy trên máy chủ. FLUX.2 là model mặc định, SD 1.5 đã bỏ (mục 14 và 15); FLUX 3 có sẵn nhưng không được chọn.
+
+**Trạng thái lúc đề xuất:** Đề xuất. Mã nằm sau `ASSISTANT_IMAGE_MODEL` (mặc định `sd15`, tức backend ADR-204 dựng y như trước). Chọn `flux2-klein-4b` vẫn **chưa chạy được**: envelope tài nguyên `configs/image-envelope-flux2-klein-4b.json` được giao ở trạng thái `unmeasured`, nên readiness trả `image_envelope_unmeasured`. Bật live cần ba việc: lần đo MODEL-EVAL-IMG-001 (§10) điền envelope, chủ dự án xem ảnh và duyệt, rồi chuyển snapshot FLUX và bộ lọc tham chiếu BFL vào `models/image/`.
 
 **Bổ sung 2026-12-18:** §13 thêm FLUX 3 Image Klein (`ASSISTANT_IMAGE_MODEL=flux3-klein`, giấy phép FLUX Kommunity đã được chủ dự án chấp nhận) làm backend tạo và sửa ảnh, envelope `unmeasured`; §10.5 đăng ký arm đo của nó (chưa chạy).
 

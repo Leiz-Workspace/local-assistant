@@ -2,7 +2,9 @@
 
 **Ngày:** 2026-12-18
 
-**Trạng thái:** Đề xuất (bản nháp, đủ nội dung). Hai commit trên cùng nhánh: commit 1 làm gói WP7 (INFRA-2) và WP8 (INFRA-3), commit 2 làm WP9 (INFRA-4: broker, dead-man, thẻ duyệt, banner UI) của ADR-227. Mọi thứ nằm sau cờ `ASSISTANT_GPU_EXCLUSIVE_JOBS` (tắt mặc định). Khi cờ tắt, hành vi và byte gửi tới model giữ nguyên như production. Chưa chạy `llama-pause` / `llama-resume` hay broker trên host thật; các lần đo ở §7 cần chủ dự án mở cửa sổ. Trình tự job media trong `GenerationJobs` (WP10) và các worker thật (WP15, WP17) là PR sau.
+**Trạng thái (2027-01-01):** Đang chạy trên máy chủ: việc quay clip dừng CORE rồi chạy lại CORE qua cơ chế này. Công tắc riêng đã bỏ, cơ chế bật theo video hoặc nhạc (ADR-248).
+
+**Trạng thái lúc đề xuất:** Đề xuất (bản nháp, đủ nội dung). Hai commit trên cùng nhánh: commit 1 làm gói WP7 (INFRA-2) và WP8 (INFRA-3), commit 2 làm WP9 (INFRA-4: broker, dead-man, thẻ duyệt, banner UI) của ADR-227. Mọi thứ nằm sau cờ `ASSISTANT_GPU_EXCLUSIVE_JOBS` (tắt mặc định). Khi cờ tắt, hành vi và byte gửi tới model giữ nguyên như production. Chưa chạy `llama-pause` / `llama-resume` hay broker trên host thật; các lần đo ở §7 cần chủ dự án mở cửa sổ. Trình tự job media trong `GenerationJobs` (WP10) và các worker thật (WP15, WP17) là PR sau.
 
 **Gốc:** `production` `1d729ec`, nhánh `feat/gpu-exclusive-jobs` (commit `922c7fc` cho INFRA-2/3, commit sau cho INFRA-4).
 

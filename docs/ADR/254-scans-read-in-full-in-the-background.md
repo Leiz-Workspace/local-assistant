@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-31
 
-**Trạng thái:** Đã đo và thử trong app riêng. Chưa nạp vào app chính.
+**Trạng thái:** Đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`). Đã đo và thử trong app riêng trước đó. Thử trên app chính cùng ngày: bản quét tự tạo 12 trang, trả lời đúng số tiền và hạn nộp sau 65 giây, có dòng "mới đọc 4/12 trang quét". Chưa đo trên bản quét thật.
 
 **Liên quan:** bổ sung [ADR-225](225-proposed-document-ocr-model-eval-006.md) §10 (số trang quét đọc bằng CORE), [ADR-252](252-files-stay-with-the-chat.md) (tệp ở lại cùng hội thoại) và [ADR-222](222-proposed-agentic-file-work.md) §12.6 (chữ ẩn).
 

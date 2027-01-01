@@ -10548,3 +10548,16 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Sửa sau khi thử trên trang (375 px và máy tính):** cột bảng rộng ít nhất 90 px; hộp "Tệp đã gửi" xếp theo lần dùng gần nhất; câu trả lời cũ được đưa đủ bảng, và hội thoại gốc đứng trước lần hỏi lại (trước đó app bỏ sót hợp đồng lớn nhất).
 - **Test:** toàn bộ test Python trên máy, trước vài sửa nhỏ cuối: khoảng 32.355 đạt, 55 bỏ qua, 85 lỗi; 84 lỗi có sẵn vì thiếu dữ liệu riêng, một test viết cứng năm 2026 đã sửa. Sau các sửa cuối: 2.298 test liên quan đạt, 1.018/1.018 test trang web đạt.
 - **Chưa đo:** bản quét thật, cuộc họp thật, bản ghi dài trên 20 phút.
+
+## 2027-01-01 — Nạp bản có đợt 4–9 vào app chính, cập nhật trạng thái tài liệu
+
+- **Merge:** PR #409 (`e9e547f0`) được merge khi CI còn đỏ, do tôi gọi lệnh merge mà không chờ đọc kết quả. Lỗi nằm ở tên test phụ thuộc giờ chạy, không ở mã của app. PR #410 (`46fa3773`) sửa, CI xanh. Từ nay việc merge qua một script ngoài kho mã, script từ chối mọi kết quả chưa xanh.
+- **Nạp:** lần đầu lúc 13:34 không lên được, vì Ubuntu đã tự đổi driver NVIDIA buổi sáng và card chỉ mở lại sau khi khởi động lại máy. App chạy bản `46fa3773` từ 13:57. Trước mỗi lần dừng CORE giờ phải chạy `nvidia-smi`.
+- **Thử trên app chính, bằng tệp tự tạo:**
+  - câu hỏi ngắn: 2,6 giây;
+  - báo cáo 138 trang: đúng 37 hợp đồng và đúng tổng tiền, đọc trong 51 giây;
+  - ghi âm 62 giây: đúng việc và người; nghe nhầm một tên công ty và một hạn "thứ sáu";
+  - bản quét 12 trang: đúng số tiền và hạn nộp sau 65 giây, có dòng "mới đọc 4/12 trang quét".
+- **Lưu hội thoại trên máy chủ:** chủ dự án đã bật trong trình duyệt của mình; máy chủ nhận đủ, không lỗi.
+- **Tài liệu:** sửa 30 ADR còn ghi "chưa nạp", "chưa bật" hoặc "chờ duyệt" dù đã chạy, đã đóng hoặc đã xóa, hoặc còn chỉ cách tắt bằng công tắc ADR-248 đã bỏ. Với ADR cũ, lời đề xuất ban đầu được giữ ở dòng "Trạng thái lúc đề xuất" hoặc "trước khi bật". Runbook §10.1 thêm `--metrics 127.0.0.1:20241` cho Quick Tunnel, để cổng thống kê không mở ra mạng; §11 thêm bước `nvidia-smi` trước khi dừng CORE và sửa cách quay lui.
+- **Chưa đo:** bản quét thật, cuộc họp thật, bản ghi dài trên 20 phút.

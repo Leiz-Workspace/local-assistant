@@ -1,12 +1,12 @@
 # ADR-258: Nhiều người dùng cùng lúc trên một máy
 
-- Trạng thái: đã viết, có test và đã đo với model thật ngày 2027-01-01 (mục 4 và 5); chưa nạp vào app chính
+- Trạng thái: đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`), CORE có 4 chỗ; đã đo với model thật cùng ngày trên app riêng (mục 4 và 5)
 - Ngày: 2026-12-31
 - Liên quan: ADR-201, ADR-228, ADR-250, ADR-254; sổ tay `docs/AEVRA_STACKS_RUNBOOK.md` mục 8.5
 
 ## 1. Vì sao
 
-CORE hiện chỉ viết một câu trả lời mỗi lúc. Người thứ hai phải đợi người thứ nhất nhận xong, kể cả khi chỉ hỏi một câu ngắn. Chủ dự án muốn nhiều người dùng được cùng lúc và hỏi máy này thật sự phục vụ được bao nhiêu người.
+Trước quyết định này, CORE chỉ viết một câu trả lời mỗi lúc. Người thứ hai phải đợi người thứ nhất nhận xong, kể cả khi chỉ hỏi một câu ngắn. Chủ dự án muốn nhiều người dùng được cùng lúc và hỏi máy này thật sự phục vụ được bao nhiêu người.
 
 ## 2. llama.cpp làm gì
 
@@ -17,7 +17,7 @@ CORE hiện chỉ viết một câu trả lời mỗi lúc. Người thứ hai p
 3. Chỗ đang rảnh không giữ bộ nhớ chung: nội dung của nó được chuyển sang RAM khi có việc mới.
 4. Khi bốn chỗ đều bận, việc mới đợi trong server theo thứ tự đến.
 5. Mất kết nối được phát hiện mỗi giây một lần, và server không dừng được giữa lúc đọc một ảnh (đo 2,24 giây).
-6. `/v1/chat/completions/input_tokens` đếm đúng số token của một lời gọi, kể cả công cụ và ảnh, bằng cùng đoạn mã với lời gọi thật, và không cần chỗ trống. Đã thử trên CORE đang chạy (một chỗ) với 7 lời gọi: câu ngắn, nhiều chữ số, có công cụ, có suy nghĩ, có khuôn JSON, ảnh 800×600 và trang 1654×2339. Số đếm bằng đúng số token dùng thật ở cả 7; trang lớn là 3.814 token.
+6. `/v1/chat/completions/input_tokens` đếm đúng số token của một lời gọi, kể cả công cụ và ảnh, bằng cùng đoạn mã với lời gọi thật, và không cần chỗ trống. Đã thử trên CORE lúc còn một chỗ với 7 lời gọi: câu ngắn, nhiều chữ số, có công cụ, có suy nghĩ, có khuôn JSON, ảnh 800×600 và trang 1654×2339. Số đếm bằng đúng số token dùng thật ở cả 7; trang lớn là 3.814 token.
 
 ## 3. Quyết định
 

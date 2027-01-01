@@ -2,7 +2,9 @@
 
 **Ngày:** 2026-12-23
 
-**Trạng thái:** Đề xuất (bản nháp, đủ nội dung). Ba thay đổi phần mềm trên cùng một nhánh; không đổi đăng ký đo, không đổi bảng op, không đổi ngưỡng gate. Cả hai cờ `ASSISTANT_AGENT_FILE_CODE` và `ASSISTANT_AGENT_EDIT_PLAN` giữ tắt cho đến khi một vòng đo mới được đăng ký và chủ dự án duyệt.
+**Trạng thái (2027-01-01):** Đang chạy trong app cùng ADR-230 từ 2026-12-24 (PR #301). Hai công tắc đã bỏ, nay đi theo `ASSISTANT_CODE_RUN` (ADR-248).
+
+**Trạng thái lúc đề xuất:** Đề xuất (bản nháp, đủ nội dung). Ba thay đổi phần mềm trên cùng một nhánh; không đổi đăng ký đo, không đổi bảng op, không đổi ngưỡng gate. Cả hai cờ `ASSISTANT_AGENT_FILE_CODE` và `ASSISTANT_AGENT_EDIT_PLAN` giữ tắt cho đến khi một vòng đo mới được đăng ký và chủ dự án duyệt.
 
 **Gốc:** `production` `9528e1be` (kết quả r5: STOP, ADR-230 §10.7/§10.8), nhánh `feat/edit-plan-safety-redesign`.
 
