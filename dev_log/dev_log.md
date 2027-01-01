@@ -10578,3 +10578,23 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Lệnh `aevra`** chạy từ bản cài riêng ở `~/.local/lib/aevra`, nên mỗi lần CLI đổi phải cài lại; nạp app chính không cập nhật nó.
 - **Sửa sau đó:** gõ riêng `aevra` trong terminal giờ mở chat, như runbook §14 đã ghi. Trước đó nó chỉ in cách dùng. Trong script, với ống lệnh hoặc `--json`, thiếu lệnh vẫn là lỗi (mã thoát 2).
 - **Ô soạn bỏ hẳn dấu `/`:** khi lệnh đã được nhận ra, ô soạn chỉ còn tên, thẳng lề với chữ thường; nội dung gửi đi vẫn có `/`. Đang gõ dở (`/imag`) thì dấu vẫn hiện.
+
+## 2027-01-01 — Câu trả lời tự làm tiếp sau khi bị ngắt (ADR-259), chưa nạp
+
+- **Trước đây:** tải lại trang, mất mạng hoặc khởi động lại app là mất câu đang viết.
+- **Nay (trên nhánh `feat/resume-and-real-files`):** câu trả lời chạy không phụ thuộc trang. App lưu những gì lượt đó nhận từ bên ngoài; khi bị ngắt, app chạy lại từ đầu và dùng lại kết quả đã có, nên không tạo tệp hay ghi nhớ hai lần.
+- **Test:** `tests/test_turn_resume_matrix.py` cắt 17 kiểu lượt sau mỗi dòng ghi rồi mở app mới trên đúng thư mục đó. Có cả trường hợp sang ngày mới, lời nhắc đổi, công cụ bị tắt và bị ngắt hai lần. Đây là test phần mềm với model giả.
+- **Lỗi tìm ra khi ghép, đã sửa:** ghi nhớ bị ngắt ngay sau khi lưu mất nút hoàn tác và thẻ đề xuất; 503 lúc CORE nạp model bị tính là lỗi của lượt; xóa hội thoại từ máy khác không dừng câu đang viết. Hai tệp test từng tra tên miền thật, nay không dùng mạng.
+- **Sửa sau hai lượt rà soát:**
+  - Phía máy chủ: bộ nhớ đã xóa không được dùng lại; kết quả của các công cụ chạy song song giữ thứ tự gọi; lý do của lượt lỗi sớm được giữ 5 phút; lượt chạy tiếp không thấy trang, hình và danh sách mới có sau lần nhìn đầu, cả với tệp dài; trang mở đúng lúc lượt nhường chỗ vẫn có câu trả lời.
+  - Phía trang: không hỏi máy chủ liên tục vì các câu cũ chưa xong; tự gọi câu đã nhường chỗ chạy tiếp; nút dừng giữ phần chữ dài nhất và không đợi máy chủ đang treo; câu của tài khoản khác không chặn câu của mình.
+- **Lời nhắc đọc trang quét đổi** nên mã bản đọc là `df290a4e374f`: các trang trước đây đọc lỗi sẽ được thử lại.
+- **Thử thật:** CORE thật, trình duyệt thật. App bị tắt ngang giữa 10 lượt (hai lượt bị tắt hai và ba lần liền), dừng thường giữa 1 lượt, mất CORE 12 giây giữa 3 lượt: tất cả đều làm xong, mỗi yêu cầu đúng một tệp (ADR-259 mục 5.1). Chưa nạp vào app chính.
+
+## 2027-01-01 — Đo trên bản quét và ghi âm thật (ADR-254, ADR-257), chưa nạp
+
+- **Mẫu:** 17 văn bản công khai đã ký và đóng dấu (73 trang), 7 bản ghi âm (161 phút), 1 video. Tải từ nguồn công khai, không dùng tệp của chủ dự án, không đưa vào repo.
+- **Bản quét:** từ sai hoặc thiếu 0,92 % → 0,52 %; số 12 → 8 trên 1.629; văn bản giữ được người ký 10 → 15 trên 15; trang không đọc được 1 → 0.
+- **Ghi âm:** tọa đàm tiếng Việt sai 10,6–13,3 %, họp tiếng Anh bốn người 21 %, tiếng thu xa khoảng 60 %.
+- **Năm lỗi của harness, đã sửa:** mất người ký ở trang cuối; trang nhiều bảng bị cắt; bảng hiện hai lần trước model; đoạn nói dài bị model bỏ giữa chừng; model nghe chuyển sang CPU dù GPU còn đủ chỗ.
+- **Giới hạn của model:** lời nói chồng nhau, số nghe nhầm, chữ viết tay, so sánh các dòng của bảng dài ở mức Auto.

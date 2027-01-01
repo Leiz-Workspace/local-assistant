@@ -340,7 +340,7 @@ async def test_an_unread_scan_is_told_beside_the_notes(world, core, monkeypatch)
     for number in range(1, 51):
         world.save(row, number, f"Công văn số {number}/UB, hạn 5/3/2027 " + "a " * 900)
 
-    async def units(slot, store, owner, kind, row, deadline):
+    async def units(slot, store, owner, kind, row, deadline, seen):
         """The read pages."""
         lines = (f"Công văn số {n}/UB, hạn 5/3/2027" for n in range(1, 51))
         return [Unit(n, f"trang {n}", x) for n, x in enumerate(lines, 1)], True
@@ -500,7 +500,7 @@ async def test_without_vision_a_long_text_is_still_looked_through(world, core): 
 def serve(monkeypatch, units):
     """Give these units as the whole text of every file."""
 
-    async def file_units(slot, store, owner, kind, row, deadline):
+    async def file_units(slot, store, owner, kind, row, deadline, seen):
         """Nothing is opened."""
         return list(units), True
 

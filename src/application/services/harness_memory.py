@@ -513,6 +513,42 @@ class HarnessMemoryStore:
     def view(self, owner: UUID) -> MemoryView:
         return self._transaction(owner, lambda document: (self._view(document), False))
 
+    def of_turn(self, owner, turn_id):
+        """(the saved changes, the pending proposals) that one turn made, oldest first."""
+        turn_id = None if turn_id is None else str(turn_id)
+
+        def mine(document):
+            found = [
+                [
+                    copy.deepcopy(item)
+                    for item in document[name]
+                    if turn_id is not None
+                    and item.get("turn_id") == turn_id
+                    and not item.get("undone")
+                ]
+                for name in ("changes", "proposals")
+            ]
+            return found, False
+
+        return self._transaction(owner, mine)
+
+    def stands(self, owner, revs, turn_id=None):
+        """Whether memory is on and the entries of ``revs`` ({id: rev}) are there unchanged.
+
+        What the turn itself changed in them does not count.
+        """
+        own, _ = self.of_turn(owner, turn_id)
+        revs = dict(revs)
+        for op in (op for change in own for op in change["ops"]):
+            before, after = op.get("before"), op.get("after")
+            if before and revs.get(op["entry_id"]) == before["rev"]:
+                del revs[op["entry_id"]]
+                if after:
+                    revs[op["entry_id"]] = after["rev"]
+        view = self.view(owner)
+        now = {entry["id"]: entry["rev"] for entry in view.entries}
+        return view.settings["use_memory"] and revs.items() <= now.items()
+
     def add(
         self,
         owner,

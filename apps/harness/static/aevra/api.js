@@ -371,6 +371,16 @@ export const ERRORS = {
   // Context usage and compaction (ADR-208).
   compact_policy_conflict: "Hội thoại đã có bản tóm tắt nên không dùng chung được với chính sách lịch sử trong Cài đặt › Nâng cao.",
   compact_invalid: "Bản tóm tắt đã lưu của hội thoại không hợp lệ; hãy bỏ bản tóm tắt trong Context rồi thử lại.",
+  // Answers kept by the server while they are written (ADR-259).
+  turn_not_found: "Máy chủ không còn giữ câu trả lời này. Bấm Thử lại để hỏi lại.",
+  turn_stopped: "Câu trả lời này đã được dừng.",
+  // Both also come when the cause is another one: a run that took another way, a record that cannot be read.
+  turn_changed: "Câu trả lời này bị gián đoạn và Aevra không làm tiếp đúng như lúc đầu được nên đã dừng. Tệp đã tạo xong (nếu có) vẫn còn; bấm Thử lại để hỏi lại.",
+  turn_running: "Câu trả lời này vẫn đang được viết.",
+  turn_session_required: "Chỉ trang web Aevra đã đăng nhập mới theo dõi được câu trả lời đang viết.",
+  turn_request_invalid: "Máy chủ không nhận được mã của câu trả lời này. Hãy tải lại trang rồi gửi lại.",
+  turn_store_unavailable: "Máy chủ chưa ghi được tiến độ của câu trả lời (ổ đĩa có thể đã đầy) nên bước này không chạy.",
+  turn_gave_up: "Câu trả lời này bị gián đoạn và Aevra không tự làm tiếp nữa. Tệp đã tạo xong (nếu có) vẫn còn; bấm Thử lại nếu vẫn muốn hỏi.",
   turn_tools_invalid: "Bản ghi công cụ của các lượt trước không khớp hội thoại.",
   compact_nothing: "Chưa có tin nhắn cũ nào để tóm tắt.",
   compact_input_invalid: "Các tin nhắn gửi đi để tóm tắt không hợp lệ.",
@@ -535,9 +545,10 @@ function parseEvent(raw) {
 
 /**
  * Read server-sent events from a response as {event, data} records. An abort while reading is rethrown;
- * any other read failure becomes network_unavailable. The generator ends when the body ends.
+ * any other read failure becomes network_unavailable. The generator ends when the body ends. `onHeard` is
+ * called for everything that arrives, also for the comments that only keep the stream open.
  */
-async function* readEvents(response) {
+async function* readEvents(response, onHeard) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -551,6 +562,7 @@ async function* readEvents(response) {
         throw new ApiError("network_unavailable", 0);
       }
       if (chunk.done) return;
+      onHeard?.();
       buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n");
       let boundary = buffer.indexOf("\n\n");
       while (boundary !== -1) {
@@ -579,16 +591,26 @@ function streamError(data) {
  * go to onAgent(event, payload); a step that saved or proposed memory is followed by one `event: memory`
  * frame (ADR-207 §6.4), which goes to onMemory(payload). A `plan.update` frame (ADR-212 §6.1) goes
  * to onPlan(payload). An `event: notice` frame (ADR-222 §10, the host's file-claim notice) goes to
- * onNotice(payload).
+ * onNotice(payload). An `event: turn` frame (ADR-259) goes to onTurn(payload): at `begin` the answer is
+ * written from empty.
  */
-export async function streamChat(body, { signal, onContext, onContextUsage, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent, onMemory, onPlan, onNotice }) {
-  const response = await send(`${API}/chat/stream`, { method: "POST", body: JSON.stringify(body), signal }, true);
+export async function streamChat(body, { signal, headers, ...handlers }) {
+  return readAnswer(await send(`${API}/chat/stream`, { method: "POST", body: JSON.stringify(body), signal, headers }, true), handlers);
+}
+
+/** The whole stream of an answer the server keeps, from its first frame (ADR-259); otherwise as streamChat. */
+export async function followChat(id, { signal, headers, ...handlers }) {
+  return readAnswer(await send(`${API}/turns/${encodeURIComponent(id)}/stream`, { method: "GET", cache: "no-store", signal, headers }, true), handlers);
+}
+
+async function readAnswer(response, { onHeard, onTurn, onContext, onContextUsage, onDelta, onUsage, onStatus, onTool, onArtifact, onAgent, onMemory, onPlan, onNotice }) {
   let finish = null;
-  for await (const { event, data } of readEvents(response)) {
+  for await (const { event, data } of readEvents(response, onHeard)) {
     if (event === "error") throw streamError(data);
     if (data === "[DONE]") return { finish };
     let payload;
     try { payload = JSON.parse(data); } catch { continue; }
+    if (event === "turn") { onTurn?.(payload); continue; }
     if (event === "context") { onContext?.(payload); continue; }
     // ADR-208 §4.4.4: usage may come after the answer when accounting runs beside generation.
     if (event === "context_usage") { onContextUsage?.(payload); continue; }
@@ -605,7 +627,8 @@ export async function streamChat(body, { signal, onContext, onContextUsage, onDe
     if (choice?.delta) onDelta?.({ content: choice.delta.content || "", reasoning: choice.delta.reasoning_content || "" });
     if (choice?.finish_reason) finish = choice.finish_reason;
   }
-  throw new ApiError("incomplete_completion", 200);
+  // Status 0, as for a lost connection: the server did not say that the answer ends here.
+  throw new ApiError("incomplete_completion", 0);
 }
 
 /** POST /context/usage: the per-category token usage of a draft request (ADR-208 §4.4.2). */

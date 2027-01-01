@@ -183,17 +183,20 @@ async def pdf_units(slot, stream, saved, deadline, limit):
         first = pages[-1]["page_number"] + 1
 
 
-async def file_units(slot, store, owner, kind, row, deadline, limit=WHOLE_BYTES):
+async def file_units(
+    slot, store, owner, kind, row, deadline, limit=WHOLE_BYTES, seen=None
+):
     """(units, complete): the text of one kept file up to ``limit`` bytes, in reading order.
 
     ``kind`` and ``row`` are where the store holds it: an edited copy goes by its own row.
     ``deadline`` is a time.monotonic() after which no further pass starts. ``complete`` says that
     the units reach the end of the file. Scans and pictures its page record lists as unread are
     not counted there: they are no units, and ``SavedPages`` names them. A file that cannot be
-    read now gives what there is, with ``complete`` False.
+    read now gives what there is, with ``complete`` False. ``seen`` looks up the saved pages in
+    place of ``SavedPages.of``.
     """
     suffix = row["name"].rsplit(".", 1)[-1].lower()
-    saved = await file_io(SavedPages.of, store, owner, row["sha256"])
+    saved = await file_io(seen or SavedPages.of, store, owner, row["sha256"])
     state = None if saved is None else (saved.digest, saved.record["surveyed"])
     # What was heard of a recording may change in ways the digest of its pages does not tell.
     recording = saved is not None and saved.record["kind"] in RECORDINGS

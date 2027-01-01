@@ -194,6 +194,27 @@ async def add_messages(body: MessagesInput, request: Request):
     return answer
 
 
+async def end_turns(request, owner, deleted):
+    """Drop the answers kept for deleted conversations (ADR-259); one the store held back goes on.
+
+    Removing only the store ends none: the devices keep their conversations and wait for them.
+    The conversations are gone by now, so a fault here does not fail their deletion; an answer
+    that could not be deleted is tried again by ``Turns.tidy``.
+    """
+    if (turns := getattr(request.app.state, "turns", None)) is None:
+        return
+    try:
+        there = await file_io(request.app.state.chat_store.standing, owner, deleted)
+        gone = [item for item in deleted if item not in there]
+        count = await turns.forget(owner, gone)
+    except Exception as error:
+        code = getattr(error, "code", None) or type(error).__name__
+        LOGGER.error("turns_not_forgotten owner_id=%s code=%s", owner, code)
+        return
+    if count:
+        LOGGER.info("turns_forgotten owner_id=%s count=%d", owner, count)
+
+
 @router.post("/delete")
 async def delete_chats(body: DeleteInput, request: Request):
     """Delete conversations on every device, or only the store, which no device follows."""
@@ -201,6 +222,7 @@ async def delete_chats(body: DeleteInput, request: Request):
         owner, count = await stored(request, body, "drop")
     else:
         owner, count = await stored(request, body, "delete", body.chats)
+        await end_turns(request, owner, [identifier for identifier, _ in body.chats])
     LOGGER.info(
         "chats_deleted owner_id=%s kind=%s asked=%d count=%d",
         owner,

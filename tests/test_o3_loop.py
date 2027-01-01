@@ -153,6 +153,47 @@ async def test_two_parallel_reads_run_concurrently_and_the_loop_continues(core):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_results_of_one_step_stand_in_the_order_of_its_calls(core, fails):
+    """The page sees each one when it ends; the next prompt must not depend on that (ADR-259)."""
+    later = asyncio.Event()
+
+    class Uneven(Registry):
+        async def execute(self, name, args):
+            self.executed.append((name, args))
+            if args["query"] == "a":
+                await later.wait()
+                if fails:
+                    raise RuntimeError("gone")
+            else:
+                later.set()
+            return type("R", (), {"text": "row " + args["query"]})()
+
+    calls = [tool_call(n, query=word) for n, word in enumerate("ab")]
+    asked = {"content": "", "tool_calls": [*calls, tool_call(2, name="file.unknown")]}
+    core["replies"] += [
+        {"finish_reason": "tool_calls", "message": asked},
+        answer_reply("Xong."),
+    ]
+    shown = []
+
+    async def on_event(kind, payload):
+        if kind == "tool_result":
+            shown.append(payload.call_id)
+
+    registry = Uneven(core["executed"])
+    result = await o3_loop(core["inference"], registry).run(MESSAGES, on_event=on_event)
+    rows = [m for m in core["bodies"][1]["messages"] if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in rows][-2:] == ["0.0", "0.1"]
+    assert "row b" in rows[-1]["content"]
+    assert [item.call_id for item in result.observations] == ["0.2", "0.0", "0.1"]
+    assert [item["index"] for item in result.steps] == [0, "0.0", "0.1"]
+    assert result.observations[1].state == ("failed" if fails else "completed")
+    # The refused call is told at once, the others as they end.
+    assert shown == ["0.2", "0.1", "0.0"]
+
+
+@pytest.mark.asyncio
 async def test_a_stop_step_with_calls_is_a_preamble_too(core):
     """The finish reason does not matter: text beside a call that ran is no answer."""
     stopped = dict(preamble_reply(1, content="Xong."), finish_reason="stop")

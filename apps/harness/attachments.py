@@ -1055,16 +1055,62 @@ def table_rows(table):
     )
 
 
+# So many lines of a page that stand in one of its tables are that table written out again.
+REPEATED_LINES = 3
+
+
+def without_repeats(text, tables):
+    """The text of a page with each table in the place where its cells are written out again.
+
+    CORE often writes a table twice: cell by cell in the text, and as a table. Only lines that
+    stand word for word in a row of the table go, so nothing is lost; a table whose cells are
+    not in the text is returned for the end of the page. ``tables`` are [(title, rows, shown)].
+    """
+
+    def words(value):
+        """A line without its table marks, in one spacing."""
+        return " ".join(value.replace("|", " ").split())
+
+    lines, rest = text.split("\n"), []
+    for title, rows, shown in tables:
+        known = [f" {words(' '.join(row))} " for row in rows]
+        size = sum(len(row.split()) for row in known)
+        runs, run, filled = [], [], []
+        for at, line in enumerate([*lines, None]):
+            part = None if line is None else words(line)
+            if part and any(f" {part} " in row for row in known):
+                run.append(at)
+                filled.append(at)
+            elif part == "" and run:
+                run.append(at)
+            else:
+                if len(filled) >= REPEATED_LINES:
+                    runs.append(run[: run.index(filled[-1]) + 1])
+                run, filled = [], []
+        gone = {at for run in runs for at in run}
+        if 2 * sum(len(words(lines[at]).split()) for at in gone) < size:
+            rest.append((title, shown))
+            continue
+        lines[runs[0][0]] = f"\n{title}\n{shown}\n"
+        gone.discard(runs[0][0])
+        lines = [line for at, line in enumerate(lines) if at not in gone]
+    return "\n".join(lines).strip(), rest
+
+
 def vision_text(vision):
     """Join a picture description, model-read text, tables and uncertain regions into one body.
 
     The description comes first and the text is introduced as written in that same picture:
     the other order made CORE report a sign and its street scene as a contradiction.
     """
-    parts = [vision["text"].strip()] if vision["text"].strip() else []
-    for index, table in enumerate(vision["tables"], 1):
-        if table["rows"]:
-            parts.append(f"Bảng {index}:\n{table_rows(table)}")
+    tables = [
+        (f"Bảng {index}:", table["rows"], table_rows(table))
+        for index, table in enumerate(vision["tables"], 1)
+        if table["rows"]
+    ]
+    text, rest = without_repeats(vision["text"].strip(), tables)
+    parts = [text] if text else []
+    parts += [f"{title}\n{shown}" for title, shown in rest]
     if parts and vision.get("description"):
         parts.insert(0, SEEN_TEXT_LABEL)
     if vision["uncertain_regions"]:

@@ -603,6 +603,32 @@ async def test_pictures_are_named_by_slide_or_number(world):
     assert "b.docx trang 1" in seen.attachments[0].content
 
 
+@pytest.mark.asyncio
+async def test_pictures_read_at_once_stand_in_their_own_order(world):
+    """Not in the one CORE ended them in: a turn that runs again needs the same text."""
+    later = asyncio.Event()
+
+    async def reading(name, number):
+        if number == 2:
+            later.set()
+        else:
+            await later.wait()
+
+    world.reading = reading
+    world.admission.places = 4
+    row = world.keep(
+        "c.docx",
+        total=2,
+        items=[dict(n=n, why="picture") for n in (1, 2)],
+        native=[[1, None, [""]]],
+    )
+    world.reply = named(need="whole")
+    seen, _ = await world.turn(chat(files=[sent(row)]))
+    assert [number for _, number in world.read] == [2, 1]
+    text = seen.attachments[0].content
+    assert 0 < text.index("c.docx trang 1") < text.index("c.docx trang 2")
+
+
 def pictures(*places):
     """The items of a record with one picture at each of these places."""
     return [dict(n=n, why="picture", place=at) for n, at in enumerate(places, 1)]

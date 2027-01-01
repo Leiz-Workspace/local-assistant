@@ -98,7 +98,7 @@ export function capabilityRows(status) {
     capabilityRow("Tự chọn tool", status.autonomous_tool_selection),
     capabilityRow("RAG tài liệu (index + knowledge.search)", rag.ready === true, ragDetail),
     capabilityRow("Lập kế hoạch bounded", planning.enabled === true, planningDetail),
-    capabilityRow("Resume bền vững", status.durable_resume),
+    capabilityRow("Làm tiếp câu trả lời sau khi gián đoạn", status.durable_resume),
   ];
 }
 

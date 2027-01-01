@@ -3742,27 +3742,35 @@ class AgentLoop:
                 )
             close_step()
             return True
-        # Parallel reads (ADR-212 §5.1): independent I/O calls run concurrently.
-        await asyncio.gather(
-            *(
-                self._run_o3_one(
-                    index,
-                    position,
-                    spec,
-                    args,
-                    deadline,
-                    observations,
-                    steps,
-                    artifacts,
-                    action_history,
-                    on_event,
-                    options,
-                    trusted_urls,
-                    conversation,
+        # Parallel reads (ADR-212 §5.1): independent I/O calls run concurrently. The results of
+        # each are kept apart and join the turn in the order of the calls: in the order they
+        # ended in, a turn that runs again would ask CORE something else (ADR-259).
+        lists = (observations, steps, artifacts, action_history, conversation)
+        parts = [[None if of is None else [] for of in lists] for _ in specs]
+        try:
+            await asyncio.gather(
+                *(
+                    self._run_o3_one(
+                        index,
+                        position,
+                        spec,
+                        args,
+                        deadline,
+                        *part[:4],
+                        on_event,
+                        options,
+                        trusted_urls,
+                        conversation,
+                        told=part[4],
+                    )
+                    for (position, spec, args), part in zip(specs, parts)
                 )
-                for position, spec, args in specs
             )
-        )
+        finally:
+            for part in parts:
+                for of, rows in zip(lists, part):
+                    if of is not None:
+                        of.extend(rows)
         close_step()
         return True
 
@@ -3782,6 +3790,7 @@ class AgentLoop:
         trusted_urls=None,
         conversation=None,
         call_id=None,
+        told=None,
     ):
         """Execute one validated call and append its observation; never raises for tool failure.
 
@@ -3790,7 +3799,7 @@ class AgentLoop:
         (ADR-212 §3.2, §5.1). The assistant call turn was already appended by
         ``_run_o3_calls`` before the first call ran. ``trusted_urls`` is the run's
         shared set: a completed web.search adds its validated hit URLs in place
-        (fetch_provenance).
+        (fetch_provenance). With ``told`` the message goes there, and the caller adds it.
         """
         call_id = call_id or f"{index}.{position}"
         if on_event:
@@ -3910,8 +3919,9 @@ class AgentLoop:
         action_history.append(step)
         steps.append({"index": call_id, "tool": spec.name, "state": state})
         artifacts.extend(stored)
-        if conversation is not None:
-            conversation.append(
+        told = conversation if told is None else told
+        if told is not None:
+            told.append(
                 {
                     "role": "tool",
                     "content": tool_message(text),

@@ -378,3 +378,16 @@ def test_a_record_of_what_has_changed_meanwhile_is_not_kept(store):
     assert store.save_record(owner, "c1", rev, RECORD) is False
     assert store.transcript(owner, "c1") is None
     assert "Gia Lâm".encode() not in on_disk(store)
+
+
+def test_what_a_search_found_is_known_to_stand_or_not(store):
+    owner = uuid4()
+    rev = add(store, owner, *pair(1, "một", "hai"))
+    assert store.standing(owner, ["c1", "c2"]) == {"c1": [rev, False]}
+    store.save_record(owner, "c1", rev, RECORD)
+    assert store.standing(owner, ["c1"]) == {"c1": [rev, True]}
+    assert store.standing(uuid4(), ["c1"]) == {}
+    changed = store.merge(owner, "c1", gone=["q1"])["rev"]
+    assert changed != rev and store.standing(owner, ["c1"])["c1"][0] == changed
+    store.delete(owner, [("c1", changed)])
+    assert store.standing(owner, ["c1"]) == {}

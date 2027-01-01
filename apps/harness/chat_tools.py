@@ -43,7 +43,7 @@ from apps.harness import (
 )
 from apps.harness.gpu_turn import HELPER_WAIT_SECONDS, InTurn, in_turn, moving
 from apps.harness.inference import sse
-from src.application.services import capabilities, host_clock
+from src.application.services import capabilities, host_clock, turn_record
 from src.application.services.assistant_prompt import quote_host_markers
 from src.application.services.harness_index import HarnessIndexError
 from src.application.services.harness_settings import internet_on
@@ -331,6 +331,55 @@ class ToolOutcome:
             evidence_index=evidence_index,
             seconds=round(self.seconds, 3),
         )
+
+
+def packed_outcome(outcome):
+    """A finished tool as JSON values for the record of its turn; the call itself is not in it."""
+    evidence = outcome.evidence
+    return dict(
+        state=outcome.state,
+        code=outcome.code,
+        status=outcome.status,
+        evidence=None if evidence is None else evidence.decode("utf-8"),
+        result=outcome.result,
+        truncated=outcome.truncated,
+        artifacts=outcome.artifacts,
+        seconds=outcome.seconds,
+    )
+
+
+def unpacked_outcome(call, row):
+    """The finished tool of an earlier attempt, for the same call of this one."""
+    evidence = row["evidence"]
+    return ToolOutcome(
+        call, **{**row, "evidence": None if evidence is None else evidence.encode()}
+    )
+
+
+def source_kept(store, owner, row):
+    """Whether the files a recorded reading shows text of are all still there."""
+    result = row["result"] or {}
+    shown = [result.get("file_id")]
+    shown += [
+        item.get("file_id")
+        for item in result.get("sources") or ()
+        if isinstance(item, dict)
+    ]
+    return files_kept(store, owner, shown)
+
+
+def files_kept(store, owner, identifiers):
+    """Whether every named file or artifact is still in the owner's store."""
+    for identifier in filter(None, identifiers):
+        for kind in ("files", "artifacts"):
+            try:
+                store.get(owner, UUID(str(identifier)), kind)
+                break
+            except (ArtifactStoreError, AttributeError, ValueError):
+                continue
+        else:
+            return False
+    return True
 
 
 def argument_summary(call):
@@ -1775,7 +1824,7 @@ class ChatTools:
         self.fetcher = InTurn(
             fetcher if fetcher is not None else BoundedWebFetcher(pdf=True)
         )
-        self.clock = clock if clock is not None else host_clock.host_now
+        self.host_clock = clock if clock is not None else host_clock.host_now
         self.office = office if office is not None else OfficeWorker()
         # The tools that run now, by name: several turns can each run one.
         self.running = Counter()
@@ -1783,6 +1832,10 @@ class ChatTools:
         # The web search serves one at a time too.
         self.web_searches = asyncio.Lock()
         LOGGER.info("chat_tools_initialized")
+
+    def clock(self):
+        """The time the files of a turn go by: one moment for all of a recorded turn."""
+        return turn_record.turn_time(self.host_clock)
 
     @property
     def current(self):
@@ -1850,6 +1903,40 @@ class ChatTools:
         return planner and office_create.ready(name)
 
     async def run(self, owner, call, *, run_id):
+        """Run one tool, or give what it gave in an earlier attempt of this turn (ADR-259)."""
+        from src.application.services.fetch_provenance import FETCH_FOCUS
+
+        name = "/" + call.name
+        # All that decides the outcome besides the chat itself, which stays the same.
+        argument = [
+            call.argument,
+            list(call.attachments),
+            [str(item) for item in call.attachment_ids],
+            search_pages.OPEN_PAGES.get(),
+            FETCH_FOCUS.get(),
+        ]
+        run = functools.partial(self.run_now, owner, call, run_id=run_id)
+        unpack = functools.partial(unpacked_outcome, call)
+        if TOOLS[call.name].effect != "R":
+            return await turn_record.effect(
+                name,
+                argument,
+                run,
+                pack=packed_outcome,
+                unpack=unpack,
+                files=lambda outcome: [row["id"] for row in outcome.artifacts],
+            )
+        store = getattr(self.app.state, "artifact_store", None)
+        return await turn_record.read(
+            name,
+            argument,
+            run,
+            pack=packed_outcome,
+            unpack=unpack,
+            still=functools.partial(source_kept, store, owner),
+        )
+
+    async def run_now(self, owner, call, *, run_id):
         """Run one tool under its bound; failures become a finite code, cancellation propagates."""
         spec = TOOLS[call.name]
         handler = getattr(self, "tool_" + call.name.replace("-", "_"))

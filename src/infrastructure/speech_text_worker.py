@@ -31,6 +31,9 @@ MAX_TOKENS = 256
 DEFAULT_LANGUAGE = "Vietnamese"
 # The same words again and again: at least so often, and so many words in all.
 REPEATS, REPEATED_WORDS, LONGEST_UNIT = 6, 12, 10
+# The model sometimes ends after two words of a piece that is all speech. Speech gives about 15
+# characters a second; a piece of this length with fewer than so many is heard again in halves.
+THIN_SECONDS, THIN_CHARACTERS, HALVINGS = 4.0, 5, 2
 
 
 def samples(sound, first, last):
@@ -48,9 +51,18 @@ def louder(window):
     return window
 
 
+def quietest(sound, first, last):
+    """The middle of the quietest tenth of a second between two times."""
+    import numpy as np
+
+    part = samples(sound, int(first * RATE), int(last * RATE))
+    places = range(0, max(1, len(part) - QUIET), HOP)
+    least = min(places, key=lambda at: float(np.square(part[at : at + QUIET]).sum()))
+    return first + (least + QUIET / 2) / RATE
+
+
 def find(sound):
     """[[from, to], ...] in seconds: the pieces of the recording that hold speech."""
-    import numpy as np
     import torch
     from utils_vad import OnnxWrapper, get_speech_timestamps
 
@@ -84,19 +96,10 @@ def find(sound):
         spans += [(start + span["start"], start + span["end"]) for span in found]
         start = following
 
-    def quietest(first, last):
-        """The middle of the quietest tenth of a second between two times."""
-        part = samples(sound, int(first * RATE), int(last * RATE))
-        places = range(0, max(1, len(part) - QUIET), HOP)
-        least = min(
-            places, key=lambda at: float(np.square(part[at : at + QUIET]).sum())
-        )
-        return first + (least + QUIET / 2) / RATE
-
     rows = pieces(
         [(first / RATE, last / RATE) for first, last in spans],
         len(sound) / RATE,
-        quietest,
+        lambda first, last: quietest(sound, first, last),
     )
     return [[round(first, 2), round(last, 2)] for first, last in rows]
 
@@ -186,6 +189,33 @@ class Hearer:
         return DEFAULT_LANGUAGE
 
 
+def heard(hearer, sound, first, last, language):
+    """The text of one piece, or None when nobody can make it out."""
+    text, complete = hearer.hear(sound, first, last, language)
+    text = " ".join(text.split())
+    return text if complete and not repeated(text) else None
+
+
+def heard_whole(hearer, sound, first, last, language, halvings=HALVINGS):
+    """[[second, text], ...] of one piece, heard again in halves when the model gave up on it.
+
+    The halves count only when they say at least twice as much: music and a long breath stay thin.
+    """
+    text = heard(hearer, sound, first, last, language)
+    seconds, length = last - first, len(text or "")
+    if not halvings or seconds < THIN_SECONDS or length >= THIN_CHARACTERS * seconds:
+        return [[first, text]]
+    middle = quietest(sound, first + seconds / 3, last - seconds / 3)
+    parts = [
+        row
+        for start, end in ((first, middle), (middle, last))
+        for row in heard_whole(hearer, sound, start, end, language, halvings - 1)
+    ]
+    if sum(len(part or "") for _, part in parts) > max(2 * length, THIN_CHARACTERS):
+        return parts
+    return [[first, text]]
+
+
 def write(sound, spec, emit):
     """Say the language and then, item by item, [second, text]; None is what nobody can make out."""
     hearer = Hearer(spec["device"])
@@ -194,12 +224,8 @@ def write(sound, spec, emit):
     for item in spec["items"]:
         lines = []
         for first, last in item["pieces"]:
-            text, complete = hearer.hear(sound, first, last, language)
-            text = " ".join(text.split())
-            if not complete or repeated(text):
-                text = None
-            if text != "":
-                lines.append([first, text])
+            rows = heard_whole(hearer, sound, first, last, language)
+            lines += [[round(at, 2), text] for at, text in rows if text != ""]
         emit(n=item["n"], lines=lines)
 
 

@@ -14,9 +14,10 @@ import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
 import { canOpenInApp, desktopBridge, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
-import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, earlierChatRows, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, saveProject, saveTurn, searchMessages, storage, validProfile, watchConversations } from "./store.js";
+import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, earlierChatRows, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, readMessages, saveAnswer, saveCompact, saveConversation, saveMessages, saveProject, saveTurn, searchMessages, storage, unfinishedOwners, validProfile, watchConversations } from "./store.js";
 import { EVERYWHERE, deletesEverywhere, sessionBegan, startSync, syncOn, syncSoon } from "./sync.js";
-import { IMAGE_EDIT_TOOL, attachEdited, convertedName, mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
+import { CORE_WAITING, IMAGE_EDIT_TOOL, attachEdited, convertedName, mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
+import * as turns from "./turns.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
@@ -156,6 +157,8 @@ const chatView = createChatView({
   onConnectorApproval: (id, callId, choice) => decideConnectorApproval(id, callId, choice),
   onMemoryUndo: (id, changeId) => undoMemory(id, changeId),
   onMemoryProposal: (id, proposalId, choice) => decideMemoryProposal(id, proposalId, choice),
+  // An unfinished answer nobody here follows: of another account, or one whose turn comes next.
+  unfinishedText: (message) => (turns.foreign(message.account) ? "Câu trả lời này thuộc một tài khoản khác đã dùng trình duyệt này. Đăng nhập lại tài khoản đó để xem tiếp." : turns.LOOKING_TEXT),
   video: { local, onReview: (jobId) => reviewJob({ id: jobId }).then(() => videos.wake()), onCancel: (id) => cancelVideo(id), onRetry: (id) => regenerate(id), onCheck: () => videos.wake() },
   // "Tóm tắt thay vì bỏ" under a fallback notice (ADR-208 §6.4).
   onCompact: () => contextController.compactNow(),
@@ -185,9 +188,8 @@ const composer = createComposer({
   onVideo: (draft) => openVideoChip(draft),
   // Stop ends a running turn; otherwise it cancels a manual compaction of this conversation.
   onStop: () => {
-    const stream = state.streams.get(activeId());
     const reading = clipChecks.get(activeId() || DRAFT);
-    if (stream) stream.controller.abort();
+    if (state.streams.has(activeId())) stopAnswer(activeId());
     else if (reading) reading.abort("stopped");
     else contextController.cancelCompact();
   },
@@ -287,7 +289,7 @@ const sidebar = createSidebar({
   onPanel: (name) => navigate(`#/panel/${name}`),
   onSettings: () => showSettings(),
   onLogout: () => logout(),
-  onStop: (id) => state.streams.get(id)?.controller.abort(),
+  onStop: (id) => stopAnswer(id),
   searchMessages,
   onPin: (conversation) => updateConversation(conversation.id, { pinned: !conversation.pinned }),
   onRename: (conversation) => renameConversation(conversation),
@@ -490,9 +492,16 @@ async function renameConversation(conversation) {
   if (value?.trim()) await updateConversation(conversation.id, { title: value.trim().slice(0, 120) });
 }
 
-function forget(id) {
-  state.deleted.add(id);
-  state.streams.get(id)?.controller.abort();
+/** End the answer being written in a chat. Its row says so first; then the server, if it keeps the answer, is told. */
+const stopAnswer = (id) => state.streams.get(id)?.controller.abort();
+
+/** Chats about to be deleted: their answers end, and the server drops what it keeps of them. Awaited before the rows go. */
+async function forget(...ids) {
+  ids.forEach((id) => {
+    state.deleted.add(id);
+    stopAnswer(id);
+  });
+  turns.forget(ids, await unfinishedOwners(ids).catch(() => []));
 }
 
 /** The kept files of the messages of one chat: "files/<id>" for a sent one, "artifacts/<id>" for a made one. */
@@ -543,7 +552,7 @@ async function askRemoval(conversation) {
 async function removeConversation(conversation) {
   const files = await askRemoval(conversation);
   if (!files) return;
-  forget(conversation.id);
+  await forget(conversation.id);
   composer.dropDraft(conversation.id);
   chatView.discardEdit(conversation.id);
   await deleteConversation(conversation.id);
@@ -608,9 +617,9 @@ async function removeProject(project) {
       : [{ label: "Hủy", value: null, role: "cancel" }, { label: "Xóa", value: "delete", tone: "danger", submit: true }],
   });
   if (choice === null) return;
+  if (choice === "delete") await forget(...members.map((conversation) => conversation.id));
   for (const conversation of members) {
     if (choice === "delete") {
-      forget(conversation.id);
       composer.dropDraft(conversation.id);
       chatView.discardEdit(conversation.id);
       await deleteConversation(conversation.id);
@@ -781,9 +790,8 @@ function showSettings(section) {
       describe: () => (voice.capabilities ? `Stack này đã bật giọng nói${voice.resident ? " và đang giữ nó trên GPU" : ""}.` : "Stack này chưa bật giọng nói (ASSISTANT_VOICE_ENABLED=0, hoặc máy chủ khởi động thiếu VRAM)."),
       release: voice.capabilities ? () => voice.release("owner") : null,
     },
-    onBeforeDeleteAll: () => {
-      state.conversations.forEach((conversation) => forget(conversation.id));
-      state.streams.forEach((_, id) => forget(id));
+    onBeforeDeleteAll: async () => {
+      await forget(...new Set([...state.conversations.map((conversation) => conversation.id), ...state.streams.keys()]));
       state.active = null;
       state.draftPreset = null;
       state.draftSystemPrompt = null;
@@ -901,6 +909,8 @@ async function openArtifactInApp(artifact, trigger) {
 /** A stopped or failed stream leaves no tool or agent step running; the waiting notice is never stored. */
 function settleTools(assistant) {
   delete assistant.waiting;
+  delete assistant.reconnecting;
+  delete assistant.account;
   if (Array.isArray(assistant.agentSteps)) assistant.agentSteps = settleAgentSteps(assistant.agentSteps, { stopped: assistant.status === "stopped", code: assistant.error });
   if (!Array.isArray(assistant.tools)) return;
   assistant.tools = settleToolRecords(assistant.tools, { stopped: assistant.status === "stopped", code: assistant.error });
@@ -922,13 +932,18 @@ async function keepAnswer(active, assistant) {
   try {
     await persistAfterStream(active, assistant).catch(() => pause(300).then(() => persistAfterStream(active, assistant)));
   } catch {
-    toast(`Không lưu được câu trả lời trong "${active.conversation.title}" trên thiết bị này; hãy sao chép nó trước khi rời trang.`, "error", 10000);
+    toast(notKept(active), "error", 10000);
   }
 }
+
+const notKept = ({ conversation }) => `Không lưu được câu trả lời trong "${conversation.title}" trên thiết bị này; hãy sao chép nó trước khi rời trang.`;
 
 const CORE_ANSWER_WAITING = "CORE đang tạm dừng cho tác vụ GPU; câu trả lời sẽ tự chạy khi CORE chạy lại.";
 // How often a server that says "paused" while its GPU state says "running" is asked again.
 const CORE_PAUSED_TRIES = 5;
+
+/** Whether an answer did or wrote something; a wait alone is nothing. */
+const begun = (answer) => Boolean(answer.content || answer.reasoning || [answer.tools, answer.agentSteps, answer.artifacts].some((list) => list?.length));
 
 /**
  * One server call of a turn. CORE may be paused after the page last looked (ADR-228 §5.5): the turn then
@@ -936,12 +951,11 @@ const CORE_PAUSED_TRIES = 5;
  * turn that already did or wrote something is not run twice.
  */
 async function whenCoreRuns(call, assistant, signal, redraw) {
-  const begun = () => assistant.content || assistant.reasoning || [assistant.tools, assistant.agentSteps, assistant.artifacts].some((list) => list?.length);
   for (let tries = 1; ; tries += 1) {
     try {
       return await call();
     } catch (error) {
-      if (error?.code !== "core_paused" || !gpuPoll.on || tries > CORE_PAUSED_TRIES || begun()) throw error;
+      if (error?.code !== "core_paused" || !gpuPoll.on || tries > CORE_PAUSED_TRIES || begun(assistant)) throw error;
     }
     assistant.waiting = CORE_ANSWER_WAITING;
     redraw();
@@ -955,30 +969,355 @@ async function whenCoreRuns(call, assistant, signal, redraw) {
   }
 }
 
-async function generate(active, assistantId) {
-  const { conversation, nodes } = active;
-  const assistant = nodes.get(assistantId);
+/** What the request of an answer carries besides its history; the same each time, so its notes can be told later too. */
+function carried({ conversation, nodes }, assistant) {
   const user = nodes.get(assistant.parent);
+  const path = pathTo(nodes, user.id);
   const attachments = (user.attachments || []).map(requestAttachment);
   // Pictures of earlier turns, only when this turn attaches nothing (ADR-201 §2.3).
-  const pictures = earlierPictures(pathTo(nodes, user.id));
+  const pictures = earlierPictures(path);
   const system = composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) });
   // Files of earlier turns, in the room these leave.
-  const files = earlierFiles(pathTo(nodes, user.id), MAX_BYTES - envelopeBytes(system, [...attachments, ...pictures]));
+  const files = earlierFiles(path, MAX_BYTES - envelopeBytes(system, [...attachments, ...pictures]));
+  return { user, path, attachments, pictures, system, files };
+}
+
+// Everything the frames of an answer put on its row, besides its text.
+const WRITTEN = ["tools", "agentSteps", "artifacts", "plan", "memory", "context", "usage", "earlierChats", "unthought", "thoughtCut", "historyLeftOut", "hostNotice", "waiting"];
+
+/** What each frame of an answer does to its row and to the page; `seen` collects what its end needs. */
+function frameHandlers(active, assistant, seen, redraw) {
+  const { conversation } = active;
+  const say = (text) => {
+    if (!text || state.active !== active) return;
+    // Frames that come again are not read out again.
+    const before = seen.again.indexOf(text);
+    if (before >= 0) return void seen.again.splice(before, 1);
+    seen.said.push(text);
+    announce(text);
+  };
+  // Why nothing comes just now, or "" when it comes again.
+  const setLine = (text) => {
+    if ((assistant.reconnecting || "") === text) return;
+    if (text) assistant.reconnecting = text;
+    else delete assistant.reconnecting;
+    redraw();
+    if (text && text !== turns.LOOKING_TEXT && state.active === active) announce(text);
+  };
+  return {
+    // Every stream of a kept answer starts here (ADR-259): what an earlier one wrote goes.
+    onBegin: () => {
+      seen.memory = assistant.memory || seen.memory;
+      seen.again = [...seen.said];
+      Object.assign(seen, { told: null, first: 0 });
+      Object.assign(assistant, { content: "", reasoning: "" });
+      WRITTEN.forEach((name) => delete assistant[name]);
+      redraw();
+    },
+    onLine: setLine,
+    onStatus: (payload) => {
+      const text = waitingText(payload);
+      // Shown also under text that is there already; the next attempt takes both away.
+      if (text === CORE_WAITING) return setLine(text);
+      // The server repeats "thinking" to keep the stream open: nothing changed on the page.
+      if (text && text === assistant.waiting) return;
+      if (text) assistant.waiting = text;
+      else if (["looked", "thought", "read_page"].includes(payload?.state)) {
+        delete assistant.waiting;
+        // Balanced or Deep whose thinking gave nothing usable: the message says so (ADR-250).
+        if (payload.state === "thought" && payload.used === false) assistant.unthought = true;
+        if (payload.state === "thought" && payload.cut === true) assistant.thoughtCut = true;
+      }
+      else return;
+      redraw();
+    },
+    onTool: (payload) => {
+      const record = normalizeTool(payload);
+      if (!record) return;
+      assistant.tools = mergeTool(assistant.tools, record);
+      delete assistant.waiting;
+      redraw();
+      if (record.state !== "running") say(record.state === "done" ? `Công cụ /${record.name} đã chạy xong.` : `Công cụ /${record.name} lỗi: ${describe({ code: record.code || "tool_failed" })}`);
+    },
+    onAgent: (event, payload) => {
+      const record = normalizeAgentEvent(event, payload);
+      if (!record) return;
+      assistant.agentSteps = mergeAgentStep(assistant.agentSteps, record);
+      const step = assistant.agentSteps.find((item) => item.call_id === record.call_id && item.tool === record.tool);
+      const key = JSON.stringify([conversation.id, assistant.id, record.call_id]);
+      const decided = state.outcomes.get(key);
+      // The frames of an answer may come again after its card was decided here: the decision stays.
+      if (step?.approval && decided?.request_id === record.approval?.request_id) step.approval = { ...decided };
+      // A connector approval card lives only in this page (never stored): keep it with the page's card
+      // states so a view reopened from the device after a panel or another conversation still shows it.
+      else if (record.approval?.kind === "connector_action") state.outcomes.set(key, { ...record.approval });
+      delete assistant.waiting;
+      redraw();
+      if (step) say(agentStepView(step, (code) => ERRORS[code]).text);
+    },
+    onPlan: (payload) => {
+      const record = normalizePlanUpdate(payload);
+      if (!record) return;
+      assistant.plan = mergePlanUpdate(assistant.plan, record);
+      delete assistant.waiting;
+      redraw();
+      say(planCardView(assistant.plan)?.text);
+    },
+    onNotice: (payload) => {
+      if (payload?.code === HISTORY_LEFT_OUT) {
+        assistant.historyLeftOut = true;
+        redraw();
+        return;
+      }
+      // ADR-222 §10: the notice text itself arrives as answer text; this marks the message.
+      if (!marksHostText(payload)) return;
+      assistant.hostNotice = payload.code;
+      redraw();
+    },
+    onMemory: (payload) => {
+      const event = normalizeMemoryEvent(payload);
+      if (!event) return;
+      assistant.memory = applyMemoryEvent(assistant.memory, event);
+      // What the user already decided about it stays when the frames come again.
+      for (const item of seen.memory?.items || []) if (!["saved", "pending"].includes(item.status)) assistant.memory = setItemStatus(assistant.memory, item.change_id ?? item.proposal_id, item.status, item.code);
+      redraw();
+      refreshMemoryViews();
+      if (state.active === active) announceMemory(event);
+    },
+    onArtifact: (payload) => {
+      const record = normalizeArtifact(payload);
+      if (!record) return;
+      assistant.artifacts = mergeArtifact(assistant.artifacts, record);
+      redraw();
+      say(`Đã tạo tệp ${record.name}.`);
+    },
+    onContext: (context) => {
+      seen.told = context;
+      // One without a count of tokens comes with an answer the host wrote: the last count stays the shown one.
+      const counted = Number.isFinite(context?.input_tokens);
+      if (counted) assistant.context = context;
+      const chats = earlierChatRows(context?.earlier_chats);
+      if (chats.length) assistant.earlierChats = chats;
+      if (counted && state.active === active) {
+        composer.setContext(context);
+        composer.setUsage?.(context?.usage || null, { completionTokens: 0 });
+      }
+      // The context frame comes once the request is admitted: it is no longer waiting.
+      if (assistant.waiting) {
+        delete assistant.waiting;
+        redraw();
+      }
+    },
+    onDelta: ({ content, reasoning }) => {
+      if ((content || reasoning) && !seen.first) seen.first = performance.now();
+      assistant.content += content;
+      assistant.reasoning += reasoning;
+      if (state.active === active && !state.panel) chatView.updateStreaming();
+    },
+    onContextUsage: (usage) => {
+      if (!assistant.context || !usage || typeof usage !== "object") return;
+      assistant.context = { ...assistant.context, usage };
+      if (state.active === active) composer.setUsage?.(usage, { completionTokens: assistant.usage?.completion_tokens || 0 });
+    },
+    onUsage: (usage) => { assistant.usage = usage; },
+  };
+}
+
+/** The end of an answer that came completely. */
+function completeAnswer(active, assistant, { user, attachments, files }, seen) {
+  const { conversation } = active;
+  if (assistant.content.trim()) {
+    assistant.status = "done";
+    setCoreReady(true);
+    if (state.active === active) announce(`Aevra trả lời: ${plain(assistant.content)}`);
+    // Duplicates whose first copy was included reached the model once; the rest were left out.
+    // A tool or agent turn's latest result is evidence slot 0; the server fails the turn rather
+    // than drop it, and an agent turn's older results follow the attachments.
+    const { omitted, duplicates, names } = classifyOmitted(seen.told, attachments, { ...evidenceLayout(assistant), earlierFiles: files.length > 0 });
+    if (omitted) assistant.omitted = omitted;
+    if (names.length) assistant.omittedNames = names;
+    if (duplicates) assistant.duplicates = duplicates;
+    const shortened = shortenedFiles(seen.told, attachments, evidenceLayout(assistant));
+    if (shortened.length) assistant.shortened = shortened;
+    const unread = unreadEarlierFiles(seen.told, files);
+    if (unread.length) assistant.earlierUnread = unread;
+    // ADR-203 §15: the step before this answer was cut while it wrote text, so the answer was
+    // written anew from the steps shown, if any.
+    if (seen.told?.agent_decision === "incomplete") assistant.undecided = true;
+    // Pairs the server left out to fit (compact fallback or the legacy window), once per turn (ADR-208 §5.6).
+    const dropped = droppedPairs(seen.told);
+    if (dropped && state.active === active) toast(fallbackText(dropped));
+    // Aevra may save what the user said about themselves after the turn (ADR-207 §7.2).
+    if (shouldFollowFeed(state.memoryStatus, user.content)) followTurn(conversation.id, assistant.id);
+  } else {
+    assistant.status = "error";
+    assistant.error = "empty_answer";
+  }
+}
+
+// Unfinished answers the server did not have when this page asked. They show as interrupted and are not asked
+// about again, unless the server names them after all; the device keeps them unfinished, for another stack.
+const gone = new Set();
+
+/** Whether `one` is only a beginning of `other`, two states of the same answer: nothing longer, something shorter. */
+function beginningOf(one, other) {
+  const texts = ["content", "reasoning"].map((name) => [one[name] || "", other[name] || ""]);
+  const pairs = [...texts, ...["tools", "agentSteps", "artifacts"].map((name) => [one[name] || [], other[name] || []])];
+  return texts.every(([part, all]) => all.startsWith(part)) && pairs.every(([part, all]) => part.length <= all.length) && pairs.some(([part, all]) => part.length < all.length);
+}
+
+/**
+ * Take over what the server has of an answer that is being stopped while its frames did not come here: its chat
+ * is not on the screen, or the connection is lost. True when it was complete. What is here stays when nothing
+ * comes, or only a beginning of it.
+ */
+async function lastLook(turn, assistant, handlers) {
+  const names = ["content", "reasoning", ...WRITTEN];
+  const before = Object.fromEntries(names.map((name) => [name, assistant[name]]));
+  const complete = await turns.lastLook(turn, handlers);
+  if (complete || (begun(assistant) && !beginningOf(assistant, before))) return complete;
+  names.forEach((name) => {
+    if (before[name] === undefined) delete assistant[name];
+    else assistant[name] = before[name];
+  });
+  return false;
+}
+
+/**
+ * Show what the device has of an answer whose stream ended without one: another tab may have stored its end.
+ * Otherwise it is shown as interrupted, and only shown: the server of another stack may still have it.
+ */
+async function takeStored(active, assistantId) {
+  const { conversation, nodes } = active;
+  const read = await readConversation(conversation.id);
+  if (!read) {
+    if (state.active !== active) return;
+    state.active = null;
+    if (!state.panel && !state.sessionLost) navigate("#/");
+    return;
+  }
+  // The same objects, which the page and other answers of this chat hold.
+  const shown = new Map(nodes);
+  nodes.clear();
+  read.nodes.forEach((message, id) => {
+    const before = shown.get(id);
+    // An answer this page knows to be over stays so, whatever the device still says of it.
+    const over = id !== assistantId && message.status === "streaming" && before && before.status !== "streaming";
+    nodes.set(id, over ? Object.assign(before, { parent: message.parent, children: message.children }) : message);
+  });
+  Object.assign(conversation, read.conversation);
+  const message = nodes.get(assistantId);
+  if (message?.status === "streaming") interrupted(message);
+}
+
+/** Store `row`, an answer the server keeps. False when another tab stored its end first, or it was deleted there. */
+async function keepFollowed(active, row) {
+  const { conversation } = active;
+  const store = async () => {
+    const stored = await loadConversation(conversation.id);
+    if (!stored) return false;
+    Object.assign(conversation, { ...stored.conversation, currNode: conversation.currNode });
+    return saveAnswer({ ...stored.conversation, updatedAt: Date.now() }, row);
+  };
+  return store().catch(() => pause(300).then(store));
+}
+
+/**
+ * Write one answer: `call` gets what it needs and resolves when the answer is complete. However that ends, the
+ * row, the page and the server are brought together here, the same way for a new answer and a followed one.
+ */
+async function writeAnswer(active, assistantId, call) {
+  const { conversation, nodes } = active;
+  const assistant = nodes.get(assistantId);
+  const input = carried(active, assistant);
   const controller = new AbortController();
-  state.streams.set(conversation.id, { controller, messageId: assistant.id, active });
+  const turn = { id: assistant.id, chat: conversation.id, account: assistant.account || null, kept: false, seen: false, links: 0 };
+  let over;
+  state.streams.set(conversation.id, { controller, messageId: assistant.id, active, over: new Promise((resolve) => { over = resolve; }) });
   state.pending.delete(conversation.id);
   const started = performance.now();
-  let first = 0;
-  let told = null;
+  const seen = { told: null, first: 0, said: [], again: [], memory: null };
+  const redraw = () => { if (state.active === active && !state.panel) renderChat(); };
+  const handlers = frameHandlers(active, assistant, seen, redraw);
+  // How it ends: "store" it, keep a "part" that another stack may still finish, "look" at what the device has,
+  // or "leave" it to its account.
+  let end = "store";
   try {
     sidebar.render({ streamingIds: new Set(state.streams.keys()) });
     if (state.active === active && !state.panel) renderChat({ reveal: true });
-    const redraw = () => { if (state.active === active && !state.panel) renderChat(); };
+    await call({ assistant, input, turn, controller, redraw, handlers });
+    completeAnswer(active, assistant, input, seen);
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      const late = (turn.kept || turn.followed) && !turn.live && !state.deleted.has(conversation.id);
+      if (late && await lastLook(turn, assistant, handlers)) completeAnswer(active, assistant, input, seen);
+      else {
+        assistant.status = "stopped";
+        if (state.active === active) announce("Đã dừng câu trả lời.");
+      }
+    } else if (error?.code === turns.OTHER) end = "leave";
+    else if (error?.code === turns.GONE) {
+      // What the last look at the server did not name goes the same way, all at once.
+      if (turn.followed) nodes.forEach((message, id) => { if (message.status === "streaming" && turns.lacks(id) && !turns.foreign(message.account)) gone.add(id); });
+      gone.add(assistantId);
+      // Only what was already on the page is worth storing.
+      end = turn.seen && begun(assistant) ? "part" : "look";
+      assistant.status = "error";
+      assistant.error = "incomplete_completion";
+    } else {
+      assistant.status = "error";
+      assistant.error = error?.code || "inference_unavailable";
+      if (assistant.error === "inference_unavailable") setCoreReady(false);
+      if (WORKSPACE_REFUSALS.has(assistant.error)) forgetWorkspace(settings.workspace);
+      if (assistant.error !== "session_required" && state.active === active) announce(describe(error));
+    }
+  } finally {
+    const ended = performance.now();
+    // An answer whose frames came again says nothing about how long it took.
+    if (turn.links > 1 || turn.followed) delete assistant.timing;
+    else assistant.timing = { totalMs: ended - started, firstTokenMs: seen.first ? seen.first - started : null, generationMs: seen.first ? ended - seen.first : null };
+    const wasStopped = assistant.status === "stopped";
+    if (end === "leave") ["waiting", "reconnecting"].forEach((name) => delete assistant[name]);
+    else settleTools(assistant);
+    // Busy until the answer is stored: a reader of the device would still find the empty one.
+    if (end === "store" && !turn.account && !turn.followed) await keepAnswer(active, assistant);
+    else if (end !== "leave" && !state.deleted.has(conversation.id)) {
+      try {
+        const { error: _error, ...part } = { ...assistant, status: "streaming", account: turn.account };
+        const stored = end !== "look" && await keepFollowed(active, end === "part" ? part : assistant);
+        if (!stored) await takeStored(active, assistantId);
+        // The server may drop it once it is stored here, by whichever tab.
+        if (turn.kept && end === "store" && !wasStopped) turns.received(turn);
+      } catch {
+        if (end !== "look") toast(notKept(active), "error", 10000);
+      }
+    }
+    // Only now: another tab that sees the answer end finds the row stopped.
+    over(wasStopped && (turn.sent || turn.followed) ? turns.stop(turn) : null);
+    state.streams.delete(conversation.id);
+    syncSoon();
+    forgetNoPages(nodes);
+    await refreshConversations();
+    if (state.active === active && !state.panel && !state.sessionLost) renderChat();
+    else syncBusy();
+    contextController.turnEnded();
+    // Not measured at the start of a page that found this chat busy.
+    if (turn.followed) learnTools();
+    // Another unfinished answer of this chat comes next, also when the chat is not on the screen. One left to
+    // its account is passed over: who is logged in now is known by then.
+    if (!state.deleted.has(conversation.id)) followUnfinished(activeId() === conversation.id ? state.active : active);
+  }
+}
+
+/** Ask the question of an answer. */
+function askServer(active) {
+  const { conversation } = active;
+  return async ({ assistant, input, turn, controller, redraw, handlers }) => {
+    const { user, path, attachments, pictures, system, files } = input;
     // The applicable summary, and auto-compact first when the request is over the threshold (ADR-208 §5.5).
     const prepared = await whenCoreRuns(() => contextController.prepareSend({
       conversation,
-      path: pathTo(nodes, user.id),
+      path,
       system,
       maxBytes: MAX_BYTES - envelopeBytes(system, [...attachments, ...pictures, ...files]),
       attachments,
@@ -1018,170 +1357,90 @@ async function generate(active, assistantId) {
       isUuid,
       // Earlier indexed attachments and this turn's cut ones may be searched (ADR-209 §10.3),
       // then the conversation's project files (P6.4); the server validates ownership and state.
-      ragFileIds: ragFileIds(pathTo(nodes, user.id), user.attachments || [], (id) => indexStates.get(id) || null),
+      ragFileIds: ragFileIds(path, user.attachments || [], (id) => indexStates.get(id) || null),
       projectFileIds: projectFileIdsFor(conversation),
       // Earlier kept uploads on this branch, for code.run's working directory (ADR-222).
-      conversationFileIds: conversationFileIds(pathTo(nodes, user.id)),
+      conversationFileIds: conversationFileIds(path),
       // Files earlier answers created on this branch, for a follow-up edit (ADR-222 §14).
-      conversationArtifactIds: conversationArtifactIds(pathTo(nodes, user.id)),
+      conversationArtifactIds: conversationArtifactIds(path),
       earlierPictures: pictures,
       earlierFiles: files,
       earlierChats: syncOn(),
     });
+    // The server keeps an answer for the account that asked, named on its row so that a reload finds it again.
+    turn.account = isUuid(turn.id) && isUuid(turn.chat) ? await turns.accountNow() : null;
+    if ((assistant.account || null) !== turn.account) {
+      if (turn.account) assistant.account = turn.account;
+      else delete assistant.account;
+      await saveMessages([assistant]).catch(() => {});
+    }
+    if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
     // Learn the feed cursor before the turn runs, so its extraction event is never behind it.
     if (shouldFollowFeed(state.memoryStatus, user.content)) feed.prime();
-    await whenCoreRuns(() => streamChat(body, {
-      signal: controller.signal,
-      onStatus: (payload) => {
-        const text = waitingText(payload);
-        // The server repeats "thinking" to keep the stream open: nothing changed on the page.
-        if (text && text === assistant.waiting) return;
-        if (text) assistant.waiting = text;
-        else if (["looked", "thought", "read_page"].includes(payload?.state)) {
-          delete assistant.waiting;
-          // Balanced or Deep whose thinking gave nothing usable: the message says so (ADR-250).
-          if (payload.state === "thought" && payload.used === false) assistant.unthought = true;
-          if (payload.state === "thought" && payload.cut === true) assistant.thoughtCut = true;
-        }
-        else return;
-        redraw();
-      },
-      onTool: (payload) => {
-        const record = normalizeTool(payload);
-        if (!record) return;
-        assistant.tools = mergeTool(assistant.tools, record);
-        delete assistant.waiting;
-        redraw();
-        if (state.active === active && record.state !== "running") announce(record.state === "done" ? `Công cụ /${record.name} đã chạy xong.` : `Công cụ /${record.name} lỗi: ${describe({ code: record.code || "tool_failed" })}`);
-      },
-      onAgent: (event, payload) => {
-        const record = normalizeAgentEvent(event, payload);
-        if (!record) return;
-        assistant.agentSteps = mergeAgentStep(assistant.agentSteps, record);
-        // A connector approval card lives only in this page (never stored): keep it with the page's card
-        // states so a view reopened from the device after a panel or another conversation still shows it.
-        if (record.approval?.kind === "connector_action") state.outcomes.set(JSON.stringify([conversation.id, assistant.id, record.call_id]), { ...record.approval });
-        delete assistant.waiting;
-        redraw();
-        const step = assistant.agentSteps.find((item) => item.call_id === record.call_id && item.tool === record.tool);
-        if (state.active === active && step) announce(agentStepView(step, (code) => ERRORS[code]).text);
-      },
-      onPlan: (payload) => {
-        const record = normalizePlanUpdate(payload);
-        if (!record) return;
-        assistant.plan = mergePlanUpdate(assistant.plan, record);
-        delete assistant.waiting;
-        redraw();
-        if (state.active === active) announce(planCardView(assistant.plan)?.text || "");
-      },
-      onNotice: (payload) => {
-        if (payload?.code === HISTORY_LEFT_OUT) {
-          assistant.historyLeftOut = true;
-          redraw();
-          return;
-        }
-        // ADR-222 §10: the notice text itself arrives as answer text; this marks the message.
-        if (!marksHostText(payload)) return;
-        assistant.hostNotice = payload.code;
-        redraw();
-      },
-      onMemory: (payload) => {
-        const event = normalizeMemoryEvent(payload);
-        if (!event) return;
-        assistant.memory = applyMemoryEvent(assistant.memory, event);
-        redraw();
-        refreshMemoryViews();
-        if (state.active === active) announceMemory(event);
-      },
-      onArtifact: (payload) => {
-        const record = normalizeArtifact(payload);
-        if (!record) return;
-        assistant.artifacts = mergeArtifact(assistant.artifacts, record);
-        redraw();
-        if (state.active === active) announce(`Đã tạo tệp ${record.name}.`);
-      },
-      onContext: (context) => {
-        told = context;
-        // One without a count of tokens comes with an answer the host wrote: the last count stays the shown one.
-        const counted = Number.isFinite(context?.input_tokens);
-        if (counted) assistant.context = context;
-        const chats = earlierChatRows(context?.earlier_chats);
-        if (chats.length) assistant.earlierChats = chats;
-        if (counted && state.active === active) {
-          composer.setContext(context);
-          composer.setUsage?.(context?.usage || null, { completionTokens: 0 });
-        }
-        // The context frame comes once the request is admitted: it is no longer waiting.
-        if (assistant.waiting) {
-          delete assistant.waiting;
-          redraw();
-        }
-      },
-      onDelta: ({ content, reasoning }) => {
-        if ((content || reasoning) && !first) first = performance.now();
-        assistant.content += content;
-        assistant.reasoning += reasoning;
-        if (state.active === active && !state.panel) chatView.updateStreaming();
-      },
-      onContextUsage: (usage) => {
-        if (!assistant.context || !usage || typeof usage !== "object") return;
-        assistant.context = { ...assistant.context, usage };
-        if (state.active === active) composer.setUsage?.(usage, { completionTokens: assistant.usage?.completion_tokens || 0 });
-      },
-      onUsage: (usage) => { assistant.usage = usage; },
-    }), assistant, controller.signal, redraw);
-    if (assistant.content.trim()) {
-      assistant.status = "done";
-      setCoreReady(true);
-      if (state.active === active) announce(`Aevra trả lời: ${plain(assistant.content)}`);
-      // Duplicates whose first copy was included reached the model once; the rest were left out.
-      // A tool or agent turn's latest result is evidence slot 0; the server fails the turn rather
-      // than drop it, and an agent turn's older results follow the attachments.
-      const { omitted, duplicates, names } = classifyOmitted(told, attachments, { ...evidenceLayout(assistant), earlierFiles: files.length > 0 });
-      if (omitted) assistant.omitted = omitted;
-      if (names.length) assistant.omittedNames = names;
-      if (duplicates) assistant.duplicates = duplicates;
-      const shortened = shortenedFiles(told, attachments, evidenceLayout(assistant));
-      if (shortened.length) assistant.shortened = shortened;
-      const unread = unreadEarlierFiles(told, files);
-      if (unread.length) assistant.earlierUnread = unread;
-      // ADR-203 §15: the step before this answer was cut while it wrote text, so the answer was
-      // written anew from the steps shown, if any.
-      if (told?.agent_decision === "incomplete") assistant.undecided = true;
-      // Pairs the server left out to fit (compact fallback or the legacy window), once per turn (ADR-208 §5.6).
-      const dropped = droppedPairs(told);
-      if (dropped && state.active === active) toast(fallbackText(dropped));
-      // Aevra may save what the user said about themselves after the turn (ADR-207 §7.2).
-      if (shouldFollowFeed(state.memoryStatus, user.content)) followTurn(conversation.id, assistant.id);
-    } else {
-      assistant.status = "error";
-      assistant.error = "empty_answer";
+    turn.sent = true;
+    let again = turn.followed;
+    await whenCoreRuns(async () => {
+      // Another tab may ask it again too: what ended there is not asked once more.
+      if (again && (await readMessages([turn.id])).get(turn.id)?.status !== "streaming") throw new ApiError(turns.GONE, 404);
+      again = true;
+      await turns.follow(turn, { body, signal: controller.signal, ...handlers });
+    }, assistant, controller.signal, redraw);
+  };
+}
+
+const generate = (active, assistantId) => writeAnswer(active, assistantId, askServer(active));
+
+/** Go on with an unfinished answer of an earlier page, another tab or a lost session. */
+function followAnswer(active, assistantId) {
+  return writeAnswer(active, assistantId, async (work) => {
+    const { assistant, input, turn, controller, handlers } = work;
+    turn.followed = true;
+    handlers.onLine(turns.LOOKING_TEXT);
+    if (shouldFollowFeed(state.memoryStatus, input.user.content)) feed.prime();
+    try {
+      await turns.follow(turn, { signal: controller.signal, ...handlers });
+    } catch (error) {
+      // It met a paused CORE before it did anything: asked again once CORE runs, as by the page that sent it.
+      if (error?.code !== "core_paused" || begun(assistant)) throw error;
+      // Right after a reload the page may not know yet which stack runs.
+      if (!stackProfile) {
+        loadAttachmentCapabilities();
+        await statusLoad;
+      }
+      if (!gpuPoll.on || profileLock(active.conversation, stackProfile)) throw error;
+      await askServer(active)(work);
     }
-  } catch (error) {
-    if (error?.name === "AbortError") {
-      assistant.status = "stopped";
-      if (state.active === active) announce("Đã dừng câu trả lời.");
-    } else {
-      assistant.status = "error";
-      assistant.error = error?.code || "inference_unavailable";
-      if (assistant.error === "inference_unavailable") setCoreReady(false);
-      if (WORKSPACE_REFUSALS.has(assistant.error)) forgetWorkspace(settings.workspace);
-      if (assistant.error !== "session_required" && state.active === active) announce(describe(error));
-    }
-  } finally {
-    const ended = performance.now();
-    assistant.timing = { totalMs: ended - started, firstTokenMs: first ? first - started : null, generationMs: first ? ended - first : null };
-    settleTools(assistant);
-    // Busy until the answer is stored: a reader of the device would still find the empty one.
-    await keepAnswer(active, assistant);
-    state.streams.delete(conversation.id);
-    syncSoon();
-    forgetNoPages(nodes);
-    await refreshConversations();
-    if (state.active === active && !state.panel && !state.sessionLost) renderChat();
-    else syncBusy();
-    contextController.turnEnded();
-  }
+  });
+}
+
+/** How an answer shows whose writing ended with a closed page or a crash: as stopped, never as still written. */
+function interrupted(message) {
+  message.status = message.content ? "stopped" : "error";
+  if (!message.content) message.error = "incomplete_completion";
+}
+
+/** Follow the newest unfinished answer of a chat, unless the server is known not to have it. */
+function followUnfinished(active) {
+  const id = active?.conversation.id;
+  const rows = [...(active?.nodes.values() || [])].filter((message) => message.status === "streaming" && message.id !== state.streams.get(id)?.messageId);
+  if (turns.known() === null) return rows.forEach(interrupted);
+  // One whose question is gone cannot go on either.
+  rows.filter((message) => gone.has(message.id) || !active.nodes.has(message.parent)).forEach(interrupted);
+  const own = rows.filter((message) => message.status === "streaming" && !turns.foreign(message.account)).sort((one, other) => one.createdAt - other.createdAt);
+  if (own.length && !isBusy(id) && !state.sessionLost) followAnswer(active, own.at(-1).id);
+}
+
+/** An unfinished answer of this device that the server still has, in a chat nobody has opened yet. */
+async function resumeTurn(id, chat) {
+  gone.delete(id);
+  if (isBusy(chat) || state.deleted.has(chat)) return;
+  const active = activeId() === chat ? state.active : await readConversation(chat);
+  const message = active?.nodes.get(id);
+  if (!message?.parent || isBusy(chat) || (activeId() === chat && state.active !== active)) return;
+  // It may have been shown as interrupted while another stack was running.
+  message.status = "streaming";
+  delete message.error;
+  followAnswer(active, id);
 }
 
 /** The /plan command runs straight against the plan lifecycle API (P7 7.2), never through the model. */
@@ -1298,7 +1557,7 @@ function send({ text, attachments, skill, plain = false }) {
 
 /** The row of an answer that is still to be written. */
 function answerNode(convId, parent, createdAt = Date.now()) {
-  return { id: newId(), convId, parent, children: [], role: "assistant", content: "", reasoning: "", status: "streaming", createdAt };
+  return { id: newId(), convId, parent, children: [], role: "assistant", content: "", reasoning: "", status: "streaming", ...(turns.known() && isUuid(convId) ? { account: turns.known() } : {}), createdAt };
 }
 
 /**
@@ -1817,7 +2076,7 @@ async function forkFrom(id) {
   const conversation = { ...active.conversation, id: newId(), title: `Nhánh của ${active.conversation.title}`.slice(0, 120), createdAt: now, updatedAt: now, pinned: false, profile: stackProfile };
   if (!path.length && !draft) return;
   const ids = new Map(path.map((message) => [message.id, newId()]));
-  const messages = path.map((message, index) => ({ ...message, id: ids.get(message.id), convId: conversation.id, parent: index ? ids.get(path[index - 1].id) : null, children: index < path.length - 1 ? [ids.get(path[index + 1].id)] : [], status: message.status === "streaming" ? "stopped" : message.status }));
+  const messages = path.map((message, index) => ({ ...message, id: ids.get(message.id), convId: conversation.id, parent: index ? ids.get(path[index - 1].id) : null, children: index < path.length - 1 ? [ids.get(path[index + 1].id)] : [], status: message.status === "streaming" ? "stopped" : message.status, account: undefined }));
   conversation.currNode = messages.length ? messages[messages.length - 1].id : null;
   conversation.forkedFrom = active.conversation.id;
   if (messages.length) await saveMessages(messages);
@@ -1860,13 +2119,6 @@ function buildNodes(messages) {
     if (message.parent && nodes.has(message.parent) && message.parent !== message.id) nodes.get(message.parent).children.push(message.id);
     else message.parent = null;
   });
-  // A reply interrupted by a reload or crash is shown as stopped, never as still streaming.
-  nodes.forEach((message) => {
-    if (message.status === "streaming") {
-      message.status = message.content ? "stopped" : "error";
-      if (!message.content) message.error = "incomplete_completion";
-    }
-  });
   return nodes;
 }
 
@@ -1901,6 +2153,10 @@ async function openConversation(id) {
   // A message that waited here may have gone while the chat was read.
   state.active = state.streams.get(id)?.active || active;
   const { nodes } = state.active;
+  // Before it is drawn, so that an answer the server may still have never shows as failed.
+  followUnfinished(state.active);
+  // Another tab may have asked it only after this page looked: seen once more, without holding the chat.
+  if ([...nodes.keys()].some((key) => gone.has(key))) turns.check();
   chatView.resetFollow();
   showChat({ reveal: true });
   followVideos(id, nodes);
@@ -1945,6 +2201,7 @@ async function reconnect() {
   loadAttachmentCapabilities();
   composer.refreshModels();
   await route(true, { resume: true });
+  turns.check();
   videos.wake();
   title.focus();
   migrateInstructions();
@@ -1963,7 +2220,12 @@ async function logout() {
   voice.shutdown("logout");
   stopWaiting();
   session.setSignedOut(true);
-  state.streams.forEach((stream) => stream.controller.abort());
+  const ends = [...state.streams].map(([id, { over }]) => {
+    stopAnswer(id);
+    return over;
+  });
+  // The server takes a stop only while this session lives; before it comes a last look at the answer.
+  await Promise.race([Promise.allSettled(ends), pause(turns.LAST_MS + 2000)]);
   try {
     await request("/ui/logout", { method: "POST", body: "{}" });
   } catch { /* the session may already be gone */ }
@@ -2079,6 +2341,7 @@ async function route(force = false, { resume = false } = {}) {
     composer.focus();
   }
   sidebar.render({ activeId: activeId(), panel: state.panel });
+  turns.moved();
 }
 
 panelHost.addEventListener("click", (event) => {
@@ -2705,11 +2968,14 @@ function applyStatus(status) {
   setAutoIndex(status?.rag?.auto_index === true);
   loadIndexStates(status?.rag);
   // The ring counts the tools too; until this answer it shows an estimate without them.
+  learnTools();
+  // Learn whether a voice group is already resident (for example after a reload); this never loads a model.
+  if (voice.available) voice.refresh();
+}
+function learnTools() {
   contextController.learnTools().then((learned) => {
     if (learned && !state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
   }).catch(() => {});
-  // Learn whether a voice group is already resident (for example after a reload); this never loads a model.
-  if (voice.available) voice.refresh();
 }
 function loadAttachmentCapabilities() {
   statusLoad ??= api("/status").then(applyStatus).catch(() => {}).finally(() => { statusLoad = null; });
@@ -2718,6 +2984,7 @@ function loadAttachmentCapabilities() {
 session.onRequired = (message) => showSessionRequired(message);
 session.onConnected = () => {
   sessionBegan();
+  turns.sessionBegan();
   webConnected();
   if (!attachmentsKnown) loadAttachmentCapabilities();
 };
@@ -2775,6 +3042,7 @@ async function chatsReceived(ids) {
   const read = await readConversation(id);
   if (activeId() !== id || isBusy(id)) return;
   state.active = read;
+  if (read) followUnfinished(read);
   if (state.panel || state.sessionLost) return;
   if (!read) return navigate("#/");
   contextController.reload();
@@ -2783,11 +3051,19 @@ async function chatsReceived(ids) {
 
 // A conversation started or changed in another tab of this origin joins "Gần đây" without a reload.
 watchConversations(chatsChanged);
+turns.startTurns({
+  shown: (chat) => activeId() === chat,
+  ready: () => !state.sessionLost && !session.signedOut,
+  rows: readMessages,
+  has: async (chat) => !state.deleted.has(chat) && (await listConversations()).some((conversation) => conversation.id === chat),
+  resume: resumeTurn,
+});
 await route(true);
 checkStatus().then(() => {
   migrateInstructions();
   checkWorkspace();
-  startSync({ busy: () => [...state.streams.keys(), ...state.pending], ready: () => !state.sessionLost && !session.signedOut, onRows: chatsReceived });
+  turns.check();
+  startSync({ busy: () => [...state.streams.keys(), ...state.pending], kept: turns.keeps, ready: () => !state.sessionLost && !session.signedOut, onRows: chatsReceived });
 });
 videos.resume();
 resumeSwitch();

@@ -9,7 +9,6 @@ import os
 import re
 import time
 from dataclasses import replace
-from datetime import date
 from functools import partial
 import unicodedata
 from typing import Annotated, Literal, NamedTuple
@@ -238,7 +237,7 @@ from src.application.services.memory_policy import (
 )
 from src.application.services.memory_extractor import kind_hint
 from src.application.services.memory_prompt import render_memory
-from src.application.services import host_clock
+from src.application.services import host_clock, turn_record
 from src.application.services.skill_contract import SkillError
 from apps.harness.turn_clock import TurnClock
 from apps.harness.workbook_sums import workbook_line
@@ -352,6 +351,7 @@ PRIVATE_VALIDATION = {
     "/api/v1/harness/chats/merge": "chat_request_invalid",
     "/api/v1/harness/chats/messages": "chat_request_invalid",
     "/api/v1/harness/chats/delete": "chat_request_invalid",
+    "/api/v1/harness/turns/forget": "turn_request_invalid",
 }
 # Validator codes a body may fail with; the first one named in an error message wins.
 VALIDATION_CODES = (
@@ -2414,7 +2414,10 @@ async def status(request: Request):
         agent_loop="auto" if agent_on(service) else "off",
         chat_tools=tools,
         busy=busy,
-        durable_resume=False,
+        # ADR-259: answers go on after a restart of the app or of CORE.
+        durable_resume=getattr(
+            getattr(request.app.state, "turns", None), "durable", False
+        ),
         rag=rag_capability(request.app),
         code_run=code_capability(request.app),
         planning=planning_capability(
@@ -3342,8 +3345,7 @@ def chat_options(body, owner, service, request=None):
         options["instructions"] = instructions
     if note := offline_note(request, service):
         options["host_note"] = note
-    memory = personal_memory(request, owner, latest)
-    if memory:
+    if memory := personal_memory(request, owner, latest, body.turn_id):
         options["memory"] = memory
     if body.skill is not None:
         # ADR-210 §6.5: a SKILL.md skill (a SkillDoc) grants nothing, so there is no legacy
@@ -3494,8 +3496,12 @@ def personal_instructions(request, owner, body):
     return render_instructions(current, workspace)
 
 
-def personal_memory(request, owner, query):
-    """Render the owner's memory block for this turn, or "" when off, empty or unreadable."""
+def personal_memory(request, owner, query, turn_id=None):
+    """Render the owner's memory block for this turn, or "" when off, empty or unreadable.
+
+    Every attempt of a recorded turn has the block of the first one, without what the turn itself
+    saved, until an entry is deleted or changed: its text must not come back then (ADR-259).
+    """
     store = (
         getattr(request.app.state, "memory_store", None)
         if request is not None
@@ -3503,11 +3509,35 @@ def personal_memory(request, owner, query):
     )
     if store is None:
         return ""
-    try:
-        view = store.view(owner)
-    except MemoryError as error:
-        LOGGER.warning("memory_load_failed owner_id=%s code=%s", owner, error.code)
-        return ""
+
+    def block():
+        try:
+            view = store.view(owner)
+        except MemoryError as error:
+            LOGGER.warning("memory_load_failed owner_id=%s code=%s", owner, error.code)
+            return {"text": "", "revs": {}}
+        if (record := turn_record.current()) is not None and record.attempt > 1:
+            others = [
+                item
+                for item in view.entries
+                if item["source"].get("turn_id") != str(turn_id)
+            ]
+            view = replace(view, entries=tuple(others))
+        # All of them, not only the chosen ones: the summary speaks of every entry.
+        revs = {item["id"]: item["rev"] for item in view.entries}
+        return {"text": memory_text(view, owner, query), "revs": revs}
+
+    def stands(kept):
+        try:
+            return not kept["text"] or store.stands(owner, kept["revs"], turn_id)
+        except MemoryError:
+            return False
+
+    return turn_record.once("memory", block, stands)["text"]
+
+
+def memory_text(view, owner, query):
+    """The memory block of this view of the store."""
     selection = render_memory(view, query=query)
     if selection.text:
         LOGGER.info(
@@ -3545,7 +3575,7 @@ def with_host_clock(options):
 
     The composer turns it into the date line, and into the minute only for a time question
     (ADR-206)."""
-    return {**options, "now": host_clock.host_now()}
+    return {**options, "now": turn_record.turn_time(host_clock.host_now)}
 
 
 RUN_FAILED_ANSWER = "Chương trình của lượt này chạy lỗi nên chưa có kết quả."
@@ -3793,7 +3823,7 @@ def answer_with_held_figures(result, messages, today=None):
     ):
         return None
     said = "\n".join(str(message.get("content") or "") for message in messages)
-    today = today or date.today()
+    today = today or turn_record.today()
     shown = without_unheld_figures(result.answer, f"{told}\n{said}", today)
     if shown is not None:
         LOGGER.info("answer_unheld_figure_removed")
@@ -6216,7 +6246,7 @@ async def answer_chat(
                     return with_cut_code(reply)
                 if call is not None:
                     turn_clock.stepped()
-                    outcome = await tools.run(owner, call, run_id=uuid4())
+                    outcome = await tools.run(owner, call, run_id=turn_record.run_id())
                     if outcome.failed:
                         raise HarnessError(outcome.code, outcome.status)
                     began = time.monotonic()
@@ -6428,6 +6458,9 @@ STREAM_MESSAGES = {
     "compact_unavailable_for_profile": "Summaries are available only on the core profile.",
     "context_usage_busy": "A context usage request is already running.",
     "context_usage_superseded": "A newer context usage request replaced this one.",
+    # ADR-259: a kept turn that could not be taken up again.
+    "turn_changed": "The answer could not be continued after the interruption.",
+    "turn_gave_up": "The answer was interrupted repeatedly and was given up.",
 }
 
 
@@ -6822,94 +6855,85 @@ async def buffered_answer_frames(stream, agent, facts):
 
 @router.post("/chat/stream")
 async def chat_stream(body: ChatInput, request: Request):
-    """Stream one chat turn with the /chat options; [DONE] only after a verified complete answer."""
+    """Stream one chat turn with the /chat options; [DONE] only after a verified complete answer.
+
+    A turn that the page asks to keep (``Aevra-Turn``) runs in a task of its own and goes on
+    without this connection (ADR-259); any other one ends with it.
+    """
     if body.stream is False:
         return await chat(body, request)
 
     clock = TurnClock()
     owner, service = await owner_service(request)
+    turns = getattr(request.app.state, "turns", None)
+    # Claimed before anything is awaited: the page may send the same turn twice.
+    kept = None if turns is None else turns.claim(request, owner, body, clock)
+    if kept is not None:
+        frames = await turns.follow_claimed(kept)
+    else:
+        frames = await turn_frames(body, request, owner, service, clock)
+    return event_stream(frames)
+
+
+def event_stream(frames):
+    """The response that sends these frames."""
+    return ClosingStreamingResponse(
+        frames,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+async def turn_frames(body, request, owner, service, clock):
+    """The frames of one turn, which has not begun yet; a refusal is raised here, before them."""
     require_current_binding()
     body = await ready_files(request, owner, body)
     options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service, owner)
     messages = [message.model_dump() for message in body.messages]
     policy = body.history_policy is not None
+    events = turn_events(
+        body, request, owner, service, options, installed, call, tools, messages, policy
+    )
+    return timed_frames(never_silent(events, service.admission), clock, owner)
 
-    async def events():
-        """Hold admission for the tool and the whole stream; a disconnect cancels and releases it.
 
-        A turn that must wait for the CORE slot first gets ``event: status`` (waiting, and
-        whether a tool or an answer holds the slot; then queued, with its place, until 0).
-        A scanned page read for the turn is told by reading_page and read_page frames, a part of
-        a long file by reading_parts; the turn may be queued again between two parts.
-        A /tool turn then gets ``event: tool``
-        frames (running, then done or failed), ``event: artifact`` for anything the tool
-        stored, and only then the model stream; a failed tool ends with the closed error event.
-        An agent turn gets each ``tool_call``, ``tool_result``, ``plan.update`` and ``artifact``
-        frame while the loop runs (``agent_frames``), then the answer and [DONE].
-        """
-        acquired = started = completed = spoke = False
-        holder, outcome = {}, None
+async def turn_events(
+    body, request, owner, service, options, installed, call, tools, messages, policy
+):
+    """Hold admission for the tool and the whole stream; a disconnect cancels and releases it.
+
+    A turn that must wait for the CORE slot first gets ``event: status`` (waiting, and
+    whether a tool or an answer holds the slot; then queued, with its place, until 0).
+    A scanned page read for the turn is told by reading_page and read_page frames, a part of
+    a long file by reading_parts; the turn may be queued again between two parts.
+    A /tool turn then gets ``event: tool``
+    frames (running, then done or failed), ``event: artifact`` for anything the tool
+    stored, and only then the model stream; a failed tool ends with the closed error event.
+    An agent turn gets each ``tool_call``, ``tool_result``, ``plan.update`` and ``artifact``
+    frame while the loop runs (``agent_frames``), then the answer and [DONE].
+    """
+    acquired = started = completed = spoke = False
+    holder, outcome = {}, None
+    try:
         try:
-            try:
-                async with contextlib.aclosing(
-                    slot_frames(request, service.admission, ADMISSION_SECONDS, owner)
-                ) as waiting:
-                    async for frame in waiting:
-                        yield frame
-            except TimeoutError:
-                code = "inference_busy"
-                LOGGER.warning("product_chat_stream_failed code=%s", code)
-                yield error_frame(code)
-                return
-            acquired = True
-            # Queued only once this turn holds the CORE slot, so the project files' job
-            # cannot start in the gap before acquire() and be preempted at once.
-            await queue_project_index(request, owner, body)
-            turn, seen = with_host_clock(options), body
-            if call is not None:
-                if reads_pages(call):
-                    async with contextlib.aclosing(
-                        read_pages(request, owner, service, seen, turn, call, True)
-                    ) as frames:
-                        async for frame in frames:
-                            if isinstance(frame, bytes):
-                                yield frame
-                            else:
-                                seen = frame
-                async with contextlib.aclosing(
-                    orders_frames(seen, service, request, turn, call)
-                ) as checking:
-                    async for frame in checking:
-                        yield frame
-                yield chat_tools.tool_frame(call, "running")
-                turn_clock.stepped()
-                outcome = await tools.run(owner, call, run_id=uuid4())
-                await settle_read(outcome, seen, service, request, turn)
-                yield chat_tools.tool_frame(
-                    call, outcome.state, outcome, None if outcome.failed else 0
-                )
-                for row in outcome.artifacts:
-                    yield chat_tools.artifact_frame(row)
-                if outcome.failed:
-                    code = chat_tools.stream_code(outcome.code)
-                    LOGGER.warning("product_chat_stream_failed code=%s", code)
-                    yield error_frame(code)
-                    return
-                request.state.host_texts = [music_tool.host_text(outcome.result)]
-                turn = with_tool_evidence(turn, outcome)
-            else:
-                await settle_courtesy(body, service, turn)
-                await recall_chats(body, request, owner, service, turn)
-            wanted = await pictures_to_look_at(body, service, request, call)
-            if wanted:
-                yield chat_tools.looking_frame()
-                seen = await with_looked_at(body, owner, service, request, wanted)
-                yield chat_tools.looking_frame(done=True)
-                turn.update(evidence_options(seen))
-                if seen is not body:
-                    turn = picture_look.with_rule(turn)
-            if call is None:
+            async with contextlib.aclosing(
+                slot_frames(request, service.admission, ADMISSION_SECONDS, owner)
+            ) as waiting:
+                async for frame in waiting:
+                    yield frame
+        except TimeoutError:
+            code = "inference_busy"
+            LOGGER.warning("product_chat_stream_failed code=%s", code)
+            yield error_frame(code)
+            return
+        acquired = True
+        # Queued only once this turn holds the CORE slot, so the project files' job
+        # cannot start in the gap before acquire() and be preempted at once.
+        await queue_project_index(request, owner, body)
+        turn, seen = with_host_clock(options), body
+        if call is not None:
+            if reads_pages(call):
                 async with contextlib.aclosing(
                     read_pages(request, owner, service, seen, turn, call, True)
                 ) as frames:
@@ -6918,87 +6942,120 @@ async def chat_stream(body: ChatInput, request: Request):
                             yield frame
                         else:
                             seen = frame
-                async with contextlib.aclosing(
-                    orders_frames(seen, service, request, turn)
-                ) as checking:
-                    async for frame in checking:
-                        yield frame
-            authorize_skill(service, owner, body, installed)
-            await room_for_answer(service)
-            if agent_turn(service, body, call):
-                # Each step's frames reach the client as the loop closes them; a loop failure
-                # propagates after them to the single error frame below.
-                async with contextlib.aclosing(
-                    agent_frames(seen, owner, service, turn, request, installed, holder)
-                ) as frames:
-                    async for frame in frames:
-                        if frame == b"data: [DONE]\n\n":
-                            completed = True
-                            if added := host_addition(request):
-                                yield host_addition_frame(added)
-                        spoke = spoke or b'"content"' in frame
-                        yield with_earlier_told(frame, body, holder.get("agent"))
-                return
-            if told := file_answer(outcome):
-                # A typed /xlsx or /docx whose file came from a template (ADR-240).
-                yield chat_tools.sse({"choices": [{"delta": {"content": told}}]})
-                if added := host_addition(request):
-                    yield host_addition_frame(added)
-                yield chat_tools.sse({"choices": [{"finish_reason": "stop"}]})
-                LOGGER.info(
-                    "product_chat_stream_completed owner_id=%s attachments=%d tool=%s host_answer=true",
-                    owner,
-                    len(body.attachments),
-                    call.name,
-                )
-                completed = True
-                yield b"data: [DONE]\n\n"
-                return
             async with contextlib.aclosing(
-                answer_stream(service.inference, messages, with_summary_deadline(turn))
-            ) as chunks:
-                async for chunk in chunks:
-                    started = True
-                    if chunk == b"data: [DONE]\n\n":
-                        authorize_skill(service, owner, body, installed)
-                        LOGGER.info(
-                            "product_chat_stream_completed owner_id=%s attachments=%d skill=%s tool=%s",
-                            owner,
-                            len(body.attachments),
-                            body.skill is not None,
-                            None if call is None else call.name,
-                        )
+                orders_frames(seen, service, request, turn, call)
+            ) as checking:
+                async for frame in checking:
+                    yield frame
+            yield chat_tools.tool_frame(call, "running")
+            turn_clock.stepped()
+            outcome = await tools.run(owner, call, run_id=turn_record.run_id())
+            await settle_read(outcome, seen, service, request, turn)
+            yield chat_tools.tool_frame(
+                call, outcome.state, outcome, None if outcome.failed else 0
+            )
+            for row in outcome.artifacts:
+                yield chat_tools.artifact_frame(row)
+            if outcome.failed:
+                code = chat_tools.stream_code(outcome.code)
+                LOGGER.warning("product_chat_stream_failed code=%s", code)
+                yield error_frame(code)
+                return
+            request.state.host_texts = [music_tool.host_text(outcome.result)]
+            turn = with_tool_evidence(turn, outcome)
+        else:
+            await settle_courtesy(body, service, turn)
+            await recall_chats(body, request, owner, service, turn)
+        wanted = await pictures_to_look_at(body, service, request, call)
+        if wanted:
+            yield chat_tools.looking_frame()
+            seen = await with_looked_at(body, owner, service, request, wanted)
+            yield chat_tools.looking_frame(done=True)
+            turn.update(evidence_options(seen))
+            if seen is not body:
+                turn = picture_look.with_rule(turn)
+        if call is None:
+            async with contextlib.aclosing(
+                read_pages(request, owner, service, seen, turn, call, True)
+            ) as frames:
+                async for frame in frames:
+                    if isinstance(frame, bytes):
+                        yield frame
+                    else:
+                        seen = frame
+            async with contextlib.aclosing(
+                orders_frames(seen, service, request, turn)
+            ) as checking:
+                async for frame in checking:
+                    yield frame
+        authorize_skill(service, owner, body, installed)
+        await room_for_answer(service)
+        if agent_turn(service, body, call):
+            # Each step's frames reach the client as the loop closes them; a loop failure
+            # propagates after them to the single error frame below.
+            async with contextlib.aclosing(
+                agent_frames(seen, owner, service, turn, request, installed, holder)
+            ) as frames:
+                async for frame in frames:
+                    if frame == b"data: [DONE]\n\n":
                         completed = True
                         if added := host_addition(request):
                             yield host_addition_frame(added)
-                    spoke = spoke or b'"content"' in chunk
-                    yield with_earlier_told(chunk, body)
-        except (asyncio.CancelledError, GeneratorExit):
-            LOGGER.info("product_chat_stream_cancelled owner_id=%s", owner)
-            raise
-        except Exception as error:
-            code = stream_error_code(error, policy, started)
-            LOGGER.warning("product_chat_stream_failed code=%s", code)
-            if not completed and (added := host_addition(request, answered=False)):
-                # The song is made and kept: its lyrics still reach the owner.
+                    spoke = spoke or b'"content"' in frame
+                    yield with_earlier_told(frame, body, holder.get("agent"))
+            return
+        if told := file_answer(outcome):
+            # A typed /xlsx or /docx whose file came from a template (ADR-240).
+            yield chat_tools.sse({"choices": [{"delta": {"content": told}}]})
+            if added := host_addition(request):
                 yield host_addition_frame(added)
-            if not completed and spoke and (note := unread_note(request)):
-                # The page keeps the text so far, which may speak of what the app set apart.
-                yield host_addition_frame(note)
-            yield error_frame(code)
-        finally:
-            if acquired and not getattr(request.state, "core_left", False):
-                service.admission.release(owner)
-            if completed:
-                schedule_memory(
-                    request, service, owner, body, call, holder.get("agent")
-                )
-
-    return ClosingStreamingResponse(
-        timed_frames(never_silent(events(), service.admission), clock, owner),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
-    )
+            yield chat_tools.sse({"choices": [{"finish_reason": "stop"}]})
+            LOGGER.info(
+                "product_chat_stream_completed owner_id=%s attachments=%d tool=%s host_answer=true",
+                owner,
+                len(body.attachments),
+                call.name,
+            )
+            completed = True
+            yield b"data: [DONE]\n\n"
+            return
+        async with contextlib.aclosing(
+            answer_stream(service.inference, messages, with_summary_deadline(turn))
+        ) as chunks:
+            async for chunk in chunks:
+                started = True
+                if chunk == b"data: [DONE]\n\n":
+                    authorize_skill(service, owner, body, installed)
+                    LOGGER.info(
+                        "product_chat_stream_completed owner_id=%s attachments=%d skill=%s tool=%s",
+                        owner,
+                        len(body.attachments),
+                        body.skill is not None,
+                        None if call is None else call.name,
+                    )
+                    completed = True
+                    if added := host_addition(request):
+                        yield host_addition_frame(added)
+                spoke = spoke or b'"content"' in chunk
+                yield with_earlier_told(chunk, body)
+    except (asyncio.CancelledError, GeneratorExit):
+        LOGGER.info("product_chat_stream_cancelled owner_id=%s", owner)
+        raise
+    except Exception as error:
+        code = stream_error_code(error, policy, started)
+        LOGGER.warning("product_chat_stream_failed code=%s", code)
+        if not completed and (added := host_addition(request, answered=False)):
+            # The song is made and kept: its lyrics still reach the owner.
+            yield host_addition_frame(added)
+        if not completed and spoke and (note := unread_note(request)):
+            # The page keeps the text so far, which may speak of what the app set apart.
+            yield host_addition_frame(note)
+        yield error_frame(code)
+    finally:
+        if acquired and not getattr(request.state, "core_left", False):
+            service.admission.release(owner)
+        if completed:
+            schedule_memory(request, service, owner, body, call, holder.get("agent"))
 
 
 async def timed_frames(frames, clock, owner):

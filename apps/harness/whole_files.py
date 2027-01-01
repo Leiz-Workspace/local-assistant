@@ -25,6 +25,7 @@ from apps.harness.turn_pages import (
     KeptFile,
     page_frame,
     plain,
+    seen_pages,
     size_of,
     start_shown,
     store_kind,
@@ -32,7 +33,7 @@ from apps.harness.turn_pages import (
 from apps.harness.turn_recordings import heard_words
 from apps.harness.whole_text import file_units, open_text_record, passages
 from src.application.ports.inference import InferenceFailure
-from src.application.services import host_clock
+from src.application.services import host_clock, turn_record
 from src.application.services.earlier_files import equal_shares, start_of
 from src.application.services.file_claim_guard import fold
 from src.application.services.note_table import (
@@ -106,6 +107,8 @@ LEAST_SECONDS = 10
 OPEN_SECONDS = 60
 # A condition holds no more headings than this (note_table.MAX_VALUES).
 MAX_LISTS, MAX_COLUMNS, MAX_CHAPTERS = 8, 6, 8
+# What is told of the lists kept beside a file.
+LIST_OF = ("way", "row", "columns", "at")
 WANTS_CHARS, ROW_CHARS, COLUMN_CHARS = 120, 40, 40
 # Of each file, to tell whether it is one entry itself.
 BEGINS_CHARS = 300
@@ -476,7 +479,8 @@ def long_file(store, owner, sent, kept=None):
         file = LongFile(item, digest, no_scans(TEXT), [], sent)
         file.take(passages(enumerate(item.text.splitlines(), 1)), True)
         return file
-    saved, native = SavedPages.of(store, owner, row["sha256"]), None
+    saved = seen_pages(SavedPages.of(store, owner, row["sha256"]), row["sha256"])
+    native = None
     if saved is not None:
         with contextlib.suppress(PageStoreError):
             native = store.pages.native(owner, row["sha256"])
@@ -852,7 +856,14 @@ class WholeFiles:
             found[place] = file
             if file.row is not None:
                 with contextlib.suppress(PageStoreError):
-                    notes[place] = store.pages.notes(owner, file.sha256)
+                    # A kept turn that goes on is not told of the lists it has made itself.
+                    notes[place] = turn_record.once(
+                        f"notes:{file.sha256}",
+                        lambda kept=store.pages.notes(owner, file.sha256): {
+                            key: {of: value[of] for of in LIST_OF}
+                            for key, value in kept.items()
+                        },
+                    )
         return found, notes, unheld
 
     async def choose(self, files, crowded):
@@ -1082,6 +1093,11 @@ class WholeFiles:
             return Reading(LIST, row, (*columns, SENDER), single=True)
         return Reading(LIST, row, (*columns, CHAPTER))
 
+    def seen(self, store, owner, sha256):
+        """The saved pages of a file that this turn may use. This reads the disk."""
+        saved = SavedPages.of(store, owner, sha256)
+        return seen_pages(saved, sha256, self.turn.reads)
+
     async def opened(self, files):
         """Take the text of the long ones among ``files``, with a status frame before each."""
         turn, seconds = self.turn, OPEN_SECONDS
@@ -1100,9 +1116,10 @@ class WholeFiles:
                 store_kind(file.item),
                 file.row,
                 until,
+                seen=self.seen,
             )
             # A page the turn read by now is among the units.
-            saved = await file_io(SavedPages.of, turn.store, turn.owner, file.sha256)
+            saved = await file_io(self.seen, turn.store, turn.owner, file.sha256)
             await asyncio.to_thread(file.take, units, complete, saved)
         if shown:
             yield page_frame()
@@ -1235,10 +1252,16 @@ class WholeFiles:
                             queue.extendleft(reversed(item.in_two(pieces)))
                             continue
                         item.tries = 2
-                    if notes is not None or item.tries == 2 or not self.goes_on():
+                    if (
+                        notes is not None
+                        or item.tries == 2
+                        or not self.reads_on(item, again)
+                    ):
                         done += item.last
                         # The text of a place read again was read, only not all of its entries.
-                        late = not (again or item.too_much or self.goes_on())
+                        late = not (
+                            again or item.too_much or self.reads_on(item, again)
+                        )
                         missed = row.late if late else row.failed
                         ended.append((item, notes, missed))
                         continue
@@ -1331,13 +1354,24 @@ class WholeFiles:
                 try:
                     row.keeps = open_text_record(store, owner, file.row)
                     kept = store.pages.notes(owner, file.sha256)
-                    row.known = dict(
-                        (kept.get(self.reading.key) or {}).get("parts", {})
-                    )
+                    parts = (kept.get(self.reading.key) or {}).get("parts", {})
+                    # A kept turn that goes on has its own notes from the recorded replies, and
+                    # asks for the same parts together.
+                    first = turn_record.once(f"parts:{file.sha256}", lambda: [*parts])
+                    row.known = {key: parts[key] for key in first if key in parts}
                 except PageStoreError as error:
                     LOGGER.warning("whole_notes_not_kept code=%s", error.code)
             rows.append(row)
         return rows
+
+    def reads_on(self, item, again):
+        """``goes_on`` before a part is read; a kept turn stays with what was decided at first.
+
+        A long file often has parts there was no time for. Read when the turn goes on after an
+        interruption, they would make its next questions others than the recorded ones.
+        """
+        at = item.row.file.sha256, item.part.key, item.tries, item.alone, bool(again)
+        return turn_record.once(f"reads_on:{':'.join(map(str, at))}", self.goes_on)
 
     def goes_on(self):
         """Whether there is time for one more part, and CORE answers."""
@@ -1656,7 +1690,7 @@ class WholeFiles:
         ]
         entries = [without_mentions(reading, found) for found in entries]
         every = [entry for found in entries for entry in found]
-        today, answer = host_clock.host_now().date(), None
+        today, answer = turn_record.turn_time(host_clock.host_now).date(), None
         messages = [message.model_dump() for message in self.turn.body.messages]
         latest = request_intent.both_ends(routes.latest_user_text(messages))
         if every:

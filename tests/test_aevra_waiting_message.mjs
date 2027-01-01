@@ -267,6 +267,7 @@ function sender({ conversations = [], stored = {}, writable = true, clip = false
     readConversation: async (id) => stored[id] || null,
     createConversation: async () => { seen.created += 1; return { conversation: { id: "new", currNode: null, title: "Hội thoại mới" }, nodes: new Map() }; },
     send: (draft) => { seen.sent.push(draft); return true; },
+    turns: { known: () => null }, isUuid: () => true,
   };
   const made = new Function(...Object.keys(names), `${code}\nreturn { sendParked, continueAnswer };`)(...Object.values(names));
   return { seen, state, ...made };

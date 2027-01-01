@@ -8,9 +8,9 @@ that text is wanted and where it begins and ends, and the host copies the lines.
 
 import logging
 import re
-from uuid import uuid4
 
 from apps.harness import document_tools, request_intent
+from src.application.services import turn_record
 from src.application.services.agent_loop import AgentResult
 from src.application.services.created_files import asks_for_file
 from src.application.services.file_claim_guard import fold
@@ -187,13 +187,19 @@ async def made(tools, owner, inference, text, written, sent=()):
         # CORE named a notice "thong_bao_tiem_phoong_dai" (2026-12-31).
         title = own_title(blocks) or title or "Văn bản"
         plan = validate_plan("docx", dict(title=title, blocks=blocks))
-        content, _ = await tools.office.create(
-            "docx", dict(title=plan["title"], blocks=blocks), []
-        )
-        call = ToolCall("docx", text)
-        name = file_name(plan["title"], "docx")
-        row = await document_tools.finish_output(
-            tools, owner, call, uuid4(), content, name, "docx"
+
+        async def make():
+            content, _ = await tools.office.create(
+                "docx", dict(title=plan["title"], blocks=blocks), []
+            )
+            call = ToolCall("docx", text)
+            name = file_name(plan["title"], "docx")
+            return await document_tools.finish_output(
+                tools, owner, call, turn_record.run_id(), content, name, "docx"
+            )
+
+        row = await turn_record.effect(
+            "chat_text_file", [title, blocks], make, files=lambda row: [row["id"]]
         )
     except Exception as error:
         # The creation tool still makes a file of it.

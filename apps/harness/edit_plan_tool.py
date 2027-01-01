@@ -33,7 +33,7 @@ from apps.harness import request_intent
 from apps.harness.attachments import sandbox_ready
 from apps.harness.code_tool import CodeRunError, in_thread, keep_output
 from apps.harness.core_pool import working
-from src.application.services import edit_answer
+from src.application.services import edit_answer, turn_record
 from src.application.services.file_claim_guard import fold
 from src.application.services.vietnam_calendar import (
     calendar_note,
@@ -1359,7 +1359,7 @@ def formula_results(book, sheet):
         for other in sorted(book.worksheets, key=lambda other: other is not sheet)
         if other is sheet or other.max_row * other.max_column <= RESULT_CELLS
     ]
-    results = worked_out(small, date.today())
+    results = worked_out(small, turn_record.today())
     return {
         (cell.row, cell.column): text
         for row in sheet.iter_rows()

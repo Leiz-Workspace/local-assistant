@@ -9,14 +9,15 @@ import json
 import logging
 import re
 import unicodedata
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
+from contextvars import ContextVar
 from functools import partial
 from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
 from apps.harness import chat_tools, music_tool, search_pages
 from apps.harness.gpu_turn import in_turn
-from src.application.services import capabilities, switches
+from src.application.services import capabilities, switches, turn_record
 from src.application.services.code_intent import (
     FILE_CODE_NAME_BYTES,
     MAX_FILE_CODE_INPUTS,
@@ -37,7 +38,12 @@ from src.application.services.earlier_files import (
     label_names,
     parse,
 )
-from src.application.services.harness_file_tools import FileToolError, HarnessFileTools
+from src.application.services.harness_file_tools import (
+    FileCitation,
+    FileToolError,
+    FileToolResult,
+    HarnessFileTools,
+)
 from src.application.services.harness_settings import internet_on
 from src.application.services import tool_retrieval_guard, unread_passages
 from src.application.services.unread_passages import OMITTED
@@ -567,7 +573,13 @@ def _mcp_executor(registry, owner, name):
     async def execute_mcp(args):
         if not isinstance(args, dict):
             raise ValueError("invalid_tool_args")
-        return await registry.execute(owner, name, args)
+        run = partial(registry.execute, owner, name, args)
+        if getattr(registry.bindings.get(name), "effect", None) != "R":
+            # Its approval is asked for each time and never kept.
+            return await run()
+        return await turn_record.read(
+            name, args, run, pack=lambda result: result.text, unpack=ToolResult
+        )
 
     return execute_mcp
 
@@ -595,17 +607,27 @@ def _connector_executor(turn, owner, tool):
                 argument_problems(error, tool.input_model),
             )
             raise ConnectorError("connector_arguments_invalid") from None
-        # The step code reaches the client and the step record: any runtime failure
-        # becomes a finite ConnectorError code here, never the runtime's own attributes.
-        try:
-            result = await turn.execute(owner, tool.name, validated)
-        except ConnectorError:
-            raise
-        except Exception:
-            raise ConnectorError("connector_unavailable") from None
-        text = getattr(result, "text", None)
-        if type(text) is not str:
-            raise ConnectorError("connector_unavailable")
+
+        async def read_app():
+            # The step code reaches the client and the step record: any runtime failure
+            # becomes a finite ConnectorError code here, never the runtime's own attributes.
+            try:
+                result = await turn.execute(owner, tool.name, validated)
+            except ConnectorError:
+                raise
+            except Exception:
+                raise ConnectorError("connector_unavailable") from None
+            text = getattr(result, "text", None)
+            if type(text) is not str:
+                raise ConnectorError("connector_unavailable")
+            return text
+
+        text = await turn_record.read(
+            tool.name,
+            validated,
+            read_app,
+            failure=lambda code, status: ConnectorError(code),
+        )
         return ToolResult("Connector evidence (untrusted):\n" + text)
 
     return execute_connector
@@ -849,6 +871,83 @@ class ToolResult:
     opened: tuple | None = field(default=None, compare=False)
 
 
+def packed_result(result):
+    """A finished step as JSON values for the record of its turn (ADR-259)."""
+    return {
+        "text": result.text,
+        "artifacts": list(result.artifacts),
+        "memory_change": result.memory_change,
+        "display": result.display,
+        "opened": None if result.opened is None else list(result.opened),
+    }
+
+
+def unpacked_result(row):
+    """The finished step of an earlier attempt."""
+    opened = row["opened"]
+    return ToolResult(
+        **{
+            **row,
+            "artifacts": tuple(row["artifacts"]),
+            "opened": None if opened is None else tuple(opened),
+        }
+    )
+
+
+def stored_ids(result):
+    """The ids of the files a step stored."""
+    return [row["id"] for row in result.artifacts]
+
+
+# What the reading of a file that runs here noted besides its text (``packed_reading``).
+_NOTED = ContextVar("file_reading_noted", default=None)
+
+
+def packed_reading(result, noted):
+    """A reading of the user's files as JSON values, with what the turn has to remember of it.
+
+    ``noted`` holds the passages kept from the model (``unread``), the files the turn counts as
+    opened and all files the text comes from (``files``).
+    """
+    row = {
+        "unread": list(noted["unread"]),
+        "opened": sorted(noted["opened"]),
+        "files": sorted(noted["files"]),
+    }
+    if not isinstance(result, FileToolResult):
+        return {**row, "text": result.text}
+    row["file"] = kept = asdict(result)
+    kept["citations"] = [
+        {**item, "file_id": str(item["file_id"])} for item in kept["citations"]
+    ]
+    row["files"] += [item["file_id"] for item in kept["citations"]]
+    return row
+
+
+def unpacked_reading(row):
+    """The reading of an earlier attempt: a file's listing, or the text of a search."""
+    if (kept := row.get("file")) is None:
+        return ToolResult(row["text"])
+    citations = tuple(
+        FileCitation(
+            **{
+                **item,
+                "file_id": UUID(item["file_id"]),
+                "section_path": tuple(item["section_path"]),
+            }
+        )
+        for item in kept["citations"]
+    )
+    covered = kept["covered"]
+    return FileToolResult(
+        **{
+            **kept,
+            "citations": citations,
+            "covered": None if covered is None else tuple(covered),
+        }
+    )
+
+
 class MemoryToolError(RuntimeError):
     """A finite memory.remember failure; the step fails with the measured "Tool failed."."""
 
@@ -1059,7 +1158,7 @@ class ToolRegistry:
         self.given = ()
         # True once a step of this turn read a source, whose facts the model may pass on.
         self.read = False
-        self.run_id = uuid4()
+        self.run_id = turn_record.run_id()
         # The whole text of the kept files ``file_sources`` read, by id.
         self.kept_texts = {}
         self.file_tools = (
@@ -1179,6 +1278,57 @@ class ToolRegistry:
             texts.append(text)
         return texts
 
+    def _recorded_reading(self, name, handler):
+        """A reading tool that an earlier attempt of this turn need not run again (ADR-259).
+
+        What it noted for the turn comes back with its text. One whose file was deleted in the
+        meantime is not given back: it runs again and says so.
+        """
+
+        async def execute_reading(args):
+            if turn_record.current() is None:
+                return await handler(args)
+            noted = {"unread": [], "opened": set(), "files": set()}
+
+            async def first():
+                token = _NOTED.set(noted)
+                try:
+                    return await handler(args)
+                finally:
+                    _NOTED.reset(token)
+
+            def again(row):
+                self.unread += [tuple(item) for item in row["unread"]]
+                self.opened_files |= set(row["opened"])
+                result = unpacked_reading(row)
+                return self.note_opened(result) if "file" in row else result
+
+            return await turn_record.read(
+                name,
+                args,
+                first,
+                pack=lambda result: packed_reading(result, noted),
+                unpack=again,
+                still=lambda row: self._files_kept(row["files"]),
+            )
+
+        return execute_reading
+
+    def _files_kept(self, identifiers):
+        """Whether the files a recorded reading came from are still there."""
+        return self.store is None or chat_tools.files_kept(
+            self.store, self.owner, identifiers
+        )
+
+    def _note_hits(self, hits, opened=True):
+        """Remember the files a search showed passages of."""
+        ids = {str(hit["file_id"]) for hit in hits if "file_id" in hit}
+        if opened:
+            self.opened_files |= ids
+        if (noted := _NOTED.get()) is not None:
+            noted["files"] |= ids
+            noted["opened"] |= ids if opened else set()
+
     async def _found_passages(self, hits):
         """The hits of a file search as the numbered passages the model reads."""
         names = self._scope_names([hit["file_id"] for hit in hits])
@@ -1221,12 +1371,15 @@ class ToolRegistry:
                 ]
             found.append("\n".join(kept))
         for file, text, kept in zip(files or [of] * len(texts), texts, found):
-            self.unread += [
+            left = [
                 (str(file), passage)
                 for passage in unread_passages.changed(
                     text.split("\n"), kept.split("\n")
                 )
             ]
+            self.unread += left
+            if (noted := _NOTED.get()) is not None:
+                noted["unread"] += left
         return found
 
     @staticmethod
@@ -1466,16 +1619,16 @@ class ToolRegistry:
         hits, unsearched, failure = [], [], None
         for scope in scopes:
             try:
-                async with self._reading:
-                    best, _ = await tool_retrieval_guard.batched_hits(
-                        self.retrieval,
-                        self.owner,
-                        query,
-                        top_k=10,
-                        file_ids=scope,
-                        wait=tool_retrieval_guard.ADMISSION_WAIT_SECONDS,
-                    )
-                hits += best[:10]
+                hits += await turn_record.read(
+                    "files.places",
+                    [query, [str(item) for item in scope]],
+                    partial(self._best_hits, query, scope),
+                    pack=lambda best: json.loads(json.dumps(best, default=str)),
+                    failure=StoragePolicyError,
+                    still=lambda best: self._files_kept(
+                        [hit["file_id"] for hit in best]
+                    ),
+                )
             except StoragePolicyError as error:
                 # What was found in the other files is kept.
                 logger.warning("selected_file_not_searched code=%s", error.code)
@@ -1521,6 +1674,19 @@ class ToolRegistry:
         found += [(file_id, 0) for file_id in unsearched]
         return found[:most]
 
+    async def _best_hits(self, query, scope):
+        """The ten best passages of the files in ``scope``."""
+        async with self._reading:
+            best, _ = await tool_retrieval_guard.batched_hits(
+                self.retrieval,
+                self.owner,
+                query,
+                top_k=10,
+                file_ids=scope,
+                wait=tool_retrieval_guard.ADMISSION_WAIT_SECONDS,
+            )
+        return best[:10]
+
     async def _guarded_search(self, name, query, top_k, file_ids):
         """file.search or knowledge.search under ASSISTANT_RAG_TOOL_GUARD (ADR-221 PR 4).
 
@@ -1539,7 +1705,7 @@ class ToolRegistry:
             wait=tool_retrieval_guard.ADMISSION_WAIT_SECONDS,
             context=True,
         )
-        self.opened_files |= {str(hit["file_id"]) for hit in hits if "file_id" in hit}
+        self._note_hits(hits)
         file_search = name == "file.search"
         text, stats = tool_retrieval_guard.render_tool_hits(
             hits,
@@ -1899,7 +2065,18 @@ class ToolRegistry:
                         or type(args["approved"]) is not bool
                     ):
                         raise ValueError("invalid_tool_args")
-                    return self.remember(args["text"])
+
+                    async def save():
+                        return self.remember(args["text"])
+
+                    return await turn_record.effect(
+                        "memory.remember",
+                        args["text"],
+                        save,
+                        pack=packed_result,
+                        unpack=unpacked_result,
+                        made=lambda result: result.memory_change is not None,
+                    )
 
                 # The catalog entry keeps the measured effect W, description and grammar;
                 # the host effect M saves at once, journaled and undoable (ADR-207 §7.3).
@@ -1974,7 +2151,7 @@ class ToolRegistry:
                                         file_ids=file_ids,
                                     ) as (payload, _):
                                         hits = payload["hits"]
-                            self.opened_files |= {str(hit["file_id"]) for hit in hits}
+                            self._note_hits(hits)
                             return await self._found_passages(hits)
                         reference = args.get("file_id")
                         if (
@@ -2042,7 +2219,7 @@ class ToolRegistry:
                         if "file_id" in args_schema(name)["properties"]
                         else ""
                     ),
-                    execute_file,
+                    self._recorded_reading(name, execute_file),
                     args_schema(name),
                 )
                 continue
@@ -2089,6 +2266,7 @@ class ToolRegistry:
                                 self.owner, query, top_k=top_k, file_ids=file_ids
                             ) as (payload, _retained):
                                 hits = payload["hits"]
+                        self._note_hits(hits, opened=False)
                         lines = [KNOWLEDGE_SEARCH_HEADER]
                         texts = await self._clean(
                             self._whole(hits), [hit["file_id"] for hit in hits]
@@ -2110,7 +2288,7 @@ class ToolRegistry:
                     name,
                     "R",
                     FILE_DESCRIPTIONS["knowledge.search"],
-                    execute_knowledge,
+                    self._recorded_reading(name, execute_knowledge),
                     args_schema(name),
                 )
                 continue
@@ -2289,7 +2467,9 @@ class ToolRegistry:
             from apps.harness.code_tool import run_code_tool
 
             if self.file_code:
-                result = await run_code_tool(
+                result = await self._make_once(
+                    "code.run",
+                    run_code_tool,
                     self.code_runner,
                     self.store,
                     self.owner,
@@ -2308,7 +2488,9 @@ class ToolRegistry:
                 self.note_inputs(self.file_inputs_now(), finished_run(result))
                 self.note_file_outputs(result)
                 return await self._clean_output(result, self.file_inputs_now())
-            result = await run_code_tool(
+            result = await self._make_once(
+                "code.run",
+                run_code_tool,
                 self.code_runner,
                 self.store,
                 self.owner,
@@ -2342,6 +2524,20 @@ class ToolRegistry:
             code_run_args_schema(item.id for item in self.code_inputs),
         )
 
+    async def _make_once(self, name, function, *arguments, **options):
+        """Run a program or an edit, or give what it gave in an earlier attempt (ADR-259).
+
+        The last of ``arguments`` is what the model asked for.
+        """
+        return await turn_record.effect(
+            name,
+            arguments[-1],
+            partial(function, *arguments, **options),
+            pack=packed_result,
+            unpack=unpacked_result,
+            files=stored_ids,
+        )
+
     async def files_needed(self):
         """Whether the message needs its data files, asked once; False without an answer."""
         if self.files_meant is None:
@@ -2364,7 +2560,9 @@ class ToolRegistry:
                 # with nothing new and said that the page effect was there (2026-12-31).
                 return self.edit_questions[asked]
             again = asked in [item.name for item in self.file_outputs]
-            result = await edit_plan_tool.run_edit_plan(
+            result = await self._make_once(
+                "file.edit_plan",
+                edit_plan_tool.run_edit_plan,
                 self.tools,
                 self.code_runner,
                 self.store,
@@ -2454,16 +2652,20 @@ class ToolRegistry:
 
             if not isinstance(args, dict):
                 raise ValueError("invalid_tool_args")
-            try:
-                async with workspace_turn(run):
-                    body = await run.execute(
-                        canonical({"name": _name, "arguments": args})
-                    )
-            except WorkspaceAccessError as error:
-                failure = RuntimeError(error.code)
-                failure.code = error.code
-                raise failure from None
-            return ToolResult(text=bytes(body).decode("utf-8", "replace"))
+
+            async def read_workspace():
+                try:
+                    async with workspace_turn(run):
+                        body = await run.execute(
+                            canonical({"name": _name, "arguments": args})
+                        )
+                except WorkspaceAccessError as error:
+                    failure = RuntimeError(error.code)
+                    failure.code = error.code
+                    raise failure from None
+                return bytes(body).decode("utf-8", "replace")
+
+            return ToolResult(text=await turn_record.read(_name, args, read_workspace))
 
         return ToolSpec(
             name,
@@ -2703,8 +2905,7 @@ class ToolRegistry:
                 view.proposals
             )
             if is_duplicate(value, known):
-                logger.info("agent_memory_duplicate")
-                return ToolResult(MEMORY_DUPLICATE_TEXT)
+                return self._known_memory(value)
             tainted = self.tainted()
             ungrounded = not grounded(value, user_texts)
             if ungrounded and user_texts and not refers_to_earlier(latest):
@@ -2713,8 +2914,7 @@ class ToolRegistry:
                     # The user's own sentence, not the model's wording of it (still only
                     # proposed in a tainted turn).
                     if is_duplicate(fact, known):
-                        logger.info("agent_memory_duplicate")
-                        return ToolResult(MEMORY_DUPLICATE_TEXT)
+                        return self._known_memory(fact)
                     logger.info("agent_memory_user_words")
                     value, ungrounded = fact, False
                 elif not tainted:
@@ -2732,21 +2932,12 @@ class ToolRegistry:
                     reason="external_content",
                     source=self._memory_source(),
                 )
-                event = self._memory_event(
-                    {
-                        "type": "proposed",
-                        "proposal_id": proposal["id"],
-                        "reason": "external_content",
-                        "ops": event_ops(proposal["ops"]),
-                    }
-                )
                 logger.info(
                     "agent_memory_proposed proposal_id=%s ungrounded=%s",
                     proposal["id"],
                     ungrounded,
                 )
-                text = MEMORY_PROPOSED_TEXT if tainted else MEMORY_UNGROUNDED_TEXT
-                return ToolResult(text, memory_change=event)
+                return self._proposed_memory(proposal, tainted)
             change = None
             corrected = correction_target(value, view.entries, latest)
             if corrected is not None:
@@ -2773,21 +2964,54 @@ class ToolRegistry:
                 )
         except MemoryError as error:
             raise MemoryToolError(error.code) from None
-        event = self._memory_event(
-            {
-                "type": "saved",
-                "change_id": change["id"],
-                "ops": event_ops(change["ops"]),
-                "undoable": True,
-            }
-        )
         logger.info(
             "agent_memory_saved change_id=%s kind=%s op=%s",
             change["id"],
             kind,
             change["ops"][0]["op"],
         )
-        return ToolResult(MEMORY_SAVED_TEXT, memory_change=event)
+        return self._saved_memory(change)
+
+    def _saved_memory(self, change):
+        """What the model and the page are told of a saved fact."""
+        event = {
+            "type": "saved",
+            "change_id": change["id"],
+            "ops": event_ops(change["ops"]),
+            "undoable": True,
+        }
+        return ToolResult(MEMORY_SAVED_TEXT, memory_change=self._memory_event(event))
+
+    def _proposed_memory(self, proposal, tainted):
+        """What the model and the page are told of a fact the user has to approve."""
+        event = {
+            "type": "proposed",
+            "proposal_id": proposal["id"],
+            "reason": "external_content",
+            "ops": event_ops(proposal["ops"]),
+        }
+        return ToolResult(
+            MEMORY_PROPOSED_TEXT if tainted else MEMORY_UNGROUNDED_TEXT,
+            memory_change=self._memory_event(event),
+        )
+
+    def _known_memory(self, value):
+        """Say that a fact is known, or how this step saved it before it broke off (ADR-259)."""
+        if turn_record.broken_off():
+            changes, proposals = self.memory.of_turn(
+                self.owner, self._memory_source()["turn_id"]
+            )
+            for rows, told in (
+                (changes, self._saved_memory),
+                (proposals, lambda row: self._proposed_memory(row, self.tainted())),
+            ):
+                for row in reversed(rows):
+                    texts = [item["text"] for item in event_ops(row["ops"])]
+                    if is_duplicate(value, [text for text in texts if text]):
+                        logger.info("agent_memory_found_again")
+                        return told(row)
+        logger.info("agent_memory_duplicate")
+        return ToolResult(MEMORY_DUPLICATE_TEXT)
 
     def catalog(self):
         """Return host-owned entries; ``args`` is the decoding schema for that tool's arguments."""

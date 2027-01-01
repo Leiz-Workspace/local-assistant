@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-31
 
-**Trạng thái:** Đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`). Đã đo và thử trong app riêng trước đó. Thử trên app chính cùng ngày: bản quét tự tạo 12 trang, trả lời đúng số tiền và hạn nộp sau 65 giây, có dòng "mới đọc 4/12 trang quét". Chưa đo trên bản quét thật.
+**Trạng thái:** Đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`). Đã đo và thử trong app riêng trước đó. Thử trên app chính cùng ngày: bản quét tự tạo 12 trang, trả lời đúng số tiền và hạn nộp sau 65 giây, có dòng "mới đọc 4/12 trang quét". Đã đo trên bản quét thật (mục 5.1); ba lỗi tìm ra khi đo đã sửa trên nhánh `feat/resume-and-real-files`, chưa nạp.
 
 **Liên quan:** bổ sung [ADR-225](225-proposed-document-ocr-model-eval-006.md) §10 (số trang quét đọc bằng CORE), [ADR-252](252-files-stay-with-the-chat.md) (tệp ở lại cùng hội thoại) và [ADR-222](222-proposed-agentic-file-work.md) §12.6 (chữ ẩn).
 
@@ -72,7 +72,7 @@ Dừng app, đặt lại mã cũ, khởi động. Mã cũ không đọc thư m�
 
 ## 5. Kết quả đo
 
-Đo ngày 31/12/2026 trên app riêng với CORE thật. Các bản quét là tệp tự tạo (công văn, phiếu nhập kho, hóa đơn, hợp đồng dày chữ; bản sạch, bản lệch, bản mờ, trang trống), nên chất lượng trên bản quét thật **chưa được đo**. CORE dùng chung với phiên khác trong phần lớn thời gian.
+Đo ngày 31/12/2026 trên app riêng với CORE thật. Các bản quét là tệp tự tạo (công văn, phiếu nhập kho, hóa đơn, hợp đồng dày chữ; bản sạch, bản lệch, bản mờ, trang trống), nên bảng này không nói gì về bản quét thật; phần đó ở mục 5.1. CORE dùng chung với phiên khác trong phần lớn thời gian.
 
 | Việc đo | Kết quả |
 |---|---|
@@ -97,3 +97,28 @@ Dừng app, đặt lại mã cũ, khởi động. Mã cũ không đọc thư m�
 | Tin nhắn trong chat có cả tệp người dùng gửi và tệp do app tạo (43 câu) | về tệp của người dùng: 10/21 → 21/21 không động vào tệp do app tạo; về tệp do app tạo: 22/22; 16/16 trên câu mới |
 
 Dòng "44 câu" là lỗi khi ghép với ADR-253 mục 37: câu hỏi đóng không biết trong cuộc trò chuyện có tệp người dùng gửi. Nay nó nhận tên các tệp đó, và CORE phải trích lời xin tệp trước khi chọn. Dòng cuối là cùng một lỗi ở câu hỏi về tệp do app tạo: "Trang 5 bạn đọc sai số tiền rồi, xem lại đi" từng bị coi là yêu cầu sửa tệp Word.
+
+### 5.1 Bản quét thật, đo ngày 2027-01-01
+
+17 văn bản công khai của cơ quan nhà nước, 73 trang đã đóng dấu và ký: thông tư, quyết định, công văn, công điện, tờ trình, một quyết định viết tay năm 1975. 13 văn bản có bản chữ gốc để đối chiếu (20.037 từ, 1.629 số). Cột "trước" là lời nhắc và cách ghép trang cũ trên cùng các trang đó.
+
+| Việc đo | Trước | Sau |
+|---|---|---|
+| Từ thiếu hoặc sai | 184 (0,92 %) | 104 (0,52 %) |
+| Số thiếu hoặc sai | 12/1.629 | 8/1.629 |
+| Trang không đọc được | 1 | 0 |
+| Văn bản giữ được chức danh và tên người ký (15 văn bản được xem) | 10 | 15 |
+| Bảng dự toán 63 tỉnh, cộng lại so với dòng "Cộng" | khớp | khớp |
+| Quyết định viết tay (215 từ) | sai 14,4 % | sai 13,5 % |
+
+Ba lỗi của harness lộ ra khi đo và đã sửa:
+
+1. **Mất người ký.** Ở trang cuối, CORE viết xong cột "Nơi nhận" bên trái rồi dừng. Lời nhắc nay nói rõ: viết phần bên trái rồi phần bên phải, tới dòng cuối trang; chức danh và tên người ký nằm trong phần chữ.
+2. **Trang nhiều bảng bị cắt.** CORE viết mỗi bảng hai lần, từng ô trong phần chữ rồi lại thành bảng, nên vượt 4.096 token và cả trang bị bỏ. Lời nhắc nay chỉ cho viết ô trong bảng.
+3. **Bảng hiện hai lần trước model.** Với trang đã đọc từ trước, `without_repeats` bỏ phần chữ lặp lại nguyên văn các ô và đặt bảng vào đúng chỗ. Kiểm trên 17 văn bản: không mất chữ nào.
+
+Lời nhắc này nhạy: nhiều cách viết sửa được lỗi này thì làm hiện lại lỗi kia. Đổi một câu thì phải đọc lại tất cả các trang.
+
+Giới hạn của model, không sửa bằng harness: chữ viết tay; số viết tay trong dấu "công văn đến"; "THỨ TRƯỞNG" đọc thành "THỦ TRƯỞNG" hoặc "THƯ TRƯỞNG"; ngày viết tay 07 đọc thành 01 ở một trang phụ lục.
+
+Hỏi trong chat trên sáu bản quét này sau khi sửa (Auto): người ký đúng 5/5 văn bản, mã HS và tổng theo vùng đúng. Chức danh sai một chỗ do đọc nhầm "THỨ TRƯỞNG". Câu "ba tỉnh nhận nhiều nhất" trên bảng 63 dòng thì Auto trả lời sai dù bảng tới CORE đầy đủ; Balanced và Deep nhận ra nhiều tỉnh cùng nhận 19.200 triệu đồng, nhưng vẫn kèm một dòng thừa. App chỉ tính sẵn tổng, lớn nhất và nhỏ nhất cho CSV và Excel ([ADR-252](252-files-stay-with-the-chat.md) mục 2.7), chưa làm cho bảng trong bản quét.

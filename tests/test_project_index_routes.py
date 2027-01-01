@@ -123,8 +123,11 @@ def test_indexable_file_reads_the_stored_name_only():
 
 
 def test_both_chat_routes_queue_project_files_before_the_turn():
-    for handler in (routes.chat, routes.chat_stream):
-        source = inspect.getsource(handler)
+    # The frames of a streamed turn begin only after its request was validated.
+    streamed = inspect.getsource(routes.turn_frames) + inspect.getsource(
+        routes.turn_events
+    )
+    for source in (inspect.getsource(routes.chat), streamed):
         assert source.count("await queue_project_index(request, owner, body)") == 1
         # After the request is validated and before the answer runs.
         assert source.index("chat_options(") < source.index("queue_project_index")

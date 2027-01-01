@@ -16,6 +16,7 @@ from apps.api.services.files import file_io
 from apps.harness import attachments, chat_tools, document_tools, request_intent, routes
 from apps.harness.page_content import pdf_content
 from apps.harness.picture_description import DescriptionTime
+from src.application.services import turn_record
 from src.application.services.earlier_files import (
     MIN_START_BYTES,
     equal_shares,
@@ -389,12 +390,27 @@ class TurnReads:
         asked = self.asked.get(file.sha256, ())
         if file.kind == "pdf":
             return asked
-        return list(dict.fromkeys([*asked, *self.pages.get(file.sha256, ())]))
+        # Several are read at once: the order they ended in must not shape the text.
+        read = sorted(self.pages.get(file.sha256, ()))
+        return list(dict.fromkeys([*asked, *read]))
 
 
 def store_kind(item):
     """Where the store holds a ``ReadFile``: an edited copy is a file the app made."""
     return "artifacts" if item.copy else "files"
+
+
+def seen_pages(saved, sha256, reads=None):
+    """``saved`` as the turn may use it: in a kept turn without what others read meanwhile.
+
+    A turn that goes on sees the pages it saw at first, and those of ``reads``, which it read
+    itself. Else its next questions would be others than the recorded ones.
+    """
+    if saved is None or turn_record.current() is None:
+        return saved
+    known = turn_record.once(f"pages:{sha256}", lambda: sorted(saved.saved))
+    mine = {} if reads is None else reads.pages.get(sha256, {})
+    return SavedPages(saved.record, {**mine, **saved.only(known).saved})
 
 
 def kept_files(store, jobs, owner, items, reads=None, waiting=None):
@@ -444,6 +460,7 @@ def kept_files(store, jobs, owner, items, reads=None, waiting=None):
             native = [] if read and read >= typed else None
         if not saved.items or native is None:
             continue
+        saved = seen_pages(saved, sha256)
         if reads is not None:
             saved.saved = {**reads.pages.get(sha256, {}), **saved.saved}
         computed = item.copy and copy.computed

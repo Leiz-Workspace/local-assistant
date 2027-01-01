@@ -61,7 +61,8 @@ LOOK_SECONDS = 60.0
 FREE_SECONDS = 20.0
 # How long to wait for the GPU before the CPU does it, and how often to look.
 GPU_WAIT_SECONDS, GPU_LOOK_SECONDS = 120.0, 5.0
-GPU_VRAM_MIB, GPU_RAM_MIB, CPU_RAM_MIB = 5632, 8192, 10240
+# The model takes up to 4034 MiB of the GPU (measured 2027-01-01); the rest is for the desktop.
+GPU_VRAM_MIB, GPU_RAM_MIB, CPU_RAM_MIB = 4608, 8192, 10240
 MAX_NAME_BYTES = 255
 STUB = (
     f"{RECORDING_HEAD}"

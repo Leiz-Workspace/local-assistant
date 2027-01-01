@@ -11,10 +11,12 @@ import io
 import logging
 import re
 from datetime import date, timedelta
+from functools import partial
 from uuid import uuid4
 
 from apps.harness import document_tools, request_intent
 from apps.harness.core_pool import working
+from src.application.services import turn_record
 from src.application.services.file_claim_guard import fold
 from src.application.services.harness_settings import internet_on
 
@@ -153,8 +155,10 @@ async def results(tools, owner, query):
     from apps.harness.chat_tools import ToolCall
 
     try:
-        text, result, _ = await tools.tool_search(
-            owner, ToolCall("search", query), uuid4()
+        text, result, _ = await turn_record.read(
+            "search",
+            query,
+            partial(tools.tool_search, owner, ToolCall("search", query), uuid4()),
         )
     except asyncio.CancelledError:
         raise
