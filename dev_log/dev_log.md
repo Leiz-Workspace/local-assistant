@@ -10577,3 +10577,4 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Nạp:** PR #412 (`12294a78`) merge khi CI xanh, app chính chạy bản này từ 16:58. Thử trên app chính: chat mới hiện 1.268 token, `/calc` và câu hỏi thường trả lời đúng, sáu dịch vụ Google và hai MCP server hiện đúng trạng thái thật.
 - **Lệnh `aevra`** chạy từ bản cài riêng ở `~/.local/lib/aevra`, nên mỗi lần CLI đổi phải cài lại; nạp app chính không cập nhật nó.
 - **Sửa sau đó:** gõ riêng `aevra` trong terminal giờ mở chat, như runbook §14 đã ghi. Trước đó nó chỉ in cách dùng. Trong script, với ống lệnh hoặc `--json`, thiếu lệnh vẫn là lỗi (mã thoát 2).
+- **Ô soạn bỏ hẳn dấu `/`:** khi lệnh đã được nhận ra, ô soạn chỉ còn tên, thẳng lề với chữ thường; nội dung gửi đi vẫn có `/`. Đang gõ dở (`/imag`) thì dấu vẫn hiện.

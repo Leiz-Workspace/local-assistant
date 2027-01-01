@@ -45,6 +45,7 @@ export function bubbleContent({ content = "", skill = null } = {}) {
  * a known command the text is drawn by a layer over it with the same font, width and wrapping, and the
  * textarea keeps the caret, the selection and the input. The layer sets the whole draft in the plain font,
  * so no glyph moves; the styled name lies on top of its own invisible letters (app.css .draft-command).
+ * The slash stays in the draft but is not drawn: both first lines start its width further left.
  */
 export function createDraftLayer(textarea) {
   const text = h("div", { class: "draft-text" });
@@ -67,7 +68,9 @@ export function createDraftLayer(textarea) {
       text.replaceChildren();
       return;
     }
-    text.replaceChildren(h("span", { class: "draft-slash", text: "/" }), h("span", { class: "draft-command", dataset: { name }, text: name }), `${value.slice(name.length + 1)}${END}`);
+    const slash = h("span", { class: "draft-slash", text: "/" });
+    text.replaceChildren(slash, h("span", { class: "draft-command", dataset: { name }, text: name }), `${value.slice(name.length + 1)}${END}`);
+    node.style.setProperty?.("--slash", `${slash.getBoundingClientRect?.().width || 0}px`);
     follow();
   }
 

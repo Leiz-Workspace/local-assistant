@@ -1,6 +1,7 @@
 // A used command or skill is shown by its name, and nothing but the display changes.
 // Run: node --test tests/test_aevra_command_name.mjs
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 
 import { byClass, byTag } from "./aevra_ui_fake_dom.mjs";
@@ -71,6 +72,27 @@ test("the draft layer holds exactly the text of the textarea, and only while a c
   assert.equal(layer.hidden, true);
   assert.equal(layer.textContent, "");
   assert.equal(node.classes().includes("has-command"), false);
+});
+
+test("the slash of a command is not drawn, and both first lines start its width further left", () => {
+  const textarea = h("textarea", {});
+  const { node, sync } = createDraftLayer(textarea);
+  const set = {};
+  node.style.setProperty = (name, value) => { set[name] = value; };
+  const proto = Object.getPrototypeOf(node);
+  const rect = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function width() { return { width: this.classes().includes("draft-slash") ? 5.5 : 99 }; };
+  textarea.value = "/image một con mèo";
+  sync();
+  proto.getBoundingClientRect = rect;
+  assert.equal(set["--slash"], "5.5px");
+  const css = fs.readFileSync(new URL(`${AEVRA}/app.css`, import.meta.url), "utf8");
+  assert.match(css, /\.draft-slash \{ visibility: hidden; \}/);
+  assert.match(css, /\.has-command textarea, \.draft-text \{ text-indent: calc\(-1 \* var\(--slash, 0px\)\); \}/);
+  // The styled name is a block of its own, which would take the indent a second time.
+  assert.match(css, /\.draft-command::before \{[^}]*text-indent: 0;/);
+  // The draft itself keeps the slash.
+  assert.equal(textarea.value, "/image một con mèo");
 });
 
 test("sending a command sends the text with its slash and takes the layer away", () => {
