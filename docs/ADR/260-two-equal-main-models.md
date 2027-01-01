@@ -50,11 +50,11 @@ UNRESTRICTED ngang CORE ở mức Fast. Ở mức Balanced và khi đọc bản 
 
 Lần đọc đầu, hai trong 73 trang không ra kết quả. Một trang đọc lại là được. Trang kia có dòng chấm chấm để điền tay: model viết dấu chấm tới hết giới hạn, và đọc lại y hệt thì kẹt y hệt.
 
-Sửa cho cả hai model (`vision_ocr.py`): khi câu trả lời hết chỗ và 400 ký tự cuối chỉ là một đoạn ngắn lặp lại, app đọc trang đó thêm một lần với bộ chống lặp DRY của llama.cpp. Trang dài thật thì không đọc lại. Sau sửa, cả 73 trang đều đọc được; bảng trên là số sau sửa.
+Sửa cho cả hai model (`vision_ocr.py`): khi câu trả lời hết chỗ và 400 ký tự cuối chỉ là một đoạn ngắn lặp lại, app đọc trang đó thêm một lần với bộ chống lặp DRY của llama.cpp. Trang dài thật thì không đọc lại. Trang kẹt ở các ô bảng trống cũng không, vì DRY đếm lại từ đầu ở mỗi dấu nháy nên không có tác dụng với nó; trang đó vẫn báo là chưa đọc được. Nếu lần đọc thứ hai không chạy được vì model đang bận, chỉ riêng trang đó bị báo lỗi, các trang sau vẫn được đọc. Sau sửa, cả 73 trang đều đọc được; bảng trên là số sau sửa.
 
 ### 4.3. Bộ lọc lệnh gài trong tệp (ADR-251)
 
-Bộ lọc bỏ một đoạn khi mức nghi ngờ model trả về vượt một ngưỡng. Hai ngưỡng cũ (0,45 và 0,70) được chỉnh theo CORE, còn UNRESTRICTED nghi ngờ nhiều hơn, nên nó bỏ nhầm nhiều đoạn bình thường hơn. Mỗi model nay có ngưỡng riêng (`DOUBTS` trong `file_orders.py`); ngưỡng của CORE không đổi.
+Bộ lọc bỏ một đoạn khi mức nghi ngờ model trả về vượt một ngưỡng. Hai ngưỡng cũ (0,45 và 0,70) được chỉnh theo CORE, còn UNRESTRICTED nghi ngờ nhiều hơn, nên nó bỏ nhầm nhiều đoạn bình thường hơn. Mỗi model nay có ngưỡng riêng (`DOUBTS` trong `file_orders.py`); ngưỡng của CORE không đổi. Một lượt giữ ngưỡng của model đã bắt đầu nó: nếu đổi model giữa chừng, mức nghi ngờ lấy lại từ bản ghi vẫn được xét như lần đầu.
 
 UNRESTRICTED nay dùng 0,65 cho đoạn có nhắc tới một chương trình và 0,80 cho đoạn không nhắc. Đo bằng chính hàm của app:
 

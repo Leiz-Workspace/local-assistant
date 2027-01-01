@@ -21,9 +21,13 @@ logger = logging.getLogger(__name__)
 # limit leaves room for a full budget at the measured speed of CORE.
 PAGE_MAX_TOKENS = 4096
 VISION_TIMEOUT_SECONDS = 100
+# The room one page needs in the memory of CORE: its picture, the prompt and a full reply.
+PAGE_TOKENS = 9216
 # A form with dotted lines can make a model write dots until its limit. Such a page is read once
 # more with llama.cpp's DRY sampler, which makes a long repetition unlikely (ADR-260 section 4.2).
 REPEATED_CHARS = 400
+# At these marks DRY starts to count anew, so it does nothing against a row of empty cells.
+DRY_BREAKERS = frozenset('\n:"*')
 UNSTUCK = {
     "dry_multiplier": 0.6,
     "dry_base": 1.75,
@@ -122,16 +126,39 @@ async def _transcription(profile, image_base64, max_tokens, transport, sampling=
 
 
 def _repeats(reply):
-    """Whether a reply ran to its limit by writing one short piece over and over."""
+    """Whether a reply ran to its limit over one short piece that UNSTUCK can break up."""
     try:
         choice = reply["choices"][0]
         tail = choice["message"]["content"][-REPEATED_CHARS:]
         stuck = choice["finish_reason"] == "length" and len(tail) == REPEATED_CHARS
     except (KeyError, IndexError, TypeError):
         return False
-    return stuck and any(
-        tail[size:] == tail[:-size] for size in range(1, REPEATED_CHARS // 4)
-    )
+    sizes = range(1, REPEATED_CHARS // 4)
+    size = next((n for n in sizes if stuck and tail[n:] == tail[:-n]), None)
+    return size is not None and DRY_BREAKERS.isdisjoint(tail[:size])
+
+
+async def _read_again(reply, profile, image_base64, max_tokens, transport):
+    """The second reading of a page that got stuck, or ``reply`` when none came about.
+
+    The page is then the one that failed: a busy CORE here must not stop the pages after it. The
+    first reading gave its room back, and no wait for room can put off the clock of a reading.
+    """
+    room = getattr(transport, "room", None)
+    if room is not None and not await room(PAGE_TOKENS):
+        logger.warning("vision_page_repeats again=False code=no_room")
+        return reply
+    logger.info("vision_page_repeats again=True")
+    try:
+        return await _transcription(
+            profile, image_base64, max_tokens, transport, UNSTUCK
+        )
+    except (httpx.HTTPError, TimeoutError, StoragePolicyError) as error:
+        code = getattr(error, "code", "vision_unavailable")
+        if code != "vision_unavailable":
+            raise
+        logger.warning("vision_page_repeats again=False code=%s", code)
+        return reply
 
 
 async def transcribe_image(
@@ -149,9 +176,8 @@ async def transcribe_image(
         profile = get_model_profile(name)
         reply = await _transcription(profile, image_base64, max_tokens, transport)
         if _repeats(reply):
-            logger.info("vision_page_repeats again=True")
-            reply = await _transcription(
-                profile, image_base64, max_tokens, transport, UNSTUCK
+            reply = await _read_again(
+                reply, profile, image_base64, max_tokens, transport
             )
         if (
             not isinstance(reply, dict)

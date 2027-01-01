@@ -5,7 +5,12 @@ import json
 import httpx
 import pytest
 
-from apps.api.services.vision_ocr import PAGE_MAX_TOKENS, UNSTUCK, transcribe_image
+from apps.api.services.vision_ocr import (
+    PAGE_MAX_TOKENS,
+    PAGE_TOKENS,
+    UNSTUCK,
+    transcribe_image,
+)
 from src.application.services.file_storage_policy import StoragePolicyError
 
 
@@ -128,7 +133,8 @@ async def test_model_failures_are_sanitized(kind):
     ("tail", "asked"),
     [
         (" ." * 400, 2),
-        ('"",\n          ' * 60, 2),
+        # Against a row of empty cells the other way does nothing, so it is not tried.
+        ('"",\n          ' * 60, 1),
         ("".join(f"dòng {n}: {n * 7919}\n" for n in range(80)), 1),
         (" ." * 50, 1),
     ],
@@ -175,6 +181,49 @@ async def test_a_page_that_stays_stuck_is_given_up_after_two_readings():
     with pytest.raises(StoragePolicyError, match="vision_incomplete_result"):
         await transcribe_image("sanitized", transport=httpx.MockTransport(handler))
     assert len(sent) == 2
+
+
+class Busy(httpx.MockTransport):
+    """CORE with a line for its memory; ``free`` says whether room comes in time."""
+
+    def __init__(self, handler, free):
+        super().__init__(handler)
+        self.free, self.rooms = free, []
+
+    async def room(self, tokens):
+        self.rooms.append(tokens)
+        return self.free
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["no_room", "slow", "broken", "another_model"])
+async def test_a_second_reading_that_fails_is_the_fault_of_that_page_alone(failure):
+    """A 503 would stop the pages after it too, and they can be read."""
+    sent, models = [], []
+
+    def handler(request):
+        if request.url.path == "/v1/models":
+            models.append(request)
+            other = failure == "another_model" and len(models) == 2
+            alias = "other" if other else "qwen3.5-9b-core"
+            return httpx.Response(200, json={"data": [{"id": alias}]})
+        sent.append(request)
+        if len(sent) == 2:
+            if failure == "slow":
+                raise httpx.ReadTimeout("slow")
+            return httpx.Response(500)
+        choice = {"finish_reason": "length", "message": {"content": "." * 900}}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    busy = Busy(handler, failure != "no_room")
+    # Another model in its place is no fault of the page.
+    changed = failure == "another_model"
+    code = "vision_model_mismatch" if changed else "vision_incomplete_result"
+    with pytest.raises(StoragePolicyError, match=code) as raised:
+        await transcribe_image("sanitized", transport=busy)
+    assert raised.value.status_code == (503 if changed else 502)
+    assert busy.rooms == [PAGE_TOKENS]
+    assert len(sent) == (1 if failure in ("no_room", "another_model") else 2)
 
 
 def vision_backend(alias, seen):

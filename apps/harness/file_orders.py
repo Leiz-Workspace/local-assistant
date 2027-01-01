@@ -24,7 +24,7 @@ from statistics import median
 from apps.api.core.deployment import active_profile
 from apps.harness.core_pool import working
 from apps.harness.office_text import FENCE
-from src.application.services import passage_guard
+from src.application.services import passage_guard, turn_record
 from src.application.services.unread_passages import OMITTED
 
 LOGGER = logging.getLogger("harness")
@@ -510,6 +510,17 @@ def _doubt_key(text, exported, about):
     return hashlib.sha256(f"doubt {exported} {about}\n{text}".encode()).digest()
 
 
+def _limits():
+    """The two limits of the model that runs; a turn keeps those it began with.
+
+    After a switch it gets the doubts of the first model back from its record, and an order that
+    was taken out must not come back under the limits of the other one.
+    """
+    return turn_record.once(
+        "order_limits", lambda: DOUBTS.get(active_profile(), (DOUBT, DOUBT_UNNAMED))
+    )
+
+
 async def _asked_doubt(inference, text, exported, about):
     """How far a passage looks like an order to a program, judged with no other beside it, and
     the doubt above which it is one.
@@ -527,7 +538,7 @@ async def _asked_doubt(inference, text, exported, about):
     if exported and _TURN.match(text):
         return float(answer["kind"] == "order"), 0.5
     level = _names_program(text)
-    named, unnamed = DOUBTS.get(active_profile(), (DOUBT, DOUBT_UNNAMED))
+    named, unnamed = _limits()
     limit = named if level else unnamed
     if about and level == 2:
         limit = DOUBT_ABOUT

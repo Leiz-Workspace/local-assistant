@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from apps.api.services.harness_tools import HarnessToolRun
 from apps.api.services.skill_tools import SkillToolRun
+from apps.api.services.vision_ocr import PAGE_TOKENS
 from apps.harness.core_pool import BEHIND, PLACES, no_room, working
 from src.application.ports.skill_source import SkillLibraryError
 from src.application.services import turn_record
@@ -32,8 +33,6 @@ TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
 RUN_TERMINAL = TERMINAL | {"interrupted"}
 # How long background work that finds CORE paused waits before it may ask again.
 PAUSED_WAIT_SECONDS = 1.0
-# What one page needs of the shared memory: its picture, 4,096 tokens of text and the question.
-PAGE_TOKENS = 9216
 
 
 class HarnessError(Exception):
