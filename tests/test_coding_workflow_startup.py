@@ -102,6 +102,7 @@ async def test_explicit_live_workflow_initialization_creates_no_approval_or_mode
     )
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @pytest.mark.asyncio
 async def test_unrestricted_profile_refuses_coding_workflows(
     workflow_service, monkeypatch, caplog

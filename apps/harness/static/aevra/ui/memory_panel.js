@@ -135,7 +135,7 @@ function summaryCard() {
     h("p", { class: "muted", role: "status", text: summaryMeta(summary, data.entries.length) }),
     h("div", { class: "button-row" },
       h("button", { type: "button", class: "secondary", dataset: { focus: "summary-regenerate" }, disabled: !data.autoSaveAvailable || running || busy, text: "Tạo lại tóm tắt", on: { click: regenerate } })),
-    data.autoSaveAvailable ? null : h("p", { class: "muted", text: "Tóm tắt chỉ được tạo trên stack core." }));
+    data.autoSaveAvailable ? null : h("p", { class: "muted", text: "Model đang chạy không tạo được tóm tắt." }));
 }
 
 async function regenerate() {
@@ -174,7 +174,7 @@ function memoryCard() {
     memoryRow ? h("p", { class: "status-row" }, h("span", { class: `dot ${memoryRow.tone}`, "aria-hidden": "true" }), h("span", { class: "muted", text: memoryRow.text })) : null,
     toggle("Dùng bộ nhớ", "Aevra đọc các ghi nhớ này trong mọi cuộc trò chuyện", settings.use_memory, busy, "use-memory",
       (value) => act(() => client.setSettings({ use_memory: value, auto_save: settings.auto_save }), { success: value ? "Đã bật Dùng bộ nhớ." : "Đã tắt Dùng bộ nhớ.", focusKey: "use-memory" })),
-    toggle("Tự lưu", data.autoSaveAvailable ? "Aevra tự ghi nhớ điều bạn nói về bản thân; bạn có thể hoàn tác" : "Aevra tự ghi nhớ điều bạn nói về bản thân (chỉ trên stack core); bạn có thể hoàn tác",
+    toggle("Tự lưu", data.autoSaveAvailable ? "Aevra tự ghi nhớ điều bạn nói về bản thân; bạn có thể hoàn tác" : "Aevra tự ghi nhớ điều bạn nói về bản thân (model đang chạy không tự ghi được); bạn có thể hoàn tác",
       settings.auto_save, busy, "auto-save",
       (value) => act(() => client.setSettings({ use_memory: settings.use_memory, auto_save: value }), { success: value ? "Đã bật Tự lưu." : "Đã tắt Tự lưu.", focusKey: "auto-save" })),
     proposalsSection(),

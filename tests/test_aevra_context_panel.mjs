@@ -40,7 +40,7 @@ const SUMMARY = { version: 3, prompt_sha256: "a".repeat(64), model_id: "core", c
 
 function snapshot(over = {}) {
   return {
-    conversationId: CONV, title: "Kế hoạch quý", readOnly: false, busy: false, profileCore: true,
+    conversationId: CONV, title: "Kế hoạch quý", readOnly: false, busy: false, mainModel: true,
     usage: usage(), usageState: "idle", usageError: null, decision: null,
     // The shipped default since ADR-208 Amendment 1: auto (about 85%), no pending reason.
     threshold: { value: "auto", scope: "global", ratio: 0.85, isDefault: true }, defaultReason: null,

@@ -32,6 +32,7 @@ async def test_enabled_explanations_require_live_workspace(
         await initialize_workspace_explanations(workspace)
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @pytest.mark.asyncio
 async def test_unrestricted_profile_refuses_explanations(
     source_workspace, monkeypatch, caplog

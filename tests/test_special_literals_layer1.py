@@ -1181,7 +1181,7 @@ DIRECT_CORE_SENDERS = {
     ("apps/api/services/llama_gateway.py", "LlamaGateway._count_input_tokens"),
     ("apps/api/services/llama_gateway.py", "LlamaGateway._select_auto_preset"),
     ("apps/api/services/llama_gateway.py", "LlamaGateway.complete"),
-    ("apps/api/services/vision_ocr.py", "transcribe_image"),
+    ("apps/api/services/vision_ocr.py", "_transcription"),
     ("apps/harness/inference.py", "ProductInference.complete"),
     ("apps/harness/inference.py", "ProductInference.stream"),
     ("apps/harness/summarizer.py", "GatewaySummarizer.generate"),

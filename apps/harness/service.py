@@ -11,9 +11,11 @@ from uuid import UUID, uuid4
 
 from apps.api.services.harness_tools import HarnessToolRun
 from apps.api.services.skill_tools import SkillToolRun
+from apps.api.services.vision_ocr import PAGE_TOKENS
 from apps.harness.core_pool import BEHIND, PLACES, no_room, working
 from src.application.ports.skill_source import SkillLibraryError
 from src.application.services import turn_record
+from src.application.services.main_profiles import main_profile
 from src.application.services.mcp_adapter import canonical
 from src.application.services.skill_contract import SkillError, SkillRegistry
 from src.infrastructure.harness_history import HistoryError
@@ -31,8 +33,6 @@ TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
 RUN_TERMINAL = TERMINAL | {"interrupted"}
 # How long background work that finds CORE paused waits before it may ask again.
 PAUSED_WAIT_SECONDS = 1.0
-# What one page needs of the shared memory: its picture, 4,096 tokens of text and the question.
-PAGE_TOKENS = 9216
 
 
 class HarnessError(Exception):
@@ -582,8 +582,8 @@ class ProductHarness:
 
     @property
     def tools_authorized(self):
-        """Tool authority stays with the literal core profile, whatever AEVRA_PROFILE selects."""
-        return self.profile == "core"
+        """Whether the running model is a main one (ADR-260); any other profile answers text only."""
+        return main_profile(self.profile)
 
     def resolve_skill(self, owner, workspace_id, scope, name):
         """Load one explicitly selected SKILL.md skill (ADR-210 §6.5); raises SkillLibraryError."""

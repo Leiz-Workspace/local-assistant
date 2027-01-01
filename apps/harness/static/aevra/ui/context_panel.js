@@ -41,7 +41,7 @@ export const COMPACT_BLOCKED_TEXT = Object.freeze({
   busy: "Đợi câu trả lời hiện tại xong rồi tóm tắt.",
   read_only: "Hội thoại thuộc stack khác nên chỉ xem được.",
   nothing: "Chưa có cặp hỏi/đáp nào mới để tóm tắt.",
-  profile: "Chỉ tóm tắt được khi stack CORE đang chạy.",
+  profile: "Model đang chạy không tóm tắt được hội thoại.",
 });
 const CANCEL_CODES = new Set(["cancelled", "aborted", "stopped", "compact_cancelled"]);
 

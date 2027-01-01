@@ -159,7 +159,7 @@ Conversations live in the browser's IndexedDB. They stay on this device unless i
 - Messages over 1.5 MB, projects, summaries and unsent drafts stay in the browser. The server keeps at most 5 000 chats and 2 GiB per account, unencrypted, in a folder only the app's user can read.
 - While it is on, deleting a chat deletes it on the server and on the other devices too. A chat that another device went on with, and this one has not received, stays.
 - The chats of one browser belong to one account. What another account writes there is marked `by` and stays in the browser; the server refuses a mismatch with `409 chat_account_changed`. To move the saving to another account: export, delete all history, turn it on, import.
-- Only the core stack opens the store. On another stack `/chats/list` answers `on: null` and the page leaves the switch as it is.
+- Both main models open the same store (ADR-260). A profile that is not a main model does not: there `/chats/list` answers `on: null` and the page leaves the switch as it is.
 
 Settings › Internet và tệp (ADR-248) holds two choices for the whole installation, kept on the server and read on every call: "Cho Aevra ra mạng" and "Giữ tệp đã tải lên" (`GET`/`PUT /api/v1/harness/settings`). Only a session of the owner may change them; a session opened with an API key sees them disabled.
 

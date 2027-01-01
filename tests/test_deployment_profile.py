@@ -47,13 +47,14 @@ def test_unset_means_core(monkeypatch):
 
 
 def test_unrestricted_is_accepted(monkeypatch):
-    """The exact configured name selects the unrestricted profile and its testing status."""
+    """The exact configured name selects the unrestricted profile, approved like core."""
     select(monkeypatch, "unrestricted")
     assert active_profile() == "unrestricted"
     model = active_model()
     assert model["profile"] == "unrestricted"
     assert model["model_id"] == "qwen3.5-9b-unrestricted"
-    assert model["status"] == "testing"
+    assert model["status"] == "approved"
+    assert verify_deployment() == {"profile": "unrestricted", "status": "approved"}
 
 
 @pytest.mark.parametrize(
@@ -125,6 +126,7 @@ def test_core_verifies_and_logs_selection(monkeypatch, caplog):
     assert "deployment_testing_profile_allowed" not in caplog.text
 
 
+@pytest.mark.usefixtures("unrestricted_on_trial")
 def test_testing_profile_requires_the_opt_in(monkeypatch, caplog):
     """status: testing needs AEVRA_ALLOW_TESTING_PROFILE=1 exactly."""
     caplog.set_level(logging.INFO)
@@ -299,6 +301,7 @@ def test_model_base_url_keeps_the_loopback_validation(monkeypatch, value):
         verify_deployment()
 
 
+@pytest.mark.usefixtures("unrestricted_on_trial")
 @pytest.mark.parametrize(
     "value,allow,code",
     [
@@ -317,6 +320,7 @@ def test_api_lifespan_fails_closed(auth_settings, monkeypatch, value, allow, cod
             pass
 
 
+@pytest.mark.usefixtures("unrestricted_on_trial")
 @pytest.mark.parametrize(
     "value,allow,code",
     [
@@ -351,7 +355,7 @@ def test_harness_lifespan_fails_closed_before_the_base_lifespan(
 
 @pytest.mark.parametrize(
     "value,profile,status",
-    [(None, "core", "approved"), ("unrestricted", "unrestricted", "testing")],
+    [(None, "core", "approved"), ("unrestricted", "unrestricted", "approved")],
 )
 def test_harness_lifespan_binds_the_verified_profile(
     auth_settings, monkeypatch, value, profile, status
@@ -365,4 +369,4 @@ def test_harness_lifespan_binds_the_verified_profile(
         product = app.state.product_harness
         assert (product.profile, product.model_status) == (profile, status)
         assert product.inference.profile == profile
-        assert product.tools_authorized is (profile == "core")
+        assert product.tools_authorized

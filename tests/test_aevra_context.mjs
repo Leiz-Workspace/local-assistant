@@ -453,14 +453,14 @@ test("nothing left to summarize sends the turn as it is", async () => {
 
 // --- the controller the Context panel codes against (ADR-208 §5.8) ---
 
-function harness({ path = pathOf(3, { current: false }), conversation = { id: CONV, title: "Hội thoại", preset: "auto" }, settings = { autoCompact: "off", autoCompactChosen: true, strategy: "evidence-first", preset: "auto" }, records = [], profileCore = true, readOnly = false, busy = false, usageReply = usage(), compactReply = covering(1), saveError = null, newConversation = undefined } = {}) {
+function harness({ path = pathOf(3, { current: false }), conversation = { id: CONV, title: "Hội thoại", preset: "auto" }, settings = { autoCompact: "off", autoCompactChosen: true, strategy: "evidence-first", preset: "auto" }, records = [], mainModel = true, readOnly = false, busy = false, usageReply = usage(), compactReply = covering(1), saveError = null, newConversation = undefined } = {}) {
   const log = { reserved: [], usage: [], compact: [], saved: [], deleted: [], toasts: [], settings: [], conversations: [], busy: [], changes: 0 };
   const stored = [...records];
   const view = { conversation, path, busy, readOnly };
   const controller = createContextController();
   controller.bind({
     getState: () => (view.conversation ? view : null),
-    profileCore: () => profileCore,
+    mainModel: () => mainModel,
     settings,
     updateSettings: (patch) => {
       log.settings.push(patch);
@@ -540,7 +540,7 @@ test("without a conversation nothing can be compacted; the shipped default is au
 
 test("compactNow blocks with a reason: read only, profile, busy, nothing", async () => {
   assert.equal(harness({ readOnly: true }).controller.snapshot().compactBlockedReason, "read_only");
-  assert.equal(harness({ profileCore: false }).controller.snapshot().compactBlockedReason, "profile");
+  assert.equal(harness({ mainModel: false }).controller.snapshot().compactBlockedReason, "profile");
   assert.equal(harness({ busy: true }).controller.snapshot().compactBlockedReason, "busy");
   const empty = harness({ path: [message("u0", "user", "x"), message("a0", "assistant", "", { status: "error" })] });
   assert.equal(empty.controller.snapshot().compactBlockedReason, "nothing");
@@ -861,7 +861,7 @@ test("prepareSend auto-compacts over the threshold and toasts a failure", async 
   assert.deepEqual(fallback.request.compact, { summary: null, covered_pairs: 0 });
   assert.deepEqual(failing.log.toasts.at(-1), [compactFailureText("mô tả compact_timeout"), "error"]);
   // Off the core profile no compaction runs.
-  const other = harness({ path, settings: { ...on }, profileCore: false, usageReply: usage({ untrimmed_tokens: 18000 }) });
+  const other = harness({ path, settings: { ...on }, mainModel: false, usageReply: usage({ untrimmed_tokens: 18000 }) });
   await other.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path, system: "", maxBytes: 1e9, signal: new AbortController().signal });
   assert.equal(other.log.usage.length, 0);
 });
@@ -988,7 +988,7 @@ test("prepareSend survives a store failure and sends without a summary", async (
   const path = pathOf(2);
   const { controller } = harness({ path });
   const broken = createContextController();
-  broken.bind({ getState: () => null, profileCore: () => true, settings: { autoCompact: "off" }, listCompacts: async () => { throw new Error("broken"); }, deleteCompacts: async () => {}, toast: () => {} });
+  broken.bind({ getState: () => null, mainModel: () => true, settings: { autoCompact: "off" }, listCompacts: async () => { throw new Error("broken"); }, deleteCompacts: async () => {}, toast: () => {} });
   const sent = await broken.prepareSend({ conversation: { id: CONV }, path, system: "", maxBytes: 1e9, signal: new AbortController().signal });
   assert.equal(sent.record, null);
   assert.equal(sent.request.compact, null);
@@ -1077,7 +1077,7 @@ test("the size of the tools is learned once after the page loads, never in a bus
   assert.equal(await controller.learnTools(), false);
   assert.equal(log.usage.length, 1);
 
-  const other = harness({ profileCore: false });
+  const other = harness({ mainModel: false });
   assert.equal(await other.controller.learnTools(), false);
   const failing = harness({ usageReply: new Error("x") });
   assert.equal(await failing.controller.learnTools(), false);

@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 
 from apps.harness.routes import HarnessRoute, owner_service
 from apps.harness.service import HarnessError
+from src.application.services.main_profiles import main_profile
 from src.application.services.memory_extractor import event_ops
 from src.application.services.memory_policy import MemoryError
 
@@ -145,7 +146,7 @@ async def regenerate_memory_summary(request: Request):
     owner, service = await owner_service(request)
     memory_store(request)
     jobs = memory_jobs(request)
-    if jobs is None or service.profile != "core":
+    if jobs is None or not main_profile(service.profile):
         raise HarnessError("memory_summary_unavailable", 409)
     jobs.request_summary(owner)
     LOGGER.info("memory_summary_requested owner_id=%s", owner)

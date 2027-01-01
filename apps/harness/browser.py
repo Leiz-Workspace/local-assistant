@@ -37,6 +37,7 @@ from apps.harness.routes import ClosingStreamingResponse
 from apps.harness.service import CorePausedError
 from apps.branding.identity import brand_index, resource
 from src.application.services import switches
+from src.application.services.main_profiles import main_profile
 from src.application.services.special_literals import (
     SpecialLiteralsStale,
     require_current_binding,
@@ -281,8 +282,8 @@ CORE_PROXY_PATHS = (
 
 
 def full_core():
-    """Honour the full llama UI compatibility mode only while the literal core profile is active."""
-    return FULL_CORE and active_profile() == "core"
+    """Honour the full llama UI compatibility mode only while a main model is active."""
+    return FULL_CORE and main_profile(active_profile())
 
 
 async def proxy_core(request, path):

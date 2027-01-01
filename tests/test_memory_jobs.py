@@ -713,6 +713,7 @@ async def test_the_summary_follows_changes_after_the_delay(setup):
     assert "Ghi chú số 2" in call["messages"][1]["content"]
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @pytest.mark.asyncio
 async def test_no_summary_runs_outside_the_core_profile(setup):
     # The regenerate route refuses non-core stacks; changes must not schedule one there either.

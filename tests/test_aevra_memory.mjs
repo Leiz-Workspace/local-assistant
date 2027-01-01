@@ -751,7 +751,7 @@ test("a server without a memory store says so, and regenerate is disabled off th
   const regenerate = find(plain, (node) => node.dataset.focus === "summary-regenerate")[0];
   assert.equal(regenerate.disabled, true);
   assert.match(texts(plain), /Chưa có tóm tắt \(cần ít nhất 3 ghi nhớ\)/);
-  assert.match(texts(plain), /chỉ được tạo trên stack core/);
+  assert.match(texts(plain), /Model đang chạy không tạo được tóm tắt/);
   closeMemoryPanel();
 });
 

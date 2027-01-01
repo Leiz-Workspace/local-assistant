@@ -160,8 +160,8 @@ export function clockText(ms) {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-/** The global banner while CORE is not serving, or null. */
-export function gpuBanner(state) {
+/** The global banner while CORE is not serving, or null; `profile` is the stack that runs. */
+export function gpuBanner(state, profile = "core") {
   if (!corePaused(state)) return null;
   const kind = kindLabel(state.jobKind);
   const back = clockText(state.expectedEnd);
@@ -173,7 +173,7 @@ export function gpuBanner(state) {
     case "failed":
       return {
         tone: "error",
-        text: "CORE không khởi động lại được sau tác vụ GPU nên chat vẫn tạm dừng. Trên máy chủ, chạy stacks/bin/aevra-stack llama-resume core (hoặc down rồi up stack).",
+        text: `CORE không khởi động lại được sau tác vụ GPU nên chat vẫn tạm dừng. Trên máy chủ, chạy stacks/bin/aevra-stack llama-resume ${profile} (hoặc down rồi up stack).`,
       };
     default:
       return {

@@ -26,7 +26,7 @@ models:
     quantization: Q6_K
     mmproj_path: models/unrestricted/qwen3.5-9b/mmproj-Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-BF16.gguf
     sha256: c0ba7beb68fd3fe47891bd549486d38dcf62d00817296ea314ad37017f5a4986
-    status: testing
+    status: approved
 
     inference:
       engine: llama.cpp

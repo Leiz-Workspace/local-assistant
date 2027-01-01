@@ -560,7 +560,7 @@ const NEW_CHAT = "new";
 /**
  * The controller the Context panel, the chat view and the composer read (ADR-208 §5.8). `bind(deps)`
  * connects it to the page:
- *   getState() -> {conversation, path, busy, readOnly} | null; profileCore() -> boolean;
+ *   getState() -> {conversation, path, busy, readOnly} | null; mainModel() -> boolean;
  *   settings, updateSettings(patch), updateConversation(id, patch);
  *   listCompacts, saveCompact, deleteCompacts; usage(body, {signal}); compactStream(body, {signal, onStatus});
  *   system(conversation) -> string; maxBytes(system, attachments) -> number; getDraft() -> {text} | null;
@@ -626,7 +626,7 @@ export function createContextController() {
     const conversation = conversationOf(view);
     if (!COMPACT_ENABLED || !conversation) return "no_conversation";
     if (view.readOnly) return "read_only";
-    if (!deps.profileCore?.()) return "profile";
+    if (!deps.mainModel?.()) return "profile";
     if (view.busy || state.compacting) return "busy";
     const record = shownRecord(pathOf(view));
     return sendablePairs(pathOf(view), { after: record?.boundaryId ?? null }).length ? null : "nothing";
@@ -652,7 +652,7 @@ export function createContextController() {
       title: conversation?.title ?? "",
       readOnly: Boolean(view?.readOnly),
       busy: Boolean(view?.busy || state.compacting),
-      profileCore: Boolean(deps?.profileCore?.()),
+      mainModel: Boolean(deps?.mainModel?.()),
       usage: own || last?.context?.usage || null,
       // The last measurement of this chat, without the fallback to the numbers of its last answer.
       measured: own,
@@ -972,7 +972,7 @@ export function createContextController() {
       if (conversation.id === state.convId) reload();
     }
     const build = (item) => requestFor(path, { record: item, threshold: level, system, maxBytes });
-    if (!COMPACT_ENABLED || level.value === "off" || !deps.profileCore?.()) return { record, request: build(record), threshold: level, failed: null };
+    if (!COMPACT_ENABLED || level.value === "off" || !deps.mainModel?.()) return { record, request: build(record), threshold: level, failed: null };
     stopMeasuring();
     let started = false;
     try {
@@ -1053,7 +1053,7 @@ export function createContextController() {
     },
     /** Measure once after the page loads, so that the ring counts the tools before its popover was opened. */
     async learnTools() {
-      if (state.catalog || !deps?.profileCore?.() || current()?.busy) return false;
+      if (state.catalog || !deps?.mainModel?.() || current()?.busy) return false;
       await refreshUsage({ catalog: true });
       return Boolean(state.catalog);
     },

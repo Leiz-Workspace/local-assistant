@@ -68,6 +68,7 @@ def loop_service(**changes):
     return SimpleNamespace(**{**parts, **changes})
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 def test_unrestricted_profile_answers_plain_turns_without_the_loop(
     auth_settings, tmp_path, monkeypatch
 ):

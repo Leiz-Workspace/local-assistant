@@ -14,7 +14,7 @@ import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
 import { canOpenInApp, desktopBridge, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
-import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, earlierChatRows, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, readMessages, saveAnswer, saveCompact, saveConversation, saveMessages, saveProject, saveTurn, searchMessages, storage, unfinishedOwners, validProfile, watchConversations } from "./store.js";
+import { MAIN_PROFILES, deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, earlierChatRows, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, readMessages, saveAnswer, saveCompact, saveConversation, saveMessages, saveProject, saveTurn, searchMessages, storage, unfinishedOwners, validProfile, watchConversations } from "./store.js";
 import { EVERYWHERE, deletesEverywhere, sessionBegan, startSync, syncOn, syncSoon } from "./sync.js";
 import { CORE_WAITING, IMAGE_EDIT_TOOL, attachEdited, convertedName, mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
 import * as turns from "./turns.js";
@@ -62,7 +62,7 @@ const state = {
 // The status chip reports the web session and the active model's readiness (true, false or null when not known yet).
 const connection = { web: false, core: null, profile: null };
 // The active stack profile from /status. Both stacks share this browser's conversations (same origin), so new
-// conversations are stamped with it and conversations of another profile open read-only (ADR-201).
+// conversations are stamped with it; the main models share them all (ADR-260).
 let stackProfile = null;
 // The stack switch this page requested or found running ({id, target}), until it finishes (ADR-205).
 let switching = null;
@@ -79,7 +79,7 @@ loadSettings();
 const title = h("h1", { id: "title", tabindex: "-1", text: "Aevra" });
 const subtitle = h("p", { id: "subtitle", text: "Local assistant" });
 const statusChip = h("span", { class: "status-chip", role: "status" });
-// Visible whenever the stack serves a non-core or testing profile (ADR-201 D2).
+// Visible whenever the stack serves a profile that is not one of the main models (ADR-260).
 const profileChip = h("span", { class: "profile-badge", hidden: true });
 const conversationMenu = h("button", { type: "button", class: "icon-button", title: "Thao tác hội thoại", "aria-label": "Thao tác hội thoại", "aria-haspopup": "menu", hidden: true }, icon("more"));
 const menuButton = h("button", { type: "button", class: "icon-button mobile-only", title: "Mở thanh bên", "aria-label": "Mở thanh bên", "aria-controls": "sidebar", "aria-expanded": "false" }, icon("sidebar"));
@@ -241,7 +241,7 @@ contextController.bind({
     const conversation = state.active.conversation;
     return { conversation, path: activePath(), busy: isBusy(conversation.id), readOnly: Boolean(profileLock(conversation, stackProfile)) };
   },
-  profileCore: () => stackProfile === "core",
+  mainModel: () => MAIN_PROFILES.includes(stackProfile),
   settings,
   updateSettings,
   updateConversation: (id, patch) => updateConversation(id, patch),
@@ -2696,7 +2696,7 @@ function applyGpuState(next) {
 }
 
 function renderGpu() {
-  const banner = gpuBanner(gpuState);
+  const banner = gpuBanner(gpuState, stackProfile || "core");
   const cards = gpuState.enabled ? visibleJobs(gpuState) : [];
   gpuStrip.hidden = !banner && !cards.length;
   const nodes = [];

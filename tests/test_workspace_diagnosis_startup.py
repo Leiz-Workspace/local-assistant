@@ -89,6 +89,7 @@ def test_actual_later_startup_failure_drains_all_workspace_dependents(
     )
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @pytest.mark.asyncio
 async def test_diagnosis_is_refused_under_unrestricted(
     source_workspace, monkeypatch, caplog

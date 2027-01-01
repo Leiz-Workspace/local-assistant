@@ -27,12 +27,14 @@ import pytest
 from fastapi import FastAPI
 from PIL import Image
 
+from apps.api.core import deployment
 from apps.api.core.model_config import get_model_profile
 from apps.harness import (
     attachments,
     chat_text_file,
     document_tools,
     file_orders,
+    inference,
     main,
     page_jobs,
     turn_pages,
@@ -77,7 +79,6 @@ def office_files():
     return made
 
 
-MODEL = get_model_profile("core")["model_id"]
 OFFICE = office_files()
 
 
@@ -119,6 +120,7 @@ class World:
         self.digest = principals[0]["token_sha256"]
         self.turn_id, self.chat_id = str(uuid4()), str(uuid4())
         self.ran, self.asked, self.prompts = [], [], []
+        self.model = get_model_profile("core")["model_id"]
         # (how the copy was taken, its folder), while the first run goes on.
         self.taken, self.watching = [], False
         self.google = gmail_reply(
@@ -138,7 +140,7 @@ class World:
         if path == HEALTH:
             return httpx.Response(200)
         if path == "/v1/models":
-            return httpx.Response(200, json={"data": [{"id": MODEL}]})
+            return httpx.Response(200, json={"data": [{"id": self.model}]})
         if path not in (CHAT, COUNT) or BEHIND.get():
             return httpx.Response(404)
         sent = json.loads(request.content)
@@ -726,6 +728,35 @@ async def test_with_another_prompt_what_was_made_is_not_made_again(world, monkey
         ended = [row["t"] for row in rows if row["r"] == "done"]
         due = {name for name, door in world.kind.ran.items() if door not in ended}
         assert set(again.ran) == due, label
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("world", ["word", "memory", "scan", "google"], indirect=True)
+async def test_the_other_main_model_goes_on_from_what_is_there(world, monkeypatch):
+    """The stack was switched between the runs: no step that was done is asked again (ADR-260)."""
+    first = await world.first()
+    monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
+    deployment.reset_for_tests()
+    world.model = get_model_profile("unrestricted")["model_id"]
+
+    class Other(inference.LlamaGateway):
+        """The scripted gateway, under the name of the other model."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.model_id = world.model
+
+    monkeypatch.setattr(inference, "LlamaGateway", Other)
+    for label, folder in world.taken:
+        rows = rows_in(world, folder)
+        world.restore(folder)
+        again = await world.resumed()
+        where = (label, len(rows))
+        assert again.shown == first.shown, where
+        assert (again.files, again.memories) == (first.files, first.memories), where
+        assert asked_the_rest(world, first, again, rows), where
+        named = {json.loads(sent)["model"] for sent in world.prompts}
+        assert named <= {world.model}, where
 
 
 @pytest.mark.asyncio

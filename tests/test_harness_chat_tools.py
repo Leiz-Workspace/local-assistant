@@ -218,6 +218,7 @@ def test_bad_tool_arguments_are_refused_before_admission(product_client, content
     assert inference.calls == []
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 def test_unrestricted_profile_cannot_run_chat_tools(
     auth_settings, tmp_path, monkeypatch
 ):
