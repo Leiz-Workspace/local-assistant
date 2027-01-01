@@ -190,6 +190,7 @@ def test_expired_empty_and_full_proposals(events_client):
 # --- summary and feed parameters ----------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 def test_summary_regeneration_is_queued_on_core_only(events_client):
     client, settings = events_client
     response = client.post(

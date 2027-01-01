@@ -7,7 +7,9 @@ Aevra runs as one of two stacks. Only one can run at a time: there is one 16 GB 
 | Stack | Model (`configs/models.yaml`) | Tools | Document input | Voice |
 |---|---|---|---|---|
 | `aevra-core-stack` | `qwen3.5-9b-core` | existing core tool gates (ADR-181) | native PDF text, plus scanned pages and images through CORE vision | dictation and read-aloud |
-| `aevra-unrestricted-stack` | `qwen3.5-9b-unrestricted` (`status: testing`) | none (`tools_not_authorized_for_profile`) | native PDF text only (D3) | dictation and read-aloud |
+| `aevra-unrestricted-stack` | `qwen3.5-9b-unrestricted` | the same as core (ADR-260) | the same as core | dictation and read-aloud |
+
+Both are main models: they have the same powers and share chats, files, memory and unfinished answers (ADR-260). Switch whenever you like; only the model that answers changes. Data that an older version left in `<AEVRA_STATE_DIR>/aevra-unrestricted-stack/harness*` is no longer read: while the app is stopped, copy what you want to keep into the core directory and delete the rest.
 
 Each stack has two parts:
 - **llama** runs in Compose as the container `aevra-llama` (same name in both stacks): llama.cpp at commit 5c8854fd8 on `127.0.0.1:8080` with the B4 flags (D6) and the projector. It uses host networking, so no port is published.
@@ -39,11 +41,11 @@ Never start, stop or switch a stack with plain `docker compose` or `systemctl`. 
 | `stacks/bin/aevra-stack`, `scripts/aevra_stack.py` | yes | the guard |
 | `~/.config/aevra/stacks/stack.env` | **no** | owner paths, uid and gid (non-secret), mode 0600 |
 | `<AEVRA_SECRETS_DIR>/common.env` | **no** | app secrets, switches and settings, mode 0600, outside the repo |
-| `<AEVRA_STATE_DIR>/<stack>/harness/` | **no** | per-stack chat history (`ASSISTANT_HARNESS_STATE_DIR`) |
+| `<AEVRA_STATE_DIR>/<stack>/harness/` | **no** | chat history (`ASSISTANT_HARNESS_STATE_DIR`); both stacks use the one of `aevra-core-stack` (ADR-260), and so they do for the four rows below |
 | `<AEVRA_STATE_DIR>/<stack>/harness-pages/` | **no** | private text read from the scanned pages and pictures of kept files, the transcripts of recordings (ADR-257) and the notes on long files (ADR-256), mode 0700, made by the app beside `harness/`. Back it up, move it or erase it together with `harness/`. Deleted while the app is stopped, pages and notes are read again, but **the transcripts are lost for good**: the sound is not kept. After a rollback it stays on disk and the older code never cleans it |
 | `<AEVRA_STATE_DIR>/<stack>/harness-turns/` | **no** | answers that are still being written (ADR-259, section 8.6), mode 0700, made by the app beside `harness/`. It may be deleted while the app is stopped |
 | `<AEVRA_STATE_DIR>/<stack>/harness-media/` | **no** | sent recordings and videos (ADR-257), mode 0700, made by the app beside `harness/`: `uploads/` holds files that are still arriving, `<owner>/<digest>/` those being heard. It may be deleted while the app is stopped; a recording that was not finished is then told as not heard. An ordinary document needs 2 GiB that stay free, a larger file 45 GiB. `--no-voice` turns recordings off: new ones are refused with `media_unavailable`, and those not finished wait for a start with voice |
-| `<AEVRA_STATE_DIR>/<stack>/harness-chats/` | **no** | conversations that people save on the server (ADR-255), one `<account>/chats.db` each, directory 0700, file 0600. **Sensitive: whole conversations, not encrypted.** Only the core stack opens it, and an account has a file only after it turned the switch on in a browser. Back it up, move it or erase it together with `harness/`, while the app is stopped. Without a file the browsers turn the saving off and keep the chats they have |
+| `<AEVRA_STATE_DIR>/<stack>/harness-chats/` | **no** | conversations that people save on the server (ADR-255), one `<account>/chats.db` each, directory 0700, file 0600. **Sensitive: whole conversations, not encrypted.** The app of either main model opens it, and an account has a file only after it turned the switch on in a browser. Back it up, move it or erase it together with `harness/`, while the app is stopped. Without a file the browsers turn the saving off and keep the chats they have |
 | `<AEVRA_STATE_DIR>/<stack>/voice/manifest.json` | **no** | written by the guard at each start |
 | `<AEVRA_STATE_DIR>/<stack>/attachment-spool/` | **no** | raw PDF/image uploads (up to 50 MiB) while they are extracted (`ASSISTANT_ATTACHMENTS_SPOOL_DIR`); each file is unlinked from the start, so the directory stays empty. The app refuses an upload with `attachment_spool_full` (507) when less than 2 GiB would stay free after it |
 | `$XDG_RUNTIME_DIR/aevra-app-<stack>.env` | **no** | the unit's EnvironmentFile, mode 0600; it exists only while `systemd-run` starts the unit and is deleted right after |
@@ -349,7 +351,7 @@ A stack started by the earlier guard still runs the `aevra-app` container. The n
 ### 6.3 What `up` does, in order
 
 1. Takes the flock on `${XDG_RUNTIME_DIR}/aevra-stack.lock`, then runs the preflight.
-2. Creates `<AEVRA_STATE_DIR>/<stack>/{harness,voice,attachment-spool}` with mode 0700.
+2. Creates `<AEVRA_STATE_DIR>/aevra-core-stack/{harness,attachment-spool}` and `<AEVRA_STATE_DIR>/<stack>/voice` with mode 0700.
 3. Runs `scripts/voice_manifest.py --purpose product` on the host (D4: full hash now, stat signatures per Prepare).
 4. Runs `docker compose up --detach --wait --remove-orphans aevra-llama` with `AEVRA_CTX_SIZE` set to the checked context size (section 15), which waits for `/health` = 200 (start period 300 s, timeout 600 s).
 5. Reads free VRAM. Voice is on either way. Below 5632 MiB the log shows `aevra_stack_dictation_waits reason=vram_low free_mib=…`: reading aloud and spoken clips work, and dictation works as soon as enough VRAM is free when it is used, without a restart (ADR-201 §5). If the GPU cannot be read, the app starts with `ASSISTANT_VOICE_ENABLED=0` and `ASSISTANT_VOICE_OFF_REASON=gpu_unknown`.
@@ -365,9 +367,9 @@ If any step after the manifest fails or is interrupted (Ctrl-C or SIGTERM), the 
 **The app environment** is exactly what the container had, nothing inherited beyond four variables:
 - from the caller: `HOME`, `PATH`, `XDG_RUNTIME_DIR` and `LANG` (default `C.UTF-8`);
 - the validated `common.env` keys;
-- `AEVRA_PROFILE=<stack>`, plus `AEVRA_ALLOW_TESTING_PROFILE=1` for a `status: testing` profile (unrestricted, D2);
+- `AEVRA_PROFILE=<stack>`, plus `AEVRA_ALLOW_TESTING_PROFILE=1` for a `status: testing` profile (none today);
 - `AEVRA_MODEL_BASE_URL=http://127.0.0.1:8080`, the profile's own loopback URL. `AEVRA_CORE_BASE_URL` is never set;
-- `ASSISTANT_HARNESS_STATE_DIR=<state>/<stack>/harness`, `ASSISTANT_AUTH_FILE=<AEVRA_PRINCIPALS_FILE>`, `ASSISTANT_WEB_AUTO_SESSION` (from `AEVRA_WEB_AUTO_SESSION`, default 1), `ASSISTANT_ATTACHMENTS_SPOOL_DIR=<state>/<stack>/attachment-spool` (on disk, so a 50 MiB upload never sits in the RAM-backed `TMPDIR`);
+- `ASSISTANT_HARNESS_STATE_DIR=<state>/aevra-core-stack/harness` for both stacks (ADR-260), `ASSISTANT_AUTH_FILE=<AEVRA_PRINCIPALS_FILE>`, `ASSISTANT_WEB_AUTO_SESSION` (from `AEVRA_WEB_AUTO_SESSION`, default 1), `ASSISTANT_ATTACHMENTS_SPOOL_DIR=<state>/aevra-core-stack/attachment-spool` (on disk, so a 50 MiB upload never sits in the RAM-backed `TMPDIR`);
 - `ASSISTANT_VOICE_ENABLED`, `ASSISTANT_VOICE_OFF_REASON`, `ASSISTANT_VOICE_PURPOSE=personal_local_product`, `ASSISTANT_VOICE_MANIFEST=<state>/<stack>/voice/manifest.json`;
 - `WEB_CONCURRENCY=1`, `TMPDIR=/dev/shm` (the voice runtime requires it) and `PYTHONDONTWRITEBYTECODE=1`.
 
@@ -396,9 +398,7 @@ aevra-shell switch unrestricted                          # launcher; `aevra-shel
   - the journal shows the `aevra_stack_switch from=… to=… state=… code=… restored=…` line.
 - The two-step manual form still works: `stacks/bin/aevra-stack down core`, then `up unrestricted`.
 
-The unrestricted app gets `AEVRA_ALLOW_TESTING_PROFILE=1` (D2) and logs `deployment_profile_selected profile=unrestricted status=testing`. The UI shows "UNRESTRICTED · testing" with "không có quyền công cụ".
-
-Chat history is per stack. A conversation from the other profile returns 409 `profile_not_active`. The desktop app and the CLI need no change when you switch: both talk to `127.0.0.1:7090`.
+Either app logs `deployment_profile_selected profile=<profile> status=approved`. Chats, files, memory and settings are the same after a switch, and any chat can go on (ADR-260). The old `/api/v1/chat` and conversation routes still answer 409 `profile_not_active` for a stored conversation of the other profile. The desktop app and the CLI need no change when you switch: both talk to `127.0.0.1:7090`.
 
 ## 8. Stopping
 
@@ -610,7 +610,7 @@ An answer asked from the web page runs without its page and is kept in `<AEVRA_S
 
 - `down` and `up` no longer lose an unfinished answer, if `up` comes within 24 hours. After a crash the app does not start by itself (`Restart=no`); the answer waits for the next `up`.
 - `down` may take longer: up to 20 s for open streams and 15 s to put the turns away. The unit allows 60 s.
-- **Stacks keep their own turns.** An answer of `core` waits while `unrestricted` runs.
+- **The two stacks share their turns** (ADR-260). An answer that was broken off by a switch goes on with the model that runs now.
 - Each account has one folder, each answer one file (`.jsonl` while it is written, `.done` for at most 6 hours after that). They hold questions and results of tools: treat them like chats. The folder may be deleted while the app is stopped; only unfinished answers are lost.
 - **Before an update:** nothing to do. A changed prompt makes CORE answer that step again; an answer that can no longer go on ends with `turn_changed` and shows the files it had made.
 - `/status` shows "Làm tiếp câu trả lời sau khi gián đoạn". It is off when the folder cannot be opened; answers then live in their stream as before.
@@ -753,7 +753,7 @@ The existing `docker-compose.yaml`, `docker-compose.web.yaml` and `docker/aevra-
 All guard lines start with `aevra_stack_`:
 - `refused code=…`
 - `up stack=… profile=… voice=on|off reason=… app_unit=… port=7090 context_size=…`
-- `features stack=… enabled=…` and `feature_inactive stack=… key=ASSISTANT_WORKSPACE_CODING reason=profile_not_supported` (with `--features`; the unrestricted app leaves the coding tools off, so one `common.env` serves both stacks)
+- `features stack=… enabled=…` (with `--features`; one `common.env` serves both stacks)
 - `switches_without_effect stack=… keys=…` (a warning that names the old lines that change nothing, section 2.1)
 - `user_linger_off linger=no|unknown effect=app_unit_stops_at_logout fix=…` (a warning from `preflight` and `up`, never a refusal; section 2, user lingering)
 - `dictation_waits stack=… reason=vram_low free_mib=… required_mib=…` (a warning; voice stays on) and `voice_disabled … reason=gpu_unknown`
@@ -777,7 +777,6 @@ None of the following has been measured with the native app yet:
 - Dictation and read-aloud latency.
 - B4 prefill and decode compared with native CORE.
 - A real scanned Vietnamese PDF. Made scans were measured on 2026-12-31 (ADR-254 section 5).
-- The unrestricted stack's VRAM.
 - That uv forwards SIGTERM so the app's voice shutdown is clean. The first `down` after the cut-over reports `voice=` from the journal.
 
 ## 15. Context size and the ladder (prepared, not applied)

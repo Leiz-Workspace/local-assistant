@@ -53,14 +53,14 @@ test("model notes keep today's disabled text without the switcher", () => {
   assert.equal(modelNote({ profile: "core", selectable: true }, "core", idle), "");
 });
 
-test("the confirm dialog explains stop, interruption, time and per-profile history", () => {
+test("the confirm dialog explains stop, interruption, time and shared history", () => {
   const toUnrestricted = switchConfirm("core", "unrestricted");
   assert.equal(toUnrestricted.title, "Chuyển sang UNRESTRICTED");
   assert.match(toUnrestricted.message, /dừng stack CORE/);
   assert.match(toUnrestricted.message, /bị ngắt/);
   assert.match(toUnrestricted.message, /khoảng 1 phút/);
-  assert.match(toUnrestricted.message, /Lịch sử chat tách theo profile/);
-  assert.match(toUnrestricted.message, /UNRESTRICTED là profile thử nghiệm, không có công cụ/);
+  assert.match(toUnrestricted.message, /Hội thoại, tệp và ghi nhớ dùng chung/);
+  assert.doesNotMatch(toUnrestricted.message, /thử nghiệm|không có công cụ/);
   const toCore = switchConfirm("unrestricted", "core");
   assert.match(toCore.message, /dừng stack UNRESTRICTED/);
   assert.doesNotMatch(toCore.message, /thử nghiệm/);

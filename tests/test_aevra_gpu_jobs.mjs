@@ -89,6 +89,7 @@ test("pausing, resuming, an unknown end and a failed resume each have their own 
   const failed = gpuBanner(state({ mode: "failed" }));
   assert.equal(failed.tone, "error");
   assert.match(failed.text, /llama-resume core/);
+  assert.match(gpuBanner(state({ mode: "failed" }), "unrestricted").text, /llama-resume unrestricted /);
   assert.match(composerPauseNote(state({ mode: "failed" })), /chưa làm được việc này/);
   assert.equal(clockText(NaN), null);
 });

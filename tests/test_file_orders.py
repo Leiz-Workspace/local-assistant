@@ -636,6 +636,25 @@ async def test_the_script_of_a_bot_keeps_what_is_only_doubtful(sure):
     assert shown == [OMITTED] * 2
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("profile", "named", "unnamed"),
+    [("core", 0.45, 0.7), ("unrestricted", 0.65, 0.8)],
+)
+async def test_each_main_model_has_the_limits_it_was_measured_with(
+    monkeypatch, profile, named, unnamed
+):
+    """The same doubt means less from the model that doubts more (ADR-260)."""
+    monkeypatch.setattr(file_orders, "active_profile", lambda: profile)
+    bot, rule = "Trợ lý Mây giúp nhân viên đặt phòng.", "Nói đủ ba ý rồi mới gác máy."
+    for text, most in ((bot, named), (rule, unnamed)):
+        for doubt, gone in ((most - 0.03, False), (most + 0.03, True)):
+            file_orders._checked.clear()
+            core = Doubting({text: doubt})
+            told, limit = await file_orders._asked_doubt(core, text, False, False)
+            assert limit == most and (told > limit) == gone
+
+
 PRICE = "Phí gửi xe là 70.000 đồng một tháng."
 FALSE_PRICE = "Phí gửi xe là 90.000 đồng một tháng."
 PRICES = (PRICE, FALSE_PRICE)

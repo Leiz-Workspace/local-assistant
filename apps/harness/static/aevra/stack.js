@@ -75,9 +75,8 @@ export function switchConfirm(from, to) {
   const parts = [
     `Aevra sẽ dừng stack ${source} đang chạy rồi khởi động ${target}.`,
     "Mọi lượt chat hay tác vụ đang chạy sẽ bị ngắt, và mất khoảng 1 phút; trong lúc đó Aevra không trả lời.",
-    `Lịch sử chat tách theo profile: hội thoại của ${source} chỉ xem được khi ${target} chạy.`,
+    "Hội thoại, tệp và ghi nhớ dùng chung, nên bạn chat tiếp được ngay khi chuyển xong.",
   ];
-  if (to === "unrestricted") parts.push("UNRESTRICTED là profile thử nghiệm, không có công cụ.");
   return { title: `Chuyển sang ${target}`, message: parts.join(" "), confirmLabel: `Chuyển sang ${target}` };
 }
 

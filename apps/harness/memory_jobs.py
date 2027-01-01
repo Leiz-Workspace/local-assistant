@@ -19,6 +19,7 @@ from apps.harness.core_pool import working
 from apps.harness.inference import IncompleteCompletion
 from apps.harness.service import AdmissionBusy, AdmissionPreempted, HarnessError
 from src.application.services.harness_memory import MAX_ENTRIES, MAX_ENTRIES_BYTES
+from src.application.services.main_profiles import main_profile
 from src.application.services.memory_extractor import (
     MAX_OUTPUT_TOKENS as EXTRACT_TOKENS,
     PARTS_OUTPUT_TOKENS,
@@ -240,8 +241,8 @@ class MemoryJobs:
         )
 
     def _summaries_enabled(self) -> bool:
-        """Summaries, like the extractor, use only the core stack's CORE slot."""
-        return getattr(self.service, "profile", None) == "core"
+        """Summaries, like the extractor, run only on a main model."""
+        return main_profile(getattr(self.service, "profile", None))
 
     def entries_changed(self, owner, revision) -> None:
         """Store on_change callback: debounce a summary regeneration."""

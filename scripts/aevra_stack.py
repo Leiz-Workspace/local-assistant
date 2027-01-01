@@ -50,6 +50,8 @@ def load_switches(project=PROJECT):
 
 switches = load_switches()
 STACKS = {"core": "aevra-core-stack", "unrestricted": "aevra-unrestricted-stack"}
+# The directory both main models keep chats, files and memory in (ADR-260).
+SHARED_STATE = STACKS["core"]
 LLAMA, APP = "aevra-llama", "aevra-app"
 # APP stays a reserved container name: a stack started before option A still has an app container.
 CONTAINERS = (LLAMA, APP)
@@ -1706,9 +1708,15 @@ class Guard:
         return self.project / "stacks" / STACKS[stack] / "compose.yaml"
 
     def state(self, stack):
-        """Return the per-stack harness, voice and upload spool directories."""
-        root = self.settings.state_dir / STACKS[stack]
-        return root / "harness", root / "voice", root / "attachment-spool"
+        """Return the harness, voice and upload spool directories of a stack.
+
+        The main models share the harness and spool directories (ADR-260): chats, files, memory and
+        unfinished answers are the same whichever of them runs. Only one stack runs at a time. The
+        voice manifest stays with its stack.
+        """
+        shared = self.settings.state_dir / SHARED_STATE
+        voice = self.settings.state_dir / STACKS[stack] / "voice"
+        return shared / "harness", voice, shared / "attachment-spool"
 
     def measurement_lock_path(self, stack):
         """Return the stack's measurement lock file, which a benchmark runner creates."""
@@ -2044,13 +2052,6 @@ class Guard:
             refusals.extend(self.check_harness_state(stack))
         if self.host.port_free(SEARXNG_PORT):
             refusals.append(Refusal("searxng_unavailable", {"port": SEARXNG_PORT}))
-        if common.get(switches.WORKSPACE_CODING) == "1" and stack != "core":
-            # The app starts and leaves it off (ADR-201 2.6); a shared common.env is fine.
-            LOGGER.warning(
-                "aevra_stack_feature_inactive stack=%s key=%s reason=profile_not_supported",
-                STACKS[stack],
-                switches.WORKSPACE_CODING,
-            )
         if not refusals:
             LOGGER.info(
                 "aevra_stack_features stack=%s enabled=%s",

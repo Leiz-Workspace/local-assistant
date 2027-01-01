@@ -4,6 +4,8 @@
 
 **Status:** Accepted by the owner for implementation (2026-11-30, "Activate both"). On 2026-11-30 the owner approved every recommended default in §9 ("Approve all"): D1 (a), D2, D3 off, D4 stat-signature cache, D5 cut-over, D6 B4 flags.
 
+**Amended 2027-01-02 (ADR-260):** the owner approved unrestricted as a main model equal to core. D2 and D3, the text-only limits of that stack and its separate state directory no longer apply. The guard, the two stacks and the rule of one stack at a time stay.
+
 **Amended 2026-11-30 (option A):** the stacks keep llama in Compose, and the guard runs the Aevra app natively on the host as a systemd user unit instead of the `aevra-app` container. Inside the container the bwrap sandbox cannot work on this host, so voice and PDF/image extraction failed there. The owner asked that the desktop app, the CLI and the web all have every feature. §2.4, §2.5, §4 and §9 D1 record the change; D1 (a) is superseded.
 
 **Scope:** `ai/` (Aevra / Local Assistant): harness, voice, document input, container images and compose stacks.

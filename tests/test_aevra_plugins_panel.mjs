@@ -320,6 +320,16 @@ test("Thêm explains how an MCP server is added today, with the real script and 
   for (const option of ["--git-repo", "--fs-root", "--out", "--check"]) assert.ok(text.includes(option) && script.includes(`"${option}"`), option);
 });
 
+test("the MCP steps restart the main model that runs, not always core", async () => {
+  const page = await open({ "GET /status": { ...STATUS, profile: "unrestricted" }, "GET /connectors/google/status": DISCONNECTED });
+  byClass(page.root, "plugin-add")[0].click();
+  page.menus[0][2].onSelect();
+  await settle();
+  const text = page.dialogs[0].body.textContent;
+  for (const step of ["preflight", "down", "up"]) assert.ok(text.includes(`aevra-stack ${step} unrestricted`), step);
+  assert.ok(!text.includes("aevra-stack up core"));
+});
+
 test("MCP servers that cannot be shown are a row of the owner's plugins that says why", () => {
   const [hidden] = mcpEntries({ state: { tone: "off", text: "x" }, views: [], note: { kind: "hidden", label: "Không xem được", text: "thuộc về tài khoản owner khác" } });
   assert.deepEqual([hidden.mine, hidden.retry, hidden.text], [true, false, "thuộc về tài khoản owner khác"]);

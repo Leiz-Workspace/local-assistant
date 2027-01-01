@@ -27,6 +27,7 @@ from apps.harness.page_jobs import (
 )
 from apps.harness.request_intent import both_ends
 from apps.harness.service import AdmissionBusy, AdmissionPreempted
+from src.application.services.main_profiles import main_profile
 
 LOGGER = logging.getLogger(__name__)
 # How often the store is looked at when nothing was left to do.
@@ -157,8 +158,8 @@ class ChatRecords:
         self._faults, self._left = {}, set()
 
     def start(self):
-        """Start the worker; like the memory jobs it uses only the CORE of the core stack."""
-        if self._worker is None and self.service.profile == "core":
+        """Start the worker; like the memory jobs it runs only on a main model."""
+        if self._worker is None and main_profile(self.service.profile):
             self._worker = asyncio.create_task(self._run(), name="chat-records")
             LOGGER.info("chat_records_started")
 

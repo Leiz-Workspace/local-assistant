@@ -219,6 +219,7 @@ def test_a_failed_sweep_leaves_the_store_open(tmp_path, monkeypatch, caplog):
     assert "product_page_sweep_failed error=OSError" in caplog.text
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 def test_without_vision_saved_pages_are_served_but_none_is_read(
     auth_settings, tmp_path, monkeypatch
 ):

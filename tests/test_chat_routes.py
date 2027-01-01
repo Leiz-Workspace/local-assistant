@@ -339,10 +339,11 @@ def test_a_message_with_ten_files_fits_and_more_than_two_megabytes_does_not(app)
     assert response.status_code == 413 and code(response) == "request_limit"
 
 
-def test_another_stack_keeps_no_chats_and_is_not_taken_for_a_deleted_store(
+@pytest.mark.usefixtures("text_only_unrestricted")
+def test_a_text_only_profile_keeps_no_chats_and_is_not_taken_for_a_deleted_store(
     auth_settings, tmp_path, monkeypatch
 ):
-    """Its state directory is another one, so a second store would start there."""
+    """Its state directory may be another one, so a second store would start there."""
     monkeypatch.setenv("AEVRA_PROFILE", "unrestricted")
     monkeypatch.setenv("AEVRA_ALLOW_TESTING_PROFILE", "1")
     with state_client(tmp_path) as client:

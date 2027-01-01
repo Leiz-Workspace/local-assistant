@@ -45,6 +45,7 @@ from src.application.ports.inference import InferenceFailure
 from src.application.services.compact_summary import CompactError, SummaryV3
 from src.application.services.context_reduction import ContextError
 from src.application.services.context_stubs import StubError, filter_rows
+from src.application.services.main_profiles import main_profile
 from src.application.services.special_literals import (
     SpecialLiteralsStale,
     require_current_binding,
@@ -315,7 +316,9 @@ async def context_compact(body: CompactInput, request: Request):
         acquired = False
         loop = asyncio.get_running_loop()
         try:
-            if service.profile != "core" or not hasattr(service.inference, "compact"):
+            if not main_profile(service.profile) or not hasattr(
+                service.inference, "compact"
+            ):
                 code = "compact_unavailable_for_profile"
                 LOGGER.warning(
                     "context_compact_failed owner_id=%s code=%s", owner, code

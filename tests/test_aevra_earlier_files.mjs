@@ -409,7 +409,7 @@ test("the Context panel counts the edited copy", async () => {
   const controller = createContextController();
   const bodies = [];
   const path = [user([file("chi.csv", "gạo", ID(1))]), { ...assistant, artifacts: [{ id: ID(2), name: "chi - bản sửa.csv" }] }];
-  controller.bind({ getState: () => ({ conversation: { id: "a" }, path }), profileCore: () => true, settings: { preset: "deep", strategy: "evidence-first" }, listCompacts: async () => [], usage: async (body) => { bodies.push(body); return {}; }, system: () => "", maxBytes: () => 200000, getDraft: () => ({ text: "tổng?" }), now: () => 0, setTimer: (run) => run(), clearTimer: () => {} });
+  controller.bind({ getState: () => ({ conversation: { id: "a" }, path }), mainModel: () => true, settings: { preset: "deep", strategy: "evidence-first" }, listCompacts: async () => [], usage: async (body) => { bodies.push(body); return {}; }, system: () => "", maxBytes: () => 200000, getDraft: () => ({ text: "tổng?" }), now: () => 0, setTimer: (run) => run(), clearTimer: () => {} });
   await controller.refreshUsage();
   assert.deepEqual(bodies[0].conversation_artifact_ids, [ID(2)]);
 });

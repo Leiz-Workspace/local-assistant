@@ -233,17 +233,17 @@ export function matchesQuery(entry, query) {
 
 // --- the page ---------------------------------------------------------------------------------------
 
-const MCP_STEPS = [
+const mcpSteps = (profile) => [
   ["Trong thư mục mã nguồn của Aevra, sinh tệp cấu hình; bỏ tùy chọn bạn không cần:", "uv run --no-sync python scripts/mcp_config.py \\\n  --git-repo ~/kho-git --fs-root ~/thu-muc \\\n  --out ~/.config/aevra/mcp.json --check"],
   ["Thêm đường dẫn đầy đủ của tệp đó vào ~/.config/aevra/stacks/common.env:", "ASSISTANT_MCP_CONFIG_FILE=/home/ten-ban/.config/aevra/mcp.json"],
-  ["Kiểm tra rồi khởi động lại Aevra; chat tạm dừng trong lúc này:", "stacks/bin/aevra-stack preflight core --features\nstacks/bin/aevra-stack down core\nstacks/bin/aevra-stack up core"],
+  ["Kiểm tra rồi khởi động lại Aevra; chat tạm dừng trong lúc này:", `stacks/bin/aevra-stack preflight ${profile} --features\nstacks/bin/aevra-stack down ${profile}\nstacks/bin/aevra-stack up ${profile}`],
 ];
 
 /** How the owner adds an MCP server today: there is no button for it, so the dialog says the real steps. */
-function mcpGuide(note) {
+function mcpGuide(note, profile) {
   return h("div", { class: "plugin-detail" },
     h("p", { text: `${note ? `${note} ` : ""}Trang này chưa thêm MCP server được. Chủ máy thêm trên chính máy chạy Aevra, bằng ba bước:` }),
-    h("ol", { class: "plugin-steps" }, MCP_STEPS.map(([text, command]) => h("li", {}, h("p", { text }), h("pre", { class: "raw", text: command })))),
+    h("ol", { class: "plugin-steps" }, mcpSteps(profile).map(([text, command]) => h("li", {}, h("p", { text }), h("pre", { class: "raw", text: command })))),
     h("p", { class: "muted", text: "Có sẵn hai server chỉ đọc: kho mã git và thư mục trên máy. Muốn gỡ, xóa dòng ASSISTANT_MCP_CONFIG_FILE rồi khởi động lại." }));
 }
 
@@ -395,7 +395,7 @@ export async function renderPluginsPanel(root, current = () => true, { confirm =
     go("#/panel/skills");
   };
 
-  const openGuide = (key) => openDetail(key, "Thêm MCP server", mcpGuide(mcp?.note?.kind === "none" ? mcp.note.text : ""));
+  const openGuide = (key) => openDetail(key, "Thêm MCP server", mcpGuide(mcp?.note?.kind === "none" ? mcp.note.text : "", status.profile || "core"));
 
   function open(entry) {
     if (entry.kind === "google") return openGoogle(entry);

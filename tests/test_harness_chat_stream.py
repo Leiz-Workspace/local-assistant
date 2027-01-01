@@ -699,10 +699,10 @@ def test_models_lists_profiles_and_reports_loaded_alias(auth_settings, tmp_path)
         "selectable": True,
         "loaded": True,
         "online": True,
-        "reason": "Approved CORE profile used by Aevra.",
+        "reason": "Main model of Aevra (CORE).",
     }
     assert other["profile"] == "unrestricted" and other["selectable"] is False
-    assert other["loaded"] is False and other["status"] == "testing"
+    assert other["loaded"] is False and other["status"] == "approved"
     assert "aevra-shell switcher" in other["reason"]
     assert backend.payloads == []
 
@@ -1096,11 +1096,8 @@ def test_models_follows_the_deployment_profile(
     assert rows[active]["selectable"] is True and rows[active]["loaded"] is True
     assert rows[other]["selectable"] is False and rows[other]["loaded"] is False
     assert "aevra-shell switcher" in rows[other]["reason"]
-    if active == "unrestricted":
-        assert rows[active]["status"] == "testing"
-        assert "no tool authority" in rows[active]["reason"]
-    else:
-        assert rows[active]["reason"] == "Approved CORE profile used by Aevra."
+    assert {row["status"] for row in rows.values()} == {"approved"}
+    assert rows[active]["reason"].startswith("Main model of Aevra")
     assert f"active={active} online=True active_loaded=True" in caplog.text
     assert "core_loaded" not in caplog.text
 

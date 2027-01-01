@@ -6,6 +6,7 @@ import logging
 import httpx
 
 from apps.api.services.llama_gateway import LlamaGateway
+from src.application.services.main_profiles import main_profile
 from src.application.ports.inference import CompletionResult, InferenceFailure
 from src.application.services.coding_workflow import SYSTEM, resolve_candidate
 from src.infrastructure.inference.reasoning_profile import ReasoningProfileAdapter
@@ -88,7 +89,7 @@ def target_too_long(content):
 class CodingRequest(ReasoningProfileAdapter):
     """Reuse spent-request, native identity, exact-content and joined HTTP ownership for one trusted utility-repair message snapshot."""
 
-    def __init__(self, messages, *, endpoint=None, transport=None):
+    def __init__(self, messages, *, profile="core", endpoint=None, transport=None):
         """Snapshot only the established two-message coding contract and reject caller-added roles or oversized inputs."""
         if (
             type(messages) is not list
@@ -111,7 +112,7 @@ class CodingRequest(ReasoningProfileAdapter):
         self.messages = json.loads(json.dumps(messages))
         self.messages[0]["content"] += CONTRACT
         super().__init__(
-            profile="core",
+            profile=profile,
             schema=SCHEMA,
             endpoint=endpoint,
             transport=transport,
@@ -144,7 +145,7 @@ class CodingReasoningAdapter:
     async def complete(self, *, profile, messages, preset, temperature, max_tokens):
         """Count the exact thinking prompt, make one native request and preserve its original complete JSON without repair or retry."""
         if (
-            profile != "core"
+            not main_profile(profile)
             or preset != self._mode
             or type(temperature) not in (int, float)
             or temperature != 0
@@ -156,7 +157,10 @@ class CodingReasoningAdapter:
             )
         try:
             attempt = self._request_class(
-                messages, endpoint=self.endpoint, transport=self.transport
+                messages,
+                profile=profile,
+                endpoint=self.endpoint,
+                transport=self.transport,
             )
             self.last_attempt = attempt
             gateway = LlamaGateway(
@@ -208,9 +212,11 @@ class CodingReasoningAdapter:
 class CodingRequestV2(CodingRequest):
     """Preserve the first-mode contract while explicitly reserving1536reasoning tokens within the original2048token workflow upper bound."""
 
-    def __init__(self, messages, *, endpoint=None, transport=None):
+    def __init__(self, messages, *, profile="core", endpoint=None, transport=None):
         """Bind a separately named bounded hypothesis without mutating first-mode schemas, source messages or default configuration."""
-        super().__init__(messages, endpoint=endpoint, transport=transport)
+        super().__init__(
+            messages, profile=profile, endpoint=endpoint, transport=transport
+        )
         self.messages[0]["content"] += FOCUS
         self.max_tokens = 2048
         logger.info("coding_reasoning_v2_request_bound total=2048 reasoning=1536")

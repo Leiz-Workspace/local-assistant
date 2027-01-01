@@ -288,6 +288,7 @@ from src.application.services.review_output_contract import (
 )
 from src.application.ports.media_generation import GenerationRequest
 from src.application.services.courtesy import may_be_courtesy, only_courtesy
+from src.application.services.main_profiles import main_profile
 from src.application.services.web_search_policy import WebSearchError
 from src.application.services.workspace_intent import workspace_intent
 from apps.api.services.workspace_tools import WorkspaceToolRun
@@ -1113,7 +1114,7 @@ def memory_capability(app, service, owner):
     """Report the harness memory store chat reads (ADR-207 §6.5), with entry counts only."""
     store = getattr(app.state, "memory_store", None)
     available = (
-        service.profile == "core"
+        main_profile(service.profile)
         and getattr(app.state, "memory_jobs", None) is not None
     )
     if store is None:
@@ -2390,7 +2391,7 @@ async def status(request: Request):
         profile=service.profile,
         model_status=service.model_status,
         tools_authorized=service.tools_authorized,
-        coding_reasoning=service.profile == "core",
+        coding_reasoning=main_profile(service.profile),
         persistence="metadata-only" if service.history is not None else "process-local",
         history_healthy=not service.history_broken,
         raw_results_persisted=False,
@@ -4253,10 +4254,10 @@ def schedule_memory(request, service, owner, body, call, agent=None):
     """Hand a completed turn to the memory extractor (ADR-207 §7.2); never fails the turn.
 
     Called after the admission release. Only a user turn that is not an explicit /tool turn,
-    on the core profile, is scheduled; the jobs check the owner's settings and the gate.
+    on a main profile, is scheduled; the jobs check the owner's settings and the gate.
     """
     jobs = getattr(request.app.state, "memory_jobs", None)
-    if jobs is None or call is not None or service.profile != "core":
+    if jobs is None or call is not None or not main_profile(service.profile):
         return
     messages = [message.model_dump() for message in body.messages]
     text = latest_user_text(messages)
@@ -4785,8 +4786,8 @@ async def run_agent_registry(
             outside_texts(body),
             memory_intent(latest),
             (latest, previous_user_text(messages)),
-            # schedule_memory hands this turn to the extractor only on core with jobs.
-            extractor=jobs is not None and service.profile == "core",
+            # schedule_memory hands this turn to the extractor only on a main profile with jobs.
+            extractor=jobs is not None and main_profile(service.profile),
         ),
         memory_events=None if jobs is None else jobs.publish,
         # calc may follow a completed read only when that message asks to compute.
@@ -6457,7 +6458,7 @@ STREAM_MESSAGES = {
     "compact_invalid_output": "The model returned an invalid summary.",
     "compact_none_verified": "No summary note could be verified.",
     "compact_timeout": "The summary took too long and was stopped.",
-    "compact_unavailable_for_profile": "Summaries are available only on the core profile.",
+    "compact_unavailable_for_profile": "Summaries are available only on a main model.",
     "context_usage_busy": "A context usage request is already running.",
     "context_usage_superseded": "A newer context usage request replaced this one.",
     # ADR-259: a kept turn that could not be taken up again.
@@ -7084,8 +7085,8 @@ def error_frame(code):
 MODELS_PROBE_SECONDS = 1.5
 MODELS_RESPONSE_BYTES = 65536
 MODEL_REASONS = {
-    "core": "Approved CORE profile used by Aevra.",
-    "unrestricted": "Testing profile active in this stack; it has no tool authority.",
+    "core": "Main model of Aevra (CORE).",
+    "unrestricted": "Main model of Aevra, equal to CORE (ADR-260).",
     "other": "Switching profiles stops this stack and starts the other one; the owner requests it through the aevra-shell switcher or aevra stack switch.",
 }
 

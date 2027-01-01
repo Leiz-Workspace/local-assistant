@@ -25,6 +25,7 @@ from src.application.services.harness_memory import (
     SCHEMA_VERSION,
     MemoryError,
 )
+from src.application.services.main_profiles import main_profile
 from src.application.services.memory_policy import KINDS, MAX_ENTRY_CHARS
 from src.application.services.memory_prompt import render_memory
 
@@ -84,8 +85,8 @@ def memory_jobs(request):
 
 
 def auto_save_available(request, service) -> bool:
-    """The extractor runs only on the core profile with memory jobs composed."""
-    return service.profile == "core" and memory_jobs(request) is not None
+    """The extractor runs only on a main profile with memory jobs composed."""
+    return main_profile(service.profile) and memory_jobs(request) is not None
 
 
 def require_store(request):

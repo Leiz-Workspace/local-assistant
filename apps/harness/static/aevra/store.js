@@ -202,9 +202,10 @@ export function newId() {
 
 /*
  * Both stacks serve the web on the same origin, so this database is shared between profiles (ADR-201).
- * New conversations carry the profile of the stack that created them; one from another profile opens
- * read-only and can only be forked into the active profile.
+ * New conversations carry the profile of the stack that created them. The main models share every
+ * conversation (ADR-260); with any other profile on either side it opens read-only and can only be forked.
  */
+export const MAIN_PROFILES = Object.freeze(["core", "unrestricted"]);
 export const LEGACY_PROFILE = "core";
 const PROFILE = /^[a-z][a-z0-9_-]{0,31}$/;
 
@@ -219,13 +220,14 @@ export function conversationProfile(conversation) {
 
 /**
  * Whether a conversation may be written under the active stack profile: null when it may, or
- * { owner, active } when it belongs to another profile. An unknown active profile locks nothing here;
+ * { owner, active } when it belongs to another profile and not both are main models. An unknown active profile locks nothing here;
  * callers that write must first make sure the active profile is known.
  */
 export function profileLock(conversation, active) {
   if (!conversation || !validProfile(active)) return null;
   const owner = conversationProfile(conversation);
-  return owner === active ? null : { owner, active };
+  const shared = MAIN_PROFILES.includes(owner) && MAIN_PROFILES.includes(active);
+  return owner === active || shared ? null : { owner, active };
 }
 
 export async function listConversations() {

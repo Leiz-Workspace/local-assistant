@@ -1,6 +1,7 @@
 /** Deployment profile texts for the shell (ADR-201); no DOM access, so Node tests can import it. */
 // stack.js imports profileName from here; both sides use the other only inside functions.
 import { switchBusy } from "./stack.js";
+import { MAIN_PROFILES } from "./store.js";
 
 export const SWITCH_TEXT = "Đổi profile phải dừng stack đang chạy rồi khởi động stack kia; cài aevra-shell để chuyển từ đây, hoặc chạy aevra stack switch";
 export const SWITCH_READY_TEXT = "Chọn để dừng stack đang chạy và khởi động profile này (khoảng 1 phút)";
@@ -19,16 +20,17 @@ export function profileName(profile) {
 }
 
 /**
- * The badge shown while a non-core or testing profile is active, or null for approved core.
+ * The badge shown while a testing profile or one that is not a main model is active, else null (ADR-260).
  * Accepts either a /models listing ({active, models}) or a /status body ({profile, model_status}).
  */
 export function profileBadge(source) {
   if (!source) return null;
   const profile = source.profile ?? source.active;
   const status = source.model_status ?? activeModel(source)?.status;
-  if (!profile || (profile === "core" && status !== "testing")) return null;
+  const main = MAIN_PROFILES.includes(profile);
+  if (!profile || (main && status !== "testing")) return null;
   const label = status ? `${profileName(profile)} · ${status}` : profileName(profile);
-  const note = profile === "core" ? "" : NO_TOOLS_TEXT;
+  const note = main ? "" : NO_TOOLS_TEXT;
   return { label, note, title: note ? `${label} — ${note}` : label };
 }
 
@@ -42,7 +44,7 @@ export function modelNote(model, active, switcher = null) {
     if (!switcher?.available) return SWITCH_TEXT;
     return switchBusy(switcher) ? SWITCH_BUSY_TEXT : SWITCH_READY_TEXT;
   }
-  if (model.profile === active && active !== "core") return NO_TOOLS_TEXT;
+  if (model.profile === active && !MAIN_PROFILES.includes(active)) return NO_TOOLS_TEXT;
   return "";
 }
 

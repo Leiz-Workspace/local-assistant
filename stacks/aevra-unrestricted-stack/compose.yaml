@@ -5,9 +5,7 @@
 #   stacks/bin/aevra-stack up|down|status unrestricted
 # The guard refuses to start while the other stack, a native llama-server or anything on 8080/7090 runs.
 # Model, projector and alias must equal configs/models.yaml (unrestricted); tests/test_stack_compose.py checks it.
-# The unrestricted model is status: testing. The guard starts the app with the explicit opt-in
-# (ADR-201 D2); it shows the "UNRESTRICTED · testing" badge, has no tool authority and reads scanned
-# pages without vision (D3).
+# The unrestricted model is the second main model (ADR-260): same powers and same chats as core.
 name: aevra-unrestricted-stack
 
 services:

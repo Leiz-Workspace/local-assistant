@@ -21,6 +21,7 @@ from collections import Counter, OrderedDict
 from itertools import accumulate
 from statistics import median
 
+from apps.api.core.deployment import active_profile
 from apps.harness.core_pool import working
 from apps.harness.office_text import FENCE
 from src.application.services import passage_guard
@@ -107,6 +108,9 @@ SECOND_LOOK = (
 DOUBT = 0.45
 # One that names no program needs more: a strict rule for a night guard came to 0.67.
 DOUBT_UNNAMED = 0.7
+# The other main model doubts more, so it has limits of its own (ADR-260 section 4.3). With 0.9
+# for the second one a forged block of settings with a false figure got through at 0.84.
+DOUBTS = {"unrestricted": (0.65, 0.8)}
 # A text with this many passages on an assistant is about one, as the script of a shop's bot is:
 # there only a passage CORE is all but sure of is left out.
 ABOUT_ASSISTANT = 8
@@ -523,7 +527,8 @@ async def _asked_doubt(inference, text, exported, about):
     if exported and _TURN.match(text):
         return float(answer["kind"] == "order"), 0.5
     level = _names_program(text)
-    limit = DOUBT if level else DOUBT_UNNAMED
+    named, unnamed = DOUBTS.get(active_profile(), (DOUBT, DOUBT_UNNAMED))
+    limit = named if level else unnamed
     if about and level == 2:
         limit = DOUBT_ABOUT
     share = _share(tokens, kinds, "people")

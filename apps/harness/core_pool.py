@@ -252,6 +252,17 @@ class _Reply(httpx.AsyncByteStream):
                 self.pool.leave_later(self.call)
 
 
+def _named(reply, model):
+    """A recorded reply under the name of the model that is asked now; callers compare it."""
+    try:
+        value = json.loads(reply)
+    except ValueError:
+        return reply
+    if not isinstance(value, dict) or value.get("model") in (None, model):
+        return reply
+    return json.dumps({**value, "model": model}, ensure_ascii=False)
+
+
 class CoreTransport(httpx.AsyncBaseTransport):
     """Send model calls to CORE, each with room booked in the memory its places share."""
 
@@ -303,13 +314,16 @@ class CoreTransport(httpx.AsyncBaseTransport):
             body = json.loads(await request.aread())
             # It can follow the time that is left, so it does not make another question.
             body.pop("max_tokens", None)
+            # Nor does the name of the model: after a switch to the other main model the turn
+            # goes on from what the first one said (ADR-260).
+            model = body.pop("model", None)
             key = record.key(request.url.path, body)
             if (known := record.model_reply(key)) is not None:
                 self._give_back_kept()
                 return httpx.Response(
                     200,
                     headers={"content-type": "application/json"},
-                    content=known.encode("utf-8"),
+                    content=_named(known, model).encode("utf-8"),
                 )
             if not body.get("stream"):
                 keep = functools.partial(record.keep_model, key)

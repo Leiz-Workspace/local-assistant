@@ -95,8 +95,9 @@ async def test_web_search_root_injects_the_active_profile(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_grounded_and_explanation_roots_inject_the_active_profile(monkeypatch):
-    """The grounded root binds AEVRA_PROFILE; the explanation root refuses unrestricted."""
+    """Both roots bind AEVRA_PROFILE, for either main model."""
     from apps.api.storage.grounded import initialize_grounded_service
+    from apps.api.storage.workspace_diagnoses import initialize_workspace_diagnoses
     from apps.api.storage.workspace_explanations import (
         initialize_workspace_explanations,
     )
@@ -105,8 +106,8 @@ async def test_grounded_and_explanation_roots_inject_the_active_profile(monkeypa
     monkeypatch.setenv("ASSISTANT_WORKSPACE_CODING", "1")
     live = SimpleNamespace(closing=False)
     assert (await initialize_grounded_service(live)).profile == "unrestricted"
-    # ADR-201 2.6: workspace explanations are refused outside core.
-    assert await initialize_workspace_explanations(live) is None
+    assert (await initialize_workspace_explanations(live)).profile == "unrestricted"
+    assert (await initialize_workspace_diagnoses(live)).profile == "unrestricted"
 
 
 @pytest.mark.asyncio
@@ -228,8 +229,8 @@ def test_coding_workflow_services_forward_the_profile():
 
 
 @pytest.mark.asyncio
-async def test_coding_reasoning_stays_core_only():
-    """The coding preset fails closed for any non-core profile before building a request."""
+async def test_coding_reasoning_runs_only_on_a_main_model():
+    """The coding preset fails closed for any other profile before building a request."""
     from src.infrastructure.inference.coding_reasoning import (
         MODE,
         CodingReasoningAdapter,
@@ -238,7 +239,7 @@ async def test_coding_reasoning_stays_core_only():
     adapter = CodingReasoningAdapter(endpoint="http://127.0.0.1:1")
     with pytest.raises(InferenceFailure) as error:
         await adapter.complete(
-            profile="unrestricted",
+            profile="other",
             messages=[],
             preset=MODE,
             temperature=0,

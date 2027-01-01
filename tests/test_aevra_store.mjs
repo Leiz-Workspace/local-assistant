@@ -163,15 +163,17 @@ test("a conversation without a profile is legacy core; a stamped one keeps its p
   }
 });
 
-test("a conversation from another profile is locked; the same profile or an unknown stack is not", () => {
+test("the main models share every conversation; one of any other profile is locked", () => {
   const core = { id: "a", profile: "core" };
   const unrestricted = { id: "b", profile: "unrestricted" };
   const legacy = { id: "c" };
   assert.equal(store.profileLock(core, "core"), null);
   assert.equal(store.profileLock(legacy, "core"), null);
-  assert.deepEqual(store.profileLock(unrestricted, "core"), { owner: "unrestricted", active: "core" });
-  assert.deepEqual(store.profileLock(core, "unrestricted"), { owner: "core", active: "unrestricted" });
-  assert.deepEqual(store.profileLock(legacy, "unrestricted"), { owner: "core", active: "unrestricted" });
+  assert.equal(store.profileLock(unrestricted, "core"), null);
+  assert.equal(store.profileLock(core, "unrestricted"), null);
+  assert.equal(store.profileLock(legacy, "unrestricted"), null);
+  assert.deepEqual(store.profileLock({ id: "d", profile: "other" }, "core"), { owner: "other", active: "core" });
+  assert.deepEqual(store.profileLock(core, "other"), { owner: "core", active: "other" });
   assert.equal(store.profileLock(unrestricted, "unrestricted"), null);
   for (const active of [null, undefined, "", "CORE"]) assert.equal(store.profileLock(unrestricted, active), null);
   assert.equal(store.profileLock(null, "core"), null);

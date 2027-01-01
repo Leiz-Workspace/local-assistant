@@ -7,6 +7,7 @@ import yaml
 
 from apps.api.core import model_config
 from apps.api.core.model_config import ModelConfigError
+from src.application.services.main_profiles import main_profile
 from src.application.services.special_literals import BOUND_MODEL_SHA256
 
 LOGGER = logging.getLogger(__name__)
@@ -14,8 +15,6 @@ PROFILE_ENV = "AEVRA_PROFILE"
 TESTING_OPT_IN_ENV = "AEVRA_ALLOW_TESTING_PROFILE"
 DEFAULT_PROFILE = "core"
 STATUSES = frozenset({"approved", "testing"})
-# ADR-201 D3: scanned pages and images are read only by a profile whose vision was measured.
-VISION_PROFILES = frozenset({"core"})
 
 # Read once per process; None means not read yet. A refused value is never cached.
 _active = None
@@ -50,8 +49,8 @@ def active_profile() -> str:
 
 
 def vision_allowed(profile) -> bool:
-    """Report whether this profile may read images and scanned pages (ADR-201 D3)."""
-    return isinstance(profile, str) and profile in VISION_PROFILES
+    """Report whether this profile may read images and scanned pages: the main models (ADR-260)."""
+    return main_profile(profile)
 
 
 def profile_status(profile: str) -> str:

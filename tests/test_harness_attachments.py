@@ -947,6 +947,7 @@ def unrestricted(auth_settings, tmp_path, monkeypatch):
         yield client, core, auth_settings
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @needs_bwrap
 def test_unrestricted_reads_native_text_and_omits_scanned_pages(unrestricted):
     """Under unrestricted no page goes to vision; scanned pages are listed with the reason."""
@@ -959,6 +960,7 @@ def test_unrestricted_reads_native_text_and_omits_scanned_pages(unrestricted):
     assert core.calls == []
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 def test_unrestricted_refuses_images_before_reading(unrestricted):
     """An image under unrestricted is vision_unavailable without reading the body."""
     client, core, settings = unrestricted
@@ -969,6 +971,7 @@ def test_unrestricted_refuses_images_before_reading(unrestricted):
     assert core.calls == []
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @needs_bwrap
 def test_unrestricted_refuses_a_fully_scanned_pdf(unrestricted):
     """A PDF with no native text has nothing to attach under unrestricted."""
@@ -1439,6 +1442,7 @@ def test_status_offers_recordings_only_when_they_can_be_heard_and_kept(
     assert attachments.media_refusal(client.app) == "media_keep_off"
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 def test_unrestricted_status_reports_image_false(unrestricted):
     """Under unrestricted native PDF text stays available and images are off (D3)."""
     client, _, settings = unrestricted
@@ -1655,6 +1659,7 @@ def test_extractor_returning_every_page_is_not_cut(harness, monkeypatch):
     assert body["truncated"] is False and "Đã cắt bớt" not in body["content"]
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 def test_early_stop_on_unreadable_pages_still_reports_vision(unrestricted, monkeypatch):
     """Garbled pages the profile cannot read stay vision_unavailable, not a text limit."""
     client, _, settings = unrestricted
@@ -2248,6 +2253,7 @@ def test_saved_pages_that_fill_the_reply_leave_the_rest_to_the_worker(keeping):
     assert keeping.core.calls == [] and body["omitted_pages"] == [6, 7]
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @needs_bwrap
 def test_unrestricted_keeps_the_file_without_a_page_record(
     auth_settings, tmp_path, monkeypatch

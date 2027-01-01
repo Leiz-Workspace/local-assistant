@@ -27,6 +27,7 @@ import logging
 import os
 import time
 
+from apps.api.core.deployment import active_model
 from apps.harness.core_pool import (
     PLACES,
     SMALL_TOKENS,
@@ -91,6 +92,21 @@ class CoreVisionReviewer:
         """Bind the image-chat adapter (guarded like every CORE vision path); built lazily."""
         self.adapter = adapter
 
+    def bound(self):
+        """Return the adapter, bound to the model this stack runs."""
+        if self.adapter is None:
+            from src.infrastructure.inference.core_vision_chat import (
+                CoreVisionChatAdapter,
+            )
+
+            model = active_model()
+            self.adapter = CoreVisionChatAdapter(
+                expected_model=model["model_id"],
+                profile=model["profile"],
+                endpoint=model["base_url"],
+            )
+        return self.adapter
+
     async def __call__(self, png, width, height, kind):
         """Return None when CORE answers exactly SAFE; raise MediaSafetyError otherwise.
 
@@ -99,13 +115,7 @@ class CoreVisionReviewer:
         from src.application.ports.vision_chat import NormalizedImage
         from src.application.services.ocr_contract import OCR_VERSION
 
-        adapter = self.adapter
-        if adapter is None:
-            from src.infrastructure.inference.core_vision_chat import (
-                CoreVisionChatAdapter,
-            )
-
-            adapter = self.adapter = CoreVisionChatAdapter()
+        adapter = self.bound()
         digest = hashlib.sha256(png).hexdigest()
         image = NormalizedImage(digest, png, digest, width, height, OCR_VERSION)
         started = time.monotonic()

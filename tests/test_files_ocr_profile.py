@@ -61,6 +61,7 @@ def forbid_model(monkeypatch):
     monkeypatch.setattr(vision_ocr.httpx, "AsyncClient", forbidden)
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @pytest.mark.asyncio
 async def test_file_ocr_under_unrestricted_makes_no_http_call(monkeypatch):
     """A page that needs vision answers vision_unavailable 503, frees the slot and closes the reader."""
@@ -86,6 +87,7 @@ async def test_file_ocr_under_unrestricted_makes_no_http_call(monkeypatch):
     assert service._ocr_operations == 0 and not service.active
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @pytest.mark.asyncio
 async def test_owned_page_transcription_under_unrestricted_makes_no_http_call(
     monkeypatch,

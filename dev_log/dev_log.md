@@ -10632,3 +10632,16 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Lỗi của app (ADR-259):** trước khi cho một lượt đang chờ chạy tiếp, app xem GPU có bận không rồi mới hỏi CORE. Việc GPU bắt đầu đúng lúc đang hỏi bị bỏ sót. Nay app xem lại lần nữa sau khi hỏi.
 - **Test hay đỏ trên CI:** test đồng bộ chat đỏ vì bộ hẹn giờ của trang cũ giữ khóa chung, test CLI và một test RAG viết quá sát giờ. Đã sửa nguyên nhân, không bỏ qua và không tự chạy lại test nào. Phần đồng bộ chat của app không có lỗi.
 - **Nạp:** PR #420 (`0d920109`), cùng lần nạp 03:44.
+
+## 2027-01-02 — UNRESTRICTED thành model chính thứ hai, ngang quyền CORE (ADR-260)
+
+- **Quyết định của chủ dự án:** duyệt UNRESTRICTED làm model chính, dùng được mọi thứ CORE dùng được.
+- **Thay đổi:** các chỗ cấp quyền theo tên `core` nay hỏi chung `main_profile()`. Hai stack dùng chung hội thoại, tệp, ghi nhớ và câu đang viết dở. Vẫn mỗi lúc một model, chuyển mất khoảng 1,5 phút.
+- **Đo trên model thật, so với CORE:** công cụ 274 và 284 trên 400; trả lời Fast 50 và 49 trên 64; Balanced 102 và 111 trên 128; bản quét sai 0,77 % và 0,52 % từ.
+- **Lỗi tìm ra khi rà soát và đo, đã sửa:**
+  - Chuyển model giữa lúc đang viết làm câu trả lời phải làm lại từ đầu.
+  - Bước xét ảnh kết quả gắn cứng với CORE nên sẽ chặn mọi clip.
+  - Trang quét có dòng chấm chấm làm model viết dấu chấm tới hết giới hạn.
+  - Ngưỡng của bộ lọc lệnh gài chỉ đúng với CORE, nên model mới bỏ nhầm nhiều đoạn bình thường.
+- **Chưa thử bằng một lượt thật với UNRESTRICTED:** giọng nói, tạo ảnh, nhạc, video, Google.
+- **PR #418** (bỏ HAR-009 khỏi web) chạy trong app chính từ 01:45 ngày 2027-01-02.

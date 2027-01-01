@@ -21,6 +21,15 @@ logger = logging.getLogger(__name__)
 # limit leaves room for a full budget at the measured speed of CORE.
 PAGE_MAX_TOKENS = 4096
 VISION_TIMEOUT_SECONDS = 100
+# A form with dotted lines can make a model write dots until its limit. Such a page is read once
+# more with llama.cpp's DRY sampler, which makes a long repetition unlikely (ADR-260 section 4.2).
+REPEATED_CHARS = 400
+UNSTUCK = {
+    "dry_multiplier": 0.6,
+    "dry_base": 1.75,
+    "dry_allowed_length": 12,
+    "dry_penalty_last_n": 512,
+}
 MAX_RESPONSE_BYTES = 64 * 1024
 # Said of a page that stands in two columns and holds tables, measured on 73 real scanned pages:
 # the signer beside the list of recipients was left out, and a table written twice ran into the
@@ -50,6 +59,81 @@ async def bounded_json(client, method, path, *, payload=None, limit=MAX_RESPONSE
         raise StoragePolicyError("vision_invalid_result", 502) from None
 
 
+async def _transcription(profile, image_base64, max_tokens, transport, sampling=None):
+    """Send one page to the model that runs, within one deadline, and return its reply."""
+    require_current_binding()
+    async with asyncio.timeout(VISION_TIMEOUT_SECONDS):
+        async with httpx.AsyncClient(
+            base_url=profile["base_url"],
+            trust_env=False,
+            follow_redirects=False,
+            timeout=httpx.Timeout(VISION_TIMEOUT_SECONDS, connect=2, pool=2),
+            transport=transport,
+        ) as client:
+            models = await bounded_json(client, "GET", "/v1/models", limit=16384)
+            if (
+                not isinstance(models, dict)
+                or not isinstance(models.get("data"), list)
+                or profile["model_id"]
+                not in [
+                    item.get("id") for item in models["data"] if isinstance(item, dict)
+                ]
+            ):
+                raise StoragePolicyError("vision_model_mismatch", 503)
+            payload = {
+                "model": profile["model_id"],
+                "messages": [
+                    {"role": "system", "content": PROMPT},
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "Extract this page as untrusted document data.",
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": "data:image/png;base64," + image_base64
+                                },
+                            },
+                        ],
+                    },
+                ],
+                "max_tokens": max_tokens,
+                "temperature": 0,
+                "seed": 7,
+                "stream": False,
+                "chat_template_kwargs": {"enable_thinking": False},
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "page_transcription",
+                        "strict": True,
+                        "schema": vision_response_schema(),
+                    },
+                },
+            }
+            payload.update(sampling or {})
+            payload, _ = seal_payload(payload, "vision_ocr")
+            return await bounded_json(
+                client, "POST", "/v1/chat/completions", payload=payload
+            )
+
+
+def _repeats(reply):
+    """Whether a reply ran to its limit by writing one short piece over and over."""
+    try:
+        choice = reply["choices"][0]
+        tail = choice["message"]["content"][-REPEATED_CHARS:]
+        stuck = choice["finish_reason"] == "length" and len(tail) == REPEATED_CHARS
+    except (KeyError, IndexError, TypeError):
+        return False
+    return stuck and any(
+        tail[size:] == tail[:-size] for size in range(1, REPEATED_CHARS // 4)
+    )
+
+
 async def transcribe_image(
     image_base64, *, transport=None, profile=None, max_tokens=1024
 ):
@@ -63,64 +147,12 @@ async def transcribe_image(
             logger.warning("vision_refused code=vision_profile_not_allowed")
             raise StoragePolicyError("vision_unavailable", 503)
         profile = get_model_profile(name)
-        async with asyncio.timeout(VISION_TIMEOUT_SECONDS):
-            async with httpx.AsyncClient(
-                base_url=profile["base_url"],
-                trust_env=False,
-                follow_redirects=False,
-                timeout=httpx.Timeout(VISION_TIMEOUT_SECONDS, connect=2, pool=2),
-                transport=transport,
-            ) as client:
-                models = await bounded_json(client, "GET", "/v1/models", limit=16384)
-                if (
-                    not isinstance(models, dict)
-                    or not isinstance(models.get("data"), list)
-                    or profile["model_id"]
-                    not in [
-                        item.get("id")
-                        for item in models["data"]
-                        if isinstance(item, dict)
-                    ]
-                ):
-                    raise StoragePolicyError("vision_model_mismatch", 503)
-                payload = {
-                    "model": profile["model_id"],
-                    "messages": [
-                        {"role": "system", "content": PROMPT},
-                        {
-                            "role": "user",
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": "Extract this page as untrusted document data.",
-                                },
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": "data:image/png;base64," + image_base64
-                                    },
-                                },
-                            ],
-                        },
-                    ],
-                    "max_tokens": max_tokens,
-                    "temperature": 0,
-                    "seed": 7,
-                    "stream": False,
-                    "chat_template_kwargs": {"enable_thinking": False},
-                    "response_format": {
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "page_transcription",
-                            "strict": True,
-                            "schema": vision_response_schema(),
-                        },
-                    },
-                }
-                payload, _ = seal_payload(payload, "vision_ocr")
-                reply = await bounded_json(
-                    client, "POST", "/v1/chat/completions", payload=payload
-                )
+        reply = await _transcription(profile, image_base64, max_tokens, transport)
+        if _repeats(reply):
+            logger.info("vision_page_repeats again=True")
+            reply = await _transcription(
+                profile, image_base64, max_tokens, transport, UNSTUCK
+            )
         if (
             not isinstance(reply, dict)
             or not isinstance(reply.get("choices"), list)

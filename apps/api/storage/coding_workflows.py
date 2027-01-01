@@ -9,6 +9,7 @@ from apps.api.services.controlled_coding_workflows import (
     ControlledCodingWorkflowService,
 )
 from apps.api.storage.coding_switch import coding_enabled
+from src.application.services.main_profiles import main_profile
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +39,8 @@ async def initialize_coding_workflow_service(workspace, approvals, patches, chec
     ):
         raise RuntimeError("Coding workflows require matching live composition")
     profile = active_profile()
-    if profile != "core":
-        # ADR-201 2.6: coding workflows stay on the reviewed CORE profile; routes answer 503.
+    if not main_profile(profile):
+        # ADR-260: workspace sources go only to a main model; otherwise routes answer 503.
         logger.warning(
             "coding_workflow_refused profile=%s code=profile_not_supported", profile
         )

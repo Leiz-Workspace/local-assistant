@@ -148,7 +148,7 @@ async def test_single_native_generation_preserves_wire_and_denies_invalid_result
 @pytest.mark.parametrize(
     "change",
     [
-        dict(profile="unrestricted"),
+        dict(profile="other"),
         dict(preset="fast"),
         dict(temperature=True),
         dict(max_tokens=4096),

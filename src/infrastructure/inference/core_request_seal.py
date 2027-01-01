@@ -109,6 +109,11 @@ SCALAR_FIELDS = {
     "stream_options": _stream_options,
     "cache_prompt": _boolean,
     "seed": _integer,
+    # Numbers of the DRY sampler, for a page whose first reading got stuck (ADR-260).
+    "dry_multiplier": _number,
+    "dry_base": _number,
+    "dry_allowed_length": _integer,
+    "dry_penalty_last_n": _integer,
     # What comes back with the answer; neither reaches the prompt.
     "logprobs": _boolean,
     "top_logprobs": _integer,

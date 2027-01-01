@@ -1468,7 +1468,7 @@ def unrestricted_client(auth_settings, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "profile,status,authorized",
-    [("core", "approved", True), ("unrestricted", "testing", False)],
+    [("core", "approved", True), ("unrestricted", "approved", True)],
 )
 def test_status_reports_the_deployment_profile(
     auth_settings, tmp_path, monkeypatch, profile, status, authorized
@@ -1519,8 +1519,9 @@ def test_browser_gateway_serves_only_the_unrestricted_alias(unrestricted_client)
     assert len(inference.calls) == 1
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 def test_full_core_mode_is_ignored_under_unrestricted(unrestricted_client, monkeypatch):
-    """The llama UI compatibility proxy, and its /tools, stay off while a non-core profile runs."""
+    """The llama UI compatibility proxy, and its /tools, stay off while the profile is not a main model."""
     from apps.harness import browser
 
     client, inference, settings, _ = unrestricted_client
@@ -1542,6 +1543,7 @@ def test_full_core_mode_is_ignored_under_unrestricted(unrestricted_client, monke
     assert getattr(refused.value, "detail", None) == {"code": "unsupported_capability"}
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 def test_tools_are_refused_without_constructing_a_run_under_unrestricted(
     unrestricted_client, monkeypatch
 ):
@@ -1579,6 +1581,7 @@ def test_tools_are_refused_without_constructing_a_run_under_unrestricted(
     assert plain.status_code == 200
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @pytest.mark.asyncio
 async def test_tools_refusal_precedes_workspace_and_capacity_checks():
     """The profile refusal comes first even with no workspace, and a later run still schedules and cancels."""

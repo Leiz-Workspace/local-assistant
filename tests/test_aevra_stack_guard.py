@@ -392,8 +392,9 @@ def test_compose_runs_with_a_clean_environment_and_no_project_env_file(layout):
 
 
 def expected_app_env(layout, stack, enabled="1", reason=""):
-    name = guard.STACKS[stack]
-    state = layout["state"] / name
+    # The main models share chats, files and uploads; each keeps its voice manifest (ADR-260).
+    state = layout["state"] / guard.STACKS["core"]
+    voice = layout["state"] / guard.STACKS[stack] / "voice"
     env = {
         "HOME": layout["environ"]["HOME"],
         "PATH": layout["environ"]["PATH"],
@@ -410,13 +411,11 @@ def expected_app_env(layout, stack, enabled="1", reason=""):
         "ASSISTANT_VOICE_ENABLED": enabled,
         "ASSISTANT_VOICE_OFF_REASON": reason,
         "ASSISTANT_VOICE_PURPOSE": "personal_local_product",
-        "ASSISTANT_VOICE_MANIFEST": str(state / "voice/manifest.json"),
+        "ASSISTANT_VOICE_MANIFEST": str(voice / "manifest.json"),
         "WEB_CONCURRENCY": "1",
         "TMPDIR": "/dev/shm",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
-    if stack == "unrestricted":
-        env["AEVRA_ALLOW_TESTING_PROFILE"] = "1"
     return env
 
 
@@ -3662,17 +3661,10 @@ def test_plan_state_is_not_checked_without_workspaces(layout):
     assert feature_lines(layout) == []
 
 
-def test_core_only_features_warn_on_unrestricted_without_refusing(
-    layout, tmp_path, caplog
-):
-    """One common.env serves both stacks: workspace coding is simply off on unrestricted."""
+def test_workspace_coding_serves_both_main_models(layout, tmp_path, caplog):
+    """One common.env serves both stacks, and neither leaves a feature off (ADR-260)."""
     coding_common(layout, tmp_path)
     assert feature_lines(layout, stack="unrestricted") == []
-    assert (
-        "aevra_stack_feature_inactive stack=aevra-unrestricted-stack "
-        "key=ASSISTANT_WORKSPACE_CODING reason=profile_not_supported"
-    ) in caplog.text
-    caplog.clear()
     assert feature_lines(layout, stack="core") == []
     assert "feature_inactive" not in caplog.text
 

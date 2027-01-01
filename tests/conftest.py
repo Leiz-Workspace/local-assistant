@@ -227,3 +227,25 @@ def files_without_orders(monkeypatch):
         return list(lines)
 
     monkeypatch.setattr("apps.harness.attached_orders.without_orders", unchanged)
+
+
+@pytest.fixture
+def text_only_unrestricted(monkeypatch):
+    """Take unrestricted out of the main models: it stands for a profile that answers text only."""
+    from src.application.services import main_profiles
+
+    monkeypatch.setattr(main_profiles, "MAIN_PROFILES", frozenset({"core"}))
+
+
+@pytest.fixture
+def unrestricted_on_trial(monkeypatch, tmp_path):
+    """Give unrestricted the testing status again, as a profile under review has it."""
+    from apps.api.core import model_config
+
+    config = tmp_path / "models-on-trial.yaml"
+    source = model_config.CONFIG.read_text(encoding="utf-8")
+    assert source.count("status: approved") == 1
+    config.write_text(
+        source.replace("status: approved", "status: testing"), encoding="utf-8"
+    )
+    monkeypatch.setattr(model_config, "CONFIG", config)

@@ -94,6 +94,7 @@ from src.application.services.harness_index import (
     HarnessRetrievalService,
 )
 from src.application.services.approvals import ApprovalStore
+from src.application.services.main_profiles import main_profile
 from src.application.services.mcp_adapter import McpError
 from src.application.services.mcp_runtime import build_registry, load_server_specs
 from src.application.services.ocr_contract import vision_response_schema
@@ -444,11 +445,11 @@ def compose(
                 turn_store = await asyncio.to_thread(
                     open_turn_store, history_dir, artifacts
                 )
-                # Another stack has a state directory of its own: a second store there would
-                # look to every page as if the first one had been deleted.
+                # The main models share one state directory, so they keep one set of chats.
+                # A second store elsewhere would look to every page as if this one was deleted.
                 app.state.chat_store = chat_store = (
                     open_chat_store(history_dir)
-                    if deployment["profile"] == "core"
+                    if main_profile(deployment["profile"])
                     else None
                 )
                 app.state.artifact_store = artifacts

@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from apps.api.services.vision_ocr import PAGE_MAX_TOKENS, transcribe_image
+from apps.api.services.vision_ocr import PAGE_MAX_TOKENS, UNSTUCK, transcribe_image
 from src.application.services.file_storage_policy import StoragePolicyError
 
 
@@ -123,6 +123,60 @@ async def test_model_failures_are_sanitized(kind):
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tail", "asked"),
+    [
+        (" ." * 400, 2),
+        ('"",\n          ' * 60, 2),
+        ("".join(f"dòng {n}: {n * 7919}\n" for n in range(80)), 1),
+        (" ." * 50, 1),
+    ],
+)
+async def test_a_page_that_got_stuck_is_read_once_more_another_way(tail, asked):
+    """Only a reply that ends in a repetition is asked again; a page too long for it is not."""
+    sent = []
+
+    def handler(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "qwen3.5-9b-core"}]})
+        sent.append(json.loads(request.content))
+        whole = {"text": "Ngày 09/03/2018", "tables": [], "uncertain_regions": []}
+        stuck = len(sent) == 1
+        choice = {
+            "finish_reason": "length" if stuck else "stop",
+            "message": {
+                "content": "Giờ:" + tail if stuck else json.dumps(whole),
+            },
+        }
+        return httpx.Response(200, json={"choices": [choice]})
+
+    reading = transcribe_image("sanitized", transport=httpx.MockTransport(handler))
+    if asked == 1:
+        with pytest.raises(StoragePolicyError, match="vision_incomplete_result"):
+            await reading
+    else:
+        assert (await reading)["text"] == "Ngày 09/03/2018"
+        assert sent[1] == {**sent[0], **UNSTUCK}
+    assert len(sent) == asked and "dry_multiplier" not in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_stays_stuck_is_given_up_after_two_readings():
+    sent = []
+
+    def handler(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "qwen3.5-9b-core"}]})
+        sent.append(request)
+        choice = {"finish_reason": "length", "message": {"content": "." * 900}}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    with pytest.raises(StoragePolicyError, match="vision_incomplete_result"):
+        await transcribe_image("sanitized", transport=httpx.MockTransport(handler))
+    assert len(sent) == 2
+
+
 def vision_backend(alias, seen):
     """Serve one alias and a valid transcription while recording each request's port and path."""
 
@@ -171,6 +225,7 @@ def forbid_http(monkeypatch):
     monkeypatch.setattr(vision_ocr.httpx, "AsyncClient", forbidden)
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @pytest.mark.asyncio
 async def test_unrestricted_active_profile_is_refused_before_any_request(
     monkeypatch, caplog
@@ -199,12 +254,13 @@ async def test_unrestricted_active_profile_is_refused_before_any_request(
     assert error.value.code == "vision_unavailable"
 
 
+@pytest.mark.usefixtures("text_only_unrestricted")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", ["unrestricted", "Core", "x"])
 async def test_explicit_non_vision_profile_is_refused_before_any_request(
     monkeypatch, profile
 ):
-    """An explicit profile outside VISION_PROFILES is refused even when the process runs core."""
+    """An explicit profile that is not a main model is refused even when the process runs core."""
     seen = []
     forbid_http(monkeypatch)
     with pytest.raises(StoragePolicyError) as error:
@@ -217,13 +273,12 @@ async def test_explicit_non_vision_profile_is_refused_before_any_request(
     assert seen == []
 
 
-def test_vision_profiles_are_core_only():
-    """ADR-201 D3: only core's vision was measured; non-strings are never allowed."""
-    from apps.api.core.deployment import VISION_PROFILES, vision_allowed
+def test_the_main_models_may_read_pictures():
+    """ADR-260: both main models see; non-strings and other names are never allowed."""
+    from apps.api.core.deployment import vision_allowed
 
-    assert VISION_PROFILES == frozenset({"core"})
-    assert vision_allowed("core")
-    for value in ("unrestricted", "CORE", " core", "", None, ["core"]):
+    assert vision_allowed("core") and vision_allowed("unrestricted")
+    for value in ("Unrestricted", "CORE", " core", "", None, ["core"]):
         assert not vision_allowed(value)
 
 
