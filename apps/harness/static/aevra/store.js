@@ -242,9 +242,10 @@ export async function loadConversation(id) {
 
 /**
  * Write chats and messages in one transaction, all of it or nothing. With `touch`, the chat of a changed
- * message counts as changed too.
+ * message counts as changed too. With `unfinished`, it writes only while the messages are still unfinished
+ * answers in this very transaction, and says with false that they are not.
  */
-async function writeRows(db, conversations, messages, { touch = false } = {}) {
+async function writeRows(db, conversations, messages, { touch = false, unfinished = false } = {}) {
   const who = await storage.whose();
   const transaction = db.transaction(["conversations", "messages"], "readwrite");
   const finished = done(transaction);
@@ -252,6 +253,10 @@ async function writeRows(db, conversations, messages, { touch = false } = {}) {
   try {
     const chatIds = touch ? [...new Set(messages.map((message) => message.convId))] : conversations.map(({ id }) => id);
     const [chats, before] = await Promise.all([storedRows(chatStore, chatIds), storedRows(messageStore, messages.map(({ id }) => id))]);
+    if (unfinished && (chats.includes(undefined) || !before.every(isUnfinished))) {
+      await finished;
+      return false;
+    }
     const chatOf = new Map(chats.filter(Boolean).map((chat) => [chat.id, chat]));
     messages.forEach((message, index) => messageStore.put(stamped(message, before[index], who, chatOf.get(message.convId))));
     conversations.forEach((conversation, index) => chatStore.put(stamped(conversation, chats[index], who)));
@@ -263,7 +268,10 @@ async function writeRows(db, conversations, messages, { touch = false } = {}) {
     throw error;
   }
   await finished;
+  return true;
 }
+
+const isUnfinished = (row) => row?.status === "streaming";
 
 export async function saveConversation(conversation) {
   const db = await open();
@@ -330,6 +338,39 @@ export async function saveTurn(conversation, messages) {
   await writeRows(db, [conversation], stored);
   announceChange();
   keepStorage();
+}
+
+/**
+ * Persist an answer the server keeps (ADR-259) with its chat. Another tab may have stored it first, or the
+ * user stopped or deleted it there: then nothing is written and the answer is false.
+ */
+export async function saveAnswer(conversation, message) {
+  const db = await open();
+  const stored = storableMessage(message);
+  if (!db) {
+    if (!memory.conversations.has(conversation.id) || !isUnfinished(memory.messages.get(message.id))) return false;
+    memory.messages.set(message.id, structuredClone(stored));
+    memory.conversations.set(conversation.id, structuredClone(conversation));
+    return true;
+  }
+  const written = await writeRows(db, [conversation], [stored], { unfinished: true });
+  if (written) announceChange();
+  return written;
+}
+
+/** The stored messages of these ids, by id; one that is not on this device is left out. */
+export async function readMessages(ids) {
+  const db = await open();
+  const rows = db ? await storedRows(db.transaction("messages").objectStore("messages"), ids) : ids.map((id) => memory.messages.get(id));
+  return new Map(rows.filter(Boolean).map((row) => [row.id, row]));
+}
+
+/** The accounts that the unfinished answers of these chats name, as [account, chat]. */
+export async function unfinishedOwners(chats) {
+  const db = await open();
+  const index = db?.transaction("messages").objectStore("messages").index("conversation");
+  const rows = db ? (await Promise.all(chats.map((chat) => result(index.getAll(chat))))).flat() : [...memory.messages.values()].filter((message) => chats.includes(message.convId));
+  return rows.filter((row) => isUnfinished(row) && row.account).map((row) => [row.account, row.convId]);
 }
 
 export async function deleteMessages(ids) {
@@ -542,7 +583,7 @@ export async function exportConversations(ids) {
     const loaded = await loadConversation(id);
     if (!loaded) continue;
     const compacts = (await listCompacts(id)).map(({ convId: _convId, ...record }) => record);
-    conversations.push({ ...loaded.conversation, messages: loaded.messages, ...(compacts.length ? { compacts } : {}) });
+    conversations.push({ ...loaded.conversation, messages: loaded.messages.map(({ account: _account, ...message }) => message), ...(compacts.length ? { compacts } : {}) });
   }
   // Version 2 of the file adds the projects list; version 1 files stay importable (P6.1).
   return { format: "aevra-conversations", version: 2, exportedAt: new Date().toISOString(), projects: await listProjects(), conversations };

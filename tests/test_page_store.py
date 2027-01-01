@@ -626,7 +626,7 @@ def test_the_reader_rule_is_part_of_the_version(monkeypatch):
 def test_the_reader_of_today_is_pinned():
     """A changed prompt, schema or limit is noticed: pages that failed before are then tried again."""
     parts = (PROMPT, vision_response_schema(), PAGE_MAX_TOKENS, QUESTION)
-    assert reader_version(*parts, "150dpi-2000px", "model") == "473e525fd2bd"
+    assert reader_version(*parts, "150dpi-2000px", "model") == "df290a4e374f"
 
 
 # --- notes beside the pages -------------------------------------------------------------------

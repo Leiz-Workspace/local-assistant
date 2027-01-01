@@ -67,11 +67,11 @@ test("the note of a cut step speaks of the text that was cut, not of a tool call
 });
 
 const app = fs.readFileSync(new URL(`${AEVRA}/app.js`, import.meta.url), "utf8");
-/** One callback of generate() in app.js over stand-ins, called with each payload. */
+/** One of the frameHandlers() in app.js over stand-ins, called with each payload. */
 function frames(name, next, payloads, constants) {
-  const start = app.lastIndexOf(`      ${name}: (payload) => {`);
-  const code = app.slice(start, app.indexOf(`\n      ${next}`, start)).trim().replace(/,\s*$/, "").slice(`${name}: `.length);
-  const names = { assistant: {}, redraw() {}, waitingText: () => "", announce() {}, ERRORS: {}, state: {}, active: {}, ...constants };
+  const start = app.lastIndexOf(`\n    ${name}: (payload) => {`) + 1;
+  const code = app.slice(start, app.indexOf(`\n    ${next}`, start)).trim().replace(/,\s*$/, "").slice(`${name}: `.length);
+  const names = { assistant: {}, redraw() {}, waitingText: () => "", announce() {}, CORE_WAITING: "x", setLine() {}, ERRORS: {}, state: {}, active: {}, ...constants };
   const run = new Function(...Object.keys(names), `return ${code};`)(...Object.values(names));
   payloads.forEach((payload) => run(payload));
   return names.assistant;

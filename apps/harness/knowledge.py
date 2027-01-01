@@ -17,12 +17,13 @@ import logging
 import math
 import re
 from dataclasses import dataclass, field
+from functools import partial
 from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 from apps.harness import document_tools, search_pages
 from apps.harness.core_pool import working
-from src.application.services import plan_review, writing_templates
+from src.application.services import plan_review, turn_record, writing_templates
 from src.application.services.fetch_provenance import page_excerpt, request_terms
 from src.application.services.file_claim_guard import CAPITALS, fold
 from src.application.services.harness_settings import internet_on
@@ -350,8 +351,16 @@ async def searched(tools, owner, call, queries, found):
         async with working(document_tools.seconds_left(call, SEARCH_SECONDS)):
             for query in queries:
                 try:
-                    text, result, _ = await tools.tool_search(
-                        owner, ToolCall("search", query), uuid4()
+                    # Each is kept by itself: a file that is made again needs no new search.
+                    text, result, _ = await turn_record.read(
+                        "search",
+                        [query, True],
+                        partial(
+                            tools.tool_search,
+                            owner,
+                            ToolCall("search", query),
+                            uuid4(),
+                        ),
                     )
                 except asyncio.CancelledError:
                     raise

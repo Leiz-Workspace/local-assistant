@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-31
 
-**Trạng thái:** Đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`). Đã đo và thử trong app riêng trước đó. Thử trên app chính cùng ngày: bản ghi 62 giây nghe xong trong khoảng 25 giây; bản tóm tắt đúng việc và người, nghe nhầm một tên công ty và một hạn "thứ sáu". Chưa đo trên cuộc họp thật và bản ghi dài trên 20 phút.
+**Trạng thái:** Đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`). Đã đo và thử trong app riêng trước đó. Thử trên app chính cùng ngày: bản ghi 62 giây nghe xong trong khoảng 25 giây; bản tóm tắt đúng việc và người, nghe nhầm một tên công ty và một hạn "thứ sáu". Đã đo trên bảy bản ghi thật, tới 46 phút (mục 5.1); hai lỗi tìm ra khi đo đã sửa trên nhánh `feat/resume-and-real-files`, chưa nạp.
 
 **Liên quan:** dùng cách đọc ở nền của [ADR-254](254-scans-read-in-full-in-the-background.md) và model giọng nói đang phục vụ nút micro, bổ sung [ADR-228](228-proposed-exclusive-gpu-jobs.md) (tác vụ dừng CORE).
 
@@ -41,12 +41,14 @@ Worker `src/infrastructure/speech_text_worker.py` chạy trong bubblewrap: khôn
 3. Qwen3-ASR-0.6B chép lời. Mỗi lần khởi động làm tối đa 4 mục và ghi lại từng mục ngay khi xong.
 4. Model tự nhận ra ngôn ngữ từ ba đoạn dài nhất. Không có đa số thì dùng tiếng Việt.
 
-Câu lặp đi lặp lại hoặc quá dài được ghi là "(nghe không rõ)".
+Model có lúc dừng sau vài chữ ở một đoạn nói liền mạch: 19 giây nói chỉ ra hai chữ "câu chuyện". Đoạn từ 4 giây mà ra dưới 5 ký tự mỗi giây, bị cắt ngang hoặc lặp lại được nghe lại theo hai nửa, cắt ở chỗ yên nhất, và nửa nào vẫn vậy thì cắt thêm một lần. Các phần chỉ được dùng khi có ít nhất gấp đôi số chữ, nên nhạc và tiếng thở vẫn để nguyên.
+
+Câu lặp đi lặp lại hoặc quá dài mà nghe lại vẫn không được thì ghi là "(nghe không rõ)".
 
 ### 2.4 Nhường người khác
 
 - Một bước chỉ bắt đầu khi không ai dùng CORE trong 5 giây, không có phép đo và CORE không bị tạm dừng. Khi đã bắt đầu thì chat không dừng nó, vì nó không chiếm chỗ của CORE.
-- GPU được mượn cho từng lần khởi động, khi còn trống ít nhất 5,5 GiB VRAM. Sau đó để trống 20 giây cho nút micro. Chờ 2 phút không mượn được thì dùng CPU (2 luồng), nếu máy còn ít nhất 10 GiB RAM.
+- GPU được mượn cho từng lần khởi động, khi còn trống ít nhất 4,5 GiB VRAM (model dùng tối đa 4.034 MiB, đo ngày 2027-01-01; mức 5,5 GiB trước đó làm nó chuyển sang CPU chỉ vì mở thêm một cửa sổ trình duyệt). Sau đó để trống 20 giây cho nút micro. Chờ 2 phút không mượn được thì dùng CPU (2 luồng), nếu máy còn ít nhất 10 GiB RAM.
 - Làm ảnh, nhạc, tiếng động hoặc video thì worker nghe dừng **ngay** (`give_way`). Mục đang dở được nghe lại sau, các mục đã xong vẫn còn.
 
 ### 2.5 Khi có lỗi
@@ -102,6 +104,26 @@ Chạy worker thật trên CPU, 2 luồng, giới hạn 6 GiB RAM, không dùng 
 | RAM cao nhất của worker | khoảng 4 GiB |
 
 Đây là câu đọc trong phòng yên tĩnh. Số này không nói gì về cuộc họp thật.
+
+### 5.1 Ghi âm thật, đo ngày 2027-01-01
+
+Bảy bản ghi công khai, 161 phút, khoảng 27.500 từ, có lời chép đi kèm. Lời chép của các tọa đàm thiếu một ít lời nói thật, nên phần "thừa" cao hơn thực tế. Lượt đo này làm trước khi có cách nghe lại theo hai nửa (mục 2.3).
+
+| Bản ghi | Sai tổng cộng | Sai chữ / thiếu / thừa |
+|---|---|---|
+| Tọa đàm tiếng Việt, 20 phút | 10,6 % | 6,3 / 1,3 / 3,0 |
+| Tọa đàm tiếng Việt, 46 phút | 13,3 % | 6,4 / 2,0 / 5,0 |
+| Họp tiếng Anh bốn người, 17 phút | 20,9 % | 4,0 / 16,3 / 0,6 |
+| Họp tiếng Anh bốn người, 44 phút | 20,8 % | 5,3 / 14,6 / 0,9 |
+| Vừa chơi game vừa nói chuyện, micro xa, ba bản | 58,5–62,2 % | |
+
+Nghe lại tọa đàm 46 phút sau khi có cách nghe theo hai nửa: lời thiếu giảm từ 2,0 % xuống 1,2 %, tổng sai 12,7 %, không còn đoạn nào mất từ 12 từ trở lên; xong trong 413 giây dù có ba lượt chat chen vào.
+
+Ở hai cuộc họp, lời nói khi nhiều người nói cùng lúc mất 36 %, còn khi một người nói mất 6–8 %. Bản 44 phút được nghe xong trong 227 giây trên GPU.
+
+Video thật 3 phút (webm, tiếng Anh): chép lời và xem 3 khung hình xong trong 28 giây, câu trả lời đúng nội dung và chữ trên màn hình.
+
+Giới hạn của model nghe, không sửa bằng harness: lời nói chồng nhau; tiếng thu xa; số bị nghe nhầm hoặc bỏ qua ("fifty million" thành "fifteen million", "tám mươi mốt tuổi" mất hẳn dù cắt đoạn theo bảy cách). Vì vậy số trong bản chép cần được nghe lại, và dòng đầu của bản chép vẫn nói điều đó.
 
 ## 6. Cần chủ dự án xác nhận
 

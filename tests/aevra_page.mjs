@@ -114,8 +114,8 @@ export function stream(text, { cut = false } = {}) {
   }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
 }
 
-/** Start the page. `reply(body, signal)` answers /chat/stream and `routes` any other path of the API. */
-export async function open({ device = newDevice(), hash = "#/", video = null, reply = () => stream("trả lời"), routes = {}, desktop = null } = {}) {
+/** Start the page. `reply(body, signal, headers)` answers /chat/stream, `routes` any other path of the API and `turns(target, body, signal, headers)` those of kept answers; without it the server is an older one. */
+export async function open({ device = newDevice(), hash = "#/", video = null, reply = () => stream("trả lời"), routes = {}, turns = null, desktop = null, gpu = { enabled: true, mode: "shared", jobs: [] } } = {}) {
   const host = new FakeEl("div");
   const announcer = new FakeEl("div");
   const listeners = {};
@@ -126,7 +126,7 @@ export async function open({ device = newDevice(), hash = "#/", video = null, re
     return sent;
   };
   let address = hash;
-  const page = { device, host, fire, chats: [], calls: [], gpu: { enabled: true, mode: "shared", jobs: [] }, reply, routes, closed: 0 };
+  const page = { device, host, fire, chats: [], calls: [], gpu, reply, routes, turns, closed: 0 };
   current = page;
   document.body.children = [];
   document.activeElement = document.body;
@@ -152,8 +152,9 @@ export async function open({ device = newDevice(), hash = "#/", video = null, re
     if (own) return own(body, options.signal);
     if (target === "/chat/stream") {
       page.chats.push(body);
-      return page.reply(body, options.signal);
+      return page.reply(body, options.signal, options.headers);
     }
+    if (target.startsWith("/turns")) return page.turns ? page.turns(target, body, options.signal, options.headers) : refusal("not_found", 404);
     if (target === "/status") return json({ profile: "core", attachments: { pdf: true, image: true, office: true, max_upload_bytes: 1e6 }, gpu: { exclusive_jobs: true }, ...(video ? { video } : {}) });
     if (target === "/gpu/state") return json(page.gpu);
     if (target === "/context/usage") return json({ input_tokens: 1, untrimmed_tokens: 1, input_limit: 32000, auto_compact: { ratio: 0.8, trigger_tokens: 1e9 } });

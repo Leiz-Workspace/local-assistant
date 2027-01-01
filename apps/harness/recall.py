@@ -8,12 +8,15 @@ the block out when the window has no room for it.
 import asyncio
 import logging
 import time
+from dataclasses import asdict
 from datetime import datetime
 
 from apps.api.services.files import file_io
 from apps.harness import request_intent
+from src.application.services import turn_record
 from src.application.services.host_clock import host_timezone
 from src.application.services.memory_policy import FUNCTION_WORDS, fold
+from src.infrastructure.chat_store import FoundChat
 
 LOGGER = logging.getLogger(__name__)
 MESSAGE_CHARS = 2000
@@ -188,6 +191,44 @@ async def search(store, owner, wanted, message, skip):
     return found
 
 
+async def recorded_search(store, owner, wanted, message, skip):
+    """``search``, done once for all attempts of a recorded turn (ADR-259).
+
+    The days it goes back are counted from now, and a record may be written meanwhile. It is done
+    again when one of the conversations was changed or deleted: its text must not live on here.
+    """
+    if turn_record.current() is None:
+        return await search(store, owner, wanted, message, skip)
+
+    async def run():
+        chats = await search(store, owner, wanted, message, skip)
+        ids = [chat.id for chat in chats]
+        return chats, await file_io(store.standing, owner, ids)
+
+    async def still(row):
+        now = await file_io(store.standing, owner, list(row["standing"]))
+        return all(
+            # A record that was written since changes nothing; one that was dropped does.
+            identifier in now
+            and now[identifier][0] == rev
+            and now[identifier][1] >= told
+            for identifier, (rev, told) in row["standing"].items()
+        )
+
+    chats, _ = await turn_record.read(
+        "earlier_chats",
+        [wanted.about, wanted.days_back, message],
+        run,
+        pack=lambda found: {
+            "chats": [asdict(chat) for chat in found[0]],
+            "standing": found[1],
+        },
+        unpack=lambda row: ([FoundChat(**chat) for chat in row["chats"]], None),
+        still=still,
+    )
+    return chats
+
+
 async def old_chats(
     inference, store, owner, message, earlier="", skip=None, beside=None
 ):
@@ -212,7 +253,7 @@ async def old_chats(
         if wanted is None:
             return None
         async with asyncio.timeout(SEARCH_SECONDS):
-            found = await search(store, owner, wanted, message, skip)
+            found = await recorded_search(store, owner, wanted, message, skip)
     except Exception as error:
         code = getattr(error, "code", None) or type(error).__name__
         LOGGER.warning("chat_recall_failed owner_id=%s code=%s", owner, code)

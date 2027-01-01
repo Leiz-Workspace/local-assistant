@@ -252,7 +252,9 @@ async def test_max_tokens_keyword_reaches_the_request_and_prompt_is_unchanged():
     )
     assert seen[0]["max_tokens"] == 512
     assert seen[0]["messages"][0]["content"] == vision_ocr.PROMPT
-    assert vision_ocr.PROMPT.startswith("Transcribe visible text exactly.")
+    assert vision_ocr.PROMPT.startswith("Transcribe visible text exactly and")
+    # Without this the signer beside the list of recipients was left out of real letters.
+    assert "the left part and then the right part" in vision_ocr.PROMPT
 
 
 @pytest.mark.asyncio

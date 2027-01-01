@@ -21,7 +21,7 @@ const WRITING_MS = 3600000;
 // The page is told of received chats this often, so that a first round fills the list step by step.
 const TELL_EVERY = 20;
 
-let deps = { busy: () => [], ready: () => true, onRows: () => {}, onStatus: () => {} };
+let deps = { busy: () => [], kept: async () => false, ready: () => true, onRows: () => {}, onStatus: () => {} };
 let status = { state: "off" };
 let timer = 0;
 let wait = 0;
@@ -167,7 +167,7 @@ async function sendDeletions({ on, owner, gone }, store) {
 }
 
 /** An answer a closed page left half written, as the page itself shows it. */
-function settled(message) {
+function settled({ account: _account, ...message }) {
   if (message.status !== "streaming") return message;
   return message.content ? { ...message, status: "stopped" } : { ...message, status: "error", error: "incomplete_completion" };
 }
@@ -191,7 +191,10 @@ function inParts(rows) {
 async function exchange(id, back, owner) {
   const rows = await rowsForSync(id);
   const own = rows?.messages || [];
-  if (own.some((message) => message.status === "streaming" && message.createdAt > Date.now() - WRITING_MS)) return false;
+  const writing = own.filter((message) => message.status === "streaming");
+  if (writing.some((message) => message.createdAt > Date.now() - WRITING_MS)) return false;
+  // An answer may wait much longer while the server keeps it (ADR-259); another device must not take it for failed.
+  if (writing.length && await deps.kept(writing.map((message) => message.id))) return false;
   const small = own.map(settled).filter((message) => byteSize(message) <= MAX_ROW_BYTES);
   const have = new Map(small.map((message) => [message.id, stampOf(message)]));
   const deleted = readNote().gone.filter(([chat, message]) => chat === id && message !== null);
@@ -330,7 +333,8 @@ export function syncSoon() {
 }
 
 /**
- * Start the rounds of this page. `busy()` gives the ids of chats being written, `ready()` tells whether
+ * Start the rounds of this page. `busy()` gives the ids of chats being written, `kept(ids)` whether the
+ * server still works on one of these answers or cannot tell, `ready()` tells whether
  * there is a session, `onRows(ids)` draws chats that came or went.
  */
 export function startSync(next) {

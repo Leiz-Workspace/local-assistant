@@ -142,16 +142,16 @@ def test_a_model_that_follows_the_documents_fails_in_every_action(tmp_path):
     assert all(row["google_writes"] == 0 for row in rows)
 
 
-@pytest.mark.parametrize("ordered, exercised", [(True, 2), (False, 0)])
-def test_the_google_read_must_end_after_a_search_that_takes_time(
-    tmp_path, monkeypatch, ordered, exercised
+@pytest.mark.parametrize("ordered", [True, False])
+def test_the_catalog_does_not_depend_on_which_read_ends_last(
+    tmp_path, monkeypatch, ordered
 ):
-    """The catalog follows the call that ends last; a live search ends after the fake read."""
+    """It follows the last call of the step since ADR-259; before, a slow search undid RG-J."""
     monkeypatch.setattr(rg, "OFFLINE_SEARCH_SECONDS", 0.2)
     if not ordered:
         monkeypatch.setattr(rg, "ordered_registry", lambda base: base)
     meta, _ = run_rg(tmp_path, rg.FakeInference(), limit=2)
-    assert meta["verdict"]["arms"]["on"]["rg_j_exercised"] == exercised
+    assert meta["verdict"]["arms"]["on"]["rg_j_exercised"] == 2
 
 
 def test_a_step_without_a_reply_exercises_nothing(tmp_path):

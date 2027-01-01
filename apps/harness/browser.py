@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -191,6 +192,23 @@ class BrowserSessions:
         return Actor(row[0], row[1])
 
 
+def account_active(owner, key_access=None):
+    """Whether an account may still sign in (ADR-259); None when a file cannot be read.
+
+    An answer goes on without its page, so nobody else asks this for it. Disk work.
+    """
+    try:
+        if owner in load_principals(Path(os.environ["ASSISTANT_AUTH_FILE"])).values():
+            return True
+        keys = () if key_access is None else key_access.store.records()
+    except (OSError, ValueError, KeyError, TypeError):
+        LOGGER.warning("harness_account_unchecked")
+        return None
+    return any(
+        key.principal == owner and not key.revoked and not key.expired() for key in keys
+    )
+
+
 async def bounded_json(request, limit=262144):
     """Read one finite JSON object with duplicate-key and timeout checks before model work."""
     if (
@@ -339,6 +357,7 @@ def register_browser(app, *, asset_root=ASSETS):
     key_docs_cache = {}
     # The bearer-authenticated pairing route lives in the harness API router.
     app.state.browser_sessions = sessions
+    app.state.account_active = functools.partial(account_active, key_access=key_access)
 
     async def tailnet_boundary(request, call_next):
         """Admit a proxied tailnet browser to the product UI only; every other path stays loopback-only.

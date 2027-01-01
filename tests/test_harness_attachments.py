@@ -701,6 +701,42 @@ def picture(size=(320, 200), color=(30, 90, 200)):
     return target.getvalue()
 
 
+def test_a_table_written_out_again_in_the_text_is_shown_once_and_in_its_place():
+    """A scanned budget came twice, cell by cell and as a table, and CORE mixed the two up."""
+    rows = [["TT", "Địa phương", "Số tiền"], ["1", "Hà Giang", "19.200"]]
+    rows += [["2", "Tuyên  Quang", "200"], ["48", "Bình Phước", "18.700"]]
+    cells = "\n\n".join(
+        "\n".join(" ".join(cell.split()) for cell in row) for row in rows
+    )
+    vision = dict(
+        text=f"Phụ lục\nĐơn vị: triệu đồng\n\n{cells}\n\nNơi nhận:\n- Lưu: VT.",
+        tables=[dict(rows=rows)],
+        uncertain_regions=[],
+    )
+    text = attachments.vision_text(vision)
+    assert text.count("Hà Giang") == text.count("18.700") == text.count("TT") == 1
+    assert text.startswith("Phụ lục\nĐơn vị: triệu đồng\n")
+    assert text.index("Đơn vị") < text.index("Bảng 1:\n| TT |") < text.index("Nơi nhận")
+    assert text.endswith("| 48 | Bình Phước | 18.700 |\n\n\nNơi nhận:\n- Lưu: VT.")
+    # A row written as one line counts as well, and a line that says more than the table stays.
+    vision["text"] = (
+        "TT | Địa phương | Số tiền\n1 Hà Giang 19.200\n48 Bình Phước 18.700\n"
+    )
+    vision["text"] += "2 Tuyên Quang 200 (sửa)"
+    text = attachments.vision_text(vision)
+    assert "2 Tuyên Quang 200 (sửa)" in text and text.count("Bình Phước") == 1
+
+
+def test_a_table_the_text_only_mentions_stays_at_the_end():
+    """A few words of a table in a sentence or a list are not the table written out again."""
+    rows = [["Mục", "Tiền"], ["Giấy", "200"], ["Mực", "300"], ["Bìa", "400"]]
+    rows += [["Ghim kẹp và các thứ nhỏ khác", "500"]]
+    for text in ("Giấy\nMực\nBìa", "Đã mua Giấy 200 và Mực 300.", ""):
+        vision = dict(text=text, tables=[dict(rows=rows)], uncertain_regions=[])
+        shown = f"Bảng 1:\n{attachments.table_rows(dict(rows=rows))}"
+        assert attachments.vision_text(vision) == f"{text}\n\n{shown}".strip()
+
+
 def test_the_scene_comes_before_the_words_written_in_it():
     """The words of a sign are introduced as part of the described picture."""
     vision = {

@@ -353,6 +353,9 @@ function readingPageText({ page, pages, unit }) {
 /** The notice of a tool that waits for the graphics card: the one also shown while a tool runs. */
 export const MEDIA_WAITING = "Đang chờ máy làm xong ảnh hoặc nhạc của yêu cầu trước…";
 
+/** A kept answer that was interrupted waits for the model, which then writes it again (ADR-259). */
+export const CORE_WAITING = "Câu trả lời bị ngắt giữa chừng; Aevra đang đợi model rảnh để tự làm tiếp…";
+
 /** The waiting notice for an `event: status` frame, or "" when the frame is not a waiting state. */
 export function waitingText(payload) {
   if (payload?.state === "looking") return "Đang xem lại ảnh…";
@@ -365,6 +368,7 @@ export function waitingText(payload) {
   }
   if (!payload || payload.state !== "waiting") return "";
   if (payload.holder === "media") return MEDIA_WAITING;
+  if (payload.holder === "core") return CORE_WAITING;
   return payload.holder === "tool" ? "Đang chờ: một công cụ đang chạy cho yêu cầu khác…" : "Đang chờ: model đang trả lời yêu cầu khác…";
 }
 

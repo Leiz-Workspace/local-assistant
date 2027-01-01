@@ -230,7 +230,7 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
           file,
           h("button", { type: "button", class: "danger", on: { click: async () => {
             if (!await confirmDialog({ title: "Xóa toàn bộ lịch sử", message: deletesEverywhere() ? `Xóa mọi hội thoại ${EVERYWHERE}` : "Xóa mọi hội thoại đã lưu trên thiết bị này? Không thể hoàn tác.", confirmLabel: "Xóa tất cả", danger: true })) return;
-            onBeforeDeleteAll();
+            await onBeforeDeleteAll();
             await deleteAll();
             toast("Đã xóa toàn bộ lịch sử.");
             onDataChanged();

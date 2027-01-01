@@ -744,6 +744,20 @@ class ChatStore:
             ).fetchall()
             return [self.found(db, row["id"]) for row in rows]
 
+    def standing(self, owner, identifiers):
+        """{id: [revision, whether it has its record]} of those conversations still there."""
+        found = {}
+        with self.account(owner) as db:
+            for identifier in identifiers if db is not None else ():
+                row = db.execute(
+                    "SELECT rev, record IS NOT NULL AS told FROM chats"
+                    " WHERE id=? AND gone_at IS NULL",
+                    (identifier,),
+                ).fetchone()
+                if row is not None:
+                    found[identifier] = [row["rev"], bool(row["told"])]
+        return found
+
     def owners(self):
         """Every account with a directory, beginning after the one served last."""
         if self.rootfd is None:

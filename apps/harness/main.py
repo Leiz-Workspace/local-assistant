@@ -56,10 +56,13 @@ from apps.harness import api_keys, media_flags, media_prompt, search_topics
 from apps.harness.media_review import build_media_review
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
+from apps.harness.turn_routes import router as turn_router
+from apps.harness.turn_runs import Turns
 from apps.harness.service import HarnessError, ProductHarness
 from apps.harness.uploads import open_uploads, router as uploads_router
 from apps.harness.shot_writer import ShotWriter
 from src.application.services import switches
+from src.application.services.turn_record import clean_at_start
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError
 from src.application.services.file_storage_policy import DOCUMENT_REASONS
@@ -73,6 +76,7 @@ from src.infrastructure.skill_library import (
     default_config_root,
 )
 from src.infrastructure.skill_store import SkillStore, SkillStoreError
+from src.infrastructure.turn_store import TurnStore, TurnStoreError
 from src.application.services.harness_memory import HarnessMemoryStore, MemoryError
 from src.application.services.harness_instructions import (
     HarnessInstructionsStore,
@@ -259,6 +263,23 @@ def open_chat_store(state_dir):
         return None
 
 
+def open_turn_store(state_dir, artifacts):
+    """Open what unfinished answers got so far, beside the state directory (ADR-259); None is off.
+
+    What a step that broke off left in the file store is removed here, before anybody is served.
+    """
+    if state_dir is None:
+        return None
+    path = Path(state_dir)
+    try:
+        store = TurnStore(path.with_name(path.name + "-turns"))
+    except TurnStoreError as error:
+        LOGGER.error("product_turn_store_disabled code=%s", error.code)
+        return None
+    clean_at_start(store, artifacts)
+    return store
+
+
 def open_instructions_store(state_dir):
     """Open the owners' global AEVRA.md store beside the memory store; None without state."""
     if state_dir is None:
@@ -370,6 +391,7 @@ def compose(
             gpu_jobs = None
             memory_jobs = index_jobs = page_jobs = page_store = None
             chat_store = chat_records = recording_jobs = None
+            turns = turn_store = None
             query_prewarm = None
             code_runner = code_probe = None
             artifacts = skills = tools = None
@@ -384,6 +406,7 @@ def compose(
             owned_connectors = None
             app.state.plan_managers = {}
             app.state.planning_reason = "not_wired"
+            app.state.turns = None
             app.state.rag_deployment = None
             app.state.image_backend = None
             app.state.image_readiness = None
@@ -416,6 +439,9 @@ def compose(
                 artifacts, skills, memory = open_state_stores(history_dir)
                 page_store = open_page_store(
                     artifacts, history_dir, deployment["profile"]
+                )
+                turn_store = await asyncio.to_thread(
+                    open_turn_store, history_dir, artifacts
                 )
                 # Another stack has a state directory of its own: a second store there would
                 # look to every page as if the first one had been deleted.
@@ -813,10 +839,23 @@ def compose(
                     recording_jobs.index_jobs = index_jobs
                     recording_jobs.gpu_jobs = gpu_jobs
                     recording_jobs.start()
+                # Last: an answer that goes on uses everything above (ADR-259).
+                turns = Turns(
+                    app,
+                    turn_store,
+                    measurement_root=gpu_broker.measurement_root(history_dir),
+                )
+                await turns.start()
+                app.state.turns = turns
                 yield
             finally:
                 try:
                     try:
+                        if turns is not None:
+                            # First: the answers stop and say so in their records while all
+                            # that they use is still there.
+                            await turns.close()
+                        app.state.turns = None
                         if app.state.uploads is not None:
                             await app.state.uploads.close()
                         app.state.uploads = None
@@ -913,6 +952,7 @@ def compose(
                             artifacts,
                             page_store,
                             chat_store,
+                            turn_store,
                             skills,
                             history,
                         ):
@@ -943,6 +983,7 @@ def compose(
     app.include_router(memory_router)
     app.include_router(context_router)
     app.include_router(chat_store_router)
+    app.include_router(turn_router)
     app.include_router(memory_events_router)
     app.include_router(attachment_router)
     app.include_router(uploads_router)

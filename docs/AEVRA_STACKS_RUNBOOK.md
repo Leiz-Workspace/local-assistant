@@ -41,6 +41,7 @@ Never start, stop or switch a stack with plain `docker compose` or `systemctl`. 
 | `<AEVRA_SECRETS_DIR>/common.env` | **no** | app secrets, switches and settings, mode 0600, outside the repo |
 | `<AEVRA_STATE_DIR>/<stack>/harness/` | **no** | per-stack chat history (`ASSISTANT_HARNESS_STATE_DIR`) |
 | `<AEVRA_STATE_DIR>/<stack>/harness-pages/` | **no** | private text read from the scanned pages and pictures of kept files, the transcripts of recordings (ADR-257) and the notes on long files (ADR-256), mode 0700, made by the app beside `harness/`. Back it up, move it or erase it together with `harness/`. Deleted while the app is stopped, pages and notes are read again, but **the transcripts are lost for good**: the sound is not kept. After a rollback it stays on disk and the older code never cleans it |
+| `<AEVRA_STATE_DIR>/<stack>/harness-turns/` | **no** | answers that are still being written (ADR-259, section 8.6), mode 0700, made by the app beside `harness/`. It may be deleted while the app is stopped |
 | `<AEVRA_STATE_DIR>/<stack>/harness-media/` | **no** | sent recordings and videos (ADR-257), mode 0700, made by the app beside `harness/`: `uploads/` holds files that are still arriving, `<owner>/<digest>/` those being heard. It may be deleted while the app is stopped; a recording that was not finished is then told as not heard. An ordinary document needs 2 GiB that stay free, a larger file 45 GiB. `--no-voice` turns recordings off: new ones are refused with `media_unavailable`, and those not finished wait for a start with voice |
 | `<AEVRA_STATE_DIR>/<stack>/harness-chats/` | **no** | conversations that people save on the server (ADR-255), one `<account>/chats.db` each, directory 0700, file 0600. **Sensitive: whole conversations, not encrypted.** Only the core stack opens it, and an account has a file only after it turned the switch on in a browser. Back it up, move it or erase it together with `harness/`, while the app is stopped. Without a file the browsers turn the saving off and keep the chats they have |
 | `<AEVRA_STATE_DIR>/<stack>/voice/manifest.json` | **no** | written by the guard at each start |
@@ -589,6 +590,27 @@ uv run --no-sync python -m benchmarks.load_many_people --stop-file <file> --out 
 - It takes the measurement lock (section 8.1), so `up`, `down` and `switch` refuse meanwhile. It begins only when the live app called the model for the last time at least 5 minutes ago and all places are idle.
 - It ends at once with exit code 3, and keeps the steps that are done, when the stop file appears or the live app calls the model.
 - `serves: true` means that no message failed and that 95 % of the first words came within 15 s. `--dry` uses a made CORE and says nothing about the real speed.
+
+### 8.6 Answers that go on after an interruption (ADR-259)
+
+An answer asked from the web page runs without its page and is kept in `<AEVRA_STATE_DIR>/<stack>/harness-turns/` until it is done. After a restart of the app or of llama it goes on by itself. Hence:
+
+- `down` and `up` no longer lose an unfinished answer, if `up` comes within 24 hours. After a crash the app does not start by itself (`Restart=no`); the answer waits for the next `up`.
+- `down` may take longer: up to 20 s for open streams and 15 s to put the turns away. The unit allows 60 s.
+- **Stacks keep their own turns.** An answer of `core` waits while `unrestricted` runs.
+- Each account has one folder, each answer one file (`.jsonl` while it is written, `.done` for at most 6 hours after that). They hold questions and results of tools: treat them like chats. The folder may be deleted while the app is stopped; only unfinished answers are lost.
+- **Before an update:** nothing to do. A changed prompt makes CORE answer that step again; an answer that can no longer go on ends with `turn_changed` and shows the files it had made.
+- `/status` shows "Làm tiếp câu trả lời sau khi gián đoạn". It is off when the folder cannot be opened; answers then live in their stream as before.
+
+| Log line | Meaning |
+|---|---|
+| `turns_started kept=… durable=…` | how many answers the app found; `durable=False`: the folder could not be opened |
+| `turn_interrupted reason=core_lost` | llama was gone; the answer waits for it |
+| `turn_waits … unclean=…` | waits for its turn to go on. After two unclean ends it stops with `turn_gave_up` |
+| `turn_leftovers_removed count=…` | files half made before a crash were removed; they are made again |
+| `turn_drifted` | the second run wanted another file than the first; nothing was made |
+| `turn_record_dropped code=…` | no room or too large: the answer goes on but would not survive a restart |
+| `turns_closed kept=… late=…` | the stop; `late` above 0 means some did not end in time |
 
 ## 9. Logs and troubleshooting
 

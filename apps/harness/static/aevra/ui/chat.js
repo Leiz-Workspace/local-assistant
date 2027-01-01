@@ -582,7 +582,9 @@ export function createChatView(handlers) {
     if (streaming) live.add(message.id);
     const fresh = latest && !streaming && live.delete(message.id);
     const notices = [];
-    if (streaming && !message.content && !message.reasoning && (!toolRunning || message.waiting === MEDIA_WAITING)) notices.push(h("p", { class: "pending", text: message.waiting || "Aevra đang xử lý…" }));
+    if (streaming && !message.content && !message.reasoning && (!toolRunning || message.waiting === MEDIA_WAITING)) notices.push(h("p", { class: "pending", text: message.reconnecting || message.waiting || "Aevra đang xử lý…" }));
+    else if (streaming && message.reconnecting) notices.push(h("p", { class: "note", role: "status", dataset: { reconnecting: "true" }, text: message.reconnecting }));
+    if (message.status === "streaming" && !streaming && handlers.unfinishedText) notices.push(h("p", { class: "note muted", dataset: { unfinished: "true" }, text: handlers.unfinishedText(message) }));
     if (message.status === "stopped") notices.push(h("div", { class: "message-note" }, h("p", { class: "note", text: "Đã dừng theo yêu cầu." }), retryButton(message, busy)));
     if (message.edited) notices.push(h("p", { class: "note muted", text: "Đã sửa tay." }));
     if (message.omitted) notices.push(h("p", { class: "note", text: omittedFilesText(message.omitted, message.omittedNames) }));

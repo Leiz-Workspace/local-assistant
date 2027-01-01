@@ -16,6 +16,7 @@ import re
 import unicodedata
 from functools import partial
 
+from src.application.services import turn_record
 from src.application.services.assistant_prompt import QUOTED_LINE
 from apps.harness.chart_units import states_no_money, without_invented_units
 from apps.harness.program_files import (
@@ -853,6 +854,25 @@ def outline_inputs(inputs):
 
 
 async def host_outline(runner, store, owner, inputs, said=""):
+    """The outline of ``outline_now``, run once for all attempts of a recorded turn (ADR-259)."""
+    from apps.harness.chat_tools import files_kept
+
+    ids = [str(item.file_id) for item in inputs or () if getattr(item, "file_id", None)]
+    found = await turn_record.read(
+        "host_outline",
+        [[item.name for item in inputs or ()], ids, said],
+        partial(outline_once, runner, store, owner, inputs, said),
+        still=lambda row: files_kept(store, owner, ids),
+    )
+    return found[0]
+
+
+async def outline_once(*arguments):
+    """The outline as one JSON value, also when there is none."""
+    return [await outline_now(*arguments)]
+
+
+async def outline_now(runner, store, owner, inputs, said=""):
     """Run ``ao.inspect`` over every Office input in the files layout; the text or None.
 
     Returns ``{"text", "earlier"}`` (``earlier``: every input came from an earlier message)

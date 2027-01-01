@@ -748,6 +748,9 @@ def execute(args):
             port=args.port,
             proxy_headers=False,
             access_log=False,
+            # Open streams would hold the stop up until systemd kills the app, and its own
+            # closing would never run (ADR-259).
+            timeout_graceful_shutdown=20,
         )
         return {"stopped": True}
     if args.command == "skills" and args.action in {"path", "migrate"}:

@@ -13,6 +13,7 @@ from apps.api.services.harness_tools import HarnessToolRun
 from apps.api.services.skill_tools import SkillToolRun
 from apps.harness.core_pool import BEHIND, PLACES, no_room, working
 from src.application.ports.skill_source import SkillLibraryError
+from src.application.services import turn_record
 from src.application.services.mcp_adapter import canonical
 from src.application.services.skill_contract import SkillError, SkillRegistry
 from src.infrastructure.harness_history import HistoryError
@@ -64,6 +65,8 @@ class _Turn:
 
     def __init__(self, owner, whole):
         self.owner, self.whole = owner, whole
+        # The kept turn it belongs to, if any (ADR-259).
+        self.record = turn_record.RECORD.get()
         self.place = asyncio.get_running_loop().create_future()
 
 
@@ -350,6 +353,10 @@ class PreemptibleAdmission:
     def waited_for(self):
         """Whether a foreground request waits for a place."""
         return bool(self._queue)
+
+    def waited_for_beside(self, record):
+        """Whether a foreground request waits that is not the kept turn with this record."""
+        return any(record is None or turn.record is not record for turn in self._queue)
 
     async def aside(self, seconds, every, owner=None):
         """Let the requests that wait go first, yielding as ``queue`` does how many are ahead.

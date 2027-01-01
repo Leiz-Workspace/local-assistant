@@ -22,6 +22,7 @@ import httpx
 from apps.api.runtime.presets import CONTEXT_SIZE
 from apps.api.services import document_ocr, files
 from apps.api.services.llama_gateway import LlamaGateway
+from src.application.services import turn_record
 from src.infrastructure.inference.coding_reasoning import CodingReasoningAdapter
 from src.infrastructure.inference.core_vision_chat import CoreVisionChatAdapter
 from src.infrastructure.inference.structured_excerpt_adapter import (
@@ -55,6 +56,15 @@ CLOSED_SECONDS = 4
 COUNT_SECONDS = 10
 CHAT = "/v1/chat/completions"
 COUNT = "/v1/chat/completions/input_tokens"
+HEALTH = "/health"
+HEALTH_SECONDS = 5
+# CORE is gone, or not there yet: never a timeout, which says nothing of that (ADR-259).
+LOST = (
+    httpx.ConnectError,
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.RemoteProtocolError,
+)
 FULL = b"Context size has been exceeded."
 END = b"data: [DONE]\n\n"
 TAIL_BYTES = 2048
@@ -161,21 +171,68 @@ class _Call:
         self.closed = False
 
 
-class _Reply(httpx.AsyncByteStream):
-    """Pass a reply on and give its room back when CORE has written all of it."""
+def _record():
+    """The record of the turn this call belongs to, or None; background work has none."""
+    return None if BEHIND.get() else turn_record.current()
 
-    def __init__(self, stream, pool, call, prompt):
+
+async def _core_lost(record, reply=None):
+    """End the attempt of a recorded turn because CORE is gone; return when it has no record.
+
+    Nobody gets ``reply`` then, so it is closed here: its connection is one all calls share.
+
+    It waits for the cancel and raises nothing of its own: a tool would make a failed step of it,
+    and that would be told to the model and kept for every later attempt.
+    """
+    if record is not None and (record.saved or record.interrupted):
+        if reply is not None:
+            with contextlib.suppress(httpx.HTTPError):
+                await reply.aclose()
+        record.interrupt(turn_record.CORE_LOST)
+        await record.gone()
+
+
+def _whole_text(raw):
+    """The text of a complete reply of CORE, or None for one that was cut or is none."""
+    try:
+        text = raw.decode("utf-8")
+        reply = json.loads(text)
+        choices = reply["choices"]
+        cut = any(choice.get("finish_reason") in (None, "length") for choice in choices)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return None if cut or not choices else text
+
+
+class _Reply(httpx.AsyncByteStream):
+    """Pass a reply on and give its room back when CORE has written all of it.
+
+    With ``keep``, a function, a complete reply is given to it as text.
+    """
+
+    def __init__(self, stream, pool, call, prompt, record=None, keep=None):
         self.stream, self.pool, self.call, self.prompt = stream, pool, call, prompt
         self.tail, self.ended = b"", False
+        self.record, self.keep = record, keep
 
     async def __aiter__(self):
-        async for part in self.stream:
-            self.tail = (self.tail + part)[-TAIL_BYTES:]
-            if self.tail.endswith(END):
-                # Whoever reads a stream may stop here and go on to the next call.
-                self._end()
-            yield part
+        parts = []
+        try:
+            async for part in self.stream:
+                self.tail = (self.tail + part)[-TAIL_BYTES:]
+                if self.tail.endswith(END):
+                    # Whoever reads a stream may stop here and go on to the next call.
+                    self._end()
+                if self.keep is not None:
+                    parts.append(part)
+                yield part
+        except LOST:
+            if not self.ended:
+                await _core_lost(self.record)
+            raise
         self._end()
+        if self.keep is not None and (text := _whole_text(b"".join(parts))):
+            self.keep(text)
 
     def _end(self):
         if self.ended:
@@ -239,21 +296,75 @@ class CoreTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request):
         """Send one request; a model call waits until its prompt and its output have room."""
+        record, keep = _record(), None
+        if record is not None and request.url.path in (CHAT, COUNT):
+            if record.interrupted:
+                await record.gone()
+            body = json.loads(await request.aread())
+            # It can follow the time that is left, so it does not make another question.
+            body.pop("max_tokens", None)
+            key = record.key(request.url.path, body)
+            if (known := record.model_reply(key)) is not None:
+                self._give_back_kept()
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "application/json"},
+                    content=known.encode("utf-8"),
+                )
+            if not body.get("stream"):
+                keep = functools.partial(record.keep_model, key)
         if request.url.path != CHAT:
-            return await self.inner.handle_async_request(request)
+            return await self._passed_on(request, record, keep)
         prompt = await self._prompt_tokens(request)
         need = self.pool
         if prompt is not None:
             output = json.loads(request.content).get("max_tokens")
             if type(output) is int and output > 0:
                 need = min(self.pool, prompt + output + SPARE_TOKENS)
-        reply = await self._send(request, need, prompt)
+        reply = await self._send(request, need, prompt, record=record, keep=keep)
         if reply is None:
             # Something else filled the memory. Nothing of the answer was passed on yet, so
             # the call is sent once more, with the whole memory for itself.
             LOGGER.error("core_room_broken tokens=%d", need)
-            reply = await self._send(request, self.pool, prompt, last=True)
+            reply = await self._send(
+                request, self.pool, prompt, last=True, record=record, keep=keep
+            )
         return reply
+
+    async def _passed_on(self, request, record, keep):
+        """Send what needs no place; the size of a prompt is recorded, it shapes what is sent."""
+        try:
+            reply = await self.inner.handle_async_request(request)
+            if reply.status_code == 503:
+                # CORE is there and loads its model: the same as no CORE for a kept turn.
+                await _core_lost(record, reply)
+            if keep is not None and reply.status_code == 200:
+                keep((await reply.aread()).decode("utf-8"))
+        except LOST:
+            await _core_lost(record)
+            raise
+        return reply
+
+    def _give_back_kept(self):
+        """A recorded reply needs no room: give back what ``room`` kept for it."""
+        kept = KEPT.get()
+        KEPT.set(None)
+        if kept in self._booked:
+            self.leave(kept)
+
+    async def healthy(self, base_url):
+        """Whether CORE answers and its model is loaded; ``base_url`` is that of its profile."""
+        request = httpx.Request(
+            "GET",
+            httpx.URL(base_url).copy_with(path=HEALTH, query=None),
+            extensions={"timeout": httpx.Timeout(HEALTH_SECONDS).as_dict()},
+        )
+        try:
+            reply = await self.inner.handle_async_request(request)
+            await reply.aclose()
+        except httpx.HTTPError:
+            return False
+        return reply.status_code == 200
 
     async def aclose(self):
         """Do nothing: each caller closes its own client, and all of them share this."""
@@ -288,7 +399,7 @@ class CoreTransport(httpx.AsyncBaseTransport):
         LOGGER.warning("core_room_uncounted")
         return None
 
-    async def _send(self, request, need, prompt, last=False):
+    async def _send(self, request, need, prompt, last=False, record=None, keep=None):
         """Send a call once it has room; None when CORE ended it because the memory was full."""
         call = _Call(need)
         await self._wait(call)
@@ -296,21 +407,28 @@ class CoreTransport(httpx.AsyncBaseTransport):
             reply = await self.inner.handle_async_request(request)
             if reply.status_code == 500:
                 await reply.aread()
-        except (httpx.ConnectError, httpx.ConnectTimeout):
+        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             self.leave(call)
+            if isinstance(error, LOST):
+                await _core_lost(record)
             raise
-        except BaseException:
+        except BaseException as error:
             self.leave_later(call)
+            if isinstance(error, LOST):
+                await _core_lost(record)
             raise
         if reply.status_code != 200:
             self.leave(call)
+            if reply.status_code == 503:
+                # Its model is not loaded yet.
+                await _core_lost(record, reply)
             if reply.status_code == 500 and not last and FULL in reply.content:
                 return None
             return reply
         return httpx.Response(
             200,
             headers=reply.headers,
-            stream=_Reply(reply.stream, self, call, prompt),
+            stream=_Reply(reply.stream, self, call, prompt, record, keep),
             extensions=reply.extensions,
         )
 

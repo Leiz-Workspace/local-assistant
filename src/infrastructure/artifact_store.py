@@ -343,6 +343,48 @@ class ArtifactStore:
         with self.lock:
             return public(self.owned(owner, kind, identifier))
 
+    def of_run(self, owner, run_id):
+        """The manifests of everything one turn stored for its owner."""
+        with self.lock:
+            return [
+                public(row)
+                for row in self.items.values()
+                if row["owner_id"] == str(owner) and row["run_id"] == str(run_id)
+            ]
+
+    def remove_unused(self, owner, identifiers):
+        """Delete those of the named artifacts nobody has used yet; return how many.
+
+        One that was opened since it was made, or that another file is an edited copy of, stays.
+        """
+        removed = 0
+        with self.lock:
+            sources = {
+                row.get(EDITED_FROM)
+                for row in self.items.values()
+                if row["owner_id"] == str(owner)
+            }
+            for identifier in identifiers:
+                row = self.items.get(UUID(str(identifier)))
+                if (
+                    row is None
+                    or row["owner_id"] != str(owner)
+                    or row["kind"] != KINDS["artifacts"]
+                    or row["last_used_at"] != row["created_at"]
+                    or row["id"] in sources
+                ):
+                    continue
+                try:
+                    self.delete(row)
+                except OSError:
+                    LOGGER.error(
+                        "artifact_store_delete_failed artifact_id=%s", row["id"]
+                    )
+                    continue
+                removed += 1
+        LOGGER.info("artifact_unused_removed owner_id=%s count=%d", owner, removed)
+        return removed
+
     def summary(self, owner):
         """Report the owner's usage against the quota."""
         with self.lock:
