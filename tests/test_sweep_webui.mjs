@@ -160,25 +160,25 @@ test("a fast panel switch is not overwritten by a slower Runs render (sweep 26)"
   stopPanels();
 });
 
-test("the Kết nối panel is one list of connection rows, without placeholder cards (2026-12-17)", async () => {
-  bodies = { "/status": { web_search: { enabled: true, chat: true, reason: "explicit_tool" }, mcp: { enabled: true, chat: true, reason: "explicit_tool", servers: 2, tools: 7 } } };
+test("the Plugins panel keeps the old route and shows no placeholder cards (2026-12-17, 2027-01-01)", async () => {
+  bodies = { "/status": { web_search: { enabled: true, chat: true, reason: "explicit_tool" }, mcp: { enabled: true, chat: true, reason: "explicit_tool", servers: 2, tools: 7 } }, "/skills": [] };
   const root = new FakeEl("section");
   await renderPanel("connectors", root);
   stopPanels();
-  const html = root.innerHTML;
-  assert.equal(PANELS.connectors[0], "Kết nối");
+  const nodes = [];
+  (function walk(node) { nodes.push(node); (node?.children || []).forEach(walk); })(root);
+  const words = nodes.map((node) => node?.html || node?.text || "").join("\n");
+  // Google's login returns to #/panel/connectors, and #/panel/hooks still opens it.
+  assert.equal(PANELS.connectors[0], "Plugins");
   assert.equal(PANELS.hooks, undefined);
   assert.equal(PANEL_ALIASES.hooks, "connectors");
-  // Google and the MCP servers render into their own hosts with h() (tests/test_aevra_connectors_panel.mjs,
-  // tests/test_aevra_mcp_connections.mjs).
-  assert.match(html, /data-host="connector-google"/);
-  assert.match(html, /data-host="connector-mcp"/);
-  // The old cards are gone: no counts-only MCP card, no "not yet" hooks/plugin rows.
-  for (const gone of ["MCP server</h2>", "server · ", "Hooks", "chưa có cơ chế cài plugin", "<h2>Model</h2>", "common.env"]) assert.ok(!html.includes(gone), gone);
-  // Every button is a real action: only links into the two Settings sections.
-  const actions = [...html.matchAll(/data-action="([^"]+)"(?: data-section="([^"]+)")?/g)].map(([, action, section]) => `${action}:${section}`);
+  assert.equal(sidebarButtons().get("connectors"), "Plugins");
+  assert.match(words, /Plugin của bạn/);
+  // No counts-only MCP card, no "not yet" hooks or plugin rows, no service without a backend.
+  for (const gone of ["server · ", "Hooks", "chưa có cơ chế cài plugin", "Slack", "Notion", "Canva", "GitHub", "Microsoft"]) assert.ok(!words.includes(gone), gone);
+  // The panel's own actions are only links into the two Settings sections.
+  const actions = nodes.filter((node) => node?.dataset?.action).map((node) => `${node.dataset.action}:${node.dataset.section}`);
   assert.deepEqual(actions, ["open-settings:model", "open-settings:server"]);
-  assert.doesNotMatch(html, /stack-switch|disabled/);
 });
 
 test("a refused untrusted web.fetch step reads as Vietnamese, not its code (sweep 28)", () => {

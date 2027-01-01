@@ -1062,3 +1062,12 @@ Bổ sung §5.6 và §6.4; chi tiết ở [ADR-252](252-files-stay-with-the-chat
 - **Tệp của tin nhắn này không đủ chỗ** thì hiện phần đầu thay vì bị bỏ. Khung `context` có thêm `shortened: [{"index": n}]`, cùng cách đánh số với `omitted_evidence`; trường không có mặt khi mọi tệp vào đủ.
 - **`/context/usage`** nhận và đếm cùng `earlier_files`, nên vòng đo, việc tự tóm tắt và lượt chat dùng một con số.
 - Số khối bằng chứng của app là 15; mặc định của `compose_context` vẫn là 4.
+
+## 16. Amendment (2027-01-01): bảng Context ở vòng tròn và phần công cụ
+
+Bổ sung §4.4.2 và §5.8.
+
+- **`POST /context/usage` nhận thêm hai trường tùy chọn.** `probe: true` cho biết tin nhắn cuối chỉ đứng thay cho tin chưa viết, nên chat mới cũng đo được. `catalog: true` thêm `catalog` vào câu trả lời: tên công cụ, skill và tệp hướng dẫn mà một lượt có thể mang theo, kèm số token. Chỉ tên và con số rời máy chủ, không có mô tả, nội dung hướng dẫn hay mục bộ nhớ. Đọc catalog lỗi thì số đo vẫn được trả.
+- **Công cụ luôn gửi kèm** (`catalog.tools.aevra.always`) được tính là đã dùng ở vòng tròn, bảng nhỏ và trang Context. Chat mới hiện 1.317 token; prompt thật của CORE là 1.268–1.272. Công cụ chỉ gửi khi cần nằm ở hàng riêng, không cộng vào.
+- **Trang đo một lần sau khi tải** (`learnTools`), nên vòng tròn đúng trước khi người dùng mở bảng.
+- **Giới hạn:** ngưỡng tự tóm tắt của máy chủ vẫn chưa tính phần công cụ; giao diện ghi rõ điều này.

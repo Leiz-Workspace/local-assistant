@@ -33,6 +33,7 @@ const {
   recordFrom,
   requestFor,
   skillBody,
+  withTools,
 } = context;
 
 const START = Date.UTC(2026, 0, 1);
@@ -454,7 +455,7 @@ test("nothing left to summarize sends the turn as it is", async () => {
 
 // --- the controller the Context panel codes against (ADR-208 §5.8) ---
 
-function harness({ path = pathOf(3, { current: false }), conversation = { id: CONV, title: "Hội thoại", preset: "auto" }, settings = { autoCompact: "off", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" }, records = [], profileCore = true, readOnly = false, busy = false, usageReply = usage(), compactReply = covering(1), saveError = null } = {}) {
+function harness({ path = pathOf(3, { current: false }), conversation = { id: CONV, title: "Hội thoại", preset: "auto" }, settings = { autoCompact: "off", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" }, records = [], profileCore = true, readOnly = false, busy = false, usageReply = usage(), compactReply = covering(1), saveError = null, newConversation = undefined } = {}) {
   const log = { reserved: [], usage: [], compact: [], saved: [], deleted: [], toasts: [], settings: [], conversations: [], busy: [], changes: 0 };
   const stored = [...records];
   const view = { conversation, path, busy, readOnly };
@@ -499,6 +500,7 @@ function harness({ path = pathOf(3, { current: false }), conversation = { id: CO
       return 1e9;
     },
     getDraft: () => view.draft || null,
+    newConversation,
     isUuid: (value) => value === CONV,
     toast: (text, tone) => log.toasts.push([text, tone || "info"]),
     announce: () => {},
@@ -648,15 +650,130 @@ test("usage refreshes are debounced, probe the last answer and report errors", a
   assert.equal(failing.controller.snapshot().usageError, "inference_unavailable");
 });
 
-test("a draft is measured as the current message; an empty conversation is not measured", async () => {
+test("a draft is measured as the current message", async () => {
   const { controller, log, view } = harness();
   view.draft = { text: "bản nháp" };
   await controller.refreshUsage();
   assert.deepEqual(log.usage[0].messages.at(-1), { role: "user", content: "bản nháp" });
-  const empty = harness({ path: [] });
-  await empty.controller.refreshUsage();
-  assert.equal(empty.log.usage.length, 0);
-  assert.equal(empty.controller.snapshot().usage, null);
+  assert.equal("probe" in log.usage[0], false);
+  assert.equal("catalog" in log.usage[0], false);
+});
+
+test("an empty conversation is measured with a stand-in message the server is told about", async () => {
+  const { controller, log } = harness({ path: [] });
+  await controller.refreshUsage();
+  assert.equal(log.usage[0].probe, true);
+  assert.deepEqual(log.usage[0].messages, [{ role: "user", content: "…" }]);
+  assert.equal(controller.snapshot().usage.input_tokens, 1000);
+});
+
+test("a chat not stored yet is measured with the settings it would start with", async () => {
+  const fresh = harness({ conversation: null, path: [] });
+  // Without those settings nothing can be measured, and nothing is left loading.
+  await fresh.controller.refreshUsage();
+  assert.equal(fresh.log.usage.length, 0);
+  assert.equal(fresh.controller.snapshot().usageState, "idle");
+  const { controller, log, view } = harness({ conversation: null, path: [], newConversation: () => ({ preset: "deep", systemPrompt: "" }) });
+  await controller.refreshUsage();
+  assert.equal(log.usage[0].preset, "deep");
+  assert.equal(log.usage[0].probe, true);
+  assert.equal(controller.snapshot().usage.input_tokens, 1000);
+  // The numbers belong to that empty chat only.
+  view.conversation = { id: CONV, title: "Hội thoại", preset: "auto" };
+  assert.equal(controller.snapshot().usage, null);
+});
+
+test("the popover asks for the catalog, keeps it between chats and measures after a turn", async () => {
+  const catalog = { tools: {}, skills: [], files: [] };
+  const { controller, log, view } = harness({ usageReply: (body) => usage(body.catalog ? { catalog } : {}) });
+  await controller.setPopoverOpen(true);
+  assert.equal(log.usage[0].catalog, true);
+  assert.equal(controller.snapshot().catalog, catalog);
+  controller.turnEnded();
+  await until(() => log.usage.length === 2);
+  assert.equal("catalog" in log.usage[1], false);
+  await until(() => controller.snapshot().usage && controller.snapshot().usageState === "idle");
+  controller.setPopoverOpen(false);
+  // Closed: a turn measures nothing more, and the older measurement gives way to the answer's numbers.
+  controller.turnEnded();
+  await settle();
+  assert.equal(log.usage.length, 2);
+  assert.equal(controller.snapshot().usage, null);
+  view.conversation = { id: "khac", title: "Khác", preset: "auto" };
+  assert.equal(controller.snapshot().catalog, catalog);
+});
+
+test("closing the popover while it measures leaves nothing loading", async () => {
+  const { controller } = harness({ usageReply: (_, signal) => new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(new DOMException("stop", "AbortError")))) });
+  const measuring = controller.setPopoverOpen(true);
+  await until(() => controller.snapshot().usageState === "loading");
+  controller.setPopoverOpen(false);
+  await measuring;
+  assert.equal(controller.snapshot().usageState, "idle");
+});
+
+test("who waits for a replaced measurement gets the newer one, with the catalog that was asked for", async () => {
+  const catalog = { tools: {}, skills: [], files: [] };
+  let calls = 0;
+  const { controller, log } = harness({ usageReply: (body, signal) => new Promise((resolve, reject) => {
+    calls += 1;
+    if (calls === 1) signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+    else setTimeout(() => resolve(usage({ input_tokens: 2000, ...(body.catalog ? { catalog } : {}) })), 5);
+  }) });
+  const seen = controller.setPopoverOpen(true).then(() => controller.snapshot().measured?.input_tokens);
+  await until(() => log.usage.length === 1);
+  // The answer ends while the popover still measures.
+  controller.turnEnded();
+  assert.equal(await seen, 2000);
+  assert.equal(log.usage[1].catalog, true);
+  assert.equal(controller.snapshot().catalog, catalog);
+});
+
+test("closing the popover before its measurement started sends nothing, and the caller is not left waiting", async () => {
+  const { controller, log } = harness();
+  const waiting = controller.setPopoverOpen(true);
+  controller.setPopoverOpen(false);
+  await waiting;
+  await settle();
+  assert.equal(log.usage.length, 0);
+  // An open Context page keeps its own measurement when the popover closes.
+  controller.setPanelOpen(true);
+  controller.setPopoverOpen(false);
+  await until(() => log.usage.length === 1);
+  assert.equal(log.usage[0].catalog, true);
+});
+
+test("a measurement stays the newest number until the chat changes", async () => {
+  const fresh = harness({ conversation: null, path: [], newConversation: () => ({ preset: "deep", systemPrompt: "" }) });
+  assert.equal(fresh.controller.freshUsage(), null);
+  await fresh.controller.setPopoverOpen(true);
+  fresh.controller.setPopoverOpen(false);
+  assert.equal(fresh.controller.freshUsage().input_tokens, 1000);
+  for (const change of [
+    (page) => { page.view.conversation.preset = "fast"; },
+    (page) => { page.settings.autoCompact = "60"; },
+    (page) => { page.view.path = [...page.view.path, { id: "moi", role: "user", content: "x" }]; page.controller.sync(); },
+    (page) => { page.view.path = page.view.path.map((message, index, all) => (index === all.length - 1 ? { ...message, content: `${message.content} thêm` } : message)); },
+    (page) => page.controller.turnEnded(),
+  ]) {
+    const page = harness();
+    await page.controller.refreshUsage();
+    assert.equal(page.controller.freshUsage().input_tokens, 1000);
+    change(page);
+    assert.equal(page.controller.freshUsage(), null, String(change));
+  }
+});
+
+test("the tools of every question take their place in the input", () => {
+  const plain = { input_tokens: 1000, input_limit: 24000, free: 300, autocompact_buffer: 3600, percent_used: 4, categories: [{ id: "messages", tokens: 1000, in_request: true }, { id: "tools", tokens: null, in_request: false }] };
+  const catalog = { tools: { aevra: { count: 16, tokens: 1900, always: { count: 8, tokens: 500 } } } };
+  const whole = withTools(plain, catalog);
+  assert.deepEqual([whole.input_tokens, whole.percent_used, whole.free, whole.autocompact_buffer], [1500, 6, 0, 3400]);
+  assert.deepEqual(whole.categories.at(-1), { id: "tools", tokens: 500, in_request: true });
+  assert.equal(whole.categories.length, 2);
+  assert.equal(withTools(plain, null), plain);
+  assert.equal(withTools(plain, { tools: { aevra: { count: 16, tokens: null, always: { count: 8, tokens: null } } } }), plain);
+  assert.equal(withTools(null, catalog), null);
 });
 
 test("an older usage call is aborted by a newer one and never overwrites it", async () => {
@@ -705,7 +822,8 @@ test("clearing removes every record on the path and the divider", async () => {
   const late = await recordAt(path, "a2", { previousId: early.id });
   const other = { ...(await recordAt(path, "a3")), boundaryId: "elsewhere" };
   const { controller, log, stored } = harness({ path, records: [early, late, other] });
-  await settle();
+  // Each record is hashed before it is used; on a busy computer that takes more than one tick.
+  for (let turn = 0; turn < 200 && !controller.snapshot().compact; turn += 1) await settle();
   assert.equal(controller.snapshot().compact.id, late.id);
   await controller.clearCompact();
   await settle();
@@ -945,4 +1063,25 @@ test("the usage request carries earlier pictures and reserves their bytes", asyn
   await controller.refreshUsage();
   assert.deepEqual(log.usage[0].earlier_pictures, [picture]);
   assert.deepEqual(log.reserved.at(-1), ["a.jpg"]);
+});
+
+test("the size of the tools is learned once after the page loads, never in a busy chat or outside CORE", async () => {
+  const catalog = { tools: { aevra: { count: 16, tokens: 2000, always: { count: 8, tokens: 1065 } } } };
+  const { controller, log, view } = harness({ usageReply: () => ({ ...usage(), catalog }) });
+  view.busy = true;
+  assert.equal(await controller.learnTools(), false);
+  assert.equal(log.usage.length, 0);
+  view.busy = false;
+  assert.equal(await controller.learnTools(), true);
+  assert.equal(log.usage[0].catalog, true);
+  assert.equal(controller.catalog().tools.aevra.always.tokens, 1065);
+  assert.ok(controller.freshUsage());
+  assert.equal(await controller.learnTools(), false);
+  assert.equal(log.usage.length, 1);
+
+  const other = harness({ profileCore: false });
+  assert.equal(await other.controller.learnTools(), false);
+  const failing = harness({ usageReply: new Error("x") });
+  assert.equal(await failing.controller.learnTools(), false);
+  assert.deepEqual([other.log.usage.length, failing.controller.catalog()], [0, null]);
 });

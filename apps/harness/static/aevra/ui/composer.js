@@ -5,7 +5,9 @@ import { PRESETS, labelOf, settings } from "../settings.js";
 import { routeHint, suggestTools } from "../prerouter.js";
 import { moveActive, pickActive, skillSelection, slashItems, slashKey, timeText } from "../slash.js";
 import { availableTools } from "../tools.js";
-import { CATEGORY_LABELS, formatTokens } from "./context_panel.js";
+import { commandName, createDraftLayer } from "./command_name.js";
+import { openContextPopover } from "./context_popover.js";
+import { contextController, withTools } from "../context.js";
 import { formatBytes, h, icon, menu, popover, promptDialog, toast } from "./dom.js";
 import { loadModels, loadSwitch } from "./status_views.js";
 import { activeModel, modelNote, profileName } from "../profile.js";
@@ -108,15 +110,6 @@ export function usageRing(usage, { completionTokens = 0, draftTokens = 0 } = {})
   return { used, limit, percent, level: ringLevel(percent, usage?.auto_compact?.ratio) };
 }
 
-/** The largest in-request categories of a usage object, for the ring popover. */
-export function largestCategories(usage, count = 5) {
-  const rows = Array.isArray(usage?.categories) ? usage.categories : [];
-  return rows.filter((row) => row?.in_request && Number(row.tokens) > 0)
-    .map((row) => ({ id: row.id, label: CATEGORY_LABELS[row.id] || row.id, tokens: Number(row.tokens) }))
-    .sort((a, b) => b.tokens - a.tokens)
-    .slice(0, count);
-}
-
 function isTextFile(file) {
   const extension = file.name.includes(".") ? file.name.split(".").pop().toLowerCase() : file.name.toLowerCase();
   return file.type.startsWith("text/") || TEXT_EXTENSIONS.includes(extension) || file.type === "application/json";
@@ -161,6 +154,7 @@ export function createComposer(handlers) {
   // Slash command menu: close is set while it is open; token tells the current menu from one it replaced.
   const slash = { close: null, token: null, items: [], active: -1, skills: [], skillRequest: 0 };
   const textarea = h("textarea", { rows: 1, placeholder: "Nhắn với Aevra…", "aria-label": "Tin nhắn", spellcheck: true });
+  const draftLayer = createDraftLayer(textarea);
   const chips = h("div", { class: "composer-chips" });
   const suggestionRow = h("div", { class: "composer-suggestions", role: "group", "aria-label": "Gợi ý công cụ", hidden: true });
   const fileInput = h("input", { type: "file", multiple: true, accept: ACCEPT, hidden: true });
@@ -192,7 +186,7 @@ export function createComposer(handlers) {
     voiceBar,
     chips,
     suggestionRow,
-    textarea,
+    draftLayer.node,
     h("div", { class: "composer-actions" },
       h("div", { class: "composer-left" }, plusButton, fileInput, reasoningButton, modelButton),
       h("div", { class: "composer-right" }, ringButton, micButton, sendButton)));
@@ -200,6 +194,7 @@ export function createComposer(handlers) {
   function resize() {
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, window.innerHeight * 0.4)}px`;
+    draftLayer.sync();
     updateRing();
   }
 
@@ -251,7 +246,7 @@ export function createComposer(handlers) {
     const parts = fitted(ready);
     const cut = new Set(ready.filter((attachment, index) => parts[index] !== attachment));
     const items = state.attachments.map((attachment) => attachmentChip(attachment, cut.has(attachment)));
-    if (state.skill) items.push(h("span", { class: "chip-file chip-skill" }, icon("skills"), h("span", { class: "chip-name", text: `Skill ${state.skill.label}` }), h("button", { type: "button", class: "chip-remove", "aria-label": "Bỏ skill", title: "Bỏ", on: { click: () => { unhold(HOLD_EDITED); state.skill = null; renderChips(); } } }, icon("close"))));
+    if (state.skill) items.push(h("span", { class: "chip-file chip-skill" }, icon("skills"), h("span", { class: "chip-name", title: `Skill ${state.skill.label}` }, commandName(state.skill.label)), h("button", { type: "button", class: "chip-remove", "aria-label": `Bỏ skill ${state.skill.label}`, title: "Bỏ", on: { click: () => { unhold(HOLD_EDITED); state.skill = null; renderChips(); } } }, icon("close"))));
     if (handlers.getSystemPrompt()) items.push(h("span", { class: "chip-file chip-system" }, icon("system"), h("button", { type: "button", class: "chip-link", text: "System message", title: "Sửa system message", on: { click: () => editSystemPrompt() } })));
     chips.replaceChildren(...items);
     chips.hidden = items.length === 0;
@@ -624,7 +619,7 @@ export function createComposer(handlers) {
   }
 
   function ringState() {
-    if (state.usage) return usageRing(state.usage, { completionTokens: state.completionTokens, draftTokens: draftTokens() });
+    if (state.usage) return usageRing(withTools(state.usage, contextController.catalog()), { completionTokens: state.completionTokens, draftTokens: draftTokens() });
     // The next request also carries the last answer, so its tokens count as used context.
     const base = state.context ? Number(state.context.input_tokens || 0) + Number(state.context.usage?.completion_tokens || 0) : state.historyTokens;
     const used = base + draftTokens();
@@ -639,43 +634,17 @@ export function createComposer(handlers) {
     ringButton.title = `Context: khoảng ${percent}% (${used.toLocaleString("vi-VN")} / ${total.toLocaleString("vi-VN")} token)`;
   }
 
-  let closeContextDetails = null;
-  function openContextButton() {
-    if (!handlers.onOpenContext) return null;
-    return h("button", { type: "button", class: "secondary context-open", text: "Mở Context", on: { click: () => {
-      closeContextDetails?.();
-      handlers.onOpenContext();
-    } } });
+  /** What is known about the context without a new measurement, for the popover of the ring. */
+  function knownContext() {
+    const { used, limit: total } = ringState();
+    return { usage: state.usage, answer: state.completionTokens, tokens: used - draftTokens(), limit: total, draft: draftTokens() };
   }
 
-  /** Popover with server usage: the total, the five largest categories and the draft estimate. */
-  function usageDetails() {
-    const usage = state.usage;
-    const { used, limit: total, percent } = ringState();
-    const rows = largestCategories(usage).map((row) => [row.label, `${row.tokens.toLocaleString("vi-VN")} token`]);
-    rows.push(["Bản nháp và tệp (ước tính)", `~${draftTokens().toLocaleString("vi-VN")} token`]);
-    return h("div", { class: "context-popover" },
-      h("h3", { text: "Context" }),
-      h("p", { class: "context-popover-total", text: `Đã dùng khoảng ${percent}% · ${formatTokens(used)} / ${formatTokens(total)} token` }),
-      h("dl", {}, rows.map(([label, value]) => [h("dt", { text: label }), h("dd", { text: value })])),
-      h("p", { class: "muted", text: usage.exact === false ? "Lần này máy chủ chỉ đo được tổng số; phần bản nháp là ước tính." : "Số liệu theo loại lấy từ máy chủ ở lần đo gần nhất; phần bản nháp là ước tính." }),
-      openContextButton());
-  }
-
-  function contextDetails() {
-    if (state.usage) return usageDetails();
-    const context = state.context;
-    const draft = draftTokens();
-    const rows = [
-      ["Preset", labelOf(PRESETS, context?.preset_selected || preset())],
-      ["Input lần gửi gần nhất", context ? `${Number(context.input_tokens).toLocaleString("vi-VN")} token` : `~${state.historyTokens.toLocaleString("vi-VN")} token (ước tính)`],
-      ["Giới hạn input", `${limit().toLocaleString("vi-VN")} token`],
-      ["Context của model", context?.context_size ? `${Number(context.context_size).toLocaleString("vi-VN")} token` : "32.768 token"],
-      ["Output tối đa", context?.max_tokens ? `${Number(context.max_tokens).toLocaleString("vi-VN")} token` : "theo preset"],
-      ["Bản nháp và tệp", `~${draft.toLocaleString("vi-VN")} token (ước tính)`],
-    ];
-    if (context?.usage) rows.push(["Token lần trả lời gần nhất", `${context.usage.prompt_tokens ?? "?"} vào · ${context.usage.completion_tokens ?? "?"} ra`]);
-    return h("div", { class: "context-popover" }, h("h3", { text: "Context" }), h("dl", {}, rows.map(([label, value]) => [h("dt", { text: label }), h("dd", { text: value })])), h("p", { class: "muted", text: "Số liệu chính xác lấy từ máy chủ sau mỗi lần gửi; phần bản nháp là ước tính." }), openContextButton());
+  /** A measurement made for the popover moves the ring too; it already holds the last answer. */
+  function measuredContext(usage) {
+    state.usage = usage;
+    state.completionTokens = 0;
+    updateRing();
   }
 
   function voiceButton(label, onClick, className = "secondary") {
@@ -1245,7 +1214,7 @@ export function createComposer(handlers) {
     }) : [{ label: "Không đọc được danh sách model", disabled: true }], { toggle: false });
   });
   ringButton.addEventListener("click", () => {
-    closeContextDetails = popover(ringButton, contextDetails(), { label: "Chi tiết context" });
+    openContextPopover(ringButton, { known: knownContext, onMeasured: measuredContext, onOpenContext: handlers.onOpenContext });
   });
   micButton.addEventListener("click", () => {
     // Dictation into a read-only conversation is refused, but a running one can still be stopped.

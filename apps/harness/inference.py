@@ -884,6 +884,32 @@ class ProductInference:
         )
         return report["usage"], report.get("usage_calls", 0)
 
+    async def count_texts(self, texts):
+        """Count the tokens of plain texts (tool definitions) with CORE's own tokenizer.
+
+        Like ``usage`` this takes no admission; /tokenize runs on llama-server's HTTP threads.
+        """
+        require_current_binding()
+        config = get_model_profile(self.profile or active_profile())
+        gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
+        counts = []
+        async with httpx.AsyncClient(
+            base_url=gateway.base_url,
+            transport=self.transport,
+            timeout=gateway._timeout(),
+            trust_env=False,
+        ) as client:
+            for text in texts:
+                response = await client.post(
+                    "/tokenize", json={"content": text, "add_special": False}
+                )
+                response.raise_for_status()
+                tokens = response.json().get("tokens")
+                if not isinstance(tokens, list):
+                    raise GatewayError("llama.cpp /tokenize returned no token list")
+                counts.append(len(tokens))
+        return counts
+
     async def compact_candidates(self, pairs, *, keep_recent, preset):
         """Count the oldest pairs a compaction could cover, before it takes admission.
 

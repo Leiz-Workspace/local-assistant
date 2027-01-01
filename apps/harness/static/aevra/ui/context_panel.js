@@ -5,7 +5,7 @@
  * strict-CSP compatible (no inline style; bar widths are SVG attributes, colours are classes).
  */
 import { describe } from "../api.js";
-import { contextController } from "../context.js";
+import { contextController, withTools } from "../context.js";
 import { AUTO_COMPACT } from "../preferences.js";
 import { announce, confirmDialog, h, icon } from "./dom.js";
 import { summaryView } from "./summary_view.js";
@@ -21,15 +21,19 @@ export const CATEGORY_ROWS = Object.freeze([
   ["instructions", "Hướng dẫn tùy chỉnh (AEVRA.md)"],
   ["memory", "Bộ nhớ (Memory)"],
   ["skills", "Skills"],
-  ["tools", "Công cụ (agent catalog)"],
+  ["tools", "Công cụ của Aevra"],
   ["summary", "Bản tóm tắt (Compact summary)"],
   ["evidence", "Bằng chứng và tệp đính kèm"],
   ["output_reserve", "Dành cho output"],
   ["autocompact_buffer", "Vùng đệm auto-compact"],
   ["free", "Còn trống"],
+  ["tools_more", "Công cụ khác của Aevra"],
   ["mcp", "Công cụ MCP"],
+  ["google", "Công cụ Google"],
 ]);
 export const CATEGORY_LABELS = Object.freeze(Object.fromEntries([...CATEGORY_ROWS, ["input", "Input"]]));
+// Tools that go along only when a question needs them, and their group in the server's catalog.
+const DEFERRED = Object.freeze({ mcp: "mcp", tools_more: "aevra", google: "google" });
 const EXPANDABLE = new Set(["messages", "instructions", "evidence"]);
 const EVIDENCE_KINDS = { attachment: "Tệp đính kèm", tool_result: "Kết quả công cụ", source: "Nguồn" };
 export const COMPACT_BLOCKED_TEXT = Object.freeze({
@@ -85,23 +89,49 @@ export function barSegments(usage) {
   return [...inputs, ...tail];
 }
 
-/** Value, token cell, percent cell and note of one table row. */
-export function rowValues(id, usage, decision) {
-  const size = usage?.context_size;
-  if (id === "tools") {
-    const tokens = Number.isFinite(decision?.tools_tokens) ? decision.tools_tokens : null;
-    return { tokens, cell: tokens === null ? "—" : formatTokens(tokens), percent: "—", note: tokens === null ? "chưa có bước chọn công cụ nào được đo" : "chỉ gửi ở bước chọn công cụ, không cộng vào tổng" };
+/** The tools that are sent only when a question needs them, by row: how many and their tokens (null: not counted). */
+export function deferredTools(catalog) {
+  return Object.entries(DEFERRED).map(([id, name]) => {
+    const group = catalog?.tools?.[name];
+    const always = group?.always;
+    const tokens = Number.isFinite(group?.tokens) ? group.tokens - (Number(always?.tokens) || 0) : null;
+    return { id, count: (Number(group?.count) || 0) - (Number(always?.count) || 0), tokens };
+  }).filter((row) => row.count > 0);
+}
+
+/** The row of the tools that go along with every question, or of those that wait until they are needed. */
+function toolValues(id, usage, decision, catalog) {
+  const row = (tokens, percent, note) => ({ tokens, cell: tokens === null ? "—" : formatTokens(tokens), percent, note });
+  if (id !== "tools") {
+    const group = deferredTools(catalog).find((item) => item.id === id);
+    if (group) return row(group.tokens, "—", `${group.count} công cụ, chỉ gửi khi câu hỏi cần tới; không cộng vào tổng`);
+    return row(null, "—", catalog ? "không có công cụ nào" : "chưa đo");
   }
-  if (id === "mcp") return { tokens: null, cell: "—", percent: "—", note: "chưa hỗ trợ" };
+  const counted = category(usage, "tools");
+  const count = Number(catalog?.tools?.aevra?.always?.count) || 0;
+  if (counted?.in_request) return row(Number(counted.tokens) || 0, percentOfWindow(counted.tokens, usage.input_limit), `${count} công cụ, gửi kèm mỗi câu hỏi; không tính vào ngưỡng tóm tắt`);
+  if (Number.isFinite(decision?.tools_tokens)) return row(decision.tools_tokens, "—", "chỉ gửi ở bước chọn công cụ, không cộng vào tổng");
+  return row(null, "—", count ? `${count} công cụ, chưa đếm được token` : catalog ? "không có công cụ nào" : "chưa đo");
+}
+
+/** Value, token cell, percent cell and note of one table row; the shares are of the input limit, as in the popover. */
+export function rowValues(id, usage, decision, catalog = null) {
+  if (id === "tools" || DEFERRED[id]) return toolValues(id, usage, decision, catalog);
   let tokens;
   let note = "";
-  if (id === "output_reserve") tokens = reserveTokens(usage);
+  if (id === "output_reserve") {
+    tokens = reserveTokens(usage);
+    return { tokens, cell: formatTokens(tokens), percent: "—", note: "nằm ngoài giới hạn input" };
+  }
   else if (id === "autocompact_buffer") {
     tokens = Number(usage?.autocompact_buffer) || 0;
-    if (!usage?.auto_compact?.ratio) note = "tự động tóm tắt đang tắt";
-  } else if (id === "free") tokens = Number(usage?.free) || 0;
+    note = usage?.auto_compact?.ratio ? "cũng còn trống, nhưng Aevra tóm tắt trước khi dùng tới" : "tự động tóm tắt đang tắt";
+  } else if (id === "free") {
+    tokens = Number(usage?.free) || 0;
+    if (usage?.auto_compact?.ratio) note = "tính tới ngưỡng tóm tắt";
+  }
   else tokens = Number(category(usage, id)?.tokens) || 0;
-  return { tokens, cell: formatTokens(tokens), percent: percentOfWindow(tokens, size), note };
+  return { tokens, cell: formatTokens(tokens), percent: percentOfWindow(tokens, usage?.input_limit), note };
 }
 
 function childRows(id, usage) {
@@ -130,7 +160,7 @@ export function pairRows(usage) {
 }
 
 /** Local time as "14:02 09/12"; browsers disagree on the vi-VN day-month separator, so it is built here. */
-function timeText(ms) {
+export function timeText(ms) {
   if (!Number.isFinite(ms)) return "";
   const date = new Date(ms);
   const two = (value) => String(value).padStart(2, "0");
@@ -208,7 +238,7 @@ function say(text, tone = "muted") {
   if (text) announce(text);
 }
 
-function svg(tag, attrs = {}) {
+export function svg(tag, attrs = {}) {
   const node = document.createElementNS(SVG_NS, tag);
   Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, String(value)));
   return node;
@@ -299,10 +329,12 @@ function childRow(rowId, label, tokens, size, open) {
 
 function table(snapshot) {
   const usage = snapshot.usage;
-  const size = usage.context_size;
+  const size = usage.input_limit;
+  const waiting = new Set(deferredTools(snapshot.catalog).map((row) => row.id));
   const body = h("tbody");
   for (const [id, label] of CATEGORY_ROWS) {
-    const values = rowValues(id, usage, snapshot.decision);
+    if ((id === "tools_more" || id === "google") && !waiting.has(id)) continue;
+    const values = rowValues(id, usage, snapshot.decision, snapshot.catalog);
     const children = EXPANDABLE.has(id) ? childRows(id, usage) : [];
     const pairs = id === "messages" ? pairRows(usage) : null;
     const open = panel.expanded.has(id);
@@ -329,7 +361,7 @@ function table(snapshot) {
     }
   }
   return h("table", { class: "ctx-table" },
-    h("caption", { text: `Token theo từng loại, phần trăm của cửa sổ ${fullNumber(size)} token` }),
+    h("caption", { text: `Token theo từng loại, phần trăm của giới hạn input ${fullNumber(size)} token` }),
     h("thead", {}, h("tr", {},
       h("th", { scope: "col" }, h("span", { class: "visually-hidden", text: "Màu" })),
       h("th", { scope: "col", text: "Loại" }),
@@ -416,7 +448,8 @@ function draw() {
   const mine = panel;
   if (!mine || !mine.current()) return;
   const { root } = mine;
-  const snapshot = mine.controller.snapshot();
+  const known = mine.controller.snapshot();
+  const snapshot = { ...known, usage: withTools(known.usage, known.catalog) };
   const active = document.activeElement;
   const focusKey = active && root.contains?.(active) ? active.dataset?.focus || null : null;
   const card = h("article", { class: "card context-panel", "aria-labelledby": "ctx-title", "aria-busy": snapshot.usageState === "loading" ? "true" : null },

@@ -18,6 +18,9 @@ DEFAULT_TOKEN = Path.home() / ".local/state/local-assistant/token"
 DEFAULT_AUTH = DEFAULT_TOKEN.with_name("principals.json")
 ERROR_BODY_LIMIT = 16384
 RESPONSE_LIMIT = 524288
+# One chat stream as a whole, and one of its records.
+STREAM_LIMIT = 16 * 1024 * 1024
+RECORD_LIMIT = 1024 * 1024
 ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # Codes the client raises itself for transport failures; a server cannot claim them.
 LOCAL_CODES = frozenset(
@@ -296,3 +299,60 @@ class ApiClient:
         except httpx.HTTPError:
             raise ClientError("server_unavailable", 6) from None
         return digest.hexdigest(), size
+
+    def stream(self, path, payload, *, timeout=125, opened=None):
+        """POST a JSON body and yield the (event, data) text of each server-sent event.
+
+        ``opened`` receives the response once its headers are here, so that another thread can
+        break the connection to stop the turn. Comments and records without data are left out.
+        """
+        headers = self.headers({"Content-Type": "application/json"})
+        total, buffer = 0, b""
+        try:
+            with (
+                httpx.Client(
+                    base_url=self.url,
+                    headers=headers,
+                    timeout=timeout,
+                    trust_env=False,
+                    follow_redirects=False,
+                    transport=self.transport,
+                ) as client,
+                client.stream("POST", path, json=payload) as response,
+            ):
+                if opened is not None:
+                    opened(response)
+                if response.status_code >= 300:
+                    raw = b""
+                    for chunk in response.iter_bytes():
+                        raw += chunk
+                        if len(raw) > ERROR_BODY_LIMIT:
+                            break
+                    raise ClientError(
+                        body_code(raw) or f"http_{response.status_code}",
+                        EXIT_CATEGORIES.get(response.status_code, 1),
+                        artifacts=body_artifacts(raw),
+                    )
+                for chunk in response.iter_bytes():
+                    total += len(chunk)
+                    buffer = (buffer + chunk).replace(b"\r\n", b"\n")
+                    *records, buffer = buffer.split(b"\n\n")
+                    if total > STREAM_LIMIT or len(buffer) > RECORD_LIMIT:
+                        raise ClientError("invalid_server_response", 6)
+                    for record in records:
+                        event, data = sse_record(record)
+                        if data:
+                            yield event, data
+        except httpx.HTTPError:
+            raise ClientError("server_unavailable", 6) from None
+
+
+def sse_record(raw):
+    """Return the (event, data) of one server-sent event given as bytes."""
+    event, data = "message", []
+    for line in raw.decode("utf-8", "replace").split("\n"):
+        if line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:"):
+            data.append(line[5:].removeprefix(" "))
+    return event, "\n".join(data)

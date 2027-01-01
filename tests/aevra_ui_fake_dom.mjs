@@ -33,7 +33,7 @@ export class FakeEl {
   }
   classes() { return String(this.className || this.attrs.class || "").split(/\s+/).filter(Boolean); }
   set textContent(value) { this.ownText = String(value); this.children = []; }
-  get textContent() { return this.ownText + this.children.map((child) => child.textContent ?? child.text ?? "").join(""); }
+  get textContent() { return this.ownText + this.children.map((child) => (typeof child === "string" ? child : child.textContent ?? child.text ?? "")).join(""); }
   set innerHTML(value) { this.textContent = value; this.rawHtml = String(value); }
   get innerHTML() { return this.rawHtml ?? this.textContent; }
   setAttribute(key, value) { this.attrs[key] = String(value); if (key === "id") this.id = String(value); }

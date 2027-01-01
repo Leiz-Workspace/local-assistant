@@ -5,7 +5,7 @@ import { byClass, byTag } from "./aevra_ui_fake_dom.mjs";
 
 const AEVRA = "../apps/harness/static/aevra";
 const panel = await import(`${AEVRA}/ui/skills_panel.js`);
-const { SCOPE_TITLES, STATE_LABELS, closeSkillsPanel, groupSkills, renderSkillsPanel, skillPath, skillTemplate, stateLabel } = panel;
+const { SCOPE_TITLES, STATE_LABELS, closeSkillsPanel, createSkillNext, groupSkills, renderSkillsPanel, skillPath, skillTemplate, stateLabel } = panel;
 const { PANELS } = await import(`${AEVRA}/ui/panels.js`);
 const { ERRORS } = await import(`${AEVRA}/api.js`);
 const { SKILL_ERRORS } = await import(`${AEVRA}/codes.js`);
@@ -179,5 +179,18 @@ test("deleting asks first and sends the sha256 it showed", async () => {
   assert.equal(calls.filter((call) => call.method === "DELETE").length, 1);
   assert.match(root.textContent, /Đã xoá \/viet-email/);
   assert.equal(byTag(root, "pre").length, 0);
+  closeSkillsPanel();
+});
+
+test("a link to a new skill leads to the name field, once", async () => {
+  serve({ "GET /skills/workspaces": [], "GET /skills": [row()] });
+  const root = document.createElement("div");
+  createSkillNext();
+  await renderSkillsPanel(root, () => true);
+  assert.equal(document.activeElement, byClass(root, "skill-new-name")[0]);
+  closeSkillsPanel();
+  document.activeElement = null;
+  await renderSkillsPanel(document.createElement("div"), () => true);
+  assert.equal(document.activeElement, null);
   closeSkillsPanel();
 });

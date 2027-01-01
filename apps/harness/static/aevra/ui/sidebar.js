@@ -7,7 +7,7 @@ const KEY = "aevra-sidebar";
 // The text of the chats is searched after a short pause in typing, from this many characters.
 const TEXT_SEARCH_DELAY_MS = 250;
 const TEXT_SEARCH_CHARS = 2;
-const TOOLS = [["context", "Context", "context"], ["memory", "Memory", "memory"], ["skills", "Skills", "skills"], ["runs", "Runs / Jobs", "runs"], ["connectors", "Kết nối", "plug"]];
+const TOOLS = [["context", "Context", "context"], ["memory", "Memory", "memory"], ["skills", "Skills", "skills"], ["runs", "Runs / Jobs", "runs"], ["connectors", "Plugins", "plug"]];
 
 /** The sidebar marks the project whose page route is open. */
 const projectHash = (id) => `#/project/${id}`;
