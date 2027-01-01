@@ -205,14 +205,16 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
 .command-name, .draft-command::before { color: var(--command); }
 .command-name { font-weight: 700; font-style: italic; }
 /* The draft drawn over the textarea while it starts with a command: the same box, font and wrapping. It lies on top, so a selection or the mark of an input method never covers the letters. */
-.draft-field { position: relative; display: grid; min-width: 0; }
-.draft-field textarea { position: relative; width: 100%; }
-.draft-layer { position: absolute; z-index: 1; inset: 0; padding: 4px 0; overflow: hidden; line-height: 1.5; pointer-events: none; }
+/* The room on the left keeps the caret in sight when it stands before the slash that is not drawn. */
+.draft-field { position: relative; display: grid; min-width: 0; margin-left: -8px; }
+.draft-field textarea { position: relative; width: 100%; padding-left: 8px; }
+.draft-layer { position: absolute; z-index: 1; inset: 0; padding: 4px 0 4px 8px; overflow: hidden; line-height: 1.5; pointer-events: none; }
 .draft-text { white-space: pre-wrap; overflow-wrap: break-word; }
-.draft-slash { opacity: .55; }
+.draft-slash { visibility: hidden; }
+.has-command textarea, .draft-text { text-indent: calc(-1 * var(--slash, 0px)); }
 .draft-command { position: relative; color: transparent; }
 /* Plain letters, slanted and thickened on top of their own place, so the caret never drifts. */
-.draft-command::before { content: attr(data-name); position: absolute; left: 0; top: 0; line-height: normal; white-space: pre; transform: skewX(-11deg); -webkit-text-stroke: .55px currentColor; }
+.draft-command::before { content: attr(data-name); position: absolute; left: 0; top: 0; text-indent: 0; line-height: normal; white-space: pre; transform: skewX(-11deg); -webkit-text-stroke: .55px currentColor; }
 .has-command textarea { color: transparent; caret-color: var(--text); }
 .has-command textarea::selection { color: transparent; background: color-mix(in srgb, Highlight 45%, transparent); }
 /* Ten files wrap, and scroll before they push the message box off a small screen. */
