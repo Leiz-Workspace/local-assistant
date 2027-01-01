@@ -1,6 +1,6 @@
 # ADR-261: Model tự đặt tên hội thoại, nhánh nằm dưới hội thoại gốc
 
-- Trạng thái: chạy trên app chính từ 2027-01-02 03:44 (PR #419); đã đo trên core và unrestricted
+- Trạng thái: chạy trên app chính từ 2027-01-02 03:44 (PR #419); đã đo trên core và unrestricted. Phần tên tiếng Anh (§2 mục 5, §4.1): đã viết và đo trên cả hai model, chưa nạp
 - Ngày: 2027-01-02
 - Liên quan: ADR-203, ADR-255, ADR-258, ADR-260; `docs/AEVRA_WEB_UI_SPEC.md`
 
@@ -14,10 +14,11 @@ Tên hội thoại là 60 ký tự đầu của câu hỏi đầu tiên. Câu m�
 2. **Ai đặt:** model đang chạy, **cả core lẫn unrestricted**. Đây là một lượt gọi chỉ trả về chữ, không cần quyền công cụ, nên không có điều kiện nào theo profile.
 3. **Model đọc gì:** cặp hỏi đáp đầu tiên và cặp mới nhất, mỗi tin chỉ lấy hai đầu, cùng tên tệp. Với nhánh: chỉ những gì nói từ lúc tách, kèm tên hội thoại gốc để không lặp lại.
 4. **Model trả lời ba ô, theo thứ tự:** loại tin nhắn, yêu cầu viết lại một dòng cho đủ dấu, rồi mới tới tên. Viết lại trước giúp câu gõ không dấu ra tên có dấu.
-5. **Kiểm tra tên:** một dòng, dưới 70 ký tự, không có số lạ. Tên không đạt thì lấy dòng yêu cầu đã viết lại, nếu dòng đó đạt. Chữ Hán, Nga… chỉ được dùng khi người dùng đã viết hoặc đã hỏi về thứ tiếng đó.
-6. **Người luôn đi trước:** đặt tên là việc nền (ADR-258). Tin nhắn mới của bất kỳ ai sẽ ngắt nó, rồi nó tự làm lại. Trang chờ tối đa 60 giây. CORE đang nhường GPU hoặc đang có phép đo thì không hỏi.
-7. **Tên bạn tự đặt không bao giờ bị thay.** Trang nhận ra tên tạm bằng cách so với câu hỏi đầu, không lưu thêm dấu nào. Nhờ vậy hội thoại cũ cũng được đặt tên khi bạn chat tiếp trong đó. Việc ghi tên kiểm tra lại tên cũ trong cùng một giao dịch.
-8. **Riêng tư:** `POST /api/v1/harness/titles` không lưu gì. Log chỉ có mã và số đếm. Khóa API không gọi được route này.
+5. **Câu tiếng Anh ra tên tiếng Anh:** trước khi đặt tên, model trả lời một câu hỏi ngắn: người dùng viết bằng tiếng gì. Câu hỏi này chỉ đưa lời của người dùng, vì câu trả lời, tệp hoặc tên hội thoại gốc bằng tiếng Việt kéo tên sang tiếng Việt. Nếu là tiếng Anh, lời dặn ghi rõ "viết bằng tiếng Anh". Nếu không, lời dặn giữ nguyên từng chữ như trước.
+6. **Kiểm tra tên:** một dòng, dưới 70 ký tự, không có số lạ. Tên không đạt thì lấy dòng yêu cầu đã viết lại, nếu dòng đó đạt. Chữ Hán, Nga… chỉ được dùng khi người dùng đã viết hoặc đã hỏi về thứ tiếng đó.
+7. **Người luôn đi trước:** đặt tên là việc nền (ADR-258). Tin nhắn mới của bất kỳ ai sẽ ngắt nó, rồi nó tự làm lại. Trang chờ tối đa 60 giây. CORE đang nhường GPU hoặc đang có phép đo thì không hỏi.
+8. **Tên bạn tự đặt không bao giờ bị thay.** Trang nhận ra tên tạm bằng cách so với câu hỏi đầu, không lưu thêm dấu nào. Nhờ vậy hội thoại cũ cũng được đặt tên khi bạn chat tiếp trong đó. Việc ghi tên kiểm tra lại tên cũ trong cùng một giao dịch.
+9. **Riêng tư:** `POST /api/v1/harness/titles` không lưu gì. Log chỉ có mã và số đếm. Khóa API không gọi được route này.
 
 ## 3. Nhánh
 
@@ -44,11 +45,32 @@ Tên chưa đạt:
 - **Câu gõ không dấu:** core 2 tên ("Thu tục", "vỡ nước" thay cho "vô nước"), unrestricted 3 tên ("Gia thuê nhà", "vo nước", "Thu tục").
 - **Câu tiếng Anh ra tên tiếng Việt:** core 3 trên 5 câu, unrestricted 2 trên 5. Ở cả hai model, một trong số đó là nhánh của hội thoại tên tiếng Việt.
 
-Người viết chấm bằng mắt. Câu trả lời trong bộ đo là câu soạn sẵn, không phải của model. Câu lệnh được chỉnh trên unrestricted. Lượt đo unrestricted chạy khi phiên khác cũng dùng model, nên không so được thời gian giữa hai model.
+Bảng trên là của bản đầu (PR #419), trước khi sửa phần tiếng Anh. Người viết chấm bằng mắt. Câu trả lời trong bộ đo là câu soạn sẵn, không phải của model. Câu lệnh được chỉnh trên unrestricted. Lượt đo unrestricted chạy khi phiên khác cũng dùng model, nên không so được thời gian giữa hai model.
+
+### 4.1 Sửa tên của câu tiếng Anh
+
+Đo trên hai model thật, cùng ngày, mã cũ và mã mới trên cùng các câu. Nhiều câu cố ý có câu trả lời, tệp hoặc hội thoại gốc bằng tiếng Việt. Mỗi ô ghi mã cũ → mã mới:
+
+| Bộ câu | core | unrestricted |
+|---|---|---|
+| 12 câu tiếng Anh dùng để chỉnh (trên unrestricted): ra tên đúng thứ tiếng | 3 → 11 | 8 → 12 |
+| 12 câu tiếng Anh giữ riêng, chỉ đo khi đã chốt: ra tên đúng thứ tiếng | 3 → 11 | 7 → 12 |
+| 12 câu tiếng Việt lẫn từ tiếng Anh, sáu câu mỗi bộ: ra tên đúng thứ tiếng | 11 → 11 | 11 → 11 |
+| 60 hội thoại của bảng trên: 10 câu chỉ chào để chưa đặt tên | 10 → 10 | 10 → 10 |
+| 60 hội thoại của bảng trên: 50 câu có nội dung đạt | 45 → 48 | 45 → 47 |
+| Thời gian đặt một tên, 60 hội thoại, thường / lâu nhất | 0,7 / 1,1 → 1,3 / 1,7 giây | 0,6 / 1,1 → 1,2 / 1,5 giây |
+
+- **Còn sai trên core:** "what is the capital of Australia" bị coi là chưa có nội dung nên chưa ra tên (mã cũ cũng vậy), và một nhánh "now do the same in Java" của hội thoại gốc tiếng Việt vẫn ra tên tiếng Việt.
+- **Câu tiếng Việt chưa đạt**, ở cả hai model và cả hai bản: tên có số lạ nên bị từ chối. Câu trả lời sau sẽ thử lại.
+- **Tên chưa đạt còn lại trong 60 hội thoại** đều là sót dấu. Lượt mới trên core còn viết thường "hà nội" ở một tên.
+- Mã mới trên core được đo lúc CI chạy cùng máy, nên thời gian có thể cao hơn bình thường.
+
+Các cách đã thử trên unrestricted và bỏ: thêm ô "tiếng gì" vào cùng một lượt (còn sai 2/12), bắt model chép lại lời người dùng trước (sai 4/12), nhắc lại lời người dùng ở cuối (model chép luôn chữ thường và chữ thiếu dấu), và dặn "viết tiếng Anh" ở cuối (câu "hi" cũng bị đặt tên).
 
 ## 5. Giới hạn
 
-- Câu hỏi tiếng Anh hay ra tên tiếng Việt, nhất là trên core.
+- Câu tiếng Anh đôi khi vẫn ra tên tiếng Việt hoặc chưa ra tên trên core (2 trên 24 câu).
+- Hỏi bằng tiếng Anh về một tệp có tên tiếng Việt thì tên hội thoại có thể chép tên tệp thay vì nói nội dung tệp.
 - Hội thoại chỉ có clip (`/video`) giữ mấy chữ đầu cho tới câu trả lời bằng chữ đầu tiên.
 - Trang của dự án vẫn liệt kê phẳng.
 - CLI không lưu hội thoại nên không có tên.

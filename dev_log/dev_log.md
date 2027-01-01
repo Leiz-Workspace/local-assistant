@@ -10648,3 +10648,12 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Nạp:** PR #422 (`2457bde8`), app chính chạy từ 04:32 với core để thử, rồi từ 04:36 với unrestricted. Thử trên web đều chạy: core tạo tệp Word, unrestricted sửa chính tệp đó, tìm web, vẽ hai ảnh (105 và 63 giây).
 - **Chưa thử bằng một lượt thật với UNRESTRICTED:** giọng nói, sửa ảnh, nhạc, video, Google.
 - **PR #418** (bỏ HAR-009 khỏi web) chạy trong app chính từ 01:45 ngày 2027-01-02.
+
+## 2027-01-02 — Câu tiếng Anh ra tên hội thoại tiếng Anh (ADR-261 §4.1)
+
+- **Lỗi:** câu hỏi tiếng Anh hay ra tên tiếng Việt khi câu trả lời, tệp hoặc hội thoại gốc bằng tiếng Việt.
+- **Sửa:** model trả lời trước một câu hỏi ngắn, chỉ đọc lời của người dùng: viết bằng tiếng gì. Nếu là tiếng Anh thì lời dặn đặt tên ghi rõ tiếng Anh; các thứ tiếng khác giữ nguyên lời dặn cũ.
+- **Đo trên model thật, 12 câu tiếng Anh giữ riêng:** tên đúng thứ tiếng 11/12 trên core (trước 3/12) và 12/12 trên unrestricted (trước 7/12).
+- **Đo lại 60 hội thoại cũ:** core 48/50, unrestricted 47/50 (trước đều 45/50); câu chào vẫn để trống 10/10. Mỗi tên lâu thêm khoảng 0,6 giây, chạy nền.
+- **Test:** `tests/test_chat_title.py` 42 đạt.
+- **Chưa làm:** chưa nạp vào app chính.
