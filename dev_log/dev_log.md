@@ -10574,4 +10574,6 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Test:** 1.073/1.073 test trang web đạt; 539 test CLI và context đạt; 320 test harness đạt, 1 bỏ qua.
 - **Đã thử trên app riêng ở cổng 7299** với CORE thật, giao diện sáng và tối, rộng 320–1280 px. Trạng thái Google và MCP trong ảnh là dữ liệu giả lập.
 - **Chưa thử:** đăng nhập Google thật từ trang mới, bộ gõ IBus/Unikey và GNOME Terminal thật, Ctrl+Z rồi `fg`.
-- **Chưa nạp** vào app chính, và CLI đã cài vẫn là bản cũ.
+- **Nạp:** PR #412 (`12294a78`) merge khi CI xanh, app chính chạy bản này từ 16:58. Thử trên app chính: chat mới hiện 1.268 token, `/calc` và câu hỏi thường trả lời đúng, sáu dịch vụ Google và hai MCP server hiện đúng trạng thái thật.
+- **Lệnh `aevra`** chạy từ bản cài riêng ở `~/.local/lib/aevra`, nên mỗi lần CLI đổi phải cài lại; nạp app chính không cập nhật nó.
+- **Sửa sau đó:** gõ riêng `aevra` trong terminal giờ mở chat, như runbook §14 đã ghi. Trước đó nó chỉ in cách dùng. Trong script, với ống lệnh hoặc `--json`, thiếu lệnh vẫn là lỗi (mã thoát 2).

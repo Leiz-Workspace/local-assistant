@@ -91,7 +91,9 @@ def chat_policy(args):
 def parser():
     """Declare the implemented command surface without advertising unsupported model operations."""
     root = argparse.ArgumentParser(
-        prog="aevra", description="Aevra — local assistant CLI and native desktop"
+        prog="aevra",
+        description="Aevra — local assistant CLI and native desktop",
+        epilog="Without a command, a terminal opens the chat.",
     )
     root.add_argument("--url", default="http://127.0.0.1:7090")
     root.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN)
@@ -101,7 +103,8 @@ def parser():
         action="store_true",
         help="print log lines on the screen instead of the private log file",
     )
-    sub = root.add_subparsers(dest="command", required=True)
+    # parse_command() settles a missing command, so that is no error here.
+    sub = root.add_subparsers(dest="command")
     initialize = sub.add_parser("init")
     initialize.add_argument("--auth-file", type=Path, default=DEFAULT_AUTH)
     sub.add_parser("doctor")
@@ -949,9 +952,22 @@ def execute(args):
     raise ClientError("unsupported_command", 2)
 
 
+def parse_command(argv=None):
+    """Parse the arguments; without a command a person at a terminal gets the chat, a script an error."""
+    root = parser()
+    argv = sys.argv[1:] if argv is None else list(argv)
+    args = root.parse_args(argv)
+    if args.command is None:
+        terminals = all(part and part.isatty() for part in (sys.stdin, sys.stdout))
+        if args.json or not terminals:
+            root.error("the following arguments are required: command")
+        args = root.parse_args([*argv, "chat"])
+    return args
+
+
 def main(argv=None):
     """Print reusable output and stable exit codes while suppressing credential-bearing exception details."""
-    args = parser().parse_args(argv)
+    args = parse_command(argv)
     on_screen = interactive(args)
     logs.configure(args, interactive=on_screen)
     if args.command == "stack":

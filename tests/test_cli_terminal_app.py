@@ -880,3 +880,32 @@ def test_logo_on_a_terminal_without_colours_has_no_colour_codes(tmp_path):
     coloured = Pty(tmp_path, "logo")
     coloured.until("Aevra")
     assert coloured.exit_code() == 0 and b"\x1b[38;2;" in coloured.raw
+
+
+def test_without_a_command_a_terminal_gets_the_chat_and_a_script_an_error(
+    monkeypatch, capsys
+):
+    def terminals(stdin, stdout):
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: stdin))
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: stdout, raising=False)
+
+    terminals(True, True)
+    args = cli.parse_command(["--url", "http://127.0.0.1:7199", "--verbose"])
+    assert (args.command, args.message, args.attach) == ("chat", None, [])
+    assert (args.url, args.verbose) == ("http://127.0.0.1:7199", True)
+    monkeypatch.setattr(sys, "argv", ["aevra"])
+    assert cli.parse_command().command == "chat"
+    assert cli.parse_command(["status"]).command == "status"
+    for stdin, stdout, argv in (
+        (False, True, []),
+        (True, False, []),
+        (True, True, ["--json"]),
+    ):
+        terminals(stdin, stdout)
+        with pytest.raises(SystemExit) as stopped:
+            cli.parse_command(argv)
+        assert stopped.value.code == 2
+        assert "required: command" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "stdin", None)
+    with pytest.raises(SystemExit):
+        cli.parse_command([])
