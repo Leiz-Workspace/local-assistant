@@ -470,7 +470,7 @@ CONTEXT_MIRRORS = (
     ("src/infrastructure/voice/core.py", r'\["n_ctx"\] != (\d+)'),
     ("src/infrastructure/voice/native.py", r'meta\.get\("context_size"\) != (\d+)'),
     ("apps/voice_trial/native.py", r'meta\.get\("context_size"\) != (\d+)'),
-    ("apps/harness/static/aevra/ui/composer.js", r'"(\d+)\.(\d+) token"'),
+    ("apps/harness/static/aevra/ui/composer.js", r"context_size \|\| (\d+);"),
 )
 
 

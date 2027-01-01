@@ -13,6 +13,7 @@ import { settings } from "../settings.js";
 import { downloadFormats, MEDIA_WAITING, MUSIC_TOOL, previewKind, toolSpec, toolSummary } from "../tools.js";
 import { siblings } from "../tree.js";
 import { codeRunView } from "./code_run_view.js";
+import { bubbleContent, commandName } from "./command_name.js";
 import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon, menu } from "./dom.js";
 import { summaryView } from "./summary_view.js";
 import { videoCard } from "./video_view.js";
@@ -130,11 +131,10 @@ export function createChatView(handlers) {
       const picture = uploadPicture(file);
       return h("span", { class: "chip-file" }, icon("file"), h("span", { class: "chip-name", text: recordingName(file.name) || file.name }), handlers.pagesLine?.(file) || null, picture ? editButton(picture, message.id) : null);
     });
-    if (message.skill) files.push(h("span", { class: "chip-file chip-skill" }, icon("skills"), h("span", { class: "chip-name", text: `Skill ${message.skill.label || ""}` })));
     return h("article", { class: `message user${compacted ? " compacted" : ""}`, dataset: { id: message.id } },
       speaker("Bạn"),
       files.length ? h("div", { class: "message-files" }, files) : null,
-      editing?.id === message.id ? editorFor(message, busy) : h("div", { class: "bubble", text: message.content }),
+      editing?.id === message.id ? editorFor(message, busy) : h("div", { class: "bubble" }, bubbleContent(message)),
       h("div", { class: "message-meta" },
         navigator(nodes, message),
         h("span", { class: "message-actions" },
@@ -229,7 +229,7 @@ export function createChatView(handlers) {
     const details = h("details", { class: `tool-card tool-${view.tone}`, open: toolOpen.get(record.id) === true, dataset: { tool: record.id } },
       h("summary", {},
         icon(spec?.icon || "tool"),
-        h("span", { class: "tool-name", text: view.title }),
+        commandName(view.title),
         view.arguments ? h("span", { class: "tool-args", text: view.arguments, title: view.arguments }) : null,
         h("span", { class: "tool-state", role: record.state === "running" ? "status" : null, text: view.state }),
         view.summary ? h("span", { class: "tool-summary", text: view.summary }) : null),

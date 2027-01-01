@@ -137,10 +137,15 @@ class LlamaGateway:
         if not isinstance(prompt, str):
             raise GatewayError("llama.cpp /apply-template returned no string prompt")
 
+        return await self._count_rendered(client, prompt)
+
+    async def _count_rendered(self, client: httpx.AsyncClient, text: str) -> int:
+        """Count text the chat template wrote; its control tokens stay real, so it is not sealed."""
+        require_current_binding()
         token_response = await client.post(
             "/tokenize",
             json={
-                "content": prompt,
+                "content": text,
                 "add_special": False,
             },
         )

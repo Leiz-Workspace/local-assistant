@@ -260,6 +260,16 @@ Xem [guide đầy đủ](CONTEXT_MANAGEMENT_STRATEGIES.md) cho bảy methods, CL
 
 **Cập nhật 2026-11-30.** CLI gọi đúng các route harness mà web dùng, bằng bearer credential của CLI (`--token-file`). Web, app desktop Electron và CLI cùng trỏ tới một backend (`http://127.0.0.1:7090`). Muốn có giọng nói và trích PDF/ảnh, app phải chạy native qua `stacks/bin/aevra-stack up core` (xem [AEVRA_STACKS_RUNBOOK](AEVRA_STACKS_RUNBOOK.md)); app trong container không dựng được sandbox bwrap trên host này.
 
+### Chat trong terminal (2027-01-01)
+
+`aevra` hoặc `aevra chat` trong một terminal mở màn hình chat: khung chào có logo, ô nhập, menu lệnh khi gõ `/`, câu trả lời hiện dần với tiêu đề, bảng và khối code.
+
+- **Phím:** Enter gửi, Alt+Enter xuống dòng, Esc dừng câu trả lời, mũi tên lên gọi lại tin cũ, Ctrl+D thoát. `/help` liệt kê đủ.
+- **Lệnh riêng của CLI:** `/attach`, `/detach`, `/save`, `/preset`, `/skill`, `/context`, `/status`. Các lệnh công cụ (`/docx`, `/search`, `/calc`…) giống web.
+- **Logo:** ảnh thật bằng ô màu khi terminal đủ rộng (đẹp nhất từ 100 cột x 32 dòng); cửa sổ nhỏ hoặc ít màu thì dùng hình đầu rồng.
+- **Log:** ghi vào `~/.local/state/local-assistant/cli.log` (quyền 0600, không có nội dung chat), không còn chen vào màn hình. `aevra --verbose …` in ra stderr như trước.
+- **Ống lệnh và script:** đầu ra của `--json`, `--message` và khi nối ống vẫn như trước. `chat --plain` giữ kiểu nhập từng dòng cũ.
+
 ### Status
 
 ```bash

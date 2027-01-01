@@ -8,6 +8,7 @@ import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
 import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, utf8Bytes, workspaceGate } from "./memory.js";
 import { classifyOmitted, composeSystemPrompt, evidenceLayout, MAX_PROJECT_INSTRUCTIONS_BYTES, mayHavePages, normalizePages, pagesText, recordingName, requestAttachment, shortenedFiles, unreadEarlierFiles } from "./limits.js";
 import { MAX_PROJECT_FILES } from "./store.js";
+import { withoutCommand } from "./ui/command_name.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
@@ -248,6 +249,8 @@ contextController.bind({
   system: (conversation) => composeSystemPrompt({ conversationPrompt: conversation.systemPrompt, projectInstructions: projectInstructionsFor(conversation) }),
   maxBytes: (system, attachments) => MAX_BYTES - envelopeBytes(system, attachments),
   getDraft: () => composer.getDraft?.() ?? null,
+  // What "Chat mới" would send besides the message, so its context can be measured before the first one.
+  newConversation: () => ({ preset: state.draftPreset || settings.preset, systemPrompt: state.draftSystemPrompt ?? defaultSystemPrompt(settings), projectId: state.draftProjectId }),
   workspace: () => workspaceGate.forRequest(settings.workspace),
   isUuid,
   toast,
@@ -422,7 +425,7 @@ async function refreshConversations() {
 }
 
 function titleFrom(text) {
-  const line = text.split("\n").find((part) => part.trim()) || "Hội thoại mới";
+  const line = withoutCommand(text).split("\n").find((part) => part.trim()) || "Hội thoại mới";
   return line.trim().slice(0, 60);
 }
 
@@ -834,7 +837,9 @@ function renderChat({ reveal = false } = {}) {
   composer.useDraft(id || DRAFT);
   composer.setContext(lastAssistant?.context ? { ...lastAssistant.context, usage } : null, estimateTokens(path.map((message) => message.content).join("")));
   // Server numbers when the last turn carried them (ADR-208 §6.5); otherwise the composer estimates.
-  composer.setUsage?.(lastAssistant?.context?.usage || null, { completionTokens: usage?.completion_tokens || 0 });
+  // A measurement of the chat as it is now is newer and holds the last answer.
+  const measured = contextController.freshUsage();
+  composer.setUsage?.(measured || lastAssistant?.context?.usage || null, { completionTokens: measured ? 0 : usage?.completion_tokens || 0 });
   syncBusy();
   composer.refresh();
   renderHeader();
@@ -2699,6 +2704,10 @@ function applyStatus(status) {
   // "Thử lại" and the state check before it apply only while the server runs auto-index.
   setAutoIndex(status?.rag?.auto_index === true);
   loadIndexStates(status?.rag);
+  // The ring counts the tools too; until this answer it shows an estimate without them.
+  contextController.learnTools().then((learned) => {
+    if (learned && !state.panel && !state.sessionLost && !chatHost.hidden) renderChat();
+  }).catch(() => {});
   // Learn whether a voice group is already resident (for example after a reload); this never loads a model.
   if (voice.available) voice.refresh();
 }

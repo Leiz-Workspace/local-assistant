@@ -24,13 +24,19 @@ from apps.cli.client import (
     read_token,
     save_token,
 )
+from apps.cli import logs
+from apps.cli.chat import (
+    ChatSession,
+    answer_once,
+    failed_turn_text,  # noqa: F401 -- kept importable from here
+    plain_loop,
+)
+from apps.cli.text import terminal_json, terminal_text
 from apps.cli.tools import (
     MAX_TOOL_ATTACHMENTS,
     NEEDS_ARGUMENT,
     TOOL_HELP,
     TOOL_SECONDS,
-    artifact_notes,
-    chat_seconds,
     cut_note,
 )
 
@@ -90,6 +96,11 @@ def parser():
     root.add_argument("--url", default="http://127.0.0.1:7090")
     root.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN)
     root.add_argument("--json", action="store_true")
+    root.add_argument(
+        "--verbose",
+        action="store_true",
+        help="print log lines on the screen instead of the private log file",
+    )
     sub = root.add_subparsers(dest="command", required=True)
     initialize = sub.add_parser("init")
     initialize.add_argument("--auth-file", type=Path, default=DEFAULT_AUTH)
@@ -105,6 +116,9 @@ def parser():
     auth.add_parser("logout")
     chat = sub.add_parser("chat")
     chat.add_argument("--message")
+    chat.add_argument(
+        "--plain", action="store_true", help="a simple line prompt without the screen"
+    )
     chat.add_argument(
         "--attach",
         action="append",
@@ -535,67 +549,9 @@ def tool_command(client, args):
     return result
 
 
-# Vietnamese text for the codes an interactive chat turn most often fails with.
-CHAT_FAILURES = {
-    "server_unavailable": "Không kết nối được máy chủ Aevra.",
-    "invalid_server_response": "Máy chủ trả lời không hợp lệ.",
-    "inference_busy": "Model đang bận trả lời yêu cầu khác.",
-    "attachment_busy": "Máy đang nhận nhiều tệp cùng lúc. Hãy thử lại sau ít phút.",
-    "stream_timeout": "Model trả lời quá lâu nên lượt này đã dừng.",
-    "agent_timeout": "Lượt này chạy quá thời gian cho phép.",
-    "context_overflow": "Hội thoại quá dài so với cửa sổ ngữ cảnh của model.",
-    "empty_message": "Tin nhắn trống.",
-}
-
-
-# Failures that say nothing about the attached files: the same files may succeed next turn.
-# Any other refusal (for example context_overflow from a large extracted file) would repeat
-# with the same files, so they are dropped instead of being re-sent forever.
-TRANSIENT_CHAT_FAILURES = frozenset(
-    {"server_unavailable", "inference_busy", "stream_timeout", "agent_timeout"}
-)
-DETACH_COMMAND = "/detach"
-
-
-def failed_turn_text(code):
-    """One stderr line for a failed interactive turn: what failed and that the chat goes on."""
-    reason = CHAT_FAILURES.get(code, "Lượt này không chạy được.")
-    return (
-        f"{reason} ({code}) Hội thoại vẫn được giữ; hãy gửi lại câu hỏi "
-        "hoặc nhập /exit để thoát."
-    )
-
-
 def approval_view(review):
     """Return the owner-only review without its one-time nonce, so output cannot be replayed as a decision."""
     return {key: value for key, value in review.items() if key != "review_nonce"}
-
-
-def escape_char(char):
-    """Return a fixed-width Python-style escape for one code point."""
-    code = ord(char)
-    return f"\\U{code:08x}" if code > 0xFFFF else f"\\u{code:04x}"
-
-
-def terminal_text(value, *, review=False):
-    """Escape non-printable characters so text cannot drive the terminal; review mode also doubles backslashes, so literal escapes stay distinguishable."""
-    return "".join(
-        "\\\\"
-        if review and char == "\\"
-        else char
-        if char in "\n\t" or char.isprintable()
-        else escape_char(char)
-        for char in str(value)
-    )
-
-
-def terminal_json(value, **options):
-    """Dump JSON with non-printable characters as JSON escapes; the parsed value is unchanged but cannot drive the terminal."""
-    text = json.dumps(value, ensure_ascii=False, **options)
-    return "".join(
-        char if char == "\n" or char.isprintable() else json.dumps(char)[1:-1]
-        for char in text
-    )
 
 
 def discard_typeahead(stdin):
@@ -726,12 +682,39 @@ def write_launcher(
     }
 
 
+# What a command returns when it has already shown everything itself.
+SHOWN = object()
+
+
+def interactive(args):
+    """Whether `aevra chat` takes the whole terminal: a person at a capable screen."""
+    if args.command != "chat" or args.message is not None or args.json or args.plain:
+        return False
+    from apps.cli.ui.terminal import capable
+
+    return capable(sys.stdin, sys.stdout)
+
+
+def logo(args):
+    """The logo in colour on a terminal, and as escape-free text anywhere else."""
+    from apps.branding.identity import metadata, terminal_logo
+
+    if args.json:
+        return metadata()
+    from apps.cli.ui.terminal import colour_output
+
+    if not colour_output(sys.stdout):
+        return terminal_logo()
+    from apps.cli.ui.welcome import print_logo
+
+    print_logo(sys.stdout)
+    return SHOWN
+
+
 def execute(args):
     """Dispatch explicit user commands while keeping startup read-only and credentials out of output."""
     if args.command == "logo":
-        from apps.branding.identity import metadata, terminal_logo
-
-        return metadata() if args.json else terminal_logo()
+        return logo(args)
     if args.command == "init":
         return initialize_auth(args.token_file, args.auth_file)
     if args.command == "doctor":
@@ -849,169 +832,27 @@ def execute(args):
             from apps.cli.skills import skill_selector
 
             selected_skill = skill_selector(args.skill)
-        attachments = []
+        session = ChatSession(
+            preset=args.preset,
+            strategy=args.context_strategy,
+            policy=policy,
+            skill=selected_skill,
+            workspace=args.workspace,
+        )
+        if interactive(args):
+            from apps.cli.ui.app import run_chat
+
+            run_chat(client, session, args.attach)
+            return SHOWN
         if args.attach:
             from apps.cli.attachments import collect
 
-            attachments = collect(
+            session.attachments = collect(
                 client, args.attach, notify=lambda note: print(note, file=sys.stderr)
             )
-        if args.message is None and not args.json and sys.stdout.isatty():
-            from apps.branding.identity import terminal_logo
-
-            print(terminal_logo())
-        messages, carried, offset = [], [], 0
-        # The files of the turns answered so far; they stay with the conversation (ADR-252).
-        sent_files, told_files = [], set()
-        while True:
-            text = (
-                args.message
-                if args.message is not None
-                else input("Bạn (/exit để thoát, /detach để bỏ tệp đính kèm): ")
-            )
-            if text.strip() == "/exit":
-                return {"closed": True}
-            if args.message is None and text.strip() == DETACH_COMMAND:
-                # A local command: it never reaches the server or the conversation.
-                if attachments:
-                    print(
-                        f"Đã bỏ {len(attachments)} tệp đính kèm; lượt sau sẽ không gửi chúng.",
-                        file=sys.stderr,
-                    )
-                    attachments = []
-                else:
-                    print("Không có tệp đính kèm nào đang chờ gửi.", file=sys.stderr)
-                continue
-            if args.message is None and not text.strip():
-                # An accidental Enter sends nothing; the server would refuse an empty turn.
-                continue
-            if policy is not None and len(messages) >= 256:
-                droppable = policy.get("working_state") or policy.get("evicted_summary")
-                if not droppable or policy["pinned_turns"]:
-                    raise ClientError("client_history_capacity", 2)
-                messages, offset = messages[64:], offset + 32
-                LOGGER.info("cli_history_window_dropped pairs=32 offset=%d", offset)
-            messages.append(dict(role="user", content=text))
-            body = dict(
-                messages=messages,
-                preset=args.preset,
-                context_strategy=args.context_strategy,
-            )
-            if attachments:
-                # Like the web composer, files belong to the turn they were attached to.
-                body["attachments"], attachments = attachments, []
-            if selected_skill is not None:
-                body["skill"] = selected_skill
-            if args.workspace is not None:
-                body["workspace_id"] = str(args.workspace)
-            if policy is not None:
-                body["history_policy"] = {
-                    **policy,
-                    "pinned_turns": [
-                        number
-                        for number in policy["pinned_turns"]
-                        if number <= (len(messages) - 1) // 2
-                    ],
-                }
-                if policy.get("working_state"):
-                    body["history_policy"].update(
-                        carried_state=[
-                            item for item in carried if item["turn"] <= offset
-                        ],
-                        history_offset=offset,
-                    )
-                elif policy.get("evicted_summary"):
-                    body["history_policy"]["history_offset"] = offset
-            again = []
-            if sent_files:
-                from apps.cli.attachments import earlier_files, json_bytes
-
-                own = body.get("attachments") or []
-                again = earlier_files(
-                    sent_files, own, text, json_bytes(body), told_files
-                )
-                if again:
-                    body["earlier_files"] = again
-            try:
-                # A /tool turn gets the tool's bound on top of the answer's, like `aevra <tool>`;
-                # a plain turn gets the agent loop's bound, which covers its creation tools.
-                result = client.request(
-                    "POST", PREFIX + "/chat", body, timeout=chat_seconds(text)
-                )
-            except ClientError as error:
-                for note in artifact_notes(error.artifacts):
-                    print(terminal_text(note), file=sys.stderr)
-                if args.message is not None:
-                    raise
-                # Interactive: keep the conversation, drop only the failed turn, like the web.
-                messages.pop()
-                failed_files = body.get("attachments") or []
-                carry = bool(failed_files) and error.code in TRANSIENT_CHAT_FAILURES
-                attachments = failed_files if carry else []
-                LOGGER.warning(
-                    "cli_chat_turn_failed code=%s attachments=%d carried=%s",
-                    error.code,
-                    len(failed_files),
-                    carry,
-                )
-                print(terminal_text(failed_turn_text(error.code)), file=sys.stderr)
-                if carry:
-                    print(
-                        "Tệp đính kèm của lượt này sẽ được gửi lại ở lượt sau "
-                        f"(nhập {DETACH_COMMAND} để bỏ chúng).",
-                        file=sys.stderr,
-                    )
-                elif failed_files:
-                    print(
-                        f"Đã bỏ {len(failed_files)} tệp đính kèm khỏi hội thoại vì lượt "
-                        "này bị từ chối; lượt sau sẽ không gửi chúng. Mở lại với --attach "
-                        "nếu cần.",
-                        file=sys.stderr,
-                    )
-                continue
-            if args.message is not None:
-                if note := cut_note(result):
-                    print(note, file=sys.stderr)
-                return result
-            sent_files += body.get("attachments") or []
-            answer = result["result"]["choices"][0]["message"]["content"]
-            # Model text may quote fetched pages or files, so it must not drive the terminal.
-            print(terminal_text(answer))
-            if note := cut_note(result, chat=True):
-                print(note, file=sys.stderr)
-            # Files an agent step or a /tool command stored this turn, as `aevra <tool>` names them.
-            for note in artifact_notes(result.get("artifacts") or []):
-                print(terminal_text(note), file=sys.stderr)
-            from apps.cli.attachments import unread_note
-
-            if note := unread_note(result.get("context"), again, told_files):
-                print(terminal_text(note), file=sys.stderr)
-            if policy is not None:
-                receipt = result.get("context", {}).get("history_policy", {})
-                if policy.get("working_state"):
-                    carried = receipt.get("working_state", {}).get("items", carried)
-                if receipt.get("evicted_turns"):
-                    print(
-                        "Context: đã đưa ra ngoài cửa sổ các lượt "
-                        + ", ".join(str(n + offset) for n in receipt["evicted_turns"]),
-                        file=sys.stderr,
-                    )
-                dropped = receipt.get("working_state_summary", {}).get("dropped_active")
-                if dropped:
-                    print(
-                        "Working state: đã bỏ các mục ở lượt "
-                        + ", ".join(map(str, dropped))
-                        + " vì vượt giới hạn 64 mục/32 KiB",
-                        file=sys.stderr,
-                    )
-                if receipt.get("archive"):
-                    print(
-                        "Context archive (tạm thời): " + receipt["archive"]["id"],
-                        file=sys.stderr,
-                    )
-            messages.append(dict(role="assistant", content=answer))
-            if policy is None:
-                messages = messages[-22:]
+        if args.message is not None:
+            return answer_once(client, session, args.message)
+        return plain_loop(client, session)
     if args.command == "run":
         from src.application.services.review_output_contract import validate_target
 
@@ -1110,13 +951,9 @@ def execute(args):
 
 def main(argv=None):
     """Print reusable output and stable exit codes while suppressing credential-bearing exception details."""
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(levelname)s %(name)s %(message)s",
-        stream=sys.stderr,
-    )
-    logging.getLogger("httpx").setLevel(logging.WARNING)
     args = parser().parse_args(argv)
+    on_screen = interactive(args)
+    logs.configure(args, interactive=on_screen)
     if args.command == "stack":
         from apps.cli.stack import stack_command
 
@@ -1127,6 +964,8 @@ def main(argv=None):
         return keys_command(args)
     try:
         result = execute(args)
+        if result is SHOWN:
+            return 0
         if isinstance(result, str) and not args.json:
             print(terminal_text(result))
         else:
@@ -1138,6 +977,11 @@ def main(argv=None):
             print(terminal_text(error.output))
         elif error.output is not None:
             print(terminal_json(error.output, indent=None if args.json else 2))
+        if on_screen:
+            from apps.cli.ui.welcome import start_failure
+
+            print(start_failure(error.code), file=sys.stderr)
+            return error.exit_code
         failure = {"error": error.code}
         if error.reason is not None:
             failure["reason"] = error.reason

@@ -7,6 +7,8 @@ import { FakeEl, byClass, byTag, find } from "./aevra_ui_fake_dom.mjs";
 const AEVRA = "../apps/harness/static/aevra";
 const panelModule = await import(`${AEVRA}/ui/context_panel.js`);
 const { CATEGORY_ROWS, COMPACT_BLOCKED_TEXT, barSegments, closeContextPanel, compactLine, formatTokens, pairRows, percentOfWindow, renderContextPanel, rowValues } = panelModule;
+const { contextParts } = await import(`${AEVRA}/ui/context_popover.js`);
+const { withTools } = await import(`${AEVRA}/context.js`);
 const { AUTO_COMPACT } = await import(`${AEVRA}/preferences.js`);
 
 const CONV = "00000000-0000-4000-8000-000000000900";
@@ -138,23 +140,44 @@ test("the stacked bar has one segment per non-empty category, then free, buffer 
   assert.deepEqual(barSegments(usage({ exact: false, categories: null })).map((segment) => segment.id), ["input", "free", "autocompact_buffer", "output_reserve"]);
 });
 
-test("the table lists every category in order with tokens and percent of the window", () => {
+test("the table lists every category in order with tokens and percent of the input limit", () => {
   const { root } = mount();
-  assert.deepEqual(rows(root).map((row) => row.dataset.category), CATEGORY_ROWS.map(([id]) => id));
-  assert.deepEqual(cells(rowFor(root, "messages")).slice(1), ["Tin nhắn (Messages)", "7,6K", "23,2%"]);
-  assert.deepEqual(cells(rowFor(root, "system")).slice(2), ["1,8K", "5,6%"]);
+  // Tools that wait until they are needed are listed only when there are some.
+  assert.deepEqual(rows(root).map((row) => row.dataset.category), CATEGORY_ROWS.map(([id]) => id).filter((id) => !["tools_more", "google"].includes(id)));
+  assert.deepEqual(cells(rowFor(root, "messages")).slice(1), ["Tin nhắn (Messages)", "7,6K", "31,9%"]);
+  assert.deepEqual(cells(rowFor(root, "system")).slice(2), ["1,8K", "7,7%"]);
   assert.deepEqual(cells(rowFor(root, "skills")).slice(2), ["0", "0%"]);
-  assert.deepEqual(cells(rowFor(root, "output_reserve")).slice(2), ["9,0K", "27,3%"]);
-  assert.deepEqual(cells(rowFor(root, "autocompact_buffer")).slice(2), ["3,6K", "10,9%"]);
-  assert.deepEqual(cells(rowFor(root, "free")).slice(2), ["7,9K", "24,1%"]);
-  assert.match(rowFor(root, "mcp").textContent, /chưa hỗ trợ/);
+  assert.deepEqual(cells(rowFor(root, "output_reserve")).slice(2), ["9,0K", "—"]);
+  assert.deepEqual(cells(rowFor(root, "autocompact_buffer")).slice(2), ["3,6K", "15%"]);
+  assert.deepEqual(cells(rowFor(root, "free")).slice(2), ["7,9K", "33,1%"]);
+  assert.match(rowFor(root, "mcp").textContent, /chưa đo/);
   assert.deepEqual(cells(rowFor(root, "mcp")).slice(2), ["—", "—"]);
-  assert.match(rowFor(root, "tools").textContent, /chưa có bước chọn công cụ nào được đo/);
+  assert.match(rowFor(root, "tools").textContent, /chưa đo/);
   // Each row has a colour square; the table is semantic with a caption and column headers.
   assert.equal(rows(root).every((row) => byClass(row, "ctx-swatch").length === 1), true);
   const table = byTag(root, "table")[0];
-  assert.match(byTag(table, "caption")[0].textContent, /phần trăm của cửa sổ 32\.768 token/);
+  assert.match(byTag(table, "caption")[0].textContent, /phần trăm của giới hạn input 23\.808 token/);
   assert.deepEqual(byTag(byTag(table, "thead")[0], "th").map((cell) => cell.attrs.scope), ["col", "col", "col", "col"]);
+});
+
+test("the table agrees with the popover about the tools, the shares and the free space", () => {
+  const catalog = { tools: { aevra: { count: 16, tokens: 1900, names: [], always: { count: 8, tokens: 480 } }, mcp: { count: 2, tokens: 640, names: [] } } };
+  const { root, controller } = mount({ catalog });
+  assert.match(root.textContent, /Đã dùng 54%12,8K \/ 23,8K token/);
+  const shown = Object.fromEntries(rows(root).map((row) => [row.dataset.category, cells(row).slice(2)]));
+  assert.deepEqual(shown.tools, ["480", "2%"]);
+  assert.match(rowFor(root, "tools").textContent, /8 công cụ, gửi kèm mỗi câu hỏi/);
+  assert.deepEqual(shown.tools_more, ["1,4K", "—"]);
+  assert.deepEqual(shown.mcp, ["640", "—"]);
+  assert.match(rowFor(root, "mcp").textContent, /2 công cụ, chỉ gửi khi câu hỏi cần tới/);
+  assert.equal("google" in shown, false);
+  const popover = contextParts({ usage: withTools(usage(), catalog) });
+  for (const part of popover.parts) assert.deepEqual(shown[part.id], [formatTokens(part.tokens), percentOfWindow(part.tokens, popover.limit)], part.id);
+  const value = (id) => rowValues(id, withTools(usage(), catalog)).tokens;
+  assert.equal(value("free") + value("autocompact_buffer"), popover.free);
+  // The server listed no tools: the row says so instead of "chưa đo".
+  controller.set({ catalog: { tools: {} } });
+  assert.match(rowFor(root, "mcp").textContent, /không có công cụ nào/);
 });
 
 test("the tools row shows the decision step's catalog tokens outside the total", () => {

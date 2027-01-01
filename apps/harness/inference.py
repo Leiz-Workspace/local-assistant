@@ -884,6 +884,22 @@ class ProductInference:
         )
         return report["usage"], report.get("usage_calls", 0)
 
+    async def count_texts(self, texts):
+        """Count the tokens of tool lists, as the chat template writes them, on CORE's tokenizer.
+
+        Like ``usage`` this takes no admission; /tokenize runs on llama-server's HTTP threads.
+        """
+        require_current_binding()
+        config = get_model_profile(self.profile or active_profile())
+        gateway = LlamaGateway(config["base_url"], config["model_id"], self.transport)
+        async with httpx.AsyncClient(
+            base_url=gateway.base_url,
+            transport=self.transport,
+            timeout=gateway._timeout(),
+            trust_env=False,
+        ) as client:
+            return [await gateway._count_rendered(client, text) for text in texts]
+
     async def compact_candidates(self, pairs, *, keep_recent, preset):
         """Count the oldest pairs a compaction could cover, before it takes admission.
 

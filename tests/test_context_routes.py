@@ -1,5 +1,6 @@
 """Context usage and compaction routes, stream context frame and decision context (ADR-208 §4.4-4.5)."""
 
+import ast
 import asyncio
 import json
 import logging
@@ -14,7 +15,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from apps.api.core.model_config import get_model_profile
-from apps.harness import context_routes, routes
+from apps.api.services.llama_gateway import GatewayError
+from apps.harness import context_catalog, context_routes, routes
 from apps.harness.main import compose
 from apps.harness.service import AdmissionPreempted
 from src.application.services import compact_summary as cs
@@ -210,6 +212,233 @@ def test_usage_probe_and_a_greeting_shortcut(auth_settings, tmp_path):
     ]
     assert greeting.json()["preset_assumed"] is False
     assert greeting.json()["preset"] != "auto"
+
+
+def test_a_probe_marks_the_stand_in_message_of_a_new_chat(auth_settings, tmp_path):
+    inference, _ = product()
+    with client_for(tmp_path, inference) as client:
+        body = {"messages": [{"role": "user", "content": "…"}], "preset": "deep"}
+        plain, probe = (
+            client.post(USAGE, headers=bearer(auth_settings), json={**body, **extra})
+            for extra in ({}, {"probe": True})
+        )
+    assert plain.json()["probe"] is False and probe.json()["probe"] is True
+    assert plain.json()["input_tokens"] == probe.json()["input_tokens"] > 0
+    # The names are listed only for the caller that asks for them.
+    assert "catalog" not in plain.json() and "catalog" not in probe.json()
+
+
+def catalog_of(client, auth_settings, **extra):
+    response = client.post(
+        USAGE,
+        headers=bearer(auth_settings),
+        json={"messages": [CURRENT], "catalog": True, **extra},
+    )
+    assert response.status_code == 200 and response.json()["exact"] is True
+    return response.json()["catalog"]
+
+
+def with_tools(client):
+    """The agent loop is on, which the plain test inference leaves out."""
+    client.app.state.product_harness.inference.agent_call = lambda *_: None
+
+
+def mcp_registry(owner):
+    binding = SimpleNamespace(
+        name="mcp__git__status",
+        description="Trạng thái bí mật của kho",
+        schema={"type": "object", "properties": {}},
+        input_schema={"type": "object", "properties": {}},
+    )
+    return SimpleNamespace(
+        adapter=SimpleNamespace(owner=owner), bindings={binding.name: binding}
+    )
+
+
+def test_the_catalog_lists_tools_by_name_and_counts_them_once(
+    auth_settings, tmp_path, monkeypatch
+):
+    plain = context_catalog.aevra_tools
+    # The test app can create no file, so a tool of that kind is added here.
+    extra = {"name": "doc.create_docx", "description": "Tạo tệp Word", "args": {}}
+    monkeypatch.setattr(
+        context_catalog, "aevra_tools", lambda *args: [*plain(*args), extra]
+    )
+    inference, _ = product()
+    counted = []
+    real = inference.count_texts
+
+    async def count_texts(texts):
+        counted.append(len(texts))
+        return await real(texts)
+
+    inference.count_texts = count_texts
+    with client_for(tmp_path, inference) as client:
+        with_tools(client)
+        first = catalog_of(client, auth_settings)
+        second = catalog_of(client, auth_settings)
+    tools = first["tools"]["aevra"]
+    assert tools["count"] == len(tools["names"]) == len(set(tools["names"]))
+    assert "calc" in tools["names"] and tools["tokens"] > 0
+    assert set(first["tools"]) == {"aevra"}
+    # The same definitions are not counted again.
+    assert second == first and counted == [2]
+    assert set(tools) == {"count", "tokens", "names", "always"}
+    # The others are sent only by a question that needs them.
+    always = tools["always"]
+    assert always["count"] == tools["count"] - 1
+    assert 0 < always["tokens"] < tools["tokens"]
+
+
+def test_the_frame_of_the_tools_is_the_one_of_the_chat_template():
+    folder = Path(context_catalog.__file__).parents[2] / "configs/chat_templates"
+    for name in ("core-non-thinking", "unrestricted-non-thinking"):
+        template = (folder / f"{name}.jinja").read_text()
+        block = template.split("{%- if tools and", 1)[1].split("{%- if messages[0]")[0]
+        # The string literals of the block; the line break before each tool is one of them.
+        pieces = re.findall(r"""\{\{- ("[^"]*"|'[^']*') \}\}""", block)
+        text = "".join(ast.literal_eval(piece) for piece in pieces)
+        assert text == "<|im_start|>system\n" + "".join(context_catalog.TOOL_FRAME)
+
+
+def test_the_tools_of_every_question_are_those_of_a_plain_turn(auth_settings, tmp_path):
+    inference, _ = product()
+    with client_for(tmp_path, inference) as client:
+        with_tools(client)
+        request = SimpleNamespace(app=client.app)
+        service = client.app.state.product_harness
+        names = {
+            item["name"]
+            for item in context_catalog.always_tools(request, "owner", service, None)
+        }
+        listed = catalog_of(client, auth_settings)["tools"]["aevra"]["names"]
+    assert {"calc", "time.now"} <= names <= set(listed)
+    assert not {"code.run", "doc.create_docx", "file.edit_plan"} & names
+
+
+def test_the_catalog_has_no_tools_while_the_agent_loop_is_off(auth_settings, tmp_path):
+    inference, _ = product()
+    with client_for(tmp_path, inference) as client:
+        assert catalog_of(client, auth_settings)["tools"] == {}
+
+
+def test_the_catalog_survives_a_tokenizer_that_fails(auth_settings, tmp_path):
+    inference, _ = product()
+
+    async def count_texts(texts):
+        raise RuntimeError("no tokenizer")
+
+    inference.count_texts = count_texts
+    with client_for(tmp_path, inference) as client:
+        with_tools(client)
+        tools = catalog_of(client, auth_settings)["tools"]["aevra"]
+    assert tools["tokens"] is None and tools["count"] > 0
+    assert tools["always"]["tokens"] is None and tools["always"]["count"] > 0
+
+
+def test_a_catalog_that_fails_never_loses_the_measurement(
+    auth_settings, tmp_path, monkeypatch
+):
+    async def broken(*args):
+        raise RuntimeError("no catalog")
+
+    monkeypatch.setattr(context_routes, "context_catalog", broken)
+    inference, _ = product()
+    with client_for(tmp_path, inference) as client:
+        response = client.post(
+            USAGE,
+            headers=bearer(auth_settings),
+            json={"messages": [CURRENT], "catalog": True},
+        )
+    assert response.status_code == 200 and response.json()["exact"] is True
+    assert "catalog" not in response.json()
+
+
+def test_a_part_that_cannot_be_read_is_left_out(auth_settings, tmp_path, monkeypatch):
+    def broken(*args):
+        raise RuntimeError("no skills")
+
+    monkeypatch.setattr(context_catalog, "skill_names", broken)
+    inference, _ = product()
+    with client_for(tmp_path, inference) as client:
+        catalog = catalog_of(client, auth_settings)
+    assert "skills" not in catalog and "files" in catalog
+
+
+def test_mcp_and_google_tools_are_listed_for_their_owner_only(monkeypatch):
+    """Both belong to one configured owner; another owner sees no name of them."""
+    tools = SimpleNamespace()
+    manifest = SimpleNamespace(
+        owner_id="owner",
+        tools=[
+            SimpleNamespace(name="gmail.search", description="", effect="R"),
+            SimpleNamespace(name="gmail.send", description="", effect="W"),
+        ],
+    )
+    service = SimpleNamespace(
+        chat_tools=tools,
+        mcp_registry=mcp_registry("owner"),
+        connector_runtime=SimpleNamespace(available=lambda: True, manifest=manifest),
+    )
+    for method in ("_mcp_schema", "_connector_schema"):
+        monkeypatch.setattr(context_catalog.ToolRegistry, method, lambda self, item: {})
+    ready = []
+    monkeypatch.setattr(
+        context_catalog, "connector_actions_ready", lambda *_: bool(ready)
+    )
+
+    def listed(read, owner):
+        return [item["name"] for item in read(None, owner, service, None)]
+
+    assert listed(context_catalog.mcp_tools, "owner") == ["mcp__git__status"]
+    assert listed(context_catalog.google_tools, "owner") == ["gmail.search"]
+    ready.append(True)
+    assert listed(context_catalog.google_tools, "owner") == [
+        "gmail.search",
+        "gmail.send",
+    ]
+    assert listed(context_catalog.mcp_tools, "other") == []
+    assert listed(context_catalog.google_tools, "other") == []
+    service.connector_runtime.available = lambda: False
+    assert listed(context_catalog.google_tools, "owner") == []
+
+
+def test_skills_and_files_are_names_without_their_text():
+    entry = partial(SimpleNamespace, scope="user", description="mô tả riêng")
+    library = SimpleNamespace(
+        entries=lambda owner, workspace: [
+            entry(name="viet-email", state="ok"),
+            entry(name="hong", state="invalid"),
+        ]
+    )
+    state = SimpleNamespace(
+        instructions_store=SimpleNamespace(
+            read=lambda owner: SimpleNamespace(state="ok", text="nội dung riêng")
+        ),
+        memory_store=SimpleNamespace(
+            view=lambda owner: SimpleNamespace(entries=["điều riêng", "khác"])
+        ),
+    )
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    body = SimpleNamespace(workspace_id=None)
+    args = (request, "owner", SimpleNamespace(skill_library=library), body)
+    assert context_catalog.skill_names(*args) == [
+        {"name": "viet-email", "scope": "user"}
+    ]
+    assert context_catalog.instruction_files(*args) == [
+        {"kind": "instructions", "scope": "user"},
+        {"kind": "memory", "entries": 2},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_tokenizer_answer_without_tokens_is_an_error():
+    def backend(request):
+        return httpx.Response(200, json={"error": "x"})
+
+    inference = PlainProductInference(transport=httpx.MockTransport(backend))
+    with pytest.raises(GatewayError):
+        await inference.count_texts(["a"])
 
 
 @pytest.mark.asyncio

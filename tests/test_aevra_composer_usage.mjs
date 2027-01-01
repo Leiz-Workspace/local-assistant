@@ -4,7 +4,7 @@ import test from "node:test";
 import { byTag, find } from "./aevra_ui_fake_dom.mjs";
 
 const AEVRA = "../apps/harness/static/aevra";
-const { createComposer, largestCategories, ringLevel, usageRing } = await import(`${AEVRA}/ui/composer.js`);
+const { createComposer, ringLevel, usageRing } = await import(`${AEVRA}/ui/composer.js`);
 
 function usage(over = {}) {
   return {
@@ -47,13 +47,7 @@ test("usageRing adds the last answer and the draft to the server's input", () =>
   assert.equal(usageRing({ input_tokens: 5 }).percent, 0);
 });
 
-test("largestCategories keeps the five largest in-request categories", () => {
-  assert.deepEqual(largestCategories(usage()).map((row) => row.id), ["messages", "summary", "system", "memory", "instructions"]);
-  assert.equal(largestCategories(usage())[0].label, "Tin nhắn (Messages)");
-  assert.deepEqual(largestCategories(usage({ categories: null })), []);
-});
-
-test("setUsage drives the ring and the popover lists categories and Mở Context", () => {
+test("setUsage drives the ring and its popover, which opens the Context page", () => {
   const opened = [];
   const composer = createComposer({ getPreset: () => "auto", getSystemPrompt: () => "", onOpenContext: () => opened.push(true) });
   const ring = find(composer.node, (node) => node.classes().includes("ring-button"))[0];
@@ -63,16 +57,14 @@ test("setUsage drives the ring and the popover lists categories and Mở Context
   assert.equal(byTag(ring, "svg")[0].attrs.class, "ring ring-normal");
   composer.setUsage(usage({ input_tokens: 19500 }), { completionTokens: 1000 });
   assert.equal(byTag(ring, "svg")[0].attrs.class, "ring ring-warning");
+  composer.setUsage(usage(), { completionTokens: 1000 });
   document.body.children = [];
   ring.click();
   const popover = document.body.children.at(-1);
-  const text = popover.textContent;
-  assert.match(text, /Đã dùng khoảng 85% · 20,5K \/ 24,0K token/);
-  assert.match(text, /Tin nhắn \(Messages\)/);
-  assert.match(text, /Bản nháp và tệp \(ước tính\)/);
-  assert.equal(byTag(popover, "dt").length, 6);
-  const open = find(popover, (node) => node.tagName === "BUTTON" && node.textContent === "Mở Context")[0];
-  open.click();
+  // The last answer joins the messages, and the numbers are there before any new measurement.
+  assert.match(popover.textContent, /54% đã dùng13,0K \/ 24,0K/);
+  assert.match(popover.textContent, /Tin nhắn8,3K/);
+  find(popover, (node) => node.tagName === "BUTTON" && node.textContent === "Xem chi tiết")[0].click();
   assert.deepEqual(opened, [true]);
   // null returns to the setContext estimate.
   composer.setUsage(null);

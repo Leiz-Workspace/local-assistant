@@ -1,4 +1,4 @@
-/** Workspace panels: context, memory, skills, runs/jobs and connections. */
+/** Workspace panels: context, memory, skills, runs/jobs and plugins. */
 import { API, ApiError, api, describe, post, remove } from "../api.js";
 import { serviceReason } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
@@ -7,11 +7,10 @@ import { PRESETS, isUuid, settings, updateSettings } from "../settings.js";
 import { recordingName, sizeText } from "../limits.js";
 import { formatTime } from "../memory.js";
 import { syncOn } from "../sync.js";
-import { renderGoogleConnector } from "./connectors_panel.js";
-import { renderMcpConnections } from "./mcp_connections.js";
 import { closeContextPanel, contextPanelChanged, renderContextPanel } from "./context_panel.js";
 import { confirmDialog, dialog, h, toast } from "./dom.js";
 import { closeMemoryPanel, memoryPanelChanged, renderMemoryPanel } from "./memory_panel.js";
+import { renderPluginsPanel } from "./plugins_panel.js";
 import { closeSkillsPanel, renderSkillsPanel } from "./skills_panel.js";
 
 const TERMINAL = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
@@ -20,7 +19,8 @@ export const PANELS = {
   memory: ["Memory", "Bộ nhớ của Aevra, tóm tắt và hướng dẫn tùy chỉnh"],
   skills: ["Skills", "Skill SKILL.md của bạn và của workspace; gọi bằng /tên-skill"],
   runs: ["Runs / Jobs", "Task chỉ-đọc chạy nền và job tạo ảnh/video"],
-  connectors: ["Kết nối", "Các dịch vụ và nguồn dữ liệu Aevra dùng được trong chat"],
+  // The route keeps its old name: Google's login returns to #/panel/connectors.
+  connectors: ["Plugins", "Dịch vụ đã kết nối, khả năng có sẵn và skill Aevra dùng được trong chat"],
 };
 /** Old panel names that still open their current panel (a saved #/panel/hooks link). */
 export const PANEL_ALIASES = { hooks: "connectors" };
@@ -224,26 +224,7 @@ async function refreshRuns(root) {
   if ([...runs, ...generations].some((item) => !TERMINAL.has(item.state))) scheduleRuns(root, 2000);
 }
 
-/**
- * One list of connections: each Google connector and MCP server is a collapsible row with its status,
- * scope and tools (built with h() in connectors_panel.js and mcp_connections.js). Plugins and hooks
- * get rows once they exist; the model and server capabilities live in Settings.
- */
-async function renderConnectors(root, current) {
-  const status = await api("/status");
-  if (!current()) return;
-  root.innerHTML = `<p class="muted connections-intro">Dịch vụ và nguồn dữ liệu Aevra dùng được trong chat. Mở từng mục để xem phạm vi và công cụ.</p>`
-    + `<div class="connections"><div data-host="connector-google"><p class="muted" role="status">Đang tải…</p></div><div data-host="connector-mcp"><p class="muted" role="status">Đang tải…</p></div></div>`
-    + `<p class="muted connections-footer">Model, chuyển stack và các dịch vụ khác nằm trong Cài đặt. <button class="chip-action" type="button" data-action="open-settings" data-section="model">Model và context</button> <button class="chip-action" type="button" data-action="open-settings" data-section="server">Năng lực máy chủ</button></p>`;
-  const google = root.querySelector("[data-host='connector-google']");
-  const mcp = root.querySelector("[data-host='connector-mcp']");
-  await Promise.all([
-    google ? renderGoogleConnector(google, current) : null,
-    mcp ? renderMcpConnections(mcp, status.mcp, current) : null,
-  ]);
-}
-
-const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, connectors: renderConnectors };
+const RENDERERS = { context: renderContext, memory: renderMemory, skills: renderSkills, runs: renderRuns, connectors: renderPluginsPanel };
 
 /** Update the parts of an open panel that show settings, in place so focus and other content stay put. */
 export function refreshSettingsViews(name) {

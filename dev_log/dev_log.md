@@ -10561,3 +10561,17 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Lưu hội thoại trên máy chủ:** chủ dự án đã bật trong trình duyệt của mình; máy chủ nhận đủ, không lỗi.
 - **Tài liệu:** sửa 30 ADR còn ghi "chưa nạp", "chưa bật" hoặc "chờ duyệt" dù đã chạy, đã đóng hoặc đã xóa, hoặc còn chỉ cách tắt bằng công tắc ADR-248 đã bỏ. Với ADR cũ, lời đề xuất ban đầu được giữ ở dòng "Trạng thái lúc đề xuất" hoặc "trước khi bật". Runbook §10.1 thêm `--metrics 127.0.0.1:20241` cho Quick Tunnel, để cổng thống kê không mở ra mạng; §11 thêm bước `nvidia-smi` trước khi dừng CORE và sửa cách quay lui.
 - **Chưa đo:** bản quét thật, cuộc họp thật, bản ghi dài trên 20 phút.
+
+## 2027-01-01 — Giao diện: bảng Context, tên skill, trang Plugins, CLI
+
+Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
+
+- **Vòng tròn Context** mở một bảng nhỏ: phần trăm đã dùng, thanh nhiều màu, ngưỡng tự tóm tắt, số token từng loại, danh sách công cụ và skill. Chi tiết ở ADR-208 §16.
+- **Lệnh gõ bằng `/`** hiện thành tên in đậm, nghiêng, màu của theme, không còn dấu `/`. Nội dung lưu và gửi không đổi.
+- **Trang Plugins** thay trang Connectors: biểu tượng riêng, trạng thái kết nối, ô tìm, bộ lọc, menu "Thêm". Chỉ liệt kê thứ app thật sự có: sáu dịch vụ Google, git, thư mục, 14 khả năng có sẵn và skill.
+- **CLI** có màn hình chat riêng (runbook §14). Chỉ dùng thư viện đã có; không thêm gói nào.
+- **Rà soát độc lập:** 35 phát hiện, tất cả là lỗi thật, đã sửa kèm test.
+- **Test:** 1.073/1.073 test trang web đạt; 539 test CLI và context đạt; 320 test harness đạt, 1 bỏ qua.
+- **Đã thử trên app riêng ở cổng 7299** với CORE thật, giao diện sáng và tối, rộng 320–1280 px. Trạng thái Google và MCP trong ảnh là dữ liệu giả lập.
+- **Chưa thử:** đăng nhập Google thật từ trang mới, bộ gõ IBus/Unikey và GNOME Terminal thật, Ctrl+Z rồi `fg`.
+- **Chưa nạp** vào app chính, và CLI đã cài vẫn là bản cũ.

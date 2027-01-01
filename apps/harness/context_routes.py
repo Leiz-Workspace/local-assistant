@@ -21,6 +21,7 @@ from pydantic import Field, model_validator
 from apps.api.runtime.presets import RuntimePreset, classify_simple_request
 from apps.api.services.llama_gateway import GatewayError
 from apps.harness import chat_tools
+from apps.harness.context_catalog import context_catalog
 from apps.harness.routes import (
     ADMISSION_SECONDS,
     TOOL_STUB_NAMES,
@@ -59,9 +60,15 @@ STREAM_HEADERS = {"Cache-Control": "private, no-store", "X-Accel-Buffering": "no
 
 
 class UsageInput(ChatInput):
-    """A chat draft to account; ``detail`` lists the history pairs one by one."""
+    """A chat draft to account; ``detail`` lists the history pairs one by one.
+
+    ``probe`` says that the last user message only stands in for one not written yet (a new
+    chat); ``catalog`` adds the tools, skills and instruction files a turn could carry.
+    """
 
     detail: bool = False
+    probe: bool = False
+    catalog: bool = False
 
 
 class CompactInput(Contract):
@@ -149,11 +156,26 @@ def dry_archive(raw):
 
 async def account(body, owner, service, request):
     """Compose the draft exactly as the stream would and return (usage, count calls)."""
+    usage, calls = await measured(body, owner, service, request)
+    if body.catalog:
+        try:
+            catalog = await context_catalog(request, owner, service, body)
+        except Exception as error:
+            # The names are an extra of the measurement, never a reason to lose it.
+            LOGGER.warning("context_catalog_failed error=%s", type(error).__name__)
+        else:
+            usage = {**usage, "catalog": catalog}
+    return usage, calls
+
+
+async def measured(body, owner, service, request):
+    """The usage of the draft and how many counts it took."""
     body = await ready_files(request, owner, body)
     options, _ = chat_options(body, owner, service, request)
     messages = [message.model_dump() for message in body.messages]
-    probe = messages[-1]["role"] == "assistant"
-    if probe:
+    probe = body.probe
+    if messages[-1]["role"] == "assistant":
+        probe = True
         messages.append({"role": "user", "content": PROBE_TEXT})
     elif messages[-1]["role"] != "user":
         raise ContextError("invalid_context_request")

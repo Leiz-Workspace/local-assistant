@@ -66,7 +66,7 @@ def install_desktop_icon(directory=None):
 
 
 def terminal_logo(width=38):
-    """Render the supplied dragon as portable ASCII from luminance times alpha, without emoji or terminal image protocols."""
+    """Render the supplied dragon as portable ASCII from luminance times alpha, without escape codes, for pipes and files."""
     import io
 
     if not 16 <= width <= 80:
@@ -91,9 +91,9 @@ def terminal_logo(width=38):
         for y in range(width // 2)
     ]
     LOGGER.info("aevra_terminal_logo_rendered")
-    # The wordmark wears the dragon's own red (the icon's dominant color); a
-    # plain reset ends the span so a pipe or file never carries the escape.
-    return "\n".join(rows).strip("\n") + "\n\x1b[38;2;224;32;32mAevra\x1b[0m"
+    # No escape codes here: this form goes to pipes and files. The colour art of a
+    # real terminal is drawn by apps/cli/ui/art.py.
+    return "\n".join(rows).strip("\n") + "\n" + NAME
 
 
 def brand_index(html):

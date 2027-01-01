@@ -276,12 +276,13 @@ test("a lost session leaves the view empty for the session overlay", async () =>
 });
 
 test("the new UI modules keep strict CSP: no inline handlers, styles or HTML strings", () => {
-  for (const file of ["ui/status_views.js"]) {
+  for (const file of ["ui/status_views.js", "ui/plugins_panel.js", "ui/plugin_icons.js"]) {
     const source = fs.readFileSync(new URL(`${AEVRA}/${file}`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /innerHTML|html:|style=|onclick|\.style\b|eval\(|new Function/, file);
   }
-  const panels = fs.readFileSync(new URL(`${AEVRA}/ui/panels.js`, import.meta.url), "utf8");
-  const connectors = panels.slice(panels.indexOf("async function renderConnectors"), panels.indexOf("const RENDERERS"));
-  assert.ok(connectors.length > 0);
-  assert.doesNotMatch(connectors, /style=|onclick|<script/);
+  // These two place a layer through the CSSOM, which the policy allows.
+  for (const file of ["ui/context_popover.js", "ui/command_name.js"]) {
+    const source = fs.readFileSync(new URL(`${AEVRA}/${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /innerHTML|html:|style=|onclick|setAttribute\("style"|eval\(|new Function/, file);
+  }
 });

@@ -6,7 +6,7 @@ import { byClass, byTag, find } from "./aevra_ui_fake_dom.mjs";
 
 const AEVRA = "../apps/harness/static/aevra";
 const panel = await import(`${AEVRA}/ui/connectors_panel.js`);
-const { DESKTOP_CONNECT_TEXT, GOOGLE_ORIGIN, SCOPE_LABELS, STATE_LABELS, googleView, renderGoogleConnector, safeAuthorizationUrl, scopeLines } = panel;
+const { DESKTOP_CONNECT_TEXT, GOOGLE_ORIGIN, GOOGLE_SERVICES, SCOPE_LABELS, STATE_LABELS, googleView, renderGoogleConnector, safeAuthorizationUrl, scopeLines } = panel;
 const { PANELS } = await import(`${AEVRA}/ui/panels.js`);
 const { ERRORS, ApiError } = await import(`${AEVRA}/api.js`);
 const { CONNECTOR_ERRORS } = await import(`${AEVRA}/codes.js`);
@@ -38,8 +38,8 @@ const buttons = (host) => byTag(host, "button");
 const button = (host, kind) => find(host, (node) => node.tagName === "BUTTON" && node.dataset.google === kind)[0];
 const text = (host) => host.textContent;
 
-test("the panel is named Kết nối and every connector code has Vietnamese text in ERRORS", () => {
-  assert.equal(PANELS.connectors[0], "Kết nối");
+test("the panel is named Plugins and every connector code has Vietnamese text in ERRORS", () => {
+  assert.equal(PANELS.connectors[0], "Plugins");
   for (const code of ["connector_disabled", "google_state_invalid", "google_consent_denied", "google_redirect_not_registered", "google_revoke_failed", "google_authorization_url_invalid", "vault_unavailable", "vault_cas_conflict"]) {
     assert.ok(CONNECTOR_ERRORS[code], code);
     assert.equal(ERRORS[code], CONNECTOR_ERRORS[code], code);
@@ -78,11 +78,17 @@ test("the view maps each status to its state, label and buttons", () => {
   const vault = googleView({ enabled: true, connected: false, scopes: [], reason: "vault_unavailable" });
   assert.equal(vault.state, "error");
   assert.ok(vault.retry);
+  // The status is read, so the text does not speak of saving.
+  assert.match(vault.text, /vault_unavailable/);
+  assert.doesNotMatch(vault.text, /lưu/);
   const none = googleView({ enabled: true, connected: false, scopes: [], reason: null });
   assert.deepEqual([none.state, none.label, none.canConnect, none.canDisconnect], ["disconnected", "Chưa kết nối", true, false]);
   const on = googleView({ enabled: true, connected: true, scopes: SCOPES, reason: null });
   assert.deepEqual([on.state, on.label, on.canConnect, on.canDisconnect], ["connected", "Đã kết nối", false, true]);
   assert.equal(on.granted.length, SCOPES.length);
+  // A scope Google did not grant can be asked for again by the same login.
+  const partly = googleView({ enabled: true, connected: true, scopes: SCOPES.slice(0, 4), reason: null });
+  assert.deepEqual([partly.state, partly.canConnect, partly.canDisconnect, partly.missing], ["connected", true, true, ["Google Calendar", "Gmail"]]);
   const reauth = googleView({ enabled: true, connected: true, scopes: SCOPES, reason: "reauth_required" });
   assert.deepEqual([reauth.state, reauth.label, reauth.canConnect, reauth.canDisconnect], ["reauth", "Cần đăng nhập lại", true, true]);
   assert.equal(STATE_LABELS.reauth, "Cần đăng nhập lại");
@@ -193,13 +199,16 @@ test("connected status lists granted scopes and disconnects only after the confi
   assert.match(text(host), /Đã kết nối/);
   assert.equal(byClass(host, "facts")[0].children.length, 5);
   assert.match(text(host), /Google chưa cấp: Gmail/);
-  assert.equal(button(host, "connect"), undefined);
+  assert.equal(button(host, "connect").textContent, "Kết nối lại Google");
   // Declined: nothing is sent.
   button(host, "disconnect").click();
   await settle();
   assert.equal(calls.filter((call) => call.path.endsWith("/disconnect")).length, 0);
   assert.equal(asked[0].danger, true);
   assert.equal(asked[0].confirmLabel, "Ngắt kết nối");
+  // One login serves six services: the confirm says that all of them go.
+  assert.match(asked[0].message, /Cả sáu dịch vụ .*Gmail.*ngắt cùng lúc/);
+  assert.match(asked[0].message, /thu hồi quyền ở Google rồi xóa refresh token trong Vault/);
   // Confirmed: one POST, then the card re-renders from a new status.
   button(host, "disconnect").click();
   await settle();
@@ -247,6 +256,37 @@ test("a stale render does not touch the host", async () => {
   const host = document.createElement("div");
   await renderGoogleConnector(host, () => false);
   assert.equal(host.children.length, 0);
+});
+
+test("the detail of one service shows its own tools first, the rest folded, and reports newer answers", async () => {
+  const tools = { read: ["google.gmail.search", "google.drive.search"], create: ["google.gmail.create_draft"], write: ["google.docs.append_text"], destructive: [] };
+  serve({ "GET /connectors/google/status": { enabled: true, connected: true, scopes: SCOPES.slice(0, 5), reason: null, tools } });
+  const host = document.createElement("div");
+  const gmail = GOOGLE_SERVICES.find((item) => item.id === "gmail");
+  const seen = [];
+  await renderGoogleConnector(host, () => true, { service: gmail, desktop: () => false, onLoad: (answer) => seen.push(answer) });
+  assert.equal(seen.length, 1);
+  // Gmail is the scope Google did not grant: its own badge says so, whatever the account's state is.
+  assert.equal(byClass(host, "connection-state")[0].textContent, "Chưa cấp quyền");
+  assert.match(text(host), /2 công cụ/);
+  const rest = byTag(host, "details")[0];
+  assert.match(rest.textContent, /^Công cụ của các dịch vụ Google khác \(2\)/);
+  assert.match(rest.textContent, /Tìm trên Google Drive/);
+  assert.match(rest.textContent, /Thêm chữ vào cuối Google Docs/);
+  assert.doesNotMatch(rest.textContent, /Gmail/);
+  // An answer the page already has is shown without asking again.
+  const calls = serve({});
+  await renderGoogleConnector(host, () => true, { service: gmail, desktop: () => false, loaded: seen[0] });
+  assert.deepEqual(calls, []);
+  assert.match(text(host), /2 công cụ/);
+});
+
+test("the six services cover every requested scope and every labelled tool once", async () => {
+  assert.deepEqual(GOOGLE_SERVICES.map((item) => item.scope).sort(), [...SCOPES].sort());
+  const labels = await import(`${AEVRA}/connector_tools.js`);
+  for (const name of [...Object.keys(labels.CONNECTOR_READ_LABELS), ...Object.keys(labels.CONNECTOR_APPROVAL_LABELS)]) {
+    assert.equal(GOOGLE_SERVICES.filter((item) => name.startsWith(item.prefix)).length, 1, name);
+  }
 });
 
 test("server text never becomes HTML: the card is built with h() and textContent only", () => {

@@ -60,6 +60,20 @@ function listPath(workspace) {
 
 // One open panel at a time; its editor draft survives a reload of the list.
 let panel = null;
+// The skill a link of the Plugins page asked for; the next render opens it.
+let wanted = null;
+// "Tạo skill" of the Plugins page: the next render leads to the name field.
+let creating = false;
+
+/** Lead to the field for a new skill's name when the panel is rendered next. */
+export function createSkillNext() {
+  creating = true;
+}
+
+/** Open this skill when the panel is rendered next. */
+export function openSkillNext(scope, name) {
+  wanted = { scope, name };
+}
 
 /** Render the panel into `root`; `current()` turns false once another panel replaced it. */
 export async function renderSkillsPanel(root, current, { workspaceId = "", confirm = confirmDialog } = {}) {
@@ -86,6 +100,16 @@ export async function renderSkillsPanel(root, current, { workspaceId = "", confi
     busy: false,
   };
   draw();
+  const row = wanted && panel.rows.find((item) => item.scope === wanted.scope && item.name === wanted.name);
+  wanted = null;
+  const create = creating;
+  creating = false;
+  if (row) await openSkill(row);
+  else if (create) {
+    const field = root.querySelector(".skill-new-name");
+    field?.scrollIntoView?.({ block: "center" });
+    field?.focus({ preventScroll: true });
+  }
 }
 
 export function closeSkillsPanel() {
@@ -122,6 +146,11 @@ async function openSkill(row) {
     mine.open = { scope: row.scope, name: row.name, row: body, text: body.text, sha256: body.sha256, editing: false, creating: false, draft: body.text ?? "" };
     mine.message = "";
     draw();
+    // The detail stands below the whole list: bring it into view and move the focus there.
+    const title = mine.root.querySelector(".skill-title");
+    title?.focus({ preventScroll: true });
+    // Only the panel scrolls: scrollIntoView() would also shift the app behind its fixed frame.
+    if (title) mine.root.scrollTop += title.closest(".skill-detail").getBoundingClientRect().top - mine.root.getBoundingClientRect().top - 12;
   } catch (error) {
     if (error?.code !== "session_required") say(describe(error), "error");
   }
@@ -201,7 +230,7 @@ function rowNode(row) {
 function editorNode(open) {
   const editable = open.scope === "user";
   const title = open.creating ? `Tạo /${open.name}` : `/${open.name}`;
-  const children = [h("h3", { text: title })];
+  const children = [h("h3", { class: "skill-title", tabindex: "-1", text: title })];
   if (open.row?.path_hint) children.push(h("p", { class: "muted", text: open.row.path_hint }));
   if (open.editing) {
     const area = h("textarea", { class: "skill-editor", rows: 18, spellcheck: false, "aria-label": "Nội dung SKILL.md", on: { input: () => { open.draft = area.value; } } });

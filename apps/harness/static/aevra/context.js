@@ -534,7 +534,32 @@ export async function autoCompactBeforeSend(args) {
   }
 }
 
+/**
+ * A usage object with the tools that go along with every question. The server counts the messages
+ * only, but these tool definitions take their place in the input too (apps/harness/context_catalog.py).
+ * The threshold is checked by the server without them.
+ */
+export function withTools(usage, catalog) {
+  const tokens = Number(catalog?.tools?.aevra?.always?.tokens) || 0;
+  if (!usage || !tokens) return usage;
+  const limit = Number(usage.input_limit) || 0;
+  const input = (Number(usage.input_tokens) || 0) + tokens;
+  const room = Number(usage.free) || 0;
+  const free = Math.max(0, room - tokens);
+  const rows = Array.isArray(usage.categories) ? usage.categories : null;
+  return {
+    ...usage,
+    input_tokens: input,
+    percent_used: limit ? Math.round((100 * input) / limit) : 0,
+    free,
+    autocompact_buffer: Math.max(0, (Number(usage.autocompact_buffer) || 0) - (tokens - (room - free))),
+    categories: rows ? [...rows.filter((row) => row?.id !== "tools"), { id: "tools", tokens, in_request: true }] : usage.categories,
+  };
+}
+
 const IDLE = Object.freeze({ usage: null, usageState: "idle", usageError: null });
+// The owner of a measurement of a chat that is not stored yet ("Chat mới").
+const NEW_CHAT = "new";
 
 /**
  * The controller the Context panel, the chat view and the composer read (ADR-208 §5.8). `bind(deps)`
@@ -543,7 +568,7 @@ const IDLE = Object.freeze({ usage: null, usageState: "idle", usageError: null }
  *   settings, updateSettings(patch), updateConversation(id, patch);
  *   listCompacts, saveCompact, deleteCompacts; usage(body, {signal}); compactStream(body, {signal, onStatus});
  *   system(conversation) -> string; maxBytes(system, attachments) -> number; getDraft() -> {text} | null;
- *   isUuid, workspace(); toast(text, tone), describe(error), announce(text);
+ *   newConversation() -> the settings "Chat mới" would start with; isUuid, workspace(); toast(text, tone), describe(error), announce(text);
  *   markBusy(id, busy), onChange(); newId(), now(), sleep(ms), setTimer, clearTimer.
  */
 export function createContextController() {
@@ -557,8 +582,13 @@ export function createContextController() {
     active: null,
     ...IDLE,
     usageFor: null,
+    // What the measurement was made of; another path, preset or system message makes it an old one.
+    usageKey: null,
     compacting: null,
     panelOpen: false,
+    popoverOpen: false,
+    // The tools, skills and instruction files the server listed last; they belong to the owner, not to a chat.
+    catalog: null,
     // Settles once the record for the latest synced path is resolved.
     ready: Promise.resolve(),
   };
@@ -566,6 +596,9 @@ export function createContextController() {
   let usageTimer = null;
   let usageAbort = null;
   let usageWaiters = [];
+  // What the next measurement was asked to list, and the one that is running.
+  let wanted = { detail: false, catalog: false };
+  let usageRun = null;
   let compactAbort = null;
 
   const current = () => deps?.getState?.() || null;
@@ -615,7 +648,7 @@ export function createContextController() {
     const path = pathOf(view);
     const last = lastContext(path);
     const record = shownRecord(path);
-    const own = state.usageFor === conversation?.id ? state.usage : null;
+    const own = state.usageFor === (conversation?.id ?? NEW_CHAT) ? state.usage : null;
     const reason = deps ? blockedReason(view) : "no_conversation";
     const level = threshold(conversation);
     return {
@@ -625,8 +658,11 @@ export function createContextController() {
       busy: Boolean(view?.busy || state.compacting),
       profileCore: Boolean(deps?.profileCore?.()),
       usage: own || last?.context?.usage || null,
+      // The last measurement of this chat, without the fallback to the numbers of its last answer.
+      measured: own,
       usageState: state.usageState,
       usageError: state.usageError,
+      catalog: state.catalog,
       decision: last?.context?.usage?.decision ?? null,
       threshold: level,
       defaultReason: DEFAULT_AUTO_COMPACT === "off" ? "measurement_pending" : null,
@@ -697,15 +733,21 @@ export function createContextController() {
     const files = earlierFiles(next, deps.maxBytes(system, pictures));
     const maxBytes = deps.maxBytes(system, [...pictures, ...files]);
     let request;
+    let probe = false;
     if (typeof draft?.text === "string" && draft.text.trim()) {
       request = requestFor([...path, { id: "draft", role: "user", content: draft.text }], { record, threshold: level, system, maxBytes });
     } else {
       // Build with a probe turn so the byte bound matches a real send, then let the server append its own probe.
       request = requestFor([...path, { id: "probe", role: "user", content: PROBE }], { record, threshold: level, system, maxBytes });
       if (request) request = { ...request, messages: request.messages.slice(0, -1) };
+      // Nothing was said yet: the probe stays and the server is told what it is, so the base request is measured.
+      if (request && !request.messages.some((message) => message.role !== "system")) {
+        probe = true;
+        request = { ...request, messages: [...request.messages, { role: "user", content: PROBE }] };
+      }
     }
     if (!request || !request.messages.some((message) => message.role !== "system")) return null;
-    return chatBody(request, {
+    const body = chatBody(request, {
       earlierPictures: pictures,
       earlierFiles: files,
       // The server reads the edited copy of a file in its place, here as in the message.
@@ -718,58 +760,112 @@ export function createContextController() {
       workspace: deps.workspace?.() || null,
       isUuid: deps.isUuid || (() => false),
     });
+    return probe ? { ...body, probe } : body;
   }
 
-  async function runUsage({ detail }) {
+  /** The chat that is open, or the one "Chat mới" would start. */
+  function measuredView() {
+    const view = current();
+    const started = view ? null : deps?.newConversation?.();
+    return view || (started ? { conversation: started, path: [] } : null);
+  }
+
+  function usageKey(view) {
+    const conversation = conversationOf(view);
+    const last = pathOf(view).at(-1);
+    return JSON.stringify([state.key, conversation.preset || deps.settings.preset, threshold(conversation).value, deps.system(conversation), last?.status, last?.content?.length]);
+  }
+
+  /** The measurement of the chat as it is now, or null: none was made, or something changed since. */
+  function freshUsage() {
+    const view = measuredView();
+    const conversation = conversationOf(view);
+    if (!conversation || !state.usage || !state.usageKey || state.usageFor !== (conversation.id ?? NEW_CHAT)) return null;
+    return state.usageKey === usageKey(view) ? state.usage : null;
+  }
+
+  async function runUsage({ detail, catalog }) {
     usageAbort?.abort();
     const abort = new AbortController();
     usageAbort = abort;
     sync();
     await state.ready;
     if (abort.signal.aborted) return;
-    const view = current();
+    const view = measuredView();
     const conversation = conversationOf(view);
     if (!conversation) {
       Object.assign(state, IDLE, { usageFor: null });
       return;
     }
+    const owner = conversation.id ?? NEW_CHAT;
+    const moved = () => (conversationOf(current())?.id ?? NEW_CHAT) !== owner;
     const body = usageBody(view, shownRecord(pathOf(view)));
     if (!body) {
-      Object.assign(state, IDLE, { usageFor: conversation.id });
+      Object.assign(state, IDLE, { usageFor: owner });
       return;
     }
+    const key = usageKey(view);
     if (detail) body.detail = true;
+    if (catalog) body.catalog = true;
     state.usageState = "loading";
     state.usageError = null;
     notify();
     try {
       const usage = await usageWithRetry(deps.usage, body, { signal: abort.signal, sleep: deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))) });
-      if (abort.signal.aborted || conversationOf(current())?.id !== conversation.id) return;
-      Object.assign(state, { usage, usageState: "idle", usageError: null, usageFor: conversation.id });
+      if (usage?.catalog) state.catalog = usage.catalog;
+      if (abort.signal.aborted || moved()) return;
+      Object.assign(state, { usage, usageState: "idle", usageError: null, usageFor: owner, usageKey: key });
     } catch (error) {
-      if (error?.name === "AbortError" || abort.signal.aborted) return;
-      Object.assign(state, { usageState: "error", usageError: error?.code || "request_failed", usageFor: conversation.id });
+      if (error?.name === "AbortError" || abort.signal.aborted || moved()) return;
+      Object.assign(state, { usageState: "error", usageError: error?.code || "request_failed", usageFor: owner });
     } finally {
-      if (usageAbort === abort) usageAbort = null;
+      if (usageAbort === abort) {
+        usageAbort = null;
+        // Given up without a newer measurement (the turn is being sent): nothing is running any more.
+        if (state.usageState === "loading") state.usageState = "idle";
+      }
     }
   }
 
-  /** POST /context/usage for the active path, debounced; a newer call aborts the older one. */
-  function refreshUsage({ detail = false } = {}) {
+  /**
+   * POST /context/usage for the active path, debounced; a newer call aborts the older one. Who waits
+   * for the older one then gets the newer one, which also lists what the older one was asked for.
+   */
+  function refreshUsage({ detail = false, catalog = false } = {}) {
     if (!deps) return Promise.resolve();
+    wanted = { detail: wanted.detail || detail, catalog: wanted.catalog || catalog };
     return new Promise((resolve) => {
       usageWaiters.push(resolve);
       (deps.clearTimer || clearTimeout)(usageTimer);
       usageTimer = (deps.setTimer || setTimeout)(() => {
         usageTimer = null;
-        const waiters = usageWaiters;
+        const run = { ...wanted, waiters: usageWaiters };
         usageWaiters = [];
-        runUsage({ detail }).catch(() => {}).finally(() => {
+        wanted = { detail: false, catalog: false };
+        if (usageRun) {
+          run.waiters.unshift(...usageRun.waiters.splice(0));
+          run.detail ||= usageRun.detail;
+          run.catalog ||= usageRun.catalog;
+        }
+        usageRun = run;
+        runUsage(run).catch(() => {}).finally(() => {
+          if (usageRun === run) usageRun = null;
           notify();
-          waiters.forEach((done) => done());
+          run.waiters.forEach((done) => done());
         });
       }, USAGE_DEBOUNCE_MS);
     });
+  }
+
+  const shown = () => state.panelOpen || state.popoverOpen;
+
+  /** Give up the measurement that runs and the one that is about to: nobody looks, or a turn is sent. */
+  function stopMeasuring() {
+    (deps?.clearTimer || clearTimeout)(usageTimer);
+    usageTimer = null;
+    wanted = { detail: false, catalog: false };
+    usageAbort?.abort();
+    usageWaiters.splice(0).forEach((done) => done());
   }
 
   function setThreshold(value, { scope = "global" } = {}) {
@@ -783,7 +879,7 @@ export function createContextController() {
       deps.updateSettings({ autoCompact: value, autoCompactChosen: true });
     }
     notify();
-    if (state.panelOpen) refreshUsage();
+    if (shown()) refreshUsage();
   }
 
   function remember(record) {
@@ -838,7 +934,7 @@ export function createContextController() {
       sync();
       notify();
       deps.onChange?.();
-      if (state.panelOpen) refreshUsage();
+      if (shown()) refreshUsage();
     }
   }
 
@@ -863,7 +959,7 @@ export function createContextController() {
     sync();
     notify();
     deps.onChange?.();
-    if (state.panelOpen) refreshUsage();
+    if (shown()) refreshUsage();
   }
 
   /**
@@ -882,7 +978,7 @@ export function createContextController() {
     }
     const build = (item) => requestFor(path, { record: item, threshold: level, system, maxBytes });
     if (!COMPACT_ENABLED || level.value === "off" || !deps.profileCore?.()) return { record, request: build(record), threshold: level, failed: null };
-    usageAbort?.abort();
+    stopMeasuring();
     let started = false;
     try {
       const outcome = await autoCompactBeforeSend({
@@ -939,6 +1035,8 @@ export function createContextController() {
       return () => listeners.delete(listener);
     },
     refreshUsage,
+    freshUsage,
+    catalog: () => state.catalog,
     setThreshold,
     compactNow,
     cancelCompact,
@@ -955,13 +1053,29 @@ export function createContextController() {
     setPanelOpen(open) {
       const opened = open && !state.panelOpen;
       state.panelOpen = Boolean(open);
-      if (opened) refreshUsage();
-      if (!open) usageAbort?.abort();
+      if (opened) refreshUsage({ catalog: true });
+      if (!shown()) stopMeasuring();
+    },
+    /** Measure once after the page loads, so that the ring counts the tools before its popover was opened. */
+    async learnTools() {
+      if (state.catalog || !deps?.profileCore?.() || current()?.busy) return false;
+      await refreshUsage({ catalog: true });
+      return Boolean(state.catalog);
+    },
+    /** The popover of the ring opened or closed; an open one measures, also a chat with no message yet. */
+    setPopoverOpen(open) {
+      state.popoverOpen = Boolean(open);
+      if (open) return refreshUsage({ catalog: true });
+      if (!shown()) stopMeasuring();
+      return Promise.resolve();
     },
     turnEnded() {
+      // The answer's own numbers are newer than a measurement made before it.
+      if (!shown()) Object.assign(state, IDLE, { usageFor: null });
+      state.usageKey = null;
       sync();
       notify();
-      if (state.panelOpen) refreshUsage();
+      if (shown()) refreshUsage();
     },
     isCompacting: () => Boolean(state.compacting),
   };
