@@ -35,6 +35,7 @@ class VoiceError(Exception):
                 "dependency_failed",
                 "no_speech",
                 "gpu_busy",
+                "memory_low",
             }
             else "dependency_failed"
         )

@@ -412,7 +412,7 @@ function compactBlock(snapshot) {
     const reason = snapshot.canCompact ? null : COMPACT_BLOCKED_TEXT[snapshot.compactBlockedReason] || COMPACT_BLOCKED_TEXT.nothing;
     children.push(h("div", { class: "button-row" },
       h("button", { type: "button", class: "primary", dataset: { focus: "compact-now" }, disabled: !snapshot.canCompact, "aria-describedby": reason ? "ctx-compact-reason" : null, on: { click: compactNow } }, icon("refresh"), h("span", { text: "Tóm tắt hội thoại ngay" }))),
-    reason ? h("p", { id: "ctx-compact-reason", class: "muted", text: reason }) : h("p", { class: "muted", text: "Aevra dùng CORE tóm tắt các cặp hỏi/đáp cũ, giữ nguyên cặp gần nhất. Bản tóm tắt chỉ lưu trên thiết bị này." }));
+    reason ? h("p", { id: "ctx-compact-reason", class: "muted", text: reason }) : h("p", { class: "muted", text: "Aevra dùng model tóm tắt các cặp hỏi/đáp cũ, giữ nguyên cặp gần nhất. Bản tóm tắt chỉ lưu trên thiết bị này." }));
   }
   children.push(h("p", { class: panel.tone === "error" ? "error" : "muted", role: "status", text: panel.message }));
   const compact = snapshot.compact;

@@ -705,6 +705,7 @@ test("voice code and spacing helpers stay finite", () => {
   assert.equal(voiceCode(apiError("voice_no_speech")), "no_speech");
   assert.equal(voiceCode(apiError("session_required")), "session_required");
   assert.equal(voiceCode(apiError("something_new")), "dependency_failed");
+  assert.equal(voiceCode(apiError("voice_memory_low")), "memory_low");
   assert.equal(voiceCode(Object.assign(new Error("x"), { name: "AbortError" })), "cancelled");
   assert.deepEqual(joinDictation("", "xin chào"), { value: "xin chào", caret: 8 });
   assert.deepEqual(joinDictation("Hỏi:", "xin chào"), { value: "Hỏi: xin chào", caret: 13 });

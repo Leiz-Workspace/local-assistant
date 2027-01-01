@@ -57,7 +57,7 @@ async def test_preload_memory_gate_prevents_any_worker_start(
     monkeypatch.setattr(ipc, "mem_available", lambda: 13 * 1024**3)
     runtime = SimpleNamespace(root=tmp_path)
     worker = ipc.IPCWorker(runtime, role)
-    with pytest.raises(VoiceError):
+    with pytest.raises(VoiceError, match="memory_low"):
         await worker.start()
     assert worker.process is None and not worker.directory.exists()
 

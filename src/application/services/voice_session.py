@@ -151,13 +151,16 @@ class VoiceSession:
             self.authorize(self.owner)
             self.state = "ready"
             self.last_activity = self.clock()
-        except BaseException:
+        except BaseException as error:
             # Product groups treat an owner or watchdog release during Prepare as a clean stop.
             released = self.releasing and self.budgets.per_group
             self.error = (
                 None
                 if released
-                else getattr(self.runtime, "startup_error", None) or "dependency_failed"
+                else getattr(self.runtime, "startup_error", None)
+                or (
+                    error.code if isinstance(error, VoiceError) else "dependency_failed"
+                )
             )
             try:
                 await finish_owned(spawn_owned(self.retire()))

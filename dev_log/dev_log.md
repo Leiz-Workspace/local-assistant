@@ -10646,7 +10646,9 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
   - Đổi model giữa lượt thì lệnh gài đã bị bỏ có thể quay lại. Nay một lượt giữ ngưỡng của model bắt đầu nó.
   - Lần đọc lại một trang bị kẹt mà hỏng vì model bận thì các trang sau cũng bị bỏ. Nay chỉ trang đó báo lỗi.
 - **Nạp:** PR #422 (`2457bde8`), app chính chạy từ 04:32 với core để thử, rồi từ 04:36 với unrestricted. Thử trên web đều chạy: core tạo tệp Word, unrestricted sửa chính tệp đó, tìm web, vẽ hai ảnh (105 và 63 giây).
-- **Chưa thử bằng một lượt thật với UNRESTRICTED:** giọng nói, sửa ảnh, nhạc, video, Google.
+- **Thử tiếp với UNRESTRICTED, cùng ngày:** giọng nói (đọc ra rồi nghe lại, nút đọc to), bài hát 60 giây, clip 5 giây có tiếng đều chạy. Clip làm model dừng 4 phút 21 giây.
+- **Hai lỗi lộ ra, đã sửa, chưa nạp:** thông báo tạm dừng gọi UNRESTRICTED là "CORE"; giọng nói không nói rõ là máy thiếu RAM (nay có mã `memory_low`).
+- **Chưa thử bằng một lượt thật với UNRESTRICTED:** sửa ảnh, clip có lời thoại, Google, micro thật.
 - **PR #418** (bỏ HAR-009 khỏi web) chạy trong app chính từ 01:45 ngày 2027-01-02.
 
 ## 2027-01-02 — Câu tiếng Anh ra tên hội thoại tiếng Anh (ADR-261 §4.1)

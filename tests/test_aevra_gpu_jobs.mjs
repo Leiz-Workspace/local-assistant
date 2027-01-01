@@ -7,6 +7,7 @@ import {
   DISABLED,
   GPU_ERRORS,
   IDLE_POLL_MS,
+  STATE_TEXT,
   approvalDialog,
   cancelGpuJob,
   clockText,
@@ -83,8 +84,8 @@ test("the box says what becomes of a message during a pause, with the time when 
 });
 
 test("pausing, resuming, an unknown end and a failed resume each have their own text", () => {
-  assert.match(gpuBanner(state({ mode: "pausing", job_kind: "image_edit" })).text, /Đang tạm dừng CORE để nhường GPU cho sửa ảnh/);
-  assert.match(gpuBanner(state({ mode: "resuming" })).text, /Đang khởi động lại CORE/);
+  assert.match(gpuBanner(state({ mode: "pausing", job_kind: "image_edit" })).text, /Đang tạm dừng model để nhường GPU cho sửa ảnh/);
+  assert.match(gpuBanner(state({ mode: "resuming" })).text, /Đang khởi động lại model/);
   assert.match(gpuBanner(state({ mode: "paused" })).text, /một tác vụ GPU.*tới khi tác vụ xong/);
   const failed = gpuBanner(state({ mode: "failed" }));
   assert.equal(failed.tone, "error");
@@ -92,6 +93,22 @@ test("pausing, resuming, an unknown end and a failed resume each have their own 
   assert.match(gpuBanner(state({ mode: "failed" }), "unrestricted").text, /llama-resume unrestricted /);
   assert.match(composerPauseNote(state({ mode: "failed" })), /chưa làm được việc này/);
   assert.equal(clockText(NaN), null);
+});
+
+test("no text names CORE: the model that pauses may be UNRESTRICTED (ADR-260)", () => {
+  const modes = ["pausing", "paused", "resuming", "failed"].map((mode) => state({ mode, expected_end: END }));
+  const shown = [
+    ...modes.flatMap((value) => [gpuBanner(value, "unrestricted").text, composerHoldNote(value), composerHoldNote(value, true), composerPauseNote(value)]),
+    ...Object.values(GPU_ERRORS),
+    ...Object.values(STATE_TEXT),
+    approvalDialog(null).title,
+  ];
+  for (const text of shown) assert.doesNotMatch(text, /CORE/);
+  // The other texts of the page, without its comments and names in the code.
+  for (const file of ["api.js", "app.js", "codes.js", "tools.js", "ui/context_panel.js"]) {
+    const source = fs.readFileSync(new URL(`../apps/harness/static/aevra/${file}`, import.meta.url), "utf8");
+    for (const line of source.split("\n").filter((row) => !/^\s*(\*|\/[/*])/.test(row))) assert.doesNotMatch(line, /["`][^"`]*\bCORE\b(?!_)[^"`]* [^"`]*["`]/, `${file}: ${line.trim()}`);
+  }
 });
 
 test("job cards offer review and cancel only where they make sense", () => {
@@ -105,7 +122,7 @@ test("job cards offer review and cancel only where they make sense", () => {
   assert.match(cancelling.line, /đang hủy/);
   const failed = gpuJobView({ id: ID, jobKind: "video", state: "failed", code: "core_resume_failed", cancelRequested: false });
   assert.equal(failed.tone, "error");
-  assert.match(failed.line, /CORE không khởi động lại được/);
+  assert.match(failed.line, /Model không khởi động lại được/);
   for (const finished of ["succeeded", "cancelled", "rejected", "expired"]) {
     const view = gpuJobView({ id: ID, jobKind: "video", state: finished, code: null, cancelRequested: false });
     assert.deepEqual([view.review, view.cancel], [false, false], finished);
@@ -142,7 +159,7 @@ test("malformed jobs are dropped and the list shows open jobs plus the last fini
 
 test("the approval dialog shows the server's exact card text and remaining time", () => {
   const dialog = approvalDialog({ artifact: "Tác vụ GPU độc quyền: tạo video.", remaining_seconds: 299.7 });
-  assert.equal(dialog.title, "Đồng ý tạm dừng CORE?");
+  assert.equal(dialog.title, "Đồng ý tạm dừng model?");
   assert.match(dialog.message, /^Tác vụ GPU độc quyền: tạo video\.\n\nNếu chờ, .*15 phút.*12 giờ.*\n\nThẻ này hết hạn sau 299 giây\.$/);
   assert.match(approvalDialog(null).message, /sau 0 giây\.$/);
   // The last button has the focus: running now stays the usual answer.
