@@ -630,8 +630,11 @@ Start (needs `ASSISTANT_API_KEYS=1` and app `c7a8710` or later):
 ```bash
 docker run -d --name aevra-quick-tunnel --restart unless-stopped --network host \
   --log-opt max-size=5m --log-opt max-file=2 \
-  cloudflare/cloudflared:2026.11.0 tunnel --no-autoupdate --url http://127.0.0.1:7090
+  cloudflare/cloudflared:2026.11.0 tunnel --no-autoupdate \
+  --metrics 127.0.0.1:20241 --url http://127.0.0.1:7090
 ```
+
+Keep `--metrics 127.0.0.1:20241`. In a container, cloudflared otherwise opens its metrics port on every address of the host, and with `--network host` other machines on the network can read it. Check: `ss -ltn | grep 20241` shows `127.0.0.1:20241` only.
 
 Current address (the base URL is this plus `/api/v1/harness`):
 
@@ -653,17 +656,18 @@ Stop: `docker rm -f aevra-quick-tunnel`. Outside apps lose access at once; keys 
 
 **Putting a new commit into the live checkout.** The app starts its workers (picture safety filter, clip encoder, voice) from the files on disk, so new files under a running app do not fit it. With the commit of ADR-248 the running app then refuses every picture, and a clip that is already filmed is lost at the last step. Always in this order:
 
-1. Check that no clip, picture or song is being made.
-2. `stacks/bin/aevra-stack down core`.
-3. Put the new commit into the checkout.
-4. `stacks/bin/aevra-stack preflight core --features`, and fix what it names.
-5. `stacks/bin/aevra-stack up core --features`.
+1. Run `nvidia-smi`. If it reports a driver/library version mismatch, the system has replaced the NVIDIA driver: do not stop CORE, because it cannot start again until the host is restarted.
+2. Check that no clip, picture or song is being made.
+3. `stacks/bin/aevra-stack down core`.
+4. Put the new commit into the checkout.
+5. `stacks/bin/aevra-stack preflight core --features`, and fix what it names.
+6. `stacks/bin/aevra-stack up core --features`.
 
 **A part of the app:** section 2.1, "Turn a part off".
 
 **To the commit before ADR-248** (the clean-up of the switches): that code needs the old lines, because there an unset switch means off.
 
-1. Check that the old lines are still in `common.env`. Keep them until going back is no longer wanted; until then the guard names them once at each start and nothing else happens.
+1. Put the old lines back into `common.env`. They were removed on the live host on 2026-12-30; the saved copy is `common.env.bak-before-cleanup-20261230` beside that file.
 2. `stacks/bin/aevra-stack down core`. The older code does not read `<AEVRA_STATE_DIR>/settings.json`: the two choices of **Internet và tệp** follow the old lines again, so a choice that was turned off there must be written as `ASSISTANT_KEEP_UPLOADS=0` or `ASSISTANT_WEB_SEARCH_ENABLED=0` and `ASSISTANT_WEB_FETCH_ENABLED=0`; with the internet off also set `ASSISTANT_SEARCH_OPEN_SOURCES=0`, or the older guard refuses the start. An app started without aevra-stack keeps `settings.json` in its own state directory, which the older code refuses: move that file away first.
 3. Check out the previous commit and run `up core`.
 
@@ -734,10 +738,10 @@ They carry codes, counts, ports, unit names, key names and voice-root names only
 ## 14. Not yet measured (S8)
 
 None of the following has been measured with the native app yet:
-- VRAM and RAM per stack, idle and with ASR loaded. The core stack is expected near 8.8 GiB for llama, with about 3 GiB free once ASR is resident.
+- VRAM and RAM with ASR loaded. The VRAM of the core stack without it was measured on 2027-01-01 (section 8.5).
 - Dictation and read-aloud latency.
 - B4 prefill and decode compared with native CORE.
-- One scanned Vietnamese PDF.
+- A real scanned Vietnamese PDF. Made scans were measured on 2026-12-31 (ADR-254 section 5).
 - The unrestricted stack's VRAM.
 - That uv forwards SIGTERM so the app's voice shutdown is clean. The first `down` after the cut-over reports `voice=` from the journal.
 

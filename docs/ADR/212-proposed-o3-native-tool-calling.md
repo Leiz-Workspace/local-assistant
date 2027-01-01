@@ -4,7 +4,9 @@
 
 **Ngày:** 2026-12-15
 
-**Trạng thái:** Đề xuất. Chờ chủ dự án duyệt (các quyết định mục 11) trước khi viết bất kỳ mã nào. Không có mã, schema, ghim hay lần chạy nào được thực hiện trước duyệt.
+**Trạng thái (2027-01-01):** Đang chạy trong app. Lần đo thứ ba ngày 2026-12-15 đạt cả 8 cổng. Động cơ O2 và công tắc chọn động cơ đã xóa (ADR-248 mục 5).
+
+**Trạng thái lúc đề xuất:** Đề xuất. Chờ chủ dự án duyệt (các quyết định mục 11) trước khi viết bất kỳ mã nào. Không có mã, schema, ghim hay lần chạy nào được thực hiện trước duyệt.
 
 **Số hiệu:** lộ trình giữ ADR-212 cho O3 (`docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`, dòng 194, item 7.1). Số 219 đã dùng cho projects (ADR-219).
 

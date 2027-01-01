@@ -2,7 +2,9 @@
 
 **Ngày:** 2026-12-16
 
-**Trạng thái:** Đề xuất. Chờ chủ dự án duyệt (các quyết định mục 12) trước khi viết bất kỳ mã nào ngoài phần đã nêu. Lộ trình P8 (`docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`, dòng 199–207): 8.1 ADR-213 (mục này), 8.2 ConnectorRegistry, 8.3 credential Vault, 8.4 adapter Google, 8.5 thẻ approval/panel, 8.6 benchmark.
+**Trạng thái (2027-01-01):** Đang chạy trên máy chủ từ 2026-12-17: đọc, tạo, sửa, gửi và xóa. Mọi thao tác tạo, sửa, gửi, xóa đều chờ chủ dự án duyệt trên thẻ.
+
+**Trạng thái lúc đề xuất:** Đề xuất. Chờ chủ dự án duyệt (các quyết định mục 12) trước khi viết bất kỳ mã nào ngoài phần đã nêu. Lộ trình P8 (`docs/progress/AEVRA_OWNER_TEST_ROADMAP_2026-12-08.md`, dòng 199–207): 8.1 ADR-213 (mục này), 8.2 ConnectorRegistry, 8.3 credential Vault, 8.4 adapter Google, 8.5 thẻ approval/panel, 8.6 benchmark.
 
 **Gốc:** `production` `8a1dffa` (sau PR #198).
 

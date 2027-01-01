@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-31
 
-**Trạng thái:** Đã đo và đã thử cả lượt trong app riêng với model thật (mục 5); chưa nạp vào app chính.
+**Trạng thái:** Đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`). Đã đo và thử cả lượt trong app riêng với model thật trước đó (mục 5). Thử trên app chính cùng ngày: báo cáo tự tạo 138 trang, đếm đúng 37 hợp đồng và đúng tổng 36.084.000.000 đồng, đọc trong 51 giây.
 
 **Liên quan:** bổ sung [ADR-252](252-files-stay-with-the-chat.md) (tệp ở lại cùng hội thoại), [ADR-254](254-scans-read-in-full-in-the-background.md) (bản quét đọc hết ở nền) và [ADR-251](251-read-selected-files-first.md) (lệnh cài trong tệp).
 

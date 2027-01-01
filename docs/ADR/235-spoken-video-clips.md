@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-27
 
-**Trạng thái:** Chủ dự án yêu cầu làm và ủy quyền tự bật tối 2026-12-27. Mã nằm sau cờ `ASSISTANT_DIALOGUE_VIDEO_ENABLED`, mặc định trong mã là tắt. Đã bật trên máy chủ 2026-12-28 00:34 (PR #368); bản sửa bộ lọc báo nhầm (PR #371) chạy từ 2026-12-28 11:23.
+**Trạng thái:** Chủ dự án yêu cầu làm và ủy quyền tự bật tối 2026-12-27. Công tắc riêng đã bỏ (ADR-248): clip có lời đi theo `ASSISTANT_VIDEO_GENERATION_ENABLED` và cần đủ tệp model. Đã bật trên máy chủ 2026-12-28 00:34 (PR #368); bản sửa bộ lọc báo nhầm (PR #371) chạy từ 2026-12-28 11:23.
 
 **Liên quan:** ADR-227 §17 (tạo video trong app), ADR-228 §8 (dừng CORE để dùng GPU), ADR-226 (tạo và sửa ảnh), ADR-227 §11 (đọc thành tiếng).
 
@@ -205,4 +205,4 @@ Thử với CORE thật sau khi sửa: 7/7 yêu cầu đúng (danh sách nhân v
 
 ## 7. Tắt
 
-Đặt `ASSISTANT_DIALOGUE_VIDEO_ENABLED=0` rồi khởi động lại. Clip câm không bị ảnh hưởng. Tệp đã tạo vẫn mở được.
+Không còn công tắc riêng (ADR-248); quay lui bằng cách hoàn lại commit rồi khởi động lại. Clip câm không bị ảnh hưởng. Tệp đã tạo vẫn mở được.

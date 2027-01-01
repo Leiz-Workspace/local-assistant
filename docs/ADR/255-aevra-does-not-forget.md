@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-31
 
-**Trạng thái:** Đã đo và thử trong app riêng. Chưa nạp vào app chính. Phần lưu trên máy chủ tắt cho tới khi chủ dự án bật trong trang.
+**Trạng thái:** Đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`). Đã đo và thử trong app riêng trước đó. Việc lưu hội thoại trên máy chủ do từng trình duyệt tự bật, mặc định tắt; chủ dự án đã bật trên trình duyệt của mình ngày 2027-01-01, và máy chủ nhận đủ hội thoại.
 
 **Liên quan:** bổ sung [ADR-208](208-proposed-aevra-context-management.md) (tóm tắt hội thoại dài), sửa [ADR-207](207-proposed-aevra-memory-v2-and-instructions.md) §3.3 (lượt có tệp hoặc trang web) và [ADR-220](220-proposed-tailnet-web-access.md) (điện thoại của chủ dự án).
 

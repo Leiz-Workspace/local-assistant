@@ -4,7 +4,9 @@
 
 **Ngày:** 2026-12-17 (hoàn thiện 2026-12-18, sửa theo review 2026-12-18, §8)
 
-**Trạng thái:** Đề xuất. Mã nằm sau cờ `ASSISTANT_RAG_RERANK` (tắt mặc định, `0`). Chưa bật live. Muốn bật cần ba bước: lần đo offline ở §5 chạy xong, gate §5.3 đạt, và chủ dự án duyệt D5 (ADR-221 §10).
+**Trạng thái (2027-01-01):** Không dùng. Reranker không được chọn sau khi đo; mã và công tắc đã xóa (ADR-248 mục 5).
+
+**Trạng thái lúc đề xuất:** Đề xuất. Mã nằm sau cờ `ASSISTANT_RAG_RERANK` (tắt mặc định, `0`). Chưa bật live. Muốn bật cần ba bước: lần đo offline ở §5 chạy xong, gate §5.3 đạt, và chủ dự án duyệt D5 (ADR-221 §10).
 
 **Sửa đổi:** ADR-221 PR 6 và D5. ADR này là bản thực hiện PR 6.
 

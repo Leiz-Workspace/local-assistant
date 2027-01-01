@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-31
 
-**Trạng thái:** Đã đo và thử trong app riêng. Chưa nạp vào app chính.
+**Trạng thái:** Đang chạy trong app chính từ 13:57 ngày 2027-01-01 (PR #409, #410; bản `46fa3773`). Đã đo và thử trong app riêng trước đó. Thử trên app chính cùng ngày: bản ghi 62 giây nghe xong trong khoảng 25 giây; bản tóm tắt đúng việc và người, nghe nhầm một tên công ty và một hạn "thứ sáu". Chưa đo trên cuộc họp thật và bản ghi dài trên 20 phút.
 
 **Liên quan:** dùng cách đọc ở nền của [ADR-254](254-scans-read-in-full-in-the-background.md) và model giọng nói đang phục vụ nút micro, bổ sung [ADR-228](228-proposed-exclusive-gpu-jobs.md) (tác vụ dừng CORE).
 

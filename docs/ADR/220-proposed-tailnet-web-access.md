@@ -2,7 +2,9 @@
 
 **Ngày:** 2026-12-17
 
-**Trạng thái:** Đã duyệt (chủ dự án, 2026-12-17). Mã hiện thực sau cờ `ASSISTANT_TAILNET_ACCESS` (tắt mặc định). Duyệt thiết kế không có nghĩa là đã bật: chưa chạy `tailscale serve`, chưa đổi `common.env`, chưa khởi động lại stack; việc bật theo mục 7 vẫn cần chủ dự án cho phép riêng.
+**Trạng thái (2027-01-01):** Đang chạy trên máy chủ từ 2026-12-17, ở cổng riêng 7443 (phụ lục 1).
+
+**Trạng thái lúc đề xuất:** Đã duyệt (chủ dự án, 2026-12-17). Mã hiện thực sau cờ `ASSISTANT_TAILNET_ACCESS` (tắt mặc định). Duyệt thiết kế không có nghĩa là đã bật: chưa chạy `tailscale serve`, chưa đổi `common.env`, chưa khởi động lại stack; việc bật theo mục 7 vẫn cần chủ dự án cho phép riêng.
 
 **Gốc:** `production` `00ef747`.
 

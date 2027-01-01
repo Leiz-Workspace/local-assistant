@@ -1,6 +1,6 @@
 # ADR-240: Dữ kiện không khớp mẫu, và câu trả lời do app viết từ tệp
 
-- **Trạng thái:** chờ duyệt merge (nhánh `fix/template-facts`)
+- **Trạng thái:** đang chạy trong app từ 2026-12-29 (PR #387, `b1df0bf9`)
 - **Ngày:** 2026-12-28
 - **Liên quan:** ADR-237 (mẫu Excel), ADR-238 (bài viết), ADR-203 §34–§42 (câu trả lời về tệp)
 

@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-29
 
-**Trạng thái:** Đã làm trên nhánh `fix/template-facts`, chưa bật. Chủ dự án yêu cầu làm hết các phần còn thiếu của kho mẫu (slide, Excel, Word) rồi mới gộp PR.
+**Trạng thái:** Đang chạy trong app từ 2026-12-29 (PR #387, `b1df0bf9`). Chủ dự án yêu cầu làm hết các phần còn thiếu của kho mẫu (slide, Excel, Word) rồi mới gộp PR.
 
 **Liên quan:** ADR-203 (tạo tệp), ADR-233 (phối hợp công cụ), ADR-236 (phong cách slide), ADR-239 (kho mẫu trong PostgreSQL), ADR-240 (dữ kiện không khớp mẫu).
 

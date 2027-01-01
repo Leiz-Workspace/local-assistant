@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-25
 
-**Trạng thái:** Chủ dự án duyệt merge và bật ngày 2026-12-25. Mã nằm sau cờ `ASSISTANT_DOC_TEMPLATES`, mặc định trong mã là tắt.
+**Trạng thái:** Chủ dự án duyệt merge và bật ngày 2026-12-25. Công tắc riêng đã bỏ, mẫu văn bản luôn bật (ADR-248 mục 4).
 
 **Liên quan:** ADR-202 D9 (kế hoạch JSON có kiểu, worker sandbox), ADR-230 (harness kiểm tra việc model làm).
 
@@ -70,8 +70,8 @@ Danh mục đầy đủ có đường dẫn: `docs/DOCUMENT_TEMPLATES.md`. Mọi
 
 ## 7. Bật và quay lui
 
-- **Bật:** `ASSISTANT_DOC_TEMPLATES=1` trong `common.env`, rồi stop/start CORE.
-- **Quay lui:** đặt `0`, rồi stop/start CORE. Không có migration, không đổi dữ liệu. Khi cờ tắt, schema và yêu cầu gửi model giữ nguyên như trước (có test).
+- **Bật (trước ADR-248):** `ASSISTANT_DOC_TEMPLATES=1` trong `common.env`, rồi stop/start CORE. Nay luôn bật.
+- **Quay lui:** hoàn lại commit, rồi stop/start CORE (công tắc đã bỏ). Không có migration, không đổi dữ liệu. Khi cờ tắt, schema và yêu cầu gửi model giữ nguyên như trước (có test).
 
 ## 8. So với bản gốc (2026-12-25)
 

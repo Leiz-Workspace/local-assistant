@@ -1,6 +1,6 @@
 # ADR-253: Tệp app đã tạo được sửa và gửi lại thật; văn bản pháp luật trong tệp được tra web
 
-- Trạng thái: đã đo với CORE thật và máy vẽ thật, chưa nạp vào app
+- Trạng thái: đang chạy trong app chính từ 13:53 ngày 2026-12-31 (PR #405, `0b6d1f18`); đã đo với CORE thật và máy vẽ thật trước đó
 - Ngày: 2026-12-30
 - Liên quan: ADR-222 §14, ADR-230, ADR-233, ADR-243
 

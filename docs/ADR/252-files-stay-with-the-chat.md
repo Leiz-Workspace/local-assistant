@@ -215,16 +215,16 @@ Lượt không có tệp cũ và không quá 4 tệp, khi mọi thứ vừa cử
 - **Lượt đầu sau một lần sửa chậm hơn một chút** vì host đọc bản sửa và tính các công thức Excel trong đó.
 - **Hai tệp khác nhau cùng tên, và bản sửa lưu trước khi có `edited_from`:** host coi bản sửa là của tệp gửi sau. Nếu nó thật ra là của tệp gửi trước, chữ của tệp gửi sau bị thay nhầm. Bản sửa mới không gặp lỗi này.
 - **Tệp cũ không liên quan** có thể lẫn vào câu trả lời của câu hỏi khác. Riêng tệp mới tạo thì có câu hỏi đóng chặn.
-- **"Nhớ điều này"** ở lượt có tệp cũ trở thành đề nghị chờ xác nhận, vì lượt đã đọc chữ ngoài.
+- **"Nhớ điều này"** ở lượt có tệp cũ từng thành đề nghị chờ xác nhận. Từ ADR-255 §2.4, bước ghi nhớ của app ghi thẳng, vì nó chỉ đọc chữ người dùng gõ; chỉ lệnh ghi nhớ do model tự gọi còn chờ xác nhận.
 - Nhiều tệp hơn thì đếm token nhiều lần hơn: mỗi khối một lần, và tối đa khoảng chục lần khi phải rút gọn.
 
 ## 5. Để lại cho sau
 
 - Đọc tiếp nhiều đoạn trong tệp dài: host đọc hết tệp trước khi trả lời, xem [ADR-256](256-long-files-read-in-parts.md). Vòng công cụ vẫn không mời đọc tiếp sau một lần `file.read_range`.
-- Khi model gọi công cụ đọc tệp bằng một id đã mất, model chỉ nhận "Tool failed." vì chữ này nằm trong `agent_loop.py`, đang được sửa ở ADR-251.
+- Khi model gọi công cụ đọc tệp bằng một id đã mất, model chỉ nhận "Tool failed." (`agent_loop.py`). Chưa sửa.
 - Giữ chữ của trang quét ở server để không phải OCR lại: đã làm ở [ADR-254](254-scans-read-in-full-in-the-background.md).
 - Cho phép tìm web lại ở câu hỏi không liên quan đến tệp.
-- Thêm dòng vào bảng Word: cần thao tác `add_table_row` của ADR-253 (PR #405). Hiện yêu cầu này báo là chưa làm được.
+- Thêm dòng vào bảng Word: đã làm ở [ADR-253](253-files-made-earlier-and-laws-checked-on-the-web.md) mục 21 (PR #405), chạy từ 13:53 ngày 2026-12-31.
 
 ## 6. Quay lại
 
@@ -237,5 +237,5 @@ Hai bộ hội thoại chạy qua app thật với CORE: 11 hội thoại cũ v�
 - Số liệu từ tệp, tệp sửa (Excel, slide, JSON, mã nguồn, ghi chú), tệp tạo mới và câu hỏi lại ở các lượt sau: đúng khi đối chiếu với đáp án.
 - Sau lần sửa cuối: biểu đồ tròn trên bản vừa sửa 4/4; hỏi lỗi trong nhật ký 4.000 dòng 2/2; doanh thu theo sản phẩm 2/2, không cần chương trình.
 - Phép tính viết trong câu trả lời: 10 câu ở Auto, Balanced và Deep; mọi số cuối cùng đúng hoặc có dòng "Aevra tính lại". Bộ kiểm tra không báo oan câu nào trong khoảng 270 phép tính của các câu trả lời đã lưu.
-- **Chưa đạt:** thêm dòng vào bảng Word (§5). Khi việc đó hỏng, lượt kế tiếp có lần viết lại một câu mà không lịch sự hơn, vì model lẫn hai yêu cầu.
+- **Chưa đạt lúc đo:** thêm dòng vào bảng Word (đã làm sau đó, §5). Khi việc đó hỏng, lượt kế tiếp có lần viết lại một câu mà không lịch sự hơn, vì model lẫn hai yêu cầu.
 - **Giới hạn của model còn lại:** đếm cả người chủ trì và mã dự án là "việc cần làm" của một ghi chú; lời giải thích thừa; câu văn mới có lúc nhạt. Một trên khoảng 130 câu trả lời đúng về tệp vừa sửa bị thay bằng thông báo của host; tệp vẫn đủ.

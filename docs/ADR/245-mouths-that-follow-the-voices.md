@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-29
 
-**Trạng thái:** Chủ dự án duyệt nối ngày 2026-12-29. Mã nằm sau cờ `ASSISTANT_TALKING_FILM_ENABLED`, mặc định tắt; đã bật trên máy chủ ngày 2026-12-29 11:46 (PR #390).
+**Trạng thái:** Chủ dự án duyệt nối ngày 2026-12-29. Đã bật trên máy chủ ngày 2026-12-29 11:46 (PR #390). Công tắc riêng đã bỏ (ADR-248): khẩu hình đi theo `ASSISTANT_VIDEO_GENERATION_ENABLED` và cần đủ tệp model.
 
 **Liên quan:** ADR-235 (clip có lời thoại), ADR-244 (giọng có nhấn nhá), ADR-227 §16 (bỏ lip sync cũ) và O7 (cho phép ComfyUI), ADR-228 §5 (việc GPU cần duyệt).
 
@@ -61,4 +61,4 @@ Clip thật đầu tiên trong app (2026-12-29, mức 0,35): năm người, năm
 
 ## 5. Gỡ bỏ
 
-Đặt cờ về `0` rồi khởi động lại stack; clip hội thoại quay bằng Wan2.2 như trước. Không có dữ liệu nào phải chuyển đổi.
+Không còn công tắc riêng (ADR-248); quay lui bằng cách hoàn lại commit rồi khởi động lại stack, khi đó clip hội thoại quay bằng Wan2.2 như trước. Không có dữ liệu nào phải chuyển đổi.

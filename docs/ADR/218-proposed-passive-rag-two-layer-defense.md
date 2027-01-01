@@ -4,7 +4,9 @@
 
 **Ngày:** 2026-12-13
 
-**Trạng thái:** Đề xuất. Chờ chủ dự án duyệt (D1–D8, mục 9.1). Không có mã, test, câu hỏi hay lần chạy nào của ADR này được thực hiện trước khi duyệt.
+**Trạng thái (2027-01-01):** Đã đóng. Lần chạy chính thức v5 trượt (mục 16); truy hồi thụ động đã xóa khỏi app (ADR-248 mục 5).
+
+**Trạng thái lúc đề xuất:** Đề xuất. Chờ chủ dự án duyệt (D1–D8, mục 9.1). Không có mã, test, câu hỏi hay lần chạy nào của ADR này được thực hiện trước khi duyệt.
 
 **Gốc:** `production` `f3e02f4` (sau PR #169, kết quả v4).
 
