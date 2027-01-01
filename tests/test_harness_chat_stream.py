@@ -183,7 +183,7 @@ def test_stream_failure_sends_error_event_and_no_done(
             headers=bearer(auth_settings),
             json={"messages": [{"role": "user", "content": "Hi"}]},
         )
-        assert not client.app.state.product_harness.admission.locked()
+        assert not client.app.state.product_harness.admission.in_use()
     events = frames(response.text)
     assert events[-1][0] == "error" and json.loads(events[-1][1])["code"] == code
     assert all(data != "[DONE]" for _, data in events)
@@ -474,7 +474,7 @@ def test_stream_maps_failures_to_finite_codes(auth_settings, tmp_path, error, co
             headers=bearer(auth_settings),
             json={"messages": [{"role": "user", "content": "Hi"}]},
         )
-        assert not client.app.state.product_harness.admission.locked()
+        assert not client.app.state.product_harness.admission.in_use()
     events = frames(response.text)
     assert events == [("error", events[0][1])]
     payload = json.loads(events[0][1])
@@ -492,7 +492,7 @@ def test_stream_waits_for_admission_and_reports_busy(
 
         async def hold():
             """Take the admission lock on the app's loop."""
-            await lock.acquire()
+            await lock.acquire(whole=True)
 
         client.portal.call(hold)
         try:
@@ -503,7 +503,7 @@ def test_stream_waits_for_admission_and_reports_busy(
             )
         finally:
             client.portal.call(lambda: asyncio.sleep(0))
-            lock.release()
+            lock.release(whole=True)
     kind, data = frames(response.text)[-1]
     assert kind == "error" and json.loads(data)["code"] == "inference_busy"
     assert inference.calls == []
@@ -575,7 +575,7 @@ async def test_waiting_streams_start_at_once_and_tell_their_place(
     app = compose(FastAPI(), inference=inference, asset_root=fixture_assets(tmp_path))
     async with app.router.lifespan_context(app):
         admission = app.state.product_harness.admission
-        await admission.acquire()
+        await admission.acquire(whole=True)
         first = RawTurn(app, bearer(auth_settings))
         await first.until([1])
         second = RawTurn(app, bearer(auth_settings))
@@ -590,12 +590,12 @@ async def test_waiting_streams_start_at_once_and_tell_their_place(
         first.leave.set()
         await asyncio.wait_for(first.call, 5)
         await second.until([2, 1])
-        admission.release()
+        admission.release(whole=True)
         await asyncio.wait_for(second.call, 5)
         assert second.places == [2, 1, 0]
         assert second.events[-1] == ("message", "[DONE]")
         assert first.places == [1] and len(inference.calls) == 1
-        assert not admission.locked() and admission._queue == []
+        assert not admission.in_use() and admission._queue == []
 
 
 @pytest.mark.asyncio
@@ -609,12 +609,12 @@ async def test_a_waiting_stream_is_never_silent_for_long(
     app = compose(FastAPI(), inference=inference, asset_root=fixture_assets(tmp_path))
     async with app.router.lifespan_context(app):
         admission = app.state.product_harness.admission
-        await admission.acquire()
+        await admission.acquire(whole=True)
         turn = RawTurn(app, bearer(auth_settings))
         async with asyncio.timeout(5):
             while len(turn.places) < 3:
                 await asyncio.sleep(0.005)
-        admission.release()
+        admission.release(whole=True)
         await asyncio.wait_for(turn.call, 5)
     assert set(turn.places[:-1]) == {1} and turn.places[-1] == 0
 
@@ -675,12 +675,12 @@ async def test_stream_disconnect_cancels_upstream_and_releases_admission(
         with caplog.at_level(logging.INFO):
             call = asyncio.create_task(app(scope, receive, send))
             await asyncio.wait_for(inference.sent.wait(), 5)
-            assert app.state.product_harness.admission.locked()
+            assert app.state.product_harness.admission.in_use()
             disconnect.set()
             await asyncio.wait_for(call, 5)
         assert messages[0]["status"] == 200
         assert inference.closed
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.in_use()
         assert "product_chat_stream_cancelled" in caplog.text
 
 
@@ -790,7 +790,7 @@ def test_malformed_upstream_frame_is_an_inference_fault(
         request["history_policy"] = policy
     with client_for(tmp_path, inference) as client:
         response = client.post(STREAM, headers=bearer(auth_settings), json=request)
-        assert not client.app.state.product_harness.admission.locked()
+        assert not client.app.state.product_harness.admission.in_use()
     kind, data = frames(response.text)[-1]
     assert kind == "error" and json.loads(data)["code"] == "inference_unavailable"
     assert "[DONE]" not in response.text
@@ -829,7 +829,7 @@ def test_stream_deadline_sends_stream_timeout_and_releases_admission(
             headers=bearer(auth_settings),
             json={"messages": [{"role": "user", "content": "Hi"}]},
         )
-        assert not client.app.state.product_harness.admission.locked()
+        assert not client.app.state.product_harness.admission.in_use()
     kind, data = frames(response.text)[-1]
     assert kind == "error" and json.loads(data)["code"] == "stream_timeout"
     assert "[DONE]" not in response.text
@@ -939,13 +939,13 @@ async def test_disconnect_during_blocked_send_closes_stream_without_gc(
 
             call = asyncio.create_task(app(scope, receive, send))
             await asyncio.wait_for(blocked.wait(), 5)
-            assert app.state.product_harness.admission.locked()
+            assert app.state.product_harness.admission.in_use()
             disconnect.set()
             await asyncio.wait_for(call, 5)
             for _ in range(5):
                 await asyncio.sleep(0)
             assert retained and inference.closed
-            assert not app.state.product_harness.admission.locked()
+            assert not app.state.product_harness.admission.in_use()
     finally:
         gc.enable()
 

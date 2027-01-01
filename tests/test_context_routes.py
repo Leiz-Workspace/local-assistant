@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -294,13 +295,13 @@ def test_usage_takes_no_admission_while_the_slot_is_held(auth_settings, tmp_path
     inference, _ = product()
     with client_for(tmp_path, inference) as client:
         admission = client.app.state.product_harness.admission
-        client.portal.call(admission.acquire)
+        client.portal.call(partial(admission.acquire, whole=True))
         try:
             response = client.post(
                 USAGE, headers=bearer(auth_settings), json={"messages": [CURRENT]}
             )
         finally:
-            admission.release()
+            admission.release(whole=True)
     assert response.status_code == 200 and response.json()["exact"] is True
 
 
@@ -470,7 +471,7 @@ def test_compact_with_nothing_to_cover_is_refused_before_admission(
     inference, backend = product()
     with client_for(tmp_path, inference) as client:
         admission = client.app.state.product_harness.admission
-        client.portal.call(admission.acquire)
+        client.portal.call(partial(admission.acquire, whole=True))
         try:
             response = client.post(
                 COMPACT,
@@ -478,7 +479,7 @@ def test_compact_with_nothing_to_cover_is_refused_before_admission(
                 json=compact_body(keep_recent="auto", mode="auto"),
             )
         finally:
-            admission.release()
+            admission.release(whole=True)
     events = frames(response.text)
     assert [kind for kind, _ in events] == ["error"]
     assert json.loads(events[0][1])["code"] == "compact_nothing"
@@ -500,7 +501,7 @@ def test_a_failed_precheck_lets_the_compaction_decide(
             headers=bearer(auth_settings),
             json=compact_body(keep_recent="auto"),
         )
-        assert not client.app.state.product_harness.admission.locked()
+        assert not client.app.state.product_harness.admission.in_use()
     events = frames(response.text)
     assert [kind for kind, _ in events] == ["status", "error"]
     assert json.loads(events[-1][1])["code"] == "compact_nothing"
@@ -517,7 +518,7 @@ def test_compact_nothing_and_profile_refusal(auth_settings, tmp_path):
         refused = client.post(
             COMPACT, headers=bearer(auth_settings), json=compact_body()
         )
-        assert not client.app.state.product_harness.admission.locked()
+        assert not client.app.state.product_harness.admission.in_use()
     assert frames(nothing.text)[-1][0] == "error"
     assert json.loads(frames(nothing.text)[-1][1])["code"] == "compact_nothing"
     assert frames(refused.text) == [
@@ -567,13 +568,13 @@ def test_compact_waits_then_reports_busy(auth_settings, tmp_path, monkeypatch):
     inference, backend = product()
     with client_for(tmp_path, inference) as client:
         admission = client.app.state.product_harness.admission
-        client.portal.call(admission.acquire)
+        client.portal.call(partial(admission.acquire, whole=True))
         try:
             response = client.post(
                 COMPACT, headers=bearer(auth_settings), json=compact_body()
             )
         finally:
-            admission.release()
+            admission.release(whole=True)
     events = frames(response.text)
     assert events[0] == (
         "status",
@@ -646,6 +647,9 @@ async def test_compact_preempts_background_work_and_a_disconnect_cancels_it(
 
         job = asyncio.create_task(memory_job())
         await asyncio.wait_for(holding.wait(), 5)
+        # Other people have the other places.
+        for _ in range(admission.places - 1):
+            await admission.acquire()
         disconnect, messages, delivered = asyncio.Event(), [], False
 
         async def receive():
@@ -668,7 +672,9 @@ async def test_compact_preempts_background_work_and_a_disconnect_cancels_it(
             await asyncio.wait_for(call, 5)
         await asyncio.wait_for(job, 5)
         assert blocking.cancelled
-        assert not admission.locked() and not admission._lock.locked()
+        for _ in range(admission.places - 1):
+            admission.release()
+        assert not admission.in_use()
         assert "context_compact_cancelled" in caplog.text
 
 

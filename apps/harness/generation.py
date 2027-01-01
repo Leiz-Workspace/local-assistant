@@ -20,6 +20,8 @@ from dataclasses import replace
 from functools import partial
 from uuid import UUID, uuid4
 
+from apps.harness.core_pool import PLACES, working
+from apps.harness.gpu_turn import moving
 from apps.harness.service import CorePausedError, HarnessError, TERMINAL
 from src.application.ports.media_generation import (
     KIND_LIMITS,
@@ -48,7 +50,7 @@ DEFAULT_JOB_SECONDS = 120
 # probe, readiness and PNG verification (image_generation.TOTAL_SECONDS).
 MAX_JOB_SECONDS = KIND_LIMITS["image"].max_job_seconds
 # A queued job waits at most this long for the shared CORE admission before it fails as busy.
-ADMISSION_SECONDS = 120
+ADMISSION_SECONDS = 120 if PLACES == 1 else 300
 # The injected prepare hook (prompt translation, screening) runs under its own bound: the
 # hook's ``timeout_seconds`` when it declares one (media_prompt.generation_prepare derives it
 # from its parts), else this default. A declared bound is capped at MAX_PREPARE_SECONDS.
@@ -241,6 +243,8 @@ class GenerationJobs:
         screen=None,
         music=None,
         effects=None,
+        give_way=contextlib.nullcontext,
+        gpu_turn=contextlib.nullcontext,
     ):
         """Bind trusted adapters and shared admission without importing, downloading or loading a model.
 
@@ -258,6 +262,8 @@ class GenerationJobs:
         or returns None when it cannot; a request for music is refused without it.
         ``effects`` (clip_effects.ClipEffects) names the sounds of a clip before the card and
         mixes them into the finished clip.
+        ``give_way()`` (RecordingJobs.give_way) keeps the speech model off the GPU while inside.
+        ``gpu_turn()`` (gpu_turn.gpu_turn) waits for the picture or song of another turn first.
         """
         self.admission, self.backends = admission, dict(backends or {})
         if set(self.backends) - set(KIND_LIMITS):
@@ -269,7 +275,8 @@ class GenerationJobs:
         )
         self.store, self.prepare, self.review = store, prepare, review
         self.exclusive_jobs, self.screen = exclusive_jobs, screen
-        self.music, self.effects = music, effects
+        self.music, self.effects, self.give_way = music, effects, give_way
+        self.gpu_turn = gpu_turn
         self.jobs, self.tasks, self.artifacts = {}, {}, {}
         self.closed = False
 
@@ -432,7 +439,7 @@ class GenerationJobs:
         if self.prepare is None:
             return request
         try:
-            async with asyncio.timeout(prepare_seconds(self.prepare)):
+            async with working(prepare_seconds(self.prepare)):
                 result = await self.prepare(owner, request, inputs)
         except TimeoutError:
             raise GenerationError("generation_prepare_timeout") from None
@@ -452,7 +459,7 @@ class GenerationJobs:
         if self.review is None:
             return result
         try:
-            async with asyncio.timeout(review_seconds(request)):
+            async with working(review_seconds(request)):
                 kept = await self.review(request, result, inputs)
         except TimeoutError:
             raise GenerationError("generation_review_timeout") from None
@@ -531,21 +538,21 @@ class GenerationJobs:
                     )
             raise
 
-    async def take_slot(self):
-        """Wait (bounded) for the shared CORE slot; a long queue ends as generation_busy."""
+    async def take_slot(self, owner):
+        """Wait (bounded) for a place of CORE; a long queue ends as generation_busy."""
         try:
             async with asyncio.timeout(ADMISSION_SECONDS):
-                await self.admission.acquire()
+                await self.admission.acquire(owner)
         except TimeoutError:
             raise GenerationError("generation_busy") from None
 
-    async def retake_slot(self):
-        """Take the CORE slot after an exclusive job, waiting out the pause of the next one."""
+    async def retake_slot(self, owner):
+        """Take a place of CORE after an exclusive job, waiting out the pause of the next one."""
         try:
             async with asyncio.timeout(RETURN_SECONDS):
                 while True:
                     try:
-                        await self.admission.acquire()
+                        await self.admission.acquire(owner)
                         return
                     except CorePausedError:
                         await asyncio.sleep(RETURN_POLL_SECONDS)
@@ -568,7 +575,7 @@ class GenerationJobs:
             for picture in getattr(plan, "pictures", None) or (plan.picture,)
         )
         try:
-            async with asyncio.timeout(prepare_seconds(self.prepare)):
+            async with working(prepare_seconds(self.prepare)):
                 await self.screen(request, frames, str(identifier))
         except TimeoutError:
             raise GenerationError("generation_prepare_timeout") from None
@@ -589,19 +596,22 @@ class GenerationJobs:
         row["state"] = "preparing"
         inputs = await self.load_inputs(owner, rows)
         prepared = await self.prepared(owner, request, inputs)
-        async with asyncio.timeout(KIND_LIMITS["image"].max_job_seconds):
+        async with asyncio.timeout(KIND_LIMITS["image"].max_job_seconds) as clock:
             plan = await backend.exclusive_plan(
                 prepared, inputs, self.exclusive_jobs.root
             )
             drawn = plan.picture is None
-            plan = await backend.with_first_frame(
-                plan, self.progress_sink(identifier, row)
-            )
+            with moving(clock):
+                async with self.gpu_turn():
+                    plan = await backend.with_first_frame(
+                        plan, self.progress_sink(identifier, row)
+                    )
         if drawn:
             await self.screen_first_frame(prepared, plan, identifier)
         if request.music is not None:
             self.progress_sink(identifier, row)("music")
-            music = await self.music(request.prompt, request.music, plan.seconds)
+            async with self.gpu_turn():
+                music = await self.music(request.prompt, request.music, plan.seconds)
             # The page says so before the owner approves a clip that lost its music.
             row["music"] = "ready" if music is not None else "failed"
             plan = replace(plan, music=music)
@@ -693,15 +703,17 @@ class GenerationJobs:
     async def with_effects(self, identifier, request, plan, result, words):
         """Return the finished clip with its sounds, or as it is when they could not be made.
 
-        It holds the CORE slot like every other short GPU job, so chats, pictures and the next clip
-        wait for it instead of failing. The slot is free again before the review, and whoever
-        waited goes first.
+        It holds a place of CORE like every other short GPU job, so the next clip waits for it
+        instead of failing, as pictures do for their turn. The place is free again before the
+        review, and whoever waited goes first.
         """
-        await self.retake_slot()
+        owner = self.jobs[identifier]["owner"]
+        await self.retake_slot(owner)
         try:
-            return await self.sounded(identifier, request, plan, result, words)
+            async with self.gpu_turn(), self.give_way():
+                return await self.sounded(identifier, request, plan, result, words)
         finally:
-            self.admission.release()
+            self.admission.release(owner)
 
     async def sounded(self, identifier, request, plan, result, words):
         """Make and mix in the sounds of a finished clip; the caller holds the slot."""
@@ -728,23 +740,25 @@ class GenerationJobs:
 
     async def execute_exclusive(self, identifier, backend, request, rows):
         """Run one job whose worker needs CORE paused: prepare, card, host job, review, keep."""
-        await self.take_slot()
+        owner = self.jobs[identifier]["owner"]
+        await self.take_slot(owner)
         try:
-            prepared, inputs, plan, words = await self.prepare_exclusive(
-                identifier, backend, request, rows
-            )
+            async with self.give_way():
+                prepared, inputs, plan, words = await self.prepare_exclusive(
+                    identifier, backend, request, rows
+                )
         finally:
-            self.admission.release()
+            self.admission.release(owner)
         result = await self.run_on_host(identifier, backend, plan)
         if result is None:
             return
         if words is not None:
             result = await self.with_effects(identifier, request, plan, result, words)
-        await self.retake_slot()
+        await self.retake_slot(owner)
         try:
             await self.keep(identifier, request, prepared, result, inputs)
         finally:
-            self.admission.release()
+            self.admission.release(owner)
 
     async def keep(self, identifier, request, generate_request, result, inputs):
         """Check, review and keep one finished result, then record it on the job row."""
@@ -802,7 +816,7 @@ class GenerationJobs:
                     # The exclusive job service refused the job, or CORE is already paused.
                     raise GenerationError(error.code) from None
                 return
-            await self.take_slot()
+            await self.take_slot(owner)
             try:
                 inputs = ()
                 if rows or self.prepare is not None:
@@ -812,7 +826,11 @@ class GenerationJobs:
                 else:
                     generate_request = request
                 row["state"] = "running"
-                async with asyncio.timeout(job_seconds(backend, request.kind)):
+                async with (
+                    self.gpu_turn(),
+                    self.give_way(),
+                    asyncio.timeout(job_seconds(backend, request.kind)),
+                ):
                     if legacy:
                         result = await backend.generate(generate_request)
                     else:
@@ -823,7 +841,7 @@ class GenerationJobs:
                         )
                 await self.keep(identifier, request, generate_request, result, inputs)
             finally:
-                self.admission.release()
+                self.admission.release(owner)
         except asyncio.CancelledError:
             row["state"] = "cancelled"
             raise

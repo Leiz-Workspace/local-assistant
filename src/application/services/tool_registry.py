@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import json
 import logging
@@ -14,6 +15,7 @@ from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
 from apps.harness import chat_tools, music_tool, search_pages
+from apps.harness.gpu_turn import in_turn
 from src.application.services import capabilities, switches
 from src.application.services.code_intent import (
     FILE_CODE_NAME_BYTES,
@@ -168,6 +170,8 @@ PROMOTED_ITEMS = capabilities.names(slot="promoted", order=capabilities.READ_ORD
 WORKSPACE_TOOLS = capabilities.names(group="workspace", order=capabilities.READ_ORDER)
 # Reads the registry runs through the explicit chat tool (ChatTools.run): id -> /command.
 EXPLICIT_READS = capabilities.explicit_reads()
+# How long a workspace tool waits for another turn's; one takes milliseconds, at most 5 s.
+WORKSPACE_WAIT_SECONDS = 6
 # Added to the loop timeout when code.run is offered: the 30 s run, input reads, output
 # verification and storage.
 CODE_RUN_SECONDS = 120
@@ -281,6 +285,12 @@ SONG_AGAIN = (
 # Distinct, bilingual descriptions: the model chooses between these by description only.
 FILE_DESCRIPTIONS = capabilities.descriptions(
     capabilities.names(group="file", order=capabilities.READ_ORDER)
+)
+# Beside each tool that opens a file by its id: without a file, 8 of 9 answers asked the user
+# for the file_id, with this none of 9. It does not keep ids out of an answer about a file.
+FILE_ID_RULE = (
+    " file_id is only for this call: never write one in an answer and never ask the user for "
+    "one. When no file is there, ask the user to attach it."
 )
 # Workspace tools beyond the cap (ADR-209 §11); bilingual like the file tools.
 WORKSPACE_DESCRIPTIONS = capabilities.descriptions(WORKSPACE_TOOLS)
@@ -866,6 +876,24 @@ class ToolSpec:
     optional: bool = field(default=False, compare=False)
 
 
+@contextlib.asynccontextmanager
+async def workspace_turn(run):
+    """Wait for the workspace calls of others, which the service would refuse at once.
+
+    It stays outside the call, whose own few seconds begin after the wait.
+    """
+    workspace = getattr(run, "workspace", None)
+    turns = getattr(workspace, "turns", None)
+    if turns is None:
+        yield
+        return
+    async with in_turn(turns, WORKSPACE_WAIT_SECONDS):
+        # A /runs or an explanation does not stand in this line and may hold the service.
+        async with in_turn(workspace.admission, WORKSPACE_WAIT_SECONDS):
+            pass
+        yield
+
+
 def finished_run(result):
     """True when a program ran to its end: one that failed says nothing about its files."""
     display = getattr(result, "display", None) or {}
@@ -989,8 +1017,8 @@ class ToolRegistry:
         # Validated owner file ids of this turn's RAG scope (routes.rag_scope) and the
         # owner-scoped workspace run (routes.workspace_tools_for); both inert by default.
         self.rag_scope = tuple(rag_scope or ())
-        # The file reads of one step wait for each other: only one extraction runs at a time,
-        # and of three files read together two were refused as busy (ADR-251).
+        # The file reads of one step wait for each other: the extraction slots are few, and of
+        # three files read together two were refused as busy (ADR-251).
         self._reading = asyncio.Lock()
         self._cleaning = asyncio.Lock()
         self.workspace_tools = workspace_tools
@@ -1034,7 +1062,15 @@ class ToolRegistry:
         self.run_id = uuid4()
         # The whole text of the kept files ``file_sources`` read, by id.
         self.kept_texts = {}
-        self.file_tools = HarnessFileTools(store, owner) if store is not None else None
+        self.file_tools = (
+            HarnessFileTools(
+                store,
+                owner,
+                partial(chat_tools.ask_pages, getattr(tools, "app", None), owner),
+            )
+            if store is not None
+            else None
+        )
         self.memory = memory
         # The units of each kept file the reads of this turn gave whole (``note_opened``).
         self.read_spans = {}
@@ -1079,7 +1115,7 @@ class ToolRegistry:
         self._specs = self._build()
 
     def _extraction_slot(self):
-        """Return the process-wide single extraction slot /read and attachments share."""
+        """Return the process-wide extraction slots /read and attachments share."""
         app = getattr(self.tools, "app", None)
         if getattr(app, "state", None) is None:
             return None
@@ -1625,15 +1661,13 @@ class ToolRegistry:
     async def _slot_work(self, function, *arguments, **parameters):
         """Run one blocking file tool in a worker thread under the shared extraction slot.
 
-        Like /read, the step already holds the turn's admission, so a held slot is refused
-        with read_busy instead of waited for. A cancelled step returns at once; the sandboxed
+        Like /read, the step already holds the turn's admission, so it waits for a held slot
+        only a few seconds before read_busy. A cancelled step returns at once; the sandboxed
         work cannot be interrupted, so the slot stays held until that work has finished.
         """
         slot = self._extraction_slot()
-        if slot is not None:
-            if slot.locked():
-                raise FileToolError("read_busy", 429)
-            await slot.acquire()
+        if slot is not None and not await chat_tools.take_slot(slot):
+            raise FileToolError("read_busy", 429)
         try:
             task = asyncio.ensure_future(
                 asyncio.to_thread(partial(function, *arguments, **parameters))
@@ -1909,7 +1943,7 @@ class ToolRegistry:
                             top_k = args.get("top_k", 5)
                             if type(top_k) is not int or not 1 <= top_k <= 10:
                                 raise ValueError("invalid_tool_args")
-                            # A search that has to open a file needs the same single slot
+                            # A search that has to open a file needs the same slots
                             # as the reads of this step, so it waits for them too.
                             async with self._reading:
                                 if tool_retrieval_guard.tool_guard_enabled():
@@ -2002,7 +2036,12 @@ class ToolRegistry:
                 specs[name] = ToolSpec(
                     name,
                     "R",
-                    FILE_DESCRIPTIONS[name],
+                    FILE_DESCRIPTIONS[name]
+                    + (
+                        FILE_ID_RULE
+                        if "file_id" in args_schema(name)["properties"]
+                        else ""
+                    ),
                     execute_file,
                     args_schema(name),
                 )
@@ -2416,7 +2455,10 @@ class ToolRegistry:
             if not isinstance(args, dict):
                 raise ValueError("invalid_tool_args")
             try:
-                body = await run.execute(canonical({"name": _name, "arguments": args}))
+                async with workspace_turn(run):
+                    body = await run.execute(
+                        canonical({"name": _name, "arguments": args})
+                    )
             except WorkspaceAccessError as error:
                 failure = RuntimeError(error.code)
                 failure.code = error.code
@@ -2562,6 +2604,12 @@ class ToolRegistry:
             bool(self.evidence)
             or (isinstance(attachments, int) and attachments > 0)
             or self.external_read
+        )
+
+    def connected(self, name):
+        """Whether a tool belongs to an app the user connected or to an MCP server."""
+        return name in self.connector_bindings or (
+            self.mcp is not None and name in self.mcp.bindings
         )
 
     def note_external_read(self, name):

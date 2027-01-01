@@ -386,3 +386,69 @@ def test_the_rule_follows_the_owners_instructions():
     assert picture_look.with_rule(turn)["instructions"] == "OWNER" + picture_look.RULE
     assert picture_look.with_rule({})["instructions"] == picture_look.RULE
     assert turn["instructions"] == "OWNER"
+
+
+# --- pictures of earlier messages among the files (ADR-256) --------------------------------------
+
+
+def old(name, content="", **more):
+    """A picture of an earlier message as the browser sends it with the files."""
+    return dict(name=name, content=content, file_id=str(uuid4()), **more)
+
+
+def looks(body, monkeypatch, pictures=(1,)):
+    """(the pictures CORE could choose from, the body with what the look saw)."""
+
+    async def look(store, owner, item, *args, **options):
+        """Say which picture was seen."""
+        return f"Đã nhìn {item.name}."
+
+    monkeypatch.setattr(picture_look, "look", look)
+    asked = Asked(reply(list(pictures)))
+    service = SimpleNamespace(profile="core", inference=asked)
+    state = SimpleNamespace(artifact_store=object())
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+
+    async def turn():
+        """Both halves, as the routes call them."""
+        wanted = await routes.pictures_to_look_at(body, service, request, None)
+        return await routes.with_looked_at(body, uuid4(), service, request, wanted)
+
+    seen = asyncio.run(turn())
+    shown = [raw.decode().split("\n")[0] for raw in asked.calls[0][2]]
+    return shown, seen
+
+
+def test_a_picture_that_travels_with_the_earlier_files_is_seen_again(monkeypatch):
+    """Newest first as sent; Picture 1 is the oldest, and a named one keeps its place."""
+    rows = [old(f"{n}.jpg") for n in "fedcb"] + [dict(name="x.txt", content="chữ")]
+    body = chat_body("Trong a.jpg con mèo màu gì?")
+    body.earlier_files = [routes.EarlierFile(**row) for row in [*rows, old("a.jpg")]]
+    shown, seen = looks(body, monkeypatch)
+    assert shown == [
+        f"Picture {n}: {name}"
+        for n, name in enumerate(["a.jpg", "e.jpg", "f.jpg", "meo.jpg"], 1)
+    ]
+    assert "Đã nhìn a.jpg." in seen.earlier_files[-1].content
+    assert body.earlier_files[-1].content == ""
+    (block,) = routes.earlier_files_evidence(seen)
+    text = block.decode()
+    assert "Đã nhìn a.jpg." in text and routes.PICTURE_UNTOLD in text
+    # Pictures are no documents of which something was left unread.
+    assert "is not shown" not in text.partition("[File 1]")[2]
+    assert routes.unread_earlier(seen, ["none"] * 7) == [{"index": 5, "shown": "none"}]
+
+
+def test_old_pictures_stand_beside_a_new_attachment(monkeypatch):
+    """ "So với ảnh trước": the new one stays Picture 1 and the others say when they came."""
+    body = chat_body("So với ảnh trước thì mèo nào đậm hơn?", field="attachments")
+    body.earlier_files = [routes.EarlierFile(**old("cu.jpg", "một con mèo"))]
+    shown, seen = looks(body, monkeypatch, pictures=(1, 2))
+    assert shown == [
+        "Picture 1: meo.jpg",
+        "Picture 2: (sent in an earlier message) cu.jpg",
+    ]
+    assert "Đã nhìn meo.jpg." in seen.attachments[0].content
+    assert seen.earlier_files[0].name == "cu.jpg"
+    assert seen.earlier_files[0].content.startswith("một con mèo")
+    assert "Đã nhìn cu.jpg." in seen.earlier_files[0].content

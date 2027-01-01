@@ -13,7 +13,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
-from src.application.services.vietnamese_money import amounts
+from src.application.services.vietnamese_money import UNITS, amounts, plain_number
 from src.application.services.file_claim_guard import fold
 
 HEADING_CHARS = 80
@@ -1604,11 +1604,70 @@ def spoken_number(text):
         return None
 
 
+_UNIT = r"(?:tỷ|tỉ|triệu|trieu|tr|nghìn|nghin|ngàn|ngan)"
+# "6 triệu", "1,5 tỷ", "250k", "5 triệu 420 nghìn", "4.500.000đ". A figure, a word for one or a
+# slash behind it may give it another reading ("1tr2", "2 triệu lẻ 50 nghìn", "5 triệu/người").
+CLEAR_AMOUNT = re.compile(
+    rf"(?:(\d{{1,3}}(?:[.,]\d{{1,2}})?)\s*({_UNIT})(?:\s*(\d{{1,3}})\s*({_UNIT}|k))?"
+    r"|(\d{2,3})(k)|(\d{1,3}(?:[.,]\d{3})+)\s*(?:đồng|đ|vnđ|vnd))"
+    r"(?!\w|\s*[\d/-]|\s*(?:rưỡi|ruoi|một|mốt|hai|ba|bốn|tư|năm(?! \d)|sáu|bảy|tám|chín|mười"
+    r"|trăm|không|lẻ|linh)\b|\s*và\s+\d)"
+)
+
+
+def amount_of(match):
+    """The value of one ``CLEAR_AMOUNT``."""
+    figure, unit, tail, small, short, k, full = match.groups()
+    if full:
+        return plain_number(full)
+    value = float((figure or short).replace(",", ".")) * UNITS.get(unit or k, 1000)
+    return round(value + int(tail or 0) * UNITS.get(small, 1000))
+
+
+def lost_amounts(ops, facts, text):
+    """The amounts said right behind the head of a column that gets nothing: ["5.420.000"].
+
+    "Dự định 6 triệu, thực tế 5 triệu 420 nghìn" lost the second one (2026-12-31). The planner
+    writes what is told here into the user's file, so an amount that is said in any other way
+    (corrected, compared, explained) is left out.
+    """
+    if len({op.get("sheet") for op in ops}) != 1:
+        return []
+    sheet, filled, rows, found = ops[0].get("sheet"), set(), set(), []
+    for op in ops:
+        if at := cell_place(op):
+            filled.add(at[0])
+            rows.add(at[1])
+        values = enumerate(op.get("values") or (), 1)
+        filled |= {column for column, value in values if value not in (None, "")}
+    for match in CLEAR_AMOUNT.finditer(text):
+        before = re.sub(r"[\s:=]*(?:\bla\s*)?$", "", fold(text[: match.start()]))
+        for column in range(1, facts.widths.get(sheet, 0) + 1):
+            letters = column_name(column)
+            head = str(facts.cells.get((sheet, f"{letters}{facts.heads[sheet]}")) or "")
+            head = fold(re.sub(r"\(.*", "", head)).strip()
+            if len(head) < 3 or not re.search(rf"(?<!\w){re.escape(head)}$", before):
+                continue
+            inside = {
+                cell: value
+                for (place, cell), value in facts.cells.items()
+                if place == sheet and re.fullmatch(rf"{letters}\d+", cell)
+            }
+            if (
+                column not in filled
+                and not any(str(value)[:1] == "=" for value in inside.values())
+                and all(inside.get(f"{letters}{row}") in (None, "") for row in rows)
+            ):
+                found.append(match)
+    return [f"{amount_of(match):,}".replace(",", ".") for match in found]
+
+
 def left_numbers(ops, facts, said):
     """The numbers a message gives for a table that no cell of the plan gets.
 
     "Người thứ nhất là Lan làm 180 giờ" wrote the name alone and told nothing about the
-    hours (measured 2026-12-31).
+    hours, and "dự định 6 triệu, thực tế 5 triệu 420 nghìn" lost its second amount
+    (measured 2026-12-31).
     """
     if not ops or not facts.heads or {op.get("op") for op in ops} - ENTRY_OPS:
         return []
@@ -1628,7 +1687,7 @@ def left_numbers(ops, facts, said):
             if not NOT_A_VALUE.search(plain[: match.start()])
             and spoken_number(match[1]) not in written
         )
-    )
+    ) + lost_amounts(ops, facts, typed(said))
 
 
 def real_numbers(ops, facts):

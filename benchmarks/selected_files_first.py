@@ -296,9 +296,9 @@ async def files_of(store, ids, case):
     for file_id in chosen:
         name = store.owned(s0.OWNER, "files", file_id)["name"]
         with mock.patch.object(attachments, "open_copy", open_upload):
-            content, cut = await attachments.stored_text(store, s0.OWNER, file_id, name)
+            kept = await attachments.stored_text(store, s0.OWNER, file_id, name)
         attached.append(
-            {"name": name, "content": content, "cut": cut, "file_id": file_id}
+            {"name": name, "content": kept.text, "cut": kept.cut, "file_id": file_id}
         )
     return {"attachments": attached}
 

@@ -1054,3 +1054,35 @@ def test_http_an_attachment_the_message_is_not_about_is_not_told(
         own=True,
     )
     assert text == "24 tháng." and asked == ["cut_files"]
+
+
+def test_a_question_sees_the_pages_and_not_the_notes_above_them():
+    """The notes of a half-read scan alone are longer than what the first question shows."""
+    notes = "Nội dung trích tự động từ PDF (40 trang).\n" + "Ghi chú của máy chủ. " * 25
+    scan = (
+        f"Attached file: quet.pdf\n\n{notes}\n\n--- Trang 7 (local_vlm) ---\nSố 766/CV"
+    )
+    short = "Attached file: a.pdf\n\nGhi chú.\n\n--- Trang 1 (native_pdf) ---\nChào"
+    starts = [
+        item.start for item in cut_files.turn_files([scan.encode(), short.encode()])
+    ]
+    assert starts[0].startswith("--- Trang 7")
+    assert starts[1].startswith("Ghi chú.")
+
+
+@pytest.mark.parametrize("notes", [5, 25])
+def test_the_start_of_a_word_file_is_its_text_and_not_its_picture(notes):
+    """Pictures stand after all typed text; only the host's own lines are passed over."""
+    head = "Nội dung trích tự động từ tài liệu Word (DOCX).\n" + "Ghi chú. " * notes
+    typed = "Báo cáo quý 3\n" + "dòng chữ\n" * 200
+    word = f"{head}\n\n{typed}\n--- Hình 1 (local_vlm) ---\nLogo"
+    log = "log " * 200 + "\n\n--- Trang 5 của nhật ký\nabc"
+    evidence = [
+        f"Attached file: {n}\n\n{t}".encode()
+        for n, t in (("a.docx", word), ("a.log", log))
+    ]
+    first, second = (item.start for item in cut_files.turn_files(evidence))
+    assert first == (word if notes == 5 else word.partition("\n\n")[2])
+    assert second == log
+    # Nothing but the notes is all there is to show.
+    assert cut_files.content_of(f"{head * 3}\n\n") == f"{head * 3}\n\n"

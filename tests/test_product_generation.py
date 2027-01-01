@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from apps.harness.generation import GenerationJobs
-from apps.harness.service import HarnessError
+from apps.harness.service import HarnessError, PreemptibleAdmission
 from src.application.ports.media_generation import GeneratedMedia, GenerationRequest
 from tests import test_product_harness
 
@@ -42,7 +42,7 @@ class FixtureBackend:
 @pytest.mark.asyncio
 async def test_missing_adapter_never_starts_work(kind):
     """Fail before retaining a prompt, creating a job or selecting another provider."""
-    jobs = GenerationJobs(asyncio.Lock())
+    jobs = GenerationJobs(PreemptibleAdmission())
     request = GenerationRequest(
         kind=kind,
         prompt="fixture",
@@ -63,7 +63,7 @@ async def test_job_artifact_ownership_receipt_and_removal():
     kind = "image"
     owner = uuid4()
     backend = FixtureBackend()
-    jobs = GenerationJobs(asyncio.Lock(), backends={kind: backend})
+    jobs = GenerationJobs(PreemptibleAdmission(), backends={kind: backend})
     request = GenerationRequest(kind=kind, prompt="fixture")
     identifier = UUID(jobs.start(owner, request)["id"])
     await jobs.tasks[identifier]
@@ -84,7 +84,7 @@ async def test_generation_cancel_and_failure_do_not_publish_partial_assets():
     """Join a blocked adapter and retain failures without automatic retries or artifact publication."""
     owner = uuid4()
     backend = FixtureBackend(block=True)
-    jobs = GenerationJobs(asyncio.Lock(), backends={"image": backend})
+    jobs = GenerationJobs(PreemptibleAdmission(), backends={"image": backend})
     identifier = UUID(
         jobs.start(owner, GenerationRequest(kind="image", prompt="fixture"))["id"]
     )
@@ -154,7 +154,7 @@ async def test_image_job_runs_under_the_backends_whole_job_bound(monkeypatch):
 
     monkeypatch.setattr(generation.asyncio, "timeout", recording_timeout)
     owner = uuid4()
-    jobs = GenerationJobs(asyncio.Lock(), backends={"image": BoundBackend()})
+    jobs = GenerationJobs(PreemptibleAdmission(), backends={"image": BoundBackend()})
     identifier = UUID(
         jobs.start(owner, GenerationRequest(kind="image", prompt="fixture"))["id"]
     )

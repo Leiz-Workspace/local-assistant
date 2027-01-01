@@ -5,12 +5,12 @@ import { HISTORY_LEFT_OUT_TEXT } from "../codes.js";
 import { droppedPairs, fallbackText } from "../context.js";
 import { cutAnswer } from "../history.js";
 import { uploadPicture } from "../image_edit.js";
-import { omittedFilesText, shortenedFilesText, unreadEarlierText } from "../limits.js";
+import { omittedFilesText, recordingName, shortenedFilesText, unreadEarlierText } from "../limits.js";
 import { memoryItemView, normalizeMemoryRecord } from "../memory.js";
 import { renderMarkdown } from "../markdown.js";
 import { automaticOpen, createReasoningState, reasoningHint } from "../reasoning.js";
 import { settings } from "../settings.js";
-import { downloadFormats, MUSIC_TOOL, previewKind, toolSpec, toolSummary } from "../tools.js";
+import { downloadFormats, MEDIA_WAITING, MUSIC_TOOL, previewKind, toolSpec, toolSummary } from "../tools.js";
 import { siblings } from "../tree.js";
 import { codeRunView } from "./code_run_view.js";
 import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon, menu } from "./dom.js";
@@ -128,7 +128,7 @@ export function createChatView(handlers) {
   function userMessage(nodes, message, busy, compacted = false) {
     const files = (message.attachments || []).map((file) => {
       const picture = uploadPicture(file);
-      return h("span", { class: "chip-file" }, icon("file"), h("span", { class: "chip-name", text: file.name }), picture ? editButton(picture, message.id) : null);
+      return h("span", { class: "chip-file" }, icon("file"), h("span", { class: "chip-name", text: recordingName(file.name) || file.name }), handlers.pagesLine?.(file) || null, picture ? editButton(picture, message.id) : null);
     });
     if (message.skill) files.push(h("span", { class: "chip-file chip-skill" }, icon("skills"), h("span", { class: "chip-name", text: `Skill ${message.skill.label || ""}` })));
     return h("article", { class: `message user${compacted ? " compacted" : ""}`, dataset: { id: message.id } },
@@ -582,15 +582,17 @@ export function createChatView(handlers) {
     if (streaming) live.add(message.id);
     const fresh = latest && !streaming && live.delete(message.id);
     const notices = [];
-    if (streaming && !message.content && !message.reasoning && !toolRunning) notices.push(h("p", { class: "pending", text: message.waiting || "Aevra đang xử lý…" }));
+    if (streaming && !message.content && !message.reasoning && (!toolRunning || message.waiting === MEDIA_WAITING)) notices.push(h("p", { class: "pending", text: message.waiting || "Aevra đang xử lý…" }));
     if (message.status === "stopped") notices.push(h("div", { class: "message-note" }, h("p", { class: "note", text: "Đã dừng theo yêu cầu." }), retryButton(message, busy)));
     if (message.edited) notices.push(h("p", { class: "note muted", text: "Đã sửa tay." }));
     if (message.omitted) notices.push(h("p", { class: "note", text: omittedFilesText(message.omitted, message.omittedNames) }));
     if (message.shortened?.length) notices.push(h("p", { class: "note muted", dataset: { shortened: "true" }, text: shortenedFilesText(message.shortened) }));
     if (message.earlierUnread?.length) notices.push(h("p", { class: "note muted", dataset: { earlierUnread: "true" }, text: unreadEarlierText(message.earlierUnread) }));
+    if (message.earlierChats?.length) notices.push(h("p", { class: "note muted", dataset: { earlierChats: "true" } }, "Đã xem lại: ", message.earlierChats.map(({ id, title, at }, index) => [index ? ", " : "", h("a", { href: `#/chat/${id}`, text: title }), ` (${new Date(at).toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" })})`])));
     if (message.hostNotice && ERRORS[message.hostNotice]) notices.push(h("p", { class: "note", dataset: { hostNotice: message.hostNotice }, text: ERRORS[message.hostNotice] }));
     if (message.undecided) notices.push(h("p", { class: "note", text: "Bước soạn trước câu trả lời này bị cắt giữa chừng, nên Aevra đã viết câu trả lời lại từ những gì đang có." }));
     if (message.unthought && !streaming) notices.push(h("p", { class: "note muted", dataset: { unthought: "true" }, text: "Lượt này trả lời không qua bước suy nghĩ." }));
+    if (message.thoughtCut && !streaming) notices.push(h("p", { class: "note muted", dataset: { thoughtCut: "true" }, text: "Bước suy nghĩ chưa xong, câu này có thể cần kiểm tra lại." }));
     if (message.duplicates) notices.push(h("p", { class: "note muted", text: `${message.duplicates} tệp đính kèm trùng nội dung với tệp khác nên chỉ gửi cho model một lần.` }));
     // The fallback notice already says that old pairs were left out.
     if (!streaming) notices.push(fallbackNotice(message, busy, latest) || (message.historyLeftOut ? h("p", { class: "note muted", dataset: { historyLeftOut: "true" }, text: HISTORY_LEFT_OUT_TEXT }) : null));

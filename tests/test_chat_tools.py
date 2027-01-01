@@ -1061,9 +1061,11 @@ async def test_read_lists_kept_files_and_needs_the_store(store):
 async def test_read_refuses_while_an_extraction_holds_the_sandbox_slot(
     store, monkeypatch
 ):
-    """The tool holds the CORE slot, so it never waits for the extraction slot: read_busy at once."""
+    """The tool holds the CORE slot, so its wait for the extraction slot ends with read_busy."""
     from apps.harness import attachments
 
+    monkeypatch.setattr(chat_tools, "EXTRACTION_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(attachments, "EXTRACTIONS", 1)
     monkeypatch.setattr(attachments, "sandbox_ready", lambda: True)
     owner = uuid4()
     keep(store, owner, b"a\n", "x.csv")

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from apps.harness.gpu_turn import in_turn
 from apps.harness import document_tools, knowledge
 from apps.harness.chat_tools import ToolCall
 
@@ -773,3 +774,19 @@ def test_a_fraction_is_no_day():
     said = "Học sinh nêu tên phân số 1/2, 1/4, 3/5."
     assert knowledge.strangers(said, "bài phân số lớp 4") == []
     assert knowledge.strangers("Trận đánh ngày 1/4", "ngày 2/5") == ["1/4"]
+
+
+@pytest.mark.asyncio
+async def test_an_article_that_waits_for_its_turn_loses_no_time(monkeypatch):
+    lock = asyncio.Lock()
+    await lock.acquire()
+    asyncio.get_running_loop().call_later(0.1, lock.release)
+
+    async def fetch(address):
+        """The fetcher is used by one turn at a time."""
+        async with in_turn(lock, 5):
+            return address
+
+    monkeypatch.setattr(knowledge, "ARTICLE_SECONDS", 0.05)
+    tools = SimpleNamespace(app=None, fetcher=SimpleNamespace(fetch=fetch))
+    assert await knowledge.opened(tools, request(), "https://a.vn") == "https://a.vn"

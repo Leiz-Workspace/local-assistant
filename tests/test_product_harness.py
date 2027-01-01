@@ -266,17 +266,17 @@ def test_bootstrap_replaces_the_presented_session(product_client, monkeypatch):
 
 def test_full_session_table_evicts_the_oldest_session():
     """A full table must not lock the owner out of new sessions or pairings."""
-    from apps.harness.browser import BrowserSessions
+    from apps.harness.browser import MAX_SESSIONS, BrowserSessions
 
     now = [0.0]
     sessions = BrowserSessions(clock=lambda: now[0])
     owner = uuid4()
-    for _ in range(64):
+    for _ in range(MAX_SESSIONS):
         sessions.create_session(owner, "digest")
-        now[0] += 1
+        now[0] += 0.5
     oldest = min(row[2] for row in sessions.sessions.values())
     sessions.create_session(owner, "digest")
-    assert len(sessions.sessions) == 64
+    assert len(sessions.sessions) == MAX_SESSIONS
     assert oldest not in {row[2] for row in sessions.sessions.values()}
     code = sessions.pairing(owner, "digest")
     assert sessions.exchange(code)
@@ -693,7 +693,7 @@ def test_browser_stream_failure_is_reported_as_inference_unavailable(
         assert len(events) == 2 and "[DONE]" not in response.text
         assert "stream_limit" not in response.text
         assert "harness_ui_stream_failed" in caplog.text
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.in_use()
 
 
 class BlockingStreamInference(FixtureInference):
@@ -779,14 +779,14 @@ async def test_browser_stream_disconnect_cancels_closes_upstream_and_releases_ad
         with caplog.at_level(logging.INFO):
             call = asyncio.create_task(app(scope, receive, send))
             await asyncio.wait_for(inference.sent.wait(), 5)
-            assert app.state.product_harness.admission.locked()
+            assert app.state.product_harness.admission.in_use()
             disconnect.set()
             await asyncio.wait_for(call, 5)
         assert messages[0]["status"] == 200
         assert b"first" in b"".join(m.get("body", b"") for m in messages[1:])
         assert "harness_ui_stream_cancelled" in caplog.text
         assert inference.closed
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.in_use()
 
 
 @pytest.mark.parametrize(
@@ -1143,7 +1143,7 @@ async def test_stalled_browser_body_returns_408_and_releases_nothing(
         assert "harness_browser_body_timeout" in caplog.text
         assert "status=408" in caplog.text
         assert inference.calls == []
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.in_use()
 
 
 class TruncatedStreamInference(FixtureInference):
@@ -1181,7 +1181,7 @@ def test_browser_truncated_stream_reports_incomplete_completion(
         assert len(events) == 2 and "[DONE]" not in response.text
         assert "inference_unavailable" not in response.text
         assert "harness_ui_stream_incomplete" in caplog.text
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.in_use()
 
 
 class BrokenStreamInference(FixtureInference):
@@ -1218,7 +1218,7 @@ def test_browser_whole_answer_failures_keep_their_code_and_free_the_slot(
         assert response.json()["error"]["code"] == code
         assert response.json()["error"]["type"] == kind
         assert "partial" not in response.text
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.in_use()
 
 
 def native_inference(finish):
@@ -1279,7 +1279,7 @@ def test_browser_stream_verifies_the_native_finish_reason(
         assert ("[DONE]" in events) is complete
         assert ('"incomplete_completion"' in events[-1]) is not complete
         assert "inference_unavailable" not in response.text
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.in_use()
 
 
 def test_browser_stream_resume_is_refused(product_client):
@@ -1740,7 +1740,7 @@ def test_chat_reads_the_server_clock_only_while_holding_admission(
 
     def clock():
         """Record whether admission is held when the clock is read."""
-        held.append(admission.locked())
+        held.append(admission.in_use())
         return instant
 
     monkeypatch.setattr(host_clock, "host_now", clock)
@@ -1752,7 +1752,7 @@ def test_chat_reads_the_server_clock_only_while_holding_admission(
     assert response.status_code == 200
     assert held == [True]
     assert [options["now"] for _, options in inference.calls] == [instant]
-    assert not admission.locked()
+    assert not admission.in_use()
 
 
 @pytest.mark.parametrize("field", ["now", "time", "timezone", "date", "clock"])

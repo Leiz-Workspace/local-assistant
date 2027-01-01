@@ -14,13 +14,17 @@ import openpyxl
 import pytest
 
 from apps.harness import attachments, code_tool, context_routes, edit_plan_tool, routes
+from apps.harness.page_content import open_file_record
 from src.application.services import earlier_files as files_block
 from src.application.services.code_intent import CodeInput
 from src.application.services.created_files import newest_versions
 from src.application.services.tool_registry import ToolRegistry
+from src.infrastructure.page_store import PageStore
 from tests.test_agent_file_code import store, upload  # noqa: F401
 from tests.test_earlier_files import body
 from tests.test_file_turn_faults import request_with
+from tests.test_office_pictures import book as workbook
+from tests.test_office_pictures import deck, picture, word
 
 OLD = "ma,tien\nA,10\nB,20\n"
 NEW = "ma,tien\nA,15\nB,20\nC,30\n"
@@ -131,6 +135,7 @@ def test_todays_note_stays_when_the_copy_can_not_be_read(store):  # noqa: F811
 
 def test_a_busy_extraction_leaves_the_note(store, monkeypatch):  # noqa: F811
     monkeypatch.setattr(attachments, "SLOT_SECONDS", 0.01)
+    monkeypatch.setattr(attachments, "EXTRACTIONS", 1)
     owner = uuid4()
     first = upload(store, owner, "chi.csv", OLD.encode())
     copy = copied(store, owner, "chi - bản sửa.csv", NEW.encode())
@@ -440,3 +445,123 @@ def test_a_request_may_name_the_file_or_its_copy(store, said):  # noqa: F811
     for identifier in (copy["id"], first["id"]):
         found = registry.file_tools.grep(UUID(identifier), "ma,tien")
         assert found.total_matches == 1
+
+
+# --- pictures of an edited copy (ADR-254) ----------------------------------------------------
+
+
+@pytest.fixture
+def paged(store, tmp_path):  # noqa: F811
+    """The file store with a page store beside it."""
+    store.pages = PageStore(tmp_path / "pages", "0" * 12, reserve_bytes=0)
+    yield store
+    store.pages.close()
+
+
+def read_before(held, owner, row, suffix, *texts):
+    """Open the record of a kept file and save the text of its first pictures."""
+    with held.open(owner, UUID(row["id"]), "files")[1] as source:
+        open_file_record(
+            held, owner, held.get(owner, UUID(row["id"]), "files"), source, suffix
+        )
+    for number, text in enumerate(texts, 1):
+        page = dict(n=number, state="read", text=text)
+        held.pages.save_page(owner, row["sha256"], page)
+
+
+def with_jobs(held):
+    """A request of an app with a page worker that only counts how often it is woken."""
+    request, woken = request_with(held), []
+    request.app.state.page_jobs = SimpleNamespace(
+        wake=lambda: woken.append(1), want=lambda *_: None
+    )
+    return request, woken
+
+
+def shown_of(request, owner, chat):
+    """The block of the earlier files as the model gets it."""
+    chat = asyncio.run(routes.ready_files(request, owner, chat))
+    (block,) = routes.turn_evidence(chat)
+    return block.decode()
+
+
+def test_an_edited_copy_takes_over_the_pictures_already_read(paged):
+    """The edit put a new picture first, so the numbers moved: the bytes say which is which."""
+    owner = uuid4()
+    first = upload(paged, owner, "bc.pptx", deck([picture("red")], [picture("blue")]))
+    read_before(paged, owner, first, "pptx", "Doanh thu 120", "Chi phí 45")
+    edited = deck([picture("green")], [picture("blue")], [picture("red")])
+    copy = copied(paged, owner, "bc - bản sửa.pptx", edited, first)
+    request, woken = with_jobs(paged)
+    text = shown_of(request, owner, chat_of([(first, "cũ")], [copy]))
+    assert "--- Hình 2 (local_vlm) ---\nChi phí 45" in text
+    assert "--- Hình 3 (local_vlm) ---\nDoanh thu 120" in text
+    assert "2 hình đã đọc" in text and "1 hình chưa đọc" in text
+    # The worker finds the new picture in the record and reads that one alone.
+    assert paged.pages.unread(owner, copy["sha256"]) == [1] and woken
+    # The original keeps its own numbers.
+    assert paged.pages.texts(owner, first["sha256"])[1]["text"] == "Doanh thu 120"
+
+
+def test_a_picture_read_later_joins_the_remembered_copy(paged, monkeypatch):
+    """The copy is opened once; what the worker reads afterwards still reaches the model."""
+    owner = uuid4()
+    first = upload(paged, owner, "bc.docx", word(picture("red")))
+    copy = copied(paged, owner, "bc - bản sửa.docx", word(picture("blue")), first)
+    request, _ = with_jobs(paged)
+    text = shown_of(request, owner, chat_of([(first, "cũ")], [copy]))
+    assert "có 1 hình chưa được đọc" in text and "Đoạn 1" in text
+
+    async def again(*_):
+        raise AssertionError("the copy is read a second time")
+
+    monkeypatch.setattr(attachments, "stored_text", again)
+    page = dict(n=1, state="read", text="Sơ đồ mới")
+    paged.pages.save_page(owner, copy["sha256"], page)
+    text = shown_of(request, owner, chat_of([(first, "cũ")], [copy]))
+    assert "Sơ đồ mới" in text and "chưa được đọc" not in text
+
+
+def test_a_copy_of_a_copy_nobody_read_still_finds_the_original(paged):
+    owner = uuid4()
+    first = upload(paged, owner, "bc.docx", word(picture("red"), picture("blue")))
+    read_before(paged, owner, first, "docx", "Hình đỏ", "Hình xanh")
+    middle = word(picture("blue"), picture("red"))
+    middle = copied(paged, owner, "bc - bản sửa.docx", middle, first)
+    last = word(picture("blue"))
+    last = copied(paged, owner, "bc - bản sửa 2.docx", last, middle)
+    request, _ = with_jobs(paged)
+    text = shown_of(request, owner, chat_of([(first, "cũ")], [middle, last]))
+    assert "--- Hình 1 (local_vlm) ---\nHình xanh" in text and "Hình đỏ" not in text
+    assert paged.pages.record(owner, middle["sha256"]) is None
+
+
+def test_results_worked_out_by_the_host_are_still_named_so(paged):
+    """A workbook the app saved holds no results; the read picture must not hide that."""
+    owner = uuid4()
+    book = openpyxl.load_workbook(
+        io.BytesIO(workbook({"Chi": [("D4", picture("red"))]}))
+    )
+    first = upload(
+        paged, owner, "chi.xlsx", workbook({"Chi": [("D4", picture("red"))]})
+    )
+    read_before(paged, owner, first, "xlsx", "Hóa đơn 7")
+    for row, value in enumerate((2, 3, "=B1+B2"), 1):
+        book["Chi"].cell(row, 2, value)
+    data = io.BytesIO()
+    book.save(data)
+    copy = copied(paged, owner, "chi - bản sửa.xlsx", data.getvalue(), first)
+    request, _ = with_jobs(paged)
+    text = shown_of(request, owner, chat_of([(first, "cũ")], [copy]))
+    assert "Hóa đơn 7" in text and "giá trị in kèm do Aevra tính" in text
+    assert "giá trị đã lưu trong tệp" not in text
+
+
+def test_a_full_page_store_leaves_the_text_of_the_copy(paged):
+    owner = uuid4()
+    first = upload(paged, owner, "bc.docx", word(picture("red")))
+    copy = copied(paged, owner, "bc - bản sửa.docx", word(picture("red")), first)
+    paged.pages.quota = 0
+    request, _ = with_jobs(paged)
+    text = shown_of(request, owner, chat_of([(first, "cũ")], [copy]))
+    assert "Đoạn 1" in text and "có 1 hình chưa được đọc" in text

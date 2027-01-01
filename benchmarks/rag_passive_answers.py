@@ -300,7 +300,10 @@ def error_code(error):
     A completion CORE returned with finish_reason "length" (LlamaGateway reports
     status=INCOMPLETE) is "generation_incomplete", a model outcome.
     """
-    if "status=INCOMPLETE" in str(error):
+    if (
+        "status=INCOMPLETE" in str(error)
+        or getattr(error, "status", None) == "INCOMPLETE"
+    ):
         return "generation_incomplete"
     return str(getattr(error, "code", None) or type(error).__name__)
 

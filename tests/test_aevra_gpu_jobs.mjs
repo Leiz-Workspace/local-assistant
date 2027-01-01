@@ -20,6 +20,7 @@ import {
   nextGpuPoll,
   normalizeGpuState,
   reviewGpuJob,
+  startGpuJob,
   visibleJobs,
 } from "../apps/harness/static/aevra/gpu_jobs.js";
 
@@ -110,6 +111,15 @@ test("job cards offer review and cancel only where they make sense", () => {
   }
 });
 
+test("a job that waits for a quiet time says so, can begin now, and is not asked about every two seconds", () => {
+  const value = state({ jobs: [{ id: ID, job_kind: "video", state: "queued", quiet: true }] });
+  const card = gpuJobView(value.jobs[0]);
+  assert.deepEqual([card.line, card.start, card.cancel], ["Đang chờ lúc không ai dùng Aevra (15 phút)", true, true]);
+  assert.equal(nextGpuPoll(value), IDLE_POLL_MS);
+  const begun = state({ jobs: [{ id: ID, job_kind: "video", state: "running", quiet: true }] });
+  assert.deepEqual([gpuJobView(begun.jobs[0]).start, nextGpuPoll(begun)], [false, ACTIVE_POLL_MS]);
+});
+
 test("malformed jobs are dropped and the list shows open jobs plus the last finished one", () => {
   const value = normalizeGpuState({
     enabled: true,
@@ -132,8 +142,10 @@ test("malformed jobs are dropped and the list shows open jobs plus the last fini
 test("the approval dialog shows the server's exact card text and remaining time", () => {
   const dialog = approvalDialog({ artifact: "Tác vụ GPU độc quyền: tạo video.", remaining_seconds: 299.7 });
   assert.equal(dialog.title, "Đồng ý tạm dừng CORE?");
-  assert.equal(dialog.message, "Tác vụ GPU độc quyền: tạo video.\n\nThẻ này hết hạn sau 299 giây.");
-  assert.equal(approvalDialog(null).message, "\n\nThẻ này hết hạn sau 0 giây.");
+  assert.match(dialog.message, /^Tác vụ GPU độc quyền: tạo video\.\n\nNếu chờ, .*15 phút.*12 giờ.*\n\nThẻ này hết hạn sau 299 giây\.$/);
+  assert.match(approvalDialog(null).message, /sau 0 giây\.$/);
+  // The last button has the focus: running now stays the usual answer.
+  assert.deepEqual(dialog.actions.map((action) => action.value), ["reject", "quiet", "now"]);
 });
 
 test("the decision posts exactly the reviewed digest and nonce", async () => {
@@ -141,11 +153,15 @@ test("the decision posts exactly the reviewed digest and nonce", async () => {
   const client = { get: async (path) => { calls.push(["GET", path]); return { scope_digest: "a".repeat(64), review_nonce: "n".repeat(43), artifact: "x" }; }, post: async (path, body) => { calls.push(["POST", path, body]); return {}; } };
   const job = { id: ID };
   const review = await reviewGpuJob(client, job);
-  await decideGpuJob(client, job, review, "approve");
+  for (const choice of ["now", "quiet", "reject"]) await decideGpuJob(client, job, review, choice);
+  await startGpuJob(client, job);
   await cancelGpuJob(client, job);
   assert.deepEqual(calls, [
     ["GET", `/gpu/jobs/${ID}/review`],
     ["POST", `/gpu/jobs/${ID}/decision`, { decision: "approve", scope_digest: "a".repeat(64), review_nonce: "n".repeat(43) }],
+    ["POST", `/gpu/jobs/${ID}/decision`, { decision: "approve", scope_digest: "a".repeat(64), review_nonce: "n".repeat(43), when: "quiet" }],
+    ["POST", `/gpu/jobs/${ID}/decision`, { decision: "reject", scope_digest: "a".repeat(64), review_nonce: "n".repeat(43) }],
+    ["POST", `/gpu/jobs/${ID}/start`, {}],
     ["POST", `/gpu/jobs/${ID}/cancel`, {}],
   ]);
   assert.throws(() => decideGpuJob(client, job, review, "maybe"));
@@ -161,6 +177,7 @@ test("unknown and malformed codes fall back to generic text", () => {
 test("every code the job service, its routes and the host broker report has Vietnamese text", () => {
   const codes = new Set([
     ...raised("apps/harness/gpu_jobs.py", /HarnessError\(\s*"([a-z][a-z0-9_]*)"/g),
+    ...raised("apps/harness/gpu_jobs.py", /refuse\(\s*row,\s*"([a-z][a-z0-9_]*)"/g),
     ...raised("apps/harness/gpu_jobs.py", /finish\(\s*row,\s*"[a-z]+",\s*"([a-z][a-z0-9_]*)"/g),
     ...raised("apps/harness/gpu_jobs.py", /"failed" if timed_out else "cancelled",\s*"([a-z][a-z0-9_]*)"/g),
     ...raised("apps/harness/gpu_routes.py", /HarnessError\(\s*"([a-z][a-z0-9_]*)"/g),
@@ -197,7 +214,7 @@ test("app.js wires the banner, the composer note and the card flow", () => {
   // A pause does not lock the box: a message sent now waits in it.
   assert.match(source, /composer\.setReadOnly\(lock \? lockNote\(lock\) : null\)/);
   assert.match(source, /composer\.setPause\(composerHoldNote\(gpuState\)\)/);
-  assert.match(source, /decideGpuJob\(gpuClient, job, review, approved \? "approve" : "reject"\)/);
+  assert.match(source, /dialogChoice\(approvalDialog\(review\)\) \|\| "reject"/);
   // A failed poll keeps the last state, so a paused CORE never unlocks the composer.
   assert.match(source, /next = gpuState;/);
 });

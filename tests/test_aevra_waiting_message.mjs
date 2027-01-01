@@ -504,6 +504,7 @@ test("a text file keeps its id when a photo of another chat waits for a paused C
     view.pause();
     await view.composer.addFiles([PHOTO]);
     await finish(503, { detail: { code: "core_paused" } });
+    const refused = running;
     view.composer.useDraft("b");
     await view.composer.addFiles([NOTE]);
     view.type("mua gì?");
@@ -511,10 +512,14 @@ test("a text file keeps its id when a photo of another chat waits for a paused C
     // Nearly two waits long: the second one ends right after the pause, before the photo is read.
     await wait(370);
     assert.deepEqual(view.sent, []);
-    running = null;
+    // The note goes beside the photo, which waits for the pause to end.
+    const note = running;
+    assert.notEqual(note, refused);
     view.resume();
     await wait(20);
+    assert.notEqual(running, note);
     await finish(200, READ);
+    running = note;
     await finish(200, { name: NOTE.name, content: "x", file_id: KEPT });
     assert.deepEqual(files(view), [[{ name: NOTE.name, content: "mua gạo", size: 9, fileId: KEPT }]]);
     // With CORE running, a server that never answers still does not hold a message for ever.

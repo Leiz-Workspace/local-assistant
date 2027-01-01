@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import dataclasses
 import itertools
@@ -11,7 +12,7 @@ import re
 import logging
 import unicodedata
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -157,6 +158,13 @@ class AgentResult:
     # True when ``answer`` is a plain answer that only its output limit cut, on a turn
     # without any step or order: the exit is then "incomplete".
     cut_text: bool = False
+    # The error that ended the loop with the exit "incomplete".
+    cause: Exception | None = field(default=None, compare=False, repr=False)
+    # What the host adds under an answer the caller writes itself after this loop: a function
+    # of that answer's text, or None when the loop's own answer holds it already.
+    closing: Callable[[str], str] | None = field(
+        default=None, compare=False, repr=False
+    )
 
 
 OPEN_ARGS: dict[str, Any] = {"type": "object"}
@@ -174,9 +182,17 @@ THINKING_RESERVE_SECONDS = 30
 # How often the client hears that the model still thinks: a tunnel closes a stream that is
 # silent for about 100 s, and Deep can think longer than that.
 THINKING_PULSE_SECONDS = 20
-# Kept from the loop's deadline, once a step completed, for the caller's answer from it; a
-# short run keeps a fifth of its time.
+# A cut thought whose answer is so many times shorter than the first one is no better: of the
+# 128 measured, such answers were a bare name or order without the reasons.
+CUT_THOUGHT_SHORTER = 10
+# Kept from the loop's deadline, once a step ran, for an answer from it; a short run keeps a
+# fifth of its time. The loop's own last answer takes this share of what is left, and the
+# caller writes one in the rest when that fails.
 ANSWER_SECONDS_KEPT = 60
+LAST_ANSWER_SHARE = 2 / 3
+# Level Unlimited: an answer may be as long as the time left allows at this speed, below what
+# CORE writes (about 76). Without this it was cut at the limit of level Fast and written twice.
+TOKENS_PER_SECOND = 50
 
 
 # The native tools array entry of one host-owned catalog item (ADR-212 §3.1). The
@@ -1257,6 +1273,29 @@ def reopened(catalog, narrowed, owed, action_history, private=False):
     return offered, sorted(set(owed) - {item["name"] for item in offered})
 
 
+def answer_room(options, seconds):
+    """The output limit of a step at level Unlimited, as an option; empty at another level."""
+    if options.get("preset") != "unlimited" or seconds <= 0:
+        return {}
+    return {"answer_tokens": int(seconds * TOKENS_PER_SECOND)}
+
+
+@contextlib.asynccontextmanager
+async def pulsing(on_event, state):
+    """Tell the client ``state`` again and again: a tunnel closes a stream that says nothing."""
+
+    async def pulse():
+        while on_event is not None:
+            await asyncio.sleep(THINKING_PULSE_SECONDS)
+            await on_event("status", {"state": state})
+
+    telling = asyncio.create_task(pulse())
+    try:
+        yield
+    finally:
+        telling.cancel()
+
+
 def reminded_rows(messages, conversation):
     """How many rows the turn has when a host reminder follows the user's message, else None.
 
@@ -1585,6 +1624,44 @@ def sums_put_right(text, sources):
     )
 
 
+# A turn that has to stop before the model chose to: what the model reads before it writes the
+# answer, and what the user reads under it.
+STOPPED_NOTE = (
+    "[Host] This turn has to stop here ({why}): no further tool can run. Write the answer to "
+    "the user's request now. Only what a tool result above says was looked up, made, changed "
+    "or sent; when the user asked for more than that, say what was not done. Do not mention "
+    "this note."
+)
+FAILED_NOTE = (
+    "[Host] Every step of this turn failed and no further tool can run. Answer the user's "
+    "request now from the files and texts already in this conversation and from what you know, "
+    "and say what the failed steps could not give. Name no other source, and do not mention "
+    "this note."
+)
+# Why it stops, for the model and for the user; after refused repeats the user is told nothing.
+STOPPED_WHY = {
+    "steps": ("all its steps are used", "đã dùng hết số bước cho phép"),
+    "time": ("its time is used", "đã hết thời gian cho phép"),
+    "repeat": ("the same calls came again", ""),
+}
+STOPPED_ANSWER = (
+    "\n\n**Lưu ý:** lượt này dừng sớm vì {why}: câu trả lời chỉ dựa vào các bước đã chạy, việc "
+    "nào chưa làm thì bạn nhắn lại."
+)
+# True with and without files: the text of an attached one was in the prompt all along, and pages
+# may have been read before the first step.
+FAILED_ANSWER = (
+    "\n\n**Lưu ý:** các công cụ gọi trong lượt này đều lỗi, nên chưa tra cứu hay làm thêm được "
+    "gì; câu trả lời chỉ dựa trên nội dung, tệp đã có trong hội thoại và hiểu biết sẵn có."
+)
+# Closes an answer on a long list or text of a connected app: the page says "Đã xong" there.
+PART_ANSWER = (
+    "\n\n**Lưu ý:** kết quả lấy từ ứng dụng đã kết nối dài quá mức đọc được trong một lần, nên "
+    "câu trả lời trên có thể thiếu. Bạn hỏi hẹp hơn (theo ngày, người gửi hoặc tên tệp) để tôi "
+    "đọc đủ."
+)
+
+
 SANDBOX_FOLDER = re.compile(r"/work/(?:out|in)/(?=[\w“\"'])")
 FIGURE = re.compile(r"\d(?:[\d.,]*\d)?")
 # Closes an answer after a turn whose every web search failed: such an answer called what the
@@ -1681,6 +1758,27 @@ def with_unsearched(text, action_history):
     if not text.strip() or "failed" not in states or "completed" in states:
         return text
     return text.rstrip() + UNSEARCHED_ANSWER
+
+
+def with_stopped(text, action_history, stopped):
+    """``text`` with a closing line when the turn had to stop, or stopped with failed steps only.
+
+    ``stopped`` is a key of STOPPED_WHY, or None when the model itself chose to answer.
+    """
+    if stopped is None or not text.strip():
+        return text
+    states = {item.get("state") for item in action_history}
+    if "failed" in states and "completed" not in states:
+        return text if UNSEARCHED_ANSWER in text else text.rstrip() + FAILED_ANSWER
+    why = STOPPED_WHY[stopped][1]
+    return text.rstrip() + STOPPED_ANSWER.format(why=why) if why else text
+
+
+def with_part(text, action_history):
+    """``text`` with a closing line when only a part of what a connected app gave was read."""
+    if not text.strip() or not any(item.get("part") for item in action_history):
+        return text
+    return text.rstrip() + PART_ANSWER
 
 
 def with_unchecked(text, action_history):
@@ -2216,6 +2314,11 @@ class AgentLoop:
         correct = getattr(self.registry, "heard_arguments", None)
         return correct(name, args) if callable(correct) else args
 
+    def from_app(self, name):
+        """Whether the registry says that a tool reads a connected app or an MCP server."""
+        connected = getattr(self.registry, "connected", None)
+        return callable(connected) and connected(name) is True
+
     def note_read(self, tool, state):
         """Tell the registry a completed step read outside content (taint gate, ADR-207 §3.3)."""
         if state != "completed" or tool in UNTAINTED_AGENT_TOOLS:
@@ -2396,18 +2499,24 @@ class AgentLoop:
         on_event,
         options,
         observations,
+        told=False,
     ):
         """The final answer after thinking (ADR-250), or ``text`` as it is.
 
         Only for Balanced and Deep, and only when every step that ran just read: an answer
         about a made file, a saved memory or a sent message tells what was done and is not
-        written twice, nor is one to a request to edit the user's file. ``text`` is a complete
-        answer, so whatever goes wrong here keeps it.
+        written twice, nor is one to a request to edit the user's file or one ``told`` by the
+        caller to be such. ``text`` is a complete answer, so whatever goes wrong here keeps it.
+
+        A thought cut by its budget is used too: of 62 cut ones of Balanced 11 put a wrong first
+        answer right and 4 did the opposite (ADR-250's answers, counted 2026-12-31). The client
+        is told, and an answer far shorter than the first is not taken.
         """
         think = getattr(self.inference, "think_answer", None)
+        if think is None or options.get("preset") not in THINKING_PRESETS:
+            return text
         if (
-            think is None
-            or options.get("preset") not in THINKING_PRESETS
+            told
             or getattr(self.registry, "edit_expected", False) is True
             or any(
                 (spec := self.registry.get(item["tool"])) is None
@@ -2416,6 +2525,9 @@ class AgentLoop:
                 if item.get("state") != "rejected"
             )
         ):
+            # The level was chosen by the user: the page says that it did nothing here.
+            if on_event is not None:
+                await on_event("status", {"state": "thought", "used": False})
             return text
         clock = asyncio.get_running_loop()
         seconds = deadline - clock.time() - THINKING_RESERVE_SECONDS
@@ -2425,45 +2537,96 @@ class AgentLoop:
                 await on_event("status", {"state": "thought", "used": False})
             return text
 
-        async def pulse():
-            """Tell the client again and again that the model still thinks."""
-            while on_event is not None:
-                await asyncio.sleep(THINKING_PULSE_SECONDS)
-                await on_event("status", {"state": "thinking"})
-
         if on_event is not None:
             await on_event("status", {"state": "thinking"})
         started = clock.time()
-        thought, outcome = "", "empty"
-        telling = asyncio.create_task(pulse())
+        thought, outcome, cut = "", "empty", False
         try:
-            thought = await asyncio.wait_for(
-                think(conversation, report=report, **options), seconds
-            )
+            async with pulsing(on_event, "thinking"):
+                thought, cut = await asyncio.wait_for(
+                    think(conversation, report=report, **options), seconds
+                )
             thought, invented = own_words(thought, conversation, options, observations)
             if invented or has_call_markup(thought):
                 thought, outcome = "", "markup"
+            elif cut and len(thought.strip()) * CUT_THOUGHT_SHORTER < len(text):
+                thought, outcome = "", "cut_short"
         except Exception as error:
             outcome = type(error).__name__
-        finally:
-            telling.cancel()
         if thought.strip():
             outcome = "used"
         logger.info(
-            "agent_thinking_answer outcome=%s preset=%s seconds=%.1f chars=%d",
+            "agent_thinking_answer outcome=%s cut=%d preset=%s seconds=%.1f chars=%d",
             outcome,
+            cut,
             options["preset"],
             clock.time() - started,
             len(thought),
         )
         if on_event is not None:
-            await on_event("status", {"state": "thought", "used": outcome == "used"})
+            used = outcome == "used"
+            frame = {"state": "thought", "used": used}
+            await on_event("status", {**frame, "cut": True} if used and cut else frame)
         return thought if thought.strip() else text
 
-    def step_seconds(self, deadline, action_history):
-        """The time the next model step may take, keeping some to answer from what was read."""
-        remaining = deadline - asyncio.get_running_loop().time()
+    async def last_answer(
+        self,
+        why,
+        messages,
+        conversation,
+        deadline,
+        action_history,
+        observations,
+        options,
+        on_event,
+    ):
+        """(text, report, conversation) of the answer of a turn that has to stop, or None.
+
+        One more step without tools: it reads every result of the turn and a note on ``why`` it
+        ends. Whatever goes wrong here leaves the answer to the caller.
+        """
+        clock = asyncio.get_running_loop()
+        seconds = (deadline - clock.time()) * LAST_ANSWER_SHARE
+        if seconds <= 0:
+            return None
+        note = FAILED_NOTE
         if any_completed(action_history):
+            note = STOPPED_NOTE.format(why=why)
+        conversation = [*conversation, {"role": "user", "content": note}]
+        started = clock.time()
+        text, report, outcome = "", None, "empty"
+        try:
+            async with pulsing(on_event, "writing"):
+                text, calls, report = await asyncio.wait_for(
+                    self.inference.agent_call(
+                        conversation,
+                        tools=_NO_TOOLS,
+                        thinking=False,
+                        observations=observations,
+                        action_history=action_history,
+                        turn_rows=reminded_rows(messages, conversation),
+                        **answer_room(options, seconds),
+                        **options,
+                    ),
+                    seconds,
+                )
+            text, invented = own_words(text, conversation, options, observations)
+            if calls or invented or has_call_markup(text):
+                text, outcome = "", "markup"
+        except Exception as error:
+            outcome = type(error).__name__
+        logger.info(
+            "agent_last_answer engine=o3 outcome=%s seconds=%.1f chars=%d",
+            "written" if text.strip() else outcome,
+            clock.time() - started,
+            len(text),
+        )
+        return (text, report, conversation) if text.strip() else None
+
+    def step_seconds(self, deadline, action_history):
+        """The time the next model step may take, keeping some for an answer once a step ran."""
+        remaining = deadline - asyncio.get_running_loop().time()
+        if action_history:
             remaining -= min(ANSWER_SECONDS_KEPT, self.timeout / 5)
         return remaining
 
@@ -2538,6 +2701,8 @@ class AgentLoop:
         create_told = sums_told = False
         left_out_told = window_full = False
         refused_steps = 0
+        # Why the turn stopped before the model chose to, a key of STOPPED_WHY.
+        stopped = None
         # Tools of the last step whose calls did not run and are to be made again.
         owed: set[str] = set()
         asked = latest_user_text(conversation)
@@ -2562,7 +2727,82 @@ class AgentLoop:
             unused = () if self.cut_check is None else self.cut_check.unused()
             names = self.named_evidence(options)
             text = with_unread(text, report, names, searched, unused)
-            return with_not_found(text, missed)
+            text = with_part(text, action_history)
+            return with_stopped(with_not_found(text, missed), action_history, stopped)
+
+        def closing(text):
+            """The host's lines alone, for an answer the caller writes after this loop."""
+            whole = with_notes(text, None, ())
+            return whole[len(SANDBOX_FOLDER.sub("", text).rstrip()) :].strip()
+
+        async def stop(reason):
+            """End a turn that has to stop: with its last answer, or without one."""
+            await self._o3_memory_exit(
+                limit,
+                deadline,
+                observations,
+                steps,
+                action_history,
+                on_event,
+                host_history,
+            )
+            note_unmade(observations, action_history, requested, alternatives)
+            note_unread(observations, action_history, owner_urls)
+            # The caller answers when a draft was kept for this case, when the host has its own
+            # words about a file that a program made (ADR-222 §12.3), and as on a turn without
+            # tools when no call ever ran.
+            left = (
+                window_full
+                or self.set_aside
+                or (artifacts and getattr(self.registry, "code_inputs", ()))
+                or (
+                    stopped == "repeat"
+                    and all(item["state"] == "rejected" for item in action_history)
+                )
+            )
+            if not left and (
+                last := await self.last_answer(
+                    STOPPED_WHY[stopped][0],
+                    messages,
+                    conversation,
+                    deadline,
+                    action_history,
+                    observations,
+                    options,
+                    on_event,
+                )
+            ):
+                text, told, asked_last = last
+                text = await self._o3_thought(
+                    text,
+                    asked_last,
+                    told,
+                    deadline,
+                    action_history,
+                    on_event,
+                    # The note on why the turn stops is a user row after the user's own message.
+                    {**options, "turn_rows": reminded_rows(messages, asked_last)},
+                    observations,
+                    told=bool(presaved or (nudged and not host_searched)),
+                )
+                searched = getattr(self.registry, "searched_files", ())
+                return AgentResult(
+                    with_notes(text, told, searched),
+                    steps,
+                    observations,
+                    artifacts,
+                    final_text=True,
+                    exit=reason,
+                )
+            return AgentResult(
+                "",
+                steps,
+                observations,
+                artifacts,
+                exit=reason,
+                window_full=window_full,
+                closing=closing,
+            )
 
         first, waiting, read_on, offered = 0, [], False, set()
         if not (presaved or forced or owner_urls) and (
@@ -2617,7 +2857,8 @@ class AgentLoop:
                 raise AgentError("agent_cancelled", 499)
             remaining = self.step_seconds(deadline, action_history)
             if remaining <= 0:
-                if any_completed(action_history):
+                if action_history:
+                    stopped = "time"
                     break
                 raise AgentError("agent_timeout", 504)
             catalog = self.registry.catalog()
@@ -2683,7 +2924,14 @@ class AgentLoop:
                 )
                 note_unmade(observations, action_history, requested, alternatives)
                 note_unread(observations, action_history, owner_urls)
-                return AgentResult("", steps, observations, artifacts, exit="run_cap")
+                return AgentResult(
+                    "",
+                    steps,
+                    observations,
+                    artifacts,
+                    exit="run_cap",
+                    closing=closing,
+                )
             offered = {item["name"] for item in catalog}
             logger.info(
                 "agent_action_catalog engine=o3 step=%d tools=%s",
@@ -2713,21 +2961,27 @@ class AgentLoop:
                 options = {**options, "evidence": evidence}
             rows = reminded_rows(messages, conversation)
             try:
-                raw = await asyncio.wait_for(
-                    self.inference.agent_call(
-                        conversation,
-                        tools=[_tool_spec(item) for item in catalog] or _NO_TOOLS,
-                        thinking=False,
-                        observations=observations,
-                        action_history=action_history,
-                        **({} if rows is None else {"turn_rows": rows}),
-                        **options,
-                    ),
-                    remaining,
-                )
+                async with pulsing(on_event, "writing"):
+                    raw = await asyncio.wait_for(
+                        self.inference.agent_call(
+                            conversation,
+                            tools=[_tool_spec(item) for item in catalog] or _NO_TOOLS,
+                            thinking=False,
+                            observations=observations,
+                            action_history=action_history,
+                            **({} if rows is None else {"turn_rows": rows}),
+                            **answer_room(
+                                options, remaining - THINKING_RESERVE_SECONDS
+                            ),
+                            **options,
+                        ),
+                        remaining,
+                    )
             except TimeoutError:
-                if any_completed(action_history):
+                if action_history:
+                    stopped = "time"
                     break
+                # The model did not come back even once.
                 raise AgentError("agent_timeout", 504) from None
             except InferenceFailure as error:
                 if error.code != "context_overflow":
@@ -2766,6 +3020,8 @@ class AgentLoop:
                     and bool(partial.strip())
                     and not (observations or action_history or requested or nudged)
                     and strip_markup_count(partial)[1] == 0,
+                    cause=error,
+                    closing=closing,
                 )
             text, calls, report = raw
             had_calls = bool(calls)
@@ -3093,20 +3349,25 @@ class AgentLoop:
                 note_unread(observations, action_history, owner_urls)
                 if markup_only:
                     return AgentResult(
-                        "", steps, observations, artifacts, exit="markup"
-                    )
-                # After the host's own search the turn is still one that only read files.
-                if not (had_calls or presaved or (nudged and not host_searched)):
-                    text = await self._o3_thought(
-                        text,
-                        conversation,
-                        report,
-                        deadline,
-                        action_history,
-                        on_event,
-                        options,
+                        "",
+                        steps,
                         observations,
+                        artifacts,
+                        exit="markup",
+                        closing=closing,
                     )
+                text = await self._o3_thought(
+                    text,
+                    conversation,
+                    report,
+                    deadline,
+                    action_history,
+                    on_event,
+                    options,
+                    observations,
+                    # After the host's own search the turn is still one that only read files.
+                    told=bool(had_calls or presaved or (nudged and not host_searched)),
+                )
                 if draft is not None and await self.draft_stays(draft, text, deadline):
                     # It rests on the start of the file alone, and is told as before the search.
                     logger.info("agent_draft_kept engine=o3 reason=better")
@@ -3172,50 +3433,21 @@ class AgentLoop:
                         index,
                         len(action_history),
                     )
-                    await self._o3_memory_exit(
-                        index,
-                        deadline,
-                        observations,
-                        steps,
-                        action_history,
-                        on_event,
-                        host_history,
-                    )
-                    note_unmade(observations, action_history, requested, alternatives)
-                    note_unread(observations, action_history, owner_urls)
-                    return AgentResult(
-                        "", steps, observations, artifacts, exit="repeat"
-                    )
+                    stopped = "repeat"
+                    return await stop("repeat")
         if cancel is not None and cancel.is_set():
             raise AgentError("agent_cancelled", 499)
-        # Steps, time or the window spent: the caller answers from the results gathered so
-        # far when at least one step completed, and after a full window also without any.
-        if window_full or any_completed(action_history):
-            late = self.step_seconds(deadline, action_history) <= 0
-            await self._o3_memory_exit(
-                limit,
-                deadline,
-                observations,
-                steps,
-                action_history,
-                on_event,
-                host_history,
-            )
+        # Steps, time or the window spent: the turn is answered from what ran, and after a full
+        # window also when nothing did.
+        if window_full or action_history:
+            if not window_full:
+                stopped = stopped or "steps"
             logger.info(
-                "agent_budget_answer engine=o3 steps=%d late=%d",
+                "agent_budget_answer engine=o3 steps=%d stopped=%s",
                 len(action_history),
-                late,
+                stopped or "window",
             )
-            note_unmade(observations, action_history, requested, alternatives)
-            note_unread(observations, action_history, owner_urls)
-            return AgentResult(
-                "",
-                steps,
-                observations,
-                artifacts,
-                exit="budget",
-                window_full=window_full,
-            )
+            return await stop("budget")
         raise AgentError("agent_budget_exhausted", 422)
 
     async def _run_o3_calls(
@@ -3659,6 +3891,8 @@ class AgentLoop:
             step["cut"] = getattr(result, "truncated", False) is True
         if no_hits:
             step["no_hits"] = True
+        if (truncated or compacted) and self.from_app(spec.name):
+            step["part"] = True
         if spec.name == "file.read_range" and state == "completed":
             # The line a cut read of a selected file goes on from (next_part).
             step["after"] = getattr(result, "after", None)

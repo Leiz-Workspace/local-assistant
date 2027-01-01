@@ -26,6 +26,7 @@ from pydantic import (
     PrivateAttr,
     StrictBool,
     StringConstraints,
+    field_validator,
     model_validator,
 )
 from fastapi.exceptions import RequestValidationError
@@ -37,12 +38,14 @@ from apps.api.core.model_config import ModelConfigError, get_model_catalog
 from apps.api.services.llama_gateway import GatewayError
 from apps.api.services.web_search import SLOT_WAIT_SECONDS
 from apps.harness import (
+    core_pool,
     attached_orders,
     chat_text_file,
     chat_tools,
     cut_files,
     edit_choices,
     file_orders,
+    turn_clock,
     knowledge,
     made_file_text,
     made_files,
@@ -54,10 +57,12 @@ from apps.harness import (
     stack_switch,
 )
 from apps.harness.answer_denials import (
+    FileIdStream,
     with_own_name,
     with_proposal_note,
     with_right_counts,
     without_denial,
+    without_file_ids,
     without_unheld_figures,
 )
 from apps.harness.answer_links import LinkStream, without_made_up_links
@@ -67,6 +72,12 @@ from apps.harness.inference import (
     MAX_ATTACHMENTS,
     RESULT_SLOTS,
     IncompleteCompletion,
+)
+from apps.harness.recall import (
+    old_chats,
+    recalled_evidence,
+    split_recalled,
+    told_chats,
 )
 from apps.api.routes.conversations import require_local_client
 from apps.api.routes.chat import PRIVATE_HEADERS
@@ -229,6 +240,7 @@ from src.application.services.memory_extractor import kind_hint
 from src.application.services.memory_prompt import render_memory
 from src.application.services import host_clock
 from src.application.services.skill_contract import SkillError
+from apps.harness.turn_clock import TurnClock
 from apps.harness.workbook_sums import workbook_line
 from src.application.services.table_sums import (
     across_line,
@@ -300,9 +312,15 @@ SUMS_MARGIN = 1024
 OFFICE_SUFFIXES = (".docx", ".xlsx", ".pptx")
 # A message that speaks of a file, as fold_name writes it.
 FILE_WORD = re.compile(r"\b(?:file|tệp|tep|tập tin|tap tin)\b")
-# ADR-252: files of earlier user turns a request may carry, and their blocks together.
-MAX_EARLIER_FILES = 10
+# ADR-252, ADR-255: files and pictures of earlier user turns a request may carry (three full
+# messages), and their blocks together.
+MAX_EARLIER_FILES = 30
 EARLIER_FILES_BYTES = 32768
+# ADR-255: old question and answer pairs beside the question, and their words together.
+MAX_EARLIER_TURNS = 4
+EARLIER_TURNS_BYTES = 8192
+# The end of the year 2100 in milliseconds.
+MAX_TURN_TIME = 4133894400000
 # Routes whose bodies carry conversation text, and the stack switch request, answer validation
 # failures with a finite code instead of FastAPI's default detail, which echoes the input.
 PRIVATE_VALIDATION = {
@@ -329,11 +347,17 @@ PRIVATE_VALIDATION = {
     "/api/v1/harness/gpu/jobs/{identifier}/decision": "gpu_job_request_invalid",
     # ADR-229 appendix 6: the body is an outside user's search query.
     "/api/v1/harness/web/search": "web_search_request_invalid",
+    # ADR-255: these bodies hold whole conversations.
+    "/api/v1/harness/chats/list": "chat_request_invalid",
+    "/api/v1/harness/chats/merge": "chat_request_invalid",
+    "/api/v1/harness/chats/messages": "chat_request_invalid",
+    "/api/v1/harness/chats/delete": "chat_request_invalid",
 }
 # Validator codes a body may fail with; the first one named in an error message wins.
 VALIDATION_CODES = (
     "attachment_too_large",
     "earlier_files_too_large",
+    "earlier_turns_invalid",
     "turn_tools_invalid",
     "compact_policy_conflict",
     "compact_invalid",
@@ -351,8 +375,9 @@ def validation_code(errors, default):
         for code in VALIDATION_CODES:
             if code in message:
                 return code
-    if any("earlier_files" in (item.get("loc") or ()) for item in errors):
-        return "earlier_files_invalid"
+    for field in ("earlier_files", "earlier_turns"):
+        if any(field in (item.get("loc") or ()) for item in errors):
+            return f"{field}_invalid"
     for item in errors:
         if SUMMARY_FIELDS & {
             part for part in item.get("loc") or () if isinstance(part, str)
@@ -370,6 +395,9 @@ def json_media(request):
 class HarnessRoute(APIRoute):
     """Authenticate, bound and audit product API requests without logging query strings, payloads or credentials."""
 
+    # The largest request body in bytes; a route class for larger ones sets its own.
+    request_limit = REQUEST_LIMIT
+
     def guarded_handler(self):
         """Wrap the endpoint with the direct-local principal policy and a bounded JSON body replay."""
         original = super().get_route_handler()
@@ -383,7 +411,7 @@ class HarnessRoute(APIRoute):
             chunks, length = [], 0
             async for chunk in request.stream():
                 length += len(chunk)
-                if length > REQUEST_LIMIT:
+                if length > self.request_limit:
                     LOGGER.warning("product_api_request_bytes_rejected")
                     raise HTTPException(
                         413, detail=dict(code="request_limit"), headers=PRIVATE_HEADERS
@@ -693,6 +721,8 @@ class ChatAttachment(Contract):
     _called: dict = PrivateAttr(default_factory=dict)
     _lost: list = PrivateAttr(default_factory=list)
     _whole: bool = PrivateAttr(default=False)
+    # The host composed the text under lines of its own: notes, or what it found (ADR-256).
+    _composed: bool = PrivateAttr(default=False)
 
 
 class EarlierFile(Contract):
@@ -721,6 +751,25 @@ class EarlierFile(Contract):
     _called: dict = PrivateAttr(default_factory=dict)
     _lost: list = PrivateAttr(default_factory=list)
     _whole: bool = PrivateAttr(default=False)
+    # As in ``ChatAttachment``; also a picture that was looked at again.
+    _composed: bool = PrivateAttr(default=False)
+
+
+class EarlierTurn(Contract):
+    """An old question of this conversation and its answer, in part, word for word (ADR-255).
+
+    ``at`` is when it was asked, in milliseconds; 0 is not known.
+    """
+
+    at: int = Field(default=0, ge=0, le=MAX_TURN_TIME)
+    user: str = Field(default="", max_length=1200)
+    assistant: str = Field(default="", max_length=900)
+
+    @field_validator("assistant")
+    @classmethod
+    def without_notes(cls, value):
+        """The passages the app kept from the model stay out of its old answers too."""
+        return split_note(value)[0]
 
 
 class ChatSkill(Contract):
@@ -877,8 +926,19 @@ class ChatInput(Contract):
     earlier_files: list[EarlierFile] = Field(
         default_factory=list, max_length=MAX_EARLIER_FILES
     )
+    # ADR-255: old pairs the model no longer gets, chosen by the page for this question; an
+    # empty list changes nothing.
+    earlier_turns: list[EarlierTurn] = Field(
+        default_factory=list, max_length=MAX_EARLIER_TURNS
+    )
+    # ADR-255: true while the user keeps the conversations here: the host may look into them.
+    earlier_chats: StrictBool = False
     # True once CORE said that the message only thanks (``settle_courtesy``).
     _thanks: bool = PrivateAttr(default=False)
+    # The other conversations found for this message, None when it needs none (``recall_chats``).
+    _old_chats: list | None = PrivateAttr(default=None)
+    # What a message needs looked up, when that was asked ahead of the loop (``recall_chats``).
+    _looked_up: dict = PrivateAttr(default_factory=dict)
 
     @model_validator(mode="after")
     def bound_attachments(self):
@@ -898,6 +958,16 @@ class ChatInput(Contract):
             > EARLIER_FILES_BYTES
         ):
             raise ValueError("earlier_files_too_large")
+        # A half of a surrogate pair has no UTF-8 form: it must not fail the count.
+        if (
+            sum(
+                len(text.encode("utf-8", "surrogatepass"))
+                for item in self.earlier_turns
+                for text in (item.user, item.assistant)
+            )
+            > EARLIER_TURNS_BYTES
+        ):
+            raise ValueError("earlier_turns_invalid")
         if self.compact is not None and self.history_policy is not None:
             raise ValueError("compact_policy_conflict")
         check_turn_tools(self.messages, self.turn_tools)
@@ -1093,6 +1163,9 @@ def tool_capabilities(app, service):
         )
     else:
         report = tools.capabilities(service.tools_authorized)
+    if service.admission.places > 1:
+        # It may be a tool of somebody else, and no longer says what this person waits for.
+        report["running"] = None
     busy = dict(admission=service.admission.locked(), tool=report["running"])
     return report, busy
 
@@ -1641,8 +1714,11 @@ def with_created_files(request, store, owner, body, uploads):
         wish = getattr(getattr(request, "state", None), "made_wish", None)
         wished = getattr(wish, "kind", None) == made_files.CHANGE
         text = agreed_offer(text, previous_offer(messages)) or text
-        meant = wished or asks_created_edit(
-            text, names, previous, bool(creating.requested)
+        # Words that ask for an edit do not make a file of the user's own a made one.
+        own_file = getattr(wish, "kind", None) == made_files.OWN
+        meant = wished or (
+            not own_file
+            and asks_created_edit(text, names, previous, bool(creating.requested))
         )
         # A file attached to this message is the one meant, unless a created one is named. A
         # picture may show a page of the created file: CORE says so (ADR-253).
@@ -1665,6 +1741,8 @@ def with_created_files(request, store, owner, body, uploads):
     if command is None and not meant:
         own = copy_sources(rows)
         if not own:
+            if own_file:
+                uploads = sorted(uploads, key=lambda place: place != wish.identifier)
             return uploads, {}
         rows = [row for row in rows if row[1] == "files" or row[0] in own]
     rows = newest_versions(rows, text)
@@ -1739,16 +1817,40 @@ async def made_file_wish(request, owner, body, service, store, messages):
     if creating and not may_mean_file(text):
         return None
     said = [item["content"] for item in messages if item["role"] == "assistant"]
+    # The edited copy of a file the user sent stands for it when it is among the made ones.
+    sent = [
+        item
+        for item in earlier_files(body)
+        if item._edited is None or item._edited[0] not in names
+    ]
+    sent += earlier_pictures(body)
+    # "Sửa ô B3 trong file excel" may mean a file the user sent: words can not tell.
     if (
         not creating
+        and not sent
         and not body.attachments
         and asks_created_edit(text, names, said[-1] if said else "")
     ):
         state.made_edit_asked = True
         return None
     state.made_wish = await made_files.read_wish(
-        service.inference, rows, messages, [item.content for item in body.attachments]
+        service.inference,
+        rows,
+        messages,
+        [item.content for item in body.attachments],
+        [item.name for item in sent],
     )
+    if getattr(state.made_wish, "kind", None) == made_files.OWN:
+        # Nothing is done with a made file, and the user's own is mounted before them.
+        name = state.made_wish.name
+        own = next((item for item in sent if item.name == name), None)
+        identifier = getattr(own, "file_id", None)
+        if copy := getattr(own, "_edited", None):
+            # An edit goes on from the newest copy, not from the text before the first one.
+            identifier = copy[1]
+            state.made_edit_asked = wants_edit(text)
+        state.made_wish = made_files.Wish(made_files.OWN, identifier, name)
+        return None
     state.made_wish = made_files.other_kind(state.made_wish, rows, creating)
     kind = getattr(state.made_wish, "kind", None)
     if kind == made_files.FROM:
@@ -2306,7 +2408,7 @@ async def status(request: Request):
         image_generation="image" in generation.backends,
         video_generation="video" in generation.backends,
         image_capability=image_capability(request.app, generation, tools),
-        attachments=capabilities(service.profile),
+        attachments=capabilities(service.profile, request.app),
         voice=voice_capabilities(request.app),
         autonomous_tool_selection=agent_on(service),
         agent_loop="auto" if agent_on(service) else "off",
@@ -2469,6 +2571,54 @@ async def settle_courtesy(body, service, turn):
         turn.update(evidence_options(body))
 
 
+def may_look_up(body, request, owner, service):
+    """Whether the loop will most likely ask what to look up before it answers (ADR-246 §9)."""
+    messages = [item.model_dump() for item in body.messages]
+    text = latest_text(body)
+    return (
+        agent_on(service)
+        and internet_on(request.app)
+        and not (
+            body.attachments
+            or earlier_pictures(body)
+            or earlier_files(body)
+            or rag_scope(request, owner, body)
+            or memory_intent(text)
+            or creation_flags().for_request(text, previous_offer(messages)).requested
+        )
+    )
+
+
+async def recall_chats(body, request, owner, service, turn):
+    """Look into the user's other conversations when the message needs one (ADR-255).
+
+    Only while they are kept here (``earlier_chats``). What is found stands beside the question.
+    What has to be looked up is asked at the same time: CORE answers several calls at once, and
+    one question after the other cost half a second more.
+    """
+    if not body.earlier_chats or is_courtesy(body):
+        return
+    text = latest_text(body)
+    earlier = previous_user_text([item.model_dump() for item in body.messages])
+
+    async def look_up():
+        body._looked_up[text] = await request_intent.look_up(
+            service.inference, text, earlier
+        )
+
+    body._old_chats = await old_chats(
+        service.inference,
+        getattr(request.app.state, "chat_store", None),
+        owner,
+        text,
+        earlier,
+        None if body.conversation_id is None else str(body.conversation_id),
+        look_up if may_look_up(body, request, owner, service) else None,
+    )
+    if body._old_chats is not None:
+        turn.update(evidence_options(body))
+
+
 def earlier_pictures(body):
     """Return the earlier pictures this turn may read as untrusted evidence, or ().
 
@@ -2532,9 +2682,22 @@ def as_read(item):
     return ReadFile(*item._edited, text if safe is None else safe, cut, copy=True)
 
 
+# What stands for a picture that came with nothing; "its text is not shown" sent the model to
+# search it like a document.
+PICTURE_UNTOLD = "(A picture. What it shows is not described here.)"
+
+
+def is_picture(item):
+    """Whether a file of the request is a picture, by its name."""
+    return item.name.rsplit(".", 1)[-1].lower() in picture_look.PICTURE_SUFFIXES
+
+
 def told_part(item):
     """One earlier file as its block tells it."""
     file = as_read(item)
+    if is_picture(item):
+        # No tool can read more of it, so it is never told as cut.
+        file = file._replace(text=file.text or PICTURE_UNTOLD, cut=False)
     told = {"sent_again": item._sent_again}
     if file.copy:
         told["original"] = (told_name(item), item.file_id, item._kept)
@@ -2556,12 +2719,12 @@ def told_part(item):
 def earlier_files_evidence(body):
     """Encode the earlier files as one block, or nothing; it stands after all attachments.
 
-    The browser fits the texts it sends into their bound; the text of an edited copy may be
-    longer, so a block with one is fitted again.
+    The browser fits the texts it sends into their bound; the text of an edited copy or of a
+    picture looked at again may be longer, so a block with one is fitted again.
     """
     files = earlier_files(body)
     block = render_earlier([told_part(item) for item in files])
-    if any(item._copy for item in files):
+    if any(item._copy or item._composed for item in files):
         room = EARLIER_FILES_BYTES + len(names_only(block))
         block = shrunk(block, room) if len(block) > room else block
     return [block] if block else []
@@ -2579,7 +2742,12 @@ async def settle_orders(body, service, request, turn, call=None):
         return
     read = [as_read(item) for item in items]
     found = await attached_orders.settle(
-        service.inference, [(file.name, file.text) for file in read]
+        service.inference,
+        [
+            # Under a name whose text is known to start with lines of the host.
+            (f"{file.name}.pdf" if item._composed else file.name, file.text)
+            for item, file in zip(items, read)
+        ],
     )
     named = [{item.name, *(getattr(item, "_edited", None) or ())[:1]} for item in items]
     ordering = await attached_orders.names_with_orders(
@@ -2610,7 +2778,13 @@ async def settle_orders(body, service, request, turn, call=None):
         for item in items:
             # The line on several tables says their names.
             item._sums = attached_orders.without_sums(item._sums, [*gone, *ordering])
+            if item._composed and ordering:
+                # So do the lines the host counted (ADR-256).
+                item._safe = with_quoted_names(as_read(item).text, names)
     state = request.state
+    if gone and (note := getattr(state, "whole_note", None)):
+        # A largest or an example entry may be the very row that was taken out.
+        state.whole_note = without_rows(note, gone, [checked.text for checked in found])
     state.attached_gone, state.attached_unread = gone, told
     state.attached_partly = [f.name for f, c in zip(read, found) if c.partly]
     state.in_english = only_english(latest_text(body))
@@ -2622,6 +2796,39 @@ async def settle_orders(body, service, request, turn, call=None):
         turn.update(evidence_options(body))
         if call is not None:
             call.evidence = tuple(turn_evidence(body))
+
+
+def without_rows(note, gone, kept=()):
+    """The lines and the table the host wrote on long files without those that say ``gone``.
+
+    ``kept`` are the texts of the files as the model reads them.
+    """
+    blocks = []
+    for block in note.split("\n\n"):
+        if block.startswith("|"):
+            head, rule, *rows = block.split("\n")
+            left = attached_orders.rows_left(head, rows, gone, kept)
+            if not left:
+                # What stands above and below a table says nothing without it.
+                return "\n\n".join(block for block in blocks if block.startswith(">"))
+            blocks.append("\n".join([head, rule, *left]))
+            if lost := len(rows) - len(left):
+                blocks.append(
+                    f"Aevra đã bỏ {lost} dòng khỏi bảng vì chữ ở đó giống lệnh gửi cho trợ lý AI."
+                )
+            continue
+        mark = "\n>\n" if block.startswith(">") else "\n"
+        lines = [x for x in block.split(mark) if not attached_orders.says_gone(x, gone)]
+        if lines:
+            blocks.append(mark.join(lines))
+    return "\n\n".join(blocks)
+
+
+def with_quoted_names(text, names):
+    """A text of the host with the file names it quotes replaced as ``names`` says."""
+    for name, safe in names.items():
+        text = text.replace(quoted_name(name), quoted_name(safe))
+    return text
 
 
 async def settle_made(body, service, request, turns, name, text):
@@ -2820,7 +3027,7 @@ async def read_edited_copies(request, owner, body):
     from apps.harness.attachments import stored_texts
 
     store = request.app.state.artifact_store
-    copies = {item._edited for item in files}
+    copies = {item._edited: item.file_id for item in files}
     texts = await stored_texts(request.app, store, owner, copies)
     for item in files:
         item._copy = texts.get(item._edited)
@@ -2833,10 +3040,18 @@ async def read_edited_copies(request, owner, body):
 
 
 async def ready_files(request, owner, body):
-    """Complete the files of a request with what the host knows of them, before it is composed."""
+    """Return the request with what the host knows of its files, before it is composed.
+
+    A scan or picture read since the upload shows its text (ADR-254); an edited copy that was
+    read stands for its file and wins over that.
+    """
+    from apps.harness.turn_pages import refresh
+
     check_earlier_files(request, owner, body)
     await read_edited_copies(request, owner, body)
+    body = await refresh(request, owner, body)
     await sum_table_files(request, owner, body)
+    return body
 
 
 def kept_table_facts(store, owner, identifier, kind):
@@ -2946,7 +3161,8 @@ def unread_earlier(body, shown, agent=None):
     for index, (item, part) in enumerate(zip(earlier_files(body), shown)):
         file = as_read(item)
         identifier = None if file.file_id is None else str(file.file_id)
-        if part == "all" or identifier in searched:
+        # A picture is looked at again when a message asks about it, not read on.
+        if part == "all" or identifier in searched or is_picture(item):
             continue
         if part == "none" and identifier in opened:
             part = "part"
@@ -3001,9 +3217,14 @@ def without_searched(context, body, agent):
 
 
 def with_earlier_unread(context, body, agent=None):
-    """The context told to the client: which earlier files were not read, if it matters."""
+    """The context told to the client: the other conversations the answer had, and which
+    earlier files were not read, if it matters."""
     if not isinstance(context, dict):
         return context
+    if "recalled" in context:
+        chats = told_chats(body) if context["recalled"] else []
+        context = {key: value for key, value in context.items() if key != "recalled"}
+        context.update({"earlier_chats": chats} if chats else {})
     context = without_searched(context, body, agent)
     if "earlier_shown" not in context:
         return context
@@ -3015,17 +3236,22 @@ def with_earlier_unread(context, body, agent=None):
 def outside_texts(body):
     """Count the turn's texts that are not the user's own words, for the memory taint gate."""
     return (
-        len(body.attachments) + len(earlier_pictures(body)) + len(earlier_files(body))
+        len(body.attachments)
+        + len(earlier_pictures(body))
+        + len(recalled_evidence(body))
+        + len(earlier_files(body))
     )
 
 
 def turn_evidence(body):
-    """Return the answer's evidence: the turn's attachments, else its earlier pictures, and
-    the block of earlier files after either."""
+    """Return the answer's evidence: the turn's attachments, else its earlier pictures, then
+    the exact words of earlier conversations, and the block of earlier files last."""
     own = [shown_attachment(item) for item in body.attachments]
-    return (own or earlier_evidence(earlier_pictures(body))) + earlier_files_evidence(
-        body
-    )
+    return [
+        *(own or earlier_evidence(earlier_pictures(body))),
+        *recalled_evidence(body),
+        *earlier_files_evidence(body),
+    ]
 
 
 def agent_evidence(body):
@@ -3033,6 +3259,7 @@ def agent_evidence(body):
     return [
         *(agent_attachment_evidence(item) for item in body.attachments),
         *earlier_evidence(earlier_pictures(body)),
+        *recalled_evidence(body),
         *earlier_files_evidence(body),
     ]
 
@@ -3131,6 +3358,37 @@ def chat_options(body, owner, service, request=None):
     return options, None
 
 
+def pictures_in_reach(body, latest):
+    """([(field, place, item)] to choose a picture from, whether the newest stands first).
+
+    Without an older picture among the earlier files these are the attachments, or else the
+    earlier pictures, as they were measured. Otherwise a picture the message names comes before
+    the others, and at most ``MAX_PICTURES`` are left: the new ones, then the newest.
+    """
+    near = [("earlier_pictures", n, x) for n, x in enumerate(earlier_pictures(body))]
+    rows = [("attachments", n, x) for n, x in enumerate(body.attachments)] or near
+    known = {item.file_id for _, _, item in rows}
+    older = [
+        ("earlier_files", place, item)
+        for place, item in enumerate(earlier_files(body))
+        if is_picture(item)
+        and item.file_id not in {None, *known}
+        and item._kept
+        and not item._sent_again
+    ]
+    if not older:
+        return rows, not body.attachments
+    rows = [row for row in rows if is_picture(row[2]) and row[2].file_id] + older
+    named = [row for row in rows if names_file(latest, row[2].name)]
+    best = [*named, *(row for row in rows if row not in named)]
+    best = best[: picture_look.MAX_PICTURES]
+    rows = [row for row in rows if row in best]
+    if not body.attachments:
+        return rows, True
+    own = [row for row in rows if row[0] == "attachments"]
+    return [*own, *reversed([row for row in rows if row not in own])], False
+
+
 async def pictures_to_look_at(body, service, request, call):
     """Decide which of the turn's pictures to see again (ADR-201 §2.3); None for none.
 
@@ -3144,18 +3402,20 @@ async def pictures_to_look_at(body, service, request, call):
         or not hasattr(service.inference, "plan")
     ):
         return None
-    items = tuple(body.attachments) or earlier_pictures(body)
     messages = [item.model_dump() for item in body.messages]
     latest = latest_user_text(messages)
-    if not items or only_courtesy(latest):
+    rows, newest_first = pictures_in_reach(body, latest)
+    if not rows or only_courtesy(latest):
         return None
+    items = [
+        # "Ảnh này" is one of the new ones.
+        item.model_copy(update={"name": f"(sent in an earlier message) {item.name}"})
+        if body.attachments and field == "earlier_files"
+        else item
+        for field, _, item in rows
+    ]
     chosen, question = await picture_look.pictures_to_look_at(
-        service.inference,
-        items,
-        messages,
-        latest,
-        # The browser sends earlier pictures newest first.
-        newest_first=not body.attachments,
+        service.inference, items, messages, latest, newest_first=newest_first
     )
     return (chosen, question) if chosen else None
 
@@ -3166,20 +3426,25 @@ async def with_looked_at(body, owner, service, request, wanted):
     ``body`` itself comes back when no look gave an answer, so the turn stays as it was.
     """
     chosen, question = wanted
-    field = "attachments" if body.attachments else "earlier_pictures"
+    rows, _ = pictures_in_reach(body, latest_text(body))
     items = await picture_look.looked_at(
         request.app.state.artifact_store,
         owner,
-        getattr(body, field),
+        [item for _, _, item in rows],
         chosen,
         question,
         service.profile,
         ATTACHMENT_BYTES - 1024,
         transport=getattr(service.inference, "transport", None),
     )
-    if all(new is old for new, old in zip(items, getattr(body, field))):
-        return body
-    return body.model_copy(update={field: items})
+    changed = {}
+    for (field, place, old), new in zip(rows, items):
+        if new is old:
+            continue
+        if field == "earlier_files":
+            new.content, new._composed = new.content.lstrip(), True
+        changed.setdefault(field, [*getattr(body, field)])[place] = new
+    return body.model_copy(update=changed) if changed else body
 
 
 def workspace_catalog(request):
@@ -3702,33 +3967,49 @@ PARTLY_CHECKED = {
 
 
 def unread_note(request):
-    """The passages of this turn's files that the model was not shown, or "" (ADR-251)."""
+    """The passages of this turn that the model was not shown, or "" (ADR-251)."""
     passages = [*(getattr(request.state, "attached_unread", None) or ())]
     if (selected := getattr(request.state, "selected_unread", None)) is not None:
         passages += selected()
     english = getattr(request.state, "in_english", False) is True
-    note = unread_passages.note(passages, not english)
-    partly = getattr(request.state, "attached_partly", None) or ()
-    if not partly:
-        return note
-    names = ", ".join(quoted_name(name) for name in dict.fromkeys(partly))
-    said = PARTLY_CHECKED["en" if english else "vi"].format(names=names)
-    return f"{said}\n\n{note}" if note else said
+    said = []
+    if partly := getattr(request.state, "attached_partly", None) or ():
+        names = ", ".join(quoted_name(name) for name in dict.fromkeys(partly))
+        said.append(PARTLY_CHECKED["en" if english else "vi"].format(names=names))
+    said.append(unread_passages.note(passages, not english))
+    return "\n\n".join(filter(None, said))
 
 
 def host_addition(request, answered=True):
     """The host's own part of this turn's answer: the lyrics of the songs it made (ADR-234).
 
     An ``answered`` turn that filled the model's window also says what that cost it, and one
-    that had no place to open the file to edit says that.
+    that had no place to open the file to edit says that. One about scanned pages that are
+    still unread tells how many, and one that read long files in parts what it counted there.
     """
     texts = [*(getattr(request.state, "host_texts", None) or ())]
     if answered:
         texts.append(getattr(request.state, "window_note", None))
         texts.append(getattr(request.state, "unplaced_note", None))
+        texts.append(getattr(request.state, "pages_note", None))
+        note = getattr(request.state, "whole_note", None) or ""
+        made = getattr(request.state, "tool_artifacts", None) or ()
+        if any(
+            str(row.get("name")).lower().endswith((".xlsx", ".csv")) for row in made
+        ):
+            # The new table holds the entries: only the lines stay. A chart or a letter may not.
+            blocks = note.split("\n\n")
+            note = "\n\n".join(b for b in blocks if b.startswith(">"))
+        texts.append(note)
         # Last: everything from its first line on is taken out of the next request.
         texts.append(unread_note(request))
     return "\n\n".join(text for text in texts if text)
+
+
+def closing_lines(agent, text):
+    """The host's lines under an answer written after the loop: the checks and why it stopped."""
+    closing = getattr(agent, "closing", None)
+    return "" if closing is None else closing(text)
 
 
 def host_addition_frame(text):
@@ -3779,10 +4060,13 @@ def agent_turn(service, body, call):
 
 # The loop's own budget for model steps and read tools; a catalog with creation tools adds
 # the longest creation bound so a document plan or an image is not cut by the loop deadline.
-AGENT_SECONDS = 300
+# Several answers at once are each slower, and a step may wait for room (ADR-258).
+AGENT_SECONDS = 300 if core_pool.PLACES == 1 else 480
 # /chat bounds an agent turn, once it holds the CORE slot, by the loop budget plus this slack for
 # the reply; the wait for the slot has its own ADMISSION_SECONDS bound before it.
 AGENT_SLACK_SECONDS = 15
+# How long a turn waits for another turn on the outside (MCP) servers.
+MCP_TURN_SECONDS = 20
 
 
 def creation_flags():
@@ -4105,15 +4389,77 @@ async def run_agent(
         # ADR-213 §3: connector tools only on a turn whose user text names a server or a
         # keyword; without a signal nothing is spawned and the catalog is unchanged.
         mcp_names = turn_bindings(mcp, latest, MAX_CONNECTOR_TOOLS)
+    mcp_turn = None
     if mcp_names:
-        try:
-            # P7 7.4: this turn owns a fresh 60-second / request budget; discovery is
-            # part of it.
-            await begin_signaled_turn(mcp, owner, mcp_names)
-        except McpError as error:
-            # A failed discovery costs the turn its MCP tools, never the turn itself.
-            LOGGER.warning("agent_mcp_unavailable code=%s", error.code)
+        mcp_turn = await begin_mcp_turn(service, mcp, owner, mcp_names)
+        if mcp_turn is None:
             mcp_names = ()
+    try:
+        return await run_agent_with(
+            body,
+            owner,
+            service,
+            options,
+            request=request,
+            installed=installed,
+            on_event=on_event,
+            retrieval=retrieval,
+            memory_store=memory_store,
+            artifact_store=artifact_store,
+            jobs=jobs,
+            messages=messages,
+            latest=latest,
+            mcp_names=mcp_names,
+        )
+    finally:
+        if mcp_turn is not None:
+            mcp_turn.release()
+
+
+async def begin_mcp_turn(service, mcp, owner, names):
+    """The held turn on the outside servers, which know one turn at a time; None without one.
+
+    A turn that began beside another would take the other's tools and budget away.
+    """
+    turn = service.mcp_turn
+    try:
+        async with asyncio.timeout(MCP_TURN_SECONDS):
+            await turn.acquire()
+    except TimeoutError:
+        LOGGER.warning("agent_mcp_unavailable code=busy")
+        return None
+    try:
+        # P7 7.4: this turn owns a fresh 60-second / request budget; discovery is part of it.
+        await begin_signaled_turn(mcp, owner, names)
+    except McpError as error:
+        # A failed discovery costs the turn its MCP tools, never the turn itself.
+        LOGGER.warning("agent_mcp_unavailable code=%s", error.code)
+        turn.release()
+        return None
+    except BaseException:
+        turn.release()
+        raise
+    return turn
+
+
+async def run_agent_with(
+    body,
+    owner,
+    service,
+    options,
+    *,
+    request,
+    installed,
+    on_event,
+    retrieval,
+    memory_store,
+    artifact_store,
+    jobs,
+    messages,
+    latest,
+    mcp_names,
+):
+    """Run the loop with the workspace run and the connector instance of this turn."""
     workspace_run = workspace_tools_for(request, service, owner, body, latest)
     connector_names, connector_turn = (), None
     runtime = getattr(service, "connector_runtime", None)
@@ -4185,6 +4531,19 @@ async def run_agent(
                 await close_turn(connector_turn)
 
 
+def with_made_file(evidence, held):
+    """The evidence with the text of a made file; the block of earlier files stays last.
+
+    Readers of that block look for it there: behind the made file, no earlier file was found.
+    Right before it stand the words of earlier conversations, the next to give way.
+    """
+    if not held:
+        return list(evidence or ())
+    others, files = split_earlier_files(evidence or ())
+    others, recalled = split_recalled(others)
+    return [*others, held, *recalled, *files]
+
+
 async def run_agent_registry(
     body,
     owner,
@@ -4219,6 +4578,8 @@ async def run_agent_registry(
         request.state.tool_artifacts = [row]
         if on_event is not None:
             await on_event("artifact", chat_tools.agent_artifact("host-file", row))
+        # The answer rests on no scan.
+        request.state.pages_note = request.state.whole_note = None
         LOGGER.info("made_file_sent_again owner_id=%s", owner)
         return made_files.sent_again(row)
     about = getattr(getattr(request, "state", None), "made_about", None)
@@ -4231,10 +4592,8 @@ async def run_agent_registry(
             partial(settle_made, body, service, request, (options, turn_options)),
         )
     ):
-        # In place: the route composes the answer from the same options. The earlier files stay
-        # last: what reads them looks there.
-        own, earlier = split_earlier_files(options.get("evidence") or ())
-        options["evidence"] = [*own, held, *earlier]
+        # In place: the route composes the answer from the same options.
+        options["evidence"] = with_made_file(options.get("evidence"), held)
         about = held
     else:
         about = None
@@ -4273,10 +4632,17 @@ async def run_agent_registry(
                     service.inference, latest_user_text(messages), named
                 ),
             )
+    # An earlier PDF is not a file to edit: unnamed, it does not keep the text of the chat from
+    # going into a file word for word.
+    works_on = [
+        item
+        for item in file_inputs
+        if file_suffix(item.name) != "pdf" or names_file(latest or "", item.name)
+    ]
     if (
         creation.documents
         and creation.requested <= {"doc.create_docx"}
-        and not (editing or file_inputs or wish or about or body.attachments)
+        and not (editing or works_on or wish or about or body.attachments)
         and request is not None
     ):
         sent = await chat_text_file.made(
@@ -4285,9 +4651,11 @@ async def run_agent_registry(
             service.inference,
             latest_user_text(messages),
             previous_offer(messages),
+            [item.name for item in (*earlier_files(body), *earlier_pictures(body))],
         )
         if sent is not None:
             request.state.tool_artifacts = list(sent.artifacts)
+            request.state.pages_note = request.state.whole_note = None
             if on_event is not None:
                 await on_event(
                     "artifact",
@@ -4431,6 +4799,9 @@ async def run_agent_registry(
         # ADR-222 §12.2: the inputs of the host's output names (files layout only).
         **file_naming,
     )
+    # The host looked in all their pages for what the message names (ADR-254 §2).
+    if looked := getattr(getattr(request, "state", None), "pages_searched", None):
+        registry.searched_files |= looked
     # A summary holding earlier assistant output is model text: a memory save in this turn
     # becomes a proposal, as after any outside read (ADR-208 §3.5).
     summary = summary_of(options.get("compact"))
@@ -4444,10 +4815,9 @@ async def run_agent_registry(
         registry.note_external_read("skill")
     # The selected skill (options["skill"]) stays: the agent step composes it as a chat turn
     # does.
-    own, earlier = split_earlier_files(agent_evidence(body))
     options = {
         **options,
-        "attachments": [*own, *([about] if about else ()), *earlier],
+        "attachments": with_made_file(agent_evidence(body), about),
     }
     if file_inputs:
         # ADR-222 §12.6 INJ-4: the files task note closes every agent step.
@@ -4472,8 +4842,9 @@ async def run_agent_registry(
             options["host_outline"] = spelled_outline(outline, latest)
 
     seen_files = {}
-    if earlier_files(body):
-        # Filled by each step with how much of the earlier files it had to read (ADR-252).
+    if earlier_files(body) or body._old_chats:
+        # Filled by each step with how much of the earlier files it had to read (ADR-252) and
+        # whether it read the other conversations (ADR-255).
         options["earlier_seen"] = seen_files
 
     async def request_approval(tool, args):
@@ -4507,9 +4878,12 @@ async def run_agent_registry(
 
     async def look_up(text):
         """The words to search for before the model answers, or None (ADR-246 §9)."""
-        found = await request_intent.look_up(
-            service.inference, text, previous_user_text(messages)
-        )
+        if text in body._looked_up:
+            found = body._looked_up[text]
+        else:
+            found = await request_intent.look_up(
+                service.inference, text, previous_user_text(messages)
+            )
         if found is None:
             return None
         search_topics.NEEDED.set([(found.kind, found.query)])
@@ -4528,14 +4902,15 @@ async def run_agent_registry(
         )
 
     selected = rag_scope(request, owner, body)
-    # With files, pictures, a project or a connected app the answer may lie in the user's own
-    # material, so the model chooses; a turn with nothing to ask is not asked about.
+    # With files, pictures, other conversations, a project or a connected app the answer may lie
+    # in the user's own material, so the model chooses; a turn with nothing to ask is not asked about.
     own_material = (
         body.attachments
         or inputs
         or earlier_pictures(body)
         or about
         or earlier_files(body)
+        or body._old_chats
         or selected
         or workspace_run is not None
         or mcp_names
@@ -4593,6 +4968,14 @@ async def run_agent_registry(
         latest_user_text(messages),
         previous_user_text(messages),
     )
+    if getattr(getattr(request, "state", None), "pages_need", None) == "none":
+        # CORE said so already of this very message: the same is not asked about the files of
+        # earlier messages once the draft is there.
+        cut_check.needs |= {
+            item.place: "not_used"
+            for item in cut_files.turn_files(options["attachments"])
+            if item.place[0] == "earlier"
+        }
 
     async def read_first(text):
         """The reads of the selected files to run before the model answers (ADR-251)."""
@@ -4613,7 +4996,8 @@ async def run_agent_registry(
         timeout=AGENT_SECONDS
         + registry.creation_seconds()
         + getattr(registry, "code_seconds", lambda: 0)(),
-        incomplete=(IncompleteCompletion,),
+        # So does one for which CORE had no room in time (ADR-258).
+        incomplete=(IncompleteCompletion, httpx.PoolTimeout),
         approval=request_approval,
         song_check=song_check,
         look_up=look_up if asks else None,
@@ -4685,8 +5069,17 @@ async def run_agent_registry(
             on_event=publish_event,
             **options,
         )
+        cause = getattr(result, "cause", None)
+        if (
+            cause is not None
+            and core_pool.no_room(cause)
+            and not any(item.state in ANSWER_STATES for item in result.observations)
+        ):
+            # Nothing was done yet: the user is told to try again.
+            raise cause
         result.opened_files = frozenset(getattr(registry, "opened_files", ()))
         result.searched_files = frozenset(getattr(registry, "searched_files", ()))
+        result.recalled = seen_files.pop("recalled", False)
         if set(seen_files.get("shown") or ()) - {"all"}:
             # The state is the one of the answer the user gets.
             await cut_check.judge(
@@ -4699,6 +5092,11 @@ async def run_agent_registry(
         linkless = answer_without_made_up_links(result, messages)
         if linkless is not None:
             result.answer = linkless
+        shown = getattr(result, "answer", None) or ""
+        nameless = without_file_ids(shown, "\n".join(raw_user_texts(messages)))
+        if nameless is not None:
+            LOGGER.info("answer_file_id_removed")
+            result.answer = nameless
         own_terms = answer_for_unaccented(result, messages)
         if own_terms is not None:
             result.answer = own_terms
@@ -4777,7 +5175,18 @@ async def run_agent_registry(
         result.edit_expected = getattr(registry, "edit_expected", False) is True
         if file_inputs:
             result.edit_source = registry.edit_source()
+        if request and result.edit_expected and getattr(result, "artifacts", None):
+            # A finished edit is not to be asked for again once its pictures are read. A scan
+            # it took its content from is another matter.
+            about = getattr(request.state, "pages_about", None) or set()
+            if about <= {getattr(result, "edit_source", None)}:
+                request.state.pages_note = None
         result.edit_dropped = bool(file_inputs) and edit_choices.dropped(messages)
+        # The status line of a file turn belongs under an answer to a request for a file. A
+        # word for drawing alone ("hạn nộp bản vẽ") may be no such request.
+        picture_only = creation.requested == {"image.generate"} and not getattr(
+            result, "artifacts", None
+        )
         # The status line of a file turn belongs under an answer to a request for a file. "How
         # much must I pay by" has a word of an edit: CORE says whether one is meant.
         if (
@@ -4789,7 +5198,16 @@ async def run_agent_registry(
         ):
             result.edit_expected = False
         result.file_asked = (
-            creating
+            (
+                creating
+                and not (
+                    picture_only
+                    and await request_intent.wants_picture(
+                        service.inference, latest, previous_offer(messages)
+                    )
+                    is False
+                )
+            )
             or resumed is not None
             or command is not None
             or result.edit_expected
@@ -5120,6 +5538,11 @@ WINDOW_FULL_NOTE = (
     "turn. Only what a tool result says was looked up, made, changed or sent; when the user "
     "asked for more than that, say that it was not done because the message is too long."
 )
+# The answer after the loop has a place for so many results only.
+LEFT_OUT_NOTE = (
+    "\n[Host] {count} older tool results of this turn have no room here ({tools}). Say that "
+    "they were not used when the answer needs them."
+)
 # Added by the host to the answer of a turn whose message left no room for any tool.
 WITHOUT_TOOLS_ANSWER = (
     "**Lưu ý:** tin nhắn này quá dài nên lượt này không dùng được công cụ nào: chưa tra cứu, "
@@ -5181,10 +5604,12 @@ def agent_answer_options(turn, agent):
     then older results in the slots left. The composer fits blocks in list order, so large
     attachments can never push out the latest result; when it does not fit, the answer takes a
     smaller level and then a shorter result. The block of earlier files comes last: it is the
-    first to give way and is never ``wanted`` (ADR-252).
+    first to give way and is never ``wanted`` (ADR-252). Neither are the words of earlier
+    conversations before it (ADR-255).
     """
     note = {"note": WINDOW_FULL_NOTE} if getattr(agent, "window_full", False) else {}
     others, files = split_earlier_files(turn.get("evidence") or ())
+    others, recalled = split_recalled(others)
     attachments, pictures = split_earlier_pictures(others)
     plain = turn
     if getattr(agent, "exit", "answer") != "answer":
@@ -5204,6 +5629,11 @@ def agent_answer_options(turn, agent):
     room = RESULT_SLOTS - len(attachments)
     room = room if room > 0 else RESULT_SLOTS
     kept = results[-room:]
+    if left := results[:-room]:
+        tools = ", ".join(dict.fromkeys(item.tool for item in left))
+        told = note.get("note", "") + LEFT_OUT_NOTE.format(count=len(left), tools=tools)
+        note = {"note": told}
+        LOGGER.info("product_agent_results_left_out count=%d", len(left))
     evidence = [
         observation_evidence(kept[-1]),
         *attachments,
@@ -5211,7 +5641,7 @@ def agent_answer_options(turn, agent):
     ]
     # Earlier pictures come last: they may not matter to this question, the results do.
     evidence.extend(pictures[: max(room - len(kept), 0)])
-    evidence.extend(files)
+    evidence.extend([*recalled, *files])
     named = dict(zip(turn.get("evidence") or (), turn.get("attachments") or ()))
     if named:
         turn = {**turn, "attachments": [named.get(raw, raw) for raw in evidence]}
@@ -5405,6 +5835,39 @@ def tool_turn(body, request, service, owner=None):
     return call, tools
 
 
+def reads_pages(call):
+    """Whether a turn answers from its files: a plain message, or a command that writes a file."""
+    return call is None or call.name in chat_tools.CREATION_TOOLS
+
+
+async def read_pages(request, owner, service, body, turn, call, patient=False):
+    """Read the scanned pages the turn needs and yield status frames, then the request to answer.
+
+    ``turn`` and ``call`` get the present text of the files. The caller holds the admission. A
+    ``patient`` caller shows the frames, so long files may take minutes (ADR-256); such a turn
+    lets others go first between two parts, and must release nothing while ``core_left``.
+    """
+    from apps.harness.turn_pages import AskedPages
+    from apps.harness.whole_files import TABLE_RULE
+
+    reading = AskedPages(request, owner, service, body, patient=patient)
+    async with contextlib.aclosing(reading.frames()) as frames:
+        async for frame in frames:
+            yield frame
+    request.state.pages_note, request.state.pages_about = reading.note, reading.about
+    request.state.pages_searched = reading.searched
+    # "none": the message can be answered without its files (turn_pages.NEEDS).
+    request.state.pages_need = getattr(reading, "need", None)
+    request.state.whole_note = reading.whole_note
+    if reading.body is not body:
+        turn.update(evidence_options(reading.body))
+        if call is not None:
+            call.evidence = tuple(turn_evidence(reading.body))
+    if "\n| --- |" in reading.whole_note:
+        add_rules(turn, [TABLE_RULE])
+    yield reading.body
+
+
 def with_tool_evidence(options, outcome):
     """Put the tool result in the first evidence slot, ahead of the turn's attachments.
 
@@ -5419,25 +5882,107 @@ def with_tool_evidence(options, outcome):
     }
 
 
-def admission_holder(request):
-    """Name what holds the CORE slot for the waiting status frame."""
+def admission_holder(request, admission):
+    """Name what every place of CORE is held by, for the waiting status frame."""
     tools = getattr(request.app.state, "chat_tools", None)
-    return "tool" if tools is not None and tools.current else "inference"
+    running = 0 if tools is None else tools.running.total()
+    return "tool" if running >= admission.places else "inference"
 
 
-async def slot_frames(request, admission, seconds):
-    """Queue a stream for the CORE slot, telling its place; the slot is held once this ends.
+async def slot_frames(request, admission, seconds, owner):
+    """Queue a stream for a place of CORE, telling its position; it has one once this ends.
 
-    The caller closes it (``aclosing``), which gives the place back. TimeoutError when the
-    slot stays taken for ``seconds``.
+    The caller closes it (``aclosing``), which gives the position back. TimeoutError when no
+    place comes within ``seconds``.
     """
     if admission.locked():
-        yield chat_tools.status_frame(admission_holder(request))
+        yield chat_tools.status_frame(admission_holder(request, admission))
     async with contextlib.aclosing(
-        admission.queue(seconds, QUEUE_FRAME_SECONDS)
+        admission.queue(seconds, QUEUE_FRAME_SECONDS, owner)
     ) as places:
         async for ahead in places:
             yield chat_tools.queued_frame(ahead)
+
+
+async def never_silent(frames, admission):
+    """The frames of a stream, and what its turn waits for while none comes (ADR-258).
+
+    With several places a model call may first wait for room in the memory they share, and a
+    picture for the one before it. Tunnels cut a stream that is silent for about 100 s, so
+    after QUEUE_FRAME_SECONDS there is at least a comment, which clients leave out.
+    """
+    if admission.places == 1:
+        async with contextlib.aclosing(frames) as chunks:
+            async for chunk in chunks:
+                yield chunk
+        return
+    turn, queue = {"waits": None}, asyncio.Queue()
+
+    async def read():
+        """Run the whole stream in one task, whose model calls and tools fill in ``turn``."""
+        core_pool.TURN.set(turn)
+        async with contextlib.aclosing(frames) as chunks:
+            async for chunk in chunks:
+                queue.put_nowait(chunk)
+
+    task = asyncio.create_task(read())
+    task.add_done_callback(lambda _: queue.put_nowait(AGENT_EVENTS_END))
+    now = asyncio.get_running_loop().time
+    # ``said`` is what the client was last told of, ``begun`` when the wait of now was first seen.
+    since, said, begun = now(), None, None
+    try:
+        while True:
+            try:
+                async with asyncio.timeout(SILENCE_LOOK_SECONDS):
+                    frame = await queue.get()
+            except TimeoutError:
+                waits, late = turn["waits"], now() - since >= QUEUE_FRAME_SECONDS
+                begun = None if waits is None else begun or now()
+                # Told by the length of the wait itself: the loop's own frames come as often.
+                new = waits not in (None, said) and (
+                    waits == "media" or now() - begun >= QUEUE_FRAME_SECONDS
+                )
+                if waits is None and said is not None:
+                    frame = chat_tools.queued_frame(0)
+                elif waits is not None and (late or new):
+                    frame = chat_tools.status_frame(waits)
+                elif late:
+                    frame = b": waiting\n\n"
+                else:
+                    continue
+                since, said = now(), waits
+                yield frame
+                continue
+            if frame is AGENT_EVENTS_END:
+                break
+            if said is not None and turn["waits"] is None:
+                said = None
+                yield chat_tools.queued_frame(0)
+            since = now()
+            yield frame
+        task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            # The turn gives its place back before this ends, also while this is cancelled.
+            with anyio.CancelScope(shield=True):
+                await asyncio.wait({task})
+        if not task.cancelled():
+            task.exception()
+
+
+async def room_for_answer(service, bound=None):
+    """Wait until the memory of CORE has room for a usual answer, before its clock starts.
+
+    ``bound`` is the running limit of the turn: this wait takes nothing from it.
+    """
+    now = asyncio.get_running_loop().time
+    since, ends = now(), None if bound is None else bound.when()
+    if bound is not None:
+        bound.reschedule(None)
+    await core_pool.room(service.inference, core_pool.WRITING_TOKENS)
+    if bound is not None:
+        bound.reschedule(ends + now() - since)
 
 
 def authorize_skill(service, owner, body, installed):
@@ -5458,9 +6003,11 @@ async def chat(body: ChatInput, request: Request):
     """Complete CLI chat under the same CORE admission and context policy as specialist runs."""
     if body.stream:
         return await chat_stream(body, request)
+    clock = TurnClock()
+    clock.start()
     owner, service = await owner_service(request)
     require_current_binding()
-    await ready_files(request, owner, body)
+    body = await ready_files(request, owner, body)
     options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service, owner)
     await queue_project_index(request, owner, body)
@@ -5476,6 +6023,7 @@ async def chat(body: ChatInput, request: Request):
         reply = await answer_chat(
             body, request, owner, service, options, installed, call, tools, seconds
         )
+        clock.spoke()
     except (ContextError, HarnessError, SkillError) as error:
         stored = getattr(request.state, "tool_artifacts", None)
         if stored:
@@ -5495,6 +6043,9 @@ async def chat(body: ChatInput, request: Request):
             # The song is made and kept; its lyrics are nowhere but in this answer.
             return dict(result=host_completion(shown), context={}, artifacts=stored)
         raise
+    finally:
+        # The whole answer comes at once.
+        clock.log(owner, "chat")
     # The admission is released here; the extractor never delays this reply.
     schedule_memory(
         request,
@@ -5515,12 +6066,12 @@ async def answer_chat(
     The wait for the CORE slot has its own ADMISSION_SECONDS bound and ends as
     inference_busy, as on /chat/stream; the turn's ``seconds`` start once the slot is held,
     so a long wait never eats the answer's time. The CLI waits for ADMISSION_SECONDS plus
-    that bound plus its slack (apps/cli/tools.py).
+    that bound plus its slack (apps/cli/tools.py). Scanned pages read for the turn take none of it.
     """
     outcome = None
     try:
         async with asyncio.timeout(ADMISSION_SECONDS):
-            await service.admission.acquire()
+            await service.admission.acquire(owner)
     except TimeoutError:
         LOGGER.warning("product_operation_denied code=inference_busy")
         raise HarnessError("inference_busy", 503) from None
@@ -5530,6 +6081,7 @@ async def answer_chat(
                 turn = with_host_clock(options)
                 if call is None:
                     await settle_courtesy(body, service, turn)
+                    await recall_chats(body, request, owner, service, turn)
                 wanted = await pictures_to_look_at(body, service, request, call)
                 if wanted:
                     asked = body
@@ -5537,10 +6089,22 @@ async def answer_chat(
                     turn.update(evidence_options(body))
                     if body is not asked:
                         turn = picture_look.with_rule(turn)
+                if reads_pages(call):
+                    # Reading has a bound of its own; the answer keeps the whole of its time.
+                    clock = asyncio.get_running_loop().time
+                    left = bound.when() - clock()
+                    bound.reschedule(None)
+                    async with contextlib.aclosing(
+                        read_pages(request, owner, service, body, turn, call)
+                    ) as frames:
+                        async for frame in frames:
+                            body = body if isinstance(frame, bytes) else frame
+                    bound.reschedule(clock() + left)
                 began = time.monotonic()
                 await settle_orders(body, service, request, turn, call)
                 # The check has its own limit and takes nothing from the time of the answer.
                 bound.reschedule(bound.when() + time.monotonic() - began)
+                await room_for_answer(service, bound)
                 if agent_turn(service, body, call):
                     authorize_skill(service, owner, body, installed)
                     agent = await run_agent(
@@ -5553,6 +6117,8 @@ async def answer_chat(
                     plan = file_turn_plan(agent)
                     fixed = plan[1] if plan is not None else None
                     direct = loop_wrote_answer(agent)
+                    if not direct and fixed is None:
+                        await room_for_answer(service, bound)
                     final = (
                         None
                         if direct or fixed is not None
@@ -5565,12 +6131,17 @@ async def answer_chat(
                     if fixed is not None:
                         result, context = host_completion(fixed[0]), {}
                     elif direct:
-                        result, context = loop_completion(agent), {}
-                    else:
-                        result, context = await service.inference.complete(
-                            [message.model_dump() for message in body.messages],
-                            **final,
+                        result, context = (
+                            loop_completion(agent),
+                            {"recalled": getattr(agent, "recalled", False)},
                         )
+                    else:
+                        if cut_by_loop(body, agent):
+                            result, context = cut_completion(agent.answer), {}
+                        else:
+                            result, context = await completed_or_cut(
+                                service, body, final
+                            )
                         result = await clean_completion(
                             service, body, final, result, nothing_run(agent)
                         )
@@ -5584,6 +6155,17 @@ async def answer_chat(
                                     completion_text(result), *sources
                                 ),
                             )
+                        said = "\n".join(
+                            raw_user_texts(
+                                [message.model_dump() for message in body.messages]
+                            )
+                        )
+                        shown = without_file_ids(completion_text(result), said)
+                        if shown is not None:
+                            result = with_completion_text(result, shown)
+                        result = with_host_addition(
+                            result, closing_lines(agent, completion_text(result))
+                        )
                     host_event = None
                     if fixed is not None:
                         notice = None
@@ -5631,8 +6213,9 @@ async def answer_chat(
                     if events:
                         reply["memory_events"] = events
                     request.state.agent_result = agent
-                    return reply
+                    return with_cut_code(reply)
                 if call is not None:
+                    turn_clock.stepped()
                     outcome = await tools.run(owner, call, run_id=uuid4())
                     if outcome.failed:
                         raise HarnessError(outcome.code, outcome.status)
@@ -5648,16 +6231,13 @@ async def answer_chat(
                 else:
                     turn = with_summary_deadline(turn, bound.when())
                     authorize_skill(service, owner, body, installed)
-                    result, context = await service.inference.complete(
-                        [message.model_dump() for message in body.messages],
-                        **turn,
-                    )
+                    result, context = await completed_or_cut(service, body, turn)
                     result = await clean_completion(service, body, turn, result)
                     context = with_earlier_unread(context, body)
                 result = with_host_addition(result, host_addition(request))
                 authorize_skill(service, owner, body, installed)
             finally:
-                service.admission.release()
+                service.admission.release(owner)
     except (ContextError, SpecialLiteralsStale, SkillError, HarnessError):
         raise
     except TimeoutError:
@@ -5684,6 +6264,8 @@ async def answer_chat(
             type(error).__name__,
             unverified_finish_reason(error),
         )
+        if core_pool.no_room(error):
+            raise HarnessError("inference_busy", 503) from None
         raise HarnessError("inference_unavailable", 502) from None
     LOGGER.info(
         "product_cli_chat_completed owner_id=%s attachments=%d skill=%s tool=%s",
@@ -5697,7 +6279,7 @@ async def answer_chat(
         reply["tools"] = [outcome.public(0)]
         if outcome.artifacts:
             reply["artifacts"] = outcome.artifacts
-    return reply
+    return with_cut_code(reply)
 
 
 def completion_text(result):
@@ -5721,6 +6303,37 @@ def host_completion(text):
         ],
         "local_assistant": {"status": "PASS", "host_answer": True},
     }
+
+
+def cut_completion(text):
+    """The /chat result of an answer that reached its output limit: what was written of it."""
+    result = host_completion(text)
+    result["choices"][0]["finish_reason"] = "length"
+    result["local_assistant"] = {"status": "INCOMPLETE"}
+    return result
+
+
+def with_cut_code(reply):
+    """The /chat reply, with a finite code when its answer was cut."""
+    choice = (reply["result"].get("choices") or [{}])[0]
+    if choice.get("finish_reason") == "length":
+        reply["code"] = IncompleteCompletion.code
+        LOGGER.warning("product_cli_chat_cut code=%s", reply["code"])
+    return reply
+
+
+async def completed_or_cut(service, body, options):
+    """(result, context) of the answer; one cut at its limit comes back as far as it was written.
+
+    An answer without a word is still an error.
+    """
+    messages = [message.model_dump() for message in body.messages]
+    try:
+        return await service.inference.complete(messages, **options)
+    except IncompleteCompletion as error:
+        if not (error.partial or "").strip():
+            raise
+        return cut_completion(error.partial), {}
 
 
 def with_completion_text(result, text):
@@ -5783,6 +6396,8 @@ def unverified_finish_reason(error):
 ADMISSION_SECONDS = 300
 # A waiting stream repeats its place this often: tunnels cut one that is silent for about 100 s.
 QUEUE_FRAME_SECONDS = 20
+# How soon the page is told that a picture or a song waits for the one before it.
+SILENCE_LOOK_SECONDS = 2
 # A check of the attached files shorter than this shows nothing on the page.
 CHECK_SHOWN_SECONDS = 1
 STREAM_MESSAGES = {
@@ -5840,6 +6455,8 @@ AGENT_STREAM_CODES = frozenset(
         "agent_cancelled",
         "approval_required",
         "agent_unavailable",
+        # A turn that let others go first between the parts of a long file (ADR-256).
+        "inference_busy",
         "tools_not_authorized_for_profile",
         # A memory.remember call or proposal the host could not save or create.
         "approval_unavailable",
@@ -5875,6 +6492,8 @@ def stream_error_code(error, policy, started=False):
         return "skill_operation_denied"
     if isinstance(error, IncompleteCompletion):
         return "incomplete_completion"
+    if core_pool.no_room(error):
+        return "inference_busy"
     if isinstance(error, GatewayError):
         reason = str(error)
         if reason in {"stream_limit", "stream_timeout"}:
@@ -5932,7 +6551,12 @@ def with_agent_decision(chunk, decision):
 
 def with_earlier_told(chunk, body, agent=None):
     """The context frame with the earlier files to tell the user of (ADR-252)."""
-    if not (earlier_files(body) or getattr(agent, "searched_files", None)):
+    if not (
+        earlier_files(body)
+        or body._old_chats is not None
+        or body.earlier_turns
+        or getattr(agent, "searched_files", None)
+    ):
         return chunk
     return with_context(chunk, lambda item: with_earlier_unread(item, body, agent))
 
@@ -5943,13 +6567,22 @@ async def cut_answer(text):
     raise IncompleteCompletion("INCOMPLETE")
 
 
-def answer_source(body, service, final, agent):
-    """The stream of a turn's answer after the loop.
+def cut_by_loop(body, agent):
+    """Whether the cut answer of the loop's step is the answer of the turn.
 
     At level fast the answer request has the same output limit as the step, so writing a cut
     answer again would only make the user wait for the same length twice (ADR-203 §52).
     """
-    if body.preset == "fast" and getattr(agent, "cut_text", False):
+    return (
+        body.preset == "fast"
+        and getattr(agent, "cut_text", False)
+        and bool((agent.answer or "").strip())
+    )
+
+
+def answer_source(body, service, final, agent):
+    """The stream of a turn's answer after the loop."""
+    if cut_by_loop(body, agent):
         return cut_answer(agent.answer)
     messages = [message.model_dump() for message in body.messages]
     return answer_stream(service.inference, messages, final, nothing_run(agent))
@@ -6018,6 +6651,11 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
                 notice = file_notice(agent, agent.answer)
                 if notice is not None:
                     frames += notice_frames(notice)
+            if fixed is None and getattr(agent, "recalled", False) and body._old_chats:
+                # This answer has no context frame; the note under it needs one (ADR-255). Old
+                # pairs of this chat have no note, and an empty frame would hide the numbers of
+                # the last answer that was measured.
+                yield chat_tools.sse({"recalled": True}, event="context")
             for frame in frames:
                 yield frame
             yield chat_tools.sse({"choices": [{"finish_reason": "stop"}]})
@@ -6032,6 +6670,7 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
             )
             yield b"data: [DONE]\n\n"
             return
+        await room_for_answer(service)
         final = with_summary_deadline(agent_answer_options(turn, agent))
         authorize_skill(service, owner, body, installed)
         if plan is not None:
@@ -6081,8 +6720,10 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
                     if notice is not None:
                         for frame in notice_frames(notice):
                             yield frame
-                elif guarded:
+                if chunk != b"data: [DONE]\n\n":
                     written.append(stream_delta_text(chunk))
+                elif added := closing_lines(agent, "".join(written)):
+                    yield host_addition_frame(added)
                 if agent.decision != "answer":
                     # Same marker as /chat: the loop stopped without a finished decision.
                     chunk = with_agent_decision(chunk, agent.decision)
@@ -6109,33 +6750,51 @@ async def agent_frames(body, owner, service, turn, request, installed, holder=No
 
 
 def linkless_frames(stream, agent, messages):
-    """The answer stream without the links the model invented for the turn's file.
+    """The answer stream without ids of files and the links the model invented for the turn's file.
 
     The loop's own answer is cleaned in ``run_agent_registry``; this is the second call that
     writes the answer, for example after a program failed.
     """
     sources = link_sources(agent, messages)
+    said = "\n".join(raw_user_texts(messages))
+    stream = filtered_frames(stream, FileIdStream(said))
     return stream if sources is None else filtered_frames(stream, LinkStream(*sources))
 
 
 async def buffered_answer_frames(stream, agent, facts):
     """Buffer a files-layout answer stream and release it once the host checked it.
 
-    Content deltas are kept; every other frame is held in order. At [DONE] the checked
-    answer goes out as one content delta, then the held frames, the host notice and
-    [DONE]. An error frame drops the buffer, so a half answer is never shown; closing this
-    generator closes ``stream`` (the caller's ``aclosing`` releases admission).
+    Content deltas are kept; every other frame is held in order. At [DONE] the host's lines
+    are added, as on a turn without files, and the checked answer goes out as one content
+    delta, then the held frames, the host notice and [DONE]. An answer that only its output
+    limit cut is checked and shown too before the error goes on. An error frame drops the
+    buffer; closing this generator closes ``stream`` (the caller's ``aclosing`` releases
+    admission).
     """
     written, held = [], []
     async with contextlib.aclosing(stream) as chunks:
-        async for chunk in chunks:
+        while True:
+            try:
+                chunk = await anext(chunks)
+            except StopAsyncIteration:
+                break
+            except IncompleteCompletion:
+                if "".join(written).strip():
+                    decision = guarded_answer(agent, "".join(written), facts)
+                    yield chat_tools.sse(
+                        {"choices": [{"delta": {"content": decision.text}}]}
+                    )
+                raise
             if isinstance(chunk, (bytes, bytearray)) and bytes(chunk).startswith(
                 ERROR_FRAME
             ):
                 yield chunk
                 return
             if chunk == b"data: [DONE]\n\n":
-                decision = guarded_answer(agent, "".join(written), facts)
+                text = "".join(written)
+                if added := closing_lines(agent, text):
+                    text = f"{text.rstrip()}\n\n{added}"
+                decision = guarded_answer(agent, text, facts)
                 yield chat_tools.sse(
                     {"choices": [{"delta": {"content": decision.text}}]}
                 )
@@ -6166,9 +6825,11 @@ async def chat_stream(body: ChatInput, request: Request):
     """Stream one chat turn with the /chat options; [DONE] only after a verified complete answer."""
     if body.stream is False:
         return await chat(body, request)
+
+    clock = TurnClock()
     owner, service = await owner_service(request)
     require_current_binding()
-    await ready_files(request, owner, body)
+    body = await ready_files(request, owner, body)
     options, installed = chat_options(body, owner, service, request)
     call, tools = tool_turn(body, request, service, owner)
     messages = [message.model_dump() for message in body.messages]
@@ -6179,6 +6840,8 @@ async def chat_stream(body: ChatInput, request: Request):
 
         A turn that must wait for the CORE slot first gets ``event: status`` (waiting, and
         whether a tool or an answer holds the slot; then queued, with its place, until 0).
+        A scanned page read for the turn is told by reading_page and read_page frames, a part of
+        a long file by reading_parts; the turn may be queued again between two parts.
         A /tool turn then gets ``event: tool``
         frames (running, then done or failed), ``event: artifact`` for anything the tool
         stored, and only then the model stream; a failed tool ends with the closed error event.
@@ -6190,7 +6853,7 @@ async def chat_stream(body: ChatInput, request: Request):
         try:
             try:
                 async with contextlib.aclosing(
-                    slot_frames(request, service.admission, ADMISSION_SECONDS)
+                    slot_frames(request, service.admission, ADMISSION_SECONDS, owner)
                 ) as waiting:
                     async for frame in waiting:
                         yield frame
@@ -6203,16 +6866,26 @@ async def chat_stream(body: ChatInput, request: Request):
             # Queued only once this turn holds the CORE slot, so the project files' job
             # cannot start in the gap before acquire() and be preempted at once.
             await queue_project_index(request, owner, body)
-            turn = with_host_clock(options)
+            turn, seen = with_host_clock(options), body
             if call is not None:
+                if reads_pages(call):
+                    async with contextlib.aclosing(
+                        read_pages(request, owner, service, seen, turn, call, True)
+                    ) as frames:
+                        async for frame in frames:
+                            if isinstance(frame, bytes):
+                                yield frame
+                            else:
+                                seen = frame
                 async with contextlib.aclosing(
-                    orders_frames(body, service, request, turn, call)
+                    orders_frames(seen, service, request, turn, call)
                 ) as checking:
                     async for frame in checking:
                         yield frame
                 yield chat_tools.tool_frame(call, "running")
+                turn_clock.stepped()
                 outcome = await tools.run(owner, call, run_id=uuid4())
-                await settle_read(outcome, body, service, request, turn)
+                await settle_read(outcome, seen, service, request, turn)
                 yield chat_tools.tool_frame(
                     call, outcome.state, outcome, None if outcome.failed else 0
                 )
@@ -6227,7 +6900,7 @@ async def chat_stream(body: ChatInput, request: Request):
                 turn = with_tool_evidence(turn, outcome)
             else:
                 await settle_courtesy(body, service, turn)
-            seen = body
+                await recall_chats(body, request, owner, service, turn)
             wanted = await pictures_to_look_at(body, service, request, call)
             if wanted:
                 yield chat_tools.looking_frame()
@@ -6238,11 +6911,20 @@ async def chat_stream(body: ChatInput, request: Request):
                     turn = picture_look.with_rule(turn)
             if call is None:
                 async with contextlib.aclosing(
+                    read_pages(request, owner, service, seen, turn, call, True)
+                ) as frames:
+                    async for frame in frames:
+                        if isinstance(frame, bytes):
+                            yield frame
+                        else:
+                            seen = frame
+                async with contextlib.aclosing(
                     orders_frames(seen, service, request, turn)
                 ) as checking:
                     async for frame in checking:
                         yield frame
             authorize_skill(service, owner, body, installed)
+            await room_for_answer(service)
             if agent_turn(service, body, call):
                 # Each step's frames reach the client as the loop closes them; a loop failure
                 # propagates after them to the single error frame below.
@@ -6305,18 +6987,31 @@ async def chat_stream(body: ChatInput, request: Request):
                 yield host_addition_frame(note)
             yield error_frame(code)
         finally:
-            if acquired:
-                service.admission.release()
+            if acquired and not getattr(request.state, "core_left", False):
+                service.admission.release(owner)
             if completed:
                 schedule_memory(
                     request, service, owner, body, call, holder.get("agent")
                 )
 
     return ClosingStreamingResponse(
-        events(),
+        timed_frames(never_silent(events(), service.admission), clock, owner),
         media_type="text/event-stream",
         headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
     )
+
+
+async def timed_frames(frames, clock, owner):
+    """The frames of a stream as they are; its times go into one line of the log."""
+    clock.start()
+    try:
+        async with contextlib.aclosing(frames) as chunks:
+            async for chunk in chunks:
+                if clock.text is None and stream_delta_text(chunk):
+                    clock.spoke()
+                yield chunk
+    finally:
+        clock.log(owner, "stream")
 
 
 def error_frame(code):
@@ -6473,7 +7168,7 @@ async def request_stack_switch(body: StackSwitchInput, request: Request):
         raise stack_switch_refused("switch_unavailable", body.profile)
     if body.profile == service.profile:
         raise stack_switch_refused("profile_already_active", body.profile)
-    if service.admission.locked():
+    if service.admission.in_use():
         raise stack_switch_refused("stack_busy", body.profile)
     gpu_jobs = getattr(request.app.state, "gpu_jobs", None)
     if gpu_jobs is not None:
@@ -6672,7 +7367,7 @@ async def read_clip_wish(body: ClipWishInput, request: Request):
     Nothing is made or stored here. ``clip`` is null for any other message, when this host
     makes no clips, when the model stays busy, and when the question fails.
     """
-    _, service = await owner_service(request)
+    owner, service = await owner_service(request)
     generation = getattr(request.app.state, "generation_jobs", None)
     video = {} if generation is None else video_capability(request.app, generation)
     if not video.get("available"):
@@ -6680,7 +7375,7 @@ async def read_clip_wish(body: ClipWishInput, request: Request):
     talk = bool(video.get("dialogue", {}).get("available"))
     try:
         async with asyncio.timeout(CLIP_WISH_WAIT_SECONDS):
-            await service.admission.acquire()
+            await service.admission.acquire(owner)
     except TimeoutError:
         LOGGER.info("clip_wish_skipped reason=inference_busy")
         return {"clip": None}
@@ -6693,7 +7388,7 @@ async def read_clip_wish(body: ClipWishInput, request: Request):
             bool(video.get("effects")),
         )
     finally:
-        service.admission.release()
+        service.admission.release(owner)
     if wish is None:
         return {"clip": None}
     return {

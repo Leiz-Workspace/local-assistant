@@ -33,6 +33,15 @@ function frame(over = {}) {
   return { id: ID, name: "search", effect: "R", state: "done", arguments: "giá vàng", code: null, bytes: 2048, truncated: false, result: {}, evidence_index: 0, seconds: 1.25, ...over };
 }
 
+test("a long file read part by part says which part, and how long the rest takes when it is known", () => {
+  const part = { state: "reading_parts", name: "hop-dong.pdf", unit: "trang", first: 21, last: 34, done: 2, total: 14, left: 130 };
+  assert.equal(waitingText(part), "Đang đọc “hop-dong.pdf”: trang 21–34 (phần 3/14), còn khoảng 2 phút…");
+  assert.equal(waitingText({ ...part, left: undefined, last: 21 }), "Đang đọc “hop-dong.pdf”: trang 21 (phần 3/14)…");
+  // A file that is being opened has no parts yet.
+  assert.equal(waitingText({ ...part, unit: "", done: 14, left: 20 }), "Đang đọc “hop-dong.pdf”: phần 14/14, còn chưa đến 1 phút…");
+  assert.equal(waitingText({ state: "reading_parts", name: "hop-dong.pdf" }), "Đang mở “hop-dong.pdf”…");
+});
+
 test("the catalog names every phase 1 server tool once, in menu order", () => {
   assert.deepEqual(TOOL_NAMES, ["search", "fetch", "time", "calc", "read", "kb", "docx", "xlsx", "md", "csv", "pdf", "pptx", "convert", "edit-docx", "music", "image"]);
   assert.deepEqual(TOOL_CATALOG.map((item) => item.name), [...TOOL_NAMES]);
@@ -268,6 +277,15 @@ test("the waiting frame names what holds the model slot", () => {
   assert.equal(waitingText({ state: "queued", ahead: 2 }), "Đang chờ 2 lượt trước…");
   assert.equal(waitingText({ state: "queued", ahead: 0 }), "Aevra đang xử lý…");
   assert.equal(waitingText({ state: "queued" }), "Aevra đang xử lý…");
+  assert.equal(waitingText({ state: "reading_page", page: 57 }), "Đang đọc trang 57…");
+  assert.equal(waitingText({ state: "reading_page", page: 2, unit: "picture" }), "Đang đọc hình 2…");
+  assert.equal(waitingText({ state: "reading_page", page: "<b>" }), "");
+  assert.equal(waitingText({ state: "reading_page", page: 3, pages: [3, 4] }), "Đang đọc trang 3 và 4…");
+  assert.equal(waitingText({ state: "reading_page", page: 3, pages: [3, 4, 5] }), "Đang đọc trang 3, 4 và 5…");
+  assert.equal(waitingText({ state: "reading_page", page: 1, pages: [1, 2], unit: "picture" }), "Đang đọc hình 1 và 2…");
+  assert.equal(waitingText({ state: "reading_page", page: 3, pages: [3, "<b>"] }), "");
+  assert.equal(waitingText({ state: "waiting", holder: "media" }), "Đang chờ máy làm xong ảnh hoặc nhạc của yêu cầu trước…");
+  assert.equal(waitingText({ state: "read_page" }), "");
   assert.equal(waitingText({ state: "done" }), "");
   assert.equal(waitingText(null), "");
 });

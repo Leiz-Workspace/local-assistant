@@ -3,9 +3,12 @@
 A job that pauses CORE (chat and voice) never starts on its own: ``propose`` creates an approval
 request (src/application/services/approvals.py, kind ``gpu_exclusive``) whose text names the job
 kind and the expected CORE downtime, and only ``decide`` with the owner's exact review digest and
-nonce queues it. The queue is FIFO with one job running and at most three waiting. A queued job:
+nonce queues it. The queue is FIFO with one job running and at most three waiting. The owner may
+approve a job for a quiet time instead (ADR-257): it joins the queue once CORE has been left alone
+for fifteen minutes, and gives up after twelve hours. Until then it takes no place of the queue from
+other people. A queued job:
 
-1. waits (bounded) for the harness CORE slot, so no chat turn is cut in half;
+1. waits (bounded) for every place of the harness in CORE, so no chat turn is cut in half;
 2. fails with the guard's code, before chat is touched, while any stack's measurement lock
    (benchmarks/measurement_lock.py, #245) is live, foreign or unreadable, or cannot be checked;
 3. takes the exclusive GPU lease, which refuses while voice is resident, inference runs or an
@@ -23,6 +26,7 @@ Only labels, counts and codes are logged; job inputs never pass through this mod
 """
 
 import asyncio
+import contextlib
 import itertools
 import logging
 import math
@@ -31,6 +35,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from apps.harness import gpu_broker
+from apps.harness.core_pool import PLACES
 from apps.harness.service import CorePausedError, HarnessError
 from src.application.services.approvals import ApprovalError, ApprovalStore
 from src.application.services.gpu_admission import (
@@ -64,8 +69,10 @@ ACTIVE = frozenset({"queued", "pausing", "running", "resuming"})
 MAX_OPEN = 4
 MAX_ROWS = 16
 LISTED = 8
-# A queued job waits at most this long for the harness CORE slot (as GenerationJobs does).
-ADMISSION_SECONDS = 120
+# A queued job waits at most this long until every place of CORE is empty: four turns take longer
+# to end than one. Nobody who comes later passes it, so it gives up before a chat that stands
+# behind it does (routes.ADMISSION_SECONDS).
+ADMISSION_SECONDS = 120 if PLACES == 1 else 240
 # The host handler takes request.json within seconds; still queued after this, it is not running.
 PICKUP_SECONDS = 60
 # Upper bounds of the host's own steps: llama-pause (stop 30 s, release check 60 s, refusals)
@@ -77,6 +84,9 @@ CANCEL_GRACE_SECONDS = 120
 # Shown to the owner as CORE's restart time until ADR-228 §8 measures it on the real host.
 RESUME_ESTIMATE_SECONDS = 180
 POLL_SECONDS = 1.0
+# A job for a quiet time: so long nobody may have used CORE, so often that is looked at, and so
+# long the job waits for it.
+QUIET_SECONDS, QUIET_LOOK_SECONDS, QUIET_LIMIT_SECONDS = 900, 5.0, 43200
 
 
 def utc_text(seconds):
@@ -132,13 +142,15 @@ class ExclusiveGpuJobs:
         wall=time.time,
         sleep=asyncio.sleep,
         poll_seconds=POLL_SECONDS,
+        give_way=contextlib.nullcontext,
     ):
         """Bind the CORE slot, the GPU admission and the broker paths; nothing is started here.
 
         ``catalog`` is the workspace catalog the approval store checks owners against; None
         leaves every proposal refused with approval_unavailable. ``measurement_root`` is the
         guard's state root (gpu_broker.measurement_root); None fails every approved job with
-        measurement_lock_unverified before chat is paused.
+        measurement_lock_unverified before chat is paused. ``give_way()``
+        (RecordingJobs.give_way) keeps the speech model off the GPU while a job has it.
         """
         if stack not in gpu_broker.STACKS:
             raise ValueError("stack")
@@ -148,7 +160,7 @@ class ExclusiveGpuJobs:
         self.directory, self.root = directory, root
         self.measurement_root = measurement_root
         self.clock, self.wall, self.sleep = clock, wall, sleep
-        self.poll_seconds = poll_seconds
+        self.poll_seconds, self.give_way = poll_seconds, give_way
         self.rows, self.tasks = {}, {}
         self.counter = itertools.count()
         self.queue = asyncio.Lock()
@@ -181,6 +193,8 @@ class ExclusiveGpuJobs:
         )
         if row["state"] == "awaiting_approval":
             view["approval_id"] = row["approval_id"]
+        if row["quiet"]:
+            view["quiet"] = True
         return view
 
     def row(self, owner, job_id):
@@ -203,9 +217,9 @@ class ExclusiveGpuJobs:
         return [self.public(row) for row in rows[:LISTED]]
 
     def running(self):
-        """The job that holds or is about to hold the GPU, or None."""
+        """The job that holds or is about to hold the GPU, or None; one waiting for quiet is none."""
         for row in self.rows.values():
-            if row["state"] in ACTIVE:
+            if row["state"] in ACTIVE and not row["quiet"]:
                 return row
         return None
 
@@ -272,7 +286,12 @@ class ExclusiveGpuJobs:
         workspace = self.workspace_for(owner)
         for row in self.rows.values():
             self.expire(row)
-        if sum(row["state"] not in TERMINAL for row in self.rows.values()) >= MAX_OPEN:
+        waiting = [row for row in self.rows.values() if row["state"] not in TERMINAL]
+        # A job that waits for a quiet time holds up only its owner.
+        if MAX_OPEN <= max(
+            sum(not row["quiet"] for row in waiting),
+            sum(row["owner"] == owner for row in waiting),
+        ):
             raise HarnessError("gpu_job_capacity", 429)
         return workspace
 
@@ -347,6 +366,9 @@ class ExclusiveGpuJobs:
             collect=collect,
             failed=failed,
             cancel=False,
+            # Whether it waits for a quiet time now, and since when, for a job approved like that.
+            quiet=False,
+            quiet_since=None,
         )
         LOGGER.info(
             "gpu_job_proposed job_id=%s kind=%s eta_s=%d", job_id, job_kind, eta_seconds
@@ -383,8 +405,11 @@ class ExclusiveGpuJobs:
             remaining_seconds=review["remaining_seconds"],
         )
 
-    def decide(self, owner, job_id, decision, scope_digest, review_nonce):
-        """Apply the owner's decision; an approval is consumed at once and queues the job."""
+    def decide(self, owner, job_id, decision, scope_digest, review_nonce, when="now"):
+        """Apply the owner's decision; an approval is consumed at once and queues the job.
+
+        ``when`` "quiet" lets the approved job wait until nobody has used CORE for a while.
+        """
         row = self.row(owner, job_id)
         if row["state"] != "awaiting_approval":
             raise HarnessError("gpu_job_state_conflict", 409)
@@ -408,8 +433,24 @@ class ExclusiveGpuJobs:
             self.expire(row)
             raise HarnessError(error.code, error.status_code) from None
         row["state"] = "queued"
-        LOGGER.info("gpu_job_approved job_id=%s kind=%s", row["id"], row["job_kind"])
+        if when == "quiet":
+            row.update(quiet=True, quiet_since=self.clock())
+        LOGGER.info(
+            "gpu_job_approved job_id=%s kind=%s when=%s",
+            row["id"],
+            row["job_kind"],
+            when,
+        )
         self.tasks[row["id"]] = asyncio.create_task(self.run(row))
+        return self.public(row)
+
+    def start_now(self, owner, job_id):
+        """Put a job that waits for a quiet time into the queue at once."""
+        row = self.row(owner, job_id)
+        if row["state"] != "queued" or not row["quiet"]:
+            raise HarnessError("gpu_job_state_conflict", 409)
+        row.update(quiet=False, quiet_since=None)
+        LOGGER.info("gpu_job_started_now job_id=%s", row["id"])
         return self.public(row)
 
     # -- cancel -------------------------------------------------------------------------------
@@ -476,11 +517,15 @@ class ExclusiveGpuJobs:
     async def run(self, row):
         """One job's whole life after approval: FIFO turn, CORE slot, lease, broker."""
         try:
-            async with self.queue:
-                if self.closed:
-                    self.finish(row, "cancelled", "gpu_jobs_closed")
+            while row["state"] not in TERMINAL:
+                await self.quiet_time(row)
+                if row["state"] in TERMINAL:
                     return
-                await self.execute(row)
+                async with self.queue:
+                    if self.closed:
+                        self.finish(row, "cancelled", "gpu_jobs_closed")
+                        return
+                    await self.execute(row)
         except asyncio.CancelledError:
             self.finish(row, "cancelled", None if row["cancel"] else "gpu_jobs_closed")
             raise
@@ -488,39 +533,74 @@ class ExclusiveGpuJobs:
             LOGGER.exception("gpu_job_error job_id=%s", row["id"])
             self.finish(row, "failed", "gpu_job_failed")
 
+    async def quiet_time(self, row):
+        """Return once a job for a quiet time may begin; it fails when there is none for hours."""
+        while row["quiet"]:
+            now = self.clock()
+            if now - row["quiet_since"] >= QUIET_LIMIT_SECONDS:
+                self.finish(row, "failed", "gpu_job_never_quiet")
+                return
+            used = max(self.admission.last_foreground, row["quiet_since"])
+            if (
+                now - used >= QUIET_SECONDS
+                and not self.admission.in_use()
+                and self.admission.paused() is None
+                and self.running() is None
+                and not self.gpu.poisoned
+                and self.gpu.residency is None
+                and gpu_broker.measurement_refusal(self.measurement_root) is None
+            ):
+                row["quiet"] = False
+                LOGGER.info("gpu_job_quiet_time job_id=%s", row["id"])
+                return
+            await self.sleep(QUIET_LOOK_SECONDS)
+
+    def refuse(self, row, code):
+        """End a job that cannot begin now; one for a quiet time waits for the next instead."""
+        if row["quiet_since"] is None:
+            self.finish(row, "failed", code)
+            return
+        LOGGER.info("gpu_job_quiet_again job_id=%s code=%s", row["id"], code)
+        row["quiet"] = True
+
     async def execute(self, row):
-        """Hold the CORE slot and the exclusive lease around the broker exchange."""
+        """Hold every place of CORE and the exclusive lease around the broker exchange."""
         try:
             async with asyncio.timeout(ADMISSION_SECONDS):
-                await self.admission.acquire()
+                await self.admission.acquire(whole=True)
         except TimeoutError:
-            self.finish(row, "failed", "gpu_job_admission_timeout")
+            self.refuse(row, "gpu_job_admission_timeout")
             return
         except CorePausedError:
             # Another pause (an operator's, or a record left by a failed resume) is in place.
-            self.finish(row, "failed", "core_paused")
+            self.refuse(row, "core_paused")
             return
         try:
-            # The lease below fails chat fast at once, long before the host's llama-pause checks
-            # the measurement lock; a registered run must not lose a single case to that window.
-            refusal = gpu_broker.measurement_refusal(self.measurement_root)
-            if refusal is not None:
-                LOGGER.warning("gpu_job_refused job_id=%s code=%s", row["id"], refusal)
-                self.finish(row, "failed", refusal)
-                return
-            try:
-                lease = self.gpu.acquire_exclusive(
-                    row["id"], eta_seconds=row["eta_seconds"]
-                )
-            except AdmissionBusy as error:
-                self.finish(row, "failed", error_code(error))
-                return
-            try:
-                await self.broker(row, lease)
-            finally:
-                self.gpu.release_lease(lease)
+            async with self.give_way():
+                await self.alone(row)
         finally:
-            self.admission.release()
+            self.admission.release(whole=True)
+
+    async def alone(self, row):
+        """Take the exclusive lease and run the job; the caller holds the CORE slot."""
+        # The lease below fails chat fast at once, long before the host's llama-pause checks
+        # the measurement lock; a registered run must not lose a single case to that window.
+        refusal = gpu_broker.measurement_refusal(self.measurement_root)
+        if refusal is not None:
+            LOGGER.warning("gpu_job_refused job_id=%s code=%s", row["id"], refusal)
+            self.refuse(row, refusal)
+            return
+        try:
+            lease = self.gpu.acquire_exclusive(
+                row["id"], eta_seconds=row["eta_seconds"]
+            )
+        except AdmissionBusy as error:
+            self.refuse(row, error_code(error))
+            return
+        try:
+            await self.broker(row, lease)
+        finally:
+            self.gpu.release_lease(lease)
 
     async def broker(self, row, lease):
         """Create the job directory, publish the request and follow the host to a final state."""

@@ -34,6 +34,53 @@ export function attachedBytes(attachments) {
   return attachments.reduce((sum, attachment) => sum + evidenceBytes(attachment.name, attachment.content), 0);
 }
 
+// Quotes and line breaks grow when a request is written: files that fill the bytes the server counts then
+// still leave a request (MAX_BYTES of history.js) room for the message and its instructions.
+const MAX_WRITTEN_BYTES = 210000;
+
+/** What one attachment takes of MAX_ATTACHMENTS_TOTAL: its evidence bytes, or its share of the request when that is larger. */
+function attachmentSize({ name, content }) {
+  const written = encoder.encode(JSON.stringify({ name, content })).length + 1;
+  return Math.max(evidenceBytes(name, content), Math.ceil(written * (MAX_ATTACHMENTS_TOTAL / MAX_WRITTEN_BYTES)));
+}
+
+/** The start of a file that takes at most `room`, cut on a line or else a word in its second half. */
+function startOfAttachment(attachment, room) {
+  const { name, content } = attachment;
+  let low = 0;
+  let high = content.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (attachmentSize({ name, content: content.slice(0, middle) }) <= room) low = middle;
+    else high = middle - 1;
+  }
+  const mark = ["\n", " "].map((sign) => content.lastIndexOf(sign, low)).find((place) => place > 0 && place >= low / 2);
+  // Never half an emoji, nor a letter without the marks that follow it.
+  while (!mark && low > 0 && /^(?:\p{M}|[\uDC00-\uDFFF])/u.test(content.slice(low, low + 1))) low -= 1;
+  return { ...attachment, content: content.slice(0, mark || low), truncated: true };
+}
+
+/**
+ * The attachments as one question carries them. While they fit together they go as they are; else the short
+ * ones go whole and every long one gives its start, an equal share each, marked `truncated`: the server finds
+ * the rest by the file's id. No file is left out.
+ */
+export function fitAttachments(attachments) {
+  const sizes = attachments.map(attachmentSize);
+  let left = MAX_ATTACHMENTS_TOTAL;
+  if (sizes.reduce((sum, size) => sum + size, 0) <= left) return attachments;
+  let share = 0;
+  for (const [done, size] of [...sizes].sort((one, other) => one - other).entries()) {
+    share = Math.floor(left / (sizes.length - done));
+    if (size > share) break;
+    left -= size;
+  }
+  return attachments.map((attachment, index) => (sizes[index] <= share ? attachment : startOfAttachment(attachment, share)));
+}
+
+/** Told once when the files of a draft no longer go whole. */
+export const SHARED_FILES_TEXT = `Các tệp có nhiều chữ hơn mức một câu hỏi mang được (${MAX_ATTACHMENTS_TOTAL / 1024} KB cho mọi tệp), nên mỗi tệp dài chỉ kèm phần đầu. Tệp đã lưu thì Aevra vẫn tìm được trong cả tệp: hãy nói rõ cần tìm gì.`;
+
 /**
  * Decide where a long paste goes: "attach" when it fits every attachment limit, otherwise "inline"
  * when the message stays within MAX_INLINE_PASTE_BYTES, otherwise "refuse".
@@ -188,14 +235,23 @@ export function unreadEarlierText(rows) {
 /* Documents (ADR-201 S2, ADR-202): PDFs, images and Office files go to the server's extraction route and come back as text. */
 // GIF, BMP, TIFF, AVIF and HEIC/HEIF are converted to PNG or JPEG in the server sandbox; a
 // mislabelled PNG/JPEG/WEBP is renamed after its content (ADR-019 amendment 2026-12-17).
-export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif"];
-export const DOCUMENT_EXTENSIONS = ["pdf", ...IMAGE_EXTENSIONS, "docx", "xlsx", "pptx"];
-export const OFFICE_EXTENSIONS = ["docx", "xlsx", "pptx"];
+// The second line of each list is turned into the first by the server (file_formats.CONVERTED_SUFFIXES).
+export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif",
+  "jfif", "svg", "emf", "wmf", "ico", "cur", "psd", "jp2", "j2k", "jpx", "tga", "ppm", "pgm", "pbm", "pnm", "pcx", "icns", "dds"];
+export const OFFICE_EXTENSIONS = ["docx", "xlsx", "pptx",
+  "doc", "dot", "docm", "dotx", "dotm", "odt", "ott", "rtf", "xls", "xlt", "xlsm", "xlsb", "xltx", "xltm", "ods", "ots", "ppt", "pot", "pps", "pptm", "potx", "potm", "ppsx", "ppsm", "odp", "otp"];
+// Files that hold text the browser cannot read: the server sends it back.
+export const PACKED_TEXT_EXTENSIONS = ["epub", "eml", "mht", "mhtml", "ipynb", "zip"];
+export const DOCUMENT_EXTENSIONS = ["pdf", ...IMAGE_EXTENSIONS, ...OFFICE_EXTENSIONS, ...PACKED_TEXT_EXTENSIONS];
+// Recordings and videos (media_prepare.MEDIA_SUFFIXES): the server hears them and keeps the transcript.
+export const MEDIA_EXTENSIONS = ["m4a", "mp3", "wav", "ogg", "oga", "opus", "webm", "aac", "flac", "amr", "3gp", "wma", "mp4", "m4v", "mov", "mkv", "avi",
+  "mpg", "mpeg", "mts", "m2ts", "ogv", "aif", "aiff", "caf"];
+const MEDIA_TYPES = { "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/wav": "wav", "audio/x-wav": "wav", "audio/ogg": "ogg", "audio/webm": "webm", "audio/aac": "aac", "audio/flac": "flac", "audio/amr": "amr", "audio/3gpp": "3gp", "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "video/3gpp": "3gp", "audio/aiff": "aiff", "audio/x-aiff": "aiff", "video/mpeg": "mpg", "video/mp2t": "m2ts", "video/ogg": "ogv" };
 // Text and code files are read in the browser, then kept by the server so later turns can open them by id;
 // one over the per-file text limit is cut by the server, which sends back its first part. The server's list
 // is PLAIN_TEXT_SUFFIXES plus txt, md, csv.
 export const TEXT_EXTENSIONS = ["txt", "md", "markdown", "json", "jsonl", "csv", "tsv", "yaml", "yml", "toml", "ini", "cfg", "conf", "log", "xml", "html", "htm", "css", "scss", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "go", "rs", "java", "kt", "c", "h", "cpp", "hpp", "cc", "cs", "php", "sh", "bash", "zsh", "sql", "swift", "dart", "lua", "r", "scala", "vue", "svelte", "tex", "rst", "adoc", "bib", "proto", "graphql", "gradle", "dockerfile", "makefile"];
-const UPLOAD_EXTENSIONS = [...DOCUMENT_EXTENSIONS, ...TEXT_EXTENSIONS];
+const UPLOAD_EXTENSIONS = [...DOCUMENT_EXTENSIONS, ...TEXT_EXTENSIONS, ...MEDIA_EXTENSIONS];
 export const DOCUMENT_TYPES = {
   "application/pdf": "pdf",
   "image/png": "png",
@@ -212,6 +268,8 @@ export const DOCUMENT_TYPES = {
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
 };
+/** The file picker's list for recordings and videos. */
+export const MEDIA_ACCEPT = ["audio/*", "video/*", ...MEDIA_EXTENSIONS.map((extension) => `.${extension}`)].join(",");
 /** The file picker accept list for documents and images: every suffix and MIME type the route reads. */
 export const DOCUMENT_ACCEPT = [...DOCUMENT_EXTENSIONS.map((extension) => `.${extension}`), ...Object.keys(DOCUMENT_TYPES).filter((type) => type === "application/pdf" || type.startsWith("image/"))].join(",");
 // The server spools the raw upload to disk (QW5); only the extracted text is bounded by the limits above.
@@ -226,17 +284,27 @@ export function fileExtension(name) {
   return dot > 0 ? text.slice(dot + 1).toLowerCase() : "";
 }
 
-/** "pdf", "image", "office" or null: what the extraction route would make of this file. */
+/**
+ * "pdf", "image", "office", "text" (read by the server alone), "media" (a recording or video) or null for any
+ * other file, which is text if it is anything.
+ */
 export function documentKind(file) {
-  const extension = DOCUMENT_EXTENSIONS.includes(fileExtension(file?.name)) ? fileExtension(file.name) : DOCUMENT_TYPES[file?.type] || "";
+  const own = fileExtension(file?.name);
+  const extension = DOCUMENT_EXTENSIONS.includes(own) ? own : DOCUMENT_TYPES[file?.type] || "";
   if (extension === "pdf") return "pdf";
   if (OFFICE_EXTENSIONS.includes(extension)) return "office";
-  return IMAGE_EXTENSIONS.includes(extension) ? "image" : null;
+  if (IMAGE_EXTENSIONS.includes(extension)) return "image";
+  if (PACKED_TEXT_EXTENSIONS.includes(extension)) return "text";
+  // The suffix goes first: some systems call a TypeScript file (.ts) a video. A type the server does not know is
+  // no recording: it would be sent whole and refused then.
+  const media = MEDIA_EXTENSIONS.includes(own) || (!TEXT_EXTENSIONS.includes(own) && Object.hasOwn(MEDIA_TYPES, file?.type || ""));
+  return media ? "media" : null;
 }
 
-/** Whether the server keeps this kind of text file, and cuts it when it is too long for the browser path. */
-export function serverTextFile(file) {
-  return TEXT_EXTENSIONS.includes(fileExtension(file?.name));
+/** The recording a kept transcript belongs to ("họp.m4a" for "họp.m4a.txt"), or null for any other file. */
+export function recordingName(name) {
+  const stem = fileExtension(name) === "txt" ? name.slice(0, -".txt".length) : "";
+  return MEDIA_EXTENSIONS.includes(fileExtension(stem)) ? stem : null;
 }
 
 export function isDocumentFile(file) {
@@ -247,8 +315,16 @@ export function isDocumentFile(file) {
 export function documentAllowed(kind, capabilities) {
   if (kind === "office") return Boolean(capabilities?.office);
   if (kind === "text") return Boolean(capabilities?.text);
+  if (kind === "media") return Boolean(capabilities?.media);
   if (!capabilities?.pdf) return false;
   return kind === "pdf" || (kind === "image" && Boolean(capabilities.image));
+}
+
+/** The largest file of one kind the server takes: recordings and PDFs may be larger, as they come in parts. */
+export function uploadLimitFor(kind, capabilities) {
+  const usual = capabilities?.max_upload_bytes || MAX_DOCUMENT_UPLOAD_BYTES;
+  if (kind === "media") return capabilities?.media?.max_bytes || usual;
+  return (kind === "pdf" && capabilities?.max_pdf_bytes) || usual;
 }
 
 function utf8Length(text) {
@@ -263,7 +339,7 @@ export function safeUploadName(name, type = "") {
   let base = String(name || "").normalize("NFC").replace(UNSAFE_NAME, "_").trim();
   let extension = fileExtension(base);
   if (UPLOAD_EXTENSIONS.includes(extension)) base = base.slice(0, -(extension.length + 1));
-  else extension = DOCUMENT_TYPES[type] || "";
+  else extension = DOCUMENT_TYPES[type] || MEDIA_TYPES[type] || "";
   base = base.replace(/^[\s.]+|[\s.]+$/g, "");
   if (!base) base = extension === "pdf" ? "tai-lieu" : "anh";
   if (RESERVED_NAMES.test(base.split(".")[0])) base = `_${base}`;
@@ -298,12 +374,77 @@ export function imageNoticeText(name, result) {
   return `${parts.join("; ")}.`;
 }
 
-/** Badges for an extracted document: model-read pages need review, and a cut document says so. */
+/**
+ * Badges for an extracted document: model-read pages need review, and a cut document says so. Unread
+ * scans get one only when the server does not read on by itself; else the line of pagesText tells.
+ */
 export function documentBadges(result) {
   const badges = [];
+  if (!result?.pages && result?.omitted_pages?.length) badges.push({ label: `${result.omitted_pages.length} trang quét chưa đọc`, tone: "warn" });
   if (result?.review_required) badges.push({ label: "OCR · cần kiểm tra", tone: "warn" });
   if (result?.truncated) badges.push({ label: "Đã cắt bớt", tone: "info" });
   return badges;
+}
+
+const PAGE_STATES = ["reading", "waiting", "storage_full", "done"];
+const PAGE_COUNTS = ["total", "scanned", "read", "unreadable", "over_limit"];
+const RECORDING_COUNTS = ["minutes", "done", "frames", "seen"];
+
+/** Whether the server may read scanned pages of this attachment, pictures in it or a recording, after the upload. */
+export function mayHavePages(file) {
+  return Boolean(keptFileId(file?.fileId)) && (["pdf", "office"].includes(documentKind(file)) || recordingName(file.name) !== null);
+}
+
+/** The `pages` object of an upload or of GET /files/{id}/pages, or null for none or an invalid one. */
+export function normalizePages(value) {
+  if (!value || !PAGE_STATES.includes(value.state) || !PAGE_COUNTS.every((key) => Number.isInteger(value[key]) && value[key] >= 0)) return null;
+  const pages = Object.fromEntries([...PAGE_COUNTS, "state"].map((key) => [key, value[key]]));
+  const { recording } = value;
+  if (recording && RECORDING_COUNTS.every((key) => Number.isInteger(recording[key]) && recording[key] >= 0)) {
+    pages.recording = Object.fromEntries(RECORDING_COUNTS.map((key) => [key, recording[key]]));
+  }
+  return pages;
+}
+
+/** Whether a recording is still being heard, so a question about it had better wait. One without room is not. */
+export function stillHearing(pages) {
+  return Boolean(pages?.recording) && ["reading", "waiting"].includes(pages.state);
+}
+
+/** How far a recording is written down, and how many pictures of a video were looked at. */
+function recordingText({ recording: { minutes, done, frames, seen }, ...pages }) {
+  const parts = [];
+  if (pages.state === "done") {
+    if (pages.unreadable && !pages.read) return "Không chép được lời của tệp này";
+    parts.push(done >= minutes ? `Đã chép lời đủ ${minutes} phút` : `Đã chép lời ${done}/${minutes} phút`);
+    if (frames) parts.push(`đã xem ${seen} hình`);
+    if (pages.unreadable) parts.push(`${pages.unreadable} chỗ không nghe hoặc không xem được`);
+  } else {
+    // Nothing is known of it before its sound was taken out.
+    parts.push(pages.scanned ? `Đang chép lời: ${done}/${minutes} phút` : "Đang chuẩn bị nghe…");
+    if (frames) parts.push(`đã xem ${seen}/${frames} hình`);
+    if (pages.state === "waiting") parts.push("đang chờ");
+    if (pages.state === "storage_full") parts.push("hết chỗ lưu");
+  }
+  return parts.join(" · ");
+}
+
+/** How many scanned pages of a PDF, pictures of an Office file or minutes of a recording are read; "" when it has none. */
+export function pagesText(name, pages) {
+  if (pages?.recording) return recordingText(pages);
+  const count = pages ? pages.scanned + pages.over_limit : 0;
+  if (!count) return "";
+  const scan = fileExtension(name) === "pdf";
+  const unit = scan ? "trang quét" : "hình";
+  const parts = [pages.state === "done" && pages.read === count ? `Đã đọc đủ ${count} ${unit}` : `Đã đọc ${pages.read}/${count} ${unit}`];
+  if (pages.unreadable) parts.push(`${pages.unreadable} ${scan ? "trang" : "hình"} không đọc được`);
+  if (pages.over_limit) parts.push(scan ? "tệp quá dài" : "tệp quá nhiều hình");
+  // The server gives a page up until its next start when it could not be prepared or read twice.
+  const left = pages.scanned - pages.read - pages.unreadable;
+  if (pages.state === "done" && left > 0) parts.push(`${left} ${scan ? "trang" : "hình"} chưa đọc được`);
+  if (pages.state === "waiting") parts.push("đang chờ");
+  if (pages.state === "storage_full") parts.push("hết chỗ lưu");
+  return parts.join(" · ");
 }
 
 const KIB = 1024;
@@ -315,7 +456,13 @@ function kilobytes(bytes) {
 
 function megabytes(bytes) {
   const value = bytes / MIB;
+  if (value >= KIB) return `${Number((value / KIB).toFixed(1))} GB`;
   return `${Number.isInteger(value) ? value : value.toFixed(1)} MB`;
+}
+
+/** A size in the largest unit that fits, for lists and totals. */
+export function sizeText(bytes) {
+  return bytes < MIB ? kilobytes(bytes) : megabytes(bytes);
 }
 
 function lastPage(pages) {
@@ -323,8 +470,16 @@ function lastPage(pages) {
   return list.length ? Math.max(...list) : 0;
 }
 
+/** What was done to a PDF too large to be read as it was; "" for any other file. */
+export function shrunkPdfText(name, result) {
+  if (!Number.isInteger(result?.shrunk_bytes) || !Number.isInteger(result.upload_bytes)) return "";
+  return `${name}: đã thu nhỏ ảnh trong PDF từ ${megabytes(result.upload_bytes)} còn ${megabytes(result.shrunk_bytes)} để đọc. Bản gốc vẫn ở máy bạn.`;
+}
+
 /** The refusal shown before uploading a document larger than the server's raw upload limit. */
-export function uploadTooLargeText(name, size, limit = MAX_DOCUMENT_UPLOAD_BYTES) {
+export function uploadTooLargeText(name, size, limit = MAX_DOCUMENT_UPLOAD_BYTES, kind = null) {
+  if (kind === "media") return `${name}: tệp ${megabytes(size)} lớn hơn giới hạn tải lên ${megabytes(limit)} mỗi tệp. Hãy cắt thành nhiều phần.`;
+  if (kind === "office") return `${name}: tệp ${megabytes(size)} lớn hơn giới hạn tải lên ${megabytes(limit)}, thường do ảnh hoặc video bên trong. Trong Word/PowerPoint, chọn ảnh rồi bấm Nén ảnh (Compress Pictures), lưu lại rồi gửi.`;
   return `${name}: tệp ${megabytes(size)} lớn hơn giới hạn tải lên ${megabytes(limit)} mỗi tệp. Hãy tách tệp hoặc chỉ gửi các trang cần thiết.`;
 }
 
@@ -333,32 +488,25 @@ export function uploadTooLargeText(name, size, limit = MAX_DOCUMENT_UPLOAD_BYTES
  * turn carries only the first pages that fit the per-file text limit. Empty when nothing was cut.
  */
 const UNIT_TEXT = {
-  page: { label: "trang", read: "đọc theo trang", rest: "các trang đó" },
-  slide: { label: "slide", read: "đọc theo slide", rest: "các slide đó" },
-  sheet: { label: "trang tính", read: "đọc theo trang tính", rest: "các trang tính đó" },
+  page: { label: "trang", read: "đọc theo trang" },
+  slide: { label: "slide", read: "đọc theo slide" },
+  sheet: { label: "trang tính", read: "đọc theo trang tính" },
 };
 
 export function longDocumentText(name, result) {
   if (!result?.truncated) return "";
   const unit = UNIT_TEXT[result.unit || "page"];
   const limit = `(tối đa ${MAX_ATTACHMENT_BYTES / KIB} KB chữ mỗi tệp)`;
-  if (!unit) return `${name}: tệp dài nên lượt này chỉ gồm phần đầu ${limit}. ${keptFileId(result.file_id) ? "Tệp vẫn được lưu nguyên: muốn hỏi phần sau, hãy nói rõ cần tìm gì hoặc dòng nào." : "Muốn hỏi phần sau, hãy chép riêng phần đó."}`;
+  if (!unit) return `${name}: tệp dài nên lượt này chỉ gồm phần đầu ${limit}. ${keptFileId(result.file_id) ? `Tệp vẫn được lưu nguyên: muốn hỏi phần sau, hãy nói rõ cần tìm gì hoặc ${result.unit === "minute" ? "phút" : "dòng"} nào.` : "Muốn hỏi phần sau, hãy chép riêng phần đó."}`;
   const last = lastPage(result.included_pages);
   const count = Number.isInteger(result.page_count) && result.page_count >= last ? result.page_count : 0;
   const scope = last ? `lượt này gồm đến ${unit.label} ${last}${count ? `/${count}` : ""}` : "lượt này chỉ gồm phần đầu";
-  return `${name}: tệp dài nên được ${unit.read}; ${scope} ${limit}. Muốn hỏi phần sau, hãy gửi riêng ${unit.rest}.`;
+  return `${name}: tệp dài nên được ${unit.read}; ${scope} ${limit}. ${keptFileId(result.file_id) ? `Tệp vẫn được lưu nguyên: muốn hỏi phần sau, hãy nói rõ cần tìm gì hoặc ${unit.label} nào.` : "Tệp không được lưu lại nên Aevra không đọc được phần sau."}`;
 }
 
-/**
- * Explain why an extracted document cannot join this turn's attachments, or "" when it fits.
- * `others` are the attachments already on the draft.
- */
-export function documentFitText(name, content, others = []) {
+/** Why an extracted document cannot be attached at all, or "" when it can. Room for its text is made by fitAttachments. */
+export function documentFitText(name, content) {
   if (typeof content !== "string" || !content.trim()) return `${name}: không trích được chữ nào từ tệp.`;
   const bytes = evidenceBytes(name, content);
-  if (bytes > MAX_ATTACHMENT_BYTES) return `${name}: phần chữ ${kilobytes(bytes)} vượt ${MAX_ATTACHMENT_BYTES / KIB} KB cho một tệp.`;
-  const used = attachedBytes(others);
-  if (used + bytes <= MAX_ATTACHMENTS_TOTAL) return "";
-  const free = MAX_ATTACHMENTS_TOTAL - used;
-  return `${name}: cần ${kilobytes(bytes)} chữ nhưng lượt này chỉ còn ${kilobytes(free)} (tối đa ${MAX_ATTACHMENTS_TOTAL / KIB} KB cho mọi tệp). Bỏ bớt tệp khác hoặc gửi tệp này ở lượt sau.`;
+  return bytes > MAX_ATTACHMENT_BYTES ? `${name}: phần chữ ${kilobytes(bytes)} vượt ${MAX_ATTACHMENT_BYTES / KIB} KB cho một tệp.` : "";
 }

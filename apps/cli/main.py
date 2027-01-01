@@ -31,6 +31,7 @@ from apps.cli.tools import (
     TOOL_SECONDS,
     artifact_notes,
     chat_seconds,
+    cut_note,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -312,9 +313,12 @@ def status_text(status, voice_state=None):
     if attachments.get("pdf") is True:
         size = attachments.get("max_upload_bytes")
         megabytes = size // (1024 * 1024) if type(size) is int else "?"
+        pages = attachments.get("background_pages") or attachments.get(
+            "max_vlm_pages", 0
+        )
         lines.append(
             f"Tệp đính kèm: PDF có, ảnh {yes_no(attachments.get('image'))}"
-            f" (tối đa {megabytes} MB, {attachments.get('max_vlm_pages', 0)} trang OCR)"
+            f" (tối đa {megabytes} MB, {pages} trang quét)"
         )
     else:
         lines.append("Tệp đính kèm: chỉ tệp văn bản (máy chủ chưa bật trích PDF/ảnh)")
@@ -522,6 +526,8 @@ def tool_command(client, args):
                 file=sys.stderr,
             )
         result = answer_text(reply)
+        if note := cut_note(reply):
+            print(note, file=sys.stderr)
     if failed:
         error = ClientError(failed[0][1].code, failed[0][1].exit_code)
         error.output = result
@@ -534,6 +540,7 @@ CHAT_FAILURES = {
     "server_unavailable": "Không kết nối được máy chủ Aevra.",
     "invalid_server_response": "Máy chủ trả lời không hợp lệ.",
     "inference_busy": "Model đang bận trả lời yêu cầu khác.",
+    "attachment_busy": "Máy đang nhận nhiều tệp cùng lúc. Hãy thử lại sau ít phút.",
     "stream_timeout": "Model trả lời quá lâu nên lượt này đã dừng.",
     "agent_timeout": "Lượt này chạy quá thời gian cho phép.",
     "context_overflow": "Hội thoại quá dài so với cửa sổ ngữ cảnh của model.",
@@ -963,11 +970,15 @@ def execute(args):
                     )
                 continue
             if args.message is not None:
+                if note := cut_note(result):
+                    print(note, file=sys.stderr)
                 return result
             sent_files += body.get("attachments") or []
             answer = result["result"]["choices"][0]["message"]["content"]
             # Model text may quote fetched pages or files, so it must not drive the terminal.
             print(terminal_text(answer))
+            if note := cut_note(result, chat=True):
+                print(note, file=sys.stderr)
             # Files an agent step or a /tool command stored this turn, as `aevra <tool>` names them.
             for note in artifact_notes(result.get("artifacts") or []):
                 print(terminal_text(note), file=sys.stderr)

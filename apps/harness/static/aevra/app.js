@@ -6,26 +6,27 @@ import { planCommand as parsePlanCommand, planRunView } from "./plan_command.js"
 import { chatBody, contextController, conversationArtifactIds, conversationFileIds, droppedPairs, earlierFiles, earlierPictures, fallbackText, ragFileIds } from "./context.js";
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
 import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, utf8Bytes, workspaceGate } from "./memory.js";
-import { classifyOmitted, composeSystemPrompt, evidenceLayout, MAX_PROJECT_INSTRUCTIONS_BYTES, requestAttachment, shortenedFiles, unreadEarlierFiles } from "./limits.js";
+import { classifyOmitted, composeSystemPrompt, evidenceLayout, MAX_PROJECT_INSTRUCTIONS_BYTES, mayHavePages, normalizePages, pagesText, recordingName, requestAttachment, shortenedFiles, unreadEarlierFiles } from "./limits.js";
 import { MAX_PROJECT_FILES } from "./store.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
 import { canOpenInApp, desktopBridge, openInApp } from "./desktop.js";
 import { downloadConversation, loadSettings, onSettings, openSettings, settings, updateSettings } from "./settings.js";
-import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, saveProject, saveTurn, searchMessages, storage, validProfile, watchConversations } from "./store.js";
+import { deleteCompacts, deleteCompactsForMessages, deleteConversation, deleteMessages, deleteProject, earlierChatRows, exportConversations, listCompacts, listConversations, listProjects, loadConversation, newId, profileLock, saveCompact, saveConversation, saveMessages, saveProject, saveTurn, searchMessages, storage, validProfile, watchConversations } from "./store.js";
+import { EVERYWHERE, deletesEverywhere, sessionBegan, startSync, syncOn, syncSoon } from "./sync.js";
 import { IMAGE_EDIT_TOOL, attachEdited, convertedName, mergeArtifact, mergeTool, normalizeArtifact, normalizeTool, settleToolRecords, waitingText } from "./tools.js";
 import { addNode, latestLeaf, pathTo, removeSubtree, siblings, subtree } from "./tree.js";
 import { createChatView } from "./ui/chat.js";
 import { createComposer, estimateTokens } from "./ui/composer.js";
 import { announce, confirmDialog, dialog, dialogChoice, h, hasOpenDialog, icon, menu, promptDialog, toast } from "./ui/dom.js";
 import { CONSENT_TEXT as EDIT_CONSENT_TEXT, PROMPT_CHARS as EDIT_PROMPT_CHARS, canEdit, editCapability, editErrorText, editRequest, editTarget, previewSize, runEdit } from "./image_edit.js";
-import { PANELS, PANEL_ALIASES, handlePanelAction, refreshMemoryViews, refreshSettingsViews, renderPanel, stopPanels } from "./ui/panels.js";
+import { PANELS, PANEL_ALIASES, handlePanelAction, refreshMemoryViews, refreshSettingsViews, renderPanel, showKeptFiles, stopPanels } from "./ui/panels.js";
 import { PENDING, badgeNode, canIndex, indexButton, indexErrorText, indexState, nextPollDelay, setAutoIndex, startIndex } from "./ui/files_panel.js";
 import { createPreviewPanel } from "./ui/preview.js";
 import { createSidebar } from "./ui/sidebar.js";
 import { CONSENT_TEXT, VoiceController, browserPlayer } from "./voice/voice.js";
-import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerHoldNote, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, visibleJobs } from "./gpu_jobs.js";
+import { DISABLED as GPU_DISABLED, approvalDialog, cancelGpuJob, composerHoldNote, composerPauseNote, corePaused, decideGpuJob, gpuBanner, gpuErrorText, gpuJobView, nextGpuPoll, normalizeGpuState, reviewGpuJob, startGpuJob, visibleJobs } from "./gpu_jobs.js";
 import { HOST_ONLY_TEXT, STATE_TEXT as VIDEO_STATE_TEXT, WISH_CHARS, applyVideo, clipMinutes, clipShots, clipWish, createVideoTracker, earlierClip, firstFramePictures, lengthHint, mentionsClip, mentionsSound, namedSeconds, onHost, readClipValues, videoCapability, videoCommand, videoDone, videoErrorText, videoJobView, videoRequest } from "./video_job.js";
 import { uploadFirstFrame, videoForm } from "./ui/video_view.js";
 
@@ -79,7 +80,7 @@ const profileChip = h("span", { class: "profile-badge", hidden: true });
 const conversationMenu = h("button", { type: "button", class: "icon-button", title: "Thao tác hội thoại", "aria-label": "Thao tác hội thoại", "aria-haspopup": "menu", hidden: true }, icon("more"));
 const menuButton = h("button", { type: "button", class: "icon-button mobile-only", title: "Mở thanh bên", "aria-label": "Mở thanh bên", "aria-controls": "sidebar", "aria-expanded": "false" }, icon("sidebar"));
 const panelHost = h("section", { class: "panel-view", hidden: true });
-const dropOverlay = h("div", { class: "drop-overlay", hidden: true }, h("p", { text: "Thả tệp văn bản/code, PDF hoặc ảnh để đính kèm" }));
+const dropOverlay = h("div", { class: "drop-overlay", hidden: true }, h("p", { text: "Thả tệp vào đây để đính kèm" }));
 
 // Dictation and read-aloud (ADR-201 S5). Nothing touches the microphone until the owner presses the mic button.
 const player = browserPlayer();
@@ -130,6 +131,7 @@ const isBusy = (id) => Boolean(id && (state.streams.has(id) || state.pending.has
 const syncBusy = () => composer.setBusy(isBusy(activeId() || DRAFT));
 
 const chatView = createChatView({
+  pagesLine: (file) => pagesLine(file),
   onCopy: (text) => copy(text),
   onEdit: (id, text) => editMessage(id, text),
   onEditAssistant: (id, text) => editAssistant(id, text),
@@ -165,6 +167,11 @@ const chatView = createChatView({
 
 const composer = createComposer({
   onIndexState: (fileId, value) => rememberIndexState(fileId, value),
+  pagesLine: (file) => pagesLine(file),
+  onPages: (file, value) => {
+    showPages(file, normalizePages(value));
+    followPages();
+  },
   voice,
   getConversation: () => state.active?.conversation || null,
   getPreset: () => state.active?.conversation.preset || state.draftPreset || settings.preset,
@@ -198,6 +205,7 @@ const composer = createComposer({
     if (state.active) await updateConversation(state.active.conversation.id, { systemPrompt: value });
     else state.draftSystemPrompt = value;
   },
+  onKeptFiles: () => showKeptFiles(),
   openPanel: (name) => navigate(`#/panel/${name}`),
   onSwitchStack: (profile) => switchStack(profile),
   onModels: (models) => {
@@ -484,13 +492,63 @@ function forget(id) {
   state.streams.get(id)?.controller.abort();
 }
 
+/** The kept files of the messages of one chat: "files/<id>" for a sent one, "artifacts/<id>" for a made one. */
+function filesOf(messages) {
+  return messages.flatMap((message) => [...(message.attachments || []).map((file) => file.fileId && `files/${file.fileId}`), ...(message.artifacts || []).map((file) => file.id && `artifacts/${file.id}`)]).filter(Boolean);
+}
+
+/** The files the server still keeps that only this chat uses; none when that cannot be told for certain. */
+async function filesOnlyOf(id) {
+  const own = new Set(filesOf((await loadConversation(id))?.messages || []));
+  if (!own.size) return [];
+  for (const other of await listConversations()) {
+    if (other.id !== id) for (const file of filesOf((await loadConversation(other.id))?.messages || [])) own.delete(file);
+  }
+  const elsewhere = [...(await listProjects()).flatMap((project) => project.fileIds || []), ...composer.keptElsewhere(id)];
+  for (const file of elsewhere) own.delete(`files/${file}`);
+  if (!own.size) return [];
+  const kept = await Promise.all(["files", "artifacts"].map(async (kind) => (await api(`/${kind}`, { cache: "no-store" })).items.map((item) => `${kind}/${item.id}`)));
+  return kept.flat().filter((file) => own.has(file));
+}
+
+/** Ask before a chat is deleted: null for no, else the files that go with it. */
+async function askRemoval(conversation) {
+  let files = [];
+  const tick = h("input", { type: "checkbox" });
+  const offer = h("div", {});
+  // The question does not wait for the look into every other chat; without an answer nothing is offered.
+  filesOnlyOf(conversation.id).then((found) => {
+    files = found;
+    if (!files.length) return;
+    offer.replaceChildren(
+      h("label", { class: "checkbox-row" }, tick, h("span", { text: `Xóa cả ${files.length} tệp chỉ dùng trong hội thoại này` })),
+      // Projects and unsent messages are never stored on the server, whatever the switch says.
+      h("p", { class: "muted", text: "Chỉ tính các hội thoại và dự án trên trình duyệt này. Trình duyệt khác có thể vẫn đang dùng tệp đó." }));
+  }).catch(() => {});
+  const agreed = await dialog({
+    title: "Xóa hội thoại",
+    body: h("div", {}, h("p", { id: "remove-chat", text: deletesEverywhere(conversation) ? `Xóa "${conversation.title}" ${EVERYWHERE}` : `Xóa "${conversation.title}" khỏi thiết bị này? Không thể hoàn tác.` }), offer),
+    describedBy: "remove-chat",
+    actions: [{ label: "Hủy", value: false, role: "cancel" }, { label: "Xóa", value: true, tone: "danger", submit: true }],
+    // A deletion starts on the safe choice.
+    initialFocus: "[data-role='cancel']",
+  });
+  if (agreed !== true) return null;
+  return tick.checked ? files : [];
+}
+
 async function removeConversation(conversation) {
-  if (!await confirmDialog({ title: "Xóa hội thoại", message: `Xóa "${conversation.title}" khỏi thiết bị này? Không thể hoàn tác.`, confirmLabel: "Xóa", danger: true })) return;
+  const files = await askRemoval(conversation);
+  if (!files) return;
   forget(conversation.id);
   composer.dropDraft(conversation.id);
   chatView.discardEdit(conversation.id);
   await deleteConversation(conversation.id);
-  toast("Đã xóa hội thoại.");
+  syncSoon();
+  let left = 0;
+  for (const file of files) await remove(`/${file}`).catch((error) => { if (error?.status !== 404) left += 1; });
+  toast(files.length ? `Đã xóa hội thoại và ${files.length - left} tệp.` : "Đã xóa hội thoại.");
+  if (left) toast(`Chưa xóa được ${left} tệp. Bạn có thể xóa ở nút +, mục Tệp đã gửi.`, "error");
   const wasActive = activeId() === conversation.id;
   if (wasActive) state.active = null;
   await refreshConversations();
@@ -524,9 +582,10 @@ async function createProject() {
 async function renameProject(project) {
   const value = await promptDialog({ title: "Đổi tên dự án", label: "Tên dự án", value: project.name, maxLength: 120 });
   if (value?.trim()) {
-    await saveProject({ id: project.id, name: value.trim().slice(0, 120), createdAt: project.createdAt });
+    await saveProject({ ...project, name: value.trim().slice(0, 120) });
     await refreshConversations();
-    if (activeProjectId() === project.id) renderHeader();
+    // The open project page holds the row too; an old one would bring the old name back.
+    if (activeProjectId() === project.id) await route(true);
   }
 }
 
@@ -539,7 +598,7 @@ async function removeProject(project) {
   const choice = await dialogChoice({
     title: "Xóa dự án",
     message: members.length
-      ? `Xóa dự án "${project.name}"? ${members.length} hội thoại trong dự án sẽ được chuyển ra ngoài hoặc xóa luôn.`
+      ? `Xóa dự án "${project.name}"? ${members.length} hội thoại trong dự án sẽ được chuyển ra ngoài hoặc xóa luôn${deletesEverywhere() ? ", cả trên máy chủ và các máy khác của bạn" : ""}.`
       : `Xóa dự án "${project.name}" khỏi thiết bị này?`,
     actions: members.length
       ? [{ label: "Chuyển ra ngoài", value: "keep", role: "cancel" }, { label: "Xóa hội thoại", value: "delete", tone: "danger" }, { label: "Hủy", value: null }]
@@ -697,7 +756,7 @@ async function removeProjectFile(project, fileId) {
 async function editProjectInstructions(project) {
   const value = await promptDialog({ title: `Hướng dẫn cho dự án "${project.name}"`, label: `Ghép sau system message của hội thoại, trước AEVRA.md toàn cục (tối đa ${MAX_PROJECT_INSTRUCTIONS_BYTES / 1024} KB)`, value: project.instructions || "", multiline: true, maxLength: MAX_PROJECT_INSTRUCTIONS_BYTES });
   if (value === null) return;
-  await saveProject({ id: project.id, name: project.name, createdAt: project.createdAt, instructions: value });
+  await saveProject({ ...project, instructions: value });
   await refreshConversations();
   if (activeProjectId() === project.id) await route(true);
   toast(value.trim() ? "Đã lưu hướng dẫn dự án." : "Đã xóa hướng dẫn dự án.");
@@ -729,7 +788,10 @@ function showSettings(section) {
       chatView.discardEdit();
       if (location.hash.startsWith("#/chat/")) history.replaceState(null, "", "#/");
     },
-    onDataChanged: () => refreshConversations().then(() => route(true)),
+    onDataChanged: () => {
+      syncSoon();
+      return refreshConversations().then(() => route(true));
+    },
   });
 }
 
@@ -776,6 +838,7 @@ function renderChat({ reveal = false } = {}) {
   syncBusy();
   composer.refresh();
   renderHeader();
+  followPages();
 }
 
 function showChat({ reveal = false } = {}) {
@@ -902,6 +965,7 @@ async function generate(active, assistantId) {
   state.pending.delete(conversation.id);
   const started = performance.now();
   let first = 0;
+  let told = null;
   try {
     sidebar.render({ streamingIds: new Set(state.streams.keys()) });
     if (state.active === active && !state.panel) renderChat({ reveal: true });
@@ -957,6 +1021,7 @@ async function generate(active, assistantId) {
       conversationArtifactIds: conversationArtifactIds(pathTo(nodes, user.id)),
       earlierPictures: pictures,
       earlierFiles: files,
+      earlierChats: syncOn(),
     });
     // Learn the feed cursor before the turn runs, so its extraction event is never behind it.
     if (shouldFollowFeed(state.memoryStatus, user.content)) feed.prime();
@@ -967,10 +1032,11 @@ async function generate(active, assistantId) {
         // The server repeats "thinking" to keep the stream open: nothing changed on the page.
         if (text && text === assistant.waiting) return;
         if (text) assistant.waiting = text;
-        else if (["looked", "thought"].includes(payload?.state)) {
+        else if (["looked", "thought", "read_page"].includes(payload?.state)) {
           delete assistant.waiting;
           // Balanced or Deep whose thinking gave nothing usable: the message says so (ADR-250).
           if (payload.state === "thought" && payload.used === false) assistant.unthought = true;
+          if (payload.state === "thought" && payload.cut === true) assistant.thoughtCut = true;
         }
         else return;
         redraw();
@@ -1030,8 +1096,13 @@ async function generate(active, assistantId) {
         if (state.active === active) announce(`Đã tạo tệp ${record.name}.`);
       },
       onContext: (context) => {
-        assistant.context = context;
-        if (state.active === active) {
+        told = context;
+        // One without a count of tokens comes with an answer the host wrote: the last count stays the shown one.
+        const counted = Number.isFinite(context?.input_tokens);
+        if (counted) assistant.context = context;
+        const chats = earlierChatRows(context?.earlier_chats);
+        if (chats.length) assistant.earlierChats = chats;
+        if (counted && state.active === active) {
           composer.setContext(context);
           composer.setUsage?.(context?.usage || null, { completionTokens: 0 });
         }
@@ -1061,19 +1132,19 @@ async function generate(active, assistantId) {
       // Duplicates whose first copy was included reached the model once; the rest were left out.
       // A tool or agent turn's latest result is evidence slot 0; the server fails the turn rather
       // than drop it, and an agent turn's older results follow the attachments.
-      const { omitted, duplicates, names } = classifyOmitted(assistant.context, attachments, { ...evidenceLayout(assistant), earlierFiles: files.length > 0 });
+      const { omitted, duplicates, names } = classifyOmitted(told, attachments, { ...evidenceLayout(assistant), earlierFiles: files.length > 0 });
       if (omitted) assistant.omitted = omitted;
       if (names.length) assistant.omittedNames = names;
       if (duplicates) assistant.duplicates = duplicates;
-      const shortened = shortenedFiles(assistant.context, attachments, evidenceLayout(assistant));
+      const shortened = shortenedFiles(told, attachments, evidenceLayout(assistant));
       if (shortened.length) assistant.shortened = shortened;
-      const unread = unreadEarlierFiles(assistant.context, files);
+      const unread = unreadEarlierFiles(told, files);
       if (unread.length) assistant.earlierUnread = unread;
       // ADR-203 §15: the step before this answer was cut while it wrote text, so the answer was
       // written anew from the steps shown, if any.
-      if (assistant.context?.agent_decision === "incomplete") assistant.undecided = true;
+      if (told?.agent_decision === "incomplete") assistant.undecided = true;
       // Pairs the server left out to fit (compact fallback or the legacy window), once per turn (ADR-208 §5.6).
-      const dropped = droppedPairs(assistant.context);
+      const dropped = droppedPairs(told);
       if (dropped && state.active === active) toast(fallbackText(dropped));
       // Aevra may save what the user said about themselves after the turn (ADR-207 §7.2).
       if (shouldFollowFeed(state.memoryStatus, user.content)) followTurn(conversation.id, assistant.id);
@@ -1099,6 +1170,8 @@ async function generate(active, assistantId) {
     // Busy until the answer is stored: a reader of the device would still find the empty one.
     await keepAnswer(active, assistant);
     state.streams.delete(conversation.id);
+    syncSoon();
+    forgetNoPages(nodes);
     await refreshConversations();
     if (state.active === active && !state.panel && !state.sessionLost) renderChat();
     else syncBusy();
@@ -1802,7 +1875,7 @@ async function readConversation(id) {
   if (!nodes.has(conversation.currNode)) {
     const roots = [...nodes.values()].filter((message) => !message.parent);
     conversation.currNode = roots.length ? latestLeaf(nodes, roots[roots.length - 1].id) : null;
-  }
+  } else conversation.currNode = latestLeaf(nodes, conversation.currNode); // Another device may have gone on below it.
   return { conversation, nodes };
 }
 
@@ -1830,6 +1903,9 @@ async function openConversation(id) {
 
 function showSessionRequired(message) {
   state.sessionLost = true;
+  stopPages();
+  // Another account may connect next.
+  pageStates.clear();
   feed.stop();
   previewPanel.close({ restoreFocus: false });
   voice.shutdown("session_lost");
@@ -2178,14 +2254,105 @@ function loadIndexStates(rag) {
 // Display names of the owner's kept files, for the project page's file list (P6.4).
 const indexFileNames = new Map();
 
+// How many scanned pages of a kept file are read (null: nothing to tell), for the lines on the chips and
+// under the sent messages. Files still being read are asked about, with the backoff of the index states.
+const MAX_PAGE_FILES = 10;
+const pageStates = new Map();
+const pagePoll = { timer: 0, delay: 0, control: null, chat: null, files: [] };
+
+/** The line that tells how many pages of one file are read; showPages changes it in place. */
+function pagesLine(file) {
+  if (!mayHavePages(file)) return null;
+  const text = pagesText(file.name, pageStates.get(file.fileId));
+  return h("small", { class: "file-pages", dataset: { pages: file.fileId }, text, hidden: !text });
+}
+
+/** Record one file's counts, update its lines and let a message go that waited for them. Screen readers hear only the end of the reading. */
+function showPages(file, pages) {
+  const before = pageStates.get(file.fileId);
+  pageStates.set(file.fileId, pages);
+  const text = pagesText(file.name, pages);
+  for (const line of chatHost.querySelectorAll("[data-pages]")) {
+    if (line.dataset.pages !== file.fileId) continue;
+    line.textContent = text;
+    line.hidden = !text;
+  }
+  if (before && pages?.state === "done" && text) announce(`${recordingName(file.name) || file.name}: ${text}`);
+  composer.setPages(file.fileId, pages);
+}
+
+/** A turn may have the server look into a file it knew no pages of: ask about those of its chat anew. */
+function forgetNoPages(nodes) {
+  for (const { fileId } of [...nodes.values()].flatMap((message) => message.attachments || [])) {
+    if (pageStates.get(fileId) === null) pageStates.delete(fileId);
+  }
+}
+
+/** The files to ask about: on the composer and in the open chat, newest first, not known to be done. */
+function pageFiles() {
+  if (state.sessionLost) return [];
+  // Nobody sees the lines while the page is hidden, but a message may wait for a recording.
+  const seen = document.hidden || state.panel ? [] : [...composer.attached(), ...[...activePath()].reverse().flatMap((message) => message.attachments || [])];
+  const files = new Map();
+  for (const file of [...composer.awaited(), ...seen]) {
+    const pages = pageStates.get(file.fileId);
+    if (mayHavePages(file) && pages !== null && pages?.state !== "done" && !files.has(file.fileId)) files.set(file.fileId, file);
+  }
+  return [...files.values()].slice(0, MAX_PAGE_FILES);
+}
+
+function stopPages() {
+  clearTimeout(pagePoll.timer);
+  pagePoll.control?.abort();
+  Object.assign(pagePoll, { timer: 0, delay: 0, control: null, files: [] });
+}
+
+/** Ask on, or stop; another chat or a new file starts again at the shortest wait. */
+function followPages() {
+  const files = pageFiles();
+  const fresh = pagePoll.chat !== activeId() || files.some((file) => !pagePoll.files.includes(file.fileId));
+  if (fresh || !files.length) stopPages();
+  pagePoll.chat = activeId();
+  pagePoll.files = files.map((file) => file.fileId);
+  if (!files.length || pagePoll.timer || pagePoll.control) return;
+  pagePoll.delay = nextPollDelay(pagePoll.delay);
+  pagePoll.timer = setTimeout(pollPages, pagePoll.delay);
+}
+
+async function pollPages() {
+  pagePoll.timer = 0;
+  const control = new AbortController();
+  pagePoll.control = control;
+  let changed = false;
+  for (const file of pageFiles()) {
+    let pages = null;
+    try {
+      pages = normalizePages(await api(`/files/${file.fileId}/pages`, { cache: "no-store", signal: control.signal }));
+    } catch (error) {
+      if (control.signal.aborted) return;
+      // No connection or a busy server: ask again later. Any other refusal means there is nothing to
+      // follow: the file is gone or has no scans, or this key may not ask.
+      if (!(error?.status >= 400 && error.status < 500) || error.status === 429) break;
+    }
+    if (control.signal.aborted) return;
+    changed ||= JSON.stringify(pages) !== JSON.stringify(pageStates.get(file.fileId));
+    showPages(file, pages);
+  }
+  pagePoll.control = null;
+  if (changed) pagePoll.delay = 0;
+  followPages();
+}
+
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
+    stopPages();
     clearTimeout(indexPoll.timer);
     indexPoll.timer = 0;
   } else {
     indexPoll.delay = 0;
     scheduleIndexPoll();
   }
+  followPages();
 });
 
 // --- exclusive GPU jobs (ADR-228 §5) ------------------------------------------------------------
@@ -2249,6 +2416,7 @@ function renderGpu() {
     // Over the tailnet these buttons would only answer 403.
     if (!local && view.review) buttons.push(h("span", { class: "muted", text: HOST_ONLY_TEXT }));
     if (local && view.review) buttons.push(h("button", { type: "button", class: "primary", disabled: busy, text: "Xem và duyệt", on: { click: () => reviewJob(job) } }));
+    if (local && view.start) buttons.push(h("button", { type: "button", class: "secondary", disabled: busy, text: "Chạy ngay", on: { click: () => gpuAction(job, () => startGpuJob(gpuClient, job)) } }));
     if (local && view.cancel) buttons.push(h("button", { type: "button", class: "danger", disabled: busy, text: view.review ? "Bỏ" : "Hủy tác vụ", on: { click: () => cancelJob(job) } }));
     nodes.push(h("div", { class: "gpu-job", dataset: { tone: view.tone } }, h("strong", { text: view.title }), h("span", { text: view.line }), ...(buttons.length ? [h("span", { class: "gpu-job-actions" }, ...buttons)] : [])));
   }
@@ -2272,9 +2440,10 @@ async function gpuAction(job, action) {
 function reviewJob(job) {
   return gpuAction(job, async () => {
     const review = await reviewGpuJob(gpuClient, job);
-    const approved = await confirmDialog(approvalDialog(review));
-    await decideGpuJob(gpuClient, job, review, approved ? "approve" : "reject");
-    announce(approved ? "Đã đồng ý; tác vụ GPU vào hàng chờ." : "Đã từ chối; không có gì chạy.");
+    // Closing the dialog is a no, as before.
+    const choice = await dialogChoice(approvalDialog(review)) || "reject";
+    await decideGpuJob(gpuClient, job, review, choice);
+    announce({ now: "Đã đồng ý; tác vụ GPU vào hàng chờ.", quiet: "Đã đồng ý; tác vụ GPU chờ lúc không ai dùng Aevra.", reject: "Đã từ chối; không có gì chạy." }[choice]);
   });
 }
 
@@ -2539,6 +2708,7 @@ function loadAttachmentCapabilities() {
 
 session.onRequired = (message) => showSessionRequired(message);
 session.onConnected = () => {
+  sessionBegan();
   webConnected();
   if (!attachmentsKnown) loadAttachmentCapabilities();
 };
@@ -2573,17 +2743,42 @@ async function checkStatus() {
 
 setStatus("Đang kết nối…", "warn");
 if (!await refreshConversations()) toast("Chưa đọc được danh sách hội thoại trên thiết bị này; hãy tải lại trang.", "error", 10000);
+/** Read the list again after another tab or the server changed it. */
+async function chatsChanged() {
+  // A message that waits in a chat deleted there goes with it.
+  if (await refreshConversations()) for (const key of composer.heldKeys()) if (key !== DRAFT && !state.conversations.some((item) => item.id === key)) composer.dropDraft(key);
+  // The open chat keeps its place; its title, pin and settings are written back with the next turn.
+  const { conversation } = state.active || {};
+  const row = conversation && !isBusy(conversation.id) && state.conversations.find((item) => item.id === conversation.id);
+  if (!row) return;
+  for (const name of Object.keys(conversation)) if (!Object.hasOwn(row, name)) delete conversation[name];
+  Object.assign(conversation, row, { currNode: conversation.currNode });
+  if (!state.panel && !state.sessionLost) renderHeader();
+}
+
+/** Chats that came from the server or went with it: the list, and the open chat unless it is being written. */
+async function chatsReceived(ids) {
+  // A chat deleted here that someone went on with elsewhere is a chat again.
+  ids.forEach((id) => state.deleted.delete(id));
+  await chatsChanged();
+  const id = activeId();
+  if (!ids.includes(id) || isBusy(id)) return;
+  const read = await readConversation(id);
+  if (activeId() !== id || isBusy(id)) return;
+  state.active = read;
+  if (state.panel || state.sessionLost) return;
+  if (!read) return navigate("#/");
+  contextController.reload();
+  renderChat();
+}
+
 // A conversation started or changed in another tab of this origin joins "Gần đây" without a reload.
-watchConversations(() => {
-  refreshConversations().then((read) => {
-    // A message that waits in a chat deleted there goes with it.
-    if (read) for (const key of composer.heldKeys()) if (key !== DRAFT && !state.conversations.some((item) => item.id === key)) composer.dropDraft(key);
-  });
-});
+watchConversations(chatsChanged);
 await route(true);
 checkStatus().then(() => {
   migrateInstructions();
   checkWorkspace();
+  startSync({ busy: () => [...state.streams.keys(), ...state.pending], ready: () => !state.sessionLost && !session.signedOut, onRows: chatsReceived });
 });
 videos.resume();
 resumeSwitch();

@@ -41,7 +41,7 @@ class Reader:
     def __init__(self, **answer):
         self.answer, self.asked = answer, []
 
-    async def plan(self, messages, schema):
+    async def plan(self, messages, schema, **limits):
         self.asked.append(messages[0]["content"])
         return json.dumps(self.answer), None
 
@@ -52,7 +52,9 @@ def wanted(reader, text, written=ANSWER):
 
 def test_the_file_has_every_word_of_the_document_and_no_mark():
     lines = [line for line in ANSWER.splitlines() if line.strip()]
-    reader = Reader(wants="file", first=3, last=15, title="Thông báo")
+    reader = Reader(
+        words="", wants="give_text_as_file", first=3, last=15, title="Thông báo"
+    )
     title, kept = wanted(reader, "File đâu, gửi lại đi")
     assert title == "Thông báo" and kept == lines[2:15]
     blocks = made.blocks_of(kept)
@@ -77,15 +79,28 @@ def test_the_file_has_every_word_of_the_document_and_no_mark():
 
 
 def test_core_is_asked_only_when_the_message_speaks_of_a_file():
-    reader = Reader(wants="other", first=1, last=2, title="")
+    reader = Reader(words="", wants="answer", first=1, last=2, title="")
     assert wanted(reader, "Đổi sang buổi chiều") is None
     assert wanted(reader, "File đâu", "Chào bạn!") is None
     assert wanted(reader, "File đâu", None) is None and not reader.asked
     assert wanted(reader, "làm file word về chuyện khác") is None and reader.asked
 
 
+def test_core_knows_the_files_the_user_sent():
+    # "Trang 12 của tệp là giấy gì?" gave a Word file of the last answer (2026-12-31).
+    reader = Reader(words="", wants="answer", first=1, last=2, title="")
+    ask = made.wanted(reader, "Trang 12 của tệp là giấy gì?", ANSWER, ["ho-so.pdf"])
+    assert asyncio.run(ask) is None
+    data = json.loads(reader.asked[0].rsplit("\n", 1)[1])
+    assert data["user_sent_files"] == ["ho-so.pdf"]
+    wanted(reader, "File đâu, gửi lại đi")
+    assert json.loads(reader.asked[1].rsplit("\n", 1)[1])["user_sent_files"] == []
+
+
 def test_lines_that_make_no_sense_give_the_whole_text():
-    reader = Reader(wants="file", first=9, last=2, title="  Thông   báo ")
+    reader = Reader(
+        words="", wants="give_text_as_file", first=9, last=2, title="  Thông   báo "
+    )
     title, kept = wanted(reader, "cho mình tải về với")
     assert title == "Thông báo" and kept[0].startswith("Dưới đây")
 
@@ -98,7 +113,9 @@ def test_a_file_that_can_not_be_made_leaves_the_turn_to_the_tool():
     class Tools:
         office = Office()
 
-    reader = Reader(wants="file", first=3, last=15, title="Thông báo")
+    reader = Reader(
+        words="", wants="give_text_as_file", first=3, last=15, title="Thông báo"
+    )
     asked = made.made(Tools(), "owner", reader, "File đâu", ANSWER)
     assert asyncio.run(asked) is None
 

@@ -510,10 +510,10 @@ def stub_tools(clock):
 class Admission:
     """The CORE admission of the service: always free (turns run one at a time)."""
 
-    async def acquire(self):
+    async def acquire(self, owner=None):
         return None
 
-    def release(self):
+    def release(self, owner=None):
         return None
 
 

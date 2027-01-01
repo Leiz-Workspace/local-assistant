@@ -6,6 +6,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from apps.harness.core_pool import working
 from src.application.services import deck_outlines, plan_review, template_catalog
 from src.application.services.file_claim_guard import fold
 
@@ -91,7 +92,7 @@ async def empty_parts(inference, outline, source, now):
         f"{GIVEN_TASK}\nParts:\n{listed}\n\nThe user's words: “{source[:SOURCE_CHARS]}”"
     )
     try:
-        async with asyncio.timeout(SECONDS):
+        async with working(SECONDS):
             raw, _ = await inference.plan(
                 [dict(role="user", content=task)], schema=shape, now=now
             )
@@ -173,7 +174,7 @@ async def for_public_subject(inference, outlines, key, request, now):
     task = f"{WHOSE_TASK}\nThe user's words: “{request[:2500]}”"
     known = {name: one for name, one in outlines.items() if not lives_on_user(one)}
     try:
-        async with asyncio.timeout(SECONDS):
+        async with working(SECONDS):
             raw, _ = await inference.plan(
                 [dict(role="user", content=task)], schema=shape, now=now
             )
@@ -204,7 +205,7 @@ async def chosen_outline(tools, call, request, source=""):
         if not outlines:
             return Choice()
         message = dict(role="user", content=question(outlines, request))
-        async with asyncio.timeout(SECONDS):
+        async with working(SECONDS):
             raw, _ = await inference.plan(
                 [message], schema=schema(outlines), now=tools.clock()
             )

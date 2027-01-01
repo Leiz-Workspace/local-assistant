@@ -1,11 +1,13 @@
 """A picture inside a file is drawn again when the user finds fault with it (ADR-253)."""
 
+import asyncio
 import io
 import json
 from types import SimpleNamespace
 
 import pytest
 
+from apps.harness.gpu_turn import in_turn
 from apps.harness import edit_plan_tool, file_pictures, image_tool, picture_redraw
 
 W, H = 9144000, 5143500
@@ -268,3 +270,26 @@ async def test_no_drawing_is_said_and_no_file_is_stored(monkeypatch, drawer):
     assert kept == [] and ran == []
     assert result.artifacts == ()
     assert result.display["question"] == picture_redraw.NOT_DRAWN
+
+
+@pytest.mark.asyncio
+async def test_a_wait_for_another_drawing_costs_no_time(monkeypatch, drawer):
+    """The time bound is for the drawing, not for the turn of another one before it."""
+    lock = asyncio.Lock()
+    await lock.acquire()
+    asyncio.get_running_loop().call_later(0.1, lock.release)
+
+    async def drawn(tools, prompt):
+        async with in_turn(lock, 5):
+            return SimpleNamespace(content=picture("blue", (128, 64))), prompt
+
+    monkeypatch.setattr(image_tool, "drawn_media", drawn)
+    monkeypatch.setattr(picture_redraw, "REDRAW_SECONDS", 0.05)
+    source = deck()
+    _, content, _ = await picture_redraw.with_pictures(
+        tools_of(Core()),
+        resolved(source),
+        "sửa lại đúng chữ đi",
+        ("Thểit tông gái hẹp",),
+    )
+    assert content != source and set(blobs(content)) != set(blobs(source))

@@ -2,7 +2,7 @@
 
 import json
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -271,3 +271,131 @@ def test_a_file_of_another_kind_is_made_from_the_one_there():
     rows.append((2, "artifacts", "Giới thiệu.pptx"))
     assert made_files.other_kind(change, rows, {"deck.create_pptx"}) is change
     assert made_files.other_kind(None, rows, {"deck.create_pptx"}) is None
+
+
+SCAN, SHEET = "ho-so.pdf", "chi-phi.xlsx"
+
+
+async def beside(kept, owner, text, core, *, edited=False, pictures=()):
+    """(wish, state, mounted names) with a deck made in a chat where the user sent files."""
+    row = created(kept, owner, DECK)
+    sent = [dict(name=n, file_id=upload(kept, owner, n)["id"]) for n in (SCAN, SHEET)]
+    messages, request = said(text), request_of(kept)
+    body = routes.ChatInput(
+        messages=messages,
+        conversation_artifact_ids=[row["id"]],
+        conversation_file_ids=[item["file_id"] for item in sent],
+        earlier_files=sent,
+        earlier_pictures=list(pictures),
+    )
+    if edited:
+        for item in body.earlier_files:
+            item._edited = (edited, uuid4())
+    service = SimpleNamespace(inference=core)
+    wish = await routes.made_file_wish(request, owner, body, service, kept, messages)
+    files = routes.turn_file_code_inputs(request, owner, body)
+    return wish, request.state, [item.name for item in files]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wants", "file"),
+    [("change", SCAN), ("read_again", DECK), ("change", "last_answer")],
+)
+async def test_a_message_about_the_users_own_file_edits_nothing(store, wants, file):  # noqa: F811
+    """ "Trang 5 sai số tiền rồi" about a scan was taken for an edit of the made file."""
+    core = Core(wants, file)
+    core.answer["words"] = "trang 5"
+    wish, state, files = await beside(
+        store, uuid4(), "Trang 5 sai số tiền rồi, xem lại đi", core, pictures=[SHOT]
+    )
+    assert wish is None and not state.made_edit_asked and state.made_about is None
+    assert DECK not in files
+    asked, schema = core.asked[0]
+    data = json.loads(asked.rsplit("\n", 1)[1])
+    assert data["user_sent_files"] == [SCAN, SHEET, SHOT["name"]]
+    # What the message is about is named before it is said what is wanted.
+    assert next(iter(schema["properties"])) == "words"
+    assert {SCAN, DECK} < set(schema["properties"]["file"]["enum"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edited", [None, "app - bản sửa.py"])
+async def test_an_edit_word_does_not_bring_the_made_file_back(store, edited):  # noqa: F811
+    """The user's own file was meant, yet the made one was mounted and edited.
+
+    The copy of a code file is no made file CORE is told about, so its source stays named.
+    """
+    core = Core("change", SCAN)
+    core.answer["words"] = "trang 5"
+    text = "Trang 5 trong file sai số tiền rồi, sửa lại đi"
+    wish, state, files = await beside(store, uuid4(), text, core, edited=edited)
+    assert wish is None and len(core.asked) == 1
+    assert bool(state.made_edit_asked) == bool(edited)
+    assert SCAN in core.asked[0][0] and DECK not in files
+
+
+@pytest.mark.asyncio
+async def test_a_second_edit_goes_on_from_the_copy_of_the_users_file(store):  # noqa: F811
+    """With a deck made later, the text from before the first edit was edited again."""
+    owner = uuid4()
+    first = upload(store, owner, "app.py")
+    copy = store.put(
+        owner,
+        b"# 1\n",
+        name="app - bản sửa.py",
+        kind="artifacts",
+        source="tool",
+        edited_from=UUID(first["id"]),
+    )
+    deck = created(store, owner, DECK)
+    core = Core("change", "app.py")
+    core.answer["words"] = "file app.py"
+    messages, request = said("Sửa hàm net trong file app.py"), request_of(store)
+    body = routes.ChatInput(
+        messages=messages,
+        conversation_artifact_ids=[deck["id"], copy["id"]],
+        conversation_file_ids=[first["id"]],
+        earlier_files=[dict(name="app.py", content="x", file_id=first["id"])],
+    )
+    body.earlier_files[0]._edited = (copy["name"], UUID(copy["id"]))
+    service = SimpleNamespace(inference=core)
+    assert (
+        await routes.made_file_wish(request, owner, body, service, store, messages)
+        is None
+    )
+    files = [item.name for item in routes.turn_file_code_inputs(request, owner, body)]
+    # The host edits the first one when it is sure that an edit is asked for.
+    assert request.state.made_edit_asked
+    assert files[0] == copy["name"] and DECK not in files
+
+
+@pytest.mark.asyncio
+async def test_a_word_for_a_file_does_not_settle_which_one(store):  # noqa: F811
+    text, core = f"Sửa ô B3 trong {SHEET} thành 500", Core("change", SHEET)
+    core.answer["words"] = SHEET
+    wish, state, files = await beside(store, uuid4(), text, core)
+    assert wish is None and not state.made_edit_asked and len(core.asked) == 1
+    assert files[0] == SHEET
+
+
+@pytest.mark.asyncio
+async def test_the_made_file_is_still_changed_beside_the_users_files(store):  # noqa: F811
+    core = Core("change", DECK)
+    core.answer["words"] = "slide 3"
+    wish, _, files = await beside(store, uuid4(), "slide 3 chữ nhỏ quá", core)
+    assert (wish.kind, wish.name) == (made_files.CHANGE, DECK) and files[0] == DECK
+
+
+@pytest.mark.asyncio
+async def test_without_other_files_the_measured_question_stays(store):  # noqa: F811
+    """Also when all the user sent is known by its edited copy, which is a made file."""
+    owner, text = uuid4(), "slide 3 chữ nhỏ quá"
+    row, alone = created(store, owner, DECK), Core()
+    await wished(store, owner, text, [row], alone)
+    await beside(store, owner, text, core := Core(), edited=DECK)
+    assert core.asked == alone.asked
+    task, schema = made_files.question([DECK])
+    assert alone.asked[0][0].startswith(task) and alone.asked[0][1] == schema
+    assert "user_sent" not in alone.asked[0][0]
+    assert list(schema["properties"]) == ["wants", "file"]

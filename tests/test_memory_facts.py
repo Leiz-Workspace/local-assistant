@@ -1,0 +1,51 @@
+"""The measurement of automatic memory: the app's own steps and its scoring (ADR-255)."""
+
+import json
+
+import pytest
+
+from benchmarks.memory_facts import run
+from src.application.services.memory_extractor import MAX_PARTS
+
+ROWS = json.loads(run.MESSAGES.read_text(encoding="utf-8"))
+
+
+class Core:
+    """CORE with one kind for every part and one extractor answer."""
+
+    def __init__(self, kind, **lists):
+        self.kind = kind
+        self.lists = {"add": [], "update": [], "delete": []} | lists
+
+    async def plan(self, messages, *, schema, **_):
+        if "1" in schema["properties"]:
+            return json.dumps(dict.fromkeys(schema["properties"], self.kind)), {}
+        return json.dumps(self.lists), {}
+
+
+@pytest.mark.asyncio
+async def test_a_change_is_scored_by_what_the_memory_holds_afterwards(capsys):
+    rows = [row for row in ROWS["changes"] if row["id"] == "c01"]
+    update = [{"id": "e1", "kind": "about_user", "text": "Sống ở Đà Nẵng."}]
+    line, _ = await run.measure_changes(Core("to_forget", update=update), rows)
+    assert line == "right 1/1"
+    line, _ = await run.measure_changes(Core("request"), rows)
+    assert line == "right 0/1" and "BAD" in capsys.readouterr().out
+    entries = [run.entry(0, "A."), run.entry(1, "B.")]
+    ops = [{"op": "delete", "entry_id": "m0"}, {"op": "add", "text": "C."}]
+    assert run.after(entries, ops) == ["B.", "C."]
+
+
+def test_the_messages_of_changes_are_whole():
+    rows = ROWS["changes"]
+    assert len({row["id"] for row in rows}) == len(rows) >= run.CHANGES_RIGHT
+    for row in rows:
+        assert row["has"] or row["lacks"]
+        # What the memory holds now is never the right end already, unless nothing changes.
+        assert row["id"] == "c11" or not run.change_result(row, row["saved"])
+    long = [
+        row
+        for row in rows
+        if len(run.extractor.message_parts(row["text"])) == MAX_PARTS
+    ]
+    assert len(long) == 1

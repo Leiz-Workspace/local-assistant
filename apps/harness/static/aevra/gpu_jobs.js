@@ -42,7 +42,7 @@ export const GPU_ERRORS = Object.freeze({
   gpu_job_kind_invalid: "Loại tác vụ GPU không hợp lệ.",
   gpu_job_eta_invalid: "Thời lượng tác vụ GPU phải từ 1 đến 2700 giây.",
   gpu_job_request_invalid: "Yêu cầu tác vụ GPU không hợp lệ.",
-  gpu_job_capacity: "Đã có đủ tác vụ GPU đang chờ (tối đa 1 chạy và 3 chờ). Hãy chờ hoặc hủy bớt.",
+  gpu_job_capacity: "Đã có đủ tác vụ GPU đang chờ (cả máy tối đa 1 chạy và 3 chờ, mỗi người tối đa 4). Hãy chờ hoặc hủy bớt.",
   gpu_job_not_found: "Không tìm thấy tác vụ GPU.",
   gpu_job_state_conflict: "Tác vụ GPU không còn ở trạng thái chờ duyệt.",
   approval_unavailable: "Máy chủ không có kho duyệt (chưa cấu hình workspace), nên không chạy tác vụ GPU nào.",
@@ -66,6 +66,7 @@ export const GPU_ERRORS = Object.freeze({
   gpu_request_failed: "Không ghi được yêu cầu cho bộ điều phối GPU.",
   gpu_broker_not_running: "Bộ điều phối GPU trên máy không nhận yêu cầu trong 1 phút; không có gì thay đổi.",
   gpu_broker_lost: "Bộ điều phối GPU trên máy dừng mà không báo kết quả. Kiểm tra bằng systemctl --user status aevra-gpu.service.",
+  gpu_job_never_quiet: "Trong 12 giờ không có lúc nào Aevra rảnh đủ 15 phút, nên video chưa được làm.",
   gpu_job_timeout: "Tác vụ quá thời gian và đã bị dừng.",
   request_invalid: "Bộ điều phối trên máy từ chối yêu cầu không hợp lệ.",
   request_expired: "Yêu cầu quá cũ (lệch hơn 2 phút) khi bộ điều phối nhận; không có gì thay đổi.",
@@ -123,6 +124,8 @@ function normalizeJob(raw) {
     downtimeMinutes: Number.isInteger(raw.downtime_minutes) && raw.downtime_minutes > 0 ? raw.downtime_minutes : null,
     approvalId: raw.state === "awaiting_approval" && UUID.test(raw.approval_id ?? "") ? raw.approval_id : null,
     cancelRequested: raw.cancel_requested === true,
+    // Approved for a time when nobody uses Aevra, and not begun yet.
+    quiet: raw.state === "queued" && raw.quiet === true,
   };
 }
 
@@ -205,6 +208,7 @@ export function composerPauseNote(state) {
 export function gpuJobView(job) {
   const title = `Tác vụ GPU: ${kindLabel(job.jobKind)}`;
   let line = STATE_TEXT[job.state] || job.state;
+  if (job.quiet) line = "Đang chờ lúc không ai dùng Aevra (15 phút)";
   if (job.state === "awaiting_approval" && job.downtimeMinutes) line += ` (chat dừng khoảng ${job.downtimeMinutes} phút)`;
   if (job.cancelRequested && ACTIVE_STATES.has(job.state)) line += "; đang hủy";
   if ((job.state === "failed" || job.state === "expired") && job.code) line = `${line}: ${gpuErrorText(job.code)}`;
@@ -214,6 +218,7 @@ export function gpuJobView(job) {
     line,
     tone,
     review: job.state === "awaiting_approval",
+    start: Boolean(job.quiet) && !job.cancelRequested,
     cancel: job.state === "awaiting_approval" || (ACTIVE_STATES.has(job.state) && !job.cancelRequested),
   };
 }
@@ -226,20 +231,24 @@ export function visibleJobs(state) {
   return last ? [...open, last] : open;
 }
 
-/** Poll faster while anything moves. */
+/** Poll faster while anything moves; a job may wait for a quiet time for hours. */
 export function nextGpuPoll(state) {
   if (!state?.enabled) return 0;
-  const moving = corePaused(state) || state.jobs.some((job) => !TERMINAL_STATES.has(job.state));
+  const moving = corePaused(state) || state.jobs.some((job) => !TERMINAL_STATES.has(job.state) && !job.quiet);
   return moving ? ACTIVE_POLL_MS : IDLE_POLL_MS;
 }
 
-/** The approval dialog text for a review from GET /gpu/jobs/{id}/review. */
+/** The approval dialog for a review from GET /gpu/jobs/{id}/review; its values go to decideGpuJob. */
 export function approvalDialog(review) {
   const artifact = typeof review?.artifact === "string" ? review.artifact : "";
   return {
     title: "Đồng ý tạm dừng CORE?",
-    message: `${artifact}\n\nThẻ này hết hạn sau ${Math.max(0, Math.floor(Number(review?.remaining_seconds) || 0))} giây.`,
-    confirmLabel: "Đồng ý và chạy",
+    message: `${artifact}\n\nNếu chờ, Aevra bắt đầu khi 15 phút liền không ai dùng, và bỏ sau 12 giờ. Khởi động lại Aevra thì việc đang chờ cũng bị bỏ.\n\nThẻ này hết hạn sau ${Math.max(0, Math.floor(Number(review?.remaining_seconds) || 0))} giây.`,
+    actions: [
+      { label: "Từ chối", value: "reject" },
+      { label: "Đồng ý, chờ lúc không ai dùng", value: "quiet" },
+      { label: "Đồng ý, chạy ngay", value: "now", tone: "primary" },
+    ],
   };
 }
 
@@ -253,10 +262,16 @@ export function reviewGpuJob(client, job) {
   return client.get(jobPath(job, "/review"));
 }
 
-/** Post the owner's decision with the reviewed digest and nonce; nothing else is sent. */
-export function decideGpuJob(client, job, review, decision) {
-  if (decision !== "approve" && decision !== "reject") throw new Error("gpu_job_request_invalid");
-  return client.post(jobPath(job, "/decision"), { decision, scope_digest: review.scope_digest, review_nonce: review.review_nonce });
+/** Post the owner's choice ("now", "quiet" or "reject") with the reviewed digest and nonce; nothing else is sent. */
+export function decideGpuJob(client, job, review, choice) {
+  if (!["now", "quiet", "reject"].includes(choice)) throw new Error("gpu_job_request_invalid");
+  const decision = choice === "reject" ? "reject" : "approve";
+  return client.post(jobPath(job, "/decision"), { decision, scope_digest: review.scope_digest, review_nonce: review.review_nonce, ...(choice === "quiet" ? { when: "quiet" } : {}) });
+}
+
+/** Begin a job that waits for a quiet time now. */
+export function startGpuJob(client, job) {
+  return client.post(jobPath(job, "/start"), {});
 }
 
 export function cancelGpuJob(client, job) {

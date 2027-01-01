@@ -840,7 +840,7 @@ def test_core_reads_the_topic():
 )
 def test_the_kind_of_the_message_outweighs_the_search_words(needed, topic, studies):
     class Core:
-        async def plan(self, messages, schema):
+        async def plan(self, messages, schema, **limits):
             answer = dict(
                 topic="general", subject="x", english="x", fresh=False, studies=False
             )

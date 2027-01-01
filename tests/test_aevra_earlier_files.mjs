@@ -8,7 +8,7 @@ import { deviceWith, open, sleep, stream } from "./aevra_page.mjs";
 import { byClass, find } from "./aevra_ui_fake_dom.mjs";
 
 const AEVRA = "../apps/harness/static/aevra";
-const { MAX_EARLIER_FILES, MAX_EARLIER_FILES_BYTES, MESSAGES_RESERVE, MIN_EARLIER_FILE_BYTES, chatBody, conversationArtifactIds, conversationFileIds, createContextController, earlierFiles } = await import(`${AEVRA}/context.js`);
+const { MAX_EARLIER_FILES, MAX_EARLIER_FILES_BYTES, MESSAGES_RESERVE, MIN_EARLIER_FILE_BYTES, chatBody, conversationArtifactIds, conversationFileIds, createContextController, earlierFiles, earlierPictures } = await import(`${AEVRA}/context.js`);
 const { MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, classifyOmitted, evidenceBytes, requestAttachment, shortenedFiles, shortenedFilesText, unreadEarlierFiles, unreadEarlierText } = await import(`${AEVRA}/limits.js`);
 const { MAX_BYTES, buildRequest, byteSize } = await import(`${AEVRA}/history.js`);
 const { ERRORS } = await import(`${AEVRA}/api.js`);
@@ -49,9 +49,30 @@ test("a chat without an earlier file sends today's request byte for byte", () =>
   assert.deepEqual(body.earlier_files, [file("b.txt")]);
 });
 
-test("pictures and the files of an answer are not earlier files", () => {
+test("the files of an answer are not earlier files, nor is a picture that travels in its own field", () => {
   const path = [user([file("a.HEIC"), file("b.txt")]), { ...assistant, attachments: [file("c.txt")] }, user([])];
+  assert.deepEqual(names(earlierPictures(path)), ["a.HEIC"]);
   assert.deepEqual(names(earlierFiles(path)), ["b.txt"]);
+});
+
+test("a picture stays with the chat after its own field lets go of it, by name, kept file and what was read", () => {
+  const photo = file("hóa đơn.jpg", "Tổng cộng 1.250.000 đồng", ID(1));
+  const stays = { name: "hóa đơn.jpg", content: "Tổng cộng 1.250.000 đồng", file_id: ID(1) };
+  const turns = (count) => Array.from({ length: count }, () => [user([]), assistant]).flat();
+  // On turn seven, and beside a new attachment: nothing else carries it.
+  for (const path of [[user([photo]), assistant, ...turns(5), user([])], [user([photo]), assistant, user([file("mới.png")])]]) {
+    assert.deepEqual([earlierPictures(path), earlierFiles(path)], [[], [stays]]);
+  }
+  // Every picture of the chat goes once: two in their own field, the others here.
+  const many = Array.from({ length: 6 }, (_, index) => file(`ảnh ${index}.png`, `mô tả ${index}`, ID(index)));
+  const path = [user(many), assistant, user([])];
+  assert.deepEqual([...names(earlierPictures(path)), ...names(earlierFiles(path))].sort(), names(many));
+  // Without room for all texts every name still goes.
+  const wide = Array.from({ length: 12 }, (_, index) => file(`rộng ${index}.png`, lines(8000), ID(index)));
+  const sent = earlierFiles([user(wide.slice(0, 6)), assistant, user(wide.slice(6)), assistant, ...turns(5), user([])]);
+  assert.equal(sent.length, 12);
+  assert.ok(blocks(sent) <= MAX_EARLIER_FILES_BYTES);
+  assert.ok(sent.some((item) => item.content) && sent.every((item) => item.content || (item.cut && item.file_id)));
 });
 
 test("the same file is sent once, the newest, and not at all when it is attached again now", () => {
@@ -72,19 +93,19 @@ test("a file attached again under a new kept id is the same file; without its te
   assert.equal(earlierFiles([user([file("a.pdf", "", ID(1))]), assistant, user([file("a.pdf", "", ID(2))]), assistant, user([])]).length, 2);
 });
 
-test("at most ten files are carried", () => {
-  const many = Array.from({ length: 13 }, (_, index) => file(`${index}.txt`));
+test("at most thirty files are carried, the newest ones", () => {
+  const many = Array.from({ length: 33 }, (_, index) => file(`${index}.txt`));
   const sent = earlierFiles([user(many.slice(0, 10)), assistant, user(many.slice(10)), assistant, user([])]);
-  assert.equal(MAX_EARLIER_FILES, 10);
-  assert.deepEqual(names(sent), ["12.txt", "11.txt", "10.txt", "9.txt", "8.txt", "7.txt", "6.txt", "5.txt", "4.txt", "3.txt"]);
+  assert.equal(MAX_EARLIER_FILES, 30);
+  assert.deepEqual(names(sent), Array.from({ length: 30 }, (_, index) => `${32 - index}.txt`));
 });
 
 test("a file the message names takes its place before newer ones", () => {
-  const many = Array.from({ length: 13 }, (_, index) => file(`${index}.txt`, "chữ", ID(index)));
+  const many = Array.from({ length: 33 }, (_, index) => file(`${index}.txt`, "chữ", ID(index)));
   const path = [user([file("Báo giá.xlsx", "giá", ID(90)), file("tinh_luong.py", "x = 1", ID(91))]), assistant, user(many), assistant];
   const ask = (text) => [...path, user([], text)];
   assert.deepEqual(names(earlierFiles(ask("So sánh với bao gia.xlsx"))).at(-1), "Báo giá.xlsx");
-  assert.equal(earlierFiles(ask("So sánh với bao gia.xlsx")).length, 10);
+  assert.equal(earlierFiles(ask("So sánh với bao gia.xlsx")).length, MAX_EARLIER_FILES);
   assert.ok(conversationFileIds(ask("Tổng trong báo giá là bao nhiêu?")).includes(ID(90)));
   assert.ok(conversationFileIds(ask("Sửa tinh_luong.py")).includes(ID(91)));
   assert.ok(!conversationFileIds(ask("Báo giáp")).includes(ID(90)));
@@ -273,7 +294,7 @@ test("every way to ask carries the files of the earlier turns, and the measureme
   // With a new file of its own, both travel, each in its place.
   page.attach(textFile("thu.txt", "góp 200"));
   const both = await answering(page, () => page.send("so sánh với tệp trước"));
-  assert.deepEqual([names(both.attachments), names(both.earlier_files)], [["thu.txt"], ["chi.csv"]]);
+  assert.deepEqual([names(both.attachments), names(both.earlier_files)], [["thu.txt"], ["anh.png", "chi.csv"]]);
   // The first question is asked again: nothing is earlier than it, and its request has no new field.
   const again = await answering(page, () => labelled(page, "Tạo lại câu trả lời")[0].click());
   assert.equal("earlier_files" in again, false);

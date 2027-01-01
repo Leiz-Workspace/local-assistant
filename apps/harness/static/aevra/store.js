@@ -1,6 +1,6 @@
 /** Device-local conversation store in IndexedDB, with an in-memory fallback. */
 import { DEFAULT_PRESET, validAutoCompact } from "./preferences.js";
-import { compactDigests, searchKey } from "./history.js";
+import { MAX_EARLIER_FILES, compactDigests, searchKey } from "./history.js";
 import { MAX_ATTACHMENTS, keptFileId } from "./limits.js";
 import { MAX_AGENT_STEPS, normalizeStoredStep, storableMessage } from "./agent.js";
 import { HOST_NOTICES } from "./codes.js";
@@ -19,8 +19,10 @@ let dbPromise = null;
 /**
  * persistent: false once IndexedDB is unavailable (memory only). blocked: true while another tab keeps
  * the old version open and the upgrade waits. onBlocked and onVersionChange let the page explain both.
+ * onDeleted hears [[chat id, message id], ...] and [[chat id, null, the server's revision of it], ...] before
+ * the rows go. whose tells who writes: { me, owner }, or null while nothing here belongs to the server (sync.js).
  */
-export const storage = { persistent: true, blocked: false, onBlocked: () => {}, onVersionChange: () => {} };
+export const storage = { persistent: true, blocked: false, onBlocked: () => {}, onVersionChange: () => {}, onDeleted: async () => {}, whose: async () => null };
 
 /** Create missing object stores; existing stores and their data are never touched. */
 export function upgrade(db, _oldVersion = 0) {
@@ -109,11 +111,14 @@ export function watchConversations(onChange) {
 }
 
 function done(transaction) {
-  return new Promise((resolve, reject) => {
+  const finished = new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error);
     transaction.onabort = () => reject(transaction.error);
   });
+  // Whoever fails before waiting for it has told the reason already.
+  finished.catch(() => {});
+  return finished;
 }
 
 function result(requestDb) {
@@ -122,6 +127,74 @@ function result(requestDb) {
     requestDb.onerror = () => reject(requestDb.error);
   });
 }
+
+/*
+ * Chats may also be stored on the server (ADR-255 §2). There the later `savedAt` of a row wins, so a row
+ * gets a new one only when it changed. `theirs` marks a row that came from the server and was not changed
+ * here since: its `savedAt` is another device's clock. `sync` on a chat says what the server last had of it.
+ * `by` marks a row that somebody else than the account of this browser's chats made: that account's id, or ""
+ * when it was not known; such a row stays here. All four are written here alone: a page that writes back an
+ * older copy takes them from the stored row.
+ */
+
+/** What counts as the content of a row, whatever the order of its fields. */
+function contentOf({ savedAt: _savedAt, sync: _sync, theirs: _theirs, by: _by, children: _children, ...row }) {
+  return JSON.stringify(row, (_, value) => (plain(value) ? Object.fromEntries(Object.entries(value).sort(([one], [other]) => (one < other ? -1 : 1))) : value));
+}
+
+const changed = (row, before) => !before || contentOf(row) !== contentOf(before);
+
+/**
+ * The time of a change made now; always after the version it replaces, whichever clock that came from, and
+ * after what the server had of the `chat`, also when this clock was set back since.
+ */
+const changeTime = (before, chat = before) => Math.max(Date.now(), (before?.savedAt ?? 0) + 1, (chat?.sync?.at ?? 0) + 1);
+
+/** Whether `who` changes a row somebody else made: the change stays in this browser. */
+const foreign = (before, who) => Boolean(before && who?.me) && before.by !== "" && (before.by ?? who.owner) !== who.me;
+
+// Rows made here while it was not known who is logged in, as [store, id].
+let unsure = [];
+
+/** The mark of a row that `who` makes now, or that nobody known had made. */
+function maker(row, who) {
+  if (who?.me === "") unsure.push([row.convId === undefined ? "conversations" : "messages", row.id]);
+  return who && who.me !== who.owner ? { by: who.me } : {};
+}
+
+function stamped({ savedAt: _savedAt, sync: _sync, theirs: _theirs, by: _by, ...row }, before, who, chat = before) {
+  const { savedAt, theirs } = changed(row, before) && !foreign(before, who) ? { savedAt: changeTime(before, chat) } : before;
+  const by = !before || (before.by === "" && who?.me) ? maker(row, who) : before.by === undefined ? {} : { by: before.by };
+  return { ...row, ...(savedAt === undefined ? {} : { savedAt }), ...(theirs ? { theirs } : {}), ...by, ...(before?.sync ? { sync: before.sync } : {}) };
+}
+
+/** Give the rows of `unsure` to the account now known, or with null to nobody: another session has begun. */
+export async function claimUnsure(who) {
+  const rows = unsure;
+  unsure = [];
+  if (!who || !rows.length) return;
+  const db = await open();
+  const transaction = db.transaction(["conversations", "messages"], "readwrite");
+  const finished = done(transaction);
+  const [chats, messages] = ["conversations", "messages"].map((name) => transaction.objectStore(name));
+  const ids = (name) => rows.filter(([store]) => store === name).map(([, id]) => id);
+  const made = (await storedRows(messages, ids("messages"))).filter((row) => row?.by === "");
+  const parents = (await storedRows(chats, [...new Set([...ids("conversations"), ...made.map((row) => row.convId)])])).filter(Boolean);
+  const chatOf = new Map(parents.map((chat) => [chat.id, chat]));
+  made.forEach(({ by: _by, ...row }) => messages.put({ ...row, savedAt: changeTime(row, chatOf.get(row.convId)), ...maker(row, who) }));
+  // The chat of a claimed message counts as changed, so that the next round looks into it.
+  parents.filter((chat) => !foreign(chat, who)).forEach(({ by, ...chat }) => chats.put({ ...chat, savedAt: changeTime(chat), ...(by ? { by } : maker(chat, by === "" ? who : null)) }));
+  await finished;
+}
+
+/** When a row was last changed, as the server reads it; one from before `savedAt` counts from its creation. */
+export const stampOf = (row) => [row.savedAt, row.createdAt].find((time) => Number.isSafeInteger(time) && time >= 0) ?? 0;
+
+/** Whether a chat, or one of its messages, changed here after the server last had it. */
+export const changedHere = (row, sync) => !row.theirs && stampOf(row) > (sync?.at ?? 0);
+
+/** The stored rows of these ids, read within a transaction that may go on writing. */
+const storedRows = (store, ids) => Promise.all(ids.map((id) => result(store.get(id))));
 
 export function newId() {
   return crypto.randomUUID();
@@ -162,17 +235,34 @@ export async function listConversations() {
 }
 
 export async function loadConversation(id) {
-  const db = await open();
-  if (!db) {
-    const conversation = memory.conversations.get(id);
-    return conversation ? { conversation, messages: [...memory.messages.values()].filter((message) => message.convId === id).map(storableMessage) } : null;
-  }
-  const transaction = db.transaction(["conversations", "messages"]);
-  const conversation = await result(transaction.objectStore("conversations").get(id));
-  if (!conversation) return null;
-  const messages = await result(transaction.objectStore("messages").index("conversation").getAll(id));
+  const rows = await rowsOf(id);
   // A loaded conversation never brings back a live approval card (ADR-203 §16).
-  return { conversation, messages: messages.map(storableMessage) };
+  return rows && { conversation: rows.conversation, messages: rows.messages.map(storableMessage) };
+}
+
+/**
+ * Write chats and messages in one transaction, all of it or nothing. With `touch`, the chat of a changed
+ * message counts as changed too.
+ */
+async function writeRows(db, conversations, messages, { touch = false } = {}) {
+  const who = await storage.whose();
+  const transaction = db.transaction(["conversations", "messages"], "readwrite");
+  const finished = done(transaction);
+  const [chatStore, messageStore] = [transaction.objectStore("conversations"), transaction.objectStore("messages")];
+  try {
+    const chatIds = touch ? [...new Set(messages.map((message) => message.convId))] : conversations.map(({ id }) => id);
+    const [chats, before] = await Promise.all([storedRows(chatStore, chatIds), storedRows(messageStore, messages.map(({ id }) => id))]);
+    const chatOf = new Map(chats.filter(Boolean).map((chat) => [chat.id, chat]));
+    messages.forEach((message, index) => messageStore.put(stamped(message, before[index], who, chatOf.get(message.convId))));
+    conversations.forEach((conversation, index) => chatStore.put(stamped(conversation, chats[index], who)));
+    const edited = new Set(messages.filter((message, index) => changed(message, before[index]) && !foreign(before[index], who)).map((message) => message.convId));
+    if (touch) chats.filter((chat) => edited.has(chat?.id) && !foreign(chat, who)).forEach(({ theirs: _theirs, ...chat }) => chatStore.put({ ...chat, savedAt: changeTime(chat) }));
+  } catch (error) {
+    // A value that cannot be stored must not leave the ones before it.
+    try { transaction.abort(); } catch { /* it ended by itself */ }
+    throw error;
+  }
+  await finished;
 }
 
 export async function saveConversation(conversation) {
@@ -181,9 +271,7 @@ export async function saveConversation(conversation) {
     memory.conversations.set(conversation.id, structuredClone(conversation));
     return;
   }
-  const transaction = db.transaction("conversations", "readwrite");
-  transaction.objectStore("conversations").put(conversation);
-  await done(transaction);
+  await writeRows(db, [conversation], []);
   announceChange();
   keepStorage();
 }
@@ -227,9 +315,7 @@ export async function saveMessages(messages) {
     stored.forEach((message) => memory.messages.set(message.id, structuredClone(message)));
     return;
   }
-  const transaction = db.transaction("messages", "readwrite");
-  stored.forEach((message) => transaction.objectStore("messages").put(message));
-  await done(transaction);
+  await writeRows(db, [], stored, { touch: true });
 }
 
 /** Persist a chat with messages of one turn, all of it or nothing. */
@@ -241,18 +327,7 @@ export async function saveTurn(conversation, messages) {
     memory.conversations.set(conversation.id, structuredClone(conversation));
     return;
   }
-  const transaction = db.transaction(["conversations", "messages"], "readwrite");
-  const finished = done(transaction);
-  try {
-    stored.forEach((message) => transaction.objectStore("messages").put(message));
-    transaction.objectStore("conversations").put(conversation);
-  } catch (error) {
-    // A value that cannot be stored must not leave the ones before it.
-    finished.catch(() => {});
-    transaction.abort();
-    throw error;
-  }
-  await finished;
+  await writeRows(db, [conversation], stored);
   announceChange();
   keepStorage();
 }
@@ -263,25 +338,134 @@ export async function deleteMessages(ids) {
     ids.forEach((id) => memory.messages.delete(id));
     return;
   }
+  const rows = await storedRows(db.transaction("messages").objectStore("messages"), ids);
+  await storage.onDeleted(rows.filter((row) => row && row.by === undefined).map((row) => [row.convId, row.id]));
   const transaction = db.transaction("messages", "readwrite");
   ids.forEach((id) => transaction.objectStore("messages").delete(id));
   await done(transaction);
 }
 
 export async function deleteConversation(id) {
-  const loaded = await loadConversation(id);
+  const loaded = await rowsOf(id);
   if (!loaded) return;
-  await deleteMessages(loaded.messages.map((message) => message.id));
-  await deleteCompacts((await listCompacts(id)).map((record) => record.id));
+  const compacts = (await listCompacts(id)).map((record) => record.id);
   const db = await open();
   if (!db) {
+    loaded.messages.forEach((message) => memory.messages.delete(message.id));
+    compacts.forEach((record) => memory.compacts.delete(record));
     memory.conversations.delete(id);
     return;
   }
-  const transaction = db.transaction("conversations", "readwrite");
-  transaction.objectStore("conversations").delete(id);
-  await done(transaction);
+  await storage.onDeleted(deletedChats([loaded.conversation]));
+  await removeChat(db, id);
   announceChange();
+}
+
+/** Deleted chats as onDeleted hears them; the server never had those of somebody else. */
+const deletedChats = (chats) => chats.filter((chat) => chat.by === undefined).map((chat) => [chat.id, null, chat.sync?.rev ?? null]);
+
+/**
+ * Delete a chat with its messages and summaries at once. One deleted `elsewhere` stays, and the answer is
+ * false, when someone went on with it here; and what somebody else wrote in it becomes a chat of its own.
+ */
+async function removeChat(db, id, { elsewhere = false } = {}) {
+  const transaction = db.transaction(["conversations", "messages", "compact"], "readwrite");
+  const finished = done(transaction);
+  const store = (name) => transaction.objectStore(name);
+  const [chat, messages, compacts] = await Promise.all([
+    result(store("conversations").get(id)),
+    ...["messages", "compact"].map((name) => result(store(name).index("conversation").getAll(id))),
+  ]);
+  const others = elsewhere ? messages.filter((message) => message.by !== undefined) : [];
+  const own = messages.filter((message) => !others.includes(message));
+  const kept = elsewhere && Boolean(chat) && own.some((message) => changedHere(message, chat.sync));
+  if (!kept) {
+    own.forEach((message) => store("messages").delete(message.id));
+    compacts.forEach((record) => store("compact").delete(record.id));
+    if (chat && others.length) {
+      const { sync: _sync, theirs: _theirs, ...row } = chat;
+      const said = others.find((message) => message.role === "user")?.content.trim().split("\n")[0].slice(0, 60);
+      store("conversations").put({ ...row, title: said || "Hội thoại mới", systemPrompt: "", by: others[0].by });
+    } else store("conversations").delete(id);
+  }
+  await finished;
+  return !kept;
+}
+
+/**
+ * Delete a chat that was deleted on another device, without telling the server again. False when one of its
+ * messages is newer than what the server last had: someone went on with it here, so it stays.
+ */
+export async function removeDeletedChat(id) {
+  const removed = await removeChat(await open(), id, { elsewhere: true });
+  if (removed) announceChange();
+  return removed;
+}
+
+/** One chat and its messages as they are stored, or null. */
+async function rowsOf(id) {
+  const db = await open();
+  if (!db) {
+    const conversation = memory.conversations.get(id);
+    return conversation ? { conversation, messages: [...memory.messages.values()].filter((message) => message.convId === id) } : null;
+  }
+  const transaction = db.transaction(["conversations", "messages"]);
+  const conversation = await result(transaction.objectStore("conversations").get(id));
+  if (!conversation) return null;
+  return { conversation, messages: await result(transaction.objectStore("messages").index("conversation").getAll(id)) };
+}
+
+/**
+ * The rows of one chat for the server, without the browser's own marks and without what somebody else wrote in
+ * it: the next message then follows the last one before that. `stamps` are for takeRows.
+ */
+export async function rowsForSync(id) {
+  const rows = await rowsOf(id);
+  if (!rows) return null;
+  const plainRow = ({ sync: _sync, theirs: _theirs, ...row }) => row;
+  const others = new Map(rows.messages.filter((message) => message.by !== undefined).map((message) => [message.id, message.parent]));
+  const own = rows.messages.filter((message) => message.by === undefined);
+  const above = (parent) => {
+    for (let left = others.size; left && others.has(parent); left -= 1) parent = others.get(parent);
+    return parent;
+  };
+  return {
+    conversation: plainRow(rows.conversation),
+    messages: own.map((message) => ({ ...plainRow(message), parent: above(message.parent) })),
+    stamps: new Map([rows.conversation, ...own].filter((row) => !row.theirs).map((row) => [row.id, stampOf(row)])),
+  };
+}
+
+/**
+ * Take over rows of one chat from the server: `conversation` or null, `messages` and the ids of deleted ones.
+ * A row changed here in the meantime stays. `sync` marks what the server now has, null leaves the mark; `stamps`
+ * are those of the rows it was sent (rowsForSync).
+ */
+export async function takeRows(id, { conversation = null, messages = [], gone = [] }, sync = null, stamps = new Map()) {
+  const db = await open();
+  const transaction = db.transaction(["conversations", "messages"], "readwrite");
+  const finished = done(transaction);
+  const [chatStore, messageStore] = [transaction.objectStore("conversations"), transaction.objectStore("messages")];
+  const [[chat], before] = await Promise.all([storedRows(chatStore, [id]), storedRows(messageStore, messages.map((message) => message.id))]);
+  const newer = (row, stored) => !stored || stampOf(stored) <= stampOf(row);
+  let row = conversation && newer(conversation, chat) ? { ...conversation, theirs: true } : chat;
+  if (row) {
+    const at = Math.max(0, ...stamps.values());
+    const mark = sync ? { ...sync, at } : chat?.sync;
+    if (sync) {
+      // Written here while the exchange ran: its time may still lie before `at`, which clocks of other devices move.
+      const late = (item) => !item.theirs && item.by === undefined && stampOf(item) <= at && stamps.get(item.id) !== stampOf(item);
+      const stored = await result(messageStore.index("conversation").getAll(id));
+      stored.filter(late).forEach((message) => messageStore.put({ ...message, savedAt: at + 1 }));
+      if (late(row)) row = { ...row, savedAt: at + 1 };
+    }
+    chatStore.put({ ...row, id, ...(mark ? { sync: mark } : {}) });
+    messages.forEach((message, index) => { if (newer(message, before[index])) messageStore.put({ ...message, convId: id, theirs: true }); });
+    gone.forEach((message) => messageStore.delete(message));
+  }
+  await finished;
+  if (gone.length) await deleteCompactsForMessages(gone, id);
+  if (conversation || messages.length || gone.length) announceChange();
 }
 
 export async function deleteAll() {
@@ -292,6 +476,8 @@ export async function deleteAll() {
     memory.compacts.clear();
     return;
   }
+  // Only what this browser had: a chat made later on another device is not meant.
+  await storage.onDeleted(deletedChats(await listConversations()));
   const transaction = db.transaction(["conversations", "messages", "compact"], "readwrite");
   transaction.objectStore("conversations").clear();
   transaction.objectStore("messages").clear();
@@ -483,15 +669,23 @@ function validMessage(message, convId) {
     && (message.omittedNames === undefined || (Array.isArray(message.omittedNames) && message.omittedNames.length <= MAX_ATTACHMENTS && message.omittedNames.every((name) => isText(name, 256))))
     && (message.duplicates === undefined || (Number.isInteger(message.duplicates) && message.duplicates >= 0 && message.duplicates <= MAX_ATTACHMENTS))
     && (message.shortened === undefined || (Array.isArray(message.shortened) && message.shortened.length <= MAX_ATTACHMENTS && message.shortened.every((name) => isText(name, 256))))
-    && (message.earlierUnread === undefined || (Array.isArray(message.earlierUnread) && message.earlierUnread.length <= MAX_ATTACHMENTS && message.earlierUnread.every((row) => isText(row?.name, 256) && ["none", "part"].includes(row.shown))))
+    && (message.earlierUnread === undefined || (Array.isArray(message.earlierUnread) && message.earlierUnread.length <= MAX_EARLIER_FILES && message.earlierUnread.every((row) => isText(row?.name, 256) && ["none", "part"].includes(row.shown))))
+    && (message.earlierChats === undefined || earlierChatRows(message.earlierChats).length === message.earlierChats?.length)
     && (message.undecided === undefined || typeof message.undecided === "boolean")
     && (message.unthought === undefined || typeof message.unthought === "boolean")
+    && (message.thoughtCut === undefined || typeof message.thoughtCut === "boolean")
     && (message.historyLeftOut === undefined || typeof message.historyLeftOut === "boolean")
     && (message.hostNotice === undefined || HOST_NOTICES.includes(message.hostNotice))
     && (message.memory === undefined || message.memory === null || (typeof message.memory === "object" && !Array.isArray(message.memory)))
     && numbers(message.usage, ["prompt_tokens", "completion_tokens", "total_tokens"])
     && numbers(message.timing, ["totalMs", "firstTokenMs", "generationMs"])
     && numbers(message.context, ["input_tokens", "input_limit", "context_size", "max_tokens"]);
+}
+
+/** The earlier chats an answer rests on, as {id, title, at}; the server names at most eight (ADR-255 §2.4). */
+export function earlierChatRows(value) {
+  if (!Array.isArray(value) || value.length > 8) return [];
+  return value.filter((row) => UUID.test(row?.id) && isText(row.title, 500) && isTime(row.at)).map(({ id, title, at }) => ({ id, title, at }));
 }
 
 /** Reject parent chains that loop, so an imported tree can never hang path or leaf walks (linear time). */
@@ -644,6 +838,8 @@ async function importCompacts(source, messages, ids, convId) {
 /** Write every record in one transaction over all stores, so a failure leaves nothing behind. */
 async function writeAll(conversations, messages, compacts = [], projects = []) {
   const db = await open();
+  const who = await storage.whose();
+  [...conversations, ...messages].forEach((row) => Object.assign(row, maker(row, who)));
   if (!db) {
     messages.forEach((message) => memory.messages.set(message.id, structuredClone(message)));
     compacts.forEach((record) => memory.compacts.set(record.id, structuredClone(record)));
@@ -732,8 +928,10 @@ export async function importConversations(data) {
       ...(message.duplicates ? { duplicates: message.duplicates } : {}),
       ...(message.shortened?.length ? { shortened: message.shortened } : {}),
       ...(message.earlierUnread?.length ? { earlierUnread: message.earlierUnread.map(({ name, shown, kept }) => ({ name, shown, ...(kept === true ? { kept: true } : {}) })) } : {}),
+      ...(message.earlierChats?.length ? { earlierChats: earlierChatRows(message.earlierChats) } : {}),
       ...(message.undecided ? { undecided: true } : {}),
       ...(message.unthought ? { unthought: true } : {}),
+      ...(message.thoughtCut ? { thoughtCut: true } : {}),
       ...(message.historyLeftOut ? { historyLeftOut: true } : {}),
       ...(message.hostNotice ? { hostNotice: message.hostNotice } : {}),
       // Tool records and artifact rows are re-validated field by field; malformed entries are dropped.

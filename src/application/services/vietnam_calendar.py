@@ -329,7 +329,7 @@ def stated_dates(plain, today):
             break
         day, month = int(match["day"]), int(match["month"] or match["other"])
         after = re.match(
-            r" ?(?:nam |/|-)(\d{4})(?!\d)", plain[match.end() : match.end() + 8]
+            r" ?(?:nam |/|-)(\d{4})(?!\d)", plain[match.end() : match.end() + 10]
         )
         year = match["year"] or (after and after[1])
         # "1/2 kg" and "24/7" are no dates: a bare pair needs a day or a time before it.

@@ -7,12 +7,14 @@ import logging
 import os
 import re
 import stat
+import tempfile
 import threading
 import unicodedata
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from src.application.services.file_storage_policy import PLAIN_TEXT_SUFFIXES
+from src.application.services.recording_text import transcript
 
 LOGGER = logging.getLogger(__name__)
 MIB = 1024 * 1024
@@ -23,6 +25,9 @@ MAX_OWNER_ITEMS = 5000
 MAX_MANIFEST_BYTES = 8192
 FREE_RESERVE_BYTES = 2048 * MIB
 CHUNK_BYTES = 1024 * 1024
+# How the small text begins that is kept in the place of a recording (ADR-257).
+RECORDING_HEAD = "Aevra: bản chép lời của tệp ghi âm.\n"
+MAX_RECORDING_BYTES = 1024
 # Directory names this store owns inside ASSISTANT_HARNESS_STATE_DIR (QĐ-6: harness disk, not Postgres).
 KINDS = {"artifacts": "artifact", "files": "file"}
 SOURCES = frozenset({"tool", "upload"})
@@ -181,6 +186,8 @@ class ArtifactStore:
         self.lock = threading.RLock()
         self.rootfd, self.kindfds, self.lockfd = None, {}, None
         self.items, self.unindexed = {}, {}
+        # Page text of the kept files (PageStore), set by the app; None when there is none.
+        self.pages = None
         try:
             os.makedirs(root, mode=0o700, exist_ok=True)
             self.rootfd = self.open_private(root)
@@ -274,6 +281,8 @@ class ArtifactStore:
                         self.items[UUID(identifier)] = row
                 finally:
                     os.close(ownerfd)
+        # Page text is only swept when every entry could be read.
+        self.invalid = invalid
         if invalid:
             LOGGER.warning("artifact_store_invalid_entries count=%d", invalid)
 
@@ -614,6 +623,9 @@ class ArtifactStore:
     def open(self, owner, identifier, kind="artifacts"):
         """Open owned content after checking its size and digest, and record the use for LRU.
 
+        For a recording that is its transcript as far as it goes, and the row says the size and the
+        digest of that text (ADR-257).
+
         The digest is computed outside the lock, so listings never wait on a large hash.
         Content files are never rewritten in place, so the checked descriptor stays valid.
         """
@@ -662,7 +674,36 @@ class ArtifactStore:
             owner,
             row["size"],
         )
-        return public(touched), stream
+        return self.opened(public(touched), owner, stream)
+
+    def opened(self, row, owner, stream):
+        """(row, stream) as given, or with the transcript when the file stands for a recording."""
+        if self.pages is None or row["size"] > MAX_RECORDING_BYTES:
+            return row, stream
+        try:
+            kept = stream.read()
+            stream.seek(0)
+            if not kept.startswith(RECORDING_HEAD.encode("utf-8")):
+                return row, stream
+            record = self.pages.record(owner, row["sha256"])
+            if record is None or "seconds" not in record:
+                return row, stream
+            saved = self.pages.texts(owner, row["sha256"])
+            text = transcript(record, row["name"], saved).encode("utf-8")
+            heard = tempfile.TemporaryFile()
+            heard.write(text)
+            heard.seek(0)
+        except Exception as error:
+            stream.close()
+            LOGGER.error(
+                "artifact_transcript_failed artifact_id=%s error=%s",
+                row["id"],
+                type(error).__name__,
+            )
+            raise ArtifactStoreError("artifact_unavailable", 503) from None
+        stream.close()
+        digest = hashlib.sha256(text).hexdigest()
+        return {**row, "size": len(text), "sha256": digest}, heard
 
     def touch(self, row):
         """Record one use of an indexed item for LRU; callers hold the lock."""
@@ -690,6 +731,26 @@ class ArtifactStore:
         finally:
             os.close(ownerfd)
         self.items.pop(UUID(row["id"]), None)
+        self.forget_pages(row)
+
+    def forget_pages(self, row):
+        """Drop the page text of a deleted item unless the owner keeps the same bytes elsewhere.
+
+        Still under the lock, so a new upload of the same file cannot come in between.
+        """
+        if self.pages is None or any(
+            item["owner_id"] == row["owner_id"] and item["sha256"] == row["sha256"]
+            for item in self.items.values()
+        ):
+            return
+        try:
+            self.pages.forget(row["owner_id"], row["sha256"])
+        except Exception as error:
+            LOGGER.error(
+                "artifact_pages_forget_failed artifact_id=%s error=%s",
+                row["id"],
+                type(error).__name__,
+            )
 
     def remove(self, owner, identifier, kind="artifacts"):
         """Delete one owned item on request."""

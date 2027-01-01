@@ -568,7 +568,11 @@ def test_proxied_docs_list_exactly_the_key_allowlist(
         assert [
             (item["name"], item["in"], item["required"])
             for item in upload["parameters"]
-        ] == [("X-Aevra-Filename", "header", True)]
+        ] == [
+            ("X-Aevra-Filename", "header", True),
+            ("X-Aevra-Pages", "header", False),
+        ]
+        assert upload["parameters"][1]["schema"]["enum"] == ["background"]
         assert "/api/v1/harness/stack" not in page.text
         assert "/api/v1/harness/chat/stream" in page.text
         local = client.get("/openapi.json").json()

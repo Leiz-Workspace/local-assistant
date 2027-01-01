@@ -370,3 +370,11 @@ async def test_two_names_that_are_orders_get_two_names(monkeypatch):
     listed = routes.turn_code_inputs(None, "owner", body)
     mounted = routes.with_safe_names(listed, body)
     assert [item.name for item in mounted] == ["file.csv", "file-2.csv"]
+
+
+def test_a_tool_that_takes_an_id_says_that_users_know_none(monkeypatch):
+    """Without a file the model asked the user for the "file_id"."""
+    told = {row["name"]: row["description"] for row in attached(monkeypatch).catalog()}
+    for name in ("file.outline", "file.read_range", "file.grep"):
+        assert told.pop(name).endswith(tool_registry.FILE_ID_RULE)
+    assert not any(tool_registry.FILE_ID_RULE in words for words in told.values())

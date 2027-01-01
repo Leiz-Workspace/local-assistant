@@ -31,8 +31,11 @@ services:
       # The stack's single context-size parameter: the guard passes the app's CONTEXT_SIZE
       # (apps/api/runtime/presets.py, 32768 today) after checking configs/models.yaml agrees.
       - "${AEVRA_CTX_SIZE:?set by aevra-stack}"
+      # Places that answer at once and share the context memory above. Must equal PLACES in
+      # apps/harness/core_pool.py, which keeps their sum within that memory (ADR-258).
       - --parallel
-      - "1"
+      - "4"
+      - --kv-unified
       - --reasoning
       - "off"
       - --threads

@@ -306,6 +306,7 @@ test("class C steps keep their effect and the code.run tools have Vietnamese lab
   assert.equal(AGENT_TOOLS["deck.create_pptx"].title, "Tạo bài trình chiếu");
   assert.equal(agentStepView({ tool: "code.run", state: "running" }).text, "Đang chạy mã Python trong sandbox…");
   assert.equal(agentStepView({ tool: "deck.create_pptx", state: "completed" }).text, "Tạo bài trình chiếu: Đã xong");
+  assert.equal(agentStepView({ tool: "deck.create_pptx", state: "completed", truncated: true }).text, "Tạo bài trình chiếu: Đã xong, chỉ đọc được một phần kết quả");
 });
 
 test("a code.run result keeps a valid display record and drops a malformed one", () => {

@@ -1,9 +1,9 @@
 """Post-turn memory jobs: extraction, debounced summary and the change feed (ADR-207 §7.2).
 
-One worker task runs every job in the background of the single CORE slot: it waits until
-the slot is idle, enters ``admission.background()``, and is cancelled by any foreground
-request (a new chat message, a stream, OCR, a run). A preempted extraction goes back in the
-queue, for at most MAX_TRIES calls however long the slot is held in between.
+One worker task runs every job in the background of the single CORE slot: it waits for its
+turn, before any other background work, enters ``admission.background()``, and is cancelled
+by any foreground request (a new chat message, a stream, OCR, a run). A preempted extraction
+goes back in the queue, for at most MAX_TRIES calls however long the slot is held in between.
 Nothing here ever delays an answer, and audit lines carry ids, counts and codes only.
 """
 
@@ -15,25 +15,32 @@ from collections import deque
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
+from apps.harness.core_pool import working
 from apps.harness.inference import IncompleteCompletion
 from apps.harness.service import AdmissionBusy, AdmissionPreempted, HarnessError
 from src.application.services.harness_memory import MAX_ENTRIES, MAX_ENTRIES_BYTES
 from src.application.services.memory_extractor import (
     MAX_OUTPUT_TOKENS as EXTRACT_TOKENS,
+    PARTS_OUTPUT_TOKENS,
     ExtractionFailure,
     aliases_for,
     build_extract_messages,
     build_extract_schema,
+    build_parts_messages,
+    build_parts_schema,
     editable_aliases,
     event_ops,
+    in_typed_words,
     is_duplicate,
+    message_parts,
     parse_extract_output,
     plan_operations,
     same_turn_duplicate,
     select_entries,
+    told_parts,
     worth_extracting,
 )
-from src.application.services.memory_policy import MemoryError
+from src.application.services.memory_policy import MemoryError, forget_intent
 from src.application.services.memory_summary import (
     MAX_OUTPUT_TOKENS as SUMMARY_TOKENS,
     MIN_ENTRIES,
@@ -45,7 +52,7 @@ from src.application.services.memory_summary import (
 )
 
 LOGGER = logging.getLogger(__name__)
-QUEUE_SIZE = 4
+QUEUE_SIZE = 32
 MAX_TRIES = 5
 FEED_SIZE = 128
 MAX_WAITERS = 4
@@ -75,17 +82,19 @@ def _proposal_texts(proposals) -> list[str]:
     ]
 
 
-def same_turn_texts(turn, view, *, include_pending=True) -> list[str]:
-    """What memory.remember already saved or proposed in this turn (agent texts and store).
+def same_turn_texts(turn, view) -> list[str]:
+    """What memory.remember already saved in this turn (agent texts and store).
 
-    Without ``include_pending`` the texts of this turn's pending proposals are left out: in
-    an untainted turn the extractor's grounded save wins over such a card, and the card is
-    resolved afterwards (``MemoryJobs._resolve_duplicates``).
+    The texts of this turn's pending proposals are left out: the extractor's grounded save
+    wins over such a card, and the card is resolved afterwards
+    (``MemoryJobs._resolve_duplicates``).
     """
-    texts = [text for text in getattr(turn, "agent_texts", ()) if isinstance(text, str)]
     proposed = _proposal_texts(same_turn_proposals(turn, view))
-    if not include_pending:
-        texts = [text for text in texts if text not in proposed]
+    texts = [
+        text
+        for text in getattr(turn, "agent_texts", ())
+        if isinstance(text, str) and text not in proposed
+    ]
     turn_id = _id(turn.turn_id)
     if turn_id is None:
         return texts
@@ -93,8 +102,6 @@ def same_turn_texts(turn, view, *, include_pending=True) -> list[str]:
         source = entry.get("source") or {}
         if source.get("turn_id") == turn_id:
             texts.append(entry["text"])
-    if include_pending:
-        texts.extend(proposed)
     return texts
 
 
@@ -102,8 +109,10 @@ def same_turn_texts(turn, view, *, include_pending=True) -> list[str]:
 class _Job:
     turn: object
     tries: int = 0
-    # As the inference port reports it; -1 when it does not, as in the plan timings line.
+    # Of the last call, as the inference port reports it; -1 when it does not.
     output_tokens: int = -1
+    # How many parts of the message tell something about the user.
+    said: int = 0
 
 
 class _Feed:
@@ -342,10 +351,11 @@ class MemoryJobs:
         """Run ``call()`` in the background of the CORE slot under the call bound."""
         admission = self.service.admission
         while True:
-            await admission.wait_idle()
+            # No suspension between the turn and background().
+            await admission.wait_turn("memory")
             try:
                 async with admission.background():
-                    async with asyncio.timeout(self.call_seconds):
+                    async with working(self.call_seconds):
                         return await call()
             except AdmissionBusy:
                 continue
@@ -412,63 +422,83 @@ class MemoryJobs:
                 elapsed,
             )
         else:
-            added, updated, deleted, proposed, dropped = counts
+            added, updated, deleted, dropped = counts
             LOGGER.info(
                 "memory_extraction_done owner_id=%s state=%s code=%s output_tokens=%d "
-                "added=%d updated=%d deleted=%d proposed=%d dropped=%d ms=%d",
+                "said=%d added=%d updated=%d deleted=%d dropped=%d ms=%d",
                 owner,
                 state,
                 code,
                 job.output_tokens,
+                job.said,
                 added,
                 updated,
                 deleted,
-                proposed,
                 dropped,
                 elapsed,
             )
         self._extraction_event(turn, state, code)
 
     async def _extract(self, job):
-        """One extractor call; returns (state, code, (added, updated, deleted, proposed, dropped))."""
+        """Ask what the message tells and save it; returns (state, code, counts).
+
+        ``counts`` are (added, updated, deleted, dropped). What is found is saved at once also
+        in a turn that read a file or a web page: only the user's typed words are read here,
+        and a text must rest on them (ADR-255; memory.remember still asks with a card).
+        """
         turn = job.turn
         job.tries += 1
         owner = turn.owner
         view = self.store.view(owner)
         if not view.settings.get("auto_save") and not turn.explicit:
-            return "disabled", "auto_save_off", (0, 0, 0, 0, 0)
+            return "disabled", "auto_save_off", (0, 0, 0, 0)
         inference = getattr(self.service, "inference", None)
         if inference is None or not hasattr(inference, "plan"):
             raise ExtractionFailure("extractor_unavailable")
+        parts = message_parts(turn.user_text)
+        raw, report = await inference.plan(
+            build_parts_messages(turn.user_text, parts),
+            schema=build_parts_schema(parts),
+            max_output_tokens=PARTS_OUTPUT_TOKENS,
+        )
+        job.output_tokens = report.get("output_tokens", -1)
+        told, gone = told_parts(raw, parts)
+        job.said = len(told)
+        if not told and turn.explicit:
+            told = parts
+        if not told and not gone and not forget_intent(turn.user_text):
+            return "none", None, (0, 0, 0, 0)
         aliases = aliases_for(select_entries(view.entries, turn.user_text))
         editable = editable_aliases(aliases)
         raw, report = await inference.plan(
-            build_extract_messages(aliases, turn.previous_user_text, turn.user_text),
+            build_extract_messages(
+                aliases, turn.previous_user_text, turn.user_text, told
+            ),
             schema=build_extract_schema(editable),
             max_output_tokens=EXTRACT_TOKENS,
         )
         job.output_tokens = report.get("output_tokens", -1)
-        parsed = parse_extract_output(raw, editable)
+        parsed = in_typed_words(
+            parse_extract_output(raw, editable), turn.user_text, told, gone, aliases
+        )
         # Read again: the owner may have edited or removed entries during the call.
         fresh = self.store.view(owner)
-        # In an untainted turn a card of this same turn never blocks the grounded save; the
-        # card is resolved after it instead (one turn, one item for one fact).
+        # A card of this same turn never blocks the grounded save; the card is resolved after
+        # it instead (one turn, one item for one fact).
         own = {proposal["id"] for proposal in same_turn_proposals(turn, fresh)}
-        proposals = (
-            fresh.proposals
-            if turn.tainted
-            else [proposal for proposal in fresh.proposals if proposal["id"] not in own]
-        )
+        proposals = [row for row in fresh.proposals if row["id"] not in own]
         ops, drops = plan_operations(
             parsed,
             aliases,
             fresh.entries,
             proposals,
             (turn.user_text, turn.previous_user_text),
-            same_turn=same_turn_texts(turn, fresh, include_pending=turn.tainted),
+            same_turn=same_turn_texts(turn, fresh),
+            told=told,
+            gone=gone,
         )
         if not ops:
-            return "none", drops[-1] if drops else None, (0, 0, 0, 0, len(drops))
+            return "none", drops[-1] if drops else None, (0, 0, 0, len(drops))
         origin = "explicit" if turn.explicit else "auto"
         source = {"conversation_id": turn.conversation_id, "turn_id": turn.turn_id}
         base = {
@@ -476,21 +506,6 @@ class MemoryJobs:
             "turn_id": _id(turn.turn_id),
             "origin": origin,
         }
-        if turn.tainted:
-            proposal = self.store.propose(
-                owner, ops, origin=origin, reason="external_content", source=source
-            )
-            self.publish(
-                owner,
-                {
-                    **base,
-                    "type": "proposed",
-                    "proposal_id": proposal["id"],
-                    "reason": "external_content",
-                    "ops": event_ops(proposal["ops"], fresh.entries),
-                },
-            )
-            return "proposed", None, (0, 0, 0, len(proposal["ops"]), len(drops))
         change = self.store.apply(owner, ops, origin=origin, source=source)
         if change is None:
             full = (
@@ -498,7 +513,7 @@ class MemoryJobs:
                 or fresh.usage.get("bytes", 0) >= MAX_ENTRIES_BYTES
             )
             code = "memory_capacity" if full else "store_refused"
-            return "none", code, (0, 0, 0, 0, len(drops) + len(ops))
+            return "none", code, (0, 0, 0, len(drops) + len(ops))
         self.publish(
             owner,
             {
@@ -514,18 +529,14 @@ class MemoryJobs:
         for op in change["ops"]:
             count[op["op"]] = count.get(op["op"], 0) + 1
         dropped = len(drops) + len(ops) - len(change["ops"])
-        return (
-            "saved",
-            None,
-            (count["add"], count["update"], count["delete"], 0, dropped),
-        )
+        return "saved", None, (count["add"], count["update"], count["delete"], dropped)
 
     def _resolve_duplicates(self, turn, base, change):
         """Reject this turn's pending cards that only repeat what the extractor just saved.
 
-        Untainted turns only (the caller saves, never proposes). A card is resolved when
-        every op adds a text that is a same-turn paraphrase, in either language, of a saved
-        text or an existing entry; the page shows it as already in memory.
+        A card is resolved when every op adds a text that is a same-turn paraphrase, in
+        either language, of a saved text or an existing entry; the page shows it as already
+        in memory.
         """
         try:
             view = self.store.view(turn.owner)

@@ -25,6 +25,8 @@ from src.application.services.output_naming import name_tokens, split_suffix
 
 LOGGER = logging.getLogger(__name__)
 START_BYTES = 300
+# How the lines the host writes above the content of a PDF or an Office file begin.
+HOST_LINES = "Nội dung trích tự động từ "
 WORDS_START_BYTES = 1500
 DRAFT_CHARS = 1500
 # Two lists of one file share their beginning and differ in how far they go.
@@ -98,6 +100,21 @@ class TurnFile:
     cut: bool = True
 
 
+def content_of(text):
+    """The text without the host's lines above it, when these would hide it from a question.
+
+    A half-read scan opens with the pages that are missing: longer than START_BYTES.
+    """
+    head, _, content = text.partition("\n\n")
+    if (
+        not text.startswith(HOST_LINES)
+        or len(head.encode("utf-8")) < START_BYTES
+        or not content.strip()
+    ):
+        return text
+    return content
+
+
 def turn_files(evidence, report=None):
     """The files of ``evidence`` (with their ids), in order.
 
@@ -114,7 +131,7 @@ def turn_files(evidence, report=None):
                     ("earlier", place),
                     label_name(item.label),
                     kept_id(item.label),
-                    item.text,
+                    content_of(item.text),
                     part != "all",
                 )
                 for place, (item, part) in enumerate(zip(parts, shown))
@@ -126,7 +143,9 @@ def turn_files(evidence, report=None):
             if identifier:
                 name = name.removesuffix(f" (file_id={identifier})")
             cut = index in unread or is_cut(raw)
-            found.append(TurnFile(("own", index), name, identifier, text, cut))
+            found.append(
+                TurnFile(("own", index), name, identifier, content_of(text), cut)
+            )
     return found
 
 

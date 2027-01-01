@@ -1,14 +1,18 @@
 """ADR-209 §11: workspace tools in chat, offered only for an owned workspace and a code question."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from test_workspace_reader import source_workspace as source_workspace
 
 from apps.api.services.workspace_tools import WorkspaceToolRun
+from apps.api.services.workspaces import WorkspaceService
 from apps.harness import routes
 from benchmarks.scripts import tpe2_production_o2 as runner
+from src.application.services import tool_registry
 from src.application.services.tool_registry import (
     ARGS_SCHEMAS,
     WORKSPACE_DESCRIPTIONS,
@@ -212,3 +216,42 @@ async def test_real_run_rejects_calls_after_close():
     with pytest.raises(RuntimeError) as caught:
         await spec.handler({})
     assert caught.value.code == "tool_run_closed"
+
+
+@pytest.mark.asyncio
+async def test_turns_that_use_the_workspace_at_once_wait_for_each_other(
+    source_workspace,
+):
+    """Neither another chat nor a /runs that holds the service costs a turn its answer."""
+    catalog, spec, _, _ = source_workspace
+    service = WorkspaceService(catalog)
+
+    def turn():
+        """The workspace tools of one chat turn."""
+        return registry(WorkspaceToolRun(service, spec.owner_id, spec.workspace_id))
+
+    found = await asyncio.gather(
+        *(turn().execute("workspace.read", {"path": "src/main.py"}) for _ in range(4))
+    )
+    assert all("class Cedar" in result.text for result in found)
+    async with service.operation(spec.owner_id, spec.workspace_id, "inventory", {}):
+        waiting = asyncio.create_task(
+            turn().execute("workspace.search", {"query": "Cedar"})
+        )
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
+    assert "readme.txt" in (await waiting).text
+    assert not service.turns.locked() and not service.admission.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_that_stays_taken_is_refused(source_workspace, monkeypatch):
+    """The wait has an end, and nothing of the service is given back that others hold."""
+    monkeypatch.setattr(tool_registry, "WORKSPACE_WAIT_SECONDS", 0.02)
+    catalog, spec, _, _ = source_workspace
+    service = WorkspaceService(catalog)
+    run = WorkspaceToolRun(service, spec.owner_id, spec.workspace_id)
+    async with service.operation(spec.owner_id, spec.workspace_id, "inventory", {}):
+        with pytest.raises(RuntimeError) as caught:
+            await registry(run).execute("workspace.inventory", {})
+        assert caught.value.code == "workspace_busy" and service.admission.locked()

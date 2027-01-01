@@ -1,7 +1,8 @@
 """Give the CLI the web composer's file attachments: text files inline, PDFs, images and Office files via extraction.
 
 Like the web composer, a text or code file over the per-file text limit goes to the extraction
-route, which keeps it whole, sends back the first lines that fit and marks the file truncated.
+route, which keeps it whole, sends back the first lines that fit and marks the file truncated. So
+does a file of any kind that is not readable text here: the server decides whether it opens it.
 """
 
 import json
@@ -15,7 +16,7 @@ from uuid import UUID
 from apps.cli.client import ClientError
 from apps.cli.voice import read_bounded
 from src.application.services.created_files import names_file
-from src.application.services.earlier_files import small_first, start_of
+from src.application.services.earlier_files import equal_shares, small_first, start_of
 from src.application.services.file_storage_policy import PLAIN_TEXT_SUFFIXES
 
 LOGGER = logging.getLogger(__name__)
@@ -52,7 +53,7 @@ DOCUMENT_MEDIA = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
-# Text files are read locally; only files over the per-file text limit go to the server.
+# Text files are read locally; only those over the text limits go to the server.
 SERVER_TEXT_MEDIA = {
     "txt": "text/plain",
     "md": "text/markdown",
@@ -60,13 +61,21 @@ SERVER_TEXT_MEDIA = {
     **dict.fromkeys(PLAIN_TEXT_SUFFIXES, "text/plain"),
 }
 UPLOAD_MEDIA = {**DOCUMENT_MEDIA, **SERVER_TEXT_MEDIA}
+# The kinds the server converts before it reads them (file_formats.CONVERTED_SUFFIXES) are here as
+# well: some are text that says little as it stands, such as RTF and SVG.
 IMAGE_EXTENSIONS = frozenset(
-    {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif"}
+    "png jpg jpeg webp gif bmp tif tiff avif heic heif "
+    "svg emf wmf ico cur psd jp2 j2k jpx tga ppm pgm pbm pnm pcx icns dds".split()
 )
-OFFICE_EXTENSIONS = frozenset({"docx", "xlsx", "pptx"})
-# Upload 60 s and slot 15 s, then up to four vision pages: each waits up to 120 s and reads up
-# to 100 s, and the descriptions of all pictures share 45 s.
-EXTRACT_TIMEOUT_SECONDS = 1020
+OFFICE_EXTENSIONS = frozenset(
+    "docx xlsx pptx doc dot docm dotx dotm odt ott rtf xls xlt xlsm xlsb xltx xltm ods ots "
+    "ppt pot pps pptm potx potm ppsx ppsm odp otp".split()
+)
+CONTAINER_EXTENSIONS = frozenset("epub eml mht mhtml ipynb zip".split())
+# After the last byte is sent: 60 s for the slot, 90 s to convert the file and up to 50 s for the
+# other sandboxes; then up to four vision pages, each of which waits up to 120 s and reads up to
+# 100 s, and 45 s for the descriptions of all pictures. The transfer itself is no silence.
+EXTRACT_TIMEOUT_SECONDS = 1200
 RESERVED_NAMES = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])$", re.IGNORECASE)
 UNSAFE_NAME = re.compile(r'[/\\:%*?"<>|\x00-\x1f\x7f-\x9f]')
 # encodeURIComponent leaves these unescaped; the server percent-decodes the header.
@@ -85,30 +94,23 @@ def file_extension(name):
 
 
 def document_kind(path):
-    """Return "pdf", "image", "office" or None: what the extraction route would make of this file name."""
+    """What the extraction route makes of this file name: "pdf", "image", "office", "text" for the
+    words of a container, or None for a file that is read here when it is text."""
     extension = file_extension(Path(path).name)
     if extension == "pdf":
         return "pdf"
     if extension in OFFICE_EXTENSIONS:
         return "office"
+    if extension in CONTAINER_EXTENSIONS:
+        return "text"
     return "image" if extension in IMAGE_EXTENSIONS else None
-
-
-def server_text_file(path):
-    """Whether a text file too long to send inline goes to the server (SERVER_TEXT_MEDIA)."""
-    return file_extension(Path(path).name) in SERVER_TEXT_MEDIA
-
-
-def upload_kind(path):
-    """What the extraction route makes of this file: a document kind, "text" or None."""
-    return document_kind(path) or ("text" if server_text_file(path) else None)
 
 
 def safe_upload_name(name):
     """Return a display name the server accepts, like the web client's safeUploadName."""
     base = UNSAFE_NAME.sub("_", unicodedata.normalize("NFC", str(name))).strip()
     extension = file_extension(base)
-    if extension in UPLOAD_MEDIA:
+    if extension in UPLOAD_MEDIA or document_kind(base):
         base = base[: -(len(extension) + 1)]
     else:
         extension = ""
@@ -146,9 +148,7 @@ def require_kind(kind, capabilities):
 
 def extract_document(client, path, capabilities=None):
     """Upload one PDF, image, Office or text file as a raw body; return the extracted text attachment."""
-    kind = upload_kind(path)
-    if kind is None:
-        raise ClientError("attachment_type_unsupported", 2)
+    kind = document_kind(path) or "text"
     capabilities = capabilities or attachment_capabilities(client)
     require_kind(kind, capabilities)
     limit = capabilities.get("max_upload_bytes")
@@ -166,7 +166,9 @@ def extract_document(client, path, capabilities=None):
         PREFIX + "/attachments/extract",
         content=body,
         headers={
-            "Content-Type": UPLOAD_MEDIA[file_extension(name)],
+            "Content-Type": UPLOAD_MEDIA.get(
+                file_extension(name), "application/octet-stream"
+            ),
             "X-Aevra-Filename": quote(name, safe=URI_COMPONENT_SAFE),
         },
         timeout=EXTRACT_TIMEOUT_SECONDS,
@@ -205,14 +207,33 @@ def text_attachment(path):
 
 
 def document_notes(result):
-    """Short owner notices for an extracted document: OCR review, truncation and unread pages."""
+    """Short owner notices for a document: conversion, OCR review, truncation and unread pages.
+
+    ``pages`` is there when the server keeps the file and goes on reading its scanned pages, or
+    the pictures of an Office file; a later turn then gets their text by the file's id.
+    """
     notes = []
+    if isinstance(result.get("note"), str):
+        notes.append(result["note"].rstrip("."))
     if result.get("review_required"):
         notes.append("OCR · cần kiểm tra")
     if result.get("truncated"):
         notes.append("đã cắt bớt")
-    omitted = result.get("omitted_pages")
-    if isinstance(omitted, list) and omitted:
+    pages, omitted = result.get("pages"), result.get("omitted_pages")
+    if isinstance(pages, dict):
+        scan = file_extension(result["name"]) == "pdf"
+        unit = "trang quét" if scan else "hình"
+        unread = pages["scanned"] - pages["read"] - pages["unreadable"]
+        if unread and pages["state"] in {"reading", "waiting"}:
+            notes.append(f"còn {unread} {unit} đang đọc tiếp")
+        elif unread:
+            full = pages["state"] == "storage_full"
+            notes.append(f"{unread} {unit} chưa đọc" + " (hết chỗ lưu)" * full)
+        if pages["unreadable"]:
+            notes.append(f"{pages['unreadable']} {unit} không đọc được")
+        if pages["over_limit"]:
+            notes.append(f"{pages['over_limit']} {unit} vượt giới hạn nên không đọc")
+    elif isinstance(omitted, list) and omitted:
         notes.append(f"{len(omitted)} trang quét chưa đọc")
     return notes
 
@@ -227,16 +248,58 @@ def kept_file_id(value):
         return None
 
 
-def collect(client, paths, notify=None):
-    """Turn up to ten files into chat attachments, enforcing the web composer's count and byte limits.
+def server_item(client, path, capabilities, notify=None):
+    """The chat attachment of one file the server reads."""
+    result = extract_document(client, path, capabilities)
+    item = dict(name=result["name"], content=result["content"])
+    kept = kept_file_id(result.get("file_id"))
+    if kept is not None:
+        # Tools open exactly this kept upload, never an older one with the same name.
+        item["file_id"] = kept
+    if result.get("truncated") is True:
+        item["cut"] = True
+    if evidence_bytes(item["name"], item["content"]) > MAX_ATTACHMENT_BYTES:
+        raise ClientError("attachment_too_large", 2)
+    notes = document_notes(result)
+    if notes and notify is not None:
+        notify(f"{item['name']}: " + ", ".join(notes))
+    return item
 
-    Text files are read first, so a local refusal never follows a slow document extraction. A
-    text file over the per-file limit goes to the server when /status allows text extraction,
-    as in the web composer; otherwise it is refused as too large.
+
+def fit_together(client, paths, items, capabilities, notify=None):
+    """Cut the longest files to equal shares when all of them are over the limit of a message.
+
+    No file is left out: a cut one goes by the start of its text, and by its file id where the
+    server keeps it, so that the tools open the rest. A text file read here is sent for that.
+    """
+    sizes = {n: evidence_bytes(i["name"], i["content"]) for n, i in enumerate(items)}
+    for index, share in equal_shares(sizes, MAX_ATTACHMENTS_TOTAL).items():
+        item = items[index]
+        if share >= sizes[index]:
+            continue
+        if "file_id" not in item and document_kind(paths[index]) is None:
+            capabilities = capabilities or attachment_capabilities(client)
+            if capabilities.get("text") is True:
+                item = server_item(client, paths[index], capabilities)
+        content = start_of(item["content"], share - evidence_bytes(item["name"], ""))
+        items[index] = {**item, "content": content, "cut": True}
+        if notify is not None:
+            told = "chỉ gửi kèm phần đầu vì các tệp cộng lại quá dài"
+            if "file_id" in item:
+                told += "; Aevra vẫn mở được phần còn lại khi cần"
+            notify(f"{item['name']}: {told}")
+
+
+def collect(client, paths, notify=None):
+    """Turn up to ten files into chat attachments within the web composer's limits.
+
+    Text files are read first, so a local refusal never follows a slow document extraction. One
+    that is too long or not UTF-8 goes to the server when /status allows text extraction, as in
+    the web composer; otherwise it is refused.
     """
     if len(paths) > MAX_ATTACHMENTS:
         raise ClientError("too_many_attachments", 2)
-    items, server_text = [], set()
+    items, refused = [], {}
     for index, path in enumerate(paths):
         if document_kind(path) is not None:
             items.append(None)
@@ -244,37 +307,24 @@ def collect(client, paths, notify=None):
         try:
             items.append(text_attachment(path))
         except ClientError as error:
-            if error.code != "attachment_too_large" or not server_text_file(path):
+            if error.code not in {"attachment_too_large", "attachment_not_text"}:
                 raise
             items.append(None)
-            server_text.add(index)
-    total = sum(evidence_bytes(i["name"], i["content"]) for i in items if i)
-    if total > MAX_ATTACHMENTS_TOTAL:
-        raise ClientError("attachment_too_large", 2)
+            refused[index] = error
     capabilities = None
+    if None in items:
+        capabilities = attachment_capabilities(client)
+        if refused and capabilities.get("text") is not True:
+            raise next(iter(refused.values()))
     for index, path in enumerate(paths):
-        if items[index] is not None:
-            continue
-        capabilities = capabilities or attachment_capabilities(client)
-        if index in server_text and capabilities.get("text") is not True:
-            raise ClientError("attachment_too_large", 2)
-        result = extract_document(client, path, capabilities)
-        item = dict(name=result["name"], content=result["content"])
-        kept = kept_file_id(result.get("file_id"))
-        if kept is not None:
-            # Tools open exactly this kept upload, never an older one with the same name.
-            item["file_id"] = kept
-        if result.get("truncated") is True:
-            item["cut"] = True
-        size = evidence_bytes(item["name"], item["content"])
-        if size > MAX_ATTACHMENT_BYTES or total + size > MAX_ATTACHMENTS_TOTAL:
-            raise ClientError("attachment_too_large", 2)
-        total += size
-        items[index] = item
-        notes = document_notes(result)
-        if notes and notify is not None:
-            notify(f"{item['name']}: " + ", ".join(notes))
-    LOGGER.info("cli_attachments_collected count=%d bytes=%d", len(items), total)
+        if items[index] is None:
+            items[index] = server_item(client, path, capabilities, notify)
+    fit_together(client, paths, items, capabilities, notify)
+    LOGGER.info(
+        "cli_attachments_collected count=%d cut=%d",
+        len(items),
+        sum("cut" in item for item in items),
+    )
     return items
 
 

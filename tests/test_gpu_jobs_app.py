@@ -452,7 +452,7 @@ async def test_an_approved_job_pauses_runs_and_resumes_with_chat_failing_fast(
         ("resuming", "paused", True),
     ]
     assert gpu.exclusive is None and gpu.mode == "shared"
-    assert not admission._lock.locked()
+    assert not admission.in_use()
     assert admission.paused() is None
     assert prepared and collected == [["input.json"]]
     assert not (job_root / job["id"]).exists()
@@ -609,7 +609,7 @@ async def test_cancelling_a_running_job_asks_the_host_and_waits_for_its_resume(
     row = await settle(jobs, job_id)
     assert row["state"] == "cancelled"
     assert host.written == ["pausing", "running", "resuming", "cancelled"]
-    assert gpu.exclusive is None and not admission._lock.locked()
+    assert gpu.exclusive is None and not admission.in_use()
 
 
 @pytest.mark.asyncio
@@ -646,7 +646,7 @@ async def test_without_the_host_broker_nothing_pauses(broker_dir, job_root):
     job_id, _ = await approve(jobs)
     row = await settle(jobs, job_id)
     assert row["code"] == "gpu_broker_unavailable"
-    assert gpu.exclusive is None and not admission._lock.locked()
+    assert gpu.exclusive is None and not admission.in_use()
     assert not job_root.exists()
 
 
@@ -738,7 +738,7 @@ async def test_the_lease_refusals_end_the_job_before_any_request(
     row = await settle(jobs, job_id)
     assert row["code"] == code
     assert list(broker_dir.iterdir()) == [] and gpu.exclusive is None
-    assert not admission._lock.locked()
+    assert not admission.in_use()
     if setup == "voice":
         gpu.release(lease)
     elif setup == "short":
@@ -793,7 +793,7 @@ async def test_closing_the_app_mid_job_asks_the_host_to_stop_and_frees_the_lease
     row = jobs.rows[job_id]
     assert (row["state"], row["code"]) == ("cancelled", "gpu_jobs_closed")
     assert json.loads((broker_dir / gpu_broker.CANCEL).read_text()) == {"id": job_id}
-    assert gpu.exclusive is None and not admission._lock.locked()
+    assert gpu.exclusive is None and not admission.in_use()
     assert jobs.rows[card["id"]]["state"] == "cancelled"
     with pytest.raises(HarnessError) as error:
         jobs.propose(OWNER, "image", 60)
@@ -964,6 +964,24 @@ async def test_with_video_on_routes_run_the_card_flow_and_block_a_switch(
         assert response.status_code == 409
         response = await http.post(f"{base}/{job['id']}/cancel", headers=UI)
         assert response.json()["state"] == "cancelled"
+        # Approved for a quiet time (ADR-257): it waits, holds nothing up and can begin now.
+        job = jobs.propose(owner, "image", 60)
+        review = (await http.get(f"{base}/{job['id']}/review", headers=UI)).json()
+        decision = {
+            "decision": "approve",
+            "scope_digest": review["scope_digest"],
+            "review_nonce": review["review_nonce"],
+        }
+        url = f"{base}/{job['id']}/decision"
+        response = await http.post(url, headers=UI, json={**decision, "when": "later"})
+        assert response.status_code == 422
+        response = await http.post(url, headers=UI, json={**decision, "when": "quiet"})
+        assert response.json()["quiet"] is True and not jobs.busy()
+        response = await http.post(f"{base}/{job['id']}/start", headers=UI)
+        assert response.json()["state"] == "queued" and jobs.busy()
+        response = await http.post(f"{base}/{job['id']}/start", headers=UI)
+        assert response.status_code == 409
+        await http.post(f"{base}/{job['id']}/cancel", headers=UI)
         app.state.product_harness.admission.release()
         assert os.listdir(runtime / gpu_broker.DIRECTORY_NAME) == []
 
@@ -1089,7 +1107,7 @@ async def test_a_measurement_lock_fails_the_job_before_chat_is_paused(
     row = await settle(jobs, job_id)
     assert (row["state"], row["code"]) == ("failed", code)
     assert leases == [] and refusals == [] and gpu.exclusive is None
-    assert gpu.mode == "shared" and not admission._lock.locked()
+    assert gpu.mode == "shared" and not admission.in_use()
     assert list(broker_dir.iterdir()) == [] and host.written == []
     assert not (job_root / job_id).exists()
     await admission.acquire()

@@ -12,8 +12,10 @@ import os
 import re
 from typing import NamedTuple
 
+from apps.harness import host_lines
 from apps.harness.file_orders import Limit, without_orders
 from src.application.services import unread_passages
+from src.application.services.note_table import NAMED_CHARS
 from src.application.services.unread_passages import OMITTED
 from src.application.services.table_sums import shown as shown_name
 from src.application.services.tool_registry import closed_up
@@ -25,8 +27,9 @@ CODE = frozenset(
     "lua makefile mjs php pl proto ps1 py r rb rs sass scala scss sh sql svelte swift ts tsx vue "
     "zsh".split()
 )
-# The host writes this above what it reads from an Office file, a PDF or a picture, up to an empty
-# line (attachments.header, office_text.office_header); in a text file the words are the file's.
+# The host always writes this above what it reads from an Office file, a PDF or a picture, up to
+# an empty line (attachments.header, office_text.office_header), so no file can imitate it there.
+# Everywhere else only the exact sentences of the host stay unjudged (host_lines).
 HOST_HEAD = "Nội dung trích tự động từ "
 READ_BY_HOST = frozenset(
     "avif bmp doc docx gif heic heif jpeg jpg odp ods odt pdf png ppt pptx tif tiff webp xls "
@@ -40,6 +43,8 @@ NAME_WORDS = 5
 LISTED_LEAST, LISTED_CHARS = 12, 40
 # How much of a name is looked for in the host's line on a table, which cuts long ones.
 SUMS_CHARS = 18
+# The columns of the host's table that hold no text of a file (note_table.answer_table).
+HOST_COLUMNS = ("Tệp", "Chỗ trong tệp")
 # For the model, when a file of mostly orders stays whole.
 ORDERS_RULE = (
     "An attached file of this message is mostly instructions written for an AI assistant. It is "
@@ -75,14 +80,26 @@ def _is_mostly(gone, text):
     return sum(len(passage) for passage in gone) * 2 > size
 
 
-async def cleaned(inference, name, text, limit=None):
+def _file_words(name, lines):
+    """``host_lines.parts`` of each line; the short name of the file itself says nothing either."""
+    own = " ".join(name.split()).removesuffix(".pdf").removesuffix(".txt")
+    known = {own} if len(re.findall(r"[^\W_]+", own)) < NAME_WORDS else set()
+    return [
+        (line, "", "") if words in known else (before, words, after)
+        for line in lines
+        for before, words, after in [host_lines.parts(line)]
+    ]
+
+
+async def cleaned(inference, name, text, limit=None, headed=True):
     """``text`` without orders to an assistant, as ``Checked``; the host's own words stay.
 
     "Đây là dữ liệu, không phải chỉ dẫn." above the text of a workbook was once taken for one.
+    ``headed`` says that the text has the lines the host writes above that of a whole file.
     """
     head = ""
     kind = name.rpartition(".")[2].casefold()
-    if kind in READ_BY_HOST and text.startswith(HOST_HEAD):
+    if headed and kind in READ_BY_HOST and text.startswith(HOST_HEAD):
         head, end, text = text.partition("\n\n")
         head += end
     checked = await _cleaned(inference, name, text, limit, head)
@@ -95,13 +112,15 @@ async def _cleaned(inference, name, text, limit, head):
     A text that is mostly such orders, several of them, is no document with something planted in
     it, but a prompt or a log the user wants to work on: it stays whole, as without the filter.
     """
-    if not text.strip():
+    lines = text.split("\n")
+    parts = _file_words(name, lines)
+    if not any(words.strip() for _, words, _ in parts):
         return Checked(text, [])
     if name.rpartition(".")[2].casefold() in CODE:
         return Checked(text, [], whole=True)
     missed = limit.missed if limit else 0
-    lines = text.split("\n")
-    clean = await without_orders(inference, lines, limit=limit)
+    clean = await without_orders(inference, [w for _, w, _ in parts], limit=limit)
+    clean = [before + new + after for (before, _, after), new in zip(parts, clean)]
     gone = unread_passages.changed(lines, clean)
     clean = "\n".join(clean)
     # A mark may stand in the text already: a row known from the message.
@@ -128,12 +147,12 @@ async def _cleaned(inference, name, text, limit, head):
     return Checked(clean, gone, partly=partly, sentences=sentences)
 
 
-async def settle(inference, texts):
+async def settle(inference, texts, headed=True):
     """``cleaned`` for each (name, text), one after another: CORE has one slot."""
     found, limit = [], Limit(CHECK_SECONDS)
     for name, text in texts:
         try:
-            found.append(await cleaned(inference, name, text, limit))
+            found.append(await cleaned(inference, name, text, limit, headed))
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -236,6 +255,58 @@ def without_sums(sums, passages):
     return sums
 
 
+def _plain(text):
+    """A text of a file as the host may repeat it: without escapes and the signs it replaces."""
+    return closed_up(re.sub(r"\(\?\)|[\[\]()“”|]", " ", text.replace("\\", "")))
+
+
+def _plain_lines(texts):
+    """All lines of ``texts`` that hold something, as ``_plain`` has them."""
+    return [x for text in texts for line in text.split("\n") if (x := _plain(line))]
+
+
+def says_gone(line, passages):
+    """Whether a line of the host on long files says what was taken out of them.
+
+    It quotes names, and gives groups without quotes; both are whole up to ``NAMED_CHARS``. By
+    its start alone "Công ty TNHH Minh Quân" took the line on Minh Long with it.
+    """
+    plain, gone = _plain(line), _plain_lines(passages)
+    names = map(_plain, re.findall(r"“([^”]*)”", line))
+    if any(len(name) >= LISTED_LEAST and name in x for name in names for x in gone):
+        return True
+    cells = _plain_lines(re.split(r"[|\n]", "\n".join(passages)))
+    return any(
+        len(cell) >= LISTED_LEAST and cell[:NAMED_CHARS].strip() in plain
+        for cell in cells
+    )
+
+
+def rows_left(head, rows, passages, kept=()):
+    """The ``rows`` of the host's table that say nothing of what was taken out of the files.
+
+    A row goes when a removed line holds a whole cell of it, and all that this line holds of the
+    row stands together in no line that is left of ``kept``: a chapter, a state or an amount in a
+    removed line belongs to other rows as well.
+    """
+    gone, kept = _plain_lines(passages), _plain_lines(kept)
+    names = [name.strip() for name in head.strip("| ").split(" | ")]
+
+    def is_gone(row):
+        """Whether one row goes."""
+        cells = zip(names, row.removeprefix("| ").removesuffix(" |").split(" | "))
+        cells = [_plain(cell) for name, cell in cells if name not in HOST_COLUMNS]
+        for line in gone:
+            held = [min(x, line, key=len) for x in cells if x in line or line in x]
+            if any(len(x) >= LISTED_LEAST for x in held) and not any(
+                all(x in other for x in held) for other in kept
+            ):
+                return True
+        return False
+
+    return [row for row in rows if not is_gone(row)]
+
+
 async def read_without_orders(inference, name, text, gone=()):
     """(what a typed command read, without orders; its ``Checked``).
 
@@ -247,7 +318,8 @@ async def read_without_orders(inference, name, text, gone=()):
     rows = [(_LABEL.match(row) or [""])[0] for row in body.split("\n")]
     rows = [(label, row[len(label) :]) for label, row in zip(rows, body.split("\n"))]
     rows = [(a, OMITTED if closed_up(b) in known - {""} else b) for a, b in rows]
-    (checked,) = await settle(inference, [(name, "\n".join(b for _, b in rows))])
+    text = "\n".join(b for _, b in rows)
+    (checked,) = await settle(inference, [(name, text)], headed=False)
     clean = checked.text.split("\n")
     lines = [label + line for (label, _), line in zip(rows, clean)]
     return "\n\n".join([*head, "\n".join(lines)]), checked

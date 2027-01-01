@@ -205,6 +205,56 @@ async def test_memory_jobs_go_first():
 
 
 @pytest.mark.asyncio
+async def test_index_jobs_take_turns_with_other_background_work():
+    order = []
+
+    async def note(owner, file_id, call):
+        order.append("index")
+
+    async def other():
+        await admission.wait_turn("pages")
+        async with admission.background():
+            order.append("pages")
+
+    admission = PreemptibleAdmission()
+    await admission.acquire()
+    jobs = jobs_for(FakeIndex(note), admission)
+    try:
+        for number in range(2):
+            await jobs.enqueue(OWNER, fid(number))
+        await settle(jobs, lambda: ["index"] in admission._waiting)
+        tasks = [asyncio.create_task(other()) for _ in range(2)]
+        await settle(jobs, lambda: admission._waiting.count(["pages"]) == 2)
+        admission.release()
+        await settle(jobs, lambda: len(order) == 4)
+        await asyncio.gather(*tasks)
+        assert order == ["index", "pages", "index", "pages"]
+    finally:
+        await jobs.close()
+
+
+@pytest.mark.asyncio
+async def test_yielding_to_a_memory_job_does_not_cost_an_index_job_its_turn():
+    class Memory:
+        busy = True
+
+        def pending(self):
+            return self.busy
+
+    admission, memory, index = PreemptibleAdmission(), Memory(), FakeIndex()
+    jobs = jobs_for(index, admission, memory_jobs=memory, memory_poll=0.01)
+    try:
+        await jobs.enqueue(OWNER, fid(1))
+        await asyncio.sleep(0.05)
+        assert index.calls == [] and admission._served == {}
+        memory.busy = False
+        await settle(jobs, lambda: index.calls)
+        assert list(admission._served) == ["index"]
+    finally:
+        await jobs.close()
+
+
+@pytest.mark.asyncio
 async def test_extraction_slot_busy_retries_later():
     async def busy_once(owner, file_id, call):
         if call == 1:
@@ -265,7 +315,7 @@ async def test_job_bound_cancels_the_index():
         await jobs.enqueue(OWNER, fid(1))
         await settle(jobs, lambda: index.cancelled)
         # The slot is free again after the bound.
-        await settle(jobs, lambda: not admission._lock.locked())
+        await settle(jobs, lambda: not admission.in_use())
     finally:
         await jobs.close()
 
@@ -287,7 +337,7 @@ async def test_close_cancels_and_joins_the_running_job():
     await jobs.close()
     assert index.cancelled == [fid(1)]
     assert jobs.queued() == 0 and jobs._worker is None
-    assert not admission._lock.locked()
+    assert not admission.in_use()
     assert await jobs.enqueue(OWNER, fid(3)) is None
 
 

@@ -372,7 +372,7 @@ def test_invalid_chat_messages_fail_at_the_boundary(
     assert "PRIVATE_MALFORMED" not in caplog.text
     assert "route=/api/v1/harness/chat status=422" in caplog.text
     assert inference.calls == []
-    assert not client.app.state.product_harness.admission.locked()
+    assert not client.app.state.product_harness.admission.in_use()
 
 
 @pytest.mark.parametrize(

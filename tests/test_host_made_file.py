@@ -127,7 +127,7 @@ def test_core_tells_a_promise_from_an_answer(kind, made):
     asked = []
 
     class Core:
-        async def plan(self, messages, schema):
+        async def plan(self, messages, schema, **limits):
             asked.append(messages[0]["content"])
             return json.dumps({"kind": kind}), {}
 

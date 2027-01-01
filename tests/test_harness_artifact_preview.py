@@ -12,7 +12,7 @@ import pytest
 
 from apps.harness import artifact_preview, chat_tools, route_hints
 from apps.harness.attachments import sandbox_ready
-from src.infrastructure.artifact_store import ArtifactStore
+from src.infrastructure.artifact_store import RECORDING_HEAD, ArtifactStore
 from src.infrastructure.office_create import OfficeWorkerError
 from tests.office_builders import docx_bytes, xlsx_bytes
 from tests.test_harness_artifacts import (
@@ -328,8 +328,9 @@ def test_xlsx_preview_reads_first_rows_without_recalculating(harness):
 
 
 @needs_sandbox
-def test_busy_sandbox_answers_at_once(harness):
-    """A held extraction slot makes sandboxed previews answer preview_busy instead of waiting."""
+def test_a_sandbox_that_stays_busy_answers_busy(harness, monkeypatch):
+    """A slot held past the short wait makes sandboxed previews answer preview_busy."""
+    monkeypatch.setattr(chat_tools, "EXTRACTION_WAIT_SECONDS", 0.05)
     client, settings = harness
     client.app.state.attachment_slot = asyncio.Semaphore(0)
     row = put(client, principal(settings), text_pdf([["x"]]), name="x.pdf")
@@ -580,3 +581,30 @@ def test_preview_refuses_at_once_while_a_tool_holds_the_worker(harness, monkeypa
     response = preview(client, settings, row)
     assert response.status_code == 429 and code(response) == "preview_busy"
     assert office.calls == []
+
+
+def test_the_preview_and_the_download_of_a_recording_grow_with_it(harness):
+    """Nothing half heard is kept in the cache, and the pages route tells how far it is."""
+    client, settings = harness
+    owner = principal(settings)
+    text = RECORDING_HEAD.encode() + b"..."
+    row = put(client, owner, text, "h.m4a.txt", kind="files")
+    pages = client.app.state.artifact_store.pages
+    place = {"from": 0, "to": 60, "pieces": [[1, 9]]}
+    items = [dict(n=1, why="speech", place=place)]
+    pages.open_record(owner, row["sha256"], "audio", 1, 1, items, [], seconds=60)
+    before = preview(client, settings, row, kind="files").json()
+    assert "Chưa chép lời từ 00:00 đến hết" in str(before)
+    url = f"{PREFIX}/files/{row['id']}/pages"
+    told = client.get(url, headers=bearer(settings)).json()
+    assert told["recording"]["done"] == 0
+    client.app.state.recording_jobs = SimpleNamespace(state=lambda *_: "waiting")
+    told = client.get(url, headers=bearer(settings)).json()
+    assert told["state"] == "waiting"
+    client.app.state.recording_jobs = None
+    page = dict(n=1, state="read", text="[00:01] xin chào")
+    pages.save_page(owner, row["sha256"], page)
+    for _ in range(2):
+        after = preview(client, settings, row, kind="files").json()
+        assert "[00:01] xin chào" in str(after) and after["size"] > 100
+        assert "Chưa chép" not in str(after)

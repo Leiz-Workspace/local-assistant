@@ -8,6 +8,7 @@ import pytest
 from src.application.services.memory_extractor import (
     LATEST_CHARS,
     MAX_OFFERED,
+    MAX_PARTS,
     PREVIOUS_CHARS,
     EXTRACT_INSTRUCTIONS,
     ExtractionFailure,
@@ -16,11 +17,14 @@ from src.application.services.memory_extractor import (
     build_extract_schema,
     editable_aliases,
     event_ops,
+    in_typed_words,
     is_duplicate,
     kind_hint,
+    message_parts,
     parse_extract_output,
     plan_operations,
     select_entries,
+    told_parts,
     worth_extracting,
 )
 
@@ -818,3 +822,250 @@ def test_a_same_turn_text_in_another_language_is_a_duplicate():
         same_turn=("Name is Leiz.",),
     )
     assert (ops, drops) == ([], ["duplicate"])
+
+
+# --- the parts of a message (ADR-255) ------------------------------------------------------------
+
+
+def test_a_message_is_cut_where_a_statement_ends():
+    assert message_parts("Tôi thuê nhà 17.500.000 đồng, soạn giúp\nđơn. Cảm ơn") == [
+        "Tôi thuê nhà 17.500.000 đồng,",
+        "soạn giúp",
+        "đơn. Cảm ơn",
+    ]
+    assert message_parts(" \n ") == []
+    long = "\n".join(f"dòng số {number}" for number in range(40))
+    parts = message_parts(f"Tôi là nha sĩ, tóm tắt giúp:\n{long}")
+    assert len(parts) == MAX_PARTS
+    assert parts[:2] == ["Tôi là nha sĩ,", "tóm tắt giúp:"]
+    assert parts[-2:] == ["dòng số 38", "dòng số 39"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "x",
+        None,
+        "[]",
+        '{"1": "about_user"}',
+        '{"1": "about_user", "2": "other"}',
+        '{"1": ["about_user"], "2": "request"}',
+    ],
+)
+def test_an_unusable_answer_on_the_parts_saves_nothing(raw):
+    with pytest.raises(ExtractionFailure):
+        told_parts(raw, ["Tôi là nha sĩ,", "soạn giúp tờ rơi"])
+
+
+PARTY = (
+    "Chào Aevra, hôm nay mình có vài việc muốn nhờ, trước hết là thực đơn cho bữa tiệc cuối "
+    "tuần, khoảng mười người, có cả trẻ con. Mình dị ứng đậu phộng, vợ mình ăn chay, nên tránh "
+    "mấy món đó. Tiệc làm ở nhà, bắt đầu lúc sáu giờ tối, ngân sách ba triệu, nhớ có món tráng "
+    "miệng, thêm nước uống, và viết thành bảng, có giá từng món."
+)
+
+
+def test_a_fact_in_the_middle_of_a_long_message_is_still_a_part():
+    parts = message_parts(PARTY)
+    assert len(parts) == MAX_PARTS and " ".join(parts) == PARTY
+    told = [part for part in parts if "phộng" in part or "ăn chay" in part]
+    # Short neighbours of one sentence went together, no other sentence came into them.
+    assert "Mình dị ứng đậu phộng, vợ mình ăn chay," in " ".join(told)
+    assert not any("trẻ con" in part or "Tiệc" in part for part in told)
+    parsed = {
+        "add": [
+            {"kind": "about_user", "text": "Dị ứng đậu phộng."},
+            {"kind": "about_user", "text": "Vợ ăn chay."},
+        ],
+        "update": [],
+        "delete": [],
+    }
+    ops, drops = plan_operations(parsed, {}, [], [], [PARTY], told=told)
+    assert [op["text"] for op in ops] == ["Dị ứng đậu phộng.", "Vợ ăn chay."]
+    assert drops == []
+
+
+def test_a_message_too_long_for_joined_parts_keeps_its_two_ends():
+    text = " ".join(f"Câu số {number} {'dài ' * 60}xong." for number in range(14))
+    parts = message_parts(text)
+    assert len(parts) == MAX_PARTS and all(len(part) <= 300 for part in parts)
+    assert parts[0].startswith("Câu số 0 ") and parts[-1].startswith("Câu số 13 ")
+
+
+@pytest.mark.parametrize("written", ["update", "add"])
+def test_a_part_by_which_a_fact_no_longer_holds_can_replace_its_entry(written):
+    """The question on the parts may call the whole sentence "to_forget"."""
+    message = "Mình không ở Hà Nội nữa mà chuyển vào Đà Nẵng rồi"
+    told, gone = told_parts('{"1": "to_forget"}', message_parts(message))
+    assert (told, gone) == ([], [message])
+    saved = entry("Sống ở Hà Nội.")
+    row = {"kind": "about_user", "text": "Sống ở Đà Nẵng."}
+    parsed = {"add": [], "update": [], "delete": []}
+    parsed[written] = [row | ({"id": "e1"} if written == "update" else {})]
+    ops, drops = plan_operations(
+        parsed, {"e1": saved}, [saved], [], [message], told=told, gone=gone
+    )
+    assert [(op["op"], op["text"]) for op in ops] == [("update", "Sống ở Đà Nẵng.")]
+    # Such a part never brings an entry of its own.
+    new = {"add": [row], "update": [], "delete": []}
+    ops, drops = plan_operations(new, {}, [], [], [message], told=told, gone=gone)
+    assert (ops, drops) == ([], ["ungrounded"])
+
+
+def test_only_the_told_parts_can_be_saved():
+    message = "Chị là nha sĩ, soạn tờ hướng dẫn chăm răng cho bé"
+    parts = message_parts(message)
+    told, gone = told_parts('{"1": "about_user", "2": "request"}', parts)
+    assert (told, gone) == (["Chị là nha sĩ,"], [])
+    assert told_parts('{"1": "to_forget", "2": "just_now"}', parts) == ([], parts[:1])
+    parsed = {
+        "add": [
+            {"kind": "about_user", "text": "Là nha sĩ."},
+            {"kind": "fact", "text": "Cần tờ hướng dẫn chăm răng."},
+        ],
+        "update": [],
+        "delete": [],
+    }
+    ops, drops = plan_operations(parsed, {}, [], [], [message], told=told)
+    assert [op["text"] for op in ops] == ["Là nha sĩ."] and drops == ["ungrounded"]
+    ops, drops = plan_operations(parsed, {}, [], [], [message], told=[])
+    assert ops == [] and drops == ["ungrounded", "ungrounded"]
+
+
+def test_a_message_without_accents_is_saved_as_it_was_typed():
+    """CORE made "Đi ứng hai sân." of a seafood allergy."""
+    written = {
+        "add": [
+            {"kind": "about_user", "text": "Đi ứng hai sân."},
+            {"kind": "fact", "text": "Thích tiệc."},
+        ],
+        "update": [],
+        "delete": [],
+    }
+    message, told = "toi di ung hai san, goi y 5 mon", ["toi di ung hai san,"]
+    typed = in_typed_words(written, message, told, [], {})
+    assert typed["add"] == [
+        {"kind": "about_user", "text": "Người dùng: “toi di ung hai san”"}
+    ]
+    # Said again beside the entry with its accents, it is no second one.
+    ops, drops = plan_operations(
+        typed, {}, [entry("Dị ứng hải sản.")], [], [message], told=told
+    )
+    assert (ops, drops) == ([], ["duplicate"])
+    correction = {
+        "add": [],
+        "update": [{"id": "e1", "kind": "fact", "text": "Sóng ở Huế."}],
+        "delete": [],
+    }
+    message = "gio minh song o Hue"
+    aliases = {"e1": entry("Sống ở Hà Nội.")}
+    for told, gone in (([message], []), ([], [message])):
+        typed = in_typed_words(correction, message, told, gone, aliases)
+        assert typed["update"][0]["text"] == "Người dùng: “gio minh song o Hue”"
+    # Nothing written stays nothing; accents and English are read well enough.
+    nothing = {"add": [], "update": [], "delete": []}
+    assert in_typed_words(nothing, message, [message], [], {}) == nothing
+    for text in ("Tôi dị ứng hải sản", "I am allergic to seafood"):
+        assert in_typed_words(written, text, [text], [], {}) == written
+
+
+@pytest.mark.parametrize(
+    "saved, message, written",
+    [
+        (
+            "Dị ứng tôm và đậu phộng.",
+            "minh di ung ca sua nua",
+            "Dị ứng tôm, đậu phộng và sữa.",
+        ),
+        (
+            "Có con trai tên Bin học lớp 4, trường Nguyễn Du.",
+            "minh con co be Na 3 tuoi",
+            "Có hai con: Bin học lớp 4 và Na 3 tuổi.",
+        ),
+        (
+            "Có con tên Bin học lớp 4.",
+            "con minh len lop 5",
+            "Có con tên Bin học lớp 5.",
+        ),
+    ],
+)
+def test_an_update_typed_without_accents_loses_nothing_of_its_entry(
+    saved, message, written
+):
+    row = entry(saved)
+    parsed = {"add": [], "delete": []}
+    parsed["update"] = [{"id": "e1", "kind": "about_user", "text": written}]
+    typed = in_typed_words(parsed, message, [message], [], {"e1": row})
+    ops, drops = plan_operations(
+        typed, {"e1": row}, [row], [], [message], told=[message]
+    )
+    assert drops == [] and [(op["op"], op["text"]) for op in ops] == [
+        ("update", f"{saved} Sau đó người dùng nói: “{message}”")
+    ]
+
+
+def test_an_entry_without_room_for_the_typed_words_stays_beside_them():
+    row = entry("Dị ứng tôm" + ", đậu phộng" * 26)
+    parsed = {"add": [], "delete": []}
+    parsed["update"] = [{"id": "e1", "kind": "fact", "text": "Dị ứng tôm, sữa."}]
+    message = "minh di ung ca sua nua"
+    typed = in_typed_words(parsed, message, [message], [], {"e1": row})
+    assert typed["update"] == []
+    assert typed["add"] == [{"kind": "fact", "text": f"Người dùng: “{message}”"}]
+
+
+def test_a_saved_fact_typed_again_without_accents_changes_nothing():
+    row = entry("Dị ứng tôm và đậu phộng.")
+    parsed = {"add": [], "delete": []}
+    parsed["update"] = [{"id": "e1", "kind": "fact", "text": "Dị ứng tôm."}]
+    message = "minh di ung tom"
+    typed = in_typed_words(parsed, message, [message], [], {"e1": row})
+    assert plan_operations(
+        typed, {"e1": row}, [row], [], [message], told=[message]
+    ) == ([], ["duplicate"])
+
+
+@pytest.mark.parametrize(
+    "message, text",
+    [
+        ("ghi nho vao bo nho giup minh: toi hoc yoga thu ba", "Học yoga thứ Ba."),
+        ("luu vao bo nho la toi di ung tom", "Dị ứng tôm."),
+        ("them vao bo nho: con toi ten Bin", "Con tên Bin."),
+    ],
+)
+def test_an_order_to_remember_typed_without_accents_is_kept(message, text):
+    """The quote would hold the order itself, which the host never saves."""
+    parsed = {"add": [{"kind": "fact", "text": text}], "update": [], "delete": []}
+    parts = message_parts(message)
+    typed = in_typed_words(parsed, message, parts, [], {})
+    ops, drops = plan_operations(typed, {}, [], [], [message], told=parts)
+    assert ([op["text"] for op in ops], drops) == ([text], [])
+
+
+def test_a_shorter_update_with_another_number_is_no_repetition():
+    saved = entry("Có con tên Bin học lớp 4.")
+    parsed = {
+        "add": [],
+        "update": [{"id": "e1", "text": "Có con học lớp 5.", "kind": "about_user"}],
+        "delete": [],
+    }
+    ops, drops = plan(parsed, [saved], user=("Con mình học lớp 5 rồi",))
+    assert ([op["text"] for op in ops], drops) == (["Có con học lớp 5."], [])
+
+
+def test_a_fact_said_again_in_fewer_words_keeps_its_details():
+    """The model shortened an entry because the user named only half of it."""
+    saved = entry("Là kế toán ở Nam Định.", "about_user")
+    parsed = {
+        "add": [],
+        "update": [{"id": "e1", "text": "Là kế toán.", "kind": "about_user"}],
+        "delete": [],
+    }
+    assert plan(parsed, [saved], user=("Mình là kế toán, giải thích thuế khoán",)) == (
+        [],
+        ["duplicate"],
+    )
+    ops, _ = plan(
+        parsed, [saved], user=("Mình là kế toán nhưng không còn ở Nam Định nữa",)
+    )
+    assert [op["text"] for op in ops] == ["Là kế toán."]

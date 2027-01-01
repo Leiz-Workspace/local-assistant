@@ -585,7 +585,7 @@ async def test_a_pause_that_begins_while_queued_fails_the_waiter_and_frees_the_s
     admission.release()
     with pytest.raises(CorePausedError):
         await waiter
-    assert not admission._lock.locked()
+    assert not admission.in_use()
     probe.value = None
     async with admission:
         pass
@@ -605,7 +605,7 @@ async def test_a_gate_that_raises_after_the_wait_releases_the_slot():
     admission.pause_gate = gate
     with pytest.raises(RuntimeError):
         await admission.acquire()
-    assert not admission._lock.locked()
+    assert not admission.in_use()
 
 
 @pytest.mark.asyncio
@@ -620,7 +620,7 @@ async def test_a_cancelled_waiter_leaves_the_slot_consistent_while_paused():
     with pytest.raises(asyncio.CancelledError):
         await waiter
     admission.release()
-    assert not admission._lock.locked() and admission._queue == []
+    assert not admission.in_use() and admission._queue == []
 
 
 @pytest.mark.asyncio
@@ -916,4 +916,4 @@ async def test_a_generation_job_fails_with_core_paused_without_running():
     await asyncio.wait_for(asyncio.gather(*jobs.tasks.values()), 5)
     row = jobs.get(owner, next(iter(jobs.jobs)))
     assert row["state"] == "failed" and row["error"] == {"code": "core_paused"}
-    assert Backend.calls == 0 and not slot._lock.locked()
+    assert Backend.calls == 0 and not slot.in_use()

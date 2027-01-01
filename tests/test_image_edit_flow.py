@@ -21,6 +21,7 @@ from apps.harness import media_flags, media_prompt
 from apps.harness.generation import GenerationJobs
 from apps.harness.media_review import MediaReview
 from apps.harness.routes import image_edit_capability
+from apps.harness.service import PreemptibleAdmission
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationRequest,
@@ -346,7 +347,10 @@ async def test_edit_people_off_input_review_is_cancellable():
 
 
 @pytest.mark.parametrize(
-    "people, extra", [("consent", 0), ("off", 60)], ids=["consent", "off"]
+    # One call of 60 s, and the 240 s it may wait for room in the memory of CORE.
+    "people, extra",
+    [("consent", 0), ("off", 60 + 240)],
+    ids=["consent", "off"],
 )
 def test_the_prepare_bound_includes_the_reference_review_only_under_off(people, extra):
     async def screen(request, inputs, job_id=None):
@@ -393,7 +397,7 @@ async def test_the_mask_is_not_screened_but_every_reference_is():
 
 
 def test_status_block_is_absent_without_an_edit_backend():
-    jobs = GenerationJobs(asyncio.Lock(), backends={"image": EditBackend()})
+    jobs = GenerationJobs(PreemptibleAdmission(), backends={"image": EditBackend()})
     assert image_edit_capability(jobs) == {}
     assert image_edit_capability(None) == {}
 
@@ -401,7 +405,7 @@ def test_status_block_is_absent_without_an_edit_backend():
 def test_status_block_reports_the_wired_edit_backend():
     backend = EditBackend()
     jobs = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"image": backend, "image_edit": backend},
         enabled_kinds={"image", "image_edit"},
     )
@@ -584,7 +588,7 @@ def job_row(jobs, owner, state, kind="image_edit"):
 @pytest.mark.asyncio
 async def test_finished_jobs_make_room_for_the_fifth_edit():
     """Only the owner's oldest finished rows go; running rows and unsaved bytes stay."""
-    jobs = GenerationJobs(asyncio.Lock(), backends={"image": EditBackend()})
+    jobs = GenerationJobs(PreemptibleAdmission(), backends={"image": EditBackend()})
     unsaved = job_row(jobs, "me", "succeeded", kind="image")
     jobs.artifacts[unsaved] = object()
     active = job_row(jobs, "me", "running")

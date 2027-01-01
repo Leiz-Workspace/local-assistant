@@ -21,6 +21,7 @@ from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 from apps.harness import document_tools, search_pages
+from apps.harness.core_pool import working
 from src.application.services import plan_review, writing_templates
 from src.application.services.fetch_provenance import page_excerpt, request_terms
 from src.application.services.file_claim_guard import CAPITALS, fold
@@ -218,7 +219,7 @@ async def gathered(tools, owner, call, inference, now):
         return None
     request = plan_review.read_words(document_tools.owner_request(call))
     try:
-        async with asyncio.timeout(document_tools.seconds_left(call, NEED_SECONDS)):
+        async with working(document_tools.seconds_left(call, NEED_SECONDS)):
             raw, _ = await inference.plan(
                 [
                     dict(
@@ -259,7 +260,7 @@ async def opened(tools, call, address):
     if not internet_on(getattr(tools, "app", None)):
         return None
     try:
-        async with asyncio.timeout(document_tools.seconds_left(call, ARTICLE_SECONDS)):
+        async with working(document_tools.seconds_left(call, ARTICLE_SECONDS)):
             return await tools.fetcher.fetch(address)
     except asyncio.CancelledError:
         raise
@@ -346,7 +347,7 @@ async def searched(tools, owner, call, queries, found):
     texts = found.pages
     opening = search_pages.OPEN_PAGES.set(True)
     try:
-        async with asyncio.timeout(document_tools.seconds_left(call, SEARCH_SECONDS)):
+        async with working(document_tools.seconds_left(call, SEARCH_SECONDS)):
             for query in queries:
                 try:
                     text, result, _ = await tools.tool_search(
@@ -911,7 +912,7 @@ async def checked(call, inference, found, text, now, tables=None, under=None):
     pieces = pieces_of(rows)
     found.pieces, counts = len(pieces), dict.fromkeys(VERDICTS, 0)
     try:
-        async with asyncio.timeout(document_tools.seconds_left(call, CHECK_SECONDS)):
+        async with working(document_tools.seconds_left(call, CHECK_SECONDS)):
             for piece in pieces[:MOST_PIECES]:
                 evidence = evidence_for(found, [listed(said) for said in piece])
                 known, pages = f"{evidence}\n{_asked(call)}", plain(evidence)

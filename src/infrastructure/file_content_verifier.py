@@ -17,7 +17,7 @@ from xml.etree.ElementTree import TreeBuilder
 from defusedxml.ElementTree import DefusedXMLParser
 from PIL import Image
 from pypdf import PdfReader
-from pypdf.errors import LimitReachedError
+from pypdf.errors import DependencyError, LimitReachedError
 
 from src.application.services.file_storage_policy import (
     MEDIA_BY_EXTENSION,
@@ -244,23 +244,9 @@ def check_pdf_image(stream) -> None:
         raise document_too_large("pdf_image")
 
 
-def verify_pdf(source: BinaryIO, policy: StoragePolicy) -> str:
-    """Parse PDF structure and bound pages/decoded streams while rejecting active features."""
-    if not source.read(8).startswith(b"%PDF-"):
-        reject()
-    size = os.fstat(source.fileno()).st_size
-    source.seek(max(0, size - 1024))
-    if b"%%EOF" not in source.read(1024):
-        reject()
-    source.seek(0)
-    reader = PdfReader(source, strict=True)
-    if reader.is_encrypted:
-        reject()
-    if not 1 <= len(reader.pages) <= MAX_PDF_PAGES:
-        if len(reader.pages) > MAX_PDF_PAGES:
-            raise document_too_large("pages")
-        reject()
-    forbidden = {
+# Features of a PDF that act on their own or carry another file.
+ACTIVE_PDF_KEYS = frozenset(
+    {
         "/OpenAction",
         "/AA",
         "/JavaScript",
@@ -270,6 +256,47 @@ def verify_pdf(source: BinaryIO, policy: StoragePolicy) -> str:
         "/RichMedia",
         "/XFA",
     }
+)
+
+
+def verify_pdf(source: BinaryIO, policy: StoragePolicy, reading: bool = False) -> str:
+    """Parse PDF structure and bound pages/decoded streams while rejecting active features.
+
+    With ``reading`` (a file the user gave) the active features are passed over, never opened,
+    and small damage and an empty password are accepted. The readers themselves stay strict:
+    they get the clean copy file_formats writes.
+    """
+    head = source.read(1024 if reading else 8)
+    if not (b"%PDF-" in head if reading else head.startswith(b"%PDF-")):
+        reject()
+    size = os.fstat(source.fileno()).st_size
+    source.seek(max(0, size - 1024))
+    if not reading and b"%%EOF" not in source.read(1024):
+        reject()
+    source.seek(0)
+    try:
+        reader = PdfReader(source, strict=not reading)
+        if reader.is_encrypted:
+            if not reading:
+                reject()
+            if not reader.decrypt(""):
+                raise StoragePolicyError("file_password_needed", 415)
+            if any(
+                resolved(item).get("/CFM") in ("/AESV2", "/AESV3")
+                for item in resolved(
+                    resolved(reader.trailer["/Encrypt"]).get("/CF", {})
+                ).values()
+            ):
+                raise DependencyError()
+    except DependencyError:
+        if not reading:
+            raise
+        # AES, which only Ghostscript opens here: the clean copy is what gets checked.
+        return "application/pdf"
+    if not 1 <= len(reader.pages) <= MAX_PDF_PAGES:
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise document_too_large("pages")
+        reject()
     expanded = 0
     decoded = set()
 
@@ -316,7 +343,7 @@ def verify_pdf(source: BinaryIO, policy: StoragePolicy) -> str:
         if len(objects) > MAX_PDF_OBJECTS:
             raise document_too_large("objects")
         if isinstance(value, dict):
-            if forbidden.intersection(value):
+            if not reading and ACTIVE_PDF_KEYS.intersection(value):
                 reject()
             image = resolved(value.get("/Subtype")) == "/Image"
             if hasattr(value, "get_data"):
@@ -325,6 +352,8 @@ def verify_pdf(source: BinaryIO, policy: StoragePolicy) -> str:
                 else:
                     decode(value)
             for key, child in value.items():
+                if reading and (key in ACTIVE_PDF_KEYS or key == "/EF"):
+                    continue
                 if role == XOBJECTS or (
                     image and role == RASTER and key in ("/SMask", "/Mask")
                 ):
@@ -681,7 +710,7 @@ def detect_content(
     elif suffix in {"png", "jpg", "jpeg", "webp"}:
         media = verify_image(source, suffix)
     elif suffix == "pdf":
-        media = verify_pdf(source, policy)
+        media = verify_pdf(source, policy, reading)
     elif suffix in OOXML_MAIN:
         media = verify_ooxml(source, suffix, policy, reading)
     else:

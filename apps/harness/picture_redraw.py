@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 
 from apps.harness import file_pictures, image_tool, request_intent
+from apps.harness.core_pool import working
 from src.application.services.created_files import folded
 
 LOGGER = logging.getLogger(__name__)
@@ -194,7 +195,7 @@ async def drawn(tools, wish, title):
     """{key: picture bytes} for the places that could be drawn in time."""
     found = {}
     with contextlib.suppress(TimeoutError):
-        async with asyncio.timeout(REDRAW_SECONDS):
+        async with working(REDRAW_SECONDS):
             for place in wish.places:
                 about = f"{place.text}. {wish.show}" if wish.show else place.text
                 number = 0 if place.cover else 1

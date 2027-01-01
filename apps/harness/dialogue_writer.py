@@ -5,10 +5,10 @@ that cannot be used. A request that names a duration is first asked whether that
 of the clip. Logs carry codes and counts only, never a request, a name or a line.
 """
 
-import asyncio
 import json
 import logging
 
+from apps.harness import core_pool
 from src.application.ports.media_generation import GenerationError
 from src.application.services.dialogue_script import (
     MAX_LINES,
@@ -145,8 +145,9 @@ class DialogueWriter:
         """Return whether this duration is the length of the clip; False when CORE cannot say."""
         # Only the model can tell the length of the clip from "về muộn 30 phút".
         question = LENGTH_QUESTION.replace("{words}", words)
+        await core_pool.room(self.inference, core_pool.WRITING_TOKENS)
         try:
-            async with asyncio.timeout(LENGTH_SECONDS):
+            async with core_pool.working(LENGTH_SECONDS):
                 raw, _ = await self.inference.plan(
                     [{"role": "user", "content": f"{question}\n\nREQUEST:\n{request}"}],
                     schema=LENGTH_SCHEMA,
@@ -166,8 +167,9 @@ class DialogueWriter:
         schema = plan_schema(count)
         spare, attempt = None, 0
         while attempt < PLAN_ATTEMPTS:
+            await core_pool.room(self.inference, core_pool.WRITING_TOKENS)
             try:
-                async with asyncio.timeout(PLAN_SECONDS):
+                async with core_pool.working(PLAN_SECONDS):
                     raw, _ = await plan(
                         messages,
                         schema=schema,

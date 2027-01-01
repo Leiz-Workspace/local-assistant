@@ -330,15 +330,41 @@ export function settleToolRecords(list, { stopped = false, code = null } = {}) {
   });
 }
 
+/** Which part of a long file is read now, and how long the rest takes; pieces the server does not know are left out. */
+function readingPartsText({ name, unit, first, last, done, total, left }) {
+  const file = typeof name === "string" && name ? `“${name}”` : "tệp";
+  if (!Number.isInteger(total) || total < 1 || !Number.isInteger(done)) return `Đang mở ${file}…`;
+  // The unit is a word of the host: "trang", "slide", "đoạn".
+  const span = typeof unit === "string" && unit && Number.isInteger(first) ? `${unit} ${first}${Number.isInteger(last) && last > first ? `–${last}` : ""}` : "";
+  const part = `phần ${Math.min(done + 1, total)}/${total}`;
+  const rest = !(left > 0) ? "" : left < 60 ? ", còn chưa đến 1 phút" : `, còn khoảng ${Math.round(left / 60)} phút`;
+  return `Đang đọc ${file}: ${span ? `${span} (${part})` : part}${rest}…`;
+}
+
+/** The pages or pictures read now: "trang 3, 4 và 5"; a frame for one of them names it as `page`. */
+function readingPageText({ page, pages, unit }) {
+  const numbers = Array.isArray(pages) && pages.length > 1 ? pages : [page];
+  if (!numbers.every(Number.isInteger)) return "";
+  const last = numbers.length > 1 ? ` và ${numbers.at(-1)}` : "";
+  const list = (last ? numbers.slice(0, -1) : numbers).join(", ");
+  return `Đang đọc ${unit === "picture" ? "hình" : "trang"} ${list}${last}…`;
+}
+
+/** The notice of a tool that waits for the graphics card: the one also shown while a tool runs. */
+export const MEDIA_WAITING = "Đang chờ máy làm xong ảnh hoặc nhạc của yêu cầu trước…";
+
 /** The waiting notice for an `event: status` frame, or "" when the frame is not a waiting state. */
 export function waitingText(payload) {
   if (payload?.state === "looking") return "Đang xem lại ảnh…";
+  if (payload?.state === "reading_page") return readingPageText(payload);
+  if (payload?.state === "reading_parts") return readingPartsText(payload);
   if (payload?.state === "checking") return "Đang kiểm tra tệp đính kèm…";
   if (payload?.state === "thinking") return "Đang suy nghĩ để viết câu trả lời…";
   if (payload?.state === "queued") {
     return payload.ahead > 0 ? `Đang chờ ${payload.ahead} lượt trước…` : "Aevra đang xử lý…";
   }
   if (!payload || payload.state !== "waiting") return "";
+  if (payload.holder === "media") return MEDIA_WAITING;
   return payload.holder === "tool" ? "Đang chờ: một công cụ đang chạy cho yêu cầu khác…" : "Đang chờ: model đang trả lời yêu cầu khác…";
 }
 

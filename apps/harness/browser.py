@@ -30,6 +30,7 @@ from apps.api.voice_identity import Actor
 from apps.api.voice_routes import local_browser
 from apps.harness import api_keys, tailnet
 from apps.harness.assets import ASSETS, PIN, VERSION
+from apps.harness.core_pool import CoreTransport
 from apps.harness.inference import IncompleteCompletion
 from apps.harness.routes import ClosingStreamingResponse
 from apps.harness.service import CorePausedError
@@ -55,6 +56,8 @@ def product_assets(root=STATIC / "aevra"):
 
 
 COOKIE = "assistant_harness_session"
+# One is three short values; above this the oldest is dropped and its person signs in again.
+MAX_SESSIONS = 2000
 # Served without a session: the browser has none yet, or one of before a restart.
 KEY_LOGIN_PAGES = frozenset({"/aevra-key-login/", "/aevra-key-login.js"})
 # API paths that authenticate themselves with a one-time server-side state (ADR-213 section 16):
@@ -125,7 +128,7 @@ class BrowserSessions:
         """Issue a short-lived HttpOnly session for an already verified local principal binding."""
         self.prune()
         # Evict the session closest to expiry so repeated bootstraps cannot lock the owner out.
-        while len(self.sessions) >= 64:
+        while len(self.sessions) >= MAX_SESSIONS:
             del self.sessions[min(self.sessions, key=lambda key: self.sessions[key][2])]
         token = secrets.token_urlsafe(32)
         self.sessions[hashlib.sha256(token.encode()).hexdigest()] = (
@@ -146,8 +149,12 @@ class BrowserSessions:
         """Return the principal of the presented, still valid browser session."""
         return self.actor(request, key_access).principal
 
-    def actor(self, request, key_access=None):
-        """Revalidate expiry and the digest binding against the auth file or the key store."""
+    def actor(self, request, key_access=None, *, owner_login=False):
+        """Revalidate expiry and the digest binding against the auth file or the key store.
+
+        ``owner_login`` is for a request that the one allowed Tailscale login sent (ADR-255):
+        a session that belongs to no key then counts as on the loopback page.
+        """
         self.prune()
         value = request.cookies.get(COOKIE, "")
         row = self.sessions.get(hashlib.sha256(value.encode()).hexdigest())
@@ -157,18 +164,23 @@ class BrowserSessions:
             # Only a proxied browser logs in with a key: the loopback UI keeps its own
             # pairing, which binds the auth file's digest and is checked below.
             try:
+                keys = [
+                    entry
+                    for entry in key_access.store.records()
+                    if entry.digest == row[1]
+                ]
+            except (OSError, ValueError):
+                keys, owner_login = [], False
+            if keys or not owner_login:
                 active = any(
-                    entry.digest == row[1]
-                    and entry.principal == row[0]
+                    entry.principal == row[0]
                     and not entry.revoked
                     and not entry.expired()
-                    for entry in key_access.store.records()
+                    for entry in keys
                 )
-            except (OSError, ValueError):
-                active = False
-            if not active or len(request.headers.getlist("cookie")) > 1:
-                raise HTTPException(401, detail={"code": "ui_session_required"})
-            return Actor(row[0], row[1])
+                if not active or len(request.headers.getlist("cookie")) > 1:
+                    raise HTTPException(401, detail={"code": "ui_session_required"})
+                return Actor(row[0], row[1])
         try:
             principals = load_principals(Path(os.environ["ASSISTANT_AUTH_FILE"]))
             valid = row is not None and principals.get(row[1]) == row[0]
@@ -271,8 +283,14 @@ async def proxy_core(request, path):
         for key, value in request.headers.items()
         if key.lower() not in {"host", "cookie", "authorization", "content-length"}
     }
+    # Its answers need room in the shared memory of CORE like all others (ADR-258).
+    service = getattr(request.app.state, "product_harness", None)
+    pool = getattr(getattr(service, "inference", None), "transport", None)
     async with httpx.AsyncClient(
-        base_url=core_base, timeout=120, trust_env=False
+        base_url=core_base,
+        timeout=120,
+        trust_env=False,
+        transport=pool if isinstance(pool, CoreTransport) else None,
     ) as client:
         response = await client.request(
             request.method,
@@ -420,7 +438,9 @@ def register_browser(app, *, asset_root=ASSETS):
                     or request.headers.get("x-harness-ui") != "1"
                 ):
                     raise HTTPException(403, detail={"code": "ui_csrf_required"})
-                actor = sessions.actor(request, key_access)
+                actor = sessions.actor(
+                    request, key_access, owner_login=len(remote_access.logins) == 1
+                )
                 request.state.ui_actor = actor
                 request.state.ui_owner = actor.principal
             request.state.tailnet_origin = origin
@@ -1040,12 +1060,14 @@ def register_browser(app, *, asset_root=ASSETS):
     async def whole_completion(request, normalized, max_tokens, preset="fast"):
         """Answer one non-stream chat.completion under the same admission and 120 s deadline."""
         service = request.app.state.product_harness
+        # The signed-in person, or the principal of the API key.
+        owner = getattr(request.state, "ui_owner", None)
         deadline = asyncio.get_running_loop().time() + UI_STREAM_SECONDS
         acquired = False
         parts, finish, timings, head = [], None, None, {}
         try:
             async with asyncio.timeout_at(deadline):
-                await service.admission.acquire()
+                await service.admission.acquire(owner)
             acquired = True
             async with contextlib.aclosing(
                 service.inference.stream(
@@ -1083,7 +1105,7 @@ def register_browser(app, *, asset_root=ASSETS):
             raise HTTPException(503, detail={"code": "inference_unavailable"}) from None
         finally:
             if acquired:
-                service.admission.release()
+                service.admission.release(owner)
         timings = timings or {}
         prompt = int(timings.get("prompt_n") or 0) + int(timings.get("cache_n") or 0)
         completion = int(timings.get("predicted_n") or 0)
@@ -1178,13 +1200,14 @@ def register_browser(app, *, asset_root=ASSETS):
             # complete answer on [DONE]. A failed stream therefore ends right after
             # its error event: the UI then asks to resume, gets 403 and shows an error.
             service = request.app.state.product_harness
+            owner = getattr(request.state, "ui_owner", None)
             # One 120 s deadline for admission, preparation and every upstream read; it
             # never spans a yield, so expiry always ends in an error frame.
             deadline = asyncio.get_running_loop().time() + UI_STREAM_SECONDS
             acquired = False
             try:
                 async with asyncio.timeout_at(deadline):
-                    await service.admission.acquire()
+                    await service.admission.acquire(owner)
                 acquired = True
                 async with contextlib.aclosing(
                     service.inference.stream(
@@ -1219,7 +1242,7 @@ def register_browser(app, *, asset_root=ASSETS):
                 yield b'data: {"error":{"code":"inference_unavailable","message":"Local inference could not complete."}}\n\n'
             finally:
                 if acquired:
-                    service.admission.release()
+                    service.admission.release(owner)
 
         return ClosingStreamingResponse(
             events(),

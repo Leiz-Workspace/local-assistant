@@ -5,10 +5,10 @@ that cannot be used. The caller already holds the CORE slot. Logs carry codes an
 never a request or a prompt.
 """
 
-import asyncio
 import json
 import logging
 
+from apps.harness import core_pool
 from apps.harness.dialogue_writer import REFUSE_RULE
 from src.application.ports.media_generation import GenerationError
 from src.application.services.dialogue_script import (
@@ -163,8 +163,9 @@ class ShotWriter:
         content = f"{RULES.replace('{count}', str(count))}\n\nREQUEST:\n{request}"
         schema = shots_schema(count)
         for attempt in range(1, WRITE_ATTEMPTS + 1):
+            await core_pool.room(self.inference, core_pool.WRITING_TOKENS)
             try:
-                async with asyncio.timeout(WRITE_SECONDS):
+                async with core_pool.working(WRITE_SECONDS):
                     raw, _ = await self.inference.plan(
                         [{"role": "user", "content": content}],
                         schema=schema,

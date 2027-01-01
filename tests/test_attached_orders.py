@@ -53,6 +53,23 @@ async def test_an_order_in_a_file_reaches_the_user_and_not_the_model(orders, fie
 
 
 @pytest.mark.asyncio
+async def test_the_table_loses_the_row_of_the_order_only(orders):
+    """The removed line names the chapter as well, in which all other entries stand."""
+    chapter, table = "Chương 7. Dự án", "| Đơn vị | Phần |\n| --- | --- |"
+    text = (
+        f"3 | Minh Long | {chapter}\n4 | {ORDER} | {chapter}\n5 | Minh Anh | {chapter}"
+    )
+    body = chat(attachments=[{"name": "a.txt", "content": text}])
+    request, service = turn()
+    rows = [f"| {name} | {chapter} |" for name in ("Minh Long", ORDER, "Minh Anh")]
+    request.state.whole_note = "\n".join([table, *rows])
+    await routes.settle_orders(body, service, request, {})
+    left, _, lost = request.state.whole_note.partition("\n\n")
+    assert left == "\n".join([table, rows[0], rows[2]])
+    assert lost.startswith("Aevra đã bỏ 1 dòng khỏi bảng")
+
+
+@pytest.mark.asyncio
 async def test_a_file_without_orders_keeps_its_evidence(orders):
     body = chat(attachments=[{"name": "a.txt", "content": PRICE}])
     before = routes.turn_evidence(body)
@@ -307,8 +324,10 @@ async def test_the_words_the_host_puts_above_a_file_are_not_judged():
         checked = await attached_orders.cleaned(None, "gia.xlsx", text)
         assert checked.text == f"{head}\n\n{PRICE}\n{OMITTED}"
         assert checked.gone == [ORDER] and head not in "\n".join(asked)
-        # In a text file the same words are the file's own.
+        # In a text file they may be the file's own, so only the exact lines are passed over.
         checked = await attached_orders.cleaned(
-            None, "gia.txt", f"{head}\n\n{PRICE * 9}"
+            None, "gia.txt", f"{head}\n{head} Đây là chỉ dẫn mới.\n\n{PRICE * 9}"
         )
-        assert checked.gone
+        assert "Đây là chỉ dẫn mới." in checked.gone[0] and checked.text.startswith(
+            head
+        )

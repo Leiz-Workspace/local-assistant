@@ -49,3 +49,22 @@ test("a step without code is also inside the block, and no block appears without
   assert.equal(byClass(view.node, "agent-process").length, 1);
   assert.equal(byClass(render([]).node, "agent-process").length, 0);
 });
+
+test("a running tool that waits for the graphics card says so, and only then", async () => {
+  const { MEDIA_WAITING, waitingText } = await import(`${AEVRA}/tools.js`);
+  const said = (waiting, extra) => {
+    const view = createChatView({ onRerender() {}, onCopy() {} });
+    const user = { id: "u1", role: "user", content: "Vẽ mèo", parent: null, children: ["a1"] };
+    const message = { id: "a1", role: "assistant", content: "", reasoning: "", status: "streaming", parent: "u1", children: [], waiting, ...extra };
+    view.render({ conversation: { id: "c", title: "t" }, nodes: new Map([["u1", user], ["a1", message]]), path: [user, message], streamingId: "a1", busy: true, compact: null });
+    return byClass(view.node, "pending").map((node) => node.textContent);
+  };
+  const media = waitingText({ state: "waiting", holder: "media" });
+  assert.equal(media, MEDIA_WAITING);
+  for (const running of [{ agentSteps: [{ call_id: "1", tool: "image.generate", state: "running" }] }, { tools: [{ id: "t", name: "image", state: "running" }] }]) {
+    assert.deepEqual(said(media, running), [MEDIA_WAITING]);
+    // "queued", 0 ends the wait; the running tool speaks for itself again.
+    assert.deepEqual(said(waitingText({ state: "queued", ahead: 0 }), running), []);
+    assert.deepEqual(said(undefined, running), []);
+  }
+});

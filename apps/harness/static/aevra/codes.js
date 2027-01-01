@@ -60,6 +60,12 @@ export const KB_ALIASES = Object.freeze({
 
 /** Codes the Approvals and Runs / Jobs panel actions receive (approvals.py, generation.py). */
 export const PANEL_ERRORS = Object.freeze({
+  // Chats on the server (ADR-255 §2).
+  chat_store_unavailable: "Máy chủ chưa mở được chỗ lưu hội thoại. Hội thoại vẫn còn trong trình duyệt này.",
+  chat_store_full: "Máy chủ hết chỗ để lưu thêm hội thoại; hãy báo người quản lý máy chủ.",
+  chat_account_changed: "Trình duyệt vừa đăng nhập tài khoản khác. Hãy tải lại trang rồi thử lại.",
+  chat_row_too_large: "Có tin nhắn quá lớn nên không lưu lên máy chủ được; nó vẫn còn trong trình duyệt này.",
+  chat_request_invalid: "Máy chủ không đọc được hội thoại vừa gửi. Hãy tải lại trang rồi thử lại.",
   approval_state_conflict: "Yêu cầu phê duyệt đã hết hạn hoặc đã được quyết định; danh sách đã được làm mới.",
   approval_review_changed: "Nội dung cần duyệt đã thay đổi; hãy bấm Xem để xem lại trước khi quyết định.",
   approval_scope_changed: "Phạm vi thao tác đã thay đổi sau khi duyệt; cần tạo lại yêu cầu.",

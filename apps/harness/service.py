@@ -3,11 +3,15 @@
 import asyncio
 import contextlib
 import hashlib
+import itertools
 import logging
+import time
+from collections import Counter
 from uuid import UUID, uuid4
 
 from apps.api.services.harness_tools import HarnessToolRun
 from apps.api.services.skill_tools import SkillToolRun
+from apps.harness.core_pool import BEHIND, PLACES, no_room, working
 from src.application.ports.skill_source import SkillLibraryError
 from src.application.services.mcp_adapter import canonical
 from src.application.services.skill_contract import SkillError, SkillRegistry
@@ -26,6 +30,8 @@ TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
 RUN_TERMINAL = TERMINAL | {"interrupted"}
 # How long background work that finds CORE paused waits before it may ask again.
 PAUSED_WAIT_SECONDS = 1.0
+# What one page needs of the shared memory: its picture, 4,096 tokens of text and the question.
+PAGE_TOKENS = 9216
 
 
 class HarnessError(Exception):
@@ -46,33 +52,71 @@ class CorePausedError(HarnessError):
 
 
 class AdmissionBusy(RuntimeError):
-    """The CORE slot is held or a foreground request waits for it; background work yields."""
+    """No place of CORE is spare for background work, which yields."""
 
 
 class AdmissionPreempted(RuntimeError):
-    """A foreground request cancelled the background holder of the CORE slot."""
+    """A foreground request cancelled this background holder of a place of CORE."""
+
+
+class _Turn:
+    """One waiting request of a person: whose it is, and a future that ends with its place."""
+
+    def __init__(self, owner, whole):
+        self.owner, self.whole = owner, whole
+        self.place = asyncio.get_running_loop().create_future()
+
+
+class _Background:
+    """One holder of background work; it names the holder to the memory of CORE too (BEHIND)."""
+
+    def __init__(self):
+        self.task, self.stopped = asyncio.current_task(), False
 
 
 class PreemptibleAdmission:
-    """The single CORE slot (llama-server --parallel 1) with background work that yields.
+    """The places of CORE (llama-server --parallel) with background work that yields.
 
-    Foreground holders (chat, streams, OCR, generation jobs, runs) use it exactly like an
-    asyncio.Lock: ``acquire``/``release``/``async with``, FIFO. Background work (ADR-207 memory
-    extraction and summary) enters through ``background()`` only when the slot is free and no
-    foreground request waits; a later foreground ``acquire`` cancels that holder first, so it
-    never waits behind memory work for longer than the cancellation takes.
+    Foreground holders (chat, streams, OCR, generation jobs, runs) use ``acquire``/``release``,
+    ``async with`` or ``queue``. The next place goes to the waiting person who has the fewest,
+    otherwise first come, first served, and one person never has all of them: a turn cannot be
+    interrupted, so somebody with four tabs would make the next one wait for minutes.
+    ``owner=None`` (inner calls) has no such limit. With one place all this is a FIFO lock.
+
+    Background work (memory jobs, index jobs, page reading) enters through ``background()``
+    only into a place that ``spare()`` leaves it, and a foreground request that finds no other
+    place cancels the newest holder first, so it never waits behind background work for longer
+    than the cancellation takes. ``wait_turn()`` is the one order among its kinds.
     """
 
-    def __init__(self):
-        self._lock = asyncio.Lock()
-        # The tasks waiting in acquire(), in the order the lock serves them.
+    def __init__(self, places=1):
+        self.places = places
+        # The turns that wait, in the order they came.
         self._queue = []
-        self._holder = None
-        self._preempted = False
+        # How many places people have, how many each owner has, and whether a GPU job has all.
+        self._people, self._held, self._whole = 0, Counter(), False
+        # The holders of background work, the newest last.
+        self._background = []
         self._idle = asyncio.Event()
+        # Background work: one [kind] per task in wait_turn() in the order they asked, the kind
+        # chosen last, and the number of the last turn each kind really had.
+        self._waiting = []
+        self._chosen = None
+        self._served = {}
+        self._turns = itertools.count(1)
+        # When people last gave a place back, on the clock of loop.time() (time.monotonic());
+        # before the first release any quiet time is over.
+        self.last_foreground = float("-inf")
         # ADR-228: a callable returning an object with ``retry_after`` while CORE is paused for an
         # exclusive GPU job, else None. None (video and music off) changes nothing.
         self.pause_gate = None
+        # The memory the places share (core_pool.CoreTransport), None with one place.
+        self._pool = None
+
+    def join(self, pool):
+        """Let the shared memory of CORE stop background work when a person's call lacks room."""
+        self._pool = pool
+        pool.on_short, pool.on_change = self.step_aside, self._changed
 
     def paused(self):
         """Return CorePausedError to raise while the pause gate reports CORE paused, else None."""
@@ -84,75 +128,208 @@ class PreemptibleAdmission:
             return None
         return CorePausedError(getattr(state, "retry_after", None))
 
+    def _refuse_paused(self, stage):
+        if (paused := self.paused()) is not None:
+            LOGGER.info("product_admission_core_paused stage=%s", stage)
+            raise paused
+
+    @property
+    def taken(self):
+        """How many places anybody has, background work included."""
+        if self._whole:
+            return self.places
+        return self._people + len(self._background)
+
     def locked(self):
-        """True only while a foreground holder has the slot (busy frames, status, switch)."""
-        return self._lock.locked() and self._holder is None
+        """True only while people have every place (busy frames, status); background makes way."""
+        return self._whole or self._people >= self.places
+
+    def in_use(self):
+        """Whether at least one person, or a GPU job, has a place."""
+        return self._whole or self._people > 0
 
     def _changed(self):
-        # Wake every wait_idle() caller; each one re-checks the state.
+        # Wake every wait_idle() and wait_turn() caller; each one re-checks the state.
         self._idle.set()
         self._idle = asyncio.Event()
 
-    def _preempt(self):
-        holder = self._holder
-        if holder is not None and not self._preempted and not holder.done():
+    @property
+    def _limit(self):
+        """How many places one person can have at most."""
+        return max(1, self.places - 1)
+
+    def _order(self):
+        """The waiting turns as they are served, each with how many places its owner has by then.
+
+        Nobody passes a turn that waits for every place. With one place nobody has any when
+        the next one is chosen, so this is the order in which they came.
+        """
+        held, part, order = Counter(self._held), 0, []
+        for turn in self._queue:
+            if turn.place.cancelled():
+                # Its task is ending and has not left the line yet.
+                continue
+            part += turn.whole
+            has = 0
+            if turn.owner is not None and self.places > 1:
+                has = held[turn.owner]
+                held[turn.owner] += 1
+            order.append((part, has, turn))
+            part += turn.whole
+        order.sort(key=lambda row: row[:2])
+        return [(turn, has) for _, has, turn in order]
+
+    def _serve(self):
+        """Give the free places to those whose turn it is, and stop background work they need."""
+        lacking = 0
+        for turn, has in self._order():
+            if turn.whole:
+                if self.taken == 0:
+                    self._give(turn)
+                elif not self._people:
+                    lacking = self.places
+                break
+            if turn.owner is not None and has >= self._limit:
+                break
+            if self.taken < self.places:
+                self._give(turn)
+            else:
+                lacking += 1
+        lacking -= sum(holder.stopped for holder in self._background)
+        for holder in reversed(self._background):
+            if lacking <= 0:
+                break
+            if not holder.stopped:
+                self._stop(holder)
+                lacking -= 1
+
+    def _give(self, turn):
+        self._queue.remove(turn)
+        if turn.whole:
+            self._whole = True
+        else:
+            self._people += 1
+            if turn.owner is not None:
+                self._held[turn.owner] += 1
+        turn.place.set_result(None)
+
+    def _stop(self, holder):
+        if not holder.stopped and not holder.task.done():
             # Cancelled once: a second cancel would read as a shutdown in background().
-            self._preempted = True
-            holder.cancel()
+            holder.stopped = True
+            holder.task.cancel()
             LOGGER.info("product_admission_preempted")
 
-    async def acquire(self):
-        """Wait FIFO for the slot as a foreground holder, cancelling a background holder.
+    def step_aside(self, tokens):
+        """Stop the newest background work until so much of the shared memory comes back."""
+        for holder in reversed(self._background):
+            if tokens <= 0:
+                return
+            booked = self._pool.held(holder)
+            if booked:
+                self._stop(holder)
+                tokens -= booked
 
-        While CORE is paused (ADR-228) it raises CorePausedError at once instead of queueing, and
-        again after the wait when the pause began meanwhile, releasing the slot first.
-        """
-        paused = self.paused()
-        if paused is not None:
-            LOGGER.info("product_admission_core_paused stage=entry")
-            raise paused
-        waiter = asyncio.current_task()
-        self._queue.append(waiter)
-        try:
-            self._preempt()
-            await self._lock.acquire()
-        finally:
-            self._queue.remove(waiter)
-            self._changed()
-        try:
-            paused = self.paused()
-        except BaseException:
-            self.release()
-            raise
-        if paused is not None:
-            self.release()
-            LOGGER.info("product_admission_core_paused stage=queued")
-            raise paused
-        return True
+    def _ask(self, owner, whole=False):
+        """Put a turn in the line; ``place`` is done at once when it has its place already."""
+        turn = _Turn(owner, whole)
+        self._queue.append(turn)
+        self._serve()
+        self._changed()
+        return turn
 
-    def release(self):
-        self._lock.release()
+    def _leave(self, turn):
+        """Take a turn out of the line, or give back the place it was given meanwhile."""
+        if turn.place.done() and not turn.place.cancelled():
+            self.release(turn.owner, turn.whole)
+            return
+        self._queue.remove(turn)
+        self._serve()
         self._changed()
 
-    async def queue(self, seconds, every):
-        """Acquire the slot as ``acquire`` does, yielding how many foreground requests are ahead.
+    async def acquire(self, owner=None, whole=False):
+        """Wait for a place as a foreground holder, cancelling background work that is in the way.
 
-        A free slot yields nothing. Otherwise the count comes at once, on every change, at
-        least each ``every`` seconds, and as 0 when the turn comes. The caller holds the slot
-        once the iteration ends by itself; closing it earlier gives the place, or the slot,
-        back. TimeoutError after ``seconds``; CorePausedError as in ``acquire``.
+        ``whole`` takes every place, for a GPU job: it waits until all are empty and nobody who
+        comes later passes it. While CORE is paused (ADR-228) it raises CorePausedError at once
+        instead of queueing, and again after the wait when the pause began meanwhile, giving the
+        place back first.
+        """
+        self._refuse_paused("entry")
+        turn = self._ask(owner, whole)
+        try:
+            await turn.place
+            self._refuse_paused("queued")
+        except BaseException:
+            self._leave(turn)
+            raise
+        return True
+
+    def release(self, owner=None, whole=False):
+        """Give a place back as a foreground holder and note when people last used one."""
+        if whole:
+            if not self._whole:
+                raise RuntimeError("admission_not_held")
+            self._whole = False
+        else:
+            if not self._people or (owner is not None and not self._held[owner]):
+                raise RuntimeError("admission_not_held")
+            self._people -= 1
+            if owner is not None:
+                self._held[owner] -= 1
+                if not self._held[owner]:
+                    del self._held[owner]
+        self.last_foreground = time.monotonic()
+        self._serve()
+        self._changed()
+
+    def extras(self, owner, limit):
+        """Take up to ``limit`` more places at once for an owner who has one; return how many.
+
+        It never waits, stops no background work and leaves one place free. Each place is given
+        back with ``release(owner)``.
+        """
+        if self._queue or self._whole:
+            return 0
+        more = min(limit, self.places - self.taken - 1, self._limit - self._held[owner])
+        if more <= 0:
+            return 0
+        self._people += more
+        self._held[owner] += more
+        return more
+
+    def _ahead(self, turn):
+        """How many foreground requests are ahead of a waiting turn."""
+        order = self._order()
+        place, has = next(
+            (index, has) for index, (row, has) in enumerate(order) if row is turn
+        )
+        ahead = place + self.locked()
+        if turn.owner is not None and has >= self._limit:
+            # It waits for an earlier request of the same person, also beside a free place.
+            ahead = max(1, ahead)
+        return ahead
+
+    async def queue(self, seconds, every, owner=None):
+        """Take a place as ``acquire`` does, yielding how many foreground requests are ahead.
+
+        A free place yields nothing. Otherwise the count comes at once, on every change, at
+        least each ``every`` seconds, and as 0 when the turn comes. The caller has the place
+        once the iteration ends by itself; closing it earlier gives the position, or the place,
+        back. TimeoutError after ``seconds``; CorePausedError as soon as a pause is seen.
         """
         loop = asyncio.get_running_loop()
         deadline, due = loop.time() + seconds, loop.time() + every
-        task, held, shown = loop.create_task(self.acquire()), False, None
+        self._refuse_paused("entry")
+        turn, held, shown = self._ask(owner), False, None
         try:
-            # One step lets the task take the free slot or its place in the queue.
-            await asyncio.sleep(0)
-            while not task.done():
+            while not turn.place.done():
+                # Nobody stays in the line through a whole clip.
+                self._refuse_paused("queued")
                 now = loop.time()
                 if now >= deadline:
                     raise TimeoutError
-                ahead = self.locked() + self._queue.index(task)
+                ahead = self._ahead(turn)
                 if now >= due or (ahead and ahead != shown):
                     shown, due = ahead, now + every
                     yield ahead
@@ -161,20 +338,41 @@ class PreemptibleAdmission:
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout_at(min(due, deadline)):
                         await changed.wait()
-            task.result()
+            self._refuse_paused("queued")
             if shown:
                 yield 0
             held = True
         finally:
             if not held:
-                # No await here: a second cancellation could otherwise leak the slot.
-                task.cancel()
-                task.add_done_callback(self._give_back)
+                self._leave(turn)
 
-    def _give_back(self, task):
-        """Release the slot an abandoned ``queue()`` had already been given."""
-        if not task.cancelled() and task.exception() is None:
-            self.release()
+    @property
+    def waited_for(self):
+        """Whether a foreground request waits for a place."""
+        return bool(self._queue)
+
+    async def aside(self, seconds, every, owner=None):
+        """Let the requests that wait go first, yielding as ``queue`` does how many are ahead.
+
+        The caller has a place before, and again only when the iteration ends by itself.
+        After an error, or when it is closed earlier, the caller no longer has a place and must
+        not release it. TimeoutError and CorePausedError come as in ``queue``.
+        """
+        if not self._queue:
+            return
+        self.release(owner)
+        async with contextlib.aclosing(self.queue(seconds, every, owner)) as places:
+            async for ahead in places:
+                yield ahead
+
+    @contextlib.asynccontextmanager
+    async def held(self, owner):
+        """Have a place of this owner while inside."""
+        await self.acquire(owner)
+        try:
+            yield
+        finally:
+            self.release(owner)
 
     async def __aenter__(self):
         await self.acquire()
@@ -185,45 +383,107 @@ class PreemptibleAdmission:
         return False
 
     async def wait_idle(self):
-        """Return once the slot is free and no foreground request waits for it."""
-        while self._lock.locked() or self._queue:
+        """Return once every place is free and no foreground request waits for one."""
+        while self.taken or self._queue:
             await self._idle.wait()
+
+    def spare(self):
+        """How many more places background work may take now.
+
+        One place always stays open for the next person, and beside people one is all it gets:
+        each page slows the answers that are being written. None while a call of a person waits
+        for room in the shared memory: background work would only stand behind it. With one
+        place, that one when nobody is there.
+        """
+        if self._queue or self._whole:
+            return 0
+        if self.places == 1:
+            return 1 - self.taken
+        if self._pool is not None and (
+            self._pool.people_wait or self._pool.free() < PAGE_TOKENS
+        ):
+            return 0
+        share = 1 if self._people else self.places - 1
+        return max(0, min(share - len(self._background), self.places - self.taken - 1))
+
+    async def wait_turn(self, kind):
+        """Return once a place is spare and ``kind`` is the next background work to have it.
+
+        "memory" goes first; among the other kinds, the one whose last turn is longest ago.
+        Tasks of one kind go in the order they asked.
+        The caller enters ``background()`` with no suspension in between, and only that uses
+        the turn up: a caller that lets it go, or is refused by a pause, keeps its place.
+        A preempted turn counts, so work that is always preempted cannot hold others back.
+        """
+        place = [kind]
+        self._waiting.append(place)
+        try:
+            while True:
+                while self.spare() <= 0:
+                    await self._idle.wait()
+                # min() keeps the first of equals, and "is" tells tasks of one kind apart.
+                if place is min(
+                    self._waiting,
+                    key=lambda other: (
+                        other[0] != "memory",
+                        self._served.get(other[0], 0),
+                    ),
+                ):
+                    self._chosen = kind
+                    return
+                await self._idle.wait()
+        finally:
+            # Also when cancelled: the others may have been waiting for this kind only.
+            self._waiting = [other for other in self._waiting if other is not place]
+            self._changed()
 
     @contextlib.asynccontextmanager
     async def background(self):
-        """Hold the slot as cancellable background work, or raise AdmissionBusy.
+        """Hold a spare place as cancellable background work, or raise AdmissionBusy.
 
-        A held slot refuses at once. While CORE is paused the refusal comes after
-        PAUSED_WAIT_SECONDS: wait_idle() returns without suspending when the slot is free, so
+        Without a spare place it refuses at once. While CORE is paused the refusal comes after
+        PAUSED_WAIT_SECONDS: wait_turn() returns without suspending when a place is spare, so
         a caller that asks again would otherwise keep the event loop to itself.
-        The check and the acquire happen without a suspension (asyncio.Lock's fast path), so
-        no foreground request can slip in between. A preemption surfaces as
-        AdmissionPreempted; a cancellation from anywhere else stays CancelledError.
+        The check and the entry happen without a suspension, so no foreground request can slip
+        in between. A preemption surfaces as AdmissionPreempted, and so does a model call whose
+        room in the shared memory never came; a cancellation from anywhere else stays
+        CancelledError.
         """
-        if self._lock.locked() or self._queue:
+        if self.spare() <= 0:
             raise AdmissionBusy("admission_busy")
         if self.paused() is not None:
             await asyncio.sleep(PAUSED_WAIT_SECONDS)
             raise AdmissionBusy("core_paused")
-        task = asyncio.current_task()
-        await self._lock.acquire()
-        self._holder, self._preempted = task, False
+        holder = _Background()
+        self._background.append(holder)
+        # Its model calls wait behind those of people for room in the memory of CORE.
+        behind = BEHIND.set(holder)
+        if self._chosen is not None:
+            self._served[self._chosen] = next(self._turns)
+            self._chosen = None
         preempted = False
         try:
             yield
         except asyncio.CancelledError:
-            if self._preempted:
-                preempted, self._preempted = True, False
-                if task.uncancel() == 0:
+            if holder.stopped:
+                preempted, holder.stopped = True, False
+                if holder.task.uncancel() == 0:
                     raise AdmissionPreempted("admission_preempted") from None
             raise
+        except Exception as error:
+            if no_room(error):
+                raise AdmissionPreempted("core_room") from None
+            raise
         finally:
-            if self._preempted:
+            if holder.stopped:
                 # The body swallowed or replaced the preemption; balance its cancel request.
                 preempted = True
-                task.uncancel()
-            self._holder, self._preempted = None, False
-            self.release()
+                holder.task.uncancel()
+            BEHIND.reset(behind)
+            # Not release(): background work is not people's activity.
+            self._background.remove(holder)
+            self._serve()
+            self._changed()
             if preempted:
                 LOGGER.info("product_admission_background_released preempted=yes")
 
@@ -257,7 +517,9 @@ class ProductHarness:
         if skill_store is not None:
             self.restore_skills()
         self.review_bytes, self.runs, self.tasks = {}, {}, {}
-        self.admission = PreemptibleAdmission()
+        self.admission = PreemptibleAdmission(PLACES)
+        # The outside servers keep one budget and one set of tools: one turn at a time.
+        self.mcp_turn = asyncio.Lock()
         self.context_archive = ContextArchive()
         self.summary_cache = SummaryCache()
         self.closed = False
@@ -491,8 +753,8 @@ class ProductHarness:
     async def execute(self, owner, row, request, installed):
         """Run at most four readonly calls then one verified completion, joining all owned work on exit."""
         try:
-            async with asyncio.timeout(120):
-                async with self.admission:
+            async with working(120):
+                async with self.admission.held(owner):
                     self.event(row, "running")
                     evidence = []
                     if request.tools:
@@ -554,7 +816,7 @@ class ProductHarness:
             raise
         except Exception as error:
             code = "skill_revoked" if isinstance(error, SkillError) else "run_failed"
-            if isinstance(error, TimeoutError):
+            if isinstance(error, TimeoutError) or no_room(error):
                 code = "run_timeout"
             diagnostic = {}
             if isinstance(error, SpecialLiteralsStale):

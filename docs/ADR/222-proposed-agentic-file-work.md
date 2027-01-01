@@ -344,7 +344,7 @@ uv run --no-sync python -m benchmarks.scripts.file_code_r1 \
 
 - **Chất lượng model chưa được đo.** Các test phần mềm dùng model giả viết sẵn chương trình. Việc model local có viết đúng chương trình qua nhiều bước hay không chỉ được biết sau lần đo §8 (đã đăng ký, chưa chạy).
 - Chưa có thư viện đọc PDF trong venv sandbox.
-- Nhiều code.run trong một bước O3 được chạy như lệnh đọc (song song). Runner chỉ có một slot, nên các lần chạy xếp hàng (chờ slot tối đa 10 s, quá thì `code_run_busy`).
+- Nhiều code.run trong một bước O3 được chạy như lệnh đọc (song song). Runner chỉ có một slot, nên các lần chạy xếp hàng (chờ slot tối đa 35 s, trước ADR-258 là 10 s; quá thì `code_run_busy`).
 - Mô tả code.run liệt kê tệp lúc dựng registry. Tệp tạo ra trong lượt chỉ được báo qua quan sát và danh sách đầu vào của lần chạy sau.
 - Trong luồng agent, `/edit*` chỉ nhận id hay tên của kept upload, không nhận artifact đã tạo. Riêng `/edit-docx` với một artifact thì rơi về engine cũ. Từ 2026-12-25, tệp tạo trong cùng cuộc chat được nhận theo tên (§14).
 

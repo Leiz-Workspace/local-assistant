@@ -74,14 +74,14 @@ def pages():
 async def test_six_executed_steps_end_in_an_answer_decision():
     """Finding 0: the turn raised agent_budget_exhausted with all three files stored."""
     _, registry, executed = registry_for(DOCX, XLSX, CSV, outcomes=pages())
-    # Only six steps are scripted: a seventh model call would fail the test.
+    # Only six steps are scripted: the last answer fails and is left to the route.
     inference = Scripted(six_steps())
     result = await AgentLoop(inference, registry, max_steps=6).run(user(THREE_PAGES))
     offered = [
         [name for name in names if name in (DOCX, XLSX, CSV)]
         for names in inference.catalogs
     ]
-    assert offered[3:] == [[DOCX, XLSX, CSV], [XLSX, CSV], [CSV]]
+    assert offered[3:] == [[DOCX, XLSX, CSV], [XLSX, CSV], [CSV], []]
     assert [name for name, _ in executed] == [
         "web.fetch",
         "web.fetch",

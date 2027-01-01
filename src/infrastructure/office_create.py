@@ -332,10 +332,9 @@ def open_payload(content, inputs):
 class OfficeWorker:
     """Run one creation or conversion at a time and join its namespace on cancellation.
 
-    A held slot is waited for at most ``slot_wait`` seconds: chat tools are already serialized
-    by the CORE admission, so the only other holder is a short preview conversion, which never
-    waits for admission; waiting therefore cannot deadlock and a plan already written is not
-    thrown away. The preview itself checks the slot first and refuses at once.
+    A held slot is waited for at most ``slot_wait`` seconds, so that a plan already written is
+    not thrown away: the other holders are chat turns that make or check a file at the same time
+    and preview conversions. No holder waits for a place at CORE, so waiting cannot deadlock. The preview itself checks the slot first and refuses at once.
     """
 
     def __init__(self, command=worker_command, slot_wait=SLOT_WAIT_SECONDS):

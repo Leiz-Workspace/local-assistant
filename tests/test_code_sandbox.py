@@ -47,12 +47,14 @@ def test_policy_values_are_pinned():
         "max_output_file_bytes": 50 * MIB,
         "max_output_total_bytes": 52 * MIB,
         "max_out_entries": 64,
-        "slot_wait_seconds": 10,
+        "slot_wait_seconds": 35,
         "probe_seconds": 15,
     }
     from src.infrastructure.artifact_store import MAX_RUN_ARTIFACTS
 
     assert CodePolicy().max_output_files == MAX_RUN_ARTIFACTS
+    # Two turns may run a program at once: the second waits for the whole first one.
+    assert CodePolicy().slot_wait_seconds > CodePolicy().wall_seconds
 
 
 def test_worker_limits_match_the_policy():

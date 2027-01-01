@@ -1390,7 +1390,8 @@ def test_a_data_turn_streams_its_answer_unchanged(auth_settings, tmp_path, monke
     assert response.status_code == 200, response.text
     assert [layout for _, _, layout in runner.calls] == ["data"]
     assert [row["name"] for row in made] == ["chart.png"]
-    assert content_frames(response.text) == ["Tổng ", "là 3."]
+    # The blank may move to the next piece: it could begin a file id, which is not shown.
+    assert "".join(content_frames(response.text)) == "Tổng là 3."
     assert notice_events(response.text) == []
     assert '"program_name"' not in response.text and '"writes"' not in response.text
 

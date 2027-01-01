@@ -21,6 +21,7 @@ import httpx
 
 from apps.api.services.files import file_io
 from apps.api.services.llama_gateway import GatewayError
+from apps.harness.core_pool import working
 from apps.harness.inference import EVIDENCE_SLOTS, IncompleteCompletion
 from apps.harness.tool_time import seconds_left
 from src.application.ports.inference import InferenceFailure
@@ -1112,11 +1113,10 @@ async def write_plan(tools, owner, call, kind, images, chosen=None):
 
     retried = False
     clock = asyncio.get_running_loop().time
-    started = clock()
     with plan_failures(call, kind):
         # One bound covers both attempts, so a retry never extends the tool's time. A plan
         # is asked for at most twice, whichever reason the second request has.
-        async with asyncio.timeout(PLAN_SECONDS):
+        async with working(PLAN_SECONDS) as bound:
             try:
                 raw = await ask(messages)
             except IncompleteCompletion as error:
@@ -1164,14 +1164,15 @@ async def write_plan(tools, owner, call, kind, images, chosen=None):
     in_thread = asyncio.to_thread
     decoded, plan = await in_thread(mend_plan, call, kind, decoded, plan, images, now)
     note, count = await in_thread(plan_faults, call, kind, decoded, plan, now)
-    left = PLAN_SECONDS - (clock() - started)
+    # What the wait for CORE put the bound off by is no time of the plan.
+    left = bound.when() - clock()
     if not note or retried or left <= 0:
         return decoded, plan
     # The first plan is a valid file, so a second one is only taken when it has fewer faults;
     # a failure or the end of the time bound keeps the first.
     outcome = "failed"
     with contextlib.suppress(CreationFailure), plan_failures(call, kind):
-        async with asyncio.timeout(left):
+        async with working(left):
             second = check(await ask(noted_messages(messages, note)))
         second = await in_thread(mend_plan, call, kind, *second, images, now)
         outcome = "kept_first"
@@ -1205,7 +1206,7 @@ async def cost_plan(tools, call):
     # An answer without the keys of the schema counts as a failure like any other.
     refused = contextlib.suppress(CreationFailure, KeyError, TypeError)
     with refused, plan_failures(call, "xlsx"):
-        async with asyncio.timeout(COST_SECONDS):
+        async with working(COST_SECONDS):
             for _ in range(2):
                 raw, _meter = await planner(tools).plan(
                     messages,
@@ -1740,12 +1741,11 @@ async def made_up_claims(tools, call, ask, lines, told, labels=(), about=False):
     if not lines:
         return []
     about = about or plan_wording.states_facts(ask) or detail_check.tells_events(ask)
-    found, ends = [], asyncio.get_running_loop().time() + DETAIL_SECONDS
+    found = []
     try:
-        for start in range(0, len(lines), own_claims.PIECE):
-            piece = lines[start : start + own_claims.PIECE]
-            left = min(ends - asyncio.get_running_loop().time(), DETAIL_SECONDS)
-            async with asyncio.timeout(seconds_left(call, left)):
+        async with working(seconds_left(call, DETAIL_SECONDS)):
+            for start in range(0, len(lines), own_claims.PIECE):
+                piece = lines[start : start + own_claims.PIECE]
                 raw, _ = await planner(tools).plan(
                     [
                         dict(
@@ -1758,21 +1758,21 @@ async def made_up_claims(tools, call, ask, lines, told, labels=(), about=False):
                     schema=own_claims.claims_schema(len(piece), about),
                     now=tools.clock(),
                 )
-            answer = decode_plan(raw)
-            if not own_claims.is_about(answer):
-                return []
-            # The kind of file is asked once, with the first lines.
-            about = True
-            # The pages of another company are no word of the user: a deck on the user's
-            # tour named that company as the one that runs it (measured 2026-12-30).
-            found += own_claims.made_up_claims(
-                answer,
-                piece,
-                template_source(call),
-                told,
-                labels,
-                tools.clock().date(),
-            )
+                answer = decode_plan(raw)
+                if not own_claims.is_about(answer):
+                    return []
+                # The kind of file is asked once, with the first lines.
+                about = True
+                # The pages of another company are no word of the user: a deck on the user's
+                # tour named that company as the one that runs it (measured 2026-12-30).
+                found += own_claims.made_up_claims(
+                    answer,
+                    piece,
+                    template_source(call),
+                    told,
+                    labels,
+                    tools.clock().date(),
+                )
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -1797,7 +1797,7 @@ async def made_up_details(tools, call, ask, lines, review, labels=()):
     today = now.date()
     task = detail_check.check_task(plan_review.read_words(ask), lines, today)
     try:
-        async with asyncio.timeout(seconds_left(call, DETAIL_SECONDS)):
+        async with working(seconds_left(call, DETAIL_SECONDS)):
             raw, _ = await planner(tools).plan(
                 [dict(role="user", content=task)], schema=detail_check.SCHEMA, now=now
             )
@@ -2572,7 +2572,7 @@ async def templated_file(tools, owner, call, template):
         return len(lost) + len(document_templates.unused_figures(request, page))
 
     with plan_failures(call, "form"):
-        async with asyncio.timeout(PLAN_SECONDS):
+        async with working(PLAN_SECONDS):
             try:
                 raw, best, lost = await filled(messages)
             except IncompleteCompletion as error:
@@ -2595,7 +2595,7 @@ async def templated_file(tools, owner, call, template):
         before = absent(best, lost)
         try:
             with plan_failures(call, "form"):
-                async with asyncio.timeout(seconds_left(call, PLAN_SECONDS)):
+                async with working(seconds_left(call, PLAN_SECONDS)):
                     _, second, left = await filled(again)
             if absent(second, left) < before:
                 best, lost = second, left
@@ -3216,10 +3216,14 @@ def open_verified_source(store, owner, kind, row, suffix, reading=False):
     """
     from apps.harness.attachments import SOURCE_POLICY
     from src.infrastructure.file_verifier import verify_file
+    from src.infrastructure.office_first_part import long_file_passes
 
     _, stream = store.open(owner, UUID(row["id"]), kind)
     try:
-        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=reading)
+        with long_file_passes(suffix if reading else ""):
+            verify_file(
+                stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=reading
+            )
         stream.seek(0)
     except BaseException:
         stream.close()

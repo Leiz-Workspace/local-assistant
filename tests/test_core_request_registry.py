@@ -167,6 +167,14 @@ INBOUND = {
     "apps/harness/api_keys.py": {"/v1/chat/completions": 1},
     "apps/api/routes/chat.py": {"/completions": 1},
 }
+# Passes on bodies that a builder above has sealed already, and sends CORE the very same body to
+# have its tokens counted (ADR-258). It writes no body of its own.
+PASSING = {
+    "apps/harness/core_pool.py": {
+        "/v1/chat/completions": 1,
+        "/v1/chat/completions/input_tokens": 1,
+    }
+}
 # Senders to a separate non-CORE llama-server; they never reach CORE and hold no seal.
 # The OCR-2 engine (ADR-225) posts only the registered fixed prompt and a page image to the
 # on-demand OvisOCR3 server, whose base URL comes from ocr_engine.ovisocr3_url (loopback only).
@@ -368,7 +376,7 @@ def test_vendored_route_table_matches_the_runtime_source_when_present():
 def test_content_routes_appear_only_in_allowlisted_builders_that_seal():
     found = scan()
     holders = {path for path, (routes, _, _, _) in found.items() if routes}
-    assert holders == set(BUILDERS) | set(INBOUND) | set(NON_CORE)
+    assert holders == set(BUILDERS) | set(INBOUND) | set(NON_CORE) | set(PASSING)
     for path, (routes, seals) in BUILDERS.items():
         assert found[path][0] == routes, path
         assert found[path][1] == seals, path
@@ -382,7 +390,7 @@ def test_content_routes_appear_only_in_allowlisted_builders_that_seal():
             "src.infrastructure.inference.core_request_seal",
             "seal_payload",
         ) in imports, path
-    for path, routes in INBOUND.items():
+    for path, routes in [*INBOUND.items(), *PASSING.items()]:
         assert found[path][0] == routes and found[path][1] == 0, path
     for path, (routes, base_url) in NON_CORE.items():
         assert found[path][0] == routes and found[path][1] == 0, path

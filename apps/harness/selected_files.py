@@ -4,13 +4,13 @@ Left to itself the model searched the selected files in 5 of 20 turns that spoke
 answered the rest from memory (ADR-221 §8.1.4).
 """
 
-import asyncio
 import json
 import logging
 import re
 import unicodedata
 from functools import partial
 
+from apps.harness.core_pool import working
 from apps.harness.file_orders import without_orders
 from apps.harness.inference import EVIDENCE_SLOTS
 from apps.harness.request_intent import ACCENTS_FIRST, MESSAGE_CHARS, ask
@@ -189,7 +189,7 @@ async def notes_of(inference, text):
         "additionalProperties": False,
     }
     task = f"{NOTES_TASK}\n\n{text}"
-    async with asyncio.timeout(NOTES_SECONDS):
+    async with working(NOTES_SECONDS):
         raw, _ = await inference.plan(
             [{"role": "user", "content": task}], schema=schema
         )

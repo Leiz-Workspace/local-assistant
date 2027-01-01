@@ -1,7 +1,8 @@
 """Check files planned from an unaccented request, false committees and dates (ADR-203 §33)."""
 
 import zipfile
-from datetime import date
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -479,7 +480,8 @@ async def test_a_template_answer_names_the_users_line(tmp_path):
 async def test_the_answer_is_told_about_a_mended_date(tmp_path, month, told):
     wording = f"Thông báo thu tiền rác tháng {month} của tổ dân phố 5"
     planner = Plans(document(f"Thu tiền rác tháng {month}."))
-    outcome = await create(tmp_path, planner, "docx", RUBBISH, wording)
+    now = datetime.combine(TODAY, time(9), ZoneInfo("Asia/Ho_Chi_Minh"))
+    outcome = await create(tmp_path, planner, "docx", RUBBISH, wording, now)
     assert outcome.state == "done"
     evidence = outcome.evidence.decode()
     assert ("không khớp lời người dùng nên host đã sửa" in evidence) is told

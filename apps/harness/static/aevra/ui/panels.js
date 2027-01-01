@@ -4,10 +4,13 @@ import { serviceReason } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
 import { esc, renderMarkdown } from "../markdown.js";
 import { PRESETS, isUuid, settings, updateSettings } from "../settings.js";
+import { recordingName, sizeText } from "../limits.js";
+import { formatTime } from "../memory.js";
+import { syncOn } from "../sync.js";
 import { renderGoogleConnector } from "./connectors_panel.js";
 import { renderMcpConnections } from "./mcp_connections.js";
 import { closeContextPanel, contextPanelChanged, renderContextPanel } from "./context_panel.js";
-import { confirmDialog, h, toast } from "./dom.js";
+import { confirmDialog, dialog, h, toast } from "./dom.js";
 import { closeMemoryPanel, memoryPanelChanged, renderMemoryPanel } from "./memory_panel.js";
 import { closeSkillsPanel, renderSkillsPanel } from "./skills_panel.js";
 
@@ -99,7 +102,7 @@ function experimentGroup(current) {
     host.innerHTML = card("Context archives", archives.length ? `<ul class="rows">${archives.map(archiveRow).join("")}</ul>` : empty(hint))
       + card("Bộ nhớ phiên", `<p class="muted">Archive và summary nằm trong RAM của tiến trình web và tự hết hạn.</p><ul class="facts"><li><span>Context archives</span><strong>${archives.length}</strong></li><li><span>Lưu lịch sử run</span><strong>${esc(status.persistence ?? "?")}</strong></li><li><span>Lưu kết quả thô</span><strong>${status.raw_results_persisted ? "có" : "không"}</strong></li><li><span>Archive</span><strong>${esc(status.context_archive ?? "?")}</strong></li><li><span>Summary phần bị cắt</span><strong>${esc(status.context_evicted_summary ?? "?")}</strong></li></ul>`)
       + card("Summary cache", `<p class="muted">Tóm tắt các lượt bị rút gọn được cache trong RAM của tiến trình web.</p><p><button class="danger" type="button" data-action="purge-summaries">Xóa summary cache</button></p><p class="result" data-result="purge" role="status"></p>`)
-      + card("Lịch sử hội thoại", empty("Hội thoại nằm trong IndexedDB của trình duyệt trên thiết bị này; xuất, nhập hoặc xóa trong Cài đặt › Dữ liệu."));
+      + card("Lịch sử hội thoại", empty(`Hội thoại nằm trong IndexedDB của trình duyệt trên thiết bị này${syncOn() ? " và trên máy chủ Aevra của bạn" : ""}; xuất, nhập hoặc xóa trong Cài đặt › Dữ liệu.`));
   }).catch((error) => {
     if (error?.code === "session_required" || !current()) return;
     host.removeAttribute("aria-busy");
@@ -308,6 +311,36 @@ async function act(promise, refresh, { refreshOnError = false } = {}) {
 async function confirmThen(title, message, label, run) {
   if (await confirmDialog({ title, message, confirmLabel: label, danger: true })) return run();
   return undefined;
+}
+
+/**
+ * The files the owner sent and Aevra keeps, with the room they and the files Aevra made take. A dialog of the
+ * + menu, not a panel: the owner took the Files tab out of the sidebar (2026-12-17).
+ */
+export function showKeptFiles() {
+  const host = h("div", { tabindex: "-1" }, h("p", { class: "muted", role: "status", text: "Đang tải…" }));
+  async function load() {
+    const { items, used_bytes: used, quota_bytes: quota } = await api("/files", { cache: "no-store" });
+    // A file sent once more keeps the day it was first sent.
+    items.sort((a, b) => Date.parse(b.last_used_at) - Date.parse(a.last_used_at));
+    const rows = items.map((file) => {
+      const name = recordingName(file.name) || file.name;
+      const lastUsed = formatTime(file.last_used_at);
+      const erase = () => confirmThen("Xóa tệp", `Xóa "${name}" khỏi máy chủ? Các hội thoại và dự án đang dùng tệp này sẽ không đọc được nó nữa. Không thể hoàn tác.`, "Xóa", async () => {
+        await act(remove(`/files/${encodeURIComponent(file.id)}`), load, { refreshOnError: true });
+        host.focus();
+      });
+      return h("li", { class: "row" },
+        h("div", { class: "row-main" }, h("strong", { text: name }), h("span", { class: "muted", text: [sizeText(file.size), lastUsed ? `dùng lần cuối ${lastUsed}` : ""].filter(Boolean).join(" · ") })),
+        h("div", { class: "actions" }, h("button", { class: "danger", type: "button", "aria-label": `Xóa tệp ${name}`, text: "Xóa", on: { click: erase } })));
+    });
+    host.replaceChildren(
+      h("p", { text: `Đã dùng ${sizeText(used)}, còn trống ${sizeText(Math.max(0, quota - used))} trong ${sizeText(quota)}.` }),
+      h("p", { class: "muted", text: "Tính cả tệp bạn gửi và tệp Aevra tạo ra. Khi hết chỗ, Aevra tự xóa tệp lâu không dùng nhất để nhận tệp mới." }),
+      rows.length ? h("ul", { class: "rows" }, rows) : h("p", { class: "muted", text: "Chưa có tệp nào được giữ." }));
+  }
+  load().catch((error) => host.replaceChildren(h("p", { class: "error", role: "alert", text: describe(error) })));
+  return dialog({ title: "Tệp đã gửi", body: host, wide: true, actions: [{ label: "Đóng", value: null }] });
 }
 
 /** Handle a click on a [data-action] button inside a panel. */

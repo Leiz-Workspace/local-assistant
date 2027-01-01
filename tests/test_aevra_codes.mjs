@@ -56,3 +56,8 @@ test("every plan lifecycle code the runner and manager raise has Vietnamese text
   }
   for (const text of Object.values(PLAN_ERRORS)) assert.match(text, /[ăâđêôơưàáảãạ]/u);
 });
+
+test("a finished recording the server has no room for is told in words", () => {
+  assert.match(describe({ code: "storage_full" }), /hết chỗ lưu chữ của tệp.*xóa bớt tệp đã gửi/);
+  assert.match(describe({ code: "page_store_unavailable" }), /chưa lưu được chữ của tệp này/);
+});

@@ -318,8 +318,14 @@ def render_bytes(content, page):
 
 
 def open_stored(store, owner, kind, row):
-    """Open stored bytes after the store's size and digest check."""
-    return store.open(owner, UUID(row["id"]), kind)[1]
+    """Open stored bytes after the store's size and digest check.
+
+    ``row`` then says the size and the digest of what was opened: of a recording that is its
+    transcript, which grows while it is being heard (ADR-257).
+    """
+    opened, stream = store.open(owner, UUID(row["id"]), kind)
+    row.update(size=opened["size"], sha256=opened["sha256"])
+    return stream
 
 
 def read_stored(store, owner, kind, row, reader):
@@ -347,7 +353,7 @@ def checked_office(store, owner, kind, row, suffix, reader=None):
 
 
 class SandboxSlot:
-    """Take the single extraction slot without waiting; a held slot answers busy at once."""
+    """Take the single extraction slot; one still held after a short wait answers busy."""
 
     def __init__(self, app):
         """Bind the process-wide extraction slot."""
@@ -357,9 +363,10 @@ class SandboxSlot:
 
     async def __aenter__(self):
         """Refuse when another extraction, /read or edit holds the sandbox."""
-        if self.slot.locked():
+        from apps.harness.chat_tools import take_slot
+
+        if not await take_slot(self.slot):
             raise PreviewFailure("preview_busy")
-        await self.slot.acquire()
 
     async def __aexit__(self, *exc):
         """Release the slot."""
@@ -519,7 +526,8 @@ async def preview(request, identifier, kind, page):
             kind=view,
             **content,
         )
-        cache.put(key, body, sum(len(str(value)) for value in body.values()))
+        if row["sha256"] == key[3]:
+            cache.put(key, body, sum(len(str(value)) for value in body.values()))
     LOGGER.info(
         "artifact_preview_served kind=%s item_id=%s owner_id=%s view=%s page=%d ms=%d",
         kind,

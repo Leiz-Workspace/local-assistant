@@ -5,6 +5,7 @@ import json
 import logging
 import zlib
 
+from apps.harness.core_pool import working
 from src.application.services import deck_design, template_catalog
 
 LOGGER = logging.getLogger(__name__)
@@ -93,7 +94,7 @@ async def chosen_design(tools, call, plan):
         request = getattr(call, "owner_text", "") or call.argument
         titles = [slide["title"] for slide in plan["slides"]]
         message = dict(role="user", content=question(designs, request, titles))
-        async with asyncio.timeout(SECONDS):
+        async with working(SECONDS):
             raw, _ = await inference.plan(
                 [message], schema=schema(designs), now=tools.clock()
             )

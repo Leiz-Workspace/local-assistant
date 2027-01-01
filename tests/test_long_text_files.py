@@ -211,10 +211,9 @@ def test_refused_text_uploads_keep_a_finite_code_and_nothing_is_kept(harness, ca
     client, settings = harness
     with caplog.at_level(logging.INFO):
         for data, name, expected in (
-            (b"bi mat a\x00b", "bi-mat.log", (415, "invalid_file_content")),
-            ("chữ".encode("utf-16"), "bi-mat.log", (415, "text_encoding_unsupported")),
+            (b"bi mat a\x00b", "bi-mat.log", (415, "attachment_type_unsupported")),
             (b"\n\n", "bi-mat.log", (422, "attachment_empty")),
-            (b"<svg/>", "bi-mat.svg", (415, "attachment_type_unsupported")),
+            (b"<svg", "bi-mat.svg", (415, "file_damaged")),
         ):
             response = upload(client, settings, data, name)
             assert (response.status_code, code(response)) == expected

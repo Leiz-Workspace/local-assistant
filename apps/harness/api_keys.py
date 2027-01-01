@@ -90,6 +90,7 @@ ALLOWED = (
     ("GET", rf"{API}/files"),
     ("GET", rf"{API}/files/{UUID_PART}"),
     ("DELETE", rf"{API}/files/{UUID_PART}"),
+    ("GET", rf"{API}/files/{UUID_PART}/pages"),
     ("GET", rf"{API}/artifacts"),
     ("GET", rf"{API}/artifacts/{UUID_PART}"),
     ("GET", rf"{API}/artifacts/{UUID_PART}/content"),
@@ -99,7 +100,7 @@ ALLOWED = (
     ("POST", rf"{API}/web/search"),
 )
 RULES = tuple((method, re.compile(pattern)) for method, pattern in ALLOWED)
-# Turns that hold the single model slot; the per-key concurrency limit counts these only.
+# Turns that hold a place of the model; the per-key concurrency limit counts these only.
 MODEL_PATHS = frozenset({f"{API}/chat", f"{API}/chat/stream", LLM_PATH})
 
 
@@ -590,7 +591,15 @@ UPLOAD_OPERATION = {
             "description": "Tên file kèm đuôi; tên có dấu thì mã hóa phần trăm.",
             "schema": {"type": "string"},
             "example": "tai-lieu.pdf",
-        }
+        },
+        {
+            "name": "X-Aevra-Pages",
+            "in": "header",
+            "required": False,
+            "description": "`background`: trả lời ngay, trang quét được đọc dần sau đó. "
+            "Nên chọn khi gọi qua Cloudflare.",
+            "schema": {"type": "string", "enum": ["background"]},
+        },
     ],
     "requestBody": {
         "required": True,

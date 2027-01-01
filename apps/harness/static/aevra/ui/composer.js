@@ -1,6 +1,6 @@
 /** Chat composer: attachments, skill, system message, slash commands, tool suggestions, reasoning, model, context ring, mic, send/stop. */
 import { api, describe, reportRouteHint, uploadAttachment } from "../api.js";
-import { DOCUMENT_ACCEPT, DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, PASTE_FILE_NAME, TEXT_EXTENSIONS, attachedBytes, documentAllowed, documentBadges, documentFitText, documentKind, evidenceBytes, imageNoticeText, keptFileId, longDocumentText, pastePlacement, pastedImageName, refusedFilesText, safeUploadName, serverTextFile, uploadTooLargeText } from "../limits.js";
+import { DOCUMENT_ACCEPT, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL, MAX_ATTACHMENT_BYTES, MAX_DOCUMENT_UPLOAD_BYTES, MEDIA_ACCEPT, OFFICE_EXTENSIONS, PASTE_FILE_NAME, SHARED_FILES_TEXT, TEXT_EXTENSIONS, documentAllowed, documentBadges, documentFitText, documentKind, evidenceBytes, fitAttachments, imageNoticeText, keptFileId, longDocumentText, normalizePages, pastePlacement, pastedImageName, recordingName, refusedFilesText, safeUploadName, shrunkPdfText, sizeText, stillHearing, uploadLimitFor, uploadTooLargeText } from "../limits.js";
 import { PRESETS, labelOf, settings } from "../settings.js";
 import { routeHint, suggestTools } from "../prerouter.js";
 import { moveActive, pickActive, skillSelection, slashItems, slashKey, timeText } from "../slash.js";
@@ -18,7 +18,7 @@ const ACCEPT = TEXT_EXTENSIONS.map((extension) => `.${extension}`).join(",") + "
 // Two-sentence upload notices need longer than the default toast to be read.
 const LONG_TOAST_MS = 8000;
 const PDF_ACCEPT = ".pdf,application/pdf";
-const OFFICE_ACCEPT = DOCUMENT_EXTENSIONS.filter((extension) => !IMAGE_EXTENSIONS.includes(extension)).map((extension) => `.${extension}`).join(",");
+const OFFICE_ACCEPT = [...OFFICE_EXTENSIONS.map((extension) => `.${extension}`), PDF_ACCEPT].join(",");
 const GENERIC_PASTE_NAME = /^(image\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic|heif))?$/i;
 const SLASH_MENU_ID = "composer-slash-menu";
 // Suggestion chips follow the draft after a short pause in typing.
@@ -31,6 +31,7 @@ const READ_AGAIN_MS = 3000;
 // How long a message may wait for the server to keep a text file whose text the page already has.
 const KEEP_WAIT_MS = 20000;
 const HOLD_READING = "Tin nhắn đang chờ, sẽ tự gửi khi đọc xong tệp đính kèm.";
+const HOLD_HEARING = "Tin nhắn đang chờ, sẽ tự gửi khi Aevra chép lời xong.";
 const HOLD_EDITED = "Bạn vừa sửa tin nhắn nên nó không chờ gửi nữa; bấm Gửi để chờ lại.";
 const HOLD_UNREAD = "Chưa gửi tin nhắn vì có tệp không đọc được; tin nhắn vẫn nằm trong khung soạn.";
 const HOLD_DROPPED = "Đã bỏ tin nhắn đang chờ gửi cùng với hội thoại bị xóa.";
@@ -56,12 +57,37 @@ function usableSkills(rows) {
   return Array.isArray(rows) ? rows.filter((row) => row && row.state === "ok" && !row.shadowed_by && typeof row.name === "string") : [];
 }
 
+/** The name a file is shown by: the recording, not the transcript that is kept of it. */
+const shownName = (name) => recordingName(name) || name;
+
 function progressText(attachment) {
   if (attachment.phase === "upload") return `Đang tải ${Math.round((attachment.fraction || 0) * 100)}%`;
   if (attachment.phase === "read") return "Đang đọc…";
-  if (attachment.phase === "busy") return "Chờ model rảnh để đọc…";
+  if (attachment.phase === "busy") return "Chờ máy rảnh để đọc…";
+  if (attachment.phase === "reconnect") return "Đang nối lại…";
+  if (attachment.phase === "server") return "Đang chờ máy chủ…";
+  if (attachment.phase === "extract" && attachment.kind === "media") return "Đang chuẩn bị nghe…";
+  if (attachment.phase === "extract" && attachment.kind === "pdf" && attachment.size > MAX_DOCUMENT_UPLOAD_BYTES) return "Đang thu nhỏ PDF…";
   if (attachment.phase === "extract") return attachment.kind === "image" ? "Đang đọc ảnh…" : "Đang trích…";
   return "Đang chờ…";
+}
+
+/** A function that starts the jobs it is given in their order, at most `most` at once. */
+function inLine(most) {
+  const waiting = [];
+  let running = 0;
+  const next = () => {
+    if (running >= most || !waiting.length) return;
+    running += 1;
+    Promise.resolve().then(waiting.shift()).catch(() => {}).then(() => {
+      running -= 1;
+      next();
+    });
+  };
+  return (job) => {
+    waiting.push(job);
+    next();
+  };
 }
 
 export function estimateTokens(text) {
@@ -116,14 +142,16 @@ function ring(percent, level) {
 }
 
 export function createComposer(handlers) {
-  // held: {plain} while the draft was sent but has to wait (a file is being read, CORE is paused); it
-  // stays in the box until it goes. paused: the note of the box while CORE is paused.
+  // held: {plain, early} while the draft was sent but has to wait (a file is being read, CORE is paused); it
+  // stays in the box until it goes. early: not for the end of a recording. paused: the note of the box while CORE is paused.
   const state = { attachments: [], skill: null, held: null, paused: null, busy: false, readOnly: null, context: null, usage: null, completionTokens: 0, models: null, historyTokens: 0, documents: null, tools: null, video: null };
   // Pre-router: the suggestions for the current draft, the last non-empty ones (reported when the
   // message is sent) and the suggestion set the owner dismissed.
   const route = { current: { rules: [], suggestions: [] }, shown: null, dismissed: "", timer: 0, video: null };
-  // The server extracts one document at a time, so uploads run one after another.
-  let uploads = Promise.resolve();
+  // The server takes two files of one person at once, so the next ones wait here; a recording of an hour
+  // has a line of its own and holds up nothing else.
+  const upload = inLine(2);
+  const record = inLine(1);
   const progressNodes = new Map();
   // One unsent draft (text, files, skill, held) per conversation, so nothing follows the user into another chat.
   const drafts = new Map();
@@ -155,7 +183,8 @@ export function createComposer(handlers) {
   const readOnlyNote = h("p", { class: "composer-readonly", role: "note", id: "composer-readonly", hidden: true });
   const holdText = h("span", { role: "status" });
   const holdCancel = h("button", { type: "button", class: "chip-action", title: "Không tự gửi nữa; tin nhắn vẫn nằm trong khung để bạn sửa", on: { click: () => { unhold(); textarea.focus(); } } }, h("span", { text: "Hủy chờ" }));
-  const holdNote = h("div", { class: "composer-readonly composer-hold", hidden: true }, holdText, holdCancel);
+  const holdEarly = h("button", { type: "button", class: "chip-action", title: "Gửi ngay với phần đã chép lời", hidden: true, on: { click: () => { state.held = state.held && { ...state.held, early: true }; sendHeld(); } } }, h("span", { text: "Gửi luôn" }));
+  const holdNote = h("div", { class: "composer-readonly composer-hold", hidden: true }, holdText, h("span", { class: "actions" }, holdEarly, holdCancel));
   let holdTimer = 0;
   const form = h("form", { class: "composer", "aria-label": "Soạn tin nhắn" },
     readOnlyNote,
@@ -174,18 +203,20 @@ export function createComposer(handlers) {
     updateRing();
   }
 
-  function attachmentChip(attachment) {
+  function attachmentChip(attachment, cut) {
+    const name = shownName(attachment.name);
     const meta = h("small", { class: attachment.pending ? "chip-progress" : null, text: attachment.pending ? progressText(attachment) : formatBytes(attachment.size) });
     if (attachment.pending) progressNodes.set(attachment.id, meta);
-    const badges = (attachment.badges || []).map((badge) => h("span", { class: `chip-badge chip-badge-${badge.tone}`, text: badge.label }));
-    const label = attachment.pending ? `Hủy tải tệp ${attachment.name}` : `Bỏ tệp ${attachment.name}`;
+    const badges = [...(attachment.badges || []), ...(cut && !attachment.truncated ? [{ label: "Chỉ kèm phần đầu", tone: "info" }] : [])].map((badge) => h("span", { class: `chip-badge chip-badge-${badge.tone}`, text: badge.label }));
+    const label = attachment.pending ? `Hủy tải tệp ${name}` : `Bỏ tệp ${name}`;
     // The kept file's index state (ADR-209 §10.2), with Index or "Thử lại" when it can be (re)started.
     const indexed = !attachment.pending && attachment.fileId && attachment.indexState ? [badgeNode(attachment.indexState), indexButton(attachment.fileId, attachment.name, attachment.indexState, () => indexAttachment(attachment))] : [];
     return h("span", { class: `chip-file${attachment.pending ? " chip-pending" : ""}`, "aria-busy": attachment.pending ? "true" : null },
-      icon(attachment.kind === "image" ? "image" : "file"),
-      h("span", { class: "chip-name", text: attachment.name, title: attachment.name }),
+      icon(attachment.kind === "image" ? "image" : attachment.kind === "media" ? "mic" : "file"),
+      h("span", { class: "chip-name", text: name, title: name }),
       meta,
       badges,
+      attachment.pending ? null : handlers.pagesLine?.(attachment) || null,
       indexed,
       h("button", { type: "button", class: "chip-remove", "aria-label": label, title: attachment.pending ? "Hủy" : "Bỏ", on: { click: () => removeAttachment(attachment.id) } }, icon("close")));
   }
@@ -216,7 +247,10 @@ export function createComposer(handlers) {
 
   function renderChips() {
     progressNodes.clear();
-    const items = state.attachments.map(attachmentChip);
+    const ready = state.attachments.filter((attachment) => !attachment.pending);
+    const parts = fitted(ready);
+    const cut = new Set(ready.filter((attachment, index) => parts[index] !== attachment));
+    const items = state.attachments.map((attachment) => attachmentChip(attachment, cut.has(attachment)));
     if (state.skill) items.push(h("span", { class: "chip-file chip-skill" }, icon("skills"), h("span", { class: "chip-name", text: `Skill ${state.skill.label}` }), h("button", { type: "button", class: "chip-remove", "aria-label": "Bỏ skill", title: "Bỏ", on: { click: () => { unhold(HOLD_EDITED); state.skill = null; renderChips(); } } }, icon("close"))));
     if (handlers.getSystemPrompt()) items.push(h("span", { class: "chip-file chip-system" }, icon("system"), h("button", { type: "button", class: "chip-link", text: "System message", title: "Sửa system message", on: { click: () => editSystemPrompt() } })));
     chips.replaceChildren(...items);
@@ -335,6 +369,7 @@ export function createComposer(handlers) {
 
   function documentRefusal(name, kind) {
     if (!state.documents) return `${name}: chưa đọc được khả năng trích tệp của máy chủ, hãy thử lại sau.`;
+    if (kind === "media") return `${name}: máy chủ chưa bật phần nghe tệp ghi âm và video.`;
     if (kind === "office" || kind === "text") return `${name}: máy chủ chưa bật trích tệp Word, Excel, PowerPoint và tệp văn bản dài.`;
     if (!state.documents.pdf) return `${name}: máy chủ chưa bật trích PDF và ảnh.`;
     return `${name}: profile đang chạy chưa bật đọc ảnh; chỉ trích được chữ có sẵn trong PDF.`;
@@ -345,26 +380,23 @@ export function createComposer(handlers) {
     return { name: file.name, reason, text };
   }
 
-  function uploadLimit() {
-    return state.documents?.max_upload_bytes || MAX_DOCUMENT_UPLOAD_BYTES;
-  }
-
-  function tooLarge(file) {
-    return refusal(file, `quá ${Math.round(uploadLimit() / (1024 * 1024))} MB`, uploadTooLargeText(file.name, file.size, uploadLimit()));
+  function tooLarge(file, kind) {
+    const limit = uploadLimitFor(kind, state.documents);
+    return refusal(file, `quá ${sizeText(limit)}`, uploadTooLargeText(file.name, file.size, limit, kind));
   }
 
   /** Queue one file for server-side extraction behind a pending chip, `chip` when it has one, or return why it is refused. */
   function addDocument(file, kind, chip = null) {
     if (!documentAllowed(kind, state.documents)) return refusal(file, "máy chủ chưa đọc được loại này", documentRefusal(file.name, kind));
     if (file.size === 0) return refusal(file, "tệp rỗng");
-    if (file.size > uploadLimit()) return tooLarge(file);
+    if (file.size > uploadLimitFor(kind, state.documents)) return tooLarge(file, kind);
     const attachment = Object.assign(chip || { id: crypto.randomUUID() }, { name: safeUploadName(file.name, file.type), size: file.size, content: "", kind, pending: true, phase: "queued", fraction: 0, file, controller: new AbortController() });
     if (!chip) state.attachments.push(attachment);
-    uploads = uploads.then(() => runUpload(attachment)).catch(() => {});
+    (kind === "media" ? record : upload)(() => runUpload(attachment));
     return null;
   }
 
-  /** The file read by the server. A model busy with other turns, or paused, is no reason to lose it: ask again. */
+  /** The file read by the server. A server busy with other files or turns, or paused, is no reason to lose it: ask again. */
   async function readByServer(attachment) {
     const { signal } = attachment.controller;
     for (;;) {
@@ -373,6 +405,8 @@ export function createComposer(handlers) {
       try {
         return await uploadAttachment(attachment.file, attachment.name, {
           signal,
+          partBytes: state.documents?.part_bytes,
+          paused: () => Boolean(state.paused),
           onProgress: ({ phase, fraction }) => {
             attachment.phase = phase;
             attachment.fraction = fraction;
@@ -381,7 +415,7 @@ export function createComposer(handlers) {
         });
       } catch (error) {
         // 524: a tunnel gave up on the silent wait before the server did.
-        if (!["inference_busy", "core_paused"].includes(error?.code) && error?.status !== 524) throw error;
+        if (!["attachment_busy", "inference_busy", "core_paused"].includes(error?.code) && error?.status !== 524) throw error;
       }
       attachment.phase = "busy";
       showProgress(attachment);
@@ -394,25 +428,24 @@ export function createComposer(handlers) {
     if (attachment.controller.signal.aborted) return;
     try {
       const result = await readByServer(attachment);
-      const list = holder(attachment.id);
-      if (!list) return;
+      if (!holder(attachment.id)) return;
       const name = typeof result.name === "string" && result.name && result.name.length <= 256 ? result.name : attachment.name;
-      const others = list.filter((item) => item.id !== attachment.id && !item.pending);
-      const misfit = documentFitText(name, result.content, others);
+      const misfit = documentFitText(name, result.content);
       if (misfit) {
         discard(attachment.id);
         toast(misfit, "error", LONG_TOAST_MS);
         return;
       }
-      const bytes = evidenceBytes(name, result.content);
       const fileId = keptFileId(result.file_id);
-      Object.assign(attachment, { name, content: result.content, size: result.size ?? bytes, fileId, pending: false, phase: "done", badges: documentBadges(result), truncated: Boolean(result.truncated), indexState: fileId && result.index_state ? indexState(result.index_state) : null, file: null, controller: null });
+      // The kept size: a large photo is made smaller, and a clip can only start from a small one. Of a
+      // recording only the transcript is kept, so its own size says more.
+      Object.assign(attachment, { name, content: result.content, size: attachment.kind === "media" ? attachment.size : result.kept_size ?? attachment.size, pages: normalizePages(result.pages), fileId, pending: false, phase: "done", badges: documentBadges(result), truncated: Boolean(result.truncated), indexState: fileId && result.index_state ? indexState(result.index_state) : null, file: null, controller: null });
       if (fileId && attachment.indexState) handlers.onIndexState?.(fileId, attachment.indexState);
-      const notice = longDocumentText(name, result);
-      if (notice) toast(notice, "info", LONG_TOAST_MS);
-      const imageNotice = imageNoticeText(name, result);
-      if (imageNotice) toast(imageNotice, "info", LONG_TOAST_MS);
-      if (result.omitted_pages?.length) toast(`${name}: ${result.omitted_pages.length} trang quét chưa đọc (xem đầu tệp).`);
+      if (fileId) handlers.onPages?.(attachment, result.pages);
+      const done = typeof result.note === "string" && result.note ? `${name}: ${result.note}` : "";
+      // What is written of a recording so far is short because it is not all heard yet.
+      const long = attachment.kind === "media" ? "" : longDocumentText(name, result);
+      for (const notice of [long, imageNoticeText(name, result), done, shrunkPdfText(name, result)]) if (notice) toast(notice, "info", LONG_TOAST_MS);
       if (state.attachments.includes(attachment)) renderChips();
       sendHeld();
     } catch (error) {
@@ -440,7 +473,7 @@ export function createComposer(handlers) {
       sendHeld();
     };
     // A pause of CORE, or a file of this draft that is still being read, holds the message anyway. Both can
-    // hold the queue of uploads too, so this file gets a whole wait of its own after them.
+    // hold the line of uploads too, so this file gets a whole wait of its own after them.
     let held = false;
     const giveUp = () => {
       const holding = Boolean(state.paused || holder(attachment.id)?.some((item) => item.pending));
@@ -454,7 +487,7 @@ export function createComposer(handlers) {
     };
     Object.assign(attachment, { keeping: true, controller });
     timer = window.setTimeout(giveUp, KEEP_WAIT_MS);
-    uploads = uploads.then(() => uploadAttachment(file, safeUploadName(file.name, file.type), { signal: controller.signal })).then(settle, () => settle(null)).catch(() => {});
+    upload(() => uploadAttachment(file, safeUploadName(file.name, file.type), { signal: controller.signal }).then(settle, () => settle(null)));
   }
 
   /** Attach files to the draft that was open when they were chosen, even if the user switches chats while they load. */
@@ -467,15 +500,17 @@ export function createComposer(handlers) {
     const refused = new Map();
     const reading = [];
     for (const file of files) {
-      if (!isTextFile(file) && !documentKind(file)) {
-        refused.set(file, refusal(file, "loại tệp không hỗ trợ", `${file.name}: chỉ hỗ trợ tệp văn bản/code, PDF, ảnh PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC và tệp Word, Excel, PowerPoint.`));
+      // A file nobody knows by its name goes to the server too, which looks at what it holds.
+      const kind = documentKind(file) || (isTextFile(file) ? null : "text");
+      if (kind === "text" && !documentAllowed(kind, state.documents)) {
+        refused.set(file, refusal(file, "loại tệp không hỗ trợ", `${file.name}: máy chủ chưa đọc được loại tệp này.`));
       } else if (state.attachments.length >= MAX_ATTACHMENTS) {
         refused.set(file, refusal(file, `tối đa ${MAX_ATTACHMENTS} tệp mỗi lượt`));
-      } else if (!isTextFile(file)) {
-        refused.set(file, addDocument(file, documentKind(file)));
-      } else if (file.size > uploadLimit()) {
+      } else if (kind) {
+        refused.set(file, addDocument(file, kind));
+      } else if (file.size > uploadLimitFor("text", state.documents)) {
         // Checked before reading: a huge file is never loaded into the page.
-        refused.set(file, tooLarge(file));
+        refused.set(file, tooLarge(file, "text"));
       } else {
         // Every chip is there before the first file is read, so a message sent now waits for all of them.
         const attachment = { id: crypto.randomUUID(), name: file.name.slice(0, 256), size: file.size, content: "", pending: true, phase: "read" };
@@ -498,21 +533,22 @@ export function createComposer(handlers) {
     };
     const text = await file.text().catch(() => null);
     // Removed meanwhile, or its chat was deleted.
-    const list = holder(attachment.id);
-    if (!list) return null;
-    if (text === null || text.includes("\u0000")) return refuse(refusal(file, "không đọc được dưới dạng văn bản"));
+    if (!holder(attachment.id)) return null;
+    if (text === null) return refuse(refusal(file, "không đọc được dưới dạng văn bản"));
+    const kept = documentAllowed("text", state.documents);
+    // Not UTF-8: the server knows the older encodings, and what is no text at all.
+    const strange = text.includes("\u0000") || text.includes("\uFFFD");
     if (!text.trim()) return refuse(refusal(file, "tệp rỗng"));
     const bytes = evidenceBytes(attachment.name, text);
-    const kept = serverTextFile(file) && documentAllowed("text", state.documents);
-    if (bytes > MAX_ATTACHMENT_BYTES && kept) {
+    if (kept && (strange || bytes > MAX_ATTACHMENT_BYTES)) {
       // The server keeps the whole file and sends back the first lines that fit.
       const reason = addDocument(file, "text", attachment);
       if (reason) return refuse(reason);
       if (state.attachments.includes(attachment)) renderChips();
       return null;
     }
+    if (text.includes("\u0000")) return refuse(refusal(file, "không đọc được dưới dạng văn bản"));
     if (bytes > MAX_ATTACHMENT_BYTES) return refuse(refusal(file, `vượt ${MAX_ATTACHMENT_BYTES / 1024} KB văn bản cho một tệp`));
-    if (attachedBytes(list.filter((item) => !item.pending)) + bytes > MAX_ATTACHMENTS_TOTAL) return refuse(refusal(file, `tổng tệp đính kèm vượt ${MAX_ATTACHMENTS_TOTAL / 1024} KB`));
     Object.assign(attachment, { content: text, pending: false, phase: "done" });
     if (kept) keepText(file, attachment);
     if (state.attachments.includes(attachment)) renderChips();
@@ -584,7 +620,7 @@ export function createComposer(handlers) {
   }
 
   function draftTokens() {
-    return estimateTokens(textarea.value + state.attachments.map((attachment) => attachment.content).join(""));
+    return estimateTokens(textarea.value) + Math.min(estimateTokens(state.attachments.map((attachment) => attachment.content).join("")), Math.ceil(MAX_ATTACHMENTS_TOTAL / 3));
   }
 
   function ringState() {
@@ -757,16 +793,20 @@ export function createComposer(handlers) {
   }
 
   /** Why the message of a draft cannot go now, as the box says it, or null when it can. */
-  function waitNote(key, attachments) {
-    return handlers.waitNote?.(key) || (attachments.some((attachment) => attachment.pending || attachment.keeping) ? HOLD_READING : null);
+  function waitNote(key, attachments, held = null) {
+    const note = handlers.waitNote?.(key);
+    if (note) return note;
+    if (attachments.some((attachment) => attachment.pending || attachment.keeping)) return HOLD_READING;
+    return !held?.early && attachments.some((attachment) => stillHearing(attachment.pages)) ? HOLD_HEARING : null;
   }
 
   function renderHold() {
-    const text = state.readOnly ? "" : (state.held ? waitNote(draftKey, state.attachments) : state.paused) || "";
+    const text = state.readOnly ? "" : (state.held ? waitNote(draftKey, state.attachments, state.held) : state.paused) || "";
     holdNote.hidden = !text;
     // The same text is not written again, so it is not read out again.
     if (holdText.textContent !== text) holdText.textContent = text;
     holdCancel.hidden = !state.held;
+    holdEarly.hidden = text !== HOLD_HEARING;
     sendButton.disabled = sendLocked();
   }
 
@@ -780,14 +820,14 @@ export function createComposer(handlers) {
 
   /** Send every waiting message that can go now, each once; the ones of chats that are not open go too. */
   function sendHeld() {
-    if (state.held && !state.busy && !waitNote(draftKey, state.attachments)) {
-      const { plain } = state.held;
+    if (state.held && !state.busy && !waitNote(draftKey, state.attachments, state.held)) {
+      const { held } = state;
       // Cleared first: whatever becomes of this try, it is not repeated.
       state.held = null;
-      submit({ plain });
+      submit(held);
     }
     for (const [key, draft] of [...drafts]) {
-      if (!draft.held || waitNote(key, draft.attachments)) continue;
+      if (!draft.held || waitNote(key, draft.attachments, draft.held)) continue;
       drafts.set(key, { ...draft, held: null });
       const accepted = handlers.onSendParked?.(key, { text: draft.text.trim(), attachments: sentAttachments(draft.attachments), skill: draft.skill, plain: draft.held.plain });
       if (accepted) drafts.delete(key);
@@ -811,10 +851,27 @@ export function createComposer(handlers) {
     return true;
   }
 
+  // The last share of the files, kept until another list is asked for: every look at a draft needs it.
+  let shared = { of: [], result: [] };
+  /** The files as one question carries them; the user is told once when they no longer go whole. */
+  function fitted(attachments) {
+    if (attachments.length !== shared.of.length || attachments.some((item, index) => item !== shared.of[index].item || item.content !== shared.of[index].content)) {
+      shared = { of: attachments.map((item) => ({ item, content: item.content })), result: fitAttachments(attachments) };
+      const cut = attachments.filter((item, index) => item !== shared.result[index]);
+      if (cut.length && !cut.some((item) => item.toldCut)) toast(SHARED_FILES_TEXT, "info", LONG_TOAST_MS);
+      for (const item of cut) item.toldCut = true;
+    }
+    return shared.result;
+  }
+
   function sentAttachments(attachments = state.attachments) {
-    return attachments.map(({ name, content, size, fileId, truncated, kind, badges, indexState: shown }) => {
-      const file = { name, content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}), ...(truncated ? { truncated: true } : {}) };
-      chipLooks.set(file, { kind, badges, indexState: shown });
+    const parts = fitted(attachments);
+    return attachments.map((attachment, index) => {
+      const { name, content, size, fileId, truncated, kind, badges, pages, indexState: shown } = attachment;
+      const part = parts[index];
+      const file = { name, content: part.content, size, ...(keptFileId(fileId) ? { fileId: keptFileId(fileId) } : {}), ...(part.truncated ? { truncated: true } : {}) };
+      // A message that comes back has the whole text of its files again.
+      chipLooks.set(file, { kind, badges, pages, indexState: shown, content, truncated });
       return file;
     });
   }
@@ -852,14 +909,14 @@ export function createComposer(handlers) {
     return true;
   }
 
-  function holdDraft(plain = false) {
+  function holdDraft(plain) {
     state.held = { plain };
     holdTimer ||= window.setInterval(sendHeld, HOLD_CHECK_MS);
     closeSlash();
     renderHold();
   }
 
-  function submit({ plain = false } = {}) {
+  function submit({ plain = false, early = false } = {}) {
     if (state.busy) {
       handlers.onStop();
       return;
@@ -871,7 +928,7 @@ export function createComposer(handlers) {
       return;
     }
     // A command of the page itself (/video, /plan) opens or runs now; only a message can wait.
-    if (!handlers.isCommand?.(text) && waitNote(draftKey, state.attachments)) {
+    if (!handlers.isCommand?.(text) && waitNote(draftKey, state.attachments, { early })) {
       holdDraft(plain);
       return;
     }
@@ -993,6 +1050,8 @@ export function createComposer(handlers) {
 
   function fileAccept() {
     const capability = state.documents;
+    // The server looks into any file, whatever its name.
+    if (capability?.text) return "";
     if (!capability?.pdf) return ACCEPT;
     return `${ACCEPT},${capability.image ? DOCUMENT_ACCEPT : PDF_ACCEPT}${capability.office ? `,${OFFICE_ACCEPT}` : ""}`;
   }
@@ -1078,7 +1137,7 @@ export function createComposer(handlers) {
       const text = textarea.value.trim();
       if (!state.busy) submit();
       // The button stops the running answer; during a pause Enter lets the message wait, as the note says.
-      else if (state.paused && text && !state.readOnly && !state.held && !handlers.isCommand?.(text)) holdDraft();
+      else if (state.paused && text && !state.readOnly && !state.held && !handlers.isCommand?.(text)) holdDraft(false);
     }
   });
   textarea.addEventListener("paste", (event) => {
@@ -1092,7 +1151,7 @@ export function createComposer(handlers) {
     const text = event.clipboardData?.getData("text/plain") || "";
     if (settings.pasteToFile > 0 && text.length > settings.pasteToFile) {
       event.preventDefault();
-      const placement = pastePlacement({ attachments: state.attachments, text, draft: textarea.value });
+      const placement = pastePlacement({ attachments: sentAttachments(), text, draft: textarea.value });
       if (placement === "attach") {
         // The text is already in memory and every limit was checked, so attach it at once.
         unhold(HOLD_EDITED);
@@ -1101,7 +1160,7 @@ export function createComposer(handlers) {
       } else if (placement === "inline") {
         // It cannot be attached (count, size or total limit): paste it inline while the message stays small enough.
         document.execCommand("insertText", false, text);
-        if (handlers.exceedsTurn?.(textarea.value, state.attachments)) toast("Đã dán trực tiếp, nhưng tin nhắn và tệp đính kèm đang vượt giới hạn một lượt. Bỏ bớt tệp hoặc rút ngắn trước khi gửi.", "error");
+        if (handlers.exceedsTurn?.(textarea.value, sentAttachments())) toast("Đã dán trực tiếp, nhưng tin nhắn và tệp đính kèm đang vượt giới hạn một lượt. Bỏ bớt tệp hoặc rút ngắn trước khi gửi.", "error");
         else toast("Không đính kèm được nên đã dán trực tiếp vào tin nhắn.");
       } else {
         toast("Văn bản dán quá lớn cho một tin nhắn. Hãy rút ngắn hoặc chia nhỏ.", "error");
@@ -1124,19 +1183,29 @@ export function createComposer(handlers) {
     if (!capability.pdf) return { label: "Ảnh / PDF", description: "Máy chủ chưa bật trích PDF và ảnh", icon: "image", disabled: true };
     const office = capability.office ? `,${OFFICE_ACCEPT}` : "";
     if (!capability.image) return { label: capability.office ? "PDF / Office" : "PDF", description: `Trích chữ có sẵn trong PDF${capability.office ? ", Word, Excel, PowerPoint" : ""}, tối đa ${megabytes} MB; profile này chưa đọc ảnh và trang quét`, icon: "file", onSelect: () => chooseFiles(PDF_ACCEPT + office) };
-    return { label: capability.office ? "Ảnh / PDF / Office" : "Ảnh / PDF", description: `Tối đa ${megabytes} MB; Word, Excel, PowerPoint trích chữ; ảnh (PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC; ảnh lớn được thu nhỏ) và trang quét (tối đa ${capability.max_vlm_pages} trang) đọc bằng vision local, cần kiểm tra`, icon: "image", onSelect: () => chooseFiles(DOCUMENT_ACCEPT) };
+    return { label: capability.office ? "Ảnh / PDF / Office" : "Ảnh / PDF", description: `Tối đa ${megabytes} MB${capability.max_pdf_bytes > capability.max_upload_bytes ? `, PDF tối đa ${sizeText(capability.max_pdf_bytes)}` : ""}; Word, Excel, PowerPoint (cả bản cũ) trích chữ; ảnh (ảnh lớn được thu nhỏ) và trang quét (tối đa ${capability.background_pages || capability.max_vlm_pages} trang) đọc bằng vision local, cần kiểm tra`, icon: "image", onSelect: () => chooseFiles(DOCUMENT_ACCEPT) };
   }
 
-  /** What a text file may be: a long one is uploaded, and the prompt carries only its first part. */
-  function textLimits() {
+  /** What a message takes, and how much of it one question really carries. */
+  function fileLimits() {
     const shown = `${MAX_ATTACHMENT_BYTES / 1024} KB`;
     if (!documentAllowed("text", state.documents)) return `Tối đa ${MAX_ATTACHMENTS} tệp, mỗi tệp ${shown}`;
-    return `Tối đa ${MAX_ATTACHMENTS} tệp, mỗi tệp ${Math.round(uploadLimit() / (1024 * 1024))} MB; tệp dài hơn ${shown} thì câu hỏi chỉ kèm phần đầu`;
+    return `Mọi loại tệp, tối đa ${MAX_ATTACHMENTS} tệp một tin nhắn, mỗi tệp ${sizeText(uploadLimitFor("text", state.documents))}. Mỗi câu trả lời chỉ đọc thẳng được khoảng 20–25 trang chữ của mọi tệp cộng lại; phần còn lại vẫn được lưu, hãy hỏi rõ cần tìm gì.`;
+  }
+
+  /** Recordings and videos, when the server can hear them. */
+  function recordingItem() {
+    const media = state.documents?.media;
+    if (!media) return [];
+    const [sound, video] = [media.audio_seconds, media.video_seconds].map((seconds) => (seconds % 3600 ? `${Math.round(seconds / 60)} phút` : `${seconds / 3600} giờ`));
+    return [{ label: "Ghi âm / Video", description: `Ghi âm tối đa ${sound}, video tối đa ${video}, mỗi tệp ${sizeText(media.max_bytes)}. Aevra nghe và chép lại lời nói; với video, Aevra xem thêm một số hình.`, icon: "mic", onSelect: () => chooseFiles(MEDIA_ACCEPT) }];
   }
 
   plusButton.addEventListener("click", () => menu(plusButton, [
-    { label: "Thêm tệp văn bản/code", description: textLimits(), icon: "file", onSelect: () => chooseFiles(ACCEPT) },
+    { label: state.documents?.text ? "Thêm tệp" : "Thêm tệp văn bản/code", description: fileLimits(), icon: "file", onSelect: () => chooseFiles(state.documents?.text ? "" : ACCEPT) },
     documentItem(),
+    ...recordingItem(),
+    { label: "Tệp đã gửi", description: "Xem chỗ lưu còn trống và xóa tệp không cần nữa", icon: "folder", onSelect: () => handlers.onKeptFiles() },
     { label: "Dùng skill", description: "Skill SKILL.md của bạn hoặc của workspace", icon: "skills", onSelect: () => chooseSkill() },
     { label: "System message", description: "Chỉ dẫn hệ thống cho hội thoại này", icon: "system", onSelect: () => editSystemPrompt() },
   ]));
@@ -1212,8 +1281,11 @@ export function createComposer(handlers) {
       for (const [key, draft] of drafts) drafts.set(key, { ...draft, held: null });
     },
     addFiles,
-    setContext(context, historyTokens = 0) {
-      state.context = context;
+    /** The files on the open draft that are already read. */
+    attached: () => state.attachments.filter((attachment) => !attachment.pending),
+    setContext(context, historyTokens = state.historyTokens) {
+      // An answer the host wrote by itself has no count of tokens.
+      state.context = Number.isFinite(context?.input_tokens) ? context : null;
       state.historyTokens = historyTokens;
       updateRing();
     },
@@ -1230,6 +1302,17 @@ export function createComposer(handlers) {
     },
     refreshModels,
     useDraft,
+    /** How far the pages or the recording of a kept file are read; a message that waits for it may go now. */
+    setPages(fileId, pages) {
+      for (const list of [state.attachments, ...[...drafts.values()].map((draft) => draft.attachments || [])]) {
+        for (const item of list) if (item.fileId && item.fileId === fileId) item.pages = pages;
+      }
+      sendHeld();
+    },
+    /** The recordings that messages wait for, in every chat. */
+    awaited: () => [state, ...drafts.values()].filter((draft) => draft.held).flatMap((draft) => draft.attachments).filter((item) => stillHearing(item.pages)),
+    /** The kept files on every draft but the one of `key`. */
+    keptElsewhere: (key) => [...(draftKey === key ? [] : [state]), ...[...drafts].filter(([other]) => other !== key).map(([, draft]) => draft)].flatMap((draft) => draft.attachments || []).map((item) => item.fileId).filter(Boolean),
     /** A kept file's index state from the server (poll or panel); updates its chips. */
     setIndexState,
     renderVoice,

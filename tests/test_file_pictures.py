@@ -1,5 +1,6 @@
 """ADR-233: new decks and Word files get drawn pictures, and a failed picture costs no file."""
 
+import asyncio
 import io
 import json
 from types import SimpleNamespace
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+from apps.harness.gpu_turn import in_turn
 from apps.harness import file_pictures, image_tool
 from src.application.services.media_prompt import quoted_segments
 from src.application.services.office_plan_contract import OfficePlanError, validate_plan
@@ -354,3 +356,20 @@ def test_a_request_for_pictures_is_read_with_its_marks(monkeypatch, said, wanted
     tools = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
     asked = file_pictures.ASKED.search(said)
     assert file_pictures.pictures_wanted(tools, said, "pptx", asked) == wanted
+
+
+@pytest.mark.asyncio
+async def test_a_wait_for_another_drawing_costs_no_time(monkeypatch):
+    """The time bound is for the drawing, not for the turn of another one before it."""
+    lock = asyncio.Lock()
+    await lock.acquire()
+    asyncio.get_running_loop().call_later(0.1, lock.release)
+
+    async def drawn(tools, prompt):
+        async with in_turn(lock, 5):
+            return SimpleNamespace(content=png()), prompt
+
+    monkeypatch.setattr(image_tool, "drawn_media", drawn)
+    monkeypatch.setitem(file_pictures.DRAW_SECONDS, "pptx", 0.05)
+    _, _, blobs, _ = await illustrate("pptx", DECK, [(2, "a lake")], 1)
+    assert len(blobs) == 1

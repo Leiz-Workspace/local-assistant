@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import pytest
 
+from apps.harness import chat_tools
 from src.application.services.harness_file_tools import (
     MAX_OUTPUT_BYTES,
     FileToolError,
@@ -255,6 +256,8 @@ async def test_agent_file_tool_runs_off_the_loop_and_times_out_on_time(monkeypat
 
     The extraction slot stays held until the uninterruptible work ends, then is released.
     """
+    monkeypatch.setattr(chat_tools, "EXTRACTION_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr("apps.harness.attachments.EXTRACTIONS", 1)
     release = threading.Event()
 
     def slow_read(*args):
@@ -305,6 +308,9 @@ async def test_agent_file_tool_runs_off_the_loop_and_times_out_on_time(monkeypat
 
 @pytest.mark.asyncio
 async def test_agent_file_tool_refuses_while_an_attachment_holds_the_slot(monkeypatch):
+    monkeypatch.setattr(chat_tools, "EXTRACTION_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr("apps.harness.attachments.EXTRACTIONS", 1)
+
     def unexpected(*args):
         raise AssertionError("no extraction may start while the slot is held")
 
@@ -694,3 +700,32 @@ def test_a_real_pdf_page_without_a_text_layer_is_named(monkeypatch):
     note = "[Trang 3 (tổng 1 trang) không"
     assert note in tools.grep(reference, "không-có-từ").text
     assert note in tools.read_range(reference).text
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [
+        ("Hợp đồng.doc", "Hợp đồng.docx"),
+        ("so quy.xls", "so quy.xlsx"),
+        ("so quy.xls", "so quy.csv"),
+        ("bai giang.ppt", "bai giang.pdf"),
+        ("ho so.zip", "ho so.zip.txt"),
+        ("so do.svg", "so do.png"),
+        ("họp.m4a", "họp.m4a.txt"),
+    ],
+)
+def test_a_converted_file_is_found_by_the_name_it_was_sent_under(sent, kept):
+    """The person still calls it so; another name of the same stem finds nothing."""
+    store, owner = Store(kept, b"x"), uuid4()
+    assert chat_tools.resolve_stored(store, owner, sent.upper()) == ("files", store.row)
+    with pytest.raises(chat_tools.ToolFailure):
+        chat_tools.resolve_stored(store, owner, kept.rpartition(".")[0] + ".md")
+
+
+def test_a_converted_attachment_of_this_turn_is_not_taken_for_an_older_one():
+    """The file sent now was not kept, so the older one of that name does not stand in."""
+    store = Store("hop dong.docx", b"old")
+    call = SimpleNamespace(attachments=("hop dong.docx",), attachment_ids=(None,))
+    with pytest.raises(chat_tools.ToolFailure) as error:
+        chat_tools.resolve_stored(store, uuid4(), "hop dong.doc", call)
+    assert error.value.code == "file_not_kept"

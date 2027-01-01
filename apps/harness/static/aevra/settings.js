@@ -1,6 +1,9 @@
 /** Device-local preferences and the settings dialog. */
 import { MAX_PASTE_THRESHOLD, parsePasteThreshold } from "./limits.js";
-import { confirmDialog, dialog, h, toast } from "./ui/dom.js";
+import { describe } from "./api.js";
+import { panelErrorText } from "./codes.js";
+import { EVERYWHERE, deletesEverywhere, disableSync, enableSync, onSyncStatus, syncOn, syncText } from "./sync.js";
+import { confirmDialog, dialog, dialogChoice, h, toast } from "./ui/dom.js";
 import { instructionsSettingsView } from "./ui/instructions_view.js";
 import { ownerSettingsView } from "./ui/owner_settings.js";
 import { modelStatusView, serverStatusView } from "./ui/status_views.js";
@@ -86,6 +89,47 @@ export async function exportAll() {
 export function downloadConversation(data, title) {
   const safe = String(title || "hoi-thoai").replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 40) || "hoi-thoai";
   download(`aevra-${safe}.json`, data);
+}
+
+/** Where chats are kept, and the switch that also stores them on the server (ADR-255 §2.2). */
+function chatStoreFields() {
+  const place = h("p", { class: "muted" });
+  const line = h("p", { class: "muted", role: "status" });
+  const flip = async (on) => {
+    if (on) {
+      const { length } = (await listConversations()).filter((chat) => chat.by === undefined);
+      if (length && !await confirmDialog({ title: "Lưu hội thoại trên máy chủ", message: `Gửi ${length} hội thoại đang có lên máy chủ Aevra?`, confirmLabel: "Gửi và bật" })) return;
+      await enableSync();
+      return;
+    }
+    const choice = await dialogChoice({
+      title: "Tắt lưu hội thoại trên máy chủ",
+      message: "Giữ lại hay xóa bản trên máy chủ?",
+      actions: [{ label: "Giữ lại", value: "keep" }, { label: "Xóa bản trên máy chủ", value: "remove", tone: "danger" }, { label: "Hủy", value: null, role: "cancel" }],
+    });
+    if (choice) await disableSync({ remove: choice === "remove" });
+  };
+  const box = toggle("Lưu hội thoại trên máy chủ Aevra", false, async (on) => {
+    input.disabled = true;
+    try {
+      await flip(on);
+    } catch (error) {
+      if (error?.code !== "session_required") toast(panelErrorText(error, describe), "error");
+    }
+    input.disabled = false;
+    draw();
+  }, "Hội thoại được giữ trên máy chủ của bạn, mở được từ máy khác cùng tài khoản. Khi cần, Aevra tự xem lại hội thoại cũ để trả lời. Tắt thì hội thoại chỉ nằm trong trình duyệt này.");
+  const input = box.querySelector("input");
+  const draw = () => {
+    // While a question is open the box shows what was asked for.
+    if (!input.disabled) input.checked = syncOn();
+    place.textContent = `Hội thoại được lưu trong IndexedDB của trình duyệt trên thiết bị này${syncOn() ? "" : "; không đồng bộ lên máy chủ"}.`;
+    line.textContent = syncText();
+    line.hidden = !line.textContent;
+  };
+  onSyncStatus(draw);
+  draw();
+  return [place, box, line];
 }
 
 /** Settings sections in navigation order; the dialog opens on "general" for an unknown name. */
@@ -178,13 +222,14 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
         file.value = "";
       } } });
       return [
-        h("p", { class: "muted", text: storage.persistent ? "Hội thoại được lưu trong IndexedDB của trình duyệt trên thiết bị này; không đồng bộ lên máy chủ." : "Trình duyệt không cho dùng IndexedDB: hội thoại chỉ giữ tới khi đóng tab." }),
+        // A browser without a store of its own has nothing to compare with the server's.
+        ...(storage.persistent ? chatStoreFields() : [h("p", { class: "muted", text: "Trình duyệt không cho dùng IndexedDB: hội thoại chỉ giữ tới khi đóng tab." })]),
         h("div", { class: "button-row" },
           h("button", { type: "button", class: "secondary", on: { click: () => exportAll() } }, "Xuất toàn bộ hội thoại"),
           h("button", { type: "button", class: "secondary", on: { click: () => file.click() } }, "Nhập hội thoại"),
           file,
           h("button", { type: "button", class: "danger", on: { click: async () => {
-            if (!await confirmDialog({ title: "Xóa toàn bộ lịch sử", message: "Xóa mọi hội thoại đã lưu trên thiết bị này? Không thể hoàn tác.", confirmLabel: "Xóa tất cả", danger: true })) return;
+            if (!await confirmDialog({ title: "Xóa toàn bộ lịch sử", message: deletesEverywhere() ? `Xóa mọi hội thoại ${EVERYWHERE}` : "Xóa mọi hội thoại đã lưu trên thiết bị này? Không thể hoàn tác.", confirmLabel: "Xóa tất cả", danger: true })) return;
             onBeforeDeleteAll();
             await deleteAll();
             toast("Đã xóa toàn bộ lịch sử.");

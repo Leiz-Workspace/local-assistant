@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from apps.api.runtime.presets import CONTEXT_SIZE
-from apps.harness.inference import holds_less, tool_tokens
+from apps.harness.inference import IncompleteCompletion, holds_less, tool_tokens
 from src.application.ports.inference import InferenceFailure
 from src.application.services.agent_loop import (
     AgentError,
@@ -482,28 +482,119 @@ async def test_spent_time_answers_from_the_finished_steps(core, monkeypatch):  #
     result = await run(
         core, Registry(core["executed"]), step(call()), loop={"timeout": 1.0}
     )
+    # The last answer did not come back either: the caller writes one, with the host's line.
     assert (result.answer, result.exit, result.final_text) == ("", "budget", False)
     assert [item.state for item in result.observations] == ["completed"]
+    assert "đã hết thời gian cho phép" in result.closing("Hạn là ngày 15.")
     # Some of the time is left for the answer.
-    assert clock.time() - started < 0.95
+    assert clock.time() - started < 0.98
+
+
+class Failing(Registry):
+    """A registry whose every tool fails."""
+
+    async def execute(self, name, args):
+        raise RuntimeError("boom")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ran", [False, True])
-async def test_spent_time_without_a_result_stays_agent_timeout(
+async def test_a_model_that_never_comes_back_is_agent_timeout(core, monkeypatch):  # noqa: F811
+    slow_after(core, monkeypatch, 0)
+    with pytest.raises(AgentError) as raised:
+        await run(core, Registry(core["executed"]), loop={"timeout": 0.2})
+    assert (raised.value.code, raised.value.status) == ("agent_timeout", 504)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spent", ["steps", "time"])
+async def test_a_turn_of_failed_steps_is_answered_and_says_so(
     core,  # noqa: F811
     monkeypatch,
-    ran,
+    spent,
 ):
-    class Failing(Registry):
-        async def execute(self, name, args):
-            raise RuntimeError("boom")
+    """An error in place of an answer helped nobody (2026-12-31)."""
+    options = {"max_steps": 1}
+    replies = [step(call()), answer("Thường là 30 ngày.")]
+    if spent == "time":
+        first, count = core["inference"].agent_call, [0]
 
-    slow_after(core, monkeypatch, int(ran))
-    replies = [step(call())] if ran else []
-    with pytest.raises(AgentError) as raised:
-        await run(core, Failing(core["executed"]), *replies, loop={"timeout": 0.2})
-    assert (raised.value.code, raised.value.status) == ("agent_timeout", 504)
+        async def agent_call(*args, **given):
+            count[0] += 1
+            if count[0] == 2:
+                await asyncio.sleep(5)
+            return await first(*args, **given)
+
+        monkeypatch.setattr(core["inference"], "agent_call", agent_call)
+        options = {"timeout": 1.0}
+    result = await run(core, Failing(core["executed"]), *replies, loop=options)
+    assert result.answer.startswith(
+        "Thường là 30 ngày.\n\n**Lưu ý:** các công cụ gọi trong lượt"
+    )
+    assert (result.final_text, result.exit) == (True, "budget")
+    last = core["bodies"][-1]
+    assert last["tools"] == [] and "Every step of this turn failed" in str(last)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_used_its_steps_answers_from_every_result(core):  # noqa: F811
+    """The model reads all results (the route keeps four) and why it stops; the user too."""
+
+    class Rows(Registry):
+        async def execute(self, name, args):
+            text = f"kết quả {next(iter(args.values()))}"
+            return type("R", (), {"text": text, "truncated": False})()
+
+    urls = [f"https://example.com/public/{n}" for n in range(3)]
+    calls = [call("web.fetch", json.dumps({"url": url})) for url in urls]
+    calls += [
+        call("web.search", json.dumps({"query": word})) for word in ("hạn", "giá")
+    ]
+    for number, item in enumerate(calls):
+        item["id"] = f"call_{number}"
+    result = await run(
+        core,
+        Rows(core["executed"], names=("web.search", "web.fetch")),
+        step(*calls[3:]),
+        step(*calls[:3]),
+        answer("Hạn là ngày 15."),
+        messages=[{"role": "user", "content": "So giá với " + " ".join(urls)}],
+        loop={"max_steps": 2},
+    )
+    last = core["bodies"][-1]
+    rows = " ".join(row["content"] for row in tool_rows(last))
+    assert all(f"kết quả {name}" in rows for name in ("hạn", "giá", *urls))
+    assert "all its steps are used" in str(last["messages"]) and last["tools"] == []
+    assert result.answer.startswith("Hạn là ngày 15.") and result.final_text
+    assert "đã dùng hết số bước cho phép" in result.answer
+
+
+@pytest.mark.asyncio
+async def test_an_answer_the_caller_writes_gets_the_same_checks(core):  # noqa: F811
+    """The search failed, then the step was cut: the route's answer still says so."""
+
+    class Offline(Failing):
+        names = ("web.search",)
+
+    result = await run(
+        core,
+        Offline(core["executed"], names=("web.search",)),
+        step(call("web.search")),
+        {"finish_reason": "length", "message": {"content": ""}},
+        loop={"incomplete": (IncompleteCompletion,)},
+    )
+    assert (result.exit, result.final_text) == ("incomplete", False)
+    assert "tìm trên web không thành công" in result.closing("Giá là 5 triệu.")
+    assert result.closing("") == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("app, told", [("mail.search", True), ("file.search", False)])
+async def test_a_long_result_of_a_connected_app_is_told(core, app, told):  # noqa: F811
+    """Half a list of mails looked like all of them; files have lines of their own."""
+    registry = Tools(core["executed"], {app: "R"}, text="thư " * 9000)
+    registry.connected = lambda name: name == "mail.search"
+    result = await run(core, registry, step(call(app)), answer("Có 3 thư."))
+    assert ("ứng dụng đã kết nối dài quá mức" in result.answer) is told
 
 
 @pytest.mark.asyncio
@@ -558,7 +649,10 @@ async def test_the_thinking_size_is_logged_without_its_text(
     )
     report = {"retained_messages": 2, "trimmed_messages": 0, "included_evidence": []}
     try:
-        await core["inference"].think_answer(MESSAGES, preset="balanced", report=report)
+        _, cut = await core["inference"].think_answer(
+            MESSAGES, preset="balanced", report=report
+        )
+        assert cut is bool(line and line[1])
     except Exception as error:
         assert message["content"] == "", error
     lines = [

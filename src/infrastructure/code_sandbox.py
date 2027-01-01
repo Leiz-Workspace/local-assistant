@@ -130,7 +130,8 @@ class CodePolicy:
     max_output_file_bytes: int = 50 * 1024 * 1024
     max_output_total_bytes: int = 52 * 1024 * 1024
     max_out_entries: int = 64
-    slot_wait_seconds: float = 10
+    # Above one whole run: the program or the edit plan that waits is written already.
+    slot_wait_seconds: float = 35
     probe_seconds: float = 15
 
 

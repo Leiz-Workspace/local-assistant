@@ -307,12 +307,13 @@ def test_a_pdf_renamed_to_docx_is_refused(harness):
 
 
 @needs_bwrap
-def test_html_disguised_as_markdown_is_refused(harness):
-    """The text verifier refuses active markup under a .md name."""
+def test_html_disguised_as_markdown_is_kept_as_source_text(harness):
+    """Active markup under a .md name becomes a file nobody renders."""
     client, settings = harness
     response = upload(client, settings, b"<html><script>x</script>", "a.md")
-    assert response.status_code == 415
-    assert code(response) == "invalid_file_content"
+    assert response.status_code == 200
+    body = response.json()
+    assert body["name"] == "a.md.html" and "<script>x" in body["content"]
 
 
 def test_declared_media_must_match_the_office_suffix(harness):
@@ -337,11 +338,11 @@ def test_a_deck_without_text_is_empty(harness):
     "error,expected",
     [
         (
-            StoragePolicyError("xlsx_limits_exceeded", 413),
+            StoragePolicyError("docx_limits_exceeded", 413),
             (413, "document_too_large"),
         ),
         (
-            StoragePolicyError("xlsx_processing_timeout", 413),
+            StoragePolicyError("docx_processing_timeout", 413),
             (413, "extraction_timeout"),
         ),
         (
@@ -355,7 +356,10 @@ def test_a_deck_without_text_is_empty(harness):
     ],
 )
 def test_reader_failures_map_to_finite_codes(harness, monkeypatch, error, expected):
-    """Every Office reader failure reaches the client as a code the UI explains."""
+    """Every Office reader failure reaches the client as a code the UI explains.
+
+    A workbook over the limits of its own reader is read in part instead (read_view).
+    """
     client, settings = harness
 
     def failing(source, operation="read", plan=None, **_):
@@ -370,7 +374,7 @@ def test_reader_failures_map_to_finite_codes(harness, monkeypatch, error, expect
     assert detail.get("reason") == (
         "reader" if expected[1] == "document_too_large" else None
     )
-    assert not client.app.state.attachment_slot.locked()
+    assert client.app.state.attachment_slot._value == attachments.EXTRACTIONS
 
 
 @needs_bwrap
@@ -390,7 +394,7 @@ def test_a_stalled_reader_times_out_and_releases_the_slot(harness, monkeypatch):
     assert time.monotonic() - started < 20
     assert response.status_code == 413
     assert code(response) == "extraction_timeout"
-    assert not client.app.state.attachment_slot.locked()
+    assert client.app.state.attachment_slot._value == attachments.EXTRACTIONS
 
 
 @needs_bwrap

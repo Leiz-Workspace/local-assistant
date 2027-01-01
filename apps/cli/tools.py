@@ -31,10 +31,17 @@ SLACK_SECONDS = 15
 # The server waits up to this long for the CORE slot before a turn's own bound starts
 # (apps/harness/routes.ADMISSION_SECONDS), so the client adds it to every chat timeout.
 ADMISSION_SECONDS = 300
+# A turn may first read scanned pages its files still miss: at most 75 s on the server, which moves
+# the turn's own bound back by that time, plus the wait to prepare the last page.
+PAGES_SECONDS = 90
+# Before an agent loop or an answer the server may wait this long for the shared memory of CORE
+# (apps/harness/core_pool.WAIT_SECONDS), and moves the turn's own bound back by that time too.
+ROOM_SECONDS = 240
 # A plain turn may run the agent loop (ADR-203 §13): the server bounds it by the loop budget, the
 # longest creation tool it may call and a slack (apps/harness/routes.AGENT_SECONDS and
-# AGENT_SLACK_SECONDS); the client waits for that bound plus its own slack.
-AGENT_SECONDS = 300
+# AGENT_SLACK_SECONDS); the client waits for that bound plus its own slack. A server with one place
+# of CORE (ADR-258) stops a turn earlier.
+AGENT_SECONDS = 480
 AGENT_SLACK_SECONDS = 15
 CREATION_TOOLS = tuple(
     capabilities.BY_ID[name].command for name in capabilities.CREATE_ORDER
@@ -78,14 +85,23 @@ def command_text(name, words, question=None):
 
 
 def request_seconds(name):
-    """Client timeout for one tool turn: the slot wait, the server's bound and a little slack."""
-    return ADMISSION_SECONDS + ANSWER_SECONDS + CHAT_TOOL_SECONDS[name] + SLACK_SECONDS
+    """Client timeout for one tool turn: the slot wait, unread scanned pages, the wait for memory, the server's bound and a little slack."""
+    return (
+        ADMISSION_SECONDS
+        + PAGES_SECONDS
+        + ROOM_SECONDS
+        + ANSWER_SECONDS
+        + CHAT_TOOL_SECONDS[name]
+        + SLACK_SECONDS
+    )
 
 
 def agent_turn_seconds():
-    """Client timeout for a plain turn: the server's agent bound with any creation tool and code.run, plus slack."""
+    """Client timeout for a plain turn: unread scanned pages, the waits for memory before the loop and the answer, the server's agent bound with any creation tool and code.run, plus slack."""
     return (
         ADMISSION_SECONDS
+        + PAGES_SECONDS
+        + 2 * ROOM_SECONDS
         + AGENT_SECONDS
         + max(CHAT_TOOL_SECONDS[name] for name in CREATION_TOOLS)
         + max(CODE_RUN_SECONDS, FILE_CODE_RUN_SECONDS)
@@ -146,6 +162,16 @@ def answer_text(reply):
     if not isinstance(content, str):
         raise ClientError("invalid_server_response", 6)
     return content
+
+
+def cut_note(reply, chat=False):
+    """What to tell a person whose answer stopped at its length limit, or "".
+
+    Only in a ``chat`` can the next message go on with it.
+    """
+    if reply.get("code") != "incomplete_completion":
+        return ""
+    return 'Câu trả lời bị cắt; gõ "viết tiếp"' if chat else "Câu trả lời bị cắt."
 
 
 def tool_notes(reply):

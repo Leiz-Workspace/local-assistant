@@ -283,3 +283,12 @@ async def test_only_a_file_read_before_the_first_step_says_so(tool, said):
     )
     sent = next(m["content"] for m in result[0] if m["role"] == "user")
     assert "18/4/2027" in sent and (IN_THE_FILE in sent) == said
+
+
+def test_a_spelled_date_keeps_the_year_it_gives():
+    """ "ngày 05 tháng 3 năm 2026" became 5/3/2027, the next one (seen 2026-12-31)."""
+    today = date(2026, 12, 31)
+    for said in ("ngày 05 tháng 3 năm 2026", "ngày 5 tháng 3/2026"):
+        assert calendar.stated_dates(calendar.fold(said), today) == [date(2026, 3, 5)]
+    other = calendar.stated_dates(calendar.fold("ngày 5 tháng 3 năm 20261"), today)
+    assert other == [date(2027, 3, 5)]

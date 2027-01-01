@@ -1,4 +1,4 @@
-"""ADR-207 §7.1: the CORE slot admits background memory work that any foreground request preempts."""
+"""ADR-207 §7.1: the CORE slot admits background work in one order; any foreground request preempts it."""
 
 import asyncio
 import contextlib
@@ -231,7 +231,7 @@ async def test_a_cancelled_foreground_wait_leaves_no_phantom_waiter():
 
 @pytest.mark.asyncio
 async def test_background_work_leaves_the_loop_to_others_while_core_is_paused():
-    """The wait_idle() and background() loop of the memory and index jobs, on a free slot."""
+    """The wait_turn() and background() loop of the memory and index jobs, on a free slot."""
     admission = PreemptibleAdmission()
     loop = asyncio.get_running_loop()
     asked, beats = [], 0
@@ -245,7 +245,7 @@ async def test_background_work_leaves_the_loop_to_others_while_core_is_paused():
 
     async def worker():
         while True:
-            await admission.wait_idle()
+            await admission.wait_turn("index")
             try:
                 async with admission.background():
                     return
@@ -261,7 +261,7 @@ async def test_background_work_leaves_the_loop_to_others_while_core_is_paused():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert not admission._lock.locked()
+    assert not admission.in_use()
 
 
 @pytest.mark.asyncio
@@ -285,6 +285,252 @@ async def test_a_foreground_request_is_served_while_background_work_sits_out_a_p
     with pytest.raises(AdmissionBusy, match="core_paused"):
         await task
     admission.release()
+
+
+# --- one order among the kinds of background work -------------------------------------------------
+
+
+async def take_turn(admission, kind, order, hold=0):
+    """Wait for a turn as the background jobs do, and note it once the slot is held."""
+    while True:
+        await admission.wait_turn(kind)
+        try:
+            async with admission.background():
+                order.append(kind)
+                await asyncio.sleep(hold)
+                return
+        except AdmissionBusy:
+            continue
+
+
+async def finish(*tasks):
+    async with asyncio.timeout(2):
+        await asyncio.gather(*tasks)
+
+
+@pytest.mark.asyncio
+async def test_the_turn_and_the_slot_are_taken_without_a_suspension():
+    admission, ran = PreemptibleAdmission(), []
+    asyncio.get_running_loop().call_soon(ran.append, "other")
+    await admission.wait_turn("index")
+    async with admission.background():
+        assert ran == []
+
+
+@pytest.mark.asyncio
+async def test_memory_goes_first_although_it_asked_last():
+    admission, order = PreemptibleAdmission(), []
+    await admission.acquire()
+    tasks = []
+    for kind in ("pages", "index", "memory", "memory"):
+        tasks.append(asyncio.create_task(take_turn(admission, kind, order)))
+        await settle()
+    assert order == []
+    admission.release()
+    await finish(*tasks)
+    assert order == ["memory", "memory", "pages", "index"]
+
+
+@pytest.mark.asyncio
+async def test_the_other_kinds_alternate_however_many_wait():
+    admission, order = PreemptibleAdmission(), []
+    await admission.acquire()
+    kinds = ["pages"] * 4 + ["index"] * 3
+    tasks = [asyncio.create_task(take_turn(admission, kind, order)) for kind in kinds]
+    await settle()
+    admission.release()
+    await finish(*tasks)
+    assert order == ["pages", "index"] * 3 + ["pages"]
+    assert admission._waiting == []
+
+
+@pytest.mark.asyncio
+async def test_a_kind_that_asks_again_at_once_does_not_pass_one_that_waits():
+    admission, order = PreemptibleAdmission(), []
+
+    async def worker(kind):
+        for _ in range(3):
+            await take_turn(admission, kind, order)
+
+    await finish(worker("pages"), worker("index"))
+    assert order == ["pages", "index"] * 3
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_asks_again_at_once_does_not_pass_another_of_its_kind():
+    admission, order = PreemptibleAdmission(), []
+
+    async def worker(name):
+        for _ in range(3):
+            await admission.wait_turn("pages")
+            async with admission.background():
+                order.append(name)
+                await asyncio.sleep(0)
+
+    await finish(worker("first"), worker("second"))
+    assert order == ["first", "second"] * 3
+
+
+@pytest.mark.asyncio
+async def test_people_go_before_every_background_turn():
+    admission, order = PreemptibleAdmission(), []
+    await admission.acquire()
+    job = asyncio.create_task(take_turn(admission, "memory", order))
+    await settle()
+    person = asyncio.create_task(admission.acquire())
+    await settle()
+    admission.release()
+    await person
+    await settle()
+    assert order == []
+    admission.release()
+    await finish(job)
+    assert order == ["memory"]
+
+
+@pytest.mark.asyncio
+async def test_a_kind_that_is_always_preempted_does_not_hold_the_others_back():
+    admission, order = PreemptibleAdmission(), []
+
+    async def pages():
+        while True:
+            with contextlib.suppress(AdmissionPreempted):
+                await take_turn(admission, "pages", order, hold=30)
+
+    reader = asyncio.create_task(pages())
+    await settle()
+    index = asyncio.create_task(take_turn(admission, "index", order))
+    await settle()
+    assert order == ["pages"]
+    async with admission:
+        pass
+    await finish(index)
+    await settle()
+    assert order == ["pages", "index", "pages"]
+    reader.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_is_let_go_keeps_its_place():
+    """An index job yields to a memory job that rests; that must not cost it its turn."""
+    admission, order = PreemptibleAdmission(), []
+    await take_turn(admission, "index", order)
+    await take_turn(admission, "pages", order)
+    for _ in range(2):
+        await admission.wait_turn("index")
+    await admission.acquire()
+    tasks = [
+        asyncio.create_task(take_turn(admission, kind, order))
+        for kind in ("pages", "index")
+    ]
+    await settle()
+    admission.release()
+    await finish(*tasks)
+    assert order == ["index", "pages", "index", "pages"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_waiter_lets_the_next_kind_go():
+    admission, order = PreemptibleAdmission(), []
+    await take_turn(admission, "pages", order)
+    await admission.acquire()
+    pages = asyncio.create_task(take_turn(admission, "pages", order))
+    await settle()
+    index = asyncio.create_task(take_turn(admission, "index", order))
+    await settle()
+    # Both wake; the page task looks first and still sees the index job, whose turn it is.
+    admission.release()
+    index.cancel()
+    await finish(pages)
+    with pytest.raises(asyncio.CancelledError):
+        await index
+    assert order == ["pages", "pages"]
+    assert admission._waiting == []
+
+
+@pytest.mark.asyncio
+async def test_a_task_cancelled_during_its_turn_lets_the_next_kind_go():
+    admission, order = PreemptibleAdmission(), []
+    index = asyncio.create_task(take_turn(admission, "index", order, hold=30))
+    await settle()
+    pages = asyncio.create_task(take_turn(admission, "pages", order))
+    await settle()
+    index.cancel()
+    await finish(pages)
+    assert index.cancelled() and order == ["index", "pages"]
+
+
+@pytest.mark.asyncio
+async def test_a_pause_refuses_turns_without_spinning_or_using_them_up(monkeypatch):
+    monkeypatch.setattr(service, "PAUSED_WAIT_SECONDS", 0.05)
+    admission, order, asked = PreemptibleAdmission(), [], []
+    await take_turn(admission, "index", order)
+    await take_turn(admission, "pages", order)
+    state = [object()]
+
+    def gate():
+        # Without a wait the loop would never end: stop the pause so the test can fail.
+        asked.append(1)
+        return state[0] if len(asked) < 1000 else None
+
+    admission.pause_gate = gate
+    served = dict(admission._served)
+    tasks = [
+        asyncio.create_task(take_turn(admission, kind, order))
+        for kind in ("pages", "index", "memory")
+    ]
+    await asyncio.sleep(0.22)
+    # Three tasks, each asking about once in 50 ms.
+    assert 3 <= len(asked) <= 18
+    assert order == ["index", "pages"] and admission._served == served
+    state[0] = None
+    await finish(*tasks)
+    assert sorted(order[2:]) == ["index", "memory", "pages"]
+
+
+# --- when people last used CORE -------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_last_foreground_is_the_time_of_the_last_foreground_release():
+    admission, loop = PreemptibleAdmission(), asyncio.get_running_loop()
+    # Nobody used CORE yet: any quiet time is already over.
+    assert loop.time() - admission.last_foreground > 1e9
+    began = loop.time()
+    async with admission:
+        assert admission.last_foreground < began
+        await asyncio.sleep(0.02)
+    ended = admission.last_foreground
+    assert began + 0.01 < ended <= loop.time()
+    await asyncio.sleep(0.02)
+    await places(admission, [])
+    admission.release()
+    assert admission.last_foreground > ended
+
+
+def test_a_release_outside_the_event_loop_is_noted_too():
+    admission = PreemptibleAdmission()
+    asyncio.run(admission.acquire())
+    admission.release()
+    assert admission.last_foreground > 0 and not admission.locked()
+
+
+@pytest.mark.asyncio
+async def test_last_foreground_ignores_background_work_even_when_preempted():
+    admission, order = PreemptibleAdmission(), []
+    await take_turn(admission, "pages", order)
+    assert admission.last_foreground == float("-inf")
+    job = asyncio.create_task(take_turn(admission, "pages", order, hold=30))
+    await settle()
+    await admission.acquire()
+    with pytest.raises(AdmissionPreempted):
+        await job
+    # The person still holds the slot; only the release counts.
+    assert admission.last_foreground == float("-inf")
+    admission.release()
+    assert admission.last_foreground > float("-inf")
 
 
 # --- waiting with a place in the queue ------------------------------------------------------------
@@ -325,7 +571,7 @@ async def test_each_waiting_turn_sees_its_place_change_until_its_turn():
     await two
     assert second == [2, 1, 0] and admission.locked()
     admission.release()
-    assert not admission._lock.locked() and admission._queue == []
+    assert not admission.in_use() and admission._queue == []
 
 
 @pytest.mark.asyncio
@@ -401,7 +647,7 @@ async def test_a_cancelled_wait_gives_its_place_back():
     admission.release()
     await other
     admission.release()
-    assert not admission._lock.locked() and admission._queue == []
+    assert not admission.in_use() and admission._queue == []
 
 
 @pytest.mark.asyncio
@@ -439,7 +685,7 @@ async def test_a_reader_that_leaves_on_its_turn_frame_gives_the_slot_back():
     assert admission.locked()
     await waiting.aclose()
     await settle()
-    assert not admission._lock.locked()
+    assert not admission.in_use()
 
 
 @pytest.mark.asyncio
@@ -457,4 +703,96 @@ async def test_a_pause_reaches_a_turn_in_the_queue():
     # And one that asks during the pause is refused at once, with no place.
     with pytest.raises(CorePausedError):
         await places(admission, [])
-    assert seen == [1] and not admission._lock.locked()
+    assert seen == [1] and not admission.in_use()
+
+
+# --- standing aside between two parts of a long turn -------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_standing_aside_does_nothing_while_nobody_waits():
+    admission = PreemptibleAdmission()
+    await admission.acquire()
+    assert not admission.waited_for
+    assert [ahead async for ahead in admission.aside(1, 1)] == []
+    assert admission.last_foreground == float("-inf")
+    admission.release()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_stands_aside_lets_those_who_wait_go_first():
+    """Background work stays out the whole time: the turn waits like everybody else."""
+    admission, order = PreemptibleAdmission(), []
+
+    async def other(name):
+        async with admission:
+            order.append(name)
+            await asyncio.sleep(0)
+
+    async def reading():
+        await admission.wait_turn("pages")
+        async with admission.background():
+            order.append("background")
+
+    await admission.acquire()
+    pages = asyncio.create_task(reading())
+    tasks = [asyncio.create_task(other(name)) for name in "ab"]
+    await settle()
+    assert admission.waited_for
+    seen = [ahead async for ahead in admission.aside(1, 1)]
+    order.append("turn")
+    assert seen == [2, 1, 0] and admission.locked()
+    await asyncio.gather(*tasks)
+    await settle()
+    assert order == ["a", "b", "turn"]
+    admission.release()
+    await pages
+    assert order[-1] == "background"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["stop", "timeout", "pause", "closed"])
+async def test_a_turn_that_ends_while_aside_holds_nothing(end):
+    """The one who went first keeps the slot, and no place is left behind."""
+    admission, gate = PreemptibleAdmission(), asyncio.Event()
+    state = [None]
+    admission.pause_gate = lambda: state[0]
+
+    async def other():
+        async with admission:
+            await gate.wait()
+
+    async def turn(seconds):
+        async for _ in admission.aside(seconds, 0.01):
+            if end == "closed":
+                return
+
+    await admission.acquire()
+    first = asyncio.create_task(other())
+    await settle()
+    places = turn(0.03 if end == "timeout" else 30)
+    task = asyncio.create_task(places)
+    await settle()
+    if end == "stop":
+        task.cancel()
+    if end == "pause":
+        state[0] = object()
+    expected = dict(
+        stop=asyncio.CancelledError, timeout=TimeoutError, pause=CorePausedError
+    )
+    async with asyncio.timeout(5):
+        with (
+            pytest.raises(expected[end])
+            if end in expected
+            else contextlib.nullcontext()
+        ):
+            await task
+    await settle()
+    assert admission.locked() and not admission.waited_for and not first.done()
+    state[0] = None
+    gate.set()
+    await first
+    assert not admission.locked()
+    async with asyncio.timeout(1):
+        await admission.acquire()
+    admission.release()

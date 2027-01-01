@@ -24,7 +24,10 @@ from apps.api.runtime.presets import (
     get_preset,
 )
 from apps.api.services.llama_gateway import GatewayError, LlamaGateway
+from apps.harness import turn_clock
 from apps.harness.compact import CompactSummarizer
+from apps.harness.core_pool import working
+from apps.harness.recall import is_recalled
 from apps.harness.summarizer import GatewaySummarizer
 from src.application.services import capabilities, compact_summary
 from src.application.services.context_files import is_file
@@ -59,6 +62,34 @@ from src.application.ports.inference import InferenceFailure
 from src.infrastructure.inference.core_request_seal import seal_payload
 
 LOGGER = logging.getLogger(__name__)
+
+
+class KeptReply(httpx.AsyncBaseTransport):
+    """Pass requests on and keep the last reply, a completion: the gateway drops a cut one."""
+
+    def __init__(self, inner):
+        """Send through ``inner``, or as a client without a transport does."""
+        self.inner = inner or httpx.AsyncHTTPTransport(trust_env=False)
+        self.reply = None
+
+    async def handle_async_request(self, request):
+        """Pass one request on."""
+        self.reply = await self.inner.handle_async_request(request)
+        await self.reply.aread()
+        return self.reply
+
+    async def aclose(self):
+        """Close what sends."""
+        await self.inner.aclose()
+
+    def cut_text(self):
+        """The text of a completion that reached its output limit, or None."""
+        try:
+            (choice,) = self.reply.json()["choices"]
+            text = choice["message"]["content"]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return None
+        return text if choice.get("finish_reason") == "length" else None
 
 
 class IncompleteCompletion(GatewayError):
@@ -197,27 +228,30 @@ def over_context(response):
 
 
 def log_thinking(message, timings, plan):
-    """Log how much of a finite thinking budget was used; sizes only, never the text.
+    """Log how much of a finite thinking budget was used; True when all of it was.
 
+    Sizes only, never the text.
     CORE reports only the whole output (``predicted_n``), so the thinking gets the share its
     text has. Without that text or that number there is nothing to estimate and no line.
     """
     thought = message.get("reasoning_content") if isinstance(message, dict) else None
     total, budget = timings_fields(timings)[3], plan.reasoning_budget
     if not plan.thinking or not budget or budget < 0 or total <= 0:
-        return
+        return False
     if not isinstance(thought, str) or not thought:
-        return
+        return False
     size = len(thought.encode("utf-8", "replace"))
     rest = len(str(message.get("content") or "").encode("utf-8", "replace"))
     used = round(total * size / (size + rest))
+    cut = used >= budget * BUDGET_USED_SHARE
     LOGGER.info(
         "product_agent_call_thinking preset=%s estimated_tokens=%d budget=%d used_up=%d",
         plan.preset.value,
         used,
         budget,
-        used >= budget * BUDGET_USED_SHARE,
+        cut,
     )
+    return cut
 
 
 def verify_stream_completion(finish_reason, parts):
@@ -387,8 +421,9 @@ DOCUMENT_CREATE_TOOLS = frozenset(
 MAX_ATTACHMENTS = 10
 # Tool results and earlier pictures always have these places beside the files.
 RESULT_SLOTS = 4
-# Evidence blocks of one request: the files, those places and the block of earlier files.
-EVIDENCE_SLOTS = MAX_ATTACHMENTS + RESULT_SLOTS + 1
+# Evidence blocks of one request: the files, those places, the exact words of earlier turns or
+# conversations (ADR-255) and the block of earlier files.
+EVIDENCE_SLOTS = MAX_ATTACHMENTS + RESULT_SLOTS + 2
 
 
 def timings_fields(timings):
@@ -623,6 +658,11 @@ class ProductInference:
                 code="tool_evidence_omitted",
                 status_code=422,
             )
+        if any(
+            is_recalled(evidence[row["index"]]) for row in report["included_evidence"]
+        ):
+            # The route names these conversations under the answer (ADR-255).
+            report["recalled"] = True
         report["preset_selected"] = selected.value
         report["model_id"] = config["model_id"]
         return gateway, fitted, report
@@ -899,6 +939,7 @@ class ProductInference:
     async def complete(self, messages, **options):
         """Return one verified gateway completion together with a redacted context report."""
         require_current_binding()
+        turn_clock.stepped()
         contract_name = options.get("output_contract", "text")
         # Only a text answer carries the Aevra identity; the structured source and review
         # contracts were measured (HAR-008) with the decision policy and keep its bytes.
@@ -985,11 +1026,17 @@ class ProductInference:
                 report["preset_selected"],
             )
             return result, report
-        result = await gateway.complete(
-            fitted,
-            preset=report["preset_selected"],
-            max_tokens=options.get("max_tokens"),
-        )
+        kept = gateway.transport = KeptReply(gateway.transport)
+        try:
+            result = await gateway.complete(
+                fitted,
+                preset=report["preset_selected"],
+                max_tokens=options.get("max_tokens"),
+            )
+        except GatewayError as error:
+            if not (kept.cut_text() or "").strip():
+                raise
+            raise IncompleteCompletion("INCOMPLETE", kept.cut_text()) from error
         LOGGER.info("product_inference_completed preset=%s", report["preset_selected"])
         if report.get("result_left_out"):
             result["choices"][0]["message"]["content"] += RESULT_LEFT_OUT_ANSWER
@@ -1020,6 +1067,7 @@ class ProductInference:
         less_earlier=False,
         earlier_seen=None,
         turn_rows=None,
+        answer_tokens=None,
         **_,
     ):
         """One agent step at the harness_agent seal site (ADR-212 §5.1).
@@ -1050,9 +1098,14 @@ class ProductInference:
         is. It is the last item of ``evidence`` and never one of ``unread_evidence``.
         ``same_as`` sends the very same texts; with ``less_earlier`` the block of earlier
         files may shrink further there. ``earlier_seen`` is a dict of the caller: a reply
-        leaves in it how much of each earlier file it had to read ("shown").
+        leaves in it how much of each earlier file it had to read ("shown") and whether it
+        read the exact words of earlier conversations ("recalled").
+
+        ``answer_tokens`` is the output limit of a level that has none of its own (Unlimited),
+        in place of the call plan's.
         """
         require_current_binding()
+        turn_clock.stepped()
         extra = {}
         if compact is not None:
             extra["compact"] = compact
@@ -1097,6 +1150,7 @@ class ProductInference:
             if is_earlier_files(raw)
             for _ in shown_parts(raw)
         ]
+        had_recalled = any(is_recalled(raw) for raw in evidence)
         if same_as is not None and "sent_evidence" in same_as:
             evidence, unread = same_as["sent_evidence"], set()
         evidence = list(evidence)
@@ -1150,7 +1204,7 @@ class ProductInference:
                 if fitted == refused:
                     continue
                 sent = await self.send_step(
-                    gateway, fitted, report, tools, max_output_tokens
+                    gateway, fitted, report, tools, max_output_tokens, answer_tokens
                 )
                 if sent is None:
                     refused = fitted
@@ -1176,6 +1230,11 @@ class ProductInference:
                     del evidence[earlier], names[earlier]
                     earlier = None
                     LOGGER.info("product_agent_call_earlier_files_left_out")
+                    continue
+                if same_as is None and evidence and is_recalled(evidence[-1]):
+                    # So does it without the words of earlier conversations (ADR-255).
+                    del evidence[-1], names[-1]
+                    LOGGER.info("product_agent_call_recalled_left_out")
                     continue
                 if not lost - unread and overflow and files and squeezes < 2:
                     # CORE has no room for so much of the files: a shorter start of each.
@@ -1233,7 +1292,7 @@ class ProductInference:
             if status != "ERROR" and result.get("choices")
             else {}
         )
-        log_thinking(
+        report["thinking_cut"] = log_thinking(
             message, result.get("timings") if isinstance(result, dict) else None, plan
         )
         cut = False
@@ -1292,11 +1351,16 @@ class ProductInference:
         if unseen and not report.get("earlier_shown"):
             # The block was left out: whoever reads the report must not think it was whole.
             report["earlier_shown"] = unseen
-        if earlier_seen is not None and unseen and (text.strip() or calls):
-            earlier_seen["shown"] = report["earlier_shown"]
+        if earlier_seen is not None and (text.strip() or calls):
+            if unseen:
+                earlier_seen["shown"] = report["earlier_shown"]
+            if had_recalled:
+                earlier_seen["recalled"] = "recalled" in report
         return text, calls, report
 
-    async def send_step(self, gateway, fitted, report, tools, max_output_tokens):
+    async def send_step(
+        self, gateway, fitted, report, tools, max_output_tokens, answer_tokens=None
+    ):
         """Send one composed agent step; None when CORE says the prompt is too long.
 
         Returns (reply, plan, whether the window rather than a limit cut its tool call).
@@ -1308,6 +1372,13 @@ class ProductInference:
         )
         payload = build_generation_params(plan)
         limits = (get_preset(plan.preset).max_output, max_output_tokens)
+        if answer_tokens is not None:
+            free = calculate_budget(
+                preset="unlimited", input_tokens=report["input_tokens"]
+            )
+            room = min(answer_tokens, free.max_tokens)
+            payload["max_tokens"] = max(payload["max_tokens"], room)
+            limits = (max_output_tokens,)
         wanted = min((limit for limit in limits if limit is not None), default=None)
         if max_output_tokens is not None and max_output_tokens < payload["max_tokens"]:
             payload["max_tokens"] = max_output_tokens
@@ -1338,8 +1409,9 @@ class ProductInference:
                 raise GatewayError("invalid_response") from None
 
     async def think_answer(self, messages, *, preset, report, **options):
-        """The final answer written again with thinking, or "" when the level gives none.
+        """(the final answer written again with thinking, whether its thought was cut).
 
+        The answer is "" when the level gives none.
         ``messages`` and ``options`` are those of the step that wrote the first answer and
         ``report`` is its report. No tool is offered (ADR-250). A level that would drop part
         of that context is passed over for the next smaller one. The block of earlier files
@@ -1353,7 +1425,7 @@ class ProductInference:
         tries = itertools.product(THINKING_LEVELS.get(preset, ()), forms)
         for level, (same_as, less_earlier) in tries:
             try:
-                text, _, _ = await self.agent_call(
+                text, _, thought = await self.agent_call(
                     messages,
                     tools=[],
                     thinking=True,
@@ -1362,7 +1434,7 @@ class ProductInference:
                     less_earlier=less_earlier,
                     **options,
                 )
-                return text
+                return text, thought["thinking_cut"]
             except ContextDoesNotFit:
                 reason = "trimmed"
             except InferenceFailure as error:
@@ -1372,7 +1444,7 @@ class ProductInference:
             LOGGER.info(
                 "product_thinking_answer_no_room preset=%s reason=%s", level, reason
             )
-        return ""
+        return "", False
 
     async def plan(
         self,
@@ -1409,6 +1481,7 @@ class ProductInference:
         ones in its place, for a caller that must know a close decision from a clear one.
         """
         require_current_binding()
+        turn_clock.asked()
         extra = {}
         if compact is not None:
             extra["compact"] = compact
@@ -1510,17 +1583,25 @@ class ProductInference:
         options, emits a context event first, forwards only text/reasoning/finish fields and
         the final usage, and scales its limits with the granted output. ``deadline`` (loop
         time) bounds the whole request; otherwise preparation gets 120 s and the upstream
-        stream its preset-scaled time. No timeout scope ever spans a yield.
+        stream its preset-scaled time, both without the wait for room in the memory of CORE.
+        No timeout scope ever spans a yield.
         """
         require_current_binding()
+        turn_clock.stepped()
         options.setdefault("preset", "fast")
         if product:
             # Per-category accounting of the exact answer request (ADR-208 §4.4.4).
             options["usage"] = {"request": "answer"}
             options["dropped"] = True
-        loop = asyncio.get_running_loop()
+
+        def clock(seconds):
+            """The bound of one part of the request."""
+            if deadline is None:
+                return working(seconds)
+            return asyncio.timeout_at(deadline)
+
         try:
-            async with asyncio.timeout_at(deadline or loop.time() + 120):
+            async with clock(120):
                 gateway, fitted, report = await self.prepare_answer(
                     messages,
                     max_tokens=max_tokens,
@@ -1543,8 +1624,6 @@ class ProductInference:
                 status_code=422,
             ) from None
         byte_limit, seconds = stream_limits(plan, product)
-        if deadline is None:
-            deadline = loop.time() + seconds
         payload = build_generation_params(plan)
         payload.update(model=gateway.model_id, messages=fitted, stream=True)
         if product:
@@ -1570,10 +1649,16 @@ class ProductInference:
                     omitted_evidence=[
                         dict(index=entry["index"], reason=entry["reason"])
                         for entry in report.get("omitted_evidence", [])
+                        # The client counts what is left out as files that were not read.
+                        if not is_recalled(options["evidence"][entry["index"]])
                     ],
                     **shortened_frame(report),
                     # For the chat route, which tells the client in its own form.
-                    **{k: report[k] for k in ("earlier_shown",) if k in report},
+                    **{
+                        k: report[k]
+                        for k in ("earlier_shown", "recalled")
+                        if k in report
+                    },
                     skill_sha256=report.get("skill_sha256"),
                     archive_id=(receipt.get("archive") or {}).get("id"),
                     usage=report.get("usage"),
@@ -1594,7 +1679,7 @@ class ProductInference:
                 )
             )
             try:
-                async with asyncio.timeout_at(deadline):
+                async with clock(seconds) as bound:
                     response = await stack.enter_async_context(
                         client.stream("POST", "/v1/chat/completions", json=payload)
                     )
@@ -1603,7 +1688,7 @@ class ProductInference:
             response.raise_for_status()
             finish, parts, timings = None, [], None
             lines = await stack.enter_async_context(
-                contextlib.aclosing(sse_lines(response, deadline, byte_limit))
+                contextlib.aclosing(sse_lines(response, bound.when(), byte_limit))
             )
             async for line in lines:
                 total += len(line.encode()) + 1

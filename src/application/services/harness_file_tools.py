@@ -19,6 +19,15 @@ from uuid import UUID
 from apps.harness import chat_tools
 from src.application.services.agent_loop import COMPACT_EVIDENCE_BYTES
 from src.application.services.file_storage_policy import StoragePolicyError
+from src.application.services.page_text import (
+    READ,
+    UNREAD,
+    SavedPages,
+    picture_title,
+    read_lines,
+    section_place,
+    unread_lines,
+)
 
 # The agent loop frames every result and keeps at most COMPACT_EVIDENCE_BYTES of it, cutting
 # the middle of anything longer. A file result must fit inside that frame whole, so its own
@@ -171,7 +180,8 @@ def _bounded(text: str, limit: int = MAX_OUTPUT_BYTES) -> tuple[str, bool]:
 def _unread_note(pages, done="chưa đọc"):
     """Name the PDF pages without a usable text layer; "" when there are none.
 
-    The extractor returns text only, so a blank page cannot be told from a scan.
+    These are the pages of a file, or a part of it, that nobody has examined yet: the extractor
+    returns text only, so a blank page cannot be told from a scan. page_text tells of all others.
     """
     from apps.harness.attachments import page_list
 
@@ -182,6 +192,22 @@ def _unread_note(pages, done="chưa đọc"):
         "có thể là bản quét, ảnh hoặc trang trắng: "
         f"công cụ này {done} chữ trong ảnh ở các trang đó.]"
     )
+
+
+def _saved_lines(saved, searched=False):
+    """What page_text tells of a whole file: the pages read from a picture and those not read."""
+    if saved is None:
+        return []
+    return [*read_lines(saved), *unread_lines(saved, searched=searched)]
+
+
+def _read_pictures(saved, suffix, number, name):
+    """The part of an outline entry that counts the read pictures of its section, or ""."""
+    if saved is None:
+        return ""
+    found = saved.at(section_place(suffix, number, name))
+    count = sum(saved.state(picture) == READ for picture in found)
+    return f", {count} hình đã đọc" if count else ""
 
 
 def _snippet(text, haystack, found, fold, head, tail, fence=""):
@@ -302,12 +328,25 @@ def fitting_lines(found, room, most):
 
 
 class HarnessFileTools:
-    """Read and inspect one authenticated owner's kept files."""
+    """Read and inspect one authenticated owner's kept files.
 
-    def __init__(self, store, owner):
-        self.store, self.owner = store, owner
+    ``ask(row, numbers)`` is told, in the thread of the read, which scanned pages or pictures it
+    missed; ``numbers`` is None for a file whose pages nobody has examined.
+    """
+
+    def __init__(self, store, owner, ask=None):
+        self.store, self.owner, self.ask = store, owner, ask
         self._read_lines = {}
         self._continued = {}
+
+    def _saved(self, row):
+        """What is saved of the scanned pages or pictures of a file, or None."""
+        return SavedPages.of(self.store, self.owner, row["sha256"])
+
+    def _ask(self, row, missing):
+        """Pass on what a read missed, if anything and if somebody listens."""
+        if self.ask is not None and (missing is None or missing):
+            self.ask(row, missing)
 
     def _resolve(self, reference: str | UUID):
         if not isinstance(reference, (str, UUID)):
@@ -326,10 +365,7 @@ class HarnessFileTools:
         return kind, row
 
     def _read(self, kind, row, start: int, end: int | None):
-        suffix = row["name"].rsplit(".", 1)[-1].lower()
         try:
-            if suffix in ("xlsx", "pptx"):
-                return self._read_sections(kind, row, suffix, start, end)
             return chat_tools.read_stored(
                 self.store, self.owner, kind, row, start, end, BODY_BYTES
             )
@@ -340,38 +376,6 @@ class HarnessFileTools:
             raise FileToolError(error.code, error.status_code) from None
         except Exception:
             raise FileToolError("file_read_failed", 502) from None
-
-    def _read_sections(self, kind, row, suffix, start, end):
-        """Read whole sheets or slides and report whether the last shown one was cut partway."""
-        from apps.harness import office_text
-        from apps.harness.attachments import SOURCE_POLICY, office_reader
-        from src.infrastructure.file_verifier import verify_file
-
-        _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
-        with stream:
-            verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
-            stream.seek(0)
-            # ADR-222 §12.6: hidden text is fenced as in attachments.
-            reader, render = office_reader(suffix)
-            view = reader(stream)
-            sections = render(view)
-        selected = [
-            section
-            for section in sections
-            if section[0] >= start and (end is None or section[0] <= end)
-        ]
-        body, included, truncated, partial = office_text.fit_sections_detail(
-            suffix, selected, BODY_BYTES
-        )
-        return dict(
-            body=body,
-            included=included,
-            total=len(sections),
-            last_content=office_text.last_content(selected),
-            truncated=truncated,
-            partial=partial,
-            pictures=office_text.picture_total(view),
-        )
 
     def read_range(
         self,
@@ -402,10 +406,13 @@ class HarnessFileTools:
             # as for /read, not an unavailable extractor.
             raise FileToolError("file_range_invalid")
         result = self._read(kind, row, start, end)
+        self._ask(row, result.get("missing", []))
+        notes = result.get("notes") or []
         body, cut = _bounded(result["body"], BODY_BYTES)
         included = list(result.get("included") or ())
         total = result.get("total")
-        if not included and type(total) is int and start > total:
+        # A document of nothing but unread pictures has no line, and its notes say why.
+        if not included and type(total) is int and start > max(total, bool(notes)):
             raise FileToolError("file_range_invalid")
         truncated = bool(result.get("truncated")) or cut
         continuation = None
@@ -442,6 +449,7 @@ class HarnessFileTools:
             # A range of picture-only slides or empty sheets: say so instead of an empty body.
             body = f"[Không có chữ trong {unit} {start}-{end or total or start}.]"
         body += _unread_note(result.get("unread"))
+        body += "".join(f"\n{line}" for line in notes)
         if result.get("pictures"):
             from apps.harness.office_text import picture_note
 
@@ -471,7 +479,12 @@ class HarnessFileTools:
             if truncated:
                 # ``note`` stands for a last unit that was cut partway.
                 last = included[-1] - (note is not None) if included else 0
-            whole = last >= start and not result.get("long_line")
+            if suffix == "pdf" and result.get("missing"):
+                # A scan that is still to be read was not given.
+                last = min(last, result["missing"][0] - 1)
+            whole = last >= start and not (
+                result.get("long_line") or result.get("part")
+            )
             covered = (start, last) if whole else None
         return FileToolResult(
             _evidence(body),
@@ -493,34 +506,41 @@ class HarnessFileTools:
     def outline(self, reference: str | UUID) -> FileToolResult:
         kind, row = self._resolve(reference)
         suffix = row["name"].rsplit(".", 1)[-1].lower()
+        saved, part = self._saved(row), ""
         try:
             _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
             with stream:
                 from src.infrastructure.file_verifier import verify_file
-                from apps.harness.attachments import (
-                    OFFICE_READERS,
-                    SOURCE_POLICY,
-                    office_reader,
-                )
+                from src.infrastructure.office_first_part import long_file_passes
+                from apps.harness.attachments import OFFICE_READERS, SOURCE_POLICY
 
-                verify_file(
-                    stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True
-                )
+                with long_file_passes(suffix):
+                    verify_file(
+                        stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True
+                    )
                 stream.seek(0)
                 # entries: (unit number, listing line); the listing stops early when the
                 # scan or the item cap stopped before the end of the file.
                 more = False
                 if suffix in OFFICE_READERS:
-                    reader, render = office_reader(suffix)
-                    sections = render(reader(stream))
+                    # Without the saved text, which would count as lines of the document.
+                    sections, pictures, part = chat_tools.office_view(stream, suffix)
+                    if saved is None and pictures:
+                        self._ask(row, None)
                     entries = [
-                        (number, f"{number}: {name or 'section'} ({len(lines)} lines)")
+                        (
+                            number,
+                            f"{number}: {name or 'section'} ({len(lines)} lines"
+                            f"{_read_pictures(saved, suffix, number, name)})",
+                        )
                         for number, name, lines in sections[:MAX_OUTLINE_ITEMS]
                     ]
                     unit, total = "mục", len(sections)
                     more = len(sections) > MAX_OUTLINE_ITEMS
                 else:
                     unit = "page" if suffix == "pdf" else "line"
+                    if saved is None and suffix == "pdf":
+                        self._ask(row, None)
                     result = (
                         chat_tools.read_pdf(
                             stream, 1, None, OUTLINE_SCAN_BYTES, SOURCE_POLICY
@@ -543,7 +563,9 @@ class HarnessFileTools:
         except Exception:
             raise FileToolError("file_outline_failed", 502) from None
         # Whole entries only, within the output bound; the note names the last one shown.
-        kept, used = [], 0
+        notes = f"\n[{part}]" if part else ""
+        notes += "".join(f"\n{line}" for line in _saved_lines(saved))
+        kept, used = [], len(notes.encode("utf-8"))
         for number, line in entries:
             cost = len(line.encode("utf-8")) + 1
             if used + cost > MAX_OUTPUT_BYTES - NOTE_RESERVE:
@@ -552,8 +574,8 @@ class HarnessFileTools:
             kept.append((number, line))
             used += cost
         text = "\n".join(line for _, line in kept)
-        truncated = bool(more)
-        if truncated:
+        truncated = bool(more or part)
+        if more:
             # Never a silent cut: say how far the listing goes and how to read further.
             shown = kept[-1][0] if kept else 0
             size = f" trên tổng {total}" if total is not None else ""
@@ -561,6 +583,7 @@ class HarnessFileTools:
                 f"\n[Danh sách chỉ đến {unit} {shown}{size}; "
                 "đọc phần sau bằng file.read_range.]"
             )
+        text += notes
         citation = FileCitation(UUID(row["id"]), row["name"], "outline", row["sha256"])
         return FileToolResult(_evidence(text), (citation,), truncated=truncated)
 
@@ -573,10 +596,10 @@ class HarnessFileTools:
         from apps.harness.attachments import (
             OFFICE_READERS,
             SOURCE_POLICY,
-            office_reader,
         )
         from apps.harness.office_text import FENCE
         from src.infrastructure.file_verifier import verify_file
+        from src.infrastructure.office_first_part import long_file_passes
 
         kind, row = self._resolve(reference)
         key = (kind, row["id"], row["sha256"])
@@ -610,13 +633,14 @@ class HarnessFileTools:
                     lines.append((number, heading, piece))
                 opening = False
 
-        left = False
+        left, saved = False, self._saved(row)
         try:
             _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
             with stream:
-                verify_file(
-                    stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True
-                )
+                with long_file_passes(suffix):
+                    verify_file(
+                        stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True
+                    )
                 stream.seek(0)
                 if suffix == "pdf":
 
@@ -624,12 +648,18 @@ class HarnessFileTools:
                         add(number, f"--- Trang {number} ---", text)
 
                     left, _ = self._scan_pdf(
-                        stream, page, SOURCE_POLICY, blank=partial(page, "page")
+                        stream, page, SOURCE_POLICY, saved, blank=partial(page, "page")
                     )
+                    self._ask(row, None if saved is None else saved.waiting)
                 elif suffix in OFFICE_READERS:
                     # ADR-222 §12.6: hidden text is fenced as in attachments.
-                    reader, render = office_reader(suffix)
-                    sections = render(reader(stream))
+                    sections, pictures, left = chat_tools.office_view(
+                        stream, suffix, saved
+                    )
+                    if saved is not None:
+                        self._ask(row, saved.waiting)
+                    elif pictures:
+                        self._ask(row, None)
                     if suffix == "docx":
                         texts = [text for text in sections[0][2] if text.strip()]
                         for number, text in enumerate(texts, 1):
@@ -657,7 +687,8 @@ class HarnessFileTools:
         except Exception:
             raise FileToolError("file_read_failed", 502) from None
         units = max(units, lines[-1][0] if lines else 0)
-        self._read_lines[key] = (unit, lines, units, left or size > MAX_FILE_TEXT)
+        left = bool(left) or size > MAX_FILE_TEXT
+        self._read_lines[key] = (unit, lines, units, left)
         self._continued[key[1]] = continued
         return (row, *self._read_lines[key])
 
@@ -925,15 +956,12 @@ class HarnessFileTools:
 
         A line matches when it holds the word of one of ``found`` (``WordLines``), and each of
         them receives its lines. Returns the total match count, whether the scan stopped before
-        the end and the PDF pages without a usable text layer. A line counts once however often
-        it matches.
+        the end, the PDF pages without a usable text layer that nobody has examined, and what is
+        saved of the others (SavedPages or None). A line counts once however often it matches.
         """
-        from apps.harness.attachments import (
-            OFFICE_READERS,
-            SOURCE_POLICY,
-            office_reader,
-        )
+        from apps.harness.attachments import OFFICE_READERS, SOURCE_POLICY
         from src.infrastructure.file_verifier import verify_file
+        from src.infrastructure.office_first_part import long_file_passes
 
         from apps.harness.office_text import FENCE
 
@@ -961,36 +989,53 @@ class HarnessFileTools:
         def visit(unit, number, line):
             match(unit, number, "", line, True, True)
 
+        saved = self._saved(row)
         _, stream = self.store.open(self.owner, UUID(row["id"]), kind)
         with stream:
-            verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
+            with long_file_passes(suffix):
+                verify_file(
+                    stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True
+                )
             stream.seek(0)
             if suffix == "pdf":
-                partial, unread = self._scan_pdf(stream, visit, SOURCE_POLICY)
-                return total, partial, unread
+                partial, unread = self._scan_pdf(stream, visit, SOURCE_POLICY, saved)
+                self._ask(row, None if saved is None else saved.waiting)
+                return total, partial, unread, saved
             if suffix in OFFICE_READERS:
-                reader, render = office_reader(suffix)
                 fence = FENCE
-                sections = render(reader(stream))
+                sections, pictures, part = chat_tools.office_view(stream, suffix, saved)
+                if saved is not None:
+                    self._ask(row, saved.waiting)
+                elif pictures:
+                    self._ask(row, None)
+                titles = (
+                    {picture_title(n) for n in saved.numbers(READ)} if saved else ()
+                )
+
+                def visit_line(unit, number, line):
+                    """Match one line of the file, not one the host put above a picture."""
+                    if line.removeprefix(FENCE) not in titles:
+                        visit(unit, number, line)
+
                 if suffix == "docx":
                     lines = [line for line in sections[0][2] if line.strip()]
                     for number, line in enumerate(lines, 1):
-                        visit("line", number, line)
+                        visit_line("line", number, line)
                 else:
                     unit = NATURAL_UNITS[suffix]
                     for number, _, lines in sections:
                         for line in lines:
-                            visit(unit, number, line)
-                return total, False, []
+                            visit_line(unit, number, line)
+                return total, bool(part), [], saved
             _scan_text_lines(stream, match, max(len(item.word) for item in found))
-        return total, False, []
+        return total, False, [], None
 
     @staticmethod
-    def _scan_pdf(stream, visit, policy, blank=None):
+    def _scan_pdf(stream, visit, policy, saved, blank=None):
         """Feed every page line to visit in bounded passes.
 
-        Returns whether pages were left and which pages have no usable text layer. ``blank``
-        is told the number of each page that has no text.
+        Returns whether pages were left and which pages, of those ``saved`` knows nothing of,
+        have no usable text layer. ``blank`` is told the number of each page that has no text.
         """
         from apps.harness.attachments import is_scanned
         from src.infrastructure.pdf_extractor import (
@@ -999,6 +1044,7 @@ class HarnessFileTools:
         )
 
         first, count, unread = 1, None, []
+        known = 0 if saved is None else saved.record["surveyed"]
         for _ in range(MAX_PDF_PASSES):
             stream.seek(0)
             pages, count = extract_pdf_range(
@@ -1008,13 +1054,19 @@ class HarnessFileTools:
                 text_budget=MAX_PREFIX_TEXT_BYTES,
             )
             for page in pages:
-                if is_scanned(page["text"]):
-                    unread.append(page["page_number"])
-                if blank is not None and not page["text"].strip():
-                    blank(page["page_number"])
+                number, text = page["page_number"], page["text"]
+                if number > known and is_scanned(text):
+                    unread.append(number)
+                if saved is not None:
+                    read = saved.state(number) == READ
+                    typed = saved.typed(number, text)
+                    # Never what the app says in place of a page that is not read.
+                    text = saved.page(number, typed).text if read else typed
+                if blank is not None and not text.strip():
+                    blank(number)
                     continue
-                for line in page["text"].splitlines():
-                    visit("page", page["page_number"], line)
+                for line in text.splitlines():
+                    visit("page", number, line)
             if not pages or pages[-1]["page_number"] >= count:
                 return False, unread
             first = pages[-1]["page_number"] + 1
@@ -1048,7 +1100,7 @@ class HarnessFileTools:
         found = [WordLines(word, max_matches) for word in words]
         kind, row = self._resolve(reference)
         try:
-            total, partial, unread = self._scan(kind, row, found)
+            total, partial, unread, saved = self._scan(kind, row, found)
         except FileToolError:
             raise
         except chat_tools.ToolFailure as error:
@@ -1057,7 +1109,9 @@ class HarnessFileTools:
             raise FileToolError(error.code, error.status_code) from None
         except Exception:
             raise FileToolError("file_read_failed", 502) from None
-        unread_note = _unread_note(unread, "chưa đọc và chưa tìm")
+        unread_note = _unread_note(unread, "chưa đọc và chưa tìm") + "".join(
+            f"\n{line}" for line in _saved_lines(saved, searched=True)
+        )
         counts = [item for item in found if item.count or item.word != needle]
         if total and len(counts) > 1:
             told = [
@@ -1086,6 +1140,9 @@ class HarnessFileTools:
         text += unread_note
         # A line that holds the pattern as it stands, "ERROR|FATAL", only names the words.
         whole = any(item.all_in(chosen) for item in found[len(found) > 1 :])
+        if saved is not None and saved.record["kind"] == "pdf":
+            # Its unread scans were not searched.
+            whole = whole and not saved.numbers(UNREAD)
         citation = FileCitation(UUID(row["id"]), row["name"], "line", row["sha256"])
         return FileToolResult(
             _evidence(text if shown else "No matches." + text),

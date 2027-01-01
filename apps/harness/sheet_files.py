@@ -11,6 +11,7 @@ import logging
 import re
 
 from apps.harness import document_tools
+from apps.harness.core_pool import working
 from apps.harness.inference import IncompleteCompletion
 from src.application.services.creation_intent import named_documents
 from src.application.services import (
@@ -285,7 +286,7 @@ async def same_meaning(inference, template, words, label, now):
 
 async def asked(inference, question, schema, now):
     """The decoded answer to one closed question."""
-    async with asyncio.timeout(PICK_SECONDS):
+    async with working(PICK_SECONDS):
         raw, _ = await inference.plan(
             [dict(role="user", content=question)], schema=schema, now=now
         )
@@ -612,7 +613,7 @@ async def templated_sheet(tools, call):
             if outcome == "picked":
                 break
         if outcome == "picked":
-            async with asyncio.timeout(FILL_SECONDS):
+            async with working(FILL_SECONDS):
                 found = await filled(inference, call, template, now)
                 if found and unfit(template, found):
                     # Four stalls to let stood empty in the meter readings of a home, and a
