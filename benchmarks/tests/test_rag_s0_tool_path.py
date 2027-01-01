@@ -738,9 +738,10 @@ def test_a_late_fallback_answer_is_not_cut_at_the_old_315_s_bound(
 ):
     from apps.harness import routes
 
-    # Scale: loop 0.2 s; the fallback needs 0.4 s, more than agent_seconds (0.2 + 15
-    # scaled to 0.2 + 0.05 here) but well inside the stream answer allowance.
-    monkeypatch.setattr(routes, "AGENT_SECONDS", 0.2)
+    # Scale: loop 1 s, of which the steps need 0.15 s, so a slow runner does not end it; the
+    # fallback needs 1.2 s, more than agent_seconds (1 + 15 scaled to 1 + 0.05 here) but well
+    # inside the stream answer allowance.
+    monkeypatch.setattr(routes, "AGENT_SECONDS", 1.0)
     monkeypatch.setattr(routes, "AGENT_SLACK_SECONDS", 0.05)
     monkeypatch.setattr(s0, "answer_allowance", lambda: 5.0)
 
@@ -756,7 +757,7 @@ def test_a_late_fallback_answer_is_not_cut_at_the_old_315_s_bound(
             )
 
     meta, _, records = run_s0(
-        inputs, tmp_path, LateFallback(replies=1, complete_seconds=0.4), limit=1
+        inputs, tmp_path, LateFallback(replies=1, complete_seconds=1.2), limit=1
     )
     for record in records:
         assert record["error"] is None, (record["arm"], record["error"])

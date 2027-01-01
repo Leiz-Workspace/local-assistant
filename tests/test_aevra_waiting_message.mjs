@@ -260,7 +260,7 @@ function sender({ conversations = [], stored = {}, writable = true, clip = false
   const names = {
     state, DRAFT: "draft", settings: {}, videoAbility: { available: true },
     composer: { setBusy: () => {}, putBack: (key, draft) => seen.back.push([key, draft.text]) }, isBusy: (key) => state.pending.has(key), activeId: () => state.active?.conversation.id || null,
-    toast: (text) => seen.toasts.push(text), describe: (error) => error.message, ApiError: class {}, newId: () => `n${++ids}`, titleFrom: (text) => text,
+    toast: (text) => seen.toasts.push(text), describe: (error) => error.message, ApiError: class {}, newId: () => `n${++ids}`, titleFrom: (text) => text, UNNAMED: "Hội thoại mới",
     addNode: (nodes, node) => nodes.set(node.id, node), saveTurn: async (conversation, items) => { if (fail) throw new Error("QuotaExceededError"); seen.saved.push(...items); }, syncBusy: () => {}, renderChat: () => {}, chatHost: {}, refreshConversations: async () => {},
     generate: async (open, id) => { seen.generated.push([open.conversation.id, id]); },
     writable: () => writable, mentionsClip: () => clip, composeSystemPrompt: () => "", defaultSystemPrompt: () => "", projectInstructionsFor: () => "", tooLarge: () => false,

@@ -284,6 +284,27 @@ export async function saveConversation(conversation) {
   keepStorage();
 }
 
+/** Give a chat another name in one step, unless it is gone or no longer called `from`; says whether it did. */
+export async function retitle(id, from, title) {
+  const db = await open();
+  if (!db) {
+    const chat = memory.conversations.get(id);
+    if (chat?.title !== from) return false;
+    memory.conversations.set(id, { ...chat, title });
+    return true;
+  }
+  const who = await storage.whose();
+  const transaction = db.transaction(["conversations"], "readwrite");
+  const finished = done(transaction);
+  const store = transaction.objectStore("conversations");
+  const chat = await result(store.get(id));
+  const same = chat?.title === from;
+  if (same) store.put(stamped({ ...chat, title }, chat, who));
+  await finished;
+  if (same) announceChange();
+  return same;
+}
+
 let keepAsked = false;
 
 /** Ask the browser once per page not to evict the chats when the disk runs low; its answer changes nothing here. */
@@ -756,6 +777,7 @@ function validConversation(source) {
     && (source.profile === undefined || validProfile(source.profile))
     // A projectId is checked against the file's project list at import time, not here.
     && (source.projectId === undefined || isText(source.projectId, 128))
+    && (source.forkedFrom === undefined || isText(source.forkedFrom, 128))
     && (source.createdAt === undefined || isTime(source.createdAt)) && (source.updatedAt === undefined || isTime(source.updatedAt));
 }
 
@@ -949,11 +971,14 @@ export async function importConversations(data) {
   if (data.conversations.length > 1000 || !data.conversations.every(validConversation)) throw new Error("invalid_import");
   const projectIds = new Set(projects.map((project) => project.id));
   const conversations = [];
+  // The new id of every chat of the file, so that a branch stays below the chat it came from.
+  const chatIds = new Map();
   const records = [];
   const compacts = [];
   for (const source of data.conversations) {
     const ids = new Map(source.messages.map((message) => [message.id, newId()]));
     const convId = newId();
+    chatIds.set(source.id, convId);
     const messages = source.messages.map((message) => ({
       id: ids.get(message.id),
       role: message.role,
@@ -998,6 +1023,11 @@ export async function importConversations(data) {
     // when it names one of the projects in the file, so an import never creates dangling references.
     conversations.push({ id: convId, title: String(source.title || "Hội thoại nhập").slice(0, 120), createdAt: source.createdAt ?? Date.now(), updatedAt: source.updatedAt ?? Date.now(), currNode: ids.get(source.currNode) ?? messages.at(-1)?.id ?? null, pinned: source.pinned === true, preset: source.preset || DEFAULT_PRESET, systemPrompt: source.systemPrompt || "", ...(source.profile ? { profile: source.profile } : {}), ...(validAutoCompact(source.autoCompact) ? { autoCompact: source.autoCompact } : {}), ...(isText(source.projectId, 128) && projectIds.has(source.projectId) ? { projectId: source.projectId } : {}) });
   }
+  // A chat may stand in the file before the one it came from, or without it.
+  data.conversations.forEach((source, index) => {
+    const origin = chatIds.get(source.forkedFrom);
+    if (origin) conversations[index].forkedFrom = origin;
+  });
   try {
     // Project rows keep only their closed fields, exactly like conversation rows.
     await writeAll(conversations, records, compacts, projects.map(({ id, name, createdAt, instructions, fileIds }) => {
