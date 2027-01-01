@@ -351,6 +351,8 @@ PRIVATE_VALIDATION = {
     "/api/v1/harness/chats/merge": "chat_request_invalid",
     "/api/v1/harness/chats/messages": "chat_request_invalid",
     "/api/v1/harness/chats/delete": "chat_request_invalid",
+    # ADR-261: the body holds the first and the latest pair of a conversation.
+    "/api/v1/harness/titles": "title_request_invalid",
     "/api/v1/harness/turns/forget": "turn_request_invalid",
 }
 # Validator codes a body may fail with; the first one named in an error message wins.
