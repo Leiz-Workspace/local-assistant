@@ -182,16 +182,15 @@ let panel = null;
 
 /**
  * Render the panel into `root`; it subscribes to the controller and redraws in place, keeping focus.
- * `experiment` is a node kept below the panel across redraws; `confirm` is injectable for tests.
+ * `confirm` is injectable for tests.
  */
-export function renderContextPanel(root, current, controller = contextController, { experiment = null, confirm = confirmDialog } = {}) {
+export function renderContextPanel(root, current, controller = contextController, { confirm = confirmDialog } = {}) {
   const previous = panel?.root === root ? panel : null;
   closeContextPanel();
   const mine = {
     root,
     current,
     controller,
-    experiment,
     confirm,
     expanded: previous?.expanded || new Set(),
     showSummary: previous?.showSummary || false,
@@ -457,7 +456,7 @@ function draw() {
       h("h2", { id: "ctx-title", tabindex: "-1", text: "Context" }),
       snapshot.conversationId ? h("p", { class: "muted ctx-conversation", text: snapshot.title || "Hội thoại chưa đặt tên" }) : null),
     body(snapshot));
-  root.replaceChildren(card, ...(mine.experiment ? [mine.experiment] : []));
+  root.replaceChildren(card);
   if (focusKey) {
     // A control that disappeared (Tóm tắt ngay while compacting) hands focus to its counterpart.
     const alias = { "compact-now": "compact-cancel", "compact-cancel": "compact-now", pairs: "expand-messages" }[focusKey];

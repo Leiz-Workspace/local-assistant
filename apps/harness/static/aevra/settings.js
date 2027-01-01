@@ -9,9 +9,9 @@ import { ownerSettingsView } from "./ui/owner_settings.js";
 import { modelStatusView, serverStatusView } from "./ui/status_views.js";
 import { deleteAll, exportConversations, importConversations, listConversations, storage } from "./store.js";
 import { LANE_LABEL } from "./voice/voice.js";
-import { AUTO_COMPACT, DEFAULT_AUTO_COMPACT, DEFAULTS, HISTORY, PRESETS, STRATEGIES, THEMES, UUID, sanitize } from "./preferences.js";
+import { AUTO_COMPACT, DEFAULT_AUTO_COMPACT, DEFAULTS, PRESETS, STRATEGIES, THEMES, UUID, sanitize } from "./preferences.js";
 
-export { AUTO_COMPACT, HISTORY, PRESETS, STRATEGIES, THEMES };
+export { AUTO_COMPACT, PRESETS, STRATEGIES, THEMES };
 const KEY = "aevra-settings";
 
 export const settings = { ...DEFAULTS };
@@ -136,7 +136,7 @@ function chatStoreFields() {
 export const SETTINGS_SECTIONS = [["general", "Chung"], ["display", "Hiển thị"], ["instructions", "Hướng dẫn tùy chỉnh"], ["model", "Model và context"], ["server", "Năng lực máy chủ"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["privacy", "Internet và tệp"], ["data", "Dữ liệu"], ["advanced", "Nâng cao"]];
 export const AUTO_COMPACT_HINT = "Ngưỡng thấp hơn tốn ít context hơn; Aevra tóm tắt tin nhắn cũ sớm hơn";
 export const AUTO_COMPACT_PENDING = "Mặc định đang Off cho tới khi đo xong độ giữ thông tin (HAR-009).";
-export const ADVANCED_HINT = "Tùy chọn thí nghiệm HAR-009. Chỉ dùng khi hội thoại chưa có bản tóm tắt và tự động tóm tắt đang Off.";
+export const STRATEGY_HINT = "Khi tệp và hội thoại cũ không cùng vừa context. Evidence first giữ tệp, bỏ bớt hội thoại cũ. Recent turns giữ hội thoại cũ, bỏ tệp không vừa. Strict như Recent turns, nhưng báo lỗi nếu hội thoại vẫn không vừa.";
 
 /** The global auto-compact select of Model và context; a pick is remembered as the owner's choice. */
 function autoCompactField() {
@@ -177,11 +177,8 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
       h("p", { class: "muted", text: "Quy tắc cho mọi cuộc trò chuyện nằm ở mục Hướng dẫn tùy chỉnh (AEVRA.md). Mỗi hội thoại vẫn có thể thêm system message riêng bằng nút + trong khung chat." }),
     ],
     server: () => [serverStatusView()],
-    // ADR-208 §6.6: the ADR-187/189 history experiments, unchanged, away from the main context controls.
     advanced: () => [
-      h("p", { class: "muted", text: ADVANCED_HINT }),
-      field("Chiến lược context", select(STRATEGIES, settings.strategy, (value) => updateSettings({ strategy: value }))),
-      field("Chính sách lịch sử", select(HISTORY, settings.history, (value) => updateSettings({ history: value })), "Chỉ Extractive compact lưu phần bị rút gọn vào Context."),
+      field("Chiến lược context", select(STRATEGIES, settings.strategy, (value) => updateSettings({ strategy: value })), STRATEGY_HINT),
     ],
     voice: () => [
       h("p", { class: "muted", role: "status", text: voice?.describe() || "Chưa đọc được trạng thái giọng nói của máy chủ." }),

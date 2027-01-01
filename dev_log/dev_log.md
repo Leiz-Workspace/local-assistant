@@ -10611,4 +10611,10 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Lỗi:** dưới tệp Word, app báo ngày đi làm lại là tự đặt dù yêu cầu đã có ngày đó.
 - **Sửa (ADR-233 mục 2.9):** dòng bị báo được máy chủ đối chiếu số, ngày, tên, lý do với yêu cầu, rồi CORE trả lời hai lần là nói lại hay thêm mới. Chỉ khi cả hai lần là nói lại thì dòng mới được gỡ.
 - **Đo, 104 yêu cầu trên CORE thật:** báo nhầm 27 → 14 dòng; không mất dòng báo đúng nào trong 59. Câu gây lỗi trên app chính đã hết.
-- **Còn lại:** câu viết lại dài vẫn có thể bị báo nhầm. Mã này chưa nạp vào app chính.
+- **Còn lại:** câu viết lại dài vẫn có thể bị báo nhầm.
+- **Nạp:** PR #417 (`062a3d5a`), app chính chạy từ 23:17. Thử 3 câu trên app chính: không câu nào báo nhầm ngày hay số tiền đã cho.
+
+## 2027-01-02 — Bỏ thí nghiệm HAR-009 khỏi giao diện web
+
+- **Bỏ:** nhóm "Thí nghiệm HAR-009: archive và summary cache" ở trang Context, và ô "Chính sách lịch sử" ở Cài đặt › Nâng cao (ADR-208 mục 17). Tự động tóm tắt đã thay chúng từ 10/12/2026.
+- **Giữ:** ô "Chiến lược context", nay có chú thích nói rõ mỗi lựa chọn bỏ bớt thứ gì. API, CLI và benchmark không đổi.

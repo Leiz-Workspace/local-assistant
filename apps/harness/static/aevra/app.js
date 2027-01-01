@@ -1347,7 +1347,6 @@ function askServer(active) {
     const body = chatBody(request, {
       preset: conversation.preset || settings.preset,
       strategy: settings.strategy,
-      history: settings.history,
       threshold: prepared.threshold,
       attachments,
       skill: user.skill,

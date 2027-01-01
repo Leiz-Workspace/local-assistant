@@ -139,7 +139,6 @@ test("a heading keeps a '#' that belongs to a word, and drops only a spaced clos
 
 test("a fast panel switch is not overwritten by a slower Runs render (sweep 26)", async () => {
   bodies = {
-    "/context/archives": [],
     "/status": {},
     "/runs": [],
     "/generations": [],

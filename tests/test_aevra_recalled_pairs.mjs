@@ -100,7 +100,6 @@ test("pairs behind a summary, outside the server's eleven, or without room come 
   assert.equal(twelve.messages.length, 25);
   assert.deepEqual(twelve.earlierTurns.map((row) => row.user), [FACTS[3][0]]);
   assert.equal(chatBody(twelve, { preset: "auto", strategy: "evidence-first" }).earlier_turns.length, 1);
-  assert.equal("earlier_turns" in chatBody(twelve, { preset: "auto", strategy: "evidence-first", history: "token-budget" }), false);
   // Dropped for size: the old pairs take their bytes from the messages, so all of it still fits.
   const small = buildRequest(path, "", 4000, { compactPath: true });
   assert.ok(small.droppedPairs > 0 && has(small));
