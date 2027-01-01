@@ -6,7 +6,6 @@ import { esc, renderMarkdown } from "../markdown.js";
 import { PRESETS, isUuid, settings, updateSettings } from "../settings.js";
 import { recordingName, sizeText } from "../limits.js";
 import { formatTime } from "../memory.js";
-import { syncOn } from "../sync.js";
 import { closeContextPanel, contextPanelChanged, renderContextPanel } from "./context_panel.js";
 import { confirmDialog, dialog, h, toast } from "./dom.js";
 import { closeMemoryPanel, memoryPanelChanged, renderMemoryPanel } from "./memory_panel.js";
@@ -34,16 +33,6 @@ function short(value) {
   return esc(String(value ?? "").slice(0, 8));
 }
 
-function bytes(value) {
-  const number = Number(value) || 0;
-  return number < 1024 ? `${number} B` : `${(number / 1024).toFixed(1)} KB`;
-}
-
-function duration(seconds) {
-  const value = Math.max(0, Number(seconds) || 0);
-  return value < 60 ? `${value} giây` : `${Math.round(value / 60)} phút`;
-}
-
 function card(title, body) {
   return `<article class="card"><h2>${esc(title)}</h2>${body}</article>`;
 }
@@ -67,53 +56,9 @@ function readWorkspace(root, id) {
   return value;
 }
 
-function archiveRow(archive) {
-  return `<li class="row"><div class="row-main"><strong>${short(archive.id)}</strong><span class="muted">${bytes(archive.bytes)} · hết hạn sau ${duration(archive.expires_in_seconds)}</span></div><div class="actions"><button class="secondary" type="button" data-action="archive-view" data-id="${esc(archive.id)}">Xem</button><button class="danger" type="button" data-action="archive-delete" data-id="${esc(archive.id)}">Xóa</button></div><div class="detail" data-detail="${esc(archive.id)}" hidden></div></li>`;
-}
-
-function payloadHtml(payload) {
-  const turns = Array.isArray(payload?.turns) ? payload.turns.flatMap((turn) => (Array.isArray(turn?.messages) ? turn.messages : [])) : null;
-  const messages = turns || (Array.isArray(payload) ? payload : Array.isArray(payload?.messages) ? payload.messages : null);
-  if (!messages) return `<pre class="raw">${esc(JSON.stringify(payload, null, 2))}</pre>`;
-  return `<ol class="transcript">${messages.map((message) => `<li><span class="chip">${esc(message?.role ?? "?")}</span><div>${esc(typeof message?.content === "string" ? message.content : JSON.stringify(message?.content))}</div></li>`).join("")}</ol>`;
-}
-
-// The HAR-009 experiment group stays where the owner left it (open or closed) across re-renders.
-let experimentOpen = false;
-
-/**
- * The ADR-187/189 archive, session memory and summary cache cards, moved unchanged into a collapsed
- * group at the bottom of the Context panel (ADR-208 §6.1 item 9). Its buttons keep their
- * data-action names, so handlePanelAction still serves them.
- */
-function experimentGroup(current) {
-  const host = h("div", { class: "ctx-experiment-body", "aria-busy": "true" }, h("p", { class: "muted", role: "status", text: "Đang tải…" }));
-  const group = h("details", { class: "card ctx-experiment", open: experimentOpen },
-    h("summary", {}, h("span", { text: "Thí nghiệm HAR-009: archive và summary cache" })),
-    h("p", { class: "muted", text: "Chỉ dùng với chính sách lịch sử trong Cài đặt › Nâng cao. " }, h("button", { class: "chip-action", type: "button", dataset: { action: "open-settings", section: "advanced" }, text: "Mở Cài đặt › Nâng cao" })),
-    host);
-  group.addEventListener("toggle", () => { experimentOpen = group.open; });
-  Promise.all([api("/context/archives"), api("/status").catch(() => ({}))]).then(([archives, status]) => {
-    if (!current()) return;
-    host.removeAttribute("aria-busy");
-    const hint = settings.history === "extractive-compact"
-      ? "Chưa có archive. Archive được tạo khi hội thoại gần chạm giới hạn context và phần cũ bị rút gọn."
-      : "Chưa có archive. Chỉ chính sách lịch sử Extractive compact (trong Cài đặt › Nâng cao) lưu phần hội thoại bị rút gọn tại đây.";
-    host.innerHTML = card("Context archives", archives.length ? `<ul class="rows">${archives.map(archiveRow).join("")}</ul>` : empty(hint))
-      + card("Bộ nhớ phiên", `<p class="muted">Archive và summary nằm trong RAM của tiến trình web và tự hết hạn.</p><ul class="facts"><li><span>Context archives</span><strong>${archives.length}</strong></li><li><span>Lưu lịch sử run</span><strong>${esc(status.persistence ?? "?")}</strong></li><li><span>Lưu kết quả thô</span><strong>${status.raw_results_persisted ? "có" : "không"}</strong></li><li><span>Archive</span><strong>${esc(status.context_archive ?? "?")}</strong></li><li><span>Summary phần bị cắt</span><strong>${esc(status.context_evicted_summary ?? "?")}</strong></li></ul>`)
-      + card("Summary cache", `<p class="muted">Tóm tắt các lượt bị rút gọn được cache trong RAM của tiến trình web.</p><p><button class="danger" type="button" data-action="purge-summaries">Xóa summary cache</button></p><p class="result" data-result="purge" role="status"></p>`)
-      + card("Lịch sử hội thoại", empty(`Hội thoại nằm trong IndexedDB của trình duyệt trên thiết bị này${syncOn() ? " và trên máy chủ Aevra của bạn" : ""}; xuất, nhập hoặc xóa trong Cài đặt › Dữ liệu.`));
-  }).catch((error) => {
-    if (error?.code === "session_required" || !current()) return;
-    host.removeAttribute("aria-busy");
-    host.innerHTML = `<p class="error" role="alert">${esc(describe(error))}</p>`;
-  });
-  return group;
-}
-
-/** The per-conversation Context panel (ADR-208); the archive experiment sits collapsed below it. */
+/** The per-conversation Context panel (ADR-208). */
 async function renderContext(root, current) {
-  renderContextPanel(root, current, undefined, { experiment: experimentGroup(current) });
+  renderContextPanel(root, current);
 }
 
 /** Memory (ADR-207): the harness store's row from /status, with the PostgreSQL service as a diagnostic. */
@@ -330,20 +275,6 @@ export async function handlePanelAction(button, root, { openSettings }) {
   switch (button.dataset.action) {
     case "reload": return renderPanel(active, root);
     case "open-settings": return openSettings(button.dataset.section);
-    case "archive-view":
-      return toggleDetail(root, id, async () => payloadHtml((await api(`/context/archives/${encodeURIComponent(id)}`)).payload));
-    case "archive-delete":
-      return confirmThen("Xóa archive", "Xóa archive này khỏi bộ nhớ phiên? Không thể hoàn tác.", "Xóa", () => act(remove(`/context/archives/${encodeURIComponent(id)}`), () => renderPanel("context", root)));
-    case "purge-summaries":
-      return confirmThen("Xóa summary cache", "Xóa toàn bộ summary cache của phiên? Không thể hoàn tác.", "Xóa", async () => {
-        const target = root.querySelector("[data-result='purge']");
-        try {
-          const result = await remove("/context/summaries");
-          target.textContent = `Đã xóa ${result?.purged ?? 0} mục.`;
-        } catch (error) {
-          if (error.code !== "session_required") target.textContent = describe(error);
-        }
-      });
     case "run-view":
       return toggleDetail(root, id, async () => runDetail(await api(`/runs/${encodeURIComponent(id)}`)));
     case "run-cancel":

@@ -8,7 +8,6 @@ export const PRESETS = [
   ["unlimited", "Unlimited", "Như Fast, nhưng câu trả lời được viết dài hết mức có thể"],
 ];
 export const STRATEGIES = [["evidence-first", "Evidence first"], ["recent-turns", "Recent turns"], ["strict", "Strict"]];
-export const HISTORY = [["", "Giữ toàn bộ lịch sử"], ["sliding-window", "Sliding window"], ["token-budget", "Token budget"], ["extractive-compact", "Extractive compact (lưu archive, tối đa 16)"]];
 // Auto-compact threshold (ADR-208 §5.1): summarize older messages once the request reaches this share
 // of the usable input window. "off" keeps manual compaction only.
 export const AUTO_COMPACT = [["auto", "Auto (≈85%)"], ["75", "75%"], ["60", "60%"], ["50", "50%"], ["off", "Off"]];
@@ -37,7 +36,6 @@ export const DEFAULTS = Object.freeze({
   preset: DEFAULT_PRESET,
   presetRevision: PRESET_REVISION,
   strategy: "evidence-first",
-  history: "",
   autoCompact: DEFAULT_AUTO_COMPACT,
   // Whether the owner picked autoCompact; until then the shipped default applies, so a later
   // default flip reaches everyone who never chose.
@@ -92,7 +90,6 @@ export function sanitize(raw, { autoCompactDefault = DEFAULT_AUTO_COMPACT } = {}
     preset: valid(PRESETS, migratedPreset(source), DEFAULTS.preset),
     presetRevision: PRESET_REVISION,
     strategy: valid(STRATEGIES, source.strategy, DEFAULTS.strategy),
-    history: valid(HISTORY, source.history, DEFAULTS.history),
     autoCompact: source.autoCompactChosen === true ? valid(AUTO_COMPACT, source.autoCompact, autoCompactDefault) : autoCompactDefault,
     autoCompactChosen: source.autoCompactChosen === true && validAutoCompact(source.autoCompact),
     workspace: typeof source.workspace === "string" && UUID.test(source.workspace) ? source.workspace : "",

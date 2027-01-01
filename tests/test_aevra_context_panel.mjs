@@ -78,7 +78,7 @@ function mount(over = {}, options = {}) {
   const root = new FakeEl("section");
   const controller = fakeController(over);
   let live = true;
-  renderContextPanel(root, () => live, controller, { confirm: async () => options.confirm ?? true, experiment: options.experiment ?? null });
+  renderContextPanel(root, () => live, controller, { confirm: async () => options.confirm ?? true });
   return { root, controller, stop: () => { live = false; } };
 }
 
@@ -385,15 +385,14 @@ test("loading, error and missing usage states", () => {
 });
 
 test("without a conversation the panel says so and asks for nothing", () => {
-  const experiment = new FakeEl("details");
-  const { root, controller } = mount({ conversationId: null, usage: null, canCompact: false, compactBlockedReason: "no_conversation" }, { experiment });
+  const { root, controller } = mount({ conversationId: null, usage: null, canCompact: false, compactBlockedReason: "no_conversation" });
   assert.match(root.textContent, /Mở một hội thoại để xem context\./);
   assert.equal(byTag(root, "table").length, 0);
   assert.deepEqual(controller.calls, []);
-  // The experiment group stays at the bottom across redraws, as the same node.
-  assert.equal(root.children.at(-1), experiment);
+  // The panel is the only card, before and after a redraw.
+  assert.equal(root.children.length, 1);
   controller.set({ title: "x" });
-  assert.equal(root.children.at(-1), experiment);
+  assert.equal(root.children.length, 1);
 });
 
 test("the panel stops listening once another panel took over", () => {
@@ -418,5 +417,5 @@ test("views stay strict-CSP: no inline style, script or innerHTML with model tex
   const panels = fs.readFileSync(new URL(`${AEVRA}/ui/panels.js`, import.meta.url), "utf8");
   assert.match(panels, /Context của hội thoại đang mở: token theo từng loại và tự động tóm tắt/);
   assert.doesNotMatch(panels, /data-strategy|Chiến lược hiện tại/);
-  assert.match(panels, /Thí nghiệm HAR-009: archive và summary cache/);
+  assert.doesNotMatch(panels, /HAR-009|context\/archives|context\/summaries/);
 });

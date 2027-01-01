@@ -340,9 +340,6 @@ pre.raw { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; ove
 .facts li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .events { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0 0 10px; }
-.transcript { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
-.transcript li { display: grid; gap: 4px; white-space: pre-wrap; }
-.transcript .chip { justify-self: start; }
 .stack { display: grid; gap: 4px; }
 .review { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 4px; }
 .loading { color: var(--muted); padding: 30px; text-align: center; }
@@ -611,9 +608,6 @@ pre.preview-text { max-height: none; }
 .ctx-compacting p { display: inline-flex; align-items: center; gap: 8px; }
 .ctx-compact-current { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
 .ctx-summary { max-height: 28em; overflow: auto; }
-.ctx-experiment summary { cursor: pointer; font-weight: 600; }
-.ctx-experiment[open] summary { margin-bottom: 10px; }
-.ctx-experiment .card { border-style: dashed; }
 .summary-view { display: grid; gap: 10px; font-size: 13px; overflow-wrap: anywhere; }
 .summary-view p { margin: 0; }
 .summary-section h4, .summary-section h5 { margin: 0 0 4px; font-size: 13px; }

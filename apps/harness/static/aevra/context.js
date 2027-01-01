@@ -99,14 +99,10 @@ export function requestFor(path, { record = null, threshold, system, maxBytes })
   });
 }
 
-/**
- * The /chat/stream (or /context/usage) body for one request. A history policy is sent only on the legacy
- * path; the server refuses it together with a summary (compact_policy_conflict).
- */
-export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [], conversationArtifactIds = [], earlierPictures = [], earlierFiles = [], earlierChats = false }) {
+/** The /chat/stream (or /context/usage) body for one request. */
+export function chatBody(request, { preset, strategy, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [], conversationArtifactIds = [], earlierPictures = [], earlierFiles = [], earlierChats = false }) {
   const body = { messages: request.messages, preset, context_strategy: strategy };
   if (request.compact) body.compact = request.compact;
-  else if (history) body.history_policy = { mode: history };
   if (request.turnTools?.length) body.turn_tools = request.turnTools;
   if (COMPACT_ENABLED && threshold) body.auto_compact = threshold.value;
   if (attachments.length) body.attachments = attachments;
@@ -126,8 +122,8 @@ export function chatBody(request, { preset, strategy, history, threshold, attach
   if (earlierPictures?.length) body.earlier_pictures = earlierPictures;
   // The text of files attached on earlier turns, so they stay with the conversation.
   if (earlierFiles?.length) body.earlier_files = earlierFiles;
-  // Exact old pairs the model no longer gets (ADR-255 §2.1); a history policy has its own recall.
-  if (request.earlierTurns?.length && !body.history_policy) body.earlier_turns = request.earlierTurns;
+  // Exact old pairs the model no longer gets (ADR-255 §2.1).
+  if (request.earlierTurns?.length) body.earlier_turns = request.earlierTurns;
   // The server may look into the owner's other chats, which this browser stores there (ADR-255 §2.4).
   if (earlierChats) body.earlier_chats = true;
   return body;
@@ -754,7 +750,6 @@ export function createContextController() {
       conversationArtifactIds: conversationArtifactIds(next),
       preset: conversation.preset || deps.settings.preset,
       strategy: deps.settings.strategy,
-      history: deps.settings.history,
       threshold: level,
       conversationId: conversation.id,
       workspace: deps.workspace?.() || null,
@@ -986,7 +981,7 @@ export function createContextController() {
         record,
         threshold: level,
         build,
-        body: (request) => chatBody(request, { preset: conversation.preset || deps.settings.preset, strategy: deps.settings.strategy, history: deps.settings.history, threshold: level, attachments, earlierPictures: earlierPictures(path), earlierFiles: files, conversationArtifactIds: conversationArtifactIds(path), skill, conversationId: conversation.id, workspace: deps.workspace?.() || null, isUuid: deps.isUuid || (() => false) }),
+        body: (request) => chatBody(request, { preset: conversation.preset || deps.settings.preset, strategy: deps.settings.strategy, threshold: level, attachments, earlierPictures: earlierPictures(path), earlierFiles: files, conversationArtifactIds: conversationArtifactIds(path), skill, conversationId: conversation.id, workspace: deps.workspace?.() || null, isUuid: deps.isUuid || (() => false) }),
         preset: conversation.preset || deps.settings.preset,
         conversationId: conversation.id,
         convId: conversation.id,

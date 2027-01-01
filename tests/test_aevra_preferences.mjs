@@ -48,7 +48,8 @@ test("the shipped flip to auto reaches everyone who never chose, and nobody who 
 
 test("the other preferences are unchanged by the auto-compact fields", () => {
   const value = sanitize({ history: "token-budget", strategy: "strict", autoCompact: "auto", autoCompactChosen: true });
-  assert.equal(value.history, "token-budget");
+  // A history policy saved before it left the settings is dropped, so it cannot act unseen.
+  assert.equal("history" in value, false);
   assert.equal(value.strategy, "strict");
   assert.equal(value.preset, "auto");
 });

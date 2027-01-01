@@ -141,24 +141,22 @@ test("the effective threshold is the conversation override, else the global pref
   assert.deepEqual(effectiveThreshold({}, sanitize({ autoCompact: "off", autoCompactChosen: true })), { value: "off", scope: "global", ratio: null, isDefault: false });
 });
 
-test("the chat body carries a summary or a history policy, never both", () => {
+test("the chat body carries a summary on the compact path and never a history policy", () => {
   const path = pathOf(3);
   const legacy = requestFor(path, { threshold: { value: "off" }, system: "", maxBytes: 1e9 });
   assert.equal(legacy.compact, null);
-  const body = chatBody(legacy, { preset: "auto", strategy: "evidence-first", history: "sliding-window", threshold: { value: "off" }, conversationId: CONV, turnId: "x", isUuid: (value) => value === CONV });
-  assert.deepEqual(Object.keys(body), ["messages", "preset", "context_strategy", "history_policy", "auto_compact", "conversation_id"]);
-  assert.deepEqual(body.history_policy, { mode: "sliding-window" });
+  const body = chatBody(legacy, { preset: "auto", strategy: "evidence-first", threshold: { value: "off" }, conversationId: CONV, turnId: "x", isUuid: (value) => value === CONV });
+  assert.deepEqual(Object.keys(body), ["messages", "preset", "context_strategy", "auto_compact", "conversation_id"]);
   const compactPath = requestFor(path, { threshold: { value: "auto" }, system: "", maxBytes: 1e9 });
-  const onPath = chatBody(compactPath, { preset: "auto", strategy: "evidence-first", history: "sliding-window", threshold: { value: "auto" } });
+  const onPath = chatBody(compactPath, { preset: "auto", strategy: "evidence-first", threshold: { value: "auto" } });
   assert.deepEqual(onPath.compact, { summary: null, covered_pairs: 0 });
-  assert.equal("history_policy" in onPath, false);
   assert.equal(onPath.auto_compact, "auto");
   const toolPath = pathOf(2, { extra: () => ({ agentSteps: [{ tool: "calc", state: "completed" }] }) });
   // SEND_TURN_TOOLS ships off (ADR-208 §7 change 1), so requestFor sends no stubs.
   assert.deepEqual(requestFor(toolPath, { threshold: { value: "off" }, system: "", maxBytes: 1e9 }).turnTools, []);
   assert.deepEqual(requestFor(toolPath, { threshold: { value: "auto" }, system: "", maxBytes: 1e9 }).turnTools, []);
   const withTools = buildRequest(toolPath, "", 1e9, { tools: true });
-  const full = chatBody(withTools, { preset: "fast", strategy: "strict", history: "", threshold: { value: "off" }, attachments: [{ name: "a", content: "b" }], skill: { scope: "workspace", name: "viet-email", label: "/viet-email" }, workspace: "ws" });
+  const full = chatBody(withTools, { preset: "fast", strategy: "strict", threshold: { value: "off" }, attachments: [{ name: "a", content: "b" }], skill: { scope: "workspace", name: "viet-email", label: "/viet-email" }, workspace: "ws" });
   assert.deepEqual(full.turn_tools, [{ message: 0, calls: [{ tool: "calc", state: "done" }] }, { message: 2, calls: [{ tool: "calc", state: "done" }] }]);
   // ADR-210 §5.8: the selection is {scope, name}; the label stays in the browser.
   assert.deepEqual(full.skill, { scope: "workspace", name: "viet-email" });
@@ -169,7 +167,7 @@ test("the chat body carries a summary or a history policy, never both", () => {
 test("a skill selection is sent as {scope, name}; the pre-ADR-210 shape is never re-sent", () => {
   assert.equal(SEND_SKILL_SELECTION, true);
   const request = { messages: [{ role: "user", content: "hi" }] };
-  const body = (skill) => chatBody(request, { preset: "fast", strategy: "strict", history: "", threshold: null, skill });
+  const body = (skill) => chatBody(request, { preset: "fast", strategy: "strict", threshold: null, skill });
   assert.deepEqual(body({ scope: "user", name: "a", label: "/a" }).skill, { scope: "user", name: "a" });
   assert.deepEqual(skillBody({ scope: "workspace", name: "x-1" }), { scope: "workspace", name: "x-1" });
   for (const skill of [
@@ -302,7 +300,7 @@ test("every turn is measured: a small count on the last answer does not hide a l
 });
 
 test("a turn whose length could not be measured is sent, and a toast says so", async () => {
-  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" };
+  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", preset: "auto" };
   const send = (reply, signal = new AbortController().signal) => {
     const page = harness({ path: pathOf(4), settings: { ...on }, usageReply: reply });
     return [page, page.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path: pathOf(4), system: "", maxBytes: 1e9, signal })];
@@ -455,7 +453,7 @@ test("nothing left to summarize sends the turn as it is", async () => {
 
 // --- the controller the Context panel codes against (ADR-208 §5.8) ---
 
-function harness({ path = pathOf(3, { current: false }), conversation = { id: CONV, title: "Hội thoại", preset: "auto" }, settings = { autoCompact: "off", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" }, records = [], profileCore = true, readOnly = false, busy = false, usageReply = usage(), compactReply = covering(1), saveError = null, newConversation = undefined } = {}) {
+function harness({ path = pathOf(3, { current: false }), conversation = { id: CONV, title: "Hội thoại", preset: "auto" }, settings = { autoCompact: "off", autoCompactChosen: true, strategy: "evidence-first", preset: "auto" }, records = [], profileCore = true, readOnly = false, busy = false, usageReply = usage(), compactReply = covering(1), saveError = null, newConversation = undefined } = {}) {
   const log = { reserved: [], usage: [], compact: [], saved: [], deleted: [], toasts: [], settings: [], conversations: [], busy: [], changes: 0 };
   const stored = [...records];
   const view = { conversation, path, busy, readOnly };
@@ -849,7 +847,7 @@ test("prepareSend applies the stored record and leaves the legacy path alone whe
 
 test("prepareSend auto-compacts over the threshold and toasts a failure", async () => {
   const path = pathOf(4);
-  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" };
+  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", preset: "auto" };
   const ok = harness({ path, settings: { ...on }, usageReply: usage({ untrimmed_tokens: 18000 }), compactReply: covering(2) });
   const waiting = [];
   const sent = await ok.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path, system: "", maxBytes: 1e9, signal: new AbortController().signal, onWaiting: (text) => waiting.push(text) });
@@ -906,7 +904,7 @@ test("a CORE wait during compaction shows its own status, then the compaction st
   assert.deepEqual(statuses, ["waiting", "queued"]);
   assert.deepEqual(ports.calls.waiting, [COMPACT_WAITING, COMPACT_WAITING]);
   // The controller marks one auto-compaction, not one per status frame.
-  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" };
+  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", preset: "auto" };
   const busy = harness({ path, settings: on, usageReply: usage({ untrimmed_tokens: 18000 }), compactReply: covering(2) });
   let started = 0;
   busy.controller.subscribe((snapshot) => { if (snapshot.compacting) started = snapshot.compacting.startedAt; });
@@ -927,7 +925,7 @@ test("a record the browser cannot save is never used: the turn goes as built", a
   assert.deepEqual(result.request.compact, { summary: null, covered_pairs: 0 });
   assert.match(api.ERRORS.compact_save_failed, /không lưu được bản tóm tắt/);
   // Through the controller the failure is a toast, never a broken turn.
-  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" };
+  const on = { autoCompact: "auto", autoCompactChosen: true, strategy: "evidence-first", preset: "auto" };
   const broken = harness({ path, settings: on, usageReply: usage({ untrimmed_tokens: 18000 }), compactReply: covering(2), saveError: new Error("quota") });
   const sent = await broken.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path, system: "", maxBytes: 1e9, signal: new AbortController().signal });
   assert.equal(sent.failed, "compact_save_failed");
@@ -944,7 +942,7 @@ test("nothing left to summarize is not a failure: no toast, the turn goes as bui
   assert.equal(result.rounds, 0);
   assert.equal(ports.calls.saved.length, 0);
   assert.deepEqual(result.request.compact, { summary: null, covered_pairs: 0 });
-  const on = { autoCompact: "60", autoCompactChosen: true, strategy: "evidence-first", history: "", preset: "auto" };
+  const on = { autoCompact: "60", autoCompactChosen: true, strategy: "evidence-first", preset: "auto" };
   const quiet = harness({ path, settings: on, usageReply: usage({ untrimmed_tokens: 18000 }), compactReply: new api.ApiError("compact_nothing", 200) });
   const sent = await quiet.controller.prepareSend({ conversation: { id: CONV, preset: "auto" }, path, system: "", maxBytes: 1e9, signal: new AbortController().signal });
   assert.equal(sent.failed, null);
@@ -976,9 +974,9 @@ test("SEND_TURN_TOOLS is the lever of change 1 on every chat and usage body", as
     const on = await variant("on", { turnTools: true, compactEnabled: true });
     const sent = on.requestFor(toolPath, { threshold: off, system: "", maxBytes: 1e9 });
     assert.deepEqual(sent.turnTools, stubs);
-    assert.deepEqual(on.chatBody(sent, { preset: "auto", strategy: "evidence-first", history: "", threshold: off }).turn_tools, stubs);
+    assert.deepEqual(on.chatBody(sent, { preset: "auto", strategy: "evidence-first", threshold: off }).turn_tools, stubs);
     // The shipped module (false) and the global kill switch both keep stubs out.
-    assert.equal("turn_tools" in chatBody(requestFor(toolPath, { threshold: off, system: "", maxBytes: 1e9 }), { preset: "auto", strategy: "evidence-first", history: "", threshold: off }), false);
+    assert.equal("turn_tools" in chatBody(requestFor(toolPath, { threshold: off, system: "", maxBytes: 1e9 }), { preset: "auto", strategy: "evidence-first", threshold: off }), false);
     const killed = await variant("killed", { turnTools: true, compactEnabled: false });
     assert.deepEqual(killed.requestFor(toolPath, { threshold: off, system: "", maxBytes: 1e9 }).turnTools, []);
   } finally {

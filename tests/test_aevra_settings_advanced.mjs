@@ -4,8 +4,8 @@ import test from "node:test";
 import { byTag, find } from "./aevra_ui_fake_dom.mjs";
 
 const AEVRA = "../apps/harness/static/aevra";
-const { SETTINGS_SECTIONS, ADVANCED_HINT, AUTO_COMPACT_PENDING, openSettings, settings, updateSettings } = await import(`${AEVRA}/settings.js`);
-const { AUTO_COMPACT, DEFAULTS, HISTORY, STRATEGIES } = await import(`${AEVRA}/preferences.js`);
+const { SETTINGS_SECTIONS, STRATEGY_HINT, AUTO_COMPACT_PENDING, openSettings, settings, updateSettings } = await import(`${AEVRA}/settings.js`);
+const { AUTO_COMPACT, DEFAULTS, STRATEGIES } = await import(`${AEVRA}/preferences.js`);
 
 /** Open the dialog (it never resolves here) and return a function that shows one section. */
 function openDialog(section = "general") {
@@ -34,25 +34,22 @@ test("Nâng cao is a settings section, last, with a unique name", () => {
   assert.equal(names.indexOf("server"), names.indexOf("model") + 1);
 });
 
-test("Nâng cao holds the two HAR-009 selects with their hint; Model và context no longer does", () => {
+test("Nâng cao holds only the context strategy, and says what each choice gives up", () => {
   updateSettings({ ...DEFAULTS });
   const dialog = openDialog("model");
   assert.equal(fieldFor(dialog.content, "Chiến lược context"), undefined);
-  assert.equal(fieldFor(dialog.content, "Chính sách lịch sử"), undefined);
   const advanced = dialog.show("advanced");
-  assert.equal(advanced.children[0].textContent, ADVANCED_HINT);
-  assert.match(ADVANCED_HINT, /Tùy chọn thí nghiệm HAR-009\. Chỉ dùng khi hội thoại chưa có bản tóm tắt và tự động tóm tắt đang Off\./);
-  const strategy = selectIn(fieldFor(advanced, "Chiến lược context"));
-  const history = selectIn(fieldFor(advanced, "Chính sách lịch sử"));
+  assert.equal(byTag(advanced, "select").length, 1);
+  assert.doesNotMatch(advanced.textContent, /HAR-009|Chính sách lịch sử/);
+  const field = fieldFor(advanced, "Chiến lược context");
+  assert.ok(field.textContent.includes(STRATEGY_HINT));
+  for (const [, label] of STRATEGIES) assert.ok(STRATEGY_HINT.includes(label), label);
+  const strategy = selectIn(field);
   assert.deepEqual(options(strategy), STRATEGIES.map(([value]) => value));
-  assert.deepEqual(options(history), HISTORY.map(([value]) => value));
   strategy.value = "strict";
   strategy.dispatch("change");
-  history.value = "token-budget";
-  history.dispatch("change");
   assert.equal(settings.strategy, "strict");
-  assert.equal(settings.history, "token-budget");
-  updateSettings({ strategy: DEFAULTS.strategy, history: DEFAULTS.history });
+  updateSettings({ strategy: DEFAULTS.strategy });
 });
 
 test("Model và context has the global auto-compact select, which records the owner's choice", () => {

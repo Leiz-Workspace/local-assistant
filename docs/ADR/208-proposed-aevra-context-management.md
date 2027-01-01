@@ -1071,3 +1071,13 @@ Bổ sung §4.4.2 và §5.8.
 - **Công cụ luôn gửi kèm** (`catalog.tools.aevra.always`) được tính là đã dùng ở vòng tròn, bảng nhỏ và trang Context. Chat mới hiện 1.317 token; prompt thật của CORE là 1.268–1.272. Công cụ chỉ gửi khi cần nằm ở hàng riêng, không cộng vào.
 - **Trang đo một lần sau khi tải** (`learnTools`), nên vòng tròn đúng trước khi người dùng mở bảng.
 - **Giới hạn:** ngưỡng tự tóm tắt của máy chủ vẫn chưa tính phần công cụ; giao diện ghi rõ điều này.
+
+## 17. Amendment (2027-01-02, quyết định của chủ dự án): bỏ thí nghiệm HAR-009 khỏi web
+
+Thay §6.1 mục 9 và phần "Chính sách lịch sử" của §6.6.
+
+- **Bỏ khỏi web:** nhóm "Thí nghiệm HAR-009: archive và summary cache" ở trang Context, và ô "Chính sách lịch sử" ở Cài đặt › Nâng cao.
+- **Lý do:** từ khi tự động tóm tắt là mặc định (mục 14), web không còn gửi `history_policy`, trừ khi người dùng tắt nó. Web cũng chưa từng có chỗ bật `evicted_summary`, nên summary cache luôn trống.
+- **Giá trị đã lưu trong trình duyệt** bị bỏ khi tải trang. Web không gửi `history_policy` nữa, kể cả khi tự động tóm tắt đang tắt; khi đó lịch sử đi đường `legacy` như với lựa chọn "Giữ toàn bộ lịch sử" trước đây.
+- **Giữ nguyên:** ô "Chiến lược context", vì nó có tác dụng ở mọi lượt; chú thích cũ ghi nó là thí nghiệm nên đã viết lại. API, CLI và benchmark của ADR-187, 189, 190 và 192 không đổi.
+- **Quay lại:** revert thay đổi này; máy chủ không cần sửa gì.
