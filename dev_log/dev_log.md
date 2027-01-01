@@ -10624,4 +10624,11 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Đặt tên:** sau câu trả lời đầu tiên, model đang chạy (core hoặc unrestricted) đặt tên theo nội dung. Tin nhắn của người luôn đi trước. Tên bạn tự đặt không bị thay; hội thoại cũ được đặt tên khi chat tiếp.
 - **Nhánh:** nằm thụt dưới hội thoại gốc, có mũi tên thu gọn. Nhánh tách từ trước cũng được xếp đúng.
 - **Đo trên unrestricted thật, 60 hội thoại:** 10/10 câu chỉ chào hỏi được để chưa đặt tên; 45/50 tên còn lại đạt. Lỗi còn lại: sót dấu ở câu gõ không dấu, và hai câu tiếng Anh ra tên tiếng Việt.
-- **Chưa làm:** chưa đo trên core, chưa nạp vào app chính.
+- **Nạp:** PR #419 (`01ae384f`), app chính chạy bản `0d920109` từ 03:44 với unrestricted, chat gián đoạn khoảng 1 phút 42 giây. Thử trên web, 3/3 đúng: câu chào chưa đặt tên, câu hỏi không dấu ra tên có dấu, nhánh có tên riêng và nằm dưới hội thoại gốc.
+- **Chưa làm:** chưa đo trên core.
+
+## 2027-01-02 — Lượt chờ không chạy chồng lên việc GPU vừa bắt đầu; test CI ổn định hơn
+
+- **Lỗi của app (ADR-259):** trước khi cho một lượt đang chờ chạy tiếp, app xem GPU có bận không rồi mới hỏi CORE. Việc GPU bắt đầu đúng lúc đang hỏi bị bỏ sót. Nay app xem lại lần nữa sau khi hỏi.
+- **Test hay đỏ trên CI:** test đồng bộ chat đỏ vì bộ hẹn giờ của trang cũ giữ khóa chung, test CLI và một test RAG viết quá sát giờ. Đã sửa nguyên nhân, không bỏ qua và không tự chạy lại test nào. Phần đồng bộ chat của app không có lỗi.
+- **Nạp:** PR #420 (`0d920109`), cùng lần nạp 03:44.
