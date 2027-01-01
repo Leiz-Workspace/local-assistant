@@ -130,7 +130,7 @@ def test_two_owners_of_one_file_share_nothing(root):
     [
         ("..", FILE),
         ("not-a-uuid", FILE),
-        (str(uuid4()).upper() + "A", FILE),
+        ("86164F85-6A07-4E82-A5E6-18A4479F795CA", FILE),
         (uuid4(), "../" + "a" * 61),
         (uuid4(), "A" * 64),
         (uuid4(), "a" * 63),

@@ -84,7 +84,7 @@ RECORDINGS = {
 }
 # Each: what a writer of the host gave, with no word of a file in it.
 WRITTEN = {
-    **{f"head {kind}": header(kind) for kind in office_text.SOURCES},
+    **{f"head {kind}": header(kind) for kind in sorted(office_text.SOURCES)},
     "head computed": header("xlsx", computed=True),
     "head slides cut": header("pptx", partial=True),
     "head first part": header("txt", included=[]),
