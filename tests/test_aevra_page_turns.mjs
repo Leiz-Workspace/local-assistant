@@ -181,7 +181,7 @@ test("a turn the server refuses because CORE is paused waits for CORE and runs o
   page.reply = () => { page.gpu = paused; return refusal("core_paused", 503); };
   await page.send("q2", 400);
   assert.equal(page.chats.length, 1);
-  assert.match(page.messages().at(-1).textContent, /CORE chạy lại/);
+  assert.match(page.messages().at(-1).textContent, /model chạy lại/);
   page.reply = () => stream("đáp q2");
   await page.pause(false);
   await page.settle(300);

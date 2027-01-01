@@ -24,6 +24,8 @@ NVML_UNKNOWN_FLOOR = 2**63
 # ADR-201 §5: free VRAM the CUDA ASR needs before it loads: its measured peak of 3.94 GiB (D74)
 # plus the 1.25 GiB running floor is 5.19 GiB, and the rest is margin.
 ASR_FREE_VRAM = 5632 * 1024**2
+# Free RAM that must be there before the group, and again before each of its workers, is loaded.
+MIN_AVAILABLE_RAM = 14 * 1024**3
 # ADR-201: a product manifest attests no CORE, so the stack's own llama-server (about 8.8 GiB with
 # the projector) shares the GPU. It gets its own cap; every other process keeps the 1 GiB budget.
 STACK_LLAMA_VRAM_LIMIT = 10 * 1024**3
@@ -220,9 +222,10 @@ class IPCWorker:
 
     async def start(self):
         """Require RAM/VRAM headroom and verify concrete loaded precision/policy before readiness."""
+        if mem_available() < MIN_AVAILABLE_RAM:
+            raise VoiceError("memory_low")
         if (
-            mem_available() < 14 * 1024**3
-            or self.role == "qwen3-asr-0.6b"
+            self.role == "qwen3-asr-0.6b"
             and self.runtime.monitor.sample()[1] < ASR_FREE_VRAM
         ):
             raise VoiceError("dependency_failed")

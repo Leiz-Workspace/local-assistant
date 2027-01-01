@@ -457,7 +457,7 @@ async def test_an_approved_job_pauses_runs_and_resumes_with_chat_failing_fast(
     assert prepared and collected == [["input.json"]]
     assert not (job_root / job["id"]).exists()
     text = caplog.text
-    assert "CORE (chat" not in text and "Tác vụ" not in text
+    assert "model (chat" not in text and "Tác vụ" not in text
     with pytest.raises(HarnessError) as error:
         jobs.decide(
             OWNER, job["id"], "approve", review["scope_digest"], review["review_nonce"]

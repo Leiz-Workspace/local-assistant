@@ -372,6 +372,48 @@ async def test_release_joins_in_flight_operation_before_retiring():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raised, startup_error, shown",
+    [
+        (VoiceError("memory_low"), None, "memory_low"),
+        (VoiceError("timeout"), None, "timeout"),
+        (RuntimeError("PRIVATE_TEXT"), None, "dependency_failed"),
+        (ValueError("core_not_ready"), "core_not_ready", "core_not_ready"),
+    ],
+)
+async def test_a_failed_prepare_says_why(raised, startup_error, shown):
+    """Only a finite code is shown; the group can be prepared again once the cause is gone."""
+    gate = GPUAdmission()
+    owner = Actor(uuid4(), "a" * 64)
+    faults = [raised]
+
+    class ShortRuntime(ProductRuntime):
+        """Fail the first start only."""
+
+        async def start(self):
+            """Raise the injected fault once."""
+            if faults:
+                self.startup_error = startup_error
+                raise faults.pop()
+
+    from src.application.services.voice_session import PRODUCT_BUDGETS
+
+    service = VoiceSession(
+        ShortRuntime, gate, lambda actor: True, PRODUCT_BUDGETS, Clock()
+    )
+    await service.prepare(owner)
+    await service.preparation
+    status = service.status(owner)
+    assert status["state"] == "error" and status["error"] == shown
+    assert gate.residency is None
+    await service.prepare(owner)
+    await service.preparation
+    status = service.status(owner)
+    assert status["state"] == "ready" and status["error"] is None
+    await service.close()
+
+
+@pytest.mark.asyncio
 async def test_release_during_product_prepare_ends_idle_without_error():
     """Treat an owner release during Prepare as a clean stop rather than a startup failure."""
     gate = GPUAdmission()

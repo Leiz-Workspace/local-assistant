@@ -47,7 +47,14 @@ RELEASE_REASONS = frozenset(
     {"owner", "idle", "revoked", "unhealthy", "expired", "shutdown"}
 )
 STATUS_ERRORS = frozenset(
-    {"dependency_failed", "timeout", "invalid_result", "closed", "busy"}
+    {
+        "dependency_failed",
+        "timeout",
+        "invalid_result",
+        "closed",
+        "busy",
+        "memory_low",
+    }
 )
 OFF_REASONS = frozenset({"vram_low", "operator_disabled", "gpu_unknown"})
 URL_PATTERN = re.compile(r"\b(?:https?://|www\.)[^\s<>()]+", re.IGNORECASE)
