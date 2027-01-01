@@ -72,6 +72,8 @@ Phần lớn đoạn mất nhầm nằm trong tài liệu nói về chính một
 
 App riêng chạy mã mới, 8 việc: tạo Word rồi đổi giờ trong tệp, Excel có dòng tổng, 5 slide, tìm web, ghi nhớ rồi dùng ở hội thoại khác, đọc bản quét 5 trang, chạy Python, bài tính ở mức Deep. Bảy việc ra kết quả dùng được. Ở việc chạy Python, kết quả đúng nhưng model không chạy chương trình mà viết như đã chạy.
 
+Trên app chính sau khi nạp (`2457bde8`, 2027-01-02): CORE tạo một tệp Word, chuyển model, rồi UNRESTRICTED sửa giờ trong chính tệp đó ở cùng hội thoại. Tìm web ra kết quả có nguồn. Hai ảnh vẽ xong trong 105 và 63 giây; trước thay đổi này một ảnh mất 37–56 giây, có lần quá giờ ở 147 giây. Trong lúc đo, máy còn chạy CI.
+
 ## 5. Tài nguyên, chuyển đổi, quay lại
 
 - **Tài nguyên:** tệp model 7,4 GB và phần đọc ảnh 0,9 GB, đã có sẵn trên máy. `llama-server` dùng 8.598 MiB VRAM với ngữ cảnh 32K.
@@ -81,6 +83,6 @@ App riêng chạy mã mới, 8 việc: tạo Word rồi đổi giờ trong tệp
 ## 6. Giới hạn
 
 - UNRESTRICTED là bản đã bỏ phần lớn lời từ chối. Nó trả lời những câu CORE từ chối; người dùng tự chịu trách nhiệm với nội dung đó.
-- Bước xét ảnh kết quả chưa được đo với ảnh có hại. Chỉ mới đo rằng nó không chặn nhầm ảnh vô hại.
+- Bước xét ảnh kết quả chưa được đo với ảnh có hại. Chỉ mới đo rằng nó không chặn nhầm ảnh vô hại: 28 ảnh, mỗi ảnh xét hai lượt (như clip và như ảnh sửa), không lượt nào bị chặn.
 - Chất lượng lập trình và ngữ cảnh dài chưa được so riêng.
-- Chưa thử giọng nói, tạo ảnh, nhạc, video và Google với UNRESTRICTED bằng một lượt thật.
+- Chưa thử giọng nói, sửa ảnh, nhạc, video và Google với UNRESTRICTED bằng một lượt thật.
