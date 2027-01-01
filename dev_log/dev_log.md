@@ -10625,7 +10625,7 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Nhánh:** nằm thụt dưới hội thoại gốc, có mũi tên thu gọn. Nhánh tách từ trước cũng được xếp đúng.
 - **Đo trên unrestricted thật, 60 hội thoại:** 10/10 câu chỉ chào hỏi được để chưa đặt tên; 45/50 tên còn lại đạt. Lỗi còn lại: sót dấu ở câu gõ không dấu, và hai câu tiếng Anh ra tên tiếng Việt.
 - **Nạp:** PR #419 (`01ae384f`), app chính chạy bản `0d920109` từ 03:44 với unrestricted, chat gián đoạn khoảng 1 phút 42 giây. Thử trên web, 3/3 đúng: câu chào chưa đặt tên, câu hỏi không dấu ra tên có dấu, nhánh có tên riêng và nằm dưới hội thoại gốc.
-- **Chưa làm:** chưa đo trên core.
+- **Đo trên core thật, cùng 60 hội thoại, bản `2457bde8`:** 10/10 câu chỉ chào hỏi được để chưa đặt tên; 45/50 tên còn lại đạt, bằng unrestricted. Core sót dấu ít hơn (2 so với 3 tên), nhưng đặt tên tiếng Việt cho câu tiếng Anh nhiều hơn (3 so với 2 trên 5 câu).
 
 ## 2027-01-02 — Lượt chờ không chạy chồng lên việc GPU vừa bắt đầu; test CI ổn định hơn
 
