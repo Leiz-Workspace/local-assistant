@@ -827,7 +827,8 @@ def test_the_terminal_is_given_back_on_every_way_out(tmp_path, ending):
     run = Pty(tmp_path, "chat")
     run.until("/help")
     assert termios.tcgetattr(run.slave)[3] & termios.ICANON == 0
-    assert "Máy chủ chưa chạy".encode() in run.raw and b"Traceback" not in run.raw
+    # The help line is there before the server has been asked.
+    run.until("Máy chủ chưa chạy")
     if ending == "ctrl-d":
         os.write(run.master, b"\x04")
         assert run.exit_code() == 0

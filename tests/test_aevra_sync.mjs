@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { deviceWith, newDevice, open, refusal, stream } from "./aevra_page.mjs";
+import { closePage, deviceWith, newDevice, open, refusal, stream } from "./aevra_page.mjs";
 import { byClass, byTag, byText, find } from "./aevra_ui_fake_dom.mjs";
 
 const SOURCE = fileURLToPath(new URL("../apps/harness/static/aevra", import.meta.url));
@@ -92,9 +92,16 @@ function newServer(owner = "chu-may") {
   return server;
 }
 
+// The browsers below share this process, its globals and navigator.locks. A round that one of them
+// planned for later would run among the chats of another and keep the lock from it, so a round runs
+// only when a test asks for it. The page of open() plans its own.
+const later = globalThis.setTimeout;
+const exceptRounds = (run, ...rest) => (run.name === "tick" ? 0 : later(run, ...rest));
+
 let copies = 0;
 /** One browser: its chats, its localStorage, its clock and its own copy of the modules. */
 async function browser(server, { device = newDevice(), on = true, late = 0 } = {}) {
+  closePage();
   const kept = new Map(on ? [[NOTE, JSON.stringify({ on: true, kept: false, owner: server.owner, gone: [] })]] : []);
   const copy = path.join(scratch, String(++copies));
   fs.cpSync(SOURCE, copy, { recursive: true, filter: (name) => !/\.(png|svg|woff2?|ico|css|webp)$/.test(name) });
@@ -104,12 +111,14 @@ async function browser(server, { device = newDevice(), on = true, late = 0 } = {
     globalThis.localStorage = { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, String(value)), removeItem: (key) => kept.delete(key) };
     globalThis.indexedDB = device;
     globalThis.fetch = async (url, options) => self.server.answer(String(url).replace("/api/v1/harness", ""), JSON.parse(options.body));
+    globalThis.setTimeout = exceptRounds;
     Date.now = () => realNow() + late;
     self.sync ||= await import(pathToFileURL(path.join(self.copy, "sync.js")));
     self.store ||= await import(pathToFileURL(path.join(self.copy, "store.js")));
     try {
       return await action(self);
     } finally {
+      globalThis.setTimeout = later;
       Date.now = realNow;
     }
   };
