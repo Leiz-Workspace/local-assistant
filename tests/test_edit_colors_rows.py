@@ -193,6 +193,78 @@ def test_a_number_no_cell_gets_is_told_to_the_planner():
         assert edit_plan_checks.left_numbers([name], pay(), other) == []
 
 
+def costs(**cells):
+    names = ("STT", "Khoản", "Dự định (đ)", "Thực tế", "Còn lại", "Ghi chú")
+    held = {("L", f"{letter}5"): name for letter, name in zip("ABCDEF", names)}
+    held |= {("L", f"A{row}"): row - 5 for row in (6, 7, 8)}
+    held |= {("L", f"E{row}"): f"=C{row}-D{row}" for row in (6, 7, 8)}
+    held |= {("L", cell): value for cell, value in cells.items()}
+    return edit_plan_checks.FileFacts(cells=held, heads={"L": 5}, widths={"L": 6})
+
+
+def told(said, *values, facts=None, **cells):
+    """The amounts told of a plan: a new row of ``values``, or these cells."""
+    ops = [
+        {"op": "set_cell", "sheet": "L", "cell": cell, "value": value}
+        for cell, value in cells.items()
+    ]
+    if values:
+        ops.append({"op": "append_row", "sheet": "L", "values": [4, *values]})
+    left = edit_plan_checks.left_numbers(ops, facts or costs(), said)
+    # Bare figures ("năm 2026") have a rule of their own.
+    return [number for number in left if number.count(".") and len(number) > 5]
+
+
+@pytest.mark.parametrize(
+    ("amount", "number"),
+    [
+        ("5 triệu 420 nghìn", "5.420.000"),
+        ("là 5 triệu", "5.000.000"),
+        (": 1,5 tỷ", "1.500.000.000"),
+        ("250k", "250.000"),
+        ("4.500.000đ", "4.500.000"),
+        ("120 nghin", "120.000"),
+        # These can be read in two ways, or are the price of one.
+        ("1tr2", None),
+        ("15 triệu 3 tháng", None),
+        ("2 triệu tư", None),
+        ("2 triệu lẻ 50 nghìn", None),
+        ("2 triệu và 50 nghìn", None),
+        ("5 triệu/người", None),
+    ],
+)
+def test_an_amount_behind_the_head_of_an_empty_column_is_told(amount, number):
+    said = f"tiền ăn dự định 6 triệu, thực tế {amount}"
+    left = [number] if number else []
+    assert told(said, C6=6000000) == left
+    assert told(said, "Ăn", 6000000) == left
+    assert told(said, C6=6000000, D6=1) == told(said, "Ăn", 6000000, 1) == []
+    # The column has a value there, or one the sheet works out.
+    assert told(said, C6=6000000, facts=costs(D6=7)) == []
+    assert told(said, C6=6000000, facts=costs(D7="=C7")) == []
+
+
+@pytest.mark.parametrize(
+    ("said", "values"),
+    [
+        ("ghi tiền ăn 6 triệu, à nhầm, 5 triệu 420 nghìn", ["Ăn", 5420000]),
+        ("tiền ăn không phải 6 triệu mà là 5 triệu 420 nghìn", ["Ăn", 5420000]),
+        ("thêm tiền điện 650 nghìn, tháng trước chỉ 500 nghìn", ["Điện", 650000]),
+        ("nhà 2 triệu gồm 1 triệu 700 nghìn tiền phòng, 300 nghìn điện", ["Nhà", 2e6]),
+        ("thưởng Lan 2 triệu vì bán được 50 triệu tiền hàng", ["Lan", 2000000]),
+        ("thêm tiền ăn 6 triệu, ghi chú đã ứng 2 triệu", ["Ăn", 6e6, "", "", "Đã ứng"]),
+        ("thêm dòng Gói vay 50 triệu", ["Gói vay 50 triệu"]),
+        ("dự định 5 triệu 420 nghìn", ["Thưởng", 5.42]),
+        ("mua 3 bao gạo mỗi bao 250k", ["3 bao gạo", 750000]),
+        ("thêm tiền điện 1 triệu, còn lại 500 nghìn", ["Điện", 1000000]),
+        ("tiền điện tháng 12 năm 2026 là 500 nghìn", ["Điện", 500000]),
+        ("mua tivi 4K giá 12 triệu", ["Tivi", 12000000]),
+    ],
+)
+def test_an_amount_said_in_any_other_way_is_not_told(said, values):
+    assert told(said, *values) == []
+
+
 def test_the_words_of_the_head_are_no_part_of_a_number():
     op = {"op": "set_cell", "sheet": "L", "cell": "C6", "value": "180 giờ"}
     (made,) = edit_plan_checks.real_numbers([op], pay())

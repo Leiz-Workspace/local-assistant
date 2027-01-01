@@ -98,7 +98,7 @@ class FakeMusic:
     async def generate(self, request):
         self.calls.append(request)
         if self.admission is not None:
-            self.held.append(self.admission().locked())
+            self.held.append(self.admission().in_use())
         if self.error is not None:
             raise self.error
         if self.media is not None:
@@ -1062,7 +1062,7 @@ def test_a_failed_answer_still_shows_the_lyrics(
     text = "Tạo một bài hát về mẹ" if actions else "/music bài hát về mẹ"
     with client:
         response = ask(client, auth_settings, lock, text, path)
-        assert not lock["admission"].locked()
+        assert not lock["admission"].in_use()
     if path == "/chat":
         assert response.status_code == 200
         assert "Con về bên mẹ" in answer_of(response, False)

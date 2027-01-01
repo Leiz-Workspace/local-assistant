@@ -144,7 +144,7 @@ async def test_a_long_thought_keeps_the_stream_alive(core, monkeypatch):  # noqa
 
     async def slow(*args, **options):
         await asyncio.sleep(0.3)
-        return "Hạn là ngày 16."
+        return "Hạn là ngày 16.", False
 
     monkeypatch.setattr(core["inference"], "think_answer", slow)
     monkeypatch.setattr(agent_loop, "THINKING_PULSE_SECONDS", 0.05)
@@ -193,6 +193,40 @@ async def test_a_turn_that_did_something_is_not_written_twice(core):  # noqa: F8
     )
     assert result.answer == "Hạn là ngày 15."
     assert core["executed"] and len(core["bodies"]) == 2
+    # The user chose the level: the page says that it did nothing here.
+    assert states(core) == ["thought"] and used(core) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first, kept", [("Hạn là ngày 15.", False), ("Vì " * 90, True)]
+)
+async def test_a_cut_thought_is_told_and_never_replaces_a_full_answer_by_a_word(
+    core,  # noqa: F811
+    monkeypatch,
+    first,
+    kept,
+):
+    async def cut(*args, **options):
+        return "Hạn là ngày 16.", True
+
+    monkeypatch.setattr(core["inference"], "think_answer", cut)
+    begin = {"finish_reason": "stop", "message": {"content": first}}
+    result = await run(core, begin, preset="balanced")
+    assert result.answer == (first if kept else "Hạn là ngày 16.")
+    last = [item for kind, item in core["events"] if kind == "status"][-1]
+    assert last == (
+        {"state": "thought", "used": False}
+        if kept
+        else {"state": "thought", "used": True, "cut": True}
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_level_thinks_also_when_the_steps_are_used_up(core):  # noqa: F811
+    result = await run(core, CALL, FAST, THOUGHT, preset="deep", loop={"max_steps": 1})
+    assert result.answer.startswith("Hạn là ngày 16.") and result.exit == "budget"
+    assert core["bodies"][2]["chat_template_kwargs"] == {"enable_thinking": True}
 
 
 @pytest.mark.asyncio
@@ -329,3 +363,26 @@ async def test_evidence_the_first_step_read_is_never_left_out(core):  # noqa: F8
 
 def test_the_levels_agree():
     assert set(inference_module.THINKING_LEVELS) == agent_loop.THINKING_PRESETS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preset, most", [("auto", 4096), ("unlimited", 13_500)])
+async def test_only_unlimited_writes_past_the_limit_of_a_fast_step(core, preset, most):  # noqa: F811
+    """Its answer was cut at 4,096 tokens and written again; the time left is its limit now."""
+    result = await run(core, FAST, preset=preset, loop={"timeout": 300})
+    (body,) = core["bodies"]
+    assert most - 100 <= body["max_tokens"] <= most
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert result.answer == "Hạn là ngày 15."
+
+
+@pytest.mark.asyncio
+async def test_a_long_step_keeps_the_stream_alive(core, monkeypatch):  # noqa: F811
+    async def slow(*args, **options):
+        await asyncio.sleep(0.3)
+        return "Hạn là ngày 15.", [], {}
+
+    monkeypatch.setattr(core["inference"], "agent_call", slow)
+    monkeypatch.setattr(agent_loop, "THINKING_PULSE_SECONDS", 0.05)
+    await run(core, preset="unlimited")
+    assert states(core).count("writing") >= 3

@@ -432,6 +432,7 @@ Ngưỡng tính từ A2 và A6 của §9.3. `reasons` của báo cáo rỗng ở
     - Khi bị hủy, lease được trả và không quay về CORE.
     - Log chỉ có engine, số bảng và latency, không có chữ của trang. Kết quả vẫn là dữ liệu không tin cậy, cần review.
 - Chưa module sản phẩm nào import `document_ocr`; có test ghim điều này. Việc nối vào `apps/harness/attachments.py` và `/files/{id}/ocr?mode=vlm`, alias `ocr` trong `configs/models.yaml`, và việc nâng `MAX_VLM_PAGES` thuộc OCR-2, cần r2 đạt và chủ dự án duyệt.
+  - Cập nhật 2026-12-31: chủ dự án đã duyệt đọc nhiều trang hơn với bộ đọc hiện tại (CORE), không qua khung này. `MAX_VLM_PAGES` vẫn là 4 cho bước tải lên; các trang sau được đọc ở nền, xem [ADR-254](254-scans-read-in-full-in-the-background.md).
 - Rollback: bỏ cờ hoặc đặt `core_vlm`. Văn bản đã ingest không đổi. Xóa `models/candidates/ocr/ovisocr3*` nếu cần bỏ hẳn.
 
 ## 11. Rủi ro và giới hạn

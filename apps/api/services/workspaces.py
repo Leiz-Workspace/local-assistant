@@ -36,6 +36,8 @@ class WorkspaceService:
         """Initialize bounded nonqueued admission without opening roots or running repository tools."""
         self.catalog = catalog
         self.admission = asyncio.Lock()
+        # The line of the chat turns, which wait for each other (ToolRegistry._workspace_spec).
+        self.turns = asyncio.Lock()
         self.operations = set()
         self.closing = False
 

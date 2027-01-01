@@ -15,6 +15,7 @@ import unicodedata
 from uuid import uuid4
 
 from apps.harness import image_tool
+from apps.harness.core_pool import working
 from apps.harness.tool_time import seconds_left
 from src.application.services.file_claim_guard import fold
 from src.application.services.office_plan_contract import (
@@ -229,7 +230,7 @@ async def choose(tools, plan, options, most, seconds=CHOICE_SECONDS):
     )
     task = TASK.format(most=max(1, most - cover)) + (COVER_TASK if cover else "")
     task += f"File: {plan['title']}\nParts:\n{parts}"
-    async with asyncio.timeout(seconds):
+    async with working(seconds):
         raw, _ = await inference.plan(
             [dict(role="user", content=task)], schema=schema, now=tools.clock()
         )
@@ -268,7 +269,7 @@ async def draw(tools, call, kind, chosen):
     """Draw the chosen pictures one after another inside one time bound; keep those that worked."""
     drawn = []
     with contextlib.suppress(TimeoutError):
-        async with asyncio.timeout(seconds_left(call, DRAW_SECONDS[kind])):
+        async with working(seconds_left(call, DRAW_SECONDS[kind])):
             for number, description in chosen:
                 try:
                     media, _ = await image_tool.drawn_media(

@@ -10,6 +10,7 @@ import json
 import logging
 import math
 
+from apps.harness.core_pool import working
 from apps.harness.image_tool import backend_ready
 from src.application.ports.media_generation import GeneratedMedia, GenerationError
 from src.application.services.media_audio import clear_start, fitted_wav, wav_info
@@ -76,7 +77,7 @@ class ClipMusic:
         """Return CORE's caption for this clip, or a plain one when CORE cannot say."""
         wish = json.dumps(dict(scene=scene, music_wanted=kind), ensure_ascii=False)
         try:
-            async with asyncio.timeout(STYLE_SECONDS):
+            async with working(STYLE_SECONDS):
                 raw, _ = await self.inference.plan(
                     [{"role": "user", "content": f"{STYLE_QUESTION}\n\n{wish}"}],
                     schema=STYLE_SCHEMA,

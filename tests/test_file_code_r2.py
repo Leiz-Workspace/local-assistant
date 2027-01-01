@@ -1134,8 +1134,10 @@ async def test_o3_identical_repeat_is_shown_to_the_model_and_ends_on_the_answer_
         "rejected",
     ]
     assert len(runner.calls) == 2
-    # The model read the rejection in its own history before its last step.
-    last = model.conversations[-1]
+    # The model read the rejection in its own history before its last step; after the steps it
+    # was asked once for the answer.
+    assert len(model.conversations) == 5
+    last = model.conversations[3]
     note = last[-1]
     assert note["role"] == "tool" and note["tool_call_id"] == "2.0"
     assert "exactly the program that already failed" in note["content"]

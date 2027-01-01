@@ -11,6 +11,7 @@ import logging
 import re
 from dataclasses import dataclass, field, replace
 
+from apps.harness.core_pool import working
 from apps.harness.image_tool import backend_ready
 from src.application.ports.media_generation import GenerationError
 from src.application.services.sound_mix import leveled
@@ -155,7 +156,7 @@ class ClipEffects:
         wish = json.dumps({"scene": scene, "sounds_wanted": kind}, ensure_ascii=False)
         for _ in range(2):
             try:
-                async with asyncio.timeout(WORDS_SECONDS):
+                async with working(WORDS_SECONDS):
                     raw, _ = await self.inference.plan(
                         [{"role": "user", "content": f"{question}\n\n{wish}"}],
                         schema=WORDS_SCHEMA,

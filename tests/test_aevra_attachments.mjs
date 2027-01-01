@@ -81,6 +81,7 @@ test("sends the raw file with the encoded name in a header and reports progress"
   assert.equal(xhr.headers["X-Harness-UI"], "1");
   assert.equal(xhr.headers["X-Aevra-Filename"], "H%C3%B3a%20%C4%91%C6%A1n%2F1.pdf");
   assert.equal(xhr.headers["Content-Type"], "application/pdf");
+  assert.equal(xhr.headers["X-Aevra-Pages"], "background");
   assert.ok(!xhr.url.includes("H%C3"), "the filename never travels in the URL");
   assert.deepEqual(progress, [{ phase: "upload", fraction: 0.5 }, { phase: "extract", fraction: 1 }]);
 });

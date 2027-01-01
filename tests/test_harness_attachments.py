@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,11 +24,14 @@ from process_probe import marked_processes, reap_survivors
 from apps.harness import attachments, picture_description
 from apps.harness.assets import PIN, VERSION
 from apps.harness.main import compose
+from apps.harness.uploads import open_uploads
 from src.application.services.file_storage_policy import (
     PLAIN_TEXT_SUFFIXES,
     StoragePolicyError,
 )
 from src.infrastructure import pdf_extractor
+from src.infrastructure.file_formats import CONVERTED_SUFFIXES, DRAWINGS, PICTURES
+from src.infrastructure.inference.core_request_seal import CoreRequestRejected
 
 LOGGER = logging.getLogger(__name__)
 PREFIX = "/api/v1/harness"
@@ -57,6 +61,15 @@ def isolated_model(monkeypatch):
         return await original(image_base64, transport=transport, **options)
 
     monkeypatch.setattr(attachments, "transcribe_image", guarded)
+
+
+def as_sent(monkeypatch):
+    """Skip the conversion of odd kinds, for a test whose bytes are no real file."""
+
+    async def none(*args):
+        """Nothing to convert."""
+
+    monkeypatch.setattr(attachments, "convert_upload", none)
 
 
 def deployed(monkeypatch, profile):
@@ -376,7 +389,7 @@ def test_streamed_bytes_over_the_limit_are_refused(harness, monkeypatch):
     )
     assert response.status_code == 413
     assert code(response) == "attachment_upload_too_large"
-    assert not client.app.state.attachment_slot.locked()
+    assert attachments.transfers(client.app).owners == []
 
 
 @needs_bwrap
@@ -386,7 +399,7 @@ def test_body_of_exactly_the_limit_reaches_verification(harness, monkeypatch):
     monkeypatch.setattr(attachments, "MAX_UPLOAD_BYTES", 4096)
     response = upload(client, settings, b"%PDF-1.4\n" + b"x" * (4096 - 9))
     assert response.status_code == 415
-    assert code(response) == "invalid_file_content"
+    assert code(response) == "file_damaged"
 
 
 def test_real_fifty_mebibyte_bound_on_a_streamed_body(harness):
@@ -406,7 +419,7 @@ def test_real_fifty_mebibyte_bound_on_a_streamed_body(harness):
     )
     assert response.status_code == 413
     assert code(response) == "attachment_upload_too_large"
-    assert not client.app.state.attachment_slot.locked()
+    assert attachments.transfers(client.app).owners == []
 
 
 @pytest.mark.parametrize("length", [None, "0"])
@@ -457,16 +470,16 @@ def test_compressed_bodies_are_refused(harness):
     [
         ("a/b.pdf", "invalid_filename"),
         ("../../etc.pdf", "invalid_filename"),
-        ("report.docm", "attachment_type_unsupported"),
-        ("notes.rtf", "attachment_type_unsupported"),
+        ("a/b.doc", "invalid_filename"),
+        ("report.docm", "file_damaged"),
         ("tool.exe", "attachment_type_unsupported"),
         ("noext", "attachment_type_unsupported"),
     ],
 )
 def test_unsafe_or_unsupported_names_are_refused(harness, name, expected):
-    """An encoded %2F stays a refused character, never a path, and other formats are refused."""
+    """An encoded %2F stays a refused character, never a path; what nobody can read is refused."""
     client, _, settings = harness
-    response = upload(client, settings, b"%PDF-1.4", name=name)
+    response = upload(client, settings, b"MZ\x90\x00\x03\x00\x00\x00" * 9, name=name)
     assert code(response) == expected
     assert response.status_code == (422 if expected == "invalid_filename" else 415)
 
@@ -651,6 +664,7 @@ def test_extraction_limits_map_to_the_text_limit(harness, monkeypatch):
         """Raise the extractor's own limit error."""
         raise StoragePolicyError("extraction_limits_exceeded", 413)
 
+    as_sent(monkeypatch)
     monkeypatch.setattr(attachments, "verify_file", verified)
     monkeypatch.setattr(attachments, "extract_pdf_prefix", limited)
     response = upload(client, settings, b"%PDF-1.4 synthetic")
@@ -768,7 +782,7 @@ def test_a_failed_description_keeps_the_attachment(harness, answer, caplog):
     content = response.json()["content"]
     assert "PHỞ BÒ" in content and attachments.NO_DESCRIPTION in content
     assert "product_attachment_description_failed" in caplog.text
-    assert not client.app.state.product_harness.admission.locked()
+    assert not client.app.state.product_harness.admission.taken
 
 
 @needs_bwrap
@@ -802,7 +816,7 @@ def test_slow_descriptions_share_one_budget(auth_settings, tmp_path, monkeypatch
     app, _ = make_app(tmp_path, core)
     with TestClient(app, base_url=BASE, client=("127.0.0.1", 49001)) as client:
         body = upload(client, auth_settings, blank_pdf(4)).json()
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.taken
     assert body["vlm_pages"] == [1, 2, 3, 4]
     assert body["content"].count(attachments.NO_DESCRIPTION) == 4
     assert len(core.described) == 1
@@ -826,10 +840,11 @@ async def test_a_description_never_pushes_out_file_text(monkeypatch):
             attachments.prepare_page: {},
         }[call]
 
-    async def read(service, page, describing):
+    async def read(service, page, *_):
         """Return a sign with a long description."""
         return {**vision, "description": "m" * 2_700}
 
+    as_sent(monkeypatch)
     monkeypatch.setattr(attachments, "file_io", direct)
     monkeypatch.setattr(attachments, "read_with_vision", read)
     monkeypatch.setattr(attachments, "vision_allowed", lambda profile: True)
@@ -880,8 +895,8 @@ async def test_cancelling_during_the_description_frees_the_model(
         scope = raw_scope(auth_settings, "a.png", "image/png", len(data))
         assert await asyncio.wait_for(drive(app, scope, receive), 20) == 499
         assert len(core.described) == 1
-        assert not app.state.product_harness.admission.locked()
-        assert not app.state.attachment_slot.locked()
+        assert not app.state.product_harness.admission.taken
+        assert app.state.attachment_slot._value == attachments.EXTRACTIONS
 
 
 # --- unrestricted (D3)------------------------------------------------------------------------
@@ -950,8 +965,8 @@ def test_model_failures_are_finite_errors(
         response = upload(client, auth_settings, data, name="t.png", media="image/png")
         assert response.status_code == status
         assert code(response) == expected
-        assert not app.state.product_harness.admission.locked()
-        assert not app.state.attachment_slot.locked()
+        assert not app.state.product_harness.admission.taken
+        assert app.state.attachment_slot._value == attachments.EXTRACTIONS
 
 
 @needs_bwrap
@@ -1004,7 +1019,7 @@ def test_a_scanned_file_with_no_finished_page_is_refused(auth_settings, tmp_path
         response = upload(client, auth_settings, data)
         assert response.status_code == 502
         assert code(response) == "vision_incomplete_result"
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.taken
     assert len(core.calls) == 2
 
 
@@ -1024,7 +1039,7 @@ async def test_admission_timeout_is_inference_busy(
     app, core = make_app(tmp_path)
     async with app.router.lifespan_context(app):
         service = app.state.product_harness
-        await service.admission.acquire()
+        await service.admission.acquire(whole=True)
         try:
             async with await lifespan_client(app) as client:
                 data = (FIXTURES / "ocr/table-vie.png").read_bytes()
@@ -1034,41 +1049,37 @@ async def test_admission_timeout_is_inference_busy(
                     headers=upload_headers(auth_settings, "t.png", "image/png"),
                 )
         finally:
-            service.admission.release()
+            service.admission.release(whole=True)
         assert response.status_code == 503
         assert code(response) == "inference_busy"
         assert core.calls == []
-        assert not app.state.attachment_slot.locked()
+        assert app.state.attachment_slot._value == attachments.EXTRACTIONS
 
 
 @needs_bwrap
 @pytest.mark.asyncio
 async def test_second_concurrent_extract_is_busy(auth_settings, tmp_path, monkeypatch):
-    """While one extraction waits on the model, another is refused after a bounded wait."""
-    monkeypatch.setattr(attachments, "SLOT_SECONDS", 0.05)
-    core = MockCore(block=asyncio.Event())
-    core.started = asyncio.Event()
-    app, _ = make_app(tmp_path, core)
-    async with app.router.lifespan_context(app):
-        async with await lifespan_client(app) as client:
-            data = (FIXTURES / "ocr/table-vie.png").read_bytes()
-            headers = upload_headers(auth_settings, "t.png", "image/png")
-            first = asyncio.create_task(client.post(URL, content=data, headers=headers))
-            await asyncio.wait_for(core.started.wait(), 20)
-            second = await client.post(URL, content=data, headers=headers)
-            assert second.status_code == 429
-            assert code(second) == "attachment_busy"
-            core.block.set()
-            response = await asyncio.wait_for(first, 20)
+    """While one file is being extracted, another is refused after a bounded wait."""
+    monkeypatch.setattr(attachments, "EXTRACT_SLOT_SECONDS", 0.05)
+    monkeypatch.setattr(attachments, "EXTRACTIONS", 1)
+    app, _ = make_app(tmp_path)
+    async with app.router.lifespan_context(app), await lifespan_client(app) as client:
+        headers = upload_headers(auth_settings, "a.txt", "text/plain")
+        async with attachments.upload_slot(app):
+            busy = await client.post(URL, content=b"hello", headers=headers)
+            assert (busy.status_code, code(busy)) == (429, "attachment_busy")
+        response = await client.post(URL, content=b"hello", headers=headers)
         assert response.status_code == 200
-        assert not app.state.attachment_slot.locked()
-        assert not app.state.product_harness.admission.locked()
+        assert app.state.attachment_slot._value == attachments.EXTRACTIONS
 
 
 @needs_bwrap
 @pytest.mark.asyncio
-async def test_an_upload_waits_for_the_indexing_before_it(auth_settings, tmp_path):
+async def test_an_upload_waits_for_the_indexing_before_it(
+    auth_settings, tmp_path, monkeypatch
+):
     """The file before it is still being indexed: the next upload waits instead of failing."""
+    monkeypatch.setattr(attachments, "EXTRACTIONS", 1)
     app, _ = make_app(tmp_path, MockCore())
     async with app.router.lifespan_context(app):
         async with await lifespan_client(app) as client:
@@ -1079,6 +1090,60 @@ async def test_an_upload_waits_for_the_indexing_before_it(auth_settings, tmp_pat
             response = await client.post(URL, content=b"hello", headers=headers)
         assert response.status_code == 200
         assert not slot.locked()
+
+
+async def slowly(data, going):
+    """A body whose second half comes only when ``going`` is set."""
+    half = len(data) // 2
+    yield data[:half]
+    await going.wait()
+    yield data[half:]
+
+
+@needs_bwrap
+@pytest.mark.asyncio
+async def test_a_slow_transfer_holds_up_no_other_file(
+    auth_settings, tmp_path, monkeypatch
+):
+    """A file on a slow line leaves the reading slot free; only its owner's third one waits."""
+    monkeypatch.setattr(attachments, "TRANSFER_WAIT_SECONDS", 0.05)
+    app, _ = make_app(tmp_path)
+    headers = [
+        {**upload_headers(auth_settings, "a.txt", "text/plain"), **who}
+        for who in auth_settings["headers"]
+    ]
+    async with app.router.lifespan_context(app), await lifespan_client(app) as client:
+        going, places = asyncio.Event(), attachments.transfers(app)
+        slow = [
+            asyncio.create_task(
+                client.post(URL, content=slowly(b"slow", going), headers=headers[0])
+            )
+            for _ in range(2)
+        ]
+        while len(places.owners) < 2:
+            await asyncio.sleep(0.01)
+        refused = await client.post(URL, content=b"third", headers=headers[0])
+        assert refused.status_code == 429 and code(refused) == "attachment_busy"
+        other = await client.post(URL, content=b"other", headers=headers[1])
+        assert other.status_code == 200 and "other" in other.json()["content"]
+        going.set()
+        assert [(await task).status_code for task in slow] == [200, 200]
+        assert places.owners == []
+
+
+@pytest.mark.asyncio
+async def test_a_silent_transfer_ends(auth_settings, tmp_path, monkeypatch):
+    """No byte for the allowed time ends the upload and frees its place."""
+    monkeypatch.setattr(attachments, "SILENT_SECONDS", 0.05)
+    app, _ = make_app(tmp_path)
+    async with app.router.lifespan_context(app), await lifespan_client(app) as client:
+        response = await client.post(
+            URL,
+            content=slowly(b"silent", asyncio.Event()),
+            headers=upload_headers(auth_settings, "a.txt", "text/plain"),
+        )
+        assert response.status_code == 408 and code(response) == "request_timeout"
+        assert attachments.transfers(app).owners == []
 
 
 # --- disconnects ------------------------------------------------------------------------------
@@ -1122,10 +1187,10 @@ async def drive(app, scope, receive):
 
 
 @pytest.mark.asyncio
-async def test_disconnect_during_upload_releases_the_slot(
+async def test_disconnect_during_upload_releases_the_place(
     auth_settings, tmp_path, monkeypatch
 ):
-    """A client that leaves mid-upload frees the slot and starts no sandbox."""
+    """A client that leaves mid-upload frees its place and starts no sandbox."""
     started = []
     monkeypatch.setattr(attachments, "verify_file", lambda *a, **k: started.append(1))
     app, _ = make_app(tmp_path)
@@ -1146,7 +1211,7 @@ async def test_disconnect_during_upload_releases_the_slot(
         )
         assert status == 499
         assert started == []
-        assert not app.state.attachment_slot.locked()
+        assert attachments.transfers(app).owners == []
 
 
 @needs_bwrap
@@ -1176,8 +1241,8 @@ async def test_disconnect_during_vision_releases_slot_and_admission(
         )
         assert status == 499
         assert len(core.calls) == 1
-        assert not app.state.attachment_slot.locked()
-        assert not app.state.product_harness.admission.locked()
+        assert app.state.attachment_slot._value == attachments.EXTRACTIONS
+        assert not app.state.product_harness.admission.taken
 
 
 @needs_bwrap
@@ -1221,7 +1286,7 @@ async def test_disconnect_during_a_sandbox_step_leaves_no_survivors(
             )
             assert status == 499
             assert marked_processes(marker) == []
-            assert not app.state.attachment_slot.locked()
+            assert app.state.attachment_slot._value == attachments.EXTRACTIONS
     finally:
         assert reap_survivors(marker, timeout=0) == []
 
@@ -1256,35 +1321,107 @@ def status_of(client, settings):
 def test_status_reports_attachment_capabilities(harness):
     """Core reports PDF and image extraction with the upload and page limits."""
     client, _, settings = harness
+    client.app.state.page_jobs = FakeJobs()
     assert status_of(client, settings)["attachments"] == {
         "pdf": True,
         "image": True,
         "office": True,
         "text": True,
         "extensions": sorted(
-            """
+            set(
+                """
             avif bmp csv docx gif heic heif jpeg jpg md pdf png pptx tif tiff txt webp xlsx
             """.split()
-            + list(PLAIN_TEXT_SUFFIXES)
+            )
+            | PLAIN_TEXT_SUFFIXES
+            | CONVERTED_SUFFIXES
         ),
         "max_upload_bytes": 50 * 1024 * 1024,
         "max_vlm_pages": 4,
+        "background_pages": 200,
+        "media": None,
+        "part_bytes": None,
+        "max_pdf_bytes": 50 * 1024 * 1024,
     }
+
+
+def test_status_promises_background_pages_only_when_they_will_be_read(
+    harness, tmp_path
+):
+    """Without a page worker, or with uploads that are not kept, an upload reads four pages."""
+    from src.application.services.harness_settings import (
+        HarnessSettings,
+        HarnessSettingsStore,
+    )
+
+    client, _, settings = harness
+
+    def promised():
+        """The two numbers the menu and the CLI choose from."""
+        report = status_of(client, settings)["attachments"]
+        return report["background_pages"], report["max_vlm_pages"]
+
+    client.app.state.page_jobs = None
+    assert promised() == (0, 4)
+    client.app.state.page_jobs = FakeJobs()
+    assert promised() == (200, 4)
+    kept = HarnessSettingsStore(tmp_path)
+    client.app.state.user_settings = kept
+    kept.write(HarnessSettings(internet=True, keep_uploads=False))
+    assert promised() == (0, 4)
+
+
+def test_status_offers_recordings_only_when_they_can_be_heard_and_kept(
+    harness, tmp_path
+):
+    """Without parts, a hearer, a page store or kept uploads the menu offers no recordings."""
+    from src.application.services.harness_settings import (
+        HarnessSettings,
+        HarnessSettingsStore,
+    )
+
+    client, _, settings = harness
+    state = client.app.state
+    state.uploads = open_uploads(tmp_path / "state")
+    state.artifact_store = open_stores(tmp_path)
+    state.recording_jobs = hearer = SimpleNamespace(available=False)
+    report = status_of(client, settings)["attachments"]
+    assert report["media"] is None and report["part_bytes"] == 8 * 1024 * 1024
+    assert attachments.media_refusal(client.app) == "media_unavailable"
+    if not os.path.exists("/usr/bin/ffmpeg") or not os.path.exists("/usr/bin/gs"):
+        pytest.skip("needs ffmpeg and Ghostscript")
+    hearer.available = True
+    report = status_of(client, settings)["attachments"]
+    assert report["max_pdf_bytes"] == 500 * 1024 * 1024
+    assert report["media"]["max_bytes"] == 1024**3
+    assert report["media"]["audio_seconds"] == 7200
+    assert report["media"]["video_seconds"] == 1800
+    assert {"m4a", "mp4", "webm"} <= set(report["media"]["extensions"])
+    state.user_settings = HarnessSettingsStore(tmp_path)
+    state.user_settings.write(HarnessSettings(internet=True, keep_uploads=False))
+    assert status_of(client, settings)["attachments"]["media"] is None
+    assert attachments.media_refusal(client.app) == "media_keep_off"
 
 
 def test_unrestricted_status_reports_image_false(unrestricted):
     """Under unrestricted native PDF text stays available and images are off (D3)."""
     client, _, settings = unrestricted
+    client.app.state.page_jobs = FakeJobs()
     assert status_of(client, settings)["attachments"] == {
         "pdf": True,
         "image": False,
         "office": True,
         "text": True,
         "extensions": sorted(
-            {"csv", "docx", "md", "pdf", "pptx", "txt", "xlsx"} | PLAIN_TEXT_SUFFIXES
+            ({"csv", "docx", "md", "pdf", "pptx", "txt", "xlsx"} | PLAIN_TEXT_SUFFIXES)
+            | (CONVERTED_SUFFIXES - DRAWINGS - PICTURES - {"tif", "tiff"})
         ),
         "max_upload_bytes": 50 * 1024 * 1024,
         "max_vlm_pages": 0,
+        "background_pages": 0,
+        "media": None,
+        "part_bytes": None,
+        "max_pdf_bytes": 50 * 1024 * 1024,
     }
 
 
@@ -1385,6 +1522,7 @@ def fake_pipeline(monkeypatch, pages, count, seen=None):
         seen["extract"] = options
         return pages, count
 
+    as_sent(monkeypatch)
     monkeypatch.setattr(attachments, "verify_file", verified)
     monkeypatch.setattr(attachments, "extract_pdf_prefix", prefix)
     return seen
@@ -1406,7 +1544,7 @@ def test_upload_between_the_old_and_new_limits_reaches_verification(harness):
     client, _, settings = harness
     response = upload(client, settings, b"%PDF-1.4\n" + b"x" * (12 * MIB))
     assert response.status_code == 415
-    assert code(response) == "invalid_file_content"
+    assert code(response) == "file_damaged"
 
 
 @needs_bwrap
@@ -1578,7 +1716,7 @@ def test_unsafe_spool_directories_are_refused(
         response = upload(client, settings, b"%PDF-1.4 synthetic")
     assert response.status_code == 503
     assert code(response) == "attachments_unavailable"
-    assert not client.app.state.attachment_slot.locked()
+    assert attachments.transfers(client.app).owners == []
     assert "product_attachment_spool_invalid" in caplog.text
     assert value not in caplog.text
     assert not (Path.cwd() / "relative").exists()
@@ -1605,7 +1743,7 @@ def test_spool_keeps_its_free_space_reserve(harness, spool_dir, monkeypatch, chu
     response = send()
     assert response.status_code == 507
     assert code(response) == "attachment_spool_full"
-    assert not client.app.state.attachment_slot.locked()
+    assert attachments.transfers(client.app).owners == []
     free["bytes"] = need
     assert send().status_code == 200
 
@@ -1622,4 +1760,920 @@ def test_unreadable_spool_free_space_is_unavailable(harness, spool_dir, monkeypa
     response = upload(client, settings, b"%PDF-1.4 synthetic")
     assert response.status_code == 503
     assert code(response) == "attachments_unavailable"
-    assert not client.app.state.attachment_slot.locked()
+    assert attachments.transfers(client.app).owners == []
+
+
+# --- kept files: pages are saved, and read in the background when asked --------------------------
+
+BACKGROUND = {"X-Aevra-Pages": "background"}
+LONG_REPLY = {"text": "Điều khoản. " * 60, "tables": [], "uncertain_regions": []}
+
+
+class FakeJobs:
+    """Stand in for the page worker: it only counts how often it was woken."""
+
+    def __init__(self):
+        """Start with nothing asked."""
+        self.woken = 0
+
+    def wake(self):
+        """Count one call."""
+        self.woken += 1
+
+    def sent_again(self, owner, sha256):
+        """An upload with a record wakes the worker as well."""
+        self.woken += 1
+
+    def state(self, owner, sha256):
+        """Say that the pages are being read."""
+        return "reading"
+
+
+def open_stores(tmp_path, **options):
+    """A kept-files store with its page store."""
+    from src.infrastructure.artifact_store import ArtifactStore
+    from src.infrastructure.page_store import PageStore
+
+    root = tmp_path / "kept"
+    root.mkdir(mode=0o700)
+    store = ArtifactStore(root, free_reserve_bytes=0)
+    options.setdefault("reserve_bytes", 0)
+    store.pages = PageStore(tmp_path / "kept-pages", "0123456789ab", **options)
+    return store
+
+
+@pytest.fixture
+def keeping(auth_settings, tmp_path):
+    """A client whose app keeps uploads and their pages, with a stand-in for the page worker."""
+    app, core = make_app(tmp_path)
+    core.reply = LONG_REPLY
+    store = open_stores(tmp_path)
+    pages = store.pages
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 49001)) as client:
+        # Startup sets both from the state directory; this app has none.
+        app.state.artifact_store, app.state.page_jobs = store, FakeJobs()
+        yield SimpleNamespace(
+            app=app,
+            client=client,
+            core=core,
+            settings=auth_settings,
+            store=store,
+            jobs=app.state.page_jobs,
+            owner=auth_settings["principals"][0],
+        )
+    pages.close()
+    store.close()
+
+
+def scan_pdf(count):
+    """A PDF whose pages are one full-page picture each, every one different."""
+    from PIL import Image
+
+    pages = [Image.new("RGB", (300, 400), (200, 10 * n, 30)) for n in range(count)]
+    output = io.BytesIO()
+    pages[0].save(output, "PDF", save_all=True, append_images=pages[1:])
+    return output.getvalue()
+
+
+def joined_pdf(*parts):
+    """One PDF with the pages of all the parts in order."""
+    from pypdf import PdfReader, PdfWriter
+
+    writer, output = PdfWriter(), io.BytesIO()
+    for part in parts:
+        writer.append(PdfReader(io.BytesIO(part)))
+    writer.write(output)
+    return output.getvalue()
+
+
+def stamped_scan(letters):
+    """A one-page scan with a few typed letters over it."""
+    from pypdf import PdfReader, PdfWriter
+
+    writer, output = PdfWriter(), io.BytesIO()
+    page = writer.add_page(PdfReader(io.BytesIO(scan_pdf(1))).pages[0])
+    page.merge_page(PdfReader(io.BytesIO(text_pdf([[letters]]))).pages[0])
+    writer.write(output)
+    return output.getvalue()
+
+
+def kept_files(kept):
+    """The rows of the owner's kept uploads."""
+    return kept.store.list(kept.owner, "files")
+
+
+def send(kept, data, name="doc.pdf", media="application/pdf", **extra):
+    """Upload one file to the keeping app."""
+    return upload(kept.client, kept.settings, data, name, media, **extra)
+
+
+@needs_bwrap
+def test_the_background_header_answers_without_the_model(keeping):
+    """The reply comes while CORE is busy, says what is unread and leaves the reading to the worker."""
+    data = joined_pdf(text_pdf([["Page one: Alpha 123"]]), scan_pdf(6))
+    asyncio.run(keeping.app.state.product_harness.admission.acquire(whole=True))
+    response = send(keeping, data, **BACKGROUND)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert keeping.core.calls == [] and keeping.jobs.woken == 1
+    assert body["included_pages"] == [1] and body["omitted_pages"] == [2, 3, 4, 5, 6, 7]
+    assert body["vlm_pages"] == [] and body["review_required"] is False
+    assert body["pages"] == {
+        "total": 7,
+        "scanned": 6,
+        "read": 0,
+        "unreadable": 0,
+        "over_limit": 0,
+        "state": "reading",
+    }
+    assert "Page one: Alpha 123" in body["content"]
+    assert "[Trang PDF 2–7 (tổng 6 trang PDF) là ảnh chưa đọc" in body["content"]
+    assert "4 trang" not in body["content"]
+    (row,) = kept_files(keeping)
+    assert body["file_id"] == row["id"]
+    assert keeping.store.pages.unread(keeping.owner, row["sha256"]) == [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+    ]
+    assert keeping.app.state.attachment_slot._value == attachments.EXTRACTIONS
+
+
+@needs_bwrap
+def test_a_file_of_scans_alone_is_accepted_before_any_page_is_read(keeping):
+    """Only the note is left as text, and that is not an error."""
+    body = send(keeping, scan_pdf(2), **BACKGROUND).json()
+    assert body["included_pages"] == [] and body["omitted_pages"] == [1, 2]
+    assert "--- Trang" not in body["content"] and "Trang PDF 1–2" in body["content"]
+
+
+@needs_bwrap
+@pytest.mark.parametrize("value", ["", "foreground"])
+def test_another_header_value_reads_now(keeping, value):
+    """Only the agreed word changes the reply."""
+    body = send(keeping, scan_pdf(1), **{"X-Aevra-Pages": value}).json()
+    assert body["vlm_pages"] == [1]
+
+
+@needs_bwrap
+def test_without_a_page_worker_the_header_changes_nothing(keeping):
+    """Nobody would read the pages later, so the first ones are read now."""
+    keeping.app.state.page_jobs = None
+    body = send(keeping, scan_pdf(1), **BACKGROUND).json()
+    assert body["vlm_pages"] == [1] and body["pages"]["state"] == "done"
+
+
+@needs_bwrap
+def test_the_file_is_kept_before_its_first_page_is_read(keeping):
+    """At the first model call the file and its record are there."""
+    seen = []
+
+    def reply():
+        """Look at the stores while the model reads."""
+        for row in kept_files(keeping):
+            seen.append(keeping.store.pages.record(keeping.owner, row["sha256"]))
+        return LONG_REPLY
+
+    keeping.core.reply = reply
+    send(keeping, scan_pdf(1))
+    assert len(seen) == 1 and seen[0]["items"] == [{"n": 1, "why": "no_text"}]
+
+
+@needs_bwrap
+def test_the_same_scan_again_reads_only_what_is_left(keeping):
+    """Four pages an upload without the header, each read once and kept."""
+    data = scan_pdf(6)
+    first = send(keeping, data).json()
+    assert first["vlm_pages"] == [1, 2, 3, 4] and first["omitted_pages"] == [5, 6]
+    assert first["pages"]["read"] == 4 and first["review_required"] is True
+    assert len(keeping.core.calls) == 4
+    assert "Trang PDF 5–6" in first["content"]
+    second = send(keeping, data).json()
+    assert second["file_id"] == first["file_id"] and len(keeping.core.calls) == 6
+    assert second["vlm_pages"] == [1, 2, 3, 4, 5, 6] and second["omitted_pages"] == []
+    assert second["pages"]["state"] == "done"
+    third = send(keeping, data, **BACKGROUND).json()
+    assert third["content"] == second["content"] and len(keeping.core.calls) == 6
+
+
+@needs_bwrap
+def test_core_failing_after_the_file_is_kept_does_not_refuse_it(keeping):
+    """The page read before the failure stays, and the reply names the others."""
+    replies = iter([LONG_REPLY])
+
+    def reply():
+        """Answer once and then report another model."""
+        keeping.core.alias = "wrong-alias"
+        return next(replies)
+
+    keeping.core.reply = reply
+    response = send(keeping, scan_pdf(3))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["vlm_pages"] == [1] and body["omitted_pages"] == [2, 3]
+    assert body["pages"]["read"] == 1 and len(kept_files(keeping)) == 1
+    assert not keeping.app.state.product_harness.admission.taken
+
+
+@needs_bwrap
+def test_a_busy_core_does_not_refuse_a_kept_file(keeping, monkeypatch):
+    """Waiting for CORE in vain costs one wait, not one for each page."""
+    monkeypatch.setattr(attachments, "ADMISSION_SECONDS", 0.05)
+    waited = []
+    original = attachments.read_with_vision
+
+    async def counted(*args):
+        """Count the waits."""
+        waited.append(1)
+        return await original(*args)
+
+    monkeypatch.setattr(attachments, "read_with_vision", counted)
+    asyncio.run(keeping.app.state.product_harness.admission.acquire(whole=True))
+    body = send(keeping, scan_pdf(3)).json()
+    assert body["omitted_pages"] == [1, 2, 3] and len(waited) == 1
+
+
+@needs_bwrap
+@pytest.mark.parametrize("kept", [True, False])
+def test_an_upload_that_waits_for_core_holds_no_extraction_slot(keeping, kept):
+    """Others can send files while CORE reads these pages, for their owner."""
+    app, seen = keeping.app, []
+    service = app.state.product_harness
+    if not kept:
+        app.state.artifact_store = None
+
+    def reply():
+        """Note the free slots and whose place it is."""
+        slot = app.state.attachment_slot
+        admission = service.admission
+        seen.append((slot._value, dict(admission._held)))
+        return LONG_REPLY
+
+    keeping.core.reply = reply
+    assert send(keeping, scan_pdf(2)).json()["vlm_pages"] == [1, 2]
+    owner = next(iter(seen[0][1]))
+    assert seen == [(attachments.EXTRACTIONS, {owner: 1})] * 2
+    assert str(owner) == str(keeping.owner)
+    assert not service.admission.taken
+
+
+@needs_bwrap
+def test_a_page_too_dense_stays_unread_and_the_next_is_read(keeping):
+    """The page's own fault does not stop the others; the worker tries it again."""
+    keeping.core.finish = ["length", "stop"]
+    body = send(keeping, scan_pdf(2)).json()
+    assert body["vlm_pages"] == [2] and body["omitted_pages"] == [1]
+    assert body["pages"]["read"] == 1 and body["pages"]["unreadable"] == 0
+
+
+@needs_bwrap
+def test_a_scan_with_a_few_typed_letters_is_read(keeping):
+    """The typed letters used to hide the scan; now both are in the text."""
+    body = send(keeping, stamped_scan("CamScanner")).json()
+    assert body["vlm_pages"] == [1] and len(keeping.core.calls) == 1
+    assert "Điều khoản." in body["content"]
+    assert "[Chữ gõ trên trang: CamScanner]" in body["content"]
+
+
+@needs_bwrap
+def test_a_blank_page_is_neither_read_nor_reported(keeping):
+    """A page that paints nothing costs no model call."""
+    body = send(keeping, joined_pdf(text_pdf([["Alpha"]]), blank_pdf(1))).json()
+    assert keeping.core.calls == [] and body["omitted_pages"] == []
+    assert body["included_pages"] == [1, 2] and "(Trang trống.)" in body["content"]
+
+
+@needs_bwrap
+def test_a_failed_description_is_shown_but_the_page_stays_to_be_read(keeping):
+    """The words serve this turn; the worker reads the picture again and describes it."""
+    keeping.core.reply = {"text": "PHỞ BÒ", "tables": [], "uncertain_regions": []}
+    keeping.core.description = None
+    body = send(keeping, scan_pdf(1)).json()
+    assert "PHỞ BÒ" in body["content"] and body["vlm_pages"] == [1]
+    assert attachments.NO_DESCRIPTION not in body["content"]
+    assert body["pages"]["read"] == 0
+
+
+@needs_bwrap
+def test_a_long_typed_start_leaves_later_scans_to_the_worker(keeping, monkeypatch):
+    """Text past the reply is not waited for."""
+    pages = [
+        {"page_number": 1, "text": "a" * 40_000},
+        {"page_number": 2, "text": "b" * 40_000},
+        {"page_number": 3, "text": ""},
+    ]
+    monkeypatch.setattr(attachments, "extract_pdf_prefix", lambda *a, **k: (pages, 3))
+    data = joined_pdf(text_pdf([["a"], ["b"]]), scan_pdf(1))
+    body = send(keeping, data).json()
+    assert keeping.core.calls == [] and body["omitted_pages"] == [3]
+    assert "trang PDF 2. Đọc tiếp bằng file.read_range" in body["content"]
+
+
+def test_pages_past_the_automatic_limit_are_not_read_by_an_upload(keeping, monkeypatch):
+    """Of 201 scans the last one is only read when somebody asks for it."""
+    pages = [{"page_number": n, "text": ""} for n in range(1, 202)]
+    fake_pipeline(monkeypatch, pages, 201)
+    monkeypatch.setattr(
+        "apps.harness.page_content.survey",
+        lambda source, pages, **options: {n: "no_text" for n in range(1, 202)},
+    )
+    body = send(keeping, b"%PDF-1.4 synthetic", **BACKGROUND).json()
+    assert body["pages"]["scanned"] == 200 and body["pages"]["over_limit"] == 1
+    (row,) = kept_files(keeping)
+    for number in range(1, 201):
+        page = dict(n=number, state="read", text=f"Trang số {number}")
+        keeping.store.pages.save_page(keeping.owner, row["sha256"], page)
+    rendered = []
+    monkeypatch.setattr(
+        attachments, "prepare_page", lambda *args: rendered.append(args[2])
+    )
+    body = send(keeping, b"%PDF-1.4 synthetic").json()
+    assert rendered == [] and body["omitted_pages"] == [201]
+
+
+@needs_bwrap
+@pytest.mark.parametrize("off", ["store", "setting", "pages", "full", "refused"])
+@pytest.mark.parametrize("extra", [{}, BACKGROUND], ids=["plain", "background"])
+def test_without_room_for_pages_the_upload_reads_as_before(
+    keeping, tmp_path, monkeypatch, off, extra
+):
+    """No kept file or no page record: up to four pages are read and the old text is given."""
+    if off == "store":
+        keeping.app.state.artifact_store = None
+    elif off == "setting":
+        monkeypatch.setattr(attachments, "keep_uploads_on", lambda app: False)
+    elif off == "pages":
+        keeping.store.pages = None
+    elif off == "full":
+        keeping.store.pages.quota = 0
+    else:
+        keeping.store.quota = 10
+    body = send(keeping, scan_pdf(5), **extra).json()
+    assert body["vlm_pages"] == [1, 2, 3, 4] and body["omitted_pages"] == [5]
+    assert (
+        "Trang quét chưa đọc (vượt giới hạn 4 trang quét mỗi tệp): 5."
+        in (body["content"])
+    )
+    assert body["pages"] is None and keeping.jobs.woken == 0
+    assert (body["file_id"] is not None) == (off in {"pages", "full"})
+
+
+@needs_bwrap
+def test_a_refused_upload_leaves_nothing_unless_it_was_kept_before(keeping):
+    """Without room for pages a failing CORE refuses the file, which is then not kept either."""
+    known = scan_pdf(1)
+    earlier = send(keeping, known, **BACKGROUND).json()["file_id"]
+    keeping.store.pages.quota = 0
+    keeping.core.alias = "wrong-alias"
+    assert send(keeping, scan_pdf(2)).status_code == 503
+    assert [row["id"] for row in kept_files(keeping)] == [earlier]
+    keeping.store.pages.forget(keeping.owner, kept_files(keeping)[0]["sha256"])
+    assert send(keeping, known).status_code == 503
+    assert [row["id"] for row in kept_files(keeping)] == [earlier]
+
+
+@needs_bwrap
+@pytest.mark.parametrize("error", [CoreRequestRejected("payload_shape"), OSError()])
+def test_no_failure_of_an_upload_leaves_its_file_behind(keeping, monkeypatch, error):
+    """Whatever ends the request with an error, the client never learns the id of the file."""
+
+    async def fail(*args, **options):
+        """Refuse every page."""
+        raise error
+
+    monkeypatch.setattr(attachments, "transcribe_image", fail)
+    keeping.store.pages.quota = 0
+    if isinstance(error, OSError):
+        assert send(keeping, scan_pdf(1)).status_code == 503
+    else:
+        with pytest.raises(CoreRequestRejected):
+            send(keeping, scan_pdf(1))
+    assert kept_files(keeping) == []
+
+
+@needs_bwrap
+def test_a_first_page_over_the_limit_is_refused_and_not_kept(keeping):
+    """The refusal of a typed file comes before keeping it."""
+    response = send(keeping, text_pdf([["x" * 100] * 700]))
+    assert (response.status_code, code(response)) == (413, "attachment_text_limit")
+    assert kept_files(keeping) == []
+
+
+@needs_bwrap
+def test_a_file_deleted_while_it_is_surveyed_leaves_no_record(keeping, monkeypatch):
+    """The owner deletes the file in the Files panel: its pages must not come back."""
+    from apps.harness import page_content
+
+    original = page_content.survey
+
+    def deleting(source, pages, **options):
+        """Delete the kept file in the middle of the survey."""
+        for row in kept_files(keeping):
+            keeping.store.remove(keeping.owner, attachments.UUID(row["id"]), "files")
+        return original(source, pages, **options)
+
+    monkeypatch.setattr(page_content, "survey", deleting)
+    body = send(keeping, scan_pdf(1), **BACKGROUND).json()
+    assert body["vlm_pages"] == [1] and body["pages"] is None
+    assert body["file_id"] is None
+    assert keeping.store.pages.records() == []
+
+
+@needs_bwrap
+def test_a_file_deleted_while_a_page_is_read_is_not_named_as_kept(keeping):
+    """The reply still has the text, but no id of a file that is gone."""
+
+    def reply():
+        """Delete the file while the model reads."""
+        for row in kept_files(keeping):
+            keeping.store.remove(keeping.owner, attachments.UUID(row["id"]), "files")
+        return LONG_REPLY
+
+    keeping.core.reply = reply
+    body = send(keeping, scan_pdf(1)).json()
+    assert body["vlm_pages"] == [1] and "Điều khoản." in body["content"]
+    assert body["file_id"] is None and body["pages"] is None
+    assert keeping.store.pages.records() == []
+
+
+@needs_bwrap
+def test_saved_pages_that_fill_the_reply_leave_the_rest_to_the_worker(keeping):
+    """Nobody waits for a page whose text would not fit any more."""
+    data = scan_pdf(7)
+    send(keeping, data, **BACKGROUND)
+    (row,) = kept_files(keeping)
+    for number in range(1, 6):
+        page = dict(n=number, state="read", text="chữ " * 3000)
+        keeping.store.pages.save_page(keeping.owner, row["sha256"], page)
+    body = send(keeping, data).json()
+    assert keeping.core.calls == [] and body["omitted_pages"] == [6, 7]
+
+
+@needs_bwrap
+def test_unrestricted_keeps_the_file_without_a_page_record(
+    auth_settings, tmp_path, monkeypatch
+):
+    """Without vision nothing would ever read the pages, so the old text stays."""
+    deployed(monkeypatch, "unrestricted")
+    app, core = make_app(tmp_path)
+    store = open_stores(tmp_path)
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 49001)) as client:
+        app.state.artifact_store, app.state.page_jobs = store, FakeJobs()
+        data = joined_pdf(text_pdf([["Alpha"]]), scan_pdf(1))
+        body = upload(client, auth_settings, data, **BACKGROUND).json()
+    assert "profile đang chạy chưa bật đọc ảnh): 2." in body["content"]
+    assert body["file_id"] and body["pages"] is None
+    assert store.pages.records() == [] and core.calls == []
+    store.pages.close()
+    store.close()
+
+
+def with_and_without(kept, data, name, media="application/octet-stream"):
+    """The replies to one upload from an app that keeps pages and one that keeps nothing."""
+    first = send(kept, data, name, media).json()
+    kept.app.state.artifact_store = None
+    second = send(kept, data, name, media).json()
+    return first, second
+
+
+@needs_bwrap
+def test_files_without_scans_or_pictures_give_the_same_text(keeping):
+    """Typed PDFs, short and cut, Office files and plain text read byte for byte as before."""
+    from office_builders import docx_bytes, pptx_bytes, xlsx_bytes
+
+    long = [[f"P{number} " + "Lorem ipsum " * 7] * 160 for number in range(1, 8)]
+    store = keeping.store
+    for name, data in {
+        "short.pdf": text_pdf([["Page one: Alpha 123"], ["Second page text"]]),
+        "long.pdf": text_pdf(long),
+        "a.docx": docx_bytes(["Đoạn một", "Đoạn hai"]),
+        "a.xlsx": xlsx_bytes({"Tháng 1": [["1", "2"]]}),
+        "a.pptx": pptx_bytes([["Tiêu đề"], ["Ý chính"]]),
+        "a.txt": "Dòng một\nDòng hai".encode(),
+    }.items():
+        keeping.app.state.artifact_store = store
+        first, second = with_and_without(keeping, data, name)
+        assert first["file_id"] and not second["file_id"]
+        assert (first["kept_size"], second["kept_size"]) == (len(data), None)
+        for key in ("file_id", "index_state", "pages", "kept_size"):
+            first.pop(key), second.pop(key)
+        assert first == second, name
+    assert keeping.core.calls == []
+
+
+@needs_bwrap
+def test_a_photo_is_kept_and_read_as_before(keeping):
+    """A single picture has no page record: it is read before the reply, header or not."""
+    data = picture()
+    body = send(keeping, data, "a.png", "image/png", **BACKGROUND).json()
+    assert body["vlm_pages"] == [1] and body["file_id"] and body["pages"] is None
+    assert keeping.store.pages.records() == []
+
+
+def deck_with(*slides):
+    """A deck from (text, colour or None) pairs, a picture on each slide with a colour."""
+    from PIL import Image
+    from pptx import Presentation
+
+    document, output = Presentation(), io.BytesIO()
+    for text, color in slides:
+        slide = document.slides.add_slide(document.slide_layouts[6])
+        if text:
+            slide.shapes.add_textbox(0, 0, 99999, 99999).text_frame.text = text
+        if color:
+            shown = io.BytesIO()
+            Image.new("RGB", (300, 200), color).save(shown, "PNG")
+            slide.shapes.add_picture(shown, 0, 0)
+    document.save(output)
+    return output.getvalue()
+
+
+@needs_bwrap
+def test_pictures_of_a_deck_are_queued_and_shown_once_read(keeping):
+    """The upload waits for none; what was read by then stands on its own slide."""
+    data = deck_with(("Mở đầu", "red"), ("Kết luận", "blue"))
+    first = send(keeping, data, "a.pptx", "application/octet-stream").json()
+    assert keeping.core.calls == [] and keeping.jobs.woken == 1
+    assert first["pages"]["scanned"] == 2 and first["included_pages"] == [1, 2]
+    assert "có 2 hình chưa được đọc" in first["content"]
+    (row,) = kept_files(keeping)
+    page = dict(n=1, state="read", text="Doanh thu 120")
+    keeping.store.pages.save_page(keeping.owner, row["sha256"], page)
+    second = send(keeping, data, "a.pptx", "application/octet-stream").json()
+    assert (
+        "--- Slide 1 ---\nMở đầu\n--- Hình 1 (local_vlm) ---\nDoanh thu 120\n"
+        in (second["content"])
+    )
+    assert (
+        "1 hình đã đọc" in second["content"]
+        and "1 hình chưa đọc" in (second["content"])
+    )
+    assert second["vlm_pages"] == [1] and second["omitted_pages"] == [2]
+
+
+@needs_bwrap
+def test_a_deck_of_pictures_alone_is_accepted_only_when_it_is_kept(keeping):
+    """There is no text yet, but the pictures will be read."""
+    data = deck_with((None, "red"))
+    body = send(keeping, data, "a.pptx", "application/octet-stream").json()
+    assert body["file_id"] and body["included_pages"] == []
+    assert body["content"].endswith(
+        "có 1 hình chưa được đọc: chữ và số liệu trong hình không có ở đây."
+    )
+    keeping.app.state.artifact_store = None
+    response = send(keeping, data, "a.pptx", "application/octet-stream")
+    assert (response.status_code, code(response)) == (422, "attachment_pictures_only")
+
+
+@needs_bwrap
+def test_a_file_of_icons_alone_is_refused_and_not_kept(keeping):
+    """No picture in it is ever read, so there is nothing to attach."""
+    from docx import Document
+    from PIL import Image
+
+    icon, output, document = io.BytesIO(), io.BytesIO(), Document()
+    Image.new("RGB", (20, 20), "red").save(icon, "PNG")
+    document.add_picture(icon)
+    document.save(output)
+    response = send(keeping, output.getvalue(), "a.docx", "application/octet-stream")
+    assert (response.status_code, code(response)) == (422, "attachment_pictures_only")
+    assert kept_files(keeping) == [] and keeping.store.pages.records() == []
+
+
+@needs_bwrap
+def test_a_refused_file_of_drawings_pushes_no_older_file_out(keeping, monkeypatch):
+    """At the limit of the file store, keeping a file costs the least recently used one."""
+    from docx import Document
+
+    from src.infrastructure import artifact_store
+    from tests.test_office_pictures import EMF, changed, media, picture
+
+    data = scan_pdf(1)
+    assert send(keeping, data, **BACKGROUND).status_code == 200
+    monkeypatch.setattr(artifact_store, "MAX_OWNER_ITEMS", 1)
+    output, document = io.BytesIO(), Document()
+    document.add_picture(io.BytesIO(picture("red")))
+    document.save(output)
+    drawing = output.getvalue()
+    drawing = changed(drawing, {media(drawing, picture("red")): EMF})
+    response = send(keeping, drawing, "a.docx", "application/octet-stream")
+    assert (response.status_code, code(response)) == (422, "attachment_pictures_only")
+    assert [row["name"] for row in kept_files(keeping)] == ["doc.pdf"]
+    assert len(keeping.store.pages.records()) == 1
+
+
+@needs_bwrap
+@pytest.mark.parametrize("kept_before", [False, True])
+@pytest.mark.asyncio
+async def test_leaving_during_the_second_page_keeps_only_a_file_kept_before(
+    auth_settings, tmp_path, kept_before
+):
+    """A cancelled upload leaves neither a file nor its text, and nothing stays locked."""
+    core = MockCore(reply=LONG_REPLY)
+    app, _ = make_app(tmp_path, core)
+    store, second = open_stores(tmp_path), asyncio.Event()
+
+    def reply():
+        """Hold the second page until the client has gone."""
+        core.block, core.started = asyncio.Event(), second
+        return LONG_REPLY
+
+    core.reply = reply
+    owner, data = auth_settings["principals"][0], scan_pdf(2)
+    store.put(owner, scan_pdf(1), name="b.pdf", kind="files", source="upload")
+    if kept_before:
+        store.put(owner, data, name="a.pdf", kind="files", source="upload")
+    before = store.list(owner, "files")
+    async with app.router.lifespan_context(app):
+        app.state.artifact_store, app.state.page_jobs = store, FakeJobs()
+        messages = [
+            {"type": "http.request", "body": data, "more_body": False},
+        ]
+        size = len(messages[0]["body"])
+
+        async def receive():
+            """Send the body, then disconnect once the second page is being read."""
+            if messages:
+                return messages.pop(0)
+            await second.wait()
+            return {"type": "http.disconnect"}
+
+        scope = raw_scope(auth_settings, "a.pdf", "application/pdf", size)
+        assert await drive(app, scope, receive) == 499
+        assert app.state.attachment_slot._value == attachments.EXTRACTIONS
+        assert not app.state.product_harness.admission.taken
+    after = store.list(owner, "files")
+    assert {row["id"] for row in after} == {row["id"] for row in before}
+    digest = hashlib.sha256(data).hexdigest()
+    assert [row["sha256"] for row in store.pages.records()] == [digest] * kept_before
+    # What was read of a file that stays is not lost.
+    assert store.pages.unread(owner, digest) == [2] * kept_before
+    store.pages.close()
+    store.close()
+
+
+@needs_bwrap
+@pytest.mark.parametrize("kept_before", [False, True])
+@pytest.mark.asyncio
+async def test_leaving_during_the_survey_wakes_the_worker_only_for_a_file_that_stays(
+    auth_settings, tmp_path, monkeypatch, kept_before
+):
+    """The record is written after the client left; it goes again with the file it belongs to."""
+    from apps.harness import page_content
+
+    app, _ = make_app(tmp_path)
+    store, surveying = open_stores(tmp_path), asyncio.Event()
+    loop, gone = asyncio.get_running_loop(), threading.Event()
+    original = page_content.survey
+
+    def survey(*args, **options):
+        """Go on only after the client has left."""
+        loop.call_soon_threadsafe(surveying.set)
+        assert gone.wait(10)
+        return original(*args, **options)
+
+    monkeypatch.setattr(page_content, "survey", survey)
+    owner, data = auth_settings["principals"][0], scan_pdf(2)
+    if kept_before:
+        store.put(owner, data, name="a.pdf", kind="files", source="upload")
+    async with app.router.lifespan_context(app):
+        app.state.artifact_store, app.state.page_jobs = store, FakeJobs()
+        messages = [
+            {"type": "http.request", "body": data, "more_body": False},
+        ]
+        size = len(messages[0]["body"])
+
+        async def receive():
+            """Send the body, then disconnect during the survey."""
+            if messages:
+                return messages.pop(0)
+            await surveying.wait()
+            loop.call_later(0.2, gone.set)
+            return {"type": "http.disconnect"}
+
+        scope = raw_scope(auth_settings, "a.pdf", "application/pdf", size)
+        assert await drive(app, scope, receive) == 499
+        assert app.state.page_jobs.woken == kept_before
+        assert len(store.pages.records()) == kept_before
+        assert len(store.list(owner, "files")) == kept_before
+        assert app.state.attachment_slot._value == attachments.EXTRACTIONS
+    store.pages.close()
+    store.close()
+
+
+@needs_bwrap
+def test_the_page_lines_of_the_log_hold_no_name_text_or_digest(keeping, caplog):
+    """Counts, page numbers, codes and at most the start of a digest."""
+    keeping.core.finish = ["length", "stop"]
+    data = scan_pdf(2)
+    with caplog.at_level(logging.DEBUG):
+        assert send(keeping, data, "Bí mật riêng.pdf").status_code == 200
+    assert "product_attachment_page_unread" in caplog.text
+    for secret in (
+        "Bí mật",
+        quote("Bí mật"),
+        "Điều khoản",
+        kept_files(keeping)[0]["sha256"],
+    ):
+        assert secret not in caplog.text
+
+
+def test_a_saved_page_never_asks_to_attach_the_file_again():
+    """A failed description leaves only the words; a good one stays with them."""
+    vision = {
+        "text": "PHỞ BÒ",
+        "tables": [{"rows": [["a"]]}],
+        "uncertain_regions": ["x"],
+    }
+    kept = attachments.page_result({**vision, "description": None}, "Trang 1")
+    assert attachments.NO_DESCRIPTION not in kept.pop("text")
+    assert kept == {"state": "read", "tables": 1, "uncertain": 1, "typed": "Trang 1"}
+    described = attachments.page_result({**vision, "description": "Một biển hiệu."})
+    assert described["text"] == attachments.vision_text(
+        {**vision, "description": "Một biển hiệu."}
+    )
+
+
+@needs_bwrap
+def test_the_reply_tells_the_size_of_a_picture_as_it_is_kept(keeping):
+    """A clip starts from the kept picture, so the page must not judge it by what was sent."""
+    from PIL import Image
+
+    output = io.BytesIO()
+    Image.new("RGB", (300, 200), "red").save(output, "BMP")
+    body = send(keeping, output.getvalue(), "a.bmp", "image/bmp").json()
+    (row,) = kept_files(keeping)
+    assert body["kept_size"] == row["size"] < body["upload_bytes"]
+
+
+# --- the pictures of edited copies -------------------------------------------------------------
+
+
+@pytest.fixture
+def copies(tmp_path, monkeypatch):
+    """One owner's stores, a clock to move, and what a chat about a file and its copies shows."""
+    from tests import test_edited_copy_text as edits
+
+    monkeypatch.setattr(attachments, "COPY_TEXTS", {})
+    store, owner, clock = open_stores(tmp_path), uuid4(), [1000.0]
+    monkeypatch.setattr(attachments.time, "monotonic", lambda: clock[0])
+    request, _ = edits.with_jobs(store)
+
+    def shown(first, *made):
+        """The text of the newest copy as the model gets it."""
+        chat = edits.chat_of([(first, "cũ")], made)
+        return edits.shown_of(request, owner, chat)
+
+    yield SimpleNamespace(
+        store=store,
+        owner=owner,
+        clock=clock,
+        request=request,
+        shown=shown,
+        upload=lambda name, data: store.put(owner, data, name=name, kind="files"),
+        copied=lambda name, data, source: edits.copied(
+            store, owner, name, data, source
+        ),
+        read_before=lambda *rest: edits.read_before(store, owner, *rest),
+    )
+    store.pages.close()
+    store.close()
+
+
+@needs_bwrap
+def test_a_second_edit_takes_over_what_was_read_in_the_first(copies):
+    """Each copy names the first file only, whose pictures nobody read."""
+    from tests.test_office_pictures import picture as colored
+    from tests.test_office_pictures import word
+
+    red, blue, green = (colored(color) for color in ("red", "blue", "green"))
+    first = copies.upload("bc.docx", word(red))
+    one = copies.copied("bc - bản sửa.docx", word(red, blue), first)
+    assert "có 2 hình chưa được đọc" in copies.shown(first, one)
+    for number, text in enumerate(("Hình đỏ", "Hình xanh"), 1):
+        page = dict(n=number, state="read", text=text)
+        copies.store.pages.save_page(copies.owner, one["sha256"], page)
+    # Two edits in one go: the copy between them is never shown.
+    two = copies.copied("bc - bản sửa 2.docx", word(blue), one)
+    three = copies.copied("bc - bản sửa 3.docx", word(blue, green, red), two)
+    text = copies.shown(first, one, two, three)
+    assert "--- Hình 1 (local_vlm) ---\nHình xanh" in text
+    assert "--- Hình 3 (local_vlm) ---\nHình đỏ" in text
+    assert copies.store.pages.unread(copies.owner, three["sha256"]) == [2]
+
+
+@needs_bwrap
+def test_a_new_copy_looks_at_few_older_ones_and_at_the_upload(copies, monkeypatch):
+    """Each older version costs a sandbox run, and one new picture would ask for all of them."""
+    from tests.test_office_pictures import picture as colored
+    from tests.test_office_pictures import word
+
+    red, blue = colored("red"), colored("blue")
+    first = copies.upload("bc.docx", word(red))
+    copies.read_before(first, "docx", "Hình đỏ")
+    made = []
+    for number in range(attachments.OLDER_COPIES + 3):
+        shown = word(colored("green", (200, 160 + number)))
+        made.append(copies.copied(f"bc - bản sửa {number}.docx", shown, first))
+        copies.shown(first, *made)
+        page = dict(n=1, state="read", text=f"Hình {number}")
+        copies.store.pages.save_page(copies.owner, made[-1]["sha256"], page)
+    runs, real = [], attachments.list_pictures
+    monkeypatch.setattr(
+        attachments,
+        "list_pictures",
+        lambda *args, **more: runs.append(1) or real(*args, **more),
+    )
+    made.append(copies.copied("bc - bản sửa 9.docx", word(blue, red), first))
+    assert "Hình đỏ" in copies.shown(first, *made)
+    # The new copy itself, the older ones and the upload.
+    assert len(runs) == 1 + attachments.OLDER_COPIES + 1
+
+
+@needs_bwrap
+def test_one_older_copy_that_fails_does_not_hide_the_upload(copies, monkeypatch):
+    """The text read before the first edit was lost until every picture was read again."""
+    from tests.test_office_pictures import picture as colored
+    from tests.test_office_pictures import word
+
+    red, blue, green = (colored(color) for color in ("red", "blue", "green"))
+    first = copies.upload("bc.docx", word(red))
+    copies.read_before(first, "docx", "Hình đỏ")
+    one = copies.copied("bc - bản sửa.docx", word(red, blue), first)
+    assert "Hình đỏ" in copies.shown(first, one)
+    runs, real = [], attachments.list_pictures
+
+    def list_pictures(*args, **more):
+        """The second run, of the older copy, passes its limit."""
+        runs.append(1)
+        if len(runs) == 2:
+            raise StoragePolicyError("docx_processing_timeout", 413)
+        return real(*args, **more)
+
+    monkeypatch.setattr(attachments, "list_pictures", list_pictures)
+    two = copies.copied("bc - bản sửa 2.docx", word(green, red), one)
+    assert "Hình đỏ" in copies.shown(first, one, two) and len(runs) == 3
+
+
+@needs_bwrap
+def test_a_passing_failure_to_open_a_copy_is_tried_again(copies, monkeypatch):
+    """One late sandbox left the pictures unread until the app was started again."""
+    from apps.harness import page_content
+    from tests.test_office_pictures import picture as colored
+    from tests.test_office_pictures import word
+
+    first = copies.upload("bc.docx", word(colored("red")))
+    copies.read_before(first, "docx", "Hình đỏ")
+    pictures = word(colored("red"), colored("blue"))
+    copy = copies.copied("bc - bản sửa.docx", pictures, first)
+    tries, real = [], page_content.list_pictures
+
+    def late(*_, **__):
+        """The sandbox passes its time limit."""
+        tries.append(copies.clock[0])
+        raise StoragePolicyError("docx_processing_timeout", 413)
+
+    monkeypatch.setattr(page_content, "list_pictures", late)
+    for _ in range(200):
+        text = copies.shown(first, copy)
+        assert "Đoạn 1" in text and "có 2 hình chưa được đọc" in text
+        copies.clock[0] += 60
+    # A lasting failure costs less and less: not a sandbox run for every message.
+    waits = [after - before for before, after in zip(tries, tries[1:])]
+    assert waits[:4] == [60, 120, 240, 480] and max(waits) == 3600
+    # A busy extraction is no reason to wait for what only adds pictures.
+    monkeypatch.setattr(page_content, "list_pictures", real)
+    copies.clock[0] += 3600
+    slot = attachments.upload_slot(copies.request.app)
+    for _ in range(attachments.EXTRACTIONS):
+        asyncio.run(slot.acquire())
+    assert "Hình đỏ" not in copies.shown(first, copy)
+    slot.release()
+    assert "Hình đỏ" in copies.shown(first, copy)
+
+
+@needs_bwrap
+def test_a_copy_that_cannot_be_read_again_keeps_its_text(copies, monkeypatch):
+    from tests.test_office_pictures import picture as colored
+    from tests.test_office_pictures import word
+
+    first = copies.upload("bc.docx", word(colored("red")))
+    copy = copies.copied("bc - bản sửa.docx", word(colored("red")), first)
+    copies.store.pages.quota, quota = 0, copies.store.pages.quota
+    assert "Đoạn 1" in copies.shown(first, copy)
+    copies.store.pages.quota = quota
+
+    async def broken(*_):
+        raise StoragePolicyError("docx_processing_timeout", 413)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(attachments, "stored_text", broken)
+        copies.clock[0] += 60
+        assert "Đoạn 1" in copies.shown(first, copy)
+    assert copies.store.pages.record(copies.owner, copy["sha256"]) is None
+    copies.clock[0] += 120
+    copies.shown(first, copy)
+    assert copies.store.pages.unread(copies.owner, copy["sha256"]) == [1]

@@ -17,6 +17,7 @@ import pytest
 from apps.api.services.llama_gateway import GatewayError
 from apps.harness import routes
 from apps.harness.inference import ProductInference
+from apps.harness.service import PreemptibleAdmission
 from src.application.services.agent_loop import AgentResult
 from src.application.services.harness_memory import MAX_FILE_BYTES
 from src.application.services.memory_policy import MAX_ENTRY_CHARS
@@ -45,7 +46,7 @@ def hold_admission(client):
     lock = client.app.state.product_harness.admission
 
     async def hold():
-        await lock.acquire()
+        await lock.acquire(whole=True)
 
     client.portal.call(hold)
     return lock
@@ -206,13 +207,13 @@ def test_chat_waiting_too_long_for_admission_is_busy(
             stream = client.post(STREAM, headers=bearer(auth_settings), json=turn())
         finally:
             client.portal.call(lambda: asyncio.sleep(0))
-            lock.release()
+            lock.release(whole=True)
         assert (busy.status_code, code(busy)) == (503, "inference_busy")
         assert json.loads(frames(stream.text)[-1][1])["code"] == "inference_busy"
         assert inference.calls == []
         # A refused wait leaks no admission: the next turn runs at once.
         again = client.post(CHAT, headers=bearer(auth_settings), json=turn())
-        assert again.status_code == 200 and not lock.locked()
+        assert again.status_code == 200 and not lock.in_use()
 
 
 class SleepyInference(FixtureInference):
@@ -231,7 +232,7 @@ class SleepyInference(FixtureInference):
 def plain_service(inference, **extra):
     """Return the smallest service answer_chat needs for a plain turn."""
     return SimpleNamespace(
-        admission=asyncio.Lock(),
+        admission=PreemptibleAdmission(),
         inference=inference,
         profile="core",
         tools_authorized=True,
@@ -335,6 +336,8 @@ def test_cli_request_timeout_covers_the_whole_server_bound(
         cli_tools.request_seconds(name)
         - cli_tools.SLACK_SECONDS
         - cli_tools.ADMISSION_SECONDS
+        - cli_tools.PAGES_SECONDS
+        - cli_tools.ROOM_SECONDS
         for name in ("time", "calc", "search")
     ]
     assert cli_tools.ADMISSION_SECONDS == routes.ADMISSION_SECONDS

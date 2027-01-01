@@ -14,7 +14,7 @@ from uuid import UUID
 
 import pytest
 
-from apps.harness import attachments
+from apps.harness import attachments, chat_tools
 from src.application.services import harness_index
 from src.application.services.file_storage_policy import StoragePolicyError
 from src.application.services.harness_index import (
@@ -387,7 +387,13 @@ def test_concurrent_extract_threads_never_raise(tmp_path, monkeypatch):
     assert len(service._texts) <= 2
 
 
-# Finding 15: uncached PDF/Office extraction takes the shared slot without waiting.
+# Finding 15: uncached PDF/Office extraction takes the shared slot or answers busy.
+
+
+@pytest.fixture
+def short_wait(monkeypatch):
+    """Do not wait the whole time for a slot that stays held."""
+    monkeypatch.setattr(chat_tools, "EXTRACTION_WAIT_SECONDS", 0.05)
 
 
 def counting_document_text(monkeypatch, slot, seen):
@@ -399,7 +405,7 @@ def counting_document_text(monkeypatch, slot, seen):
 
 
 @pytest.mark.asyncio
-async def test_index_with_the_slot_held_answers_busy(tmp_path, monkeypatch):
+async def test_index_with_the_slot_held_answers_busy(tmp_path, monkeypatch, short_wait):
     slot = asyncio.Semaphore(1)
     seen = []
     counting_document_text(monkeypatch, slot, seen)
@@ -516,7 +522,7 @@ def retrieval_for(service, file_id, chunk_id, digest):
 
 @pytest.mark.asyncio
 async def test_retrieval_cache_miss_with_the_slot_held_answers_busy(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, short_wait
 ):
     slot = asyncio.Semaphore(1)
     seen = []
@@ -564,7 +570,9 @@ async def test_retrieval_cache_miss_with_the_slot_held_answers_busy(
 
 
 @pytest.mark.asyncio
-async def test_search_maps_retrieval_busy_from_the_slot(tmp_path, monkeypatch):
+async def test_search_maps_retrieval_busy_from_the_slot(
+    tmp_path, monkeypatch, short_wait
+):
     slot = asyncio.Semaphore(1)
     counting_document_text(monkeypatch, slot, [])
     store, service = service_for(tmp_path, slot=slot)

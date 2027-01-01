@@ -1271,6 +1271,12 @@ LEADS_TO_LIST = re.compile(
     r"\s+(?:sau(?: đây)?|như sau|dưới đây)\s*:?$",
     re.IGNORECASE,
 )
+# "Với các cột" (live 2027-01-01): only the words between a name and its list.
+ONLY_LEADS = re.compile(
+    r"(?:(?:với|gồm|có|theo)(?:\s+các)?|các)\s+(?:cột|mục|phần|nội dung|thông tin)"
+    r"(?:\s+(?:sau(?: đây)?|như sau|dưới đây))?\s*:?",
+    re.IGNORECASE,
+)
 
 
 def _lost_accents(title, wordings):
@@ -1294,7 +1300,10 @@ def readable_title(title, *wordings):
     first accented line of the request takes its place, without "Tạo file Excel".
     """
     title = LEADS_TO_LIST.sub("", title) or title
-    if not title.isascii() or not ("_" in title or _lost_accents(title, wordings)):
+    nameless = ONLY_LEADS.fullmatch(title.strip()) is not None
+    if not nameless and (
+        not title.isascii() or not ("_" in title or _lost_accents(title, wordings))
+    ):
         return title
     for wording in wordings:
         line = next((line for line in wording.splitlines() if line.strip()), "")
@@ -1305,7 +1314,7 @@ def readable_title(title, *wordings):
         line = LEADS_TO_LIST.sub("", line.strip())
         words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", title).lower()
         shared = set(re.findall(r"[a-z]+", words)) & set(fold(line).split())
-        if len(shared) < 2 and "_" not in title:
+        if len(shared) < 2 and "_" not in title and not nameless:
             # "Chào bạn, mình cần theo dõi công nợ" starts with a greeting.
             continue
         if 2 <= len(line.split()) and len(line) <= TITLE_CHARS and not line.isascii():

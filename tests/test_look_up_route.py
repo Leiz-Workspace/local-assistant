@@ -65,3 +65,74 @@ async def test_the_kind_is_kept_for_the_search_it_was_found_for(monkeypatch):
         assert search_topics.take_need(words) == "law"
     finally:
         search_topics.NEEDED.reset(token)
+
+
+class BothQuestions:
+    """CORE that answers the look-up question and the one about earlier conversations."""
+
+    def __init__(self):
+        self.asked = []
+
+    async def plan(self, messages, *, schema, **_):
+        self.asked.append("look_up" if "kind" in schema["properties"] else "chats")
+        if self.asked[-1] == "chats":
+            return '{"needs": false, "about": "", "time_named": "no_time"}', {}
+        return '{"kind": "law", "wants": "mức phạt", "about": "vượt đèn đỏ"}', {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "internet", "ahead"),
+    [
+        (QUESTION, True, True),
+        (QUESTION, False, False),
+        ("Hãy ghi nhớ là tôi ăn chay", True, False),
+        ("Tạo file Word đơn xin nghỉ phép", True, False),
+    ],
+    ids=["question", "internet-off", "remember", "a-file"],
+)
+async def test_both_questions_are_asked_at_once_and_only_once(
+    monkeypatch, text, internet, ahead
+):
+    monkeypatch.setattr(routes, "agent_on", lambda service: True)
+    monkeypatch.setattr(routes, "internet_on", lambda app: internet)
+    chat = routes.ChatInput.model_validate(
+        {"messages": [{"role": "user", "content": text}], "earlier_chats": True}
+    )
+    store = SimpleNamespace(latest=lambda *_, **__: ["another chat"])
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(chat_store=store))
+    )
+    core = BothQuestions()
+    turn = SimpleNamespace(inference=core)
+    await routes.recall_chats(chat, request, "owner", turn, {})
+    assert core.asked == (["chats", "look_up"] if ahead else ["chats"])
+    assert set(chat._looked_up) == ({text} if ahead else set())
+
+
+@pytest.mark.asyncio
+async def test_what_was_asked_ahead_is_not_asked_again(monkeypatch):
+    async def again(*_):
+        raise AssertionError("asked twice")
+
+    monkeypatch.setattr(request_intent, "look_up", again)
+    given = []
+
+    class Loop(FakeLoop):
+        def __init__(self, *args, **kwargs):
+            given.append(kwargs["look_up"])
+
+    monkeypatch.setattr(routes, "ToolRegistry", FakeRegistry)
+    monkeypatch.setattr(routes, "AgentLoop", Loop)
+    chat = routes.ChatInput.model_validate(
+        {"messages": [{"role": "user", "content": QUESTION}]}
+    )
+    chat._looked_up[QUESTION] = request_intent.LookUp("law", "mức phạt vượt đèn đỏ")
+    await routes.run_agent(chat, "owner", service(), {})
+    token = search_topics.NEEDED.set(None)
+    try:
+        assert await given[-1](QUESTION) == "mức phạt vượt đèn đỏ"
+        chat._looked_up[QUESTION] = None
+        assert await given[-1](QUESTION) is None
+    finally:
+        search_topics.NEEDED.reset(token)

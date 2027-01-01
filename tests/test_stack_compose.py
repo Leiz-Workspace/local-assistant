@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from apps.api.runtime.presets import CONTEXT_LADDER, CONTEXT_SIZE
+from apps.harness.core_pool import PLACES, POOL_TOKENS
 from scripts import aevra_stack
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,12 +36,13 @@ COMPOSE_FILES += (STACKS / "aevra-unrestricted-stack/compose.yaml",)
 CTX_SIZE_VALUE = "${AEVRA_CTX_SIZE:?set by aevra-stack}"
 # D74/B4 set from benchmarks/scripts/d14_completion.py with port 8080 (ADR-201 D6), plus explicit MTP off
 # and a 2 GiB cap on old prompts kept in RAM (the llama.cpp default is 8 GiB, too much for this host).
+# Since ADR-258 several places share the one context memory; the app books room in it.
 B4_FLAGS = [
     ("--host", "127.0.0.1"),
     ("--port", "8080"),
     ("--n-gpu-layers", "99"),
     ("--ctx-size", CTX_SIZE_VALUE),
-    ("--parallel", "1"),
+    ("--parallel", str(PLACES)),
     ("--reasoning", "off"),
     ("--threads", "2"),
     ("--threads-batch", "2"),
@@ -50,7 +52,7 @@ B4_FLAGS = [
     ("--cache-ram", "2048"),
     ("--spec-type", "none"),
 ]
-B4_SWITCHES = ["--offline", "--no-warmup", "--no-webui", "--slots"]
+B4_SWITCHES = ["--kv-unified", "--offline", "--no-warmup", "--no-webui", "--slots"]
 
 
 def load(path):
@@ -184,7 +186,8 @@ def test_model_projector_and_alias_equal_models_yaml(profile):
     inference = MODELS[profile]["inference"]
     assert flag(command, "--ctx-size") == CTX_SIZE_VALUE
     assert inference["context_size"] == CONTEXT_SIZE
-    assert flag(command, "--parallel") == str(inference["parallel"])
+    # models.yaml still says parallel: 1. The voice manifest pins that file, so the number of
+    # places lives in apps/harness/core_pool.py (ADR-258).
     assert flag(command, "--reasoning") == inference["reasoning"]
     assert flag(command, "--port") == str(inference["port"])
     assert flag(command, "--host") == inference["host"]
@@ -438,6 +441,15 @@ def test_docker_compose_config_passes_every_ladder_rung_through(
     index = after.index("--ctx-size") + 1
     assert after[index] == str(size)
     assert after[:index] + after[index + 1 :] == before[:index] + before[index + 1 :]
+
+
+def test_the_app_books_what_the_places_of_both_stacks_share():
+    """Another number in the app would leave places unused or let them overfill the memory."""
+    assert POOL_TOKENS == CONTEXT_SIZE
+    for profile in PROFILES:
+        command = merged(profile, "aevra-llama")["command"]
+        assert flag(command, "--parallel") == str(PLACES)
+        assert command.count("--kv-unified") == (PLACES > 1)
 
 
 def test_context_size_has_one_value_across_the_stack():

@@ -11,6 +11,7 @@ import logging
 import re
 import unicodedata
 
+from apps.harness.core_pool import working
 from apps.harness.document_tools import wants_image
 from apps.harness.tool_time import seconds_left
 
@@ -53,7 +54,7 @@ async def settle(tools, call):
     service = getattr(tools.app.state, "product_harness", None)
     inference = getattr(service, "inference", None)
     try:
-        async with asyncio.timeout(seconds):
+        async with working(seconds):
             raw, _ = await inference.plan(
                 [dict(role="user", content=f"{TASK}\nRequest: {text[:2000]}")],
                 schema=SCHEMA,

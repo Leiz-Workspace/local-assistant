@@ -6,7 +6,7 @@ import json
 import os
 import struct
 import wave
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -829,7 +829,7 @@ def test_attach_output_is_exclusive_and_omits_content_from_stdout(
 @pytest.mark.parametrize(
     "name, capabilities, code, exit_code",
     [
-        ("notes.doc", None, "attachment_type_unsupported", 2),
+        ("notes.doc", dict(pdf=True, image=True), "attachments_unavailable", 6),
         ("notes.docx", dict(pdf=True, image=True), "attachments_unavailable", 6),
         ("photo.jpg", dict(pdf=True, image=False), "vision_unavailable", 6),
         ("paper.pdf", dict(pdf=False, image=False), "attachments_unavailable", 6),
@@ -1113,20 +1113,112 @@ def test_chat_attach_limits_match_the_web_composer(harness, tmp_path, capsys):
     for path, code in ((binary, "attachment_not_text"), (empty, "attachment_empty")):
         assert cli.main(argv + ["--attach", str(path)]) == 2
         assert error_of(capsys)["error"] == code
-    # A long text file of a type the server cannot name stays local (ADR-202 D14).
+    # This server takes no text, so a long file has nowhere to go.
     header = len("Attached file: Makefile\n\n")
     big = tmp_path / "Makefile"
     big.write_text("y" * (65536 - header + 1))
     assert cli.main(argv + ["--attach", str(big)]) == 2
     assert error_of(capsys)["error"] == "attachment_too_large"
-    total = []
+    assert set(harness.paths()) == {"/status"}
+
+
+def test_ten_long_files_all_go_each_by_its_start(harness, tmp_path, capsys):
+    """Over the limit of a message no file is refused: each gets a share and keeps its id."""
+    argv = ["--json", "chat", "--message", "So sánh"]
+    identifiers = [str(uuid4()) for _ in range(10)]
+    for index, identifier in enumerate(identifiers):
+        path = tmp_path / f"{index}.pdf"
+        path.write_bytes(b"%PDF")
+        argv += ["--attach", str(path)]
+        content = "Đầu tệp\n\n" + "chữ dài\n" * (5 if index == 3 else 5500)
+        harness.queue(
+            "POST",
+            "/api/v1/harness/attachments/extract",
+            (200, extracted(path.name, content, file_id=identifier)),
+        )
+    harness.queue("POST", "/api/v1/harness/chat", (200, chat_reply))
+    assert cli.main(argv) == 0
+    body = json.loads(harness.requests[-1].content)
+    sent = routes.ChatInput.model_validate(body).attachments
+    assert [str(item.file_id) for item in sent] == identifiers
+    assert [item.cut for item in sent] == [index != 3 for index in range(10)]
+    assert sent[3].content.endswith("chữ dài\n")
+    sizes = [cli_attachments.evidence_bytes(i.name, i.content) for i in sent]
+    assert sum(sizes) <= cli_attachments.MAX_ATTACHMENTS_TOTAL
+    assert min(sizes[:3] + sizes[4:]) > 20000
+    assert capsys.readouterr().err.count("Aevra vẫn mở được phần còn lại") == 9
+
+
+def test_text_files_that_do_not_fit_together_are_kept_by_the_server(
+    harness, tmp_path, capsys
+):
+    """Files read here go to the server when they are cut, where it takes them."""
+    argv = ["--json", "chat", "--message", "hi"]
     for index in range(4):
         path = tmp_path / f"t{index}.txt"
-        path.write_text("z" * 60000)
-        total.append(path)
-    assert cli.main(argv + [a for f in total for a in ("--attach", str(f))]) == 2
-    assert error_of(capsys)["error"] == "attachment_too_large"
-    assert harness.requests == []
+        path.write_text(f"{index}\n" * 30000)
+        argv += ["--attach", str(path)]
+    harness.queue("POST", "/api/v1/harness/chat", (200, chat_reply))
+    assert cli.main(argv) == 0
+    first = json.loads(harness.requests[-1].content)["attachments"]
+    assert all(item["cut"] and "file_id" not in item for item in first)
+    assert "Aevra vẫn mở được" not in capsys.readouterr().err
+    text_capable(harness)
+    for index in range(4):
+        answer = extracted(f"t{index}.txt", f"{index}\n" * 30000, file_id=str(uuid4()))
+        harness.queue("POST", "/api/v1/harness/attachments/extract", (200, answer))
+    assert cli.main(argv) == 0
+    second = json.loads(harness.requests[-1].content)["attachments"]
+    assert all(item["cut"] and item["file_id"] for item in second)
+    routes.ChatInput.model_validate(json.loads(harness.requests[-1].content))
+
+
+def test_the_client_knows_every_kind_the_server_converts():
+    """A kind missing here would be sent as text, such as the source of an RTF file."""
+    from src.infrastructure import file_formats as server
+
+    kinds = {
+        **dict.fromkeys(server.OFFICE_TARGETS, "office"),
+        **dict.fromkeys(server.DRAWINGS | server.PICTURES, "image"),
+    }
+    for suffix in server.CONVERTED_SUFFIXES:
+        kind = cli_attachments.document_kind(f"a.{suffix.upper()}")
+        if suffix in kinds:
+            assert kind == kinds[suffix], suffix
+        assert kind is not None, suffix
+    assert cli_attachments.safe_upload_name("a:b.DOC") == "a_b.doc"
+
+
+def test_other_kinds_and_old_encodings_go_to_the_server(harness, tmp_path, capsys):
+    """An old Word file, a file without a known name and an ANSI file are the server's to judge."""
+    text_capable(harness)
+    files = {
+        "don.rtf": rb"{\rtf1 chu}",
+        "bang.csv": "Họ tên\n".encode("utf-16"),
+        "du-lieu.bin": b"\x00\x01",
+    }
+    argv = ["--json", "chat", "--message", "hi"]
+    note = "Tệp .rtf đã được chuyển sang .docx."
+    for name, raw in files.items():
+        (tmp_path / name).write_bytes(raw)
+        argv += ["--attach", str(tmp_path / name)]
+        harness.queue(
+            "POST",
+            "/api/v1/harness/attachments/extract",
+            (200, extracted(name, "chữ", note=note if name == "don.rtf" else None)),
+        )
+    harness.queue("POST", "/api/v1/harness/chat", (200, chat_reply))
+    assert cli.main(argv) == 0
+    uploads = [r for r in harness.requests if r.url.path.endswith("/extract")]
+    assert [r.content for r in uploads] == list(files.values())
+    assert [r.headers["content-type"] for r in uploads] == [
+        "application/octet-stream",
+        "text/csv",
+        "application/octet-stream",
+    ]
+    told = capsys.readouterr().err
+    assert "don.rtf: Tệp .rtf đã được chuyển sang .docx\n" in told
+    assert "bang.csv" not in told
 
 
 def test_text_attachment_at_the_exact_limit_is_sent(harness, tmp_path, capsys):
@@ -1149,7 +1241,7 @@ def test_chat_attach_text_overflow_is_found_before_any_extraction(
     big.write_bytes(b"y" * 70000)
     argv = ["--json", "chat", "--message", "hi", "--attach", str(paper)]
     assert cli.main(argv + ["--attach", str(big)]) == 2
-    assert harness.requests == []
+    assert harness.paths() == ["/status"]
 
 
 # --- status and client ------------------------------------------------------------------
@@ -1161,7 +1253,7 @@ def test_status_summary_shows_profile_model_voice_and_attachments(harness, capsy
     assert cli.main(["status"]) == 0
     text = capsys.readouterr().out
     assert "profile core" in text and "model approved" in text
-    assert "PDF có, ảnh có (tối đa 10 MB, 4 trang OCR)" in text
+    assert "PDF có, ảnh có (tối đa 10 MB, 4 trang quét)" in text
     assert "Giọng nói: bật (đọc chính tả, đọc to) · ready" in text
     assert cli.main(["--json", "status"]) == 0
     assert json.loads(capsys.readouterr().out) == harness.status
@@ -1272,9 +1364,11 @@ def test_long_markdown_without_server_text_extraction_stays_refused(
     assert "/attachments/extract" not in harness.paths()
 
 
-@pytest.mark.parametrize("name", ["log.txt", "app.log", "data.json", "main.py"])
+@pytest.mark.parametrize(
+    "name", ["log.txt", "app.log", "data.json", "main.py", "Dockerfile"]
+)
 def test_long_text_and_code_files_go_to_the_server(harness, tmp_path, capsys, name):
-    """The same types as limits.js TEXT_EXTENSIONS, sent whole as plain text."""
+    """Sent whole; the server looks into a file whose name says nothing."""
     text_capable(harness)
     path = tmp_path / name
     path.write_bytes(b"y" * 70000)
@@ -1289,23 +1383,11 @@ def test_long_text_and_code_files_go_to_the_server(harness, tmp_path, capsys, na
     upload = next(
         r for r in harness.requests if r.url.path.endswith("/attachments/extract")
     )
-    assert upload.headers["content-type"] == "text/plain"
+    assert upload.headers["content-type"] == (
+        "application/octet-stream" if name == "Dockerfile" else "text/plain"
+    )
     assert upload.headers["x-aevra-filename"] == name
     assert len(upload.content) == 70000
-
-
-@pytest.mark.parametrize("name", ["Dockerfile", "du-lieu.bin"])
-def test_a_long_file_the_server_does_not_know_is_refused_locally(
-    harness, tmp_path, capsys, name
-):
-    """The server names a type by its suffix, so a bare name or an unknown one stays local."""
-    text_capable(harness)
-    path = tmp_path / name
-    path.write_bytes(b"y" * 70000)
-    argv = ["--json", "chat", "--message", "hi", "--attach", str(path)]
-    assert cli.main(argv) == 2
-    assert error_of(capsys)["error"] == "attachment_too_large"
-    assert harness.requests == []
 
 
 def test_attach_command_extracts_markdown_and_csv(harness, tmp_path, capsys):
@@ -1445,6 +1527,11 @@ def test_detach_command_drops_carried_attachments_locally(
     assert "Không có tệp đính kèm nào đang chờ gửi." in err
 
 
+def test_an_upload_that_finds_the_machine_busy_is_explained():
+    text = cli.failed_turn_text("attachment_busy")
+    assert text.startswith("Máy đang nhận nhiều tệp cùng lúc. Hãy thử lại sau ít phút.")
+
+
 def test_one_shot_chat_still_fails_with_the_code(harness, capsys):
     harness.queue(
         "POST", "/api/v1/harness/chat", (503, {"detail": {"code": "inference_busy"}})
@@ -1473,3 +1560,38 @@ def test_interactive_answer_cannot_drive_the_terminal(harness, monkeypatch, caps
     out = capsys.readouterr().out
     assert "\x1b" not in out and "\x07" not in out
     assert "xin chao \\u001b]0;pwned\\u0007\\u001b[2J" in out
+
+
+@pytest.mark.parametrize(
+    "name, counts, expected",
+    [
+        ("a.pdf", {}, ["còn 36 trang quét đang đọc tiếp"]),
+        ("a.pdf", dict(state="waiting"), ["còn 36 trang quét đang đọc tiếp"]),
+        (
+            "a.pdf",
+            dict(state="storage_full"),
+            ["36 trang quét chưa đọc (hết chỗ lưu)"],
+        ),
+        ("a.pdf", dict(state="done"), ["36 trang quét chưa đọc"]),
+        ("a.pdf", dict(read=40, state="done"), []),
+        (
+            "a.pdf",
+            dict(read=198, scanned=200, unreadable=2, over_limit=150, state="done"),
+            [
+                "2 trang quét không đọc được",
+                "150 trang quét vượt giới hạn nên không đọc",
+            ],
+        ),
+        ("a.docx", dict(scanned=8), ["còn 4 hình đang đọc tiếp"]),
+    ],
+)
+def test_notes_say_how_many_pages_are_read_later(name, counts, expected):
+    """The counts of a kept file replace the plain "chưa đọc" note."""
+    pages = dict(
+        total=40, scanned=40, read=4, unreadable=0, over_limit=0, state="reading"
+    )
+    result = extracted(name, pages=dict(pages, **counts), omitted_pages=[5, 6])
+    assert cli_attachments.document_notes(result) == expected
+    assert cli_attachments.document_notes(dict(result, pages=None)) == [
+        "2 trang quét chưa đọc"
+    ]

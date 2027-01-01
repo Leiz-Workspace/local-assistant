@@ -1,8 +1,8 @@
 """Background indexing of kept uploads and project files (ADR-209 §10.1, ADR-221 §4.3).
 
 One worker task indexes queued files in the background of the single CORE slot, the same
-way as the ADR-207 memory jobs: it waits until the slot is idle, lets queued memory work go
-first, enters ``admission.background()`` and is cancelled by any foreground request. A
+way as the ADR-207 memory jobs: it waits for its turn, lets queued memory work go first,
+enters ``admission.background()`` and is cancelled by any foreground request. A
 preempted job is requeued at the back; after ``attempts`` tries its journal row becomes
 ``deferred``.
 
@@ -53,6 +53,9 @@ RETRYABLE_CODES = frozenset(
         "index_source_changed",
         "index_extraction_failed",
         "index_journal_unavailable",
+        # Scanned pages of the file are still being read, or could not be fetched.
+        "index_pages_unread",
+        "index_pages_unavailable",
     }
 )
 # Effective states that mean "no usable index yet" for a project file named by a turn.
@@ -492,8 +495,10 @@ class IndexJobs:
     async def _attempt(self, job):
         """Run one job once in the background of the CORE slot."""
         while True:
-            await self.admission.wait_idle()
+            # No suspension between the turn and background().
+            await self.admission.wait_turn("index")
             if self._memory_first():
+                # A memory job rests before it asks for its turn; this turn is not used up.
                 await asyncio.sleep(self.memory_poll)
                 continue
             try:

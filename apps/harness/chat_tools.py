@@ -22,6 +22,7 @@ import logging
 import math
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from datetime import timezone as dt_timezone
@@ -40,11 +41,19 @@ from apps.harness import (
     music_tool,
     search_pages,
 )
+from apps.harness.gpu_turn import HELPER_WAIT_SECONDS, InTurn, in_turn, moving
 from apps.harness.inference import sse
 from src.application.services import capabilities, host_clock
 from src.application.services.assistant_prompt import quote_host_markers
 from src.application.services.harness_index import HarnessIndexError
 from src.application.services.harness_settings import internet_on
+from src.application.services.page_text import (
+    UNREAD,
+    SavedPages,
+    read_lines,
+    section_place,
+    unread_lines,
+)
 from src.application.services.file_storage_policy import (
     PLAIN_TEXT_SUFFIXES,
     OFFICE_REFUSALS,
@@ -54,6 +63,7 @@ from src.application.services.web_fetch_policy import WebFetchError
 from src.application.services.web_search_policy import WebSearchError
 from src.infrastructure import office_create
 from src.infrastructure.artifact_store import ArtifactStoreError, canonical_uuid
+from src.infrastructure.file_formats import kept_names
 from src.infrastructure.office_create import OfficeWorker
 from src.infrastructure.web_fetch import BoundedWebFetcher
 
@@ -61,6 +71,11 @@ LOGGER = logging.getLogger(__name__)
 # One tool result enters the composer as one evidence slot of at most this many bytes. It is half
 # of the 64 KiB attachment cap so a result leaves room for the answer in the 32K context.
 TOOL_EVIDENCE_BYTES = 32768
+# How long a reader inside a turn waits for the extraction slot: the time one page of the page
+# worker holds it (2.3 to 4.0 s, measured 2026-12-31) and some more.
+EXTRACTION_WAIT_SECONDS = 6
+# Room kept for the notes on scanned pages and pictures, whose lists of numbers are bounded.
+PAGE_NOTES_BYTES = 1024
 ARGUMENT_CHARS = 2048
 SUMMARY_CHARS = 160
 LIST_LIMIT = 20
@@ -1381,6 +1396,14 @@ def resolve_stored(store, owner, reference, call=None):
             for row in store.list(owner, kind):
                 if matcher(row["name"]):
                     return kind, row
+    # The person may still call a converted upload by the name it was sent under.
+    others = [other.casefold() for other in kept_names(name)]
+    for other in others:
+        if (attached := turn_attachment(call, other)) is not None:
+            return kept_upload(store, owner, attached)
+    for row in store.list(owner, "files"):
+        if row["name"].casefold() in others:
+            return "files", row
     raise ToolFailure("read_file_not_found")
 
 
@@ -1456,10 +1479,57 @@ def read_text(stream, first, last, budget):
     )
 
 
-def read_pdf(stream, first, last, budget, policy):
+async def take_slot(slot, seconds=None):
+    """Take an extraction slot, or return False when all are still held after a short wait.
+
+    The page worker gives its own back after each page. The wait has an end because the caller
+    holds a place of CORE, and an extraction can take a minute.
+    """
+    try:
+        async with asyncio.timeout(
+            EXTRACTION_WAIT_SECONDS if seconds is None else seconds
+        ):
+            await slot.acquire()
+    except TimeoutError:
+        return False
+    return True
+
+
+def ask_pages(app, owner, row, missing):
+    """Put the pages a reader of a kept file missed first in line, from any thread.
+
+    ``missing`` is None for a file whose pages nobody has examined. Of those only a kept upload
+    is examined, never a file the app made.
+    """
+    jobs = getattr(getattr(app, "state", None), "page_jobs", None)
+    if jobs is None:
+        return
+    if missing is None:
+        if row.get("kind") == "file":
+            jobs.want(owner, UUID(row["id"]))
+    elif missing:
+        jobs.ask(owner, row["sha256"], missing)
+
+
+def page_report(saved, shown, asked=None):
+    """What a reader adds for a file with a record: notes on pages or pictures, and those to ask for.
+
+    ``shown`` holds the numbers the text is about. Without ``asked``, the numbers of a range the
+    caller named, nothing past the limit of automatic reading is asked for.
+    """
+    unread = saved.waiting if asked is None else saved.numbers(UNREAD)
+    wanted = shown if asked is None else asked
+    return dict(
+        notes=[*read_lines(saved, shown), *unread_lines(saved, shown)],
+        missing=[number for number in unread if number in wanted],
+    )
+
+
+def read_pdf(stream, first, last, budget, policy, saved=None):
     """Read a page range of a PDF through the sandboxed range extractor.
 
-    "unread" lists the shown pages whose native text is missing or unusable.
+    ``saved`` (SavedPages) adds the text read from scanned pages. "unread" lists the shown pages
+    whose native text is missing or unusable and of which ``saved`` knows nothing.
     """
     from apps.harness.attachments import is_scanned
     from src.infrastructure.pdf_extractor import extract_pdf_range
@@ -1475,7 +1545,10 @@ def read_pdf(stream, first, last, budget, policy):
         number = page["page_number"]
         if last is not None and number > last:
             break
-        body = page["text"].strip() or (
+        text = page["text"]
+        if saved is not None:
+            text = saved.page(number, saved.typed(number, text)).text
+        body = text.strip() or (
             "(Trang không có lớp chữ; gửi tệp làm đính kèm để đọc bằng mô hình thị giác.)"
         )
         block = f"--- Trang {number} ---\n{body}"
@@ -1491,6 +1564,8 @@ def read_pdf(stream, first, last, budget, policy):
         blocks.append(block)
         included.append(number)
         used += cost
+    known = 0 if saved is None else saved.record["surveyed"]
+    asked = None if last is None else range(first, last + 1)
     return dict(
         body="\n\n".join(blocks),
         included=included,
@@ -1500,20 +1575,65 @@ def read_pdf(stream, first, last, budget, policy):
         unread=[
             page["page_number"]
             for page in pages[: len(included)]
-            if is_scanned(page["text"])
+            if page["page_number"] > known and is_scanned(page["text"])
         ],
+        **(
+            dict(notes=[], missing=None)
+            if saved is None
+            else page_report(saved, set(included), asked)
+        ),
     )
 
 
-def read_office(stream, suffix, first, last, budget):
-    """Read lines of a DOCX, or sheets of an XLSX, or slides of a PPTX, through the sandboxed readers."""
+def office_view(stream, suffix, saved=None):
+    """(sections with the read pictures, how many pictures nobody examined, line or "").
+
+    The line says how far the sections go in a file too long to be read whole.
+    """
     from apps.harness import office_text
     from apps.harness.attachments import office_reader
+    from apps.harness.page_content import with_pictures
 
     # ADR-222 §12.6: hidden text is fenced as in attachments.
     reader, render = office_reader(suffix)
     view = reader(stream)
-    sections, pictures = render(view), office_text.picture_total(view)
+    sections, part = render(view), office_text.part_note(view)
+    if saved is None:
+        return sections, office_text.picture_total(view), part
+    return with_pictures(suffix, sections, saved), 0, part
+
+
+def office_sections(stream, suffix, saved=None):
+    """``office_view`` for a caller that does not ask whether the file is there whole."""
+    return office_view(stream, suffix, saved)[:2]
+
+
+def read_office(stream, suffix, first, last, budget, saved=None):
+    """Read lines of a DOCX, or sheets of an XLSX, or slides of a PPTX, through the sandboxed readers.
+
+    The text of pictures in ``saved`` (SavedPages) follows the lines of its slide or sheet, or,
+    in a DOCX, the last line of the document.
+    """
+    from apps.harness import office_text
+
+    sections, pictures, part = office_view(stream, suffix, saved)
+    notes = [f"[{part}]"] if part else []
+    budget -= sum(len(note.encode("utf-8")) for note in notes)
+
+    def report(selected):
+        """The notes and the pictures to ask for, of these sections."""
+        if saved is None:
+            return dict(notes=notes, part=part, missing=None if pictures else [])
+        shown = {
+            picture
+            for number, name, _ in selected
+            for picture in saved.at(section_place(suffix, number, name))
+        }
+        # The lines of a Word document do not say which pictures the caller means.
+        named = last is not None and suffix != "docx"
+        told = page_report(saved, shown, shown if named else None)
+        return dict(told, part=part, notes=[*notes, *told["notes"]])
+
     if suffix == "docx":
         lines = [line for line in sections[0][2] if line.strip()]
         body, included, truncated, partial = numbered_lines(
@@ -1526,6 +1646,7 @@ def read_office(stream, suffix, first, last, budget):
             truncated=truncated,
             partial=partial,
             pictures=pictures,
+            **report(sections),
         )
     selected = [
         section
@@ -1543,6 +1664,7 @@ def read_office(stream, suffix, first, last, budget):
         truncated=truncated,
         partial=partial,
         pictures=pictures,
+        **report(selected),
     )
 
 
@@ -1550,17 +1672,22 @@ def read_stored(store, owner, kind, row, first, last, budget):
     """Open verified stored bytes, check them in the sandbox and read the requested range."""
     from apps.harness.attachments import SOURCE_POLICY
     from src.infrastructure.file_verifier import verify_file
+    from src.infrastructure.office_first_part import long_file_passes
 
     suffix = row["name"].rsplit(".", 1)[1].lower()
     _, stream = store.open(owner, UUID(row["id"]), kind)
     with stream:
-        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
+        with long_file_passes(suffix):
+            verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
         stream.seek(0)
+        if suffix not in ("pdf", "docx", "xlsx", "pptx"):
+            return read_text(stream, first, last, budget)
+        saved = SavedPages.of(store, owner, row["sha256"])
+        if saved is not None and saved.items:
+            budget -= PAGE_NOTES_BYTES
         if suffix == "pdf":
-            return read_pdf(stream, first, last, budget, SOURCE_POLICY)
-        if suffix in ("docx", "xlsx", "pptx"):
-            return read_office(stream, suffix, first, last, budget)
-        return read_text(stream, first, last, budget)
+            return read_pdf(stream, first, last, budget, SOURCE_POLICY, saved)
+        return read_office(stream, suffix, first, last, budget, saved)
 
 
 def stored_listing(store, owner):
@@ -1644,11 +1771,23 @@ class ChatTools:
     def __init__(self, app, *, fetcher=None, clock=None, office=None):
         """Bind the app state, an inert fetcher and the creation worker; nothing is contacted."""
         self.app = app
-        self.fetcher = fetcher if fetcher is not None else BoundedWebFetcher(pdf=True)
+        # Reads one page at a time; two turns take turns on it.
+        self.fetcher = InTurn(
+            fetcher if fetcher is not None else BoundedWebFetcher(pdf=True)
+        )
         self.clock = clock if clock is not None else host_clock.host_now
         self.office = office if office is not None else OfficeWorker()
-        self.current = None
+        # The tools that run now, by name: several turns can each run one.
+        self.running = Counter()
+        self.searches = asyncio.Lock()
+        # The web search serves one at a time too.
+        self.web_searches = asyncio.Lock()
         LOGGER.info("chat_tools_initialized")
+
+    @property
+    def current(self):
+        """The name of one tool that runs now, or None."""
+        return next(iter(self.running), None)
 
     def capabilities(self, authorized):
         """Report which tools a chat turn can run now, for /status."""
@@ -1718,7 +1857,7 @@ class ChatTools:
         started = loop.time()
         call.ends = started + spec.seconds
         outcome = ToolOutcome(call, "failed")
-        self.current = call.name
+        self.running[call.name] += 1
         LOGGER.info(
             "chat_tool_started tool_call_id=%s owner_id=%s tool=%s effect=%s",
             call.identifier,
@@ -1727,9 +1866,10 @@ class ChatTools:
             spec.effect,
         )
         try:
-            async with asyncio.timeout(spec.seconds):
-                # A handler that cut its own text first adds True as a fourth value.
-                text, result, artifacts, *cut = await handler(owner, call, run_id)
+            async with asyncio.timeout(spec.seconds) as clock:
+                with moving(clock, call):
+                    # A handler that cut its own text first adds True as a fourth value.
+                    text, result, artifacts, *cut = await handler(owner, call, run_id)
             evidence, truncated = frame_evidence(call.name, text)
             truncated = truncated or cut == [True]
             outcome = ToolOutcome(
@@ -1765,7 +1905,8 @@ class ChatTools:
             )
             outcome = ToolOutcome(call, "failed", "tool_internal_error", 502)
         finally:
-            self.current = None
+            # A name whose count is 0 goes.
+            self.running -= Counter([call.name])
         outcome.seconds = loop.time() - started
         LOGGER.info(
             "chat_tool_finished tool_call_id=%s owner_id=%s tool=%s state=%s code=%s "
@@ -1837,12 +1978,15 @@ class ChatTools:
         service = getattr(self.app.state, "web_search_service", None)
         if service is None:
             raise ToolFailure("search_unavailable")
-        started = asyncio.get_running_loop().time()
         try:
-            # An outside app's search may hold the one slot for a moment (ADR-229 appendix 6).
-            payload = await service.snippets(
-                owner, call.argument, wait=SLOT_WAIT_SECONDS
-            )
+            async with in_turn(self.web_searches, HELPER_WAIT_SECONDS):
+                # Only now, so that the wait costs the pages opened below no time.
+                started = asyncio.get_running_loop().time()
+                # An outside app's search may hold the one slot for a moment (ADR-229
+                # appendix 6).
+                payload = await service.snippets(
+                    owner, call.argument, wait=SLOT_WAIT_SECONDS
+                )
         except WebSearchError as error:
             raise ToolFailure(error.code, error.status_code) from None
         hits = payload["hits"]
@@ -1989,11 +2133,8 @@ class ChatTools:
         if not sandbox_ready():
             raise ToolFailure("read_unavailable")
         slot = upload_slot(self.app)
-        # The extraction route takes this slot before the CORE admission (vision); this tool
-        # already holds the admission, so it never waits for the slot and refuses instead.
-        if slot.locked():
+        if not await take_slot(slot):
             raise ToolFailure("read_busy")
-        await slot.acquire()
         budget = TOOL_EVIDENCE_BYTES - 1024
         try:
             document = await file_io(
@@ -2014,13 +2155,17 @@ class ChatTools:
             raise ToolFailure(code) from None
         finally:
             slot.release()
+        ask_pages(self.app, owner, row, document.get("missing", []))
         unit = READ_UNITS[suffix]
-        if not document["included"]:
-            if first > document["total"]:
-                raise ToolFailure("read_range_invalid")
-            raise ToolFailure("read_empty")
-        shown = document["included"]
+        shown, notes = document["included"], document.get("notes", [])
         wanted = min(last or document["total"], document["total"])
+        if not shown:
+            # Nothing but pictures without text yet: the notes say so.
+            if not notes or first > max(document["total"], 1):
+                raise ToolFailure(
+                    "read_range_invalid" if first > document["total"] else "read_empty"
+                )
+            shown = [first, max(first, wanted)]
         # Slides or sheets without text at the end of the range are never shown; not "more".
         wanted = min(wanted, document.get("last_content", wanted))
         partial = bool(document.get("partial"))
@@ -2037,6 +2182,7 @@ class ChatTools:
             )
         if document.get("pictures"):
             lines.append(office_text.picture_note(document["pictures"]))
+        lines.extend(notes)
         # The last shown unit may be cut partway: after earlier units it can be read again
         # from its start, while a single unit larger than one read cannot be shown further.
         resume = shown[-1] + 1
@@ -2068,8 +2214,12 @@ class ChatTools:
         if not kb_ready(service):
             raise ToolFailure("kb_unavailable")
         query = kb_query(call.argument)
+        # One lock with the searches of the agent, which use the same encoder.
+        lock = getattr(self.app.state, "retrieval_service", None)
+        lock = lock.lock if isinstance(lock, InTurn) else self.searches
         try:
-            payload = await service.search(owner, query)
+            async with in_turn(lock, HELPER_WAIT_SECONDS):
+                payload = await service.search(owner, query)
         except HarnessIndexError as error:
             raise ToolFailure(KB_CODES.get(error.code, "kb_failed")) from None
         hits = payload.get("hits") if isinstance(payload, dict) else None

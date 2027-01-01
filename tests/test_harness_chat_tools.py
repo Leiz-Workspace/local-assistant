@@ -142,7 +142,7 @@ def test_failed_tool_ends_with_an_umbrella_error_and_no_core_call(
         response = client.post(
             STREAM, headers=bearer(auth_settings), json=turn("/fetch https://x.org/")
         )
-        assert not client.app.state.product_harness.admission.locked()
+        assert not client.app.state.product_harness.admission.in_use()
     events = frames(response.text)
     assert [kind for kind, _ in events] == ["tool", "tool", "error"]
     failed = tool_events(events)[1]
@@ -242,35 +242,42 @@ def test_unrestricted_profile_cannot_run_chat_tools(
     assert status["web_search"] == dict(enabled=True, chat=False, reason="not_wired")
 
 
-def test_waiting_turn_gets_a_busy_status_naming_the_tool(
-    auth_settings, tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "places,tool,holder", [(1, "fetch", "tool"), (4, None, "inference")]
+)
+def test_waiting_turn_gets_a_busy_status(
+    auth_settings, tmp_path, monkeypatch, places, tool, holder
 ):
-    """A turn that finds the CORE slot held by a tool sees a waiting frame, then inference_busy."""
+    """A turn that finds CORE taken sees a waiting frame, then inference_busy.
+
+    With several places the tool that runs may be somebody else's: it is not named.
+    """
     monkeypatch.setattr(routes, "ADMISSION_SECONDS", 0.05)
     inference = FixtureInference()
     with client_for(tmp_path, inference) as client:
         lock = client.app.state.product_harness.admission
+        lock.places = places
         tools = client.app.state.chat_tools
 
         async def hold():
             """Take the admission lock on the app's loop, as a running tool would."""
-            await lock.acquire()
+            await lock.acquire(whole=True)
 
         client.portal.call(hold)
-        tools.current = "fetch"
+        tools.running["fetch"] += 1
         try:
             status = client.get(PREFIX + "/status", headers=bearer(auth_settings))
             response = client.post(
                 STREAM, headers=bearer(auth_settings), json=turn("/time")
             )
         finally:
-            tools.current = None
+            tools.running.clear()
             client.portal.call(lambda: asyncio.sleep(0))
-            lock.release()
-    assert status.json()["busy"] == dict(admission=True, tool="fetch")
-    assert status.json()["chat_tools"]["running"] == "fetch"
+            lock.release(whole=True)
+    assert status.json()["busy"] == dict(admission=True, tool=tool)
+    assert status.json()["chat_tools"]["running"] == tool
     events = frames(response.text)
-    assert events[0] == ("status", json.dumps(dict(state="waiting", holder="tool")))
+    assert events[0] == ("status", json.dumps(dict(state="waiting", holder=holder)))
     assert events[-1][0] == "error"
     assert json.loads(events[-1][1])["code"] == "inference_busy"
     assert inference.calls == []
@@ -355,11 +362,11 @@ async def test_disconnect_during_a_tool_cancels_it_and_releases_admission(
             call = asyncio.create_task(app(scope, receive, send))
             while not fetcher.urls:
                 await asyncio.sleep(0.01)
-            assert app.state.product_harness.admission.locked()
+            assert app.state.product_harness.admission.in_use()
             assert app.state.chat_tools.current == "fetch"
             disconnect.set()
             await asyncio.wait_for(call, 5)
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.in_use()
         assert app.state.chat_tools.current is None
     assert messages[0]["status"] == 200 and inference.calls == []
     assert "chat_tool_cancelled" in caplog.text
@@ -602,7 +609,7 @@ def test_dropped_tool_evidence_fails_the_turn_instead_of_answering_blind(
             answered.status_code == 422 and detail(answered) == "tool_evidence_omitted"
         )
         assert backend.payloads == []
-        assert not client.app.state.product_harness.admission.locked()
+        assert not client.app.state.product_harness.admission.in_use()
         # An ordinary turn may still leave an attachment out, as before.
         plain = client.post(
             STREAM,

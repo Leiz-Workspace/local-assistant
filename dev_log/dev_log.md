@@ -10478,6 +10478,7 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
   - đọc tiếp nhiều đoạn trong tệp dài: làm trên nền ADR-251 (PR #404);
   - giới hạn của model: đếm sai "việc cần làm" trong một ghi chú, lời giải thích thừa, câu văn nhạt.
 - **Đợt 2 (PR #402)** và **luật đường dẫn (PR #403)** đã chạy trên app chính từ 17:15 và 22:15 ngày 30/12.
+- **Đợt 1 và 3 (PR #406)** đã merge `6f2ebe3a` và chạy trên app chính từ 11:33 ngày 31/12. Thử trên web: năm tệp một tin nhắn, 4/5 ý đúng, một ý nói sai số cổng rồi đúng ở lượt sau; hỏi tiếp không kèm tệp 2/2 đúng.
 
 ## 2026-12-30 — Văn phòng: báo điều tự đặt, đọc đúng ngày và số, Word dài viết từng chương
 
@@ -10516,3 +10517,34 @@ _Written on 2026-11-23 on the local branch `feat/har006-v4-a`, which was never p
 - **Font Excel:** Times New Roman cho ô, kiểu mặc định và biểu đồ.
 - **Lỗi harness tìm được khi thử:** model không được xem lựa chọn của các cột thả xuống nên chọn mò; tiền bị đọc thành tỷ lệ; tháng bị đọc thành ngày; diễn giải nằm nhầm ở cột số hiệu. Đã sửa cho mọi mẫu Excel (ADR-237 mục 8).
 - **Test:** 67 tệp test liên quan, 4.956 đạt, 22 bỏ qua.
+
+## 2026-12-31 — Bản quét được đọc hết ở nền (đợt 4, ADR-254)
+
+- **Trước đây:** mỗi tệp chỉ đọc 4 trang quét; hình trong Word, Excel, PowerPoint không được đọc.
+- **Nay:** tệp tải lên xong ngay; tối đa 200 trang quét mỗi tệp được đọc dần khi CORE rảnh, tin nhắn luôn được ưu tiên. Chữ đã đọc được lưu cùng tệp, khởi động lại thì đọc tiếp, xóa tệp thì mất theo. Trang được hỏi tới được đọc ngay trong lượt.
+- **Host nói thật:** câu trả lời dựa trên tệp chưa đọc xong có dòng "mới đọc 1/12 trang quét".
+- **Lỗi "bản vẽ":** câu hỏi có chữ "bản vẽ" không còn bị thêm dòng "Lượt này không tạo tệp mới nào."; CORE trả lời một câu hỏi đóng, đúng 23/24 câu thử.
+- **Ghép với PR #405:** "Trang 12 của tệp là giấy gì?" từng ra một tệp Word của câu trả lời trước, vì câu hỏi đóng không biết trong chat có tệp người dùng gửi. Đã sửa: 25/44 → 43/44, và 26/26 trên câu mới.
+- **Kèm một sửa nhỏ về Excel:** số tiền viết bằng chữ, đứng ngay sau tên một cột còn trống ("thực tế 5 triệu 420 nghìn"), mà chưa ghi được vào bảng thì được nhắc lại khi lập kế hoạch, vẫn thiếu thì câu trả lời nói rõ.
+- **Hỏi theo số hiệu:** app tìm số hiệu, con số, tên riêng của câu hỏi trong mọi trang đã đọc và đưa trang chứa chúng lên đầu; trên tệp 210 trang, 0/3 → 3/3 đúng.
+- **Rà soát độc lập:** 23 phát hiện, 22 là lỗi thật, đã sửa kèm test; vòng kiểm lại tìm thêm 5 chỗ nhỏ. Rà riêng chỗ giáp với PR #405 tìm thêm 16 chỗ, nặng nhất là `/docx` gửi ngay với bản quét viết tệp từ bản quét còn trống; hai lượt kiểm lại tìm thêm 19 chỗ, phần lớn trong chính các bản sửa đó. Đã sửa hết, kèm test.
+- **Test phần mềm** (mã ghép với 7eb3ff42): 31.000 test Python đạt, 54 bỏ qua, 85 lỗi; 84 lỗi có sẵn trên máy này từ trước nhánh, 1 lỗi do worktree có `.venv` rỗng. 958/958 test trang web đạt. Đây là test phần mềm, không phải số đo chất lượng của model.
+- **Đo với CORE thật và giới hạn:** ADR-254 §3 và §5. Chưa đo trên bản quét thật.
+
+## 2027-01-01 — Hội thoại trên máy chủ, tệp dài đọc hết, ghi âm và video, nhiều người cùng lúc (đợt 5–9)
+
+- **Yêu cầu của chủ dự án:** làm hết các đợt trên một nhánh, sửa tới khi chỉ còn giới hạn của model, rồi mới mở một PR. Gồm cả đợt 4 ở mục trên.
+- **Đợt 5, không quên (ADR-255):**
+  - lời nguyên văn của lượt cũ được tìm lại và đưa vào câu trả lời; hội thoại cũ được tìm khi tin nhắn cần tới;
+  - hội thoại có thể lưu trên máy chủ và mở ở máy khác. Công tắc này **tắt** cho tới khi chủ dự án bật trong trang. Mọi route `/chats` cần biết `owner`; lệnh xóa nhận cặp mã và số bản ghi, nên máy cũ không xóa đè bản mới; chỉ stack core giữ hội thoại;
+  - bộ nhớ lấy thông tin từ tin nhắn đúng 18/20 (trước 2/20), ghi sai 0/20; tin nhắn đổi điều đã lưu 12/12;
+  - hội thoại 100 lượt đúng 36/40 (mức đạt 36), không trả lời giá trị cũ; hỏi lại từ hội thoại khác đúng 10/10, không bịa câu nào.
+- **Đợt 6, tệp dài (ADR-256):** tệp được đọc hết từng phần; host đếm, cộng, lọc, so ngày và ghi bảng dưới câu trả lời. Báo cáo 138 trang: tóm tắt 20 giây, đếm đúng 37/37 hợp đồng và đúng tổng tiền. Mười báo giá: đúng cả 40 ô trong 16 giây.
+- **Đợt 7 và 8, ghi âm, video, tệp lớn (ADR-257):** nghe ghi âm tới 2 giờ, video tới 30 phút (lời nói và tối đa 60 khung hình), tệp tới 1 GB gửi thành từng phần, thêm nhiều định dạng tài liệu và ảnh. Mười ba loại tệp thử đều đọc đúng.
+- **Đợt 9, nhiều người (ADR-258):** CORE có bốn chỗ dùng chung 32.768 token; app đặt chỗ trước khi gọi để không câu nào làm hỏng câu khác. Đo với người giả lập, mỗi người nghỉ 20–40 giây giữa hai câu: 8 người dùng thoải mái (từ đầu tiên của tin nhắn ngắn: giữa 4,9 giây, chậm nhất 5% là 14,3 giây); 12 người vẫn được trả lời đủ nhưng có người chờ gần 2 phút. Bảng ở ADR-258 mục 5.
+- **Đã thử rồi bỏ:** bộ lọc lệnh cài trong kết quả web, mail, Drive và MCP. Lần thử thứ hai vẫn còn 2/30 câu làm theo lệnh, và mất nội dung đúng ở 1/30. Kết quả của các công cụ này **không** được lọc (ADR-251 §5).
+- **Bài học về câu hỏi đóng:** một câu hỏi chỉ nên quyết một điều. Câu gộp cách đọc với các cột của bảng chỉ đúng 28/47, tách ra đúng 44/47 và 34/41 trên câu mới (ADR-256 §2.1).
+- **Rà soát độc lập:** hai đợt, 24 và 18 phát hiện, tất cả là lỗi thật, đã sửa kèm test.
+- **Sửa sau khi thử trên trang (375 px và máy tính):** cột bảng rộng ít nhất 90 px; hộp "Tệp đã gửi" xếp theo lần dùng gần nhất; câu trả lời cũ được đưa đủ bảng, và hội thoại gốc đứng trước lần hỏi lại (trước đó app bỏ sót hợp đồng lớn nhất).
+- **Test:** toàn bộ test Python trên máy, trước vài sửa nhỏ cuối: khoảng 32.355 đạt, 55 bỏ qua, 85 lỗi; 84 lỗi có sẵn vì thiếu dữ liệu riêng, một test viết cứng năm 2026 đã sửa. Sau các sửa cuối: 2.298 test liên quan đạt, 1.018/1.018 test trang web đạt.
+- **Chưa đo:** bản quét thật, cuộc họp thật, bản ghi dài trên 20 phút.

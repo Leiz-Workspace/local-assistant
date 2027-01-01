@@ -548,7 +548,7 @@ export function agentStepView(step, messageFor = () => "") {
     case "awaiting":
       return { ...view, tone: "running", text: `${title}: cần bạn duyệt trước khi chạy` };
     case "completed":
-      return { ...view, text: `${title}: Đã xong` };
+      return { ...view, text: `${title}: ${step.truncated ? "Đã xong, chỉ đọc được một phần kết quả" : "Đã xong"}` };
     case "rejected":
       return { ...view, tone: "error", text: `${title}: Không chạy — ${reason(step.code || "agent_policy_denied")}` };
     case "cancelled":

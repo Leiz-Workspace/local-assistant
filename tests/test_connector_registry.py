@@ -600,6 +600,7 @@ def agent_service(runtime, mcp=None):
         inference=SimpleNamespace(agent_call=lambda: None),
         chat_tools=object(),
         mcp_registry=mcp,
+        mcp_turn=asyncio.Lock(),
         connector_runtime=runtime,
     )
 

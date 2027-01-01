@@ -349,11 +349,14 @@ def measurement_refusal(root):
     Read-only and with the guard's rules (benchmarks/measurement_lock.read_lock): a live lock is
     measurement_lock_held, one from another pid namespace measurement_lock_foreign and an
     unreadable one measurement_lock_invalid; a stale lock never blocks. An unknown state root is
-    measurement_lock_unverified: the app cannot tell, so it does not pause chat.
+    measurement_lock_unverified: the app cannot tell, so it does not pause chat. A packaged app,
+    which has no benchmarks, cannot tell either.
     """
-    from benchmarks.measurement_lock import LOCK_NAME, STACK_DIRS, read_lock
-
     if root is None:
+        return "measurement_lock_unverified"
+    try:
+        from benchmarks.measurement_lock import LOCK_NAME, STACK_DIRS, read_lock
+    except ModuleNotFoundError:
         return "measurement_lock_unverified"
     for stack in sorted(STACK_DIRS):
         state, _ = read_lock(Path(root) / STACK_DIRS[stack] / LOCK_NAME)

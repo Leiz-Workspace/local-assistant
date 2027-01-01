@@ -166,7 +166,7 @@ def test_chat_stream_queues_project_files_while_the_turn_holds_the_core_slot(
 
     async def record(request, owner, body):
         admission = request.app.state.product_harness.admission
-        seen.append((admission.locked(), list(body.project_file_ids)))
+        seen.append((admission.in_use(), list(body.project_file_ids)))
         return 0
 
     monkeypatch.setattr(routes, "queue_project_index", record)
@@ -183,7 +183,7 @@ def test_chat_stream_queues_project_files_while_the_turn_holds_the_core_slot(
                 "project_file_ids": [str(TEXT)],
             },
         )
-        assert client.app.state.product_harness.admission.locked() is False
+        assert client.app.state.product_harness.admission.in_use() is False
     assert response.status_code == 200
     assert frames(response.text)[-1] == ("message", "[DONE]")
     assert seen == [(True, [TEXT])]
@@ -219,7 +219,7 @@ def test_chat_stream_that_never_gets_the_slot_queues_nothing(
         lock = client.app.state.product_harness.admission
 
         async def hold():
-            await lock.acquire()
+            await lock.acquire(whole=True)
 
         client.portal.call(hold)
         try:
@@ -233,7 +233,7 @@ def test_chat_stream_that_never_gets_the_slot_queues_nothing(
             )
         finally:
             client.portal.call(lambda: asyncio.sleep(0))
-            lock.release()
+            lock.release(whole=True)
     kind, data = frames(response.text)[-1]
     assert kind == "error" and '"inference_busy"' in data
     assert seen == []

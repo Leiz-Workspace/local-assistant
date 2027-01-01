@@ -49,10 +49,17 @@ class Blocked:
 
 
 class FakeInference:
+    """Says of every part of a message that it tells something, unless ``part`` says else."""
+
     def __init__(self, replies=()):
         self.replies, self.calls, self.report = list(replies), [], {}
+        self.part, self.asked = "about_user", []
 
     async def plan(self, messages, *, schema, max_output_tokens=None, **options):
+        if "1" in schema["properties"]:
+            self.asked.append(messages[0]["content"])
+            answer = {number: self.part for number in schema["properties"]}
+            return json.dumps(answer), dict(self.report)
         self.calls.append(
             dict(messages=messages, schema=schema, tokens=max_output_tokens, **options)
         )
@@ -184,20 +191,47 @@ async def test_an_explicit_request_is_saved_with_origin_explicit(setup):
 
 
 @pytest.mark.asyncio
-async def test_a_tainted_turn_only_proposes(setup):
+async def test_a_turn_with_a_file_saves_what_the_user_typed(setup):
+    """ADR-255: the extractor never reads the file, so no card asks for the user's own words."""
     jobs, _, store = setup([NAME])
     owner = uuid4()
     item = turn(owner, tainted=True)
     jobs.turn_completed(item)
-    proposed, done = await terminal(jobs, owner, item.turn_id)
-    assert proposed["type"] == "proposed" and proposed["reason"] == "external_content"
-    assert proposed["ops"][0]["text"] == "Tên là Leiz."
-    assert done["state"] == "proposed"
+    saved, done = await terminal(jobs, owner, item.turn_id)
+    assert (saved["type"], done["state"]) == ("saved", "saved")
     view = store.view(owner)
-    assert view.entries == ()
-    (proposal,) = view.proposals
-    assert proposal["id"] == proposed["proposal_id"]
-    assert (proposal["origin"], proposal["reason"]) == ("auto", "external_content")
+    assert [entry["text"] for entry in view.entries] == ["Tên là Leiz."]
+    assert view.proposals == ()
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_tells_nothing_costs_one_short_question(setup):
+    jobs, service, store = setup([NAME])
+    service.inference.part = "request"
+    owner = uuid4()
+    item = turn(owner, "Soạn giúp mình thông báo họp tổ dân phố")
+    jobs.turn_completed(item)
+    (done,) = await terminal(jobs, owner, item.turn_id)
+    assert (done["state"], done["code"]) == ("none", None)
+    assert (len(service.inference.asked), service.inference.calls) == (1, [])
+    assert store.view(owner).entries == ()
+
+
+@pytest.mark.asyncio
+async def test_forgetting_and_an_explicit_request_need_no_told_part(setup):
+    """The question on the parts may miss; a plain order to forget or to remember stands."""
+    jobs, service, store = setup([output(delete=["e1"]), NAME])
+    service.inference.part = "request"
+    owner = uuid4()
+    store.add(owner, "Nuôi một con mèo tên Mun.", "about_user", origin="auto")
+    item = turn(owner, "Quên chuyện con mèo Mun đi nhé")
+    jobs.turn_completed(item)
+    assert (await terminal(jobs, owner, item.turn_id))[-1]["state"] == "saved"
+    assert store.view(owner).entries == ()
+    item = turn(owner, "Nhớ giúp mình: mình tên là Leiz", explicit=True)
+    jobs.turn_completed(item)
+    assert (await terminal(jobs, owner, item.turn_id))[-1]["state"] == "saved"
+    assert [row["text"] for row in store.view(owner).entries] == ["Tên là Leiz."]
 
 
 @pytest.mark.asyncio
@@ -377,6 +411,41 @@ async def test_an_auto_entry_can_be_corrected(setup):
     assert (entry["text"], entry["rev"]) == ("Tên là Long.", 2)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "part, saved, message, written, kept",
+    [
+        (
+            "to_forget",
+            "Sống ở Hà Nội.",
+            "Mình không ở Hà Nội nữa mà chuyển vào Đà Nẵng rồi",
+            "Sống ở Đà Nẵng.",
+            "Sống ở Đà Nẵng.",
+        ),
+        (
+            "about_user",
+            "Dị ứng tôm và đậu phộng.",
+            "minh di ung ca sua nua",
+            "Dị ứng tôm, đậu phộng và sữa.",
+            "Dị ứng tôm và đậu phộng. Sau đó người dùng nói: “minh di ung ca sua nua”",
+        ),
+    ],
+    ids=["no-longer-true", "typed-without-accents"],
+)
+async def test_a_saved_entry_follows_what_changed(
+    setup, part, saved, message, written, kept
+):
+    row = {"id": "e1", "text": written, "kind": "about_user"}
+    jobs, service, store = setup([output(update=[row])])
+    service.inference.part = part
+    owner = uuid4()
+    store.add(owner, saved, "about_user", origin="auto")
+    item = turn(owner, message)
+    jobs.turn_completed(item)
+    assert (await terminal(jobs, owner, item.turn_id))[-1]["state"] == "saved"
+    assert [row["text"] for row in store.view(owner).entries] == [kept]
+
+
 # --- contention with the single CORE slot -------------------------------------------------------
 
 
@@ -488,6 +557,28 @@ async def test_a_retry_never_goes_before_a_waiting_chat_turn(setup):
 
 
 @pytest.mark.asyncio
+async def test_an_extraction_goes_before_background_work_that_waited_longer(setup):
+    jobs, service, _ = setup([NOTHING])
+    owner, admission, calls_before = uuid4(), service.admission, []
+
+    async def other():
+        await admission.wait_turn("pages")
+        async with admission.background():
+            calls_before.append(len(service.inference.calls))
+
+    await admission.acquire()
+    page = asyncio.create_task(other())
+    await eventually(lambda: ["pages"] in admission._waiting)
+    item = turn(owner)
+    jobs.turn_completed(item)
+    await eventually(lambda: ["memory"] in admission._waiting)
+    admission.release()
+    await terminal(jobs, owner, item.turn_id)
+    await page
+    assert calls_before == [1]
+
+
+@pytest.mark.asyncio
 async def test_closing_drops_a_job_that_waits_for_its_next_try(setup):
     blocked = Blocked()
     jobs, service, store = setup([blocked, NAME])
@@ -529,7 +620,7 @@ async def test_a_paused_core_does_not_freeze_the_app(setup, monkeypatch):
 @pytest.mark.asyncio
 async def test_the_audit_lines_carry_codes_and_counts_but_no_text(setup, caplog):
     caplog.set_level(logging.INFO)
-    jobs, service, _ = setup([NOTHING, output([{"kind": "fact", "text": "Zebra"}])])
+    jobs, service, _ = setup([NOTHING, output([{"kind": "fact", "text": "Ngựa vằn"}])])
     service.inference.report = {"output_tokens": 22}
     owner = uuid4()
     short, nothing, ungrounded = turn(owner, "cảm ơn nhé"), turn(owner), turn(owner)
@@ -537,21 +628,23 @@ async def test_the_audit_lines_carry_codes_and_counts_but_no_text(setup, caplog)
     assert f"memory_extraction_skipped owner_id={owner} code=gate" in caplog.text
     jobs.turn_completed(nothing)
     await terminal(jobs, owner, nothing.turn_id)
-    assert "state=none code=None output_tokens=22 added=0" in caplog.text
+    assert "state=none code=None output_tokens=22 said=1 added=0" in caplog.text
     service.inference.report = {}
     jobs.turn_completed(ungrounded)
     await terminal(jobs, owner, ungrounded.turn_id)
-    assert "state=none code=ungrounded output_tokens=-1 added=0" in caplog.text
-    for text in ("cảm ơn", "Leiz", "Zebra"):
+    assert "state=none code=ungrounded output_tokens=-1 said=1 added=0" in caplog.text
+    for text in ("cảm ơn", "Leiz", "Ngựa"):
         assert text not in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_the_queue_keeps_the_newest_four_turns(setup):
+async def test_a_full_queue_keeps_the_newest_turns(setup):
     jobs, service, store = setup([NOTHING] * QUEUE_SIZE)
     owner = uuid4()
     await service.admission.acquire()
-    turns = [turn(owner, f"Tôi đang làm dự án số {index}") for index in range(5)]
+    turns = [
+        turn(owner, f"Tôi đang làm dự án số {index}") for index in range(QUEUE_SIZE + 1)
+    ]
     for item in turns:
         jobs.turn_completed(item)
     dropped = await terminal(jobs, owner, turns[0].turn_id)
@@ -789,29 +882,6 @@ async def test_a_forget_request_deletes_the_entry_instead_of_saving_the_removal(
 
 
 @pytest.mark.asyncio
-async def test_the_extractor_skips_what_the_agent_proposed_in_the_same_turn(setup):
-    """A tainted turn gave two near-duplicate cards (agent and extractor, similarity 0.7)."""
-    jobs, _, store = setup(
-        [output([{"kind": "project", "text": "Đang viết CV để xin việc làm."}])]
-    )
-    owner = uuid4()
-    item = turn(
-        owner, "Mình đang viết CV để xin việc làm, nhớ giúp mình nhé", tainted=True
-    )
-    store.propose(
-        owner,
-        [{"op": "add", "kind": "project", "text": "Người dùng đang viết CV xin việc."}],
-        origin="explicit",
-        reason="external_content",
-        source={"conversation_id": item.conversation_id, "turn_id": item.turn_id},
-    )
-    jobs.turn_completed(item)
-    (done,) = await terminal(jobs, owner, item.turn_id)
-    assert (done["state"], done["code"]) == ("none", "duplicate")
-    assert len(store.view(owner).proposals) == 1
-
-
-@pytest.mark.asyncio
 async def test_the_agent_texts_of_the_turn_dedupe_without_a_turn_id(setup):
     jobs, _, store = setup(
         [output([{"kind": "project", "text": "Đang viết CV để xin việc làm."}])]
@@ -971,21 +1041,37 @@ async def test_a_card_for_another_fact_of_the_turn_stays(setup):
 
 
 @pytest.mark.asyncio
-async def test_a_tainted_turn_drops_a_cross_language_copy_of_its_card(setup):
-    jobs, _, store = setup([output([{"kind": "about_user", "text": "Tên là Leiz."}])])
+@pytest.mark.parametrize(
+    "message, card, fact",
+    [
+        ("Mình tên Leiz, nhớ giúp mình nhé", "Name is Leiz.", "Tên là Leiz."),
+        (
+            "Mình đang viết CV để xin việc làm, nhớ giúp mình nhé",
+            "Người dùng đang viết CV xin việc.",
+            "Đang viết CV để xin việc làm.",
+        ),
+    ],
+)
+async def test_the_save_closes_the_card_of_a_turn_with_a_file(
+    setup, message, card, fact
+):
+    """memory.remember only asks on such a turn; the same fact is not left as a card too."""
+    jobs, _, store = setup([output([{"kind": "about_user", "text": fact}])])
     owner = uuid4()
-    item = turn(owner, "Mình tên Leiz, nhớ giúp mình nhé", tainted=True, explicit=True)
+    item = turn(owner, message, tainted=True, explicit=True, agent_texts=(card,))
     store.propose(
         owner,
-        [{"op": "add", "kind": "about_user", "text": "Name is Leiz."}],
+        [{"op": "add", "kind": "about_user", "text": card}],
         origin="explicit",
         reason="external_content",
         source={"conversation_id": item.conversation_id, "turn_id": item.turn_id},
     )
     jobs.turn_completed(item)
-    (done,) = await terminal(jobs, owner, item.turn_id)
-    assert (done["state"], done["code"]) == ("none", "duplicate")
-    assert len(store.view(owner).proposals) == 1
+    saved, rejected, _ = await terminal(jobs, owner, item.turn_id)
+    assert (saved["type"], rejected["code"]) == ("saved", "duplicate_saved")
+    view = store.view(owner)
+    assert [entry["text"] for entry in view.entries] == [fact]
+    assert view.proposals == ()
 
 
 @pytest.mark.asyncio

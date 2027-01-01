@@ -155,8 +155,13 @@ def open_input(path, *, exact=None, lower=1, upper=None):
     return descriptor
 
 
-def sandbox_command(arguments, binds, outfd):
-    """Build the bwrap command: /usr and /app/src read-only, inputs under /in, /out writable, no network."""
+def sandbox_command(
+    arguments, binds, outfd, module="src.infrastructure.media_mux_worker"
+):
+    """Build the bwrap command of one worker module.
+
+    /usr and /app/src are read-only, the inputs are under /in, only /out is writable, no network.
+    """
     root = Path(__file__).resolve().parents[2]
     command = [
         "/usr/bin/bwrap",
@@ -221,7 +226,7 @@ def sandbox_command(arguments, binds, outfd):
         "-S",
         "-B",
         "-m",
-        "src.infrastructure.media_mux_worker",
+        module,
         *arguments,
     ]
     return command

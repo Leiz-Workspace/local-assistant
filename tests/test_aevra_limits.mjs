@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
 import * as limits from "../apps/harness/static/aevra/limits.js";
 import {
@@ -14,6 +15,9 @@ import {
   requestAttachment,
   documentAllowed,
   documentBadges,
+  mayHavePages,
+  normalizePages,
+  pagesText,
   documentFitText,
   documentKind,
   evidenceBytes,
@@ -23,7 +27,6 @@ import {
   pastePlacement,
   pastedImageName,
   safeUploadName,
-  serverTextFile,
   uploadTooLargeText,
 } from "../apps/harness/static/aevra/limits.js";
 
@@ -41,6 +44,8 @@ function file(name, length) {
 function fileOfBytes(name, bytes) {
   return file(name, bytes - evidenceBytes(name, ""));
 }
+
+const MIB = 1024 * 1024;
 
 test("attaches a long paste that fits every limit", () => {
   assert.equal(pastePlacement({ attachments: [], text: "a".repeat(5000) }), "attach");
@@ -131,7 +136,6 @@ test("document limits mirror the extraction route", () => {
   // The extracted text keeps the 64/192 KiB limits (32K context); only the raw upload grew.
   assert.equal(MAX_ATTACHMENT_BYTES, 64 * 1024);
   assert.equal(MAX_ATTACHMENTS_TOTAL, 192 * 1024);
-  assert.deepEqual(DOCUMENT_EXTENSIONS, ["pdf", "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif", "docx", "xlsx", "pptx"]);
 });
 
 test("the document picker offers every raster the server converts (ADR-019 2026-12-17)", () => {
@@ -142,7 +146,6 @@ test("the document picker offers every raster the server converts (ADR-019 2026-
   for (const type of ["application/pdf", "image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff", "image/avif", "image/heic", "image/heif"]) {
     assert.ok(accept.includes(type), type);
   }
-  assert.ok(!accept.includes(".psd") && !accept.includes(".svg") && !accept.includes("image/svg+xml"));
   for (const name of ["anim.gif", "scan.TIF", "photo.HEIC", "p.heif", "x.avif", "b.bmp"]) {
     assert.equal(documentKind({ name, type: "" }), "image", name);
   }
@@ -168,12 +171,12 @@ test("recognizes documents by extension or MIME type", () => {
   assert.equal(documentKind({ name: "image", type: "image/webp" }), "image");
   assert.equal(documentKind({ name: "notes.txt", type: "text/plain" }), null);
   assert.equal(documentKind({ name: "anim.gif", type: "image/gif" }), "image");
-  assert.equal(documentKind({ name: "layers.psd", type: "image/vnd.adobe.photoshop" }), null);
+  assert.equal(documentKind({ name: "layers.psd", type: "image/vnd.adobe.photoshop" }), "image");
   assert.equal(documentKind({ name: "report.docx", type: "" }), "office");
   assert.equal(documentKind({ name: "Bảng.XLSX", type: "" }), "office");
   assert.equal(documentKind({ name: "deck", type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }), "office");
-  assert.equal(documentKind({ name: "macro.docm", type: "" }), null);
-  assert.equal(documentKind({ name: "old.doc", type: "application/msword" }), null);
+  assert.equal(documentKind({ name: "macro.docm", type: "" }), "office");
+  assert.equal(documentKind({ name: "old.doc", type: "application/msword" }), "office");
   assert.equal(documentKind({ name: "notes.md", type: "text/markdown" }), null);
   assert.equal(isDocumentFile({ name: "a.png", type: "image/png" }), true);
   assert.equal(isDocumentFile({ name: ".pdf", type: "" }), false);
@@ -194,12 +197,65 @@ test("allows a document kind only when /status says so", () => {
   assert.equal(documentAllowed("text", null), false);
 });
 
-test("every text and code file may go to the server, to be kept or cut", () => {
-  assert.equal(serverTextFile({ name: "notes.MD" }), true);
-  assert.equal(serverTextFile({ name: "data.csv" }), true);
-  for (const name of ["app.py", "a.txt", "a.LOG", "a.json", "a.tsv", "a.html"]) assert.equal(serverTextFile({ name }), true, name);
-  for (const name of ["Dockerfile", "a.svg", "a.docx", "a.zip"]) assert.equal(serverTextFile({ name }), false, name);
-  assert.equal(serverTextFile(null), false);
+test("the browser knows every kind the server converts or hears", () => {
+  const read = (file) => fs.readFileSync(new URL(`../src/infrastructure/${file}.py`, import.meta.url), "utf8");
+  const formats = read("file_formats");
+  const lists = formats.slice(formats.indexOf("OFFICE_TARGETS = {"), formats.indexOf("CONVERTED_SUFFIXES = "));
+  // The suffixes without what each of them becomes.
+  const suffixes = [...lists.replace(/: "[a-z]+"|, "(?:docx|xlsx|pptx)"/g, "").matchAll(/"([a-z0-9 ]+)"/g)].flatMap((match) => match[1].split(" "));
+  assert.ok(suffixes.length > 45, String(suffixes.length));
+  for (const suffix of suffixes) assert.ok(DOCUMENT_EXTENSIONS.includes(suffix), suffix);
+  const media = [.../\nMEDIA_SUFFIXES = frozenset\(\s*"""([^"]*)/.exec(read("media_prepare"))[1].matchAll(/[a-z0-9]+/g)].map((match) => match[0]);
+  assert.deepEqual([...limits.MEDIA_EXTENSIONS].sort(), media.sort());
+  // Some systems call TypeScript a video, and a phone may send a recording without a suffix.
+  assert.equal(documentKind({ name: "app.ts", type: "video/mp2t" }), null);
+  assert.equal(documentKind({ name: "Ghi am 1", type: "audio/x-m4a" }), "media");
+  assert.equal(safeUploadName("Ghi am 1", "audio/x-m4a"), "Ghi am 1.m4a");
+  assert.equal(documentKind({ name: "cuộc họp.mpg", type: "video/mpeg" }), "media");
+  // A recording the server cannot hear is refused by the page as the other files it does not know.
+  assert.equal(documentKind({ name: "họp.ra", type: "audio/vnd.rn-realaudio" }), null);
+});
+
+test("a recording tells how far it is heard, and only one still being heard is waited for", () => {
+  const counts = { total: 200, scanned: 200, read: 80, unreadable: 0, over_limit: 0 };
+  const recording = { minutes: 61, done: 24, frames: 0, seen: 0 };
+  const line = (values, heard = {}) => limits.pagesText("họp.m4a.txt", limits.normalizePages({ ...counts, ...values, recording: { ...recording, ...heard } }));
+  assert.equal(line({ state: "reading" }), "Đang chép lời: 24/61 phút");
+  assert.equal(line({ state: "reading", total: 0, scanned: 0, read: 0 }, { done: 0 }), "Đang chuẩn bị nghe…");
+  assert.equal(line({ state: "reading" }, { done: 61, frames: 22, seen: 6 }), "Đang chép lời: 61/61 phút · đã xem 6/22 hình");
+  assert.equal(line({ state: "done" }, { done: 61, frames: 22, seen: 22 }), "Đã chép lời đủ 61 phút · đã xem 22 hình");
+  assert.match(line({ state: "storage_full" }), /hết chỗ lưu$/);
+  assert.deepEqual(["reading", "waiting", "storage_full", "done"].map((state) => limits.stillHearing(limits.normalizePages({ ...counts, state, recording }))), [true, true, false, false]);
+  assert.equal(limits.stillHearing(limits.normalizePages({ ...counts, state: "reading" })), false);
+  assert.equal(limits.mayHavePages({ name: "họp.m4a.txt", fileId: "0b0f7a52-3c3e-4c1f-9a43-6f7c1d2e9a10" }), true);
+  assert.equal(limits.recordingName("ghi-chu.txt"), null);
+});
+
+test("each kind has its own largest size, and a refusal says what to do", () => {
+  const capabilities = { max_upload_bytes: 50 * MIB, max_pdf_bytes: 300 * MIB, media: { max_bytes: 1024 * MIB } };
+  assert.deepEqual(["pdf", "office", "media"].map((kind) => limits.uploadLimitFor(kind, capabilities) / MIB), [300, 50, 1024]);
+  assert.equal(limits.uploadLimitFor("pdf", null), MAX_DOCUMENT_UPLOAD_BYTES);
+  assert.match(uploadTooLargeText("a.mp4", 2048 * MIB, 1024 * MIB, "media"), /tệp 2 GB lớn hơn giới hạn tải lên 1 GB mỗi tệp\. Hãy cắt/);
+  assert.match(uploadTooLargeText("a.pptx", 60 * MIB, 50 * MIB, "office"), /Nén ảnh/);
+  assert.equal(limits.shrunkPdfText("a.pdf", { upload_bytes: 182 * MIB, shrunk_bytes: 24 * MIB }), "a.pdf: đã thu nhỏ ảnh trong PDF từ 182 MB còn 24 MB để đọc. Bản gốc vẫn ở máy bạn.");
+  assert.equal(limits.shrunkPdfText("a.pdf", { upload_bytes: 5, shrunk_bytes: null }), "");
+});
+
+test("files that fit go as they are; else short ones stay whole and long ones are cut, never on half a sign", () => {
+  const short = { name: "a.txt", content: "ngắn" };
+  const mark = { name: "b.txt", content: "\u{1F600}".repeat(16000), fileId: "x" };
+  assert.deepEqual(limits.fitAttachments([short, mark]), [short, mark]);
+  const list = [short, ...Array.from({ length: 4 }, (_, index) => ({ ...mark, name: `${index}.txt` }))];
+  const sent = limits.fitAttachments(list);
+  assert.equal(sent[0], short);
+  for (const file of sent.slice(1)) {
+    assert.equal(file.truncated, true);
+    assert.ok(file.content.isWellFormed() && file.content.length > 20000 && list[1].content.startsWith(file.content));
+  }
+  assert.ok(sent.reduce((sum, file) => sum + evidenceBytes(file.name, file.content), 0) <= MAX_ATTACHMENTS_TOTAL);
+  // Quotes double in the request: the files together still leave it room.
+  const quotes = limits.fitAttachments(Array.from({ length: 10 }, (_, index) => ({ name: `${index}.csv`, content: '"a","b"\n'.repeat(8000) })));
+  assert.ok(new TextEncoder().encode(JSON.stringify(quotes.map(({ name, content }) => ({ name, content })))).length <= 212000);
 });
 
 test("keeps Office and text suffixes in upload names", () => {
@@ -212,7 +268,7 @@ test("keeps Office and text suffixes in upload names", () => {
 test("explains a cut deck, workbook or text by its own unit", () => {
   assert.equal(
     longDocumentText("deck.pptx", { truncated: true, unit: "slide", included_pages: [1, 2, 3], page_count: 40 }),
-    "deck.pptx: tệp dài nên được đọc theo slide; lượt này gồm đến slide 3/40 (tối đa 64 KB chữ mỗi tệp). Muốn hỏi phần sau, hãy gửi riêng các slide đó.",
+    "deck.pptx: tệp dài nên được đọc theo slide; lượt này gồm đến slide 3/40 (tối đa 64 KB chữ mỗi tệp). Tệp không được lưu lại nên Aevra không đọc được phần sau.",
   );
   assert.match(longDocumentText("a.xlsx", { truncated: true, unit: "sheet", included_pages: [1], page_count: 2 }), /đến trang tính 1\/2 /);
   assert.equal(
@@ -234,7 +290,7 @@ test("makes names the server accepts", () => {
   assert.equal(safeUploadName("", "application/pdf"), "tai-lieu.pdf");
   assert.equal(safeUploadName("clipboard", "image/png"), "clipboard.png");
   assert.equal(safeUploadName("scan.tiff", "image/jpeg"), "scan.tiff");
-  assert.equal(safeUploadName("layers.psd", "image/jpeg"), "layers.psd.jpg");
+  assert.equal(safeUploadName("layers.psd", "image/jpeg"), "layers.psd");
 });
 
 test("normalizes Vietnamese names to NFC and keeps the extension when shortening", () => {
@@ -257,9 +313,39 @@ test("labels model-read and cut documents", () => {
   assert.deepEqual(documentBadges({ review_required: false, truncated: false }), []);
   assert.deepEqual(documentBadges({ review_required: true, truncated: true }).map((badge) => badge.label), ["OCR · cần kiểm tra", "Đã cắt bớt"]);
   assert.deepEqual(documentBadges(null), []);
+  // Unread scans are told here only when the server does not go on reading them.
+  assert.deepEqual(documentBadges({ omitted_pages: [5, 6], pages: null }), [{ label: "2 trang quét chưa đọc", tone: "warn" }]);
+  assert.deepEqual(documentBadges({ omitted_pages: [5, 6], pages: { state: "reading" } }), []);
 });
 
-const MIB = 1024 * 1024;
+test("counts the scanned pages of a PDF and the pictures of an Office file", () => {
+  const pages = (more) => ({ total: 40, scanned: 40, read: 12, unreadable: 0, over_limit: 0, state: "reading", ...more });
+  const cases = [
+    ["a.pdf", pages(), "Đã đọc 12/40 trang quét"],
+    ["a.pdf", pages({ state: "waiting" }), "Đã đọc 12/40 trang quét · đang chờ"],
+    ["a.pdf", pages({ state: "storage_full" }), "Đã đọc 12/40 trang quét · hết chỗ lưu"],
+    ["a.pdf", pages({ read: 40, state: "done" }), "Đã đọc đủ 40 trang quét"],
+    // The rest of the file is still being looked through for scans.
+    ["a.pdf", pages({ read: 40 }), "Đã đọc 40/40 trang quét"],
+    ["a.pdf", pages({ read: 38, unreadable: 2, state: "done" }), "Đã đọc 38/40 trang quét · 2 trang không đọc được"],
+    ["a.pdf", pages({ read: 37, unreadable: 2, state: "done" }), "Đã đọc 37/40 trang quét · 2 trang không đọc được · 1 trang chưa đọc được"],
+    ["a.pdf", pages({ total: 400, scanned: 200, read: 200, over_limit: 150, state: "done" }), "Đã đọc 200/350 trang quét · tệp quá dài"],
+    ["a.docx", pages({ scanned: 8, read: 3 }), "Đã đọc 3/8 hình"],
+    ["a.pptx", pages({ scanned: 8, read: 7, unreadable: 1, state: "done" }), "Đã đọc 7/8 hình · 1 hình không đọc được"],
+    ["a.pdf", pages({ scanned: 0, read: 0 }), ""],
+    ["a.pdf", null, ""],
+    ["a.pdf", undefined, ""],
+  ];
+  for (const [name, value, text] of cases) assert.equal(pagesText(name, value), text);
+  assert.deepEqual(normalizePages({ ...pages(), extra: "x" }), pages());
+  for (const bad of [null, {}, "x", pages({ state: "<b>" }), pages({ read: -1 }), pages({ scanned: "40" })]) assert.equal(normalizePages(bad), null);
+});
+
+test("only a kept PDF or Office file may have pages to read", () => {
+  const fileId = "0b0f7a52-3c3e-4c1f-9a43-6f7c1d2e9a10";
+  for (const name of ["a.pdf", "a.DOCX", "a.xlsx", "a.pptx"]) assert.equal(mayHavePages({ name, fileId }), true, name);
+  for (const file of [{ name: "a.txt", fileId }, { name: "a.png", fileId }, { name: "a.pdf" }, { name: "a.pdf", fileId: "../x" }, null]) assert.equal(mayHavePages(file), false);
+});
 
 test("refuses an oversized document with its size and the limit", () => {
   assert.equal(
@@ -274,8 +360,9 @@ test("explains a long document as read page by page", () => {
   const result = { truncated: true, included_pages: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], page_count: 300 };
   assert.equal(
     longDocumentText("sach.pdf", result),
-    "sach.pdf: tệp dài nên được đọc theo trang; lượt này gồm đến trang 12/300 (tối đa 64 KB chữ mỗi tệp). Muốn hỏi phần sau, hãy gửi riêng các trang đó.",
+    "sach.pdf: tệp dài nên được đọc theo trang; lượt này gồm đến trang 12/300 (tối đa 64 KB chữ mỗi tệp). Tệp không được lưu lại nên Aevra không đọc được phần sau.",
   );
+  assert.match(longDocumentText("sach.pdf", { ...result, file_id: "0b0f7a52-3c3e-4c1f-9a43-6f7c1d2e9a10" }), /Tệp vẫn được lưu nguyên: muốn hỏi phần sau, hãy nói rõ cần tìm gì hoặc trang nào\.$/);
   // Scanned pages left out in between do not hide the last included page.
   assert.match(longDocumentText("a.pdf", { truncated: true, included_pages: [1, 2, 5], page_count: 9 }), /đến trang 5\/9 /);
 });
@@ -294,27 +381,6 @@ test("drops a page count it cannot trust and falls back without included pages",
   for (const included_pages of [[], undefined, "1-3", [0, -2, 1.5, "4"]]) {
     assert.match(longDocumentText("a.pdf", { truncated: true, included_pages, page_count: 9 }), /lượt này chỉ gồm phần đầu \(/, String(included_pages));
   }
-});
-
-test("accepts an extracted document that fits, including exactly the remaining total", () => {
-  assert.equal(documentFitText("a.pdf", "Trang 1", []), "");
-  const name = "b.pdf";
-  const others = [
-    { name: "x.txt", content: "x".repeat(MAX_ATTACHMENT_BYTES - evidenceBytes("x.txt", "")) },
-    { name: "y.txt", content: "y".repeat(MAX_ATTACHMENT_BYTES - evidenceBytes("y.txt", "")) },
-  ];
-  const exact = "z".repeat(MAX_ATTACHMENTS_TOTAL - 2 * MAX_ATTACHMENT_BYTES - evidenceBytes(name, ""));
-  assert.equal(documentFitText(name, exact, others), "");
-  assert.notEqual(documentFitText(name, `${exact}z`, others), "");
-});
-
-test("refuses a document over the turn total with what it needs and what is left", () => {
-  const others = [{ name: "x.txt", content: "x".repeat(150 * 1024) }];
-  const text = "a".repeat(50 * 1024);
-  assert.equal(
-    documentFitText("b.pdf", text, others),
-    "b.pdf: cần 51 KB chữ nhưng lượt này chỉ còn 42 KB (tối đa 192 KB cho mọi tệp). Bỏ bớt tệp khác hoặc gửi tệp này ở lượt sau.",
-  );
 });
 
 test("refuses empty, malformed or per-file oversized extractions", () => {

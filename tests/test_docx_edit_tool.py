@@ -18,6 +18,7 @@ from test_document_tools import Planner, tools_for
 
 from apps.harness import attachments, chat_tools, docx_edit_tool
 from apps.harness.chat_tools import parse_command, stream_code
+from apps.harness.core_pool import stopped_clocks
 from apps.harness.docx_edit_tool import edit_argument
 from apps.harness.inference import IncompleteCompletion
 from src.application.ports.inference import InferenceFailure
@@ -484,8 +485,25 @@ async def test_needs_the_store_the_sandbox_and_a_size_the_reader_accepts(
 
 @needs_sandbox
 @pytest.mark.asyncio
-async def test_a_busy_sandbox_slot_refuses_at_once(store):
-    """While an extraction holds the slot the tool answers edit_busy instead of waiting."""
+async def test_a_page_being_prepared_only_delays_the_edit(store, monkeypatch):
+    """The page worker holds the slot for seconds at a time and gives it back after each page."""
+    monkeypatch.setattr(attachments, "EXTRACTIONS", 1)
+    owner = uuid4()
+    keep(store, owner, source_docx())
+    tools = tools_for(store, Planner(EDIT))
+    slot = attachments.upload_slot(tools.app)
+    await slot.acquire()
+    asyncio.get_running_loop().call_later(0.2, slot.release)
+    outcome = await run_turn(tools, "/edit-docx bao cao.docx x", owner=owner)
+    assert outcome.code is None and not slot.locked()
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_a_sandbox_slot_that_stays_busy_refuses(store, monkeypatch):
+    """A slot held past the short wait answers edit_busy."""
+    monkeypatch.setattr(attachments, "EXTRACTIONS", 1)
+    monkeypatch.setattr(chat_tools, "EXTRACTION_WAIT_SECONDS", 0.05)
     owner = uuid4()
     keep(store, owner, source_docx())
     planner = Planner(EDIT)
@@ -502,28 +520,55 @@ async def test_a_busy_sandbox_slot_refuses_at_once(store):
 
 @needs_sandbox
 @pytest.mark.asyncio
-async def test_the_slot_is_held_through_the_plan_so_nothing_takes_it_midway(store):
-    """A preview or extraction started during the plan sees the slot busy; the edit still finishes."""
+async def test_the_plan_holds_no_slot_and_the_rewrite_waits_for_one(store, monkeypatch):
+    """Others extract while CORE plans; the edit then waits longer than a read, on nobody's time."""
+    monkeypatch.setattr(attachments, "EXTRACTIONS", 1)
+    monkeypatch.setattr(chat_tools, "EXTRACTION_WAIT_SECONDS", 0.05)
     owner = uuid4()
     keep(store, owner, source_docx())
-    seen = []
+    ends = []
 
-    class Watching(Planner):
-        """Record whether the extraction slot is held while the plan is written."""
+    class Reading(Planner):
+        """Have somebody take the only slot during the plan and keep it for a second."""
 
         async def plan(self, messages, **options):
-            seen.append(attachments.upload_slot(tools.app).locked())
+            slot = attachments.upload_slot(tools.app)
+            assert await chat_tools.take_slot(slot)
+            asyncio.get_running_loop().call_later(1, slot.release)
+            ends.append(call.ends)
             return await super().plan(messages, **options)
 
-    tools = tools_for(store, Watching(EDIT))
-    outcome = await run_turn(tools, "/edit-docx bao cao.docx sửa", owner=owner)
+    tools = tools_for(store, Reading(EDIT))
+    call = parse_command([{"role": "user", "content": "/edit-docx bao cao.docx sửa"}])
+    outcome = await tools.run(owner, call, run_id=uuid4())
     assert outcome.state == "done", outcome.code
-    assert seen == [True]
-    assert not attachments.upload_slot(tools.app).locked()
+    assert call.ends - ends[0] >= 0.9
+    assert attachments.upload_slot(tools.app)._value == attachments.EXTRACTIONS
     failing = tools_for(store, Planner(error=InferenceFailure("x", code="down")))
     outcome = await run_turn(failing, "/edit-docx bao cao.docx sửa", owner=owner)
     assert outcome.code == "plan_unavailable"
-    assert not attachments.upload_slot(failing.app).locked()
+    assert attachments.upload_slot(failing.app)._value == attachments.EXTRACTIONS
+
+
+@needs_sandbox
+@pytest.mark.asyncio
+async def test_the_wait_for_room_at_core_is_no_time_of_the_plan(store, monkeypatch):
+    """Behind the long answers of others the plan waits longer than it may take itself."""
+    monkeypatch.setattr(docx_edit_tool, "PLAN_SECONDS", 0.3)
+    owner = uuid4()
+    keep(store, owner, source_docx())
+
+    class Waiting(Planner):
+        """Wait as a call does that has no room yet."""
+
+        async def plan(self, messages, **options):
+            with stopped_clocks():
+                await asyncio.sleep(0.5)
+            return await super().plan(messages, **options)
+
+    tools = tools_for(store, Waiting(EDIT))
+    outcome = await run_turn(tools, "/edit-docx bao cao.docx sửa", owner=owner)
+    assert outcome.state == "done", outcome.code
 
 
 # --- plan and rewrite failures ------------------------------------------------------------------
@@ -625,7 +670,7 @@ async def test_plan_timeout_and_cancellation_release_the_slot(
         with pytest.raises(asyncio.CancelledError):
             await task
     assert tools.current is None and store.list(owner, "artifacts") == []
-    assert not attachments.upload_slot(tools.app).locked()
+    assert attachments.upload_slot(tools.app)._value == attachments.EXTRACTIONS
     assert "chat_tool_cancelled" in caplog.text
 
 
@@ -656,7 +701,7 @@ async def test_cancelling_during_the_rewrite_joins_it_and_stores_nothing(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert not attachments.upload_slot(tools.app).locked()
+    assert attachments.upload_slot(tools.app)._value == attachments.EXTRACTIONS
     assert store.list(owner, "artifacts") == []
 
 

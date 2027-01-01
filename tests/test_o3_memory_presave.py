@@ -395,16 +395,16 @@ async def test_the_rejected_step_one_catalog_equals_a_loop_without_the_pre_save(
 
 
 @pytest.mark.asyncio
-async def test_a_budget_of_only_rejected_model_steps_still_fails_after_the_pre_save(
+async def test_a_budget_of_only_rejected_model_steps_is_answered_after_the_pre_save(
     store,
 ):
-    """The completed host step is not a model step, so the budget exit stays an error."""
+    """The completed host step is not a model step: the answer names no result of one."""
     call = {"name": "web.search", "arguments": "not a mapping"}
-    inference = Scripted([("", [call])])
+    inference = Scripted([("", [call]), ("Đã ghi nhớ.", [])])
     reg = registry(store, reads={"web.search": "row"})
-    with pytest.raises(AgentError) as caught:
-        await run_o3(inference, reg, max_steps=1)
-    assert caught.value.code == "agent_budget_exhausted"
+    result, _ = await run_o3(inference, reg, max_steps=1)
+    assert result.answer.startswith("Đã ghi nhớ.") and result.exit == "budget"
+    assert inference.calls[1] == []
     # The save itself already happened before step 0 and keeps its Undo.
     assert len(store.view(reg.owner).entries) == 1
 

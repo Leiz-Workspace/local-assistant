@@ -1,10 +1,11 @@
 /** Device-local preference defaults and validation; no DOM access, so Node tests can import it. */
+// What each level does in the agent loop (ADR-250). The seconds are the means measured there.
 export const PRESETS = [
-  ["fast", "Fast", "Trả lời nhanh, không suy nghĩ dài"],
-  ["balanced", "Balanced", "Cân bằng tốc độ và độ kỹ"],
-  ["deep", "Deep", "Suy nghĩ kỹ, chậm hơn"],
-  ["auto", "Auto", "Aevra tự chọn theo câu hỏi"],
-  ["unlimited", "Unlimited", "Không giới hạn độ dài trả lời"],
+  ["fast", "Fast", "Trả lời ngay, không có bước suy nghĩ"],
+  ["balanced", "Balanced", "Suy nghĩ ngắn trước câu trả lời cuối, thêm khoảng 15 giây. Tạo hoặc sửa tệp vẫn chạy như Fast"],
+  ["deep", "Deep", "Suy nghĩ lâu trước câu trả lời cuối, thêm khoảng 40 giây. Tạo hoặc sửa tệp vẫn chạy như Fast"],
+  ["auto", "Auto", "Mức mặc định, hiện trả lời như Fast"],
+  ["unlimited", "Unlimited", "Như Fast, nhưng câu trả lời được viết dài hết mức có thể"],
 ];
 export const STRATEGIES = [["evidence-first", "Evidence first"], ["recent-turns", "Recent turns"], ["strict", "Strict"]];
 export const HISTORY = [["", "Giữ toàn bộ lịch sử"], ["sliding-window", "Sliding window"], ["token-budget", "Token budget"], ["extractive-compact", "Extractive compact (lưu archive, tối đa 16)"]];
@@ -18,9 +19,9 @@ export const DEFAULT_AUTO_COMPACT = "auto";
 export const THEMES = [["system", "Theo hệ thống"], ["dark", "Tối"], ["light", "Sáng"]];
 export const MIGRATION_STATES = Object.freeze(["", "done", "conflict", "too_large"]);
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Auto is the default (roadmap 1.4, 2026-12-08): the server routes short simple messages to
-// fast and harder ones to balanced or deep. It replaces balanced (QĐ-1, 2026-11-30), whose
-// fixed thinking slowed every short question.
+// Auto is the default (roadmap 1.4, 2026-12-08). In the agent loop it answers as Fast; only an
+// answer that the server writes outside the loop goes to balanced or deep when it is hard. It
+// replaces balanced (QĐ-1, 2026-11-30), whose fixed thinking slowed every short question.
 export const DEFAULT_PRESET = "auto";
 // Saved with every preference; marks preferences that have seen the move to the auto default.
 export const PRESET_REVISION = 2;

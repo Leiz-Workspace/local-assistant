@@ -1170,6 +1170,8 @@ INBOUND_ROUTE_USES = Counter(
         ("apps/harness/browser.py", "register_browser.browser_boundary"): 1,
         # ADR-229 appendix 4: the key allowlist's LLM_PATH, matched against inbound requests only.
         ("apps/harness/api_keys.py", "<module>"): 1,
+        # ADR-258: the pool only passes on requests whose builders checked the binding.
+        ("apps/harness/core_pool.py", "<module>"): 2,
     }
 )
 # Senders to a separate non-CORE llama-server, which the CORE binding does not cover:

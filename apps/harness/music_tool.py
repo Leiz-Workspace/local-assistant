@@ -15,10 +15,12 @@ import unicodedata
 from difflib import get_close_matches
 from typing import NamedTuple
 
+from apps.harness import core_pool
 from apps.api.services.files import file_io
 from apps.harness.document_tools import CreationFailure
 from apps.harness.generation import job_seconds
-from apps.harness.image_tool import backend_ready, slug
+from apps.harness.gpu_turn import gpu_turn
+from apps.harness.image_tool import backend_ready, gpu_alone, slug
 from apps.harness.inference import IncompleteCompletion
 from src.application.ports.media_generation import GeneratedMedia, GenerationError
 from src.application.services.creation_intent import creation_intent, split_song
@@ -822,8 +824,9 @@ async def song_plan(tools, call, request, *, lyrics, song, **details):
     messages = plan_messages(request, lyrics=lyrics, song=song, **details)
     schema = plan_schema(bool(lyrics), native, bool(song))
     for attempt in range(PLAN_ATTEMPTS):
+        await core_pool.room(inference, core_pool.WRITING_TOKENS)
         try:
-            async with asyncio.timeout(PLAN_SECONDS):
+            async with core_pool.working(PLAN_SECONDS):
                 raw, _ = await inference.plan(
                     messages,
                     schema=schema,
@@ -994,7 +997,11 @@ async def create_music(tools, owner, call, run_id):
         lyrics = ""
     try:
         # The adapter bounds each step; this outer bound is its whole-job bound, as for images.
-        async with asyncio.timeout(job_seconds(backend)):
+        async with (
+            gpu_turn(tools.app),
+            gpu_alone(tools.app),
+            asyncio.timeout(job_seconds(backend)),
+        ):
             media = checked_media(
                 await backend.generate(
                     MusicRequest(

@@ -9,6 +9,8 @@ import asyncio
 import json
 import logging
 
+from apps.harness.core_pool import working
+
 LOGGER = logging.getLogger(__name__)
 REWRITE_SECONDS = 90
 WARMTH = 0.7
@@ -138,7 +140,7 @@ async def rewritten(inference, ops, facts, said):
     }
     content = TASK.format(count=len(places), data=json.dumps(data, ensure_ascii=False))
     try:
-        async with asyncio.timeout(REWRITE_SECONDS):
+        async with working(REWRITE_SECONDS):
             raw, _ = await inference.plan(
                 [{"role": "user", "content": content}],
                 schema=schema,

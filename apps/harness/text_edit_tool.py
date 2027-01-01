@@ -9,7 +9,6 @@ byte. The copy goes through the same output checks and host naming as every othe
 
 from __future__ import annotations
 
-import asyncio
 import codecs
 import difflib
 import json
@@ -17,6 +16,7 @@ import logging
 import re
 
 from apps.harness.code_tool import CodeRunError, in_thread, keep_output, read_input
+from apps.harness.core_pool import working
 from apps.harness.edit_plan_tool import TOOL, EditPlanError, planner_task
 from src.application.services.code_intent import FILE_INLINE_SUFFIXES
 from src.application.services.file_storage_policy import PLAIN_TEXT_SUFFIXES
@@ -194,7 +194,7 @@ async def ask_edits(tools, name, text, task):
         raise EditPlanError("plan_unavailable", 503)
     content = f"Yêu cầu của người dùng: {task}{named_lines(task, text)}\n\n{RULES}"
     try:
-        async with asyncio.timeout(PLAN_SECONDS):
+        async with working(PLAN_SECONDS):
             raw, report = await inference.plan(
                 [{"role": "user", "content": content}],
                 schema=SCHEMA,

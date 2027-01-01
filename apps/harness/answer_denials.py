@@ -70,6 +70,55 @@ def with_own_name(answer, said):
     return shown if shown != answer else None
 
 
+# "(file_id: `…`)" beside the name of a file, ", file_id=…" after it, or a link to it; a user
+# knows files by name. Not `download(file_id="…")`: the argument of a call in code stays.
+_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+FILE_ID = re.compile(
+    rf"[ \t]*(?<!\w)\((?:theo |the )?[*`_]*file[_ ]?id[*`_]*\s*[:=]?\s*[*`_\"“]*{_ID}[*`_\"”]*\)"
+    rf"|[ \t]*[,;][ \t]*(?:theo )?[*`_]*file[_ ]?id[*`_]*\s*[:=]?\s*[*`_“]*{_ID}[*`_”]*"
+    rf"|(?<!!)\[(?P<name>[^\[\]\n]+)\]\(file:/*{_ID}\)",
+    re.IGNORECASE,
+)
+# What may become one of these: the end of a text that is still being written.
+_OPEN_ID = re.compile(
+    r"(?:[ \t]+|[ \t]*[,;][ \t]*(?:theo ?)?[*`_]*(?:f|fi|fil|file(?:[_ ]?(?:i|id[^()\n,;]{0,50})?)?)?"
+    r"|[ \t]*\([^()\n]{0,90}|\[[^\[\]\n]{0,300}(?:\](?:\([^()\n]{0,90})?)?)\Z"
+)
+
+
+def without_file_ids(answer, said):
+    """The answer without the ids of files, or None as it is.
+
+    Live 2026-12-31 an answer named "`hop-video.mp4.txt` (file_id: `e0a1d05f-…`)". ``said`` is
+    what the user wrote: one who writes of a file_id gets to read it.
+    """
+    if re.search(r"file[_ ]?id", said, re.IGNORECASE):
+        return None
+    shown = FILE_ID.sub(lambda match: match["name"] or "", answer)
+    return shown if shown != answer else None
+
+
+class FileIdStream:
+    """The same for an answer that arrives in pieces, as ``answer_links.LinkStream``."""
+
+    def __init__(self, said):
+        """``said`` is what the user wrote."""
+        self.said, self.waits = said, ""
+        # The last character let go: before a bracket it tells a call from a remark.
+        self.before = ""
+
+    def feed(self, text, last=False):
+        """The text that may be shown now; ``last`` releases what still waits."""
+        text, known = self.before + self.waits + text, len(self.before)
+        begun = None if last else _OPEN_ID.search(text)
+        text, self.waits = (
+            (text[: begun.start()], text[begun.start() :]) if begun else (text, "")
+        )
+        self.before = text[-1:]
+        shown = without_file_ids(text, self.said)
+        return (text if shown is None else shown)[known:]
+
+
 PROPOSAL = re.compile(
     r"\b(?:de xuat|goi y|mac dinh|gia dinh|uoc tinh|tam dat|tu (?:dong )?(?:dat|dien|them|chon)|"
     r"(?:chua|khong) (?:cho|cung cap|neu|noi)|(?:la|du lieu) mau|(?:dien|ghi) tu dong|tam ghi|"

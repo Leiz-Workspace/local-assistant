@@ -9,7 +9,7 @@ const AEVRA = "../apps/harness/static/aevra";
 const toastHost = () => byClass(globalThis.document.body, "toasts")[0];
 const { createComposer } = await import(`${AEVRA}/ui/composer.js`);
 const { createChatView } = await import(`${AEVRA}/ui/chat.js`);
-const { TEXT_EXTENSIONS, refusedFilesText, omittedFilesText } = await import(`${AEVRA}/limits.js`);
+const { TEXT_EXTENSIONS, evidenceBytes, refusedFilesText, omittedFilesText } = await import(`${AEVRA}/limits.js`);
 const host = toastHost();
 
 const uploads = [];
@@ -84,8 +84,8 @@ test("a long text file is still refused when the server cannot take it, or when 
   const long = "x".repeat(70000);
   const off = await toasts(() => composer({ pdf: false, text: false }).addFiles([text("a.log", long)]));
   assert.deepEqual(off, [{ text: "a.log: vượt 64 KB văn bản cho một tệp.", error: true, ms: 8000 }]);
-  const bare = await toasts(() => composer().addFiles([text("Dockerfile", long)]));
-  assert.match(bare[0].text, /^Dockerfile: vượt 64 KB/);
+  const nul = await toasts(() => composer({ pdf: false, text: false }).addFiles([text("a.log", "a\u0000b")]));
+  assert.equal(nul[0].text, "a.log: không đọc được dưới dạng văn bản.");
   let read = false;
   const huge = { name: "to.log", type: "", size: 50 * 1024 * 1024 + 1, text: async () => { read = true; return "x"; } };
   const big = await toasts(() => composer().addFiles([huge]));
@@ -121,11 +121,49 @@ test("files over the count are named in one long message", async () => {
 test("one message groups the reasons, and the files after a refused one are still attached", async () => {
   const made = composer();
   const shown = await toasts(() => made.addFiles([
-    { name: "phim.mkv", type: "video/x-matroska", size: 10 }, text("rong.txt", "  "), text("nhi-phan.log", "a\u0000b"),
+    { name: "phim.mkv", type: "video/x-matroska", size: 10 }, text("rong.txt", "  "),
     { name: "to.pdf", type: "application/pdf", size: 60 * 1024 * 1024 }, { name: "am.flac", type: "audio/flac", size: 5 }, text("dung.txt"),
   ]));
-  assert.deepEqual(shown.map((item) => item.text), ["Đã nhận 1 tệp. Không nhận 5 tệp: phim.mkv, am.flac (loại tệp không hỗ trợ); rong.txt (tệp rỗng); nhi-phan.log (không đọc được dưới dạng văn bản); to.pdf (quá 50 MB)."]);
+  assert.deepEqual(shown.map((item) => item.text), ["Đã nhận 1 tệp. Không nhận 4 tệp: phim.mkv, am.flac (máy chủ chưa đọc được loại này); rong.txt (tệp rỗng); to.pdf (quá 50 MB)."]);
   assert.equal(names(made).length, 1);
+});
+
+test("a file nobody knows by its name, or that is not UTF-8, goes to the server to be looked at", async () => {
+  const made = composer();
+  await toasts(() => made.addFiles([{ name: "ban-ve.xyz", type: "", size: 9 }, text("cu.txt", "ti\uFFFDng Vi\uFFFDt"), text("Dockerfile", "x".repeat(70000))]));
+  assert.deepEqual(uploads.map((upload) => upload.name), ["ban-ve.xyz", "cu.txt", "Dockerfile"]);
+  const old = composer({ pdf: true, image: true, office: true });
+  assert.match((await toasts(() => old.addFiles([{ name: "ban-ve.xyz", type: "", size: 9 }])))[0].text, /chưa đọc được loại tệp này/);
+});
+
+test("ten long files all stay on the draft and go cut to fit; one that comes back is whole again", async () => {
+  const before = reply;
+  const long = "Một dòng chữ có dấu.\n".repeat(2000);
+  const id = (number) => `0b0f7a52-3c3e-4c1f-9a43-6f7c1d2e9a${number + 10}`;
+  reply = ({ name }) => ({ status: 200, body: { name, content: long, truncated: false, unit: "page", file_id: id(Number(name.slice(4, -4))), kept_size: 9 } });
+  try {
+    let sent = null;
+    const made = createComposer({ getPreset: () => "auto", getSystemPrompt: () => "", onSend: (message) => { sent = message; } });
+    made.setAttachmentCapabilities({ pdf: true, image: true, office: true, text: true });
+    made.useDraft("chat");
+    const shown = await toasts(() => made.addFiles([...Array.from({ length: 9 }, (_, index) => ({ name: `tep-${index}.pdf`, type: "application/pdf", size: 9 })), { ...text("tep-9.log", "ngắn") }]));
+    assert.deepEqual(shown.map((item) => /mỗi tệp dài chỉ kèm phần đầu/.test(item.text)), [true]);
+    assert.equal(names(made).length, 10);
+    find(made.node, (node) => node.tagName === "TEXTAREA")[0].value = "tóm tắt";
+    made.node.dispatch("submit");
+    assert.equal(sent.attachments.length, 10);
+    assert.ok(sent.attachments.reduce((sum, file) => sum + evidenceBytes(file.name, file.content), 0) <= 192 * 1024);
+    assert.ok(new TextEncoder().encode(JSON.stringify(sent.attachments)).length < 220000);
+    for (const [index, file] of sent.attachments.slice(0, 9).entries()) {
+      assert.deepEqual([file.fileId, file.truncated], [id(index), true]);
+      assert.ok(long.startsWith(file.content) && file.content.endsWith("dấu.") && file.content.length > 10000, file.name);
+    }
+    assert.deepEqual([sent.attachments[9].content, sent.attachments[9].truncated], ["ngắn", undefined]);
+    made.putBack("chat", sent);
+    assert.ok(made.attached().slice(0, 9).every((item) => item.content === long && !item.truncated));
+  } finally {
+    reply = before;
+  }
 });
 
 test("the refusal text covers none, one and a very long list", () => {
@@ -152,4 +190,66 @@ test("the browser and the server agree on the text and code types", () => {
   const policy = fs.readFileSync(new URL("../src/application/services/file_storage_policy.py", import.meta.url), "utf8");
   const listed = /PLAIN_TEXT_SUFFIXES = frozenset\(\s*"""([^"]*)"""/.exec(policy)[1].trim().split(/\s+/);
   assert.deepEqual([...listed, "txt", "md", "csv"].sort(), [...TEXT_EXTENSIONS].sort());
+});
+
+test("a photo the server made smaller can start a clip, and a document shows the size of its file", async () => {
+  const { firstFramePictures } = await import(`${AEVRA}/video_job.js`);
+  const before = reply;
+  const MIB = 1024 * 1024;
+  const file = (name, type, size) => ({ name, type, size });
+  const id = "0b0f7a52-3c3e-4c1f-9a43-6f7c1d2e9a10";
+  try {
+    reply = ({ name }) => ({ status: 200, body: { name, content: "[Ảnh]", size: 7, file_id: id, kept_size: name.endsWith(".jpg") ? 5 * MIB : 3 * MIB } });
+    const photo = composer();
+    await toasts(() => photo.addFiles([file("anh.jpg", "image/jpeg", 24 * MIB)]));
+    assert.deepEqual(firstFramePictures([], photo.attached()).map((picture) => picture.id), [id]);
+    const report = composer();
+    await toasts(() => report.addFiles([file("bao-cao.pdf", "application/pdf", 3 * MIB)]));
+    assert.equal(report.attached()[0].size, 3 * MIB);
+    // A file that is not kept has the size of what was sent.
+    reply = ({ name }) => ({ status: 200, body: { name, content: "[Tệp]", size: 7, file_id: null, kept_size: null } });
+    const loose = composer();
+    await toasts(() => loose.addFiles([file("bao-cao.pdf", "application/pdf", 3 * MIB)]));
+    assert.equal(loose.attached()[0].size, 3 * MIB);
+  } finally {
+    reply = before;
+  }
+});
+
+test("two files are sent at once in the order they were chosen, and a busy server is asked again", async () => {
+  const real = [globalThis.XMLHttpRequest, globalThis.window.setTimeout];
+  const sent = [];
+  globalThis.XMLHttpRequest = class extends real[0] {
+    send() {
+      sent.push(decodeURIComponent(this.headers["X-Aevra-Filename"]));
+      this.answer = (status, body) => { this.status = status; this.responseText = JSON.stringify(body); this.onload(); };
+      open[sent.at(-1)] = this;
+    }
+  };
+  globalThis.window.setTimeout = (fn, ms) => { if (ms === 3000) queueMicrotask(fn); return 0; };
+  const open = {};
+  const settle = async () => { for (let turn = 0; turn < 50; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  const done = (name) => open[name].answer(200, { name, content: "chữ", file_id: null });
+  try {
+    const made = composer();
+    const chosen = ["1.pdf", "2.pdf", "3.pdf", "4.pdf"];
+    made.addFiles(chosen.map((name) => ({ name, type: "application/pdf", size: 10 })));
+    await settle();
+    assert.deepEqual(sent, ["1.pdf", "2.pdf"]);
+    open["1.pdf"].answer(429, { detail: { code: "attachment_busy" } });
+    await settle();
+    // The refused file keeps its chip and its place; the others wait on.
+    assert.deepEqual([sent, names(made)], [["1.pdf", "2.pdf", "1.pdf"], chosen]);
+    done("2.pdf");
+    await settle();
+    assert.deepEqual(sent.slice(3), ["3.pdf"]);
+    done("3.pdf");
+    done("1.pdf");
+    await settle();
+    assert.deepEqual([sent.slice(4), names(made)], [["4.pdf"], chosen]);
+    done("4.pdf");
+    await settle();
+  } finally {
+    [globalThis.XMLHttpRequest, globalThis.window.setTimeout] = real;
+  }
 });

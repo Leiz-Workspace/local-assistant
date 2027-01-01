@@ -12,6 +12,7 @@ import pytest
 from src.infrastructure import artifact_store
 from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
 from src.infrastructure.harness_history import HarnessHistoryStore, HistoryError
+from src.infrastructure.page_store import PageStore
 
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -684,3 +685,93 @@ def test_a_song_is_kept_as_an_mp3(state):
     row = store.put(uuid4(), b"ID3", name="nhac-mua-he.mp3", tool="music.generate")
     assert row["media_type"] == "audio/mpeg" and row["name"] == "nhac-mua-he.mp3"
     store.close()
+
+
+class Pages:
+    """Stand in for the page store and note what is forgotten while the item is already gone."""
+
+    def __init__(self, store):
+        """Watch one artifact store."""
+        self.store, self.calls = store, []
+
+    def forget(self, owner, sha256):
+        """Record the call; the item must be out of the index and the lock still held."""
+        assert self.store.lock._is_owned()
+        assert all(
+            (row["owner_id"], row["sha256"]) != (owner, sha256)
+            for row in self.store.items.values()
+        )
+        self.calls.append((owner, sha256))
+
+
+def test_deleting_and_evicting_a_file_forget_its_pages(state):
+    """Both ways out of the store drop the page text of exactly that file."""
+    store = open_store(state, quota_bytes=10)
+    store.pages = pages = Pages(store)
+    owner = uuid4()
+    first, second = (
+        store.put(owner, content, name="a.pdf", kind="files", source="upload")
+        for content in (b"11111", b"22222")
+    )
+    store.remove(owner, UUID(first["id"]), "files")
+    assert pages.calls == [(str(owner), first["sha256"])]
+    store.put(owner, b"3333333333", name="b.pdf", kind="files", source="upload")
+    assert pages.calls[1:] == [(str(owner), second["sha256"])]
+    store.close()
+
+
+def test_pages_stay_while_the_owner_keeps_the_same_bytes(state):
+    """The last copy of one owner takes the pages along; another owner's copy does not count."""
+    store = open_store(state)
+    store.pages = pages = Pages(store)
+    owner, other = uuid4(), uuid4()
+    one = store.put(owner, b"same", name="a.pdf", kind="files", source="upload")
+    two = store.put(owner, b"same", name="b.pdf", kind="files", source="upload")
+    store.put(other, b"same", name="a.pdf", kind="files", source="upload")
+    store.remove(owner, UUID(one["id"]), "files")
+    assert pages.calls == []
+    store.remove(owner, UUID(two["id"]), "files")
+    assert pages.calls == [(str(owner), one["sha256"])]
+    store.close()
+
+
+def test_pages_that_cannot_be_forgotten_do_not_stop_the_deletion(state, caplog):
+    """The file goes, and the log has a type name but no message, name or whole digest."""
+
+    class Broken:
+        """Fail every removal."""
+
+        def forget(self, owner, sha256):
+            """Raise with a message that must not be logged."""
+            raise RuntimeError("private detail")
+
+    store = open_store(state)
+    store.pages = Broken()
+    owner = uuid4()
+    row = store.put(owner, b"x", name="Bi-mat.pdf", kind="files", source="upload")
+    assert store.remove(owner, UUID(row["id"]), "files") == {"removed": True}
+    assert store.list(owner, "files") == []
+    assert "artifact_pages_forget_failed" in caplog.text
+    assert "error=RuntimeError" in caplog.text
+    for secret in ("private detail", "Bi-mat", row["sha256"]):
+        assert secret not in caplog.text
+    store.close()
+
+
+def test_real_pages_go_with_the_file_and_sweep_needs_a_clean_scan(state, tmp_path):
+    """Deletion empties the page store, and a damaged manifest is visible to the caller of sweep."""
+    store, owner = open_store(state), uuid4()
+    store.pages = pages = PageStore(tmp_path / "pages", "reader", reserve_bytes=0)
+    row = store.put(owner, b"scan", name="a.pdf", kind="files", source="upload")
+    kept = store.put(owner, b"kept", name="b.pdf", kind="files", source="upload")
+    for item in (row, kept):
+        pages.open_record(owner, item["sha256"], "pdf", 1, 1, [], [])
+    store.remove(owner, UUID(row["id"]), "files")
+    assert [record["sha256"] for record in pages.records()] == [kept["sha256"]]
+    assert store.invalid == 0
+    store.close()
+    (state / "files" / str(owner) / (kept["id"] + ".json")).write_bytes(b"{")
+    reopened = open_store(state)
+    assert reopened.invalid == 1
+    reopened.close()
+    pages.close()

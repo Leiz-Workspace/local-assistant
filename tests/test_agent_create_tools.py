@@ -19,7 +19,7 @@ from apps.harness.generation import GenerationJobs
 from apps.harness.inference import ProductInference
 from apps.harness.main import compose
 from apps.harness.media_prompt import MediaPromptTranslator
-from apps.harness.service import ProductHarness
+from apps.harness.service import PreemptibleAdmission, ProductHarness
 from src.application.ports.media_generation import GenerationError
 from apps.harness import routes as harness_routes
 from src.application.services.agent_loop import (
@@ -170,11 +170,14 @@ def test_creation_tools_follow_readiness_one_by_one():
 def test_creation_tools_come_from_the_capability_registry():
     """CREATE_TOOLS and the catalog descriptions are the registry's create rows (ADR-210)."""
     from src.application.services import capabilities
+    from src.application.services.tool_registry import FILE_ID_RULE
 
     assert CREATE_TOOLS == capabilities.create_tools()
     every = full_registry(ReadyTools(CREATE_TOOLS.values())).catalog()
     for item in every:
-        assert item["description"] == capabilities.BY_ID[item["name"]].description
+        written = capabilities.BY_ID[item["name"]].description
+        # Tools that open a file by its id say beside it what the id is not for.
+        assert item["description"] in {written, written + FILE_ID_RULE}
         assert item["effect"] == capabilities.BY_ID[item["name"]].effect
 
 
@@ -723,7 +726,7 @@ async def test_loop_reports_artifacts_of_completed_steps_only():
 @pytest.mark.asyncio
 async def test_image_step_under_held_admission_never_waits_for_it(tmp_path):
     """The image step calls the backend directly; a generation job sharing the admission is unused."""
-    admission = asyncio.Lock()
+    admission = PreemptibleAdmission()
     root = tmp_path / "state"
     root.mkdir(mode=0o700)
     store = ArtifactStore(root)
@@ -766,7 +769,7 @@ async def test_document_step_plans_through_core_while_the_turn_holds_admission(
     """The real plan call and creation sandbox run inside the held admission without waiting on it."""
     from tests.test_harness_document_tools import PLAN, Core
 
-    admission = asyncio.Lock()
+    admission = PreemptibleAdmission()
     root = tmp_path / "state"
     root.mkdir(mode=0o700)
     store = ArtifactStore(root)
@@ -1193,7 +1196,7 @@ def test_chat_bounds_an_agent_turn_by_the_loop_budget(
         assert client.post(PREFIX + "/chat", headers=bearer(auth_settings), json=body)
     base = harness_routes.AGENT_SECONDS + harness_routes.AGENT_SLACK_SECONDS
     assert (harness_routes.AGENT_SECONDS, harness_routes.AGENT_SLACK_SECONDS) == (
-        300,
+        480,
         15,
     )
     # The third turn has no tool authority, so the loop is off and the plain bound applies.
@@ -1359,12 +1362,12 @@ async def test_disconnect_during_an_agent_step_cancels_and_joins_the_loop(
         with caplog.at_level(logging.INFO):
             task, sent, disconnect = start_stream(app, auth_settings, "Vẽ một con cáo")
             await asyncio.wait_for(backend.started.wait(), 5)
-            assert app.state.product_harness.admission.locked()
+            assert app.state.product_harness.admission.in_use()
             disconnect.set()
             await asyncio.wait_for(task, 5)
         # The loop task was joined before the response returned.
         assert backend.cancelled and backend.finished
-        assert not app.state.product_harness.admission.locked()
+        assert not app.state.product_harness.admission.in_use()
         owned = app.state.artifact_store.list(
             auth_settings["principals"][0], "artifacts"
         )

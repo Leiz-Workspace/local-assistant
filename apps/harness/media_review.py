@@ -27,6 +27,13 @@ import logging
 import os
 import time
 
+from apps.harness.core_pool import (
+    PLACES,
+    SMALL_TOKENS,
+    WAIT_SECONDS,
+    room,
+    working,
+)
 from apps.harness.generation import CURRENT_JOB
 from src.application.ports.media_generation import GenerationError, shot_count
 from src.application.services.media_safety import (
@@ -59,8 +66,8 @@ IMAGE_INPUT_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 # Bound of one L1 input screen: one classifier run, with the sampler's time as margin.
 INPUT_SCREEN_SECONDS = SAMPLER_WALL_SECONDS + CLASSIFIER_WALL_SECONDS
 # Extra bound when the reference pictures of an edit also get the L2 review
-# (ASSISTANT_IMAGE_EDIT_PEOPLE=off): one CORE vision call.
-INPUT_REVIEW_SECONDS = VISION_SECONDS
+# (ASSISTANT_IMAGE_EDIT_PEOPLE=off): one CORE vision call and its wait for room.
+INPUT_REVIEW_SECONDS = VISION_SECONDS + (0 if PLACES == 1 else WAIT_SECONDS)
 
 
 def audit(layer, kind, code, sampled=0, flagged=0, started=None):
@@ -102,9 +109,13 @@ class CoreVisionReviewer:
         digest = hashlib.sha256(png).hexdigest()
         image = NormalizedImage(digest, png, digest, width, height, OCR_VERSION)
         started = time.monotonic()
+        patience = VISION_WAIT_SECONDS if kind in PATIENT_KINDS else WAIT_SECONDS
         while True:
             try:
-                async with asyncio.timeout(VISION_SECONDS):
+                left = max(0, patience - (time.monotonic() - started))
+                if not await room(adapter, SMALL_TOKENS, min(left, WAIT_SECONDS)):
+                    raise TimeoutError
+                async with working(VISION_SECONDS):
                     completion = await adapter.complete_image(
                         image=image, question=review_question(kind)
                     )

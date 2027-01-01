@@ -40,6 +40,9 @@ Never start, stop or switch a stack with plain `docker compose` or `systemctl`. 
 | `~/.config/aevra/stacks/stack.env` | **no** | owner paths, uid and gid (non-secret), mode 0600 |
 | `<AEVRA_SECRETS_DIR>/common.env` | **no** | app secrets, switches and settings, mode 0600, outside the repo |
 | `<AEVRA_STATE_DIR>/<stack>/harness/` | **no** | per-stack chat history (`ASSISTANT_HARNESS_STATE_DIR`) |
+| `<AEVRA_STATE_DIR>/<stack>/harness-pages/` | **no** | private text read from the scanned pages and pictures of kept files, the transcripts of recordings (ADR-257) and the notes on long files (ADR-256), mode 0700, made by the app beside `harness/`. Back it up, move it or erase it together with `harness/`. Deleted while the app is stopped, pages and notes are read again, but **the transcripts are lost for good**: the sound is not kept. After a rollback it stays on disk and the older code never cleans it |
+| `<AEVRA_STATE_DIR>/<stack>/harness-media/` | **no** | sent recordings and videos (ADR-257), mode 0700, made by the app beside `harness/`: `uploads/` holds files that are still arriving, `<owner>/<digest>/` those being heard. It may be deleted while the app is stopped; a recording that was not finished is then told as not heard. An ordinary document needs 2 GiB that stay free, a larger file 45 GiB. `--no-voice` turns recordings off: new ones are refused with `media_unavailable`, and those not finished wait for a start with voice |
+| `<AEVRA_STATE_DIR>/<stack>/harness-chats/` | **no** | conversations that people save on the server (ADR-255), one `<account>/chats.db` each, directory 0700, file 0600. **Sensitive: whole conversations, not encrypted.** Only the core stack opens it, and an account has a file only after it turned the switch on in a browser. Back it up, move it or erase it together with `harness/`, while the app is stopped. Without a file the browsers turn the saving off and keep the chats they have |
 | `<AEVRA_STATE_DIR>/<stack>/voice/manifest.json` | **no** | written by the guard at each start |
 | `<AEVRA_STATE_DIR>/<stack>/attachment-spool/` | **no** | raw PDF/image uploads (up to 50 MiB) while they are extracted (`ASSISTANT_ATTACHMENTS_SPOOL_DIR`); each file is unlinked from the start, so the directory stays empty. The app refuses an upload with `attachment_spool_full` (507) when less than 2 GiB would stay free after it |
 | `$XDG_RUNTIME_DIR/aevra-app-<stack>.env` | **no** | the unit's EnvironmentFile, mode 0600; it exists only while `systemd-run` starts the unit and is deleted right after |
@@ -190,7 +193,7 @@ uv run --no-sync python scripts/provision_harness_rag.py --state-dir <AEVRA_STAT
 ```
 
 - Without `--apply` it is a dry run. It creates or verifies the owner-tagged collection, writes `<harness dir>/index/rag_namespace.json`, never deletes, and never replaces a record bound to another owner. `ASSISTANT_RAG_OWNER_ID` is an optional pin that must match the record.
-- Indexed types: `txt`, `md`, `csv`, `json`, `html` (read directly, at most 1 MiB, larger is `index_source_too_large`) and `pdf` (native text layer), `docx`, `xlsx`, `pptx` through the sandboxed readers of `/read`. Document text over 1 MiB is cut at a page, sheet, slide or line and marked `text_truncated: true` (log `harness_index_text_cut suffix=…`); text past the cut is not found. A file with no extractable text is `index_source_empty`.
+- Indexed types: `txt`, `md`, `csv`, `json`, `html` (read directly, at most 1 MiB, larger is `index_source_too_large`) and `pdf` (native text layer), `docx`, `xlsx`, `pptx` through the sandboxed readers of `/read`. Document text over 1 MiB is cut at a page, sheet, slide or line and marked `text_truncated: true` (log `harness_index_text_cut suffix=…`); text past the cut is not found. A file with no extractable text is `index_source_empty`. A scan is indexed from the text the page worker saved, once every page it reads by itself is settled; before that, one without typed text is `index_pages_unread`, and a page store that does not answer is `index_pages_unavailable`. A row indexed before its pages were read shows `stale_reason: pages_added` and stays searchable; one whose saved pages were lost or damaged shows `pages_changed` and is left out until it is indexed again.
 - Reasons for `not_ready`: `namespace_record_missing`, `namespace_record_invalid`, `namespace_record_stale`, `namespace_owner_mismatch`, `owner_missing_or_invalid`, `ingestion_config_missing`, `ingestion_config_invalid`, `qwen_model_approval_invalid`, `qwen_selection_invalid`, `qwen_selection_not_approved`, `qwen_artifacts_missing`, `state_dir_missing`, `artifact_store_missing`, `rag_configuration_unavailable`.
 - **`namespace_record_stale`** means the approved selection changed its collection or model fingerprint after the record was written. Stop the app first (in an authorized window), then run the same command with `--apply --rebind-stale`. It replaces only a well-formed record of the same owner, keeps the old collection and its points, and marks that owner's rows in `<harness dir>/index/journal.json` as `stale` (count in `journal_rows_rebound`; a bad journal refuses the whole step with `index_journal_invalid`, `index_journal_too_large` or `index_journal_unavailable`). After the start, `GET /index/status` counts those files under `stale`, and `POST /index` with each file id embeds it again; until then they are not found. A row written before rows recorded their binding shows `stale_reason: binding_unverified`; `POST /index` records it and reuses its points when nothing changed.
 - `ASSISTANT_RAG_VAULT_SECRET_PATH` was removed on 2026-12-17 and does nothing; the guard names it in `aevra_stack_switches_without_effect`. Delete the line when going back is no longer wanted.
@@ -478,7 +481,7 @@ Worker list `~/.config/aevra/gpu-workers.json` (owner-only file, mode 0600, at m
 - `max_seconds` 1..2700: the host's ceiling for that kind. The worker is stopped (`gpu_job_timeout`) after `min(eta_seconds, max_seconds)`, so it never runs longer than the approval card said. `mem_floor_mib` 0..65536 (default 2048): below it MemAvailable stops the worker (`gpu_job_memory_floor`).
 - The worker gets only `HOME`, `PATH=/usr/local/bin:/usr/bin:/bin`, `LANG=C.UTF-8`, `CUDA_VISIBLE_DEVICES=0`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `PYTHONNOUSERSITE=1`, stdin `/dev/null`, cwd = the job dir.
 
-App side (clips or songs on): `POST /api/v1/harness/gpu/jobs {job_kind, eta_seconds}` (host only, not over the tailnet; not for `video`, which starts only through `POST /generations`, section 8.4) opens an approval card; the web UI shows it in the GPU strip, and only after "Đồng ý" does the job queue (FIFO, 1 running and 3 waiting). While CORE is down the UI shows a banner with the expected return time and locks the composer and voice. `POST /stack/switch` answers `409 gpu_job_active` while a job is queued or running. Before it pauses chat, the app reads every stack's measurement lock (read-only, the #245 rules) and fails the job with `measurement_lock_held`, `measurement_lock_foreign`, `measurement_lock_invalid` or `measurement_lock_unverified` (no guard state root in `ASSISTANT_HARNESS_STATE_DIR`), so a registered run never sees `core_paused`. A job directory is deleted only after the host is done with it; one left by an app restart mid-job is swept by the next job while the host is idle. Codes the app adds: `gpu_broker_unavailable` (units not installed), `gpu_broker_not_running` (nobody took the request within 60 s; it is withdrawn), `gpu_broker_lost`, `gpu_broker_busy`, `gpu_job_admission_timeout` (a chat turn held CORE longer than 120 s), `gpu_job_timeout`, `approval_unavailable` (no workspace catalog).
+App side (clips or songs on): `POST /api/v1/harness/gpu/jobs {job_kind, eta_seconds}` (host only, not over the tailnet; not for `video`, which starts only through `POST /generations`, section 8.4) opens an approval card; the web UI shows it in the GPU strip, and only after "Đồng ý, chạy ngay" or "Đồng ý, chờ lúc không ai dùng" does the job queue (FIFO, 1 running and 3 waiting; a person has at most 4 unfinished jobs, and one that waits for a quiet time counts only for its owner). `POST /gpu/jobs/{id}/decision` takes `"when": "quiet"` (default `"now"`): the job then begins once nobody has used CORE for 15 minutes, or at once with `POST /gpu/jobs/{id}/start` ("Chạy ngay" in the strip; host only, like all of `/gpu/jobs`); after 12 hours without a quiet time it fails with `gpu_job_never_quiet`. A job that waits for a quiet time does not block `POST /stack/switch`, and a restart of the app loses it. While CORE is down the UI shows a banner with the expected return time and locks the composer and voice. `POST /stack/switch` answers `409 gpu_job_active` while a job is queued or running. Before it pauses chat, the app reads every stack's measurement lock (read-only, the #245 rules) and fails the job with `measurement_lock_held`, `measurement_lock_foreign`, `measurement_lock_invalid` or `measurement_lock_unverified` (no guard state root in `ASSISTANT_HARNESS_STATE_DIR`), so a registered run never sees `core_paused`. A job directory is deleted only after the host is done with it; one left by an app restart mid-job is swept by the next job while the host is idle. Codes the app adds: `gpu_broker_unavailable` (units not installed), `gpu_broker_not_running` (nobody took the request within 60 s; it is withdrawn), `gpu_broker_lost`, `gpu_broker_busy`, `gpu_job_admission_timeout` (the chat turns did not leave CORE within 240 s; a job for a quiet time waits for the next one instead), `gpu_job_timeout`, `approval_unavailable` (no workspace catalog).
 
 Check and recover:
 
@@ -549,6 +552,44 @@ Cancelling a clip withdraws its card or stops the worker, and answers only after
 
 Switch off: set `ASSISTANT_VIDEO_GENERATION_ENABLED=0` and restart the stack. Kept clips stay. To remove the host side too, remove the units (section 8.3) and `~/.config/aevra/gpu-workers.json`.
 
+### 8.5 Several answers at once (ADR-258)
+
+llama runs with 4 places that share one memory of 32,768 tokens (`--parallel "4"` and `--kv-unified` in both compose files). When that memory runs full, llama.cpp ends **every** answer that is being written, so the app books the room of each call before it sends it (`apps/harness/core_pool.py`). Hence:
+
+- `PLACES` in `apps/harness/core_pool.py` and `--parallel` in both compose files are the same number; `tests/test_stack_compose.py` checks it.
+- The booking lives in one app process. Two apps on one llama do not know each other's calls: use a trial app, a measurement script or the load test only while nobody uses the live app.
+- The app and llama may be changed in either order. New app with the old llama: calls wait inside llama. Old app with the new llama: one answer at a time, as before.
+- With 4 places a turn may work with tools for 480 s, with one place 300 s. The tools of the MCP servers serve one turn at a time: the next one waits 20 s and then answers without them.
+- An exclusive GPU job (section 8.3) waits until all places are empty.
+
+App log lines (counts only):
+
+| Line | Meaning |
+|---|---|
+| `core_room_waited ms=… tokens=… free=… behind=…` | a call waited for room; `behind=True` is background work. Many long waits mean the machine is full |
+| `core_room_uncounted` | CORE did not count the prompt, so the call booked everything and ran alone |
+| `core_room_short booked=… used=…` | **an alarm**: the prompt was longer than booked. Report it |
+| `core_room_broken tokens=…` | **an alarm**: llama ran full before the answer began and the call was sent once more. Something else used this llama, or the booking is wrong |
+
+In `docker logs aevra-llama` the line `Context size has been exceeded.` means the same as the last row. `failed to find free space in the KV cache` alone is no fault: llama then clears idle places first.
+
+Measured 2027-01-01 with 4 places: 9,737 MiB used, 6,205 MiB free, at least 5,646 MiB free under load. Dictation needs 5,632 MiB free. With less, use 3 places (saves about 50 MiB).
+
+**Back to one place:** `PLACES = 1` in `apps/harness/core_pool.py`; `--parallel "1"` and no `--kv-unified` in both compose files; the same in `tests/test_stack_compose.py`; then `stacks/bin/aevra-stack down core` and `up core`. With `PLACES = 1` the app books nothing. No stored data changes.
+
+**Load test** (how many people one machine carries; steps of 1, 2, 4, 8 and 16 made people, 3 minutes each):
+
+```bash
+uv run --no-sync python -m benchmarks.load_many_people --stop-file <file> --out report.json
+uv run --no-sync python -m benchmarks.load_many_people --stop-file <file> --out report.json \
+    --app http://127.0.0.1:7199 --tokens <file> --app-log <file>   # a trial app that runs already
+```
+
+- Without `--app` it starts its own app from this checkout, with an empty state and the web search off, and removes both at the end. `--app` never takes port 7090; it needs one token a person (a line each) and "Cho Aevra ra mạng" turned off in the trial app.
+- It takes the measurement lock (section 8.1), so `up`, `down` and `switch` refuse meanwhile. It begins only when the live app called the model for the last time at least 5 minutes ago and all places are idle.
+- It ends at once with exit code 3, and keeps the steps that are done, when the stop file appears or the live app calls the model.
+- `serves: true` means that no message failed and that 95 % of the first words came within 15 s. `--dry` uses a made CORE and says nothing about the real speed.
+
 ## 9. Logs and troubleshooting
 
 **App logs** go to the user journal:
@@ -575,7 +616,7 @@ The unit is transient and started with `--collect`, so it disappears after it st
 
 - Dictation and read-aloud only. Voice conversation (mode C) is not enabled.
 - The groups load on the first microphone or speaker click. They release after 120 s idle, at the 480 s group cap, or on "Tắt giọng nói".
-- To start without voice: `stacks/bin/aevra-stack up core --no-voice` (reason `operator_disabled`).
+- To start without voice: `stacks/bin/aevra-stack up core --no-voice` (reason `operator_disabled`). Sent recordings and videos use the same speech model, so they are off too (`/status` `attachments.media` is null).
 - The manifest is rewritten at every start. Any edit under the `apps/` or `src/` voice sources after the start makes Prepare fail with `voice_source_changed` until the next `down`/`up`. The app now runs straight from the checkout, so a `git checkout` or edit in `apps/` or `src/` while the stack runs has this effect too, and can break other workers as well; section 11 has the order for an update.
 - `data/backups` is never written.
 - The voice workers are children of the app, so NVML owned-PID accounting works without a shared PID namespace. The stack's llama-server in its container is recognised by its loopback 8080 listener and gets its own allowance (ADR-201 §2.6, review finding 1).

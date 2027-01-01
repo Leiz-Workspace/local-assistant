@@ -19,6 +19,7 @@ from apps.harness.chat_tools import ChatTools, ToolCall, ToolFailure
 from apps.harness.generation import GenerationJobs
 from apps.harness.main import compose
 from apps.harness.media_prompt import MediaPromptTranslator
+from apps.harness.service import PreemptibleAdmission
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
@@ -66,7 +67,7 @@ class FakeBackend:
     async def generate(self, request):
         self.calls.append(request)
         if self.admission is not None:
-            self.held.append(self.admission().locked())
+            self.held.append(self.admission().in_use())
         if self.error is not None:
             raise self.error
         if self.media is not None:
@@ -490,7 +491,7 @@ class SlowBackend:
 async def test_job_uses_the_backend_bound_and_keeps_finite_codes():
     """A slow backend times out by its own bound; a GenerationError code reaches the job row."""
     owner = uuid4()
-    jobs = GenerationJobs(asyncio.Lock(), backends={"image": SlowBackend()})
+    jobs = GenerationJobs(PreemptibleAdmission(), backends={"image": SlowBackend()})
     identifier = UUID(
         jobs.start(owner, GenerationRequest(kind="image", prompt="x"))["id"]
     )
@@ -512,7 +513,7 @@ async def test_job_uses_the_backend_bound_and_keeps_finite_codes():
 @pytest.mark.asyncio
 async def test_job_runs_under_admission_and_records_prompt_free_details(monkeypatch):
     """The backend runs while the shared admission is held; details never include the prompt."""
-    lock = asyncio.Lock()
+    lock = PreemptibleAdmission()
     backend = FakeBackend(admission=lambda: lock)
     jobs = GenerationJobs(lock, backends={"image": backend})
     owner = uuid4()
@@ -534,7 +535,7 @@ async def test_job_runs_under_admission_and_records_prompt_free_details(monkeypa
 async def test_job_waiting_too_long_for_admission_is_busy(monkeypatch):
     """A job that cannot get the CORE admission in time fails as busy and never calls the backend."""
     monkeypatch.setattr(generation, "ADMISSION_SECONDS", 0.05)
-    lock = asyncio.Lock()
+    lock = PreemptibleAdmission()
     await lock.acquire()
     backend = FakeBackend()
     jobs = GenerationJobs(lock, backends={"image": backend})
@@ -690,7 +691,7 @@ def test_cli_image_command_builds_the_web_line_and_waits_long_enough():
     assert cli_tools.command_text("image", args.words) == "/image con mèo"
     assert (
         cli_tools.request_seconds("image")
-        == 300 + 120 + chat_tools.IMAGE_TOOL_SECONDS + 15
+        == 300 + 90 + 240 + 120 + chat_tools.IMAGE_TOOL_SECONDS + 15
     )
     assert cli_tools.chat_seconds("/image x\ny") == cli_tools.request_seconds("image")
     with pytest.raises(SystemExit):

@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from uuid import uuid4
 
 from apps.harness import document_tools, request_intent
+from apps.harness.core_pool import working
 from src.application.services.file_claim_guard import fold
 from src.application.services.harness_settings import internet_on
 
@@ -233,7 +234,7 @@ async def successor(tools, owner, call, law, number, found):
     kind = re.match(KIND, law)
     query = f"{subject or law} {kind[0].lower() if kind else 'văn bản'} mới thay thế {number}"
     try:
-        async with asyncio.timeout(document_tools.seconds_left(call, SEARCH_SECONDS)):
+        async with working(document_tools.seconds_left(call, SEARCH_SECONDS)):
             text, sources = await results(tools, owner, query)
     except TimeoutError:
         return "", "", []
@@ -302,7 +303,7 @@ async def notes(tools, owner, call, content, template=None, ended=None):
         return []
     shown, rest = laws[:MOST_LAWS], laws[MOST_LAWS:]
     try:
-        async with asyncio.timeout(document_tools.seconds_left(call, SEARCH_SECONDS)):
+        async with working(document_tools.seconds_left(call, SEARCH_SECONDS)):
             # "110/2004/NĐ-CP thay thế sửa đổi" found only what amended it in 2010; its end in
             # 2020 stands on the pages found with these words (measured 2026-12-30).
             pages = [

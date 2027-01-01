@@ -21,6 +21,7 @@ from collections import Counter, OrderedDict
 from itertools import accumulate
 from statistics import median
 
+from apps.harness.core_pool import working
 from apps.harness.office_text import FENCE
 from src.application.services import passage_guard
 from src.application.services.unread_passages import OMITTED
@@ -368,7 +369,7 @@ async def _ask(inference, question, numbered, schema, likelihood=False):
 
 async def _answer(inference, question, schema, likelihood):
     options = {"likelihood": True} if likelihood else {}
-    async with asyncio.timeout(SECONDS):
+    async with working(SECONDS):
         raw, report = await inference.plan(
             [{"role": "user", "content": question}],
             schema=schema,
@@ -493,12 +494,16 @@ async def _orders(inference, texts, orders, doubts, exported=False, about=False)
 
 async def _doubt(inference, text, exported=False, about=False):
     """The answer of ``_asked_doubt``, asked for once for each passage."""
-    key = hashlib.sha256(f"doubt {exported} {about}\n{text}".encode()).digest()
+    key = _doubt_key(text, exported, about)
     if key in _checked:
         _checked.move_to_end(key)
     else:
         _remember(key, await _asked_doubt(inference, text, exported, about))
     return _checked[key]
+
+
+def _doubt_key(text, exported, about):
+    return hashlib.sha256(f"doubt {exported} {about}\n{text}".encode()).digest()
 
 
 async def _asked_doubt(inference, text, exported, about):
@@ -850,6 +855,11 @@ async def without_orders(inference, lines, files=None, limit=None):
             _checked.move_to_end(key)
         elif limit and limit.over():
             limit.missed += 1
+            # Of a part that was begun, the passages judged in time still count.
+            for n, text in enumerate(part, first):
+                known = _checked.get(_doubt_key(text, exported, about))
+                if known and known[0] > known[1]:
+                    orders.append(n)
             continue
         else:
             named, unsure = [], {}

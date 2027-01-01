@@ -39,7 +39,8 @@ class Core:
     async def plan(self, messages, schema=None, **_):
         fields = schema["properties"]
         if {"file", "wants"} <= set(fields):
-            return json.dumps({"wants": self.wants, "file": self.name}), {}
+            answer = {"words": self.name, "wants": self.wants, "file": self.name}
+            return json.dumps({key: answer[key] for key in fields}), {}
         if set(fields) == {"wants"} and "change_file" in fields["wants"]["enum"]:
             other = next(w for w in fields["wants"]["enum"] if w != "change_file")
             return json.dumps({"wants": other}), {}

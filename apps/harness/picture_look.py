@@ -17,6 +17,7 @@ import unicodedata
 
 from apps.api.core.model_config import get_model_profile
 from apps.api.services.files import file_io
+from apps.harness import core_pool
 from src.application.ports.vision_chat import NormalizedImage
 from src.application.services.ocr_contract import OCR_VERSION
 from src.application.services.plan_script import LOOK_LABEL
@@ -33,6 +34,8 @@ PICTURE_SUFFIXES = frozenset({"png", "jpg", "jpeg", "webp"})
 MAX_PICTURES = 4
 MAX_LOOKS = 2
 DECISION_SECONDS = 15
+# One question and one quote; the shared memory of CORE is booked for all of it.
+DECISION_TOKENS = 1024
 # For all pictures of one turn; one look takes 1 to 3 s on CORE.
 LOOK_SECONDS = 30
 SHOWN_CHARS = 6000
@@ -165,13 +168,14 @@ async def pictures_to_look_at(
     if not pictures or not request.strip():
         return (), ""
     try:
-        async with asyncio.timeout(DECISION_SECONDS):
+        async with core_pool.working(DECISION_SECONDS):
             raw, _ = await inference.plan(
                 decision_messages(messages, request),
                 schema=decision_schema(len(pictures)),
                 evidence=tuple(
                     shown(number, item) for number, (_, item) in enumerate(pictures, 1)
                 ),
+                max_output_tokens=DECISION_TOKENS,
             )
         answer = json.loads(raw)
         question = " ".join(bounded_text(answer["question"], 2048, empty=True).split())
@@ -184,7 +188,11 @@ async def pictures_to_look_at(
         unknown = [
             n for n in numbers if not is_stated(answer["stated"], pictures[n - 1][1])
         ]
-        wanted = answer["kind"] == ABOUT and bool(question)
+        # Words in a picture that came without a description can only be read by a look.
+        untold = any(not pictures[n - 1][1].content.strip() for n in numbers)
+        wanted = bool(question) and (
+            answer["kind"] == ABOUT or (answer["kind"] == "written_text" and untold)
+        )
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -225,6 +233,8 @@ async def look(store, owner, item, question, profile_name, *, transport=None):
         profile=profile_name,
         endpoint=profile["base_url"],
     )
+    if not await core_pool.room(adapter, core_pool.PICTURE_TOKENS):
+        raise TimeoutError("core_room")
     completion = await adapter.complete_image(image=image, question=LOOK + question)
     value = strict_json(completion.content.encode("utf-8"), 65536)
     text = " ".join(bounded_text(value["answer"], 16384).split())
@@ -239,14 +249,17 @@ async def looked_at(
     ``limit`` is the byte bound of one attachment's text. The caller holds the model admission.
     """
     result = list(items)
-    started = time.monotonic()
+    started, left = time.monotonic(), LOOK_SECONDS
     for index in chosen:
         item, outcome = items[index], "failed"
         try:
-            async with asyncio.timeout(LOOK_SECONDS - (time.monotonic() - started)):
-                seen = await look(
-                    store, owner, item, question, profile_name, transport=transport
-                )
+            async with core_pool.working(left) as clock:
+                try:
+                    seen = await look(
+                        store, owner, item, question, profile_name, transport=transport
+                    )
+                finally:
+                    left = clock.when() - asyncio.get_running_loop().time()
             # After the older text: put before it, 5 of 14 answers missed the look, not 1.
             content = f"{item.content}\n\n{LOOK_LABEL}\nHỏi: {question}\nThấy: {seen}"
             if len(content.encode("utf-8")) <= limit:

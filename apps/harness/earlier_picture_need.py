@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 
+from apps.harness.core_pool import working
 from src.application.services.created_files import named_files
 from src.application.services.earlier_files import (
     label_names,
@@ -116,7 +117,7 @@ async def keep_needed_pictures(inference, call, request):
         shows += [previews(item, SHOWN_FILE_BYTES) for item in files]
     answer, failed = {}, True
     try:
-        async with asyncio.timeout(NEED_SECONDS):
+        async with working(NEED_SECONDS):
             raw, _ = await inference.plan(
                 need_messages(call, request, question),
                 schema=schema,

@@ -374,6 +374,34 @@ def test_revoking_the_key_ends_its_ui_session(client, monkeypatch, key_file):
     assert response.json()["detail"]["code"] == "ui_session_required"
 
 
+@pytest.mark.parametrize(
+    "logins,status", [(LOGIN, 200), (LOGIN + ",b@example.com", 401)]
+)
+def test_the_one_allowed_login_is_the_owner_while_keys_are_on(
+    client, monkeypatch, auth_settings, key_file, logins, status
+):
+    """ADR-255: the owner's phone opens the owner's account; two logins cannot tell who asks."""
+    key, record = mint(key_file)
+    enable(monkeypatch, logins=logins)
+    monkeypatch.setenv(api_keys.ACCESS_ENV, "1")
+    monkeypatch.setenv(api_keys.FILE_ENV, str(key_file))
+    monkeypatch.setenv(api_keys.DOCS_ENV, "1")
+    remote = client()
+    owner = remote_session(remote, monkeypatch, auth_settings)
+    path = PREFIX + "/status"
+    answer = remote.get(path, headers={**remote_ui(), **owner})
+    assert answer.status_code == status, answer.text
+    # The owner's session is worth nothing in the public tunnel.
+    host = "abc.trycloudflare.com"
+    headers = {"Host": host, "X-Forwarded-For": "203.0.113.9", **owner}
+    assert remote.get(path, headers=headers).status_code == 401
+    # A session of a key stays bound to that key, also after its owner's login.
+    session = key_ui_session(remote, monkeypatch, key)
+    assert remote.get(path, headers={**remote_ui(), **session}).status_code == 200
+    admin.revoke(key_file, argparse.Namespace(id=record.key_id))
+    assert remote.get(path, headers={**remote_ui(), **session}).status_code == 401
+
+
 def test_the_login_page_serves_through_the_tunnel_and_loopback(
     client, monkeypatch, key_file, tmp_path
 ):

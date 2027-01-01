@@ -348,7 +348,7 @@ test("a chat deleted while its message is being stored stays deleted and nothing
   page.gpu = { enabled: true, mode: "shared", jobs: [] };
   while (page.box().value) await sleep(5);
   await confirm(page);
-  await page.settle(800);
+  await page.settle(500);
   assert.deepEqual([sent(page), page.rows(), page.listed()], [[], { chats: [], messages: [] }, []]);
   assert.match(page.toasts().join(), /tin nhắn.*vì hội thoại của nó đã bị xóa/);
 });
@@ -373,6 +373,26 @@ test("the messages of several chats that go at once are measured one after anoth
   await page.pause(false);
   await page.settle(900);
   assert.deepEqual([sent(page).sort(), superseded, page.toasts()], [["câu a", "câu b", "câu c", "câu d", "câu e"], 0, []]);
+});
+
+test("a project keeps its files and instructions when one part of it is changed", async () => {
+  const project = { id: "p1", name: "Dự án A", createdAt: 1, instructions: "Trả lời ngắn.", fileIds: ["0f8fad5b-d9cb-469f-a165-000000000001"] };
+  const device = newDevice();
+  device.stores.projects.set("p1", project);
+  const page = await open({ hash: "#/project/p1", device });
+  const fill = async (label, value) => {
+    [document.body, page.host].flatMap((root) => find(root, (node) => node.tagName === "BUTTON" && label.test(node.textContent)))[0].click();
+    await page.settle();
+    const field = find(page.dialog(), (node) => ["INPUT", "TEXTAREA"].includes(node.tagName))[0];
+    field.value = value;
+    page.dialog().dispatch("submit");
+    await page.settle();
+  };
+  labelled(page, "Thao tác với dự án Dự án A")[0].click();
+  await fill(/Đổi tên/, "Dự án B");
+  assert.deepEqual(page.device.stores.projects.get("p1"), { ...project, name: "Dự án B" });
+  await fill(/Hướng dẫn dự án/, "Trả lời kỹ.");
+  assert.deepEqual(page.device.stores.projects.get("p1"), { ...project, name: "Dự án B", instructions: "Trả lời kỹ." });
 });
 
 test("the project of a new chat survives a failed first try", async () => {
@@ -478,4 +498,42 @@ test("the desktop app, which shows no such question itself, asks in the page and
   await confirm(page);
   assert.equal(page.closed, 1);
   assert.equal(page.fire("beforeunload").prevented, false);
+});
+
+test("a chat whose row is behind its messages opens at their end, and the next question knows them", async () => {
+  // Another device went on with the chat; then this one, which had not heard of it, gave it a pin.
+  const device = deviceWith("c1", ["một", "hai", "ba"]);
+  device.stores.conversations.get("c1").currNode = "c1-a2";
+  const page = await open({ device, hash: "#/chat/c1" });
+  assert.match(page.messages().at(-1).textContent, /đáp ba/);
+  await page.send("bốn");
+  assert.ok(page.chats[0].messages.some((message) => message.content === "đáp ba"));
+  assert.equal(page.rows().messages.find((row) => row.content === "bốn").parent, "c1-a3");
+});
+
+test("a title, pin or project changed in another tab survives the next question here", async () => {
+  const heard = [];
+  globalThis.BroadcastChannel = class { postMessage() {} addEventListener(_name, run) { heard.push(run); } removeEventListener() {} };
+  const device = deviceWith("c1", ["một"]);
+  Object.assign(device.stores.conversations.get("c1"), { projectId: "p1" });
+  const page = await open({ device, hash: "#/chat/c1" });
+  globalThis.BroadcastChannel = undefined;
+  const { projectId: _projectId, ...row } = device.stores.conversations.get("c1");
+  device.stores.conversations.set("c1", { ...row, title: "Tên mới", pinned: true });
+  heard.forEach((run) => run({ data: "changed" }));
+  await page.settle();
+  await page.send("hỏi tiếp ở tab cũ");
+  const { title, pinned, ...rest } = page.rows().chats[0];
+  assert.deepEqual([title, pinned, "projectId" in rest], ["Tên mới", true, false]);
+});
+
+test("an answer without a count of tokens leaves the last count on the ring", async () => {
+  const frames = [{ input_tokens: 12000, input_limit: 32000 }, {}];
+  const reply = async () => new Response(`event: context\ndata: ${JSON.stringify(frames.shift())}\n\n${await stream("xong").text()}`, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  const page = await open({ device: deviceWith("c1", ["một"]), hash: "#/chat/c1", reply });
+  await page.send("hai");
+  await page.send("ba");
+  const [first, second] = page.rows().messages.filter((row) => row.role === "assistant").slice(-2);
+  assert.equal(first.context.input_tokens, 12000);
+  assert.equal(second.context, undefined);
 });

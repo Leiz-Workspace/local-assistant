@@ -532,3 +532,42 @@ def test_a_chart_that_failed_is_never_kept_silent(text, told):
         assert notice.rule == "chart_failed" and "chưa có hình biểu đồ" in notice.text
     agent.chart_missing = False
     assert routes.file_notice(agent, text) is None
+
+
+@pytest.mark.parametrize(
+    "picture, status", [(False, False), (True, True), (None, True)]
+)
+def test_http_a_word_for_drawing_alone_adds_no_line_about_files(
+    auth_settings, tmp_path, monkeypatch, picture, status
+):
+    """Live 2026-12-31: "hạn nộp bản vẽ" got "Lượt này không tạo tệp mới nào." under its answer."""
+    asked = []
+
+    async def wants_change(inference, text, before=None):
+        return False
+
+    async def wants_picture(inference, text, before=None):
+        asked.append(text)
+        return picture
+
+    monkeypatch.setattr(routes.request_intent, "wants_change", wants_change)
+    monkeypatch.setattr(routes.request_intent, "wants_picture", wants_picture)
+    client, _ = agent_client(tmp_path, monkeypatch, [answer("Hạn nộp là 20/01.")])
+    said = "Hạn nộp bản vẽ là khi nào?"
+    with client:
+        client.app.state.code_runner = FakeRunner()
+        kept = upload(
+            client.app.state.artifact_store,
+            auth_settings["principals"][0],
+            TWO[0],
+            b"x",
+        )
+        response = turn(
+            client,
+            auth_settings,
+            [{"role": "user", "content": said}],
+            conversation_file_ids=[kept["id"]],
+        )
+    text = "".join(content_frames(response.text))
+    assert text.startswith("Hạn nộp là 20/01.") and asked == [said]
+    assert ("Lượt này không tạo tệp mới nào." in text) is status

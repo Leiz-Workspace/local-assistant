@@ -26,7 +26,7 @@ from apps.harness.generation import (
     screening,
 )
 from apps.harness.main import compose
-from apps.harness.service import HarnessError
+from apps.harness.service import HarnessError, PreemptibleAdmission
 from src.application.ports import media_generation as port
 from src.application.ports.media_generation import (
     KIND_LIMITS,
@@ -158,7 +158,7 @@ def jobs_for(kind, backend, store=None, **options):
     if kind in SCREEN_KINDS:
         options["prepare"] = screening(options.get("prepare") or screened)
     return GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={kind: backend},
         enabled_kinds={"image", kind},
         store=store,
@@ -513,7 +513,7 @@ def test_slug_is_ascii_bounded_and_path_free(text, expected):
 def test_unknown_kind_is_refused_at_construction():
     """Only port kinds can be wired."""
     with pytest.raises(ValueError, match="unknown_generation_kind"):
-        GenerationJobs(asyncio.Lock(), backends={"audio": V2Backend()})
+        GenerationJobs(PreemptibleAdmission(), backends={"audio": V2Backend()})
 
 
 @pytest.mark.asyncio
@@ -521,7 +521,7 @@ async def test_flag_off_kind_is_unavailable_even_with_a_backend(store):
     """A wired backend is not enough: the kind's flag must be on, and kept kinds need a store."""
     owner = uuid4()
     off = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"video": V2Backend()},
         enabled_kinds=media_flags.enabled_kinds({}),
         store=store,
@@ -542,7 +542,7 @@ async def test_legacy_image_job_keeps_the_v1_call_and_memory_artifact(store):
     owner = uuid4()
     backend = LegacyImageBackend()
     jobs = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"image": backend},
         enabled_kinds=media_flags.enabled_kinds({}),
         store=store,

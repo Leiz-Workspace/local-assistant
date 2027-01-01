@@ -7,14 +7,17 @@ describe what it has not seen. Logs carry ids, codes and sizes only, never the p
 """
 
 import asyncio
+import contextlib
 import logging
 import re
 import unicodedata
 
 from apps.api.services.files import file_io
 from apps.harness import request_intent
+from apps.harness.core_pool import working
 from apps.harness.document_tools import CreationFailure
 from apps.harness.generation import REVIEW_SECONDS, job_seconds
+from apps.harness.gpu_turn import gpu_turn
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
@@ -123,7 +126,7 @@ async def translated_prompt(translator, text, backend, size=None):
 async def reviewed_media(review, media):
     """Pass a drawn picture through the safety classifiers (ADR-227 WP12)."""
     try:
-        async with asyncio.timeout(REVIEW_SECONDS):
+        async with working(REVIEW_SECONDS):
             return checked_media(await review.review_image(media))
     except TimeoutError:
         raise CreationFailure("media_safety_unavailable") from None
@@ -176,6 +179,12 @@ async def asked_size(tools, call, size, prompt):
     return shaped_size(size, shape)
 
 
+def gpu_alone(app):
+    """What keeps the speech model off the GPU while a tool works there (ADR-257)."""
+    recordings = getattr(app.state, "recording_jobs", None)
+    return contextlib.nullcontext() if recordings is None else recordings.give_way()
+
+
 async def drawn_media(tools, prompt, call=None):
     """Translate one description, draw it and review the picture; return (media, description).
 
@@ -206,7 +215,11 @@ async def drawn_media(tools, prompt, call=None):
         raise CreationFailure("tool_arguments_invalid") from None
     try:
         # The adapter bounds each step; this outer bound is its whole-job bound, as for jobs.
-        async with asyncio.timeout(job_seconds(backend)):
+        async with (
+            gpu_turn(tools.app),
+            gpu_alone(tools.app),
+            asyncio.timeout(job_seconds(backend)),
+        ):
             media = checked_media(await backend.generate(request))
     except TimeoutError:
         raise CreationFailure("image_timeout") from None

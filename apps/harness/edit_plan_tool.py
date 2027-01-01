@@ -9,7 +9,6 @@ the output through the office worker, and keeps the copy under a host name (`out
 
 from __future__ import annotations
 
-import asyncio
 import io
 import json
 import logging
@@ -33,6 +32,7 @@ from apps.harness import picture_redraw
 from apps.harness import request_intent
 from apps.harness.attachments import sandbox_ready
 from apps.harness.code_tool import CodeRunError, in_thread, keep_output
+from apps.harness.core_pool import working
 from src.application.services import edit_answer
 from src.application.services.file_claim_guard import fold
 from src.application.services.vietnam_calendar import (
@@ -1657,7 +1657,7 @@ async def ask_plan(tools, request, resolved):
         }
     ]
     try:
-        async with asyncio.timeout(PLAN_SECONDS):
+        async with working(PLAN_SECONDS):
             raw, report = await inference.plan(
                 messages,
                 schema=schema,

@@ -2,7 +2,7 @@
 
 **Ngày:** 2026-12-30
 
-**Trạng thái:** Đã kiểm bằng test phần mềm và chạy thử nhiều vòng với model thật ngày 31/12/2026 (§7). Chưa nạp vào app chính.
+**Trạng thái:** Đã kiểm bằng test phần mềm và chạy thử nhiều vòng với model thật ngày 31/12/2026 (§7). Đang chạy trên app chính từ 11:33 ngày 31/12/2026 (PR #406).
 
 **Liên quan:** bổ sung [ADR-201](201-aevra-core-and-unrestricted-stacks.md) §2.3 (ảnh của tin nhắn trước), [ADR-208](208-proposed-aevra-context-management.md) (ghép ngữ cảnh) và [ADR-212](212-proposed-o3-native-tool-calling.md) §17 (thứ tự nhường chỗ).
 
@@ -188,6 +188,17 @@ Các lỗi sau lặp lại ở lần thử ngày 31/12/2026 với tệp mới; m
 - **Biểu đồ không vẽ được** luôn được báo. Trước đây câu trả lời chỉ hứa "tôi sẽ vẽ". Lỗi của chương trình nay kèm tên các ô công thức chưa có kết quả (pandas đọc là trống), nguyên nhân làm hỏng biểu đồ của một bản vừa sửa.
 - **Khi mọi chương trình của lượt đều lỗi,** câu trả lời nêu các số từ bốn chữ số không có trong nguồn nào là do model tự nhẩm.
 
+### 2.10 Các định dạng khác
+
+- Word, Excel, PowerPoint đời cũ, OpenDocument, RTF, ảnh SVG/EMF/PSD, EPUB, thư EML/MHT, notebook, ZIP, TIFF nhiều trang và PDF hỏng nhẹ được chuyển trong hộp cát sang loại Aevra đọc được, trước khi kiểm tra. Cùng một tệp gửi hai lần cho ra cùng một bản đã chuyển.
+- Bản được giữ là bản đã chuyển; bản gốc không được giữ. PDF được làm sạch mất chữ ký số và tệp đính kèm; ZIP, EPUB và EML chỉ giữ phần chữ. Dòng đầu tệp và trường `note` của câu trả lời nói rõ việc này. Điều này nới lỏng ADR-022, vốn từ chối các PDF đó.
+- Trang web mang tên `.xls`: ô nào không chắc là số thì giữ là chữ, để "12.500" không thành 12,5. Bảng chữ mang tên `.xls` được giữ thành `.tsv` hoặc `.csv`.
+- Tệp văn bản không phải UTF-8 được đổi mã và ghi tên mã cũ.
+- Tệp Word hoặc Excel quá lớn được đọc phần đầu, có ghi đến đâu; phép tính trên phần đó không được coi là của cả tệp.
+- Trang PDF có chữ gõ kèm hình (hình chiếm 5% đến 95% trang) được đếm và báo "N trang có hình chưa được đọc". Hình chỉ được đọc khi câu hỏi nêu số trang. Biểu đồ vẽ bằng nét vector không được tính.
+- Một ảnh đơn không giữ chỗ đọc tệp trong lúc CORE đọc ảnh.
+- Dòng lệnh không từ chối khi các tệp cộng lại quá 192 KB mà gửi phần đầu của tệp dài kèm mã tệp.
+
 ## 3. Điều không đổi
 
 Lượt không có tệp cũ và không quá 4 tệp, khi mọi thứ vừa cửa sổ, gửi cho CORE đúng từng byte như trước (`tests/test_earlier_files.py`, `tests/test_context_baseline_golden.py`). Ba thay đổi có chủ ý với lượt ít tệp: tệp dài không vừa thì hiện phần đầu thay vì bị bỏ, lượt đủ 4 tệp nay chạy được công cụ, và tệp CSV hoặc TSV có thêm dòng do Aevra tính (§2.7).
@@ -209,9 +220,9 @@ Lượt không có tệp cũ và không quá 4 tệp, khi mọi thứ vừa cử
 
 ## 5. Để lại cho sau
 
-- Đọc tiếp nhiều đoạn trong tệp dài, làm trên nền ADR-251. Hiện sau một lần `file.read_range`, vòng công cụ không mời đọc tiếp.
+- Đọc tiếp nhiều đoạn trong tệp dài: host đọc hết tệp trước khi trả lời, xem [ADR-256](256-long-files-read-in-parts.md). Vòng công cụ vẫn không mời đọc tiếp sau một lần `file.read_range`.
 - Khi model gọi công cụ đọc tệp bằng một id đã mất, model chỉ nhận "Tool failed." vì chữ này nằm trong `agent_loop.py`, đang được sửa ở ADR-251.
-- Giữ chữ của trang quét ở server để không phải OCR lại.
+- Giữ chữ của trang quét ở server để không phải OCR lại: đã làm ở [ADR-254](254-scans-read-in-full-in-the-background.md).
 - Cho phép tìm web lại ở câu hỏi không liên quan đến tệp.
 - Thêm dòng vào bảng Word: cần thao tác `add_table_row` của ADR-253 (PR #405). Hiện yêu cầu này báo là chưa làm được.
 

@@ -341,7 +341,7 @@ async def test_a_job_that_hits_the_ceiling_is_retried_once():
         await asyncio.sleep(0.3)
         assert len(index.calls) == 2
         assert jobs.retrying() == 0
-        assert not admission._lock.locked()
+        assert not admission.in_use()
     finally:
         await jobs.close()
 

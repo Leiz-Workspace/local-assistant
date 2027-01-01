@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 
+from apps.harness.core_pool import working
 from apps.harness.tool_time import seconds_left
 from src.application.services.deck_forms import SHOWS
 from src.application.services.deck_icons import icons
@@ -166,7 +167,7 @@ async def in_order(tools, call, inference, slides, answer):
     if not timed:
         return answer
     try:
-        async with asyncio.timeout(seconds_left(call, ORDER_SECONDS)):
+        async with working(seconds_left(call, ORDER_SECONDS)):
             raw, _ = await inference.plan(
                 [
                     dict(
@@ -203,7 +204,7 @@ async def with_shows(tools, call, plan):
     service = getattr(tools.app.state, "product_harness", None)
     inference = getattr(service, "inference", None)
     try:
-        async with asyncio.timeout(seconds):
+        async with working(seconds):
             raw, _ = await inference.plan(
                 [dict(role="user", content=question(slides))],
                 schema=schema(slides),

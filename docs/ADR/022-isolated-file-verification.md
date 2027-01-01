@@ -5,6 +5,7 @@
 **Date:** 2026-10-18 (Asia/Ho_Chi_Minh)
 **Status:** Accepted for verifier scope: 62 verifier cases; full 389 passed in 17.53s, zero skipped. HTTP/paired restore remain unaccepted.
 **Amended 2026-12-30:** a file the user gave may hold hyperlinks and chart data (`reading=True`), an edited copy may keep the ones its source has, and a workbook may have a chart on its own sheet; see [ADR-202 D13](202-chat-tools-and-artifact-store.md).
+**Amended 2026-12-31:** a DOCX or XLSX that is only to be read, and that this check refuses as `document_too_large` (for example an XML part over its cap), is no longer refused: `src/infrastructure/office_first_part.py` reads its beginning in a sandboxed worker of its own (30 s wall time) and the reader is told how far it goes. The check stops at the first bound it meets, so the rest of such a package is not verified. All other refusals and all other kinds stay under the rules below.
 **Dependencies:** D16 policy, D17-T01 sealed FD, D17-T02 journal; no extraction/model invocation.
 
 ## Decision and dependency review

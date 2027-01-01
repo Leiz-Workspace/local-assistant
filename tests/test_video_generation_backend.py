@@ -20,7 +20,7 @@ import pytest
 from PIL import Image
 
 from apps.harness.generation import GenerationJobs, screening
-from apps.harness.service import HarnessError
+from apps.harness.service import HarnessError, PreemptibleAdmission
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
@@ -1383,7 +1383,7 @@ async def test_the_job_manager_never_runs_the_backend_without_the_approval_path(
     spawner = FakeSpawner(success())
     try:
         jobs = GenerationJobs(
-            asyncio.Lock(),
+            PreemptibleAdmission(),
             backends={"video": backend_for(layout, spawner, image_backend=FakeImage())},
             enabled_kinds={"image", "video"},
             store=store,

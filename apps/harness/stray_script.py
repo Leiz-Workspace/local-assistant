@@ -13,6 +13,7 @@ import json
 import logging
 import re
 
+from apps.harness.core_pool import working
 from apps.harness.inference import sse
 from src.application.services.answer_frames import FrameStream, quotes_frames
 from src.application.services.plan_script import (
@@ -129,7 +130,7 @@ async def without_stray_words(inference, text, shown=0):
     )
     task = TASK + json.dumps({"lines": chosen}, ensure_ascii=False)
     try:
-        async with asyncio.timeout(REPAIR_SECONDS):
+        async with working(REPAIR_SECONDS):
             raw, _ = await inference.plan(
                 [{"role": "user", "content": task}], schema=schema
             )
@@ -234,34 +235,39 @@ async def filtered_frames(stream, words):
     """The answer stream with its text passed through ``words.feed(text, last)``.
 
     Other frames pass unchanged, and text that waits goes out before the finish, an error or
-    [DONE].
+    [DONE], also when the stream breaks off.
     """
-    async with contextlib.aclosing(stream) as chunks:
-        async for chunk in chunks:
-            text = stream_delta_text(chunk)
-            ends = isinstance(chunk, (bytes, bytearray)) and (
-                b"data: [DONE]" in chunk
-                or bytes(chunk).startswith(ERROR_FRAME)
-                or re.search(rb'"finish_reason":\s*"', chunk) is not None
-            )
-            if not (text or ends):
-                yield chunk
-                continue
-            shown = words.feed(text, last=ends)
-            if shown == text:
-                yield chunk
-            elif text and ends:
-                # The last text and the finish came in one frame: keep its reason.
-                payload = json.loads(bytes(chunk).split(b"\n\n")[0][6:])
-                payload["choices"][0]["delta"]["content"] = shown
-                yield sse(payload)
-            else:
-                if shown:
-                    yield answer_delta(shown)
-                if not text:
+    try:
+        async with contextlib.aclosing(stream) as chunks:
+            async for chunk in chunks:
+                text = stream_delta_text(chunk)
+                ends = isinstance(chunk, (bytes, bytearray)) and (
+                    b"data: [DONE]" in chunk
+                    or bytes(chunk).startswith(ERROR_FRAME)
+                    or re.search(rb'"finish_reason":\s*"', chunk) is not None
+                )
+                if not (text or ends):
                     yield chunk
+                    continue
+                shown = words.feed(text, last=ends)
+                if shown == text:
+                    yield chunk
+                elif text and ends:
+                    # The last text and the finish came in one frame: keep its reason.
+                    payload = json.loads(bytes(chunk).split(b"\n\n")[0][6:])
+                    payload["choices"][0]["delta"]["content"] = shown
+                    yield sse(payload)
+                else:
+                    if shown:
+                        yield answer_delta(shown)
+                    if not text:
+                        yield chunk
+    except Exception:
         if rest := words.feed("", last=True):
             yield answer_delta(rest)
+        raise
+    if rest := words.feed("", last=True):
+        yield answer_delta(rest)
 
 
 def answer_delta(text):

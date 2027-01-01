@@ -20,8 +20,11 @@ from src.application.services.created_files import (
 
 LOGGER = logging.getLogger(__name__)
 MESSAGE_CHARS, SAID_CHARS, PICTURE_CHARS = 1500, 700, 500
+MOST_SENT = 20
 CHANGE, SEND, ADD, ABOUT = "change", "send", "add", "question"
 FROM = "from_file"
+# About a file the user sent: nothing is done with a made one.
+OWN = "own_file"
 KINDS = {
     CHANGE: "the user wants a file listed in files_made changed or put right: its text, numbers, "
     "order, look or a picture in it; its open places filled or text written for one of its "
@@ -49,6 +52,31 @@ ATTACHED = (
     " A picture the user attached now often shows a page of that file. Choose other when they "
     "want that attached picture itself changed."
 )
+NEWEST = "file: the file meant, the newest one when the message does not say."
+LAST_ANSWER, NO_FILE = "last_answer", "none"
+READ_AGAIN = "read_again"
+CHECKED = (
+    f"{READ_AGAIN}: the user doubts a number, a name or what a page says and wants it looked up or "
+    "checked again in what they sent (đọc lại trang ..., xem lại đi, coi lại tệp); also when they "
+    "say that it is wrong and do not give the right one, which is then still to be read. Not a "
+    "wish on how a page looks, nor one that names the file in files_made to be put right.\n"
+)
+# Only asked in a chat where the user sent files: "Trang 5 sai số tiền rồi, xem lại đi" about a
+# scan was taken for an edit of the Word file made from it (2026-12-31).
+ABOUT_WHICH = (
+    "The user sent the files in user_sent_files; a file in files_made may be made out of one.\n"
+    'words: the words of the message that say what it is about, copied exactly, or "".\n'
+    "file: what the message is about.\n"
+    "- a file of user_sent_files: the user asks what it, or a page, picture, number or name in "
+    "it, says; wants it read again, checked or translated, also because the assistant read it "
+    "wrongly; or wants that file itself changed.\n"
+    "- a file of files_made: the user wants it changed, added to, sent or explained, also with "
+    "facts taken from a file they sent. The newest one when the message only names a part to "
+    "change and no file.\n"
+    f"- {LAST_ANSWER}: what the assistant said in the chat is to be explained, shortened or "
+    "said again.\n"
+    f"- {NO_FILE}: none of these."
+)
 
 
 @dataclass(frozen=True)
@@ -60,19 +88,30 @@ class Wish:
     name: str = ""
 
 
-def question(names, attached=False):
-    """(task, schema) of the closed question about the files ``names``."""
+def question(names, attached=False, sent=()):
+    """(task, schema) of the closed question about the files ``names``.
+
+    ``sent`` are the names of the user's own files, if any.
+    """
     task = (
         "An assistant made the files in files_made for the user earlier in this chat. Choose "
         "what the user's new message wants. Vietnamese may be typed without accents.\n"
+        + (CHECKED if sent else "")
         + "\n".join(f"{kind}: {meaning}." for kind, meaning in KINDS.items())
-        + "\nfile: the file meant, the newest one when the message does not say."
+        + f"\n{ABOUT_WHICH if sent else NEWEST}"
         + (ATTACHED if attached else "")
     )
     properties = {
         "wants": {"type": "string", "enum": list(KINDS)},
         "file": {"type": "string", "enum": list(names)},
     }
+    if sent:
+        which = [*sent, *names, LAST_ANSWER, NO_FILE]
+        properties = {
+            "words": {"type": "string", "maxLength": 200},
+            "wants": {"type": "string", "enum": [READ_AGAIN, *KINDS]},
+            "file": {"type": "string", "enum": which},
+        }
     return task, {
         "type": "object",
         "properties": properties,
@@ -95,12 +134,13 @@ def office_rows(store, owner, identifiers, readable):
     return [row[:3] for row in rows]
 
 
-async def read_wish(inference, rows, messages, attached=()):
+async def read_wish(inference, rows, messages, attached=(), sent=()):
     """The Wish of the last message about the created files ``rows``, or None.
 
-    ``attached`` is what the pictures of this message show. Every message is asked about: "Xóa
-    phòng 5 đi, phòng đó trống" three messages behind the file had no word for one, and was
-    answered "Tôi đã xóa" without a file (2026-12-31).
+    ``attached`` is what the pictures of this message show, ``sent`` the names of the files
+    the user sent earlier; the kind is OWN when the message is about one of those. Every
+    message is asked about: "Xóa phòng 5 đi, phòng đó trống" three messages behind the file had
+    no word for one, and was answered "Tôi đã xóa" without a file (2026-12-31).
     """
     text = messages[-1]["content"] if messages else ""
     if not rows or not text.strip() or only_courtesy(text):
@@ -108,16 +148,23 @@ async def read_wish(inference, rows, messages, attached=()):
     said = [m["content"] for m in messages[:-1] if m["role"] == "assistant"]
     rows = newest_versions(rows, text)
     names = [row[2] for row in rows]
-    task, schema = question(names, bool(attached))
+    sent = [name for name in dict.fromkeys(sent) if name not in names][:MOST_SENT]
+    task, schema = question(names, bool(attached), sent)
     data = {
         "files_made": names,
         "assistant_said_last": said[-1][-SAID_CHARS:] if said else "",
         "pictures_attached_now": [item[:PICTURE_CHARS] for item in attached],
         "user_message": text[:MESSAGE_CHARS],
     }
+    if sent:
+        data = {"user_sent_files": sent, **data}
     answer = await request_intent.ask(inference, "made_file", task, schema, data)
     kind = answer["wants"] if answer else ""
+    if answer and (kind == READ_AGAIN or answer["file"] in sent):
+        kind = OWN
     LOGGER.info("request_intent kind=made_file wanted=%s", kind or "-")
+    if kind == OWN:
+        return Wish(OWN, None, answer["file"])
     # Adding to a file is a change; asked as a kind of its own it is not taken for a new file.
     kind = CHANGE if kind == ADD else kind
     if kind not in (CHANGE, SEND, ABOUT, FROM):

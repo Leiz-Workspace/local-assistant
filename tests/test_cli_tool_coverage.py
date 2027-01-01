@@ -41,6 +41,8 @@ def test_added_commands_build_the_web_command_line_and_timeout(name):
     assert cli_tools.command_text(name, ["a", "b"]) == f"/{name} a b"
     assert cli_tools.request_seconds(name) == (
         cli_tools.ADMISSION_SECONDS
+        + cli_tools.PAGES_SECONDS
+        + cli_tools.ROOM_SECONDS
         + cli_tools.ANSWER_SECONDS
         + chat_tools.TOOLS[name].seconds
         + cli_tools.SLACK_SECONDS

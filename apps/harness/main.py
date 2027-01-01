@@ -1,9 +1,12 @@
 """Compose the explicitly enabled product harness and pinned UI without modifying the default API."""
 
 import asyncio
+import contextlib
 import logging
 import os
 from contextlib import asynccontextmanager
+from functools import partial
+from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, Request, HTTPException
 from fastapi.exception_handlers import (
@@ -13,7 +16,9 @@ from fastapi.exception_handlers import (
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from apps.api.core.deployment import verify_deployment
+from apps.api.core.deployment import verify_deployment, vision_allowed
+from apps.api.core.model_config import ModelConfigError, get_model_profile
+from apps.api.services.vision_ocr import PAGE_MAX_TOKENS, PROMPT
 from apps.harness.artifact_preview import router as preview_router
 from apps.harness.artifacts import router as artifact_router
 from apps.harness.attachments import router as attachment_router
@@ -28,16 +33,23 @@ from apps.harness.connector_routes import (
     router as connector_router,
 )
 from apps.harness.context_routes import router as context_router
+from apps.harness.chat_records import ChatRecords
+from apps.harness.chat_routes import router as chat_store_router
 from apps.harness.chat_tools import ChatTools
 from apps.harness.clip_effects import ClipEffects
 from apps.harness.clip_music import ClipMusic
 from apps.harness.dialogue_writer import DialogueWriter
+from apps.harness.core_pool import shared_memory
 from apps.harness.inference import ProductInference
 from apps.harness.generation import GenerationJobs
+from apps.harness.gpu_turn import InTurn, gpu_turn
 from apps.harness.memory_events import router as memory_events_router
 from apps.harness.memory_jobs import MemoryJobs
 from apps.harness.index_jobs import IndexJobs
+from apps.harness.page_jobs import PageJobs
+from apps.harness.picture_description import QUESTION
 from apps.harness.memory_routes import router as memory_router
+from apps.harness.recording_jobs import RecordingJobs
 from apps.harness.route_hints import router as route_hint_router
 from apps.harness.settings_routes import router as settings_router
 from apps.harness import api_keys, media_flags, media_prompt, search_topics
@@ -45,12 +57,14 @@ from apps.harness.media_review import build_media_review
 from apps.harness.routes import router, skill_error_reply
 from apps.harness.skill_routes import router as skill_router
 from apps.harness.service import HarnessError, ProductHarness
+from apps.harness.uploads import open_uploads, router as uploads_router
 from apps.harness.shot_writer import ShotWriter
 from src.application.services import switches
 from src.application.services.skill_contract import SkillError
 from src.application.services.context_reduction import ContextError
 from src.application.services.file_storage_policy import DOCUMENT_REASONS
 from src.infrastructure.artifact_store import ArtifactStore, ArtifactStoreError
+from src.infrastructure.chat_store import ChatStore, ChatStoreError
 from src.infrastructure.google_connectors.runtime import GoogleConnectorRuntime
 from src.application.services.connector_actions import ConnectorActions
 from src.infrastructure.harness_history import HarnessHistoryStore
@@ -77,7 +91,10 @@ from src.application.services.harness_index import (
 from src.application.services.approvals import ApprovalStore
 from src.application.services.mcp_adapter import McpError
 from src.application.services.mcp_runtime import build_registry, load_server_specs
+from src.application.services.ocr_contract import vision_response_schema
 from src.application.services.phase5_planning import PlanManager
+from src.infrastructure.page_draft import draft_pages
+from src.infrastructure.page_store import PageStore, PageStoreError, reader_version
 from src.infrastructure.plan_checkpoints import PlanCheckpointStore, CheckpointError
 from src.infrastructure.image_generation import create_image_backend
 from src.infrastructure.music_generation import create_music_backend
@@ -98,11 +115,18 @@ from src.infrastructure.qwen_token_preflight import preflight_plan_async
 LOGGER = logging.getLogger(__name__)
 DOCS = frozenset({"openapi", "swagger_ui_html", "swagger_ui_redirect", "redoc_html"})
 VOICE_ENV = "ASSISTANT_VOICE_ENABLED"
+# How ocr_worker renders a page; part of what names the reader of saved pages.
+PAGE_RASTER = "150dpi-2000px"
 
 
 def voice_settings(voice):
     """Return a reader of the voice lane's loaded manifest (None until voice.start ran)."""
     return lambda: voice.settings
+
+
+def voice_paths(voice):
+    """Return a reader of the places of the voice lane's models (None until voice.start ran)."""
+    return lambda: getattr(voice.settings, "paths", None)
 
 
 def voice_idle(voice):
@@ -164,6 +188,75 @@ def open_state_stores(state_dir):
     except (OSError, MemoryError):
         LOGGER.error("product_memory_store_disabled")
     return artifacts, skills, memory
+
+
+def open_page_store(artifacts, state_dir, profile):
+    """Open the text read from scanned pages beside the state directory; None leaves it off.
+
+    Records of files that are no longer kept are removed, but only when the file store could read
+    all its entries: the pages of a file it cannot see would be lost.
+    """
+    if artifacts is None:
+        return None
+    path = Path(state_dir)
+    try:
+        reader = reader_version(
+            PROMPT,
+            vision_response_schema(),
+            PAGE_MAX_TOKENS,
+            QUESTION,
+            PAGE_RASTER,
+            get_model_profile(profile)["model_id"],
+        )
+        pages = PageStore(path.with_name(path.name + "-pages"), reader)
+    except (PageStoreError, ModelConfigError, ValueError) as error:
+        LOGGER.error(
+            "product_page_store_disabled code=%s",
+            getattr(error, "code", type(error).__name__),
+        )
+        return None
+    artifacts.pages = pages
+    if artifacts.invalid == 0:
+        try:
+            pages.sweep(
+                {(row["owner_id"], row["sha256"]) for row in artifacts.items.values()}
+            )
+        except (OSError, PageStoreError) as error:
+            LOGGER.error("product_page_sweep_failed error=%s", type(error).__name__)
+    return pages
+
+
+def open_recording_jobs(product, artifacts, pages, voice, state_dir):
+    """What hears recordings and videos with the models of the voice lane (ADR-257), or None."""
+    if pages is None or voice is None:
+        return None
+    return RecordingJobs(
+        pages,
+        artifacts,
+        media_root(state_dir),
+        admission=product.admission,
+        gpu=voice.admission,
+        voice_paths=voice_paths(voice),
+        measurement_root=gpu_broker.measurement_root(state_dir),
+    )
+
+
+def media_root(state_dir):
+    """Where the working files of uploads and recordings are, beside the state directory."""
+    path = Path(state_dir)
+    return path.with_name(path.name + "-media")
+
+
+def open_chat_store(state_dir):
+    """Open the conversations people keep here, beside the state directory (ADR-255); None is off."""
+    if state_dir is None:
+        return None
+    path = Path(state_dir)
+    try:
+        return ChatStore(path.with_name(path.name + "-chats"))
+    except (ChatStoreError, ValueError):
+        LOGGER.error("product_chat_store_disabled")
+        return None
 
 
 def open_instructions_store(state_dir):
@@ -265,7 +358,8 @@ def compose(
     async def lifespan(app):
         """Close product tasks before the original workspace and database resources are released."""
         deployment = verify_deployment()
-        async with base.router.lifespan_context(app):
+        # Around the voice, which binds some of the same names and gives them back first.
+        async with shared_memory() as pool, base.router.lifespan_context(app):
             # The base lifespan owns this service; the harness replaces it on app.state while
             # it runs and hands it back so the base finally still shuts it down.
             base_retrieval = getattr(app.state, "retrieval_service", None)
@@ -274,7 +368,8 @@ def compose(
             )
             product, jobs, voice_started = None, None, False
             gpu_jobs = None
-            memory_jobs = index_jobs = None
+            memory_jobs = index_jobs = page_jobs = page_store = None
+            chat_store = chat_records = recording_jobs = None
             query_prewarm = None
             code_runner = code_probe = None
             artifacts = skills = tools = None
@@ -296,6 +391,8 @@ def compose(
             app.state.music_readiness = None
             app.state.gpu_admission = None
             app.state.gpu_jobs = None
+            app.state.uploads = None
+            app.state.recording_jobs = None
             app.state.video_readiness = None
             app.state.media_prompt = None
             app.state.media_review = None
@@ -317,7 +414,19 @@ def compose(
                             LOGGER.info("product_connector_enabled connector=google")
                         app.state.google_connector = built
                 artifacts, skills, memory = open_state_stores(history_dir)
+                page_store = open_page_store(
+                    artifacts, history_dir, deployment["profile"]
+                )
+                # Another stack has a state directory of its own: a second store there would
+                # look to every page as if the first one had been deleted.
+                app.state.chat_store = chat_store = (
+                    open_chat_store(history_dir)
+                    if deployment["profile"] == "core"
+                    else None
+                )
                 app.state.artifact_store = artifacts
+                if artifacts is not None:
+                    app.state.uploads = open_uploads(history_dir)
                 app.state.memory_store = memory
                 app.state.instructions_store = open_instructions_store(history_dir)
                 app.state.user_settings = (
@@ -327,6 +436,7 @@ def compose(
                 )
                 app.state.memory_jobs = None
                 app.state.index_jobs = None
+                app.state.page_jobs = None
                 # Planning stays off when the state directory or the workspace configuration is absent.
                 workspace = getattr(app.state, "workspace_service", None)
                 # One process-local store: the base patch, check and workflow services file their
@@ -419,7 +529,7 @@ def compose(
                         encoder=getattr(ingestion, "encoder", None),
                         vectors=getattr(ingestion, "vectors", None),
                         namespace_id=readiness.namespace_id,
-                        # Sandboxed PDF/Office extraction shares /read's single slot.
+                        # Sandboxed PDF/Office extraction shares the slots of /read.
                         slot=upload_slot(app),
                         # Exact token count before queueing picks a chunk size the
                         # 512-token encoder accepts (chunk-size ladder).
@@ -428,8 +538,9 @@ def compose(
                     if readiness.ready
                     else None
                 )
+                # It searches for one caller at a time; two turns take turns on it.
                 app.state.retrieval_service = (
-                    HarnessRetrievalService(app.state.index_service)
+                    InTurn(HarnessRetrievalService(app.state.index_service))
                     if app.state.index_service is not None
                     and app.state.index_service.ready
                     else None
@@ -484,7 +595,8 @@ def compose(
                     app.state.connector_actions = ConnectorActions()
                 workspace_service = getattr(app.state, "workspace_service", None)
                 product = ProductHarness(
-                    inference or ProductInference(profile=deployment["profile"]),
+                    inference
+                    or ProductInference(transport=pool, profile=deployment["profile"]),
                     workspace_service,
                     history=history,
                     skill_store=skills,
@@ -500,6 +612,18 @@ def compose(
                 )
                 app.state.product_harness = product
                 product.chat_tools = tools
+                if pool is not None:
+                    product.admission.join(pool)
+                # Before the jobs that use the GPU, which ask it to give way (ADR-257).
+                recording_jobs = open_recording_jobs(
+                    product, artifacts, page_store, voice, history_dir
+                )
+                app.state.recording_jobs = recording_jobs
+                give_way = (
+                    contextlib.nullcontext
+                    if recording_jobs is None
+                    else recording_jobs.give_way
+                )
                 if memory is not None:
                     # Post-turn extraction and the debounced summary (ADR-207 §7.2).
                     memory_jobs = MemoryJobs(product, memory)
@@ -626,6 +750,7 @@ def compose(
                         directory=gpu_broker.broker_directory(),
                         root=gpu_broker.job_root(),
                         measurement_root=gpu_broker.measurement_root(history_dir),
+                        give_way=give_way,
                     )
                     app.state.gpu_jobs = gpu_jobs
                 jobs = GenerationJobs(
@@ -648,8 +773,32 @@ def compose(
                     if effects_backend is None
                     else ClipEffects(product.inference, effects_backend),
                     screen=media_safety.screen_inputs,
+                    give_way=give_way,
+                    gpu_turn=partial(gpu_turn, app),
                 )
                 app.state.generation_jobs = jobs
+                if page_store is not None and vision_allowed(deployment["profile"]):
+                    # Scanned pages and pictures of kept files are read while CORE is free,
+                    # after the pause gate is in place (ADR-254).
+                    page_jobs = PageJobs(
+                        page_store,
+                        artifacts,
+                        product,
+                        upload_slot(app),
+                        measurement_root=gpu_broker.measurement_root(history_dir),
+                        media_root=media_root(history_dir),
+                        draft_pages=draft_pages,
+                    )
+                    page_jobs.recordings = recording_jobs
+                    app.state.page_jobs = page_jobs
+                    page_jobs.start()
+                if chat_store is not None:
+                    chat_records = ChatRecords(
+                        chat_store,
+                        product,
+                        measurement_root=gpu_broker.measurement_root(history_dir),
+                    )
+                    chat_records.start()
                 # code.run stays off unless ASSISTANT_CODE_RUN=1 (ADR-209 §7.7); the probe
                 # runs in the background and never blocks startup.
                 code_runner, code_probe = start_code_runner()
@@ -658,18 +807,39 @@ def compose(
                 if voice is not None:
                     voice_started = True
                     await voice.start()
+                if recording_jobs is not None:
+                    # The voice manifest, which says where the speech models are, is loaded now.
+                    recording_jobs.page_jobs = page_jobs
+                    recording_jobs.index_jobs = index_jobs
+                    recording_jobs.gpu_jobs = gpu_jobs
+                    recording_jobs.start()
                 yield
             finally:
                 try:
-                    # Voice joins its workers before the chat coordinator closes (ADR-201 S4).
-                    if voice_started:
-                        await voice.close()
+                    try:
+                        if app.state.uploads is not None:
+                            await app.state.uploads.close()
+                        app.state.uploads = None
+                        if recording_jobs is not None:
+                            # Before voice gives back the manifest whose models it uses.
+                            await recording_jobs.close()
+                        app.state.recording_jobs = None
+                    finally:
+                        # Voice joins its workers before the chat coordinator closes (ADR-201 S4).
+                        if voice_started:
+                            await voice.close()
                 finally:
                     try:
                         if code_runner is not None:
                             # Before the artifact store closes (ADR-209 §7.7).
                             await stop_code_runner(code_runner, code_probe)
                         app.state.code_runner = None
+                        if page_jobs is not None:
+                            # Before the coordinator and the file stores close; it uses both.
+                            await page_jobs.close()
+                        app.state.page_jobs = None
+                        if chat_records is not None:
+                            await chat_records.close()
                         if tools is not None:
                             await tools.close()
                         if gpu_jobs is not None:
@@ -722,6 +892,7 @@ def compose(
                         app.state.google_connector = None
                         app.state.chat_tools = None
                         app.state.artifact_store = None
+                        app.state.chat_store = None
                         app.state.memory_store = None
                         app.state.memory_jobs = None
                         app.state.instructions_store = None
@@ -737,7 +908,14 @@ def compose(
                         if own_approvals is not None:
                             own_approvals.close()
                             app.state.approval_store = None
-                        for store in (artifacts, skills, history):
+                        # The page store after the file store, whose deletions reach it.
+                        for store in (
+                            artifacts,
+                            page_store,
+                            chat_store,
+                            skills,
+                            history,
+                        ):
                             if store is not None:
                                 store.close()
 
@@ -764,8 +942,10 @@ def compose(
     app.include_router(skill_router)
     app.include_router(memory_router)
     app.include_router(context_router)
+    app.include_router(chat_store_router)
     app.include_router(memory_events_router)
     app.include_router(attachment_router)
+    app.include_router(uploads_router)
     app.include_router(artifact_router)
     app.include_router(preview_router)
     app.include_router(route_hint_router)

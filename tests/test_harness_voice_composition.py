@@ -200,7 +200,7 @@ def enable_voice(monkeypatch, path):
     monkeypatch.setenv("ASSISTANT_VOICE_MANIFEST", str(path))
 
 
-def build(tmp_path, monkeypatch, *, voice=True):
+def build(tmp_path, monkeypatch, *, voice=True, **options):
     """Compose the harness with fixture inference and, when asked, fake-runtime voice."""
     if voice:
         enable_voice(monkeypatch, product_manifest(tmp_path))
@@ -210,6 +210,7 @@ def build(tmp_path, monkeypatch, *, voice=True):
         inference=inference,
         asset_root=fixture_assets(tmp_path),
         voice_runtime=harness,
+        **options,
     )
     return app, harness, inference
 
@@ -968,6 +969,39 @@ async def test_shutdown_closes_voice_before_the_chat_coordinator(
     ]
     assert app.state.harness_voice.service.closed
     manifest.VoiceManifest.load(path, purposes=(manifest.PRODUCT,)).close()
+
+
+@pytest.mark.asyncio
+async def test_recordings_are_heard_with_the_voice_models_and_stop_before_them(
+    tmp_path, monkeypatch, auth_settings
+):
+    """The worker starts after the manifest is loaded and ends before its lock is released."""
+    from apps.harness import recording_jobs
+
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    app, harness, _ = build(tmp_path, monkeypatch, history_dir=state)
+    async with app.router.lifespan_context(app), client(app) as http:
+        await pair(http, auth_settings)
+        jobs, uploads = app.state.recording_jobs, app.state.uploads
+        paths = app.state.harness_voice.settings.paths
+        assert jobs.voice_paths() is paths
+        assert set(recording_jobs.speech_text.PLACES) <= set(paths)
+        assert jobs.gpu is app.state.harness_voice.admission and not jobs._worker.done()
+        # Uploads on their way are no recordings of anybody.
+        assert uploads.root.parent == jobs.root
+        close = jobs.close
+
+        async def closing():
+            """Record when the worker of the recordings closes."""
+            await close()
+            harness.events.append("recordings_closed")
+
+        jobs.close = closing
+        await ready(http)
+    assert harness.events == ["recordings_closed", "voice_runtime_closed"]
+    assert jobs._worker.done()
+    assert app.state.recording_jobs is None and app.state.uploads is None
 
 
 @pytest.mark.asyncio

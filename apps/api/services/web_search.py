@@ -16,6 +16,7 @@ from src.application.services.web_search_policy import (
 logger = logging.getLogger(__name__)
 create_task = asyncio.create_task
 # How long a chat search or an outside app's search waits for the one slot (ADR-229 appendix 6).
+# Chat searches stand in their own line before that (ChatTools.web_searches).
 SLOT_WAIT_SECONDS = 5
 
 

@@ -143,7 +143,7 @@ def test_a_running_turn_refuses_the_switch(product_client, runtime, monkeypatch)
     """While a turn holds admission the switch is refused as stack_busy."""
     client, _, settings, _ = product_client
     service = client.app.state.product_harness
-    monkeypatch.setattr(service, "admission", SimpleNamespace(locked=lambda: True))
+    monkeypatch.setattr(service, "admission", SimpleNamespace(in_use=lambda: True))
     response = post(client, settings, {"profile": "unrestricted"})
     assert response.status_code == 409 and code(response) == "stack_busy"
     assert list(runtime.iterdir()) == []

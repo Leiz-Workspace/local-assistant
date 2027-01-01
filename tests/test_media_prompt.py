@@ -13,6 +13,7 @@ import pytest
 from apps.harness import generation, media_prompt
 from apps.harness.chat_tools import ChatTools, ToolCall
 from apps.harness.generation import GenerationJobs
+from apps.harness.service import PreemptibleAdmission
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
@@ -418,7 +419,7 @@ async def test_prepare_hook_translates_screens_and_never_logs_text(tmp_path, cap
     translator = media_prompt.MediaPromptTranslator(Planner(reply(english)))
     backend = RecordingBackend()
     jobs = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"video": backend},
         enabled_kinds={"image", "video"},
         store=store,
@@ -440,7 +441,7 @@ async def test_prepare_hook_translates_screens_and_never_logs_text(tmp_path, cap
     )
     other = RecordingBackend()
     blocked = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"video": other},
         enabled_kinds={"image", "video"},
         store=store,
@@ -575,7 +576,7 @@ async def test_prepare_without_l0_is_not_marked_and_screened_kinds_stay_off(tmp_
     store = ArtifactStore(root, free_reserve_bytes=0)
     backend = RecordingBackend()
     jobs = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"video": backend, "dialogue": backend},
         store=store,
         prepare=bare,
@@ -638,7 +639,7 @@ async def test_prepare_timeout_uses_the_hooks_declared_bound(tmp_path, monkeypat
     store = ArtifactStore(root, free_reserve_bytes=0)
     backend = RecordingBackend()
     jobs = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"video": backend},
         store=store,
         prepare=generation.screening(slow),

@@ -160,7 +160,7 @@ def test_they_stay_beside_attachments_and_pictures_and_come_last():
 @pytest.mark.parametrize(
     "fields, code",
     [
-        ({"earlier_files": [earlier()] * 11}, "earlier_files_invalid"),
+        ({"earlier_files": [earlier()] * 31}, "earlier_files_invalid"),
         (
             {"earlier_files": [earlier(content="x" * 20000)] * 2},
             "earlier_files_too_large",
@@ -170,7 +170,7 @@ def test_they_stay_beside_attachments_and_pictures_and_come_last():
         ({"earlier_files": [earlier(cut="yes")]}, "earlier_files_invalid"),
         ({"earlier_files": [earlier(file_id="../x")]}, "earlier_files_invalid"),
         ({"earlier_files": [earlier(path="/etc/passwd")]}, "earlier_files_invalid"),
-        ({"attachments": [earlier()] * 11}, None),
+        ({"attachments": [earlier()] * 31}, None),
     ],
 )
 def test_bounds_have_a_clear_code(auth_settings, tmp_path, fields, code):
@@ -189,17 +189,16 @@ def test_bounds_have_a_clear_code(auth_settings, tmp_path, fields, code):
 
 
 def test_the_largest_allowed_list_is_taken():
-    size = files_block.MIN_START_BYTES
-    room = routes.EARLIER_FILES_BYTES // 10
+    room = routes.EARLIER_FILES_BYTES // 30
     head = len(routes.attachment_evidence(routes.EarlierFile(name="a.txt")))
-    full = body(earlier_files=[earlier("a.txt", "x" * (room - head))] * 10)
-    assert room - head > size and len(routes.earlier_files(full)) == 10
+    full = body(earlier_files=[earlier("a.txt", "x" * (room - head))] * 30)
+    assert len(routes.earlier_files(full)) == 30
     ten = [{"name": f"{n}.txt", "content": "x"} for n in range(MAX_ATTACHMENTS)]
     assert len(routes.turn_evidence(body(attachments=ten))) == 10
 
 
-def test_the_places_hold_ten_files_results_and_the_earlier_block():
-    assert EVIDENCE_SLOTS == MAX_ATTACHMENTS + RESULT_SLOTS + 1 == 15
+def test_the_places_hold_ten_files_results_and_the_words_and_files_from_before():
+    assert EVIDENCE_SLOTS == MAX_ATTACHMENTS + RESULT_SLOTS + 2 == 16
     assert document_tools.MAX_EVIDENCE == EVIDENCE_SLOTS
 
 

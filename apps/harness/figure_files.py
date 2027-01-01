@@ -1,10 +1,10 @@
 """Ask CORE for one calculation from single figures and build its workbook (ADR-233 §2.8)."""
 
-import asyncio
 import contextlib
 import logging
 import re
 
+from apps.harness.core_pool import working
 from src.application.services import cost_sheet, figure_sheet, plan_review
 from src.application.services.office_plan_contract import OfficePlanError, validate_plan
 
@@ -75,7 +75,7 @@ async def figure_plan(tools, call):
     schema = document_tools.plan_schema(call, figure_sheet.SCHEMA)
     refused = contextlib.suppress(document_tools.CreationFailure, KeyError, TypeError)
     with refused, document_tools.plan_failures(call, "xlsx"):
-        async with asyncio.timeout(ASK_SECONDS):
+        async with working(ASK_SECONDS):
             for _ in range(2):
                 raw, _meter = await document_tools.planner(tools).plan(
                     messages, schema=schema, evidence=(), now=tools.clock()

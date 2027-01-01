@@ -16,6 +16,8 @@ Hoặc đặt host environment `ASSISTANT_HARNESS_STATE_DIR` khi bật optional 
 
 `la status` báo `persistence: metadata-only`, `history_healthy`, `raw_results_persisted: false`, `skills_persistent: false`, `durable_resume: false`. Không truyền state-dir thì giữ behavior memory-only cũ.
 
+Chữ đọc được từ trang quét và hình của các tệp được giữ nằm ở thư mục bên cạnh, `<PATH>-pages` (hội thoại lưu trên máy chủ ở `<PATH>-chats`, bản ghi đang nghe ở `<PATH>-media`; đều riêng tư, `0700`): sao lưu, chuyển hoặc xóa cùng với `PATH`.
+
 ## Thông tin được giữ
 
 - Run/owner/workspace IDs, state và ordered event sequence.

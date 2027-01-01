@@ -332,8 +332,8 @@ def notice(time):
     }
 
 
-async def create(tmp_path, planner, kind, ask, argument):
-    """Run one agent creation step and return its outcome."""
+async def create(tmp_path, planner, kind, ask, argument, now=None):
+    """Run one agent creation step and return its outcome; ``now`` is the time of the tools."""
     store = ArtifactStore(tmp_path)
     call = ToolCall(
         kind,
@@ -341,7 +341,10 @@ async def create(tmp_path, planner, kind, ask, argument):
         messages=tuple(conversation("")),
         owner_text=ask,
     )
-    return await tools_for(store, planner).run(uuid4(), call, run_id=uuid4())
+    tools = tools_for(store, planner)
+    if now is not None:
+        tools.clock = lambda: now
+    return await tools.run(uuid4(), call, run_id=uuid4())
 
 
 @needs_sandbox
@@ -561,6 +564,13 @@ def test_a_formula_reads_the_column_its_label_names(label, formula, expected):
 )
 def test_a_title_that_lost_its_accents_is_taken_from_the_request(title, said, right):
     assert plan_review.readable_title(title, said) == (right or title)
+
+
+def test_a_title_that_only_leads_to_the_columns_is_taken_from_the_request():
+    said = "Lập bảng Excel tất cả hợp đồng trong tệp, có cột số hợp đồng, đối tác."
+    shown = plan_review.readable_title("Với các cột", said)
+    assert shown == "Bảng Excel tất cả hợp đồng trong tệp"
+    assert plan_review.readable_title("Các mục tiêu", said) == "Các mục tiêu"
 
 
 LETTER = [{"value": "TỜ TRÌNH", "bold": True}, "Kính gửi: Ban Chấp hành", "Trân trọng!"]

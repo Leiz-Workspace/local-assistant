@@ -5,6 +5,9 @@ import { IMAGE_EDIT_TOOL } from "./tools.js";
 
 export const MAX_MESSAGES = 256;
 export const MAX_BYTES = 240000;
+// Files and pictures of earlier turns one request names, as the server accepts: three full messages, whose
+// names take about 4 of their 32 KB.
+export const MAX_EARLIER_FILES = 30;
 
 export function byteSize(value) {
   return new TextEncoder().encode(JSON.stringify(value)).length + 1;
@@ -125,6 +128,98 @@ export function sendablePairs(path, { after = null } = {}) {
   return pairs;
 }
 
+// The server's own window when a request carries no compact field (context_composer).
+const LEGACY_PAIRS = 11;
+// Exact old pairs beside the question (ADR-255 §2.1), in Unicode characters, within the server's bounds.
+export const MAX_RECALLED = 4;
+export const MAX_RECALLED_BYTES = 8192;
+const RECALLED_USER = 1200;
+const RECALLED_ASSISTANT = 900;
+// The first pair of a chat comes along even when no word fits; its start is then enough.
+const FIRST_USER = 400;
+const FIRST_ASSISTANT = 200;
+// Runs of letters and digits; the signs inside an amount, a date or a code belong to it (17.500.000, HD-2207).
+const WORDS = /[\p{L}\p{M}\p{N}]+(?:[.,/_-][\p{L}\p{M}\p{N}]+)*/gu;
+const PASSAGES = 3;
+const GAP = " … ";
+
+const wordsOf = (text) => new Set(searchKey(text).match(WORDS) || []);
+
+/** At most `most` characters of a text: all of it, or passages around the heaviest matched words. */
+function excerpt(text, weights, most) {
+  const points = Array.from(text);
+  if (points.length <= most) return text.trim();
+  const places = new Map();
+  for (const match of text.matchAll(WORDS)) {
+    const word = searchKey(match[0]);
+    if (weights.has(word) && !places.has(word)) places.set(word, Array.from(text.slice(0, match.index)).length);
+  }
+  const anchors = [...places].sort((one, other) => weights.get(other[0]) - weights.get(one[0])).slice(0, PASSAGES).map(([, place]) => place);
+  if (!anchors.length) anchors.push(0);
+  const size = Math.floor(most / anchors.length) - 2 * GAP.length;
+  const spans = [];
+  for (const place of anchors.sort((one, other) => one - other)) {
+    const start = Math.max(0, Math.min(place - Math.floor(size / 3), points.length - size));
+    const last = spans.at(-1);
+    if (last && start <= last.end) last.end = start + size;
+    else spans.push({ start, end: start + size });
+  }
+  // Never a part of a number: a passage starts and ends at a blank, when one is near.
+  const blank = (from, to, step) => {
+    for (let index = from; index !== to; index += step) if (/\s/u.test(points[index])) return index;
+    return from;
+  };
+  const parts = spans.map(({ start, end }) => points.slice(start ? blank(start, start + 40, 1) : 0, end < points.length ? blank(end, end - 40, -1) : end).join("").trim());
+  return `${spans[0].start ? GAP.trimStart() : ""}${parts.join(GAP)}${spans.at(-1).end < points.length ? GAP.trimEnd() : ""}`;
+}
+
+/**
+ * The old pairs that fit the question best, oldest first, as [{at, user, assistant}] (ADR-255 §2.1). `hidden`
+ * are the pairs the model does not get, as rows of sendablePairs, `before` the user message before the
+ * question: "thế còn giá?" is about that one. The first pair always comes along ("câu đầu tiên tôi hỏi gì?"),
+ * and so does the one after the best: a value is often corrected in the next message.
+ */
+export function recalledPairs(hidden, question, before = "", { most = MAX_RECALLED, bytes = MAX_RECALLED_BYTES } = {}) {
+  if (!hidden.length) return [];
+  const asked = new Map([...wordsOf(before)].map((word) => [word, 0.5]));
+  for (const word of wordsOf(question)) asked.set(word, 1);
+  const rows = hidden.map(({ user, assistant }) => {
+    const answer = answerContent(assistant);
+    return { user, answer, words: wordsOf(`${user.content}\n${answer}`) };
+  });
+  const weights = new Map();
+  for (const [word, weight] of asked) {
+    const holding = rows.filter((row) => row.words.has(word)).length;
+    // A word of many pairs tells nothing about any of them.
+    if (holding && holding <= Math.max(2, rows.length / 4)) weights.set(word, weight * Math.log(1 + rows.length / holding));
+  }
+  const scored = rows.map((row, index) => ({ ...row, index, score: [...weights].reduce((sum, [word, weight]) => sum + (row.words.has(word) ? weight : 0), 0) }));
+  const best = scored.filter((row) => row.score > 0).sort((one, other) => other.score - one.score || other.index - one.index).slice(0, most);
+  // The best one, the turn after it, where "à nhầm, 18 triệu" stands without a word of the question, and
+  // the first pair; then the weaker ones, which a lack of room takes first.
+  const after = best.length ? scored[best[0].index + 1] : null;
+  const wanted = [...new Set([best[0], after, scored[0], ...best])].filter(Boolean);
+  const chosen = wanted.slice(0, most).map(({ user, answer, index, score }) => ({
+    index,
+    row: {
+      at: Math.trunc(user.createdAt) || 0,
+      user: excerpt(user.content, weights, score ? RECALLED_USER : FIRST_USER),
+      assistant: excerpt(answer, weights, score ? RECALLED_ASSISTANT : FIRST_ASSISTANT),
+    },
+  }));
+  while (chosen.length && byteSize(chosen.map(({ row }) => row)) > bytes) chosen.pop();
+  return chosen.sort((one, other) => one.index - other.index).map(({ row }) => row);
+}
+
+/** recalledPairs for the last question of a path; a failure costs the old pairs, never the turn. */
+function recalled(path, hidden, bytes) {
+  try {
+    return recalledPairs(hidden, path.at(-1).content, path.slice(0, -1).findLast((message) => message.role === "user")?.content || "", { bytes });
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Build the chat request from the active path: complete question/answer pairs, always ending with the
  * current user turn. Returns null when that turn cannot fit; droppedPairs counts the pairs left out.
@@ -132,7 +227,8 @@ export function sendablePairs(path, { after = null } = {}) {
  * With a compact record only pairs after its boundary are sent, plus the summary in `compact`. On the
  * compact path without a record (auto-compact on, no boundary yet) `compact` carries a null summary.
  * Otherwise `compact` is null and `messages` are exactly what the legacy path always sent.
- * `turnTools` rows index the returned messages (ADR-208 §4.4.1).
+ * `turnTools` rows index the returned messages (ADR-208 §4.4.1). Pairs of the path that do not reach the
+ * model leave `earlierTurns`: the exact words of those that fit the question (ADR-255 §2.1).
  */
 export function buildRequest(path, system, maxBytes, { compact = null, compactPath = false, tools = SEND_TURN_TOOLS } = {}) {
   const boundary = compact ? path.findIndex((message) => message.id === compact.boundaryId) : -1;
@@ -164,8 +260,20 @@ export function buildRequest(path, system, maxBytes, { compact = null, compactPa
   }
   // The summary and the stubs travel in the same body, so they take their bytes from the history budget.
   const reserve = (payload ? byteSize(payload) : 0) + stubBytes;
-  const bounded = boundedHistory(turns, { maxMessages: system ? MAX_MESSAGES - 1 : MAX_MESSAGES, maxBytes: maxBytes - reserve });
-  if (!bounded.length || bounded[bounded.length - 1] !== turns[turns.length - 1]) return null;
+  const bound = (more) => {
+    const rows = boundedHistory(turns, { maxMessages: system ? MAX_MESSAGES - 1 : MAX_MESSAGES, maxBytes: maxBytes - reserve - more });
+    return rows.length && rows[rows.length - 1] === turns[turns.length - 1] ? rows : null;
+  };
+  let bounded = bound(0);
+  if (!bounded) return null;
+  const pairs = sendablePairs(path);
+  const sent = Math.floor(bounded.length / 2);
+  const hidden = pairs.slice(0, pairs.length - (payload ? sent : Math.min(sent, LEGACY_PAIRS)));
+  // They take their bytes from the messages too: a small share, and never the place of the question.
+  let earlierTurns = recalled(path, hidden, Math.min(MAX_RECALLED_BYTES, Math.floor(maxBytes / 16)));
+  const smaller = earlierTurns.length ? bound(byteSize(earlierTurns)) : null;
+  if (smaller) bounded = smaller;
+  else earlierTurns = [];
   const offset = turns.length - bounded.length;
   const shift = system ? 1 : 0;
   return {
@@ -173,6 +281,7 @@ export function buildRequest(path, system, maxBytes, { compact = null, compactPa
     droppedPairs: Math.ceil((turns.length - bounded.length) / 2),
     compact: payload,
     turnTools: kept.filter((row) => row.turn >= offset).map((row) => ({ message: row.turn - offset + shift, calls: row.calls })),
+    ...(earlierTurns.length ? { earlierTurns } : {}),
   };
 }
 

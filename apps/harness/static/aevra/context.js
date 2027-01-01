@@ -5,7 +5,7 @@
  * drive every part with fakes.
  */
 import { AUTO_COMPACT_RATIO, DEFAULT_AUTO_COMPACT, validAutoCompact } from "./preferences.js";
-import { SEND_TURN_TOOLS, buildRequest, byteSize, compactDigests, compactRequest, sendablePairs } from "./history.js";
+import { MAX_EARLIER_FILES, SEND_TURN_TOOLS, buildRequest, byteSize, compactDigests, compactRequest, sendablePairs } from "./history.js";
 import { TEXT_EXTENSIONS, documentKind, evidenceBytes, requestAttachment } from "./limits.js";
 import { MAX_SUMMARY_BYTES, validSummary } from "./store.js";
 
@@ -103,7 +103,7 @@ export function requestFor(path, { record = null, threshold, system, maxBytes })
  * The /chat/stream (or /context/usage) body for one request. A history policy is sent only on the legacy
  * path; the server refuses it together with a summary (compact_policy_conflict).
  */
-export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [], conversationArtifactIds = [], earlierPictures = [], earlierFiles = [] }) {
+export function chatBody(request, { preset, strategy, history, threshold, attachments = [], skill = null, conversationId = null, turnId = null, workspace = null, isUuid = () => false, ragFileIds = [], projectFileIds = [], conversationFileIds = [], conversationArtifactIds = [], earlierPictures = [], earlierFiles = [], earlierChats = false }) {
   const body = { messages: request.messages, preset, context_strategy: strategy };
   if (request.compact) body.compact = request.compact;
   else if (history) body.history_policy = { mode: history };
@@ -126,6 +126,10 @@ export function chatBody(request, { preset, strategy, history, threshold, attach
   if (earlierPictures?.length) body.earlier_pictures = earlierPictures;
   // The text of files attached on earlier turns, so they stay with the conversation.
   if (earlierFiles?.length) body.earlier_files = earlierFiles;
+  // Exact old pairs the model no longer gets (ADR-255 §2.1); a history policy has its own recall.
+  if (request.earlierTurns?.length && !body.history_policy) body.earlier_turns = request.earlierTurns;
+  // The server may look into the owner's other chats, which this browser stores there (ADR-255 §2.4).
+  if (earlierChats) body.earlier_chats = true;
   return body;
 }
 
@@ -232,8 +236,9 @@ export function earlierPictures(path) {
   return found;
 }
 
-// Earlier files a request carries, and the UTF-8 bytes of their blocks together, as the server accepts (ADR-252).
-export const MAX_EARLIER_FILES = 10;
+// Earlier files a request carries, pictures included (MAX_EARLIER_FILES), and the UTF-8 bytes of their
+// blocks together, as the server accepts (ADR-252, ADR-255).
+export { MAX_EARLIER_FILES };
 export const MAX_EARLIER_FILES_BYTES = 32768;
 // A file that does not fit whole is sent as its start only when at least this much text is left for it.
 export const MIN_EARLIER_FILE_BYTES = 2048;
@@ -290,8 +295,9 @@ function sameFile(one, other) {
 
 /**
  * The files attached on earlier user turns of the path (the active branch), newest first and once each;
- * a file attached again on the current turn travels there instead. Pictures have their own field. Of more
- * than MAX_EARLIER_FILES the ones the message names stay; `told` marks a file a note under an answer named.
+ * a file attached again on the current turn travels there instead. The newest pictures have their own field;
+ * all others are files like the rest, with the text or description read from them. Of more than
+ * MAX_EARLIER_FILES the ones the message names stay; `told` marks a file a note under an answer named.
  * `room` is the request bytes left for the messages and these files. Small files go whole before a long
  * one takes the rest; a file that does not fit is sent as its start, or by name alone, with `cut`, and so
  * is one whose text the extraction cut. Empty means the request is unchanged.
@@ -302,12 +308,12 @@ export function earlierFiles(path, room = Infinity) {
   if (!current || MEDIA_COMMAND.test(current.content || "")) return [];
   const known = (file) => file && typeof file.name === "string" && file.name;
   const filed = (file) => requestAttachment({ ...file, content: typeof file.content === "string" ? file.content : "" });
-  const own = (current.attachments || []).filter(known).map(filed);
+  const own = [...(current.attachments || []).filter(known).map(filed), ...earlierPictures(path)];
   const told = new Set((path || []).flatMap((message) => (Array.isArray(message?.earlierUnread) ? message.earlierUnread : []).map((row) => row.name)));
   const every = [];
   for (const message of users.slice(0, -1).reverse()) {
     for (const file of [...(message.attachments || [])].reverse()) {
-      if (!known(file) || documentKind(file) === "image") continue;
+      if (!known(file)) continue;
       const item = filed(file);
       // An old record without its text is still worth its name when the server kept the file.
       if (!item.content && !item.file_id) continue;
@@ -349,8 +355,9 @@ const KEPT_FILE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 
 /**
  * The kept file ids this turn may search: this turn's attachments whose extraction was cut, then
- * attachments of earlier user turns on the path whose last known index state is "active", newest
- * first, so the cap keeps the most recent files. The server drops ids that are not active yet.
+ * attachments of earlier user turns on the path whose last known index state is "active" or "stale",
+ * newest first, so the cap keeps the most recent files. A file whose scans were read after it was
+ * indexed is stale and still searched; the server drops the ids it cannot search.
  * Empty means the request carries no rag_file_ids and is unchanged.
  */
 export function ragFileIds(path, attachments = [], stateOf = () => null) {
@@ -365,7 +372,7 @@ export function ragFileIds(path, attachments = [], stateOf = () => null) {
   const earlier = (path || []).filter((message) => message?.role === "user").slice(0, -1).reverse();
   for (const message of earlier) {
     for (const file of [...(message.attachments || [])].reverse()) {
-      if (stateOf(file?.fileId) === "active") add(file.fileId);
+      if (["active", "stale"].includes(stateOf(file?.fileId))) add(file.fileId);
     }
   }
   return ids;

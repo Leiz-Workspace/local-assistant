@@ -22,6 +22,12 @@ test("earlier active attachments and this turn's cut ones form the scope", () =>
   assert.deepEqual(ragFileIds(path, [{ fileId: C }], stateOf), [A]);
 });
 
+test("a file whose scans were read after it was indexed is still searched", () => {
+  const files = [A, B, C].map((fileId) => ({ fileId }));
+  const known = { [A]: "stale", [B]: "failed", [C]: "active" };
+  assert.deepEqual(ragFileIds([user(files), user([])], [], (id) => known[id]), [C, A]);
+});
+
 test("the current turn's own attachments never count as earlier", () => {
   const path = [user([{ fileId: A }])];
   assert.deepEqual(ragFileIds(path, [], stateOf), []);

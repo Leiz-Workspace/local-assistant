@@ -14,6 +14,7 @@ import time
 from contextvars import ContextVar
 from datetime import date
 
+from apps.harness.gpu_turn import moving
 from src.application.services.fetch_provenance import page_excerpt, request_terms
 from src.application.services.file_claim_guard import fold
 from src.application.services.source_ranking import (
@@ -259,29 +260,31 @@ async def opened_pages(fetcher, hits, query, today, left=SECONDS):
     terms, blocks = request_terms(query), {}
     asked = asked_day(hits, today)
     try:
-        async with asyncio.timeout(min(SECONDS, max(left, 0))):
-            for index in order(hits, asked):
-                if len(blocks) == PAGES:
-                    break
-                try:
-                    async with asyncio.timeout(PAGE_SECONDS):
-                        page = await fetcher.fetch(hits[index].url)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as error:
-                    # A refused address or a broken page leaves the snippet as it was.
-                    if getattr(error, "status", 0) in REFUSING:
-                        REFUSED.note(hits[index].url, True)
-                    LOGGER.info(
-                        "search_page_skipped error=%s",
-                        getattr(error, "code", type(error).__name__),
-                    )
-                    continue
-                REFUSED.note(hits[index].url, False)
-                if len(page.text.strip()) < MIN_TEXT:
-                    continue
-                text, _ = page_excerpt(page.text, PAGE_BYTES, (), terms)
-                blocks[index] = text
+        async with asyncio.timeout(min(SECONDS, max(left, 0))) as clock:
+            with moving(clock):
+                for index in order(hits, asked):
+                    if len(blocks) == PAGES:
+                        break
+                    try:
+                        async with asyncio.timeout(PAGE_SECONDS) as bound:
+                            with moving(bound):
+                                page = await fetcher.fetch(hits[index].url)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as error:
+                        # A refused address or a broken page leaves the snippet as it was.
+                        if getattr(error, "status", 0) in REFUSING:
+                            REFUSED.note(hits[index].url, True)
+                        LOGGER.info(
+                            "search_page_skipped error=%s",
+                            getattr(error, "code", type(error).__name__),
+                        )
+                        continue
+                    REFUSED.note(hits[index].url, False)
+                    if len(page.text.strip()) < MIN_TEXT:
+                        continue
+                    text, _ = page_excerpt(page.text, PAGE_BYTES, (), terms)
+                    blocks[index] = text
     except TimeoutError:
         LOGGER.info("search_pages_timeout opened=%d", len(blocks))
     LOGGER.info("search_pages_opened count=%d", len(blocks))

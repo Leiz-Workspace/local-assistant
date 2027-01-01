@@ -936,7 +936,7 @@ def test_a_huge_image_is_downscaled_through_the_route(route):
     "data,name,expected",
     [
         (png_bomb(100_000, 100_000), "bom.png", (413, "image_too_large")),
-        (b"8BPS\x00\x01" + b"\x00" * 64, "lop.tiff", (415, "image_format_unsupported")),
+        (b"8BPS\x00\x01" + b"\x00" * 64, "lop.tiff", (415, "file_damaged")),
         (b"%PDF-1.4\n%%EOF", "a.png", (415, "invalid_file_content")),
     ],
 )
@@ -1126,18 +1126,16 @@ def test_a_real_out_of_memory_parse_under_the_worker_limit_is_a_reader_limit():
 
 
 @needs_bwrap
-def test_a_sheet_too_big_for_the_reader_tree_is_document_too_large_reader(route):
+def test_a_sheet_too_big_for_the_reader_tree_is_read_in_part(route):
     """A ~25 MiB sheet passes the 32 MiB streaming check but not the reader's tree budget."""
     client, core, settings, store = route
     data, xml = big_xlsx(80_000)
     assert 22 * 1024**2 < xml < file_verifier.MAX_XML_BYTES
     assert verify_bytes(data, "xlsx", SOURCE_POLICY) == XLSX
     response = post(client, settings, data, "Bang lon.xlsx", XLSX)
-    assert response.status_code == 413, response.text
-    assert response.json()["detail"] == {
-        "code": "document_too_large",
-        "reason": "reader",
-    }
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["truncated"] and "mới đọc phần đầu của từng trang tính" in body["note"]
     assert core.calls == []
 
 

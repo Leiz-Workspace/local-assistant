@@ -13,6 +13,7 @@ import re
 import tempfile
 
 from apps.harness import document_tools, knowledge
+from apps.harness.core_pool import working
 from apps.harness.inference import IncompleteCompletion
 from src.application.services import (
     cost_sheet,
@@ -111,7 +112,7 @@ async def picked(inference, templates, request, now):
             "question": {"type": "boolean"},
         }
     )
-    async with asyncio.timeout(PICK_SECONDS):
+    async with working(PICK_SECONDS):
         raw, _ = await inference.plan(
             [dict(role="user", content=pick_question(templates, request))],
             schema=schema,
@@ -353,7 +354,7 @@ class Writer:
         ]
         task = story_speech.pair_task(told, plan_review.read_words(self.request))
         try:
-            async with asyncio.timeout(CHECK_SECONDS):
+            async with working(CHECK_SECONDS):
                 raw, _ = await self.inference.plan(
                     [dict(role="user", content=task)],
                     schema=story_speech.pair_schema(told),
@@ -805,7 +806,7 @@ class Writer:
             return await self.book()
         paired = way == "poem" and verse.FORMS[self.template["form"]].pairs
         slow = paired or writing.is_story(self.template)
-        async with asyncio.timeout(
+        async with working(
             document_tools.seconds_left(
                 self.call, PAIR_SECONDS if slow else WRITE_SECONDS
             )

@@ -33,6 +33,7 @@ from apps.harness.media_review import (
     MediaReview,
     build_media_review,
 )
+from apps.harness.service import PreemptibleAdmission
 from src.application.ports.media_generation import (
     GeneratedMedia,
     GenerationError,
@@ -1133,7 +1134,7 @@ def screened_hook():
 @pytest.mark.asyncio
 async def test_visual_v2_kinds_are_never_admitted_without_the_review(store):
     jobs = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={kind: VideoBackend() for kind in SCREEN_KINDS},
         store=store,
         prepare=screened_hook(),
@@ -1154,7 +1155,7 @@ async def test_screened_kinds_are_never_admitted_without_the_l0_screen(store):
 
     for prepare in (None, unmarked):
         jobs = GenerationJobs(
-            asyncio.Lock(),
+            PreemptibleAdmission(),
             backends=backends,
             store=store,
             prepare=prepare,
@@ -1166,7 +1167,7 @@ async def test_screened_kinds_are_never_admitted_without_the_l0_screen(store):
         assert jobs.available("image")
         await jobs.close()
     marked = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends=backends,
         store=store,
         prepare=screened_hook(),
@@ -1182,7 +1183,7 @@ async def test_reviewed_video_is_stored_and_a_refused_one_is_not(store, caplog):
     owner = uuid4()
     good = MediaReview(FakeClassifier(), FakeVision(), sampler=FakeSampler())
     jobs = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"video": VideoBackend()},
         enabled_kinds={"image", "video"},
         store=store,
@@ -1197,7 +1198,7 @@ async def test_reviewed_video_is_stored_and_a_refused_one_is_not(store, caplog):
         FakeClassifier(), FakeVision("media_review_refused"), sampler=FakeSampler()
     )
     refused = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"video": VideoBackend()},
         enabled_kinds={"image", "video"},
         store=store,
@@ -1223,7 +1224,7 @@ async def test_a_job_gives_the_review_of_a_long_clip_more_time(store, monkeypatc
     owner, states = uuid4(), []
     for seconds in (5, 30):
         jobs = GenerationJobs(
-            asyncio.Lock(),
+            PreemptibleAdmission(),
             backends={"video": VideoBackend()},
             enabled_kinds={"image", "video"},
             store=store,
@@ -1252,7 +1253,7 @@ async def test_review_timeout_cancellation_and_invalid_results(store, monkeypatc
 
     monkeypatch.setattr(generation, "REVIEW_SECONDS", 0.05)
     jobs = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"video": VideoBackend()},
         enabled_kinds={"image", "video"},
         store=store,
@@ -1289,7 +1290,7 @@ async def test_review_timeout_cancellation_and_invalid_results(store, monkeypatc
 
     for hook in (swap, other_model, wrong_type):
         checking = GenerationJobs(
-            asyncio.Lock(),
+            PreemptibleAdmission(),
             backends={"video": VideoBackend()},
             enabled_kinds={"image", "video"},
             store=store,
@@ -1315,7 +1316,7 @@ async def test_image_job_keeps_the_reviewed_png_as_it_was(store):
 
     review = MediaReview(FakeClassifier(), FakeVision())
     jobs = GenerationJobs(
-        asyncio.Lock(),
+        PreemptibleAdmission(),
         backends={"image": ImageBackend()},
         enabled_kinds={"image"},
         review=review.review,

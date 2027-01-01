@@ -11,6 +11,7 @@ import json
 import logging
 import re
 
+from apps.harness.core_pool import working
 from apps.harness.tool_time import seconds_left
 from src.application.services.deck_forms import DIAGRAM_CHARS, DIAGRAM_POINTS, headed
 from src.application.services.file_claim_guard import fold
@@ -206,7 +207,7 @@ async def ring(tools, call, plan, fixed=False):
     service = getattr(tools.app.state, "product_harness", None)
     inference = getattr(service, "inference", None)
     try:
-        async with asyncio.timeout(seconds):
+        async with working(seconds):
             raw, _ = await inference.plan(
                 [dict(role="user", content=question(plan, fixed))],
                 schema=schema(plan, fixed),

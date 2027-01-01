@@ -78,12 +78,25 @@ test("a chat with ten files in a message is imported whole", async () => {
 
 test("the earlier files an answer did not read are imported, and nothing else is taken for them", async () => {
   const row = { name: "a.pdf", shown: "none" };
-  for (const earlierUnread of ["a.pdf", ["a.pdf"], [null], [{ name: "a.pdf", shown: "all" }], [{ name: "x".repeat(257), shown: "none" }], Array(11).fill(row)]) await rejects([user(), assistant({ earlierUnread })]);
+  for (const earlierUnread of ["a.pdf", ["a.pdf"], [null], [{ name: "a.pdf", shown: "all" }], [{ name: "x".repeat(257), shown: "none" }], Array(31).fill(row)]) await rejects([user(), assistant({ earlierUnread })]);
   assert.equal(await store.importConversations(wrap([user(), assistant({ earlierUnread: [{ ...row, extra: "x" }, { name: "b.txt", shown: "part" }] })])), 1);
   const { id } = (await store.listConversations()).find((item) => item.title === "t");
   const { messages } = await store.loadConversation(id);
   assert.deepEqual(messages.find((message) => message.role === "assistant").earlierUnread, [row, { name: "b.txt", shown: "part" }]);
   await store.deleteConversation(id);
+});
+
+test("the earlier chats an answer rests on are imported, and nothing else is taken for them", async () => {
+  const row = { id: UUID, title: "Báo giá thuê kho", at: START };
+  for (const earlierChats of ["x", {}, [null], [{ ...row, id: "c1" }], [{ ...row, title: 5 }], [{ ...row, at: "hôm qua" }], Array(9).fill(row)]) await rejects([user(), assistant({ earlierChats })]);
+  assert.equal(await store.importConversations(wrap([user(), assistant({ earlierChats: [{ ...row, extra: "x" }] })])), 1);
+  const { id } = (await store.listConversations()).find((item) => item.title === "t");
+  assert.deepEqual((await store.loadConversation(id)).messages.find((message) => message.role === "assistant").earlierChats, [row]);
+  await store.deleteConversation(id);
+});
+
+test("a stamp is a whole number the server takes, whatever an old row holds", () => {
+  assert.deepEqual([{ savedAt: 5, createdAt: 3 }, { createdAt: 3 }, { savedAt: 1.5, createdAt: 3 }, { createdAt: -1 }, { createdAt: "3" }, {}].map(store.stampOf), [5, 3, 3, 0, 0, 0]);
 });
 
 test("rejects names of left-out files that are not at most ten short texts", async () => {

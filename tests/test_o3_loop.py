@@ -208,7 +208,7 @@ async def test_continue_keeps_the_text_when_every_call_was_rejected(core, caplog
 
 @pytest.mark.asyncio
 async def test_continue_on_the_last_step_answers_on_the_budget_path(core):
-    """A preamble on the last allowed step leaves the answer to the route."""
+    """A preamble on the last allowed step is no answer: one is written without tools."""
     for index in range(2):
         core["replies"].append(
             {
@@ -230,6 +230,8 @@ async def test_continue_on_the_last_step_answers_on_the_budget_path(core):
                 },
             }
         )
+    core["replies"].append({"message": {"content": "Cả hai trang nói vậy."}})
+    core["replies"][-1]["finish_reason"] = "stop"
     registry = Registry(core["executed"], names=("web.fetch",))
     result = await o3_loop(core["inference"], registry, max_steps=2).run(
         [
@@ -239,9 +241,9 @@ async def test_continue_on_the_last_step_answers_on_the_budget_path(core):
             }
         ]
     )
-    assert result.answer == "" and result.final_text is False
-    assert result.decision == "answer"
-    assert len(core["executed"]) == 2 and len(core["bodies"]) == 2
+    assert result.answer.startswith("Cả hai trang nói vậy.") and result.final_text
+    assert (result.decision, result.exit) == ("answer", "budget")
+    assert len(core["executed"]) == 2 and len(core["bodies"]) == 3
 
 
 @pytest.mark.asyncio
@@ -394,10 +396,9 @@ async def test_budget_exhaustion_with_a_completed_step_answers_from_results(core
 
 
 @pytest.mark.asyncio
-async def test_budget_exhaustion_without_any_completed_step_is_a_finite_failure(core):
+async def test_a_budget_of_refused_steps_leaves_the_answer_to_the_caller(core):
+    """Nothing completed and the last answer fails too: still no error for the user."""
     registry = Registry(core["executed"])
-    # A rejected step only: the call is refused as a repeat of nothing, so no step
-    # completes and the budget ends as a finite failure.
     core["replies"].append(
         {
             "finish_reason": "stop",
@@ -428,9 +429,9 @@ async def test_budget_exhaustion_without_any_completed_step_is_a_finite_failure(
             },
         }
     )
-    with pytest.raises(AgentError) as error:
-        await o3_loop(core["inference"], registry, max_steps=1).run(MESSAGES)
-    assert error.value.code == "agent_budget_exhausted"
+    result = await o3_loop(core["inference"], registry, max_steps=1).run(MESSAGES)
+    assert (result.answer, result.exit, result.final_text) == ("", "budget", False)
+    assert "đã dùng hết số bước" in result.closing("Hạn là ngày 15.")
 
 
 @pytest.mark.asyncio

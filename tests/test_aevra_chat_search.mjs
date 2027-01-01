@@ -87,10 +87,10 @@ test("nothing found, a failed store and one letter each end quietly", async () =
 });
 
 test("the browser is asked once to keep the chats, after a real save, whatever it answers", async () => {
-  // A database that only accepts writes; a fresh module, because the other one runs in memory.
+  // A database that holds nothing and accepts writes; a fresh module, because the other one runs in memory.
   const write = () => {
-    const transaction = { objectStore: () => ({ put() {} }) };
-    queueMicrotask(() => transaction.oncomplete?.());
+    const transaction = { objectStore: () => ({ put() {}, get() { const request = {}; queueMicrotask(() => request.onsuccess()); return request; } }) };
+    setTimeout(() => transaction.oncomplete?.(), 5);
     return transaction;
   };
   globalThis.indexedDB = { open() { const request = { result: { transaction: write } }; queueMicrotask(() => request.onsuccess()); return request; } };

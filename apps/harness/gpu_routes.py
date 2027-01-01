@@ -42,6 +42,12 @@ class GpuJobInput(Contract):
     eta_seconds: int = Field(ge=1, le=MAX_EXCLUSIVE_SECONDS)
 
 
+class GpuDecisionInput(ApprovalDecisionInput):
+    """The decision on a card, and whether the job begins now or once nobody uses Aevra."""
+
+    when: Literal["now", "quiet"] = "now"
+
+
 def gpu_jobs(request):
     """The composed job service, or 503 gpu_exclusive_disabled while video and music are off."""
     service = getattr(request.app.state, "gpu_jobs", None)
@@ -97,14 +103,24 @@ async def review_gpu_job(identifier: str, request: Request):
 
 
 @router.post("/gpu/jobs/{identifier}/decision")
-async def decide_gpu_job(
-    identifier: str, body: ApprovalDecisionInput, request: Request
-):
+async def decide_gpu_job(identifier: str, body: GpuDecisionInput, request: Request):
     """Approve (queue the job at once) or reject the card the owner reviewed."""
     owner, _ = await owner_service(request)
     return gpu_jobs(request).decide(
-        owner, job_id(identifier), body.decision, body.scope_digest, body.review_nonce
+        owner,
+        job_id(identifier),
+        body.decision,
+        body.scope_digest,
+        body.review_nonce,
+        body.when,
     )
+
+
+@router.post("/gpu/jobs/{identifier}/start")
+async def start_gpu_job(identifier: str, request: Request):
+    """Begin a job now that the owner approved for a quiet time."""
+    owner, _ = await owner_service(request)
+    return gpu_jobs(request).start_now(owner, job_id(identifier))
 
 
 @router.post("/gpu/jobs/{identifier}/cancel")

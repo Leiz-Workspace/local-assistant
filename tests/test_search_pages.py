@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from test_chat_tools import FakeFetcher, page, run, search_service, tools_for
 
+from apps.harness.gpu_turn import in_turn
 from apps.harness import search_pages
 from src.application.ports.search import SearchBatch, SearchHit
 from src.application.services.agent_loop import next_catalog_o3, with_unsearched
@@ -308,3 +309,21 @@ async def test_a_site_that_keeps_refusing_is_left_alone_for_an_hour(monkeypatch)
     assert len(asked) == 6
     search_pages.REFUSED.note("https://closed.vn/e", False)
     assert not search_pages.REFUSED.closed("https://closed.vn/e")
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_waits_for_its_turn_loses_no_time(monkeypatch):
+    lock = asyncio.Lock()
+    await lock.acquire()
+    asyncio.get_running_loop().call_later(0.1, lock.release)
+
+    class Queued:
+        """A fetcher that is used by one turn at a time."""
+
+        async def fetch(self, url):
+            async with in_turn(lock, 5):
+                return page(LONG)
+
+    monkeypatch.setattr(search_pages, "PAGE_SECONDS", 0.05)
+    blocks = await search_pages.opened_pages(Queued(), [hit()], "q", TODAY, left=0.05)
+    assert list(blocks) == [0]

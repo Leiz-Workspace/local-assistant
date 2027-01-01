@@ -22,6 +22,7 @@ import httpx
 from apps.api.services.files import file_io
 from apps.api.services.llama_gateway import GatewayError
 from apps.harness import document_tools
+from apps.harness.core_pool import stopped_clocks, working
 from apps.harness.document_tools import CreationFailure
 from apps.harness.inference import IncompleteCompletion
 from src.application.ports.inference import InferenceFailure
@@ -57,6 +58,8 @@ LOGGER = logging.getLogger(__name__)
 TOOL = "doc.edit_docx"
 PLAN_SECONDS = 150
 SANDBOX_SECONDS = 45
+# The rewrite waits longer for an extraction slot than a read does: its plan is written already.
+REWRITE_WAIT_SECONDS = 60
 # As large as the app keeps, with the links and chart data of the user's file (ADR-202 D13).
 RULES = {"max_file_bytes": MAX_KEPT_BYTES, "reading": True}
 RECEIPT_CHANGES = 40
@@ -240,10 +243,10 @@ def rewrite_source(store, owner, kind, row, payload):
     return content, after
 
 
-async def sandboxed(tools, function, *arguments):
-    """Run one sandbox phase of the edit, which already holds the single extraction slot."""
+async def sandboxed(tools, function, *arguments, wait=None):
+    """Run one sandbox phase of the edit while it holds an extraction slot."""
     try:
-        async with asyncio.timeout(SANDBOX_SECONDS):
+        async with extraction_slot(tools, wait), asyncio.timeout(SANDBOX_SECONDS):
             return await file_io(function, *arguments)
     except TimeoutError:
         raise CreationFailure("edit_timeout") from None
@@ -252,20 +255,21 @@ async def sandboxed(tools, function, *arguments):
 
 
 @contextlib.asynccontextmanager
-async def extraction_slot(tools):
-    """Hold the single extraction slot from the first read to the rewrite; a busy slot refuses at once.
+async def extraction_slot(tools, wait=None):
+    """Hold one of the few extraction slots for one sandbox phase, never while CORE plans.
 
-    Like /read, this tool holds the CORE admission and the extraction route takes the slot
-    before it, so waiting here could deadlock with a vision extraction. Holding it across the
-    plan call means a preview or extraction started meanwhile answers busy at once, instead
-    of this edit failing with edit_busy after the plan was written.
+    A plan can take minutes, and everybody's uploads and file reads need these slots. Without
+    ``wait`` the wait is as short as that of /read. It does not count as time of the tool,
+    whose own steps need all of it.
     """
     from apps.harness.attachments import upload_slot
+    from apps.harness.chat_tools import take_slot
 
     slot = upload_slot(tools.app)
-    if slot.locked():
+    with stopped_clocks():
+        taken = await take_slot(slot, wait)
+    if not taken:
         raise CreationFailure("edit_busy")
-    await slot.acquire()
     try:
         yield
     finally:
@@ -313,7 +317,7 @@ async def write_plan(tools, owner, call, request, evidence):
     if not wants_east_asian((request, document_tools.user_text(call.messages), *known)):
         schema = without_east_asian(schema)
     try:
-        async with asyncio.timeout(PLAN_SECONDS):
+        async with working(PLAN_SECONDS):
             raw, report = await inference.plan(
                 planner_messages(call, request),
                 schema=schema,
@@ -390,7 +394,7 @@ def receipt(source, row, changes, payload, shown, truncated, view, first):
 async def plan_and_rewrite(
     tools, owner, call, store, kind, source, request, first, last
 ):
-    """Read the source, ask for the plan and rewrite a copy, all under the held extraction slot."""
+    """Read the source, ask for the plan and rewrite a copy; only the two sandbox phases hold a slot."""
     view = await sandboxed(tools, read_source, store, owner, kind, source)
     listing, offered, shown, truncated = edit_listing(view, first, last)
     if not shown and first > 1:
@@ -417,7 +421,14 @@ async def plan_and_rewrite(
         )
         raise CreationFailure(error.code) from None
     content, after = await sandboxed(
-        tools, rewrite_source, store, owner, kind, source, payload
+        tools,
+        rewrite_source,
+        store,
+        owner,
+        kind,
+        source,
+        payload,
+        wait=REWRITE_WAIT_SECONDS,
     )
     try:
         check_rewrite(view, after, payload)
@@ -450,10 +461,9 @@ async def edit_document(tools, owner, call, run_id):
         raise CreationFailure("edit_type_unsupported")
     if source["size"] > MAX_KEPT_BYTES:
         raise CreationFailure("edit_too_large")
-    async with extraction_slot(tools):
-        content, view, payload, changes, shown, truncated = await plan_and_rewrite(
-            tools, owner, call, store, kind, source, request, first, last
-        )
+    content, view, payload, changes, shown, truncated = await plan_and_rewrite(
+        tools, owner, call, store, kind, source, request, first, last
+    )
     row = await document_tools.finish_output(
         tools,
         owner,

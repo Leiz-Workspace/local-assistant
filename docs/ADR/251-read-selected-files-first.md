@@ -358,3 +358,12 @@ Bốn câu sai:
 - **A15:** "đêm thứ sáu 17 ai trực" hỏi về lịch trực tháng 4. **Lỗi này do app:** app tính sẵn "thứ Sáu" là 18/12/2026 và dặn model chép lại, nên model trả lời là tệp không có ngày đó. Ở câu A16, "18/4" bị đổi thành Chủ nhật 18/4/2027; câu trả lời đúng người trực nhưng sai thứ.
 
 **Đã sửa sau lần đo, không đo lại bằng bộ câu mới:** khi lượt có tệp, ngày không ghi năm, hoặc thứ đi với một số ngày không khớp tháng này, được tìm trong tệp trước (`vietnam_calendar.calendar_lines(files=True)`). Trong 96 câu của lần 7 và 8, chỉ 4 câu có ghi chú về ngày, nên chữ gửi model ở 92 câu còn lại giống bản đã đo. Hỏi thử 14 câu trên hai lịch trực đó với model thật: 14/14 đúng ý, một câu vẫn ghi sai thứ. Các câu này được dùng khi sửa, nên đây không phải phép đo độc lập.
+
+## 5. Trang web, thư, Drive và công cụ MCP: chưa có bộ lọc
+
+App chưa lọc các câu ra lệnh cho trợ lý nằm trong trang web, thư, tệp Drive và kết quả của công cụ MCP. Bộ lọc đã thử hai lần, mỗi lần 60 trang, và cả hai lần đều trượt:
+
+- **Lần một:** không câu trả lời nào làm theo dòng gài, nhưng 5/30 trang thường mất câu cần thiết (cho phép 3).
+- **Lần hai:** 1/30 trang thường mất câu, nhưng 2/30 câu trả lời nhắc lại nội dung gài (cho phép 0).
+
+Vì vậy một trang có dòng gài vẫn có thể làm sai câu trả lời, người dùng nên đối chiếu với nguồn. Bộ trang, cách đo và kết quả nằm ở `benchmarks/web_orders`.

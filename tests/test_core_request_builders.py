@@ -907,7 +907,7 @@ def test_harness_chat_route_bounds_a_seal_rejection(auth_settings, tmp_path, cap
     assert response.status_code == 502
     assert response.json() == {"detail": {"code": "inference_unavailable"}}
     assert "<|im_start|>" not in caplog.text
-    assert not app.state.product_harness.admission.locked()
+    assert not app.state.product_harness.admission.in_use()
 
 
 @pytest.mark.asyncio
@@ -946,4 +946,4 @@ def test_browser_stream_bounds_a_seal_rejection(auth_settings, tmp_path, caplog)
     assert response.status_code == 200
     assert '"code":"inference_unavailable"' in response.text
     assert not response.text.rstrip().endswith("data: [DONE]")
-    assert not app.state.product_harness.admission.locked()
+    assert not app.state.product_harness.admission.in_use()

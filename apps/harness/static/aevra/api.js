@@ -1,5 +1,7 @@
 /** Same-origin API client: session recovery, error codes and the chat stream reader. */
 import { CONNECTOR_ERRORS, SKILL_ERRORS } from "./codes.js";
+import { documentKind } from "./limits.js";
+import { sendInParts } from "./uploads.js";
 
 export const API = "/api/v1/harness";
 
@@ -58,16 +60,33 @@ export const ERRORS = {
   attachment_too_large: "Phần chữ của tệp đính kèm vượt giới hạn một lượt (64 KB mỗi tệp, 192 KB tổng).",
   earlier_files_too_large: "Các tệp của tin nhắn trước vượt 32 KB cho một lượt. Hãy tải lại trang rồi gửi lại.",
   earlier_files_invalid: "Máy chủ không đọc được các tệp của tin nhắn trước. Hãy tải lại trang rồi gửi lại.",
+  earlier_turns_invalid: "Máy chủ không đọc được các lượt hỏi cũ gửi kèm. Hãy tải lại trang rồi gửi lại.",
   invalid_upstream_event: "Model trả về dữ liệu không hợp lệ.",
   message_too_large: "Tin nhắn quá lớn cho một lượt.",
   strict_context_would_trim: "Chiến lược context Strict không cho cắt lịch sử; hãy đổi chiến lược hoặc bắt đầu chat mới.",
-  attachment_upload_too_large: "Tệp vượt giới hạn tải lên 50 MB.",
+  attachment_upload_too_large: "Tệp vượt giới hạn tải lên (thường là 50 MB; ghi âm và video 1 GB).",
+  media_too_long: "Tệp dài hơn mức Aevra nghe được (ghi âm 2 giờ, video 30 phút). Hãy cắt thành nhiều phần.",
+  media_unreadable: "Không đọc được tệp ghi âm hoặc video này. Hãy mở thử trên máy, hoặc lưu lại dạng MP3 hoặc MP4 rồi gửi.",
+  media_empty: "Tệp không có âm thanh và cũng không có hình.",
+  media_unavailable: "Máy chủ chưa bật phần nghe tệp ghi âm.",
+  media_keep_off: "Aevra cần giữ tệp để chép lời. Hãy bật giữ tệp trong Cài đặt.",
+  media_queue_full: "Đang có nhiều tệp ghi âm chờ xử lý. Hãy chờ xong bớt rồi gửi tiếp.",
+  media_disk_full: "Máy chủ gần hết chỗ trống nên chưa nhận được tệp này.",
+  pdf_too_large: "PDF vẫn lớn hơn 50 MB sau khi đã thu nhỏ ảnh. Hãy tách PDF thành nhiều phần.",
+  upload_not_found: "Lượt tải lên đã bị ngắt. Hãy gửi lại tệp.",
+  upload_offset_invalid: "Lượt tải lên đã bị ngắt. Hãy gửi lại tệp.",
+  upload_request_invalid: "Yêu cầu tải tệp lên không hợp lệ. Hãy tải lại trang rồi gửi lại tệp.",
+  upload_file_changed: "Tệp trên máy đã bị đổi hoặc không đọc được nữa. Hãy chọn lại tệp.",
+  file_password_needed: "Tệp có mật khẩu nên Aevra không mở được. Hãy bỏ mật khẩu rồi gửi lại.",
+  file_damaged: "Tệp bị hỏng hoặc không đúng định dạng nên Aevra không mở được. Hãy mở tệp trên máy, lưu lại rồi gửi lại.",
   attachment_spool_full: "Máy chủ không còn đủ chỗ trống trên đĩa để nhận tệp. Hãy giải phóng dung lượng rồi thử lại.",
-  attachment_type_unsupported: "Chỉ trích được PDF, ảnh PNG, JPG, WEBP, GIF, BMP, TIFF, AVIF, HEIC/HEIF, tệp Word, Excel, PowerPoint (DOCX, XLSX, PPTX) và tệp văn bản/code.",
+  storage_full: "Máy chủ hết chỗ lưu chữ của tệp. Hãy xóa bớt tệp đã gửi rồi gửi lại; nếu vẫn báo như vậy, hãy báo người quản lý máy chủ.",
+  page_store_unavailable: "Máy chủ chưa lưu được chữ của tệp này. Hãy thử lại sau.",
+  attachment_type_unsupported: "Aevra chưa đọc được loại tệp này. Đọc được PDF, ảnh, tệp Word, Excel, PowerPoint (cả bản cũ và OpenDocument), EPUB, email EML, ZIP, tệp văn bản/code, tệp ghi âm và video.",
   attachment_empty: "Tệp rỗng.",
-  attachment_pictures_only: "Tệp chỉ có hình, không có chữ. Aevra chưa đọc được hình trong tệp Word, Excel, PowerPoint. Hãy xuất tệp sang PDF hoặc gửi riêng từng hình.",
+  attachment_pictures_only: "Tệp chỉ có hình, không có chữ, và lúc này Aevra không đọc được các hình đó. Hãy xuất tệp sang PDF hoặc gửi riêng từng hình.",
   attachment_text_limit: "Một trang của tệp có quá nhiều chữ để đính kèm (tối đa 64 KB chữ mỗi tệp). Hãy chép phần cần hỏi thành văn bản ngắn hơn.",
-  attachment_busy: "Đang trích một tệp khác. Hãy chờ tệp đó xong rồi thử lại.",
+  attachment_busy: "Máy đang nhận nhiều tệp cùng lúc. Hãy thử lại sau ít phút.",
   attachments_unavailable: "Máy chủ chưa bật trích tệp (thiếu sandbox hoặc đã tắt).",
   vision_unavailable: "Model đang chạy không đọc được ảnh hoặc trang quét (profile chưa bật vision hoặc model không phản hồi).",
   vision_model_mismatch: "Model đang chạy không khớp profile nên Aevra không gửi ảnh cho nó.",
@@ -377,6 +396,9 @@ export const ERRORS = {
   output_too_large: "Tệp kết quả vượt giới hạn kích thước; tệp không được giữ.",
   pptx_unavailable: "Tạo PowerPoint chưa sẵn sàng trên máy chủ.",
   index_deferred: "Đang chờ máy rảnh để index.",
+  index_source_empty: "Tệp không có chữ nào để index.",
+  index_pages_unread: "Tệp là bản quét chưa đọc xong. Hãy index lại khi các trang đã được đọc.",
+  index_pages_unavailable: "Chưa lấy được chữ đã đọc từ trang quét; hãy thử lại sau.",
   index_token_limit: "Tệp quá dày chữ: kể cả đoạn nhỏ nhất vẫn vượt 512 token của model embedding, nên không index được.",
   index_chunk_limit: "Tệp quá dài và dày chữ: cắt đoạn đủ nhỏ cho model embedding thì vượt giới hạn 1000 đoạn, nên không index được.",
   index_token_preflight_failed: "Chưa đếm được token của tệp nên chưa index; hãy thử lại sau.",
@@ -647,11 +669,10 @@ export function reportRouteHint(body) {
 }
 
 /**
- * Upload one PDF or image to the extraction route as a raw body, with progress. The filename travels
- * percent-encoded in a header, never in the URL. Resolves with the extracted attachment; rejects with
- * ApiError, or an AbortError when the signal aborts.
+ * POST one raw body with its progress, which fetch does not tell. Resolves with the JSON answer; rejects with
+ * ApiError, or an AbortError when the signal aborts. The session is recovered as for other requests.
  */
-export function uploadAttachment(file, name, { signal, onProgress } = {}) {
+function postRaw(path, body, headers, { signal, onLoaded, onSent } = {}) {
   const attempt = (retry) => new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new DOMException("Upload aborted", "AbortError"));
@@ -660,15 +681,14 @@ export function uploadAttachment(file, name, { signal, onProgress } = {}) {
     const xhr = new globalThis.XMLHttpRequest();
     const abort = () => xhr.abort();
     const done = () => signal?.removeEventListener("abort", abort);
-    xhr.open("POST", `${API}/attachments/extract`);
+    xhr.open("POST", `${API}${path}`);
     xhr.responseType = "text";
     xhr.setRequestHeader("X-Harness-UI", "1");
-    xhr.setRequestHeader("X-Aevra-Filename", encodeURIComponent(name));
-    xhr.setRequestHeader("Content-Type", DOCUMENT_MEDIA.has(file.type) ? file.type : "application/octet-stream");
+    for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
     xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) onProgress?.({ phase: "upload", fraction: Math.min(1, event.loaded / event.total) });
+      if (event.lengthComputable && event.total > 0) onLoaded?.(event.loaded, event.total);
     };
-    xhr.upload.onload = () => onProgress?.({ phase: "extract", fraction: 1 });
+    xhr.upload.onload = () => onSent?.();
     xhr.onabort = () => {
       done();
       reject(new DOMException("Upload aborted", "AbortError"));
@@ -679,33 +699,70 @@ export function uploadAttachment(file, name, { signal, onProgress } = {}) {
     };
     xhr.onload = () => {
       done();
-      let body = null;
-      try { body = JSON.parse(xhr.responseText || "null"); } catch { body = null; }
+      let answer = null;
+      try { answer = JSON.parse(xhr.responseText || "null"); } catch { answer = null; }
       if (xhr.status === 401) {
         resolve({ retry: retry && !session.signedOut });
         return;
       }
-      if (xhr.status >= 200 && xhr.status < 300 && body && typeof body.content === "string") {
-        resolve({ body });
+      if (xhr.status >= 200 && xhr.status < 300 && answer) {
+        resolve({ answer });
         return;
       }
-      const detail = body?.detail;
-      reject(new ApiError((typeof detail === "string" ? detail : detail?.code) || body?.error?.code || "request_failed", xhr.status, detail?.reason));
+      const detail = answer?.detail;
+      reject(new ApiError((typeof detail === "string" ? detail : detail?.code) || answer?.error?.code || "request_failed", xhr.status, detail?.reason));
     };
     signal?.addEventListener("abort", abort, { once: true });
-    xhr.send(file);
+    xhr.send(body);
   });
   return attempt(true).then(async (outcome) => {
-    if (outcome.body) return outcome.body;
+    if (outcome.answer) return outcome.answer;
     // Same session recovery as fetch requests: bootstrap once, then retry the upload.
     const bootstrap = outcome.retry ? await bootstrapSession() : { ok: false, code: "" };
     if (bootstrap.ok) {
       const again = await attempt(false);
-      if (again.body) return again.body;
+      if (again.answer) return again.answer;
     }
     session.onRequired(sessionMessage(bootstrap.code));
     throw new ApiError("session_required", 401);
   });
+}
+
+/** The requests of one upload in parts, for uploads.js. */
+function partsClient(file, signal) {
+  return {
+    start: (body) => post("/uploads", { ...body, media: documentMedia(file) }, { signal }),
+    part: (id, offset, blob, onLoaded) => postRaw(`/uploads/${id}/${offset}`, blob, { "Content-Type": "application/octet-stream" }, { signal, onLoaded }),
+    received: (id) => api(`/uploads/${id}`, { cache: "no-store", signal }),
+    finish: (id) => post(`/uploads/${id}/finish`, {}, { signal, headers: { "X-Aevra-Pages": "background" } }),
+    // Sent after an abort too, and nobody waits for it: the server drops what is left by itself.
+    cancel: (id) => { remove(`/uploads/${id}`).catch(() => {}); },
+  };
+}
+
+/**
+ * Upload one file and resolve with the extracted attachment; rejects with ApiError, or an AbortError when the
+ * signal aborts. With `partBytes` (from /status) a recording, and any file larger than one part, goes up in
+ * parts; any other file goes as one raw body, its name percent-encoded in a header, never in the URL.
+ */
+export async function uploadAttachment(file, name, { signal, onProgress, partBytes = null, paused } = {}) {
+  let result;
+  if (partBytes && (file.size > partBytes || documentKind({ name, type: file.type }) === "media")) {
+    result = await sendInParts(file, name, partsClient(file, signal), { signal, onProgress, paused });
+  } else {
+    result = await postRaw("/attachments/extract", file, {
+      "X-Aevra-Filename": encodeURIComponent(name),
+      // Scanned pages are read after the reply; GET /files/{id}/pages says how far it is.
+      "X-Aevra-Pages": "background",
+      "Content-Type": documentMedia(file),
+    }, {
+      signal,
+      onLoaded: (loaded, total) => onProgress?.({ phase: "upload", fraction: Math.min(1, loaded / total) }),
+      onSent: () => onProgress?.({ phase: "extract", fraction: 1 }),
+    });
+  }
+  if (typeof result.content !== "string") throw new ApiError("request_failed", 200);
+  return result;
 }
 
 /**
@@ -740,6 +797,8 @@ const DOCUMENT_MEDIA = new Set([
   "text/markdown",
   "text/csv",
 ]);
+/** The media type the server is told: what the browser says when the server knows it. */
+const documentMedia = (file) => (DOCUMENT_MEDIA.has(file.type) ? file.type : "application/octet-stream");
 
 /**
  * Bounded plan lifecycle (P7 7.2). The capability gate lives at GET /plans/status; start and

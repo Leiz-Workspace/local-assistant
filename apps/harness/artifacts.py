@@ -10,6 +10,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from apps.api.services.files import file_io
+from apps.harness.page_jobs import pages_view
 from apps.harness.routes import ClosingStreamingResponse, HarnessRoute, owner_service
 from apps.harness.service import HarnessError
 from src.application.services.file_storage_policy import (
@@ -221,6 +222,31 @@ async def show_file(identifier: UUID, request: Request):
     except ArtifactStoreError as error:
         raise store_error(error) from None
     return JSONResponse(row, headers=NO_STORE)
+
+
+# What is known of a file that is still to be examined for the first time.
+NO_PAGES = dict(total=0, scanned=0, read=0, unreadable=0, over_limit=0)
+
+
+@router.get("/files/{identifier}/pages")
+async def file_pages(identifier: UUID, request: Request):
+    """Count what is read so far of one kept upload: scanned pages, pictures or a recording."""
+    owner, _ = await owner_service(request)
+    store = artifact_store(request)
+    try:
+        row = store.get(owner, identifier, "files")
+    except ArtifactStoreError as error:
+        raise store_error(error) from None
+    jobs = getattr(request.app.state, "page_jobs", None)
+    recordings = getattr(request.app.state, "recording_jobs", None)
+    # Asked before the record is looked for: the worker may add it in between.
+    wanted = jobs is not None and jobs.wanted(owner, row["id"])
+    view = await file_io(pages_view, store, jobs, owner, row, recordings)
+    if view is None and wanted:
+        view = dict(NO_PAGES, state="waiting")
+    if view is None:
+        raise HarnessError("file_pages_not_found", 404)
+    return JSONResponse(view, headers=NO_STORE)
 
 
 @router.delete("/files/{identifier}")

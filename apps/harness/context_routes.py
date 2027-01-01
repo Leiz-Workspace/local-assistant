@@ -1,8 +1,9 @@
 """Context usage and conversation compaction routes (ADR-208 §4.4).
 
 ``POST /context/usage`` accounts a draft request per category without admission,
-generation or any write. ``POST /context/compact`` streams one foreground summary v3 compaction on CORE:
-it holds the CORE slot (so it preempts background memory work like any chat), is cancelled
+generation or any write; a kept file nobody examined for scans is only queued for that.
+``POST /context/compact`` streams one foreground summary v3 compaction on CORE:
+it holds the CORE slot (so it preempts background work like any chat), is cancelled
 by a client disconnect and ends within COMPACT_SECONDS. Audit logs carry ids and counts
 only, never message or summary text.
 """
@@ -26,6 +27,7 @@ from apps.harness.routes import (
     ChatInput,
     ChatMessage,
     ClosingStreamingResponse,
+    never_silent,
     Contract,
     HarnessRoute,
     TurnTools,
@@ -147,7 +149,7 @@ def dry_archive(raw):
 
 async def account(body, owner, service, request):
     """Compose the draft exactly as the stream would and return (usage, count calls)."""
-    await ready_files(request, owner, body)
+    body = await ready_files(request, owner, body)
     options, _ = chat_options(body, owner, service, request)
     messages = [message.model_dump() for message in body.messages]
     probe = messages[-1]["role"] == "assistant"
@@ -312,7 +314,7 @@ async def context_compact(body: CompactInput, request: Request):
                 return
             try:
                 async with contextlib.aclosing(
-                    slot_frames(request, service.admission, ADMISSION_SECONDS)
+                    slot_frames(request, service.admission, ADMISSION_SECONDS, owner)
                 ) as waiting:
                     async for frame in waiting:
                         yield frame
@@ -382,8 +384,10 @@ async def context_compact(body: CompactInput, request: Request):
             yield error_frame("inference_unavailable")
         finally:
             if acquired:
-                service.admission.release()
+                service.admission.release(owner)
 
     return ClosingStreamingResponse(
-        events(), media_type="text/event-stream", headers=STREAM_HEADERS
+        never_silent(events(), service.admission),
+        media_type="text/event-stream",
+        headers=STREAM_HEADERS,
     )

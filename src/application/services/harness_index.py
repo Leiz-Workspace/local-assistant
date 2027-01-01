@@ -32,7 +32,14 @@ from src.application.services.ingestion_contract import (
     digest,
     plan_ingestion,
 )
+from src.application.services.page_text import (
+    READ,
+    SavedPages,
+    pack_numbers,
+    unpack_numbers,
+)
 from src.application.services.passage_guard import REPAIR_BYTES
+from src.infrastructure.page_store import PAGE_LIMIT, PageStoreError
 from src.infrastructure.qdrant_retrieval import QdrantRetrieval, search_options
 from src.infrastructure.qwen_query import QwenQueryEmbedding
 
@@ -87,9 +94,21 @@ PREFLIGHT_FAULTS = (
 def chunk_bytes(row):
     """Return the chunk size a journal row was indexed with, or None when it is not valid.
 
-    Rows written before the ladder have no size and were indexed with 2048 bytes.
+    Rows written before the ladder have no size and were indexed with 2048 bytes. A row built
+    from saved pages keeps its size in "pages" and 0 at the usual place: a release that knows
+    nothing of saved pages takes 0 for invalid and skips the row, where it would otherwise not
+    find the chunk and refuse the whole search.
     """
-    value = (row or {}).get("chunk_max_bytes", DEFAULT_CHUNK_BYTES)
+    row = row or {}
+    pages = row.get("pages")
+    if "pages" not in row:
+        value = row.get("chunk_max_bytes", DEFAULT_CHUNK_BYTES)
+    elif isinstance(pages, dict) and all(
+        isinstance(pages.get(key), str) for key in ("numbers", "digest")
+    ):
+        value = pages.get("max_bytes")
+    else:
+        value = None
     return value if type(value) is int and value in CHUNK_BYTES_LADDER else None
 
 
@@ -106,9 +125,11 @@ def _recorded_size(existing, row, binding):
     return None
 
 
-def document_text(stream, suffix):
+def document_text(stream, suffix, saved=None):
     """Extract a PDF's native text layer or an Office file's text through the sandboxed readers.
 
+    ``saved`` (SavedPages) replaces the text of the scanned pages it holds and adds that of
+    pictures; without it the text is what it was before pages were saved.
     The same verifier and readers as /read; nothing is parsed in this process. Returns the
     text and whether it was cut: text beyond MAX_INDEX_TEXT_BYTES is cut at a page boundary
     (PDF) or, like /read, after the last whole sheet or slide that fits with the next one cut
@@ -117,10 +138,12 @@ def document_text(stream, suffix):
     from apps.harness import office_text
     from apps.harness.attachments import OFFICE_READERS, SOURCE_POLICY
     from src.infrastructure.file_verifier import verify_file
+    from src.infrastructure.office_first_part import long_file_passes, read_view
 
-    sections = None
+    sections, part = None, False
     try:
-        verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
+        with long_file_passes(suffix):
+            verify_file(stream, f"source.{suffix}", policy=SOURCE_POLICY, reading=True)
         stream.seek(0)
         if suffix == "pdf":
             from src.infrastructure.pdf_extractor import (
@@ -139,7 +162,12 @@ def document_text(stream, suffix):
             )
         else:
             reader, render = OFFICE_READERS[suffix]
-            sections = list(render(reader(stream)))
+            view = read_view(reader, stream, suffix)
+            sections, part = list(render(view)), bool(office_text.part_note(view))
+            if saved is not None:
+                from apps.harness.page_content import with_pictures
+
+                sections = with_pictures(suffix, sections, saved)
     except StoragePolicyError as error:
         raise HarnessIndexError(error.code, error.status_code) from None
     except HarnessIndexError:
@@ -152,11 +180,13 @@ def document_text(stream, suffix):
         )
         if truncated:
             LOGGER.warning("harness_index_text_cut suffix=%s", suffix)
-        return text, truncated
+        return text, truncated or part
     kept, used = [], 0
     truncated = bool(pages) and pages[-1]["page_number"] < count
     for page in pages:
         body = page["text"].strip()
+        if saved is not None and saved.state(page["page_number"]) == READ:
+            body = saved.page(page["page_number"], body).text
         if not body:
             continue
         block = f"Trang {page['page_number']}\n{body}"
@@ -805,13 +835,26 @@ class HarnessRetrievalService:
                     # A row with an unknown chunk size cannot rebuild its chunk ids.
                     LOGGER.warning("harness_retrieval_chunk_size_invalid")
                     continue
+                if "pages" in row:
+                    source = {**source, "pages": row["pages"]}
                 # Off the event loop; with a host slot, a first PDF/Office extraction takes it.
-                view = await self.index._view(
-                    owner,
-                    source,
-                    StoragePolicyError("retrieval_busy", 429),
-                    max_bytes=size,
-                )
+                try:
+                    view = await self.index._view(
+                        owner,
+                        source,
+                        StoragePolicyError("retrieval_busy", 429),
+                        max_bytes=size,
+                    )
+                except HarnessIndexError as error:
+                    # The page text is not what was indexed, or cannot be read now; the other
+                    # files are still searched.
+                    if error.code == "index_pages_changed":
+                        await self.index.mark_pages_changed(row)
+                    elif error.code == "index_pages_unavailable":
+                        LOGGER.warning("harness_retrieval_pages_unavailable")
+                    else:
+                        raise
+                    continue
                 position = next(
                     (
                         number
@@ -884,6 +927,9 @@ class HarnessIndexService:
         # index() and retrieval build views in worker threads under separate locks.
         self._texts = OrderedDict()
         self._texts_lock = threading.Lock()
+        # Whether a file whose pages are all settled has read ones, by owner, digest and
+        # creation time of its record (_pages_added).
+        self._settled = {}
         # The process-wide extraction slot (attachments.upload_slot) shared with /read, or
         # None when the host does not pass it (extraction then runs outside the slot).
         self._slot = slot
@@ -922,7 +968,49 @@ class HarnessIndexService:
             view = self._journal_view = self.journal_store.view(binding)
         return view
 
+    def _pages_added(self, row):
+        """Whether all scanned pages of a file were read after its typed text was indexed.
+
+        ``status`` asks this for every row, so a file still being read costs two small files:
+        pages are read in order, and the last one tells.
+        """
+        pages = getattr(self.store, "pages", None)
+        owner, sha256 = row.get("owner_id"), row.get("source_sha256")
+        if pages is None or "pages" in row or not isinstance(sha256, str):
+            return False
+        try:
+            record = pages.record(owner, sha256)
+            # A recording is indexed only when all of it is heard.
+            if record is None or "seconds" in record:
+                return False
+            # Figures on typed pages are read only when somebody asks.
+            alone = [item["n"] for item in record["items"] if item["why"] != "figure"]
+            if not alone:
+                return False
+            key = (owner, sha256, record["created"])
+            if key not in self._settled:
+                last = alone[:PAGE_LIMIT][-1]
+                if not pages.texts(owner, sha256, [last]):
+                    return False
+                saved = SavedPages.of(self.store, owner, sha256)
+                if saved is None or not saved.complete:
+                    return False
+                self._settled[key] = bool(saved.numbers(READ))
+            return self._settled[key]
+        except PageStoreError:
+            return False
+
     def _effective(self, row):
+        """The row as status reports it: see _bound, and stale once saved pages can be added.
+
+        Such a row (``pages_added``) is still searched until the file is indexed again.
+        """
+        row = self._bound(row)
+        if row.get("state") == "active" and self._pages_added(row):
+            return {**row, "state": "stale", "stale_reason": "pages_added"}
+        return row
+
+    def _bound(self, row):
         """Report an active row not proven to be embedded under the current binding as stale.
 
         A legacy row (written before rows recorded their binding) cannot be checked here, so
@@ -989,8 +1077,7 @@ class HarnessIndexService:
         return tuple(
             file_id
             for file_id in file_ids
-            if self._effective(journal.peek(owner, file_id) or {}).get("state")
-            == "active"
+            if self._bound(journal.peek(owner, file_id) or {}).get("state") == "active"
         )
 
     def retry_candidates(self):
@@ -1117,14 +1204,75 @@ class HarnessIndexService:
             "policy_snapshot": {"_storage_namespace": str(self.namespace_id)},
         }
 
+    def _pages_to_index(self, owner, row):
+        """What a journal row records of the saved pages it is built from, or None for no pages.
+
+        They count only once every page read by itself is settled, so a file is not indexed
+        again after each page. A recording sent again is heard again, so its row says which
+        transcript it was built from.
+        """
+        document = row["name"].rsplit(".", 1)[-1].lower() in DOCUMENT_TYPES
+        saved = SavedPages.of(self.store, owner, row["sha256"])
+        if saved is None or not saved.complete:
+            return None
+        if not saved.recording and not (document and saved.numbers(READ)):
+            return None
+        return {"numbers": pack_numbers(saved.numbers(READ)), "digest": saved.digest}
+
+    def _indexed_pages(self, owner, row):
+        """Exactly the saved pages a row was built from, or refuse with index_pages_changed.
+
+        Pages read since then are left out, so the row keeps its chunks. A page store that
+        does not answer says nothing of the row: index_pages_unavailable.
+        """
+        pages = getattr(self.store, "pages", None)
+        try:
+            if pages is None:
+                raise PageStoreError("page_store_unavailable")
+            record = pages.record(owner, row["sha256"])
+            texts = pages.texts(owner, row["sha256"])
+        except PageStoreError:
+            raise HarnessIndexError("index_pages_unavailable", 503) from None
+        if record is not None:
+            saved = SavedPages(record, texts)
+            # The text of a recording is its transcript as it is now, so all of it counts.
+            if not saved.recording:
+                try:
+                    numbers = unpack_numbers(
+                        row["pages"]["numbers"], saved.numbers(READ)
+                    )
+                except ValueError:
+                    numbers = []
+                saved = saved.only(numbers)
+            whole = saved.complete or not saved.recording
+            if whole and saved.digest == row["pages"]["digest"]:
+                return saved
+        raise HarnessIndexError("index_pages_changed", 409)
+
+    async def mark_pages_changed(self, row):
+        """Record that a row no longer matches the saved pages it was built from; never raises."""
+        LOGGER.warning("harness_index_pages_changed file_id=%s", row["file_id"])
+        changed = {
+            **row,
+            "state": "stale",
+            "stale_reason": "pages_changed",
+            "updated_at": _now(),
+        }
+        try:
+            await self.journal.put(changed, job_id=row.get("job_id"))
+        except HarnessIndexError as error:
+            LOGGER.warning("harness_index_mark_failed code=%s", error.code)
+
     def _extract(self, owner, row, suffix, *, sandboxed=True):
         """Return (text, processor, truncated) for one stored file, bounded and cached by digest.
 
+        A row with "pages" gives the text with exactly those saved pages.
         With sandboxed False a document that is not cached raises _CacheMiss instead of
         running its extraction, because the caller does not hold the extraction slot.
         """
         file_id = _file_uuid(row["id"])
-        key = (owner, file_id, row["sha256"])
+        pages = row.get("pages")
+        key = (owner, file_id, row["sha256"], *([pages["digest"]] if pages else []))
         with self._texts_lock:
             cached = self._texts.get(key)
             if cached is not None:
@@ -1132,17 +1280,34 @@ class HarnessIndexService:
                 return cached
         if not sandboxed and suffix in DOCUMENT_TYPES:
             raise _CacheMiss()
+        saved = self._indexed_pages(owner, row) if pages else None
+        if suffix == "txt" and saved is None:
+            heard = SavedPages.of(self.store, owner, row["sha256"])
+            if heard is not None and heard.recording and not heard.complete:
+                # Its transcript still grows; it is queued again when all of it is there.
+                raise HarnessIndexError("index_pages_unread", 409)
         _, stream = self.store.open(owner, file_id, "files")
         with stream:
             if suffix in TEXT_TYPES:
                 raw = stream.read(MAX_INDEX_TEXT_BYTES + 1)
                 if len(raw) > MAX_INDEX_TEXT_BYTES:
                     raise HarnessIndexError("index_source_too_large", 413)
-                result = raw.decode("utf-8", "replace"), "harness-text-v1", False
+                processor = "harness-text-v1"
+                if saved is not None:
+                    processor = f"harness-recording-v1:{pages['digest'][:12]}"
+                result = raw.decode("utf-8", "replace"), processor, False
+            elif saved is not None:
+                text, truncated = document_text(stream, suffix, saved)
+                processor = f"harness-{suffix}-pages-v1:{pages['digest'][:12]}"
+                result = text, processor, truncated
             else:
                 text, truncated = document_text(stream, suffix)
                 result = text, f"harness-{suffix}-v1", truncated
         if not result[0].strip():
+            known = SavedPages.of(self.store, owner, row["sha256"])
+            if known is not None and not known.complete:
+                # Not empty: its scanned pages or pictures are still to be read.
+                raise HarnessIndexError("index_pages_unread", 409)
             raise HarnessIndexError("index_source_empty", 422)
         with self._texts_lock:
             self._texts[key] = result
@@ -1201,10 +1366,13 @@ class HarnessIndexService:
     async def _view(self, owner, row, busy, *, max_bytes=DEFAULT_CHUNK_BYTES):
         """Build a view off the event loop; an uncached extraction holds the shared slot.
 
-        The slot is taken without waiting and a held slot raises ``busy``: retrieval runs
-        under the chat admission, and a vision extraction holds the slot while it waits for
-        that admission, so waiting here could deadlock. A cached view never touches the slot.
+        A slot that is still held after a short wait raises ``busy``: the page worker gives it
+        back after each page, but retrieval runs under the chat admission, and a vision
+        extraction may hold the slot while it waits for that admission. A cached view never
+        touches the slot.
         """
+        from apps.harness.chat_tools import take_slot
+
         if self._slot is None:
             return await asyncio.to_thread(self._make_view, owner, row, max_bytes)
         try:
@@ -1214,9 +1382,8 @@ class HarnessIndexService:
         except _CacheMiss:
             pass
         slot = self._slot
-        if slot.locked():
+        if not await take_slot(slot):
             raise busy
-        await slot.acquire()
         try:
             task = asyncio.ensure_future(
                 asyncio.to_thread(self._make_view, owner, row, max_bytes)
@@ -1357,6 +1524,10 @@ class HarnessIndexService:
         """
         binding = self._binding()
         existing = await self.journal.get(owner, file_id)
+        if getattr(self.store, "pages", None) is not None:
+            pages = await asyncio.to_thread(self._pages_to_index, owner, row)
+            if pages is not None:
+                row = {**row, "pages": pages}
         sized = self._sized(owner, file_id, existing, row, binding)
         for size in self._ladder(sized, row, binding):
             try:
@@ -1409,6 +1580,10 @@ class HarnessIndexService:
             "chunks": len(plan.points),
             "chunk_max_bytes": size,
         }
+        if "pages" in row:
+            queued["pages"] = {**row["pages"], "max_bytes": size}
+            # See chunk_bytes: a release without saved pages must skip this row.
+            queued["chunk_max_bytes"] = 0
         if getattr(view, "truncated", False):
             # The source text passed MAX_INDEX_TEXT_BYTES; only its start is searchable.
             queued["text_truncated"] = True

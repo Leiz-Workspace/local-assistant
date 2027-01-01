@@ -39,14 +39,17 @@ globalThis.confirm = () => false;
 export function newDevice() {
   const stores = { conversations: new Map(), messages: new Map(), compact: new Map(), projects: new Map() };
   const device = { stores, fail: () => false, delay: 0 };
-  const answer = (value) => {
-    const request = { result: undefined };
-    later(() => { request.result = value; request.onsuccess?.(); }, 0);
-    return request;
-  };
   const transaction = (names, mode = "readonly") => {
     const list = [].concat(names);
     const writes = [];
+    // As in a browser, a transaction lives on while a request of it has not been answered.
+    let asked = 0;
+    const answer = (value) => {
+      const request = { result: undefined };
+      asked += 1;
+      later(() => { request.result = value; request.onsuccess?.(); later(() => { asked -= 1; }, 0); }, 0);
+      return request;
+    };
     let error = null;
     let over = false;
     const tx = { abort() { over = true; tx.error = new Error("AbortError"); later(() => tx.onabort?.(), 0); } };
@@ -71,8 +74,9 @@ export function newDevice() {
         index: () => ({ getAll: (key) => answer([...rows.values()].filter((row) => row.convId === key).map((row) => structuredClone(row))) }),
       };
     };
-    later(() => {
+    const finish = () => {
       if (over) return;
+      if (asked) return void later(finish, 1);
       if (error) {
         tx.error = error;
         tx.onerror?.();
@@ -80,7 +84,8 @@ export function newDevice() {
       }
       writes.forEach((write) => write());
       tx.oncomplete?.();
-    }, mode === "readwrite" ? 3 + device.delay : 3);
+    };
+    later(finish, mode === "readwrite" ? 3 + device.delay : 3);
     return tx;
   };
   device.open = () => {

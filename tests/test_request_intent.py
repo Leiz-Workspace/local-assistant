@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from apps.harness import request_intent, routes
+from apps.harness.service import PreemptibleAdmission
 from src.application.services.creation_intent import named_documents
 from src.application.ports.inference import InferenceFailure
 
@@ -185,7 +186,7 @@ def test_the_music_question_differs_from_the_plain_one_in_its_two_places():
 
 def request_for(monkeypatch, reader, available=True, talk=False):
     """A request whose app has a clip maker, and the service that reads messages."""
-    service = SimpleNamespace(inference=reader, admission=asyncio.Lock())
+    service = SimpleNamespace(inference=reader, admission=PreemptibleAdmission())
 
     async def owner_service(request):
         return "owner", service
@@ -411,3 +412,20 @@ async def test_a_message_behind_a_question_may_be_a_request_of_its_own():
     # A word or two is always the reply.
     await routes.note_own_request(request, service, turns("cột cuối"))
     assert reader.asked == 1
+
+
+@pytest.mark.parametrize(
+    "reply, wants",
+    [('{"wants": "make_picture"}', True), ('{"wants": "other"}', False), ("x", None)],
+)
+@pytest.mark.asyncio
+async def test_a_word_for_drawing_is_asked_about(reply, wants):
+    class Inference:
+        async def plan(self, messages, schema, **limits):
+            assert "Hạn nộp bản vẽ" in messages[0]["content"]
+            return reply, None
+
+    found = await request_intent.wants_picture(
+        Inference(), "Hạn nộp bản vẽ là khi nào?"
+    )
+    assert found is wants

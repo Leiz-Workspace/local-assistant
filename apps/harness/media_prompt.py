@@ -22,6 +22,7 @@ import stat
 import time
 from pathlib import Path
 
+from apps.harness import core_pool
 from apps.harness.generation import CURRENT_JOB, screening
 from apps.harness.media_review import INPUT_REVIEW_SECONDS, INPUT_SCREEN_SECONDS
 from src.application.ports.media_generation import VIDEO_SHOT_SECONDS, GenerationError
@@ -216,8 +217,9 @@ class MediaPromptTranslator:
         if plan is None:
             raise MediaPromptError("media_prompt_failed")
         now = self.clock() if self.clock is not None else None
+        await core_pool.room(self.inference, core_pool.WRITING_TOKENS)
         try:
-            async with asyncio.timeout(PROMPT_SECONDS):
+            async with core_pool.working(PROMPT_SECONDS):
                 raw, _ = await plan(messages, schema=SCHEMA, now=now)
         except asyncio.CancelledError:
             raise

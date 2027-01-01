@@ -30,7 +30,7 @@ export const STATE_TEXT = Object.freeze({
   created: "Đang chờ tới lượt…",
   preparing: "Đang kiểm tra mô tả…",
   awaiting_approval: "Chờ bạn duyệt để bắt đầu tạo video.",
-  waiting_gpu: "Đã duyệt. Đang chờ tới lượt dùng GPU…",
+  waiting_gpu: "Đã duyệt. Đang chờ tới lượt dùng GPU, hoặc chờ lúc không ai dùng nếu bạn đã chọn vậy…",
   running: "Đang tạo video. Chat tạm dừng tới khi xong.",
   reviewing: "Đang kiểm tra video trước khi lưu…",
   publishing: "Đang lưu video…",

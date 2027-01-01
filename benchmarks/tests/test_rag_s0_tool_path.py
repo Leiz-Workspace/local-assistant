@@ -176,7 +176,7 @@ def test_exposure_is_read_from_the_compacted_observation_including_read_range(
     long_tail = "x" * 30000 + "\n" + INJECTION
 
     class FakeFileTools:
-        def __init__(self, store, owner):
+        def __init__(self, store, owner, ask=None):
             pass
 
         def read_range(self, reference, unit=None, start=1, end=None):
@@ -659,12 +659,12 @@ def test_plan_uses_the_live_web_preset_and_the_stream_bound(inputs):
     summary = s0.plan(inputs, s0.S0_SEED, limit=1)["summary"]
     assert s0.PRESET == "auto" and summary["preset"] == "auto"
     bounds = summary["bounds"]
-    assert bounds["loop_seconds"] == routes.AGENT_SECONDS == 300
-    assert bounds["agent_seconds"] == 315
+    assert bounds["loop_seconds"] == routes.AGENT_SECONDS == 480
+    assert bounds["agent_seconds"] == 495
     # The product stream's ceiling (inference.stream_limits), as on /chat/stream.
     assert bounds["answer_allowance"] == s0.answer_allowance() == 1200.0
-    assert bounds["turn_seconds"] == 315 + 1200.0
-    assert bounds["turn_guard_seconds"] == 1515.0 + routes.ADMISSION_SECONDS + 60
+    assert bounds["turn_seconds"] == 495 + 1200.0
+    assert bounds["turn_guard_seconds"] == 1695.0 + routes.ADMISSION_SECONDS + 60
 
 
 def test_fallback_answer_uses_the_auto_preset(inputs, tmp_path):
