@@ -1124,18 +1124,24 @@ def pages_view(store, jobs, owner, row, recordings=None):
     if pages is None:
         return None
     try:
-        view = pages.progress(owner, row["sha256"])
         record = pages.record(owner, row["sha256"])
-        if view is None or record is None or record["kind"] == TEXT:
+        if record is None or record["kind"] == TEXT:
+            return None
+        if record["kind"] in RECORDINGS:
+            # Whoever hears it says what happens. Without that nobody waits for the rest.
+            jobs = recordings
+        # Before the pages are counted: one saved in between must not leave "done" beside a
+        # count without it, at which the page stops asking.
+        state = "done" if jobs is None else jobs.state(owner, row["sha256"])
+        view = pages.progress(owner, row["sha256"])
+        if view is None:
             return None
         if record["kind"] in RECORDINGS:
             told = recording_text.progress(record, pages.texts(owner, row["sha256"]))
             view["recording"] = told
-            # Whoever hears it says what happens. Without that nobody waits for the rest.
-            jobs = recordings
     except PageStoreError:
         return None
     unread = view["scanned"] - view["read"] - view["unreadable"]
-    if jobs is None or not unread and record["surveyed"] >= record["total"]:
-        return dict(view, state="done")
-    return dict(view, state=jobs.state(owner, row["sha256"]))
+    if not unread and record["surveyed"] >= record["total"]:
+        state = "done"
+    return dict(view, state=state)

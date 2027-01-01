@@ -407,17 +407,19 @@ def test_pdfs_with_actions_and_attachments_open_and_carry_none_of_them():
 
 @ghostscript
 def test_a_pdf_that_only_forbids_changes_opens_and_a_password_is_named(tmp_path):
-    plain = tmp_path / "a.pdf"
-    plain.write_bytes(saved(small_pdf()))
     for user, revision in (("", 3), ("mo", 3)):
         locked = tmp_path / f"{user or 'none'}.pdf"
-        subprocess.run(
+        # AppArmor lets Ghostscript write under /tmp and nowhere near the files of CI.
+        made = subprocess.run(
             ["gs", "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=pdfwrite"]
             + ["-sOwnerPassword=chu", f"-sUserPassword={user}"]
-            + [f"-dEncryptionR={revision}", "-dKeyLength=128"]
-            + [f"-sOutputFile={locked}", str(plain)],
+            + [f"-dEncryptionR={revision}", "-dKeyLength=128", "-sOutputFile=-", "-"],
+            input=saved(small_pdf()),
+            stdout=subprocess.PIPE,
+            env={**os.environ, "TMPDIR": "/tmp"},
             check=True,
         )
+        locked.write_bytes(made.stdout)
         if user:
             assert code_of(locked.read_bytes(), "a.pdf") == "file_password_needed"
             with opened(locked.read_bytes()) as source:

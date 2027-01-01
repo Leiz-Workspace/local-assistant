@@ -1084,6 +1084,28 @@ async def test_a_survey_that_keeps_failing_leaves_the_known_pages(
     assert pages_view(world.artifacts, jobs, file[0], file[2])["state"] == "done"
 
 
+async def test_a_page_saved_while_it_is_counted_is_not_lost(world, monkeypatch):
+    """CI 2027-01-01: five of six pages were counted, then "done" was said of all six."""
+    owner, sha256, row = world.add("a", 1)
+    pages = world.artifacts.pages
+    count = pages.progress
+
+    def counted_then_saved(*args):
+        view = count(*args)
+        pages.save_page(owner, sha256, dict(n=1, state="read", text="chữ"))
+        return view
+
+    def state(*args):
+        return "done" if pages.texts(owner, sha256) else "reading"
+
+    monkeypatch.setattr(pages, "progress", counted_then_saved)
+    jobs = SimpleNamespace(state=state)
+    first = pages_view(world.artifacts, jobs, owner, row)
+    assert (first["read"], first["state"]) == (0, "reading")
+    last = pages_view(world.artifacts, jobs, owner, row)
+    assert (last["read"], last["state"]) == (1, "done")
+
+
 async def test_a_file_without_a_record_is_opened_on_request(world, monkeypatch):
     monkeypatch.setattr(
         page_content,
