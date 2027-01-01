@@ -65,6 +65,16 @@ code, pre, .hash { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, m
 .conversation-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 8px 10px; text-align: left; cursor: pointer; color: var(--text); }
 .conversation-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-more { opacity: 0; }
+/* The arrow stands right behind the name; a click anywhere else on the row still opens the chat. */
+.has-branches { position: relative; }
+.has-branches .conversation-open { flex: 0 1 auto; padding-right: 2px; }
+.has-branches .conversation-open::after { content: ""; position: absolute; inset: 0; border-radius: 9px; }
+.has-branches .icon-button { position: relative; z-index: 1; flex: none; }
+.has-branches .row-more { margin-left: auto; }
+.branch-toggle { color: var(--muted); }
+.conversation-list .branches { margin-left: 14px; padding-left: 4px; border-left: 1px solid var(--line); }
+/* Branches of branches of branches keep their place, so that their names stay readable. */
+.branches .branches .branches { margin-left: 0; }
 .conversation:hover .row-more, .conversation.active .row-more, .row-more:focus-visible, .row-more[aria-expanded="true"] { opacity: 1; }
 .empty-list { padding: 8px 10px; font-size: 13px; }
 .tools { border-top: 1px solid var(--line); padding-top: 4px; }

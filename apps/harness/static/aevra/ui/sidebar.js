@@ -1,9 +1,12 @@
 /** Collapsible sidebar: projects, conversations, search, workspace tools, settings and session. */
 import { searchKey, titleMatches } from "../history.js";
 import { settings } from "../settings.js";
+import { chatTrees } from "../tree.js";
 import { MOD_KEY, h, icon, menu } from "./dom.js";
 
 const KEY = "aevra-sidebar";
+// The chats whose branches are folded away, on this device.
+const FOLDED = "aevra-folded-branches";
 // The text of the chats is searched after a short pause in typing, from this many characters.
 const TEXT_SEARCH_DELAY_MS = 250;
 const TEXT_SEARCH_CHARS = 2;
@@ -28,6 +31,10 @@ export function createSidebar(handlers) {
   let readTimer = 0;
   let model = { conversations: [], projects: [], activeId: null, panel: null, streamingIds: new Set() };
   let mobile = isMobile();
+  let folded = new Set();
+  try { folded = new Set([].concat(JSON.parse(localStorage.getItem(FOLDED)) ?? [])); } catch { /* unreadable counts as none */ }
+  // The open chat whose place in its tree was last unfolded.
+  let revealed = null;
 
   const toggleButton = h("button", { type: "button", class: "icon-button", on: { click: () => toggle() } }, icon("sidebar"));
   const logo = h("button", { type: "button", class: "brand", on: { click: () => {
@@ -146,7 +153,36 @@ export function createSidebar(handlers) {
     renderList();
   }
 
-  function row(conversation) {
+  function fold(ids, away) {
+    ids.forEach((id) => (away ? folded.add(id) : folded.delete(id)));
+    const known = new Set(model.conversations.map((conversation) => conversation.id));
+    folded = new Set([...folded].filter((id) => known.has(id)));
+    try { localStorage.setItem(FOLDED, JSON.stringify([...folded])); } catch { /* storage may be unavailable */ }
+  }
+
+  /** Unfold the chats above the open one when it was just opened; folding them again afterwards holds. */
+  function reveal() {
+    const chats = new Map(model.conversations.map((conversation) => [conversation.id, conversation]));
+    if (model.activeId === revealed || (model.activeId && !chats.has(model.activeId))) return;
+    revealed = model.activeId;
+    const above = new Set();
+    for (let id = chats.get(revealed)?.forkedFrom; chats.has(id) && !above.has(id); id = chats.get(id).forkedFrom) above.add(id);
+    if ([...above].some((id) => folded.has(id))) fold([...above], false);
+  }
+
+  /** A chat with the ones branched off it below. */
+  function treeRow({ conversation, branches }) {
+    if (!branches.length) return row(conversation);
+    const open = !folded.has(conversation.id);
+    const toggleBranches = h("button", { type: "button", class: "icon-button small branch-toggle", title: open ? "Thu gọn các nhánh" : `Hiện ${branches.length} nhánh`, "aria-label": `${branches.length} nhánh của ${conversation.title}`, "aria-expanded": String(open), on: { click: () => {
+      fold([conversation.id], open);
+      renderList();
+    } } }, icon(open ? "chevronDown" : "chevronRight"));
+    return h("li", { class: "conversation-tree" }, row(conversation, toggleBranches), open ? h("ul", { class: "branches", "aria-label": `Nhánh của ${conversation.title}` }, branches.map(treeRow)) : null);
+  }
+
+  /** The row of one chat: an item of the list, or the head of its tree when it has a `branchToggle`. */
+  function row(conversation, branchToggle = null) {
     const active = conversation.id === model.activeId && !model.panel;
     const streaming = model.streamingIds.has(conversation.id);
     const more = h("button", { type: "button", class: "icon-button small row-more", title: "Thao tác", "aria-label": `Thao tác với ${conversation.title}`, "aria-haspopup": "menu", on: { click: (event) => {
@@ -160,10 +196,11 @@ export function createSidebar(handlers) {
         { label: "Xóa", icon: "trash", danger: true, onSelect: () => handlers.onDelete(conversation) },
       ], { placement: "bottom" });
     } } }, icon("more"));
-    return h("li", { class: `conversation${active ? " active" : ""}`, dataset: { id: conversation.id } },
+    return h(branchToggle ? "div" : "li", { class: `conversation${active ? " active" : ""}${branchToggle ? " has-branches" : ""}`, dataset: { id: conversation.id } },
       h("button", { type: "button", class: "conversation-open", "aria-current": active ? "page" : null, title: conversation.title, on: { click: () => { handlers.onOpen(conversation.id); if (isMobile()) toggle(false); } } },
         streaming ? h("span", { class: "spinner", role: "img", "aria-label": "Đang trả lời" }) : null,
         h("span", { class: "conversation-title", text: conversation.title })),
+      branchToggle,
       streaming ? h("button", { type: "button", class: "icon-button small", title: "Dừng câu trả lời", "aria-label": `Dừng câu trả lời trong ${conversation.title}`, on: { click: (event) => { event.stopPropagation(); handlers.onStop(conversation.id); } } }, icon("stop")) : null,
       more);
   }
@@ -202,25 +239,27 @@ export function createSidebar(handlers) {
   function renderList() {
     renderProjects();
     const items = model.conversations.filter((conversation) => titleMatches(conversation.title, query));
-    const pinned = items.filter((conversation) => conversation.pinned);
-    const recent = items.filter((conversation) => !conversation.pinned);
+    // What a search finds stands on its own: the chat above it may not match.
+    const trees = searching && query ? items.map((conversation) => ({ conversation, branches: [] })) : chatTrees(items);
+    const pinned = trees.filter(({ conversation }) => conversation.pinned);
+    const recent = trees.filter(({ conversation }) => !conversation.pinned);
     const inText = query ? model.conversations.filter((conversation) => found.has(conversation.id) && !items.includes(conversation)) : [];
     const groups = [];
     if (searching && query) groups.push(h("p", { class: "nav-heading", text: items.length || inText.length ? "Kết quả tìm kiếm" : reading ? "Đang tìm trong nội dung…" : "Không tìm thấy hội thoại" }));
-    if (pinned.length) groups.push(h("p", { class: "nav-heading", text: "Đã ghim" }), h("ul", {}, pinned.map(row)));
-    if (recent.length) groups.push(h("p", { class: "nav-heading", text: searching && query ? "" : "Gần đây" }), h("ul", {}, recent.map(row)));
-    if (inText.length) groups.push(h("p", { class: "nav-heading", text: "Có trong nội dung" }), h("ul", {}, inText.map(row)));
+    if (pinned.length) groups.push(h("p", { class: "nav-heading", text: "Đã ghim" }), h("ul", {}, pinned.map(treeRow)));
+    if (recent.length) groups.push(h("p", { class: "nav-heading", text: searching && query ? "" : "Gần đây" }), h("ul", {}, recent.map(treeRow)));
+    if (inText.length) groups.push(h("p", { class: "nav-heading", text: "Có trong nội dung" }), h("ul", {}, inText.map((conversation) => row(conversation))));
     if (!model.conversations.length) groups.push(h("p", { class: "muted empty-list", text: "Chưa có hội thoại nào." }));
     const focusedRow = listHost.contains(document.activeElement) ? document.activeElement.closest(".conversation") : null;
     const focusedId = focusedRow?.dataset.id;
-    const focusedMore = document.activeElement?.classList.contains("row-more");
+    const focusedControl = ["row-more", "branch-toggle"].find((name) => document.activeElement?.classList.contains(name));
     const pendingMenu = pendingFocusId;
     listHost.replaceChildren(...groups);
     // Re-rendering replaces the rows; keep keyboard focus on the same conversation and control.
     const restoreId = focusedId || pendingMenu;
     if (restoreId) {
       const rowNode = [...listHost.querySelectorAll(".conversation")].find((item) => item.dataset.id === restoreId);
-      if (rowNode && (focusedId || document.activeElement === document.body)) rowNode.querySelector(focusedMore || pendingMenu ? ".row-more" : ".conversation-open")?.focus();
+      if (rowNode && (focusedId || document.activeElement === document.body)) (rowNode.querySelector(focusedControl ? `.${focusedControl}` : pendingMenu ? ".row-more" : ".conversation-open") || rowNode.querySelector(".conversation-open"))?.focus();
       pendingFocusId = null;
     }
     tools.forEach((button) => {
@@ -260,6 +299,7 @@ export function createSidebar(handlers) {
     apply,
     render(next) {
       model = { ...model, ...next };
+      reveal();
       renderList();
     },
     setStatus(text, tone = "ok") {

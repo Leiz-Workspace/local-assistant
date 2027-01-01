@@ -1,4 +1,4 @@
-/** Pure helpers for the branching message tree of one conversation. */
+/** Pure helpers for the branching message tree of one conversation, and for the chats branched off others. */
 
 export function addNode(nodes, node) {
   nodes.set(node.id, { ...node, children: [...(node.children || [])] });
@@ -71,4 +71,32 @@ export function removeSubtree(nodes, id) {
   }
   const remaining = roots(nodes);
   return { removed, next: remaining.length ? latestLeaf(nodes, remaining[remaining.length - 1]) : null };
+}
+
+/**
+ * The list of chats, newest first, as trees: a chat branched off another stands below it, unless it is pinned
+ * or the other is gone. A tree stands where its newest chat would.
+ */
+export function chatTrees(conversations) {
+  const trees = new Map(conversations.map((conversation) => [conversation.id, { conversation, branches: [] }]));
+  const above = ({ pinned, forkedFrom }) => (pinned ? undefined : trees.get(forkedFrom)?.conversation);
+  /** The chats above one, nearest first; null when they lead back to it, which only a damaged file can do. */
+  const line = (conversation) => {
+    const found = [];
+    for (let next = above(conversation); next && !found.includes(next); next = above(next)) {
+      if (next === conversation) return null;
+      found.push(next);
+    }
+    return found;
+  };
+  const lines = new Map(conversations.map((conversation) => [conversation.id, line(conversation)]));
+  const roots = new Set();
+  for (const conversation of conversations) {
+    const chats = lines.get(conversation.id);
+    if (chats?.length) trees.get(chats[0].id).branches.push(trees.get(conversation.id));
+    // The line of a chat ends at its root, or at the first one that leads back to itself.
+    const root = chats ? chats.find((chat) => !lines.get(chat.id)?.length) ?? conversation : conversation;
+    roots.add(trees.get(root.id));
+  }
+  return [...roots];
 }

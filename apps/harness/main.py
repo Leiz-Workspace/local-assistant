@@ -35,6 +35,7 @@ from apps.harness.connector_routes import (
 from apps.harness.context_routes import router as context_router
 from apps.harness.chat_records import ChatRecords
 from apps.harness.chat_routes import router as chat_store_router
+from apps.harness.chat_title import ChatTitles, router as title_router
 from apps.harness.chat_tools import ChatTools
 from apps.harness.clip_effects import ClipEffects
 from apps.harness.clip_music import ClipMusic
@@ -825,6 +826,9 @@ def compose(
                         measurement_root=gpu_broker.measurement_root(history_dir),
                     )
                     chat_records.start()
+                app.state.chat_titles = ChatTitles(
+                    product, measurement_root=gpu_broker.measurement_root(history_dir)
+                )
                 # code.run stays off unless ASSISTANT_CODE_RUN=1 (ADR-209 §7.7); the probe
                 # runs in the background and never blocks startup.
                 code_runner, code_probe = start_code_runner()
@@ -932,6 +936,7 @@ def compose(
                         app.state.chat_tools = None
                         app.state.artifact_store = None
                         app.state.chat_store = None
+                        app.state.chat_titles = None
                         app.state.memory_store = None
                         app.state.memory_jobs = None
                         app.state.instructions_store = None
@@ -983,6 +988,7 @@ def compose(
     app.include_router(memory_router)
     app.include_router(context_router)
     app.include_router(chat_store_router)
+    app.include_router(title_router)
     app.include_router(turn_router)
     app.include_router(memory_events_router)
     app.include_router(attachment_router)

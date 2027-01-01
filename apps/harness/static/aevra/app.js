@@ -7,8 +7,8 @@ import { chatBody, contextController, conversationArtifactIds, conversationFileI
 import { MAX_BYTES, byteSize, compactDigests } from "./history.js";
 import { MIGRATED_TOAST, WORKSPACE_GONE, WORKSPACE_REFUSALS, applyMemoryEvent, createFeedFollower, defaultSystemPrompt, isUuid, memoryClient, normalizeMemoryEvent, runMigration, setItemStatus, shouldFollowFeed, utf8Bytes, workspaceGate } from "./memory.js";
 import { classifyOmitted, composeSystemPrompt, evidenceLayout, MAX_PROJECT_INSTRUCTIONS_BYTES, mayHavePages, normalizePages, pagesText, recordingName, requestAttachment, shortenedFiles, unreadEarlierFiles } from "./limits.js";
-import { MAX_PROJECT_FILES } from "./store.js";
-import { withoutCommand } from "./ui/command_name.js";
+import { MAX_PROJECT_FILES, retitle } from "./store.js";
+import { MAX_TITLE, UNNAMED, branchTitle, isStandIn, titleFrom, titleRequest } from "./titles.js";
 import { activeModel, connectionText, profileBadge, profileName } from "./profile.js";
 import { renderMarkdown } from "./markdown.js";
 import { resumableSwitch, switchConfirm, switchFailureText, switchProgressText, waitForSwitch } from "./stack.js";
@@ -44,6 +44,8 @@ const state = {
   streams: new Map(),
   pending: new Set(),
   deleted: new Set(),
+  // Chats the model is asked to name now.
+  naming: new Set(),
   // Memory-card outcomes decided on this page, keyed [conversation, message, call], so a view
   // opened while an outcome was being written still shows and keeps it.
   outcomes: new Map(),
@@ -426,17 +428,12 @@ async function refreshConversations() {
   return read;
 }
 
-function titleFrom(text) {
-  const line = withoutCommand(text).split("\n").find((part) => part.trim()) || "Hội thoại mới";
-  return line.trim().slice(0, 60);
-}
-
 /** Store the conversation the "Chat mới" page describes; the page may be showing something else. */
 async function createConversation() {
   const now = Date.now();
   if (!stackProfile) throw new ApiError("profile_unknown", 409);
   // The old default system message is copied only until it reached the global AEVRA.md (ADR-207).
-  const conversation = { id: newId(), title: "Hội thoại mới", createdAt: now, updatedAt: now, currNode: null, pinned: false, preset: state.draftPreset || settings.preset, systemPrompt: state.draftSystemPrompt ?? defaultSystemPrompt(settings), profile: stackProfile };
+  const conversation = { id: newId(), title: UNNAMED, createdAt: now, updatedAt: now, currNode: null, pinned: false, preset: state.draftPreset || settings.preset, systemPrompt: state.draftSystemPrompt ?? defaultSystemPrompt(settings), profile: stackProfile };
   // A "Chat mới trong dự án" click stamps the project before the first message exists (P6.2).
   if (state.draftProjectId && state.projects.some((project) => project.id === state.draftProjectId)) conversation.projectId = state.draftProjectId;
   await saveConversation(conversation);
@@ -488,8 +485,35 @@ async function updateConversation(id, patch) {
 }
 
 async function renameConversation(conversation) {
-  const value = await promptDialog({ title: "Đổi tên hội thoại", label: "Tên hội thoại", value: conversation.title, maxLength: 120 });
-  if (value?.trim()) await updateConversation(conversation.id, { title: value.trim().slice(0, 120) });
+  const value = await promptDialog({ title: "Đổi tên hội thoại", label: "Tên hội thoại", value: conversation.title, maxLength: MAX_TITLE });
+  if (value?.trim()) await updateConversation(conversation.id, { title: value.trim().slice(0, MAX_TITLE) });
+}
+
+/**
+ * Have the running model, whichever stack serves it, name a chat that still goes by the first words of its
+ * question (ADR-261). Without an answer the words stay and the next answer asks again; a name typed or a chat
+ * deleted meanwhile wins.
+ */
+async function nameChat({ conversation, nodes }) {
+  const { id, title: words } = conversation;
+  if (state.naming.has(id) || state.deleted.has(id) || !isStandIn(conversation, nodes)) return;
+  const origin = state.conversations.find((item) => item.id === conversation.forkedFrom)?.title;
+  const body = titleRequest(conversation, nodes, origin);
+  if (!body) return;
+  state.naming.add(id);
+  try {
+    const { title: answer } = await post("/titles", body);
+    const named = typeof answer === "string" ? answer.trim().slice(0, MAX_TITLE) : "";
+    if (!named || state.deleted.has(id) || !await retitle(id, words, named)) return;
+    for (const copyOf of [state.active, state.streams.get(id)?.active, { conversation }]) {
+      if (copyOf?.conversation.id === id && copyOf.conversation.title === words) copyOf.conversation.title = named;
+    }
+    syncSoon();
+    await refreshConversations();
+    if (!state.sessionLost) renderHeader();
+  } catch { /* the first words stay until the next answer */ } finally {
+    state.naming.delete(id);
+  }
 }
 
 /** End the answer being written in a chat. Its row says so first; then the server, if it keeps the answer, is told. */
@@ -1301,6 +1325,7 @@ async function writeAnswer(active, assistantId, call) {
     if (state.active === active && !state.panel && !state.sessionLost) renderChat();
     else syncBusy();
     contextController.turnEnded();
+    if (nodes.get(assistantId)?.status === "done") nameChat(active);
     // Not measured at the start of a page that found this chat busy.
     if (turn.followed) learnTools();
     // Another unfinished answer of this chat comes next, also when the chat is not on the screen. One left to
@@ -1566,7 +1591,7 @@ function answerNode(convId, parent, createdAt = Date.now()) {
 async function storeTurn(active, rows, { title = null } = {}) {
   const { conversation, nodes } = active;
   const before = conversation.currNode;
-  const named = title && conversation.title === "Hội thoại mới" ? titleFrom(title) : null;
+  const named = title && conversation.title === UNNAMED ? titleFrom(title) : null;
   rows.forEach((row) => addNode(nodes, row));
   conversation.currNode = rows.at(-1).id;
   if (named) conversation.title = named;
@@ -1579,7 +1604,7 @@ async function storeTurn(active, rows, { title = null } = {}) {
       if (above) above.children = above.children.filter((child) => child !== id);
     }
     conversation.currNode = before;
-    if (named && conversation.title === named) conversation.title = "Hội thoại mới";
+    if (named && conversation.title === named) conversation.title = UNNAMED;
     throw error;
   }
   delete active.fresh;
@@ -2072,7 +2097,7 @@ async function forkFrom(id) {
   const draft = target?.role === "user" ? target.content : "";
   const path = target?.role === "user" ? pathTo(active.nodes, target.parent) : pathTo(active.nodes, id);
   const now = Date.now();
-  const conversation = { ...active.conversation, id: newId(), title: `Nhánh của ${active.conversation.title}`.slice(0, 120), createdAt: now, updatedAt: now, pinned: false, profile: stackProfile };
+  const conversation = { ...active.conversation, id: newId(), title: branchTitle(active.conversation.title), createdAt: now, updatedAt: now, pinned: false, profile: stackProfile };
   if (!path.length && !draft) return;
   const ids = new Map(path.map((message) => [message.id, newId()]));
   const messages = path.map((message, index) => ({ ...message, id: ids.get(message.id), convId: conversation.id, parent: index ? ids.get(path[index - 1].id) : null, children: index < path.length - 1 ? [ids.get(path[index + 1].id)] : [], status: message.status === "streaming" ? "stopped" : message.status, account: undefined }));

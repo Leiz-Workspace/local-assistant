@@ -10618,3 +10618,10 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 
 - **Bỏ:** nhóm "Thí nghiệm HAR-009: archive và summary cache" ở trang Context, và ô "Chính sách lịch sử" ở Cài đặt › Nâng cao (ADR-208 mục 17). Tự động tóm tắt đã thay chúng từ 10/12/2026.
 - **Giữ:** ô "Chiến lược context", nay có chú thích nói rõ mỗi lựa chọn bỏ bớt thứ gì. API, CLI và benchmark không đổi.
+
+## 2027-01-02 — Model tự đặt tên hội thoại; nhánh nằm dưới hội thoại gốc (ADR-261)
+
+- **Đặt tên:** sau câu trả lời đầu tiên, model đang chạy (core hoặc unrestricted) đặt tên theo nội dung. Tin nhắn của người luôn đi trước. Tên bạn tự đặt không bị thay; hội thoại cũ được đặt tên khi chat tiếp.
+- **Nhánh:** nằm thụt dưới hội thoại gốc, có mũi tên thu gọn. Nhánh tách từ trước cũng được xếp đúng.
+- **Đo trên unrestricted thật, 60 hội thoại:** 10/10 câu chỉ chào hỏi được để chưa đặt tên; 45/50 tên còn lại đạt. Lỗi còn lại: sót dấu ở câu gõ không dấu, và hai câu tiếng Anh ra tên tiếng Việt.
+- **Chưa làm:** chưa đo trên core, chưa nạp vào app chính.
