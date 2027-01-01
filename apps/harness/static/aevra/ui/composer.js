@@ -611,7 +611,7 @@ export function createComposer(handlers) {
   }
 
   function limit() {
-    return state.context?.input_limit || state.context?.context_size || 32000;
+    return state.context?.input_limit || state.context?.context_size || 32768;
   }
 
   function draftTokens() {
