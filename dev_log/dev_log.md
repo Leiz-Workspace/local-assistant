@@ -10643,5 +10643,8 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
   - Bước xét ảnh kết quả gắn cứng với CORE nên sẽ chặn mọi clip.
   - Trang quét có dòng chấm chấm làm model viết dấu chấm tới hết giới hạn.
   - Ngưỡng của bộ lọc lệnh gài chỉ đúng với CORE, nên model mới bỏ nhầm nhiều đoạn bình thường.
-- **Chưa thử bằng một lượt thật với UNRESTRICTED:** giọng nói, tạo ảnh, nhạc, video, Google.
+  - Đổi model giữa lượt thì lệnh gài đã bị bỏ có thể quay lại. Nay một lượt giữ ngưỡng của model bắt đầu nó.
+  - Lần đọc lại một trang bị kẹt mà hỏng vì model bận thì các trang sau cũng bị bỏ. Nay chỉ trang đó báo lỗi.
+- **Nạp:** PR #422 (`2457bde8`), app chính chạy từ 04:32 với core để thử, rồi từ 04:36 với unrestricted. Thử trên web đều chạy: core tạo tệp Word, unrestricted sửa chính tệp đó, tìm web, vẽ hai ảnh (105 và 63 giây).
+- **Chưa thử bằng một lượt thật với UNRESTRICTED:** giọng nói, sửa ảnh, nhạc, video, Google.
 - **PR #418** (bỏ HAR-009 khỏi web) chạy trong app chính từ 01:45 ngày 2027-01-02.
