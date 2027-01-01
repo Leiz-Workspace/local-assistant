@@ -1,6 +1,6 @@
 # ADR-261: Model tự đặt tên hội thoại, nhánh nằm dưới hội thoại gốc
 
-- Trạng thái: chạy trên app chính từ 2027-01-02 03:44 (PR #419); đã đo trên unrestricted, chưa đo trên core
+- Trạng thái: chạy trên app chính từ 2027-01-02 03:44 (PR #419); đã đo trên core và unrestricted
 - Ngày: 2027-01-02
 - Liên quan: ADR-203, ADR-255, ADR-258, ADR-260; `docs/AEVRA_WEB_UI_SPEC.md`
 
@@ -30,21 +30,25 @@ Mỗi nhánh đã lưu `forkedFrom` từ trước, nên nhánh cũ cũng đượ
 
 ## 4. Đo
 
-60 hội thoại ngắn, gọi model unrestricted thật qua đúng mã của app, ngày 2027-01-02, mỗi lúc một câu:
+60 hội thoại ngắn, gọi model thật qua đúng mã của app, ngày 2027-01-02, mỗi lúc một câu. Hai model dùng chung một bộ câu và một câu lệnh, mỗi model chạy một lượt:
 
-| Loại | Đạt |
-|---|---|
-| Chỉ chào, cảm ơn, gọi thử, hỏi "bạn là ai": để chưa đặt tên | 10/10 |
-| Có nội dung: tên đúng, đủ dấu, đúng thứ tiếng | 45/50 |
-| Trong đó, 12 câu chỉ dùng sau khi đã chốt câu lệnh (1 câu chỉ chào) | 11/12 |
+| Loại | core | unrestricted |
+|---|---|---|
+| Chỉ chào, cảm ơn, gọi thử, hỏi "bạn là ai": để chưa đặt tên | 10/10 | 10/10 |
+| Có nội dung: tên đúng, đủ dấu, đúng thứ tiếng | 45/50 | 45/50 |
+| Trong 60 câu trên, 12 câu chỉ dùng sau khi đã chốt câu lệnh (1 câu chỉ chào) | 10/12 | 11/12 |
+| Thời gian đặt một tên: thường / lâu nhất | 0,7 / 1,1 giây | 0,9 / 3,7 giây |
 
-Năm tên chưa đạt: ba câu gõ không dấu còn sót một chữ ("Gia thuê nhà", "vo nước", "Thu tục"), hai câu tiếng Anh ra tên tiếng Việt (một câu là nhánh của hội thoại tên tiếng Việt). Một lần đặt tên mất khoảng 0,9 giây, lâu nhất 3,7 giây.
+Tên chưa đạt:
 
-Người viết chấm bằng mắt. Câu trả lời trong bộ đo là câu soạn sẵn, không phải của model.
+- **Câu gõ không dấu:** core 2 tên ("Thu tục", "vỡ nước" thay cho "vô nước"), unrestricted 3 tên ("Gia thuê nhà", "vo nước", "Thu tục").
+- **Câu tiếng Anh ra tên tiếng Việt:** core 3 trên 5 câu, unrestricted 2 trên 5. Ở cả hai model, một trong số đó là nhánh của hội thoại tên tiếng Việt.
+
+Người viết chấm bằng mắt. Câu trả lời trong bộ đo là câu soạn sẵn, không phải của model. Câu lệnh được chỉnh trên unrestricted. Lượt đo unrestricted chạy khi phiên khác cũng dùng model, nên không so được thời gian giữa hai model.
 
 ## 5. Giới hạn
 
-- Chưa đo trên core: app đang chạy unrestricted, và đổi model làm ngắt việc của phiên khác. Mã dùng chung cho cả hai.
+- Câu hỏi tiếng Anh hay ra tên tiếng Việt, nhất là trên core.
 - Hội thoại chỉ có clip (`/video`) giữ mấy chữ đầu cho tới câu trả lời bằng chữ đầu tiên.
 - Trang của dự án vẫn liệt kê phẳng.
 - CLI không lưu hội thoại nên không có tên.
