@@ -381,7 +381,10 @@ def test_a_logo_of_the_slide_layout_is_not_listed():
 
 @needs_bwrap
 @pytest.mark.parametrize(
-    "suffix, data", [("docx", word()), ("pptx", deck([])), ("xlsx", book({"S": []}))]
+    "suffix, data",
+    [("docx", word()), ("pptx", deck([])), ("xlsx", book({"S": []}))],
+    # The files hold the time; workers of one run must find tests of the same names.
+    ids=["docx", "pptx", "xlsx"],
 )
 def test_a_file_without_pictures_gives_an_empty_list(suffix, data):
     assert listed(data, suffix) == ([], 0)
@@ -620,6 +623,7 @@ def test_a_cell_picture_that_cannot_be_placed_is_unreadable_and_spoils_nothing()
         ("pptx", deck([RED], [GREEN, BLUE])),
         ("xlsx", book({"A": [("B2", RED)], "B": [("B2", GREEN), ("B9", BLUE)]})),
     ],
+    ids=["docx", "pptx", "xlsx"],
 )
 def test_the_numbered_picture_is_rendered_as_a_page(suffix, data):
     with held(data) as source:

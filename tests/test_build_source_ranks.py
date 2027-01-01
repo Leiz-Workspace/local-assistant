@@ -44,6 +44,8 @@ def test_best_domains_and_every_vietnamese_one_are_kept(tmp_path):
         (gzip.compress(b"1\t2\n"), "source_ranks_row_invalid"),
         (gzip.compress(b"x" * 9000), "source_ranks_line_too_long"),
     ],
+    # Compressed data holds the time; workers of one run must find tests of the same names.
+    ids=["incomplete", "row", "long line"],
 )
 def test_a_bad_file_leaves_the_old_table(tmp_path, raw, code):
     output = tmp_path / "ranks.sqlite"
