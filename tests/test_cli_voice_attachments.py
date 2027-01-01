@@ -394,6 +394,7 @@ def test_prepare_wait_is_bounded(harness, monkeypatch, tmp_path, capsys):
     "after, code, exit_code",
     [
         (dict(IDLE, error="dependency_failed"), "voice_dependency_failed", 6),
+        (dict(IDLE, error="memory_low"), "voice_memory_low", 6),
         (dict(IDLE, released="idle"), "voice_released_idle", 5),
         (dict(IDLE, error="retirement_unverified"), "voice_retirement_unverified", 6),
         (dict(IDLE, error="PRIVATE_TEXT"), "voice_dependency_failed", 6),

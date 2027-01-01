@@ -48,6 +48,7 @@ export const VOICE_TEXT = {
   invalid_input: "Dữ liệu giọng nói không hợp lệ.",
   invalid_result: "Bộ giọng nói trả về kết quả không hợp lệ.",
   dependency_failed: "Không nạp hoặc chạy được bộ giọng nói local. Kiểm tra tài nguyên máy rồi thử lại.",
+  memory_low: "Máy đang thiếu RAM trống (giọng nói cần khoảng 14 GiB trống để khởi động). Đợi việc nặng khác trên máy xong rồi thử lại.",
   retirement_unverified: "Giọng nói không tắt sạch nên bị khóa; cần khởi động lại stack.",
   cancelled: "Đã hủy thao tác giọng nói.",
   audio_failed: "Không phát được âm thanh trên thiết bị này.",

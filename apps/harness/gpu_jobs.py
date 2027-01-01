@@ -111,10 +111,10 @@ def approval_text(job_kind, eta_seconds, job_id, note=""):
     return (
         f"Tác vụ GPU độc quyền: {LABELS[job_kind]}.\n"
         f"Mã tác vụ: {job_id}.\n"
-        f"Trong lúc chạy, CORE (chat và giọng nói) tạm dừng khoảng "
+        f"Trong lúc chạy, model (chat và giọng nói) tạm dừng khoảng "
         f"{downtime_minutes(eta_seconds)} phút: tối đa {eta_seconds} giây cho tác vụ (quá hạn "
-        "này máy chủ dừng tác vụ) cộng thời gian khởi động lại CORE.\n"
-        "Aevra không trả lời chat trong thời gian đó. CORE tự chạy lại khi tác vụ xong, "
+        "này máy chủ dừng tác vụ) cộng thời gian khởi động lại model.\n"
+        "Aevra không trả lời chat trong thời gian đó. Model tự chạy lại khi tác vụ xong, "
         "lỗi hoặc bị hủy." + (f"\n{note}" if note else "")
     )
 

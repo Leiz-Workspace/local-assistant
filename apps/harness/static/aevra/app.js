@@ -962,7 +962,7 @@ async function keepAnswer(active, assistant) {
 
 const notKept = ({ conversation }) => `Không lưu được câu trả lời trong "${conversation.title}" trên thiết bị này; hãy sao chép nó trước khi rời trang.`;
 
-const CORE_ANSWER_WAITING = "CORE đang tạm dừng cho tác vụ GPU; câu trả lời sẽ tự chạy khi CORE chạy lại.";
+const CORE_ANSWER_WAITING = "Model đang tạm dừng cho tác vụ GPU; câu trả lời sẽ tự chạy khi model chạy lại.";
 // How often a server that says "paused" while its GPU state says "running" is asked again.
 const CORE_PAUSED_TRIES = 5;
 
@@ -2742,7 +2742,7 @@ function reviewJob(job) {
 function cancelJob(job) {
   return gpuAction(job, async () => {
     await cancelGpuJob(gpuClient, job);
-    announce("Đã gửi yêu cầu hủy; CORE sẽ chạy lại khi worker dừng.");
+    announce("Đã gửi yêu cầu hủy; model sẽ chạy lại khi worker dừng.");
   });
 }
 

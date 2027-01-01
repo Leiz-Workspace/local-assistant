@@ -38,7 +38,12 @@ from src.infrastructure.voice.resources import (
     rss_bytes,
 )
 from src.infrastructure.voice import resources as original
-from src.infrastructure.voice.ipc import ASR_FREE_VRAM, IPCWorker, Monitor
+from src.infrastructure.voice.ipc import (
+    ASR_FREE_VRAM,
+    MIN_AVAILABLE_RAM,
+    IPCWorker,
+    Monitor,
+)
 
 LOGGER = logging.getLogger(__name__)
 RAM_LIMIT = 64 * 1024**2
@@ -245,8 +250,8 @@ class NativeRuntime:
             except Exception:
                 self.startup_error = "core_not_ready"
                 raise
-        if mem_available() < 14 * 1024**3:
-            raise VoiceError("dependency_failed")
+        if mem_available() < MIN_AVAILABLE_RAM:
+            raise VoiceError("memory_low")
         self.temp = tempfile.TemporaryDirectory(prefix="main-voice-", dir="/dev/shm")
         self.root = Path(self.temp.name)
         for name in ("inputs", "views"):

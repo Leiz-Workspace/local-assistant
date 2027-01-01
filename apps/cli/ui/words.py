@@ -18,7 +18,7 @@ REASONS = {
     "history_unavailable": "Lịch sử run tạm thời không khả dụng.",
     "harness_unavailable": "Harness chưa sẵn sàng.",
     "auth_unavailable": "Máy chủ không đọc được file principals (kiểm tra AEVRA_PRINCIPALS_FILE, quyền 0600 và uid của container).",
-    "core_paused": "CORE đang tạm dừng để nhường GPU cho một tác vụ tạo ảnh/video. Hãy thử lại sau khi tác vụ xong.",
+    "core_paused": "Model đang tạm dừng để nhường GPU cho một tác vụ tạo ảnh/video. Hãy thử lại sau khi tác vụ xong.",
     "attachment_too_large": "Phần chữ của tệp đính kèm vượt giới hạn một lượt (64 KB mỗi tệp, 192 KB tổng).",
     "message_too_large": "Tin nhắn quá lớn cho một lượt.",
     "attachment_upload_too_large": "Tệp vượt giới hạn tải lên (thường là 50 MB; ghi âm và video 1 GB).",

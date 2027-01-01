@@ -48,6 +48,7 @@ STATUS_BY_CODE = {
     "timeout": 504,
     "invalid_result": 502,
     "dependency_failed": 503,
+    "memory_low": 503,
 }
 PRIVATE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 

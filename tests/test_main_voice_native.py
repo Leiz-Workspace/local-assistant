@@ -252,7 +252,7 @@ async def test_start_without_core_skips_borrowed_core_verification(
     value.settings.verify = lambda: verified.append("artifacts")
     monkeypatch.setattr(native.tempfile, "gettempdir", lambda: "/dev/shm")
     monkeypatch.setattr(native, "mem_available", lambda: 0)
-    with pytest.raises(VoiceError, match="dependency_failed"):
+    with pytest.raises(VoiceError, match="memory_low"):
         await value.start()
     assert verified == ["artifacts"] and not value.core_verified
     assert value.startup_error is None

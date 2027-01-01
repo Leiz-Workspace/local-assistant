@@ -98,7 +98,7 @@ export const PANEL_ERRORS = Object.freeze({
   video_request_invalid: "Yêu cầu video nằm ngoài khung đã đo (chỉ 832×480 hoặc 480×832, 16 khung/giây, mỗi cảnh quay tối đa 5 giây, tối đa 1 ảnh khung đầu).",
   video_shots_failed: "Chưa chia được mô tả thành các cảnh quay nên chưa có gì được tạo. Hãy thử lại, mô tả rõ hơn, hoặc chọn 5 giây.",
   video_picture_too_long: "Video bắt đầu từ ảnh chỉ dài tối đa 5 giây; hãy chọn độ dài ngắn hơn hoặc bỏ ảnh mở đầu.",
-  video_exclusive_required: "Tạo video cần gần trọn GPU: CORE vẫn đang chiếm VRAM nên chưa chạy; cần một cửa sổ GPU độc quyền.",
+  video_exclusive_required: "Tạo video cần gần trọn GPU: model vẫn đang chiếm VRAM nên chưa chạy; cần một cửa sổ GPU độc quyền.",
   video_memory_insufficient: "Máy chủ không đủ RAM trống để tạo video lúc này.",
   video_disk_insufficient: "Ổ đĩa còn quá ít chỗ trống (dưới mức sàn 42 GiB cộng dung lượng khung hình) nên không tạo video.",
   video_workdir_unavailable: "Thư mục làm việc của job media không an toàn hoặc không tạo được (ASSISTANT_MEDIA_JOB_DIR) nên không tạo video.",

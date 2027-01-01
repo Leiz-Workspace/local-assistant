@@ -74,6 +74,17 @@ App riêng chạy mã mới, 8 việc: tạo Word rồi đổi giờ trong tệp
 
 Trên app chính sau khi nạp (`2457bde8`, 2027-01-02): CORE tạo một tệp Word, chuyển model, rồi UNRESTRICTED sửa giờ trong chính tệp đó ở cùng hội thoại. Tìm web ra kết quả có nguồn. Hai ảnh vẽ xong trong 105 và 63 giây; trước thay đổi này một ảnh mất 37–56 giây, có lần quá giờ ở 147 giây. Trong lúc đo, máy còn chạy CI.
 
+Thử tiếp với UNRESTRICTED trên app chính cùng ngày:
+
+- **Giọng nói:** nạp lần đầu 29 giây; đọc một câu 1,6–2,4 giây; nghe lại một câu 0,5–0,7 giây. Hai câu đọc ra rồi nghe lại: một câu đúng hết, một câu mất chữ "B" trong "khu nhà B bảy". Nút đọc to trên trang chạy được. Chưa thử với micro thật.
+- **Nhạc:** bài 60 giây có lời tiếng Việt, xong trong 52 giây.
+- **Video:** clip 5 giây có tiếng động, đúng cảnh được yêu cầu. Model dừng 4 phút 21 giây rồi tự chạy lại đúng UNRESTRICTED. Cả hai bước xét an toàn đều cho qua.
+
+Hai lỗi lộ ra, đã sửa:
+
+- Thẻ duyệt và các thông báo tạm dừng gọi model đang chạy là "CORE" dù đó là UNRESTRICTED. Nay chúng ghi "model".
+- Giọng nói cần 14 GiB RAM trống mới khởi động (ADR-201). Khi CI chiếm RAM, nó chỉ báo không nạp được. Nay có mã riêng `memory_low` và câu nói rõ là thiếu RAM. Mức 14 GiB được giữ nguyên.
+
 ## 5. Tài nguyên, chuyển đổi, quay lại
 
 - **Tài nguyên:** tệp model 7,4 GB và phần đọc ảnh 0,9 GB, đã có sẵn trên máy. `llama-server` dùng 8.598 MiB VRAM với ngữ cảnh 32K.
@@ -85,4 +96,4 @@ Trên app chính sau khi nạp (`2457bde8`, 2027-01-02): CORE tạo một tệp 
 - UNRESTRICTED là bản đã bỏ phần lớn lời từ chối. Nó trả lời những câu CORE từ chối; người dùng tự chịu trách nhiệm với nội dung đó.
 - Bước xét ảnh kết quả chưa được đo với ảnh có hại. Chỉ mới đo rằng nó không chặn nhầm ảnh vô hại: 28 ảnh, mỗi ảnh xét hai lượt (như clip và như ảnh sửa), không lượt nào bị chặn.
 - Chất lượng lập trình và ngữ cảnh dài chưa được so riêng.
-- Chưa thử giọng nói, sửa ảnh, nhạc, video và Google với UNRESTRICTED bằng một lượt thật.
+- Chưa thử sửa ảnh, clip có lời thoại và Google với UNRESTRICTED bằng một lượt thật.
