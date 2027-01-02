@@ -376,7 +376,8 @@ async def test_without_the_header_a_closed_page_ends_its_turn_as_before(live):
     live.hold = "step-1"
     async with live.app():
         page = live.ask(account=None)
-        await until(lambda: "step-1" in live.asked)
+        # The model can be asked before the first line has reached the page.
+        await until(lambda: "step-1" in live.asked and page.shown)
         assert page.shown[0][0] != "turn" and live.on_disk() == []
         await page.close()
         assert live.state.product_harness.admission.taken == 0
