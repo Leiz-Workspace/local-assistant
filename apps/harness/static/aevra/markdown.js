@@ -13,6 +13,26 @@ const MAX_DEPTH = 6;
 
 const LINK = /\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)(?:[^\s()]|\([^\s()]*\))+)\)/g;
 
+// A web address written as it is, or between "<" and ">"; the text is already escaped. It ends at a
+// space, a quote, a bracket of a tag, or the "**" or "~~" that closes the emphasis around it.
+const ADDRESS = /(?<![\p{L}\p{N}_/])(&lt;)?(https?:\/\/(?=[\p{L}\p{N}])(?:(?!&(?:lt|gt|quot);|\*\*|~~)[^\s\uE000\uE001“”‘’«»，。；、（）])+)(&gt;)?/giu;
+const ADDRESS_END = /(?:&#39;|(?<!&amp);|[.,:!?*_~…])$/;
+const PAIRS = { ")": "(", "]": "[" };
+
+/** The address without the punctuation of the sentence around it; a bracket it opened itself stays. */
+function trimAddress(found) {
+  let url = found;
+  const extra = Object.fromEntries(Object.entries(PAIRS).map(([close, open]) => [close, found.split(close).length - found.split(open).length]));
+  for (;;) {
+    const last = url.at(-1);
+    if (extra[last] > 0) {
+      extra[last] -= 1;
+      url = url.slice(0, -1);
+    } else if (ADDRESS_END.test(url.slice(-6))) url = url.slice(0, url.endsWith("&#39;") ? -5 : -1);
+    else return url;
+  }
+}
+
 // An image that points at a file name or a made-up address (bieu-do.png, sandbox:/mnt/data/a.png):
 // it cannot load, and the real picture is on the result card, so only its description is shown.
 const FILE_IMAGE = /!\[([^\]\n]*)\]\((?!https?:\/\/)[^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)/g;
@@ -21,10 +41,15 @@ function emphasis(escaped) {
   // Links are lifted out first so emphasis can never rewrite inside an href.
   const links = [];
   const text = escaped.replace(//g, "").replace(LINK, (_, label, url) => {
-    links.push([label, url]);
+    links.push([styles(label), url]);
     return `${links.length - 1}`;
+  }).replace(ADDRESS, (_, open, found, close) => {
+    const url = trimAddress(found);
+    const rest = found.slice(url.length);
+    links.push([url, url]);
+    return `${open && close ? "" : open ?? ""}${links.length - 1}${rest}${open && close ? "" : close ?? ""}`;
   });
-  return styles(text).replace(/(\d+)/g, (_, index) => `<a href="${links[index][1]}" target="_blank" rel="noopener noreferrer">${styles(links[index][0])}</a>`);
+  return styles(text).replace(/(\d+)/g, (_, index) => `<a href="${links[index][1]}" target="_blank" rel="noopener noreferrer">${links[index][0]}</a>`);
 }
 
 function styles(escaped) {

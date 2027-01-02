@@ -10723,6 +10723,13 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Test:** mọi test có liên quan, 10.852 đạt, 5 bỏ qua.
 - **Chưa làm:** chưa nạp vào app chính, chưa đo trên core.
 
+## 2027-01-02 — Địa chỉ web viết trần trong câu trả lời bấm được
+
+- **Lỗi:** mục "Tài liệu tham khảo" in địa chỉ web thành chữ thường. Trang chỉ nhận liên kết viết theo kiểu `[chữ](địa chỉ)`, còn model hay viết địa chỉ trần.
+- **Sửa:** `markdown.js` biến địa chỉ `http://` và `https://` viết trần thành liên kết, mở ở thẻ mới. Dấu câu và ngày tháng đứng cạnh không dính vào liên kết; địa chỉ trong đoạn code giữ nguyên là chữ.
+- **Test:** các tệp `tests/test_aevra_*.mjs`, `tests/test_sweep_*.mjs` và `tests/test_does_not_forget.mjs`: 1.107 đạt. Xem trên trình duyệt bằng trang thử với đúng bốn nguồn bị báo lỗi: cả bốn là liên kết.
+- **Nạp:** chép riêng `markdown.js` vào app chính ngày 2027-01-02, không khởi động lại; app ở cổng 7090 đã trả ra bản mới.
+
 ## 2027-01-02 — Trang Artifacts thay cho Runs / Jobs
 
 - **Lý do:** ô "Tạo run" không gửi kèm công cụ đọc tệp và bắt dán UUID của workspace. Thử trên web với unrestricted, câu ví dụ ghi sẵn trên ô ("Giải thích cấu trúc module apps/harness") ra một cấu trúc giả định, không đúng với mã. Chủ dự án chọn bỏ cả trang và thay bằng trang xem tệp.
