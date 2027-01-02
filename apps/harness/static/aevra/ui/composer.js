@@ -10,7 +10,7 @@ import { openContextPopover } from "./context_popover.js";
 import { contextController, withTools } from "../context.js";
 import { formatBytes, h, icon, menu, popover, promptDialog, toast } from "./dom.js";
 import { loadModels, loadSwitch } from "./status_views.js";
-import { activeModel, modelNote, profileName } from "../profile.js";
+import { activeModel, modelNote, modelPill, profileName } from "../profile.js";
 import { UNKNOWN_SWITCH, canSwitch } from "../stack.js";
 import { videoSlashCommand, videoWish } from "../video_job.js";
 import { joinDictation, voiceOffNote } from "../voice/voice.js";
@@ -137,7 +137,7 @@ function ring(percent, level) {
 export function createComposer(handlers) {
   // held: {plain, early} while the draft was sent but has to wait (a file is being read, CORE is paused); it
   // stays in the box until it goes. early: not for the end of a recording. paused: the note of the box while CORE is paused.
-  const state = { attachments: [], skill: null, held: null, paused: null, busy: false, readOnly: null, context: null, usage: null, completionTokens: 0, models: null, historyTokens: 0, documents: null, tools: null, video: null };
+  const state = { attachments: [], skill: null, held: null, paused: null, busy: false, readOnly: null, status: null, context: null, usage: null, completionTokens: 0, models: null, historyTokens: 0, documents: null, tools: null, video: null };
   // Pre-router: the suggestions for the current draft, the last non-empty ones (reported when the
   // message is sent) and the suggestion set the owner dismissed.
   const route = { current: { rules: [], suggestions: [] }, shown: null, dismissed: "", timer: 0, video: null };
@@ -151,6 +151,9 @@ export function createComposer(handlers) {
   let draftKey = null;
   // How the chip of a sent file looked, for a message that comes back.
   const chipLooks = new WeakMap();
+  // The last model name seen, and whether the model can answer now (profile.js modelPill).
+  let knownModel = null;
+  let modelReady = false;
   // Slash command menu: close is set while it is open; token tells the current menu from one it replaced.
   const slash = { close: null, token: null, items: [], active: -1, skills: [], skillRequest: 0 };
   const textarea = h("textarea", { rows: 1, placeholder: "Nhắn với Aevra…", "aria-label": "Tin nhắn", spellcheck: true });
@@ -594,10 +597,15 @@ export function createComposer(handlers) {
   }
 
   function renderModel() {
-    const active = activeModel(state.models);
-    const online = active ? active.online !== false && active.loaded !== false : null;
-    modelButton.replaceChildren(h("span", { class: `dot ${online === null ? "unknown" : online ? "on" : "off"}`, "aria-hidden": "true" }), h("span", { class: "model-name", text: active?.id || "Model" }), icon("chevronDown"));
-    modelButton.setAttribute("aria-label", `Model: ${active?.id || "chưa rõ"}${online === false ? " (không phản hồi)" : ""}`);
+    knownModel = activeModel(state.models)?.id || knownModel;
+    const pill = modelPill(state.models, { status: state.status, paused: state.paused, known: knownModel });
+    modelReady = pill.ready;
+    const label = `Model: ${pill.name}${pill.ready ? "" : ` (${pill.title})`}`;
+    modelButton.title = pill.title;
+    // Drawn only when it changes, so the next check does not start the turning circle again.
+    if (modelButton.getAttribute("aria-label") === label) return;
+    modelButton.setAttribute("aria-label", label);
+    modelButton.replaceChildren(h("span", { class: pill.ready ? "dot on" : "spinner", "aria-hidden": "true" }), h("span", { class: "model-name", text: pill.name }), icon("chevronDown"));
   }
 
   async function refreshModels() {
@@ -756,6 +764,7 @@ export function createComposer(handlers) {
     const changed = Boolean(note) !== Boolean(state.paused);
     state.paused = note || null;
     renderHold();
+    renderModel();
     if (!changed) return;
     scheduleRoute(0);
     renderVoice();
@@ -1240,6 +1249,12 @@ export function createComposer(handlers) {
     setBusy,
     setReadOnly,
     setPause,
+    /** The page's status: {text, tone, label}; label names what is being loaded instead of the model. */
+    setStatus(status) {
+      state.status = status;
+      renderModel();
+    },
+    modelReady: () => modelReady,
     sendHeld,
     heldKeys,
     hold,

@@ -60,7 +60,7 @@ const state = {
   // Turns whose extraction this page follows on the change feed: turn id -> conversation id.
   followed: new Map(),
 };
-// The status chip reports the web session and the active model's readiness (true, false or null when not known yet).
+// The status reports the web session and the active model's readiness (true, false or null when not known yet).
 const connection = { web: false, core: null, profile: null };
 // The active stack profile from /status. Both stacks share this browser's conversations (same origin), so new
 // conversations are stamped with it; the main models share them all (ADR-260).
@@ -78,7 +78,8 @@ let videoAbility = null;
 loadSettings();
 
 const title = h("h1", { id: "title", tabindex: "-1", text: "Aevra" });
-const subtitle = h("p", { id: "subtitle", text: "Local assistant" });
+const subtitle = h("p", { id: "subtitle" });
+// Read by screen readers only; on the screen the model button of the message box shows it.
 const statusChip = h("span", { class: "status-chip", role: "status" });
 // Visible whenever the stack serves a profile that is not one of the main models (ADR-260).
 const profileChip = h("span", { class: "profile-badge", hidden: true });
@@ -216,7 +217,10 @@ const composer = createComposer({
   onSwitchStack: (profile) => switchStack(profile),
   onModels: (models) => {
     // The fallback list comes from the web process without probing CORE, so it says nothing about readiness.
-    if (!models || models.fallback) return;
+    if (!models || models.fallback) {
+      if (connection.web && !switching && !state.sessionLost && !session.signedOut && !models?.models?.length) setStatus("Mất kết nối tới máy chủ, đang thử lại…", "warn");
+      return;
+    }
     const active = activeModel(models);
     connection.web = true;
     connection.profile = models.active || null;
@@ -312,8 +316,10 @@ const sidebar = createSidebar({
 
 // ADR-228 §5: the CORE-paused banner and the exclusive GPU job cards; hidden while the flag is off.
 const gpuStrip = h("div", { class: "gpu-strip", role: "status", "aria-live": "polite", hidden: true });
+const topbar = h("header", { class: "topbar" }, menuButton, h("div", { class: "heading" }, title, subtitle), h("div", { class: "topbar-actions" }, profileChip, conversationMenu));
 const main = h("main", { class: "main" },
-  h("header", { class: "topbar" }, menuButton, h("div", { class: "heading" }, title, subtitle), h("div", { class: "topbar-actions" }, profileChip, statusChip, conversationMenu)),
+  topbar,
+  statusChip,
   gpuStrip,
   h("div", { class: "workspace" }, chatHost, panelHost, previewPanel.node));
 document.getElementById("app").replaceChildren(sidebar.node, sidebar.backdrop, main, dropOverlay);
@@ -324,14 +330,19 @@ function navigate(hash) {
 }
 
 function setStatus(text, tone = "ok") {
-  statusChip.textContent = text;
+  // The same text again would be read out again.
+  if (statusChip.textContent !== text) statusChip.textContent = text;
   statusChip.dataset.tone = tone;
-  sidebar.setStatus(text, tone);
+  composer.setStatus({ text, tone, label: switching ? `Đang nạp ${profileName(switching.target)}…` : null });
 }
 
+/** A new chat has no bar of its own: only its heading for screen readers, and the menu button on a small screen. */
+function syncTopbar() {
+  topbar.classList.toggle("bare", !state.panel && !state.active && !state.sessionLost && profileChip.hidden);
+}
 
 function showConnected() {
-  // While switching, the chip shows the switch progress instead.
+  // While switching, the model button shows the switch progress instead.
   if (switching || state.sessionLost || session.signedOut || !connection.web) return;
   setStatus(connectionText(connection.profile, connection.core), connection.core === false ? "warn" : "ok");
 }
@@ -339,6 +350,7 @@ function showConnected() {
 function showProfile(models) {
   const badge = profileBadge(models);
   profileChip.hidden = !badge;
+  syncTopbar();
   if (!badge) return profileChip.replaceChildren();
   profileChip.title = badge.title;
   profileChip.replaceChildren(h("strong", { text: badge.label }), ...(badge.note ? [h("span", { class: "profile-note", text: badge.note })] : []));
@@ -842,6 +854,7 @@ function activePath() {
 }
 
 function renderHeader() {
+  syncTopbar();
   const projectId = activeProjectId();
   if (state.panel?.startsWith("project:")) {
     const project = state.projects.find((item) => item.id === projectId);
@@ -858,7 +871,7 @@ function renderHeader() {
     return;
   }
   title.textContent = state.active?.conversation.title || "Chat mới";
-  subtitle.textContent = "Aevra · local assistant";
+  subtitle.textContent = "";
   conversationMenu.hidden = !state.active;
 }
 
@@ -2212,7 +2225,8 @@ function showSessionRequired(message) {
   panelHost.hidden = false;
   conversationMenu.hidden = true;
   title.textContent = "Kết nối phiên";
-  subtitle.textContent = "Aevra · local assistant";
+  subtitle.textContent = "";
+  syncTopbar();
   setStatus("Chưa có phiên", "warn");
   panelHost.replaceChildren(h("article", { class: "card" },
     h("h2", { text: "Cần kết nối phiên local" }),
@@ -3052,8 +3066,23 @@ async function checkStatus() {
   } catch (error) {
     if (error instanceof ApiError && error.code === "session_required") return;
     setStatus(error?.code === "network_unavailable" ? "Không kết nối được máy chủ" : `Máy chủ báo lỗi (${error?.code})`, "warn");
+    if (error?.code !== "network_unavailable") toast(describe(error), "error");
   }
 }
+
+// How often the page asks whether the model can answer: while it loads, and while it runs.
+const MODEL_LOADING_MS = 3000;
+const MODEL_RUNNING_MS = 30000;
+let modelTimer = 0;
+/** Keep the model button true: it turns until the model is loaded, also after a restart nobody here asked for. */
+async function followModel() {
+  clearTimeout(modelTimer);
+  // A hidden page asks nothing, and a switch has its own progress.
+  if (!document.hidden && !switching && !state.sessionLost && !session.signedOut) await composer.refreshModels();
+  clearTimeout(modelTimer);
+  modelTimer = window.setTimeout(followModel, composer.modelReady() ? MODEL_RUNNING_MS : MODEL_LOADING_MS);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) followModel(); });
 
 setStatus("Đang kết nối…", "warn");
 if (!await refreshConversations()) toast("Chưa đọc được danh sách hội thoại trên thiết bị này; hãy tải lại trang.", "error", 10000);
@@ -3104,4 +3133,5 @@ checkStatus().then(() => {
   startSync({ busy: () => [...state.streams.keys(), ...state.pending], kept: turns.keeps, ready: () => !state.sessionLost && !session.signedOut, onRows: chatsReceived });
 });
 videos.resume();
+modelTimer = window.setTimeout(followModel, MODEL_LOADING_MS);
 resumeSwitch();

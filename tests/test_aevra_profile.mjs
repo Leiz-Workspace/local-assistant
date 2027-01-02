@@ -7,6 +7,7 @@ import {
   SWITCH_TEXT,
   activeModel,
   connectionText,
+  modelPill,
   modelNote,
   profileBadge,
   profileName,
@@ -92,4 +93,25 @@ test("the model note says busy only for a switch that is really busy", () => {
   assert.equal(modelNote(other, "core", { ...idle, state: "running", stale: true }), SWITCH_READY_TEXT);
   assert.equal(modelNote(other, "core", { ...idle, stale_request: true }), SWITCH_READY_TEXT);
   assert.equal(modelNote(other, "core", { ...idle, state: "failed", code: 3 }), SWITCH_READY_TEXT);
+});
+
+test("the model button is ready only when the page is connected and the model is loaded", () => {
+  const row = (loaded, online) => ({ active: "core", models: [{ profile: "core", id: "qwen-core", loaded, online }] });
+  const status = { text: "Đã kết nối · CORE sẵn sàng", tone: "ok", label: null };
+  assert.deepEqual(modelPill(row(true, true), { status }), { ready: true, name: "qwen-core", title: "Model" });
+  // Loading, another model at the address, no status yet and a pause all show the turning circle.
+  assert.deepEqual(modelPill(row(null, false), { status }), { ready: false, name: "qwen-core", title: "CORE chưa nạp xong" });
+  assert.equal(modelPill(row(false, true), { status }).ready, false);
+  assert.equal(modelPill(row(true, true)).ready, false);
+  assert.deepEqual(modelPill(row(true, true), { status, paused: "Model đang tạm dừng" }), { ready: false, name: "qwen-core", title: "Model đang tạm dừng" });
+  assert.equal(modelPill(row(true, true), { status: { text: "Web đã kết nối · CORE không phản hồi", tone: "warn" } }).ready, false);
+});
+
+test("the model button keeps the last name while the server is away and names the model of a switch", () => {
+  const gone = { active: null, fallback: true, models: [] };
+  const status = { text: "Mất kết nối", tone: "warn", label: null };
+  assert.deepEqual(modelPill(gone, { status, known: "qwen-core" }), { ready: false, name: "qwen-core", title: "Mất kết nối" });
+  assert.deepEqual(modelPill(null), { ready: false, name: "Đang kết nối…", title: "Đang kết nối…" });
+  const text = "Đang chuyển sang UNRESTRICTED · Aevra đang khởi động lại…";
+  assert.deepEqual(modelPill(gone, { status: { text, tone: "warn", label: "Đang nạp UNRESTRICTED…" }, known: "qwen-core" }), { ready: false, name: "Đang nạp UNRESTRICTED…", title: text });
 });
