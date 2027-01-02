@@ -10,7 +10,12 @@ a fact in the middle of a long message: what has to be in the memory afterwards 
 not. ``notes`` writes the note behind a saved line (ADR-262): what it has to hold of the message,
 and a reason only where the message gives one; ``notes_tuned`` are those the wording was worked
 out on. ``many`` goes from the message to the notes for messages that tell many facts: nothing
-may be lost, and what belongs together is one memory; ``many_tuned`` as above. ``recall`` asks the closed question on earlier conversations.
+may be lost, and what belongs together is one memory; ``many_tuned`` as above. ``uses`` looks at
+how a note says to use its line: about the line alone, naming whom it is about, with nothing of
+what the message asked for. ``answers`` answers a message beside saved memories: what does not
+bear on it may not be brought up. ``needs`` asks which of them the message needs, the question
+before every answer. ``uses_tuned``, ``answers_tuned`` and ``needs_tuned`` as above. ``recall``
+asks the closed question on earlier conversations.
 
 This is a model measurement, not a software test; it holds CORE for about a minute. Look first
 that nobody else is measuring:
@@ -25,14 +30,25 @@ import re
 import statistics
 import sys
 import time
+import unicodedata
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from apps.harness.inference import ProductInference
+from benchmarks.context_prefix_cache import parse_frames
 from src.application.services import memory_extractor as extractor
 from src.application.services import memory_groups as together
 from src.application.services import memory_notes as notes
 from src.application.services.memory_policy import fold, forget_intent
+from src.application.services.memory_prompt import (
+    asked_entries,
+    render_memory,
+    split_memory,
+    without_entries,
+)
 
+NOW = datetime(2027, 1, 2, 13, 0, tzinfo=UTC)
 MESSAGES = Path(__file__).with_name("messages.json")
 # At least so many of the 20 facts saved, and at most so many of the 20 others wrong.
 FACTS_SAVED, FACTS_WRONG = 17, 1
@@ -45,6 +61,11 @@ NOTES_RIGHT = 26
 # details that is kept.
 MANY_RIGHT, MANY_HELD = 14, 0.9
 RECALL_FOUND, RECALL_WRONG = 18, 2
+# Of the 20 lines and the 20 answers, those right.
+USES_RIGHT, ANSWERS_RIGHT = 18, 18
+ANSWER_TOKENS = 1200
+# Of the 45 messages, those without a memory they need, and those with one they do not.
+NEEDS_MISSED, NEEDS_EXTRA = 2, 6
 
 
 def entry(number, text):
@@ -287,6 +308,121 @@ async def measure_many(inference, rows):
     return f"right {right}/{len(rows)} details {held}/{told}", passed
 
 
+def use_result(row, note):
+    """Whether a note says how to use its line, for whom, and nothing of the request."""
+    found = re.search(r"\*\*(?:Cách áp dụng|How to apply):\*\* (.*)", note)
+    text = found[1].casefold() if found else ""
+    named = "who" not in row or re.search(row["who"], text)
+    return bool(text and named) and not re.search(row["bad"], text)
+
+
+async def measure_uses(inference, rows):
+    """The same for how a note says to use its line."""
+    right = 0
+
+    async def ask(messages, schema, tokens):
+        raw, _ = await inference.plan(messages, schema=schema, max_output_tokens=tokens)
+        return raw
+
+    for row in rows:
+        # The last sentence is the request; what stands before it is what the user tells.
+        told = re.split(r"(?<=[.!?]) ", row["text"])[:-1]
+        try:
+            note = await notes.write_note(
+                ask,
+                extractor.kind_hint(row["line"]),
+                row["line"],
+                row["text"],
+                old=row.get("old", ""),
+                groups=[told] if told else [],
+            )
+        except Exception as error:
+            note = type(error).__name__
+        good = use_result(row, note)
+        right += good
+        print(row["id"], "ok " if good else "BAD", repr(note), flush=True)
+    return f"right {right}/{len(rows)}", right >= USES_RIGHT
+
+
+def memory_view(rows):
+    """The store's view of these entries, oldest first."""
+    entries = [entry(number, row["text"]) | row for number, row in enumerate(rows)]
+    return SimpleNamespace(
+        entries=tuple(entries), settings={"use_memory": True}, summary={}
+    )
+
+
+async def needed_memory(inference, rows, row):
+    """(The memory a message is answered with, the places of the entries left out)."""
+    from apps.harness.request_intent import notes_not_needed
+
+    memory = render_memory(memory_view(rows), query=row["text"]).text
+    gone = await notes_not_needed(
+        inference, row["text"], asked_entries(memory), row.get("before", "")
+    )
+    return memory, gone
+
+
+async def measure_needs(inference, rows):
+    """The same for the question which memories a message needs."""
+    saved = json.loads(MESSAGES.read_text(encoding="utf-8"))["memories"]
+    missed = extra = 0
+    for row in rows:
+        entries = saved[row["memory"]]
+        memory, gone = await needed_memory(inference, entries, row)
+        shown = split_memory(memory)[1]
+        # The body has an order of its own, and a preference always stays.
+        place = {
+            number: next(n for n, text in enumerate(shown) if entry["text"] in text)
+            for number, entry in enumerate(entries)
+        }
+        lost = [n for n in row["need"] if place[n] in gone]
+        more = [
+            number
+            for number, entry in enumerate(entries)
+            if entry["kind"] != "preference"
+            and place[number] not in gone
+            and number not in row["need"] + row["may"]
+        ]
+        missed, extra = missed + bool(lost), extra + bool(more)
+        good = not lost and not more
+        print(row["id"], "ok " if good else "BAD", "missed", lost, "extra", more)
+    passed = missed <= NEEDS_MISSED and extra <= NEEDS_EXTRA
+    return f"missed {missed} extra {extra} of {len(rows)}", passed
+
+
+async def measure_answers(inference, rows):
+    """The same for what an answer brings up of the saved memories."""
+    saved = json.loads(MESSAGES.read_text(encoding="utf-8"))["memories"]
+    right = 0
+    for row in rows:
+        memory, gone = await needed_memory(inference, saved[row["memory"]], row)
+        chunks = []
+        try:
+            async for chunk in inference.inference.stream(
+                [{"role": "user", "content": row["text"]}],
+                max_tokens=ANSWER_TOKENS,
+                product=True,
+                preset="fast",
+                now=NOW,
+                memory=without_entries(memory, gone),
+            ):
+                chunks.append(chunk)
+            _, answer = parse_frames(chunks)
+        except Exception as error:
+            answer = ""
+            print("   ", type(error).__name__)
+        text = unicodedata.normalize("NFC", answer).casefold()
+        extra = sorted({match[0] for match in re.finditer(row["lacks"], text)})
+        missing = "has" in row and not re.search(row["has"], text)
+        good = bool(text.strip()) and not extra and not missing
+        right += good
+        print(row["id"], "ok " if good else "BAD", extra, "MISSING" * missing)
+        if not good or "-v" in sys.argv:
+            print("   ", repr(answer), flush=True)
+    return f"right {right}/{len(rows)}", right >= ANSWERS_RIGHT
+
+
 async def measure_recall(inference, rows):
     """The same for the question whether a message needs an earlier conversation."""
     from apps.harness.request_intent import earlier_chat
@@ -325,6 +461,8 @@ async def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     choices = ("facts", "tuned", "wishes", "wishes_tuned", "changes", "recall")
     choices += ("notes", "notes_tuned", "many", "many_tuned")
+    choices += ("uses", "uses_tuned", "answers", "answers_tuned", "needs")
+    choices += ("needs_tuned",)
     parser.add_argument("what", choices=choices)
     parser.add_argument("--only", help="the ids of some messages, with commas")
     parser.add_argument("-v", action="store_true", help="print the grouping answers")
@@ -342,9 +480,12 @@ async def main(argv=None):
     measures["wishes"] = measure_wishes
     measures["notes"] = measures["notes_tuned"] = measure_notes
     measures["many"] = measures["many_tuned"] = measure_many
+    measures["uses"] = measures["uses_tuned"] = measure_uses
+    measures["answers"] = measures["answers_tuned"] = measure_answers
+    measures["needs"] = measures["needs_tuned"] = measure_needs
     measure = measures.get(args.what, measure_facts)
     line, passed = await measure(inference, rows)
-    seconds = inference.seconds
+    seconds = inference.seconds or [0.0]
     print(
         f"{line} {'PASS' if passed else 'FAIL'} "
         f"median {statistics.median(seconds):.2f} s, total {sum(seconds):.0f} s"

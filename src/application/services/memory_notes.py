@@ -1,8 +1,10 @@
 """The note behind a memory entry: what the user told, why, and how to use it (ADR-262).
 
-Pure: ``apps.harness.memory_jobs`` lends the CORE call, one for each saved entry and one more
-when it is not clear that what CORE calls the reason is one. CORE fills short fields from the user's own words; the host drops a field that names a number or a
-name the user did not write, writes the labels itself and joins the rest into Markdown.
+Pure: ``apps.harness.memory_jobs`` lends the CORE call. CORE fills short fields from the user's
+own words, and is asked about the use of the line apart, where it does not see what the message
+asked for. One more question settles a doubtful reason. The host drops a field that names a
+number or a name the user did not write, writes the labels itself and joins the rest into
+Markdown.
 """
 
 from __future__ import annotations
@@ -27,7 +29,8 @@ from src.application.services.special_literals import neutralize
 
 LATEST_CHARS, PREVIOUS_CHARS, OLD_CHARS = 4000, 1000, 1500
 MAX_OUTPUT_TOKENS = 448
-FIELDS = {"request": 300, "why": 300, "details": 600, "apply": 300}
+FIELDS = {"request": 300, "why": 300, "details": 600}
+APPLY_CHARS, APPLY_TOKENS = 300, 128
 LABELS = {
     "vi": {"why": "Vì sao", "apply": "Cách áp dụng"},
     "en": {"why": "Why", "apply": "How to apply"},
@@ -44,10 +47,6 @@ NOTE_QUESTION = (
     "places, exceptions. One to three short sentences. Nothing that is in the line or in why "
     "already, and nothing about the request: a "
     "question is never turned into a fact. Empty when nothing is left.\n"
-    "apply: in which later requests the assistant should use the line, and what to do then. One "
-    "sentence, concrete, about this line only, starting with the situation. Think of the "
-    "requests where this line changes the answer, not only the one in the message. No fact "
-    "that is not in the line or the message.\n"
     "Write every field in {language}, about the user in the third person, without a subject "
     "when natural. Write facts only, never that something was saved or remembered.\n"
     "{examples}"
@@ -56,21 +55,17 @@ EXAMPLES = {
     "vi": (
         "Example 1: line “Là tổ trưởng khu phố 5.”, message “Tôi là tổ trưởng khu phố 5 từ năm "
         "2021, phụ trách 120 hộ, soạn giúp tôi thông báo cắt nước”: request “soạn thông báo cắt "
-        "nước”, reason “no”, why “”, details “Làm từ năm 2021, phụ trách 120 hộ.”, apply “Khi "
-        "soạn giấy tờ của khu phố, ghi người ký là tổ trưởng khu phố 5.”\n"
+        "nước”, reason “no”, why “”, details “Làm từ năm 2021, phụ trách 120 hộ.”\n"
         "Example 2: line “Đi làm bằng xe buýt.”, message “mình đi làm bằng xe buýt vì mắt kém, "
-        "sáng nay mưa không”: request “hỏi trời mưa”, reason “yes”, why “Mắt kém.”, details “”, "
-        "apply “Khi gợi ý đường đi hay giờ hẹn, tính theo tuyến và giờ xe buýt.”"
+        "sáng nay mưa không”: request “hỏi trời mưa”, reason “yes”, why “Mắt kém.”, details “”"
     ),
     "en": (
         "Example 1: line “Runs a small bakery.”, message “I've run a small bakery in Hue since "
         "2019 with 3 staff, write a job ad”: request “write a job ad”, reason “no”, why “”, "
-        "details “In Hue, since 2019, with 3 staff.”, apply “When writing texts or plans for "
-        "the bakery, use its place and size.”\n"
+        "details “In Hue, since 2019, with 3 staff.”\n"
         "Example 2: line “Commutes by bus.”, message “I take the bus to work because of my poor "
         "eyesight, will it rain?”: request “ask about rain”, reason “yes”, why “Poor "
-        "eyesight.”, details “”, apply “When suggesting routes or meeting times, go by bus "
-        "lines and hours.”"
+        "eyesight.”, details “”"
     ),
 }
 _TEXT = {name: {"type": "string", "maxLength": size} for name, size in FIELDS.items()}
@@ -81,9 +76,40 @@ NOTE_SCHEMA = {
         "reason": {"type": "string", "enum": ["yes", "no"]},
         "why": _TEXT["why"],
         "details": _TEXT["details"],
-        "apply": _TEXT["apply"],
     },
-    "required": ["request", "reason", "why", "details", "apply"],
+    "required": ["request", "reason", "why", "details"],
+    "additionalProperties": False,
+}
+# Asked with the message in view, CORE wrote the request of that evening into the use of the line:
+# "when suggesting food, choose dishes under 30 minutes" on a mother's blood pressure. And without
+# saying whose food it was, which then salted nobody's breakfast (live 2027-01-02).
+APPLY_QUESTION = (
+    "A personal assistant keeps this note about its user. In which later requests does the note "
+    "change the answer, and what does the assistant do then? Answer with one short, concrete "
+    "sentence in {language} that starts with the situation. Name the situation as narrowly as "
+    "the note is. When the note is about somebody else or a pet, the situation says so: the "
+    "food, gift or plan is for them. Nothing that is not in the note, and nothing of the "
+    "examples.\n{examples}"
+)
+APPLY_EXAMPLES = {
+    "vi": (
+        "Examples: note “Là tổ trưởng khu phố 5.”: “Khi soạn giấy tờ của khu phố, ghi người ký "
+        "là tổ trưởng khu phố 5.” note “Đi làm bằng xe buýt. Mắt kém.”: “Khi gợi ý đường đi hay "
+        "giờ hẹn, tính theo tuyến và giờ xe buýt.” note “Anh họ cận nặng.”: “Khi gợi ý quà hay "
+        "chỗ ngồi xem kịch cho anh họ, tính đến mắt cận.”"
+    ),
+    "en": (
+        "Examples: note “Runs a small bakery. In Hue, with 3 staff.”: “When writing texts or "
+        "plans for the bakery, use its place and size.” note “Commutes by bus.”: “When "
+        "suggesting routes or meeting times, go by bus lines and hours.” note “A cousin is very "
+        "short-sighted.”: “When suggesting gifts or theatre seats for the cousin, mind the "
+        "eyesight.”"
+    ),
+}
+APPLY_SCHEMA = {
+    "type": "object",
+    "properties": {"apply": {"type": "string", "maxLength": APPLY_CHARS}},
+    "required": ["apply"],
     "additionalProperties": False,
 }
 # CORE often calls a trouble behind the request the reason of the line ("lives on the 18th floor",
@@ -159,6 +185,13 @@ def note_language(text: str) -> str:
     return language or "en"
 
 
+def without_use(note: str) -> str:
+    """The note without how to use its line, which is written anew when the line changes."""
+    labels = tuple(f"**{names['apply']}:**" for names in LABELS.values())
+    blocks = (note or "").split("\n\n")
+    return "\n\n".join(block for block in blocks if not block.startswith(labels))
+
+
 def _quoted(text: str) -> str:
     return neutralize(escape_data_tags(quote_host_markers(text)))[0]
 
@@ -194,6 +227,15 @@ def build_note_messages(
             "of them is not the reason of line."
         )
     return _asked(question, data)
+
+
+def build_apply_messages(line: str, note: str = "") -> list[dict]:
+    """The question how to use ``line``, from it and the ``note`` behind it alone."""
+    language = note_language(line)
+    question = APPLY_QUESTION.replace(
+        "{language}", {"vi": "Vietnamese", "en": "English"}[language]
+    ).replace("{examples}", APPLY_EXAMPLES[language])
+    return _asked(question, {"note": _quoted(" ".join(f"{line}\n{note}".split()))})
 
 
 def said_because(why: str, latest: str) -> bool:
@@ -306,7 +348,6 @@ def parse_note(
     if value is None:
         return ""
     known = "\n".join((line, latest or "", previous or "", old or ""))
-    labels = LABELS[note_language(line)]
     why, details = "", value["details"]
     if value.get("reason") == "yes":
         # "Tránh đậu phộng." is what the allergic user asks for, and no reason.
@@ -316,16 +357,27 @@ def parse_note(
         again = len(words & set(match_key(why).split())) >= REPEATED * len(words)
         if again or not caused:
             why, details = "", f"{details} {_field(why, known, details)}"
-    parts = {"why": why, "apply": _field(_unled(value["apply"]), known, "")}
     # What the user asks for stands in no note: "Nấu cho bố buổi trưa." is no fact.
     said = f"{line} {why} {value['request']}"
-    blocks = [_field(details, known, said)] + [
-        f"**{labels[name]}:** {parts[name]}" for name in labels if parts[name]
-    ]
+    blocks = [_field(details, known, said)]
+    if why:
+        blocks.append(f"**{LABELS[note_language(line)]['why']}:** {why}")
+    return _joined(blocks)
+
+
+def _joined(blocks) -> str:
     try:
         return normalize_note_text("\n\n".join(block for block in blocks if block))
     except MemoryError:
         return ""
+
+
+def with_use(line: str, note: str, raw) -> str:
+    """The note with CORE's answer how to use the line, if the host can stand behind it."""
+    answer = _answer(raw, ["apply"]) or {"apply": ""}
+    use = _field(_unled(answer["apply"]), f"{line}\n{note}", "")
+    label = LABELS[note_language(line)]["apply"]
+    return (_joined([note, f"**{label}:** {use}"]) or note) if use else note
 
 
 async def write_note(
@@ -346,7 +398,7 @@ async def write_note(
     """
     if line.startswith(TYPED_LEAD):
         return ""
-    told = (line, latest, previous, old)
+    told = (line, latest, previous, without_use(old))
     raw = await ask(build_note_messages(*told, others), NOTE_SCHEMA, MAX_OUTPUT_TOKENS)
     value, caused = _answer(raw, FIELDS), True
     if value is None:
@@ -370,12 +422,6 @@ async def write_note(
         if owner not in ("0", "1"):
             # The reason of another line stands in the note of that one.
             value["reason"] = why = ""
-        # How to use the line is written again, from what belongs to it alone.
-        own = " ".join(part for part in (line, value["details"], why) if part.strip())
-        again = await ask(
-            build_note_messages(line, own), NOTE_SCHEMA, MAX_OUTPUT_TOKENS
-        )
-        value["apply"] = (_answer(again, FIELDS) or {"apply": ""})["apply"]
     if why.strip() and caused and not said_because(why, latest):
         messages = build_reason_messages(line, why, value["request"])
         answer = _answer(await ask(messages, REASON_SCHEMA, REASON_TOKENS), ["answer"])
@@ -385,4 +431,6 @@ async def write_note(
     if not caused:
         # It goes to the details, as strictly as they do.
         value["why"] = told_details(value["why"], line, latest, groups)
-    return parse_note(json.dumps(value), *told, caused=caused)
+    note = parse_note(json.dumps(value), *told, caused=caused)
+    raw = await ask(build_apply_messages(line, note), APPLY_SCHEMA, APPLY_TOKENS)
+    return with_use(line, note, raw)

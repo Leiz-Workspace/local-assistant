@@ -59,7 +59,7 @@ async def test_notes_are_scored_by_what_they_hold_and_by_their_reason(capsys):
     assert not run.note_result(row | {"why": None}, "Từ 2020.\n\n**Vì sao:** vì khỏe.")
     assert run.note_result(row | {"why": "khoe"}, "Từ 2020.\n\n**Vì sao:** vì khỏe.")
     assert not run.note_result(row | {"why": None}, "")
-    empty = Core("", details="", why="", apply="")
+    empty = Core("", details="", why="")
     line, passed = await run.measure_notes(empty, [row | {"why": None}])
     assert line == "right 0/1" and not passed and "BAD" in capsys.readouterr().out
     assert len(ROWS["notes"]) >= run.NOTES_RIGHT
@@ -88,6 +88,81 @@ async def test_many_facts_are_scored_by_what_is_kept_of_them(capsys):
     texts = {row["text"] for row in ROWS["many"]}
     assert len(texts) >= run.MANY_RIGHT
     assert not texts & {row["text"] for row in ROWS["many_tuned"]}
+
+
+def test_the_use_of_a_line_is_scored_by_whom_it_names_and_what_it_leaves_out():
+    row = {"who": "mẹ", "bad": "30 phút"}
+    assert run.use_result(
+        row, "66 tuổi.\n\n**Cách áp dụng:** Khi nấu cho mẹ, nêm nhạt."
+    )
+    for note in (
+        "**Cách áp dụng:** Khi gợi ý món ăn, nêm nhạt.",
+        "**Cách áp dụng:** Khi nấu cho mẹ, chọn món dưới 30 phút.",
+        "Nấu cho mẹ.",
+        "",
+    ):
+        assert not run.use_result(row, note), note
+    assert run.use_result({"bad": "film"}, "**How to apply:** When cooking, no nuts.")
+
+
+class Needs:
+    """CORE that needs the same notes for every message, and answers with one text."""
+
+    def __init__(self, numbers, text=""):
+        self.numbers, self.text, self.memory = numbers, text, []
+        self.inference = self
+
+    async def plan(self, messages, **_):
+        return json.dumps({"asks": "", "whom": "", "in": self.numbers}), {}
+
+    async def stream(self, messages, *, memory, **_):
+        self.memory.append(memory)
+        if not self.text:
+            raise RuntimeError("no answer")
+        delta = {"choices": [{"delta": {"content": self.text}}]}
+        yield f"data: {json.dumps(delta)}\n\n".encode()
+
+
+@pytest.mark.asyncio
+async def test_needed_memories_are_scored_by_their_place_in_the_file():
+    row = {"id": "x", "memory": "home", "text": "Xe đời nào", "need": [5], "may": []}
+    saved = ROWS["memories"]["home"]
+    memory = run.render_memory(run.memory_view(saved)).text
+    texts = list(run.asked_entries(memory).values())
+    car = next(n for n, text in enumerate(texts, 1) if "Vision" in text)
+    assert (await run.measure_needs(Needs([car]), [row]))[0] == "missed 0 extra 0 of 1"
+    everything = Needs([*range(1, len(texts) + 1)])
+    assert (await run.measure_needs(everything, [row]))[0] == "missed 0 extra 1 of 1"
+    assert (await run.measure_needs(Needs([0]), [row]))[0] == "missed 1 extra 0 of 1"
+
+
+@pytest.mark.asyncio
+async def test_an_answer_is_scored_by_what_it_brings_up():
+    row = {"id": "x", "memory": "home", "text": "Ăn gì", "lacks": r"\bbin\b"}
+    good = Needs([0], "Phở bò.")
+    assert (await run.measure_answers(good, [row]))[0] == "right 1/1"
+    # Only the wish for every answer is left of the memories.
+    assert good.memory[0].startswith("- (preference)") and "Bin" not in good.memory[0]
+    for core, more in (
+        (Needs([0], "Phở, và sữa cho Bin."), {}),
+        (Needs([0], "Phở bò."), {"has": "đường"}),
+        # A request that failed brought nothing up either.
+        (Needs([0]), {}),
+    ):
+        assert (await run.measure_answers(core, [row | more]))[0] == "right 0/1"
+
+
+def test_the_messages_beside_saved_memories_are_whole():
+    memories = ROWS["memories"]
+    for name in ("needs", "answers", "uses"):
+        rows, tuned = ROWS[name], ROWS[f"{name}_tuned"]
+        assert len({row["id"] for row in rows + tuned}) == len(rows + tuned)
+        assert not {row["text"] for row in rows} & {row["text"] for row in tuned}
+        for row in rows + tuned:
+            if name != "uses":
+                assert row["memory"] in memories
+            for place in row.get("need", []) + row.get("may", []):
+                assert place < len(memories[row["memory"]])
 
 
 def test_the_messages_of_changes_are_whole():

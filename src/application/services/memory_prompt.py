@@ -5,6 +5,7 @@ The body is plain text; the composer escapes it with ``data_block("memory", ...)
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from src.application.services.harness_memory import stable_key
@@ -38,6 +39,42 @@ def note_lines(entry) -> str:
     """The note behind an entry, indented below its line; "" without one."""
     rows = (row.strip() for row in (entry.get("body") or "").split("\n"))
     return "".join(f"  {row}\n" for row in rows if row)
+
+
+# An entry starts its line; its note stands indented below it.
+_ENTRY = re.compile(r"(?m)^(?=- \()")
+PREFERENCE = "- (preference) "
+
+
+def split_memory(text: str) -> tuple[str, list[str]]:
+    """(What stands before the entries, each entry with its note) of a rendered body."""
+    head, *entries = _ENTRY.split(text)
+    return head, entries
+
+
+def asked_entries(text: str) -> dict[int, str]:
+    """The entries a message may do without, by their place in the body, as plain text.
+
+    How the user wants to be answered holds for every message, so a preference is none of them.
+    """
+    return {
+        place: " ".join(re.sub(r"^- \(\w+\) ", "", entry).replace("**", "").split())
+        for place, entry in enumerate(split_memory(text)[1])
+        if not entry.startswith(PREFERENCE)
+    }
+
+
+def without_entries(text: str, places) -> str:
+    """The body without the entries at ``places``.
+
+    The summary speaks of every entry, so it only stays while all of them do.
+    """
+    gone = set(places)
+    if not gone:
+        return text
+    entries = split_memory(text)[1]
+    kept = (entry for place, entry in enumerate(entries) if place not in gone)
+    return "".join(kept).rstrip("\n")
 
 
 def _with_notes(entries, lines, budget, score) -> dict:
