@@ -14,6 +14,7 @@ export const KINDS = Object.freeze([
 ]);
 export const ORIGIN_LABELS = Object.freeze({ auto: "Tự lưu", explicit: "Bạn yêu cầu", owner_edit: "Bạn thêm/sửa" });
 export const MAX_ENTRY_CHARS = 500;
+export const MAX_NOTE_CHARS = 2000;
 export const MAX_ENTRIES = 200;
 export const MAX_INSTRUCTIONS_BYTES = 8192;
 // The change feed (GET /memory/changes): the longest server wait and the polls after one turn.
@@ -87,6 +88,9 @@ export function normalizeEntry(raw) {
     id: raw.id.toLowerCase(),
     kind: raw.kind,
     text: raw.text,
+    // The Markdown note behind the line (ADR-262), and the conversation it came from.
+    body: shortText(raw.body, MAX_NOTE_CHARS),
+    conversation_id: uuidOrNull(raw.source?.conversation_id),
     origin: ORIGINS.has(raw.origin) ? raw.origin : "owner_edit",
     created_at: isoOrNull(raw.created_at),
     updated_at: isoOrNull(raw.updated_at),
@@ -138,6 +142,7 @@ export function normalizeMemoryState(body) {
     settings: { use_memory: settings.use_memory !== false, auto_save: settings.auto_save !== false },
     autoSaveAvailable: body.auto_save_available === true,
     entries,
+    writing: body.writing === true,
     summary: {
       text: shortText(summary.text, 2000),
       generated_at: isoOrNull(summary.generated_at),
@@ -343,10 +348,22 @@ export function memoryItemView(item, messageFor = () => "") {
   return null;
 }
 
-/** Entries grouped by kind in the panel's order: [[kind, label, entries]] for non-empty groups. */
-export function groupEntries(entries) {
-  const list = Array.isArray(entries) ? entries : [];
-  return KINDS.map(([kind, label]) => [kind, label, list.filter((entry) => entry.kind === kind)]).filter(([, , items]) => items.length);
+/** The entries with the last changed one first. */
+export function newestFirst(entries) {
+  const time = (entry) => Date.parse(entry.updated_at || entry.created_at) || 0;
+  return [...entries].sort((left, right) => time(right) - time(left));
+}
+
+/** "Đã lưu 2 ngày trước"; the date itself after a month, and "" without a readable time. */
+export function savedAgo(iso, now = Date.now()) {
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return "";
+  const minutes = Math.floor(Math.max(0, now - time) / 60000);
+  if (minutes < 1) return "Vừa lưu";
+  if (minutes < 60) return `Đã lưu ${minutes} phút trước`;
+  if (minutes < 1440) return `Đã lưu ${Math.floor(minutes / 60)} giờ trước`;
+  if (minutes < 43200) return `Đã lưu ${Math.floor(minutes / 1440)} ngày trước`;
+  return `Đã lưu ngày ${new Date(time).toLocaleDateString("vi-VN")}`;
 }
 
 export function formatTime(iso) {
@@ -445,8 +462,8 @@ export function memoryClient(http) {
   };
   return {
     load: async () => normalizeMemoryState(await http.get("/memory")),
-    addEntry: ({ text, kind }) => http.post("/memory/entries", { text, kind }),
-    updateEntry: (entryId, { text, kind, rev }) => http.patch(`/memory/entries/${id(entryId)}`, { ...(text !== undefined ? { text } : {}), ...(kind !== undefined ? { kind } : {}), rev }),
+    addEntry: ({ text, kind, body = "" }) => http.post("/memory/entries", { text, kind, body }),
+    updateEntry: (entryId, { text, kind, body, rev }) => http.patch(`/memory/entries/${id(entryId)}`, { ...(text !== undefined ? { text } : {}), ...(kind !== undefined ? { kind } : {}), ...(body !== undefined ? { body } : {}), rev }),
     deleteEntry: (entryId) => http.remove(`/memory/entries/${id(entryId)}`),
     setSettings: ({ use_memory, auto_save }) => http.put("/memory/settings", { use_memory: use_memory === true, auto_save: auto_save === true }),
     reset: () => http.post("/memory/reset", { confirm: "reset" }),

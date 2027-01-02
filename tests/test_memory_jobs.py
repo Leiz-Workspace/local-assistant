@@ -56,8 +56,18 @@ class FakeInference:
         self.part, self.asked = "about_user", []
         # What it says of a wish about the answer, or the error of that question.
         self.holds = "always"
+        # The note it writes behind a saved entry, and the questions for one (ADR-262).
+        self.note, self.noted = note(""), []
 
     async def plan(self, messages, *, schema, max_output_tokens=None, **options):
+        if "details" in schema["properties"]:
+            self.noted.append(messages[0]["content"])
+            reply = self.note
+            if callable(reply):
+                reply = await reply()
+            if isinstance(reply, BaseException):
+                raise reply
+            return reply, {}
         if "1" in schema["properties"]:
             self.asked.append(messages[0]["content"])
             if schema["properties"]["1"]["type"] == "object":
@@ -184,6 +194,84 @@ async def test_a_turn_is_saved_on_its_own_with_an_undoable_event(setup, caplog):
     # Audit lines carry counts, never the memory or user text.
     assert "Leiz" not in caplog.text
     assert "memory_extraction_done" in caplog.text
+
+
+def note(text):
+    return json.dumps(dict(request="", reason="no", why="", details=text, apply=""))
+
+
+@pytest.mark.asyncio
+async def test_what_a_turn_saves_gets_its_note_after_the_chip(setup, caplog):
+    caplog.set_level(logging.DEBUG)
+    jobs, service, store = setup([NAME])
+    hold = Blocked()
+    service.inference.note = hold
+    item = turn(
+        uuid4(), "Tôi tên là Leiz nhé, ở nhà gọi là Bo", previous_user_text="Chào"
+    )
+    jobs.turn_completed(item)
+    # The chip and the end of the extraction do not wait for the note.
+    await terminal(jobs, item.owner, item.turn_id)
+    await asyncio.wait_for(hold.started.wait(), 3)
+    assert jobs.writing(item.owner) and not jobs.writing(uuid4())
+    assert store.view(item.owner).entries[0]["body"] == ""
+    # A message of the user stops it, and it is written once the slot is free again.
+    service.inference.note = note("Ở nhà gọi là Bo.")
+    await service.admission.acquire()
+    service.admission.release()
+    assert hold.cancelled == 1
+    await eventually(lambda: not jobs.writing(item.owner))
+    (entry,) = store.view(item.owner).entries
+    assert entry["body"] == "Ở nhà gọi là Bo." and entry["rev"] == 1
+    assert len(service.inference.calls) == 1 and len(service.inference.noted) == 2
+    asked = service.inference.noted[-1]
+    assert "Tên là Leiz." in asked and "gọi là Bo" in asked and "Chào" in asked
+    assert "gọi là Bo" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_note_follows_the_text_it_belongs_to(setup):
+    jobs, service, store = setup()
+    owner = uuid4()
+    store.apply(
+        owner,
+        [{"op": "add", "kind": "project", "text": "Đang làm backend bằng Go."}],
+        origin="auto",
+    )
+    (old,) = store.view(owner).entries
+    store.set_note(owner, old["id"], 1, "Có 3 dịch vụ.")
+    changed = {"id": "e1", "kind": "project", "text": "Đang làm backend bằng Rust."}
+    service.inference.replies = [output(update=[changed])]
+    service.inference.note = note("Có 3 dịch vụ.")
+    item = turn(owner, "Mình không còn làm backend bằng Go nữa, giờ làm Rust")
+    jobs.turn_completed(item)
+    await terminal(jobs, owner, item.turn_id)
+    await eventually(lambda: not jobs.writing(owner))
+    (entry,) = store.view(owner).entries
+    assert (entry["text"], entry["body"]) == (changed["text"], "Có 3 dịch vụ.")
+    assert "earlier_note" in service.inference.noted[0]
+
+
+@pytest.mark.asyncio
+async def test_what_the_agent_saved_gets_a_note_and_a_failed_one_costs_nothing(setup):
+    jobs, service, store = setup([NOTHING, NAME])
+    item = turn(uuid4(), explicit=True)
+    source = {"conversation_id": item.conversation_id, "turn_id": item.turn_id}
+    store.add(
+        item.owner, "Tên là Leiz.", "about_user", origin="explicit", source=source
+    )
+    service.inference.note = note("Mới dùng Aevra.")
+    jobs.turn_completed(item)
+    await terminal(jobs, item.owner, item.turn_id)
+    await eventually(lambda: not jobs.writing(item.owner))
+    assert len(service.inference.noted) == 1
+    service.inference.note = RuntimeError("down")
+    other = turn(uuid4())
+    jobs.turn_completed(other)
+    events = await terminal(jobs, other.owner, other.turn_id)
+    await eventually(lambda: not jobs.writing(other.owner))
+    assert events[-1]["state"] == "saved"
+    assert store.view(other.owner).entries[0]["body"] == ""
 
 
 @pytest.mark.asyncio

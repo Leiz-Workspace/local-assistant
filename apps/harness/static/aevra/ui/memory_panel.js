@@ -1,61 +1,53 @@
 /**
- * The Memory panel (ADR-207): the memory summary, Aevra's own memory (entries, toggles, pending
- * proposals, add/edit/delete, reset), the AEVRA.md status and the PostgreSQL service diagnostic.
- * Built with h() only, so it stays strict-CSP compatible.
+ * The Memory page (ADR-262): what Aevra remembers, one line each at the left, and the chosen note at
+ * the right with when and where it was saved, Sửa, Xóa and its Markdown text. Proposals that wait for
+ * the owner stand first in the list. The switches, the summary and the reset are in Settings › Bộ nhớ.
+ * Built with h(); only the note itself goes through renderMarkdown, which escapes all HTML.
  */
 import { describe } from "../api.js";
 import { memoryApprovalErrorText } from "../codes.js";
-import { KINDS, MAX_ENTRY_CHARS, ORIGIN_LABELS, TAINT_LINE, PROPOSE_LINE, formatTime, globalInstructionsText, groupEntries, kindLabel, liveMemoryStatus, opLines, summaryMeta, workspaceInstructionsText } from "../memory.js";
-import { announce, confirmDialog, h } from "./dom.js";
-import { client, loadInstructions } from "./instructions_view.js";
+import { renderMarkdown } from "../markdown.js";
+import { KINDS, MAX_ENTRY_CHARS, MAX_NOTE_CHARS, ORIGIN_LABELS, PROPOSE_LINE, TAINT_LINE, formatTime, kindLabel, newestFirst, opLines, savedAgo } from "../memory.js";
+import { listConversations } from "../store.js";
+import { announce, confirmDialog, h, icon } from "./dom.js";
+import { client } from "./instructions_view.js";
 
-const SUMMARY_POLL_MS = 3000;
-const SUMMARY_POLLS = 20;
+const WRITING_POLL_MS = 2000;
+const WRITING_POLLS = 30;
 const PROPOSED_VERBS = { add: "Ghi nhớ", update: "Sửa thành", delete: "Quên" };
+const NEW = "new";
 
-// One open panel at a time; its state survives re-renders (an open editor, the add form's draft).
+// One open page at a time; its state survives re-renders (the chosen note, an open editor's draft).
 let panel = null;
 
 function errorText(error) {
   return memoryApprovalErrorText(error, describe);
 }
 
-function card(id, title, ...children) {
-  return h("article", { class: "card memory-card", "aria-labelledby": id }, h("h2", { id, text: title }), ...children);
-}
-
-function toggle(label, hint, checked, disabled, focusKey, onChange) {
-  const input = h("input", { type: "checkbox", checked, disabled, dataset: { focus: focusKey }, on: { change: () => onChange(input.checked) } });
-  return h("label", { class: "toggle" }, input, h("span", {}, h("span", { text: label }), h("small", { text: hint })));
-}
-
-/** Render the panel into `root`; `current()` turns false once another panel replaced it. */
-export async function renderMemoryPanel(root, current, { memoryRow = null, memoryStatus = null, rowFor = null, serviceRow = null, workspaceId = "" } = {}) {
-  const [data, instructions] = await Promise.all([client.load(), loadInstructions(workspaceId).catch(() => null)]);
+/** Render the page into `root`; `current()` turns false once another panel replaced it. */
+export async function renderMemoryPanel(root, current) {
+  const [data, conversations] = await Promise.all([client.load(), listConversations().catch(() => [])]);
   if (!current()) return;
   const previous = panel?.root === root ? panel : null;
   panel = {
     root,
     current,
     data,
-    instructions,
-    memoryRow,
-    memoryStatus,
-    rowFor,
-    serviceRow,
-    workspaceId,
-    editing: previous?.editing || null,
-    draft: previous?.draft || { kind: "about_user", text: "" },
+    titles: new Map(conversations.map((conversation) => [conversation.id, conversation.title])),
+    selected: previous?.selected || null,
+    // On a phone the list and the note take turns; `open` is the note.
+    open: previous?.open || false,
+    editor: previous?.editor || null,
     message: "",
     tone: "muted",
     busy: false,
     polling: false,
   };
   draw();
-  if (data.enabled && (data.summary.state === "queued" || data.summary.state === "running")) pollSummary();
+  pollWriting();
 }
 
-/** Reload the open panel after a memory change elsewhere (a chat chip, the feed); keeps editors and drafts. */
+/** Reload the open page after a memory change elsewhere (a chat chip, Settings); keeps an open editor. */
 export async function memoryPanelChanged() {
   if (!panel?.current()) return;
   await reload();
@@ -72,12 +64,30 @@ async function reload(focusKey = null) {
     const data = await client.load();
     if (panel !== mine || !mine.current()) return;
     mine.data = data;
-    if (mine.editing && !data.entries?.some((entry) => entry.id === mine.editing.id)) mine.editing = null;
+    if (mine.editor && mine.editor.id !== NEW && !data.entries?.some((entry) => entry.id === mine.editor.id)) mine.editor = null;
   } catch (error) {
     if (error?.code === "session_required" || panel !== mine) return;
     say(errorText(error), "error");
   }
   draw(focusKey);
+  pollWriting();
+}
+
+/** While Aevra is still writing a note, reload every two seconds (bounded), so it appears by itself. */
+async function pollWriting() {
+  const mine = panel;
+  if (!mine || mine.polling || !mine.data.writing) return;
+  mine.polling = true;
+  try {
+    for (let index = 0; index < WRITING_POLLS && mine.data.writing; index += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, WRITING_POLL_MS));
+      if (panel !== mine || !mine.current()) return;
+      // A redraw would move the cursor of someone who is typing.
+      if (!mine.editor && !mine.busy) await reload();
+    }
+  } finally {
+    mine.polling = false;
+  }
 }
 
 function say(text, tone = "muted") {
@@ -87,18 +97,16 @@ function say(text, tone = "muted") {
   if (text) announce(text);
 }
 
-/** Run one store action, then reload; errors are shown in the card and announced. */
-async function act(run, { success = "", focusKey = null, reloadOnError = true } = {}) {
+/** Run one store action, then reload; errors are shown above the note and announced. */
+async function act(run, { success = "", focusKey = null } = {}) {
   const mine = panel;
   if (!mine || mine.busy) return;
   mine.busy = true;
   draw(focusKey);
-  let failed = false;
   try {
     await run();
     say(success);
   } catch (error) {
-    failed = true;
     if (error?.code === "session_required") {
       mine.busy = false;
       return;
@@ -107,227 +115,231 @@ async function act(run, { success = "", focusKey = null, reloadOnError = true } 
   }
   mine.busy = false;
   if (panel !== mine || !mine.current()) return;
-  if (!failed || reloadOnError) await reload(focusKey);
-  else draw(focusKey);
+  await reload(focusKey);
+}
+
+/** The rows of the list: the proposals first, then the entries, the last changed on top. */
+function rows() {
+  const { entries, proposals } = panel.data;
+  return [
+    ...proposals.map((proposal) => ({ id: proposal.id, text: opLines(proposal.ops, PROPOSED_VERBS).join("; "), proposal })),
+    ...newestFirst(entries).map((entry) => ({ id: entry.id, text: entry.text, entry })),
+  ];
 }
 
 function draw(focusKey = null) {
   const mine = panel;
   if (!mine || !mine.current()) return;
-  const { root } = mine;
+  const { root, data } = mine;
   const focused = focusKey || root.contains?.(document.activeElement) && document.activeElement?.dataset?.focus || null;
-  if (!mine.data.enabled) {
-    root.replaceChildren(card("memory-store-title", "Bộ nhớ của Aevra",
-      h("p", { class: "muted", text: "Máy chủ này chưa bật bộ nhớ của Aevra (thiếu thư mục trạng thái), nên Aevra chưa ghi nhớ được gì." })),
-    instructionsCard(), diagnostic());
+  if (!data.enabled) {
+    root.replaceChildren(h("article", { class: "card" }, h("h2", { text: "Bộ nhớ của Aevra" }),
+      h("p", { class: "muted", text: "Máy chủ này chưa bật bộ nhớ của Aevra (thiếu thư mục trạng thái), nên Aevra chưa ghi nhớ được gì." })));
     return;
   }
-  root.replaceChildren(summaryCard(), memoryCard(), instructionsCard(), diagnostic());
-  if (focused) root.querySelector?.(`[data-focus="${focused}"]:not([disabled])`)?.focus?.();
+  const scroll = root.querySelector?.(".memory-list")?.scrollTop || 0;
+  const list = rows();
+  const chosen = list.find((row) => row.id === mine.selected) || list[0] || null;
+  mine.selected = chosen?.id || null;
+  root.replaceChildren(h("div", { class: `memory-page${mine.open ? " open" : ""}` }, sidePane(list, chosen), notePane(chosen)));
+  const drawn = root.querySelector?.(".memory-list");
+  if (drawn) drawn.scrollTop = scroll;
+  if (!focused) return;
+  const target = root.querySelector?.(`[data-focus="${focused}"]:not([disabled])`);
+  target?.focus?.();
+  // On a phone the list is hidden behind the note, so its button takes no focus.
+  if (mine.open && document.activeElement !== target) root.querySelector?.('[data-focus="back"]')?.focus?.();
 }
 
-function summaryCard() {
-  const { data, busy } = panel;
-  const { summary } = data;
-  const running = summary.state === "queued" || summary.state === "running";
-  return card("memory-summary-title", "Tóm tắt bộ nhớ",
-    summary.text ? h("p", { class: "memory-summary-text", text: summary.text }) : null,
-    h("p", { class: "muted", role: "status", text: summaryMeta(summary, data.entries.length) }),
-    h("div", { class: "button-row" },
-      h("button", { type: "button", class: "secondary", dataset: { focus: "summary-regenerate" }, disabled: !data.autoSaveAvailable || running || busy, text: "Tạo lại tóm tắt", on: { click: regenerate } })),
-    data.autoSaveAvailable ? null : h("p", { class: "muted", text: "Model đang chạy không tạo được tóm tắt." }));
+/** Whether the owner may leave the open editor: always, unless it holds changes they want to keep. */
+async function leaveEditor() {
+  const { editor } = panel;
+  if (!editor) return true;
+  if (Object.keys(changes(editor)).length && !await confirmDialog({ title: "Bỏ phần đang sửa", message: "Ghi nhớ đang sửa chưa được lưu. Bỏ các thay đổi này?", confirmLabel: "Bỏ thay đổi", danger: true })) return false;
+  if (panel) panel.editor = null;
+  return Boolean(panel);
 }
 
-async function regenerate() {
-  await act(async () => {
-    await client.regenerateSummary();
-    panel.data.summary = { ...panel.data.summary, state: "queued" };
-  }, { success: "Đang tạo lại tóm tắt bộ nhớ.", focusKey: "summary-regenerate", reloadOnError: false });
-  pollSummary();
+async function choose(id) {
+  if (!await leaveEditor()) return;
+  panel.selected = id;
+  panel.open = true;
+  say("");
+  draw(`note-${id}`);
 }
 
-/** While a summary is queued or running, reload every few seconds (bounded), so the card updates. */
-async function pollSummary() {
-  const mine = panel;
-  if (!mine || mine.polling) return;
-  mine.polling = true;
-  try {
-    for (let index = 0; index < SUMMARY_POLLS; index += 1) {
-      await new Promise((resolve) => window.setTimeout(resolve, SUMMARY_POLL_MS));
-      if (panel !== mine || !mine.current()) return;
-      const before = mine.data.summary?.state;
-      if (before !== "queued" && before !== "running") return;
-      await reload();
-    }
-  } finally {
-    mine.polling = false;
-  }
-}
-
-function memoryCard() {
-  const { data, busy, memoryStatus, rowFor } = panel;
-  // Recompute the /status line from the fresh entries and toggles so it never lags the list below.
-  const memoryRow = memoryStatus && rowFor ? rowFor(liveMemoryStatus(memoryStatus, data)) : panel.memoryRow;
-  const settings = data.settings;
-  const groups = groupEntries(data.entries);
-  return card("memory-store-title", "Bộ nhớ của Aevra",
-    memoryRow ? h("p", { class: "status-row" }, h("span", { class: `dot ${memoryRow.tone}`, "aria-hidden": "true" }), h("span", { class: "muted", text: memoryRow.text })) : null,
-    toggle("Dùng bộ nhớ", "Aevra đọc các ghi nhớ này trong mọi cuộc trò chuyện", settings.use_memory, busy, "use-memory",
-      (value) => act(() => client.setSettings({ use_memory: value, auto_save: settings.auto_save }), { success: value ? "Đã bật Dùng bộ nhớ." : "Đã tắt Dùng bộ nhớ.", focusKey: "use-memory" })),
-    toggle("Tự lưu", data.autoSaveAvailable ? "Aevra tự ghi nhớ điều bạn nói về bản thân; bạn có thể hoàn tác" : "Aevra tự ghi nhớ điều bạn nói về bản thân (model đang chạy không tự ghi được); bạn có thể hoàn tác",
-      settings.auto_save, busy, "auto-save",
-      (value) => act(() => client.setSettings({ use_memory: settings.use_memory, auto_save: value }), { success: value ? "Đã bật Tự lưu." : "Đã tắt Tự lưu.", focusKey: "auto-save" })),
-    proposalsSection(),
-    groups.length
-      ? groups.map(([kind, label, entries]) => h("section", { class: "memory-group", "aria-label": label }, h("h3", { text: label }), h("ul", { class: "rows" }, entries.map(entryRow))))
-      : h("p", { class: "muted", text: "Chưa có ghi nhớ nào. Aevra sẽ tự ghi nhớ khi bạn kể về bản thân, hoặc bạn thêm ở dưới." }),
-    addForm(),
-    h("p", { class: "muted memory-usage", text: `${data.usage.entries}/${data.limits.max_entries} ghi nhớ` }),
-    panel.message ? h("p", { class: panel.tone === "error" ? "error" : "result", role: panel.tone === "error" ? "alert" : "status", text: panel.message }) : null,
-    h("div", { class: "button-row" },
-      h("button", { type: "button", class: "danger", dataset: { focus: "reset" }, disabled: busy || (!data.entries.length && !data.proposals.length && !data.summary.text), text: "Xóa toàn bộ bộ nhớ", on: { click: resetAll } })));
-}
-
-function proposalsSection() {
-  const { data, busy } = panel;
-  if (!data.proposals.length) return null;
-  return h("section", { class: "memory-group memory-proposals", "aria-label": "Chờ bạn xác nhận" },
-    h("h3", { text: "Chờ bạn xác nhận" }),
-    h("ul", { class: "rows" }, data.proposals.map((proposal) => h("li", { class: "row memory-proposal" },
-      h("div", { class: "row-main" },
-        h("ul", { class: "memory-ops" }, opLines(proposal.ops, PROPOSED_VERBS).map((line) => h("li", { text: line }))),
-        h("p", { class: "muted", text: proposal.reason === "propose_mode" ? PROPOSE_LINE : TAINT_LINE }),
-        proposal.expires_at ? h("small", { class: "muted", text: `Hết hạn lúc ${formatTime(proposal.expires_at)}` }) : null),
-      h("div", { class: "actions" },
-        h("button", { type: "button", class: "primary", dataset: { focus: `accept-${proposal.id}` }, disabled: busy, text: "Lưu", "aria-label": `Lưu đề xuất: ${proposal.ops[0].text}`, on: { click: () => act(() => client.accept(proposal.id), { success: "Đã lưu vào bộ nhớ.", focusKey: "add-text" }) } }),
-        h("button", { type: "button", class: "secondary", disabled: busy, text: "Bỏ qua", "aria-label": `Bỏ qua đề xuất: ${proposal.ops[0].text}`, on: { click: () => act(() => client.reject(proposal.id), { success: "Đã bỏ qua đề xuất.", focusKey: "add-text" }) } }))))));
-}
-
-function kindSelect(value, id, label, onChange) {
-  const select = h("select", { id, dataset: { focus: id }, on: { change: () => onChange(select.value) } }, KINDS.map(([kind, text]) => h("option", { value: kind, text, selected: kind === value })));
-  return h("label", { class: "field memory-kind" }, h("span", { text: label }), select);
-}
-
-function entryRow(entry) {
-  const { busy, editing } = panel;
-  if (editing?.id === entry.id) return editorRow(entry);
-  const date = formatTime(entry.updated_at || entry.created_at);
-  return h("li", { class: "row memory-entry", dataset: { entry: entry.id } },
-    h("div", { class: "row-main" },
-      h("span", { class: "memory-entry-text", text: entry.text }),
-      h("span", { class: "chip", dataset: { origin: entry.origin }, text: ORIGIN_LABELS[entry.origin] || ORIGIN_LABELS.owner_edit }),
-      date ? h("small", { class: "muted", text: date }) : null),
-    h("div", { class: "actions" },
-      h("button", { type: "button", class: "secondary", dataset: { focus: `edit-${entry.id}` }, disabled: busy, text: "Sửa", "aria-label": `Sửa ghi nhớ: ${entry.text}`, on: { click: () => {
-        panel.editing = { id: entry.id, text: entry.text, kind: entry.kind, rev: entry.rev };
+function sidePane(list, chosen) {
+  const { data, busy, editor } = panel;
+  const full = data.usage.entries >= data.limits.max_entries;
+  return h("section", { class: "memory-side", "aria-label": "Danh sách ghi nhớ" },
+    h("div", { class: "memory-side-head" },
+      h("span", { class: "muted", text: `${data.usage.entries}/${data.limits.max_entries} ghi nhớ` }),
+      h("button", { type: "button", class: "secondary", dataset: { focus: "add" }, disabled: busy || full, title: full ? "Bộ nhớ đã đủ ghi nhớ; hãy xóa bớt trước khi thêm." : null, on: { click: async () => {
+        if (!await leaveEditor()) return;
+        panel.editor = { id: NEW, from: { text: "", body: "", kind: "about_user" }, text: "", body: "", kind: "about_user" };
+        panel.open = true;
+        say("");
         draw("edit-text");
-      } } }),
-      h("button", { type: "button", class: "danger", disabled: busy, text: "Xóa", "aria-label": `Xóa ghi nhớ: ${entry.text}`, on: { click: () => removeEntry(entry) } })));
+      } } }, icon("plus"), "Thêm")),
+    full ? h("p", { class: "note", text: "Bộ nhớ đã đủ; hãy xóa bớt ghi nhớ trước khi thêm." }) : null,
+    list.length
+      ? h("ul", { class: "memory-list" }, list.map((row) => h("li", {},
+        h("button", {
+          type: "button",
+          class: "memory-item",
+          dataset: { focus: `note-${row.id}`, ...(row.proposal ? { proposal: row.id } : { entry: row.id }) },
+          title: row.text,
+          "aria-current": row === chosen && editor?.id !== NEW ? "true" : "false",
+          on: { click: () => choose(row.id) },
+        }, row.proposal ? h("span", { class: "chip", text: "Chờ xác nhận" }) : null, h("span", { class: "memory-item-text", text: row.text })))))
+      : h("p", { class: "muted memory-empty", text: "Chưa có ghi nhớ nào. Aevra sẽ tự ghi nhớ khi bạn kể về bản thân, hoặc bạn bấm Thêm." }),
+    h("p", { class: "muted memory-foot" }, footText(data), " ",
+      h("button", { type: "button", class: "memory-link", dataset: { action: "open-settings", section: "memory" }, text: "Đổi trong Cài đặt" })));
 }
 
-function counterFor(area, counter) {
-  const update = () => {
-    counter.textContent = `${area.value.length}/${MAX_ENTRY_CHARS} ký tự`;
+function footText({ settings, autoSaveAvailable }) {
+  if (!settings.use_memory) return "Chat đang không dùng bộ nhớ.";
+  if (!settings.auto_save) return "Tự lưu đang tắt.";
+  return autoSaveAvailable ? "Tự lưu đang bật." : "Tự lưu đang bật, nhưng model đang chạy không tự ghi được.";
+}
+
+function back() {
+  return h("button", { type: "button", class: "secondary memory-back", dataset: { focus: "back" }, on: { click: async () => {
+    if (!await leaveEditor()) return;
+    panel.open = false;
+    draw(`note-${panel.selected}`);
+  } } }, icon("chevronLeft"), "Danh sách");
+}
+
+function notePane(chosen) {
+  const { editor, message, tone } = panel;
+  const content = editor ? editorView() : chosen?.proposal ? proposalView(chosen.proposal) : chosen?.entry ? entryView(chosen.entry) : [];
+  return h("section", { class: "memory-note", "aria-label": "Nội dung ghi nhớ" },
+    back(),
+    message ? h("p", { class: tone === "error" ? "error" : "result", role: tone === "error" ? "alert" : "status", text: message }) : null,
+    ...content);
+}
+
+function sourceLine(entry) {
+  const title = panel.titles.get(entry.conversation_id);
+  return title ? h("p", { class: "memory-source" }, "Từ hội thoại ", h("a", { href: `#/chat/${entry.conversation_id}`, text: title })) : null;
+}
+
+function entryView(entry) {
+  const { busy, data } = panel;
+  const at = entry.updated_at || entry.created_at;
+  const meta = [savedAgo(at), kindLabel(entry.kind), ORIGIN_LABELS[entry.origin] || ORIGIN_LABELS.owner_edit].filter(Boolean).join(" · ");
+  const edit = () => {
+    const { text, body, kind, rev } = entry;
+    panel.editor = { id: entry.id, rev, from: { text, body, kind }, text, body, kind };
+    say("");
+    draw("edit-text");
   };
-  area.addEventListener("input", update);
-  update();
+  return [
+    h("h2", { text: entry.text }),
+    sourceLine(entry),
+    h("p", { class: "muted memory-meta", title: formatTime(at), text: meta }),
+    h("div", { class: "button-row" },
+      h("button", { type: "button", class: "secondary", dataset: { focus: `edit-${entry.id}` }, disabled: busy, text: "Sửa", "aria-label": `Sửa ghi nhớ: ${entry.text}`, on: { click: edit } }),
+      h("button", { type: "button", class: "secondary", dataset: { focus: `delete-${entry.id}` }, disabled: busy, text: "Xóa", "aria-label": `Xóa ghi nhớ: ${entry.text}`, on: { click: () => removeEntry(entry) } })),
+    entry.body
+      ? h("div", { class: "memory-body md", html: renderMarkdown(entry.body) })
+      : h("div", { class: "memory-body" }, h("p", { class: "muted", role: "status", text: data.writing && entry.origin !== "owner_edit" ? "Aevra đang viết nội dung cho ghi nhớ này…" : "Ghi nhớ này chưa có nội dung chi tiết. Bấm Sửa để thêm." })),
+  ];
 }
 
-function editorRow(entry) {
-  const { busy, editing } = panel;
-  const area = h("textarea", { id: "memory-edit-text", rows: 3, maxlength: MAX_ENTRY_CHARS, dataset: { focus: "edit-text" }, "aria-describedby": "memory-edit-counter", value: editing.text, on: { input: () => { editing.text = area.value; } } });
-  const counter = h("small", { id: "memory-edit-counter", class: "muted" });
-  counterFor(area, counter);
-  const kind = kindSelect(editing.kind, "memory-edit-kind", "Loại", (value) => { editing.kind = value; });
+function proposalView(proposal) {
+  const { busy } = panel;
+  const lines = opLines(proposal.ops, PROPOSED_VERBS);
+  return [
+    h("h2", { text: "Aevra muốn ghi nhớ" }),
+    proposal.expires_at ? h("p", { class: "muted memory-meta", text: `Chờ bạn xác nhận · hết hạn lúc ${formatTime(proposal.expires_at)}` }) : null,
+    h("div", { class: "button-row" },
+      h("button", { type: "button", class: "primary", dataset: { focus: `accept-${proposal.id}` }, disabled: busy, text: "Lưu", "aria-label": `Lưu đề xuất: ${lines.join("; ")}`, on: { click: () => act(() => client.accept(proposal.id), { success: "Đã lưu vào bộ nhớ.", focusKey: "add" }) } }),
+      h("button", { type: "button", class: "secondary", disabled: busy, text: "Bỏ qua", "aria-label": `Bỏ qua đề xuất: ${lines.join("; ")}`, on: { click: () => act(() => client.reject(proposal.id), { success: "Đã bỏ qua đề xuất.", focusKey: "add" }) } })),
+    h("div", { class: "memory-body" },
+      h("ul", { class: "memory-ops" }, lines.map((line) => h("li", { text: line }))),
+      h("p", { class: "muted", text: proposal.reason === "propose_mode" ? PROPOSE_LINE : TAINT_LINE })),
+  ];
+}
+
+/** What the editor changed, as the fields of a request. */
+function changes(editor) {
+  const now = { text: editor.text.trim(), body: editor.body.trim(), kind: editor.kind };
+  return Object.fromEntries(Object.entries(now).filter(([key, value]) => value !== editor.from[key]));
+}
+
+function area(name, label, rowCount, max, placeholder) {
+  const { editor } = panel;
+  const id = `memory-edit-${name}`;
+  const counter = h("small", { id: `${id}-counter`, class: "muted" });
+  const box = h("textarea", { id, rows: rowCount, maxlength: max, placeholder, dataset: { focus: `edit-${name}` }, "aria-describedby": counter.id, value: editor[name] });
+  const count = () => { counter.textContent = `${box.value.length}/${max} ký tự`; };
+  box.addEventListener("input", () => {
+    editor[name] = box.value;
+    count();
+  });
+  count();
+  return h("div", { class: "memory-field" }, h("label", { for: id, text: label }), box, counter);
+}
+
+function editorView() {
+  const { busy, editor } = panel;
+  const added = editor.id === NEW;
   const cancel = () => {
-    panel.editing = null;
-    draw(`edit-${entry.id}`);
+    panel.editor = null;
+    if (added && !rows().length) panel.open = false;
+    draw(added ? "add" : `edit-${editor.id}`);
   };
-  return h("li", { class: "row memory-entry editing", dataset: { entry: entry.id } },
-    h("form", { class: "memory-editor", on: { submit: (event) => {
-      event.preventDefault();
-      const text = editing.text.trim();
-      if (!text) return;
-      const patchBody = { rev: editing.rev };
-      if (text !== entry.text) patchBody.text = text;
-      if (editing.kind !== entry.kind) patchBody.kind = editing.kind;
-      if (!("text" in patchBody) && !("kind" in patchBody)) return cancel();
-      act(async () => {
-        try {
-          await client.updateEntry(entry.id, patchBody);
-        } catch (error) {
-          // Changed elsewhere: the editor closes so the refreshed entry is visible before editing again.
-          if (error?.code === "memory_entry_changed" || error?.code === "memory_entry_not_found") panel.editing = null;
-          throw error;
-        }
-        panel.editing = null;
-      }, { success: "Đã sửa ghi nhớ.", focusKey: `edit-${entry.id}` });
-    }, keydown: (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        cancel();
+  const submit = (event) => {
+    event.preventDefault();
+    const change = changes(editor);
+    if (!editor.text.trim()) return;
+    if (!Object.keys(change).length) {
+      cancel();
+      return;
+    }
+    act(async () => {
+      try {
+        const saved = added
+          ? await client.addEntry({ text: editor.text.trim(), kind: editor.kind, body: editor.body.trim() })
+          : await client.updateEntry(editor.id, { ...change, rev: editor.rev });
+        if (added && saved?.entry?.id) panel.selected = saved.entry.id;
+      } catch (error) {
+        // Changed elsewhere: the editor closes so the refreshed note is visible before editing again.
+        if (error?.code === "memory_entry_changed" || error?.code === "memory_entry_not_found") panel.editor = null;
+        throw error;
       }
+      panel.editor = null;
+    }, { success: added ? "Đã thêm ghi nhớ." : "Đã sửa ghi nhớ.", focusKey: added ? "add" : `edit-${editor.id}` });
+  };
+  const select = h("select", { id: "memory-edit-kind", on: { change: () => { editor.kind = select.value; } } }, KINDS.map(([kind, text]) => h("option", { value: kind, text, selected: kind === editor.kind })));
+  return [
+    h("h2", { text: added ? "Thêm ghi nhớ" : "Sửa ghi nhớ" }),
+    h("form", { class: "memory-editor", on: { submit, keydown: (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      leaveEditor().then((left) => { if (left) cancel(); });
     } } },
-    h("label", { class: "field", for: "memory-edit-text" }, h("span", { text: "Sửa ghi nhớ" })),
-    area,
-    counter,
-    kind,
+    area("text", "Tóm tắt một câu", 2, MAX_ENTRY_CHARS, "Ví dụ: Là tổ trưởng khu phố 5."),
+    area("body", "Nội dung (Markdown, không bắt buộc)", 10, MAX_NOTE_CHARS, "Chi tiết, lý do và khi nào Aevra nên dùng ghi nhớ này."),
+    h("div", { class: "memory-field" }, h("label", { for: "memory-edit-kind", text: "Loại" }), select),
     h("div", { class: "button-row" },
       h("button", { type: "submit", class: "primary", disabled: busy, text: "Lưu" }),
-      h("button", { type: "button", class: "secondary", text: "Hủy", on: { click: cancel } }))));
+      h("button", { type: "button", class: "secondary", text: "Hủy", on: { click: cancel } }))),
+  ];
 }
 
 async function removeEntry(entry) {
   if (!await confirmDialog({ title: "Xóa ghi nhớ", message: `Xóa ghi nhớ "${entry.text.slice(0, 120)}"? Aevra sẽ không còn nhớ điều này.`, confirmLabel: "Xóa", danger: true })) return;
-  await act(() => client.deleteEntry(entry.id), { success: "Đã xóa ghi nhớ.", focusKey: "add-text" });
-}
-
-function addForm() {
-  const { busy, draft, data } = panel;
-  const full = data.usage.entries >= data.limits.max_entries;
-  const area = h("textarea", { id: "memory-add-text", rows: 3, maxlength: MAX_ENTRY_CHARS, dataset: { focus: "add-text" }, "aria-describedby": "memory-add-counter", placeholder: "Ví dụ: Mình tên Minh, làm kỹ sư phần mềm ở Đà Nẵng.", value: draft.text, on: { input: () => { draft.text = area.value; } } });
-  const counter = h("small", { id: "memory-add-counter", class: "muted" });
-  counterFor(area, counter);
-  const kind = kindSelect(draft.kind, "memory-add-kind", "Loại", (value) => { draft.kind = value; });
-  return h("form", { class: "memory-add", on: { submit: (event) => {
-    event.preventDefault();
-    const text = draft.text.trim();
-    if (!text || full) return;
-    act(async () => {
-      await client.addEntry({ text, kind: draft.kind });
-      draft.text = "";
-    }, { success: `Đã thêm vào ${kindLabel(draft.kind)}.`, focusKey: "add-text", reloadOnError: false });
-  } } },
-  h("h3", { text: "Thêm ghi nhớ" }),
-  kind,
-  h("label", { class: "field", for: "memory-add-text" }, h("span", { text: "Nội dung" })),
-  area,
-  counter,
-  full ? h("p", { class: "note", text: "Bộ nhớ đã đủ 200 ghi nhớ; hãy xóa bớt trước khi thêm." }) : null,
-  h("div", { class: "button-row" }, h("button", { type: "submit", class: "primary", disabled: busy || full, text: "Thêm ghi nhớ" })));
-}
-
-async function resetAll() {
-  if (!await confirmDialog({ title: "Xóa toàn bộ bộ nhớ", message: "Xóa mọi ghi nhớ, tóm tắt, lịch sử hoàn tác và đề xuất đang chờ? Không thể hoàn tác. Cài đặt Dùng bộ nhớ và Tự lưu được giữ nguyên.", confirmLabel: "Xóa toàn bộ", danger: true })) return;
-  await act(() => client.reset(), { success: "Đã xóa toàn bộ bộ nhớ.", focusKey: "add-text" });
-}
-
-function instructionsCard() {
-  const view = panel.instructions;
-  const lines = [];
-  if (!view) lines.push(h("p", { class: "muted", text: "Không đọc được trạng thái AEVRA.md." }));
-  else {
-    lines.push(h("p", {}, h("strong", { text: "AEVRA.md toàn cục: " }), h("span", { class: "muted", text: globalInstructionsText(view.global) })));
-    if (view.workspace) lines.push(h("p", {}, h("strong", { text: `AEVRA.md của workspace ${view.workspace.name || view.workspace.workspace_id.slice(0, 8)}: ` }), h("span", { class: "muted", text: workspaceInstructionsText(view.workspace) })));
-  }
-  return card("memory-instructions-title", "Hướng dẫn tùy chỉnh",
-    h("p", { class: "muted", text: "Quy tắc bạn viết cho Aevra trong tệp AEVRA.md, áp dụng cho mọi cuộc trò chuyện. Khác với bộ nhớ ở trên." }),
-    ...lines,
-    h("div", { class: "button-row" }, h("button", { type: "button", class: "secondary", dataset: { action: "open-settings", section: "instructions" }, text: "Mở trong Cài đặt" })));
-}
-
-function diagnostic() {
-  const row = panel.serviceRow;
-  return h("p", { class: "muted memory-diagnostic", text: `Dịch vụ memory PostgreSQL (API/CLI): ${row?.text || "máy chủ không báo trạng thái"}` });
+  if (!panel) return;
+  const order = rows();
+  const index = order.findIndex((row) => row.id === entry.id);
+  await act(async () => {
+    await client.deleteEntry(entry.id);
+    // The next note takes its place.
+    panel.selected = (order[index + 1] || order[index - 1])?.id || null;
+    panel.open = false;
+  }, { success: "Đã xóa ghi nhớ.", focusKey: "add" });
 }

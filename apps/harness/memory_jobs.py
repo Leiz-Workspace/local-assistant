@@ -49,6 +49,7 @@ from src.application.services.memory_extractor import (
     wished_parts,
     worth_extracting,
 )
+from src.application.services.memory_notes import write_note
 from src.application.services.memory_policy import MemoryError, forget_intent
 from src.application.services.memory_summary import (
     MAX_OUTPUT_TOKENS as SUMMARY_TOKENS,
@@ -124,6 +125,8 @@ class _Job:
     output_tokens: int = -1
     # How many parts of the message tell something about the user.
     said: int = 0
+    # The entries are saved and only their notes are left to write (ADR-262).
+    saved: bool = False
 
 
 class _Feed:
@@ -177,6 +180,7 @@ class MemoryJobs:
         self._worker = None
         # True from _pick until the picked job ends, so IndexJobs also yield to a job in flight.
         self._busy = False
+        self._owner = None
         self._wake = None
 
     # --- scheduling ------------------------------------------------------------------------
@@ -307,6 +311,10 @@ class MemoryJobs:
             for state in self._summaries.values()
         )
 
+    def writing(self, owner) -> bool:
+        """Whether a job of this owner is queued or running, so a note may still come."""
+        return not self.closed and (self._owner == owner or bool(self._jobs.get(owner)))
+
     def summary_state(self, owner) -> str:
         state = self._summaries.get(owner)
         return state.state if state is not None else "idle"
@@ -316,7 +324,9 @@ class MemoryJobs:
         for owner in list(self._jobs):
             queue = self._jobs.pop(owner)
             if queue:
-                job = queue.popleft()
+                # What a message tells comes before the notes of what is saved already.
+                job = next((item for item in queue if not item.saved), queue[0])
+                queue.remove(job)
                 if queue:
                     self._jobs[owner] = queue
                 return "extract", owner, job
@@ -345,6 +355,7 @@ class MemoryJobs:
                     pass
                 continue
             self._busy = True
+            self._owner = owner if kind == "extract" else None
             try:
                 if kind == "extract":
                     await self._extract_job(owner, job)
@@ -356,7 +367,7 @@ class MemoryJobs:
                 # Never let one job end the worker.
                 LOGGER.exception("memory_job_failed owner_id=%s kind=%s", owner, kind)
             finally:
-                self._busy = False
+                self._busy, self._owner = False, None
 
     async def _background(self, call):
         """Run ``call()`` in the background of the CORE slot under the call bound."""
@@ -386,7 +397,63 @@ class MemoryJobs:
             },
         )
 
+    def _unwritten(self, turn):
+        """(Entry, the note of the text it replaced, the other texts) without a note yet."""
+        changes, _ = self.store.of_turn(turn.owner, _id(turn.turn_id))
+        now = {entry["id"]: entry for entry in self.store.view(turn.owner).entries}
+        rows, texts = {}, {}
+        for op in (op for change in changes for op in change["ops"]):
+            entry, after = now.get(op["entry_id"]), op.get("after")
+            if not entry or not after or entry["rev"] != after["rev"]:
+                continue
+            texts[entry["id"]] = entry["text"]
+            if not entry["body"] and entry["origin"] != "owner_edit":
+                rows[entry["id"]] = entry, (op.get("before") or {}).get("body", "")
+        return [
+            (*row, tuple(text for key, text in texts.items() if key != entry_id))
+            for entry_id, row in rows.items()
+        ]
+
+    async def _write_notes(self, owner, job):
+        """Write the notes behind what the turn saved; an entry without one is whole as well."""
+        turn = job.turn
+        inference = getattr(self.service, "inference", None)
+        if inference is None or not hasattr(inference, "plan"):
+            return
+
+        async def ask(messages, schema, tokens):
+            raw, _ = await self._background(
+                lambda: inference.plan(
+                    messages, schema=schema, max_output_tokens=tokens
+                )
+            )
+            return raw
+
+        for entry, old, others in self._unwritten(turn):
+            told = (entry["text"], turn.user_text, turn.previous_user_text, old, others)
+            try:
+                note = await write_note(ask, entry["kind"], *told)
+                self.store.set_note(owner, entry["id"], entry["rev"], note)
+            except AdmissionPreempted:
+                job.tries += 1
+                queue = self._jobs.setdefault(owner, deque())
+                if job.tries < MAX_TRIES and len(queue) < QUEUE_SIZE:
+                    queue.append(job)
+                LOGGER.info(
+                    "memory_note_requeued owner_id=%s tries=%d", owner, job.tries
+                )
+                return
+            except Exception as error:
+                LOGGER.warning(
+                    "memory_note_failed owner_id=%s type=%s",
+                    owner,
+                    type(error).__name__,
+                )
+
     async def _extract_job(self, owner, job):
+        if job.saved:
+            await self._write_notes(owner, job)
+            return
         turn = job.turn
         await asyncio.sleep(self.quiet_seconds)
         started = self._loop.time()
@@ -449,6 +516,10 @@ class MemoryJobs:
                 elapsed,
             )
         self._extraction_event(turn, state, code)
+        if state in ("saved", "none"):
+            # memory.remember may have saved what the extractor then leaves as a duplicate.
+            job.saved, job.tries = True, 0
+            await self._write_notes(owner, job)
 
     async def _lasting(self, inference, text, wishes):
         """The wishes about the answer that hold for later ones too; "answer in English" does not."""

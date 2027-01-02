@@ -5,6 +5,7 @@ import { panelErrorText } from "./codes.js";
 import { EVERYWHERE, deletesEverywhere, disableSync, enableSync, onSyncStatus, syncOn, syncText } from "./sync.js";
 import { confirmDialog, dialog, dialogChoice, h, toast } from "./ui/dom.js";
 import { instructionsSettingsView } from "./ui/instructions_view.js";
+import { memorySettingsView } from "./ui/memory_settings.js";
 import { ownerSettingsView } from "./ui/owner_settings.js";
 import { modelStatusView, serverStatusView } from "./ui/status_views.js";
 import { deleteAll, exportConversations, importConversations, listConversations, storage } from "./store.js";
@@ -133,7 +134,7 @@ function chatStoreFields() {
 }
 
 /** Settings sections in navigation order; the dialog opens on "general" for an unknown name. */
-export const SETTINGS_SECTIONS = [["general", "Chung"], ["display", "Hiển thị"], ["instructions", "Hướng dẫn tùy chỉnh"], ["model", "Model và context"], ["server", "Năng lực máy chủ"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["privacy", "Internet và tệp"], ["data", "Dữ liệu"], ["advanced", "Nâng cao"]];
+export const SETTINGS_SECTIONS = [["general", "Chung"], ["display", "Hiển thị"], ["instructions", "Hướng dẫn tùy chỉnh"], ["memory", "Bộ nhớ"], ["model", "Model và context"], ["server", "Năng lực máy chủ"], ["voice", "Giọng nói"], ["workspace", "Workspace"], ["privacy", "Internet và tệp"], ["data", "Dữ liệu"], ["advanced", "Nâng cao"]];
 export const AUTO_COMPACT_HINT = "Ngưỡng thấp hơn tốn ít context hơn; Aevra tóm tắt tin nhắn cũ sớm hơn";
 export const AUTO_COMPACT_PENDING = "Mặc định đang Off cho tới khi đo xong độ giữ thông tin (HAR-009).";
 export const STRATEGY_HINT = "Khi tệp và hội thoại cũ không cùng vừa context. Evidence first giữ tệp, bỏ bớt hội thoại cũ. Recent turns giữ hội thoại cũ, bỏ tệp không vừa. Strict như Recent turns, nhưng báo lỗi nếu hội thoại vẫn không vừa.";
@@ -170,6 +171,7 @@ export async function openSettings({ onDataChanged, onBeforeDeleteAll = () => {}
       systemPrompt: settings.systemPrompt,
       onMigrationResolved: (state) => updateSettings({ instructionsMigration: state }),
     })],
+    memory: () => [memorySettingsView()],
     model: () => [
       modelStatusView({ switchStack }),
       field("Mức reasoning mặc định", select(PRESETS, settings.preset, (value) => updateSettings({ preset: value })), "Áp dụng cho câu trả lời; tệp Word, Excel, slide luôn soạn ở mức Fast. Mỗi hội thoại có thể đổi riêng ngay ở khung chat."),

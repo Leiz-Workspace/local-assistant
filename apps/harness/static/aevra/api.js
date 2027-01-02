@@ -274,6 +274,7 @@ export const ERRORS = {
   memory_too_large: "Tệp bộ nhớ đã vượt giới hạn dung lượng.",
   memory_changed: "Bộ nhớ đã thay đổi sau khi Aevra đề xuất nên yêu cầu này không còn khớp; không có gì được lưu.",
   memory_entry_too_long: "Ghi nhớ dài quá 500 ký tự; hãy rút gọn.",
+  memory_note_too_long: "Nội dung ghi nhớ dài quá 2000 ký tự; hãy rút gọn.",
   memory_secret_refused: "Nội dung trông giống mật khẩu, khóa, token hoặc số thẻ nên Aevra không lưu vào bộ nhớ.",
   memory_corrupt: "Tệp bộ nhớ trên máy chủ bị hỏng nên Aevra không ghi đè; hãy kiểm tra tệp memory.json.",
   memory_capacity: "Bộ nhớ đã đủ 200 ghi nhớ hoặc chạm giới hạn dung lượng; hãy xóa bớt ghi nhớ cũ.",

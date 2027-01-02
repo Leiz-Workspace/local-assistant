@@ -27,10 +27,12 @@ from src.application.services.memory_policy import (
     KIND_RANK,
     KINDS,
     MAX_ENTRY_CHARS,
+    MAX_NOTE_CHARS,
     ORIGINS,
     MemoryError,
     match_key,
     normalize_entry_text,
+    normalize_note_text,
     secret_reason,
 )
 
@@ -40,6 +42,8 @@ SCHEMA_VERSION = 2
 MAX_MEMORY_BYTES = 32 * 1024
 MAX_ENTRIES = 200
 MAX_ENTRIES_BYTES = 65536
+# All notes together (ADR-262); with the journal they stay below MAX_FILE_BYTES.
+MAX_NOTES_BYTES = 196608
 MAX_SUMMARY_CHARS = 2000
 MAX_CHANGES = 100
 MAX_PROPOSALS = 20
@@ -100,6 +104,10 @@ def entries_bytes(entries) -> int:
     return sum(len(entry["text"].encode("utf-8")) for entry in entries)
 
 
+def notes_bytes(entries) -> int:
+    return sum(len(entry.get("body", "").encode("utf-8")) for entry in entries)
+
+
 def empty_document() -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -126,7 +134,7 @@ def _source(source) -> dict:
 def _valid_entry(entry) -> bool:
     return (
         isinstance(entry, dict)
-        and set(entry) == _ENTRY_KEYS
+        and set(entry) - {"body"} == _ENTRY_KEYS
         and isinstance(entry["id"], str)
         and entry["scope_id"] == GLOBAL_SCOPE
         and entry["kind"] in KINDS
@@ -139,6 +147,14 @@ def _valid_entry(entry) -> bool:
         and isinstance(entry["source"], dict)
         and type(entry["rev"]) is int
         and entry["rev"] >= 1
+        and isinstance(entry.get("body", ""), str)
+        and len(entry.get("body", "")) <= MAX_NOTE_CHARS
+    )
+
+
+def _valid_notes(notes) -> bool:
+    return isinstance(notes, dict) and all(
+        isinstance(note, str) and len(note) <= MAX_NOTE_CHARS for note in notes.values()
     )
 
 
@@ -166,6 +182,7 @@ def _valid_document(document) -> bool:
             and all(isinstance(item, dict) for item in document["changes"])
             and isinstance(document["proposals"], list)
             and all(isinstance(item, dict) for item in document["proposals"])
+            and _valid_notes(document.get("notes", {}))
         )
     except (KeyError, TypeError):
         return False
@@ -286,6 +303,11 @@ class HarnessMemoryStore:
             LOGGER.error("memory_load_failed owner_id=%s code=memory_corrupt", owner)
             raise MemoryError("memory_corrupt", 503)
         document.setdefault("entries_revision", 0)
+        # The notes lie beside the entries in the file: code from before ADR-262 reads the
+        # entries as it knows them and keeps the rest, so going back loses nothing.
+        notes = document.pop("notes", {})
+        for entry in document["entries"]:
+            entry["body"] = notes.get(entry["id"], entry.get("body", ""))
         return document, False
 
     def _migrate_v1(self, owner: UUID) -> tuple[dict, bool]:
@@ -349,7 +371,20 @@ class HarnessMemoryStore:
         return document, True
 
     def _write(self, directory: Path, document: dict) -> None:
-        payload = json.dumps(document, ensure_ascii=False, indent=1).encode("utf-8")
+        entries = document["entries"]
+        stored = {
+            **document,
+            "entries": [
+                {key: value for key, value in entry.items() if key != "body"}
+                for entry in entries
+            ],
+            "notes": {entry["id"]: entry["body"] for entry in entries if entry["body"]},
+        }
+        payload = json.dumps(stored, ensure_ascii=False, indent=1).encode("utf-8")
+        while len(payload) > MAX_FILE_BYTES and len(stored["changes"]) > 1:
+            # Long notes in the journal: the oldest changes can no longer be undone.
+            stored["changes"] = stored["changes"][len(stored["changes"]) // 2 :]
+            payload = json.dumps(stored, ensure_ascii=False, indent=1).encode("utf-8")
         if len(payload) > MAX_FILE_BYTES:
             raise MemoryError("memory_too_large", 413)
         descriptor, temporary = tempfile.mkstemp(prefix=".memory-", dir=directory)
@@ -413,12 +448,13 @@ class HarnessMemoryStore:
 
     # --- document helpers ----------------------------------------------------------------
 
-    def _entry(self, text, kind, origin, source, now, *, reviewed=False):
+    def _entry(self, text, kind, origin, source, now, *, reviewed=False, body=""):
         return {
             "id": str(uuid4()),
             "scope_id": GLOBAL_SCOPE,
             "kind": kind,
             "text": text,
+            "body": body,
             "origin": origin,
             "reviewed": reviewed,
             "created_at": now,
@@ -508,6 +544,11 @@ class HarnessMemoryStore:
             and entries_bytes(document["entries"]) + extra_bytes <= MAX_ENTRIES_BYTES
         )
 
+    @staticmethod
+    def _note_fits(document, body, before=""):
+        grown = len(body.encode()) - len(before.encode())
+        return grown <= 0 or notes_bytes(document["entries"]) + grown <= MAX_NOTES_BYTES
+
     # --- public API ---------------------------------------------------------------------
 
     def view(self, owner: UUID) -> MemoryView:
@@ -560,6 +601,7 @@ class HarnessMemoryStore:
         journal=True,
         scope_id=GLOBAL_SCOPE,
         reviewed=False,
+        body="",
     ):
         """Add one entry; returns (entry, change) and change is None when not journaled."""
         if scope_id != GLOBAL_SCOPE:
@@ -567,15 +609,19 @@ class HarnessMemoryStore:
         if origin not in ORIGINS:
             raise MemoryError("memory_input_invalid")
         kind = self._kind(kind)
-        value = self._clean(text)
+        value, note = self._clean(text), normalize_note_text(body)
 
         def mutate(document):
             if self._duplicate(document, value):
                 raise MemoryError("memory_entry_duplicate", 409)
-            if not self._fits(document, len(value.encode()), 1):
+            if not self._fits(document, len(value.encode()), 1) or not self._note_fits(
+                document, note
+            ):
                 raise MemoryError("memory_capacity", 409)
             now = iso(self.clock())
-            entry = self._entry(value, kind, origin, source, now, reviewed=reviewed)
+            entry = self._entry(
+                value, kind, origin, source, now, reviewed=reviewed, body=note
+            )
             document["entries"].append(entry)
             change = None
             if journal:
@@ -606,14 +652,23 @@ class HarnessMemoryStore:
         return entry, change
 
     def update(
-        self, owner, entry_id, *, text=None, kind=None, rev, origin="owner_edit"
+        self,
+        owner,
+        entry_id,
+        *,
+        text=None,
+        kind=None,
+        body=None,
+        rev,
+        origin="owner_edit",
     ):
-        """Change an entry's text and/or kind if its rev still matches; returns (entry, change)."""
-        if text is None and kind is None:
+        """Change an entry's text, kind or note if its rev still matches; returns (entry, change)."""
+        if text is None and kind is None and body is None:
             raise MemoryError("memory_input_invalid")
         if origin not in ORIGINS:
             raise MemoryError("memory_input_invalid")
         value = self._clean(text) if text is not None else None
+        note = normalize_note_text(body) if body is not None else None
         if kind is not None:
             self._kind(kind)
 
@@ -625,7 +680,8 @@ class HarnessMemoryStore:
                 raise MemoryError("memory_entry_changed", 409)
             text_changed = value is not None and value != entry["text"]
             kind_changed = kind is not None and kind != entry["kind"]
-            if not text_changed and not kind_changed:
+            note_changed = note is not None and note != entry["body"]
+            if not text_changed and not kind_changed and not note_changed:
                 return (copy.deepcopy(entry), None), False
             if text_changed:
                 if self._duplicate(document, value, exclude=entry["id"]):
@@ -633,10 +689,15 @@ class HarnessMemoryStore:
                 growth = len(value.encode()) - len(entry["text"].encode())
                 if not self._fits(document, growth, 0):
                     raise MemoryError("memory_capacity", 409)
+            if note_changed and not self._note_fits(document, note, entry["body"]):
+                raise MemoryError("memory_capacity", 409)
             before = copy.deepcopy(entry)
             now = iso(self.clock())
             if text_changed:
                 entry["text"] = value
+            if note_changed:
+                entry["body"] = note
+            if text_changed or note_changed:
                 entry["origin"] = origin
             if kind_changed:
                 entry["kind"] = kind
@@ -666,6 +727,37 @@ class HarnessMemoryStore:
             origin,
         )
         return result
+
+    def set_note(self, owner, entry_id, rev, body) -> bool:
+        """Put the written note behind an entry that is still as it was saved and has none.
+
+        Not journaled: undoing the change that saved the entry takes the note with it.
+        """
+        note = normalize_note_text(body)
+
+        def mutate(document):
+            entry = self._find(document, entry_id)
+            if (
+                entry is None
+                or entry["rev"] != rev
+                or entry["body"]
+                or entry["origin"] == "owner_edit"
+                or not note
+                or not self._note_fits(document, note)
+            ):
+                return False, False
+            entry["body"] = note
+            return True, True
+
+        written = self._transaction(owner, mutate, entries_changed=False)
+        LOGGER.info(
+            "memory_note_set owner_id=%s entry_id=%s written=%s chars=%d",
+            owner,
+            entry_id,
+            written,
+            len(note),
+        )
+        return written
 
     def delete(self, owner, entry_id, *, origin="owner_edit"):
         """Remove one entry; returns the journaled change."""
@@ -751,6 +843,8 @@ class HarnessMemoryStore:
                         entry.update(
                             text=value,
                             kind=kind,
+                            # The note told of the old text; the turn's job writes a new one.
+                            body="",
                             origin=entry_origin,
                             reviewed=reviewed or entry["reviewed"],
                             rev=entry["rev"] + 1,
@@ -834,7 +928,12 @@ class HarnessMemoryStore:
                 if op.get("op") == "delete":
                     if index is not None or not _valid_entry(before):
                         raise MemoryError("memory_entry_changed", 409)
-                    restored = {**before, "rev": before["rev"] + 1, "updated_at": now}
+                    restored = {
+                        "body": "",
+                        **before,
+                        "rev": before["rev"] + 1,
+                        "updated_at": now,
+                    }
                     entries.append(restored)
                     inverse.append(
                         {
@@ -863,7 +962,12 @@ class HarnessMemoryStore:
                         }
                     )
                 elif op.get("op") == "update" and _valid_entry(before):
-                    restored = {**before, "rev": current["rev"] + 1, "updated_at": now}
+                    restored = {
+                        "body": "",
+                        **before,
+                        "rev": current["rev"] + 1,
+                        "updated_at": now,
+                    }
                     entries[index] = restored
                     inverse.append(
                         {
@@ -878,7 +982,11 @@ class HarnessMemoryStore:
             keys = [match_key(entry["text"]) for entry in entries]
             if len(set(keys)) != len(keys):
                 raise MemoryError("memory_entry_changed", 409)
-            if len(entries) > MAX_ENTRIES or entries_bytes(entries) > MAX_ENTRIES_BYTES:
+            if (
+                len(entries) > MAX_ENTRIES
+                or entries_bytes(entries) > MAX_ENTRIES_BYTES
+                or notes_bytes(entries) > MAX_NOTES_BYTES
+            ):
                 raise MemoryError("memory_capacity", 409)
             document["entries"] = entries
             change["undone"] = True

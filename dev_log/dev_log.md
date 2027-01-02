@@ -10737,3 +10737,12 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Bỏ trang Runs / Jobs:** địa chỉ cũ `#/panel/runs` mở Artifacts. Video đã xong mà không gắn được vào câu trả lời nay có nút tải ngay tại tin nhắn, vì trước đó chỉ tải được ở trang này.
 - **Không đổi:** API `/runs`, `/generations` và lệnh `aevra runs`.
 - **Chưa làm:** chưa nạp vào app chính.
+
+## 2027-01-02 — Mỗi ghi nhớ có nội dung, trang Memory hai cột (ADR-262)
+
+- **Yêu cầu:** chủ dự án muốn bộ nhớ và trang Memory giống hộp Memory của Claude Code.
+- **Nội dung:** mỗi ghi nhớ có thêm một ghi chú Markdown gồm chi tiết, Vì sao, Cách áp dụng. Model viết ở chế độ nền sau khi lưu, chỉ từ lời của người dùng; app bỏ câu có số hoặc tên lạ. Ghi chú được gửi kèm vào chat trong phần chỗ còn lại.
+- **Trang Memory:** danh sách một dòng bên trái, ghi chú bên phải với Sửa và Xóa. Công tắc, tóm tắt và xóa toàn bộ chuyển sang Cài đặt › Bộ nhớ.
+- **Đo:** unrestricted, `benchmarks/memory_facts notes`: 28/30 câu giữ riêng, 72/78 câu dùng để chỉnh. Lỗi lớn nhất tìm thấy khi thử thật: một tin nhắn sinh hai ghi nhớ thì ghi chú lẫn sang nhau; nay mỗi câu được hỏi "thuộc về dòng nào" trước khi ghi.
+- **Test:** 862 test Python về bộ nhớ và 1138 test JavaScript đạt; đã xem trang trên màn hình rộng, điện thoại, nền tối và nền sáng trong app riêng.
+- **Chưa làm:** chưa nạp vào app chính.

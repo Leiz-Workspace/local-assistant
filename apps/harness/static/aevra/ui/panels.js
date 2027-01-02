@@ -1,6 +1,5 @@
 /** Workspace panels: artifacts, context, memory, skills and plugins. */
 import { api, describe, remove } from "../api.js";
-import { serviceReason } from "../capabilities.js";
 import { panelErrorText } from "../codes.js";
 import { esc } from "../markdown.js";
 import { isUuid, settings } from "../settings.js";
@@ -16,7 +15,7 @@ import { closeSkillsPanel, renderSkillsPanel } from "./skills_panel.js";
 export const PANELS = {
   artifacts: ["Artifacts", "Các tệp Aevra đã tạo trong hội thoại đang mở"],
   context: ["Context", "Context của hội thoại đang mở: token theo từng loại và tự động tóm tắt"],
-  memory: ["Memory", "Bộ nhớ của Aevra, tóm tắt và hướng dẫn tùy chỉnh"],
+  memory: ["Memory", "Điều Aevra nhớ về bạn, dùng trong mọi cuộc trò chuyện"],
   skills: ["Skills", "Skill SKILL.md của bạn và của workspace; gọi bằng /tên-skill"],
   // The route keeps its old name: Google's login returns to #/panel/connectors.
   connectors: ["Plugins", "Dịch vụ đã kết nối, khả năng có sẵn và skill Aevra dùng được trong chat"],
@@ -36,22 +35,6 @@ async function renderContext(root, current) {
   renderContextPanel(root, current);
 }
 
-/** Memory (ADR-207): the harness store's row from /status, with the PostgreSQL service as a diagnostic. */
-async function renderMemory(root, current) {
-  const status = await api("/status").catch((error) => {
-    if (error?.code === "session_required") throw error;
-    return {};
-  });
-  if (!current()) return;
-  await renderMemoryPanel(root, current, {
-    memoryRow: serviceReason("memory", status.memory),
-    memoryStatus: status.memory,
-    rowFor: (memory) => serviceReason("memory", memory),
-    serviceRow: serviceReason("memory_service", status.memory_service),
-    workspaceId: settings.workspace,
-  });
-}
-
 /** Reload the Memory panel in place after a memory change from chat or the feed. */
 export function refreshMemoryViews() {
   if (active === "memory") memoryPanelChanged();
@@ -67,7 +50,7 @@ async function renderSkills(root, current) {
   await renderSkillsPanel(root, current, { workspaceId: isUuid(settings.workspace) ? settings.workspace : "" });
 }
 
-const RENDERERS = { artifacts: renderArtifactsPanel, context: renderContext, memory: renderMemory, skills: renderSkills, connectors: renderPluginsPanel };
+const RENDERERS = { artifacts: renderArtifactsPanel, context: renderContext, memory: renderMemoryPanel, skills: renderSkills, connectors: renderPluginsPanel };
 
 /** Update the parts of an open panel that show settings, in place so focus and other content stay put. */
 export function refreshSettingsViews(name) {
