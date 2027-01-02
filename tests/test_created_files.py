@@ -237,7 +237,7 @@ def test_the_answer_does_not_call_a_created_file_an_upload():
     assert ORIGINAL_KEPT in status_line(turn_facts([done], **options))
 
 
-STATUS = f'> Tệp mới: `"{NAME}"` (tải ở thẻ code.run). Bản trước của tệp giữ nguyên.'
+STATUS = f'> Tệp mới: `"{NAME}"` (tải ở thẻ của tệp). Bản trước của tệp giữ nguyên.'
 UNMADE = (
     f'Đã thêm mẹo. Bạn có thể tải **"b - bản sửa 3.docx"** ở thẻ.\n\n(trích) {STATUS}'
 )

@@ -353,6 +353,16 @@ Còn lại:
 - 14 trong 27 dòng báo nhầm vẫn còn, chủ yếu là câu viết lại dài, ít từ của người dùng. Nới thêm thì điều tự đặt bắt đầu lọt qua, nên giữ mức này.
 - Nhãn sai đặt trước một giá trị đúng ("Doanh thu tháng trước: 120 triệu" khi 120 triệu là của tháng này) có thể không được báo. Khi tệp chỉ có một dòng, hai lần hỏi là một, nên chặn kém hơn.
 
+### 2.10. Ghi nhớ không phải dữ liệu đã đọc, 2027-01-02
+
+Một thông báo về dự án nhắc tới việc người dùng dị ứng với tôm. Ở lượt có đọc tệp, app đưa cả phần ghi nhớ cho bước lập tệp như thể vừa đọc được. Nay chỉ kết quả đọc được đưa vào; ghi nhớ vẫn dùng để biết một chi tiết là của người dùng. Các bước xét số tự đặt vẫn chạy khi lượt có tra cứu mà không ra gì.
+
+Khi bảng lấy số từ câu trả lời trước mà mẫu không có chỗ cho quá nửa số tiền trong đó, hoặc lặp lại chúng cho đủ 12 tháng, app bỏ mẫu và để model tự lập bảng. Dòng "Tổng cộng" chép theo cũng không thành một mặt hàng.
+
+Bảng tính theo mẫu vẫn nhận phần ghi nhớ cần dùng ("các phòng trọ của tôi") qua lời tóm tắt yêu cầu của model.
+
+Dòng "Lưu ý" cũng không còn báo nhầm số ngày tính từ hai ngày đã cho ("03 ngày"), hay ngày cuối của "3 ngày đầu" kể từ ngày đã cho. Chỗ trống cho số điện thoại, địa chỉ chỉ có ở loại văn bản cần chúng.
+
 ## 3. Cách quay lại
 
 Hoàn tác commit. Không có cờ mới, không có migration, không đổi dịch vụ.

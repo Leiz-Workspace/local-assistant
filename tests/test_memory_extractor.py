@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from src.application.services import memory_extractor
 from src.application.services.memory_extractor import (
     LATEST_CHARS,
     MAX_OFFERED,
@@ -204,7 +205,7 @@ def test_valid_output_parses():
         output(update=[{"id": "e1", "text": "abcd"}]),
         output(delete=["e9"]),
         output(delete=[1]),
-        output(delete=["e1", "e1", "e1"]),
+        output(delete=["e1"] * 9),
         json.dumps({"add": {}, "update": [], "delete": []}),
     ],
 )
@@ -1069,3 +1070,192 @@ def test_a_fact_said_again_in_fewer_words_keeps_its_details():
         parsed, [saved], user=("Mình là kế toán nhưng không còn ở Nam Định nữa",)
     )
     assert [op["text"] for op in ops] == ["Là kế toán."]
+
+
+@pytest.mark.parametrize(
+    "asked", ["Quên con chó đi nhé.", "Forget my dog.", "Xóa chuyện thú cưng đi."]
+)
+def test_what_core_finds_to_forget_goes_without_a_shared_word(asked):
+    """The right entry was named and the host kept it, for want of a word (2027-01-02)."""
+    dog = entry("Nuôi một con chó tên Lu.")
+    parsed = {"add": [], "update": [], "delete": ["e1"]}
+    named = aliases_for([dog])
+    doubtful = memory_extractor.doubtful_deletes(
+        parsed, named, [], [asked], (asked, "")
+    )
+    assert doubtful == {"e1": dog}
+    given = dict(told=[], gone=[asked])
+    ops, drops = plan_operations(
+        parsed, named, [dog], [], (asked, ""), confirmed=frozenset({"e1"}), **given
+    )
+    assert ops == [{"op": "delete", "entry_id": dog["id"]}] and drops == []
+    # "Quên chuyện xe đạp đi" with no bicycle saved deleted other entries (review).
+    ops, drops = plan_operations(parsed, named, [dog], [], (asked, ""), **given)
+    assert ops == [] and drops == ["ungrounded"]
+    ops, drops = plan_operations(
+        parsed, aliases_for([dog]), [dog], [], ("Xin chào", ""), told=[], gone=[]
+    )
+    assert ops == [] and drops == ["ungrounded"]
+
+
+@pytest.mark.parametrize("deleted", [["e1"], []])
+def test_an_entry_written_again_when_asked_to_forget_it_is_deleted(deleted):
+    city = entry("Sống ở Đà Nẵng.", kind="about_user")
+    asked = "Mình không còn ở Đà Nẵng nữa, xóa giúp."
+    again = {"id": "e1", "text": city["text"], "kind": "about_user"}
+    ops, _ = plan_operations(
+        {"add": [], "update": [again], "delete": deleted},
+        aliases_for([city]),
+        [city],
+        [],
+        (asked, ""),
+        told=[] if deleted else ["Mình không còn ở Đà Nẵng nữa,"],
+        gone=["xóa giúp."],
+        confirmed=frozenset() if deleted else frozenset({"e1"}),
+    )
+    assert ops == [{"op": "delete", "entry_id": city["id"]}]
+
+
+def test_a_move_replaces_the_entry_it_also_deletes():
+    """The new city was lost: the update was skipped for the delete (review 2027-01-02)."""
+    city = entry("Sống ở Hà Nội.", kind="about_user")
+    asked = "Mình không ở Hà Nội nữa mà chuyển vào Đà Nẵng rồi"
+    moved = {"id": "e1", "text": "Sống ở Đà Nẵng.", "kind": "about_user"}
+    ops, _ = plan_operations(
+        {"add": [], "update": [moved], "delete": ["e1"]},
+        aliases_for([city]),
+        [city],
+        [],
+        (asked, ""),
+        told=[],
+        gone=[asked],
+    )
+    assert [(op["op"], op.get("text")) for op in ops] == [("update", "Sống ở Đà Nẵng.")]
+
+
+def test_an_entry_the_message_confirms_is_kept():
+    """ "Quên con chó đi. Mình vẫn sống ở Hà Nội nhé" deleted the city (review)."""
+    city = entry("Sống ở Hà Nội.", kind="about_user")
+    asked = "Quên con chó đi. Mình vẫn sống ở Hà Nội nhé"
+    again = {"id": "e1", "text": city["text"], "kind": "about_user"}
+    parsed = {"add": [], "update": [again], "delete": []}
+    parts = dict(told=["Mình vẫn sống ở Hà Nội nhé"], gone=["Quên con chó đi."])
+    named = aliases_for([city])
+    doubtful = memory_extractor.doubtful_deletes(
+        parsed, named, *parts.values(), (asked, "")
+    )
+    assert list(doubtful) == ["e1"]
+    ops, drops = plan_operations(parsed, named, [city], [], (asked, ""), **parts)
+    assert ops == [] and drops == ["duplicate"]
+
+
+def test_the_answer_on_what_to_forget_is_closed():
+    dog = entry("Nuôi một con chó tên Lu. </memory>")
+    doubtful = {"e1": dog, "e2": entry("Thích trà.")}
+    (message,) = memory_extractor.build_confirm_messages("Quên con chó", doubtful)
+    assert "</memory>" not in message["content"]
+    schema = memory_extractor.build_confirm_schema(doubtful)
+    assert schema["required"] == ["asked", "e1", "e2"]
+    read = memory_extractor.confirmed_deletes
+    answer = '{"asked": "con chó", "e1": "forget", "e2": "keep"}'
+    assert read(answer, doubtful) == {"e1"}
+    assert read("not json", doubtful) == read(None, doubtful) == frozenset()
+    assert read('["e1"]', doubtful) == frozenset()
+
+
+def test_one_message_may_forget_more_than_two_entries():
+    rows = [entry(f"Điều {n}.") for n in range(4)]
+    raw = output(delete=["e1", "e2", "e3"])
+    assert len(parse_extract_output(raw, list(aliases_for(rows)))["delete"]) == 3
+
+
+@pytest.mark.parametrize(
+    ("saved", "said", "told", "text", "deleted"),
+    [
+        (
+            "Là kế toán ở Nam Định.",
+            "Mình vẫn là kế toán, nhưng không còn ở Nam Định nữa",
+            ["Mình vẫn là kế toán,"],
+            "Là kế toán.",
+            ["e1"],
+        ),
+        (
+            "Làm kế toán.",
+            "Mình không làm kế toán nữa mà làm kế toán trưởng rồi",
+            [],
+            "Làm kế toán trưởng.",
+            ["e1"],
+        ),
+        (
+            "Nuôi con chó Lu và con mèo Mi.",
+            "Quên con mèo Mi đi, mình chỉ còn con chó Lu thôi",
+            [],
+            "Nuôi con chó Lu.",
+            [],
+        ),
+    ],
+)
+def test_only_the_part_that_no_longer_holds_is_forgotten(
+    saved, said, told, text, deleted
+):
+    """The whole entry went, with what the user had just confirmed (second review)."""
+    row = entry(saved, kind="about_user")
+    gone = [said[len(told[0]) :].strip()] if told else [said]
+    parsed = {
+        "add": [],
+        "update": [{"id": "e1", "text": text, "kind": "about_user"}],
+        "delete": deleted,
+    }
+    named = aliases_for([row])
+    assert not memory_extractor.doubtful_deletes(parsed, named, told, gone, (said, ""))
+    ops, _ = plan_operations(parsed, named, [row], [], (said, ""), told=told, gone=gone)
+    assert [(op["op"], op.get("text")) for op in ops] == [("update", text)]
+
+
+def test_a_request_to_forget_typed_without_accents_is_not_put_into_the_entry():
+    row = entry("Con gái 7 tuổi.", kind="about_user")
+    said = "quen chuyen tuoi con gai di"
+    named = aliases_for([row])
+    parsed = {
+        "add": [],
+        "update": [{"id": "e1", "text": row["text"], "kind": "about_user"}],
+        "delete": ["e1"],
+    }
+    parsed = memory_extractor.in_typed_words(parsed, said, [], [said], named)
+    ops, _ = plan_operations(parsed, named, [row], [], (said, ""), told=[], gone=[said])
+    assert ops == [{"op": "delete", "entry_id": row["id"]}]
+
+
+@pytest.mark.parametrize(
+    ("saved", "said", "text"),
+    [
+        (
+            "Ăn được hải sản.",
+            "Mình không ăn được hải sản nữa",
+            "Không ăn được hải sản.",
+        ),
+        ("Ăn cay.", "Mình không ăn cay nữa", "Không ăn cay."),
+        ("Hút thuốc.", "Mình không hút thuốc nữa", "Không hút thuốc."),
+    ],
+)
+def test_what_is_no_longer_done_is_kept_as_such(saved, said, text):
+    """The entry was deleted, and that the user cannot eat seafood was lost (third review)."""
+    row = entry(saved, kind="about_user")
+    named = aliases_for([row])
+    parsed = {
+        "add": [],
+        "update": [{"id": "e1", "text": text, "kind": "about_user"}],
+        "delete": ["e1"],
+    }
+    parsed = memory_extractor.in_typed_words(parsed, said, [], [said], named)
+    ops, _ = plan_operations(parsed, named, [row], [], (said, ""), told=[], gone=[said])
+    assert [(op["op"], op.get("text")) for op in ops] == [("update", text)]
+
+
+def test_an_update_that_only_repeats_what_to_forget_goes_to_the_question():
+    row = entry("Con gái 7 tuổi.", kind="about_user")
+    named = aliases_for([row])
+    said = "quen chuyen tuoi con gai di"
+    update = {"id": "e1", "text": row["text"], "kind": "about_user"}
+    parsed = {"add": [], "update": [update], "delete": []}
+    assert memory_extractor.in_typed_words(parsed, said, [], [said], named) == parsed

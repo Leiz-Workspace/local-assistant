@@ -278,17 +278,18 @@ STREAM_BYTES_PER_TOKEN = 1024
 def stream_limits(plan, product):
     """Return the SSE byte cap and timeout for one stream.
 
-    The pinned-UI compatibility stream keeps its historical 256 KiB / 120 s bounds. The
-    product stream scales with the granted output: llama.cpp spends about 250-300 bytes of
-    SSE framing per generated token (reasoning included), so 1 KiB per granted token plus the
+    The size scales with the granted output: llama.cpp spends about 250-300 bytes of SSE
+    framing per generated token (reasoning included), so 1 KiB per granted token plus the
     historical base stays finite (about 33 MiB at the 32k context) without cutting long
-    presets early. Its timeout is 60 s plus one second per 16 granted tokens, between 120 s
-    and the gateway's 1200 s read timeout.
+    presets early. The API stream kept 256 KiB, about a thousand tokens: "balanced" and
+    "deep" answers ended as ``inference_unavailable`` (2027-01-02). Its timeout stays 120 s;
+    the product one is 60 s plus one second per 16 granted tokens, between 120 s and the
+    gateway's 1200 s read timeout.
     """
+    size = COMPAT_STREAM_BYTES + plan.max_tokens * STREAM_BYTES_PER_TOKEN
     if not product:
-        return COMPAT_STREAM_BYTES, 120.0
-    seconds = min(1200.0, max(120.0, 60.0 + plan.max_tokens / 16))
-    return COMPAT_STREAM_BYTES + plan.max_tokens * STREAM_BYTES_PER_TOKEN, seconds
+        return size, 120.0
+    return size, min(1200.0, max(120.0, 60.0 + plan.max_tokens / 16))
 
 
 def input_ceiling(preset, max_tokens, history_policy):

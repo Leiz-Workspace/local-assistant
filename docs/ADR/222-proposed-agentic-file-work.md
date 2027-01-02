@@ -802,12 +802,12 @@ Nguyên tắc:
   - nếu có: `- Công cụ khác đã chạy trong lượt: <tên tool> (<trạng thái>).`
   - mệnh đề tệp gốc;
   - lời mời thử lại hoặc nói rõ hơn.
-- **B:** `Thông báo của hệ thống: tệp mới: \`"X.docx"\` (tải ở thẻ code.run).`, sau đó:
+- **B:** `Thông báo của hệ thống: tệp mới: \`"X.docx"\` (tải ở thẻ của tệp).`, sau đó:
   - nếu có lỗi sau lần lưu cuối: `Các lần chạy sau tệp này gặp lỗi (lỗi cuối: <Class>); hãy mở tệp để kiểm tra.`;
   - đầu ra bị từ chối (chỉ nêu số và lý do);
   - mệnh đề tệp gốc.
 - **Khối trạng thái (luôn có khi `guarded`):**
-  - có tệp đã lưu: `> Tệp mới: \`"X"\`, \`"Y"\` (tải ở thẻ code.run). Tệp gốc bạn gửi giữ nguyên.` (tối đa 4 tên, tệp mới nhất trước, `và N tệp khác`);
+  - có tệp đã lưu: `> Tệp mới: \`"X"\`, \`"Y"\` (tải ở thẻ của tệp). Tệp gốc bạn gửi giữ nguyên.` (tối đa 4 tên, tệp mới nhất trước, `và N tệp khác`);
   - không có tệp: `> Lượt này không tạo tệp mới nào.` (điều kiện ở §15)
 - **Bất biến** (mỗi bất biến có test thuộc tính):
   - Văn bản host không bao giờ chứa tên đầu ra bị từ chối, `program_name`, hay tên tệp **đầu vào**. Chỉ dùng tên host đã lưu, trong code span và JSON-quote. Tên bị từ chối chỉ nằm trong payload `event: notice`.

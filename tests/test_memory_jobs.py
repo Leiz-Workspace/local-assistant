@@ -1124,3 +1124,22 @@ async def test_pending_stays_true_while_a_picked_job_waits_or_runs(setup):
     assert jobs.pending() is True
     await jobs.close()
     assert blocked.cancelled == 1 and jobs.pending() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", [IncompleteCompletion("INCOMPLETE", "{"), RuntimeError("x")]
+)
+async def test_a_failed_confirm_question_loses_nothing_else(setup, failure):
+    """What needed no confirmation was lost with it, and never tried again (review)."""
+    jobs, service, store = setup([output(delete=["e1", "e2"]), failure])
+    service.inference.part = "to_forget"
+    owner = uuid4()
+    for text in ("Nuôi một con chó tên Lu.", "Mã dự án là X7."):
+        store.add(owner, text, "fact", origin="auto")
+    item = turn(owner, "Quên con chó đi, quên luôn mã dự án")
+    jobs.turn_completed(item)
+    await terminal(jobs, owner, item.turn_id)
+    assert [row["text"] for row in store.view(owner).entries] == [
+        "Nuôi một con chó tên Lu."
+    ]

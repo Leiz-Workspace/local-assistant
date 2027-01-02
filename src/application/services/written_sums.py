@@ -37,14 +37,20 @@ OPERATORS = {
     "/": "/",
     ":": "/",
 }
-# "7x" holds an unknown, not a unit.
-UNIT = r"(?![xXyYzZabcnABCN]\b)[^\W\d_]+[²³]?(?:/[^\W\d_]+[²³]?)?"
+# "7x" holds an unknown, not a unit, and "7²" a power.
+# "m²", "m^2" and "m ^{2}": of the unit, not of the number before it.
+SQUARE = r"(?:[²³]|\s*\^\{?[23]\}?(?!\d))?"
+UNIT = rf"(?![xXyYzZabcnABCN]\b|[⁰¹²³⁴⁵⁶⁷⁸⁹])[^\W\d_]+{SQUARE}(?:/[^\W\d_]+{SQUARE})?"
 TOKEN = re.compile(
     rf"\s*(?:(?P<number>{NUMBER})\s*(?P<percent>%)?(?P<unit>(?:\s*{UNIT}){{0,3}})"
-    r"|(?P<operator>[×*·⋅+\-–−÷/:]|[xX](?=\s*[\d(]))|(?P<open>\()|(?P<close>\)))"
+    r"|(?P<operator>[×*·⋅+\-–−÷/:]|[xX](?=\s*[\d(]))|(?P<open>\()|(?P<close>\))"
+    r"|(?P<power>[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^(?:\{\d{1,2}\}|\d{1,2})(?!\d)))"
 )
+RAISED = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789", "^{}")
 CODE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 LATEX = (
+    # Before the marks of bold text go: "2**3" is a power.
+    (re.compile(r"(?<=[\d)])\*\*(?=\d)"), "^"),
     (re.compile(r"\\text\{([^{}]*)\}"), r" \1 "),
     (re.compile(r"\\(?:times|cdot)\b"), "×"),
     (re.compile(r"\\div\b"), "÷"),
@@ -52,7 +58,25 @@ LATEX = (
     (re.compile(r"\\[,;! ]"), " "),
     (re.compile(r"\\%"), "%"),
     (re.compile(r"[$`]|\*\*|__"), ""),
+    # A dot is a times sign in school books here: "2².3² = 36", "2^2 . 3^2 = 36".
+    (re.compile(r"(?<=[⁰¹²³⁴⁵⁶⁷⁸⁹])\s*\.\s*(?=\d)"), " × "),
+    (re.compile(r"(?<=[\d})])\s+\.\s+(?=\d)"), " × "),
 )
+# "2^2.3" is 2² × 3 or 2 to the power of 2,3; "2.3²" is 2 × 3² or the square of 2,3.
+UNCLEAR = re.compile(r"\^\{?\d+\}?\.\d|\d\.\d+\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹]|\^)")
+# "4.1.10" is 4 × 1 × 10 and "4.15" in a line with powers may be 4 × 15.
+DOTTED = re.compile(r"(?<![\d.,])\d+(?:\.\d+){2,}(?![\d.])")
+DOT_OR_TIMES = re.compile(r"(?<![\d.,])\d+\.(?!\d{3}(?!\d))\d+(?![\d.])")
+# A result told in one of these is another number than the sum: 2^32 = 4 GB, (10 cm)³ = 1 lít.
+OTHER_UNIT = re.compile(
+    r"[\s(~]*[\d.,\u00a0 ]*\d\s*(?:(?P<unit>[kmgt]i?b|kilobytes?|megabytes?|gigabytes?|"
+    r"terabytes?|lít|l|ml|liters?|litres?)|(?P<short>[kmgt]))\b",
+    re.IGNORECASE,
+)
+# "12 - 2 = 2M - M" and "10 = 2 a": the side holds an unknown.
+# So does one that goes on with a root.
+# So do a power below zero and a factorial, of which only the first number is read: 2 × 10⁻³.
+UNKNOWN = re.compile(r"\s*(?:[A-Za-z](?![\w²³])|\\[a-z]|[√⁻^!])")
 SIDES = re.compile(r"(?<![<>!=≠])(=|≈)(?!=)")
 # What follows the result changes its meaning: a remainder, another base, a modulus.
 OTHER_KIND = re.compile(
@@ -60,6 +84,13 @@ OTHER_KIND = re.compile(
 )
 SCALINGS = tuple(Fraction(1000) ** power for power in range(-3, 4))
 MOST_READINGS = 256
+# A power beyond these would hold the whole server up: 7^123456789.
+MOST_POWER = 64
+MOST_BITS = 2048
+_DATE = re.compile(r"\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?")
+_MONEY = re.compile(r"(?<=\d)(?:đ|₫|vnđ|vnd)(?!\w)", re.IGNORECASE)
+_NAMED = re.compile(r"(?<![\w.-])[\w.-]*[^\W\d][\w.-]*\d[\w.-]*")
+_LISTED = re.compile(r"^[\s#>*|-]*\d{1,3}(?:[.)]\s|\s*\|)", re.MULTILINE)
 MOST_SUMS = 40
 
 
@@ -97,13 +128,21 @@ def parsed(side, last):
     best = None
     if last:
         # "Doanh thu: 3 × 5": what stands before the colon is a label, not a division.
+        # So it is in "9: 9¹ = 9", where the colon stands close to what it follows.
         label, colon, sum_text = side.rpartition(": ")
-        if colon and re.search(r"\d\D*[×xX*·⋅+\-–−÷/]", sum_text):
+        if colon and (
+            re.search(r"\d\D*[×xX*·⋅+\-–−÷/]|\d[⁰¹²³⁴⁵⁶⁷⁸⁹^]", sum_text)
+            or not label[-1:].isspace()
+        ):
             side = sum_text
         # The longest run of tokens that reaches the end of the text.
         for match in re.finditer(r"(?<![\w.,])(?:-(?=\d))?[\d(]", side):
             before = side[: match.start()].rstrip()
-            if before and before[-1] in "^×*·⋅+–−÷/=" or re.search(r"\w\s*-$", before):
+            if (
+                before
+                and before[-1] in "^×*·⋅+–−÷/={√"
+                or re.search(r"\w\s*-$", before)
+            ):
                 # The sum began before, with something that cannot be read: "x² - 5 × 3".
                 continue
             found, end = tokens(side, match.start())
@@ -131,6 +170,8 @@ def parsed(side, last):
             )
         elif match["operator"]:
             items.append(("operator", OPERATORS[match["operator"]]))
+        elif match["power"]:
+            items.append(("power", int(match["power"].translate(RAISED))))
         else:
             items.append(("(",) if match["open"] else (")",))
     if not last:
@@ -154,14 +195,25 @@ def worked(items, values):
         if item == ("operator", "-"):
             return -factor()
         if item[0] == "number":
-            return next(values)
-        if item[0] == "(":
-            inner = total()
+            value = next(values)
+        elif item[0] == "(":
+            value = total()
             if peek()[0] != ")":
                 raise ValueError
             position += 1
-            return inner
-        raise ValueError
+        else:
+            raise ValueError
+        if peek()[0] == "power":
+            power = peek()[1]
+            size = max(value.numerator.bit_length(), value.denominator.bit_length())
+            if power > MOST_POWER or size * power > MOST_BITS:
+                raise ValueError
+            value **= power
+            position += 1
+            # "2^3^2" is read from the right, and "20 triệu²" is no power of a count.
+            if peek()[0] == "power" or (item[0] == "number" and item[3] != 1):
+                raise ValueError
+        return value
 
     def product():
         nonlocal position
@@ -260,7 +312,10 @@ def bare(text, longest):
 
 
 def agree(left, right, items, about):
-    """Whether two sides can be the same number; ``items`` are those of the right side."""
+    """Whether two sides can be the same number; ``items`` are those of the right side.
+
+    ``about`` is how many hundredths a rounded result may be off: 2^30 ≈ 10^9 is off by 7.
+    """
     # "18,6 × 12% = 2,232 tỷ" names the scale once.
     factors = SCALINGS if left[1] or right[1] else (Fraction(1),)
     for (x, off), (y, other) in itertools.product(left[0], right[0]):
@@ -274,15 +329,59 @@ def agree(left, right, items, about):
                 close += min(unit for _, unit in found)
             else:
                 close += bool(x % 1)
-        if about:
-            close += abs(x) / 100
+        close += about * abs(x) / 100
         if any(abs(x * n - y) <= close * max(1, n) for n in factors):
             return True
     return False
 
 
-def wrong_sums(answer):
-    """[(the sum as written, the written result, the right one)] of an answer."""
+def not_worked_out(answer, known):
+    """The distinct figures in ``answer`` that none of the ``known`` texts holds and no right
+    sum of the answer gives.
+
+    Codes as NV028, names of files, dates and the numbers of a list are no figures.
+    """
+
+    def figures(text):
+        plain = str(text or "")
+        for pattern in (_MONEY, _DATE, _NAMED, _LISTED):
+            plain = pattern.sub(" ", plain)
+        return [
+            {value for value, _ in readings(match[0])}
+            for match in re.finditer(rf"(?<![\w.,])(?:{NUMBER})(?!\w|[.,]\d)", plain)
+            # A year is no result.
+            if not re.fullmatch(r"(?:19|20)\d\d", match[0])
+        ]
+
+    held = set().union(*(found for text in known for found in figures(text)), set())
+    wrong_sums(answer, held)
+    return {max(found) for found in figures(answer) if not found & held}
+
+
+def unclear(side, raised):
+    """Whether a dot of the side may be a times sign, as school books write it."""
+    if any(
+        not re.fullmatch(r"\d{1,3}(?:\.\d{3})+", match[0])
+        for match in DOTTED.finditer(side)
+    ):
+        return True
+    return raised and bool(UNCLEAR.search(side) or DOT_OR_TIMES.search(side))
+
+
+def lone_letter(items):
+    """The units of one plain letter: metres or an unknown ("2M"). "đ" and "k" are amounts."""
+    return {
+        item[4]
+        for item in items
+        if item[0] == "number" and re.fullmatch("[a-jl-z]", item[4])
+    }
+
+
+def wrong_sums(answer, right_results=None):
+    """[(the sum as written, the written result, the right one)] of an answer.
+
+    The results that fit go into the set ``right_results``, when there is one.
+    """
     text = CODE.sub("\n", str(answer or ""))
     for pattern, new in LATEX:
         text = pattern.sub(new, text)
@@ -294,17 +393,36 @@ def wrong_sums(answer):
             right = parsed(parts[at + 2], False)
             if not left or not right or len(found) >= MOST_SUMS:
                 continue
-            if not any(item[0] == "operator" for item in left):
+            if not any(item[0] in ("operator", "power") for item in left):
                 continue
             if mixes_units(left):
+                continue
+            # "= 1/3 × 3 × 4 × π = 12,57": of a side in the middle all must be read.
+            if at and parts[at][tokens(parts[at])[1] :].strip():
                 continue
             _, end = tokens(parts[at + 2])
             if OTHER_KIND.match(parts[at + 2], end):
                 continue
+            if UNKNOWN.match(parts[at + 2], end) or lone_letter(right) - lone_letter(
+                left
+            ):
+                continue
+            raised = any(item[0] == "power" for item in (*left, *right))
+            if any(unclear(parts[n], raised) for n in (at, at + 2)):
+                continue
+            told = OTHER_UNIT.match(parts[at + 2])
+            # "5 × 2.000 = 10k" is a count; after a power of two it is a size.
+            unit = told and (told["unit"] or (raised and told["short"]))
+            if unit and not re.search(rf"\d\s*{unit}\b", parts[at], re.IGNORECASE):
+                continue
             a, b = possible(left), possible(right)
             if a is None or b is None:
                 continue
-            if not agree(a, b, right, about=parts[at + 1] == "≈"):
+            about = (10 if raised else 1) * (parts[at + 1] == "≈")
+            if agree(a, b, right, about):
+                if right_results is not None:
+                    right_results |= {value for value, _ in b[0]}
+            else:
                 found.append(
                     (bare(parts[at], 120), bare(parts[at + 2], 60), shown(a[0][-1][0]))
                 )

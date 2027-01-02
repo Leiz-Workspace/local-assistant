@@ -27,7 +27,7 @@ from src.application.services.song_answers import (
     tells_new_song,
 )
 from src.application.services.source_check import owner_words
-from src.application.services.written_sums import wrong_sums
+from src.application.services.written_sums import not_worked_out, wrong_sums
 from src.application.services.memory_policy import UNTAINTED_AGENT_TOOLS
 from src.application.services.assistant_prompt import (
     QUOTED_LINE,
@@ -857,12 +857,69 @@ FAILED_NOT_FOUND = (
 )
 
 
+# Google no longer takes the stored sign-in, or there is none: every Google tool fails until the
+# owner signs in again. The model tried four of them, then searched the web for the owner's
+# calendar and listed news as its events (live 2027-01-02).
+SIGN_IN_CODES = frozenset({"google_reauth_required", "connector_not_connected"})
+FAILED_SIGN_IN = (
+    "Tool failed: Google needs the user to sign in again. Nothing of their Google account "
+    "was read or changed, and no other tool can do it. Tell the user that first: open "
+    "Plugins and press “Kết nối lại”. Do not fill the gap with anything else."
+)
+SIGN_IN_ANSWER = (
+    "\n\n**Lưu ý:** Google cần bạn đăng nhập lại nên lượt này chưa đọc hay thay đổi được gì "
+    "trên Google. Bạn mở **Plugins**, bấm **Kết nối lại**, rồi nhắn lại."
+)
+
+
+def signed_out(action_history) -> bool:
+    """Whether a step of the turn failed because Google needs a new sign-in."""
+    return any(
+        item.get("state") == "failed" and item.get("code") in SIGN_IN_CODES
+        for item in action_history
+    )
+
+
+# "Xem lịch hôm nay của tôi và thời tiết Hà Nội": the other half may need the web.
+_TWO_THINGS = re.compile(
+    r"\b(?:và|rồi|với|kèm|cùng|cộng|lẫn|ngoài ra|đồng thời|va|roi|voi|kem|cung|and|then|also|"
+    r"plus)\b|[;\n]|[.?!,]\s+\w",
+    re.IGNORECASE,
+)
+
+
+def without_google(catalog, action_history, asked=""):
+    """``catalog`` without Google's tools once the sign-in is refused.
+
+    The web goes too when the message asks for one thing: it was searched for the user's own
+    mail and calendar (live 2027-01-02).
+    """
+    if not signed_out(action_history):
+        return catalog
+    gone = frozenset() if _TWO_THINGS.search(asked or "") else WEB_READS
+    return tuple(
+        item
+        for item in catalog
+        if not item["name"].startswith("google.") and item["name"] not in gone
+    )
+
+
+def with_sign_in(text, action_history):
+    """``text`` with a line that says how to sign in, unless it says so itself."""
+    if not signed_out(action_history) or "kết nối lại" in text.casefold():
+        return text
+    return text.rstrip() + SIGN_IN_ANSWER
+
+
 def failed_text(spec, code=None) -> str:
     """The observation of a failed step: the measured texts, FAILED_ACTION for connector A.
 
     A connector read that failed with ``google_not_found`` says why (FAILED_NOT_FOUND);
-    every other failure keeps its measured text.
+    so does one that needs a new Google sign-in (FAILED_SIGN_IN), and every other failure keeps
+    its measured text.
     """
+    if code in SIGN_IN_CODES:
+        return FAILED_SIGN_IN
     if spec.effect != "A":
         if (
             code == "google_not_found"
@@ -1121,6 +1178,16 @@ CHART_NUDGE = (
     "matplotlib từ tệp người dùng gửi. Hãy gọi code.run ngay bây giờ và lưu ảnh PNG vào "
     "/work/out. Chỉ trả lời bằng chữ khi tệp thật sự không có số liệu để vẽ."
 )
+# The same reminder when the answer to a question about a table holds figures that neither a
+# program nor the host worked out: reading the rows by eye, the model gave four of 14 people the
+# days of leave of somebody else (live 2027-01-02).
+COMPUTE_NUDGE = (
+    "[Host] Câu trả lời vừa rồi dò các dòng của bảng bằng mắt, dễ đọc nhầm dòng. Hãy gọi "
+    "code.run ngay bây giờ: mở tệp bằng đúng tên, lọc, ghép các trang tính theo mã, đếm và tính "
+    "bằng pandas, in ra mọi kết quả mà người dùng hỏi. Sau đó trả lời từ kết quả in ra."
+)
+MOST_BY_EYE = 4
+TABLE_ENDS = (".csv", ".tsv", ".xlsx", ".xlsm", ".xls", ".ods")
 # After a program that failed, on a turn with data files: the answer then held
 # figures from memory (live 2026-12-31, a total of ten files).
 CODE_RETRY = (
@@ -2698,6 +2765,8 @@ class AgentLoop:
         from src.application.services.file_turn_answer import claims_edit_done
 
         nudged, host_searched, draft, missed, report = False, False, None, [], None
+        # What the turn may still be told once after the reminder to compute.
+        after_sums, computed = set(), False
         create_told = sums_told = False
         left_out_told = window_full = False
         refused_steps = 0
@@ -2718,6 +2787,7 @@ class AgentLoop:
             # The folders of the sandbox say nothing to the user, who gets the file itself.
             text = SANDBOX_FOLDER.sub("", text)
             text = with_unmade(text, action_history, requested, alternatives)
+            text = with_sign_in(text, action_history)
             text = with_unsearched(text, action_history)
             text = with_nothing_found(text, action_history)
             text = with_unchecked(text, action_history)
@@ -2899,6 +2969,7 @@ class AgentLoop:
                         "content": conversation[-1]["content"] + "\n" + note,
                     }
                 owed = set()
+            catalog = without_google(catalog, action_history, asked)
             if presaved:
                 # The host already ran memory.remember for this turn: the model is never
                 # offered a second save, whatever the host step's outcome.
@@ -3057,9 +3128,25 @@ class AgentLoop:
                     [{"name": SONG_TOOL, "arguments": {"prompt": song_prompt(asked)}}],
                 )
                 had_calls = True
-            wished = None
+            wished = second = None
             if not calls and index < limit - 1:
                 wished = self.wished_edit(offered, previous)
+            several = len(requested) > 1 and not alternatives
+            # A program the host asked for made no file: the one of the message is still due.
+            used = set(previous) - (
+                {CHART_TOOL} if computed and not artifacts else set()
+            )
+            if nudged and after_sums and action_history and not calls:
+                # The program it was told to run failed, and it read the rows by eye again:
+                # two people with the most days off, where there is one (live 2027-01-02).
+                if code_failed(action_history[-1]):
+                    second = "code_retry" if CHART_TOOL in offered else None
+                elif not has_call_markup(text) and documents_due(
+                    requested, offered, used, several
+                ):
+                    second = "create"
+                second = second if second in after_sums else None
+                after_sums -= {second}
             if wished is not None:
                 # The host already asked what the message wants: a change in this file
                 # (ADR-253). The tool asks back itself when it can not tell what to change.
@@ -3069,10 +3156,15 @@ class AgentLoop:
                     [{"name": EDIT_TOOL, "arguments": {"source": wished}}],
                 )
                 had_calls = True
-            elif not calls and not nudged and index < limit - 1:
+            elif not calls and index < limit - 1 and (not nudged or second):
                 reminder = None
                 expected = getattr(self.registry, "edit_expected", False) is True
-                if (
+                if second == "code_retry":
+                    reminder = (second, CODE_RETRY)
+                elif second == "create":
+                    due = documents_due(requested, offered, used, several)
+                    reminder = (second, CREATE_NUDGE.format(tools=" hoặc ".join(due)))
+                elif (
                     EDIT_TOOL in offered
                     and EDIT_TOOL not in previous
                     # "Có, làm đi" has no edit word, yet the answer says it is done.
@@ -3088,6 +3180,37 @@ class AgentLoop:
                 elif chart_due and CHART_TOOL in offered and CHART_TOOL not in previous:
                     reminder = ("chart", CHART_NUDGE)
                 elif (
+                    # The two errors of a log are no rows of a table.
+                    any(
+                        item.name.lower().endswith(TABLE_ENDS)
+                        for item in getattr(self.registry, "code_inputs", ())
+                    )
+                    and CHART_TOOL in offered
+                    and CHART_TOOL not in previous
+                    and len(
+                        not_worked_out(
+                            text,
+                            (
+                                asked,
+                                *getattr(self.registry, "table_lines", ()),
+                                # Worked out in an earlier turn: "viết kết quả trên thành email".
+                                *(
+                                    item["content"]
+                                    for item in getattr(
+                                        self.registry, "conversation", ()
+                                    )
+                                    if item["role"] == "assistant"
+                                ),
+                            ),
+                        )
+                    )
+                    > MOST_BY_EYE
+                    # A loan worked out beside an old table is no count of its rows.
+                    and await self.registry.files_needed()
+                ):
+                    reminder = ("compute", COMPUTE_NUDGE)
+                    after_sums, computed = {"code_retry", "create"}, True
+                elif (
                     getattr(self.registry, "code_inputs", ())
                     and CHART_TOOL in offered
                     and action_history
@@ -3095,12 +3218,7 @@ class AgentLoop:
                 ):
                     reminder = ("code_retry", CODE_RETRY)
                 elif not has_call_markup(text) and (
-                    due := documents_due(
-                        requested,
-                        offered,
-                        previous,
-                        several=len(requested) > 1 and not alternatives,
-                    )
+                    due := documents_due(requested, offered, previous, several)
                 ):
                     made = any(
                         item["tool"] in CREATION_KINDS for item in action_history
@@ -3140,10 +3258,17 @@ class AgentLoop:
                             text = UNTRUE_DRAFT
                         said.insert(0, {"role": "assistant", "content": text})
                     conversation.extend(said)
-                    if reminder[0] in ("create", "link", "song", "code_retry"):
+                    if reminder[0] in (
+                        "create",
+                        "link",
+                        "song",
+                        "code_retry",
+                        "compute",
+                    ):
                         unseen, unseen_from = said, len(action_history)
                         served = {
                             "code_retry": frozenset({CHART_TOOL}),
+                            "compute": frozenset({CHART_TOOL}),
                             "link": frozenset({"web.fetch"}),
                         }.get(reminder[0], frozenset(CREATION_KINDS))
                     continue
@@ -3235,8 +3360,7 @@ class AgentLoop:
                     # "Tôi sẽ tạo tệp Word…", twice and without a call: as for a song, the
                     # tool plans from the user's own message (ADR-203 §54). An answer that
                     # helps, asks or says why there is no file is not thrown away.
-                    several = len(requested) > 1 and not alternatives
-                    due = documents_due(requested, offered, previous, several)
+                    due = documents_due(requested, offered, used, several)
                     if due and await self.only_promised(asked, text, deadline):
                         due = due if several else due[:1]
                         logger.info(
@@ -3692,6 +3816,7 @@ class AgentLoop:
             owner = owner_given(conversation or (), options)
             read = turn_sources(action_history, owner)
             self.registry.given, self.registry.read = read or (owner,), bool(read)
+            self.registry.own_words = owner
         if non_read:
             now, later = split_calls(specs)
             now, joined = await self.without_doubles(now, asked, deadline)
@@ -3911,8 +4036,9 @@ class AgentLoop:
             and state == "completed"
             and isinstance(display, dict)
         ):
-            # The program ran but failed; the model may retry once (code_failed).
-            if display.get("status") != "completed":
+            # The program ran but failed, or counted a table the model typed out of its context;
+            # the model may retry once (code_failed).
+            if display.get("status") != "completed" or display.get("retyped"):
                 step["code_failed"] = True
             if display.get("unchecked"):
                 step["unchecked"] = display["unchecked"]

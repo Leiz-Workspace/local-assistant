@@ -283,6 +283,8 @@ class ToolCall:
     # The turn's read results and the owner's words and memory: texts that a file's names and
     # facts may come from (agent_loop.turn_sources).
     given: tuple = ()
+    # The one of ``given`` that holds the owner's words and memory (document_tools.read_data).
+    own_words: str = ""
     # True once a step of the turn read a source (see ToolRegistry.read); the person names of
     # a new file are then compared with ``given`` (document_tools.unsourced_people).
     read: bool = False

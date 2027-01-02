@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 
 from apps.harness import chat_tools, music_tool, search_pages
 from apps.harness.gpu_turn import in_turn
+from apps.harness.program_files import written_lines
 from src.application.services import capabilities, switches, turn_record
 from src.application.services.code_intent import (
     FILE_CODE_NAME_BYTES,
@@ -780,6 +781,12 @@ CUT_NOTE = (
 # So much of a sentence at the end of a line is known as the start of it.
 SENTENCE_PIECE = 8
 _LABEL = re.compile(r"\[(?:[a-z]+:)?(\d{1,9})\] ?")
+# The lines a search writes under its results; a line of a file has its number before it.
+SEARCH_NOTE = re.compile(
+    r"\[(?:Hiện \d+/\d+ kết quả[^\[\]]{0,80}\. Thu hẹp mẫu tìm hoặc đọc bằng file\.read_range\."
+    r"|Đủ \d+ kết quả\.|Số dòng có từng từ: [^\n]+\.)\]"
+    r"|… \d+ kết quả ở giữa không hiện …"
+)
 # What a search puts at the ends of a part of a long line; a mark of hidden text may stand first.
 _CUT_ENDS = re.compile(r"^((?:[^\w\s]{1,12})?)…|…$")
 
@@ -1042,6 +1049,7 @@ class ToolRegistry:
         shown_texts=(),
         file_user_texts=(),
         code_user_texts=(),
+        code_typed=(),
         file_known=(),
         file_latest=None,
         file_memory_requested=False,
@@ -1086,6 +1094,8 @@ class ToolRegistry:
         self.file_outputs = []
         # The edits of this turn that ended with a question to the user, by source name.
         self.edit_questions = {}
+        # By the name of a copy of this turn: the charts drawn in it.
+        self.edit_charts = {}
         # Every output name of this turn's runs, stored or refused (ADR-222 §12.2): a later
         # host name never contains one of them or sits inside one.
         self.file_output_names = []
@@ -1094,6 +1104,10 @@ class ToolRegistry:
         # The user's own messages on a data turn: a unit they typed stays on the chart.
         self.code_user_texts = tuple(
             text for text in code_user_texts or () if isinstance(text, str)
+        )
+        # The user's own messages, without the text of their files.
+        self.code_typed = tuple(
+            text for text in code_typed or () if isinstance(text, str)
         )
         self.file_user_texts = tuple(
             text for text in file_user_texts or () if isinstance(text, str)
@@ -1156,6 +1170,8 @@ class ToolRegistry:
         # Set by the agent loop before each creation step, also when the turn read nothing: a
         # name or a fact found there is not an invented one (ADR-203 §34).
         self.given = ()
+        # The part of ``given`` that is the owner's words and memory, no read result.
+        self.own_words = ""
         # True once a step of this turn read a source, whose facts the model may pass on.
         self.read = False
         self.run_id = turn_record.run_id()
@@ -1198,6 +1214,8 @@ class ToolRegistry:
         self.attachment_ids = tuple(attachment_ids or ())
         # Awaited with lines of the selected files; set by the host (ADR-251).
         self.without_orders = None
+        # The lines of sums the host wrote above the tables of the turn.
+        self.table_lines = ()
         # Ids of attached files left as they are on purpose: source code, prompts.
         self.left_whole = frozenset()
         # {file id: the sentences taken out of its one paragraph}, where the rest was kept.
@@ -1432,7 +1450,13 @@ class ToolRegistry:
             )
             for run in runs
         ]
-        others = [n for n in range(len(rows)) if n not in found]
+        # The notes of the search itself ("[Hiện 50/4000 kết quả …]") are no text of the file:
+        # CORE took them for an order, and the user was told so (live 2027-01-02).
+        others = [
+            n
+            for n in range(len(rows))
+            if n not in found and not SEARCH_NOTE.fullmatch(rows[n])
+        ]
         *texts, rest = await self._clean(
             [
                 *("\n".join(checked) for checked, _ in around),
@@ -1459,13 +1483,28 @@ class ToolRegistry:
         return replace(result, text="\n".join([header, *rows]))
 
     async def _clean_output(self, result, inputs):
-        """The result of a program that opened files, its printed lines without their orders."""
+        """The result of a program that opened files, its printed lines without their orders.
+
+        A line that stands in the program itself is the model's own, such as the heading
+        "=== 2. Ai nghỉ phép nhiều nhất? ===", and no text of a file (live 2027-01-02).
+        """
         ids = {str(item.file_id) for item in inputs if getattr(item, "file_id", None)}
         head, mark, printed = result.text.partition("\nstdout:\n")
         if self.without_orders is None or not mark or (ids and ids <= self.left_whole):
             return result
-        (clean,) = await self._clean([printed], of=ids.pop() if len(ids) == 1 else None)
-        return result if clean == printed else replace(result, text=head + mark + clean)
+        own = written_lines((getattr(result, "display", None) or {}).get("code"))
+        rows = printed.split("\n")
+        asked = ["" if row.strip() in own else row for row in rows]
+        (clean,) = await self._clean(
+            ["\n".join(asked)], of=ids.pop() if len(ids) == 1 else None
+        )
+        found = [
+            row if old != row else new
+            for row, old, new in zip(rows, asked, clean.split("\n"), strict=True)
+        ]
+        if found == rows:
+            return result
+        return replace(result, text=head + mark + "\n".join(found))
 
     async def _part(self, file_id, **where):
         """(part, its text without orders to an assistant) of a selected file."""
@@ -2049,6 +2088,10 @@ class ToolRegistry:
                     continue
             if name == "file.search" and self.retrieval is None:
                 continue
+            if name == "calc" and self.code_inputs and "code.run" in extras:
+                # Beside a table the model read the rows by eye and gave calc the sum: of 14
+                # people it misread the days of leave of four (live 2027-01-02).
+                continue
             if full():
                 if name not in extras:
                     continue
@@ -2433,6 +2476,7 @@ class ToolRegistry:
                 attachment_ids=self.attachment_ids,
                 owner_text=self._owner_text(),
                 given=self.given,
+                own_words=self.own_words,
                 read=self.read,
                 sources=sources,
             )
@@ -2500,6 +2544,7 @@ class ToolRegistry:
                 inputs=self.code_inputs,
                 user_texts=self.code_user_texts,
                 must_read=self.files_needed,
+                typed=self.code_typed,
                 # What a program may hold besides: earlier answers and this turn's results.
                 seen=(*(item["content"] for item in self.conversation), *self.given),
             )
@@ -2576,11 +2621,17 @@ class ToolRegistry:
                 outputs=tuple(self.file_output_names),
                 shown=self.shown_texts,
                 again=again,
+                charts=self.edit_charts.get(asked, ()),
             )
             display = getattr(result, "display", None) or {}
             if display.get("question"):
                 self.edit_questions[asked] = result
             source = display.get("source")
+            for row in display.get("files") or ():
+                self.edit_charts[row.get("name")] = [
+                    *self.edit_charts.get(source, ()),
+                    *(display.get("drawn") or ()),
+                ]
             self.note_inputs(
                 (x for x in self.file_inputs_now() if x.name == source),
                 "not_done" not in display,

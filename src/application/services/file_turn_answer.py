@@ -451,7 +451,7 @@ def host_answer(facts):
     lines = []
     if facts.stored:
         lines.append(
-            f"{NOTICE_HEAD} tệp mới: {stored_list(facts)} (tải ở thẻ code.run)."
+            f"{NOTICE_HEAD} tệp mới: {stored_list(facts)} (tải ở thẻ của tệp)."
         )
         if facts.failed_after_save:
             lines.append(
@@ -502,7 +502,7 @@ def host_answer(facts):
 def status_line(facts):
     """The status block of an answer about a made or an asked-for file."""
     if facts.stored:
-        line = f"> Tệp mới: {stored_list(facts)} (tải ở thẻ code.run)."
+        line = f"> Tệp mới: {stored_list(facts)} (tải ở thẻ của tệp)."
         line = f"{line} {facts.kept_text}" if facts.original_kept else line
         return f"{line}\n> Lưu ý: {facts.lost}" if facts.lost else line
     return NO_FILE_STATUS

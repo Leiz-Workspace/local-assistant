@@ -105,6 +105,10 @@ Clip hoàng hôn 30 giây quay lúc 12:36 có tiếng. Chủ dự án nghe hai b
 | Âm sắc đổi nhiều nhất ở chỗ cắt, so với chỗ khác | 1,3 so với 1,3 dB | 1,6 so với 0,9 dB |
 | Thời gian | 105 giây | 105 giây |
 
+### 4.3 Ô "Loại tiếng động" ở clip có lời thoại (2027-01-02)
+
+Với clip hai người nói chuyện, UNRESTRICTED điền "tiếng nói của hai người bạn" vào ô này. Phần làm tiếng đã chặn tiếng người (mục 4), nên clip không hỏng, nhưng ô ghi sai. Câu hỏi nay có thêm `only_speech`; khi chỉ là lời nói thì ô để trống.
+
 ## 5. Giới hạn
 
 - **Giấy phép** (Tencent Hunyuan Community License) không áp dụng ở Liên minh châu Âu, Anh và Hàn Quốc, nên không được dùng phần này ở đó. Tệp LICENSE và NOTICE đi cùng trọng số và mã nguồn.

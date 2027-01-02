@@ -12,10 +12,12 @@ from uuid import uuid4
 import openpyxl
 import pytest
 
-from apps.harness import edit_plan_tool
+from apps.harness import edit_plan_tool, program_files
 from apps.harness.code_tool import run_code_tool
 from apps.harness.program_files import (
     header_notes,
+    opening_note,
+    retyped_rows,
     strange_figures,
     with_usual_imports,
 )
@@ -499,3 +501,88 @@ def test_a_formula_written_into_a_sheet_is_seen():
     assert edit_plan_tool.writes_formula([{**cell, "formula": "=B1"}])
     assert edit_plan_tool.writes_formula([{"op": "append_row", "values": ["a", "=B1"]}])
     assert not edit_plan_tool.writes_formula([{**cell, "value": "a"}])
+
+
+def test_a_table_typed_out_of_the_context_is_known():
+    """Six rows were missing in the copy, and the count was taken from it (2027-01-02)."""
+    rows = [f"NV{n:03},{9_000_000 + n * 70_000}" for n in range(1, 41)]
+    table = ("luong.csv", "\n".join(["ma,luong", *rows]).encode())
+    cells = [row.split(",") for row in rows[:14] + rows[20:]]
+    typed = ", ".join(f"['{code}', {pay}]" for code, pay in cells)
+    assert retyped_rows(f"data = [{typed}]\nprint(len(data))", [table]) == 34
+    assert retyped_rows("import pandas as pd\npd.read_csv('luong.csv')", [table]) == 0
+    # A few figures, or ones that were worked out, may be drawn as they are.
+    assert retyped_rows("x = [9070000, 9140000, 9210000]", [table]) == 0
+    worked = ", ".join(str(n * n * 1001) for n in range(1, 13))
+    assert retyped_rows(f"x = [{worked}]", [table]) == 0
+    (note,) = opening_note([table])
+    assert 'pd.read_csv("luong.csv")' in note and "file.read_range" in note
+    assert opening_note([("a.txt", b"x")]) == []
+
+
+def test_a_list_the_user_typed_is_theirs():
+    """A right program on ten numbers of the message was called untrusted (review)."""
+    table = (
+        "diem.csv",
+        "\n".join(["stt,diem", *(f"{n},{n % 8 + 3}" for n in range(1, 41))]).encode(),
+    )
+    code = "print(sorted([7, 3, 9, 4, 8, 5, 6, 10, 2, 8, 7]))"
+    assert retyped_rows(code, [table]) == 11
+    said = "Chạy thử hàm sắp xếp với dãy 7, 3, 9, 4, 8, 5, 6, 10, 2, 8, 7"
+    assert retyped_rows(code, [table], [said]) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("needed", [True, False])
+async def test_typed_rows_are_told_only_when_the_message_needs_the_files(
+    store, monkeypatch, needed
+):
+    async def must_read():
+        return needed
+
+    monkeypatch.setattr("apps.harness.code_tool.retyped_rows", lambda *given: 20)
+    owner = uuid4()
+    result = await run_code_tool(
+        FakeRunner(outcome(opened=(), stdout=b"done")),
+        store,
+        owner,
+        uuid4(),
+        {"code": "print('done')"},
+        inputs=months(store, owner),
+        must_read=must_read,
+    )
+    assert (result.display.get("retyped") is not None) is needed
+    assert "done" in result.text
+
+
+def test_a_whole_column_typed_in_lacks_no_row():
+    """A right chart of twelve months was drawn twice (third review)."""
+    sales = [n * n % 97 * 1_000_000 + 7 for n in range(1, 31)]
+    rows = ["thang,doanh_thu", *(f"Tháng {n},{v}" for n, v in enumerate(sales, 1))]
+    table = ("doanh-thu.csv", "\n".join(rows).encode())
+    assert retyped_rows(f"print(sum({sales}))", [table]) == 0
+    assert retyped_rows(f"print(sum({sales[:-3]}))", [table]) == 27
+
+
+def test_a_whole_column_beside_its_total_or_in_a_workbook_lacks_no_row():
+    """A table with a last row "Tổng" had its chart drawn twice (fourth review)."""
+    sales = [n * n % 97 * 1_000_000 + 7 for n in range(1, 13)]
+    rows = [[f"Tháng {n}", v] for n, v in enumerate(sales, 1)] + [["Tổng", sum(sales)]]
+    text = "\n".join(["thang,doanh_thu", *(f"{a},{b}" for a, b in rows)])
+    book, out = openpyxl.Workbook(), io.BytesIO()
+    for row in rows[:-1]:
+        book.active.append(row)
+    book.save(out)
+    for table in (("a.csv", text.encode()), ("a.xlsx", out.getvalue())):
+        assert retyped_rows(f"print(sum({sales}))", [table]) == 0
+        assert retyped_rows(f"print(sum({sales[:-2]}))", [table]) == 10
+
+
+def test_a_large_table_is_not_counted(monkeypatch):
+    rows = "\n".join(["a,b", *(f"x{n},{n * n}" for n in range(1, 30))]).encode()
+    code = f"print({[n * n for n in range(1, 20)]})"
+    assert retyped_rows(code, [("a.csv", rows)]) == 19
+    for limit in ("MOST_BYTES", "MOST_CELLS"):
+        with monkeypatch.context() as patched:
+            patched.setattr(program_files, limit, 20)
+            assert retyped_rows(code, [("a.csv", rows)]) == 0

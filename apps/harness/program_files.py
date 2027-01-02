@@ -10,6 +10,7 @@ import codecs
 import csv
 import io
 import json
+import math
 import re
 from bisect import bisect_left
 from collections import Counter
@@ -51,6 +52,8 @@ DECIMAL_COMMA = re.compile(r"[-+]?\d+,\d+")
 NOTE_COLUMNS = 12
 NOTE_RANGES = 6
 NAME_CHARS = 60
+NOTE_CALLS = 6
+MANY_ROWS = 10
 
 
 def with_usual_imports(code):
@@ -367,6 +370,86 @@ def strange_figures(code, inputs, texts):
         return ()
 
 
+def copied_whole(line, typed_in):
+    """Whether a column was copied from its first to its last figure, its total or not."""
+    missing = line - typed_in
+    if missing.total() != 1:
+        return not missing
+    (total,) = missing
+    return math.isclose(2 * total, sum(line.elements()), rel_tol=1e-9)
+
+
+def retyped_rows(code, inputs, typed=()):
+    """How many cells of the files a program holds as one typed list; 0 below ``MANY_ROWS``.
+
+    The model copied a table of 40 people out of its context, where six rows were missing, and
+    the program counted what was left (live 2027-01-02). ``typed`` are the user's own messages:
+    a list that stands there is theirs.
+    """
+    try:
+        given = {
+            as_number(word, group)
+            for text in typed
+            for word in re.findall(r"\d[\d.,]*\d|\d", str(text or ""))
+            for group in ".,"
+        }
+        series = [
+            values
+            for values in typed_series(code)
+            if len(values) >= MANY_ROWS and not given.issuperset(values)
+        ]
+        if not series:
+            return 0
+        cells, lines = set(), []
+        for name, content in inputs:
+            suffix = name.rsplit(".", 1)[-1].lower()
+            if suffix == "xlsx":
+                tables = [rows for _, rows in sheets_of(content) or ()]
+            else:
+                small = suffix in TABLE_SUFFIXES and len(content) <= MOST_BYTES
+                text = decoded(content) if small else None
+                split = split_rows(text) if text else None
+                # A file of 20 MB held the turn for 15 seconds.
+                small = split and sum(map(len, split[1])) <= MOST_CELLS
+                tables = [split[1]] if small else []
+            for rows in tables:
+                for group in ".,":
+                    cells |= {as_number(cell, group) for row in rows for cell in row}
+                    lines += [
+                        Counter(float(n) for n in numbers if is_number(n))
+                        for line in (*zip_longest(*rows, fillvalue=""), *rows)
+                        if (numbers := [as_number(cell, group) for cell in line])
+                    ]
+        most = 0
+        for values in series:
+            typed_in = Counter(map(float, values))
+            if not any(
+                line.total() >= MANY_ROWS and copied_whole(line, typed_in)
+                for line in lines
+            ):
+                most = max(most, sum(value in cells for value in values))
+        return most if most >= MANY_ROWS else 0
+    except Exception:
+        return 0
+
+
+def opening_note(inputs):
+    """How a failed program that opened no file reads the tables of the turn."""
+    calls = []
+    for name, content in inputs:
+        try:
+            calls += [f"{call})" for call, _ in first_tables(name, content)]
+        except Exception:
+            continue
+    if not calls:
+        return []
+    return [
+        "Nothing was opened: a program cannot call file.read_range or any other tool, and the "
+        "rows in the conversation may be incomplete, so do not type them in. Read the files "
+        f"with {'; '.join(calls[:NOTE_CALLS])}."
+    ]
+
+
 def quoted(name):
     """A name of the user's file on one line, with its signs escaped."""
     return json.dumps(name, ensure_ascii=False)
@@ -527,3 +610,20 @@ def header_notes(inputs):
                 "program what else is needed."
             )
     return notes
+
+
+def written_lines(code):
+    """The lines of the texts a program holds: printed, they are its own and no file's."""
+    try:
+        tree = ast.parse(code) if isinstance(code, str) else None
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        tree = None
+    if tree is None:
+        return frozenset()
+    return frozenset(
+        line.strip()
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        for line in node.value.split("\n")
+        if line.strip()
+    )

@@ -665,6 +665,57 @@ def formula_cells(ops):
     return fixed
 
 
+def filled_rows(ops):
+    """Put the cells a plan writes into the row it has just inserted into that row.
+
+    A new row with its name alone, then B8, C8 and an empty D8 one by one: the empty cell
+    refused the whole plan, and the others could mean the row that stood there before
+    (live 2027-01-02). A cell the row already has, or a formula, is left as it is, and so is
+    a cell beyond a gap: the new row may get a formula there. An empty cell goes only after
+    another one went in; else it may clear a cell of the row that stood there.
+    """
+    if type(ops) is not list:
+        return ops
+    kept, row, filled = [], None, False
+    for op in ops:
+        name = op.get("op") if type(op) is dict else None
+        if name == "insert_row" and type(op.get("values")) is list:
+            last, row = row, {**op, "values": list(op["values"])}
+            kept.append(row)
+            if (
+                last
+                and not filled
+                and all(last.get(k) == op.get(k) for k in ("sheet", "at"))
+            ):
+                # Two new rows at one place: the executor knows which of them stands where.
+                row = None
+            filled = False
+            continue
+        cell = op.get("cell") if name == "set_cell" else None
+        place = (
+            re.fullmatch(r"([A-Za-z])(\d{1,7})", cell) if type(cell) is str else None
+        )
+        if row is None or place is None or op.get("sheet") != row.get("sheet"):
+            # Another change may move the rows; a cell elsewhere does not.
+            row = row if name == "set_cell" else None
+            kept.append(op)
+            continue
+        column, values = ord(place[1].upper()) - ord("A"), row["values"]
+        value = op.get("value")
+        if value in ("", None):
+            fits = filled and (column >= len(values) or values[column] in ("", None))
+        else:
+            fits = column == len(values) or (
+                column < len(values) and values[column] in ("", None)
+            )
+        if int(place[2]) != row.get("at") or not fits or op.get("formula"):
+            kept.append(op)
+        elif value not in ("", None):
+            values[column : column + 1] = [value]
+            filled = True
+    return kept
+
+
 def decode_edit_plan(raw):
     """Parse the model's JSON strictly and validate the plan; one refusal refuses all."""
     try:
@@ -686,7 +737,7 @@ def decode_edit_plan(raw):
         refuse()
     if set(value) - {"schema", "ops"}:
         refuse()
-    ops = validate_edit_plan({"ops": formula_cells(value["ops"])})
+    ops = validate_edit_plan({"ops": filled_rows(formula_cells(value["ops"]))})
     if value["schema"] != PLAN_SCHEMA_V2:
         return ops
     return outline_rows(sequential_blocks(under_old_names(ops)))

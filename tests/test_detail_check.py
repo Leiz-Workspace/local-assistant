@@ -274,3 +274,70 @@ def test_a_change_between_given_amounts_is_no_invention(quote, follows):
         "năm 2026: quý 1 120 triệu, quý 2 150 triệu, quý 3 135 triệu, quý 4 190 triệu"
     )
     assert detail_check._is_change(quote, source) is follows
+
+
+@pytest.mark.parametrize(
+    ("ask", "quote", "told"),
+    [
+        ("nghỉ từ 12/01/2027 đến 14/01/2027", "03 ngày", []),
+        ("nghỉ từ ngày 12/01 đến hết ngày 14/01", "(03 ngày)", []),
+        ("nghỉ 28/12 - 02/01", "6 ngày", []),
+        ("nghỉ từ 12/01/2027 đến 14/01/2027", "05 ngày", ["05 ngày"]),
+        ("nghỉ từ 12/01/2027 đến 14/01/2027", "02 ngày", ["02 ngày"]),
+        ("thuê phòng 2 đêm từ 12/01/2027 đến 14/01/2027", "02 ngày", []),
+        ("nghỉ từ 12/01/2027", "03 ngày", ["03 ngày"]),
+        ("nghỉ từ 32/01/2027 đến 14/01/2027", "03 ngày", ["03 ngày"]),
+    ],
+)
+def test_the_length_of_a_given_leave_is_not_made_up(ask, quote, told):
+    line = f"Tôi xin nghỉ phép {quote}"
+    asked = f"Viết đơn xin nghỉ phép, {ask}"
+    assert unsupplied([item(1, quote)], [line], asked, TODAY) == told
+
+
+@pytest.mark.parametrize(
+    ("asked", "told"),
+    [
+        ("ngày 10/01/2027, giảm 20% trong 3 ngày đầu", []),
+        ("ngày 10/01/2027, mở cửa 3 ngày liền", []),
+        ("ngày 10/01/2027, giảm 20% trong 2 ngày", ["10/01/2027 - 12/01/2027"]),
+        ("ngày 10/01/2027, giảm 20%", ["10/01/2027 - 12/01/2027"]),
+        ("ngày 10/01/2027, khuyến mãi trong 3 ngày", []),
+        # A term of payment gives no day inside it.
+        ("ngày 10/01/2027, trả tiền trong 30 ngày", ["10/01/2027 - 12/01/2027"]),
+    ],
+)
+def test_the_last_of_the_first_days_is_not_made_up(asked, told):
+    quote = "10/01/2027 - 12/01/2027"
+    source = f"Làm tờ quảng cáo khai trương {asked}"
+    assert unsupplied([item(1, quote)], [f"Áp dụng {quote}"], source, TODAY) == told
+
+
+def test_the_leave_that_is_left_is_another_number():
+    asked = "Viết đơn xin nghỉ phép từ 12/01/2027 đến 14/01/2027"
+    line = "Số ngày phép còn lại: 03 ngày"
+    assert unsupplied([item(1, "03 ngày")], [line], asked, TODAY) == ["03 ngày"]
+
+
+@pytest.mark.parametrize(
+    ("asked", "line", "quote"),
+    [
+        (
+            "Viết thông báo khuyến mãi giảm 20% từ 11/01/2027 đến 17/01/2027",
+            "Khách được đổi trả hàng trong vòng 7 ngày kể từ ngày mua.",
+            "7 ngày",
+        ),
+        (
+            "Viết đơn nghỉ phép từ 12/01/2027 đến 14/01/2027",
+            "Số ngày phép năm còn: 3 ngày",
+            "3 ngày",
+        ),
+        (
+            "Viết thông báo khai trương ngày 10/01/2027, giảm 20% trong 3 ngày đầu",
+            "Lễ bốc thăm trúng thưởng diễn ra ngày 12/01/2027.",
+            "12/01/2027",
+        ),
+    ],
+)
+def test_another_term_of_the_same_length_is_still_told(asked, line, quote):
+    assert unsupplied([item(1, quote)], [line], asked, TODAY) == [quote]

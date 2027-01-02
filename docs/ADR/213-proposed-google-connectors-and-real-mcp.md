@@ -967,3 +967,7 @@ Vòng này chỉ tính các câu chủ dự án có thể gõ hằng ngày.
 - ở trần 2, khi chủ dự án vừa đọc một tệp vừa xóa một tệp khác, tool đọc đứng trước và có thể đẩy tool xóa ra.
 
 Bắt nhầm chỉ tốn một slot, và tệ nhất là sinh ra một thẻ mà chủ dự án từ chối. Bỏ sót thì chủ dự án có thể nói lại bằng cụm từ khóa của §19.
+
+## 29. Khi Google cần đăng nhập lại (2027-01-02)
+
+Model từng tìm trên web để thay cho lịch và thư của người dùng. Nay sau lỗi `google_reauth_required` hoặc `connector_not_connected`, các công cụ Google rời khỏi lượt, và cả công cụ web nếu tin nhắn chỉ hỏi một việc. Câu trả lời luôn chỉ chỗ: **Plugins → Kết nối lại**.

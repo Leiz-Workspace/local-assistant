@@ -21,6 +21,8 @@ from src.application.services.assistant_prompt import QUOTED_LINE
 from apps.harness.chart_units import states_no_money, without_invented_units
 from apps.harness.program_files import (
     header_notes,
+    opening_note,
+    retyped_rows,
     strange_figures,
     with_usual_imports,
 )
@@ -107,6 +109,12 @@ UNCHECKED_NOTE = (
     "keep the result. If not, they are made up: write a program that opens the files by the "
     "names above and computes from what it reads, and run it now. Nếu tự nhớ các số này thì "
     "chúng sai; hãy mở tệp và tính lại."
+)
+RETYPED_NOTE = (
+    "Rows typed in: this program opened none of the user's files and holds {count} cells of "
+    "them as written. Rows may be missing there, so its result cannot be trusted. Write the "
+    "program again so that it opens the files, and run it now. Bảng chép tay có thể thiếu dòng; "
+    "hãy mở tệp và tính lại."
 )
 UNCHECKED_FIGURES = 6
 UNCHECKED_CARD = (
@@ -945,6 +953,7 @@ async def run_code_tool(
     known=(),
     outputs=(),
     must_read=None,
+    typed=(),
     seen=(),
 ):
     """Run one code.run call; infrastructure failures raise CodeRunError with a finite code.
@@ -998,7 +1007,7 @@ async def run_code_tool(
         result = await runner.run(code, inputs)
     opened = getattr(result, "opened", None)
     failed = run_failed(result)
-    figures, told = "", ()
+    figures, told, retyped = "", (), 0
     if must_read is not None and stated and opened == () and not failed:
         texts = (*user_texts, *seen)
         strange = await in_thread(strange_figures, code, stated, texts)
@@ -1011,6 +1020,13 @@ async def run_code_tool(
             )
             figures = ", ".join(f"{x:.15g}" for x in strange[:UNCHECKED_FIGURES])
             told = (UNCHECKED_NOTE.format(figures=figures),)
+        elif (
+            retyped := await in_thread(retyped_rows, code, stated, typed)
+        ) and not await must_read():
+            retyped = 0
+        elif retyped:
+            LOGGER.info("code_tool_rows_typed run_id=%s cells=%d", run_id, retyped)
+            told = (RETYPED_NOTE.format(count=retyped), *opening_note(stated))
     unread = ()
     if opened is not None and len(offered) > FEW_INPUTS and not failed:
         unread = tuple(item for item in chosen if item.name not in opened)
@@ -1081,6 +1097,8 @@ async def run_code_tool(
     display = display_record(code, result, outcomes, left, figures)
     if figures:
         display["unchecked"] = figures
+    if retyped:
+        display["retyped"] = True
     if file_mode:
         # ADR-222 §12.3: the write signal of the answer policy (files layout only).
         display["writes"] = program_writes(code)
@@ -1089,7 +1107,11 @@ async def run_code_tool(
         display["money_unit"] = False
     # A program that takes the title of a sheet for its header fails without saying why.
     read = [item for item in inputs if opened is None or item[0] in opened]
-    notes = await in_thread(header_notes, read) if failed else told
+    notes = told
+    if failed:
+        notes = await in_thread(header_notes, read)
+        if opened == ():
+            notes += await in_thread(opening_note, inputs)
     return ToolResult(
         observation_text(result, listed, outcomes, file_mode, left, unread, notes),
         stored,

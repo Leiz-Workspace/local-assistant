@@ -251,7 +251,7 @@ def test_a_name_no_file_has_becomes_the_saved_one():
     saved = turn("Tiệm bánh mì Hoa Mai - bản sửa.pptx")
     text = (
         "Bản mới là **Tiệm bánh mì Hoa Ban.pptx**, sửa từ **Tiệm bánh mì Hoa Mai.pptx**.\n"
-        '(trích) > Tệp mới: `"Tiệm bánh mì Hoa Ban.pptx"` (tải ở thẻ code.run).'
+        '(trích) > Tệp mới: `"Tiệm bánh mì Hoa Ban.pptx"` (tải ở thẻ của tệp).'
     )
     assert edit_answer.with_real_names(text, saved) == (
         "Bản mới là **Tiệm bánh mì Hoa Mai - bản sửa.pptx**, sửa từ "
@@ -1291,6 +1291,72 @@ def test_editing_the_finished_copy_again_is_no_failure(monkeypatch):
     assert not done.display["writes"] and "đã xong" in done.text
     with pytest.raises(edit_plan_tool.EditPlanError):
         call(False)
+
+
+def test_the_same_edit_is_made_once_in_a_turn(monkeypatch):
+    """A second call drew a second chart beside the first (live 2027-01-02)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    chart = {
+        "op": "add_chart",
+        "sheet": "Chi phí",
+        "labels": "A3:A8",
+        "values": "C3:C8",
+    }
+    plans = [
+        [{**chart, "title": "Chi phí"}],
+        [{**chart, "title": "Biểu đồ chi phí"}],
+        [{**chart, "values": "D3:D8", "title": "Chi phí"}],
+    ]
+    kept = []
+
+    async def resolved(store, owner, chosen):
+        return {"name": chosen.name, "bytes": b"x", "suffix": "pptx"}
+
+    async def planned(*args):
+        return b"y", "a.pptx", plans.pop(0), False
+
+    async def no_picture(*args):
+        return None, None, ()
+
+    async def keep(*args, **options):
+        kept.append(args)
+        return "a new file"
+
+    monkeypatch.setattr(edit_plan_tool, "resolve_source", resolved)
+    monkeypatch.setattr(edit_plan_tool, "edited_text", planned)
+    monkeypatch.setattr(edit_plan_tool, "keep", keep)
+    monkeypatch.setattr(edit_plan_tool, "sandbox_ready", lambda: True)
+    monkeypatch.setattr(edit_plan_tool.picture_redraw, "with_pictures", no_picture)
+
+    def call(again, charts=()):
+        return asyncio.run(
+            edit_plan_tool.run_edit_plan(
+                None,
+                "runner",
+                "store",
+                "owner",
+                "run",
+                {"source": "a.pptx", "request": "vẽ biểu đồ"},
+                office="office",
+                inputs=[SimpleNamespace(name="a.pptx", file_id="f")],
+                user_texts=("vẽ biểu đồ",),
+                known=(),
+                outputs=(),
+                again=again,
+                charts=charts,
+            )
+        )
+
+    assert call(False) == "a new file"
+    drawn = edit_plan_tool.charts_of(kept[0][-2])
+    assert drawn == [chart]
+    assert not call(True, drawn).display["writes"] and len(kept) == 1
+    assert call(True, drawn) == "a new file" and len(kept) == 2
+    # Rows move: the same deletion once more takes another row (fourth review).
+    plans[:] = [[{"op": "delete_row", "sheet": "Chi phí", "at": 5}]] * 2
+    assert call(True) == "a new file" and call(True) == "a new file"
 
 
 def test_a_body_does_not_say_the_title_again():
@@ -2889,3 +2955,24 @@ def test_the_number_of_a_question_is_no_made_up_detail():
     from src.application.services.detail_check import is_given
 
     assert is_given("Câu hỏi 1", "slide ôn tập") and not is_given("Bài 19", "slide")
+
+
+def test_a_chart_brings_no_column_of_its_own_name():
+    """A chart put into the sheet came with a column "Biểu đồ" (live 2027-01-02)."""
+    chart = {"op": "add_chart", "sheet": "Chi", "values": "C3:C8"}
+    named = {
+        "op": "add_column",
+        "sheet": "Chi",
+        "header": "Biểu đồ",
+        "formula": "=C{row}",
+    }
+    share = {
+        "op": "add_column",
+        "sheet": "Chi",
+        "header": "Tỷ lệ",
+        "formula": "=C{row}",
+    }
+    said = "Vẽ thêm biểu đồ cột các khoản chi vào tệp đó."
+    assert edit_plan_checks.one_column([chart, named], said) == [chart]
+    assert edit_plan_checks.one_column([chart, share], said) == [chart, share]
+    assert edit_plan_checks.one_column([named], "thêm cột biểu đồ") == [named]

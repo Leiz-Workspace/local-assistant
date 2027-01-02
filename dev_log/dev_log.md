@@ -10647,7 +10647,7 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
   - Lần đọc lại một trang bị kẹt mà hỏng vì model bận thì các trang sau cũng bị bỏ. Nay chỉ trang đó báo lỗi.
 - **Nạp:** PR #422 (`2457bde8`), app chính chạy từ 04:32 với core để thử, rồi từ 04:36 với unrestricted. Thử trên web đều chạy: core tạo tệp Word, unrestricted sửa chính tệp đó, tìm web, vẽ hai ảnh (105 và 63 giây).
 - **Thử tiếp với UNRESTRICTED, cùng ngày:** giọng nói (đọc ra rồi nghe lại, nút đọc to), bài hát 60 giây, clip 5 giây có tiếng đều chạy. Clip làm model dừng 4 phút 21 giây.
-- **Hai lỗi lộ ra, đã sửa, chưa nạp:** thông báo tạm dừng gọi UNRESTRICTED là "CORE"; giọng nói không nói rõ là máy thiếu RAM (nay có mã `memory_low`).
+- **Hai lỗi lộ ra, đã sửa và nạp (PR #425):** thông báo tạm dừng gọi UNRESTRICTED là "CORE"; giọng nói không nói rõ là máy thiếu RAM (nay có mã `memory_low`).
 - **Chưa thử bằng một lượt thật với UNRESTRICTED:** sửa ảnh, clip có lời thoại, Google, micro thật.
 - **PR #418** (bỏ HAR-009 khỏi web) chạy trong app chính từ 01:45 ngày 2027-01-02.
 
@@ -10686,3 +10686,18 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Còn lại:** 3 trong 16 tên mới chưa đúng ý, trong đó 2 câu bản trước cũng sai.
 - **Test:** `tests/test_chat_title.py` và `tests/test_repository_hygiene.py` 58 đạt.
 - **Chưa làm:** chưa đo trên core, chưa nạp vào app chính.
+
+## 2027-01-02 — Thử mọi phần của app với UNRESTRICTED, gom lỗi vào một PR (ADR-260 mục 4.5)
+
+- **Thử:** sửa ảnh, clip có lời thoại, ghi âm, bảng tính, Word, slide, PDF, mười tệp CSV, nhật ký lỗi, Python, tìm web, ghi nhớ, API bằng khóa, ba mức suy nghĩ.
+- **Clip hai người nói chuyện:** 8,3 giây, đúng lời, đúng giọng, có phụ đề và tiếng quán cà phê. Chat dừng 6 phút 15 giây.
+- **Lỗi tìm ra, đã sửa.** Phần lớn cũng xảy ra với CORE:
+  - Dòng nhật ký lỗi, dòng danh sách nhân viên và báo lỗi của chương trình bị bỏ nhầm vì giống lệnh.
+  - Model chép tay cả bảng vào chương trình, hoặc đếm bằng mắt, nên số sai.
+  - "Thêm biểu đồ cột vào tệp" ra một cột trống.
+  - Điều đã ghi nhớ về người dùng lọt vào thông báo của dự án.
+  - Câu đố bị ghi nhớ; câu xin quên chỉ xóa đúng 2/7 lần, nay 7/7.
+  - Câu trả lời dài và mức `balanced`, `deep` qua khóa API bị cắt giữa chừng.
+  - Khi Google cần đăng nhập lại, model tìm web thay cho lịch của người dùng.
+- **Soát lại:** bốn lượt soát độc lập tìm thêm 60 lỗi trong chính các sửa đổi này, ví dụ: một phép lũy thừa rất lớn hoặc một bảng chấm công rộng có thể làm máy chủ đứng, một lệnh gài viết như dòng nhật ký không bị hỏi, một mục ghi nhớ bị xóa cả phần còn đúng. Đã sửa, mỗi lỗi có test.
+- **Chưa thử:** Google (cần đăng nhập lại), micro thật. Các câu hỏi đóng mới chưa được đo lại với CORE.

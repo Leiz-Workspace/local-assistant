@@ -7,6 +7,7 @@ import json
 import pytest
 
 from apps.harness import edit_colors, edit_plan_checks, edit_plan_tool, edit_rewrite
+from src.application.services.file_claim_guard import fold
 
 edit_plan_tool.use_library()
 
@@ -324,3 +325,20 @@ def test_the_new_name_is_for_the_one_animal_the_story_is_about():
         ("Chú Rùa", "Chú Bống"),
         ("CHÚ RÙA", "CHÚ BỐNG"),
     }
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Vẽ thêm biểu đồ cột các khoản chi vào tệp đó.", "chèn đồ thị cột vào sheet này"],
+)
+def test_a_column_chart_is_no_new_column(said):
+    """The plan was told to add a column and left the chart out (live 2027-01-02)."""
+    assert not edit_plan_checks.NEW_COLUMN.search(fold(said))
+    name = {"op": "set_cell", "sheet": "L", "cell": "A2", "value": "x"}
+    notes = edit_plan_checks.plan_notes([name], pay(), said, said)
+    assert any("add_chart" in note for note in notes)
+    assert not any("add_column" in note for note in notes)
+    chart = {"op": "add_chart", "sheet": "L", "labels": "A2:A3", "values": "B2:B3"}
+    notes = edit_plan_checks.plan_notes([chart], pay(), said, said)
+    assert not any("add_chart" in note for note in notes)
+    assert edit_plan_checks.NEW_COLUMN.search(fold("thêm một cột ghi chú"))

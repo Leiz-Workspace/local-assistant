@@ -254,6 +254,19 @@ def code_intent(text, *, data_attachments=0, creating=False):
     return beyond_calc(normalized)
 
 
+_TRIES = re.compile(
+    r"(?<!\w)(?:chạy|chay|thực thi|thuc thi|thử|thu|run|execute|test|try)(?!\w)"
+)
+
+
+def may_run(text):
+    """Whether a message on code has a word for running it; what it means is asked (CORE)."""
+    if not isinstance(text, str):
+        return False
+    normalized = _normalize(text)
+    return bool(_TRIES.search(normalized) and _CODE_TOPIC.search(normalized))
+
+
 def chart_request(text):
     """True when the user's own message asks for a chart to be drawn (ADR-230 §19)."""
     if not isinstance(text, str):

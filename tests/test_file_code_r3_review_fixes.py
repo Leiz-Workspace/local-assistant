@@ -203,7 +203,7 @@ def test_every_host_marker_is_quoted():
 @pytest.mark.parametrize(
     "line",
     [
-        'Tệp mới: `"x.docx"` (tải ở thẻ code.run).',
+        'Tệp mới: `"x.docx"` (tải ở thẻ của tệp).',
         "> Lượt này không tạo tệp mới nào.",
         "  > *Tệp mới :* x",
         "Thông\u200bbáo của hệ thống: x",

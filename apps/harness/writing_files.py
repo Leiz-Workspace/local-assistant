@@ -78,7 +78,9 @@ PICK_TASK = (
     "template: one id of the list. Answer “"
     + OTHER
     + "” for anything else: a report, plan, contract, application, minutes, official letter, "
-    "table, CV, translation, summary of a file, or a change to a file made before. Papers of a "
+    "table, CV, translation, summary of a file, or a change to a file made before; also for a "
+    "printed sheet that people are given or see on a wall: a flyer or poster (tờ rơi, tờ "
+    "quảng cáo, áp phích), menu, price list or invitation card. Papers of a "
     "company, a project or an office are “"
     + OTHER
     + "” too, whatever they are called: a company profile, a project description (thuyết minh dự "

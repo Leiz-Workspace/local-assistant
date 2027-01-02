@@ -194,7 +194,8 @@ def test_http_a_claimed_edit_nobody_wanted_is_told(
         "other",
         before="B3 là 10.",
     )
-    assert not plans and [kind for kind, _ in asked] == ["change"]
+    # Whether the message needs a program is asked too: nothing in its words tells.
+    assert not plans and [kind for kind, _ in asked] == ["program", "change"]
     assert NO_FILE_STATUS in text
 
 

@@ -936,6 +936,8 @@ function settleTools(assistant) {
   delete assistant.reconnecting;
   delete assistant.account;
   if (Array.isArray(assistant.agentSteps)) assistant.agentSteps = settleAgentSteps(assistant.agentSteps, { stopped: assistant.status === "stopped", code: assistant.error });
+  // The answer has ended, so no step of it runs any more.
+  if (assistant.plan?.state === "running") assistant.plan = { ...assistant.plan, state: "cancelled" };
   if (!Array.isArray(assistant.tools)) return;
   assistant.tools = settleToolRecords(assistant.tools, { stopped: assistant.status === "stopped", code: assistant.error });
 }

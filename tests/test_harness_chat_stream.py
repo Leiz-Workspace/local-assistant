@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from apps.harness import inference as inference_module
 from apps.api.core.model_config import get_model_profile
 from apps.harness import routes
 from apps.harness.inference import input_ceiling
@@ -203,10 +204,10 @@ def test_stream_cut_before_done_is_incomplete(auth_settings, tmp_path):
     assert kind == "error" and json.loads(data)["code"] == "incomplete_completion"
 
 
-def test_product_stream_allows_long_answers_the_compat_cap_would_cut(
-    auth_settings, tmp_path
+def test_long_answers_fit_the_size_cap_of_both_streams(
+    auth_settings, tmp_path, monkeypatch
 ):
-    """1,500 realistic ~265-byte events exceed the 256 KiB compatibility cap but fit the scaled product cap."""
+    """1,500 realistic ~265-byte events are more than 256 KiB, the former cap of the API stream."""
     pad = "x" * 180
     events = [{**chunk(content="t"), "pad": pad} for _ in range(1500)] + [
         chunk(finish="stop")
@@ -222,16 +223,17 @@ def test_product_stream_allows_long_answers_the_compat_cap_would_cut(
         )
     assert frames(response.text)[-1] == ("message", "[DONE]")
 
-    async def compat():
-        """Drive the unchanged compatibility stream over the same body."""
+    async def compat(tokens):
+        """The API stream over the same body, with ``tokens`` granted."""
         stream = PlainProductInference(
             transport=httpx.MockTransport(Backend(body))
-        ).stream([{"role": "user", "content": "Hi"}], max_tokens=4096)
-        async for _ in stream:
-            pass
+        ).stream([{"role": "user", "content": "Hi"}], max_tokens=tokens)
+        return b"".join([part async for part in stream])
 
+    assert asyncio.run(compat(4096)).endswith(b"data: [DONE]\n\n")
+    monkeypatch.setattr(inference_module, "STREAM_BYTES_PER_TOKEN", 1)
     with pytest.raises(Exception, match="stream_limit"):
-        asyncio.run(compat())
+        asyncio.run(compat(512))
 
 
 def test_stream_context_event_uses_the_history_policy_ceiling(auth_settings, tmp_path):
@@ -1503,3 +1505,18 @@ def test_what_a_typed_command_brought_is_checked_before_core(
             PREFIX + path, headers=bearer(auth_settings), json={"messages": [message]}
         )
     assert "checked" in json.dumps(backend.payloads)
+
+
+@pytest.mark.parametrize("product", [True, False])
+def test_the_size_of_a_stream_grows_with_the_granted_output(product):
+    """An API answer with thinking was cut at 256 KiB (2027-01-02)."""
+    small, large = (
+        inference_module.stream_limits(SimpleNamespace(max_tokens=tokens), product)[0]
+        for tokens in (512, 16384)
+    )
+    # About 300 bytes of framing for each token.
+    assert small > 512 * 300 and large > 16384 * 300
+    assert (
+        inference_module.stream_limits(SimpleNamespace(max_tokens=16384), False)[1]
+        == 120.0
+    )

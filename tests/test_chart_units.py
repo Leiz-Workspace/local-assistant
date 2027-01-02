@@ -125,6 +125,7 @@ def test_a_unit_the_user_typed_reaches_the_chart_of_a_data_turn(monkeypatch):
         run_id="r",
         code_inputs=(),
         code_user_texts=("ghi đơn vị triệu đồng",),
+        code_typed=(),
         conversation=(),
         given=("a",),
     )

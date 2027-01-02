@@ -309,7 +309,9 @@ OUTLINE_NOTE = (
 )
 OWN_FACTS = (
     "\n\nWhat only the user can know about their own place, group or shop (address, contact, "
-    "hours, prices, numbers) is written as …… for them to fill in, at most once each. State no "
+    "hours, prices, numbers) is written as …… for them to fill in, at most once each, and only in "
+    "a file that needs it, such as an invitation, an advertisement or a notice. A report on "
+    "figures or work has no row and no sentence for it. State no "
     "award, result, percentage or count about them; general points fill the rest."
 )
 
@@ -741,8 +743,13 @@ def read_data(call):
     Measured 2026-12-27: a deck on fuel prices was planned from the model's five slide titles
     alone, and a workbook of savings rates came out with empty rates although the turn had
     read a page that lists them. What was read never reached the planner (ADR-233).
+
+    The user's words stand in the request, and what Aevra remembers of them is no reading: a
+    notice on a project told of their allergy to shrimp (live 2027-01-02).
     """
     texts = getattr(call, "given", ()) if getattr(call, "read", False) else ()
+    own = getattr(call, "own_words", "")
+    texts = [text for text in texts if not own or text != own]
     texts = [str(text) for text in dict.fromkeys(texts) if str(text).strip()]
     # The app composes EVIDENCE_SLOTS items at most; the attachments of the turn come first.
     if not texts and len(call.evidence) < MAX_EVIDENCE:
@@ -773,6 +780,16 @@ def read_data(call):
         # An equal part for each source: one long page must not push out the others.
         parts = equal_shares(texts, READ_DATA_CHARS)
     return ("\n\n".join(parts).encode(),)
+
+
+def read_something(call):
+    """Whether the turn read or looked for data, also when it found none.
+
+    The checks on made-up figures go by this: after a search that failed, no figure has a source.
+    """
+    return bool(read_data(call)) or (
+        getattr(call, "read", False) is True and bool(getattr(call, "given", ()))
+    )
 
 
 def equal_shares(texts, room):
@@ -845,7 +862,7 @@ def figures_not_read(call, kind, decoded, plan):
     Empty for a file whose few unknown figures may well be derived; a typed cell of a
     workbook always counts, since a workbook calculates with formulas.
     """
-    if not read_data(call):
+    if not read_something(call):
         return [], 0
     if kind == "xlsx":
         # "%.10g" writes 6.0 as 6 and 25690.0 as 25690.
@@ -938,7 +955,9 @@ def workbook_lines(call, plan):
         )
     source = people_source(call)
     given = given_numbers(source)
-    rows = [] if read_data(call) else plan_formulas.made_up_rows(plan, source, given)
+    rows = (
+        [] if read_something(call) else plan_formulas.made_up_rows(plan, source, given)
+    )
     if len(rows) > 1:
         lines.append(
             f"CẢNH BÁO: {len(rows)} dòng trong bảng là ví dụ do bạn tự đặt, người dùng chưa "
@@ -988,7 +1007,7 @@ def unread_figures(call, kind, decoded, plan):
 
 def drop_invented_figures(call):
     """Open the figures of the model's request that nothing it read gives; True when it did."""
-    if not read_data(call) or read_figures.WORDED.search(owner_request(call)):
+    if not read_something(call) or read_figures.WORDED.search(owner_request(call)):
         return False
     cleaned = read_figures.without_unknown_figures(call.argument, known_texts(call))
     if cleaned == call.argument:
@@ -1000,7 +1019,7 @@ def drop_invented_figures(call):
 
 def empty_sheets(call, plan):
     """Names of the sheets that hold only titles and row names after the turn read data."""
-    if not read_data(call):
+    if not read_something(call):
         return []
     empty = []
     for sheet in plan["sheets"]:

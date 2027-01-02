@@ -571,3 +571,32 @@ async def test_a_question_to_the_user_ends_the_edits_of_the_turn(store, monkeypa
     monkeypatch.setattr(edit_plan_tool, "run_edit_plan", asks)
     await loop.run(messages)
     assert len(ran) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_copy_knows_the_charts_drawn_in_it_also_after_a_restart(
+    store,  # noqa: F811
+    monkeypatch,
+):
+    """Kept per copy and read from the result, which a replayed step gives back."""
+    from src.application.services.tool_registry import ToolResult
+
+    loop, *_ = edit_loop(store, monkeypatch, [])
+    given = []
+    plans = [("kho.xlsx", "a.xlsx", [{"n": 1}]), ("a.xlsx", "b.xlsx", [])]
+
+    async def replayed(name, function, *arguments, **options):
+        given.append(options["charts"])
+        source, copy, drawn = plans[len(given) - 1]
+        files = [{"name": copy, "state": "stored"}]
+        display = {"source": source, "files": files, "drawn": drawn}
+        return ToolResult("Đã lưu.", (), display=display)
+
+    registry = loop.registry
+    monkeypatch.setattr(registry, "_make_once", replayed)
+    execute = registry._edit_plan_spec().handler
+    for source in ("kho.xlsx", "a.xlsx"):
+        await execute({"source": source, "request": ASK})
+    assert given == [(), [{"n": 1}]]
+    assert registry.edit_charts["b.xlsx"] == [{"n": 1}]
+    assert "kho.xlsx" not in registry.edit_charts

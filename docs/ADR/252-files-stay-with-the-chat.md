@@ -163,6 +163,17 @@ Khi thử ngày 31/12/2026 với mười tệp CSV: chương trình đúng bị 
   - Giá trị lớn nhất, nhỏ nhất kèm mã và tên của dòng ("NV018 Lê Bình 18"); chỉ có mã thì model gán nhầm tên của dòng khác. Dòng cũng nói phần lẻ viết sau dấu phẩy.
   - Dòng của một tệp dài tối đa 900 byte và 8 cột số. Khi hết chỗ cho phần đầu của tệp cũ, dòng này vẫn được giữ; tệp đó vẫn tính là chưa đọc.
 
+**Bổ sung 2027-01-02**, từ lần thử với UNRESTRICTED:
+
+- **Bảng chép tay.** Model chép 40 dòng từ ngữ cảnh vào chương trình thay vì mở tệp; khi ngữ cảnh thiếu dòng, số đếm sai mà không ai biết. Chương trình không mở tệp nào và chứa từ 10 ô của tệp trong một dãy, mà dãy đó thiếu dòng so với cột của tệp, không có trong lời người dùng và câu hỏi cần tới tệp, thì được coi là chưa xong: model được cho lệnh mở đúng tệp và chạy lại một lần.
+- **Chương trình lỗi mà chưa mở tệp nào** (ví dụ gọi `file.read_range` trong mã) được cho biết cách đọc từng bảng của lượt.
+- **Dò bảng bằng mắt.** Lượt có bảng CSV hoặc Excel, `code.run` có sẵn mà không chạy, và câu trả lời nêu hơn bốn số không có trong lời người dùng, không phải kết quả của một phép tính đúng viết ngay trong câu đó, không có trong câu trả lời trước hay trong dòng do Aevra tính, và câu hỏi cần tới tệp: model được nhắc một lần để chạy chương trình (`COMPUTE_NUDGE`). Chương trình đó lỗi mà model lại trả lời bằng chữ thì được nhắc sửa và chạy lại một lần nữa; tính xong mà tệp người dùng xin chưa có thì được nhắc tạo tệp.
+- **Khi nào cần chương trình.** Khi chữ của tin nhắn chưa nói rõ, CORE trả lời một câu đóng (`request_intent.needs_program`): 39/41 câu thử đúng. Không hỏi khi tin nhắn là một yêu cầu sửa tệp, kể cả "có, làm đi" sau lời mời sửa.
+- **`calc` không được mời** ở lượt có tệp dữ liệu và `code.run`.
+- Bảng CSV ở mã chữ cũ cũng có dòng do Aevra tính.
+
+Câu "Phòng Kho có bao nhiêu người, lương trung bình, ai nghỉ nhiều nhất" trên tệp hai trang tính: trước khi sửa, khoảng một nửa số lần nêu sai người; sau khi sửa, 12 lần cuối với UNRESTRICTED đúng 11. Lần sai đó chương trình in đúng một người, model đọc thành hai.
+
 ### 2.8 Tệp mới không phải là lần sửa
 
 "Tạo tệp Word tóm tắt hợp đồng thuê kho và báo giá kho số 9" được trả lời "Chưa rõ cần sửa tệp nào": câu hỏi đóng về việc sửa không có lựa chọn "tạo tệp mới", nên CORE chọn "sửa tệp".
@@ -187,6 +198,8 @@ Các lỗi sau lặp lại ở lần thử ngày 31/12/2026 với tệp mới; m
 - **Tệp chỉ đọc được phần đầu:** bản nháp nói "có một lỗi duy nhất" làm CORE tin rằng phần đầu đã đủ. Khi CORE trả lời như vậy, host hỏi lại một lần không kèm bản nháp. Trên 57 câu: bỏ sót 4 còn 0, tìm thừa 5 thành 13 (mỗi lần thừa thêm vài giây, và câu trả lời có thêm dòng nhắc là có thể thiếu).
 - **Biểu đồ không vẽ được** luôn được báo. Trước đây câu trả lời chỉ hứa "tôi sẽ vẽ". Lỗi của chương trình nay kèm tên các ô công thức chưa có kết quả (pandas đọc là trống), nguyên nhân làm hỏng biểu đồ của một bản vừa sửa.
 - **Khi mọi chương trình của lượt đều lỗi,** câu trả lời nêu các số từ bốn chữ số không có trong nguồn nào là do model tự nhẩm.
+
+- **Lũy thừa** (`3³`, `2^5`, `2**3`) cũng được tính lại (2027-01-02). `m²` và `m^2` là đơn vị. Số mũ trên 64, lũy thừa chồng nhau và kết quả quá lớn thì app không xét, để một câu trả lời không thể giữ cả máy chủ. Dấu chấm sau lũy thừa là dấu nhân (`2².3² = 36`). Kết quả đổi sang đơn vị khác (`2^32 = 4 GB`), cách viết đọc được hai nghĩa (`2.3²`, `4.1.10`), căn thức, phân số LaTeX và vế còn ẩn số (`12 - 2 = 2M - M`) không bị báo sai.
 
 ### 2.10 Các định dạng khác
 

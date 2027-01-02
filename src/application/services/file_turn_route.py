@@ -43,8 +43,8 @@ _MORE_EDITS_ENGLISH = (
 )
 _EDITS = re.compile(rf"\b(?:{_MORE_EDITS}|{_MORE_EDITS_ENGLISH})\b")
 _EDITS_PLAIN = re.compile(rf"\b(?:{fold(_MORE_EDITS)}|{_MORE_EDITS_ENGLISH})\b")
-# ``file.edit_plan`` has no chart operation, so a request to make a chart from an attached
-# data file needs a program even when it also says "insert" or "change".
+# A request to make a chart from an attached data file needs a program even when it also says
+# "insert" or "change"; one that goes into a workbook is left to the edit (``chart_into_file``).
 _CHART = re.compile(
     r"\b(?:(?:vẽ|tạo|làm|xuất|plot|draw|make|create|render) (?:\S+ ){0,3}?"
     r"|(?:thêm|chèn|add|insert) (?:(?:một|1|a|an|the) )?)"
@@ -79,6 +79,85 @@ _ORDER_PLAIN = re.compile(
     rf"{_CLAUSE_HEAD}(?:{fold(_ORDER_WORDS)}|{_ORDER_ENGLISH})\b(?! qua\b)"
     rf"[^.,;:!?]*?\b(?:{_PLAIN_UNITS})\b"
 )
+
+
+# "Vẽ thêm biểu đồ … vào tệp đó", "chèn biểu đồ vào sheet này": the chart belongs in the file.
+_CHART_INTO = re.compile(
+    r"\b(?:biểu đồ|đồ thị|bieu do|do thi|chart|graph)\b[^.;!?]{0,120}?"
+    r"\b(?:(?<!dựa )(?<!dua )(?<!cứ )(?<!cu )(?<!nhìn )(?<!nhin )(?:vào|vao)|trong|into|in|to) "
+    r"(?:(?:luôn|chính|cái|luon|the|this|that|same) )?"
+    r"(?:tệp|file|sheet|bảng|trang tính|workbook|excel|tep|bang|trang tinh)\b"
+    # A picture, a letter or slides are no workbook.
+    r"(?! (?:\S+ )?(?:ảnh|anh|hình|hinh|png|jpe?g|svg|pdf|word|docx?|pptx?|powerpoint|slides?|"
+    r"image|picture)\b)"
+)
+# "… để tôi dán vào file": the user puts it there.
+_BY_USER = re.compile(
+    r"(?<!cho )(?<!giúp )(?<!giup )(?<!for )\b(?:tôi|mình|em|toi|minh|i|me) "
+    r"(?:(?!(?:rồi|và|roi|va|then|and) )[^\s,.;:]+ ){0,3}(?:dán|chèn|đưa|dan|chen|dua|paste|put)\b"
+)
+# "lưu vào file doanhthu.png", "chèn vào file báo cáo Word": the file is no workbook. "Hình
+# tròn" is a kind of chart.
+_OTHER_FILE = re.compile(
+    r"\b(?:vào|vao|into|to|in|ra|thành|thanh|as)\b[^;!?\n]{0,120}?"
+    r"\.(?:png|jpe?g|svg|pdf|docx?|pptx?)\b"
+)
+_OTHER_KIND = re.compile(
+    r"[^,.;!?]{0,60}?\b(?:ảnh|hình (?!tròn|cột|quạt|bánh)|png|jpe?g|svg|pdf|word|docx?|pptx?|"
+    r"powerpoint|slides?)\b"
+)
+# "từ số liệu tôi vừa nhập vào file này" says where the figures stand.
+_FIGURES_IN = re.compile(
+    r"\b(?:từ|tu|from|theo) [^,.;]{0,60}\b(?:nhập|gõ|điền|ghi|nhap|dien|entered|typed|put)\b"
+    r"[^,.;]{0,20}\b(?:vào|vao|into|in)\b"
+)
+_ONE_MORE_CHART = re.compile(
+    r"\b(?:thêm|chèn|them|chen|add|insert) (?:(?:một|1|mot|a|an|the|cái|cai) )?(?:\S+ )?"
+    r"(?:biểu đồ|đồ thị|bieu do|do thi|chart|graph)\b"
+)
+
+
+_INTO = r"(?<!dựa )(?<!dua )(?<!cứ )(?<!cu )(?<!nhìn )(?<!nhin )(?:vào|vao|into|to)"
+_PLACED = (
+    r"(?:thêm|chèn|đưa|lưu|dán|đặt|them|chen|dua|luu|dan|dat|add|insert|put|save|place)"
+)
+# "vào" belongs to the file when it stands before it or after a verb of placing: "dựa vào số
+# liệu trong file này" and "hàng nhập vào trong file" name the source.
+_INTO_FILE = re.compile(
+    rf"\b{_INTO} (?:(?:luôn|chính|cái|luon|the|this|that|same) )?\S+(?: tính| tinh)?\Z"
+    rf"|\b{_PLACED}\b[^,]*\b{_INTO} [^,]*\Z"
+    rf"|\b(?:biểu đồ|đồ thị|bieu do|do thi|chart|graph) (?:vào|vao|into) [^,]*\Z"
+)
+# "không cần chèn vào file", "đừng đưa vào file gốc".
+_NOT_INTO = re.compile(
+    rf"\b(?:không|đừng|chưa|khỏi|khong|dung|don't|do not|not|without)\b[^,.;!?]{{0,20}}?"
+    rf"\b(?:{_PLACED}|adding|putting|vào|vao)\b"
+)
+
+
+def chart_into_file(text) -> bool:
+    """True when the message wants a chart put into a file, not one drawn beside it.
+
+    "Vẽ thêm biểu đồ cột các khoản chi vào tệp đó" gave a picture of its own (2027-01-02).
+    "Vẽ biểu đồ số liệu trong tệp này" only names the source of the figures.
+    """
+    if not isinstance(text, str):
+        return False
+    typed = _words(text)
+    found = _CHART_INTO.search(typed)
+    if found is None or not _CHART.search(typed) or _BY_USER.search(found[0]):
+        return False
+    if (
+        _OTHER_FILE.search(unicodedata.normalize("NFC", text).lower())
+        or _OTHER_KIND.match(typed, found.end())
+        or _FIGURES_IN.search(found[0])
+        or _NOT_INTO.search(found[0])
+    ):
+        return False
+    return (
+        _INTO_FILE.search(found[0]) is not None
+        or _ONE_MORE_CHART.search(typed) is not None
+    )
 
 
 def _words(text: str) -> str:

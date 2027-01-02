@@ -389,9 +389,10 @@ test("plan.update frames validate into closed plan records", () => {
 });
 
 test("mergePlanUpdate keeps the latest live update and freezes a finished card", () => {
-  const running = { run_id: null, state: "running", step: 1, total: 2, completed: 0 };
-  const later = { run_id: null, state: "running", step: 2, total: 2, completed: 1 };
-  const done = { run_id: null, state: "completed", step: 2, total: 2, completed: 2 };
+  const run_id = "8a3c1e52-6f0b-4d2a-9c7e-1b2d3f4a5b6c";
+  const running = { run_id, state: "running", step: 1, total: 2, completed: 0 };
+  const later = { run_id, state: "running", step: 2, total: 2, completed: 1 };
+  const done = { run_id, state: "completed", step: 2, total: 2, completed: 2 };
   assert.deepEqual(agent.mergePlanUpdate(null, running), running);
   assert.deepEqual(agent.mergePlanUpdate(running, later), later);
   // A finished state freezes: a stray later frame cannot reopen the card.
@@ -406,10 +407,17 @@ test("planCardView speaks Vietnamese and only the live state runs", () => {
   assert.deepEqual(agent.planCardView({ run_id, state: "completed", step: 12, total: 12, completed: 12 }), { running: false, text: "Đã hoàn thành 12/12 bước." });
   assert.deepEqual(agent.planCardView({ run_id, state: "completed", step: 6, total: 12, completed: 5 }), { running: false, text: "Đã hoàn thành 5/12 bước." });
   // An agent turn without a plan (run_id null): the host's cap of 6 is not a step total.
-  assert.deepEqual(agent.planCardView({ run_id: null, state: "completed", step: 1, total: 6, completed: 1 }), { running: false, text: "Đã hoàn thành 1 bước." });
+  // Its finished steps are counted above the answer: this card said "0 bước" beside "Đã làm 5 bước".
+  for (const state of ["completed", "failed", "cancelled"]) assert.equal(agent.planCardView({ run_id: null, state, step: 1, total: 6, completed: 1 }), null);
   assert.deepEqual(agent.planCardView({ run_id: null, state: "running", step: 2, total: 6, completed: 1 }), { running: true, text: "Đang thực hiện bước 2…" });
   const frame = agent.normalizePlanUpdate({ run_id: null, state: "completed", step: 1, total: 6, completed: 1 });
-  assert.equal(agent.planCardView(frame).text, "Đã hoàn thành 1 bước.");
+  assert.equal(agent.planCardView(frame), null);
+  const failed = agent.normalizePlanUpdate({ run_id: null, state: "failed", step: 1, total: 6, completed: 0 });
+  const next = agent.normalizePlanUpdate({ run_id: null, state: "running", step: 2, total: 6, completed: 1 });
+  assert.equal(agent.planCardView(agent.mergePlanUpdate(failed, next)).text, "Đang thực hiện bước 2…");
+  // A step that waits for the user's approval no longer runs.
+  const waits = agent.normalizePlanUpdate({ run_id: null, state: "rejected", step: 2, total: 6, completed: 1 });
+  assert.equal(agent.planCardView(agent.mergePlanUpdate(next, waits)), null);
   assert.equal(agent.planCardView(null), null);
   assert.equal(agent.planCardView({ state: "weird", step: 1, total: 2, completed: 1 }), null);
 });

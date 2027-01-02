@@ -12,6 +12,7 @@ Pure functions: no store, no logging, no I/O.
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 
 from src.application.services import deck_figures
 from src.application.services.file_claim_guard import fold
@@ -285,9 +286,31 @@ def _days(text, today):
     return [day for day in found if day]
 
 
-def _between(quote, source, today):
+_FIRST_DAYS = re.compile(
+    r"(?<![\d.,])(\d{1,2}) ngày (?:đầu|liền|liên tiếp)(?!\w)|"
+    r"(?:trong|kéo dài|suốt) (\d{1,2}) ngày(?!\w)",
+    re.IGNORECASE,
+)
+
+
+# What a line says of the days an offer runs, beside another thing that happens on one of them.
+_OFFER = re.compile(
+    r"\b(?:giam|uu dai|khuyen mai|chuong trinh|ap dung|den|het|ket thuc|keo dai|trong|off|"
+    r"until|ends?|offer|sale)\b"
+)
+
+
+def _between(quote, source, today, line=""):
     """True when every date of the quote lies between the days the user gave."""
     given, said = _days(source, today), _days(quote, today)
+    if len(set(given)) == 1 and _OFFER.search(fold(line)):
+        # "ngày 10/01, giảm 20% trong 3 ngày đầu" is over on the 12th.
+        given += [
+            given[0] + timedelta(days=int(count) - 1)
+            for first, within in _FIRST_DAYS.findall(source)
+            # "thanh toán trong 30 ngày" is a term, and no day inside it was given.
+            if (count := first or within) and (first or int(within) <= 7)
+        ]
     return (
         bool(said)
         and len(given) > 1
@@ -328,6 +351,47 @@ def own_moments(lines, source):
     ]
 
 
+_ONE_DATE = r"(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{4}))?"
+_DATES_OF_SPAN = re.compile(
+    rf"(?<![\d/]){_ONE_DATE}(?:\s*(?:-|–|—|đến|tới|to|until)\s*)"
+    rf"(?:hết\s+)?(?:ngày\s+)?{_ONE_DATE}(?![\d/])",
+    re.IGNORECASE,
+)
+_OTHER_DAYS = re.compile(
+    r"\b(?:con(?= lai| \d| ?:)|da nghi|da dung|tieu chuan|remaining|used|left|doi tra|tra hang|"
+    r"hoan tien|bao hanh|ke tu|giao hang|thanh toan|phan hoi|truoc|return|refund|warranty)\b"
+)
+_LENGTH_IN_DAYS = re.compile(r"\(?\s*(\d{1,3}) (?:ngày|days?)\s*\)?", re.IGNORECASE)
+
+
+def _is_length(quote, line, source, today):
+    """Whether "03 ngày" is how long a given "từ 12/01/2027 đến 14/01/2027" lasts.
+
+    A leave form said so, and the user was told the number was made up (live 2027-01-02).
+    Both days count, except between nights; what is left of a year's leave is another number.
+    """
+    said = _LENGTH_IN_DAYS.fullmatch(quote)
+    words = fold(line)
+    if said is None or _OTHER_DAYS.search(words):
+        return False
+    nights = re.search(r"\b(?:dem|nights?)\b", words + " " + fold(source)) is not None
+    for day, month, year, last_day, last_month, last_year in _DATES_OF_SPAN.findall(
+        source
+    ):
+        end = int(last_year or year or today.year)
+        start = int(year or end)
+        try:
+            first = date(start, int(month), int(day))
+            last = date(end, int(last_month), int(last_day))
+        except ValueError:
+            continue
+        # "28/12 đến 02/01" goes over the end of a year.
+        days = (last - first).days + (365 if last < first and not year else 0)
+        if int(said[1]) in ((days, days + 1) if nights else (days + 1,)):
+            return True
+    return False
+
+
 def unsupplied(items, lines, source, today, told=(), report=False, labels=()):
     """The quotes that stand in the file and in no source, each once, in the file's order.
 
@@ -363,7 +427,8 @@ def unsupplied(items, lines, source, today, told=(), report=False, labels=()):
         if numbers:
             if (
                 numbers <= known_numbers
-                or _between(quote, source, today)
+                or _between(quote, source, today, lines[line - 1])
+                or _is_length(quote, lines[line - 1], source, today)
                 or _is_given_sum(quote, source)
                 or _is_worked_out(quote, source)
                 or _is_change(quote, source)
