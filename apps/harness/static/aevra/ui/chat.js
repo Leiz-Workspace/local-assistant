@@ -526,6 +526,17 @@ export function createChatView(handlers) {
     return player.node;
   }
 
+  /** One made file outside the chat (the Artifacts panel): its chip and its own picture or player. */
+  function fileParts(messageId, artifact) {
+    // The parts in the chat keep their own elements, or they would move out of it.
+    const shelf = { id: `panel:${messageId}` };
+    return [
+      artifactChip(artifact, messageId),
+      thumbnailArtifacts([artifact]).length ? thumbnail(shelf, artifact) : null,
+      handlers.loadMedia && playerKind(artifact) ? mediaPlayer(shelf, artifact, false) : null,
+    ].filter(Boolean);
+  }
+
   /** Under an answer whose context lost old pairs: the count, and on the latest answer "Tóm tắt thay vì bỏ". */
   function fallbackNotice(message, busy, latest) {
     const count = droppedPairs(message.context);
@@ -767,5 +778,5 @@ export function createChatView(handlers) {
     return editing?.id === messageId && editing.value.trim() === text;
   }
 
-  return { node, render, updateStreaming, scrollToBottom, resetFollow, discardEdit, reopenEdit, holdsEdit, updateSpeakers };
+  return { node, render, fileParts, updateStreaming, scrollToBottom, resetFollow, discardEdit, reopenEdit, holdsEdit, updateSpeakers };
 }

@@ -10729,3 +10729,11 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Sửa:** `markdown.js` biến địa chỉ `http://` và `https://` viết trần thành liên kết, mở ở thẻ mới. Dấu câu và ngày tháng đứng cạnh không dính vào liên kết; địa chỉ trong đoạn code giữ nguyên là chữ.
 - **Test:** các tệp `tests/test_aevra_*.mjs`, `tests/test_sweep_*.mjs` và `tests/test_does_not_forget.mjs`: 1.107 đạt. Xem trên trình duyệt bằng trang thử với đúng bốn nguồn bị báo lỗi: cả bốn là liên kết.
 - **Nạp:** chép riêng `markdown.js` vào app chính ngày 2027-01-02, không khởi động lại; app ở cổng 7090 đã trả ra bản mới.
+
+## 2027-01-02 — Trang Artifacts thay cho Runs / Jobs
+
+- **Lý do:** ô "Tạo run" không gửi kèm công cụ đọc tệp và bắt dán UUID của workspace. Thử trên web với unrestricted, câu ví dụ ghi sẵn trên ô ("Giải thích cấu trúc module apps/harness") ra một cấu trúc giả định, không đúng với mã. Chủ dự án chọn bỏ cả trang và thay bằng trang xem tệp.
+- **Trang Artifacts:** liệt kê mọi tệp Aevra đã tạo trong hội thoại đang mở, mới nhất ở trên, kể cả tệp của phiên bản câu trả lời khác. Dùng lại các nút tải, xem trước, sửa ảnh, ảnh thu nhỏ và trình phát của khung chat. Tệp mới hiện ngay khi trang đang mở; tệp máy chủ không còn giữ được ghi rõ và không có nút.
+- **Bỏ trang Runs / Jobs:** địa chỉ cũ `#/panel/runs` mở Artifacts. Video đã xong mà không gắn được vào câu trả lời nay có nút tải ngay tại tin nhắn, vì trước đó chỉ tải được ở trang này.
+- **Không đổi:** API `/runs`, `/generations` và lệnh `aevra runs`.
+- **Chưa làm:** chưa nạp vào app chính.
