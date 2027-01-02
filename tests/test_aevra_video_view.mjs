@@ -179,6 +179,9 @@ test("the chat shows the live line, then the clip with its download, without any
   assert.match(byClass(done, "artifact-chips")[0].textContent, /video-1\.mp4/);
   byText(done, "button", /Tải về/)[0].click();
   assert.deepEqual(downloads, [CLIP.id]);
+  // A clip that could not join the answer is downloaded from its job: no other page offers it.
+  const loose = chat({ video: { ...VIDEO, id: "abc", state: "succeeded" } });
+  assert.equal(loose.querySelectorAll('[data-act="video-download"]')[0].attrs.href, "/api/v1/harness/generations/abc/artifact");
   // Other answers are drawn as before.
   assert.equal(byClass(chat({ content: "xin chào" }), "video-job").length, 0);
 });

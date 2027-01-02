@@ -137,26 +137,28 @@ test("a heading keeps a '#' that belongs to a word, and drops only a spaced clos
   assert.equal(renderMarkdown("#hashtag"), "<p>#hashtag</p>");
 });
 
-test("a fast panel switch is not overwritten by a slower Runs render (sweep 26)", async () => {
-  bodies = {
-    "/status": {},
-    "/runs": [],
-    "/generations": [],
-  };
-  for (const slow of [{ name: "runs", path: "/status", marker: "data-form=\"run\"" }]) {
-    delays = { [slow.path]: 40 };
-    const root = new FakeEl("section");
-    await Promise.all([renderPanel(slow.name, root), renderPanel("context", root)]);
-    // The Context panel (ADR-208) is built with h(), so it is the root's first child, not HTML text.
-    assert.match(root.children[0]?.className || "", /context-panel/, slow.name);
-    assert.ok(!root.innerHTML.includes(slow.marker), slow.name);
-    // Boundary: alone, the same panel still renders after its slow request.
-    const alone = new FakeEl("section");
-    await renderPanel(slow.name, alone);
-    assert.ok(alone.innerHTML.includes(slow.marker), slow.name);
-  }
+test("a fast panel switch is not overwritten by a slower Plugins render (sweep 26)", async () => {
+  bodies = { "/status": {}, "/skills": [] };
+  delays = { "/status": 40 };
+  const shown = (root) => root.children[0]?.className || "";
+  const root = new FakeEl("section");
+  await Promise.all([renderPanel("connectors", root), renderPanel("context", root)]);
+  // The Context panel (ADR-208) is built with h(), so it is the root's first child, not HTML text.
+  assert.match(shown(root), /context-panel/);
+  // Boundary: alone, the same panel still renders after its slow request.
+  const alone = new FakeEl("section");
+  await renderPanel("connectors", alone);
+  assert.ok(alone.children.length > 0);
+  assert.doesNotMatch(shown(alone), /context-panel/);
   delays = {};
   stopPanels();
+});
+
+test("Runs / Jobs is gone; its old address opens Artifacts (2027-01-02)", () => {
+  assert.equal(PANELS.runs, undefined);
+  assert.equal(sidebarButtons().has("runs"), false);
+  assert.equal(PANEL_ALIASES.runs, "artifacts");
+  assert.equal(sidebarButtons().get("artifacts"), "Artifacts");
 });
 
 test("the Plugins panel keeps the old route and shows no placeholder cards (2026-12-17, 2027-01-01)", async () => {

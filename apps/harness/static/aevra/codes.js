@@ -1,6 +1,6 @@
 /**
  * Vietnamese text for finite codes that api.js ERRORS does not cover: failures of agent steps
- * (file, grep, memory and knowledge tools) and of the Approvals and Runs / Jobs panel actions.
+ * (file, grep, memory and knowledge tools) and of the approval and generation actions.
  * No DOM, unit-tested in Node.
  */
 
@@ -58,7 +58,7 @@ export const KB_ALIASES = Object.freeze({
   retrieval_encoder_timeout: "kb_unavailable",
 });
 
-/** Codes the Approvals and Runs / Jobs panel actions receive (approvals.py, generation.py). */
+/** Codes the approval and generation actions receive (approvals.py, generation.py). */
 export const PANEL_ERRORS = Object.freeze({
   // Chats on the server (ADR-255 §2).
   chat_store_unavailable: "Máy chủ chưa mở được chỗ lưu hội thoại. Hội thoại vẫn còn trong trình duyệt này.",
@@ -79,7 +79,7 @@ export const PANEL_ERRORS = Object.freeze({
   approval_review_mismatch: "Nội dung đang chờ duyệt không khớp với nội dung Aevra đề xuất nên không lưu.",
   generation_not_found: "Không còn generation này (có thể đã bị xoá ở tab khác).",
   generation_active: "Generation vẫn đang chạy; hãy hủy trước khi xoá.",
-  generation_capacity: "Đã giữ tối đa số generation cho phép (4 mỗi người); hãy xoá bớt generation cũ rồi thử lại.",
+  generation_capacity: "Đang có quá nhiều việc tạo ảnh hoặc video (tối đa 4 mỗi người); hãy đợi việc cũ xong rồi thử lại.",
   generation_jobs_closed: "Máy chủ đang tắt nên không nhận thêm generation.",
   clip_music_unavailable: "Phần làm nhạc trên máy chủ chưa sẵn sàng, nên chưa làm được video có nhạc nền.",
   clip_effects_unavailable: "Phần làm tiếng động trên máy chủ chưa sẵn sàng, nên chưa làm được video có tiếng động.",
