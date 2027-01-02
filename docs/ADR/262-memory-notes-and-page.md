@@ -1,6 +1,6 @@
 # ADR-262: Mỗi ghi nhớ có nội dung, trang Memory hai cột
 
-- Trạng thái: PR #433 đã merge (`cf845957`), chạy trên app chính từ 2027-01-02 13:03. Phần gom ý ở mục 6 đã làm xong mã, chưa nạp
+- Trạng thái: PR #433 đã merge (`cf845957`), chạy trên app chính từ 2027-01-02 13:03. Phần gom ý ở mục 6: PR #437 (`69984c6f`), chạy từ 20:20 cùng ngày. Mục 7 đã làm xong mã, chưa nạp
 - Ngày: 2027-01-02
 - Liên quan: ADR-207 (bộ nhớ), ADR-255 (không quên), ADR-258 (việc nền nhường người dùng), ADR-260 (hai model ngang quyền)
 
@@ -81,3 +81,36 @@ Các bộ cũ với bản cuối: `facts` 20/20 và sai 1/20, `tuned` 39/40 và 
 **Còn lại:** khi người dùng kể một dự án rồi nhờ viết về chính nó ("Nhóm tôi đang làm robot hái cà chua tên Sóc… Viết đoạn giới thiệu"), câu hỏi đầu tiên của ADR-255 đôi khi coi cả đoạn là nguyên liệu của lời nhờ và không lưu. Đây là hai câu giữ riêng chưa đạt.
 
 **Thời gian:** ở chế độ nền, khoảng 8 đến 10 giây cho một tin nhắn nhiều ý, nên giới hạn của một lần ghi nhớ tăng từ 20 lên 40 giây. Tin nhắn mới của người dùng vẫn ngắt được.
+
+## 7. Dùng ghi nhớ đúng lúc
+
+**Hai lỗi thấy khi thử mục 6 trên app chính (2027-01-02):**
+
+- "Cách áp dụng" chép cả chuyện nhờ tối hôm đó: kể mẹ bị huyết áp cao rồi nhờ "món nấu dưới 30 phút" thì ghi nhớ về mẹ có luôn "nấu dưới 30 phút".
+- Câu trả lời nhắc ghi nhớ không liên quan: hỏi ăn vặt cho mình mà câu trả lời và tên hội thoại nói tới huyết áp của mẹ.
+
+**Cách làm mới:**
+
+1. **"Cách áp dụng" viết ở một câu hỏi riêng**, chỉ từ dòng ghi nhớ và phần chi tiết. Model không thấy lời nhờ ở bước này, nên không chép vào được.
+2. **Trước khi trả lời, model chọn ghi nhớ nào tin nhắn cần đến** (`notes_not_needed`). Nó ghi ngắn gọn người dùng nhờ gì, cho ai, rồi mới chọn. Ghi nhớ không được chọn không được gửi vào câu trả lời lần đó; trong bộ nhớ vẫn còn nguyên.
+3. **Loại "Sở thích" luôn được gửi**, vì đó là cách người dùng muốn được trả lời, và có cả dị ứng.
+4. **Không chắc thì gửi hết:** câu hỏi bị lỗi, tin nhắn quá dài, lời chào và lời cảm ơn đều giữ nguyên toàn bộ ghi nhớ.
+
+Chỉ dặn model "đừng nhắc chuyện không liên quan" thì không đủ: 11 câu đạt thành 13 rồi 12 trên 18.
+
+**Đo** trên unrestricted, `benchmarks/memory_facts`:
+
+| Bộ câu | Trước | Sau |
+|---|---|---|
+| `uses_tuned`: Cách áp dụng, 18 câu dùng để chỉnh | 6 | 18 |
+| `uses`: 20 câu giữ riêng | không đo | 19 |
+| `answers_tuned`: câu trả lời không nhắc thừa, 18 câu dùng để chỉnh | 11 | 16 |
+| `answers`: 20 câu giữ riêng | 9 | 20 |
+| `needs_tuned`: chọn ghi nhớ, 38 câu dùng để chỉnh | không có bước này | sót 0, thừa ở 3 câu |
+| `needs`: 45 câu giữ riêng | không có bước này | sót 0, thừa ở 4 câu |
+
+`answers` được chạy ba lần với cách làm mới: 20, 19 và 20. Lần 19 có một câu không nhận được trả lời. Sau đó bỏ một từ khỏi cách chấm của câu x11 vì nó bắt nhầm "react" (phản ứng dị ứng) thành tên thư viện React. Trong hai câu chỉnh chưa đạt, một câu cũng là do cách chấm bắt nhầm. Các bộ cũ: `notes` 27/30, `many_tuned` 16/18, `many` 19/20.
+
+**Thời gian:** câu hỏi chọn ghi nhớ mất khoảng 0,7 đến 1,2 giây, hỏi cùng lúc với câu hỏi về hội thoại cũ. Người chưa có ghi nhớ nào, hoặc chỉ có sở thích, không mất thêm gì.
+
+**Còn lại:** nhờ món cho mẹ thì câu trả lời hay gán dị ứng của người dùng cho mẹ ("mẹ bị dị ứng đậu phộng"). Bốn lượt đo 6 câu chỉ đạt 4 trên 24. Ghi rõ dòng đó là của người dùng, không phải của mẹ, đạt nhiều nhất 9 trên 12. Bỏ hẳn dòng đó thì đạt 11 trên 12, nhưng người dùng có thể ăn cùng mẹ, nên việc bỏ một cảnh báo dị ứng cần chủ dự án quyết định. Lỗi này có từ trước mục 7.

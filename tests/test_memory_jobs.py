@@ -58,11 +58,13 @@ class FakeInference:
         # What it says of a wish about the answer, or the error of that question.
         self.holds = "always"
         # The note it writes behind a saved entry, and the questions for one (ADR-262).
-        self.note, self.noted = note(""), []
+        self.note, self.noted, self.use = note(""), [], ""
         # Which parts are about one thing; each stands alone with no answer.
         self.groups = {}
 
     async def plan(self, messages, *, schema, max_output_tokens=None, **options):
+        if "apply" in schema["properties"]:
+            return json.dumps({"apply": self.use}), {}
         if "details" in schema["properties"]:
             self.noted.append(messages[0]["content"])
             reply = self.note
@@ -204,7 +206,7 @@ async def test_a_turn_is_saved_on_its_own_with_an_undoable_event(setup, caplog):
 
 
 def note(text):
-    return json.dumps(dict(request="", reason="no", why="", details=text, apply=""))
+    return json.dumps(dict(request="", reason="no", why="", details=text))
 
 
 @pytest.mark.asyncio

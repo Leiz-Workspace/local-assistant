@@ -282,6 +282,31 @@ EARLIER_CHAT_QUESTION = (
     "time_named: the time the message itself names (hôm qua is yesterday, tuần trước is "
     "last_week); no_time for hôm trước, lần trước, hôm nọ and when it names none."
 )
+# Which of the saved memories a message needs (ADR-262 §7). Beside all of them, an answer about
+# inflation spoke of the user's marathon and car, and a breakfast was salted for the mother; told
+# in words to leave them out, CORE still brought them up in 6 of 18 answers. Asked for the
+# numbers alone it chose too many in 23 of 38; with what is asked and for whom before, in 3.
+NOTES_QUESTION = (
+    "An assistant keeps notes about its user, each with the situation in which it is used. In "
+    "which of these situations is the user's message? Vietnamese may be typed without accents.\n"
+    "asks: what the message asks for, in a few words. whom: whom or what it is for: the user, "
+    "the person or pet the message names, everybody at home, or a subject.\n"
+    "in: the numbers of all the situations the message itself is in, or 0 when it is in none, "
+    "as most messages are. A situation about somebody else, such as a mother, a child or a pet, "
+    "only counts when the message is for that person or for everybody at home. Whatever the "
+    "user must not eat or drink counts for every message about food or drink for the user or "
+    "everybody at home, also about places to eat, beside the other situations. A question about "
+    "a fact, a sum, a translation or a text on another subject is 0. When the message asks what "
+    "the assistant knows of the user, or for something a note says, the notes that tell it "
+    "count.\n"
+    "Examples: notes 901 “Sửa máy tính. ...”, 902 “Chị gái ăn nhạt, thích hoa. Khi gợi ý món "
+    "ăn hay quà cho chị gái, ...”, 903 “Ăn kiêng tinh bột. Khi gợi ý món ăn, ...”, 904 “Đang "
+    "tập bơi. Khi gợi ý lịch tập hay bữa ăn trước khi tập, ...”: “trưa ăn gì” in [903]; “bao "
+    "nhiêu độ thì nước sôi” in [0]; “gợi ý món xế cho mình” in [903]; “mua gì tặng chị” in "
+    "[902]; “viết bài văn tả mưa” in [0]; “trước khi bơi nên ăn gì” in [903, 904]; “tối nay cả "
+    "nhà ăn gì” in [902, 903]; “mình làm nghề gì ấy nhỉ” in [901].\n"
+    "earlier_message is what the user wrote before; use it only to understand a short follow-up."
+)
 CLIP_SCHEMA = {
     "type": "object",
     "properties": {
@@ -666,6 +691,42 @@ async def earlier_chat(inference, text, earlier=""):
     return EarlierChat(
         " ".join(answer["about"].split()), TIMES_NAMED[answer["time_named"]]
     )
+
+
+async def notes_not_needed(inference, text, notes, earlier=""):
+    """The keys of ``notes`` that the message has no use for; none when nobody could tell.
+
+    ``notes`` are the saved memories by key. A note left out by mistake costs more than one too
+    many, so a long message keeps them all, as does a failed question.
+    """
+    if not notes or len(text) > MESSAGE_CHARS:
+        return set()
+    keys = dict(enumerate(notes, 1))
+    schema = {
+        "type": "object",
+        "properties": {
+            "asks": {"type": "string", "maxLength": 80},
+            "whom": {"type": "string", "maxLength": 40},
+            "in": {
+                "type": "array",
+                "items": {"type": "integer", "enum": [0, *keys]},
+                "minItems": 1,
+                "maxItems": len(keys),
+            },
+        },
+        "required": ["asks", "whom", "in"],
+        "additionalProperties": False,
+    }
+    data = {"notes": {str(number): notes[key] for number, key in keys.items()}}
+    if earlier and len(earlier) <= MESSAGE_CHARS:
+        data["earlier_message"] = earlier
+    data["user_message"] = text
+    answer = await ask(inference, "notes", NOTES_QUESTION, schema, data)
+    if answer is None:
+        return set()
+    needed = {keys[number] for number in answer["in"] if number in keys}
+    LOGGER.info("request_intent kind=notes needed=%d of=%d", len(needed), len(keys))
+    return set(notes) - needed
 
 
 async def wants_song(inference, text):

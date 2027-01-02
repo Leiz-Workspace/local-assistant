@@ -5,7 +5,10 @@ from src.application.services.memory_prompt import (
     ABOUT_USER_CHARS,
     MEMORY_PROMPT_CHARS,
     SUMMARY_PROMPT_CHARS,
+    asked_entries,
     render_memory,
+    split_memory,
+    without_entries,
 )
 
 
@@ -139,3 +142,34 @@ def test_about_user_has_priority_up_to_its_bound_on_overflow():
         f"{index:02d}" for index in range(ABOUT_USER_CHARS // size)
     ]
     assert len(selection.text) <= MEMORY_PROMPT_CHARS
+
+
+def test_entries_a_message_does_not_need_leave_with_their_notes():
+    rows = [
+        entry(1, "Mẹ ăn nhạt.")
+        | {"body": "66 tuổi.\n\n**Cách áp dụng:** Khi nấu cho mẹ."},
+        entry(2, "Trả lời ngắn.", kind="preference"),
+        entry(3, "Đi xe (đời 2018) - màu đỏ."),
+    ]
+    text = render_memory(view(rows)).text
+    head, shown = split_memory(text)
+    assert head == "" and "".join(shown) == text
+    asked = asked_entries(text)
+    # A wish for every answer is not asked about, and the question sees no Markdown.
+    assert sorted(asked.values()) == [
+        "Mẹ ăn nhạt. 66 tuổi. Cách áp dụng: Khi nấu cho mẹ.",
+        "Đi xe (đời 2018) - màu đỏ.",
+    ]
+    mother = next(place for place, line in asked.items() if line.startswith("Mẹ"))
+    left = without_entries(text, {mother})
+    assert "Mẹ" not in left and "66" not in left
+    assert "Trả lời ngắn." in left and "Đi xe (đời 2018) - màu đỏ." in left
+    assert without_entries(text, ()) == text
+    assert without_entries(text, range(3)) == ""
+
+
+def test_the_summary_leaves_with_the_first_entry():
+    body = "Summary:\nMẹ ăn nhạt.\n\nRelevant entries:\n- (fact) A\n- (fact) B"
+    assert split_memory(body)[1] == ["- (fact) A\n", "- (fact) B"]
+    assert without_entries(body, ()) == body
+    assert without_entries(body, {1}) == "- (fact) A"

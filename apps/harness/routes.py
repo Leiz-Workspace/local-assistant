@@ -238,7 +238,11 @@ from src.application.services.memory_policy import (
     turn_tainted,
 )
 from src.application.services.memory_extractor import kind_hint
-from src.application.services.memory_prompt import render_memory
+from src.application.services.memory_prompt import (
+    asked_entries,
+    render_memory,
+    without_entries,
+)
 from src.application.services import host_clock, turn_record
 from src.application.services.skill_contract import SkillError
 from apps.harness.turn_clock import TurnClock
@@ -2663,6 +2667,35 @@ async def recall_chats(body, request, owner, service, turn):
     )
     if body._old_chats is not None:
         turn.update(evidence_options(body))
+
+
+async def read_memory(body, service, turn):
+    """Leave the saved memories out of the turn that its message has no use for (ADR-262 §7).
+
+    It works on the text the turn holds, which every attempt of a recorded turn has alike.
+    """
+    memory = turn.get("memory")
+    # A greeting or thanks may well be answered with the user's name.
+    if not memory or is_courtesy(body):
+        return
+    unneeded = await request_intent.notes_not_needed(
+        service.inference,
+        latest_text(body),
+        asked_entries(memory),
+        previous_user_text([item.model_dump() for item in body.messages]),
+    )
+    if memory := without_entries(memory, unneeded):
+        turn["memory"] = memory
+    else:
+        del turn["memory"]
+
+
+async def prepare_turn(body, request, owner, service, turn):
+    """What the turn needs of other conversations and of the memory, asked at the same time."""
+    await asyncio.gather(
+        recall_chats(body, request, owner, service, turn),
+        read_memory(body, service, turn),
+    )
 
 
 def earlier_pictures(body):
@@ -6177,7 +6210,7 @@ async def answer_chat(
                 turn = with_host_clock(options)
                 if call is None:
                     await settle_courtesy(body, service, turn)
-                    await recall_chats(body, request, owner, service, turn)
+                    await prepare_turn(body, request, owner, service, turn)
                 wanted = await pictures_to_look_at(body, service, request, call)
                 if wanted:
                     asked = body
@@ -7031,7 +7064,7 @@ async def turn_events(
             turn = with_tool_evidence(turn, outcome)
         else:
             await settle_courtesy(body, service, turn)
-            await recall_chats(body, request, owner, service, turn)
+            await prepare_turn(body, request, owner, service, turn)
         wanted = await pictures_to_look_at(body, service, request, call)
         if wanted:
             yield chat_tools.looking_frame()
