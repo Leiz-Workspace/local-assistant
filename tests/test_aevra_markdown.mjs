@@ -31,6 +31,34 @@ test("keeps emphasis out of inline code and links", () => {
   assert.equal(renderMarkdown("[tài liệu](https://example.com/_x_/a*b*)"), '<p><a href="https://example.com/_x_/a*b*" target="_blank" rel="noopener noreferrer">tài liệu</a></p>');
 });
 
+const link = (url, label = url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+
+test("an address written as it is opens as a link", () => {
+  const news = "https://soha.vn/doi-song/dai-tham-an-20151103141107819.htm";
+  assert.equal(renderMarkdown(`**Tài liệu tham khảo:**\n\n- [S3] ${news} (03/11/2015)\n- [S5] https://tiengtrung.vn/lich_su_nha_minh`),
+    `<p><strong>Tài liệu tham khảo:</strong></p><ul><li>[S3] ${link(news)} (03/11/2015)</li><li>[S5] ${link("https://tiengtrung.vn/lich_su_nha_minh")}</li></ul>`);
+  assert.equal(renderMarkdown("| Nguồn |\n|---|\n| https://a.vn/b |").includes(link("https://a.vn/b")), true);
+  // The punctuation of the sentence stays outside; a bracket of the address itself stays inside.
+  assert.equal(renderMarkdown("Xem (https://a.vn/b), https://a.vn/c. Và https://vi.wikipedia.org/wiki/A_(b)."),
+    `<p>Xem (${link("https://a.vn/b")}), ${link("https://a.vn/c")}. Và ${link("https://vi.wikipedia.org/wiki/A_(b)")}.</p>`);
+  assert.equal(renderMarkdown("**https://a.vn/b** *https://a.vn/c* <https://a.vn/d> [https://a.vn/e]"),
+    `<p><strong>${link("https://a.vn/b")}</strong> <em>${link("https://a.vn/c")}</em> ${link("https://a.vn/d")} [${link("https://a.vn/e")}]</p>`);
+  assert.equal(renderMarkdown("https://a.vn/?x=1&y=_2_&z=a\\_b"), `<p>${link("https://a.vn/?x=1&amp;y=_2_&amp;z=a_b")}</p>`);
+  assert.equal(renderMarkdown("https://a.vn/?x=1&"), `<p>${link("https://a.vn/?x=1&amp;")}</p>`);
+});
+
+test("an address is linked once, and never from code or a broken address", () => {
+  assert.equal(renderMarkdown("[https://a.vn/b](https://a.vn/b)"), `<p>${link("https://a.vn/b")}</p>`);
+  assert.equal(renderMarkdown("`https://a.vn/b`"), "<p><code>https://a.vn/b</code></p>");
+  assert.equal(renderMarkdown("```\nhttps://a.vn/b\n```"), "<pre><code>https://a.vn/b</code></pre>");
+  for (const text of ["https://", "https://...", "javascript:alert(1)", "xhttps://a.vn", "ftp://a.vn"]) assert.equal(renderMarkdown(text), `<p>${text}</p>`);
+  assert.equal(renderMarkdown("https://a.vn/`x`"), `<p>${link("https://a.vn/")}<code>x</code></p>`);
+  const started = performance.now();
+  assert.match(renderMarkdown(`https://a.vn${")".repeat(40000)}`), /^<p><a href="https:\/\/a\.vn" /);
+  assert.ok(performance.now() - started < 2000);
+  assert.doesNotMatch(renderMarkdown('https://a.vn/"onmouseover="alert(1) https://a.vn/<img src=x>'), /<img|" onmouseover|"onmouseover/);
+});
+
 test("keeps ordered list numbering and continuation lines", () => {
   const html = renderMarkdown("1. Cài đặt\n   chạy lệnh\n\n2. Kiểm tra");
   assert.match(html, /<ol><li>Cài đặt<br>chạy lệnh<\/li><\/ol><ol start="2"><li>Kiểm tra<\/li><\/ol>/);
