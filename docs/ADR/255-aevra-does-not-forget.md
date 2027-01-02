@@ -53,6 +53,7 @@ IndexedDB của trình duyệt là chung, nên người đăng nhập sau vẫn 
 
 - Khi công tắc bật, một câu hỏi đóng cho CORE quyết định tin nhắn có cần hội thoại khác không. Nếu có, host tìm bằng từ (không phân biệt dấu) và đưa tối đa 3 hội thoại vào phần dữ liệu. Mỗi đoạn tìm được đi kèm câu hỏi ngay sau nó, vì câu sửa lại ("À nhầm, 18 triệu mới đúng") thường không có từ nào chung với câu hỏi mới. Câu trả lời khớp nhất được đưa tới 3.000 ký tự để bảng không mất hàng cuối; ở mỗi hội thoại khác là 1.500 ký tự. Hội thoại mà câu trả lời chỉ nhắc lại một hội thoại khác đứng sau hội thoại gốc. Dưới câu trả lời có dòng "Đã xem lại: …".
 - Bước ghi nhớ hỏi trước: phần nào của tin nhắn nói về người dùng, rồi chỉ ghi từ những phần đó (tin nhắn không dấu được ghi nguyên văn; khi nó bổ sung một điều đã lưu thì đứng sau điều đó, không thay thế), và ghi thẳng cả ở lượt có tệp hoặc trang web, vì nó chỉ đọc chữ người dùng gõ. Lệnh ghi nhớ do chính model gọi trong lượt đó vẫn là thẻ chờ duyệt.
+- Lời nhờ về cách trả lời ("trả lời bằng tiếng Anh nhé", "ngắn thôi") chỉ được nhớ khi chính nó nói là áp dụng lâu dài ("từ giờ", "luôn", "always") hoặc là một sở thích. Khi câu hỏi đầu coi một phần là "từ nay về sau", host hỏi CORE thêm một câu ngắn về riêng phần đó: lời nhờ là gì, chữ nào khiến nó kéo dài, và kết luận. Câu hỏi này lỗi hoặc quá 6 giây thì phần đó không được nhớ. Khi người dùng bảo Aevra nhớ thì không hỏi. Mọi tin nhắn khác không có thêm câu hỏi nào. Đã thử thêm một loại "cách trả lời của riêng câu này" ngay trong câu hỏi đầu: lời trích của người khác lại bị lưu thành lời người dùng, nên bỏ.
 
 ### 2.5 Điện thoại của chủ dự án
 
@@ -94,6 +95,7 @@ Khi danh sách chỉ có **đúng một** tài khoản Tailscale, phiên mở t�
 | Câu hỏi đóng "có cần hội thoại cũ không" | ≥ 18/20 câu nhận ra, ≤ 2/40 câu nhầm. Đo 2026-12-31: 19/20 và 0/40 |
 | Bộ nhớ trên 40 tin nhắn (`benchmarks/memory_facts`) | ≥ 17/20 ghi được, ≤ 1/20 ghi sai. Đo 2026-12-31: 18/20 và 0/20 (bản cũ 2/20 và 1/20) |
 | Tin nhắn đổi hoặc bổ sung điều đã lưu (`benchmarks/memory_facts changes`) | ≥ 10/12. Đo 2026-12-31: 12/12 |
+| Lời nhờ về cách trả lời (`benchmarks/memory_facts wishes`) | ≥ 16/18 lời dặn lâu dài được nhớ, ≤ 2/30 lời nhờ cho một câu bị lưu. Đo 2027-01-02 với unrestricted: 18/18 và 1/30 (bản cũ 18/18 và 13/30) |
 | Chất lượng và thời gian của bản ghi ngắn | chưa đo |
 
 Đã thử gộp câu hỏi "có cần hội thoại cũ không" với câu hỏi "có cần tra cứu không" thành một (2026-12-31): kém hơn nên bỏ. Trên 40 tin nhắn mới, câu gộp tìm ra 7/10 và nhầm 3/30, hai câu riêng 8/10 và 1/30. App giữ hai câu và hỏi cùng lúc khi CORE có nhiều chỗ (ADR-258).

@@ -10685,7 +10685,8 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Đo trên unrestricted thật, câu trả lời do model viết:** đúng thứ tiếng 24/24 câu soạn trước khi sửa (trước 16/24), 16/16 câu mới (trước 15/16), 8/8 câu trong nhánh (trước 5/8). Chiều tiếng Anh vẫn 24/24.
 - **Còn lại:** 3 trong 16 tên mới chưa đúng ý, trong đó 2 câu bản trước cũng sai.
 - **Test:** `tests/test_chat_title.py` và `tests/test_repository_hygiene.py` 58 đạt.
-- **Chưa làm:** chưa đo trên core, chưa nạp vào app chính.
+- **Nạp:** PR #429 (`6c7b1283`), app chính chạy từ 08:39 với unrestricted. Thử trên web 3/3 tên đúng thứ tiếng.
+- **Chưa làm:** chưa đo trên core.
 
 ## 2027-01-02 — Thử mọi phần của app với UNRESTRICTED, gom lỗi vào một PR (ADR-260 mục 4.5)
 
@@ -10701,3 +10702,12 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
   - Khi Google cần đăng nhập lại, model tìm web thay cho lịch của người dùng.
 - **Soát lại:** bốn lượt soát độc lập tìm thêm 60 lỗi trong chính các sửa đổi này, ví dụ: một phép lũy thừa rất lớn hoặc một bảng chấm công rộng có thể làm máy chủ đứng, một lệnh gài viết như dòng nhật ký không bị hỏi, một mục ghi nhớ bị xóa cả phần còn đúng. Đã sửa, mỗi lỗi có test.
 - **Chưa thử:** Google (cần đăng nhập lại), micro thật. Các câu hỏi đóng mới chưa được đo lại với CORE.
+
+## 2027-01-02 — Lời nhờ cho một câu không thành ghi nhớ lâu dài (ADR-255 §2.4)
+
+- **Lỗi:** thử trên web, "trả lời bằng tiếng Anh nhé" và "please answer in Vietnamese" bị lưu vào bộ nhớ, nên có thể đổi thứ tiếng của mọi câu trả lời sau. Câu hỏi phân loại chỉ có loại "từ nay về sau" cho cách trả lời.
+- **Sửa:** chỉ với những phần bị coi là "từ nay về sau", hỏi thêm một câu ngắn xem nó có thật sự kéo dài không. Hai câu hỏi cũ giữ nguyên từng chữ.
+- **Đo với unrestricted (`benchmarks/memory_facts wishes`, 48 tin nhắn mới):** lưu nhầm 1/30 lời nhờ một lần (trước 13/30), nhớ đủ 18/18 lời dặn lâu dài. Các bộ cũ như trước: `facts` 20/20 và 1/20, `changes` 12/12, `tuned` 39/40 và 0/40.
+- **Còn lại:** "giọng trẻ trung, trả lời bằng tiếng Anh" vẫn bị lưu.
+- **Test:** mọi test về bộ nhớ, 875 đạt.
+- **Chưa làm:** chưa đo trên core, chưa nạp vào app chính.

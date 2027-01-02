@@ -16,16 +16,20 @@ from src.application.services.memory_extractor import (
     aliases_for,
     build_extract_messages,
     build_extract_schema,
+    build_wish_messages,
+    build_wish_schema,
     editable_aliases,
     event_ops,
     in_typed_words,
     is_duplicate,
     kind_hint,
+    lasting_wishes,
     message_parts,
     parse_extract_output,
     plan_operations,
     select_entries,
     told_parts,
+    wished_parts,
     worth_extracting,
 )
 
@@ -931,6 +935,27 @@ def test_only_the_told_parts_can_be_saved():
     assert [op["text"] for op in ops] == ["Là nha sĩ."] and drops == ["ungrounded"]
     ops, drops = plan_operations(parsed, {}, [], [], [message], told=[])
     assert ops == [] and drops == ["ungrounded", "ungrounded"]
+
+
+def test_only_wishes_said_to_last_are_kept():
+    parts = message_parts("vì sao muỗi đốt người, trả lời bằng tiếng Anh nhé")
+    assert wished_parts('{"1": "about_user", "2": "from_now_on"}', parts) == parts[1:]
+    assert wished_parts('{"1": "about_user", "2": "request"}', parts) == []
+    wishes = ["luôn viết ngắn", "trả lời bằng tiếng Anh nhé"]
+    assert list(build_wish_schema(wishes)["properties"]) == ["1", "2"]
+    question = build_wish_messages("vì sao, " + ", ".join(wishes), wishes)[0]["content"]
+    data = json.loads(question.rsplit("\n", 1)[1])
+    assert data["parts"] == {"1": wishes[0], "2": wishes[1]}
+    answer = {
+        "1": {"wish": "ngắn", "lasting": "luôn", "holds": "always"},
+        "2": {"wish": "tiếng Anh", "lasting": "none", "holds": "this_answer"},
+    }
+    assert lasting_wishes(json.dumps(answer), wishes) == wishes[:1]
+
+
+@pytest.mark.parametrize("raw", ["x", None, "[]", "{}", '{"1": "always"}', '{"1": []}'])
+def test_a_wish_nobody_could_judge_is_not_kept(raw):
+    assert lasting_wishes(raw, ["trả lời bằng tiếng Anh nhé"]) == []
 
 
 def test_a_message_without_accents_is_saved_as_it_was_typed():

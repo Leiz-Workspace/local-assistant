@@ -3,7 +3,9 @@
 ``facts`` sends each message of messages.json through the extractor's own questions, schemas
 and host checks, one request at a time: how many stated facts are saved, and in how many
 messages without one something is. ``tuned`` does the same for the messages the wording was
-worked out on. ``changes`` sends messages that change, extend or repeat a saved entry, or tell
+worked out on. ``wishes`` asks for the answer in some language, length or form: for this one
+message, which is not saved, or for every later answer, which is; ``wishes_tuned`` are those the
+wording was worked out on. ``changes`` sends messages that change, extend or repeat a saved entry, or tell
 a fact in the middle of a long message: what has to be in the memory afterwards and what may
 not. ``recall`` asks the closed question on earlier conversations.
 
@@ -29,6 +31,8 @@ from src.application.services.memory_policy import fold, forget_intent
 MESSAGES = Path(__file__).with_name("messages.json")
 # At least so many of the 20 facts saved, and at most so many of the 20 others wrong.
 FACTS_SAVED, FACTS_WRONG = 17, 1
+# The same for the 18 lasting wishes and the 30 for one answer.
+WISHES_SAVED, WISHES_WRONG = 16, 2
 CHANGES_RIGHT = 10
 RECALL_FOUND, RECALL_WRONG = 18, 2
 
@@ -48,6 +52,15 @@ async def planned(inference, text, entries=()):
         max_output_tokens=extractor.PARTS_OUTPUT_TOKENS,
     )
     told, gone = extractor.told_parts(raw, parts)
+    wishes = extractor.wished_parts(raw, parts)
+    if wishes:
+        raw, _ = await inference.plan(
+            extractor.build_wish_messages(text, wishes),
+            schema=extractor.build_wish_schema(wishes),
+            max_output_tokens=extractor.PARTS_OUTPUT_TOKENS,
+        )
+        lasting = extractor.lasting_wishes(raw, wishes)
+        told = [part for part in told if part not in wishes or part in lasting]
     if not told and not gone and not forget_intent(text):
         return [], []
     aliases = extractor.aliases_for(extractor.select_entries(entries, text))
@@ -107,7 +120,7 @@ def fact_result(row, texts):
     return any(re.search(row["fact"], fold(text)) for text in texts)
 
 
-async def measure_facts(inference, rows):
+async def measure_facts(inference, rows, least=FACTS_SAVED, most=FACTS_WRONG):
     """Print each message's outcome and return the two numbers, and whether they pass."""
     right = {True: 0, False: 0}
     for row in rows:
@@ -124,8 +137,13 @@ async def measure_facts(inference, rows):
     saved, wrong = right[True], others - right[False]
     return (
         f"saved {saved}/{len(rows) - others} wrong {wrong}/{others}",
-        saved >= FACTS_SAVED and wrong <= FACTS_WRONG,
+        saved >= least and wrong <= most,
     )
+
+
+async def measure_wishes(inference, rows):
+    """The same for wishes about the answer, with their own bar."""
+    return await measure_facts(inference, rows, WISHES_SAVED, WISHES_WRONG)
 
 
 async def measure_changes(inference, rows):
@@ -180,11 +198,13 @@ class Timed:
 async def main(argv=None):
     """Run one of the measurements; exit code 1 when it misses its bar."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("what", choices=("facts", "tuned", "changes", "recall"))
+    choices = ("facts", "tuned", "wishes", "wishes_tuned", "changes", "recall")
+    parser.add_argument("what", choices=choices)
     args = parser.parse_args(argv)
     rows = json.loads(MESSAGES.read_text(encoding="utf-8"))[args.what]
     inference = Timed()
     measures = {"recall": measure_recall, "changes": measure_changes}
+    measures["wishes"] = measure_wishes
     measure = measures.get(args.what, measure_facts)
     line, passed = await measure(inference, rows)
     seconds = inference.seconds
