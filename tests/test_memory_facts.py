@@ -67,6 +67,29 @@ async def test_notes_are_scored_by_what_they_hold_and_by_their_reason(capsys):
     assert not texts & {row["text"] for row in ROWS["notes_tuned"]}
 
 
+@pytest.mark.asyncio
+async def test_many_facts_are_scored_by_what_is_kept_of_them(capsys):
+    about = [
+        {"line": "ielts", "has": ["14/3"], "lacks": ["dom"]},
+        {"line": "cho", "has": ["dom"]},
+    ]
+    row = {"about": about, "most": 2}
+    whole = [("Ôn IELTS.", "Thi 14/3."), ("Nuôi chó.", "Tên Đốm.")]
+    assert run.many_result(row, whole) == (4, 4, True)
+    assert run.many_result(row, whole[:1]) == (2, 4, False)
+    assert run.many_result(row, [("Ôn IELTS, nuôi chó Đốm.", "14/3")])[2] is False
+    assert run.many_result(row, [*whole, ("Thi 14/3.", "")])[2] is False
+    assert run.many_result(row, []) == (0, 4, False)
+    reason = {"about": [{"line": "", "has": [], "badwhy": "tranh"}], "most": 1}
+    assert not run.many_result(reason, [("Dị ứng tôm.", "**Vì sao:** Tránh tôm.")])[2]
+    line, passed = await run.measure_many(Core("request"), ROWS["many"][:1])
+    assert line == "right 0/1 details 0/7" and not passed
+    assert "BAD" in capsys.readouterr().out
+    texts = {row["text"] for row in ROWS["many"]}
+    assert len(texts) >= run.MANY_RIGHT
+    assert not texts & {row["text"] for row in ROWS["many_tuned"]}
+
+
 def test_the_messages_of_changes_are_whole():
     rows = ROWS["changes"]
     assert len({row["id"] for row in rows}) == len(rows) >= run.CHANGES_RIGHT

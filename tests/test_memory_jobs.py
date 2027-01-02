@@ -18,6 +18,7 @@ from apps.harness.memory_jobs import (
 )
 from apps.harness.service import HarnessError, PreemptibleAdmission
 from src.application.services.harness_memory import HarnessMemoryStore
+from src.application.services.memory_extractor import MAX_OUTPUT_TOKENS
 from src.application.services.memory_policy import CompletedTurn
 from src.application.services.memory_summary import SUMMARY_SCHEMA
 
@@ -58,6 +59,8 @@ class FakeInference:
         self.holds = "always"
         # The note it writes behind a saved entry, and the questions for one (ADR-262).
         self.note, self.noted = note(""), []
+        # Which parts are about one thing; each stands alone with no answer.
+        self.groups = {}
 
     async def plan(self, messages, *, schema, max_output_tokens=None, **options):
         if "details" in schema["properties"]:
@@ -70,6 +73,10 @@ class FakeInference:
             return reply, {}
         if "1" in schema["properties"]:
             self.asked.append(messages[0]["content"])
+            if "about" in schema["properties"]["1"].get("properties", ()):
+                if isinstance(self.groups, BaseException):
+                    raise self.groups
+                return json.dumps(self.groups), {}
             if schema["properties"]["1"]["type"] == "object":
                 if isinstance(self.holds, BaseException):
                     raise self.holds
@@ -187,7 +194,7 @@ async def test_a_turn_is_saved_on_its_own_with_an_undoable_event(setup, caplog):
     }
     (call,) = service.inference.calls
     # Fast plan bounds; no memory, instructions or clock reach the extractor.
-    assert call["tokens"] == 384
+    assert call["tokens"] == MAX_OUTPUT_TOKENS
     assert set(call) == {"messages", "schema", "tokens"}
     assert call["schema"]["required"] == ["add", "update", "delete"]
     assert "Tôi tên là Leiz nhé" in call["messages"][1]["content"]
@@ -227,6 +234,46 @@ async def test_what_a_turn_saves_gets_its_note_after_the_chip(setup, caplog):
     asked = service.inference.noted[-1]
     assert "Tên là Leiz." in asked and "gọi là Bo" in asked and "Chào" in asked
     assert "gọi là Bo" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_tells_many_things_loses_none_of_them(setup, caplog):
+    """Seven facts on the exam and the dog were three lines; the date and the dog were gone."""
+    caplog.set_level(logging.DEBUG)
+    places = {
+        "1": {"state": "new", "kind": "project", "text": "Đang ôn IELTS."},
+        "2": {"state": "new", "kind": "about_user", "text": "Nuôi chó tên Đốm."},
+    }
+    jobs, service, store = setup(
+        [json.dumps({"add": places, "update": [], "delete": []})]
+    )
+    rows = {"1": "new", "2": "1", "3": "new", "4": "3"}
+    service.inference.groups = {
+        key: {"about": "x", "with": of} for key, of in rows.items()
+    }
+    said = "Mình đang ôn IELTS, thi ngày 14/3, mình nuôi chó tên Đốm, sợ tiếng sấm"
+    item = turn(uuid4(), said)
+    jobs.turn_completed(item)
+    await terminal(jobs, item.owner, item.turn_id)
+    await eventually(lambda: not jobs.writing(item.owner))
+    notes = {row["text"]: row["body"] for row in store.view(item.owner).entries}
+    assert notes == {
+        "Đang ôn IELTS.": "Người dùng kể: “thi ngày 14/3”.",
+        "Nuôi chó tên Đốm.": "Người dùng kể: “sợ tiếng sấm”.",
+    }
+    first, second = service.inference.noted
+    assert "Đốm" not in first and "IELTS" not in second
+    assert "Đốm" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_grouping_that_fails_saves_every_part(setup):
+    jobs, service, store = setup([NAME])
+    service.inference.groups = RuntimeError("down")
+    item = turn(uuid4(), "Tôi tên là Leiz nhé, ở nhà gọi là Bo")
+    jobs.turn_completed(item)
+    await terminal(jobs, item.owner, item.turn_id)
+    assert [row["text"] for row in store.view(item.owner).entries] == ["Tên là Leiz."]
 
 
 @pytest.mark.asyncio
