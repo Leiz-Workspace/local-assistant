@@ -577,9 +577,10 @@ async def test_a_told_fact_outlives_a_wait_for_room(quick, monkeypatch):
         await jobs._extract_job("o", job)
     assert done == [job]
     monkeypatch.setattr(core_pool, "WAIT_SECONDS", 0.03)
+    later = memory_jobs._Job(turn)
     async with busy(core, pool):
-        await jobs._extract_job("o", job)
-    assert list(jobs._jobs["o"]) == [job] and done == [job]
+        await jobs._extract_job("o", later)
+    assert list(jobs._jobs["o"]) == [later] and done == [job]
     assert not service.admission.taken
 
 
