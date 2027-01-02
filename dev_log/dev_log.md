@@ -10762,3 +10762,11 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Test:** 934 test về bộ nhớ đạt. 214 tệp test có nhắc tới bộ nhớ: 9.768 đạt, 16 trượt ở `test_browser_runtime` và `test_tts_voxtral_*`, là các test trượt sẵn trên máy này vì thiếu môi trường.
 - **Thử trong app riêng:** ba tin nhắn ra đúng ba ghi nhớ đủ chi tiết; dời ngày thi thì ghi nhớ cũ được sửa, không sinh dòng mới.
 - **Chưa làm:** chưa nạp vào app chính.
+
+## 2027-01-02 — Phép tính không có chữ lấy luôn làm tên hội thoại (ADR-261 §4.5)
+
+- **Lỗi:** "126481294792 + 714234710924 = ?" ra tên "Sum two phone numbers". Model đoán dãy số dài là số điện thoại và coi câu không có chữ là tiếng Anh.
+- **Sửa:** tin nhắn chỉ có số và dấu tính được dùng nguyên văn làm tên, không hỏi model. Các câu khác giữ nguyên lời dặn.
+- **Còn lại:** phép tính có kèm chữ ("… bằng bao nhiêu") vẫn có thể bị đoán là số điện thoại.
+- **Test:** `tests/test_chat_title.py` và `tests/test_repository_hygiene.py` 75 đạt; `tests/test_aevra_titles.mjs` 11 đạt.
+- **Chưa làm:** chưa nạp vào app chính.

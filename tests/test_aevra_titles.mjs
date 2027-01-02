@@ -146,3 +146,13 @@ test("an imported branch stays below its chat, in any order", async () => {
   assert.equal("forkedFrom" in chats.c, false);
   await assert.rejects(store.importConversations({ format: "aevra-conversations", version: 1, conversations: [row("b", { forkedFrom: 3 })] }), /invalid_import/);
 });
+
+test("a calculation stays the name of its chat until the user writes words", async () => {
+  const sum = "126481294792 + 714234710924 = ?";
+  const page = await open({ routes: naming(sum) });
+  await page.send(sum, 150);
+  assert.deepEqual([titles(page), page.toasts()], [[sum], []]);
+  page.routes = naming("Giá thuê kho");
+  await page.send("giá thuê kho?", 150);
+  assert.deepEqual([titles(page), asked(page).length], [["Giá thuê kho"], 2]);
+});

@@ -14,6 +14,7 @@ from apps.harness.chat_title import (
     KINDS,
     LANGUAGE_SCHEMA,
     ChatTitles,
+    calculation,
     read_title,
     title_request,
     title_schema,
@@ -187,6 +188,53 @@ async def test_a_conversation_of_files_alone_is_not_asked_for_its_language():
     model = Model()
     await model.titles.name("owner", "c1", [("user", " ", ["IMG_2231.jpg"])])
     assert not model.languages and len(model.asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_calculation_is_its_own_name_and_the_model_is_not_asked(monkeypatch):
+    # Not even a pause of the model keeps it from its name.
+    monkeypatch.setattr(module, "blocked", lambda *_: "core_paused")
+    model = Model("Sum two phone numbers", language='{"language": "English"}')
+    asked = [
+        ("user", "126481294792 + 714234710924 = ?", []),
+        ("assistant", "Kết quả là **840716005716**.", []),
+    ]
+    title = await model.titles.name("owner", "c1", asked, "Chuyến đi")
+    assert title == "126481294792 + 714234710924 = ?"
+    assert not model.asked and not model.languages and not model.titles._waiting
+
+
+@pytest.mark.parametrize(
+    ("text", "title"),
+    [
+        ("12 x 5 = ?", "12 x 5 = ?"),
+        ("10X20", "10X20"),
+        ("2x + 3 = 7", "2x + 3 = 7"),
+        ("x + 5 = 12", "x + 5 = 12"),
+        ("20271231-20270102", "20271231-20270102"),
+        ("\n  (3,5 - 1) / 2  \n= ?", "(3,5 - 1) / 2"),
+        ("1+" * 50 + "1", "1+" * 30),
+        # Words, a number alone and no number at all are for the model.
+        ("tính 12 + 5", None),
+        ("12 + 5 km", None),
+        ("xx + 5", None),
+        ("2", None),
+        ("0912345678", None),
+        ("200.000", None),
+        ("= ?", None),
+        ("", None),
+    ],
+)
+def test_only_a_calculation_without_words_names_itself(text, title):
+    assert calculation([("user", text, []), ("assistant", "Đây là 17.", [])]) == title
+
+
+def test_words_said_later_or_a_file_name_a_chat_that_opens_with_a_calculation():
+    opening = ("user", "12 + 5", [])
+    assert calculation([opening, ("user", "7", [])]) == "12 + 5"
+    assert calculation([opening, ("user", "giá thuê kho?", [])]) is None
+    assert calculation([("user", "12 + 5", ["kho.xlsx"])]) is None
+    assert calculation([("assistant", "12 + 5", [])]) is None
 
 
 def test_a_branch_is_told_what_it_came_from_and_a_long_text_keeps_both_ends():
