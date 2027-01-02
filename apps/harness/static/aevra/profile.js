@@ -48,7 +48,21 @@ export function modelNote(model, active, switcher = null) {
   return "";
 }
 
-/** Status chip text for the web session and the active model's readiness (true, false or null when unknown). */
+/**
+ * The model button of the message box, the one place that shows the model and whether it can answer:
+ * {ready, name, title}. `status` is the page's last status ({text, tone, label}), `known` the last model
+ * name seen, which stays while the server is away. Not ready means the button shows that it is loading.
+ */
+export function modelPill(models, { status = null, paused = null, known = null } = {}) {
+  const active = activeModel(models);
+  const ready = status?.tone === "ok" && !paused && active?.online === true && active.loaded !== false;
+  const name = status?.label || active?.id || known || (ready ? "Model" : "Đang kết nối…");
+  const offline = active && (active.online === false || active.loaded === false);
+  const why = paused || (status?.label ? status.text : null) || (offline ? `${profileName(active.profile)} chưa nạp xong` : status?.tone === "warn" ? status.text : "Đang kết nối…");
+  return { ready, name, title: ready ? "Model" : why };
+}
+
+/** Status text for screen readers about the web session and the active model's readiness (true, false or null when unknown). */
 export function connectionText(profile, ready) {
   const name = profileName(profile || "core");
   if (ready === false) return `Web đã kết nối · ${name} không phản hồi`;

@@ -10746,3 +10746,10 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Đo:** unrestricted, `benchmarks/memory_facts notes`: 28/30 câu giữ riêng, 72/78 câu dùng để chỉnh. Lỗi lớn nhất tìm thấy khi thử thật: một tin nhắn sinh hai ghi nhớ thì ghi chú lẫn sang nhau; nay mỗi câu được hỏi "thuộc về dòng nào" trước khi ghi.
 - **Test:** 862 test Python về bộ nhớ và 1138 test JavaScript đạt; đã xem trang trên màn hình rộng, điện thoại, nền tối và nền sáng trong app riêng.
 - **Chưa làm:** chưa nạp vào app chính.
+
+## 2027-01-02 — Màn hình chat mới gọn lại, trạng thái model nằm ở ô soạn
+
+- Chat mới không còn thanh trên cùng và chữ giới thiệu, chỉ còn icon và tên Aevra cỡ lớn ở giữa. Chat đã có nội dung và các trang công cụ vẫn có thanh tiêu đề.
+- Bỏ chữ "Đã kết nối · … sẵn sàng" ở thanh trên và dưới nút Đăng xuất (trình đọc màn hình vẫn đọc được). Nút model ở ô soạn hiện vòng quay cho tới khi model nạp xong, rồi mới thành chấm xanh; khi chuyển model thì ghi "Đang nạp …".
+- Trước đây trang chỉ hỏi trạng thái model lúc mở, nên chấm xanh có thể sai sau khi app khởi động lại. Nay hỏi lại mỗi 3 giây khi đang nạp và mỗi 30 giây khi đang chạy, không hỏi khi thẻ bị ẩn.
+- Test: 1.137 test web đạt; 1.453 test Python đọc trang đạt, 2 bỏ qua. `test_aevra_scanned_pages.mjs` trượt một lần khi máy bận (test chờ cố định 60 ms), chạy lại đạt.

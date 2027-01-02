@@ -14,7 +14,7 @@ import { downloadFormats, MEDIA_WAITING, MUSIC_TOOL, previewKind, toolSpec, tool
 import { siblings } from "../tree.js";
 import { codeRunView } from "./code_run_view.js";
 import { bubbleContent, commandName } from "./command_name.js";
-import { MOD_KEY, confirmDialog, formatBytes, formatDuration, h, icon, menu } from "./dom.js";
+import { confirmDialog, formatBytes, formatDuration, h, icon, menu } from "./dom.js";
 import { summaryView } from "./summary_view.js";
 import { videoCard } from "./video_view.js";
 
@@ -662,12 +662,10 @@ export function createChatView(handlers) {
     list.querySelectorAll('[data-act="speaker"]').forEach((button) => applySpeaker(button, voice.state(button.dataset.message)));
   }
 
-  function emptyState(conversation) {
+  function emptyState() {
     return h("div", { class: "empty-chat" },
-      h("img", { src: "/aevra/brand/icon-192.png", alt: "" }),
-      h("h2", { text: conversation ? conversation.title : "Aevra" }),
-      h("p", { text: "Local assistant · dữ liệu giữ trên máy của bạn." }),
-      h("p", { class: "muted", text: `${settings.sendOnEnter ? "Enter để gửi · Shift+Enter xuống dòng" : `${MOD_KEY}+Enter để gửi · Enter xuống dòng`} · nút + để thêm tệp, skill hoặc system message.` }));
+      h("img", { src: "/aevra/brand/icon.png", alt: "" }),
+      h("h2", { text: "Aevra" }));
   }
 
   /**
@@ -692,7 +690,7 @@ export function createChatView(handlers) {
       : parked ? pendingFocus : null;
     pendingFocus = null;
     if (!path.length) {
-      list.replaceChildren(emptyState(conversation));
+      list.replaceChildren(emptyState());
       return;
     }
     const shown = path.filter((message) => message.role !== "system");

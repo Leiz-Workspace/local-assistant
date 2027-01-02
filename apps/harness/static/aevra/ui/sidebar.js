@@ -61,7 +61,6 @@ export function createSidebar(handlers) {
   const newProject = navButton("new-project", "Dự án mới", "folder", () => handlers.onProjectNew?.(), { title: "Dự án mới" });
   const searchButton = navButton("search", "Tìm kiếm", "search", () => openSearch(), { title: `Tìm kiếm (${MOD_KEY}+K)` }, false);
   const tools = TOOLS.map(([name, label, glyph]) => navButton(name, label, glyph, () => handlers.onPanel(name), { dataset: { panel: name } }));
-  const status = h("span", { class: "status-line label" });
   const settingsButton = navButton("settings", "Cài đặt", "settings", () => handlers.onSettings());
   const logoutButton = navButton("logout", "Đăng xuất", "logout", () => handlers.onLogout());
   const node = h("aside", { class: "sidebar", id: "sidebar", "aria-label": "Thanh bên" },
@@ -71,7 +70,7 @@ export function createSidebar(handlers) {
     projectsHost,
     listHost,
     h("nav", { class: "nav-list tools", "aria-label": "Công cụ workspace" }, h("p", { class: "nav-heading label", text: "Workspace" }), tools),
-    h("div", { class: "sidebar-foot" }, settingsButton, logoutButton, status));
+    h("div", { class: "sidebar-foot" }, settingsButton, logoutButton));
   const backdrop = h("div", { class: "sidebar-backdrop", hidden: true, on: { click: () => toggle(false) } });
 
   // "Luôn mở sidebar trên desktop" pins the sidebar open there; the saved rail state is left untouched.
@@ -301,10 +300,6 @@ export function createSidebar(handlers) {
       model = { ...model, ...next };
       reveal();
       renderList();
-    },
-    setStatus(text, tone = "ok") {
-      status.textContent = text;
-      status.dataset.tone = tone;
     },
   };
 }
