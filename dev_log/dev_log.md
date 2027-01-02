@@ -10723,6 +10723,13 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Test:** mọi test có liên quan, 10.852 đạt, 5 bỏ qua.
 - **Chưa làm:** chưa nạp vào app chính, chưa đo trên core.
 
+## 2027-01-02 — Địa chỉ web viết trần trong câu trả lời bấm được
+
+- **Lỗi:** mục "Tài liệu tham khảo" in địa chỉ web thành chữ thường. Trang chỉ nhận liên kết viết theo kiểu `[chữ](địa chỉ)`, còn model hay viết địa chỉ trần.
+- **Sửa:** `markdown.js` biến địa chỉ `http://` và `https://` viết trần thành liên kết, mở ở thẻ mới. Dấu câu và ngày tháng đứng cạnh không dính vào liên kết; địa chỉ trong đoạn code giữ nguyên là chữ.
+- **Test:** các tệp `tests/test_aevra_*.mjs`, `tests/test_sweep_*.mjs` và `tests/test_does_not_forget.mjs`: 1.107 đạt. Xem trên trình duyệt bằng trang thử với đúng bốn nguồn bị báo lỗi: cả bốn là liên kết.
+- **Nạp:** chép riêng `markdown.js` vào app chính ngày 2027-01-02, không khởi động lại; app ở cổng 7090 đã trả ra bản mới.
+
 ## 2027-01-02 — Mỗi ghi nhớ có nội dung, trang Memory hai cột (ADR-262)
 
 - **Yêu cầu:** chủ dự án muốn bộ nhớ và trang Memory giống hộp Memory của Claude Code.

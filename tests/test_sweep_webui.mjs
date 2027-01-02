@@ -103,7 +103,7 @@ test("Markdown backslash escapes show the bare punctuation instead of styling it
   assert.equal(renderMarkdown("a \\_b\\_ c"), "<p>a _b_ c</p>");
   assert.equal(renderMarkdown("1\\. Không phải list"), "<p>1. Không phải list</p>");
   assert.equal(renderMarkdown("\\# không phải tiêu đề"), "<p># không phải tiêu đề</p>");
-  assert.equal(renderMarkdown("\\[x\\](https://example.com)"), "<p>[x](https://example.com)</p>");
+  assert.equal(renderMarkdown("\\[x\\](https://example.com)"), '<p>[x](<a href="https://example.com" target="_blank" rel="noopener noreferrer">https://example.com</a>)</p>');
   assert.equal(renderMarkdown("[a](https://example.com/\\_z)"), '<p><a href="https://example.com/_z" target="_blank" rel="noopener noreferrer">a</a></p>');
   // An escaped backslash is one backslash and the following emphasis still applies.
   assert.equal(renderMarkdown("\\\\*x*"), "<p>\\<em>x</em></p>");
