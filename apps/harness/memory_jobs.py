@@ -494,7 +494,7 @@ class MemoryJobs:
         confirmed = frozenset()
         if doubtful:
             try:
-                async with asyncio.timeout(CONFIRM_SECONDS):
+                async with working(CONFIRM_SECONDS):
                     raw, report = await inference.plan(
                         build_confirm_messages(turn.user_text, doubtful),
                         schema=build_confirm_schema(doubtful),
