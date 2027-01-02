@@ -15,6 +15,7 @@ from src.application.services.assistant_prompt import (
     escape_data_tags,
     quote_host_markers,
 )
+from src.application.services.memory_groups import TYPED_LEAD, told_details
 from src.application.services.memory_policy import (
     MemoryError,
     match_key,
@@ -308,14 +309,17 @@ def parse_note(
     labels = LABELS[note_language(line)]
     why, details = "", value["details"]
     if value.get("reason") == "yes":
-        why = _field(_unled(value["why"]), known, line)
+        # "Tránh đậu phộng." is what the allergic user asks for, and no reason.
+        why = _field(_unled(value["why"]), known, f"{line} {value['request']}")
         # A "reason" that says the line itself again is none.
         words = set(match_key(line).split())
         again = len(words & set(match_key(why).split())) >= REPEATED * len(words)
         if again or not caused:
             why, details = "", f"{details} {_field(why, known, details)}"
-    parts = {"why": why, "apply": _field(_unled(value["apply"]), known, line)}
-    blocks = [_field(details, known, f"{line} {why}")] + [
+    parts = {"why": why, "apply": _field(_unled(value["apply"]), known, "")}
+    # What the user asks for stands in no note: "Nấu cho bố buổi trưa." is no fact.
+    said = f"{line} {why} {value['request']}"
+    blocks = [_field(details, known, said)] + [
         f"**{labels[name]}:** {parts[name]}" for name in labels if parts[name]
     ]
     try:
@@ -325,14 +329,29 @@ def parse_note(
 
 
 async def write_note(
-    ask, kind: str, line: str, latest: str, previous: str = "", old: str = "", others=()
+    ask,
+    kind: str,
+    line: str,
+    latest: str,
+    previous: str = "",
+    old: str = "",
+    others=(),
+    groups=(),
 ) -> str:
-    """Ask CORE for the note behind ``line``; ``ask(messages, schema, max_tokens)`` is one call."""
+    """Ask CORE for the note behind ``line``; ``ask(messages, schema, max_tokens)`` is one call.
+
+    A line that quotes the user's own words, typed without accents, has none: it holds all of
+    them, and CORE misreads them. "toi co 3 sao ruong" became three restaurants (2027-01-02).
+    ``groups`` are the parts in which the message tells something (``memory_groups``).
+    """
+    if line.startswith(TYPED_LEAD):
+        return ""
     told = (line, latest, previous, old)
     raw = await ask(build_note_messages(*told, others), NOTE_SCHEMA, MAX_OUTPUT_TOKENS)
     value, caused = _answer(raw, FIELDS), True
     if value is None:
         return ""
+    value["details"] = told_details(value["details"], line, latest, groups)
     lines = (line, *others)
 
     async def number(question, clause):
@@ -363,4 +382,7 @@ async def write_note(
         # A preference is a request itself ("keep emails short"), so its reason is either one.
         of = ("fact", "request") if kind == "preference" else ("fact",)
         caused = bool(answer) and answer["answer"] in of
+    if not caused:
+        # It goes to the details, as strictly as they do.
+        value["why"] = told_details(value["why"], line, latest, groups)
     return parse_note(json.dumps(value), *told, caused=caused)

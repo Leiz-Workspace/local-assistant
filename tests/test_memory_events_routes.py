@@ -376,7 +376,7 @@ def test_a_chat_turn_with_an_attachment_saves_what_the_user_typed(events_client)
         if any(item["type"] == "extraction" for item in events):
             break
     assert [item["type"] for item in events] == ["saved", "extraction"]
-    assert len(plans) == 2 and "Mallory" not in json.dumps(plans)
+    assert len(plans) == 3 and "Mallory" not in json.dumps(plans)
     view = client.get(PREFIX + "/memory", headers=bearer(settings)).json()
     assert [entry["text"] for entry in view["entries"]] == ["Tên là Leiz."]
     assert view["proposals"] == []

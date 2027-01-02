@@ -136,6 +136,22 @@ def test_a_sentence_the_user_did_not_say_is_left_out(details):
     assert parse_note(raw, LINE, SAID) == "Phụ trách 120 hộ."
 
 
+def test_what_the_user_asks_for_is_neither_a_detail_nor_a_reason():
+    said = "Mình dị ứng đậu phộng, nhớ tránh đậu phộng nhé, gợi ý món ăn sáng nhanh"
+    row = json.loads(answer("Gợi ý món ăn sáng.", "Tránh đậu phộng.", "Khi gợi ý món."))
+    row["request"] = "gợi ý món ăn sáng nhanh, tránh đậu phộng"
+    note = parse_note(json.dumps(row), "Bị dị ứng đậu phộng.", said)
+    assert note == "**Cách áp dụng:** Khi gợi ý món."
+
+
+def test_a_line_that_quotes_the_user_needs_no_note():
+    async def ask(*_):
+        raise AssertionError("CORE misreads words typed without accents")
+
+    line = "Người dùng: “toi co 3 sao ruong”"
+    assert asyncio.run(write_note(ask, "fact", line, "toi co 3 sao ruong")) == ""
+
+
 def test_an_answer_that_holds_nothing_gives_no_note():
     secret = answer("Mật khẩu là hunter22xyz.")
     for raw in (None, "no json", "[]", '{"details": 1}', answer(), secret):

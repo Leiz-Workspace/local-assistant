@@ -10745,7 +10745,7 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - **Trang Memory:** danh sách một dòng bên trái, ghi chú bên phải với Sửa và Xóa. Công tắc, tóm tắt và xóa toàn bộ chuyển sang Cài đặt › Bộ nhớ.
 - **Đo:** unrestricted, `benchmarks/memory_facts notes`: 28/30 câu giữ riêng, 72/78 câu dùng để chỉnh. Lỗi lớn nhất tìm thấy khi thử thật: một tin nhắn sinh hai ghi nhớ thì ghi chú lẫn sang nhau; nay mỗi câu được hỏi "thuộc về dòng nào" trước khi ghi.
 - **Test:** 862 test Python về bộ nhớ và 1138 test JavaScript đạt; đã xem trang trên màn hình rộng, điện thoại, nền tối và nền sáng trong app riêng.
-- **Chưa làm:** chưa nạp vào app chính.
+- **Đã nạp:** PR #433 (`cf845957`), app chính từ 2027-01-02 13:03. Thử trên web: trang và Cài đặt chạy đúng; phần tự ghi nhớ mất ý khi tin nhắn kể nhiều chuyện, sửa ở mục "Gom các ý cùng một chuyện".
 
 ## 2027-01-02 — Màn hình chat mới gọn lại, trạng thái model nằm ở ô soạn
 
@@ -10753,3 +10753,12 @@ Chủ dự án yêu cầu sửa bốn chỗ, kèm ảnh mẫu.
 - Bỏ chữ "Đã kết nối · … sẵn sàng" ở thanh trên và dưới nút Đăng xuất (trình đọc màn hình vẫn đọc được). Nút model ở ô soạn hiện vòng quay cho tới khi model nạp xong, rồi mới thành chấm xanh; khi chuyển model thì ghi "Đang nạp …".
 - Trước đây trang chỉ hỏi trạng thái model lúc mở, nên chấm xanh có thể sai sau khi app khởi động lại. Nay hỏi lại mỗi 3 giây khi đang nạp và mỗi 30 giây khi đang chạy, không hỏi khi thẻ bị ẩn.
 - Test: 1.137 test web đạt; 1.453 test Python đọc trang đạt, 2 bỏ qua. `test_aevra_scanned_pages.mjs` trượt một lần khi máy bận (test chờ cố định 60 ms), chạy lại đạt.
+
+## 2027-01-02 — Gom các ý cùng một chuyện thành một ghi nhớ (ADR-262 mục 6)
+
+- **Lỗi:** tin nhắn kể nhiều ý bị cắt thành từng mẩu và chỉ lưu tối đa ba dòng, nên mất ngày thi, mất con chó.
+- **Sửa:** model gom các mẩu cùng chuyện, mỗi nhóm thành một ghi nhớ, ghi chú chỉ viết từ nhóm đó. Ý nào còn sót thì app chép nguyên lời vào ghi chú. Lời nhờ không còn bị ghi thành "Vì sao".
+- **Đo:** unrestricted, `benchmarks/memory_facts many`: 18 câu chỉnh từ 2 lên 16 câu đạt; 20 câu giữ riêng đạt 19 ở lần đo đầu, 18 với bản cuối. Các bộ cũ đều trên mức đạt, `changes` vẫn 12/12.
+- **Test:** 934 test về bộ nhớ đạt. 214 tệp test có nhắc tới bộ nhớ: 9.768 đạt, 16 trượt ở `test_browser_runtime` và `test_tts_voxtral_*`, là các test trượt sẵn trên máy này vì thiếu môi trường.
+- **Thử trong app riêng:** ba tin nhắn ra đúng ba ghi nhớ đủ chi tiết; dời ngày thi thì ghi nhớ cũ được sửa, không sinh dòng mới.
+- **Chưa làm:** chưa nạp vào app chính.

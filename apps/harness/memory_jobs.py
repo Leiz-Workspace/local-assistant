@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID, uuid4
 
 from apps.harness.core_pool import working
@@ -21,33 +21,38 @@ from apps.harness.service import AdmissionBusy, AdmissionPreempted, HarnessError
 from src.application.services.harness_memory import MAX_ENTRIES, MAX_ENTRIES_BYTES
 from src.application.services.main_profiles import main_profile
 from src.application.services.memory_extractor import (
-    MAX_OUTPUT_TOKENS as EXTRACT_TOKENS,
     PARTS_OUTPUT_TOKENS,
     ExtractionFailure,
     aliases_for,
-    build_extract_messages,
-    build_extract_schema,
     build_confirm_messages,
     build_confirm_schema,
     build_parts_messages,
     build_parts_schema,
     build_wish_messages,
     build_wish_schema,
-    editable_aliases,
     event_ops,
+    extract_entries,
     in_typed_words,
     is_duplicate,
     confirmed_deletes,
     doubtful_deletes,
     lasting_wishes,
     message_parts,
-    parse_extract_output,
     plan_operations,
     same_turn_duplicate,
     select_entries,
     told_parts,
     wished_parts,
     worth_extracting,
+)
+from src.application.services.memory_groups import (
+    GROUP_OUTPUT_TOKENS,
+    build_group_messages,
+    build_group_schema,
+    grouped,
+    note_source,
+    with_lost_parts,
+    without_orders,
 )
 from src.application.services.memory_notes import write_note
 from src.application.services.memory_policy import MemoryError, forget_intent
@@ -125,6 +130,8 @@ class _Job:
     output_tokens: int = -1
     # How many parts of the message tell something about the user.
     said: int = 0
+    # Those parts by the thing they are about; the note of each is written from its own.
+    groups: list = field(default_factory=list)
     # The entries are saved and only their notes are left to write (ADR-262).
     saved: bool = False
 
@@ -162,7 +169,8 @@ class MemoryJobs:
         store,
         *,
         quiet_seconds=1.0,
-        call_seconds=20.0,
+        # One extraction asks up to five questions, one after the other.
+        call_seconds=40.0,
         summary_delay=30.0,
         summary_min_interval=120.0,
     ):
@@ -430,9 +438,14 @@ class MemoryJobs:
             return raw
 
         for entry, old, others in self._unwritten(turn):
-            told = (entry["text"], turn.user_text, turn.previous_user_text, old, others)
+            line = entry["text"]
+            message, beside, parts = note_source(
+                line, others, turn.user_text, job.groups
+            )
+            told = (line, message, turn.previous_user_text, old, beside)
             try:
-                note = await write_note(ask, entry["kind"], *told)
+                note = await write_note(ask, entry["kind"], *told, groups=job.groups)
+                note = with_lost_parts(line, note, parts)
                 self.store.set_note(owner, entry["id"], entry["rev"], note)
             except AdmissionPreempted:
                 job.tries += 1
@@ -521,7 +534,7 @@ class MemoryJobs:
             job.saved, job.tries = True, 0
             await self._write_notes(owner, job)
 
-    async def _lasting(self, inference, text, wishes):
+    async def _lasting(self, inference, text, wishes, parts):
         """The wishes about the answer that hold for later ones too; "answer in English" does not."""
         try:
             async with working(CONFIRM_SECONDS):
@@ -536,7 +549,26 @@ class MemoryJobs:
             # A wish nobody confirmed is not kept; what else the message told is still saved.
             LOGGER.warning("memory_wish_failed type=%s", type(error).__name__)
             return []
-        return lasting_wishes(raw, wishes)
+        return lasting_wishes(raw, wishes, parts)
+
+    async def _grouped(self, inference, text, told):
+        """What the message tells, by the thing it is about."""
+        if len(told) < 2:
+            return [list(told)] if told else []
+        raw = None
+        try:
+            async with working(CONFIRM_SECONDS):
+                raw, _ = await inference.plan(
+                    build_group_messages(text, told),
+                    schema=build_group_schema(told),
+                    max_output_tokens=GROUP_OUTPUT_TOKENS,
+                )
+        except AdmissionPreempted:
+            raise
+        except Exception as error:
+            # Each part stands alone then, and all of them are still saved.
+            LOGGER.warning("memory_group_failed type=%s", type(error).__name__)
+        return grouped(raw, told)
 
     async def _extract(self, job):
         """Ask what the message tells and save it; returns (state, code, counts).
@@ -564,26 +596,29 @@ class MemoryJobs:
         told, gone = told_parts(raw, parts)
         wishes = wished_parts(raw, parts)
         if wishes and not turn.explicit:
-            lasting = await self._lasting(inference, turn.user_text, wishes)
+            lasting = await self._lasting(inference, turn.user_text, wishes, parts)
             told = [part for part in told if part not in wishes or part in lasting]
         job.said = len(told)
         if not told and turn.explicit:
             told = parts
         if not told and not gone and not forget_intent(turn.user_text):
             return "none", None, (0, 0, 0, 0)
+        told = without_orders(told)
+        job.groups = await self._grouped(inference, turn.user_text, told)
         aliases = aliases_for(select_entries(view.entries, turn.user_text))
-        editable = editable_aliases(aliases)
-        raw, report = await inference.plan(
-            build_extract_messages(
-                aliases, turn.previous_user_text, turn.user_text, told
-            ),
-            schema=build_extract_schema(editable),
-            max_output_tokens=EXTRACT_TOKENS,
+
+        async def ask(messages, schema, tokens):
+            raw, report = await inference.plan(
+                messages, schema=schema, max_output_tokens=tokens
+            )
+            job.output_tokens = report.get("output_tokens", -1)
+            return raw
+
+        latest = turn.user_text
+        parsed = await extract_entries(
+            ask, aliases, turn.previous_user_text, latest, job.groups
         )
-        job.output_tokens = report.get("output_tokens", -1)
-        parsed = in_typed_words(
-            parse_extract_output(raw, editable), turn.user_text, told, gone, aliases
-        )
+        parsed = in_typed_words(parsed, latest, told, gone, aliases, job.groups)
         doubtful = doubtful_deletes(
             parsed, aliases, told, gone, (turn.user_text, turn.previous_user_text)
         )

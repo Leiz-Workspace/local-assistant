@@ -9,7 +9,8 @@ wording was worked out on. ``changes`` sends messages that change, extend or rep
 a fact in the middle of a long message: what has to be in the memory afterwards and what may
 not. ``notes`` writes the note behind a saved line (ADR-262): what it has to hold of the message,
 and a reason only where the message gives one; ``notes_tuned`` are those the wording was worked
-out on. ``recall`` asks the closed question on earlier conversations.
+out on. ``many`` goes from the message to the notes for messages that tell many facts: nothing
+may be lost, and what belongs together is one memory; ``many_tuned`` as above. ``recall`` asks the closed question on earlier conversations.
 
 This is a model measurement, not a software test; it holds CORE for about a minute. Look first
 that nobody else is measuring:
@@ -28,6 +29,7 @@ from pathlib import Path
 
 from apps.harness.inference import ProductInference
 from src.application.services import memory_extractor as extractor
+from src.application.services import memory_groups as together
 from src.application.services import memory_notes as notes
 from src.application.services.memory_policy import fold, forget_intent
 
@@ -39,6 +41,9 @@ WISHES_SAVED, WISHES_WRONG = 16, 2
 CHANGES_RIGHT = 10
 # Of the 30 notes, those that hold what the message told and give no reason it did not.
 NOTES_RIGHT = 26
+# Of the 20 messages that tell many facts, those that came out whole, and the share of all their
+# details that is kept.
+MANY_RIGHT, MANY_HELD = 14, 0.9
 RECALL_FOUND, RECALL_WRONG = 18, 2
 
 
@@ -48,8 +53,12 @@ def entry(number, text):
     return row | {"origin": "auto", "created_at": "2026", "updated_at": "2026"}
 
 
-async def planned(inference, text, entries=()):
-    """(The store operations of one message, the drop codes), beside the saved entries."""
+async def planned(inference, text, entries=(), groups=None):
+    """(The store operations of one message, the drop codes), beside the saved entries.
+
+    What the message tells is left in the list ``groups``, by the thing it is about.
+    """
+    groups = [] if groups is None else groups
     parts = extractor.message_parts(text)
     raw, _ = await inference.plan(
         extractor.build_parts_messages(text, parts),
@@ -64,20 +73,30 @@ async def planned(inference, text, entries=()):
             schema=extractor.build_wish_schema(wishes),
             max_output_tokens=extractor.PARTS_OUTPUT_TOKENS,
         )
-        lasting = extractor.lasting_wishes(raw, wishes)
+        lasting = extractor.lasting_wishes(raw, wishes, parts)
         told = [part for part in told if part not in wishes or part in lasting]
     if not told and not gone and not forget_intent(text):
         return [], []
+    told = together.without_orders(told)
+    if len(told) > 1:
+        raw, _ = await inference.plan(
+            together.build_group_messages(text, told),
+            schema=together.build_group_schema(told),
+            max_output_tokens=together.GROUP_OUTPUT_TOKENS,
+        )
+        groups += together.grouped(raw, told)
+        if "-v" in sys.argv:
+            print("   ", raw)
+    elif told:
+        groups.append(list(told))
     aliases = extractor.aliases_for(extractor.select_entries(entries, text))
-    editable = extractor.editable_aliases(aliases)
-    raw, _ = await inference.plan(
-        extractor.build_extract_messages(aliases, "", text, told),
-        schema=extractor.build_extract_schema(editable),
-        max_output_tokens=extractor.MAX_OUTPUT_TOKENS,
-    )
-    parsed = extractor.in_typed_words(
-        extractor.parse_extract_output(raw, editable), text, told, gone, aliases
-    )
+
+    async def ask(messages, schema, tokens):
+        raw, _ = await inference.plan(messages, schema=schema, max_output_tokens=tokens)
+        return raw
+
+    parsed = await extractor.extract_entries(ask, aliases, "", text, groups)
+    parsed = extractor.in_typed_words(parsed, text, told, gone, aliases, groups)
     doubtful = extractor.doubtful_deletes(parsed, aliases, told, gone, (text, ""))
     confirmed = frozenset()
     if doubtful:
@@ -208,6 +227,66 @@ async def measure_notes(inference, rows):
     return f"right {right}/{len(rows)}", right >= NOTES_RIGHT
 
 
+def many_result(row, saved):
+    """(The details held, all details, whether the message came out right as a whole).
+
+    ``saved`` are (line, note) pairs. Each thing the message tells has to stand in one of them
+    with all of its details and, where ``why`` is given, with that reason; ``most`` is the
+    highest number of them.
+    """
+    held, right = 0, 0 < len(saved) <= row["most"]
+    for about in row["about"]:
+        best, whole = 0, False
+        for line, note in saved:
+            if not re.search(about["line"], fold(line)):
+                continue
+            text = fold(f"{line}\n{note}")
+            found = sum(bool(re.search(x, text)) for x in about["has"])
+            reason = re.search(r"\*\*(?:Vì sao|Why):\*\* (.*)", note)
+            reason = fold(reason[1]) if reason else ""
+            clean = not any(re.search(x, text) for x in about.get("lacks", ()))
+            clean &= not ("badwhy" in about and re.search(about["badwhy"], reason))
+            clean &= "why" not in about or bool(re.search(about["why"], reason or text))
+            best = max(best, 1 + found)
+            whole |= clean and found == len(about["has"])
+        held, right = held + best, right and whole
+    return held, sum(1 + len(about["has"]) for about in row["about"]), right
+
+
+async def measure_many(inference, rows):
+    """The same from the message to the notes, for messages that tell many facts."""
+    right = held = told = 0
+
+    async def ask(messages, schema, tokens):
+        raw, _ = await inference.plan(messages, schema=schema, max_output_tokens=tokens)
+        return raw
+
+    for row in rows:
+        saved, groups, text = [], [], row["text"]
+        try:
+            ops, drops = await planned(inference, text, groups=groups)
+            lines = [op["text"] for op in ops]
+            for n, op in enumerate(ops):
+                message, others, parts = together.note_source(
+                    op["text"], lines[:n] + lines[n + 1 :], text, groups
+                )
+                note = await notes.write_note(
+                    ask, op["kind"], op["text"], message, others=others, groups=groups
+                )
+                note = together.with_lost_parts(op["text"], note, parts)
+                saved.append((op["text"], note))
+        except Exception as error:
+            drops = [getattr(error, "code", type(error).__name__)]
+        some, every, good = many_result(row, saved)
+        right, held, told = right + good, held + some, told + every
+        print(row["id"], "ok " if good else "BAD", f"{some}/{every}", *drops)
+        print("   groups:", groups)
+        for line, note in saved:
+            print("   -", repr(line), "|", repr(note), flush=True)
+    passed = right >= MANY_RIGHT and held >= MANY_HELD * told
+    return f"right {right}/{len(rows)} details {held}/{told}", passed
+
+
 async def measure_recall(inference, rows):
     """The same for the question whether a message needs an earlier conversation."""
     from apps.harness.request_intent import earlier_chat
@@ -245,14 +324,24 @@ async def main(argv=None):
     """Run one of the measurements; exit code 1 when it misses its bar."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     choices = ("facts", "tuned", "wishes", "wishes_tuned", "changes", "recall")
-    choices += ("notes", "notes_tuned")
+    choices += ("notes", "notes_tuned", "many", "many_tuned")
     parser.add_argument("what", choices=choices)
+    parser.add_argument("--only", help="the ids of some messages, with commas")
+    parser.add_argument("-v", action="store_true", help="print the grouping answers")
+    parser.add_argument(
+        "--share", type=int, choices=(1, 2, 3), help="one third of the set"
+    )
     args = parser.parse_args(argv)
     rows = json.loads(MESSAGES.read_text(encoding="utf-8"))[args.what]
+    if args.only:
+        rows = [row for row in rows if row["id"] in args.only.split(",")]
+    if args.share:
+        rows = rows[args.share - 1 :: 3]
     inference = Timed()
     measures = {"recall": measure_recall, "changes": measure_changes}
     measures["wishes"] = measure_wishes
     measures["notes"] = measures["notes_tuned"] = measure_notes
+    measures["many"] = measures["many_tuned"] = measure_many
     measure = measures.get(args.what, measure_facts)
     line, passed = await measure(inference, rows)
     seconds = inference.seconds
