@@ -636,6 +636,8 @@ async def test_a_turn_goes_on_when_core_is_back_and_does_nothing_twice(kit):
     kit.script = script
     turn, page = kit.send()
     await until(lambda: turn.state == "waiting" and turn.task.done())
+    # The page reads the log in a task of its own, so its last frame can come a moment later.
+    await until(lambda: page.got[-1:] == turn.frames[-1:])
     # No place is held, and the page is told what it waits for.
     assert kit.admission.taken == 0 and kit.pool.free() == kit.pool.pool
     assert payload_of(event_of(page.got[-1])[1]) == {
@@ -770,10 +772,11 @@ async def test_a_busy_queue_or_a_pause_is_no_fault_of_a_turn_that_goes_on(kit):
 
     await kit.open()
     kit.script = script
-    _, page = kit.send()
+    turn, page = kit.send()
     await page.task
     assert page.last == "[DONE]" and len(kit.attempts) == 6
-    assert page.begins == 6 and page.answer == "Một"
+    # A page that reads slowly passes over attempts that are gone, so they are counted on the turn.
+    assert turn.run == 6 and page.answer == "Một"
 
 
 @pytest.mark.asyncio
